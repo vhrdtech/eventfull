@@ -693,3 +693,86 @@ fn a_click_on_a_chip_makes_its_layer_the_one_the_pointer_reads() {
     let (track, ..) = h.state().timeline.as_ref().and_then(Timeline::hovered).expect("hovered");
     assert_eq!(track, errors, "hovering the lane reads the active layer");
 }
+
+/// The harness with time down over the first `span_s` seconds, the samples' decoders given.
+fn packet_harness(seed: u64, span_s: f64) -> Harness<'static, State> {
+    let mut s = state_of(SampleStore::with_packets(seed).expect("sample store"));
+    let clock = s.view.clock().clone();
+    s.view = ViewState::new(clock.clone(), Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, span_s).expect("window")).expect("view");
+    s.layout.arrangement.orientation = eventfull_view::Orientation::Vertical;
+    let mut h = harness_of(s, crate::alloc::count_this_thread);
+    h.step();
+    let decoders = std::sync::Arc::new(eventfull_sample_decoders::decoders());
+    h.state_mut().timeline.as_mut().expect("timeline").set_decoders(decoders);
+    settle(&mut h, 12);
+    h
+}
+
+/// With time down, a track whose decoder gives packets draws packet rows in a column of its own width (E14); the
+/// layout's look keeps it glyphs.
+#[test]
+fn with_time_down_decoded_frames_draw_packet_rows() {
+    let mut h = packet_harness(21, 0.01);
+    let frames = *h.state().sample.more.last().expect("can1.frames");
+    let errors = h.state().sample.tracks[1];
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Packets(lane)) = t.body(frames) else {
+        panic!("frames as packets: {:?}", t.lane_error(frames))
+    };
+    assert!(!lane.rows.is_empty() || !lane.groups.is_empty(), "rows drawn");
+    let rect = t.lane_rect(frames).expect("frames on screen");
+    assert_eq!(rect.width(), eventfull_timeline::widget::PACKET_COLUMN_PX, "a packet column's width");
+    assert!(matches!(t.body(errors), Some(Body::Events(_))), "a track without packets keeps its glyphs");
+    h.state_mut().layout.lane_mut(frames).look = eventfull_view::packets::LaneLook::Glyphs;
+    settle(&mut h, 12);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    assert!(matches!(t.body(frames), Some(Body::Events(_))), "glyphs as the layout says");
+}
+
+/// A click on a packet row selects its item and grows its card under it; a second click lets go of it.
+#[test]
+fn a_click_on_a_packet_row_selects_it() {
+    let mut h = packet_harness(22, 0.01);
+    let frames = *h.state().sample.more.last().expect("can1.frames");
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let rect = t.lane_rect(frames).expect("frames on screen");
+    let Some(Body::Packets(lane)) = t.body(frames) else {
+        panic!("frames as packets")
+    };
+    let row = lane.rows.iter().find(|r| r.shown && !r.error).expect("a row");
+    let (at, ordinal) = (egui::pos2(rect.center().x, rect.min.y + row.line as f32), row.ordinal);
+    drag(&mut h, at, egui::Vec2::ZERO, egui::PointerButton::Primary);
+    assert_eq!(h.state().timeline.as_ref().expect("timeline").selected(), Some((frames, ordinal)));
+    until(&mut h, "the card", |s| {
+        s.timeline
+            .as_ref()
+            .is_some_and(|t| matches!(t.body(frames), Some(Body::Packets(l)) if l.card().is_some_and(|c| c.ordinal == ordinal)))
+    });
+    drag(&mut h, at, egui::Vec2::ZERO, egui::PointerButton::Primary);
+    assert_eq!(h.state().timeline.as_ref().expect("timeline").selected(), None, "a second click lets go");
+}
+
+/// Panning a packet column with a row selected allocates nothing on the worker once warm.
+#[test]
+fn a_warm_pan_over_packet_rows_allocates_nothing_on_the_worker() {
+    let mut h = packet_harness(23, 0.01);
+    let frames = *h.state().sample.more.last().expect("can1.frames");
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Packets(lane)) = t.body(frames) else {
+        panic!("frames as packets")
+    };
+    let ordinal = lane.rows.first().map(|r| r.ordinal).expect("a row");
+    h.state_mut().timeline.as_mut().expect("timeline").set_selected(Some((frames, ordinal)));
+    let pan = |h: &mut Harness<'_, State>, px: f64| {
+        h.state_mut().view.pan_px(px, eventfull_view::Viewport::new(600.0).expect("viewport")).expect("pan");
+        settle(h, 8);
+    };
+    for _ in 0..2 {
+        pan(&mut h, 3.0);
+    }
+    let before = crate::alloc::counted();
+    for _ in 0..3 {
+        pan(&mut h, 3.0);
+    }
+    assert_eq!(crate::alloc::counted() - before, 0, "the worker's warm frames allocate nothing");
+}

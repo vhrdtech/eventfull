@@ -25,6 +25,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `SeriesLane::seams`: where one layer's samples meet another's; the GPU lanes draw a solid line there (CORE-116).
 - `Timeline` draws a series track over its current layers, a run being written among them followed in place (CORE-116).
 - `SampleStore::rerun_phase`, `RERUN_OFFSET`: a rerun layered over part of the phase (CORE-116).
+- `Timeline` draws packet rows with time down where the decoder gives packets, a 384 point column (TL-99).
+- A click on a packet row selects it and grows its card; `Timeline::selected`, `set_selected` (TL-99).
+- `WindowResponse::clicked`: what a click on the lanes hit (TL-99).
 - `surface::Body::Packets` and `eventfull_timeline::packets`: packet lanes' texts and the inspector card on egui (TL-99).
 - `eventfull_gpu` draws packet lanes: group bands, density bars, brackets, row ticks, error fills, the selected outline (TL-99).
 - `eventfull_sample_decoders`: the samples' CAN frames as labels, categories and packets (TL-99).

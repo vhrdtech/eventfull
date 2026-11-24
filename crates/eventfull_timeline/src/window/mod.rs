@@ -82,6 +82,8 @@ pub struct WindowResponse {
     pub toggled: Option<GroupKeyOwned>,
     /// What the pointer is over.
     pub hover: Option<Hit>,
+    /// What a click on the lanes hit this frame; the cursor moved there too.
+    pub clicked: Option<Hit>,
 }
 
 /// An [Area] of the arrangement as a screen rect from `origin`.
@@ -149,13 +151,14 @@ pub fn show(
     chrome::readout(&painter, origin, theme, view, input);
     chrome::hint(&painter, origin, theme, a);
     let hover = ui.input(|i| i.pointer.hover_pos()).and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
-    navigate(ui, origin, view, input, scroll)?;
+    let clicked = navigate(ui, origin, view, input, scroll)?.and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
     Ok(WindowResponse {
         ruler: ruler_layout,
         orientation,
         ruler_style: picked_style,
         toggled,
         hover,
+        clicked,
     })
 }
 
@@ -181,22 +184,25 @@ fn lay_out_ruler(painter: &Painter, theme: &Theme, view: &ViewState, input: &Win
 /// Points of a right-drag along time that zoom by a factor of e.
 const DRAG_ZOOM_PX: f64 = 200.0;
 
-/// The wheel, a drag along time and a click over the lanes, the ruler and the marker column.
-fn navigate(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowInput, scroll: &mut f32) -> Result<(), WindowError> {
+/// The wheel, a drag along time and a click over the lanes, the ruler and the marker column; where a click on the lanes
+/// was.
+fn navigate(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowInput, scroll: &mut f32) -> Result<Option<Pos2>, WindowError> {
     let a = input.arrangement;
     let Some(vp) = Viewport::new(f64::from(a.along_len())) else {
-        return Ok(());
+        return Ok(None);
     };
     let r = |x: Area| rect(origin, x);
     let timed = r(a.body).union(r(a.ruler)).union(r(a.markers));
     let lanes = ui.interact(r(a.body), ui.id().with("eventfull-window-lanes"), Sense::click_and_drag());
     let along = |p: Pos2| f64::from(a.along_at(p.x - origin.x, p.y - origin.y));
+    let mut clicked = None;
     if lanes.clicked()
         && let Some(p) = lanes.interact_pointer_pos()
     {
         let s = input.axis.seconds_at(along(p));
         let t = view.window().tick_at(view.clock(), s, Rounding::NearestEven)?;
         view.set_cursor(Some(t));
+        clicked = Some(p);
     }
     if lanes.double_clicked()
         && let Some(run) = input.run
@@ -228,7 +234,7 @@ fn navigate(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowInput, sc
         }
     }
     let Some(p) = ui.input(|i| i.pointer.hover_pos()).filter(|p| timed.contains(*p)) else {
-        return Ok(());
+        return Ok(clicked);
     };
     let (delta, mods, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers, i.zoom_delta()));
     if zoom != 1.0 {
@@ -239,5 +245,5 @@ fn navigate(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowInput, sc
         Some(WheelAction::Across(d)) => *scroll = a.clamp_scroll(*scroll + d),
         None => {}
     }
-    Ok(())
+    Ok(clicked)
 }

@@ -16,6 +16,7 @@ use eventfull_store::{Catalogue, ItemTimes, Store, Subscription, TrackFacts, Tra
 use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick};
 use eventfull_view::decode::{DecoderKind, Decoders, LaneDecoder, TOOLTIP_ITEMS_MAX, Tooltip};
 use eventfull_view::events::{BinCache, CountScale, EventLane, EventLaneInput, FlagTable, GroupGlyph};
+use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
 use eventfull_view::series::{Channels, Extents, SeriesLane, SeriesLaneInput, ValueAxisState};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
@@ -40,6 +41,10 @@ pub(crate) struct LaneAsk {
     /// The clock of its lane group when that clock has no map to the view's (TL-23): the lane is laid out on that
     /// clock's own axis. None is the view's axis.
     pub clock: Option<ClockKey>,
+    /// How an events track draws: glyphs or packet rows (E14).
+    pub look: LaneLook,
+    /// Where its packet rows merge (S8).
+    pub rows: RowRule,
 }
 
 /// A shared value range of a request: an overlay lane's host and which of its two ranges.
@@ -71,6 +76,8 @@ pub(crate) struct Request {
     pub hover: Option<HoverAsk>,
     /// What decodes the items of event lanes.
     pub decoders: DecodersRef,
+    /// The selected item: its packet row is outlined and its card laid out.
+    pub selected: Option<(TrackId, u64)>,
 }
 
 /// Decoders compared by identity: a request changes when they are replaced.
@@ -123,6 +130,7 @@ impl Request {
         if self.decoders != other.decoders {
             self.decoders.clone_from(&other.decoders);
         }
+        self.selected = other.selected;
     }
 }
 
@@ -136,6 +144,8 @@ pub(crate) enum LaneBody {
     Events(Box<EventLane>),
     /// A series lane.
     Series(Box<SeriesLane>),
+    /// A packet lane (E14).
+    Packets(Box<PacketLane>),
     /// Why it could not be laid out.
     Failed(Arc<LaneError>),
 }
@@ -521,10 +531,16 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
             None => Ok(axis),
             Some(k) => own.iter().find(|o| o.key == k).and_then(|o| o.axis.as_ref()).ok_or(LaneError::NoClock),
         };
-        let laid = on.and_then(|on| lay_out_lane(store, readers, (&common, on), lane, (body, &mut *bins, &mut budget)));
+        let laid = on.and_then(|on| lay_out_lane(store, readers, (&common, on), (lane, ask), (body, &mut *bins, &mut budget)));
         match laid {
             Err(e) => *body = LaneBody::Failed(Arc::new(e)),
-            Ok(()) => list.pending |= matches!(body, LaneBody::Events(l) if l.bins_pending),
+            Ok(()) => {
+                list.pending |= match body {
+                    LaneBody::Events(l) => l.bins_pending,
+                    LaneBody::Packets(l) => l.events().bins_pending,
+                    LaneBody::Series(_) | LaneBody::Empty | LaneBody::Failed(_) => false,
+                }
+            }
         }
     }
     hover(store, (readers, tracks), r, &mut list.hovered);
@@ -570,58 +586,21 @@ fn hover(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Request,
 }
 
 /// Lays out the lane of `facts`, `across_px` thick, into `body`; a series on the shared range `value` draws its
-/// channels in one lane.
+/// channels in one lane; an events track with time down draws packet rows where `ask` or its decoder says so.
 fn lay_out_lane(
     store: &Store,
     readers: &mut Readers,
     (c, axis): (&Common<'_>, &TimeAxis),
-    (facts, across_px, value): (&TrackFacts, f64, Option<&ValueAxisState>),
+    ((facts, across_px, value), ask): ((&TrackFacts, f64, Option<&ValueAxisState>), &LaneAsk),
     (body, bins, budget): (&mut LaneBody, &mut BTreeMap<TrackId, BinCache>, &mut u64),
 ) -> Result<(), LaneError> {
     let described = readers.described(store, facts.run)?;
     let clock = described.clocks.values().find(|k| k.key() == facts.clock).ok_or(LaneError::NoClock)?;
     match facts.kind {
-        TrackShape::Events { .. } => {
-            if !matches!(body, LaneBody::Events(_)) {
-                *body = LaneBody::Events(Box::default());
-            }
-            let LaneBody::Events(lane) = body else {
-                unreachable!("set to an event lane above")
-            };
-            let decoder = readers.decoder(store, facts, &c.r.decoders.0)?;
-            let reads = readers.reads(store, facts)?;
-            let lane_decoder = LaneDecoder::new(&decoder, reads);
-            let look = |o: u64, f: u32, out: &mut eventfull_view::Texts| lane_decoder.look(o, f, out);
-            let input = EventLaneInput {
-                axis,
-                clock,
-                orientation: c.r.orientation,
-                across_px,
-                flags: c.flags,
-                glyph: GroupGlyph::default(),
-                scale: CountScale::default(),
-                labels: c.r.labels,
-                width: c.width,
-                line_px: c.r.font.1,
-                look: &look,
-                explain: false,
-            };
-            let cache = match bins.entry(facts.id) {
-                btree_map::Entry::Occupied(o) => o.into_mut(),
-                btree_map::Entry::Vacant(v) => v.insert(BinCache::default()),
-            };
-            cache.set_budget(Some(*budget));
-            let laid = eventfull_view::events::layout_into(reads, &input, Some(&mut *cache), lane);
-            *budget = budget.saturating_sub(cache.spent());
-            laid?;
-            if decoder.kind() == DecoderKind::Registered {
-                // a lone item's category from its payload where its flags give none (TL-40)
-                for m in lane.marks.iter_mut().filter(|m| m.count == 1 && m.category.is_none()) {
-                    m.category = lane_decoder.category(m.ordinals.start).ok().flatten();
-                }
-            }
-            Ok(())
+        TrackShape::Events { .. } if c.r.orientation == Orientation::Vertical && packets(store, readers, (c, facts), ask.look)? => {
+            lay_out_packets(store, readers, (c, axis, clock), (facts, across_px, ask.rows), (body, bins, budget))
         }
+        TrackShape::Events { .. } => lay_out_events(store, readers, (c, axis, clock), (facts, across_px), (body, bins, budget)),
         TrackShape::Series { .. } => {
             if !matches!(body, LaneBody::Series(_)) {
                 *body = LaneBody::Series(Box::default());
@@ -644,6 +623,108 @@ fn lay_out_lane(
             readers.series(store, facts, &input, lane)
         }
     }
+}
+
+/// Whether the events track `facts` draws packet rows: as `look` says, by its decoder when automatic.
+fn packets(store: &Store, readers: &mut Readers, (c, facts): (&Common<'_>, &TrackFacts), look: LaneLook) -> Result<bool, LaneError> {
+    Ok(match look {
+        LaneLook::Packets => true,
+        LaneLook::Glyphs => false,
+        LaneLook::Auto | LaneLook::Unknown(_) => readers.decoder(store, facts, &c.r.decoders.0)?.packets(),
+    })
+}
+
+/// Lays out the packet lane of the events track `facts`, `across_px` wide, its rows merged by `rows`, into `body`.
+fn lay_out_packets(
+    store: &Store,
+    readers: &mut Readers,
+    (c, axis, clock): (&Common<'_>, &TimeAxis, &Clock),
+    (facts, across_px, rows): (&TrackFacts, f64, RowRule),
+    (body, bins, budget): (&mut LaneBody, &mut BTreeMap<TrackId, BinCache>, &mut u64),
+) -> Result<(), LaneError> {
+    if !matches!(body, LaneBody::Packets(_)) {
+        *body = LaneBody::Packets(Box::default());
+    }
+    let LaneBody::Packets(lane) = body else {
+        unreachable!("set to a packet lane above")
+    };
+    let decoder = readers.decoder(store, facts, &c.r.decoders.0)?;
+    let reads = readers.reads(store, facts)?;
+    let input = PacketLaneInput {
+        axis,
+        clock,
+        across_px,
+        flags: c.flags,
+        scale: CountScale::default(),
+        rows,
+        width: c.width,
+        selected: c.r.selected.filter(|(t, _)| *t == facts.id).map(|(_, o)| o),
+    };
+    let cache = match bins.entry(facts.id) {
+        btree_map::Entry::Occupied(o) => o.into_mut(),
+        btree_map::Entry::Vacant(v) => v.insert(BinCache::default()),
+    };
+    cache.set_budget(Some(*budget));
+    let laid = eventfull_view::packets::layout_into(reads, &input, &decoder, Some(&mut *cache), lane);
+    *budget = budget.saturating_sub(cache.spent());
+    laid?;
+    if decoder.kind() == DecoderKind::Registered {
+        // a row's id colour from its payload where its flags give none (TL-40)
+        let lane_decoder = LaneDecoder::new(&decoder, reads);
+        for r in lane.rows.iter_mut().filter(|r| r.category.is_none()) {
+            r.category = lane_decoder.category(r.ordinal).ok().flatten();
+        }
+    }
+    Ok(())
+}
+
+/// Lays out the glyph lane of the events track `facts`, `across_px` thick, into `body`.
+fn lay_out_events(
+    store: &Store,
+    readers: &mut Readers,
+    (c, axis, clock): (&Common<'_>, &TimeAxis, &Clock),
+    (facts, across_px): (&TrackFacts, f64),
+    (body, bins, budget): (&mut LaneBody, &mut BTreeMap<TrackId, BinCache>, &mut u64),
+) -> Result<(), LaneError> {
+    if !matches!(body, LaneBody::Events(_)) {
+        *body = LaneBody::Events(Box::default());
+    }
+    let LaneBody::Events(lane) = body else {
+        unreachable!("set to an event lane above")
+    };
+    let decoder = readers.decoder(store, facts, &c.r.decoders.0)?;
+    let reads = readers.reads(store, facts)?;
+    let lane_decoder = LaneDecoder::new(&decoder, reads);
+    let look = |o: u64, f: u32, out: &mut eventfull_view::Texts| lane_decoder.look(o, f, out);
+    let input = EventLaneInput {
+        axis,
+        clock,
+        orientation: c.r.orientation,
+        across_px,
+        flags: c.flags,
+        glyph: GroupGlyph::default(),
+        scale: CountScale::default(),
+        labels: c.r.labels,
+        width: c.width,
+        line_px: c.r.font.1,
+        look: &look,
+        explain: false,
+    };
+    let cache = match bins.entry(facts.id) {
+        btree_map::Entry::Occupied(o) => o.into_mut(),
+        btree_map::Entry::Vacant(v) => v.insert(BinCache::default()),
+    };
+    cache.set_budget(Some(*budget));
+    let laid = eventfull_view::events::layout_into(reads, &input, Some(&mut *cache), lane);
+    *budget = budget.saturating_sub(cache.spent());
+    laid?;
+    if decoder.kind() == DecoderKind::Registered {
+        // a lone item's category from its payload where its flags give none (TL-40)
+        for m in lane.marks.iter_mut().filter(|m| m.count == 1 && m.category.is_none()) {
+            m.category = lane_decoder.category(m.ordinals.start).ok().flatten();
+        }
+    }
+    Ok(())
 }
 
 /// A lane group on a clock without a map to the view's, as the worker keeps it (TL-23).
