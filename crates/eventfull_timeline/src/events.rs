@@ -32,20 +32,31 @@ pub fn label_width<'a>(painter: &'a Painter, theme: &'a Theme) -> impl Fn(&str) 
     move |text: &str| f64::from(painter.layout_no_wrap(text.to_owned(), theme.label_font(), Color32::PLACEHOLDER).size().x)
 }
 
-/// Paints `lane`'s texts over `body`, whose length along the axis and thickness across are the layout's: its labels
-/// and the count of its dropped stretch, over the glyphs the surface provider drew.
-pub fn paint_texts(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, lane: &EventLane) -> Vec<Cut> {
+/// Paints `lane`'s texts over `body`: its labels and the count of its dropped stretch.
+///
+/// The body's length along the axis and thickness across are the layout's; the texts go over the glyphs the surface
+/// provider drew. With a `focus`, the labels of the marks outside it are dimmed ([crate::surface::dimmed]).
+pub fn paint_texts(
+    painter: &Painter,
+    (body, o): (Rect, Orientation),
+    theme: &Theme,
+    lane: &EventLane,
+    focus: Option<(u64, u64)>,
+) -> Vec<Cut> {
     let painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
     let f = Frame { rect: body, o, k: 1.0 };
     if let Some(d) = &lane.dropped {
         dropped_text(&painter, &f, theme, d, (0.0, f.thick()));
     }
-    labels(&painter, &f, theme, lane)
+    labels(&painter, &f, theme, lane, focus)
 }
 
 /// Paints the labels of `lane`; the cuts where the lane's edge cuts one.
-fn labels(painter: &Painter, f: &Frame, theme: &Theme, lane: &EventLane) -> Vec<Cut> {
-    lane.labels.iter().filter_map(|l| label(painter, f, theme, l, lane.text(l))).collect()
+fn labels(painter: &Painter, f: &Frame, theme: &Theme, lane: &EventLane, focus: Option<(u64, u64)>) -> Vec<Cut> {
+    lane.labels
+        .iter()
+        .filter_map(|l| label(painter, f, theme, (l, crate::surface::dimmed(focus, &l.ordinals)), lane.text(l)))
+        .collect()
 }
 
 /// The number of items a run kept in memory dropped, named over their stretch `band` across where the text fits, on
@@ -84,19 +95,21 @@ pub fn over_at(m: &Mark) -> f64 {
 }
 
 /// Paints `l`; the cut where the lane's edge cuts it.
-fn label(painter: &Painter, f: &Frame, theme: &Theme, l: &Label, text: &str) -> Option<Cut> {
+fn label(painter: &Painter, f: &Frame, theme: &Theme, (l, dim): (&Label, bool), text: &str) -> Option<Cut> {
     let c = &theme.colors;
+    let fade = if dim { 1.0 - crate::surface::FOCUS_DIM_ALPHA } else { 1.0 };
     let colour = match (l.severity, l.kind, l.inside) {
         (Severity::Error, LabelKind::Item, true) => c.on_accent,
         (Severity::Error, ..) => c.error,
         (_, LabelKind::Count, _) | (_, LabelKind::Item, true) => c.ink,
         (_, LabelKind::Item, false) => c.ink2,
-    };
+    }
+    .gamma_multiply(fade);
     let r = f.rect(l.along0, l.along1, l.across0 as f32, l.across1 as f32);
     // a count over its bars, and an error's label over the glyphs it passes, read on a backing
     let over = (l.inside && l.kind == LabelKind::Count) || (l.severity == Severity::Error && !l.inside);
     if l.backed || over {
-        painter.rect_filled(r.expand(BACKING_PAD_PX), theme.sizes.corner_px, c.bg.gamma_multiply(BACKING_ALPHA));
+        painter.rect_filled(r.expand(BACKING_PAD_PX), theme.sizes.corner_px, c.bg.gamma_multiply(BACKING_ALPHA * fade));
     }
     // drawn from its anchor, cut by its box where the lane's edge cuts it
     let whole = f.rect(l.reach.0, l.reach.1, l.across0 as f32, l.across1 as f32);

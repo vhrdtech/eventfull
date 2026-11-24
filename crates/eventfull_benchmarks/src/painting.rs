@@ -83,11 +83,12 @@ impl Painting {
                 orientation: o,
                 body,
                 layer: Layer::default(),
+                focus: None,
             };
             std::hint::black_box(self.instances.borrow_mut().fill(theme, &surface, 1.0));
             match body {
                 Body::Events(lane) => {
-                    events::paint_texts(p, rect, o, theme, lane);
+                    events::paint_texts(p, (rect, o), theme, lane, None);
                 }
                 Body::Series(lane) => series::paint_over(p, rect, o, theme, lane),
             }

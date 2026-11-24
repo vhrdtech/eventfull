@@ -30,6 +30,9 @@ struct Recorder {
     last: Vec<TrackId>,
     bodies: Vec<(TrackId, Rect, Layer)>,
     last_bodies: Vec<(TrackId, Rect, Layer)>,
+    /// Each body's focus, this frame and the last finished.
+    focus: Vec<(TrackId, Option<(u64, u64)>)>,
+    last_focus: Vec<(TrackId, Option<(u64, u64)>)>,
     frames: usize,
 }
 
@@ -37,16 +40,19 @@ impl SurfaceProvider for Recorder {
     fn begin(&mut self) {
         self.frame.clear();
         self.bodies.clear();
+        self.focus.clear();
     }
     fn surface(&mut self, _theme: &Theme, s: &Surface<'_>) {
         assert!(s.clip.min.x >= s.rect.min.x - 0.5, "the clip lies inside the body");
         self.frame.push(s.track);
         self.bodies.push((s.track, s.rect, s.layer));
+        self.focus.push((s.track, s.focus));
     }
     fn finish(&mut self) -> Option<Shape> {
         self.frames += 1;
         self.last.clone_from(&self.frame);
         self.last_bodies.clone_from(&self.bodies);
+        self.last_focus.clone_from(&self.focus);
         None
     }
 }
@@ -256,6 +262,31 @@ fn hovering_a_mark_reads_its_items() {
     let n = usize::try_from((got.end - got.start).min(16)).expect("small");
     assert_eq!(items.len(), n, "the first 16 items at most");
     assert_eq!(items.first().map(|i| i.ordinal), Some(got.start));
+}
+
+/// The hovered mark is the focus of its lane's body, so the provider dims the rest of that lane; no other lane has one,
+/// and moving off the lanes drops it.
+#[test]
+fn the_hovered_mark_is_its_lane_s_focus() {
+    let mut h = harness(5);
+    settle(&mut h, 8);
+    let frames = h.state().sample.tracks[0];
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let rect = t.lane_rect(frames).expect("frames on screen");
+    let Some(Body::Events(lane)) = t.body(frames) else {
+        panic!("frames laid out")
+    };
+    let m = lane.marks.iter().find(|m| m.along1 - m.along0 >= 2.0).expect("a mark two points long");
+    let (along, ordinals) = (f64::midpoint(m.along0, m.along1), m.ordinals.clone());
+    h.hover_at(egui::pos2(rect.min.x + along as f32, rect.center().y));
+    h.step();
+    let focus = &h.state().recorder.last_focus;
+    assert!(focus.contains(&(frames, Some((ordinals.start, ordinals.end)))), "{focus:?}");
+    assert!(focus.iter().all(|(t, f)| *t == frames || f.is_none()), "only the hovered lane: {focus:?}");
+    h.hover_at(egui::pos2(rect.min.x + 4.0, 4.0));
+    h.step();
+    let focus = &h.state().recorder.last_focus;
+    assert!(focus.iter().all(|(_, f)| f.is_none()), "off the lanes: {focus:?}");
 }
 
 /// Presses `button` at `at`, moves by `by`, releases it, a frame for each.

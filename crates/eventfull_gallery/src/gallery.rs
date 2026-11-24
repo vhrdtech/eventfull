@@ -217,6 +217,7 @@ impl Globals {
             orientation: o,
             body,
             layer: Layer::default(),
+            focus: None,
         };
         let mut none = NoBodies;
         match &self.lanes {

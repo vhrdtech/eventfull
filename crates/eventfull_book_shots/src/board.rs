@@ -183,6 +183,7 @@ fn surface(body: Rect, lane: Body<'_>) -> Surface<'_> {
         orientation: ORIENTATION,
         body: lane,
         layer: Layer::default(),
+        focus: None,
     }
 }
 

@@ -959,8 +959,10 @@ the storage.
   tooltip lines; each track's decoder is chosen once per epoch. Event lanes read from a `BinCache` per track kept on
   the worker across epochs (TL-91). The worker measures labels from its own glyph widths, never waiting on egui's
   context lock (`widget/glyphs.rs`). Input: primary drag pans, right-drag zooms, double-click fits the run. Tests:
-  `tests/ui/widget.rs`. The GPU provider is TL-95. Open: the hovered item dimmed, lane groups on their own
-  clocks (TL-23), series of runs being written, the first frame's bin build under a budget (TL-94).
+  `tests/ui/widget.rs`. The GPU provider is TL-95. The hovered mark is its lane's focus (`Surface::focus`): the
+  provider veils the lane outside it in the background colour, and its other labels fade (`surface::dimmed`). Open:
+  lane groups on their own clocks (TL-23), series of runs being written, the first frame's bin build under a budget
+  (TL-94).
 - ✅ **TL-95 gpu-lane-bodies**: lane bodies are drawn on the GPU only, through wgpu (P2555#23nov-2029): `eventfull_gpu::GpuLanes`, the
   `SurfaceProvider` on vhrd_egui's `ve_gpu::Batch`. An event lane's glyphs are rects, segments, diamonds, hatches and a gradient for a dropped
   stretch's open end (`eventfull_gpu/src/events.rs`); a series lane's envelopes are range columns mapped to points on the CPU, so a log axis
@@ -1040,7 +1042,7 @@ the note says so.
   (N#64 "Buttons to go backwards/forwards").
 - 📋 **TL-28 highlight-and-dim**: dim parts of a track or whole tracks, highlight single events, groups and time
   ranges, driven by search results or by a decoder's results in another track; blink on a search result (N#36
-  "Highlight"; IOWeaver ANA-6, N#124). Hover dimming comes with widget-on-store.
+  "Highlight"; IOWeaver ANA-6, N#124). Hover dimming is done (TL-92, `Surface::focus`).
 - 📋 **TL-29 rollback-slider**: a handle that sets a virtual end of the capture and hides everything after it,
   with pause and resume, and a switch back to real time; needs the data processing behind it (N#36 "Rollback";
   IOWeaver TL-10, N#133, for CAN).

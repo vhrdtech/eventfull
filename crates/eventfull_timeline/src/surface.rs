@@ -57,6 +57,17 @@ pub struct Surface<'a> {
     pub body: Body<'a>,
     /// How it draws among an overlay lane's layers.
     pub layer: Layer,
+    /// The items under the pointer, by ordinal from and to (exclusive): an event lane draws every other mark and label
+    /// dimmed. None draws them all alike.
+    pub focus: Option<(u64, u64)>,
+}
+
+/// Opacity of the veil over an event lane outside its focused mark, and of the labels of its other marks.
+pub const FOCUS_DIM_ALPHA: f32 = 0.6;
+
+/// Whether `ordinals` lie outside `focus`: their mark is drawn dimmed. Nothing is dimmed without a focus.
+pub fn dimmed(focus: Option<(u64, u64)>, ordinals: &core::ops::Range<u64>) -> bool {
+    focus.is_some_and(|(from, to)| ordinals.end <= from || ordinals.start >= to)
 }
 
 /// Draws lane bodies: the app's GPU renderer of them.
@@ -88,7 +99,7 @@ pub fn paint_texts(painter: &Painter, theme: &Theme, surface: &Surface<'_>) -> V
     let (rect, o) = (surface.rect, surface.orientation);
     match surface.body {
         Body::Events(_) if surface.layer.bands => Vec::new(),
-        Body::Events(lane) => events::paint_texts(painter, rect, o, theme, lane),
+        Body::Events(lane) => events::paint_texts(painter, (rect, o), theme, lane, surface.focus),
         Body::Series(lane) => {
             series::paint_layer_over(painter, (rect, o), theme, lane, surface.layer);
             Vec::new()

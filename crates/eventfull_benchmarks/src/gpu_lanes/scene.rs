@@ -221,6 +221,7 @@ fn painted(theme: &Theme, lane: &EventLane) -> usize {
         orientation: Orientation::Horizontal,
         body: Body::Events(lane),
         layer: Layer::default(),
+        focus: None,
     };
     eventfull_gpu::instances(theme, &surface, 1.0)
 }

@@ -89,6 +89,7 @@ fn paint(p: &Painter, theme: &Theme, (body, o): (Rect, Orientation), lane: Body<
             orientation: o,
             body: lane,
             layer: Layer::default(),
+            focus: None,
         };
         let before = allocations();
         lanes.begin();
@@ -102,7 +103,7 @@ fn paint(p: &Painter, theme: &Theme, (body, o): (Rect, Orientation), lane: Body<
         p.add(shape);
     }
     match lane {
-        Body::Events(lane) => eventfull_timeline::events::paint_texts(p, body, o, theme, lane),
+        Body::Events(lane) => eventfull_timeline::events::paint_texts(p, (body, o), theme, lane, None),
         Body::Series(lane) => {
             eventfull_timeline::series::paint_over(p, body, o, theme, lane);
             Vec::new()

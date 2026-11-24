@@ -118,6 +118,7 @@ fn surface(body: Rect, laid: &Laid) -> Surface<'_> {
         orientation: Orientation::Horizontal,
         body: lane,
         layer: Layer::default(),
+        focus: None,
     }
 }
 
@@ -126,7 +127,7 @@ fn texts(p: &egui::Painter, body: Rect, theme: &Theme, laid: &Laid) {
         Laid::Series(lane) => series::paint_over(p, body, Orientation::Horizontal, theme, lane),
         // the bench draws no cuts
         Laid::Events(lane) => {
-            events::paint_texts(p, body, Orientation::Horizontal, theme, lane);
+            events::paint_texts(p, (body, Orientation::Horizontal), theme, lane, None);
         }
     }
 }

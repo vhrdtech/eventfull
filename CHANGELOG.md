@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Timeline` dims an event lane outside the hovered mark: a veil over its glyphs, its other labels faded (TL-92).
+- `Surface::focus`, `surface::dimmed` and `FOCUS_DIM_ALPHA`: the items a provider draws undimmed (TL-92).
 - `Timeline` draws overlay lanes: series on shared or second ranges, events as bands or rows (TL-97).
 - Overlay lane heads list layer chips with values at the cursor; a click picks the layer hovered (TL-97).
 - `surface::Layer` on `Surface` and `surface::paint_texts`: how a body draws among a lane's layers (TL-97).
@@ -68,6 +70,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Breaking: `Surface` gains `focus`; `events::paint_texts` takes `(rect, orientation)` and the focus (TL-92).
 - **Breaking:** `TrackInfo` and `Entry::Track` have new fields: build a `TrackInfo` with `new` or `from` (TRK-17).
 - **Breaking:** `TrackFacts`, `TrackInfo`, `Entry::Track` and `Layout` have new fields (TRK-18).
 - A track drawn as a layer has no lane of its own; the widget does not paint layers yet (TRK-18).

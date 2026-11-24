@@ -328,6 +328,7 @@ impl Timeline {
             chips: &mut self.chips,
             readout: &mut self.readout,
             cursor,
+            focus: self.request.hover.as_ref().map(|h| (h.track, h.ordinals.start, h.ordinals.end)),
         };
         let w = window::show(ui, rect.min, theme, view, &input, &mut content, &mut self.scroll)?;
         content.finish(ui.painter());
@@ -543,6 +544,8 @@ struct Content<'a, 'p> {
     readout: &'a mut String,
     /// The cursor along the axis, when it lies on it.
     cursor: Option<f64>,
+    /// The mark under the pointer: its track and its ordinals, from and to; the rest of its lane is drawn dimmed.
+    focus: Option<(TrackId, u64, u64)>,
 }
 
 impl Content<'_, '_> {
@@ -677,7 +680,16 @@ impl Content<'_, '_> {
             Some(LaneBody::Empty) | None => return,
         };
         let clip = rect.intersect(painter.clip_rect());
-        let surface = Surface { track, rect, clip, orientation: o, body, layer: part.layer };
+        let focus = self.focus.filter(|(t, ..)| *t == track).map(|(_, from, to)| (from, to));
+        let surface = Surface {
+            track,
+            rect,
+            clip,
+            orientation: o,
+            body,
+            layer: part.layer,
+            focus,
+        };
         if let Some(p) = self.provider.as_deref_mut() {
             p.surface(self.theme, &surface);
         }

@@ -89,7 +89,7 @@ fn draw(batch: &mut Batch, theme: &Theme, surface: &Surface<'_>, ppp: f32) {
     batch.set_clip(surface.clip);
     match surface.body {
         Body::Events(lane) if surface.layer.bands => events::bands(batch, &f, theme, lane, surface.layer.colour_from),
-        Body::Events(lane) => events::draw(batch, &f, theme, lane, ppp),
+        Body::Events(lane) => events::draw(batch, &f, theme, (lane, surface.focus), ppp),
         Body::Series(lane) => series::draw(batch, (&f, surface.clip), theme, (lane, surface.layer), ppp),
     }
 }
@@ -182,6 +182,7 @@ mod tests {
             orientation: Orientation::Horizontal,
             body,
             layer,
+            focus: None,
         }
     }
 
@@ -193,6 +194,25 @@ mod tests {
         lane.errors_from = lane.marks.len();
         let bands = Layer { index: 1, count: 2, colour_from: 1, lines_from: 1, bands: true };
         assert_eq!(instances(&Theme::LIGHT, &surface(Body::Events(&lane), bands), 1.0), 3);
+    }
+
+    /// A focus veils the lane outside its mark: a rect each side of it, none for a focus on no mark of the lane.
+    #[test]
+    fn a_focus_veils_the_lane_outside_its_mark() {
+        let mut lane = EventLane::default();
+        lane.marks.extend([mark(10.0, 40.0), mark(100.0, 120.0), mark(200.0, 260.0)]);
+        for (k, m) in lane.marks.iter_mut().enumerate() {
+            let k = k as u64;
+            m.ordinals = k..k + 1;
+        }
+        lane.errors_from = lane.marks.len();
+        let plain = instances(&Theme::LIGHT, &surface(Body::Events(&lane), Layer::default()), 1.0);
+        let focused = |focus| {
+            let s = Surface { focus, ..surface(Body::Events(&lane), Layer::default()) };
+            instances(&Theme::LIGHT, &s, 1.0)
+        };
+        assert_eq!(focused(Some((1, 2))), plain + 2, "a veil each side");
+        assert_eq!(focused(Some((7, 9))), plain, "nothing in focus, no veil");
     }
 
     /// Only the host of an overlay lane draws its zero line: a layer on the same range would draw it again.

@@ -5,6 +5,7 @@
 use egui::{Color32, Rect, Stroke};
 use eventfull_timeline::events::{dropped_solid_end, over_at};
 use eventfull_timeline::frame::Frame;
+use eventfull_timeline::surface::{FOCUS_DIM_ALPHA, dimmed};
 use eventfull_timeline::theme::{CATEGORIES, Colors, Theme};
 use eventfull_view::events::{BIN_PX, Checked, EventLane, Glyph, GroupMark, GroupShape, Mark, Severity};
 use eventfull_view::{DroppedMark, Orientation};
@@ -47,8 +48,9 @@ fn colours(c: &Colors, m: &Mark) -> (Color32, Color32) {
 }
 
 /// Draws `lane`'s glyphs over `f`'s body: the dropped stretch, the normal marks, the hatch past the read bound, then
-/// the errors over it, as past the read bound only errors are known.
-pub(crate) fn draw(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, ppp: f32) {
+/// the errors over it, as past the read bound only errors are known. With a `focus`, a veil of the background dims the
+/// lane outside the focused mark.
+pub(crate) fn draw(b: &mut Batch, f: &Frame, theme: &Theme, (lane, focus): (&EventLane, Option<(u64, u64)>), ppp: f32) {
     let band = (lane.band.0 as f32, lane.band.1 as f32);
     let (normal, errors) = lane.marks.split_at(lane.errors_from.min(lane.marks.len()));
     if let Some(d) = &lane.dropped {
@@ -65,7 +67,32 @@ pub(crate) fn draw(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, pp
     for m in errors {
         mark(b, (f, ppp), theme, (lane, m), band);
     }
+    if focus.is_some() {
+        veil(b, f, theme, lane, focus);
+    }
 }
+
+/// The veil over `lane` outside the marks in `focus`, across the whole lane: the stretches before the first such mark
+/// and after the last. No mark in focus, no veil: the item under the pointer is not in this lane's list.
+fn veil(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, focus: Option<(u64, u64)>) {
+    let focused = lane.marks.iter().filter(|m| !dimmed(focus, &m.ordinals));
+    let Some((from, to)) = focused.fold(None, |s: Option<(f64, f64)>, m| {
+        Some(s.map_or((m.along0, m.along1), |(a, z)| (a.min(m.along0), z.max(m.along1))))
+    }) else {
+        return;
+    };
+    let colour = theme.colors.bg.gamma_multiply(FOCUS_DIM_ALPHA);
+    let (from, to) = (from - FOCUS_PAD_PX, to + FOCUS_PAD_PX);
+    if from > 0.0 {
+        fill(b, f.rect(0.0, from, 0.0, f.thick()), 0.0, colour);
+    }
+    if to < f.len() {
+        fill(b, f.rect(to, f.len(), 0.0, f.thick()), 0.0, colour);
+    }
+}
+
+/// Room left unveiled on each side of the focused mark, in points: an instant's diamond reaches past its time.
+const FOCUS_PAD_PX: f64 = 6.0;
 
 /// Opacity of an event layer's bands over a series, and of its errors' bands.
 const LAYER_BAND_ALPHA: f32 = 0.22;
