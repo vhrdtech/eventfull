@@ -892,6 +892,7 @@ dependencies = [
  "eventfull_view",
  "exact_units",
  "pollster",
+ "rustix 1.1.6",
  "shrink_wrap",
  "tempfile",
  "ve_alloc_count",

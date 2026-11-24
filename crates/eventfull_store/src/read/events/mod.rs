@@ -619,6 +619,12 @@ impl<'a> EventReads<'a> {
         self.next_held(0)
     }
 
+    /// The ordinal of the first open item, [Self::end_ordinal] when none is open: a later read may renumber the items
+    /// from it on, as late items are sorted in, while the sealed items before it never change.
+    pub fn open_first(&self) -> u64 {
+        self.open_first
+    }
+
     /// The first start and the last start of the items held; None when none is, also for a track whose items a run
     /// kept in memory all dropped ([ChainReader::dropped](crate::ChainReader::dropped)).
     pub fn extent(&self) -> Option<(i64, i64)> {

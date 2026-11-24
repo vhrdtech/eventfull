@@ -22,6 +22,7 @@ cargo run --release -p eventfull_benchmarks -- summary-kernel
 cargo run --release -p eventfull_benchmarks -- selfperf /tmp
 cargo run --release -p eventfull_benchmarks -- ruler
 TMPDIR=SCRATCH cargo run --release -p eventfull_benchmarks -- event-lane [EVENTS]
+TMPDIR=SCRATCH cargo run --release -p eventfull_benchmarks -- view-bins [EVENTS [LANES]]
 cargo run --release -p eventfull_benchmarks -- series-lane ~/data/eventfull-bench [HOURS]
 cargo run --release -p eventfull_benchmarks -- series-sweep ~/data/eventfull-bench [HOURS]
 cargo run --release -p eventfull_benchmarks -- gpu-lanes [FRAMES] [--save DIR]
@@ -109,6 +110,34 @@ and of the lane (horizontal histogram):
 The lane adds about 0.1 to 0.3 ms to the store's read. Warm, every window is under the budget.
 
 Cold, between a leaf block a point and single items, the store parses every chunk of the window (TL-65).
+
+## View bins
+
+`view-bins [EVENTS [LANES]]` times a frame of event lanes read from the view cache of bins (TL-91): 100 lanes of 2000
+points over one busy CAN bus of 10 M events by default, each lane with its own `BinCache`, labels on, laid out one
+after another on one thread as the widget's worker does. The target is a 60 Hz frame, 16.7 ms, for every lane at full
+zoom-out once the bins are built.
+
+Cases: the first frame (every tile built), warm frames over kept bins (wall time, then the thread's CPU time, median
+and fastest, and allocations), the same frames from the store's segments, two pans, a zoom in by 4 and out by 2. Each
+names the tiles built (joined from a finer level, walked, searched) and reused.
+
+The lanes share one track, so the store's parsed chunks are shared while each lane builds its own bins. The run is
+written in a temporary folder: give `TMPDIR` a folder on disk.
+
+Measured on build-1 at load 18, 24 Nov 2026, 10 M events, 100 lanes:
+
+| Case | Frame, ms | Tiles built | Tiles reused |
+|---|---|---|---|
+| First frame | 19 178 | 3000 | 0 |
+| Warm, from bins | 11.2 median, 13.6 slowest; CPU 11.1 | 0 | all |
+| Warm, from the store's segments | 43.4 median, 50.4 slowest | | |
+| Pan by a tenth of the window | 15.0 | 0 | 2700 |
+| Zoom in by 4 | 1827 | 3200 | 0 |
+| Zoom out by 2 from it | 1614 | 1000 | 2200 |
+
+A warm frame allocates nothing. A lane lays out about 1500 segments from bins against 4900 bins kept at its level.
+The first frame walks every item of the track once per lane (TL-94).
 
 ## Ruler
 

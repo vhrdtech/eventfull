@@ -41,7 +41,7 @@ fn with_core_bundle() -> Decoders {
 
 #[test]
 fn text_payload_is_labelled_by_its_first_line() {
-    let d = Decoders::default().for_track(None);
+    let d = Decoders::default().for_track(&ItemsOwned::RawBytes);
     assert_eq!(d.kind(), DecoderKind::Bytes);
     assert_eq!(labels(&d, b"\nmotor started at 12 rpm\nsecond line"), ["motor started at 12 rpm", "motor starte.."]);
     assert_eq!(labels(&d, b"short"), ["short"]);
@@ -53,7 +53,7 @@ fn text_payload_is_labelled_by_its_first_line() {
 
 #[test]
 fn binary_payload_is_labelled_in_hex() {
-    let d = Decoders::default().for_track(None);
+    let d = Decoders::default().for_track(&ItemsOwned::RawBytes);
     assert_eq!(labels(&d, &[0xFF, 0x01]), ["FF 01", "2 B"]);
     assert_eq!(labels(&d, &[0, 1, 2, 3, 4, 5]), ["00 01 02 03 04 05", "00 01 02 03 ..", "6 B"]);
     let many: Vec<u8> = (0..20).collect();
@@ -77,14 +77,14 @@ fn binary_payload_is_labelled_in_hex() {
 
 #[test]
 fn empty_payload_has_no_label() {
-    let d = Decoders::default().for_track(None);
+    let d = Decoders::default().for_track(&ItemsOwned::RawBytes);
     assert_eq!(labels(&d, &[]), Vec::<String>::new());
     assert_eq!(tooltip(&d, &[]), pairs(&[("bytes", "0")]));
 }
 
 #[test]
 fn typed_struct_is_shown_by_field_name() {
-    let d = with_core_bundle().for_track(Some(&core_type("LiveLogMark")));
+    let d = with_core_bundle().for_track(&ItemsOwned::ShrinkWrap(core_type("LiveLogMark")));
     assert_eq!(d.kind(), DecoderKind::Fields);
     let v = eventfull_core::LiveLogMark { track: 3, on: true, first_ordinal: 1200 };
     let bytes = v.to_ww_bytes_owned().expect("encodes");
@@ -104,7 +104,7 @@ fn typed_struct_is_shown_by_field_name() {
 
 #[test]
 fn typed_enum_is_shown_by_variant_and_nested_fields() {
-    let d = with_core_bundle().for_track(Some(&core_type("StoreNote")));
+    let d = with_core_bundle().for_track(&ItemsOwned::ShrinkWrap(core_type("StoreNote")));
     let v = eventfull_core::StoreNote::OriginMap { map: eventfull_core::TrackId(5), of: eventfull_core::TrackId(9) };
     let bytes = v.to_ww_bytes_owned().expect("encodes");
     let got = labels(&d, &bytes);
@@ -118,15 +118,15 @@ fn typed_enum_is_shown_by_variant_and_nested_fields() {
 
 #[test]
 fn typed_payload_that_does_not_decode_falls_back_to_hex() {
-    let d = with_core_bundle().for_track(Some(&core_type("LiveLogMark")));
+    let d = with_core_bundle().for_track(&ItemsOwned::ShrinkWrap(core_type("LiveLogMark")));
     assert_eq!(labels(&d, &[0xFF]), ["FF", "1 B"]);
 }
 
 #[test]
 fn type_without_its_bundle_falls_back_to_bytes() {
-    let d = Decoders::default().for_track(Some(&core_type("LiveLogMark")));
+    let d = Decoders::default().for_track(&ItemsOwned::ShrinkWrap(core_type("LiveLogMark")));
     assert_eq!(d.kind(), DecoderKind::Bytes);
-    let unknown = with_core_bundle().for_track(Some(&core_type("NoSuchType")));
+    let unknown = with_core_bundle().for_track(&ItemsOwned::ShrinkWrap(core_type("NoSuchType")));
     assert_eq!(unknown.kind(), DecoderKind::Bytes);
 }
 
@@ -147,7 +147,7 @@ fn registered_decoder_wins_over_the_fallbacks() {
     let mut decoders = with_core_bundle();
     let t = core_type("LiveLogMark");
     decoders.register(ItemType::from(&t), Arc::new(Fixed));
-    let d = decoders.for_track(Some(&t));
+    let d = decoders.for_track(&ItemsOwned::ShrinkWrap(t.clone()));
     assert_eq!(d.kind(), DecoderKind::Registered);
     let mut texts = Texts::default();
     d.labels(&[2], 7, &mut texts);

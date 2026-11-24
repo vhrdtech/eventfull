@@ -298,6 +298,36 @@ impl TimeAxis {
         Ok(axis)
     }
 
+    /// Makes this the axis [Self::new] gives, keeping its room: with no idle stretch to fold it allocates nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [Self::new]; this axis is left as it was.
+    pub fn renew(&mut self, clock: &Clock, window: Window, vp: Viewport, idle: &Spans, mode: IdleMode) -> Result<(), WindowError> {
+        if !idle.is_empty() && mode == IdleMode::Folded {
+            *self = Self::new(clock, window, vp, idle, mode)?;
+            return Ok(());
+        }
+        let anchor = window.anchor();
+        let grid = Grid::of(clock).ok_or(WindowError::Overflow)?;
+        let len = vp.len_px();
+        self.anchor = anchor;
+        self.grid = grid;
+        self.anchor_at = grid.tick(anchor.tick);
+        self.len_px = len;
+        self.s_per_px = window.span_s() / len;
+        self.mode = mode;
+        self.pieces.clear();
+        self.pieces.push(Piece {
+            t0_s: window.start_s(),
+            t1_s: window.end_s(),
+            along0: 0.0,
+            along1: len,
+        });
+        self.folds.clear();
+        Ok(())
+    }
+
     /// The anchor time counts from.
     pub fn anchor(&self) -> AxisAnchor {
         self.anchor

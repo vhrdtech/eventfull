@@ -89,16 +89,7 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, drawn
     for t in &drawn.traces {
         trace(&lane(t.lane), &f, theme, (t, drawn.points_of(t)), drawn.dots);
     }
-    for (i, m) in drawn.marks.iter().enumerate() {
-        // its text reaches to the next mark on the same edge, or the lane's end
-        let next = drawn
-            .marks
-            .iter()
-            .skip(i + 1)
-            .find(|n| n.lane == m.lane && n.across == m.across)
-            .map_or(f.len(), |n| n.along0);
-        edge_mark(&painter, &f, theme, drawn, m, next);
-    }
+    edge_marks(&painter, &f, theme, drawn);
     let thick = f.thick();
     for c in &drawn.cuts {
         cut(&painter, &f, theme, (c.along0, c.along1), thick);
@@ -109,6 +100,31 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, drawn
     }
     if let Some(at) = drawn.truncated_at {
         painter.rect_filled(f.rect(at, f.len(), 0.0, thick), CornerRadius::ZERO, theme.colors.stripe);
+    }
+}
+
+/// Paints only the texts over `drawn`: the edge marks, the lane names, the range marks and the cursor's value, over a
+/// lane whose envelopes and traces another pass drew.
+pub fn paint_over(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, drawn: &SeriesLane) {
+    let painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
+    let f = Frame { rect: body, o, k: 1.0 };
+    edge_marks(&painter, &f, theme, drawn);
+    paint_texts(&painter, &f, theme, drawn);
+    if let Some(c) = &drawn.cursor {
+        cursor_value(&painter, &f, theme, drawn, c);
+    }
+}
+
+/// The marks on the lanes' edges, each text reaching to the next mark on the same edge or the lane's end.
+fn edge_marks(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane) {
+    for (i, m) in drawn.marks.iter().enumerate() {
+        let next = drawn
+            .marks
+            .iter()
+            .skip(i + 1)
+            .find(|n| n.lane == m.lane && n.across == m.across)
+            .map_or(f.len(), |n| n.along0);
+        edge_mark(painter, f, theme, drawn, m, next);
     }
 }
 

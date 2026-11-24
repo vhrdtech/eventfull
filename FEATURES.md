@@ -949,6 +949,18 @@ the storage.
   a new suite in widget-on-store (P2555#14nov-2105d).
 - ✅ **TL-13 random-lane-order**: fixed in the legacy widget, which drew host-ordered lanes; it is removed. Lanes from
   track identities in a stable order come with widget-on-store (P2555#14nov-2105d).
+- 🚧 **TL-92 widget-on-store**: the timeline over a store (P2555#14nov-2105d): `eventfull_timeline::widget::Timeline`
+  keeps the track catalogue (CORE-111) and lays out the visible lanes on a worker thread, two draw lists taking turns,
+  while a frame draws the last one finished (`widget/worker.rs`). Lanes are rebuilt only when the catalogue's version
+  or the layout moves; the scroll keeps the first lane in view by its track. Lane bodies go through the surface seam
+  (`surface.rs`, `SurfaceProvider`); texts over them stay on egui's painter. A warm pan allocates nothing on the
+  worker. Hovering a mark lists its first 16 items (start, end, flags) in a tooltip, read on the worker. Items are
+  decoded by `Timeline::set_decoders` (TL-90): labels through the lane's `look`, a lone item's colour category, and
+  tooltip lines; each track's decoder is chosen once per epoch. Event lanes read from a `BinCache` per track kept on
+  the worker across epochs (TL-91). The worker measures labels from its own glyph widths, never waiting on egui's
+  context lock (`widget/glyphs.rs`). Input: primary drag pans, right-drag zooms, double-click fits the run. Tests:
+  `tests/ui/widget.rs`. Open: the GPU provider (P2555#23nov-2029), the hovered item dimmed, lane groups on their own
+  clocks (TL-23), series of runs being written, the first frame's bin build under a budget (TL-94).
 - ✅ **TL-63 ui-gallery**: a native window to look at the new UI elements live instead of at snapshots:
   `eventfull_gallery` (binary `eventfull-gallery`, `just gallery`). A left list of pages, each registered by
   itself with `inventory` (`PageEntry`); a top bar of switches every page honours: light or dark, horizontal or
@@ -1029,8 +1041,8 @@ the note says so.
   LOG-8 plain-text track, RF N#120).
 - 🚧 **TL-40 colour-by-event-type**: ask a track for the colour or the type of an event, so a track can be
   coloured by event kind and not only by flags (N#36 "Color coding"). Errors and warnings already propagate up
-  through the flags of a group (CORE-4). `Decoder::category` gives an item's category from its payload (TL-90); lanes
-  do not draw it yet.
+  through the flags of a group (CORE-4). `Decoder::category` gives an item's category from its payload (TL-90); the
+  store widget sets it on lone items' marks (TL-92).
 - 💡 **TL-41 hdr-charts**: HDR output for charts and FFTs (N#143).
 - 💡 **TL-37 phosphor-glow**: float tracks drawn like an oscilloscope's phosphor (IOWeaver TL-16, N#163; EF
   sub-tracker).
@@ -1370,6 +1382,33 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
 - 📋 **TL-93 bundles-from-the-run**: `Described` drops the bytes of a run's `Describe::Bundle` records and keeps only
   their hashes. Keep the bytes and give them by hash from `ChainReader`, so `Decoders` reads the types of any run, not
   only those whose bundle the host has (TL-90).
+- ✅ **TL-91 view-bin-cache**: the view cache of bins of an events track, part 2 of the rendering design (tpm
+  P2555 `time-storage.md`, E7 widget-on-store). `eventfull_view::events::BinCache` (`events/bins.rs`).
+  - Bins of count, flags OR, first and last start, latest end and ordinals, on a global grid of the view's clock:
+    level `shift` has bins of `2^shift` ticks, levels a factor of two apart, a frame at the level of 2 to 4 bins a
+    point (`level_shift`). Kept sparse in tiles of 256 bins, built only for what a frame asks.
+  - A tile is built from the nearest finer level kept (joined, the parts it lacks from the store), else from the
+    store: items walked under 8192 a bin (`with_walk_below`), else a lower bound and `EventReads::node` per bin
+    holding items, which still decodes the bin's two end leaf blocks. Every bin is exact whatever built it.
+  - Tiles unused past the timeout go at `set_now` (time from the host); at most `TILES_MAX` kept, the request being
+    served never cut. New items drop the tiles reaching past the last sealed item's start (`EventReads::open_first`),
+    dropped first items the tiles holding them; another track or clock, or `clear`, empties the cache.
+  - `events::layout_into(reads, input, Some(&mut cache), lane)` reads a window of at least 4 items a point from
+    the bins, within 512 points past each edge; sparser windows, and any store error, read the store's segments as
+    before. A frame keeps the level of 2 to 4 bins a point and reads the level of 1 to 2, joined from it and kept
+    too; neighbouring bins without errors in one histogram bar and one cell are joined, as the merge would join
+    them. A warm frame over kept bins allocates nothing.
+  - Tested: `eventfull_view` `tests/it/bins.rs` against a naive model of counts, flags and extents per bin, for every
+    source; pan reuse, timeout, growth of a live run, a lane from bins against one from the store.
+  - Bench `eventfull_benchmarks view-bins` (build-1 at load 18, 24 Nov 2026): 100 lanes of 2000 points over a 10 M
+    event track at full zoom-out, labels on, one thread: a warm frame 11.2 ms median (11.1 ms thread CPU), within
+    16.7 ms, allocating nothing; from the store's segments 43 ms. A pan by a tenth of the window builds no tile, 15 ms.
+    Labels were half of it until each text was measured once (`labels.rs`).
+  - The first frame builds every tile from the items: 19 s for the 100 lanes, the chunks parsed and walked (TL-94).
+- 📋 **TL-94 bins-first-build**: a lane's first frame over a 10 M event track builds its bins from every item, about
+  190 ms a lane on `view-bins`, where the store's overview reads tree nodes only. Build tiles under a per-frame
+  budget on the widget's worker and draw the store's segments where bins are not built yet, or build coarse levels
+  from the stored tree with the cut leaf blocks' group sums.
 - ✅ **TL-69 self-perf-tracks**: eventfull's own performance recorded as ordinary tracks and shown under the app's
   lanes on the same axis, so a hitch lines up with what the data did (`eventfull_selfperf`, tpm P2555#19nov-1515).
   - Producer: `SelfPerf::attach(&mut RunWriter, &Settings, host)` declares its clock and five tracks in a run the app

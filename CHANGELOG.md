@@ -14,10 +14,24 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Timeline`: each event lane reads from a `BinCache` kept on the worker across frames (TL-92).
+- The window: a double-click on the lanes fits the run, a right-drag along time zooms about where it started (TL-92).
+- `Timeline` hover: the hovered mark's items listed in a tooltip, 16 at most (TL-92).
+- `Timeline::set_decoders`: items decoded by type in the widget: labels, lone items' categories, tooltip lines (TL-92).
+- `eventfull_samples::store::error_type`: the item type of the sample errors track (TL-92).
+- `TimeAxis::renew`: an axis made again in place, allocating nothing without idle stretches to fold (TL-92).
+- `eventfull_timeline::widget::Timeline`: the timeline over a store, lanes from its catalogue, laid out on a worker thread (TL-92).
+- `TimelineOptions::worker_start`: a function run first on the timeline's worker thread, for profilers and allocation counts (TL-92).
+- `eventfull_timeline::surface`: lane bodies handed to the app's `SurfaceProvider`; texts drawn over them by egui (TL-92).
+- `events::paint_texts`, `series::paint_over` and `LaneContent::bodies`: a lane's texts apart from its body (TL-92).
+- `eventfull_gallery`: a Store page, the timeline widget over a sample store with a run that grows (TL-92).
+- `eventfull_samples::store::SampleStore`: a store with a closed run and runs being written, for widget tests (TL-92).
 - `eventfull_core::TrackHints` (place, shown, size class) and `HintedTrack`; `RunWriter::hint` writes them with the track; `TrackFacts::hints` (CORE-112).
 - `eventfull_store::Catalogue`: `TrackFacts` per shown track, with a version that moves only on structural changes (CORE-111).
 - `Store::described` and `LiveRun::described`: a run's definitions, from its writer, its follower or its files (CORE-111).
 - `eventfull_view::decode`: decoders by item type for labels, colour categories and tooltips; fallback by field name, text, hex (TL-90).
+- `EventReads::open_first`: the first ordinal a later read may renumber (TL-91).
+- `eventfull_view::events::BinCache`: the view cache of bins of an events track, kept across frames (TL-91).
 - `eventfull_store::ChainReader::visit_samples`: a series read into the caller's buffer, each chunk's part in turn (TL-87).
 - `ChunkCache::process` and `ChunkCache::set_budget`: the cache of readers outside a store, and its budget (TL-87).
 - `eventfull_view::{Texts, Text, TextList}`: a lane's texts in one buffer kept across frames (TL-87).
@@ -42,7 +56,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** on ww_tape 0.8.0 and current wire_weaver, shrink_wrap, ww_base: track defs use `ItemsOwned`, `GridDef`, `TrackNum`.
 - **Breaking:** `default_codec` takes an `ElementDesc`; a series' element is its `ItemsOwned::Numbers` item.
 - A piece file is `<seq>.wwt` from its first byte, kernel-locked: no `.partial` name, no `.lock` file.
+- The window pans only on a primary-button drag; the secondary button zooms (TL-92).
 - `eventfull_benchmarks` and `eventfull_selfperf`'s tests count allocations with `vhrd_egui`'s `ve_alloc_count`; `stats_alloc` left the workspace.
+- Event lane labels measure each text once, and error groups of one count and flags share their texts (TL-91).
+- Breaking: `events::layout_into` takes an `Option<&mut BinCache>` before the lane; pass `None` to read as before (TL-91).
 - Chain readers keep parsed chunks in a `ChunkCache` shared by a run's readers; a verify reads files again (TL-87).
 - **Breaking:** `SeriesLane` lists columns, points and ticks flat, named by ranges; texts live in `SeriesLane::texts` (TL-87).
 - A series lane folds the store's columns per point: one column a point, the band without gaps at 2x (TL-87).

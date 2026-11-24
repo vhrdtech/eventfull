@@ -61,7 +61,7 @@ impl SeriesRun {
     }
 }
 
-fn def(
+pub(crate) fn def(
     label: &str,
     clock: u32,
     (channels, element): (usize, Element),

@@ -27,6 +27,7 @@
 //! The layout answers along the axis and across the lane, as the ruler does: a painter maps both by
 //! [Orientation]. Glyphs turn with the axis, text never does.
 
+mod bins;
 mod cells;
 mod labels;
 mod merge;
@@ -43,6 +44,7 @@ use crate::dropped::DroppedMark;
 use crate::texts::{Text, Texts};
 
 pub use crate::digits::group_digits;
+pub use bins::{Bin, BinCache, BinStats, SHIFT_MAX, TILE_BINS, TILES_MAX, TIMEOUT_DEFAULT, WALK_BELOW_ITEMS_PER_BIN, level_shift};
 pub use labels::{count_texts, error_texts, group_texts};
 
 /// Neighbours merge when the gap between them is under this, in points.
@@ -75,6 +77,12 @@ pub const CELL_PX: f64 = 256.0;
 /// The most segments a lane reads in its two edge cells past its own [SEGMENTS_PER_PX_MAX]: a cell is [CELL_PX] wide
 /// or a leaf block of 2048 items, at each end.
 pub const EDGE_SEGMENTS_MAX: usize = 4096;
+/// A lane given a [BinCache] reads it where its window holds at least this many items a point; sparser, the store's
+/// segments, which keep long items alone.
+pub const BINS_FROM_ITEMS_PER_PX: f64 = 4.0;
+/// A lane reading a [BinCache] reads its cells' bins at most this many points past each edge: a leaf cell of a sparse
+/// stretch may span far more.
+pub const BINS_REACH_PX: f64 = 2.0 * CELL_PX;
 /// Labels are laid out for marks starting this far before the lane too, in points: a label reaching in from a glyph
 /// past the edge is drawn, cut by the edge as its glyph is.
 pub const LABEL_REACH_PX: f64 = 256.0;
@@ -648,22 +656,36 @@ pub fn level(count: u64, scale: CountScale) -> f64 {
 /// Lays out the lane of the events track `reads` over `input.axis`, what a run kept in memory dropped marked.
 pub fn layout(reads: &EventReads<'_>, input: &EventLaneInput<'_>) -> Result<EventLane, EventLaneError> {
     let mut lane = EventLane::default();
-    layout_into(reads, input, &mut lane)?;
+    layout_into(reads, input, None, &mut lane)?;
     Ok(lane)
 }
 
-/// Lays out the lane of the events track `reads` over `input.axis` into `lane`, as [layout] does, keeping its room: laid
-/// out again, a lane allocates nothing. On an error the lane is left empty.
-pub fn layout_into(reads: &EventReads<'_>, input: &EventLaneInput<'_>, lane: &mut EventLane) -> Result<(), EventLaneError> {
+/// Lays out the lane of the events track `reads` over `input.axis` into `lane`, as [layout] does, keeping its room.
+///
+/// Laid out again, a lane allocates nothing. Given the track's `bins`, a window of at least [BINS_FROM_ITEMS_PER_PX]
+/// items a point is read from them, built where they are not kept; a warm frame over kept bins allocates nothing
+/// either. Where the bins fail a store read the lane reads the store's segments, as without them. On an error the lane
+/// is left empty.
+pub fn layout_into(
+    reads: &EventReads<'_>,
+    input: &EventLaneInput<'_>,
+    bins: Option<&mut BinCache>,
+    lane: &mut EventLane,
+) -> Result<(), EventLaneError> {
     lane.clear(input.across_px);
     let aff = input.axis.anchor().same_clock(input.clock).ok_or(EventLaneError::OtherClock)?;
-    layout_held(reads, input, lane)?;
+    layout_held(reads, input, bins, lane)?;
     lane.dropped = crate::dropped::mark(reads.dropped(), input.axis, &aff);
     Ok(())
 }
 
 /// Lays out the items `reads` holds into `lane`, cleared.
-fn layout_held(reads: &EventReads<'_>, input: &EventLaneInput<'_>, lane: &mut EventLane) -> Result<(), EventLaneError> {
+fn layout_held(
+    reads: &EventReads<'_>,
+    input: &EventLaneInput<'_>,
+    bins: Option<&mut BinCache>,
+    lane: &mut EventLane,
+) -> Result<(), EventLaneError> {
     let axis = input.axis;
     let aff = axis.anchor().same_clock(input.clock).ok_or(EventLaneError::OtherClock)?;
     let anchor = axis.anchor();
@@ -714,7 +736,30 @@ fn layout_held(reads: &EventReads<'_>, input: &EventLaneInput<'_>, lane: &mut Ev
         reason = "the budget from the lane's length"
     )]
     let budget = (len.max(1.0) * SEGMENTS_PER_PX_MAX).ceil() as usize + 2 * EDGE_SEGMENTS_MAX;
-    let stopped = read::lane(reads, range, window, budget, &mut s.read)?;
+    #[expect(clippy::cast_precision_loss, reason = "items against a drawn length")]
+    let dense = (o_hi - o_lo) as f64 >= BINS_FROM_ITEMS_PER_PX * len;
+    let cached = match bins {
+        Some(cache) if dense => {
+            #[expect(clippy::cast_possible_truncation, reason = "a reach in ticks from a drawn scale, saturated")]
+            let reach = (BINS_REACH_PX * tpp) as i64;
+            let clip = lo.0.saturating_sub(reach)..hi.0.saturating_add(reach);
+            let at = read::Cached {
+                clock: input.clock.key(),
+                clip,
+                held: held.start,
+                window,
+                tpp,
+                error: input.flags.masks().error,
+            };
+            read::cached(reads, (cache, &s.cells), range, &at, &mut s.read).is_ok()
+        }
+        _ => false,
+    };
+    let stopped = if cached {
+        None
+    } else {
+        read::lane(reads, range, window, budget, &mut s.read)?
+    };
     // the cells' segments, each with its cell; what only reaches in from before them never merges, and is kept where
     // it reaches the window
     s.leaves.clear();

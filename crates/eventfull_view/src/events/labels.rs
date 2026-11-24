@@ -153,10 +153,9 @@ impl Room<'_> {
         f64::midpoint(self.band.0, self.band.1)
     }
 
-    /// The box of `text` starting at `a` along, centred across the band with time across, from `c` across with
-    /// time down.
-    fn at(&self, text: &str, a: f64, c: f64) -> Bx {
-        let w = (self.width)(text);
+    /// The box of a text `w` points wide starting at `a` along, centred across the band with time across, from `c`
+    /// across with time down.
+    fn at(&self, w: f64, a: f64, c: f64) -> Bx {
         match self.o {
             Orientation::Horizontal => Bx {
                 a0: a,
@@ -174,9 +173,9 @@ impl Room<'_> {
         b.c0 >= EDGE_PAD_PX && b.c1 <= self.across - EDGE_PAD_PX
     }
 
-    /// The box of `text` for mark `m` at `spot`, held inside the glyph where it goes inside; `None` where it
-    /// cannot go.
-    fn place(&self, m: &Mark, text: &str, spot: Spot) -> Option<Bx> {
+    /// The box of a text `text` points wide for mark `m` at `spot`, held inside the glyph where it goes inside; `None`
+    /// where it cannot go.
+    fn place(&self, m: &Mark, text: f64, spot: Spot) -> Option<Bx> {
         let v = self.o == Orientation::Vertical;
         let (b0, b1) = self.band;
         let (r0, r1) = m.reach;
@@ -324,6 +323,8 @@ pub(super) struct Scratch {
     err_all: Vec<Bx>,
     /// The error labels drawn, added after the normal ones.
     err_labels: Vec<Label>,
+    /// The texts of the mark being placed, each with its width.
+    sized: Vec<(Text, f64)>,
 }
 
 /// Places the labels of `marks` in `out`, their texts in `texts`; every glyph read, the cells at the lane's edges
@@ -347,7 +348,7 @@ pub(super) fn place(
         line: input.line_px,
         width: input.width,
     };
-    let Scratch { n_reach, e_reach, err_all, err_labels } = scratch;
+    let Scratch { n_reach, e_reach, err_all, err_labels, sized: own } = scratch;
     err_all.clear();
     err_labels.clear();
     let near = |m: &Mark| m.reach.1 >= -LABEL_REACH_PX && m.reach.0 <= room.len;
@@ -359,6 +360,10 @@ pub(super) fn place(
         let start = texts.list_start();
         texts.list_str(CANDIDATE);
         texts.list_since(start)
+    };
+    let candidate: [(Text, f64); 1] = match texts.list_texts(candidate).next() {
+        Some(t) => [(t, (room.width)(CANDIDATE))],
+        None => return,
     };
     // where the cell after a mark's own starts: no label of a cell reaches it
     let end_of_cell = |c: Option<usize>| match c {
@@ -376,6 +381,7 @@ pub(super) fn place(
     // errors first: each label from its glyph and the glyphs around it, shortened to clear the label the error
     // before it in its cell would have alone, and dropped where it still meets a label chosen before it in its cell
     let mut prev = Prev::default();
+    let mut memo: (Option<(u64, bool, u32)>, LabelKind) = (None, LabelKind::Count);
     for (i, m) in errors.iter().enumerate() {
         if !wanted(errors, i, 3.0) {
             prev = Prev::default();
@@ -394,15 +400,25 @@ pub(super) fn place(
         let base = |b: &Bx, spot: Spot| {
             room.clear(b) && (spot == Spot::Inside || (!e_obs.hit(b.a0, b.a1, Some(i)) && b.a1 + LABEL_GAP_PX / 2.0 <= next))
         };
-        let (list, kind) = self::texts(m, input, true, texts);
-        let texts = &*texts;
+        // an error group's texts depend on its count, whether it is exact and its flags alone: those of the error
+        // before are kept for it when they match
+        let key = match &m.glyph {
+            Glyph::Group(g) => Some((m.count, g.exact, m.flags)),
+            _ => None,
+        };
+        if key.is_none() || key != memo.0 {
+            let (list, kind) = self::texts(m, input, true, texts);
+            sized(&room, texts, list, own);
+            memo = (key, kind);
+        }
+        let (kind, own) = (memo.1, &*own);
         // an error is labelled wherever its cell has room, backed where nothing else is free
         let found = |extra: &dyn Fn(&Bx) -> bool| {
-            fit(&room, m, (texts, list), &|b, spot| base(b, spot) && extra(b))
+            fit(&room, m, own, &|b, spot| base(b, spot) && extra(b))
                 .map(|(b, t, spot)| (b, t, spot, false))
                 .or_else(|| {
-                    let t = texts.list_texts(list).last()?;
-                    let b = room.place(m, texts.get(t), Spot::After)?;
+                    let &(t, w) = own.last()?;
+                    let b = room.place(m, w, Spot::After)?;
                     let fits = room.clear(&b) && extra(&b) && b.a1 + LABEL_GAP_PX / 2.0 <= end;
                     fits.then_some((b, t, Spot::After, true))
                 })
@@ -435,10 +451,11 @@ pub(super) fn place(
                 && !err_all.iter().any(|x| overlaps(x, b))
                 && (spot == Spot::Inside || (!n_obs.hit(b.a0, b.a1, Some(i)) && !e_obs.hit(b.a0, b.a1, None)))
         };
-        let fits = !matches!(m.glyph, Glyph::Group(_)) && fit(&room, m, (texts, candidate), &base).is_some();
+        let fits = !matches!(m.glyph, Glyph::Group(_)) && fit(&room, m, &candidate, &base).is_some();
         let (list, kind) = self::texts(m, input, fits, texts);
-        let alone = fit(&room, m, (texts, list), &base).map(|f| f.0);
-        let chosen = fit(&room, m, (texts, list), &|b, spot| base(b, spot) && !before_alone.is_some_and(|x| overlaps(&x, b)));
+        sized(&room, texts, list, own);
+        let alone = fit(&room, m, own, &base).map(|f| f.0);
+        let chosen = fit(&room, m, own, &|b, spot| base(b, spot) && !before_alone.is_some_and(|x| overlaps(&x, b)));
         prev.next(c, alone, chosen.as_ref().map(|f| f.0));
         let kept = chosen.filter(|f| f.0.a0 >= taken);
         if let Some((b, text, spot)) = kept.filter(|_| near(m)) {
@@ -453,8 +470,9 @@ pub(super) fn place(
     }
 }
 
-/// The first text of `list` that fits inside `m`, else the first that fits after it, with its box.
-fn fit(room: &Room<'_>, m: &Mark, (texts, list): (&Texts, TextList), free: &dyn Fn(&Bx, Spot) -> bool) -> Option<(Bx, Text, Spot)> {
+/// The first text of `sized` (each with its width) that fits inside `m`, else the first that fits after it, with its
+/// box.
+fn fit(room: &Room<'_>, m: &Mark, sized: &[(Text, f64)], free: &dyn Fn(&Bx, Spot) -> bool) -> Option<(Bx, Text, Spot)> {
     let spots: &[Spot] = if matches!(m.glyph, Glyph::Span) {
         &[Spot::Inside]
     } else {
@@ -462,17 +480,22 @@ fn fit(room: &Room<'_>, m: &Mark, (texts, list): (&Texts, TextList), free: &dyn 
     };
     for &spot in spots {
         // no label is wider than [LABEL_REACH_PX]: a lane lays out the labels that can reach it from before it
-        for t in texts.list_texts(list) {
-            let s = texts.get(t);
-            if (room.width)(s) > LABEL_REACH_PX - LABEL_GAP_PX {
+        for &(t, w) in sized {
+            if w > LABEL_REACH_PX - LABEL_GAP_PX {
                 continue;
             }
-            if let Some(b) = room.place(m, s, spot).filter(|b| free(b, spot)) {
+            if let Some(b) = room.place(m, w, spot).filter(|b| free(b, spot)) {
                 return Some((b, t, spot));
             }
         }
     }
     None
+}
+
+/// The texts of `list` with their widths, into `out`, cleared: each measured once.
+fn sized(room: &Room<'_>, texts: &Texts, list: TextList, out: &mut Vec<(Text, f64)>) {
+    out.clear();
+    out.extend(texts.list_texts(list).map(|t| (t, (room.width)(texts.get(t)))));
 }
 
 fn label(m: &Mark, b: Bx, text: Text, (kind, spot): (LabelKind, Spot), backed: bool) -> Label {

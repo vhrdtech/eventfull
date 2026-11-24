@@ -71,7 +71,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use ww_self::{ApiBundleOwned, TypeOwned};
-use ww_tape::TypeRefOwned;
+use ww_tape::{ItemsOwned, TypeRefOwned};
 
 use crate::texts::Texts;
 
@@ -181,18 +181,20 @@ impl Decoders {
         Ok(hash)
     }
 
-    /// The decoder of a track whose items are of type `ty` (from its [TrackDefOwned::items](ww_tape::TrackDefOwned::items)),
-    /// chosen once for the track.
-    pub fn for_track(&self, ty: Option<&TypeRefOwned>) -> TrackDecoder {
-        if let Some(t) = ty {
-            if let Some(d) = self.by_type.get(&ItemType::from(t)) {
-                return TrackDecoder(Chosen::Registered(Arc::clone(d)));
-            }
-            if let Some(f) = self.fields_of(t) {
-                return TrackDecoder(Chosen::Fields(f));
-            }
+    /// The decoder of a track whose items are `items` (its [TrackDefOwned::items](ww_tape::TrackDefOwned::items)),
+    /// chosen once for the track. A typed item (a ShrinkWrap value, a WireWeaver stream naming its item type) gets
+    /// a registered decoder or its fields; anything else text or hex.
+    pub fn for_track(&self, items: &ItemsOwned) -> TrackDecoder {
+        let (ItemsOwned::ShrinkWrap(ty) | ItemsOwned::WireWeaver { item: Some(ty), .. }) = items else {
+            return TrackDecoder(Chosen::Bytes);
+        };
+        if let Some(d) = self.by_type.get(&ItemType::from(ty)) {
+            return TrackDecoder(Chosen::Registered(Arc::clone(d)));
         }
-        TrackDecoder(Chosen::Bytes)
+        match self.fields_of(ty) {
+            Some(f) => TrackDecoder(Chosen::Fields(f)),
+            None => TrackDecoder(Chosen::Bytes),
+        }
     }
 
     /// The decoder of items of type `ty` when the track's crate version is not at hand: a registered decoder, else

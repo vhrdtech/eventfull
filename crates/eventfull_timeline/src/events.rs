@@ -93,7 +93,18 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, lane:
         );
     }
     errors.iter().for_each(mark);
-    lane.labels.iter().filter_map(|l| label(&painter, &f, theme, l, lane.text(l))).collect()
+    labels(&painter, &f, theme, lane)
+}
+
+/// Paints only `lane`'s labels over `body`: the texts drawn over a lane whose glyphs another pass drew.
+pub fn paint_texts(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, lane: &EventLane) -> Vec<Cut> {
+    let painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
+    labels(&painter, &Frame { rect: body, o, k: 1.0 }, theme, lane)
+}
+
+/// Paints the labels of `lane`; the cuts where the lane's edge cuts one.
+fn labels(painter: &Painter, f: &Frame, theme: &Theme, lane: &EventLane) -> Vec<Cut> {
+    lane.labels.iter().filter_map(|l| label(painter, f, theme, l, lane.text(l))).collect()
 }
 
 /// Paints the stretch whose items a run kept in memory dropped, `band` across (the whole lane): hatched on the stripe

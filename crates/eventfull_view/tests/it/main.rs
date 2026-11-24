@@ -2,6 +2,7 @@
 
 mod alloc;
 mod arrange;
+mod bins;
 mod commands;
 mod complex;
 mod context;
