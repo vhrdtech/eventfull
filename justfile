@@ -39,6 +39,7 @@ api-save:
 # Refresh the kittest image snapshots after an intended visual change (then commit tests/snapshots/*.png)
 snapshots:
     UPDATE_SNAPSHOTS=1 cargo nextest run -p eventfull_timeline --test ui
+    UPDATE_SNAPSHOTS=1 cargo nextest run -p eventfull_gpu --test it
 
 # Render the ww_tape book's data figures into crates/eventfull_book_shots/shots on llvmpipe (then commit them)
 book-shots:

@@ -61,6 +61,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "eventfull-gallery",
         options,
-        Box::new(|cc| Ok(Box::new(App { gallery: Gallery::new(Settings::restore(cc.storage)) }))),
+        Box::new(|cc| {
+            Ok(Box::new(App {
+                gallery: Gallery::new(Settings::restore(cc.storage), cc.wgpu_render_state.clone()),
+            }))
+        }),
     )
 }

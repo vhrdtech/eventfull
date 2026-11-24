@@ -1,0 +1,33 @@
+[package]
+name = "eventfull_gpu"
+description = "The timeline's lane bodies drawn on the GPU: a surface provider on ve_gpu's wgpu batch"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+egui = { workspace = true }
+# The render state eframe and egui_kittest hand out: no wgpu means no lane bodies (glow is refused)
+egui-wgpu = { workspace = true }
+eventfull_timeline = { workspace = true }
+eventfull_view = { workspace = true }
+ve_gpu = { workspace = true }
+
+[dev-dependencies]
+eventfull_core = { workspace = true }
+eventfull_datagen = { workspace = true }
+eventfull_headless = { workspace = true }
+eventfull_samples = { workspace = true }
+eventfull_store = { workspace = true }
+eventfull_time = { workspace = true }
+egui_kittest = { workspace = true }
+exact_units = { workspace = true }
+# Counts a warm frame's allocations (tests/it/allocs.rs)
+ve_alloc_count = { workspace = true }
+
+[lints]
+workspace = true

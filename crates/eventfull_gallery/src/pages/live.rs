@@ -7,7 +7,6 @@
 use egui::{Align2, Rect, RichText, Sense, Ui, UiBuilder, vec2};
 use eventfull_core::TrackId;
 use eventfull_samples::{Item, LiveEvents};
-use eventfull_selfperf::host::Host;
 use eventfull_selfperf::{HITCH_CPU, HITCH_LATE, Tracks, host, tracks};
 use eventfull_store::{ChainReader, MemoryChain, ReadMode};
 use eventfull_time::Clock;
@@ -22,6 +21,7 @@ use eventfull_view::{TimeAxis, ViewState, Viewport, Window};
 use super::panel::{Band, Bands, HEAD_H_PT, HEAD_V_PT, cells, pan_and_zoom, ruler_band};
 use super::ruler::view_orientation;
 use crate::{FrameReport, Globals, Orientation, Page, PageEntry, PerfRun};
+use eventfull_timeline::surface::Body;
 
 inventory::submit! { PageEntry { name: "Live", group: "Live", make: || Box::new(LivePage::new()) } }
 
@@ -272,7 +272,7 @@ impl LivePage {
             let lane =
                 event_lane(painter, theme, (&band.axis, &band.clock), band.body, vo, stream_flags(), &reads).map_err(|e| e.to_string())?;
             let laid = host.now();
-            events::paint(painter, band.body, vo, theme, &lane);
+            g.paint_lane(painter, band.body, vo, Body::Events(&lane));
             timing.add("live.stream", (started, laid, host.now()));
         }
         let mut held = self.live.as_ref().map(LiveEvents::held_bytes).unwrap_or_default();
@@ -281,7 +281,7 @@ impl LivePage {
             for (k, lane) in perf.lanes.iter().enumerate() {
                 #[expect(clippy::cast_precision_loss, reason = "a few lanes")]
                 let (head, body) = cells(o, origin, (perf_from + perf_px * k as f32, perf_px), bands.head, bands.body_len);
-                let times = perf_lane(painter, theme, (&band, view.cursor()), (head, body, vo, perf_px), perf, lane, host)?;
+                let times = perf_lane(painter, g, (&band, view.cursor()), (head, body, vo, perf_px), perf, lane)?;
                 timing.add(lane.label, times);
             }
         }
@@ -316,13 +316,13 @@ impl LaneTiming {
 /// started, was laid out and painted on `host`'s clock.
 fn perf_lane(
     painter: &egui::Painter,
-    theme: &Theme,
+    g: &Globals,
     (band, cursor): (&Band, Option<Tick>),
     (head, body, vo, across_px): (Rect, Rect, eventfull_view::Orientation, f32),
     perf: &PerfLanes,
     lane: &PerfLane,
-    host: &dyn Host,
 ) -> Result<(Tick, Tick, Tick), String> {
+    let (theme, host) = (&g.theme, &*g.host);
     let started = host.now();
     painter.rect_filled(head, 0.0, theme.colors.surface);
     painter.text(head.left_top() + vec2(8.0, 6.0), Align2::LEFT_TOP, lane.label, theme.label_font(), theme.colors.ink);
@@ -340,13 +340,13 @@ fn perf_lane(
         let r = eventfull_view::series::layout(&perf.chain, track, &input).map_err(|e| e.to_string())?;
         let laid = host.now();
         series::paint_value_axis(painter, head, vo, theme, &r);
-        series::paint(painter, body, vo, theme, &r);
+        g.paint_lane(painter, body, vo, Body::Series(&r));
         laid
     } else {
         let reads = perf.chain.event_reads(lane.track).map_err(|e| e.to_string())?;
         let r = event_lane(painter, theme, (&band.axis, &band.clock), body, vo, hitch_flags(), &reads).map_err(|e| e.to_string())?;
         let laid = host.now();
-        events::paint(painter, body, vo, theme, &r);
+        g.paint_lane(painter, body, vo, Body::Events(&r));
         laid
     };
     Ok((started, laid, host.now()))

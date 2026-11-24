@@ -1,10 +1,10 @@
-//! The egui painters of eventfull's timeline: the ruler, event and series lanes, the debug overlay, text cuts and
-//! the [theme], and the [window]'s chrome over an arrangement with time across or down. The assembled widget over the
-//! store is not built yet.
+//! The egui painters of eventfull's timeline: the ruler, the event and series lanes' texts, the debug overlay, text
+//! cuts and the [theme], the [window]'s chrome over an arrangement with time across or down, and the [widget] over a
+//! store. Lane bodies are drawn on the GPU by a [surface] provider (`eventfull_gpu`).
 
 pub mod cut;
 pub mod events;
-mod frame;
+pub mod frame;
 pub mod overlay;
 pub mod ruler;
 pub mod series;

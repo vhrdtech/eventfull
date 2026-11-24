@@ -22,9 +22,9 @@
 //!   with a reader that stops following (`--writer`: the writer alone).
 //! - `summary-kernel`: a single-pass summary kernel for complex i16 nodes against ww_tape's `SeriesSummaries::push`.
 //! - `repeating`: the store's repeat finder on 10 M items at depth 4 and 64, against the time budgets its tests had.
-//! - `gpu-lanes [FRAMES] [--software | --any] [--save DIR]`: series and event lanes drawn through egui's shapes and
-//!   through wgpu directly in a paint callback, headless: CPU, tessellation and GPU time, bytes uploaded, draw calls;
-//!   on the GPU, a CPU adapter (`--software`; `LIBGL_ALWAYS_SOFTWARE=1` for llvmpipe), or the tests' pick.
+//! - `gpu-lanes [FRAMES] [--software | --any] [--save DIR]`: series and event lanes drawn by `eventfull_gpu` in a paint
+//!   callback, headless: CPU, tessellation, prepare and GPU time, bytes uploaded, draw calls, instances; on the GPU, a
+//!   CPU adapter (`--software`; `LIBGL_ALWAYS_SOFTWARE=1` for llvmpipe), or the tests' pick.
 //! - `view-bins [EVENTS [LANES]]`: a frame of 100 event lanes over a 10 M event track at full zoom-out from the view
 //!   cache of bins (TL-91): first build, warm, against the store's segments, a pan and a zoom.
 //! - `render`: per-pixel counts and flags for one widget lane, three methods.

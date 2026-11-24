@@ -23,6 +23,7 @@ use eventfull_view::{IdleMode, LayoutOwned, NO_SPANS, Orientation, Selection, Ti
 use super::events::can;
 use super::ruler::view_orientation;
 use crate::{Globals, Page, PageEntry};
+use eventfull_timeline::surface::Body;
 
 inventory::submit! { PageEntry { name: "Window", group: "Assembly", make: || Box::new(WindowPage::new()) } }
 
@@ -130,7 +131,8 @@ impl WindowPage {
     }
 
     /// The window in the rest of the page.
-    fn window(&mut self, ui: &mut Ui, theme: &Theme) -> Result<(), String> {
+    fn window(&mut self, ui: &mut Ui, g: &Globals) -> Result<(), String> {
+        let theme = &g.theme;
         let (Ok((frames, phase, track)), Some(view)) = (&self.runs, self.view.as_mut()) else {
             return Ok(());
         };
@@ -179,6 +181,7 @@ impl WindowPage {
         };
         let mut content = Samples {
             theme,
+            g,
             frames,
             phase: (phase, track),
             series: BTreeMap::new(),
@@ -211,13 +214,14 @@ impl Page for WindowPage {
             ui.label(format!("No sample data: {e}"));
             return;
         }
-        self.error = self.window(ui, &g.theme).err();
+        self.error = self.window(ui, g).err();
     }
 }
 
 /// The sample runs as lanes; series lanes kept from their body for their head's value axis.
 struct Samples<'a> {
     theme: &'a Theme,
+    g: &'a Globals,
     frames: &'a EventsRun,
     phase: (&'a SeriesRun, &'a SeriesTrack),
     series: BTreeMap<u64, SeriesLane>,
@@ -270,7 +274,7 @@ impl LaneContent for Samples<'_> {
                     cursor: self.cursor,
                 };
                 if let Ok(lane) = eventfull_view::series::layout(run.chain(), track, &input) {
-                    series::paint(painter, rect, o, self.theme, &lane);
+                    self.g.paint_lane(painter, rect, o, Body::Series(&lane));
                     self.series.insert(t.0, lane);
                 }
             }
@@ -301,7 +305,7 @@ impl Samples<'_> {
             explain: false,
         };
         if let Ok(lane) = eventfull_view::events::layout(&reads, &input) {
-            events::paint(painter, rect, o, self.theme, &lane);
+            self.g.paint_lane(painter, rect, o, Body::Events(&lane));
         }
     }
 }

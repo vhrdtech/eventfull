@@ -4,7 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use eventfull_headless::cpu_harness;
+use eventfull_gpu::GpuLanes;
+use eventfull_headless::gpu_harness;
 use eventfull_timeline::theme::Theme;
 use image::{ImageEncoder, RgbaImage};
 
@@ -46,11 +47,23 @@ pub fn file_name(shot: &Shot, suffix: &str) -> String {
 pub fn render(tapes: &Arc<Tapes>, shot: Shot, theme: Theme) -> Result<RgbaImage, RenderError> {
     let failed: Rc<RefCell<Option<BoardError>>> = Rc::default();
     let (h2, f2) = (Arc::clone(tapes), Rc::clone(&failed));
-    let mut harness = cpu_harness()
+    let (builder, render_state) = gpu_harness();
+    let mut lanes: Option<GpuLanes> = None;
+    let mut harness = builder
         .with_size(board::size(&theme, &shot))
         .with_pixels_per_point(PIXELS_PER_POINT)
         .build_ui(move |ui| {
-            if let Err(e) = board::paint(ui, &theme, &h2, &shot) {
+            let lanes = match &mut lanes {
+                Some(l) => l,
+                None => match GpuLanes::new(ui.ctx(), Some(&render_state)) {
+                    Ok(l) => lanes.insert(l),
+                    Err(e) => {
+                        *f2.borrow_mut() = Some(BoardError::Gpu(e));
+                        return;
+                    }
+                },
+            };
+            if let Err(e) = board::paint(ui, &theme, (&h2, &shot), lanes) {
                 *f2.borrow_mut() = Some(e);
             }
         });

@@ -17,6 +17,14 @@ pub fn cpu_harness<State>() -> HarnessBuilder<State> {
     Harness::<State>::builder().wgpu_setup(cpu_setup())
 }
 
+/// A harness on a CPU rasteriser as [cpu_harness], with the wgpu render state it draws through, for a renderer that
+/// sets itself up in it (`eventfull_gpu::GpuLanes`, which draws the lane bodies).
+pub fn gpu_harness<State>() -> (HarnessBuilder<State>, egui_wgpu::RenderState) {
+    let render_state = egui_kittest::wgpu::create_render_state(cpu_setup(), egui_wgpu::RendererOptions::PREDICTABLE);
+    let builder = Harness::<State>::builder().renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(render_state.clone()));
+    (builder, render_state)
+}
+
 fn cpu_setup() -> egui_wgpu::WgpuSetup {
     let mut setup = egui_kittest::wgpu::default_wgpu_setup();
     if let egui_wgpu::WgpuSetup::CreateNew(new) = &mut setup {

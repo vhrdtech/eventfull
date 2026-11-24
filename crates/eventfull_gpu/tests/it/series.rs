@@ -7,7 +7,7 @@
 //! axis (TL-45).
 //! The texts on them are pinned by eventfull_view's tests; these show the looks.
 
-use crate::cpu_harness;
+use crate::{gpu_harness, with_lanes};
 use std::sync::OnceLock;
 
 use egui::{Align2, LayerId, Painter, Rect, Ui, pos2, vec2};
@@ -82,7 +82,7 @@ fn non_finite() -> &'static Track {
 }
 
 /// One panel of the board: its caption, track, unit, window and channels.
-struct Panel {
+pub(crate) struct Panel {
     caption: &'static str,
     track: fn() -> &'static Track,
     name: &'static str,
@@ -95,7 +95,7 @@ struct Panel {
     scale: ValueScale,
 }
 
-const PANELS: [Panel; 4] = [
+pub(crate) const PANELS: [Panel; 4] = [
     Panel {
         caption: "Zoomed out: envelope from summaries",
         track: phase,
@@ -312,7 +312,7 @@ fn panel(ui: &Ui, p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2
     let lane = eventfull_view::series::layout(run.chain(), track, &input).expect("a lane");
     assert!(lane.truncated_at.is_none(), "{}: read whole", panel.caption);
     series::paint_value_axis(p, head, o, theme, &lane);
-    series::paint(p, body, o, theme, &lane);
+    crate::paint_series(p, body, o, theme, &lane);
 }
 
 /// Each panel's thickness across, with its caption.
@@ -324,7 +324,7 @@ fn panel_across(theme: &Theme, o: Orientation) -> f32 {
     CAPTION_PX + ruler::thickness(theme, RulerStyle::Compact, o) + lane + GAP
 }
 
-fn board(ui: &Ui, theme: &Theme, o: Orientation, panels: &[Panel]) {
+pub(crate) fn board(ui: &Ui, theme: &Theme, o: Orientation, panels: &[Panel]) {
     if !theme::install_fonts(ui.ctx()) {
         return;
     }
@@ -350,18 +350,24 @@ fn snapshot(theme: &Theme, o: Orientation, name: &str, panels: &'static [Panel])
     snapshot_at(1.0, theme, o, name, panels);
 }
 
+/// The board's size for `panels`.
+pub(crate) fn extent(theme: &Theme, o: Orientation, panels: &[Panel]) -> egui::Vec2 {
+    let across = panels.len() as f32 * panel_across(theme, o);
+    match o {
+        Orientation::Horizontal => vec2(HEAD_H_PX + BODY_H_PX, across),
+        Orientation::Vertical => vec2(across, CAPTION_V_PX + HEAD_V_PX + BODY_V_PX),
+    }
+}
+
 /// At `ppp` pixels a point: the envelopes' quads where a column is a whole number of pixels wide.
 fn snapshot_at(ppp: f32, theme: &Theme, o: Orientation, name: &str, panels: &'static [Panel]) {
     let theme = *theme;
-    let across = panels.len() as f32 * panel_across(&theme, o);
-    let size = match o {
-        Orientation::Horizontal => vec2(HEAD_H_PX + BODY_H_PX, across),
-        Orientation::Vertical => vec2(across, CAPTION_V_PX + HEAD_V_PX + BODY_V_PX),
-    };
-    let mut h = cpu_harness()
+    let size = extent(&theme, o, panels);
+    let (builder, render_state) = gpu_harness();
+    let mut h = builder
         .with_size(size)
         .with_pixels_per_point(ppp)
-        .build_ui(move |ui| board(ui, &theme, o, panels));
+        .build_ui(with_lanes(render_state, move |ui| board(ui, &theme, o, panels)));
     h.run();
     h.snapshot_options(name, &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
 }

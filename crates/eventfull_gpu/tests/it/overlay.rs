@@ -9,14 +9,14 @@
 use std::sync::OnceLock;
 
 use egui::{Align2, LayerId, Painter, Rect, Ui, pos2, vec2};
-use egui_kittest::{Harness, SnapshotOptions};
+use egui_kittest::SnapshotOptions;
 use eventfull_datagen::series::FRAME4_SPAN_S;
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms};
 use eventfull_samples::series::{SeriesRun, frame4_phase_run};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::{self, Theme};
-use eventfull_timeline::{events, overlay, series};
+use eventfull_timeline::{events, overlay};
 use eventfull_view::events::{CategoryBits, CountScale, EventLaneInput, FlagMasks, FlagTable, GroupGlyph};
 use eventfull_view::overlay::{LaneCost, LaneOverlay, OverlaySettings, OverlayStyle};
 use eventfull_view::series::{Channels, SeriesLaneInput, SeriesTrack};
@@ -157,7 +157,7 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
             let before = reads.counters();
             let drawn = eventfull_view::events::layout(&reads, &input).expect("a lane");
             let c = cost(Some(reads.counters().since(&before)), None);
-            events::paint(p, body, o, theme, &drawn);
+            crate::paint_events(p, body, o, theme, &drawn);
             let ov = eventfull_view::overlay::events(&reads, &drawn, (&a, run.clock()), on(style), c);
             lane(&ov);
             ov
@@ -178,7 +178,7 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
             };
             let stamp = run.chain().series_reads(track.track()).expect("series").stamp();
             let drawn = eventfull_view::series::layout(run.chain(), track, &input).expect("a lane");
-            series::paint(p, body, o, theme, &drawn);
+            crate::paint_series(p, body, o, theme, &drawn);
             let ov = eventfull_view::overlay::series(run.chain(), track, &drawn, (&a, run.clock()), on(style), cost(None, Some(stamp)))
                 .expect("an overlay");
             lane(&ov);
@@ -225,7 +225,10 @@ fn snapshot(theme: &Theme, (o, style): (Orientation, OverlayStyle), name: &str) 
         Orientation::Horizontal => vec2(HEAD_H_PX + BODY_H_PX, across),
         Orientation::Vertical => vec2(across, CAPTION_PX + HEAD_V_PX + BODY_V_PX + overlay::readout_px(&theme)),
     };
-    let mut h = Harness::builder().with_size(size).build_ui(move |ui| board(ui, &theme, o, style));
+    let (builder, render_state) = crate::gpu_harness();
+    let mut h = builder
+        .with_size(size)
+        .build_ui(crate::with_lanes(render_state, move |ui| board(ui, &theme, o, style)));
     h.run();
     h.snapshot_options(name, &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
 }

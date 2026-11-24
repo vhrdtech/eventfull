@@ -21,6 +21,7 @@ use eventfull_view::{ViewState, Window, WindowError};
 use super::panel::{Bands, HeadFit, caption_ui, head_limits, ruler_band, scroll, secs};
 use super::ruler::view_orientation;
 use crate::{Globals, Orientation, Page, PageEntry};
+use eventfull_timeline::surface::Body;
 
 inventory::submit! { PageEntry { name: "Series lane", group: "Elements", make: || Box::new(SeriesPage::new()) } }
 
@@ -388,7 +389,7 @@ fn show_panel(
     let lane = eventfull_view::series::layout(run.chain(), track, &input).map_err(|e| e.to_string());
     if let Ok(r) = &lane {
         series::paint_value_axis(painter, band.head, o, theme, r);
-        series::paint(painter, band.body, o, theme, r);
+        g.paint_lane(painter, band.body, o, Body::Series(r));
         let id = ui.id().with(("value-axis", panel.name));
         if series::value_axis_control(ui, (band.head, id, name), &mut panel.value, r).0.is_some() {
             ui.ctx().request_repaint();

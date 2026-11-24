@@ -959,8 +959,21 @@ the storage.
   tooltip lines; each track's decoder is chosen once per epoch. Event lanes read from a `BinCache` per track kept on
   the worker across epochs (TL-91). The worker measures labels from its own glyph widths, never waiting on egui's
   context lock (`widget/glyphs.rs`). Input: primary drag pans, right-drag zooms, double-click fits the run. Tests:
-  `tests/ui/widget.rs`. Open: the GPU provider (P2555#23nov-2029), the hovered item dimmed, lane groups on their own
+  `tests/ui/widget.rs`. The GPU provider is TL-95. Open: the hovered item dimmed, lane groups on their own
   clocks (TL-23), series of runs being written, the first frame's bin build under a budget (TL-94).
+- ✅ **TL-95 gpu-lane-bodies**: lane bodies are drawn on the GPU only, through wgpu (P2555#23nov-2029): `eventfull_gpu::GpuLanes`, the
+  `SurfaceProvider` on vhrd_egui's `ve_gpu::Batch`. An event lane's glyphs are rects, segments, diamonds, hatches and a gradient for a dropped
+  stretch's open end (`eventfull_gpu/src/events.rs`); a series lane's envelopes are range columns mapped to points on the CPU, so a log axis
+  draws as a linear one does, its traces and dashed lines segments, its rings rounded rects (`series.rs`). One batch a provider frame, one
+  paint callback; `surface::paint_lane` draws a lane on its own (gallery, book shots). Texts stay with `eventfull_timeline`'s egui painters
+  (`events::paint_texts`, `series::paint_over`), drawn after the bodies. Without a wgpu render state (eframe's glow) `GpuLanes::new` refuses
+  with `NoWgpu`, and the gallery says so. A warm frame allocates nothing in the provider (`tests/it/allocs.rs`). The lane-body snapshots
+  render on llvmpipe through `eventfull_headless::gpu_harness` (`crates/eventfull_gpu/tests/`): frame 2's match the egui pictures within
+  their tolerance; frame 1's within 0.6 % of pixels past 8 levels; frame 4's up to 2.3 % at 1x and 3.9 % at 2x, nearly all of it the 2 point
+  rings on samples (an exact circle against egui's polygon) and TL-96's edges.
+- 🐛 **TL-96 envelope-edges-hairline**: an envelope's edges are ve_gpu's one-pixel hairline at any scale, where egui's painter drew them a
+  point wide: at 2 pixels a point they are half as thick as before (book shots, `frame4_*_2x`). Needs ve_gpu edges of a width (vhrd_egui
+  GPU-7).
 - ✅ **TL-63 ui-gallery**: a native window to look at the new UI elements live instead of at snapshots:
   `eventfull_gallery` (binary `eventfull-gallery`, `just gallery`). A left list of pages, each registered by
   itself with `inventory` (`PageEntry`); a top bar of switches every page honours: light or dark, horizontal or
@@ -1214,7 +1227,8 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   `events::hatch` fills bands of whole pixels as one unfeathered mesh, cut to the rect rounded to pixels, edges
   clear of every pixel centre (`a_hatch_covers_whole_pixels`). The bands take their phase from the whole glyph, so a
   glyph the lane's edge cuts keeps its hatch on a pan (`a_hatch_moves_with_its_glyph`). Unknown (unread, past the
-  read bound) leans the other way, across a hatched group's own lines.
+  read bound) leans the other way, across a hatched group's own lines. Since TL-95 the hatch is ve_gpu's, in WGSL, with the same
+  whole-pixel bands and phase (`eventfull_gpu/src/draw.rs`).
   `event-lane` times whole warm frames since 19 Nov 2026: layout, the painter's egui frame and tessellation, without
   the GPU (load 8 to 12): 0.3 to 0.9 ms up to 2000 items a point, but 3.8 to 5.4 ms at 5000, where 2560 marks a lane
   take 1.6 to 2.8 ms to tessellate beside 1.8 ms of layout, and 0.8 to 3.9 ms at 50 000.
@@ -1229,6 +1243,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   200 (rounded span bars); the event mesh path puts a lane's rect-like shapes in one mesh. On the Radeon, 50 lanes
   of 1000 shapes take 10.0 ms through egui's shapes, 10.8 ms as a mesh and 3.8 ms direct; 50 lanes of 200 spans
   7.9, 7.9 and 0.8 ms. Numbers, llvmpipe and the recommendation: tpm `prj/P2555-eventfull/design/wgpu-rows.md`.
+  Since TL-95 the bench times `eventfull_gpu`'s lanes on ve_gpu's headless harness alone; the egui paths left with the egui painters.
 - ✅ **TL-67 value-map-parse-per-call**: fixed. `ValueMap::across` wrote both range bounds as decimal text and parsed
   them on every call, 91 ns a call; the series painter's three calls a column took 2.9 of a lane's 3.6 ms of shapes.
   `ValueMap::new` parses them once (`ValueMap::bounds`): 1 ns a call, 0.44 ms of shapes a lane (`gpu-lanes`).
@@ -1239,7 +1254,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   drawing the band (`series::Band`): the quad covers the pixel, the strip keeps the column's direction so its caps
   cover it, and the per-column segment path draws the pixel as a mesh, since egui turns a rect that thin back into
   a segment (`series::tests::every_column_covers_a_pixel`).
-- ✅ **TL-71 series-envelope-mesh**: (the quads and strips gave way to TL-83's pixel rects) a series lane's envelope band is one egui mesh (`series::Band`): a quad a
+- ✅ **TL-71 series-envelope-mesh**: (the quads and strips gave way to TL-83's pixel rects; the mesh left with the egui painters, TL-95) a series lane's envelope band is one egui mesh (`series::Band`): a quad a
   column where a column's stroke is a whole number of pixels wide (1, 2, 3 pixels a point, `series::quad`), else
   egui's own feathered strip of eight vertices a column (1.25, 1.5 pixels a point, `series::strip`). Only egui
   options the painter does not follow (no feathering, no rounding to pixels, a line under 0.9 of the feathering)

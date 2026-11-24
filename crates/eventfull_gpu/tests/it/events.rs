@@ -4,7 +4,7 @@
 //! `frame2_glyphs_*` ↔ its Group glyph panel (A, B, C); the `_v_` ones are the same lanes with time running down.
 //! The texts on them are pinned by eventfull_view's tests; these show the looks.
 
-use crate::cpu_harness;
+use crate::{gpu_harness, with_lanes};
 use std::sync::OnceLock;
 
 use egui::{Align2, LayerId, Painter, Rect, Ui, pos2, vec2};
@@ -140,7 +140,7 @@ fn panel(
     if unread {
         flags_unread(&mut lane);
     }
-    events::paint(p, body, o, theme, &lane);
+    crate::paint_events(p, body, o, theme, &lane);
     lane
 }
 
@@ -193,7 +193,7 @@ fn background(ui: &Ui, theme: &Theme) -> Option<Painter> {
 }
 
 /// Frame 2's five zooms.
-fn zooms(ui: &Ui, theme: &Theme, o: Orientation) {
+pub(crate) fn zooms(ui: &Ui, theme: &Theme, o: Orientation) {
     let Some(p) = background(ui, theme) else { return };
     for (k, z) in frame2_zooms(2).iter().enumerate() {
         let origin = caption(&p, theme, o, k, &format!("Zoom {}", k + 1));
@@ -271,7 +271,7 @@ fn over_full(ui: &Ui, theme: &Theme, o: Orientation) {
     assert!(cut.marks.iter().filter(over).any(|m| m.reach.0 < 0.0), "an over-full group cut by the edge");
 }
 
-fn extent(theme: &Theme, o: Orientation, panels: usize) -> egui::Vec2 {
+pub(crate) fn extent(theme: &Theme, o: Orientation, panels: usize) -> egui::Vec2 {
     let across = panels as f32 * panel_across(theme, o);
     match o {
         Orientation::Horizontal => vec2(HEAD_H_PX + BODY_H_PX, across),
@@ -280,7 +280,8 @@ fn extent(theme: &Theme, o: Orientation, panels: usize) -> egui::Vec2 {
 }
 
 fn snapshot(name: &str, size: egui::Vec2, board: impl FnMut(&mut Ui) + 'static) {
-    let mut h = cpu_harness().with_size(size).build_ui(board);
+    let (builder, render_state) = gpu_harness();
+    let mut h = builder.with_size(size).build_ui(with_lanes(render_state, board));
     h.run();
     h.snapshot_options(name, &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
 }

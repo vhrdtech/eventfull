@@ -77,9 +77,10 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
 - `crates/eventfull_gallery/` — binary `eventfull-gallery` (`just gallery`), the only crate with eframe:
   - `gallery.rs` (switches, page list), `registry.rs` (`Page`, `PageEntry` via inventory).
   - `pages/` (a module per page: theme, view model, ruler, event lane, series lane; `panel.rs` what the element pages share).
-- `crates/eventfull_timeline/` — the egui painters. The assembled widget over the store comes with widget-on-store (P2555#14nov-2105d):
-  - `ruler.rs` (the time ruler's painter, both orientations), `events.rs` (the event lane's painter), `series.rs` (the series lane's painter), `overlay.rs` (the debug overlay), `cut.rs` (texts drawn shorter).
+- `crates/eventfull_timeline/` — the egui painters and the widget over a store (`widget/`); lane bodies go to a `SurfaceProvider` (`surface.rs`):
+  - `ruler.rs` (the time ruler's painter, both orientations), `events.rs` and `series.rs` (the lanes' texts), `frame.rs` (along and across to screen points), `overlay.rs` (the debug overlay), `cut.rs` (texts drawn shorter).
   - `theme/` (the new UI's colour tokens, sizes and fonts; the fonts and their OFL licences in `fonts/`).
+- `crates/eventfull_gpu/` — lane bodies on the GPU, wgpu only (TL-95): `GpuLanes` on vhrd_egui's `ve_gpu::Batch`; `events.rs` (glyphs), `series.rs` (envelopes, traces, lines), `draw.rs`. Generic GPU pieces go into ve_gpu.
 
 Keep both crates free of app-specific code (IOWeaver protocol types, RockFace-specific UI). A protocol decoder belongs
 in the app that knows the protocol and reaches lanes through hooks (an event lane's `look`), not in this repo.
@@ -128,17 +129,17 @@ Keep the justfile recipes a superset of what the workflow does.
 ## Tests
 
 - Pure logic: unit tests beside the code and integration tests in each crate's `tests/it/`.
-- UI in `eventfull_timeline`: headless egui_kittest tests in `crates/eventfull_timeline/tests/ui/` (one test binary, as
-  egui_tabular does). They lay a lane out with `eventfull_view` over `eventfull_samples` runs and paint it.
-- The painters draw with egui's painter, so shapes are not in the AccessKit tree: assert on the layouts and on pixels read back.
-- Image snapshots (`tests/snapshots/`) render on a CPU rasteriser on every PC (`eventfull_headless::cpu_harness`).
+- UI: headless egui_kittest tests in `crates/eventfull_timeline/tests/ui/` (ruler, theme, widget) and `crates/eventfull_gpu/tests/it/`
+  (lane bodies with their texts). They lay a lane out with `eventfull_view` over `eventfull_samples` runs and paint it.
+- Painters and the GPU batch leave no shapes in the AccessKit tree: assert on the layouts and on pixels read back.
+- Image snapshots (`tests/snapshots/`) render on a CPU rasteriser on every PC (`eventfull_headless::cpu_harness`, `gpu_harness`).
 - The CPU rasteriser is llvmpipe, which `.config/nextest.toml` lists for these tests, else lavapipe; never the GPU, whose rounding differs.
 - A bug fix starts with a failing test when the bug can be reproduced in one. Known bugs are `#[ignore = "ID: ..."]` tests; run them with `--run-ignored only`.
 
 ## Commits
 
 Conventional Commits with a scope: `feat(core): ...`, `fix(timeline): ...`, `build: ...`, scopes `core`,
-`time`, `timeline`, `view`, `build`. Short imperative summary, blank line, body with what and why; reference feature IDs
+`time`, `timeline`, `gpu`, `view`, `build`. Short imperative summary, blank line, body with what and why; reference feature IDs
 (`feat(core): channel-based TrackSink for non-blocking submission (CORE-3)`).
 
 ## Versions

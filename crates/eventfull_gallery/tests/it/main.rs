@@ -21,7 +21,8 @@ pub const WINDOW: egui::Vec2 = vec2(1280.0, 860.0);
 
 /// A gallery in a harness the size of its window, showing `settings`.
 pub fn gallery(settings: Settings) -> Harness<'static, Gallery> {
-    Harness::builder()
+    let (builder, render_state) = eventfull_headless::gpu_harness();
+    builder
         .with_size(WINDOW)
-        .build_ui_state(|ui, g: &mut Gallery| g.ui(ui, None), Gallery::new(settings))
+        .build_ui_state(|ui, g: &mut Gallery| g.ui(ui, None), Gallery::new(settings, Some(render_state)))
 }

@@ -20,6 +20,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `lanes::build` hangs child and derived lanes under their parent or source, by hints and the layout (TRK-17).
 - `GroupKey::Under`, `LaneDef::detach`, `Layout::nest_max`; `Entry::Track` gains `under` and `fold` (TRK-17).
 - `TrackInfo::from(&TrackFacts)`, with `parent`, `source` and `hints`; `TrackInfo::new` (TRK-17).
+- New crate `eventfull_gpu`: `GpuLanes` draws lane bodies on the GPU through ve_gpu, one paint callback a frame (TL-95).
+- `eventfull_gpu::Instances` and `instances`: a lane body's GPU instances built on the CPU, for counts and benchmarks (TL-95).
+- `surface::paint_lane`: one lane drawn on its own, its body through a provider, its texts over it (TL-95).
+- `eventfull_headless::gpu_harness`: the CPU rasteriser harness with its wgpu render state (TL-95).
 - `Timeline`: each event lane reads from a `BinCache` kept on the worker across frames (TL-92).
 - The window: a double-click on the lanes fits the run, a right-drag along time zooms about where it started (TL-92).
 - `Timeline` hover: the hovered mark's items listed in a tooltip, 16 at most (TL-92).
@@ -62,6 +66,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `TrackInfo` and `Entry::Track` have new fields: build a `TrackInfo` with `new` or `from` (TRK-17).
 - **Breaking:** `TrackFacts`, `TrackInfo`, `Entry::Track` and `Layout` have new fields (TRK-18).
 - A track drawn as a layer has no lane of its own; the widget does not paint layers yet (TRK-18).
+- **Breaking:** lane bodies are drawn only by a `SurfaceProvider`; eframe's wgpu renderer is required, glow is refused (`NoWgpu`) (TL-95).
+- **Breaking:** `Gallery::new` and `Gallery::with_host` take the wgpu render state (TL-95).
+- `events::paint_texts` also names a dropped stretch; `series::paint_over` also writes "no data" in a restart's gap (TL-95).
+- `eventfull_timeline::frame` is public, with `series::edge_bar`, `channel_colour`, `events::over_at`, `dropped_solid_end` for providers (TL-95).
+- `eventfull_benchmarks gpu-lanes` times `eventfull_gpu`'s lanes headless; `event-lane`, `series-lane` build GPU instances, not egui shapes (TL-95).
+- Gallery, book shots and lane-body snapshots draw lane bodies through `GpuLanes`; snapshots refreshed (TL-95).
 - **Breaking:** on ww_tape 0.8.0 and current wire_weaver, shrink_wrap, ww_base: track defs use `ItemsOwned`, `GridDef`, `TrackNum`.
 - **Breaking:** `default_codec` takes an `ElementDesc`; a series' element is its `ItemsOwned::Numbers` item.
 - A piece file is `<seq>.wwt` from its first byte, kernel-locked: no `.partial` name, no `.lock` file.
@@ -90,6 +100,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Removed
 
+- **Breaking:** `events::paint` and `series::paint`, the egui-shape lane body painters with TL-71's mesh band (TL-95).
 - `Rescanned::moved` and `Rescanned::gone`: no piece is renamed any more.
 - **Breaking:** `EventReads::with_budget` and `PARSED_BYTES_DEFAULT`: the reader's `ChunkCache` budget bounds parsed chunks (TL-87).
 - **Breaking:** `Op::lamport` and `OpStamp::lamport` go: the user log merges in log order (CORE-63).

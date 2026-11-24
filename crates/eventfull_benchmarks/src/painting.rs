@@ -1,8 +1,16 @@
-//! egui on the CPU alone for the lane benchmarks: the theme's fonts bound, a frame of a lane's painter, then its
-//! tessellation into meshes. What a frame pays before the renderer uploads and draws.
+//! egui on the CPU alone for the lane benchmarks: the theme's fonts bound, a frame of a lane's texts and its body's
+//! GPU instances built on the CPU (`eventfull_gpu::Instances`), then the texts' tessellation into meshes. What a frame
+//! pays before the renderer uploads and draws.
+
+use std::cell::RefCell;
 
 use egui::{LayerId, Painter, Rect, pos2, vec2};
+use eventfull_core::TrackId;
+use eventfull_gpu::Instances;
+use eventfull_timeline::surface::{Body, Surface};
 use eventfull_timeline::theme::{self, Theme};
+use eventfull_timeline::{events, series};
+use eventfull_view::Orientation;
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -39,16 +47,18 @@ pub(crate) fn bind_fonts<T>(
     Err("the theme's fonts never bound".into())
 }
 
-/// An egui context with the theme's fonts bound, for painting lanes without a GPU.
+/// An egui context with the theme's fonts bound, for painting lanes without a GPU, and the instances a lane body
+/// builds, kept across frames.
 pub(crate) struct Painting {
     ctx: egui::Context,
     theme: Theme,
+    instances: RefCell<Instances>,
 }
 
 /// What a painted frame cost.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Painted {
-    /// egui's frame with the painter, ms.
+    /// egui's frame with the lane's texts and its body's instances, ms.
     pub(crate) paint_ms: f64,
     /// Its shapes tessellated into meshes, ms.
     pub(crate) tessellate_ms: f64,
@@ -59,7 +69,22 @@ impl Painting {
         let theme = *theme;
         let ctx = egui::Context::default();
         bind_fonts(&ctx, |_| {}, |_| ())?;
-        Ok(Self { ctx, theme })
+        Ok(Self { ctx, theme, instances: RefCell::default() })
+    }
+
+    /// One frame of the lane `body` over a screen of `size` points, time running `o`: its body's instances built and
+    /// its texts painted with the theme, then egui tessellates the texts.
+    pub(crate) fn lane(&self, size: egui::Vec2, o: Orientation, body: Body<'_>) -> Painted {
+        self.frame(size, |p, rect, theme| {
+            let surface = Surface { track: TrackId(0), rect, clip: rect, orientation: o, body };
+            std::hint::black_box(self.instances.borrow_mut().fill(theme, &surface, 1.0));
+            match body {
+                Body::Events(lane) => {
+                    events::paint_texts(p, rect, o, theme, lane);
+                }
+                Body::Series(lane) => series::paint_over(p, rect, o, theme, lane),
+            }
+        })
     }
 
     /// One frame over a screen of `size` points: `paint` draws into a layer of it with the theme, then egui

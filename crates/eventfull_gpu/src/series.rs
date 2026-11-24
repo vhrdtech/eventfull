@@ -1,0 +1,153 @@
+//! A series lane's envelopes, traces and lines (E4, frame 4) into the batch, with time across or down.
+//!
+//! An envelope is a run of range columns: its band of whole pixels from each column's lowest to highest value, the
+//! two edges along them and the mean line. Values are mapped to points here, with the lane's value map, so a log
+//! axis draws as a linear one does; the batch maps them one to one. Zoomed in, a trace is a line through the samples
+//! with a ring on each when they are far enough apart. Each lane clips what it draws, so values past its range reach
+//! its edge, never the next lane.
+
+use egui::{Color32, Pos2, Rect, Stroke, vec2};
+use eventfull_timeline::frame::Frame;
+use eventfull_timeline::series::{channel_colour, edge_bar};
+use eventfull_timeline::theme::Theme;
+use eventfull_view::Orientation;
+use eventfull_view::series::{Column as LaneColumn, CursorSample, Envelope, SeriesLane, Trace};
+use ve_gpu::{Batch, Column, ColumnStyle, RectStyle};
+
+use crate::draw::{self, dashed, fill, line};
+use crate::events;
+
+/// Opacity of an envelope's band when channels share a lane, and when a channel has its lane alone.
+const BAND_SHARED_ALPHA: f32 = 0.35;
+const BAND_ALONE_ALPHA: f32 = 0.45;
+/// The mean line's width, in points.
+const MEAN_PX: f32 = 1.2;
+/// Opacity of the band's edges.
+const EDGE_ALPHA: f32 = 0.8;
+/// A trace's width, in points.
+const LINE_PX: f32 = 1.3;
+/// A sample's ring on a trace: its radius and stroke, in points.
+const DOT_RADIUS_PX: f32 = 2.0;
+const DOT_STROKE_PX: f32 = 1.2;
+
+/// Draws `drawn` over `f`'s body, `clip` the part on screen: the dropped stretch, the zero lines, the envelopes and
+/// traces each in its lane, the edge marks' bars, the restarts' cuts, the range marks' lines, the cursor's line and
+/// the stripe past the read bound.
+pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, drawn: &SeriesLane, ppp: f32) {
+    if let Some(d) = &drawn.dropped {
+        events::dropped(b, f, theme, d, ppp);
+    }
+    let hair = theme.sizes.hairline_px;
+    for l in &drawn.lanes {
+        if let Some(zero) = drawn.ticks_of(l).iter().find(|t| drawn.text(t.text) == "0") {
+            let across = zero.across as f32;
+            dashed(b, [f.pt(0.0, across), f.pt(f.len(), across)], Stroke::new(hair, theme.colors.grid));
+        }
+    }
+    let shared = drawn.lanes.iter().any(|l| l.channels.len() > 1);
+    let alpha = if shared { BAND_SHARED_ALPHA } else { BAND_ALONE_ALPHA };
+    // values past a lane's range are drawn up to its edge, never into the next lane
+    let lane = |k: usize| {
+        drawn
+            .lanes
+            .get(k)
+            .map_or(clip, |l| f.rect(0.0, f.len(), l.across0 as f32, l.across1 as f32).intersect(clip))
+    };
+    for e in &drawn.envelopes {
+        b.set_clip(lane(e.lane));
+        envelope(b, (f, ppp), channel_colour(theme, e.channel), (e, drawn.columns_of(e)), alpha);
+    }
+    for t in &drawn.traces {
+        b.set_clip(lane(t.lane));
+        trace(b, f, theme, t, drawn);
+    }
+    b.set_clip(clip);
+    for m in &drawn.marks {
+        if let Some((r, colour)) = edge_bar(f, theme, drawn, m) {
+            fill(b, r, 0.0, colour);
+        }
+    }
+    let thick = f.thick();
+    for c in &drawn.cuts {
+        // a restart: a dashed line through the middle of its gap, a dashed cut where the samples start again
+        dashed(b, [f.pt(c.along0, thick / 2.0), f.pt(c.along1, thick / 2.0)], Stroke::new(hair, theme.colors.ink4));
+        dashed(b, [f.sharp(c.along1, 0.0), f.sharp(c.along1, thick)], Stroke::new(hair, theme.colors.ink3));
+    }
+    for (marks, colour) in [(&drawn.rescales, theme.colors.ink3), (&drawn.widenings, theme.colors.warn)] {
+        for m in marks {
+            dashed(b, [f.sharp(m.along, 0.0), f.sharp(m.along, thick)], Stroke::new(hair, colour));
+        }
+    }
+    if let Some(c) = &drawn.cursor {
+        // dashed where the cursor lies between two samples
+        let (p, q) = (f.sharp(c.along, 0.0), f.sharp(c.along, thick));
+        let stroke = Stroke::new(hair, theme.colors.accent);
+        match c.at {
+            CursorSample::Exact(_) => line(b, [p, q], stroke),
+            CursorSample::Between(..) | CursorSample::NoData => dashed(b, [p, q], stroke),
+        }
+    }
+    if let Some(at) = drawn.truncated_at {
+        fill(b, f.rect(at, f.len(), 0.0, thick), 0.0, theme.colors.stripe);
+    }
+}
+
+/// Where along and across start on screen.
+fn origin(f: &Frame) -> (f32, f32) {
+    match f.o {
+        Orientation::Horizontal => (f.rect.left(), f.rect.top()),
+        Orientation::Vertical => (f.rect.top(), f.rect.left()),
+    }
+}
+
+/// An envelope: its band, the band's edges and its mean line, the columns mapped to points across here.
+fn envelope(b: &mut Batch, (f, ppp): (&Frame, f32), colour: Color32, (e, columns): (&Envelope, &[LaneColumn]), alpha: f32) {
+    let (along0, across0) = origin(f);
+    let style = ColumnStyle {
+        axis: draw::axis(f.o),
+        clip: Rect::EVERYTHING,
+        value_lo: 0.0,
+        value_hi: 1.0,
+        across_lo: 0.0,
+        across_hi: 1.0,
+        band: colour.gamma_multiply(alpha),
+        edge: colour.gamma_multiply(EDGE_ALPHA),
+        mean: Stroke::new(MEAN_PX, colour),
+    };
+    let across = |v: f64| across0 + e.map.across(v) as f32;
+    b.columns(
+        &style,
+        ppp,
+        columns.iter().map(|c| Column {
+            along: along0 + c.along as f32,
+            min: across(c.min),
+            max: across(c.max),
+            mean: across(c.mean),
+        }),
+    );
+}
+
+/// A trace through the samples, a ring on each when the lane asks for them.
+fn trace(b: &mut Batch, f: &Frame, theme: &Theme, t: &Trace, drawn: &SeriesLane) {
+    let c = channel_colour(theme, t.channel);
+    let at = |k: usize| drawn.points_of(t).get(k).map(|p| f.pt(p.along, t.map.across(p.value) as f32));
+    let n = drawn.points_of(t).len();
+    let stroke = Stroke::new(LINE_PX, c);
+    for k in 1..n {
+        if let (Some(p), Some(q)) = (at(k - 1), at(k)) {
+            line(b, [p, q], stroke);
+        }
+    }
+    if drawn.dots {
+        for p in (0..n).filter_map(at) {
+            ring(b, p, theme.colors.bg, Stroke::new(DOT_STROKE_PX, c));
+        }
+    }
+}
+
+/// A circle of [DOT_RADIUS_PX] about `centre`, `stroke` centred on its edge.
+fn ring(b: &mut Batch, centre: Pos2, fill_colour: Color32, stroke: Stroke) {
+    let outer = DOT_RADIUS_PX + stroke.width / 2.0;
+    let style = RectStyle { fill: fill_colour, stroke, corner_radius: outer, snap: false };
+    b.rect(Rect::from_center_size(centre, vec2(2.0 * outer, 2.0 * outer)), &style);
+}

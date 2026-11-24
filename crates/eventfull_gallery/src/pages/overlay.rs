@@ -25,6 +25,7 @@ use eventfull_view::{LayoutOwned, ViewState, Window, WindowError};
 use super::panel::{Band, Bands, HeadFit, caption_ui, head_limits, ruler_band, scroll, secs};
 use super::ruler::view_orientation;
 use crate::{Globals, Orientation, Page, PageEntry};
+use eventfull_timeline::surface::Body;
 
 /// Why the overlay's parts are greyed out, and what turns them on.
 const OVERLAY_OFF: &str = "The overlay is off: tick overlay first";
@@ -330,9 +331,9 @@ fn show_panel(
         eventfull_view::Orientation::Vertical => lane.width(),
     });
     let ov = match (panel.data, panel.reads.as_ref()) {
-        (Data::Events, Some(reads)) => events_lane(ui, theme, &band, reads, (vo, across_px), settings),
+        (Data::Events, Some(reads)) => events_lane(ui, g, &band, reads, (vo, across_px), settings),
         (Data::Events, None) => Err("no reads".to_owned()),
-        (Data::Series, _) => series_lane(painter, theme, &band, &samples.phase, (vo, across_px), settings),
+        (Data::Series, _) => series_lane(painter, g, &band, &samples.phase, (vo, across_px), settings),
     };
     if let Ok(o) = &ov {
         overlay::paint(painter, band.body, vo, theme, o);
@@ -382,12 +383,13 @@ fn since_us(t0: Instant) -> u64 {
 /// The event lane of `reads` over `band`, painted with its cut texts' tooltips, and its overlay.
 fn events_lane(
     ui: &Ui,
-    theme: &eventfull_timeline::theme::Theme,
+    g: &Globals,
     band: &Band,
     reads: &EventReads<'_>,
     (vo, across_px): (eventfull_view::Orientation, f64),
     settings: OverlaySettings,
 ) -> Result<LaneOverlay, String> {
+    let theme = &g.theme;
     let painter = ui.painter();
     let width = events::label_width(painter, theme);
     let none = |_: u64, _: u32, _: &mut eventfull_view::Texts| {};
@@ -412,14 +414,14 @@ fn events_lane(
         reads: Some(reads.counters().since(&before)),
         stamp: None,
     };
-    cut::show(ui, &events::paint(painter, band.body, vo, theme, &lane));
+    cut::show(ui, &g.paint_lane(painter, band.body, vo, Body::Events(&lane)));
     Ok(eventfull_view::overlay::events(reads, &lane, (&band.axis, &band.clock), settings, cost))
 }
 
 /// The series lane of `track` over `band`, painted, and its overlay.
 fn series_lane(
     painter: &egui::Painter,
-    theme: &eventfull_timeline::theme::Theme,
+    g: &Globals,
     band: &Band,
     (run, track): &(SeriesRun, SeriesTrack),
     (vo, across_px): (eventfull_view::Orientation, f64),
@@ -439,8 +441,8 @@ fn series_lane(
     let t0 = Instant::now();
     let lane = eventfull_view::series::layout(run.chain(), track, &input).map_err(|e| e.to_string())?;
     let cost = LaneCost { layout_us: Some(since_us(t0)), reads: None, stamp: Some(stamp) };
-    series::paint_value_axis(painter, band.head, vo, theme, &lane);
-    series::paint(painter, band.body, vo, theme, &lane);
+    series::paint_value_axis(painter, band.head, vo, &g.theme, &lane);
+    g.paint_lane(painter, band.body, vo, Body::Series(&lane));
     eventfull_view::overlay::series(run.chain(), track, &lane, (&band.axis, &band.clock), settings, cost).map_err(|e| e.to_string())
 }
 

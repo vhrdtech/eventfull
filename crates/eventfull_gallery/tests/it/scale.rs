@@ -41,8 +41,12 @@ struct Run {
 /// it until it settled.
 fn start(native: f32, storage: Option<&Memory>) -> Harness<'static, Run> {
     let settings = Settings::restore(storage.map(|s| s as &dyn eframe::Storage));
-    let run = Run { gallery: Gallery::new(settings), painted_ppp: Vec::new() };
-    Harness::builder().with_size(WINDOW).with_pixels_per_point(native).build_ui_state(
+    let (builder, render_state) = eventfull_headless::gpu_harness();
+    let run = Run {
+        gallery: Gallery::new(settings, Some(render_state)),
+        painted_ppp: Vec::new(),
+    };
+    builder.with_size(WINDOW).with_pixels_per_point(native).build_ui_state(
         |ui, r: &mut Run| {
             r.gallery.ui(ui, None);
             if !ui.ctx().will_discard() {

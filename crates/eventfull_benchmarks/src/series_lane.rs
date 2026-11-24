@@ -1,6 +1,6 @@
 //! The series lane's frame, timed: what a frame pays to lay out a 2000 point lane of a long series track read through
-//! the store, paint it with egui and tessellate it (E4, budget 3 ms); the GPU's upload and drawing are not in it
-//! (`gpu-lanes` has them).
+//! the store, build its body's GPU instances, paint its texts with egui and tessellate them (E4, budget 3 ms); the
+//! GPU's upload and drawing are not in it (`gpu-lanes` has them).
 //!
 //! The track is frame 4's phase currents without a restart (`eventfull_samples::series::long_phase_run`): three
 //! `i16` channels at 48 kHz for [HOURS_DEFAULT] hours, about 1 GB an hour, written into a folder in the scratch
@@ -20,7 +20,7 @@ use eventfull_datagen::series::PHASE_RATE_HZ;
 use eventfull_samples::series::long_phase_run;
 use eventfull_store::SeriesColumns;
 use eventfull_time::{AxisAnchor, Tick};
-use eventfull_timeline::series;
+use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Theme;
 use eventfull_view::series::{Channels, SeriesLane, SeriesLaneInput, SeriesTrack, layout, layout_into};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
@@ -108,7 +108,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
                 let mut draw = || {
                     layout_into(run.chain(), &track, &input, &mut kept)
                         .ok()
-                        .map(|()| painting.frame(size, |p, body, theme| series::paint(p, body, o, theme, &kept)))
+                        .map(|()| painting.lane(size, o, Body::Series(&kept)))
                 };
                 let frame = time(|| painted.extend(draw()));
                 // one more warm frame, counted: layout, painting and tessellation together

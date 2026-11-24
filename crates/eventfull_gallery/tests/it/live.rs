@@ -4,7 +4,6 @@
 
 use std::sync::Arc;
 
-use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use eventfull_gallery::{Gallery, Orientation, Settings};
 use eventfull_selfperf::HITCH_LATE;
@@ -30,9 +29,10 @@ fn page(self_perf: bool, orientation: Orientation) -> (H, Arc<ManualHost>) {
 fn page_of(settings: &Settings) -> (H, Arc<ManualHost>) {
     let host = Arc::new(ManualHost::new(Tick(1000 * MS)));
     let settings = Settings { page: "Live".to_owned(), ..settings.clone() };
-    let gallery = Gallery::with_host(settings, host.clone());
+    let (builder, render_state) = eventfull_headless::gpu_harness();
+    let gallery = Gallery::with_host(settings, host.clone(), Some(render_state));
     let clock = Arc::clone(&host);
-    let mut h = Harness::builder().with_size(WINDOW).build_ui_state(
+    let mut h = builder.with_size(WINDOW).build_ui_state(
         move |ui, g: &mut Gallery| {
             clock.advance(10 * MS);
             g.ui(ui, None);

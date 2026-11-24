@@ -21,6 +21,7 @@ use eventfull_view::{ViewState, Window, WindowError};
 use super::panel::{Band, Bands, HeadFit, caption_ui, head_limits, ruler_band, scroll, secs};
 use super::ruler::view_orientation;
 use crate::{Globals, Orientation, Page, PageEntry};
+use eventfull_timeline::surface::Body;
 
 inventory::submit! { PageEntry { name: "Event lane", group: "Elements", make: || Box::new(EventsPage::new()) } }
 
@@ -311,7 +312,7 @@ fn show_panel(
     let (vo, theme, painter) = (view_orientation(g.orientation), &g.theme, ui.painter());
     panel.lane = Some(lane(painter, theme, &band, run, look, vo));
     if let Some(Ok(r)) = &panel.lane {
-        cut::show(ui, &events::paint(painter, band.body, vo, theme, r));
+        cut::show(ui, &g.paint_lane(painter, band.body, vo, Body::Events(r)));
     }
     Ok(())
 }

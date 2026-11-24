@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use crate::cpu_harness;
+use crate::{gpu_harness, with_lanes_state};
 use egui::{Align2, Color32, LayerId, Painter, Pos2, Rect, Ui, pos2, vec2};
 use egui_kittest::SnapshotOptions;
 use egui_kittest::kittest::Queryable as _;
@@ -185,7 +185,7 @@ impl LaneContent for Samples<'_> {
                     explain: false,
                 };
                 let lane = eventfull_view::events::layout(&reads, &input).expect("an event lane");
-                events::paint(painter, rect, o, self.theme, &lane);
+                crate::paint_events(painter, rect, o, self.theme, &lane);
             }
             Kind::Phase(channels) => self.series_lane(painter, (rect, o, axis, across_px), t, (phase(), channels, "A")),
         }
@@ -211,7 +211,7 @@ impl Samples<'_> {
             cursor: self.cursor,
         };
         let lane = eventfull_view::series::layout(run.chain(), track, &input).expect("a series lane");
-        series::paint(painter, rect, o, self.theme, &lane);
+        crate::paint_series(painter, rect, o, self.theme, &lane);
         self.series.insert(t.0, lane);
     }
 }
@@ -259,9 +259,11 @@ fn board(ui: &mut Ui, theme: &Theme, o: Orientation, size: [f32; 2], out: &mut O
 
 fn harness(theme: &Theme, o: Orientation, size: [f32; 2]) -> egui_kittest::Harness<'static, Out> {
     let theme = *theme;
-    cpu_harness()
-        .with_size(vec2(size[0], size[1]))
-        .build_ui_state(move |ui, out: &mut Out| board(ui, &theme, o, size, out), Out::default())
+    let (builder, render_state) = gpu_harness();
+    builder.with_size(vec2(size[0], size[1])).build_ui_state(
+        with_lanes_state(render_state, move |ui, out: &mut Out| board(ui, &theme, o, size, out)),
+        Out::default(),
+    )
 }
 
 fn snapshot(theme: &Theme, o: Orientation, size: [f32; 2], name: &str) {

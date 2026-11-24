@@ -1,6 +1,6 @@
 //! The event lane's frame, timed: what a frame pays to lay out a 2000 point lane of an event track read through the
-//! store, paint it with egui and tessellate it (E3, budget 2 ms), in every regime of items per point; the GPU's
-//! upload and drawing are not in it (`gpu-lanes` has them).
+//! store, build its body's GPU instances, paint its texts with egui and tessellate them (E3, budget 2 ms), in every
+//! regime of items per point; the GPU's upload and drawing are not in it (`gpu-lanes` has them).
 //!
 //! The track is a busy CAN bus (`eventfull_datagen::can::busy`): bursts every 2 ms of about 12 frames, a CRC error
 //! in 20 000; [EVENTS_DEFAULT] of them, so the window of the densest case fits. Windows: [ITEMS_PER_PX] items a
@@ -20,7 +20,7 @@ use eventfull_datagen::Rng;
 use eventfull_datagen::can::busy;
 use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, item, stream, write_labels_of};
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
-use eventfull_timeline::events;
+use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Theme;
 use eventfull_view::events::{CategoryBits, CountScale, EventLane, EventLaneInput, FlagMasks, FlagTable, GroupGlyph, layout, layout_into};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
@@ -128,11 +128,9 @@ pub fn run(events: Option<usize>) -> Res<()> {
                 let mut painted = Vec::new();
                 let mut kept = EventLane::default();
                 let mut draw = || {
-                    layout_into(&reads, &input, None, &mut kept).ok().map(|()| {
-                        painting.frame(size, |p, body, theme| {
-                            events::paint(p, body, o, theme, &kept);
-                        })
-                    })
+                    layout_into(&reads, &input, None, &mut kept)
+                        .ok()
+                        .map(|()| painting.lane(size, o, Body::Events(&kept)))
                 };
                 let frame = time(|| painted.extend(draw()));
                 // one more warm frame, counted: layout, painting and tessellation together

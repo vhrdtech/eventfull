@@ -17,6 +17,7 @@ members = ["crates/*"]
 [workspace.dependencies]
 eventfull_core = { path = "crates/eventfull_core" }
 eventfull_datagen = { path = "crates/eventfull_datagen" }
+eventfull_gpu = { path = "crates/eventfull_gpu" }
 eventfull_headless = { path = "crates/eventfull_headless" }
 eventfull_samples = { path = "crates/eventfull_samples" }
 eventfull_selfperf = { path = "crates/eventfull_selfperf" }
@@ -56,13 +57,8 @@ ve_basics = { git = "https://github.com/vhrdtech/vhrd_egui", default-features = 
 # The book shots' PNG files (eventfull_book_shots), the version egui_kittest takes
 image = { version = "0.25", default-features = false, features = ["png"] }
 egui_kittest = { version = "0.36", default-features = false, features = ["snapshot", "wgpu"] }
-# The GPU row bench (eventfull_benchmarks gpu-rows): egui's wgpu renderer and wgpu itself, headless, the Vulkan, Metal
-# and DX12 backends (each built on its own platform) and GL for llvmpipe, the software fallback where lavapipe is missing; no web
+# The wgpu render state the lane bodies draw through (eventfull_gpu, the gallery, the headless harness)
 egui-wgpu = { version = "0.36", default-features = false }
-wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "vulkan", "metal", "dx12", "gles"] }
-# Blocks on wgpu's adapter and device futures, and bytes of plain arrays for its buffers
-pollster = { version = "1", default-features = false }
-bytemuck = { version = "1", default-features = false }
 serde = { version = "1", default-features = false, features = ["derive"] }
 # the store's writer lock (eventfull_store), the host clock and page size of eventfull_selfperf: pure Rust on Linux
 # (linux_raw backend), libc elsewhere
@@ -79,6 +75,8 @@ libm = { version = "0.2", default-features = false }
 # Counts allocations in eventfull_selfperf's tests and eventfull_benchmarks: a global allocator over the system's,
 # no unsafe in either crate
 ve_alloc_count = { git = "https://github.com/vhrdtech/vhrd_egui", default-features = false }
+# The lane bodies' wgpu batch (eventfull_gpu): instanced shapes and range columns in one egui paint callback
+ve_gpu = { git = "https://github.com/vhrdtech/vhrd_egui", default-features = false }
 
 [profile.dev]
 opt-level = 1 # Make debug builds run faster

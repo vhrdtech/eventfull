@@ -1,0 +1,199 @@
+//! An event lane's glyphs (E3, frame 2) into the batch, with time across or down: diamonds for lone items, rects
+//! for spans, a group's bar, block, hatch or density histogram, the hatch past the read bound, and a dropped stretch.
+//! Glyphs turn with the axis: a diamond stays a diamond, a bar runs along time.
+
+use egui::{Color32, Rect, Stroke};
+use eventfull_timeline::events::{dropped_solid_end, over_at};
+use eventfull_timeline::frame::Frame;
+use eventfull_timeline::theme::{CATEGORIES, Colors, Theme};
+use eventfull_view::events::{BIN_PX, Checked, EventLane, Glyph, GroupMark, GroupShape, Mark, Severity};
+use eventfull_view::{DroppedMark, Orientation};
+use ve_gpu::Batch;
+
+use crate::draw::{self, Slant, fill, hatch, hatch_anchor, line, rect};
+
+/// The gap between two histogram bars, in points.
+const BIN_GAP_PX: f64 = 0.4;
+/// Opacity of a histogram group's fill behind its bars.
+const HISTOGRAM_FILL_ALPHA: f32 = 0.7;
+/// Opacity of a normal group's bars.
+const BAR_ALPHA: f32 = 0.55;
+/// Opacity of an error group's bars.
+const ERROR_BAR_ALPHA: f32 = 0.95;
+/// A histogram's end ticks reach this share of the band from its foot.
+const END_TICK_SHARE: f32 = 0.65;
+/// The most a block's shade reaches, at full level.
+const BLOCK_ALPHA_MAX: f32 = 0.55;
+/// The warning strip on a glyph's top edge, in points.
+const WARN_STRIP_PX: f32 = 2.0;
+/// The stroke of a histogram's foot and ends, in points.
+const HISTOGRAM_LINE_PX: f32 = 1.0;
+/// Half the width of the chevron over a group whose count is past its scale's full count, in points.
+const OVER_HALF_PX: f32 = 3.0;
+/// Its height, in points, from just past the band's top.
+const OVER_HIGH_PX: f32 = 3.0;
+
+/// The stroke and fill of `m`.
+fn colours(c: &Colors, m: &Mark) -> (Color32, Color32) {
+    match (m.severity, m.category) {
+        (Severity::Error, _) => (c.error, c.error_bg),
+        (_, None) => (c.ink2, c.stripe),
+        (Severity::Warning, Some(_)) => (c.warn, c.warn_bg),
+        (Severity::Normal, Some(k)) => {
+            let k = usize::from(k) % CATEGORIES;
+            (c.cat.get(k).copied().unwrap_or(c.ink2), c.cat_bg.get(k).copied().unwrap_or(c.stripe))
+        }
+    }
+}
+
+/// Draws `lane`'s glyphs over `f`'s body: the dropped stretch, the normal marks, the hatch past the read bound, then
+/// the errors over it, as past the read bound only errors are known.
+pub(crate) fn draw(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, ppp: f32) {
+    let band = (lane.band.0 as f32, lane.band.1 as f32);
+    let (normal, errors) = lane.marks.split_at(lane.errors_from.min(lane.marks.len()));
+    if let Some(d) = &lane.dropped {
+        dropped(b, f, theme, d, ppp);
+    }
+    for m in normal {
+        mark(b, (f, ppp), theme, (lane, m), band);
+    }
+    if let Some(at) = lane.truncated_at {
+        let r = f.rect(at, f.len(), band.0, band.1);
+        fill(b, r, 0.0, theme.colors.stripe);
+        hatch(b, r, hatch_anchor(f, (at, f.len()), band, ppp), Slant::Falling, theme.colors.ink4, ppp);
+    }
+    for m in errors {
+        mark(b, (f, ppp), theme, (lane, m), band);
+    }
+}
+
+/// The stretch whose items a run kept in memory dropped, across the whole lane: hatched on the stripe colour, its
+/// open end fading out over its last [DROPPED_OPEN_END_PX](eventfull_timeline::events::DROPPED_OPEN_END_PX), unhatched, as the last item dropped may run past it.
+pub(crate) fn dropped(b: &mut Batch, f: &Frame, theme: &Theme, d: &DroppedMark, ppp: f32) {
+    let band = (0.0, f.thick());
+    let solid_end = dropped_solid_end(d);
+    let r = f.rect(d.along.0, solid_end, band.0, band.1);
+    fill(b, r, 0.0, theme.colors.stripe);
+    hatch(b, r, hatch_anchor(f, (d.along.0, solid_end), band, ppp), Slant::Rising, theme.colors.ink4, ppp);
+    let fade = f.rect(solid_end, d.along.1, band.0, band.1);
+    b.gradient(fade, draw::axis(f.o), theme.colors.stripe, Color32::TRANSPARENT);
+}
+
+fn mark(b: &mut Batch, (f, ppp): (&Frame, f32), theme: &Theme, (lane, m): (&EventLane, &Mark), band: (f32, f32)) {
+    let (fg, bg) = colours(&theme.colors, m);
+    let hair = Stroke::new(theme.sizes.hairline_px, fg);
+    match &m.glyph {
+        Glyph::Instant { half_px } => {
+            // centred on the whole diamond: one the lane's edge cuts is drawn cut
+            let c = f.pt(f64::midpoint(m.reach.0, m.reach.1), f32::midpoint(band.0, band.1));
+            b.diamond(c, *half_px as f32, fg, hair);
+        }
+        Glyph::Span => {
+            let fill_colour = if m.severity == Severity::Error { fg } else { bg };
+            rect(b, f.rect(m.along0, m.along1, band.0, band.1), theme.sizes.corner_px, fill_colour, hair);
+            if m.severity == Severity::Warning {
+                fill(b, f.rect(m.along0, m.along1, band.0, band.0 + WARN_STRIP_PX), 0.0, theme.colors.warn);
+            }
+        }
+        Glyph::Group(g) => group(b, (f, ppp), theme, m, (g, lane.bins(g)), band),
+    }
+}
+
+/// The part of the band from its foot reaching `share` of it: the bottom with time across, the left with time down.
+fn from_foot(f: &Frame, along: (f64, f64), band: (f32, f32), share: f32) -> Rect {
+    let h = (band.1 - band.0) * share;
+    match f.o {
+        Orientation::Horizontal => f.rect(along.0, along.1, band.1 - h, band.1),
+        Orientation::Vertical => f.rect(along.0, along.1, band.0, band.0 + h),
+    }
+}
+
+fn group(b: &mut Batch, (f, ppp): (&Frame, f32), theme: &Theme, m: &Mark, (g, bins): (&GroupMark, &[f64]), band: (f32, f32)) {
+    let (fg, bg) = colours(&theme.colors, m);
+    let r = f.rect(m.along0, m.along1, band.0, band.1);
+    // a hatch keeps its phase with the whole group, so it moves with the group while the lane's edge cuts it
+    let anchor = hatch_anchor(f, m.reach, band, ppp);
+    let corner = theme.sizes.corner_small_px;
+    let hair = Stroke::new(theme.sizes.hairline_px, fg);
+    match g.shape {
+        GroupShape::Solid => fill(b, from_foot(f, (m.along0, m.along1), band, g.level as f32), 0.0, fg),
+        GroupShape::Histogram => histogram(b, f, (fg, bg), m, (g, bins), band),
+        GroupShape::Block => {
+            fill(b, r, corner, fg.gamma_multiply(g.level as f32 * BLOCK_ALPHA_MAX));
+            rect(b, r, corner, Color32::TRANSPARENT, hair);
+        }
+        GroupShape::Hatched => {
+            fill(b, r, corner, bg);
+            hatch(b, r, anchor, Slant::Rising, fg, ppp);
+            rect(b, r, corner, Color32::TRANSPARENT, hair);
+        }
+    }
+    if m.severity == Severity::Warning {
+        fill(b, f.rect(m.along0, m.along1, band.0, band.0 + WARN_STRIP_PX), 0.0, theme.colors.warn);
+    }
+    if g.over {
+        over(b, f, fg, m, band);
+    }
+    // items whose flags were not read may hold errors, and chunks no read checked may not hold what the tree says:
+    // hatched as unknown, as the lane past its read bound is, across the slant of a hatched group's own hatch
+    if m.checked() != Checked::Read {
+        hatch(b, r, anchor, Slant::Falling, theme.colors.ink4, ppp);
+        rect(b, r, corner, Color32::TRANSPARENT, Stroke::new(theme.sizes.hairline_px, theme.colors.ink4));
+    }
+}
+
+/// A density histogram: a bar per [BIN_PX] from the band's foot, its height the log of the bin's count, over a
+/// faint fill, with the group's extent marked on its foot and at both ends.
+fn histogram(b: &mut Batch, f: &Frame, (fg, bg): (Color32, Color32), m: &Mark, (g, bins): (&GroupMark, &[f64]), band: (f32, f32)) {
+    fill(b, f.rect(m.along0, m.along1, band.0, band.1), 0.0, bg.gamma_multiply(HISTOGRAM_FILL_ALPHA));
+    let alpha = if m.severity == Severity::Error {
+        ERROR_BAR_ALPHA
+    } else {
+        BAR_ALPHA
+    };
+    let bar = fg.gamma_multiply(alpha);
+    // bars on the scale's grid of time, held to the glyph
+    let mut at = g.bins_from;
+    for share in bins {
+        let (a0, a1) = (at.max(m.along0), (at + BIN_PX - BIN_GAP_PX).min(m.along1));
+        if *share > 0.0 && a1 > a0 {
+            fill(b, from_foot(f, (a0, a1), band, *share as f32), 0.0, bar);
+        }
+        at += BIN_PX;
+    }
+    let stroke = Stroke::new(HISTOGRAM_LINE_PX, fg);
+    let foot = from_foot(f, (m.along0, m.along1), band, 1.0);
+    let ends = from_foot(f, (m.along0, m.along1), band, END_TICK_SHARE);
+    let (a, [start, end]) = match f.o {
+        Orientation::Horizontal => (
+            [foot.left_bottom(), foot.right_bottom()],
+            [[ends.left_top(), ends.left_bottom()], [ends.right_top(), ends.right_bottom()]],
+        ),
+        Orientation::Vertical => (
+            [foot.left_top(), foot.left_bottom()],
+            [[ends.left_top(), ends.right_top()], [ends.left_bottom(), ends.right_bottom()]],
+        ),
+    };
+    line(b, a, stroke);
+    // an end tick where the group ends, none where the lane's edge cuts it
+    if m.reach.0 >= m.along0 {
+        line(b, start, stroke);
+    }
+    if m.reach.1 <= m.along1 {
+        line(b, end, stroke);
+    }
+}
+
+/// A chevron past the band's top over a group whose count is past its scale's full count, drawn full height.
+fn over(b: &mut Batch, f: &Frame, fg: Color32, m: &Mark, band: (f32, f32)) {
+    let mid = over_at(m);
+    let (base, tip) = match f.o {
+        Orientation::Horizontal => (band.0 - 1.0, band.0 - 1.0 - OVER_HIGH_PX),
+        Orientation::Vertical => (band.1 + 1.0, band.1 + 1.0 + OVER_HIGH_PX),
+    };
+    let side = f64::from(OVER_HALF_PX);
+    let (p, q, s) = (f.pt(mid - side, base), f.pt(mid, tip), f.pt(mid + side, base));
+    let stroke = Stroke::new(HISTOGRAM_LINE_PX, fg);
+    line(b, [p, q], stroke);
+    line(b, [q, s], stroke);
+}

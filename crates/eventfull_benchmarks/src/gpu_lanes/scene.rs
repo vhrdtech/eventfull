@@ -1,10 +1,10 @@
-//! The lanes both paths draw: series lanes of frame 4's phase currents zoomed out (envelopes of min-max columns, one
+//! The lanes the bench draws: series lanes of frame 4's phase currents zoomed out (envelopes of min-max columns, one
 //! a point), event lanes of frame 2's CAN samples (histograms, blocks, hatching, spans and diamonds, with labels), and
-//! dense event lanes of a busy CAN bus at a set number of egui shapes a lane; laid out once and stacked down the target,
-//! time across.
+//! dense event lanes of a busy CAN bus at a set number of GPU shape instances a lane; laid out once and stacked down
+//! the target, time across.
 
-use egui::layers::ShapeIdx;
-use egui::{Pos2, Rect, Shape, vec2};
+use egui::{Pos2, Rect, vec2};
+use eventfull_core::TrackId;
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{
     BOARD_SPAN_S, CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, busy_run, frame2_run, frame2_zooms, glyph_board,
@@ -13,6 +13,7 @@ use eventfull_samples::can::{
 use eventfull_samples::series::frame4_phase_run;
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::events;
+use eventfull_timeline::surface::{Body, Surface};
 use eventfull_timeline::theme::Theme;
 use eventfull_view::events::{CategoryBits, CountScale, EventLane, EventLaneInput, FlagMasks, FlagTable, Glyph, GroupGlyph, GroupShape};
 use eventfull_view::series::{Channels, SeriesLane, SeriesLaneInput, SeriesTrack};
@@ -27,9 +28,9 @@ pub(crate) const SERIES_ACROSS_PX: f32 = 72.0;
 /// An event lane's thickness: frame 2's 40 points.
 pub(crate) const EVENTS_ACROSS_PX: f32 = 40.0;
 
-/// egui shapes a dense event lane paints, about: a thousand a track, the owner's baseline, and a lighter lane. The layout
-/// merges marks closer than a few points, so a 2000 point lane holds at most about 200 marks; a mark paints several
-/// shapes (a histogram a bar per bin, a label its text and backing).
+/// Shape instances a dense event lane draws on the GPU, about: a thousand a track, the owner's baseline, and a lighter
+/// lane. The layout merges marks closer than a few points, so a 2000 point lane holds at most about 200 marks; a mark
+/// draws several instances (a histogram a bar per bin, a block its fill and outline).
 pub(crate) const DENSE_SHAPES: [usize; 2] = [1000, 200];
 /// How far a dense lane's shapes may be from its target, as a share of it.
 const DENSE_TOLERANCE: f64 = 0.1;
@@ -47,7 +48,7 @@ const DENSE_BISECTIONS: usize = 16;
 pub(crate) enum Kind {
     Series,
     Events,
-    /// Dense event lanes of about this many shapes each.
+    /// Dense event lanes of about this many shape instances each.
     Dense(usize),
 }
 
@@ -203,76 +204,41 @@ fn event_lanes(painter: &egui::Painter, theme: &Theme) -> Res<Vec<EventLane>> {
 
 /// One dense target's lanes.
 pub(crate) struct Dense {
-    /// egui shapes a lane paints, about.
+    /// Shape instances a lane draws, about.
     pub(crate) shapes: usize,
     pub(crate) lanes: Vec<EventLane>,
     /// What the lanes paint, for the record.
     pub(crate) mix: String,
 }
 
-/// egui shapes a lane paints, by kind.
-#[derive(Clone, Copy, Default)]
-struct Painted {
-    rects: usize,
-    lines: usize,
-    /// Paths and polygons: diamonds, hatching, histogram outlines.
-    paths: usize,
-    texts: usize,
-    other: usize,
-}
-
-impl Painted {
-    fn total(&self) -> usize {
-        self.rects + self.lines + self.paths + self.texts + self.other
-    }
-
-    fn count(&mut self, shape: &Shape) {
-        match shape {
-            Shape::Noop => {}
-            Shape::Vec(v) => v.iter().for_each(|s| self.count(s)),
-            Shape::Rect(_) => self.rects += 1,
-            Shape::LineSegment { .. } => self.lines += 1,
-            Shape::Path(_) | Shape::Circle(_) | Shape::Ellipse(_) | Shape::QuadraticBezier(_) | Shape::CubicBezier(_) => {
-                self.paths += 1;
-            }
-            Shape::Text(_) => self.texts += 1,
-            _ => self.other += 1,
-        }
-    }
-}
-
-/// The shapes `lane` paints with `painter`, counted and then cleared from its layer.
-fn painted(painter: &egui::Painter, theme: &Theme, lane: &EventLane) -> Painted {
+/// The shape instances `lane` draws on the GPU.
+fn painted(theme: &Theme, lane: &EventLane) -> usize {
     let body = Rect::from_min_size(Pos2::ZERO, vec2(LANE_PX, EVENTS_ACROSS_PX));
-    let layer = painter.layer_id();
-    let from = painter.ctx().graphics_mut(|g| g.entry(layer).next_idx().0);
-    events::paint(painter, body, Orientation::Horizontal, theme, lane);
-    painter.ctx().graphics_mut(|g| {
-        let list = g.entry(layer);
-        let mut p = Painted::default();
-        list.all_entries().skip(from).for_each(|c| p.count(&c.shape));
-        for i in from..list.next_idx().0 {
-            list.reset_shape(ShapeIdx(i));
-        }
-        p
-    })
+    let surface = Surface {
+        track: TrackId(0),
+        rect: body,
+        clip: body,
+        orientation: Orientation::Horizontal,
+        body: Body::Events(lane),
+    };
+    eventfull_gpu::instances(theme, &surface, 1.0)
 }
 
-/// A window from `start_s` whose lane, in `glyph`, paints `shapes` shapes within [DENSE_TOLERANCE]: its span grown
-/// until the shapes cross the target, then bisected; `None` where no span gets there.
+/// A window from `start_s` whose lane, in `glyph`, draws `shapes` instances within [DENSE_TOLERANCE]: its span grown
+/// until the instances cross the target, then bisected; `None` where no span gets there.
 fn window(
     painter: &egui::Painter,
     theme: &Theme,
     run: &EventsRun,
     (start_s, glyph): (f64, GroupGlyph),
     shapes: usize,
-) -> Res<Option<(EventLane, Painted)>> {
+) -> Res<Option<(EventLane, usize)>> {
     let target = shapes as f64;
-    let within = |p: &Painted| (p.total() as f64 - target).abs() <= DENSE_TOLERANCE * target;
-    let below = |p: &Painted| (p.total() as f64) < target;
-    let at = |span_s: f64| -> Res<(EventLane, Painted)> {
+    let within = |p: &usize| (*p as f64 - target).abs() <= DENSE_TOLERANCE * target;
+    let below = |p: &usize| (*p as f64) < target;
+    let at = |span_s: f64| -> Res<(EventLane, usize)> {
         let lane = lay(painter, theme, run, (start_s, span_s), glyph)?;
-        let p = painted(painter, theme, &lane);
+        let p = painted(theme, &lane);
         Ok((lane, p))
     };
     let mut a = DENSE_SPAN_MIN_S;
@@ -303,42 +269,25 @@ fn window(
     Ok(None)
 }
 
-/// Six lanes of about `shapes` egui shapes each from a busy CAN bus (bursts of about 12 frames every 2 ms): two
-/// windows meant for each group glyph. A block or hatched group paints one shape where a histogram paints a bar a
-/// bin, so a glyph that cannot reach the target gives way to the histogram.
+/// Six lanes of about `shapes` instances each from a busy CAN bus (bursts of about 12 frames every 2 ms): two windows
+/// meant for each group glyph. A block or hatched group draws a few instances where a histogram draws a bar a bin, so
+/// a glyph that cannot reach the target gives way to the histogram.
 fn dense_lanes(painter: &egui::Painter, theme: &Theme, shapes: usize) -> Res<Dense> {
     let run = busy_run(10, (0.002, 12.0, 0.000_05), DENSE_FRAMES)?;
-    let (mut lanes, mut sum, mut glyphs) = (Vec::new(), Painted::default(), Vec::new());
+    let (mut lanes, mut sum, mut glyphs) = (Vec::new(), 0, Vec::new());
     for (k, glyph) in [GroupGlyph::Histogram, GroupGlyph::Block, GroupGlyph::Hatched].into_iter().enumerate() {
         for start_s in [10.0 + 200.0 * k as f64, 110.0 + 200.0 * k as f64] {
             let (found, used) = match window(painter, theme, &run, (start_s, glyph), shapes)? {
                 Some(f) => (Some(f), glyph),
                 None => (window(painter, theme, &run, (start_s, GroupGlyph::Histogram), shapes)?, GroupGlyph::Histogram),
             };
-            let (lane, p) = found.ok_or_else(|| format!("no window at {start_s} s paints {shapes} shapes"))?;
-            sum = Painted {
-                rects: sum.rects + p.rects,
-                lines: sum.lines + p.lines,
-                paths: sum.paths + p.paths,
-                texts: sum.texts + p.texts,
-                other: sum.other + p.other,
-            };
+            let (lane, p) = found.ok_or_else(|| format!("no window at {start_s} s draws {shapes} instances"))?;
+            sum += p;
             glyphs.push(format!("{used:?}").to_lowercase());
             lanes.push(lane);
         }
     }
-    let pc = |n: usize| 100.0 * n as f64 / sum.total().max(1) as f64;
-    let mix = format!(
-        "{} shapes a lane: rects {:.0} %, line segments {:.0} %, paths {:.0} %, texts {:.0} %, other {:.0} %; lanes in {}; {}",
-        sum.total() / lanes.len().max(1),
-        pc(sum.rects),
-        pc(sum.lines),
-        pc(sum.paths),
-        pc(sum.texts),
-        pc(sum.other),
-        glyphs.join(", "),
-        marks(&lanes)
-    );
+    let mix = format!("{} instances a lane; lanes in {}; {}", sum / lanes.len().max(1), glyphs.join(", "), marks(&lanes));
     Ok(Dense { shapes, lanes, mix })
 }
 

@@ -879,11 +879,10 @@ dependencies = [
 name = "eventfull_benchmarks"
 version = "0.16.0"
 dependencies = [
- "bytemuck",
  "egui",
- "egui-wgpu",
  "eventfull_core",
  "eventfull_datagen",
+ "eventfull_gpu",
  "eventfull_samples",
  "eventfull_selfperf",
  "eventfull_store",
@@ -891,12 +890,11 @@ dependencies = [
  "eventfull_timeline",
  "eventfull_view",
  "exact_units",
- "pollster",
  "rustix 1.1.6",
  "shrink_wrap",
  "tempfile",
  "ve_alloc_count",
- "wgpu",
+ "ve_gpu",
  "ww_tape",
  "ww_tape_summary",
  "ww_version",
@@ -908,6 +906,7 @@ version = "0.16.0"
 dependencies = [
  "egui",
  "eventfull_core",
+ "eventfull_gpu",
  "eventfull_headless",
  "eventfull_store",
  "eventfull_time",
@@ -947,9 +946,12 @@ version = "0.16.0"
 dependencies = [
  "eframe",
  "egui",
+ "egui-wgpu",
  "egui_kittest",
  "eventfull_core",
  "eventfull_datagen",
+ "eventfull_gpu",
+ "eventfull_headless",
  "eventfull_samples",
  "eventfull_selfperf",
  "eventfull_store",
@@ -961,6 +963,26 @@ dependencies = [
  "serde",
  "ve_basics",
  "ww_version",
+]
+
+[[package]]
+name = "eventfull_gpu"
+version = "0.16.0"
+dependencies = [
+ "egui",
+ "egui-wgpu",
+ "egui_kittest",
+ "eventfull_core",
+ "eventfull_datagen",
+ "eventfull_headless",
+ "eventfull_samples",
+ "eventfull_store",
+ "eventfull_time",
+ "eventfull_timeline",
+ "eventfull_view",
+ "exact_units",
+ "ve_alloc_count",
+ "ve_gpu",
 ]
 
 [[package]]
@@ -3237,18 +3259,26 @@ dependencies = [
 [[package]]
 name = "ve_alloc_count"
 version = "0.37.1"
-source = "git+https://github.com/vhrdtech/vhrd_egui#b55bddfd92f5ef825e8bd97c4e2d5a576ef38733"
 
 [[package]]
 name = "ve_basics"
 version = "0.37.1"
-source = "git+https://github.com/vhrdtech/vhrd_egui#b55bddfd92f5ef825e8bd97c4e2d5a576ef38733"
 dependencies = [
  "egui",
  "image",
  "inventory",
  "toml",
  "web-time",
+]
+
+[[package]]
+name = "ve_gpu"
+version = "0.37.1"
+dependencies = [
+ "bytemuck",
+ "egui",
+ "egui-wgpu",
+ "pollster",
 ]
 
 [[package]]

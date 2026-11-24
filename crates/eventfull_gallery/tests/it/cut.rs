@@ -3,7 +3,6 @@
 //! on the page.
 
 use egui::{Rect, vec2};
-use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use eventfull_gallery::{Gallery, Orientation, Scale, Settings};
 use eventfull_timeline::ruler;
@@ -60,10 +59,11 @@ fn page_at(name: &str, o: Orientation, size: egui::Vec2, scale: Scale) -> H {
         scale,
         ..Settings::default()
     };
-    let mut h = Harness::builder()
+    let (builder, render_state) = eventfull_headless::gpu_harness();
+    let mut h = builder
         .with_size(size)
         .with_pixels_per_point(2.0)
-        .build_ui_state(|ui, g: &mut Gallery| g.ui(ui, None), Gallery::new(settings));
+        .build_ui_state(|ui, g: &mut Gallery| g.ui(ui, None), Gallery::new(settings, Some(render_state)));
     h.run_steps(3);
     h
 }

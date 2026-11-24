@@ -1,8 +1,10 @@
 //! A shot painted: per panel a caption, a compact ruler and the lanes under it, from the same painters the timeline
-//! uses.
+//! uses, the lane bodies drawn on the GPU by a surface provider.
 
 use egui::{Align2, LayerId, Painter, Rect, Ui, Vec2, pos2, vec2};
+use eventfull_core::TrackId;
 use eventfull_time::{AxisAnchor, Tick};
+use eventfull_timeline::surface::{Body, Surface, SurfaceProvider, paint_lane};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{events, ruler, series};
 use eventfull_view::events::{CountScale, EventLaneInput, FlagTable, GroupGlyph};
@@ -33,6 +35,8 @@ pub enum BoardError {
     Axis(String),
     /// A lane's layout failed.
     Lane(String),
+    /// No wgpu to draw the lane bodies with.
+    Gpu(eventfull_gpu::NoWgpu),
 }
 
 fn lane_px(lane: Lane) -> f32 {
@@ -53,11 +57,11 @@ pub fn size(theme: &Theme, shot: &Shot) -> Vec2 {
     vec2(HEAD_PX + BODY_PX, shot.panels.iter().map(|p| panel_px(theme, p)).sum())
 }
 
-/// Paint `shot` of `tapes`; nothing until the theme's fonts are in.
+/// Paint `shot` of `tapes`, its lane bodies through `lanes`; nothing until the theme's fonts are in.
 ///
 /// # Errors
 /// A panel's axis or a lane's layout was refused.
-pub fn paint(ui: &Ui, theme: &Theme, tapes: &Tapes, shot: &Shot) -> Result<(), BoardError> {
+pub fn paint(ui: &Ui, theme: &Theme, (tapes, shot): (&Tapes, &Shot), lanes: &mut dyn SurfaceProvider) -> Result<(), BoardError> {
     if !theme::install_fonts(ui.ctx()) {
         return Ok(());
     }
@@ -65,13 +69,19 @@ pub fn paint(ui: &Ui, theme: &Theme, tapes: &Tapes, shot: &Shot) -> Result<(), B
     p.rect_filled(ui.ctx().content_rect(), 0.0, theme.colors.bg);
     let mut y = 0.0;
     for panel in shot.panels {
-        paint_panel(&p, theme, tapes, panel, y)?;
+        paint_panel((&p, lanes), theme, tapes, panel, y)?;
         y += panel_px(theme, panel);
     }
     Ok(())
 }
 
-fn paint_panel(p: &Painter, theme: &Theme, tapes: &Tapes, panel: &Panel, top: f32) -> Result<(), BoardError> {
+fn paint_panel(
+    (p, lanes): (&Painter, &mut dyn SurfaceProvider),
+    theme: &Theme,
+    tapes: &Tapes,
+    panel: &Panel,
+    top: f32,
+) -> Result<(), BoardError> {
     let mut y = top;
     if let Some(text) = panel.caption {
         p.text(pos2(4.0, y), Align2::LEFT_TOP, text, theme.ui_font(), theme.colors.ink);
@@ -127,7 +137,7 @@ fn paint_panel(p: &Painter, theme: &Theme, tapes: &Tapes, panel: &Panel, top: f3
                     theme.label_font(),
                     theme.colors.ink,
                 );
-                paint_events(p, theme, &tapes.hour, &axis, *lane, body)?;
+                paint_events((p, lanes), theme, (&tapes.hour, &axis), *lane, body)?;
             }
             Lane::PhaseA | Lane::Iq => {
                 p.text(
@@ -156,7 +166,7 @@ fn paint_panel(p: &Painter, theme: &Theme, tapes: &Tapes, panel: &Panel, top: f3
                     return Err(BoardError::Lane(format!("{}: the read stopped at {at:?}", lane.name())));
                 }
                 series::paint_value_axis(p, head, ORIENTATION, theme, &laid);
-                series::paint(p, body, ORIENTATION, theme, &laid);
+                paint_lane(p, lanes, theme, &surface(body, Body::Series(&laid)));
             }
         }
         y += lane_px(*lane);
@@ -164,7 +174,24 @@ fn paint_panel(p: &Painter, theme: &Theme, tapes: &Tapes, panel: &Panel, top: f3
     Ok(())
 }
 
-fn paint_events(p: &Painter, theme: &Theme, hour: &Hour, axis: &TimeAxis, lane: Lane, body: Rect) -> Result<(), BoardError> {
+/// The surface of a lane body over `body`.
+fn surface(body: Rect, lane: Body<'_>) -> Surface<'_> {
+    Surface {
+        track: TrackId(0),
+        rect: body,
+        clip: body,
+        orientation: ORIENTATION,
+        body: lane,
+    }
+}
+
+fn paint_events(
+    (p, lanes): (&Painter, &mut dyn SurfaceProvider),
+    theme: &Theme,
+    (hour, axis): (&Hour, &TimeAxis),
+    lane: Lane,
+    body: Rect,
+) -> Result<(), BoardError> {
     let track = if lane == Lane::Mode { hour.mode } else { hour.can0 };
     let reads = hour.reader.event_reads(track).map_err(|e| BoardError::Lane(format!("{e:?}")))?;
     let labels = |payload: &[u8]| {
@@ -200,6 +227,6 @@ fn paint_events(p: &Painter, theme: &Theme, hour: &Hour, axis: &TimeAxis, lane: 
     if let Some(at) = laid.truncated_at {
         return Err(BoardError::Lane(format!("{}: the read stopped at {at:?}", lane.name())));
     }
-    events::paint(p, body, ORIENTATION, theme, &laid);
+    paint_lane(p, lanes, theme, &surface(body, Body::Events(&laid)));
     Ok(())
 }

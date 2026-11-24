@@ -8,12 +8,12 @@ use eventfull_samples::series::LiveSeries;
 use eventfull_store::{MEMORY_BYTES_MIN, MemoryBound};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::Theme;
-use eventfull_timeline::{events, series};
+
 use eventfull_view::events::{CountScale, EventLaneInput, FlagTable, GroupGlyph};
 use eventfull_view::series::{Channels, SeriesLaneInput, SeriesTrack};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
-use crate::cpu_harness;
+use crate::{gpu_harness, with_lanes};
 
 const LEN_PX: f32 = 600.0;
 const LANE_PX: f32 = 40.0;
@@ -71,8 +71,8 @@ fn lanes(ui: &Ui, live: &LiveSeries, theme: &Theme) -> Option<(f64, f64)> {
     let p = ui.ctx().layer_painter(egui::LayerId::background());
     p.rect_filled(ui.ctx().content_rect(), 0.0, theme.colors.bg);
     let body = |k: f32| Rect::from_min_size(pos2(0.0, k * LANE_PX), vec2(LEN_PX, LANE_PX));
-    events::paint(&p, body(0.0), Orientation::Horizontal, theme, &ev);
-    series::paint(&p, body(1.0), Orientation::Horizontal, theme, &se);
+    crate::paint_events(&p, body(0.0), Orientation::Horizontal, theme, &ev);
+    crate::paint_series(&p, body(1.0), Orientation::Horizontal, theme, &se);
     let end = |d: Option<eventfull_view::DroppedMark>| d.map_or(0.0, |d| d.along.1);
     Some((end(ev.dropped), end(se.dropped)))
 }
@@ -82,11 +82,12 @@ fn render(live: LiveSeries, theme: &Theme) -> (egui::ColorImage, (f64, f64)) {
     let theme = *theme;
     let ends = std::sync::Arc::new(std::sync::Mutex::new((0.0, 0.0)));
     let out = std::sync::Arc::clone(&ends);
-    let mut h = cpu_harness().with_size(vec2(LEN_PX, 2.0 * LANE_PX)).build_ui(move |ui| {
+    let (builder, render_state) = gpu_harness();
+    let mut h = builder.with_size(vec2(LEN_PX, 2.0 * LANE_PX)).build_ui(with_lanes(render_state, move |ui| {
         if let Some(ends) = lanes(ui, &live, &theme) {
             *out.lock().expect("one thread") = ends;
         }
-    });
+    }));
     h.run();
     let img = h.render().expect("render with wgpu (software renderer is fine)");
     let ends = *ends.lock().expect("one thread");

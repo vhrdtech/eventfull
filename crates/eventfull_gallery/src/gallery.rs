@@ -7,13 +7,19 @@ use ve_basics::{build_info, build_info_label};
 
 use crate::frames::{self, FrameTimes};
 use crate::registry::{FrameReport, Page, PageEntry, PerfRun, entries};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use eventfull_core::{ProducerOwned, RunRecordOwned};
+use egui_wgpu::RenderState;
+use eventfull_core::{ProducerOwned, RunRecordOwned, TrackId};
+use eventfull_gpu::{GpuLanes, NoWgpu};
 use eventfull_selfperf::host::{Host, SystemHost};
 use eventfull_selfperf::{LaneCost, SelfPerf};
 use eventfull_store::{CloseAs, MemoryBound, RunOptions, RunWriter};
 use eventfull_time::Tick;
+use eventfull_timeline::cut::Cut;
+use eventfull_timeline::surface::{Body, Surface, SurfaceProvider, paint_lane};
 use ww_version::{FullVersionOwned, VersionOwned};
 
 /// Light or dark, as the theme switch shows it.
@@ -196,6 +202,38 @@ pub struct Globals {
     pub now: Tick,
     /// The host, for times within the frame.
     pub host: Arc<dyn Host>,
+    /// What draws the lane bodies; none without wgpu, where a lane shows its texts alone.
+    pub lanes: Option<Rc<RefCell<GpuLanes>>>,
+}
+
+impl Globals {
+    /// Paints one lane over `rect`, time running `o`: its body on the GPU, then its texts with `painter`. Answers the
+    /// labels the lane's edge cuts, for [eventfull_timeline::cut::show].
+    pub fn paint_lane(&self, painter: &egui::Painter, rect: egui::Rect, o: eventfull_view::Orientation, body: Body<'_>) -> Vec<Cut> {
+        let surface = Surface {
+            track: TrackId(0),
+            rect,
+            clip: rect.intersect(painter.clip_rect()),
+            orientation: o,
+            body,
+        };
+        let mut none = NoBodies;
+        match &self.lanes {
+            Some(lanes) => paint_lane(painter, &mut *lanes.borrow_mut(), &self.theme, &surface),
+            None => paint_lane(painter, &mut none, &self.theme, &surface),
+        }
+    }
+}
+
+/// Draws no lane bodies: the gallery without wgpu.
+struct NoBodies;
+
+impl SurfaceProvider for NoBodies {
+    fn begin(&mut self) {}
+    fn surface(&mut self, _theme: &Theme, _surface: &Surface<'_>) {}
+    fn finish(&mut self) -> Option<egui::Shape> {
+        None
+    }
 }
 
 /// One registered page and, once shown, its state.
@@ -214,6 +252,10 @@ pub struct Gallery {
     perf: SelfPerfState,
     /// Where time, memory and the store's read times are read.
     host: Arc<dyn Host>,
+    /// The wgpu render state the lane bodies draw through; none under glow.
+    render_state: Option<RenderState>,
+    /// The lane bodies' renderer, made on the first frame, or why there is none.
+    lanes: Option<Result<Rc<RefCell<GpuLanes>>, NoWgpu>>,
 }
 
 /// The self-performance run the gallery keeps in memory and the recorder it lends it to.
@@ -323,13 +365,14 @@ fn start_self_perf(settings: &Settings, host: &Arc<dyn Host>) -> Result<Recordin
 }
 
 impl Gallery {
-    /// A gallery showing `settings` on the system's clock.
-    pub fn new(settings: Settings) -> Self {
-        Self::with_host(settings, Arc::new(SystemHost::new()))
+    /// A gallery showing `settings` on the system's clock, its lane bodies drawn through `render_state` (eframe's
+    /// wgpu renderer; none under glow, where lanes show their texts alone and the gallery says why).
+    pub fn new(settings: Settings, render_state: Option<RenderState>) -> Self {
+        Self::with_host(settings, Arc::new(SystemHost::new()), render_state)
     }
 
-    /// A gallery showing `settings`, reading the time from `host`.
-    pub fn with_host(settings: Settings, host: Arc<dyn Host>) -> Self {
+    /// A gallery showing `settings`, reading the time from `host`, its lane bodies drawn through `render_state`.
+    pub fn with_host(settings: Settings, host: Arc<dyn Host>, render_state: Option<RenderState>) -> Self {
         let slots = entries().into_iter().map(|entry| Slot { entry, page: None }).collect();
         Self {
             settings,
@@ -337,6 +380,8 @@ impl Gallery {
             frames: FrameTimes::default(),
             perf: SelfPerfState::default(),
             host,
+            render_state,
+            lanes: None,
         }
     }
 
@@ -431,11 +476,16 @@ impl Gallery {
             ctx.request_repaint();
         }
         let fonts_bound = theme::install_fonts(&ctx);
+        let render_state = self.render_state.as_ref();
+        let lanes = self
+            .lanes
+            .get_or_insert_with(|| GpuLanes::new(&ctx, render_state).map(|l| Rc::new(RefCell::new(l))));
         let g = Globals {
             theme: Theme::of(self.settings.theme.mode()),
             orientation: self.settings.orientation,
             now,
             host: Arc::clone(&self.host),
+            lanes: lanes.as_ref().ok().map(Rc::clone),
         };
 
         Panel::top("gallery-switches").show(ui, |ui| self.switches(ui));
@@ -508,6 +558,10 @@ impl Gallery {
             ui.checkbox(&mut s.self_perf, "Self-performance").on_hover_text(
                 "Record the gallery's frame times, store time, memory and ingest rate as tracks, in memory, a new run each time it goes on; the Live page shows them under its stream",
             );
+            if let Some(Err(e)) = &self.lanes {
+                ui.separator();
+                ui.colored_label(ui.visuals().error_fg_color, e.to_string());
+            }
             ui.label(RichText::new(self.perf.held()).monospace())
                 .on_hover_text("What the self-performance run holds of its bound (the setting self_perf_bound_mib), and what the bound dropped");
             if let Some(e) = &self.perf.error {
