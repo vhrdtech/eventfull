@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Timeline`: each event lane reads from a `BinCache` kept on the worker across frames (TL-92).
 - The window: a double-click on the lanes fits the run, a right-drag along time zooms about where it started (TL-92).
 - `Timeline` hover: the hovered mark's items listed in a tooltip, 16 at most (TL-92).
 - `Timeline::set_decoders`: items decoded by type in the widget: labels, lone items' categories, tooltip lines (TL-92).

@@ -4,16 +4,17 @@
 //! Two draw lists take turns: the UI thread draws one while the worker fills the other, and each returns to the other
 //! side through the exchange, so a warm frame allocates nothing on either thread.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use egui::{Context, FontId};
 use eventfull_core::TrackId;
 use eventfull_store::{Catalogue, ItemTimes, Store, Subscription, TrackFacts, TrackShape, Tracks};
 use eventfull_time::Clock;
 use eventfull_view::decode::{DecoderKind, Decoders, LaneDecoder, TOOLTIP_ITEMS_MAX, Tooltip};
-use eventfull_view::events::{CountScale, EventLane, EventLaneInput, FlagTable, GroupGlyph};
+use eventfull_view::events::{BinCache, CountScale, EventLane, EventLaneInput, FlagTable, GroupGlyph};
 use eventfull_view::series::{Channels, SeriesLane, SeriesLaneInput, ValueAxisState};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
@@ -271,6 +272,10 @@ struct State {
     done: u64,
     /// The axis of the last request, kept for its room.
     axis: Option<TimeAxis>,
+    /// Each events lane's bins, kept across epochs: a cache sees new and dropped items itself.
+    bins: BTreeMap<TrackId, BinCache>,
+    /// The origin of the caches' time.
+    started: Instant,
 }
 
 /// Why an epoch ended.
@@ -291,7 +296,16 @@ fn run(store: &Store, ctx: &Context, shared: &Arc<Shared>) {
     });
     let catalogue = Catalogue::new();
     let next = Some(DrawList::new(Arc::clone(catalogue.tracks())));
-    let mut st = State { sub, catalogue, request: None, next, done: 0, axis: None };
+    let mut st = State {
+        sub,
+        catalogue,
+        request: None,
+        next,
+        done: 0,
+        axis: None,
+        bins: BTreeMap::new(),
+        started: Instant::now(),
+    };
     loop {
         let runs = Runs::open(store, st.catalogue.tracks());
         let mut readers = Readers::new(&runs);
@@ -345,7 +359,13 @@ fn epoch(store: &Store, ctx: &Context, shared: &Shared, st: &mut State, (runs, r
         let Some(mut list) = st.next.take() else { continue };
         let tracks = st.catalogue.tracks();
         if let Some((n, r)) = &st.request {
-            lay_out(store, ctx, (readers, tracks, &mut st.axis), r, &mut list);
+            let lanes = Lanes {
+                tracks,
+                axis: &mut st.axis,
+                bins: &mut st.bins,
+                now: st.started.elapsed(),
+            };
+            lay_out(store, ctx, readers, lanes, r, &mut list);
             list.answered = *n;
             st.done = *n;
         } else if !Arc::ptr_eq(&list.tracks, tracks) {
@@ -366,17 +386,25 @@ struct Common<'a> {
     value: &'a ValueAxisState,
 }
 
+/// What the worker keeps for laying lanes out, across requests.
+struct Lanes<'a> {
+    tracks: &'a Arc<Tracks>,
+    axis: &'a mut Option<TimeAxis>,
+    bins: &'a mut BTreeMap<TrackId, BinCache>,
+    /// Time since the worker started.
+    now: Duration,
+}
+
 /// Lays out every lane `r` asks for into `list`.
-fn lay_out(
-    store: &Store,
-    ctx: &Context,
-    (readers, tracks, axis): (&mut Readers, &Arc<Tracks>, &mut Option<TimeAxis>),
-    r: &Request,
-    list: &mut DrawList,
-) {
+fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>, r: &Request, list: &mut DrawList) {
+    let Lanes { tracks, axis, bins, now } = lanes;
     if !Arc::ptr_eq(&list.tracks, tracks) {
         list.tracks = Arc::clone(tracks);
         list.lanes.retain(|t, _| tracks.get(*t).is_some());
+        bins.retain(|t, _| tracks.get(*t).is_some());
+    }
+    for b in bins.values_mut() {
+        b.set_now(now);
     }
     let Some(vp) = Viewport::new(r.along_px) else { return };
     let renewed = match axis {
@@ -396,7 +424,8 @@ fn lay_out(
     for ask in &r.lanes {
         let Some(facts) = tracks.get(ask.track) else { continue };
         let body = list.lanes.entry(ask.track).or_default();
-        if let Err(e) = lay_out_lane(store, readers, &common, (facts, f64::from(ask.across_px)), body) {
+        let lane = (facts, f64::from(ask.across_px));
+        if let Err(e) = lay_out_lane(store, readers, &common, lane, (body, &mut *bins)) {
             *body = LaneBody::Failed(Arc::new(e));
         }
     }
@@ -427,7 +456,7 @@ fn lay_out_lane(
     readers: &mut Readers,
     c: &Common<'_>,
     (facts, across_px): (&TrackFacts, f64),
-    body: &mut LaneBody,
+    (body, bins): (&mut LaneBody, &mut BTreeMap<TrackId, BinCache>),
 ) -> Result<(), LaneError> {
     let described = readers.described(store, facts.run)?;
     let clock = described.clocks.values().find(|k| k.key() == facts.clock).ok_or(LaneError::NoClock)?;
@@ -457,7 +486,11 @@ fn lay_out_lane(
                 look: &look,
                 explain: false,
             };
-            eventfull_view::events::layout_into(reads, &input, None, lane)?;
+            let cache = match bins.entry(facts.id) {
+                btree_map::Entry::Occupied(o) => o.into_mut(),
+                btree_map::Entry::Vacant(v) => v.insert(BinCache::default()),
+            };
+            eventfull_view::events::layout_into(reads, &input, Some(cache), lane)?;
             if decoder.kind() == DecoderKind::Registered {
                 // a lone item's category from its payload where its flags give none (TL-40)
                 for m in lane.marks.iter_mut().filter(|m| m.count == 1 && m.category.is_none()) {
