@@ -338,6 +338,10 @@ fn empty_hash() -> RangeHashed {
 pub(crate) struct LineageCore {
     pub track: Box<EventTrack>,
     pub clock: LiveClock,
+    /// The run's number of the lineage clock
+    pub clock_number: u32,
+    /// In a project: each reader's state track of its newest checkpoint, by reader, defined at its first checkpoint
+    pub now: std::collections::BTreeMap<u32, crate::project::run::TrackOut>,
 }
 
 impl LineageCore {
@@ -350,6 +354,7 @@ impl LineageCore {
             .expect("a clock under 292 years")
             .max(self.track.final_last.unwrap_or(i64::MIN));
         let mut batch = OpenChunk::default();
+        let mut newest = std::collections::BTreeMap::new();
         for i in inputs {
             for c in lock(i).take(now, at_finish) {
                 let bytes = c.to_ww_bytes_owned().map_err(StoreError::Encode)?;
@@ -358,12 +363,23 @@ impl LineageCore {
                 batch.flags.push(0);
                 batch.lengths.push(u32::try_from(bytes.len()).expect("a checkpoint is about 100 bytes"));
                 batch.payload.extend_from_slice(&bytes);
+                newest.insert(c.reader, bytes);
             }
         }
         if batch.is_empty() {
             return Ok(());
         }
-        self.track.write_now(core, &batch)
+        self.track.write_now(core, &batch)?;
+        let Some(project) = core.project.as_ref() else { return Ok(()) };
+        // every piece the project file's mux starts carries each reader's newest checkpoint as its state in force
+        for (reader, bytes) in newest {
+            let out = match self.now.entry(reader) {
+                std::collections::btree_map::Entry::Occupied(o) => o.into_mut(),
+                std::collections::btree_map::Entry::Vacant(v) => v.insert(project.add_state(&lineage_now_def(self.clock_number, reader))?),
+            };
+            out.put(tick, &bytes)?;
+        }
+        Ok(())
     }
 }
 
@@ -441,7 +457,12 @@ pub(crate) fn open(
             shared.core().adding_lineage = false;
             let track = added?.into_track();
             let mut core = shared.core();
-            core.lineage = Some(LineageCore { track, clock: l.clock.clone() });
+            core.lineage = Some(LineageCore {
+                track,
+                clock: l.clock.clone(),
+                clock_number: clock,
+                now: std::collections::BTreeMap::new(),
+            });
             // the track is known in the current piece before its first checkpoint, which a cut may write
             core.flush_describe()?;
         }
@@ -484,6 +505,42 @@ pub(crate) fn lineage_def(clock: u32) -> TrackDefOwned {
         owner: [0; 32],
         relations: Vec::new(),
     }
+}
+
+/// The key of the state track of reader `reader`'s newest checkpoint in a project file.
+fn lineage_now_key(reader: u32) -> ww_tape::TrackKey {
+    ww_tape::track_key(0xef1e, &[ww_tape::Segment::Name("eventfull.lineage.now"), ww_tape::Segment::Index(reader)])
+}
+
+/// The definition of the state track of reader `reader`'s newest checkpoint, on clock number `clock`: every piece of
+/// a project file carries the item in force, so a piece read alone holds the run's lineage as of its start.
+fn lineage_now_def(clock: u32, reader: u32) -> TrackDefOwned {
+    TrackDefOwned {
+        key: lineage_now_key(reader),
+        label: format!("eventfull.lineage.now.{reader}"),
+        repeat: ww_tape::TrackRepeat::STATE,
+        ..lineage_def(clock)
+    }
+}
+
+/// The newest checkpoint of each reader of a run in a project file, by reader.
+///
+/// `chain` is the run's tracks in the whole file or in one piece of it: each piece carries them as states in force.
+/// Empty for a run that read nothing or keeps no lineage, or a run not in a project.
+pub fn lineage_now<P: PieceSources + Sync>(chain: &ChainReader<P>) -> Result<Vec<InputCheckpoint>, StoreError> {
+    const READERS: u32 = {
+        assert!(INPUTS_MAX <= u32::MAX as usize, "INPUTS_MAX fits a u32");
+        INPUTS_MAX as u32
+    };
+    let mut now = Vec::new();
+    for reader in 0..READERS {
+        let key = lineage_now_key(reader);
+        let Some(def) = chain.described().tracks.values().find(|t| t.key == key) else { break };
+        let id = crate::describe::track_def_id(def);
+        let Some(item) = chain.state_at(id, eventfull_time::Tick(i64::MAX)).and_then(|s| s.item) else { continue };
+        now.push(InputCheckpoint::from_ww_bytes_owned(&item.payload).map_err(StoreError::Encode)?);
+    }
+    Ok(now)
 }
 
 /// The lineage track's clock: nanoseconds of the writer's [LiveClock], a counter with no known start.

@@ -739,7 +739,13 @@ impl Shared {
         if core.lineage.is_none() {
             return Ok(());
         }
-        core.before_chunk(self, LINEAGE_TRACK)?;
+        if core.project.is_some() {
+            if let Some(log) = self.log_at() {
+                core.write_log(&log)?;
+            }
+        } else {
+            core.before_chunk(self, LINEAGE_TRACK)?;
+        }
         core.write_checkpoints(false)
     }
 

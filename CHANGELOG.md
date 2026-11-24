@@ -18,6 +18,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ProjectId::to_tape`, `from_tape`: a project's owner id in its file's pieces (CORE-121).
 - `TrackOwner::Entries`, `ChainReader::entry_order`: every entry track's records in file order (CORE-121).
 - `RunWriter::begin_in`: a run's tracks, maps, hints, live log, lineage and backfill run written into a project file (CORE-121).
+- `lineage_now`, `ProjectOptions::cut`: every piece of a project file carries each reader's newest checkpoint (CORE-121).
 
 ## [0.18.0] - 2026-11-24
 

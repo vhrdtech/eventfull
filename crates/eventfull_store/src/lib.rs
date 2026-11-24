@@ -63,7 +63,7 @@ pub use events::EventsWriter;
 pub use follow::RunFollower;
 pub use gc::{GcReport, Kept};
 pub use holds::Hold;
-pub use input::{InputOptions, InputReader, InputRefused, InputSource, LineageOptions, ReaderLineage, ReadsAfter, RunLineage, run_lineage};
+pub use input::{InputOptions, InputReader, InputRefused, InputSource, LineageOptions, ReaderLineage, ReadsAfter, RunLineage, lineage_now, run_lineage};
 pub use item_name::{ItemName, ProvisionalItem, Resolved};
 pub use journal::JournalRead;
 pub use layout::RunDir;

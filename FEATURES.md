@@ -122,9 +122,10 @@ by IOWeaver" rather than "verified here".
   clocks and events tracks defined through the mux with the run as owner, describe items held for its pieces
   (`ItemCarry::Owner`), chunks sent by each track's `ChunkSender` with their summary leaves and read back live by
   placement (`project/run.rs`, `PieceHome::File`); `Began`, `TracksAdded`, `Closed` on its facts track. Tested: two
-  runs written at once read back by owner, live and after close (`tests/it/project.rs`). Open: live log, lineage,
-  maps, hints, state and series tracks, late items in a project run (`Refused::NotInProject`); puts and layers, delete entries, stream files, memory projects (tpm P2555
-  `project-file.md`, piece C).
+  runs written at once read back by owner, live and after close (`tests/it/project.rs`). Maps, hints, state and
+  series tracks, the live log, lineage and late items go there too. Each reader's newest checkpoint is a state of its
+  own (`lineage_now`), carried into every piece the mux starts: tested on a piece read alone. Open: a series chain
+  of its own, puts and layers, delete entries, stream files, memory projects (tpm P2555 `project-file.md`, piece C).
 - ✅ **CORE-11 Pre-existing clippy warnings** (`cargo clippy --workspace --all-targets -- -D warnings`, carried
   over from IOWeaver): fixed while bumping `egui` for TL-10, since clippy now gates that port too. Included a
   real bug, not just style: `Track::sink_blocking()`'s dispatcher future was constructed but never `.await`ed

@@ -175,14 +175,31 @@ impl ProjectRun {
     /// Define track `def` of the run in the project file, owned by the run and on the mux's number of its clock; its
     /// number there.
     fn define(&mut self, def: &TrackDefOwned) -> Result<TrackNum, StoreError> {
+        let number = self.define_unnumbered(def)?;
+        self.tracks.insert(def.number.get(), number);
+        Ok(number)
+    }
+
+    /// Define track `def` as [Self::define] does, without a number of the run: a track the store keeps for the run,
+    /// which no producer's call names.
+    fn define_unnumbered(&self, def: &TrackDefOwned) -> Result<TrackNum, StoreError> {
         let clock = LogOut::clock(self, def.clock.get())?;
         let bytes = def.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         let mut spec = TrackDef::from_ww_bytes(&bytes).map_err(StoreError::Encode)?.spec();
         spec.clock = clock;
         spec.owner = self.owner.0;
-        let number = self.project.mux.define_track(spec).map_err(StoreError::Mux)?;
-        self.tracks.insert(def.number.get(), number);
-        Ok(number)
+        self.project.mux.define_track(spec).map_err(StoreError::Mux)
+    }
+
+    /// Define state track `def`, kept by the store for the run ([Self::define_unnumbered]), and its handle.
+    pub(crate) fn add_state(&self, def: &TrackDefOwned) -> Result<TrackOut, StoreError> {
+        let number = self.define_unnumbered(def)?;
+        let handle = self.project.mux.state(number).map_err(StoreError::Mux)?;
+        Ok(TrackOut {
+            to: To::State { handle, current: None },
+            path: Arc::new(self.project.path.clone()),
+            run: self.run,
+        })
     }
 
     /// Define the run's live log, its clock `clock` and mark track `track` ([crate::livelog]), in the project file.

@@ -57,6 +57,8 @@ pub struct ProjectOptions {
     pub deterministic: bool,
     /// The writing thread's queue and chores.
     pub mux: MuxOptions,
+    /// When the project file's current piece is cut: every run's tracks share its pieces.
+    pub cut: ww_tape::CutPolicy,
 }
 
 impl ProjectOptions {
@@ -67,6 +69,7 @@ impl ProjectOptions {
             machine: machine.into(),
             deterministic: false,
             mux: MuxOptions::default(),
+            cut: ChainOptions::default().cut,
         }
     }
 
@@ -174,7 +177,7 @@ impl ProjectInner {
     fn create(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
         let id = ProjectId(if options.deterministic { [0; 16] } else { random_id() });
         let tapes = RunTapes::Files(FilePieces::file(path));
-        let mux = TapeMux::create(tapes, id.to_tape(), 0, &[], chain_options(), options.mux).map_err(StoreError::Mux)?;
+        let mux = TapeMux::create(tapes, id.to_tape(), 0, &[], chain_options(options.cut), options.mux).map_err(StoreError::Mux)?;
         let project = Self::start(path, id, options, mux, ProjectModel::new(id))?;
         let create = CreateOwned {
             project: id,
@@ -188,7 +191,7 @@ impl ProjectInner {
     fn open(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
         let (id, model) = read_model(path)?;
         let tapes = RunTapes::Files(FilePieces::file(path));
-        let (mux, _) = TapeMux::resume(tapes, id.to_tape(), 0, chain_options(), options.mux).map_err(StoreError::Mux)?;
+        let (mux, _) = TapeMux::resume(tapes, id.to_tape(), 0, chain_options(options.cut), options.mux).map_err(StoreError::Mux)?;
         Self::start(path, id, options, mux, model)
     }
 
@@ -276,8 +279,12 @@ impl ProjectInner {
 }
 
 /// The chain options of a project file: every piece in the one file.
-fn chain_options() -> ChainOptions {
-    ChainOptions { tapes: PieceTapes::One, ..ChainOptions::default() }
+fn chain_options(cut: ww_tape::CutPolicy) -> ChainOptions {
+    ChainOptions {
+        tapes: PieceTapes::One,
+        cut,
+        ..ChainOptions::default()
+    }
 }
 
 /// The clock of the entry tracks: wall nanoseconds since the Unix epoch.

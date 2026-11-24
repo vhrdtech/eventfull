@@ -300,3 +300,71 @@ fn a_project_run_keeps_the_lineage_of_another_runs_track() {
     assert_eq!((readers[0].run, readers[0].track), (src_id, id));
     assert!(!readers[0].checkpoints.is_empty(), "checkpoints of what it read");
 }
+
+/// Each piece the project file's mux starts carries every reader's newest checkpoint: a piece read alone holds the
+/// lineage as it was when the piece began, through cuts by policy between two changes of it.
+#[test]
+fn a_piece_read_alone_carries_the_current_lineage() {
+    use eventfull_store::{InputOptions, LineageOptions, LiveClock};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("p.wwt");
+    let mut options = ProjectOptions::deterministic();
+    options.cut.chunks = exact_units::Count::new(2);
+    let project = ProjectFile::create(&path, options).expect("created");
+    let plain = RunOptions {
+        lineage: None,
+        live_log: None,
+        chunk_items: 16,
+        ..RunOptions::deterministic()
+    };
+    let mut src = RunWriter::begin_in(&project, &run_record(1), plain.clone()).expect("source");
+    src.add_clock(&clock(HOST, "host")).expect("clock");
+    let def = crate::common::track(1, 1, "rx", "r", ww_tape::EventsDef::INSTANTS);
+    let id = eventfull_store::describe::track_def_id(&def);
+    let mut h = src.add_events_track_with(&def, eventfull_store::EventsOptions { window: Some(0) }).expect("track");
+    let lineage = LineageOptions {
+        checkpoint_chunks: 1,
+        checkpoint_interval: None,
+        clock: LiveClock::Manual(Arc::new(AtomicU64::new(0))),
+    };
+    let mut w = RunWriter::begin_in(&project, &run_record(2), RunOptions { lineage: Some(lineage), ..plain }).expect("consumer");
+    w.add_clock(&clock(HOST, "host")).expect("clock");
+    let cache = eventfull_store::ChunkCache::new(1 << 20, OpenFiles::new(eventfull_store::OPEN_FILES_MAX));
+    let mut input = w.open_input(&src.input_source(), id, InputOptions::default(), &cache).expect("input");
+    let mut pushed = 0i64;
+    // the source writes `n` chunks, the consumer reads all of them, then the source writes 6 more chunks (3 cuts)
+    // that the consumer doesn't read: the newest piece holds no checkpoint of its own
+    let mut step = |n: i64| {
+        for _ in 0..n * 16 {
+            h.push(Tick(pushed), Tick(pushed), 0, &[pushed as u8]).expect("push");
+            pushed += 1;
+        }
+        while !input.read(1024).expect("read").is_empty() {}
+        w.checkpoint().expect("checkpoint");
+        let read_end = pushed as u64;
+        for _ in 0..6 * 16 {
+            h.push(Tick(pushed), Tick(pushed), 0, &[pushed as u8]).expect("push");
+            pushed += 1;
+        }
+        let r = read(&path, w.id());
+        let last = r.pieces().len() - 2;
+        let info = r.piece_info(last).expect("the last whole piece");
+        let bytes = std::fs::read(&path).expect("the file");
+        let alone = dir.path().join(format!("alone-{read_end}.wwt"));
+        std::fs::write(&alone, &bytes[info.start as usize..info.end as usize]).expect("one piece");
+        let now = eventfull_store::lineage_now(&read(&alone, w.id())).expect("lineage");
+        assert_eq!(now.len(), 1, "one reader: {now:?}");
+        // what was read whole and hashed, then what was read past it
+        let read = now[0].end + now[0].tail.map_or(0, |t| t.count);
+        assert_eq!((now[0].run, now[0].track, read), (src.id(), id, read_end), "the lineage as of the piece's start");
+    };
+    step(2);
+    step(3);
+    drop((h, input));
+    w.close(CloseAs::Closed).expect("closed");
+    src.close(CloseAs::Closed).expect("source closed");
+    drop((src, w));
+    project.close().expect("project closed");
+}
