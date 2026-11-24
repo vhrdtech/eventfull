@@ -86,29 +86,29 @@ reason = "the defaults, then units, bus terms and product names, each with its l
 RADV = "Mesa's Radeon Vulkan driver"
 
 [lints.commit-body-lines]
-after = "ccd56759b40a7762a5fdbcea529f49d35591e085"
-reason = "history up to main's tip of 21 Nov 2026 is pushed and cannot be rewritten"
+after = "2482292e8d709f5b59a1189cdba79cf546cc1376"
+reason = "history up to main's tip of 24 Nov 2026 is pushed and cannot be rewritten"
 
 [lints.commit-prose]
-after = "ccd56759b40a7762a5fdbcea529f49d35591e085"
-reason = "history up to main's tip of 21 Nov 2026 is pushed and cannot be rewritten"
+after = "2482292e8d709f5b59a1189cdba79cf546cc1376"
+reason = "history up to main's tip of 24 Nov 2026 is pushed and cannot be rewritten"
 
 [lints.commit-subject-length]
-after = "ccd56759b40a7762a5fdbcea529f49d35591e085"
-reason = "history up to main's tip of 21 Nov 2026 is pushed and cannot be rewritten"
+after = "2482292e8d709f5b59a1189cdba79cf546cc1376"
+reason = "history up to main's tip of 24 Nov 2026 is pushed and cannot be rewritten"
 
 [lints.fixes-tag]
-after = "ccd56759b40a7762a5fdbcea529f49d35591e085"
-reason = "history up to main's tip of 21 Nov 2026 is pushed and cannot be rewritten"
+after = "2482292e8d709f5b59a1189cdba79cf546cc1376"
+reason = "history up to main's tip of 24 Nov 2026 is pushed and cannot be rewritten"
 
 [lints.fix-without-test]
-after = "ccd56759b40a7762a5fdbcea529f49d35591e085"
-reason = "history up to main's tip of 21 Nov 2026 is pushed and cannot be rewritten"
+after = "2482292e8d709f5b59a1189cdba79cf546cc1376"
+reason = "history up to main's tip of 24 Nov 2026 is pushed and cannot be rewritten"
 
 [lints.commit-tested-line]
-after = "ccd56759b40a7762a5fdbcea529f49d35591e085"
-reason = "history up to main's tip of 21 Nov 2026 is pushed and cannot be rewritten"
+after = "2482292e8d709f5b59a1189cdba79cf546cc1376"
+reason = "history up to main's tip of 24 Nov 2026 is pushed and cannot be rewritten"
 
 [lints.commit-mixed-move]
-after = "ccd56759b40a7762a5fdbcea529f49d35591e085"
-reason = "history up to main's tip of 21 Nov 2026 is pushed and cannot be rewritten"
+after = "2482292e8d709f5b59a1189cdba79cf546cc1376"
+reason = "history up to main's tip of 24 Nov 2026 is pushed and cannot be rewritten"
