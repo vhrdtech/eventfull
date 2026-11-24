@@ -10,9 +10,12 @@ use std::sync::Arc;
 
 use eventfull_core::{CallOwned, RunId, TracksOwned};
 use shrink_wrap::prelude::*;
-use ww_tape::{ChunkHead, ClockDefOwned, ClockNum, ClockSpec, ColumnSpec, Describe, ItemNum, OwnerId, TrackDef, TrackDefOwned, TrackNum};
-use ww_tape_mux::{ChunkSender, ItemCarry, Leaves, StateHandle};
-use ww_tape_summary::{EventFields, EventRuns};
+use ww_tape::{
+    ChunkHead, ClockDefOwned, ClockNum, ClockSpec, ColumnSpec, Describe, ItemNum, OwnerId, Sample, SeriesGrid, TrackDef, TrackDefOwned,
+    TrackNum,
+};
+use ww_tape_mux::{ChunkSender, ItemCarry, Leaves, SampleLeaves, StateHandle};
+use ww_tape_summary::{EventFields, EventRuns, Scalar};
 
 use super::ProjectInner;
 use crate::error::{CodecError, Refused, StoreError};
@@ -36,6 +39,19 @@ pub(crate) struct TrackOut {
     to: To,
     path: Arc<PathBuf>,
     run: RunId,
+}
+
+/// What a track of a run sends into the project file.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Sends {
+    /// Chunks of events in order, with the leaves of its item tree of these fields
+    Events(EventFields),
+    /// Chunks of events in any order, which may overlap: no item tree
+    Unordered,
+    /// The puts of a state track
+    State,
+    /// Chunks of samples, with the leaves of its summaries when it keeps them
+    Series { summaries: bool },
 }
 
 /// What a track's writer sends through: chunks, or the puts of a state track.
@@ -117,15 +133,8 @@ impl ProjectRun {
     }
 
     /// Define track `def` of the run in the project file, owned by the run and on the mux's number of its clock, name
-    /// it in a [TracksAdded](eventfull_core::Call::TracksAdded) entry, and give where its chunks go: summarized
-    /// unless `unordered`; a state track's puts when `state`.
-    pub(crate) fn add_track(
-        &self,
-        def: &TrackDefOwned,
-        id: u64,
-        fields: EventFields,
-        (unordered, state): (bool, bool),
-    ) -> Result<TrackOut, StoreError> {
+    /// it in a [TracksAdded](eventfull_core::Call::TracksAdded) entry, and give where its items go as `sends` says.
+    pub(crate) fn add_track(&self, def: &TrackDefOwned, id: u64, sends: Sends) -> Result<TrackOut, StoreError> {
         let clock = *self
             .clocks
             .get(&def.clock.get())
@@ -136,17 +145,23 @@ impl ProjectRun {
         spec.owner = self.owner.0;
         let mux = &self.project.mux;
         let number = mux.define_track(spec).map_err(StoreError::Mux)?;
-        let to = if state {
-            To::State {
+        let to = match sends {
+            Sends::State => To::State {
                 handle: mux.state(number).map_err(StoreError::Mux)?,
                 current: None,
+            },
+            Sends::Unordered | Sends::Series { summaries: false } => {
+                To::Chunks { sender: mux.chunks(number).map_err(StoreError::Mux)?, runs: None }
             }
-        } else if unordered {
-            To::Chunks { sender: mux.chunks(number).map_err(StoreError::Mux)?, runs: None }
-        } else {
-            let sender = mux.summarized_chunks(number).map_err(StoreError::Mux)?;
-            let runs = sender.event_runs(ItemNum::ZERO).unwrap_or_else(|| EventRuns::new(fields, ItemNum::ZERO));
-            To::Chunks { sender, runs: Some(runs) }
+            Sends::Series { summaries: true } => To::Chunks {
+                sender: mux.summarized_chunks(number).map_err(StoreError::Mux)?,
+                runs: None,
+            },
+            Sends::Events(fields) => {
+                let sender = mux.summarized_chunks(number).map_err(StoreError::Mux)?;
+                let runs = sender.event_runs(ItemNum::ZERO).unwrap_or_else(|| EventRuns::new(fields, ItemNum::ZERO));
+                To::Chunks { sender, runs: Some(runs) }
+            }
         };
         let tracks = vec![eventfull_core::TrackId(id)];
         self.project.call(CallOwned::TracksAdded(TracksOwned { run: self.run, tracks }))?;
@@ -194,25 +209,42 @@ impl TrackOut {
         Ok(true)
     }
 
-    /// Send a chunk of items `starts`, `ends`, `flags` with head `head` and `columns`, its leaves taken from the
-    /// track's runs, and wait until it is placed.
+    /// The summary leaves of an events chunk of items `starts`, `ends`, `flags`, taken from the track's runs; None for a
+    /// track without an item tree.
+    pub(crate) fn event_leaves(&mut self, (starts, ends, flags): (&[i64], &[i64], &[u32])) -> Result<Option<Leaves>, StoreError> {
+        let To::Chunks { runs: Some(runs), .. } = &mut self.to else {
+            return Ok(None);
+        };
+        for ((s, e), f) in starts.iter().zip(ends).zip(flags) {
+            runs.push(*s, *e, *f).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
+        }
+        Ok(Some(Leaves::events(runs)))
+    }
+
+    /// Leaves of a series chunk's samples of scalar `S` from sample `first_item` on, on `grid`; None for a track
+    /// without summaries.
+    pub(crate) fn sample_leaves<S: Scalar + Sample>(
+        &self,
+        first_item: u64,
+        grid: SeriesGrid,
+    ) -> Result<Option<SampleLeaves<S>>, StoreError> {
+        let To::Chunks { sender, .. } = &self.to else {
+            return Ok(None);
+        };
+        sender
+            .sample_leaves::<S>(ItemNum::new(first_item), grid)
+            .map_err(|e| StoreError::Codec(CodecError::Summary(e)))
+    }
+
+    /// Send a chunk with head `head`, `columns` and its summary `leaves`, and wait until it is placed.
     pub(crate) fn send(
         &mut self,
         head: &ChunkHead,
         columns: Vec<(ColumnSpec, Vec<u8>)>,
-        (starts, ends, flags): (&[i64], &[i64], &[u32]),
+        leaves: Option<Leaves>,
     ) -> Result<Placed, StoreError> {
-        let To::Chunks { sender, runs } = &mut self.to else {
+        let To::Chunks { sender, .. } = &mut self.to else {
             return Err(StoreError::Refused(Refused::WrongKind { number: self.number().get() }));
-        };
-        let leaves = match runs.as_mut() {
-            Some(runs) => {
-                for ((s, e), f) in starts.iter().zip(ends).zip(flags) {
-                    runs.push(*s, *e, *f).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
-                }
-                Some(Leaves::events(runs))
-            }
-            None => None,
         };
         let placing = sender.send_placed(*head, columns, leaves).map_err(StoreError::Mux)?;
         // a sender's pressure is wait: a chunk is never dropped for want of room

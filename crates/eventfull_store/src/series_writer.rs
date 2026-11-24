@@ -26,6 +26,7 @@ use ww_tape_summary::SeriesStart;
 use crate::chain::{Chain, ClosedPiece};
 use crate::describe::{DescribeState, Scope};
 use crate::error::{CodecError, ItemRule, Refused, StoreError};
+use crate::project::run::{Sends, TrackOut};
 use crate::series::{AnyOpen, AnySummaries, FLAG_RUNS_MAX, SealAt, SeriesOpen, default_codec, series_buf};
 use crate::write::{Parked, SeriesChain, Shared, SharedSeries};
 
@@ -87,6 +88,11 @@ const HEAD_NO_GRID: ChunkHead = ChunkHead {
     level: 0,
 };
 
+/// Whether series track `def` keeps summaries.
+fn def_summaries(def: &TrackDefOwned) -> bool {
+    matches!(&def.kind, TrackKindOwned::Series(s) if s.summaries.is_some())
+}
+
 fn series_err(e: SeriesError) -> StoreError {
     StoreError::Codec(CodecError::Series(e))
 }
@@ -115,6 +121,8 @@ pub(crate) struct SeriesTrack {
     open: Box<dyn AnyOpen>,
     /// Its own chain; None in the shared chain
     own: Option<Own>,
+    /// Where its chunks go in a project file, with their summary leaves: the project's mux keeps its summaries
+    out: Option<TrackOut>,
     /// Reopened, and not yet told when its next sample is: samples are refused until [SeriesWriter::gap],
     /// [SeriesWriter::restart] or [SeriesWriter::continue_grid]
     needs_time: bool,
@@ -211,7 +219,9 @@ impl SeriesTrack {
             codec: self.codec,
         };
         let chunk = self.open.encode(&at)?;
-        if self.own.is_some() {
+        if let Some(out) = self.out.as_mut() {
+            chunk.send(out, self.open.as_ref())?;
+        } else if self.own.is_some() {
             self.before_own_chunk(shared)?;
             let own = self.own.as_mut().expect("checked above");
             let mut out = own.chain.out()?;
@@ -254,7 +264,9 @@ impl SeriesTrack {
             g.chunk_ticks(self.period, ww_tape::ItemNum::ZERO, 1).map_err(series_err)?;
             self.grid = g;
             let start = self.start_at(0);
-            if let Some(own) = self.own.as_mut() {
+            if self.out.is_some() {
+                // the project's mux takes the grid from each chunk's head
+            } else if let Some(own) = self.own.as_mut() {
                 own.summaries.begin(start)?;
             } else {
                 let mut core = shared.core();
@@ -281,7 +293,9 @@ impl SeriesTrack {
         self.grid = g;
         self.grid_from = first_item;
         let start = self.start_at(first_item);
-        if self.own.is_some() {
+        if self.out.is_some() {
+            // the project's mux takes the grid from each chunk's head
+        } else if self.own.is_some() {
             self.before_own_chunk(shared)?;
             let own = self.own.as_mut().expect("checked above");
             own.summaries.set_grid(&mut own.chain.out()?, g, start)?;
@@ -337,6 +351,7 @@ impl SeriesTrack {
             grid_from,
             open,
             own: None,
+            out: None,
             needs_time: true,
         };
         let start = t.start_at(next_index);
@@ -453,6 +468,7 @@ impl SeriesWriter {
             grid_from: 0,
             open,
             own: None,
+            out: None,
             needs_time: false,
         };
         summaries.begin(t.start_at(0))?;
@@ -504,8 +520,20 @@ impl SeriesWriter {
         } else {
             let mut core = shared.core();
             shared.add_track(&mut core, def, scope, note)?;
-            core.series
-                .insert(number, SharedSeries { summaries: summaries.take().expect("made above"), next: start });
+            let sends = Sends::Series { summaries: def_summaries(def) };
+            match core.add_to_project(def, id, sends) {
+                Ok(Some(out)) => t.out = Some(out),
+                Ok(None) => {
+                    core.series
+                        .insert(number, SharedSeries { summaries: summaries.take().expect("made above"), next: start });
+                }
+                Err(e) => {
+                    // added: the run keeps the track as dead
+                    drop(core);
+                    shared.park(number, Parked::Dead);
+                    return Err(e);
+                }
+            }
             None
         };
         if let (Some(chain), Some(summaries)) = (own_chain, summaries) {
@@ -525,7 +553,11 @@ impl SeriesWriter {
         chain: SeriesChain,
     ) -> Result<bool, StoreError> {
         let mut core = shared.core();
-        let room = core.own_chains < shared.options.own_chains_max;
+        // TODO(CORE-121): a series of a project run with a chain of its own goes to a stream file
+        if core.project.is_some() && chain == SeriesChain::Own {
+            return Err(StoreError::Refused(Refused::NotInProject { what: "a series chain of its own" }));
+        }
+        let room = core.own_chains < shared.options.own_chains_max && core.project.is_none();
         let own = match chain {
             SeriesChain::Own if !room => return Err(StoreError::Refused(Refused::OwnChainsMax { max: shared.options.own_chains_max })),
             SeriesChain::Own => true,

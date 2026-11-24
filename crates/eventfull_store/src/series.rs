@@ -13,6 +13,9 @@ use ww_tape::samples::Scalar as SampleScalar;
 use ww_tape::{BlockKind, ChunkHead, Codec, ElementDesc, EndMode, Sample, SampleShape, SeriesGrid};
 use ww_tape_summary::{BuildError, Scalar, SeriesStart, SeriesSummaries, SeriesSummarySpec};
 
+use ww_tape_mux::Leaves;
+
+use crate::project::run::TrackOut;
 use crate::sink::Out;
 
 use crate::error::{CodecError, StoreError};
@@ -87,6 +90,16 @@ impl EncodedChunk {
         out.write_chunk(&self.head, &[(self.spec, open.column())])?;
         Ok(())
     }
+
+    /// Send the chunk whose column `open` holds since it encoded it through `out`, with its summary leaves, and wait
+    /// until it is placed: a reader in this process reads it from the file from then on.
+    pub fn send(&self, out: &mut TrackOut, open: &dyn AnyOpen) -> Result<(), StoreError> {
+        let mut head = self.head;
+        head.track_number = out.number();
+        let leaves = open.leaves(out, head.first_item.get(), head.grid.expect("a series chunk has its grid"))?;
+        out.send(&head, vec![(self.spec, open.column().to_vec())], leaves)?;
+        Ok(())
+    }
 }
 
 /// Most runs of frames of different flags in one open chunk: one more seals it.
@@ -105,6 +118,34 @@ pub(crate) trait AnyOpen: Send {
     /// Runs of frames of different flags in the open chunk.
     fn flag_runs(&self) -> usize;
     fn clear(&mut self);
+    /// The summary leaves of the open frames as one chunk from sample `first_item` on `grid`, for `out`'s tree;
+    /// None when its track keeps no summaries.
+    fn leaves(&self, out: &TrackOut, first_item: u64, grid: SeriesGrid) -> Result<Option<Leaves>, StoreError>;
+}
+
+/// Makes the summary leaves of a chunk of open frames of type `T`, see [AnyOpen::leaves].
+type MakeLeaves<T> = fn(&SeriesOpen<T>, &TrackOut, u64, SeriesGrid) -> Result<Option<Leaves>, StoreError>;
+
+fn leaves_of<T: Scalar + Sample>(
+    open: &SeriesOpen<T>,
+    out: &TrackOut,
+    first_item: u64,
+    grid: SeriesGrid,
+) -> Result<Option<Leaves>, StoreError> {
+    let summary_err = |e| StoreError::Codec(CodecError::Summary(e));
+    let Some(mut leaves) = out.sample_leaves::<T>(first_item, grid)? else {
+        return Ok(None);
+    };
+    for (run, flags) in open.runs() {
+        leaves.push(run, flags).map_err(summary_err)?;
+    }
+    Leaves::series(leaves).map(Some).map_err(summary_err)
+}
+
+/// A series of bits keeps no summaries.
+#[expect(clippy::unnecessary_wraps, reason = "a MakeLeaves, beside leaves_of")]
+fn no_leaves<T: Sample>(_: &SeriesOpen<T>, _: &TrackOut, _: u64, _: SeriesGrid) -> Result<Option<Leaves>, StoreError> {
+    Ok(None)
 }
 
 /// The summaries of one series track, whatever its sample type: fed the open frames of each chunk as it is sealed.
@@ -136,6 +177,7 @@ pub(crate) struct SeriesOpen<T: Sample> {
     flags: Vec<(usize, u32)>,
     /// The column of the chunk last encoded; its capacity stays for the next one
     column: Vec<u8>,
+    leaves: MakeLeaves<T>,
 }
 
 impl<T: Sample> SeriesOpen<T> {
@@ -224,6 +266,10 @@ impl<T: Sample + Send + 'static> AnyOpen for SeriesOpen<T> {
         self.open.clear();
         self.flags.clear();
     }
+
+    fn leaves(&self, out: &TrackOut, first_item: u64, grid: SeriesGrid) -> Result<Option<Leaves>, StoreError> {
+        (self.leaves)(self, out, first_item, grid)
+    }
 }
 
 /// The summaries of a series track of scalar type `T`, over one stretch at a time.
@@ -306,7 +352,7 @@ pub(crate) fn series_buf(
     fn of<T: Sample + Send + 'static>(
         shape: SampleShape,
         (spec, block_bytes): (Option<SeriesSummarySpec>, u32),
-        make: MakeSummaries<T>,
+        (make, leaves): (MakeSummaries<T>, MakeLeaves<T>),
     ) -> Option<(Box<dyn AnyOpen>, Box<dyn AnySummaries>)> {
         let lanes = usize::try_from(shape.lanes()?).ok().filter(|l| *l > 0)?;
         Some((
@@ -316,22 +362,23 @@ pub(crate) fn series_buf(
                 open: Vec::new(),
                 flags: Vec::new(),
                 column: Vec::new(),
+                leaves,
             }),
             Box::new(SeriesSums::<T> { spec, block_bytes, summaries: None, make }),
         ))
     }
     match shape.element.scalar() {
-        SampleScalar::I8 => of::<i8>(shape, (spec, block_bytes), summaries_of::<i8>),
-        SampleScalar::I16 => of::<i16>(shape, (spec, block_bytes), summaries_of::<i16>),
-        SampleScalar::I32 => of::<i32>(shape, (spec, block_bytes), summaries_of::<i32>),
-        SampleScalar::I64 => of::<i64>(shape, (spec, block_bytes), summaries_of::<i64>),
-        SampleScalar::U8 => of::<u8>(shape, (spec, block_bytes), summaries_of::<u8>),
-        SampleScalar::U16 => of::<u16>(shape, (spec, block_bytes), summaries_of::<u16>),
-        SampleScalar::U32 => of::<u32>(shape, (spec, block_bytes), summaries_of::<u32>),
-        SampleScalar::U64 => of::<u64>(shape, (spec, block_bytes), summaries_of::<u64>),
-        SampleScalar::F32 => of::<f32>(shape, (spec, block_bytes), summaries_of::<f32>),
-        SampleScalar::F64 => of::<f64>(shape, (spec, block_bytes), summaries_of::<f64>),
-        SampleScalar::Bool => of::<bool>(shape, (spec, block_bytes), no_summaries::<bool>),
+        SampleScalar::I8 => of::<i8>(shape, (spec, block_bytes), (summaries_of::<i8>, leaves_of::<i8>)),
+        SampleScalar::I16 => of::<i16>(shape, (spec, block_bytes), (summaries_of::<i16>, leaves_of::<i16>)),
+        SampleScalar::I32 => of::<i32>(shape, (spec, block_bytes), (summaries_of::<i32>, leaves_of::<i32>)),
+        SampleScalar::I64 => of::<i64>(shape, (spec, block_bytes), (summaries_of::<i64>, leaves_of::<i64>)),
+        SampleScalar::U8 => of::<u8>(shape, (spec, block_bytes), (summaries_of::<u8>, leaves_of::<u8>)),
+        SampleScalar::U16 => of::<u16>(shape, (spec, block_bytes), (summaries_of::<u16>, leaves_of::<u16>)),
+        SampleScalar::U32 => of::<u32>(shape, (spec, block_bytes), (summaries_of::<u32>, leaves_of::<u32>)),
+        SampleScalar::U64 => of::<u64>(shape, (spec, block_bytes), (summaries_of::<u64>, leaves_of::<u64>)),
+        SampleScalar::F32 => of::<f32>(shape, (spec, block_bytes), (summaries_of::<f32>, leaves_of::<f32>)),
+        SampleScalar::F64 => of::<f64>(shape, (spec, block_bytes), (summaries_of::<f64>, leaves_of::<f64>)),
+        SampleScalar::Bool => of::<bool>(shape, (spec, block_bytes), (no_summaries::<bool>, no_leaves::<bool>)),
     }
 }
 
@@ -403,6 +450,7 @@ mod tests {
                 open: Vec::new(),
                 flags: Vec::new(),
                 column: vec![fill; 1 << 20],
+                leaves: no_leaves::<T>,
             };
             open.extend(values, 0);
             open.encode(&at).ok()?;

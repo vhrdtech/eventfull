@@ -116,3 +116,54 @@ fn a_project_run_holds_its_map_hints_and_state_track() {
     assert_eq!(at(25), Some((10, b"a".to_vec())), "the same mode put again changes nothing");
     assert_eq!(at(i64::MAX), Some((30, b"b".to_vec())));
 }
+
+#[test]
+fn a_series_goes_into_the_project_file_with_its_summaries() {
+    use crate::series::{V_GAP, V_START, voltage, wave_i32};
+    use ww_tape::{Magnitude, SeriesGrid};
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("p.wwt");
+    let project = ProjectFile::create(&path, ProjectOptions::deterministic()).expect("created");
+    let options = RunOptions {
+        lineage: None,
+        live_log: None,
+        chunk_bytes: 2048,
+        ..RunOptions::deterministic()
+    };
+    let mut w = RunWriter::begin_in(&project, &run_record(1), options).expect("begun");
+    w.add_clock(&clock(HOST, "host")).expect("clock");
+    let v = voltage();
+    let codec = eventfull_store::default_codec(ww_tape::ElementDesc::of(ww_tape::Element::I32));
+    let own = w.add_series_track(&v, Tick(V_START), Some(codec), eventfull_store::SeriesChain::Own);
+    assert!(own.is_err(), "no chain of its own in a project yet");
+    let mut h = w
+        .add_series_track(&v, Tick(V_START), Some(codec), eventfull_store::SeriesChain::Auto)
+        .expect("series");
+    let parts = [wave_i32(4000, 1), wave_i32(1500, 2), wave_i32(1000, 3)];
+    h.push_samples(&parts[0]).expect("samples");
+    h.gap(Tick(V_GAP)).expect("gap");
+    h.push_samples(&parts[1]).expect("samples");
+    h.rescale(Magnitude::pow10(-6)).expect("rescale");
+    h.push_samples(&parts[2]).expect("samples");
+    drop(h);
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    drop(w);
+    project.close().expect("project closed");
+
+    let r = read(&path, run);
+    let id = eventfull_store::describe::track_def_id(&v);
+    let read = r.samples::<i32>(id, None).expect("samples");
+    assert!(read.stopped.is_none(), "{:?}", read.stopped);
+    let values: Vec<i32> = read.runs.into_iter().flat_map(|run| run.values).collect();
+    assert_eq!(values, parts.concat(), "every sample, in order");
+    let (timeline, errors) = r.series_timeline(id).expect("timeline");
+    assert!(errors.is_empty(), "{errors:?}");
+    let first = SeriesGrid::start(0, V_START, Magnitude::pow10(-3));
+    let gap = SeriesGrid::start(4000, V_GAP, Magnitude::pow10(-3));
+    let stretches: Vec<_> = timeline.stretches().iter().map(|s| (s.first_item.get(), s.grid)).collect();
+    assert_eq!(stretches, [(0, first), (4000, gap), (5500, gap.rescaled(Magnitude::pow10(-6)))]);
+    let sums = r.series_summaries(id, 0, 0..6500).expect("summaries");
+    assert!(!sums.nodes.is_empty(), "summary nodes from the mux's tree");
+    assert!(sums.uncovered.is_empty(), "every sample under a node: {:?}", sums.uncovered);
+}

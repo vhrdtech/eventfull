@@ -83,7 +83,7 @@ impl Volts {
 }
 
 pub const V_START: i64 = 1_000_000;
-const V_GAP: i64 = 900_000_000;
+pub const V_GAP: i64 = 900_000_000;
 
 /// Write a run of the [common::workloads] and the two series; returns what was written.
 fn write_all(root: &Path, options: RunOptions) -> (RunClosed, Vec<Written>, Volts, Vec<i16>) {

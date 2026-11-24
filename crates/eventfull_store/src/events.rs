@@ -32,6 +32,7 @@ const EVENTS_HEAD: ChunkHead = ChunkHead {
 use crate::describe::Scope;
 use crate::error::{CodecError, ItemRule, Refused, StoreError};
 use crate::live::{ChunkLoc, LiveTrack, OpenChunk, Sealed, TrackRules};
+use crate::project::run::Sends;
 use crate::read::LeafNode;
 use crate::read::chunk::group_sums_of;
 use crate::relations::{StoredValues, backfill_def};
@@ -365,7 +366,8 @@ impl EventTrack {
             .chain(p.relations.iter().map(EncodedRelation::column))
             .map(|(spec, bytes)| (spec, bytes.to_vec()))
             .collect();
-        let placed = out.send(&head, columns, (starts, ends, flags))?;
+        let leaves = out.event_leaves((starts, ends, flags))?;
+        let placed = out.send(&head, columns, leaves)?;
         Ok(self.sealed(batch, p, first_item, (placed.piece, placed.offset, placed.unit)))
     }
 
@@ -448,19 +450,12 @@ impl EventsWriter {
         let (id, clock, out) = {
             let mut core = shared.core();
             let id = shared.add_track(&mut core, def, Scope::Events, note)?;
-            let items = if core.project.is_some() {
-                Some(core.describe.whole_items(Scope::Events)?)
-            } else {
-                None
+            let sends = match (state, shared.unordered) {
+                (true, _) => Sends::State,
+                (false, true) => Sends::Unordered,
+                (false, false) => Sends::Events(fields),
             };
-            let out = match (core.project.as_mut(), items) {
-                (Some(p), Some(items)) => {
-                    let out = p.add_track(def, id, fields, (shared.unordered, state))?;
-                    p.put_items(&items)?;
-                    Some(out)
-                }
-                _ => None,
-            };
+            let out = core.add_to_project(def, id, sends)?;
             // clock numbers count the clocks in the order added, from 1
             let clock = (def.clock.get() as usize)
                 .checked_sub(1)

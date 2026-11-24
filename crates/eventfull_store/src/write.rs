@@ -71,6 +71,7 @@ use crate::input::{InputOptions, InputReader, InputRefused, InputSource, LINEAGE
 use crate::layout::RunDir;
 use crate::live::{LiveRun, LogAt, MemoryHome, PieceHome, PieceLoc};
 use crate::livelog::{LIVE_LOG_TRACK, LiveLog, LogWriter};
+use crate::project::run::{Sends, TrackOut};
 use crate::recover::writer_lock;
 use crate::series::AnySummaries;
 use crate::series_writer::{SeriesTrack, SeriesWriter};
@@ -555,6 +556,17 @@ impl Core {
             out.put(*track, *ticks, item)?;
         }
         Ok(())
+    }
+
+    /// For a run in a project: define track `def`, identity `id`, just added to the describe state, in the project
+    /// file, put the run's describe items again, and give where the track's items go as `sends` says. None for a run
+    /// in a folder or in memory.
+    pub(crate) fn add_to_project(&mut self, def: &TrackDefOwned, id: u64, sends: Sends) -> Result<Option<TrackOut>, StoreError> {
+        let Some(p) = self.project.as_mut() else { return Ok(None) };
+        let items = self.describe.whole_items(Scope::Events)?;
+        let out = p.add_track(def, id, sends)?;
+        p.put_items(&items)?;
+        Ok(Some(out))
     }
 
     /// Put `item` at `ticks` as the item in force of state events track `track` from then on. The item in force
@@ -1157,8 +1169,8 @@ impl RunWriter {
     }
 
     /// Start the run of `run` in project `project`: its tracks owned by the run in the project file, written through
-    /// the project's writing thread, its facts on its own facts track. The live log, lineage, series tracks and late
-    /// items are refused there ([Refused::NotInProject]).
+    /// the project's writing thread, its facts on its own facts track. The live log, lineage, a series chain of its
+    /// own and late items are refused there ([Refused::NotInProject]).
     pub fn begin_in(project: &crate::ProjectFile, run: &RunRecordOwned, options: RunOptions) -> Result<Self, StoreError> {
         check_options(&options)?;
         if options.live_log.is_some() {
