@@ -609,6 +609,20 @@ impl Shared {
         CoreGuard { guard: Some(guard), live: &self.live }
     }
 
+    /// The describe records added from `from` on, into `out`, and how many additions there are now.
+    pub(crate) fn describe_since(&self, from: usize, out: &mut Vec<Vec<u8>>) -> usize {
+        let core = self.core();
+        core.describe.records_since(from, out);
+        core.describe.len()
+    }
+
+    /// `shared` behind its [Arc], its live run reading the definitions from it.
+    pub(crate) fn into_arc(shared: Self) -> Arc<Self> {
+        let shared = Arc::new(shared);
+        shared.live.describe_from(Arc::downgrade(&shared));
+        shared
+    }
+
     /// Track `number`'s slot; the map's lock is released before the slot is locked.
     fn slot(&self, number: u32) -> Slot {
         let mut map = self.parked.held("no panic holds the slot map");
@@ -1047,7 +1061,7 @@ impl RunWriter {
         let core = Self::core_of(describe, chain, piece)?;
         let live = LiveRun::new(id, verdicts);
         let shared = Shared::new((id, Some(dir)), *sinks, options, run.clone(), unordered, core, Some(lock), live);
-        Ok(Self { shared: Arc::new(shared) })
+        Ok(Self { shared: Shared::into_arc(shared) })
     }
 
     /// Start a run of `run` kept in memory, as `options` say but bounded by `bound`: no folder, no writer lock, no
@@ -1079,7 +1093,7 @@ impl RunWriter {
         });
         let core = Self::core_of(describe, chain, piece)?;
         let shared = Shared::new((id, None), Sinks, options, run.clone(), false, core, None, live);
-        Ok(Self { shared: Arc::new(shared) })
+        Ok(Self { shared: Shared::into_arc(shared) })
     }
 
     /// The shared lock's state of a run just started, its describe set in its first piece.

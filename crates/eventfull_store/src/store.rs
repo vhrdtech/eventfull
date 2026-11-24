@@ -40,6 +40,7 @@ use ww_tape_fs::FileSink;
 
 use crate::checkpoints::{Absent, Gone, LineageCheck, SourceProofs, SpanCheck, check_lineage, check_span};
 use crate::claims::{Claim, ReadBy, Reads};
+use crate::describe::Described;
 use crate::error::{Refused, StoreError, io, push_error};
 use crate::follow::{Seen, Watcher};
 use crate::holds::{Hold, Holds, StoreLock};
@@ -170,7 +171,7 @@ enum Entry {
     /// Written in this process.
     Live(Arc<LiveRun>),
     /// Written by another process, as last read, held while followed.
-    Followed(Arc<RunSnapshot>, Hold),
+    Followed(Arc<RunSnapshot>, Arc<Described>, Hold),
     /// Seen with no writer: read it from its files. The number counts the times its files were seen changed while
     /// closed: another process reopened it and closed it again between two looks.
     Closed(u64),
@@ -621,7 +622,7 @@ impl Store {
                         snap.runs.insert(id, live);
                     }
                 }
-                Entry::Followed(s, _) => {
+                Entry::Followed(s, _, _) => {
                     if hold(id)? {
                         snap.runs.insert(id, RunSnapshot::clone(&s));
                     }
@@ -649,6 +650,15 @@ impl Store {
         }
         snap.holds = Arc::new(holds.into_values().collect());
         Ok(snap)
+    }
+
+    /// What run `id`'s definitions and typed items say: from its writer in this process, as last read while another
+    /// process writes it, else read from its files (a run of 1,000 tracks takes about 12 ms).
+    pub fn described(&self, id: RunId) -> Result<Arc<Described>, StoreError> {
+        match self.inner.described_held(id) {
+            Some(d) => d,
+            None => Ok(Arc::new(self.read_run(id)?.events.described().clone())),
+        }
     }
 
     /// Read the run `id` from its files, held while the reader lives.
@@ -893,10 +903,21 @@ impl Inner {
         }
     }
 
+    /// Run `id`'s definitions as this process holds them: from its writer here, or as last read while it is
+    /// followed; None for a run read from its files.
+    pub(crate) fn described_held(&self, id: RunId) -> Option<Result<Arc<Described>, StoreError>> {
+        let live = match self.lock_runs().get(&id) {
+            Some(Entry::Live(l)) => Arc::clone(l),
+            Some(Entry::Followed(_, d, _)) => return Some(Ok(Arc::clone(d))),
+            _ => return None,
+        };
+        Some(live.described())
+    }
+
     /// Run `id` as last read while it is followed from another process.
     pub(crate) fn followed_of(&self, id: RunId) -> Option<Arc<RunSnapshot>> {
         match self.lock_runs().get(&id) {
-            Some(Entry::Followed(s, _)) => Some(Arc::clone(s)),
+            Some(Entry::Followed(s, _, _)) => Some(Arc::clone(s)),
             _ => None,
         }
     }
@@ -1072,7 +1093,7 @@ impl Inner {
             let runs = self.lock_runs();
             match runs.get(&run) {
                 Some(Entry::Live(l)) => Arc::clone(l),
-                Some(Entry::Followed(s, _)) => {
+                Some(Entry::Followed(s, _, _)) => {
                     return s.tracks.get(&track).map_or(Located::NoSuchTrack, |t| {
                         Located::Followed(ItemCounts {
                             sealed: t.sealed_items(),
@@ -1213,7 +1234,7 @@ impl Inner {
         {
             // counts kept at this process's close are stale once a writer writes on
             let mut closed = self.lock_closed();
-            for (id, _) in seen.iter().filter(|(_, s)| matches!(s, Seen::Followed(_) | Seen::Grown)) {
+            for (id, _) in seen.iter().filter(|(_, s)| matches!(s, Seen::Followed(..) | Seen::Grown)) {
                 closed.remove(id);
             }
         }
@@ -1255,9 +1276,9 @@ fn apply(runs: &mut BTreeMap<RunId, Entry>, seen: Vec<(RunId, Seen)>, mut hold: 
     let mut changed = false;
     for (id, s) in seen {
         let entry = match (runs.get(&id), s) {
-            (Some(Entry::Followed(_, h)), Seen::Followed(snap)) => Entry::Followed(snap, h.clone()),
-            (None | Some(Entry::Closed(_)), Seen::Followed(snap)) => match hold(id) {
-                Some(h) => Entry::Followed(snap, h),
+            (Some(Entry::Followed(_, _, h)), Seen::Followed(snap, d)) => Entry::Followed(snap, d, h.clone()),
+            (None | Some(Entry::Closed(_)), Seen::Followed(snap, d)) => match hold(id) {
+                Some(h) => Entry::Followed(snap, d, h),
                 None => continue,
             },
             (None | Some(Entry::Followed(..)), Seen::Closed) => Entry::Closed(0),
@@ -1841,7 +1862,7 @@ impl Subscription {
                         entries.push((b.run, Entry::Live(b)));
                     }
                 }
-                Entry::Followed(s, _) => versions.extend(s.tracks.values().map(|t| (t.id, t.version))),
+                Entry::Followed(s, _, _) => versions.extend(s.tracks.values().map(|t| (t.id, t.version))),
                 Entry::Closed(_) | Entry::Claimed => {}
             }
             for (track, version) in &versions {
@@ -2053,7 +2074,7 @@ mod tests {
         runs.insert(id(2), Entry::Claimed);
         runs.insert(id(3), Entry::Closed(0));
         let empty = |n| Arc::new(RunSnapshot { run: id(n), tracks: BTreeMap::new(), backfill: None });
-        let seen = (1..=5).map(|n| (id(n), Seen::Followed(empty(n)))).collect();
+        let seen = (1..=5).map(|n| (id(n), Seen::Followed(empty(n), Arc::default()))).collect();
         assert!(apply(&mut runs, seen, |r| holds.take(r).ok()));
         assert!(matches!(runs.get(&id(1)), Some(Entry::Live(_))));
         assert!(matches!(runs.get(&id(2)), Some(Entry::Claimed)));

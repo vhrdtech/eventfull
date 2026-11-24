@@ -66,6 +66,8 @@ pub struct RunFollower {
     dir: PathBuf,
     files: Arc<OpenFiles>,
     described: Described,
+    /// [Self::described] as last shared, and its count of changes then
+    shared: (u64, Arc<Described>),
     records: TrackRecords,
     /// Items of the live log not in a chunk
     log: LogReader,
@@ -104,6 +106,7 @@ impl RunFollower {
             dir: dir.events(),
             files,
             described: Described::default(),
+            shared: (0, Arc::default()),
             records: TrackRecords::new(),
             log: LogReader::default(),
             tracks: BTreeMap::new(),
@@ -136,6 +139,15 @@ impl RunFollower {
     /// What the describe records read so far say.
     pub fn described(&self) -> &Described {
         &self.described
+    }
+
+    /// [Self::described] behind an [Arc], copied only when it changed since the last call.
+    pub fn described_shared(&mut self) -> Arc<Described> {
+        let now = self.described.changes();
+        if now != self.shared.0 {
+            self.shared = (now, Arc::new(self.described.clone()));
+        }
+        Arc::clone(&self.shared.1)
     }
 
     /// The records of the track numbered `number` read so far, as (tick, item), in the order found.
@@ -450,8 +462,8 @@ fn finish_of(done: &Path) -> Option<PieceEnd> {
 /// What a [Watcher] saw of a followed run.
 #[derive(Debug, Clone)]
 pub(crate) enum Seen {
-    /// Being written, as read now.
-    Followed(Arc<RunSnapshot>),
+    /// Being written, as read now, with its definitions.
+    Followed(Arc<RunSnapshot>, Arc<Described>),
     /// No writer holds it: read it from its files.
     Closed,
     /// Seen closed before, its files changed since: a writer reopened it and closed it again between two looks.
@@ -533,7 +545,9 @@ impl Watcher {
                     settled.insert(*id, stamp);
                     return false;
                 }
-                Ok((c, None)) if c || !shown.contains(id) => seen.push((*id, Seen::Followed(Arc::new(f.snapshot())))),
+                Ok((c, None)) if c || !shown.contains(id) => {
+                    seen.push((*id, Seen::Followed(Arc::new(f.snapshot()), f.described_shared())));
+                }
                 Ok(_) => {}
                 Err(e) => {
                     failed.insert(*id, e);

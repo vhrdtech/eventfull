@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
 use eventfull_core::{LiveLogMark, RunId, TrackId};
@@ -22,6 +22,7 @@ use eventfull_time::{ClockKey, TickSpan};
 use ww_tape::sink::MemTapes;
 use ww_tape::{ByteSource, EventsDef, MAX_BLOCK_LEN, TrackDefOwned, UnitHash};
 
+use crate::describe::Described;
 use crate::error::{ItemRule, Neighbour, Refused, StoreError, fs_err, io};
 use crate::layout::open_piece;
 use crate::livelog::{LogWriter, Pending};
@@ -1436,6 +1437,10 @@ pub struct LiveRun {
     durable_due: AtomicBool,
     /// The first piece of its chain held: 0 but in a run kept in memory, whose bound drops its oldest pieces
     first_piece: Arc<AtomicU64>,
+    /// The writer whose describe records [Self::described] reads, set once it is made
+    writer: OnceLock<Weak<crate::write::Shared>>,
+    /// The definitions read so far and the writer's additions they hold
+    described: Mutex<(usize, Arc<Described>)>,
 }
 
 impl LiveRun {
@@ -1450,7 +1455,47 @@ impl LiveRun {
             log_written: Arc::default(),
             durable_due: AtomicBool::new(false),
             first_piece: Arc::default(),
+            writer: OnceLock::new(),
+            described: Mutex::default(),
         })
+    }
+
+    /// Read the definitions from `writer` from now on.
+    pub(crate) fn describe_from(&self, writer: Weak<crate::write::Shared>) {
+        // set once, by the writer's maker
+        _ = self.writer.set(writer);
+    }
+
+    /// What the run's definitions and typed items say now, as its files will hold them; only what the writer added
+    /// since the last call is decoded. Once the writer is gone, what was read last.
+    ///
+    /// # Panics
+    ///
+    /// When another thread panicked while holding the definitions read (a poisoned lock).
+    pub fn described(&self) -> Result<Arc<Described>, StoreError> {
+        let (from, held) = {
+            let d = self.described.held("no panic holds the definitions read");
+            (d.0, Arc::clone(&d.1))
+        };
+        let Some(writer) = self.writer.get().and_then(Weak::upgrade) else {
+            return Ok(held);
+        };
+        let mut records = Vec::new();
+        let to = writer.describe_since(from, &mut records);
+        if to == from {
+            return Ok(held);
+        }
+        let mut next = Described::clone(&held);
+        for r in &records {
+            next.take(r)?;
+        }
+        let next = Arc::new(next);
+        let mut d = self.described.held("no panic holds the definitions read");
+        // a reader that took more meanwhile keeps its own
+        if d.0 < to {
+            *d = (to, Arc::clone(&next));
+        }
+        Ok(Arc::clone(&d.1))
     }
 
     /// The first piece held, shared: a run kept in memory moves it at each drop.

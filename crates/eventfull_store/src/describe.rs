@@ -460,6 +460,19 @@ impl DescribeState {
         Ok(out)
     }
 
+    /// The records of every addition from `from` on, whatever chain holds them, for a reader in the writer's
+    /// process ([Described::take]); the manifest is left out.
+    pub fn records_since(&self, from: usize, out: &mut Vec<Vec<u8>>) {
+        for a in self.added.get(from..).unwrap_or_default() {
+            match *a {
+                Added::Def(i) => out.push(self.defs.get(i).expect("additions name definitions made").clone()),
+                Added::Item(i) => out.push(self.items.get(i).expect("additions name items made").clone()),
+                Added::Track(n) => out.push(self.tracks.get(&n).expect("additions name tracks added").1.clone()),
+                Added::Chain(_) | Added::InShared(_) => {}
+            }
+        }
+    }
+
     /// What chain `scope` takes of the additions from `from` on: the definitions it holds (bundles, clocks, maps, its
     /// own tracks) and the typed items it puts (the run's items, what the manifest gained: the shared chain its new
     /// chains and tracks, a series chain new chains only).
@@ -605,25 +618,50 @@ pub struct Described {
     pub notes: Vec<StoreNote>,
     /// The number of each track by identity id
     by_id: BTreeMap<eventfull_core::TrackId, u32>,
+    /// Records taken that changed what it says
+    changes: Changes,
+}
+
+/// A count of changes, not part of what definitions say: any two are equal.
+#[derive(Debug, Clone, Copy, Default)]
+struct Changes(u64);
+
+impl PartialEq for Changes {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// Put `value` at `key`; whether that changed the map.
+fn put<K: Ord, V: PartialEq>(map: &mut BTreeMap<K, V>, key: K, value: V) -> bool {
+    if map.get(&key) == Some(&value) {
+        return false;
+    }
+    map.insert(key, value);
+    true
 }
 
 impl Described {
     /// Take one definition or typed item; variants this reader doesn't know are skipped.
     pub fn take(&mut self, record: &[u8]) -> Result<(), StoreError> {
         let d = DescribeOwned::from_ww_bytes_owned(record).map_err(StoreError::Encode)?;
-        match d {
-            DescribeOwned::Producer(p) => self.producer = Some(p.name),
+        let changed = match d {
+            DescribeOwned::Producer(p) => {
+                let changed = self.producer.as_ref() != Some(&p.name);
+                self.producer = Some(p.name);
+                changed
+            }
             DescribeOwned::Bundle { hash, .. } => {
-                if !self.bundles.contains(&hash) {
+                let changed = !self.bundles.contains(&hash);
+                if changed {
                     self.bundles.push(hash);
                 }
+                changed
             }
             // the live log's and the facts' own: not the run's
-            DescribeOwned::Clock(c) if c.number.0 == LIVE_LOG_CLOCK || c.number.0 == FACT_CLOCK => {}
-            DescribeOwned::Track(t) if t.number.0 == LIVE_LOG_TRACK || t.number.0 == FACT_TRACK => {}
-            DescribeOwned::Clock(c) => {
-                self.clocks.insert(c.number.0, clock_from_tape(&c)?);
-            }
+            DescribeOwned::Clock(c) if c.number.0 == LIVE_LOG_CLOCK || c.number.0 == FACT_CLOCK => false,
+            DescribeOwned::Track(t) if t.number.0 == LIVE_LOG_TRACK || t.number.0 == FACT_TRACK => false,
+            DescribeOwned::Clock(c) => put(&mut self.clocks, c.number.0, clock_from_tape(&c)?),
             DescribeOwned::Map(m) => {
                 let from = self.clocks.get(&m.from.0).map(Clock::key);
                 let to = self.clocks.get(&m.to.0).map(Clock::key);
@@ -637,8 +675,9 @@ impl Described {
                     .collect::<Option<Vec<_>>>()
                     .ok_or(StoreError::Refused(Refused::BadMap))?;
                 let map = ClockMap::new(from, to, segments).map_err(|_e| StoreError::Refused(Refused::BadMap))?;
-                self.maps.insert((m.from.0, m.to.0), map);
+                put(&mut self.maps, (m.from.0, m.to.0), map)
             }
+            DescribeOwned::Track(t) if self.tracks.get(&t.number.0) == Some(&t) => false,
             DescribeOwned::Track(t) => {
                 let number = t.number.0;
                 if let Some(old) = self.tracks.get(&number)
@@ -648,14 +687,22 @@ impl Described {
                 }
                 self.by_id.insert(track_def_id(&t), number);
                 self.tracks.insert(number, t);
+                true
             }
             DescribeOwned::Item(item) => self.take_item(item)?,
-            _ => {}
-        }
+            _ => false,
+        };
+        self.changes.0 += u64::from(changed);
         Ok(())
     }
 
-    fn take_item(&mut self, item: TypedItemOwned) -> Result<(), StoreError> {
+    /// Records taken so far that changed what it says: equal counts of one reader say the same.
+    pub fn changes(&self) -> u64 {
+        self.changes.0
+    }
+
+    /// Take a typed item; whether that changed anything but what the definitions it declares changed.
+    fn take_item(&mut self, item: TypedItemOwned) -> Result<bool, StoreError> {
         if let Some(definitions) = declared_of(&item) {
             // a definition read stands; a later one replaces what this takes
             for d in definitions {
@@ -669,30 +716,46 @@ impl Described {
                     self.take(&d.to_ww_bytes_owned().map_err(StoreError::Encode)?)?;
                 }
             }
-        } else if is_eventfull(&item, RUN_RECORD_PATH)
+            return Ok(false);
+        }
+        let changed = if is_eventfull(&item, RUN_RECORD_PATH)
             && let Ok(run) = RunRecordOwned::from_ww_bytes_owned(&item.value)
         {
+            let changed = self.run.as_ref() != Some(&run);
             self.run = Some(run);
+            changed
         } else if is_eventfull(&item, LINEAGE_OFF_PATH)
             && let Ok(off) = eventfull_core::LineageOff::from_ww_bytes_owned(&item.value)
         {
+            let changed = self.lineage_off.as_ref() != Some(&off);
             self.lineage_off = Some(off);
+            changed
         } else if is_eventfull(&item, MANIFEST_PATH)
             && let Ok(m) = RunManifestOwned::from_ww_bytes_owned(&item.value)
         {
+            let mut changed = false;
             for c in m.chains {
-                self.manifest.entry(c.chain).or_default().extend(c.tracks);
+                let held = self.manifest.entry(c.chain).or_default();
+                for t in c.tracks {
+                    changed |= held.insert(t);
+                }
             }
+            changed
         } else if is_eventfull(&item, NOTE_PATH)
             && let Ok(note) = StoreNote::from_ww_bytes(&item.value)
         {
-            if !self.notes.contains(&note) {
+            let changed = !self.notes.contains(&note);
+            if changed {
                 self.notes.push(note);
             }
+            changed
         } else if !self.items.contains(&item) {
             self.items.push(item);
-        }
-        Ok(())
+            true
+        } else {
+            false
+        };
+        Ok(changed)
     }
 
     /// The track with identity id `id`.

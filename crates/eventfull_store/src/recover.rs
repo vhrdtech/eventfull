@@ -474,7 +474,7 @@ fn shared_chain(
     }
     // a backfill run's tracks take items in any order: its sealed chunks may overlap, and it writes no item tree
     let unordered = d.notes.iter().any(|n| matches!(n, StoreNote::Backfill { .. }));
-    let shared = Arc::new(Shared::new(
+    let shared = Shared::into_arc(Shared::new(
         (dir.id(), Some(dir.clone())),
         *sinks,
         options,
