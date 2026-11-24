@@ -270,8 +270,6 @@ pub struct ChainReader<P: PieceSources> {
     relation_bounds: Mutex<relations::BoundsKept<(TrackId, usize, u64, u16)>>,
     /// The piece still being written that [Self::refresh] reads on, and where
     walk: Option<refresh::Walk>,
-    /// A rescan found a piece moved since the last refresh that returned
-    moved: bool,
     /// Tracks a drop changed that no refresh reported yet
     unreported: BTreeSet<TrackId>,
 }
@@ -407,7 +405,6 @@ impl<P: PieceSources> ChainReader<P> {
             cache: None,
             relation_bounds: Mutex::default(),
             walk: None,
-            moved: false,
             unreported: BTreeSet::new(),
         };
         // pass one, in source order: the pieces of every source, each source open only while it is read
@@ -1960,10 +1957,13 @@ impl RunReader {
         verdicts: &Arc<VerdictTable>,
     ) -> Result<Self, StoreError> {
         let mut failed = Vec::new();
+        // only a chain's newest piece grows, and only while a writer holds the run; a probe that fails can't tell
+        let writing = crate::recover::writer_holds(dir).unwrap_or(true);
         let chain = |files: PieceFiles, number: u64| {
             // the files as they are before the read: replaced ones start a generation of verdicts of their own
             let folder = files.paths().first().and_then(|p| p.parent()?.file_name()).map(ToOwned::to_owned);
-            let pieces = files.paths().iter().filter_map(|p| open.look(p)).collect();
+            let newest = files.paths().len().saturating_sub(1);
+            let pieces = files.paths().iter().enumerate().filter_map(|(i, p)| open.look(p, writing && i == newest)).collect();
             let generation = folder.map_or(0, |f| verdicts.generation(dir.id(), &f, pieces));
             ChainReader::open(files, mode)
                 .map(|r| r.with_verdicts(Arc::clone(verdicts), dir.id(), generation).with_cache(cache, (dir.id(), number)))

@@ -32,7 +32,7 @@
 //!
 //! A run's verdicts are of the piece files they were read from. A reader opened on a run's folder takes its files as
 //! they are (device, inode, size and change time of each piece file): while those files are there, an unfinished piece
-//! written on, renamed when finished, every reader shares one generation of the run's verdicts and entry marks, its
+//! written on, every reader shares one generation of the run's verdicts and entry marks, its
 //! writer's and followers' included. Once one is gone, replaced, or written again in place (a finished piece of another
 //! size or change time), the next reader opened starts a new generation, unverified, and a store closes the old files
 //! it kept open: a run restored from a backup, or replaced by another recording of the same id, is read as it is now. A
@@ -185,7 +185,7 @@ struct TrackKey {
 }
 
 /// What tells one file from another: its device and inode where the system has them, which a rename keeps; else
-/// its final name, a partial piece's suffix left out.
+/// its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FileKey {
     #[cfg(unix)]
@@ -207,13 +207,14 @@ impl FileKey {
         {
             let _ = m;
             let name = path.file_name()?.to_string_lossy();
-            Some(FileKey::Name(name.strip_suffix(".partial").unwrap_or(&name).into()))
+            Some(FileKey::Name(name.into_owned().into()))
         }
     }
 }
 
 /// A piece file as a chain's verdicts know it: which file, its size and change time when last looked at, and
-/// whether it was unfinished then (its partial name), the only piece that still grows.
+/// whether it was unfinished then (the chain's newest piece while a writer holds the run), the only piece that still
+/// grows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PieceId {
     key: FileKey,
@@ -223,14 +224,15 @@ pub(crate) struct PieceId {
 }
 
 impl PieceId {
-    /// The piece file at `path` as it is now; None when it can't be looked at (a read of it will say why).
-    pub(crate) fn of(path: &Path) -> Option<Self> {
+    /// The piece file at `path` as it is now, `newest` when it is its chain's newest piece a writer still writes; None
+    /// when it can't be looked at (a read of it will say why).
+    pub(crate) fn of(path: &Path, newest: bool) -> Option<Self> {
         let m = std::fs::metadata(path).ok()?;
         Some(Self {
             key: FileKey::of(path, &m)?,
             size_bytes: m.len(),
             modified: m.modified().ok(),
-            unfinished: path.extension().is_some_and(|e| e == "partial"),
+            unfinished: newest,
         })
     }
 

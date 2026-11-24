@@ -21,7 +21,6 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::layout::partial_name;
 use eventfull_core::{RunId, TrackId};
 use ww_tape::index::IndexEntry;
 use ww_tape::{BlockKind, CloseReason, Cut, FileBlocks, FileError, PieceId, TrackKindOwned};
@@ -187,16 +186,16 @@ impl RunFollower {
         while self.closed.is_none() {
             let Some(seq) = self.seq else { break };
             let done = self.dir.join(piece_name(seq));
-            let named = done.exists();
             // a later piece there: this one is done, and what doesn't read in it is damage
             let next = self.next_there(seq);
+            let closed = next || finish_of(&done).is_some();
             let end = match self.walk {
-                // the final name first: a piece found closed then is read by its index
-                None if named || next => self.index_finished(seq, &done)?,
+                // a piece found closed before any of it was walked is read by its index
+                None if closed => self.index_finished(seq, &done)?,
                 _ => {
                     let from = self.walk.unwrap_or(0);
                     match self.walk_piece(seq, from)? {
-                        Some(Walked::End) if named || next => finish_of(&done),
+                        Some(Walked::End) if closed => finish_of(&done),
                         // bytes before the last close never change: a block there that doesn't read is damage, as is
                         // one in a piece a later piece follows; after the close a writer may be appending it
                         Some(Walked::Stopped { offset, len }) => match finish_of(&done) {
@@ -229,8 +228,7 @@ impl RunFollower {
 
     /// Whether a piece after piece `seq` is there, closed or being written.
     fn next_there(&self, seq: u64) -> bool {
-        let next = self.dir.join(piece_name(seq + 1));
-        next.exists() || partial_name(&next).exists()
+        self.dir.join(piece_name(seq + 1)).exists()
     }
 
     fn changed(&self, before: u64) -> bool {
@@ -559,20 +557,17 @@ impl Watcher {
     }
 }
 
-/// Whether a piece of the run's events chain is being written: one under its partial name, or the newest with a
-/// writer's lock file beside it (a writer that resumes it in place). None while it can't be told yet: the chain has no
-/// piece, or its newest piece is closed and continued by one not there yet.
+/// Whether a piece of the run's events chain is being written: the newest has no close that reads (open, or torn by a
+/// writer that died), or the run's writer holds it ([writer_holds](crate::recover::writer_holds): a writer that
+/// resumed its closed newest piece in place). None while it can't be told yet: the chain has no piece, or its newest
+/// piece is closed and continued by one not there yet.
 fn written(dir: &RunDir) -> Option<bool> {
     let files = piece_files(&dir.events()).ok().filter(|f| !f.is_empty())?;
-    if files.iter().any(|p| p.extension().is_some_and(|e| e == "partial")) {
-        return Some(true);
-    }
     let newest = files.last().expect("not empty, checked above");
-    if crate::layout::lock_name(newest).exists() {
-        return Some(true);
-    }
     match finish_of(newest) {
+        None => Some(true),
         Some((_, Some(_), _)) => None,
-        _ => Some(false),
+        // a probe that fails can't tell: looked at again on the next refresh
+        Some((_, None, _)) => crate::recover::writer_holds(dir).ok(),
     }
 }

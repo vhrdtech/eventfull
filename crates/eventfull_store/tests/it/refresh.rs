@@ -429,7 +429,7 @@ fn a_piece_cut_back_under_a_reader_reads_the_chain_again() {
     let dir = w.dir().expect("a folder").events();
     let mut files: Vec<_> = std::fs::read_dir(&dir).expect("list").map(|e| e.expect("entry").path()).collect();
     files.sort();
-    let last = files.iter().find(|p| p.to_string_lossy().ends_with(".partial")).expect("the piece being written");
+    let last = &crate::common::unfinished(&files).expect("the piece being written");
     let len = std::fs::metadata(last).expect("size").len();
     std::fs::OpenOptions::new().write(true).open(last).expect("open").set_len(len / 2).expect("cut");
     let got = r.refresh().expect("refresh");

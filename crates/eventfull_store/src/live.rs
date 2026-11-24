@@ -47,8 +47,7 @@ const SEGMENT_CHUNKS: usize = 1024;
 /// Default of [ChunkCache::budget_bytes]: 64 MiB of chunk bytes.
 pub const CHUNK_CACHE_BYTES_DEFAULT: usize = 64 << 20;
 
-/// A piece of a chain: where its chain is kept and its number; in a folder its file is `<seq>.wwt` once finished,
-/// `<seq>.wwt.partial` before.
+/// A piece of a chain: where its chain is kept and its number; in a folder its file is `<seq>.wwt`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PieceLoc {
     pub run: RunId,

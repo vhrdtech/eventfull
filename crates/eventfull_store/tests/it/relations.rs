@@ -449,11 +449,8 @@ fn values_survive_a_crash_at_every_block_boundary() {
     o.live_log = Some(LiveLog { latency: LATENCY, clock: LiveClock::Manual(Arc::clone(&clock)) });
     let (dir, want) = stopped(root.path(), o.clone(), &clock, 30);
     assert_eq!(read_values(&dir), want, "the log holds every item with its values");
-    let piece = eventfull_store::layout::piece_files(&dir.events())
-        .expect("pieces")
-        .into_iter()
-        .find(|p| p.extension().is_some_and(|e| e == "partial"))
-        .expect("an unfinished piece");
+    let piece =
+        crate::common::unfinished(&eventfull_store::layout::piece_files(&dir.events()).expect("pieces")).expect("an unfinished piece");
     let bytes = std::fs::read(&piece).expect("piece");
     let mut ends = vec![0];
     while let Some(rest) = bytes.get(*ends.last().expect("one")..) {
@@ -616,11 +613,8 @@ fn a_damaged_last_chunk_refuses_recovery_until_a_break_is_accepted() {
     drop(w);
     // a byte of the last chunk's payloads flipped: the chunk fails its check, its seq column is intact
     let (path, _) = crate::damage::agreement::hurt_file(&last, u64::from(last.len) / 2);
-    let partial = eventfull_store::layout::piece_files(&dir.events())
-        .expect("pieces")
-        .into_iter()
-        .find(|p| p.extension().is_some_and(|e| e == "partial"))
-        .expect("an unfinished piece");
+    let partial =
+        crate::common::unfinished(&eventfull_store::layout::piece_files(&dir.events()).expect("pieces")).expect("an unfinished piece");
     assert_ne!(path, partial, "the damaged chunk is in a finished piece");
     let before = std::fs::read(&partial).expect("piece");
     let first = RunWriter::recover(root.path(), dir.id(), &o);

@@ -40,6 +40,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - **Breaking:** on ww_tape 0.8.0 and current wire_weaver, shrink_wrap, ww_base: track defs use `ItemsOwned`, `GridDef`, `TrackNum`.
 - **Breaking:** `default_codec` takes an `ElementDesc`; a series' element is its `ItemsOwned::Numbers` item.
+- A piece file is `<seq>.wwt` from its first byte, kernel-locked: no `.partial` name, no `.lock` file.
 - `eventfull_benchmarks` and `eventfull_selfperf`'s tests count allocations with `vhrd_egui`'s `ve_alloc_count`; `stats_alloc` left the workspace.
 - Chain readers keep parsed chunks in a `ChunkCache` shared by a run's readers; a verify reads files again (TL-87).
 - **Breaking:** `SeriesLane` lists columns, points and ticks flat, named by ranges; texts live in `SeriesLane::texts` (TL-87).
@@ -62,6 +63,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Removed
 
+- `Rescanned::moved` and `Rescanned::gone`: no piece is renamed any more.
 - **Breaking:** `EventReads::with_budget` and `PARSED_BYTES_DEFAULT`: the reader's `ChunkCache` budget bounds parsed chunks (TL-87).
 - **Breaking:** `Op::lamport` and `OpStamp::lamport` go: the user log merges in log order (CORE-63).
 

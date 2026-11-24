@@ -434,7 +434,7 @@ fn a_dropped_chunk_is_checked_again_and_a_damaged_one_stays_damaged() {
 
     let c = t.sealed.iter().next().expect("chunk 0").clone();
     let done = c.piece.path().expect("a file");
-    let path = if done.exists() { done } else { crate::common::partial_name(&done) };
+    let path = done;
     let whole = std::fs::read(&path).expect("the piece");
     let mut bad = whole.clone();
     bad[(c.offset + u64::from(c.len) - 8) as usize] ^= 0x20;

@@ -47,7 +47,7 @@ by IOWeaver" rather than "verified here".
 | `eventfull_samples` | Seeded sample runs written to a store in a scratch folder: an events track of any items on a clock of choice, frame 2's CAN run and a decoder naming its frames. |
 | `eventfull_benchmarks` | Benchmarks of event time codecs, live append, SIMD bit layouts and lane rendering on generated and real workloads, the lane and store read benches also counting allocations and bytes allocated per frame, warm and cold (`allocs.rs`, a counting global allocator in this binary only; binary, not published). |
 | `eventfull_headless` | egui_kittest harnesses on a CPU rasteriser, so a rendered picture is the same on every PC. |
-| `eventfull_book_shots` | The ww_tape book's data figures: eventfull lanes over ww_tape_example's drive hour, rendered headless to PNG (binary `eventfull-book-shots`, not published). |
+| `eventfull_book_shots` | The ww_tape book's data figures: eventfull lanes over ww_tape's example_drive hour, rendered headless to PNG (binary `eventfull-book-shots`, not published). |
 | `eventfull_gallery` | A native gallery of the new UI elements, a page each, under switches for theme, orientation and UI scale, with a frame-time readout (binary `eventfull-gallery`, not published). |
 | `eventfull_timeline` | egui painters of the timeline: ruler, event and series lanes, debug overlay, text cuts, theme. The assembled widget over the store comes with widget-on-store (P2555#14nov-2105d). |
 
@@ -77,8 +77,8 @@ by IOWeaver" rather than "verified here".
   store uses it. Feature `shrink_wrap`: the wire forms on these types, `ClockSpan`, and `ClockDef` / `ClockMapDef`
   records for `Clock` and `ClockMap` (`wire.rs`), refusing on read what the constructors refuse (CORE-63).
 - ✅ **CORE-63 core-contract**: `eventfull_core` as wire_weaver types only. Track identity (key plus dimensions, the
-  same `TrackId` as ww_tape, `ids.rs`); track kinds are ww_tape's `TrackKind`, `EventsDef`, `Ends`, `SeriesDef`,
-  `SeriesGrid`, `Element`, `SampleShape` and `SeriesSummarySpec`, re-exported; `RunRecord` with settings, inputs and an application value, `RunId` as SHA-256 of the record plus a
+  same `TrackId` as ww_tape, `ids.rs`); track kinds are ww_tape's `TrackKind`, `EventsDef`, `Ends`, `GridDef`,
+  `SeriesGrid`, `Items`, `Element`, `ElementDesc`, `SampleShape` and `SeriesSummarySpec`, re-exported; `RunRecord` with settings, inputs and an application value, `RunId` as SHA-256 of the record plus a
   nonce and its place in ww_tape's result id; facts about a run (CORE-104, `fact.rs`); the user log of `Op`s
   with stored inverses, `UserItem`s with `Anchor`s on the pointed-at clock and an optional exact item, `Marker`,
   `Label` (`user.rs`); `MediaRef` and `Frame` (`media.rs`); the time types are `eventfull_time`'s, and `TypeRef`,
@@ -497,9 +497,8 @@ the note says so.
   opens files with `O_CLOEXEC` and eventfull never forks without an exec; a child forked and not exec'd holds the
   lock until it exits (`tests/it/recover.rs` `a_child_forked_without_exec_holds_the_writer_lock_until_it_exits`;
   `recover::tests::a_probe_in_the_writers_process_leaves_the_lock_held`). Pieces and the journal: ww_tape
-  2bfdd07 (S1) has its file sink lock `NAME.lock` beside the file with a record lock,
-  removed when the writer lets go (a crash leaves it, taken as it is); no listing of a run takes it for a piece
-  (`layout::is_piece_name`), and a run's removal takes it with the folder (P2555#18nov-2321).
+  0.8.0 (FS-1) locks a piece file by the kernel's lock on the open file itself: no lock file beside it, nothing a crash
+  leaves; a piece is written under its own name from the start, finished or not read from its close and tail.
   The store lock (`holds.rs`) is std's flock too, so a forked child makes a gc refuse (`InUse`) until its exec.
 - ✅ **CORE-86 count-over-lost-chunk**: `EventReads::count` says lost chunks' ordinals apart from `items`, the
   items held (what a walk and segments give): `lost` and `lost_spans` for those certainly inside the range,
@@ -686,13 +685,13 @@ the note says so.
 - ✅ **CORE-97 chain-refresh**: `ChainReader::refresh` follows a chain still being written, in place, without
   opening it again (tpm P2555#19nov-1515), in `read/refresh.rs`. It walks the piece being written on from where its
   good bytes ended, as `RunFollower` does, and takes what an open takes: chunk and summary blocks, definitions, records,
-  live log items; a block cut by the end of the file waits for the next refresh. `PieceSources::rescan` finds pieces
-  renamed once finished (same source) and new pieces, read by their own index. Kept caches grow with the new chunks:
+  live log items; a block cut by the end of the file waits for the next refresh. `PieceSources::rescan` finds new
+  pieces, read by their own index. Kept caches grow with the new chunks:
   the chunk directory and its leaf nodes (`Directory::add_nodes`), the series timeline on its next read. `Refreshed`
   names the tracks that changed and whether definitions did. A refresh after one more chunk reads 161 bytes with 100 or
   10 000 chunks before it; its allocations and time don't grow with the run (about 50 us and 85 allocations after
-  10 000 one-second seals of 4 series and 1 events track). `PieceFiles::rescan` looks only at the partial piece and the
-  next piece names, never lists the folder. A new piece relinks the chain's pieces, once per piece. A series timeline
+  10 000 one-second seals of 4 series and 1 events track). `PieceFiles::rescan` looks only at the next piece names, never
+  lists the folder. A new piece relinks the chain's pieces, once per piece. A series timeline
   read takes the kept chunk list as it is, sorted, and `SeriesTrack::refresh` (eventfull_view) reads only the samples
   past those it saw. `ChainReader::samples` looks only at the chunks holding its range (`SamplesRead::chunks_visited`),
   so a followed lane's time doesn't grow with the run either. `ReadMode::Salvage`, a source gone, a chain that no longer links up in the order read, a
@@ -708,7 +707,7 @@ the note says so.
   (`RunWriter::dir()` and `RunFinished::dir` are None, `RunWriter::id()` names the run), no writer lock, no verdict
   files, no live log and no checkpoint index blocks (what they recover after a crash goes with the process). Its one
   chain holds every track: `SeriesChain::Own` is refused, `Auto` goes to it; a late item is refused and counted
-  (`Refused::LateInMemory`, `refused_late_items`), as the run has no backfill run. Its pieces are ww_tape `MemTapes`
+  (`Refused::LateInMemory`, `refused_late_items`), as the run has no backfill run. Its pieces are ww_tape `MemPieces`
   (`sink.rs`: `RunTapes`, `RunSink`, `RunSource`, `SinkError`; a piece reserves its cut and a quarter), cut at
   `RunOptions::cut` bytes, an eighth of the bound or `MEMORY_PIECE_BYTES_MAX` (1 MiB), whichever is least. At each
   cut the oldest whole pieces are dropped while the pieces hold more than the bound (`chain.rs`, `Ring`), so held
@@ -762,12 +761,12 @@ the note says so.
 - ✅ **CORE-103 memory-run-quiet-definitions**: a fresh open of a run in memory keeps the definition of a track whose
   chunks were all dropped, as a follower does: since ww_tape 5d71ea7 each new piece starts with the definitions of
   the tracks it carries (`chain.rs`, `cut`). Test: `a_track_wholly_dropped_keeps_its_definition`.
-- 📋 **CORE-109 records-blocks-as-events**: an events track a writer puts in records blocks, not chunks (ww_tape_example's
+- 📋 **CORE-109 records-blocks-as-events**: an events track a writer puts in records blocks, not chunks (example_drive's
   `log` and `temp`, a slow track), reads as events: `ChainReader` keeps records only of state tracks, so
   `event_reads` gives such a track no items. The book's drive-hour shot leaves `log` and `temp` out until it lands
   (TL-79, TL-39).
 - ✅ **CORE-110 lone-tape-prefix**: `ChainReader` in `ReadMode::Prefix` reads a lone tape, a closed piece a bare
-  `TapeWriter` wrote without a piece head (ww_tape_example's RF capture), as a chain of one piece by its index
+  `TapeWriter` wrote without a piece head (example_rf's RF capture), as a chain of one piece by its index
   (`read/mod.rs` `is_lone`). A headless piece beside chain pieces, or one with a lost head, reads only in Salvage.
 - ✅ **CORE-111 track-catalogue**: `Catalogue` gives `TrackFacts` per track identity a view shows (current pointers,
   plus tracks of runs being written that no pointer names): label, path, display name, dimensions, clock, kind,
@@ -1250,7 +1249,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   `tests/it/dropped.rs`, eventfull_timeline `tests/ui/dropped.rs` (pixels; a quiet track wholly dropped), on
   `eventfull_samples` `LiveSeries::in_memory` and `second_without_events`.
 - ✅ **TL-79 book-shots**: the ww_tape book's data figures are eventfull screenshots, so they never drift from how
-  eventfull looks (`eventfull_book_shots`). ww_tape_example records the drive's hour at full rate; `ChainReader::from_bytes`
+  eventfull looks (`eventfull_book_shots`). example_drive records the drive's hour at full rate; `ChainReader::from_bytes`
   reads its four pieces as ww_tape wrote them. Each shot stacks panels of a compact ruler over the `mode`, `can0` and
   `phase_a` lanes, from the timeline's painters, 880 points wide at two pixels a point, in the light and the dark
   theme: `drive-hour`, `fault` (40 ms and 6 ms up to minute 52) and `summary-zoom` (the hour, the second before the
@@ -1262,7 +1261,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   committed pixels; the manifest names the ww_tape commit built. Waiting: the log and temp lanes (CORE-109, TL-39),
   autorange on a log axis (TL-45), damage once lanes show lost data (TL-81).
 - ✅ **TL-80 flags-unread-without-flags**: fixed. A `can0` group read from chunk directory entries alone (a tape
-  whose writer kept no item tree, as ww_tape_example's) was labelled "flags unread" and hatched, though the track's
+  whose writer kept no item tree, as example_drive's) was labelled "flags unread" and hatched, though the track's
   definition says it has no flags. `Segment::Entries` now carries `flags`: 0 where the definition has none
   (`EventReads::with_flags`), None only where the track carries flags (`segments::entries_of_a_track_without_flags_have_them_known`).
 - 📋 **TL-81 lost-data-in-lanes**: event and series lanes mark stretches whose chunks are lost or damaged, as a reader
