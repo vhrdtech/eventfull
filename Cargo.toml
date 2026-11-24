@@ -74,8 +74,9 @@ tokio = { version = "1", default-features = false, features = ["rt-multi-thread"
 yoke = { version = "0.8", default-features = false, features = ["alloc", "derive"] }
 # Float transcendentals in deterministic crates (eventfull_datagen's waves): the same bits on every target
 libm = { version = "0.2", default-features = false }
-# Counts allocations in eventfull_selfperf's tests: a global allocator over the system's, no unsafe in the test
-stats_alloc = "0.1"
+# Counts allocations in eventfull_selfperf's tests and eventfull_benchmarks: a global allocator over the system's,
+# no unsafe in either crate
+ve_alloc_count = { git = "https://github.com/vhrdtech/vhrd_egui", default-features = false }
 
 [profile.dev]
 opt-level = 1 # Make debug builds run faster

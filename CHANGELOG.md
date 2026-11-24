@@ -35,6 +35,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- `eventfull_benchmarks` and `eventfull_selfperf`'s tests count allocations with `vhrd_egui`'s `ve_alloc_count`; `stats_alloc` left the workspace.
 - Chain readers keep parsed chunks in a `ChunkCache` shared by a run's readers; a verify reads files again (TL-87).
 - **Breaking:** `SeriesLane` lists columns, points and ticks flat, named by ranges; texts live in `SeriesLane::texts` (TL-87).
 - A series lane folds the store's columns per point: one column a point, the band without gaps at 2x (TL-87).

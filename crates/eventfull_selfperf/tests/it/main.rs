@@ -3,9 +3,6 @@
 
 mod record;
 
-use stats_alloc::{INSTRUMENTED_SYSTEM, StatsAlloc};
-use std::alloc::System;
-
 /// Counts the allocations of the whole test process, for the warm frames' bound.
 #[global_allocator]
-static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static GLOBAL: ve_alloc_count::CountingAlloc = ve_alloc_count::CountingAlloc;

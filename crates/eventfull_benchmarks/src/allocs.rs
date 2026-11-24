@@ -1,22 +1,19 @@
 //! Allocations counted per call, for the lane and store read benches: what a per-frame bump allocator would save.
 //!
-//! The global allocator is a counting one over the system's (`stats_alloc`), installed in this binary only. It counts
-//! every thread of the process, so a bench that runs worker threads (the GPU driver's) includes them.
+//! The global allocator is a counting one over the system's (`ve_alloc_count`), installed in this binary only. It
+//! counts every thread of the process, so a bench that runs worker threads (the GPU driver's) includes them.
 
-use std::alloc::System;
 use std::fmt;
 
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
-
 #[global_allocator]
-static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static GLOBAL: ve_alloc_count::CountingAlloc = ve_alloc_count::CountingAlloc;
 
 /// What one call allocated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Allocs {
     /// Calls to allocate, allocate zeroed and reallocate.
     pub(crate) count: u64,
-    /// Bytes those calls asked for: a reallocation counts its growth.
+    /// Bytes those calls asked for: a reallocation counts its new size, not only its growth.
     pub(crate) bytes: u64,
 }
 
@@ -29,13 +26,10 @@ impl fmt::Display for Allocs {
 
 /// Runs `f` once and returns what it allocated, on any thread.
 pub(crate) fn count(f: impl FnOnce()) -> Allocs {
-    let region = Region::new(GLOBAL);
+    let before = ve_alloc_count::totals().unwrap_or_default();
     f();
-    let s = region.change();
-    Allocs {
-        count: (s.allocations + s.reallocations) as u64,
-        bytes: (s.bytes_allocated + s.bytes_reallocated.max(0) as usize) as u64,
-    }
+    let after = ve_alloc_count::totals().unwrap_or_default();
+    Allocs { count: after.0 - before.0, bytes: after.1 - before.1 }
 }
 
 /// The median over `all` by count, the allocation count and bytes of the middle one.

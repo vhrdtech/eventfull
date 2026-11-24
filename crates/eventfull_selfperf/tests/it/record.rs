@@ -16,7 +16,6 @@ use eventfull_store::{
     counts_read_times,
 };
 use eventfull_time::Tick;
-use stats_alloc::Region;
 use ww_version::{FullVersionOwned, VersionOwned};
 
 const MS: i64 = 1_000_000;
@@ -427,14 +426,14 @@ fn warm_frames_stay_within_the_cost_bound() {
     for i in 0..warm {
         perf.frame(&frame(MS, i, cpu(i), 16)).expect("frame");
     }
-    let region = Region::new(crate::GLOBAL);
+    let allocs_before = ve_alloc_count::totals().unwrap_or_default();
     for i in warm..frames {
         perf.frame(&frame(MS, i, cpu(i), 16)).expect("frame");
     }
-    let change = region.change();
+    let allocs_after = ve_alloc_count::totals().unwrap_or_default();
     let flushes = perf.counts().flushes;
     perf.close().expect("close");
-    let allocations = change.allocations + change.reallocations;
+    let allocations = allocs_after.0 - allocs_before.0;
     let per_flush = allocations as f64 / flushes as f64;
     assert!(
         per_flush <= WARM_ALLOCATIONS_MAX as f64,
@@ -460,11 +459,12 @@ fn a_warm_frame_allocates_nothing() {
     let mut allocating = Vec::new();
     for i in 600..4200 {
         let flushes = perf.counts().flushes;
-        let region = Region::new(crate::GLOBAL);
+        let before = ve_alloc_count::totals().unwrap_or_default();
         perf.frame(&frame(MS, i, cpu(i), 16)).expect("frame");
-        let c = region.change();
-        if perf.counts().flushes == flushes && c.allocations + c.reallocations > 0 {
-            allocating.push((i, c.allocations, c.reallocations));
+        let after = ve_alloc_count::totals().unwrap_or_default();
+        let allocations = after.0 - before.0;
+        if perf.counts().flushes == flushes && allocations > 0 {
+            allocating.push((i, allocations));
         }
     }
     assert!(allocating.is_empty(), "frames that allocated without a flush: {allocating:?}");
