@@ -468,6 +468,9 @@ pub struct EventLane {
     /// The segments read, neighbours answered from one level by blocks of one size joined, in order: what the debug
     /// overlay marks as read this frame (TL-76). Empty unless the input asks to explain.
     pub read: Vec<ReadSpan>,
+    /// The lane's bins were not all built within their cache's budget ([BinCache::set_budget]): it drew the store's
+    /// segments this time, and a later layout builds on (TL-94).
+    pub bins_pending: bool,
     /// The histograms' bars, each group's at [GroupMark::bins].
     bins: Vec<f64>,
     /// The labels' texts, each at [Label::text], and the texts they were chosen from.
@@ -507,6 +510,7 @@ impl EventLane {
         self.cells.clear();
         self.answered.clear();
         self.read.clear();
+        self.bins_pending = false;
         self.bins.clear();
         self.texts.clear();
     }
@@ -751,7 +755,9 @@ fn layout_held(
                 tpp,
                 error: input.flags.masks().error,
             };
-            read::cached(reads, (cache, &s.cells), range, &at, &mut s.read).is_ok()
+            let built = read::cached(reads, (cache, &s.cells), range, &at, &mut s.read);
+            lane.bins_pending = matches!(built, Ok(false));
+            built.unwrap_or(false)
         }
         _ => false,
     };

@@ -970,7 +970,7 @@ the storage.
   `own_axes`). Its comb row draws that clock's own time (`ruler::own_comb`), its head names the clock. A series of a run
   being written is read from the run's files as far as they hold it, and followed in place at each change
   (`reads.rs`, `followed_track`, CORE-113): a track whose chain changed takes its new samples, one whose chain was
-  read again whole is opened again. Open: the first frame's bin build under a budget (TL-94).
+  read again whole is opened again. The first frame's bin build runs under a budget per list (TL-94).
 - ✅ **TL-95 gpu-lane-bodies**: lane bodies are drawn on the GPU only, through wgpu (P2555#23nov-2029): `eventfull_gpu::GpuLanes`, the
   `SurfaceProvider` on vhrd_egui's `ve_gpu::Batch`. An event lane's glyphs are rects, segments, diamonds, hatches and a gradient for a dropped
   stretch's open end (`eventfull_gpu/src/events.rs`); a series lane's envelopes are range columns mapped to points on the CPU, so a log axis
@@ -1441,10 +1441,14 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
     16.7 ms, allocating nothing; from the store's segments 43 ms. A pan by a tenth of the window builds no tile, 15 ms.
     Labels were half of it until each text was measured once (`labels.rs`).
   - The first frame builds every tile from the items: 19 s for the 100 lanes, the chunks parsed and walked (TL-94).
-- 📋 **TL-94 bins-first-build**: a lane's first frame over a 10 M event track builds its bins from every item, about
-  190 ms a lane on `view-bins`, where the store's overview reads tree nodes only. Build tiles under a per-frame
-  budget on the widget's worker and draw the store's segments where bins are not built yet, or build coarse levels
-  from the stored tree with the cut leaf blocks' group sums.
+- ✅ **TL-94 bins-first-build**: a lane's first frame over a 10 M event track built its bins from every item, about
+  190 ms a lane on `view-bins`, where the store's overview reads tree nodes only. Now a `BinCache` takes a build
+  budget (`set_budget`, in items walked and bins searched at `SEARCH_BIN_COST`): a tile is built whole once started,
+  none is started past the budget, and a lane whose tiles are not all built draws the store's segments and says
+  `EventLane::bins_pending`. The widget's worker shares one budget over a list's lanes (`TimelineOptions::
+  bin_build_cost`, `BIN_BUILD_COST_PER_LIST`) and lays the request out again while a lane is pending; `settled`
+  waits for it. Tested: `eventfull_view` `tests/it/bins.rs` `a_budget_spreads_the_first_build_over_layouts`,
+  `tests/ui/widget.rs` `a_small_bin_budget_builds_over_several_lists`.
 - ✅ **TL-69 self-perf-tracks**: eventfull's own performance recorded as ordinary tracks and shown under the app's
   lanes on the same axis, so a hitch lines up with what the data did (`eventfull_selfperf`, tpm P2555#19nov-1515).
   - Producer: `SelfPerf::attach(&mut RunWriter, &Settings, host)` declares its clock and five tracks in a run the app

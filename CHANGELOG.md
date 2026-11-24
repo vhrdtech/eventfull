@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `BinCache::set_budget` and `spent`, `EventLane::bins_pending`: a lane's first bin build spread over frames (TL-94).
+- `TimelineOptions::bin_build_cost`, `Timeline::bins_pending`: the worker builds bins under a budget per list (TL-94).
 - `Timeline` draws series of runs being written, followed in place as their files grow (TL-92).
 - `SampleStore::live_series`: a run being written with one growing series track (TL-92).
 - A live run's series seal raises subscribers with `Change::Track` (CORE-113).
@@ -76,6 +78,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Breaking: `TimelineOptions` gains `bin_build_cost`; build it with `..TimelineOptions::default()` (TL-94).
 - Breaking: `Surface` gains `focus`; `events::paint_texts` takes `(rect, orientation)` and the focus (TL-92).
 - **Breaking:** `TrackInfo` and `Entry::Track` have new fields: build a `TrackInfo` with `new` or `from` (TRK-17).
 - **Breaking:** `TrackFacts`, `TrackInfo`, `Entry::Track` and `Layout` have new fields (TRK-18).

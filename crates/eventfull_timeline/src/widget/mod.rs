@@ -28,6 +28,7 @@ use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::Mark;
 use layers::{Chip, Drawn, Part};
 pub use reads::LaneError;
+pub use worker::BIN_BUILD_COST_PER_LIST;
 use worker::{DrawList, HoverAsk, LaneAsk, LaneBody, Request, Worker};
 
 use crate::surface::{Body, Surface, SurfaceProvider};
@@ -62,10 +63,19 @@ impl std::error::Error for TimelineError {
 }
 
 /// How a timeline runs.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct TimelineOptions {
     /// Run first on the worker thread: to register it with a profiler, or count what it allocates.
     pub worker_start: Option<fn()>,
+    /// What one draw list may spend building event lanes' bins from the store, in items walked (TL-94); lanes not
+    /// built by then draw the store's segments, and the next list builds on.
+    pub bin_build_cost: u64,
+}
+
+impl Default for TimelineOptions {
+    fn default() -> Self {
+        Self { worker_start: None, bin_build_cost: BIN_BUILD_COST_PER_LIST }
+    }
 }
 
 /// What a frame of the timeline shows besides the store's lanes.
@@ -137,7 +147,7 @@ impl Timeline {
     ///
     /// The worker thread could not be spawned.
     pub fn with_options(store: Arc<Store>, ctx: &egui::Context, view: &ViewState, options: TimelineOptions) -> Result<Self, TimelineError> {
-        let worker = Worker::start(store, ctx.clone(), options.worker_start).map_err(TimelineError::Spawn)?;
+        let worker = Worker::start(store, ctx.clone(), options).map_err(TimelineError::Spawn)?;
         Ok(Self {
             worker,
             shown: DrawList::new(Arc::default()),
@@ -178,10 +188,18 @@ impl Timeline {
         &self.shown.tracks
     }
 
-    /// Whether the list drawn answers the newest request, arranged from the tracks it holds: nothing is being laid out,
-    /// and the next frame asks nothing new unless the view or the layout moves.
+    /// Whether the list drawn answers the newest request, arranged from the tracks it holds, with every lane's bins
+    /// built: nothing is being laid out, and the next frame asks nothing new unless the view or the layout moves.
     pub fn settled(&self) -> bool {
-        self.shown.answered != 0 && self.shown.answered == self.worker.asked() && Arc::ptr_eq(&self.shown.tracks, &self.asked_from)
+        self.shown.answered != 0
+            && !self.shown.pending
+            && self.shown.answered == self.worker.asked()
+            && Arc::ptr_eq(&self.shown.tracks, &self.asked_from)
+    }
+
+    /// Whether a lane of the list drawn shows the store's segments while its bins are being built (TL-94).
+    pub fn bins_pending(&self) -> bool {
+        self.shown.pending
     }
 
     /// Takes the newest list the worker finished, waiting up to `timeout` for one; true when the list drawn then answers

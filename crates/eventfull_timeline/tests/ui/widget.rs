@@ -93,6 +93,11 @@ fn harness_with(seed: u64, start: fn()) -> Harness<'static, State> {
 
 /// The harness over `state`, its worker running `start` first.
 fn harness_of(state: State, start: fn()) -> Harness<'static, State> {
+    harness_with_options(state, TimelineOptions { worker_start: Some(start), ..TimelineOptions::default() })
+}
+
+/// The harness over `state`, its timeline run with `options`.
+fn harness_with_options(state: State, options: TimelineOptions) -> Harness<'static, State> {
     let theme = Theme::of(eventfull_timeline::theme::Mode::Light);
     cpu_harness().with_size(vec2(SIZE[0], SIZE[1])).with_step_dt(1.0 / 60.0).build_ui_state(
         move |ui, s: &mut State| {
@@ -100,7 +105,6 @@ fn harness_of(state: State, start: fn()) -> Harness<'static, State> {
                 return;
             }
             let timeline = s.timeline.get_or_insert_with(|| {
-                let options = TimelineOptions { worker_start: Some(start) };
                 Timeline::with_options(std::sync::Arc::clone(&s.sample.store), ui.ctx(), &s.view, options).expect("timeline")
             });
             let rect = Rect::from_min_size(ui.min_rect().min, vec2(SIZE[0], SIZE[1]));
@@ -251,6 +255,53 @@ fn items_change_bodies_never_lanes() {
     assert_eq!(t.tracks().version(), version, "items move no version");
     assert_eq!(t.lanes(), &lanes, "the lanes stay");
     live.close().expect("close");
+}
+
+/// A list's budget for building bins spreads a dense lane's first build over lists: the lane draws the store's
+/// segments meanwhile, the worker builds on without a new request, and the lane it settles on is the one an unbounded
+/// build gives (TL-94).
+#[test]
+fn a_small_bin_budget_builds_over_several_lists() {
+    let options = |cost| TimelineOptions {
+        worker_start: Some(crate::alloc::count_this_thread),
+        bin_build_cost: cost,
+    };
+    // the frames fitted: dense enough a point to read from bins, over many tiles
+    let zoomed_out = || {
+        let mut st = state(8);
+        let clock = st.view.clock().clone();
+        let run = st.sample.store.read_run(st.sample.run).expect("run");
+        let reads = run.events.event_reads(st.sample.tracks[0]).expect("reads");
+        let (_, last) = reads.extent().expect("frames");
+        let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, last as f64 / 1e9).expect("window");
+        drop(reads);
+        drop(run);
+        st.view = ViewState::new(clock, window).expect("view");
+        st
+    };
+    let mut whole = harness_with_options(zoomed_out(), options(u64::MAX));
+    settle(&mut whole, 8);
+    let frames = whole.state().sample.tracks[0];
+    let marks = |t: &Timeline| match t.body(frames) {
+        Some(Body::Events(l)) => l.marks.clone(),
+        _ => panic!("frames laid out: {:?}", t.lane_error(frames)),
+    };
+    let built = marks(whole.state().timeline.as_ref().expect("timeline"));
+    let mut h = harness_with_options(zoomed_out(), options(500));
+    let mut pending = 0;
+    for _ in 0..200 {
+        h.step();
+        let t = h.state_mut().timeline.as_mut().expect("shown once");
+        pending += usize::from(t.bins_pending());
+        if t.settled() {
+            break;
+        }
+        assert!(t.wait(SETTLE), "the worker builds on without a new request");
+    }
+    let t = h.state().timeline.as_ref().expect("timeline");
+    assert!(t.settled() && !t.bins_pending(), "built");
+    assert!(pending > 1, "frames drew the store's segments while the bins were built: {pending}");
+    assert_eq!(marks(t), built, "the lane of an unbounded build");
 }
 
 /// How far along `track`'s series lane draws: its last column or trace point.

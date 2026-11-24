@@ -22,6 +22,11 @@ use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window
 use super::glyphs::Glyphs;
 use super::reads::{LaneError, Readers, Runs};
 
+/// What one list may spend building bins from the store over all its lanes, in items walked (TL-94).
+///
+/// A lane whose bins are not built by then draws the store's segments, and the next list builds on.
+pub const BIN_BUILD_COST_PER_LIST: u64 = 200_000;
+
 /// One lane a frame asks for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct LaneAsk {
@@ -148,6 +153,8 @@ pub(crate) struct DrawList {
     pub hovered: Hovered,
     /// The window of each lane group on a clock of its own that the request asked for (TL-23).
     pub clocks: Vec<OwnClock>,
+    /// A lane's bins were not all built within the list's budget: the worker lays the request out again (TL-94).
+    pub pending: bool,
 }
 
 /// A lane group's clock without a map to the view's, and the window its lanes were laid out over (TL-23).
@@ -167,6 +174,7 @@ impl DrawList {
             lanes: BTreeMap::new(),
             hovered: Hovered::default(),
             clocks: Vec::new(),
+            pending: false,
         }
     }
 }
@@ -212,7 +220,7 @@ pub(crate) struct Worker {
 
 impl Worker {
     /// Starts the worker over `store`; it asks `ctx` for a repaint whenever a list is ready.
-    pub(crate) fn start(store: Arc<Store>, ctx: Context, first: Option<fn()>) -> std::io::Result<Self> {
+    pub(crate) fn start(store: Arc<Store>, ctx: Context, options: super::TimelineOptions) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             exchange: Mutex::new(Exchange {
                 request: None,
@@ -227,10 +235,10 @@ impl Worker {
         });
         let s = Arc::clone(&shared);
         let thread = std::thread::Builder::new().name("eventfull-timeline".to_owned()).spawn(move || {
-            if let Some(f) = first {
+            if let Some(f) = options.worker_start {
                 f();
             }
-            run(&store, &ctx, &s);
+            run(&store, &ctx, &s, options.bin_build_cost);
         })?;
         Ok(Self { shared, thread: Some(thread), asked: 0 })
     }
@@ -314,6 +322,8 @@ struct State {
     next: Option<DrawList>,
     /// The number of the last request answered.
     done: u64,
+    /// The last list left bins to build: lay the request out again once a list is at hand.
+    pending: bool,
     /// The axis of the last request, kept for its room.
     axis: Option<TimeAxis>,
     /// Each events lane's bins, kept across epochs: a cache sees new and dropped items itself.
@@ -324,6 +334,8 @@ struct State {
     ranges: Vec<(RangeKey, ValueAxisState)>,
     /// The lane groups on clocks of their own, kept across epochs: each keeps its origin once found.
     own: Vec<OwnAxis>,
+    /// What a list may spend building bins.
+    bin_build_cost: u64,
     /// The origin of the caches' time.
     started: Instant,
 }
@@ -337,7 +349,7 @@ enum Ended {
 }
 
 /// The worker's loop: one epoch per structural change.
-fn run(store: &Store, ctx: &Context, shared: &Arc<Shared>) {
+fn run(store: &Store, ctx: &Context, shared: &Arc<Shared>, bin_build_cost: u64) {
     let sub = store.subscribe();
     let woken = Arc::clone(shared);
     sub.on_change(move || {
@@ -352,11 +364,13 @@ fn run(store: &Store, ctx: &Context, shared: &Arc<Shared>) {
         request: None,
         next,
         done: 0,
+        pending: false,
         axis: None,
         bins: BTreeMap::new(),
         glyphs: Glyphs::new(),
         ranges: Vec::new(),
         own: Vec::new(),
+        bin_build_cost,
         started: Instant::now(),
     };
     loop {
@@ -382,7 +396,7 @@ fn epoch(store: &Store, ctx: &Context, shared: &Shared, st: &mut State, (runs, r
                     st.next = x.spare.take();
                 }
                 let asked = x.request.as_ref().is_some_and(|(n, _)| *n != st.done);
-                if st.next.is_some() && (asked || x.store_changed) {
+                if st.next.is_some() && (asked || x.store_changed || st.pending) {
                     break;
                 }
                 x.parked = true;
@@ -422,11 +436,13 @@ fn epoch(store: &Store, ctx: &Context, shared: &Shared, st: &mut State, (runs, r
                 glyphs: &mut st.glyphs,
                 ranges: &mut st.ranges,
                 own: &mut st.own,
+                budget: st.bin_build_cost,
                 now: st.started.elapsed(),
             };
             lay_out(store, ctx, readers, lanes, r, &mut list);
             list.answered = *n;
             st.done = *n;
+            st.pending = list.pending;
         } else if !Arc::ptr_eq(&list.tracks, tracks) {
             list.tracks = Arc::clone(tracks);
         }
@@ -454,13 +470,16 @@ struct Lanes<'a> {
     glyphs: &'a mut Glyphs,
     ranges: &'a mut Vec<(RangeKey, ValueAxisState)>,
     own: &'a mut Vec<OwnAxis>,
+    /// What the list may spend building bins.
+    budget: u64,
     /// Time since the worker started.
     now: Duration,
 }
 
 /// Lays out every lane `r` asks for into `list`.
 fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>, r: &Request, list: &mut DrawList) {
-    let Lanes { tracks, axis, bins, glyphs, ranges, own, now } = lanes;
+    let Lanes { tracks, axis, bins, glyphs, ranges, own, budget, now } = lanes;
+    list.pending = false;
     if !Arc::ptr_eq(&list.tracks, tracks) {
         list.tracks = Arc::clone(tracks);
         list.lanes.retain(|t, _| tracks.get(*t).is_some());
@@ -480,6 +499,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     let glyphs = RefCell::new(glyphs);
     let width = |text: &str| Glyphs::text(&glyphs, ctx, text);
     share_ranges(store, readers, tracks, &r.lanes, ranges);
+    let mut budget = budget;
     let common = Common {
         main: axis,
         r,
@@ -496,8 +516,10 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
             None => Ok(axis),
             Some(k) => own.iter().find(|o| o.key == k).and_then(|o| o.axis.as_ref()).ok_or(LaneError::NoClock),
         };
-        if let Err(e) = on.and_then(|on| lay_out_lane(store, readers, (&common, on), lane, (body, &mut *bins))) {
-            *body = LaneBody::Failed(Arc::new(e));
+        let laid = on.and_then(|on| lay_out_lane(store, readers, (&common, on), lane, (body, &mut *bins, &mut budget)));
+        match laid {
+            Err(e) => *body = LaneBody::Failed(Arc::new(e)),
+            Ok(()) => list.pending |= matches!(body, LaneBody::Events(l) if l.bins_pending),
         }
     }
     hover(store, (readers, tracks), r, &mut list.hovered);
@@ -549,7 +571,7 @@ fn lay_out_lane(
     readers: &mut Readers,
     (c, axis): (&Common<'_>, &TimeAxis),
     (facts, across_px, value): (&TrackFacts, f64, Option<&ValueAxisState>),
-    (body, bins): (&mut LaneBody, &mut BTreeMap<TrackId, BinCache>),
+    (body, bins, budget): (&mut LaneBody, &mut BTreeMap<TrackId, BinCache>, &mut u64),
 ) -> Result<(), LaneError> {
     let described = readers.described(store, facts.run)?;
     let clock = described.clocks.values().find(|k| k.key() == facts.clock).ok_or(LaneError::NoClock)?;
@@ -583,7 +605,10 @@ fn lay_out_lane(
                 btree_map::Entry::Occupied(o) => o.into_mut(),
                 btree_map::Entry::Vacant(v) => v.insert(BinCache::default()),
             };
-            eventfull_view::events::layout_into(reads, &input, Some(cache), lane)?;
+            cache.set_budget(Some(*budget));
+            let laid = eventfull_view::events::layout_into(reads, &input, Some(&mut *cache), lane);
+            *budget = budget.saturating_sub(cache.spent());
+            laid?;
             if decoder.kind() == DecoderKind::Registered {
                 // a lone item's category from its payload where its flags give none (TL-40)
                 for m in lane.marks.iter_mut().filter(|m| m.count == 1 && m.category.is_none()) {

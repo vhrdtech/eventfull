@@ -50,14 +50,15 @@ pub(super) struct Cached {
 /// The segments of `range` from `cache` into `out`, cleared: the store's segments reaching in from before the cells,
 /// then the bins of `range` within `at.clip`, joined into columns of a point at most. A segment reaching in whose
 /// items the first bin holds too is left out. Neighbouring columns without errors in one histogram bar and one of
-/// `cells` are joined: the merge joins them anyway, and the bars count them alike.
+/// `cells` are joined: the merge joins them anyway, and the bars count them alike. False, `out` to be read from the
+/// store instead, when the cache's budget ran out before its bins were built.
 pub(super) fn cached(
     reads: &EventReads<'_>,
     (cache, cells): (&mut BinCache, &[Cell]),
     range: TickSpan,
     at: &Cached,
     out: &mut Vec<Segment>,
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
     out.clear();
     if reads.first_ordinal().is_some_and(|f| f < at.held) {
         for s in reads.segments(range, at.window)? {
@@ -70,7 +71,9 @@ pub(super) fn cached(
     }
     let reaching = out.len();
     let ticks = range.start().0.max(at.clip.start)..range.end().0.min(at.clip.end);
-    cache.columns(reads, at.clock, ticks, at.tpp, out)?;
+    if !cache.columns(reads, at.clock, ticks, at.tpp, out)? {
+        return Ok(false);
+    }
     join_in_bars(out, reaching, cells, at);
     if let Some(first) = out.get(reaching).map(|s| s.ordinals().start) {
         let mut i = 0;
@@ -80,7 +83,7 @@ pub(super) fn cached(
             keep
         });
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Joins the segments of `out` from `from` on that lie in one histogram bar and one of `cells`, neither holding an
