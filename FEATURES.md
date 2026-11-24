@@ -957,7 +957,8 @@ the storage.
   worker. Hovering a mark lists its first 16 items (start, end, flags) in a tooltip, read on the worker. Items are
   decoded by `Timeline::set_decoders` (TL-90): labels through the lane's `look`, a lone item's colour category, and
   tooltip lines; each track's decoder is chosen once per epoch. Event lanes read from a `BinCache` per track kept on
-  the worker across epochs (TL-91). Input: primary drag pans, right-drag zooms, double-click fits the run. Tests:
+  the worker across epochs (TL-91). The worker measures labels from its own glyph widths, never waiting on egui's
+  context lock (`widget/glyphs.rs`). Input: primary drag pans, right-drag zooms, double-click fits the run. Tests:
   `tests/ui/widget.rs`. Open: the GPU provider (P2555#23nov-2029), the hovered item dimmed, lane groups on their own
   clocks (TL-23), series of runs being written, the first frame's bin build under a budget (TL-94).
 - ✅ **TL-63 ui-gallery**: a native window to look at the new UI elements live instead of at snapshots:

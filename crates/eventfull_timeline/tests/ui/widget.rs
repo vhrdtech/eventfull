@@ -360,3 +360,30 @@ fn a_store_change_while_a_list_waits_is_served() {
     until(&mut h, "three more items", |s| s.timeline.as_ref().is_some_and(|t| count(t, track) == 7));
     live.close().expect("close");
 }
+
+#[test]
+fn a_warm_frame_never_waits_for_the_context() {
+    let mut h = harness(10);
+    settle(&mut h, 8);
+    let mut live = h.state().sample.live("bus.held").expect("live run");
+    live.push(4).expect("push");
+    let track = live.track;
+    until(&mut h, "the live track", |s| s.timeline.as_ref().is_some_and(|t| count(t, track) == 4));
+    settle(&mut h, 8);
+    // another thread holds the context's lock while new items make the worker lay the lanes out again
+    let ctx = h.ctx.clone();
+    let (held, release) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+    let holder = std::thread::spawn(move || {
+        ctx.fonts_mut(|_| {
+            held.0.send(()).expect("test waits");
+            release.1.recv().ok();
+        });
+    });
+    held.1.recv().expect("lock held");
+    live.push(2).expect("push");
+    let answered = h.state().timeline.as_ref().expect("timeline").wait(Duration::from_secs(5));
+    release.0.send(()).expect("holder waits");
+    holder.join().expect("holder");
+    assert!(answered, "the worker measures warm labels without the context");
+    live.close().expect("close");
+}

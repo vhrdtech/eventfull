@@ -4,6 +4,7 @@
 //! Two draw lists take turns: the UI thread draws one while the worker fills the other, and each returns to the other
 //! side through the exchange, so a warm frame allocates nothing on either thread.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, btree_map};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -18,6 +19,7 @@ use eventfull_view::events::{BinCache, CountScale, EventLane, EventLaneInput, Fl
 use eventfull_view::series::{Channels, SeriesLane, SeriesLaneInput, ValueAxisState};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
+use super::glyphs::Glyphs;
 use super::reads::{LaneError, Readers, Runs};
 
 /// One lane a frame asks for.
@@ -277,6 +279,8 @@ struct State {
     axis: Option<TimeAxis>,
     /// Each events lane's bins, kept across epochs: a cache sees new and dropped items itself.
     bins: BTreeMap<TrackId, BinCache>,
+    /// Label glyph widths, measured once each.
+    glyphs: Glyphs,
     /// The origin of the caches' time.
     started: Instant,
 }
@@ -307,6 +311,7 @@ fn run(store: &Store, ctx: &Context, shared: &Arc<Shared>) {
         done: 0,
         axis: None,
         bins: BTreeMap::new(),
+        glyphs: Glyphs::new(),
         started: Instant::now(),
     };
     loop {
@@ -366,6 +371,7 @@ fn epoch(store: &Store, ctx: &Context, shared: &Shared, st: &mut State, (runs, r
                 tracks,
                 axis: &mut st.axis,
                 bins: &mut st.bins,
+                glyphs: &mut st.glyphs,
                 now: st.started.elapsed(),
             };
             lay_out(store, ctx, readers, lanes, r, &mut list);
@@ -394,13 +400,14 @@ struct Lanes<'a> {
     tracks: &'a Arc<Tracks>,
     axis: &'a mut Option<TimeAxis>,
     bins: &'a mut BTreeMap<TrackId, BinCache>,
+    glyphs: &'a mut Glyphs,
     /// Time since the worker started.
     now: Duration,
 }
 
 /// Lays out every lane `r` asks for into `list`.
 fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>, r: &Request, list: &mut DrawList) {
-    let Lanes { tracks, axis, bins, now } = lanes;
+    let Lanes { tracks, axis, bins, glyphs, now } = lanes;
     if !Arc::ptr_eq(&list.tracks, tracks) {
         list.tracks = Arc::clone(tracks);
         list.lanes.retain(|t, _| tracks.get(*t).is_some());
@@ -415,8 +422,9 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         None => TimeAxis::new(&r.clock, r.window, vp, NO_SPANS, IdleMode::Folded).map(|a| *axis = Some(a)).is_ok(),
     };
     let Some(axis) = axis.as_ref().filter(|_| renewed) else { return };
-    let font = &r.font.0;
-    let width = |text: &str| ctx.fonts_mut(|f| text.chars().map(|c| f64::from(f.glyph_width(font, c))).sum());
+    glyphs.use_font(ctx, &r.font.0);
+    let glyphs = RefCell::new(glyphs);
+    let width = |text: &str| Glyphs::text(&glyphs, ctx, text);
     let common = Common {
         axis,
         r,

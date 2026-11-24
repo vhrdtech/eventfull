@@ -5,6 +5,7 @@
 //! rebuilt only when the catalogue's version or the layout moves, never on new items, and the scroll keeps the first
 //! lane in view where it was. Lane bodies go to the app's [SurfaceProvider]; the texts over them are drawn here.
 
+mod glyphs;
 mod reads;
 mod worker;
 
