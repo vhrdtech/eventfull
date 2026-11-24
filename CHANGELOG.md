@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-11-24
+
 ### Added
 
 - `Project` trait: one call per change to a project; an `Entry` holds a `Call` on its track (CORE-117).
