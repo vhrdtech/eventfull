@@ -56,6 +56,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A piece file is `<seq>.wwt` from its first byte, kernel-locked: no `.partial` name, no `.lock` file.
 - The window pans only on a primary-button drag; the secondary button zooms (TL-92).
 - `eventfull_benchmarks` and `eventfull_selfperf`'s tests count allocations with `vhrd_egui`'s `ve_alloc_count`; `stats_alloc` left the workspace.
+- Event lane labels measure each text once, and error groups of one count and flags share their texts (TL-91).
 - Breaking: `events::layout_into` takes an `Option<&mut BinCache>` before the lane; pass `None` to read as before (TL-91).
 - Chain readers keep parsed chunks in a `ChunkCache` shared by a run's readers; a verify reads files again (TL-87).
 - **Breaking:** `SeriesLane` lists columns, points and ticks flat, named by ranges; texts live in `SeriesLane::texts` (TL-87).
