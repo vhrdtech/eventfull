@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use eventfull_core::{RunId, TrackId};
+use eventfull_core::{RunId, TrackHints, TrackId};
 use eventfull_time::{Clock, ClockKey};
 use ww_tape::{Ends, TrackDefOwned, TrackKindOwned};
 
@@ -70,6 +70,8 @@ pub struct TrackFacts {
     pub kind: TrackShape,
     /// Its relations, in the order declared.
     pub relations: Vec<RelationFact>,
+    /// What its producer hints about its lane, written in [Self::run]; the default when it gave none.
+    pub hints: TrackHints,
 }
 
 /// The facts of every track a view shows, with a version; cheap to share behind its [Arc].
@@ -242,6 +244,7 @@ fn facts_of(id: TrackId, run: RunId, live: bool, d: &Described, def: &TrackDefOw
                 target: r.target.map(|t| TrackId(t.track.get())),
             })
             .collect(),
+        hints: d.hints.get(&id).copied().unwrap_or_default(),
     })
 }
 

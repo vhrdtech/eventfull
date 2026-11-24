@@ -45,7 +45,7 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
 
 - `crates/eventfull_core/` — the contract, wire_weaver types only (CORE-63):
   - `ids.rs` (track identity, run and item ids), `run.rs` (run record, store notes), `fact.rs` (facts about a run: puts, withdrawals, aborts, closes),
-    `user.rs` (the user log: ops, items, anchors, markers), `media.rs`.
+    `user.rs` (the user log: ops, items, anchors, markers), `media.rs`, `hints.rs` (a producer's hints for a track's lane).
   - Time types are `eventfull_time`'s own; type refs, typed items, dimensions and track kinds are ww_tape's, both re-exported.
   - No I/O. Versioned as a wire_weaver API: wire `w0.0` (the design line) in `[package.metadata.wire_weaver]`, checked by
     `tests/it/evolution.rs` (`just api-check`); from `w1.0` on, `just api-save` keeps `api_snapshots/`.

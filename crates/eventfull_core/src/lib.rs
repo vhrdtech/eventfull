@@ -10,6 +10,7 @@
 //!   aborted, closed or a recovery ended the run. Facts are records of the store's fact track, read in chain order.
 //! - The user log: [Op]s of [Change]s with stored inverses, [UserItem]s placed by an [Anchor] on the clock of what
 //!   they point at, with an optional exact [ItemRef] (R3); [Marker] and [Label] payloads.
+//! - Hints: [TrackHints] a producer gives one of its tracks (place, shown, size class), a [HintedTrack] in its run.
 //! - Time: `eventfull_time`'s own types, which carry their wire form (re-exported here).
 //! - Media: [MediaRef] and the [Frame] item of a frame index.
 //!
@@ -22,6 +23,7 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
 mod fact;
+mod hints;
 mod ids;
 mod media;
 mod run;
@@ -33,6 +35,7 @@ pub use eventfull_time::{
     At, ClockDef, ClockKey, ClockMapDef, ClockOrigin, ClockSpan, MapSegment, Period, Rate, Resolution, Tick, TickSpan, Ticks,
 };
 pub use fact::{Fact, FactKind, FactRef, Put, Withdraw};
+pub use hints::{HintedTrack, PlaceHint, ShownHint, SizeClass, TrackHints};
 pub use ids::{BlobRef, ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
 pub use media::{Frame, MediaRef, MediaStream};
 pub use run::{

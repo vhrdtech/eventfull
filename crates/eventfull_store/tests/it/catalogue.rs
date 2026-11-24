@@ -1,8 +1,10 @@
 //! The track catalogue: facts per shown track, a version that moves on structure only.
 
-use eventfull_core::{EventsDef, RunId, TrackId};
+use eventfull_core::{EventsDef, PlaceHint, RunId, ShownHint, SizeClass, TrackHints, TrackId};
 use eventfull_store::describe::track_def_id;
-use eventfull_store::{Catalogue, CloseAs, FollowOthers, RelationFact, Store, StoreOptions, StoreRoots, StoreWriter, TrackShape, Tracks};
+use eventfull_store::{
+    Catalogue, CloseAs, FollowOthers, Refused, RelationFact, Store, StoreError, StoreOptions, StoreRoots, StoreWriter, TrackShape, Tracks,
+};
 use eventfull_time::{ClockKey, ClockMap, MapSegment, Tick};
 use exact_units::Ratio64;
 use ww_tape::{RelationDefOwned, RelationIndex, RelationTarget, RelationValues, TrackDefOwned};
@@ -186,4 +188,62 @@ fn a_closed_run_shows_its_series_in_chains_of_their_own() {
     let f = cat.tracks().get(track_def_id(&v)).expect("the series is listed");
     assert_eq!(f.kind, TrackShape::Series { channels: 1 });
     assert!(!f.live);
+}
+
+/// Hints given before their track is added: in the catalogue at the track's first sighting, live and from the files,
+/// in a series' own chain and in the backfill run's copy of a track. Once per track, never after its add.
+#[test]
+fn a_producers_hints_come_with_its_tracks() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
+    let mut sub = store.subscribe();
+    let mut cat = Catalogue::new();
+    let mut w = begin(&store, 1, &[]);
+    let hidden = TrackHints { shown: ShownHint::Hidden, ..TrackHints::default() };
+    let over = TrackHints {
+        place: PlaceHint::Over(track_def_id(&rx("a"))),
+        shown: ShownHint::Shown,
+        size: SizeClass::Small,
+    };
+    let large = TrackHints { size: SizeClass::Large, ..TrackHints::default() };
+    let v = crate::series::voltage();
+    w.hint(track_def_id(&rx("a")), hidden).expect("hint");
+    w.hint(track_def_id(&decoded()), over).expect("hint");
+    w.hint(track_def_id(&v), large).expect("hint");
+    let again = w.hint(track_def_id(&decoded()), hidden).expect_err("once per track");
+    assert!(matches!(again, StoreError::Refused(Refused::HintedBefore { .. })), "{again:?}");
+    for t in [rx("a"), rx("b"), decoded()] {
+        w.add_events_track(&t).expect("track");
+    }
+    w.add_series_track(&v, Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(ww_tape::Element::I32)))
+        .expect("series");
+    let late = w.hint(track_def_id(&rx("b")), hidden).expect_err("after the add");
+    assert!(matches!(late, StoreError::Refused(Refused::HintAfterAdd { .. })), "{late:?}");
+
+    let want = |tracks: &Tracks| {
+        let hints = |t: &TrackDefOwned| tracks.get(track_def_id(t)).expect("listed").hints;
+        assert_eq!(hints(&rx("a")), hidden);
+        assert_eq!(hints(&rx("b")), TrackHints::default(), "none given");
+        assert_eq!(hints(&decoded()), over);
+        assert_eq!(hints(&v), large, "a series in a chain of its own");
+    };
+    assert!(cat.refresh(&store, &sub.take()).expect("refresh"));
+    want(cat.tracks());
+
+    // a late item takes the track to the backfill run, hints and all
+    w.push(1, Tick(10), Tick(10), 0, b"x").expect("push");
+    w.push(1, Tick(5), Tick(5), 0, b"late").expect("push");
+    w.push_samples(v.number.get(), &crate::series::wave_i32(100, 1)).expect("samples");
+    let id = w.id();
+    let done = w.close(CloseAs::Closed).expect("close");
+    let backfill = done.backfill.as_ref().expect("a backfill run").id;
+    assert_eq!(store.described(backfill).expect("backfill").hints.get(&track_def_id(&rx("a"))), Some(&hidden));
+    store.set_current(id).expect("current");
+    drop(store);
+
+    let store = Store::open(StoreRoots::one(root.path()), session(2)).expect("open");
+    let mut cat = Catalogue::new();
+    assert!(cat.refresh(&store, &store.subscribe().take()).expect("refresh"));
+    assert!(cat.tracks().facts().all(|f| !f.live));
+    want(cat.tracks());
 }

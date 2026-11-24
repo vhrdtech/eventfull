@@ -176,7 +176,13 @@ impl EventTrack {
             let h = match b.take_events(self.number) {
                 Some(h) => h,
                 None if b.has_track(self.number) => return Err(StoreError::Refused(Refused::TrackHeld { number: self.number })),
-                None => EventsWriter::add(&b, &backfill_def(&self.def), None, self.window)?,
+                None => {
+                    let id = crate::describe::track_def_id(&self.def);
+                    if let Some(hints) = shared.hints(id) {
+                        b.hint(id, hints)?;
+                    }
+                    EventsWriter::add(&b, &backfill_def(&self.def), None, self.window)?
+                }
             };
             self.backfill = Some(Box::new(h));
         }
