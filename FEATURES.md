@@ -1375,7 +1375,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
 - 📋 **TL-93 bundles-from-the-run**: `Described` drops the bytes of a run's `Describe::Bundle` records and keeps only
   their hashes. Keep the bytes and give them by hash from `ChainReader`, so `Decoders` reads the types of any run, not
   only those whose bundle the host has (TL-90).
-- 🚧 **TL-91 view-bin-cache**: the view cache of bins of an events track, part 2 of the rendering design (tpm
+- ✅ **TL-91 view-bin-cache**: the view cache of bins of an events track, part 2 of the rendering design (tpm
   P2555 `time-storage.md`, E7 widget-on-store). `eventfull_view::events::BinCache` (`events/bins.rs`).
   - Bins of count, flags OR, first and last start, latest end and ordinals, on a global grid of the view's clock:
     level `shift` has bins of `2^shift` ticks, levels a factor of two apart, a frame at the level of 2 to 4 bins a
@@ -1393,6 +1393,15 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
     them. A warm frame over kept bins allocates nothing.
   - Tested: `eventfull_view` `tests/it/bins.rs` against a naive model of counts, flags and extents per bin, for every
     source; pan reuse, timeout, growth of a live run, a lane from bins against one from the store.
+  - Bench `eventfull_benchmarks view-bins` (build-1 at load 18, 24 Nov 2026): 100 lanes of 2000 points over a 10 M
+    event track at full zoom-out, labels on, one thread: a warm frame 11.2 ms median (11.1 ms thread CPU), within
+    16.7 ms, allocating nothing; from the store's segments 43 ms. A pan by a tenth of the window builds no tile, 15 ms.
+    Labels were half of it until each text was measured once (`labels.rs`).
+  - The first frame builds every tile from the items: 19 s for the 100 lanes, the chunks parsed and walked (TL-94).
+- 📋 **TL-94 bins-first-build**: a lane's first frame over a 10 M event track builds its bins from every item, about
+  190 ms a lane on `view-bins`, where the store's overview reads tree nodes only. Build tiles under a per-frame
+  budget on the widget's worker and draw the store's segments where bins are not built yet, or build coarse levels
+  from the stored tree with the cut leaf blocks' group sums.
 - ✅ **TL-69 self-perf-tracks**: eventfull's own performance recorded as ordinary tracks and shown under the app's
   lanes on the same axis, so a hitch lines up with what the data did (`eventfull_selfperf`, tpm P2555#19nov-1515).
   - Producer: `SelfPerf::attach(&mut RunWriter, &Settings, host)` declares its clock and five tracks in a run the app

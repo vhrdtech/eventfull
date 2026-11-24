@@ -125,6 +125,20 @@ names the tiles built (joined from a finer level, walked, searched) and reused.
 The lanes share one track, so the store's parsed chunks are shared while each lane builds its own bins. The run is
 written in a temporary folder: give `TMPDIR` a folder on disk.
 
+Measured on build-1 at load 18, 24 Nov 2026, 10 M events, 100 lanes:
+
+| Case | Frame, ms | Tiles built | Tiles reused |
+|---|---|---|---|
+| First frame | 19 178 | 3000 | 0 |
+| Warm, from bins | 11.2 median, 13.6 slowest; CPU 11.1 | 0 | all |
+| Warm, from the store's segments | 43.4 median, 50.4 slowest | | |
+| Pan by a tenth of the window | 15.0 | 0 | 2700 |
+| Zoom in by 4 | 1827 | 3200 | 0 |
+| Zoom out by 2 from it | 1614 | 1000 | 2200 |
+
+A warm frame allocates nothing. A lane lays out about 1500 segments from bins against 4900 bins kept at its level.
+The first frame walks every item of the track once per lane (TL-94).
+
 ## Ruler
 
 `ruler` times the time ruler's layout (eventfull_view, frame 12) per frame, against a budget of 0.2 ms. The cases are:
