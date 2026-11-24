@@ -7,6 +7,7 @@ use std::sync::Arc;
 use ww_self::{ApiBundleOwned, FieldsValueOwned, NumericBaseType, TypeOwned, ValueOwned};
 
 use super::fallback::{Hex, LABEL_CHARS_MAX};
+use super::packet::Packet;
 use super::tooltip::Tooltip;
 use crate::texts::Texts;
 
@@ -68,6 +69,38 @@ impl Fields {
             out.list_fmt(format_args!("{}", Capped(LABEL_CHARS_MAX, Labelled { head, value: &v, first_only: true })));
         }
         out.list_str(head);
+        true
+    }
+
+    /// Fills `out` with `payload` as a packet: the type's or variant's name, each top-level field by name with its
+    /// value on one line, the payload's length. False when it does not decode.
+    pub(super) fn packet(&self, payload: &[u8], out: &mut Packet) -> bool {
+        let Some(v) = self.decode(payload) else {
+            return false;
+        };
+        let (head, fields) = match &v {
+            ValueOwned::Struct { fields } => (self.name(), Some(fields)),
+            ValueOwned::Enum { variant, fields } => (variant.as_str(), Some(fields)),
+            _ => (self.name(), None),
+        };
+        out.set_name(format_args!("{head}"));
+        out.set_len(u32::try_from(payload.len()).unwrap_or(u32::MAX));
+        match fields {
+            Some(FieldsValueOwned::Named(f)) => {
+                for (name, x) in f {
+                    out.field(name, format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(x))), "");
+                }
+            }
+            Some(FieldsValueOwned::Unnamed(f)) => {
+                for (k, x) in f.iter().enumerate() {
+                    out.field(&k.to_string(), format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(x))), "");
+                }
+            }
+            Some(FieldsValueOwned::Unit) => {}
+            None => {
+                out.field("value", format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(&v))), "");
+            }
+        }
         true
     }
 

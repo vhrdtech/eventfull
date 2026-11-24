@@ -63,6 +63,7 @@
 mod fallback;
 mod fields;
 mod lane;
+mod packet;
 mod tooltip;
 
 use std::collections::BTreeMap;
@@ -76,6 +77,7 @@ use ww_tape::{ItemsOwned, TypeRefOwned};
 use crate::texts::Texts;
 
 pub use lane::{LaneDecoder, TOOLTIP_ITEMS_MAX};
+pub use packet::{Direction, FieldMut, PACKET_FIELDS_MAX, Packet, PacketField};
 pub use tooltip::{Tooltip, TooltipItem};
 
 /// An item type's identity: the ApiHash of the bundle defining it and its path in that bundle.
@@ -125,6 +127,19 @@ pub trait Decoder: Send + Sync {
 
     /// Adds the item's tooltip lines to `out`, name and value, by [Tooltip::line].
     fn tooltip(&self, payload: &[u8], flags: u32, out: &mut Tooltip);
+
+    /// Whether its items read as packets: a lane of [LaneLook::Auto](crate::packets::LaneLook::Auto) draws them as
+    /// packet rows with time down. False by default.
+    fn packets(&self) -> bool {
+        false
+    }
+
+    /// Fills `out`, cleared, with the item as a packet (E14): direction, id, length, name or note, fields with their
+    /// units, bit ranges and raw values, and the bytes shown raw. False, by default, leaves it to the bytes fallback:
+    /// the payload's length and bytes, its text as the name.
+    fn packet(&self, _payload: &[u8], _flags: u32, _out: &mut Packet) -> bool {
+        false
+    }
 }
 
 /// Why a bundle was not taken.
@@ -270,6 +285,31 @@ impl TrackDecoder {
         match &self.0 {
             Chosen::Registered(d) => d.category(payload, flags),
             Chosen::Fields(_) | Chosen::Bytes => None,
+        }
+    }
+
+    /// Whether its items read as packets, as [Decoder::packets]: a registered decoder says; the fields fallback does;
+    /// text and hex do not.
+    pub fn packets(&self) -> bool {
+        match &self.0 {
+            Chosen::Registered(d) => d.packets(),
+            Chosen::Fields(_) => true,
+            Chosen::Bytes => false,
+        }
+    }
+
+    /// Fills `out` with an item as a packet, as [Decoder::packet]; where it gives none, the fields fallback's or the
+    /// bytes fallback's.
+    pub fn packet(&self, payload: &[u8], flags: u32, out: &mut Packet) {
+        out.clear();
+        let done = match &self.0 {
+            Chosen::Registered(d) => d.packet(payload, flags, out),
+            Chosen::Fields(f) => f.packet(payload, out),
+            Chosen::Bytes => false,
+        };
+        if !done {
+            out.clear();
+            fallback::packet(payload, out);
         }
     }
 

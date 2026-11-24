@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use super::packet::Packet;
 use super::tooltip::Tooltip;
 use crate::texts::Texts;
 
@@ -56,6 +57,17 @@ pub(super) fn labels(payload: &[u8], out: &mut Texts) {
         out.list_fmt(format_args!("{}", Hex::new(payload, SHORT_BYTES)));
     }
     out.list_fmt(format_args!("{} B", payload.len()));
+}
+
+/// Fills `out` with a payload of no known type as a packet: its length, and its first line of text as the name where
+/// it is text; the bytes show raw.
+pub(super) fn packet(payload: &[u8], out: &mut Packet) {
+    out.set_len(u32::try_from(payload.len()).unwrap_or(u32::MAX));
+    if let Some(s) = as_text(payload) {
+        let line = s.lines().find(|l| !l.trim().is_empty()).unwrap_or(s).trim();
+        let (full, was_cut) = cut(line, LABEL_CHARS_MAX);
+        out.set_name(format_args!("{full}{}", if was_cut { ".." } else { "" }));
+    }
 }
 
 /// Adds the tooltip lines of a payload of no known type: its text, else its bytes in hex by offset.
