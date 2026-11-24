@@ -48,6 +48,7 @@ pub mod store;
 pub mod straighten;
 mod sync;
 pub mod timeline;
+pub mod timeline_series;
 pub mod verdicts;
 pub mod write;
 
@@ -98,5 +99,6 @@ pub use straighten::Straightened;
 pub use timeline::{
     Batch, Covered, Cursor, Hole, HoleWhy, LayerView, Missing, Owner, Timeline, TimelineItem, TimelineItems, TimelineTrack, TrackState,
 };
+pub use timeline_series::{LayerStretch, MergedColumns, SeriesMerge, SeriesPart, SeriesSource, TimelineSeries};
 pub use verdicts::{Backing, ChunkVerdict, Verdict, VerdictTable};
 pub use write::{CloseAs, EventsOptions, RunClosed, RunOptions, RunWriter, SeriesChain, WallClock, run_id, run_id_noted};

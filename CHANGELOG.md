@@ -14,6 +14,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `TimelineTrack::series_merge`, `SeriesMerge`, `LayerStretch`: a series track's layers merged, seams and holes marked (CORE-116).
+- `TimelineTrack::series` (`TimelineSeries`): samples, summaries and columns read over a series track's layers (CORE-116).
+- `Missing::OtherShape`: a series layer of another element or channel count than the newest gives nothing (CORE-116).
 - `docs/how-it-works.md`: the time model, the files of a run, the store and the rendering as built.
 - `Timeline::list_time`: the worker's time on the list drawn (TL-92).
 - `LargeStore::events` and `phase`: large closed runs in a scratch folder, for the widget bench (TL-92).

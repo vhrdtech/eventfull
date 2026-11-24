@@ -37,6 +37,7 @@ mod series_verdicts;
 mod store;
 mod straighten;
 mod timeline;
+mod timeline_series;
 mod verdicts;
 mod window;
 

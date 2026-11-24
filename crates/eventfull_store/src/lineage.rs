@@ -201,7 +201,7 @@ pub(crate) fn refusal(run: RunId, track: TrackId, m: Missing) -> RunRefused {
     match m {
         Missing::Gone => RunRefused::NotFound { run },
         Missing::NoTrack => RunRefused::NoTrack { run, track },
-        Missing::Unreadable => RunRefused::Unreadable { run },
+        Missing::Unreadable | Missing::OtherShape => RunRefused::Unreadable { run },
         Missing::OtherClock { clock } => RunRefused::OtherClock { run, track, clock },
         Missing::UnknownClock => RunRefused::UnknownClock { run, track },
     }

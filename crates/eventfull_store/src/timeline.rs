@@ -57,6 +57,7 @@ use crate::pointers::{backfill_of, run_of};
 use crate::read::{Damage, EventItem, ReadMode, RunReader};
 use crate::store::Inner;
 use crate::sync::Guarded;
+use crate::timeline_series::{SeriesAt, series_extent};
 use crate::write::backfill_run;
 
 /// Most backfill runs below a run that a read follows. A run written now has at most one; v0.10.x gave a backfill
@@ -96,6 +97,8 @@ pub enum Missing {
     OtherClock { clock: ClockKey },
     /// Its track names a clock its files don't define.
     UnknownClock,
+    /// Its series track holds samples of another element or channel count than the newest layer's.
+    OtherShape,
 }
 
 /// One layer of a track as the timeline takes it.
@@ -188,8 +191,8 @@ pub(crate) struct RunAt {
     pub run: RunId,
     pub state: TrackState,
     sources: Vec<Source>,
-    /// The track's number in a run where it is a series
-    series: Option<u32>,
+    /// The track's series in a run where it is a series
+    pub(crate) series: Option<SeriesAt>,
     pub clock: Option<ClockKey>,
     /// The run record, as its files hold it
     pub record: Option<RunRecordOwned>,
@@ -210,9 +213,15 @@ impl RunAt {
         }
     }
 
+    /// Whether the run gives the track's items from chunks or a snapshot: an events track.
+    pub(crate) fn has_sources(&self) -> bool {
+        !self.sources.is_empty()
+    }
+
     /// The span the run's items of the track take: of every source together.
     pub(crate) fn extent(&self) -> Option<TickSpan> {
-        self.sources.iter().filter_map(Source::extent).reduce(TickSpan::hull)
+        let series = self.series.as_ref().and_then(|s| series_extent(&s.timeline));
+        self.sources.iter().filter_map(Source::extent).chain(series).reduce(TickSpan::hull)
     }
 }
 
@@ -299,7 +308,7 @@ impl TimelineTrack {
     /// start, then run, then ordinal; an instant `range` at `t` gives the items that contain `t`. Refused for a
     /// series track.
     pub fn cursor(self: &Arc<Self>, range: Option<TickSpan>) -> Result<Cursor, StoreError> {
-        if let Some(number) = self.runs.iter().filter(|r| r.state.gives()).find_map(|r| r.series) {
+        if let Some(number) = self.runs.iter().filter(|r| r.state.gives()).find_map(|r| r.series.as_ref().map(|s| s.number)) {
             return Err(StoreError::Refused(Refused::WrongKind { number }));
         }
         let mut streams: Vec<Box<dyn PartStream>> = Vec::new();
@@ -372,6 +381,32 @@ impl TimelineTrack {
 
     pub(crate) fn run_at(&self, run: RunId) -> Option<&RunAt> {
         self.runs.iter().find(|r| r.run == run)
+    }
+
+    /// The runs it reads, in slot order: what [Owned::run] counts.
+    pub(crate) fn runs(&self) -> &[RunAt] {
+        &self.runs
+    }
+
+    /// The owner of every tick, sorted.
+    pub(crate) fn owned(&self) -> &[Owned] {
+        &self.owned
+    }
+
+    /// The owner of every tick with the extent of each run in `extents` taken instead of the one it had when the
+    /// track was built: for a layer reaching its run's extent, of a run read on since.
+    pub(crate) fn owned_with(&self, extents: &[(RunId, Option<TickSpan>)]) -> Vec<Owned> {
+        let reaches: Vec<(Option<TickSpan>, usize)> = self
+            .layers
+            .iter()
+            .filter_map(|l| {
+                let slot = self.runs.iter().position(|r| r.run == l.layer.run)?;
+                let r = self.runs.get(slot)?;
+                let extent = extents.iter().find(|(run, _)| *run == r.run).map_or_else(|| r.extent(), |(_, e)| *e);
+                Some((layer_reach(&l.layer, r, self.clock, extent).1, slot))
+            })
+            .collect();
+        owners(&reaches)
     }
 }
 
@@ -535,11 +570,12 @@ impl Timeline {
             slots.push(slot);
         }
         let clock = check_clocks(&mut runs, &slots);
+        check_shapes(&mut runs, &slots);
         let mut views = Vec::with_capacity(layers.len());
         let mut reaches = Vec::with_capacity(layers.len());
         for (l, slot) in layers.iter().zip(&slots) {
             let r = runs.get(*slot).expect("slots name runs");
-            let (state, reach) = layer_reach(l, r, clock);
+            let (state, reach) = layer_reach(l, r, clock, r.extent());
             views.push(LayerView { layer: *l, state, reach });
             reaches.push((reach, *slot));
         }
@@ -717,7 +753,20 @@ impl Timeline {
         };
         at.clock = at.clock.or_else(|| chain.described().clocks.get(&def.clock.get()).map(eventfull_time::Clock::key));
         if matches!(def.kind, TrackKindOwned::Series(_)) {
-            at.series = Some(def.number.get());
+            // a series has no backfill run: its layer's run gives it, from its chain, kept open
+            if at.series.is_none() {
+                match (chain.series_timeline(track), crate::series::series_shape(def)) {
+                    (Ok((timeline, _)), Some(shape)) => {
+                        at.series = Some(SeriesAt {
+                            number: def.number.get(),
+                            index: Arc::clone(index),
+                            shape,
+                            timeline,
+                        });
+                    }
+                    _ => at.state = TrackState::Missing(Missing::Unreadable),
+                }
+            }
             return;
         }
         // a state track's items are puts, in no chunk: they read as an open part
@@ -766,11 +815,27 @@ fn check_clocks(runs: &mut [RunAt], slots: &[usize]) -> Option<ClockKey> {
     clock
 }
 
-/// A layer's state and reach: its range, or what its run covers, or the run's extent. A run giving nothing reaches
+/// The shape of the series of the newest run giving one: a series run of another shape is [Missing::OtherShape].
+fn check_shapes(runs: &mut [RunAt], slots: &[usize]) {
+    let newest = slots
+        .iter()
+        .rev()
+        .filter_map(|s| runs.get(*s))
+        .filter(|r| r.state.gives())
+        .find_map(|r| r.series.as_ref());
+    let Some(shape) = newest.map(|s| s.shape) else { return };
+    for r in runs.iter_mut().filter(|r| r.state.gives()) {
+        if r.series.as_ref().is_some_and(|s| s.shape != shape) {
+            r.state = TrackState::Missing(Missing::OtherShape);
+        }
+    }
+}
+
+/// A layer's state and reach: its range, or what its run covers, or `extent`, the run's. A run giving nothing reaches
 /// what the journal says it covers, else its journaled span on `clock`, else nothing when the journal knows its
 /// extent and it took no tick on `clock`, else every tick: no older data shows through it. A range on another clock
 /// than `clock` reaches every tick.
-fn layer_reach(l: &Layer, r: &RunAt, clock: Option<ClockKey>) -> (TrackState, Option<TickSpan>) {
+fn layer_reach(l: &Layer, r: &RunAt, clock: Option<ClockKey>, extent: Option<TickSpan>) -> (TrackState, Option<TickSpan>) {
     let other = |c: ClockKey| clock.is_some_and(|k| k != c);
     let covers = r.record.as_ref().and_then(|rec| rec.covers).or_else(|| r.journaled.as_ref().and_then(|e| e.covers));
     if let Some(b) = l.range.or(covers) {
@@ -782,7 +847,7 @@ fn layer_reach(l: &Layer, r: &RunAt, clock: Option<ClockKey>) -> (TrackState, Op
     match (r.state, r.journaled.as_ref(), clock) {
         (TrackState::Missing(_), Some(e), Some(k)) => (r.state, e.spans.iter().find(|s| s.clock == k).map(|s| s.span)),
         (TrackState::Missing(_), _, _) => (r.state, Some(every_tick())),
-        _ => (r.state, r.extent()),
+        _ => (r.state, extent),
     }
 }
 

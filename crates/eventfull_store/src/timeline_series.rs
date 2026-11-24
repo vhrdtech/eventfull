@@ -1,0 +1,371 @@
+//! A series track of the timeline: its current layers' samples merged on read.
+//!
+//! The layers own ticks as for an events track ([timeline](crate::timeline)): the newest layer reaching a tick owns
+//! it. A series layer without a range or covered range reaches its run's samples, from its first sample's tick to
+//! its last's. [SeriesMerge] cuts each layer's [SeriesStretch]es to the ticks its layer owns: every sample whose tick
+//! an owner holds comes from that owner's run, so a rerun of one range replaces the samples there and nothing else.
+//! A stretch whose owned span starts where another's ends is marked as a seam ([LayerStretch::seam]); a missing
+//! layer's owned ticks are holes, never older samples.
+//!
+//! [TimelineSeries] reads samples, summary nodes at any level and columns for drawing over the merge, each stretch
+//! from its run's chain and only within its samples: a column whose nodes reach past them is left out and its
+//! samples are uncovered, for the caller to read them one by one. A read into a value kept from the last one
+//! ([TimelineSeries::columns_into]) allocates nothing once its lists have grown and the chains keep the blocks read.
+//!
+//! A caller that reads a run on while it is written (the widget follows a live run's chain in place) gives its newer
+//! stretches to [TimelineTrack::series_merge_with]: the layer's reach follows them.
+
+use std::ops::Range;
+
+use eventfull_core::{RunId, TrackId};
+use eventfull_time::{Tick, TickSpan};
+use exact_units::Ratio64;
+use ww_tape::{ItemNum, Sample, SampleShape, SeriesStretch, SeriesTimeline};
+
+use crate::error::{Refused, StoreError};
+use crate::merge::Owned;
+use crate::parts::RunIndex;
+use crate::read::{ChainReader, SamplesRead, SeriesColumns, SummaryRead};
+use crate::sources::PieceFiles;
+use crate::timeline::{Hole, HoleWhy, TimelineTrack, TrackState};
+
+/// A layer's run's series track: its chain, kept open, and its stretches when the track was built.
+pub(crate) struct SeriesAt {
+    pub number: u32,
+    pub index: std::sync::Arc<RunIndex>,
+    pub shape: SampleShape,
+    pub timeline: SeriesTimeline,
+}
+
+/// The ticks a series' samples take: its first sample's tick to one past its last's; None without samples.
+pub(crate) fn series_extent(t: &SeriesTimeline) -> Option<TickSpan> {
+    let (first, last) = (t.stretches().first()?, t.stretches().last()?);
+    let a = first.grid.tick(t.period(), first.first_item)?;
+    let b = last.grid.tick(t.period(), ItemNum::new(last.end_item.get().checked_sub(1)?))?;
+    TickSpan::new(Tick(a), Tick(b.saturating_add(1)))
+}
+
+/// A run giving samples to a merge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeriesSource {
+    /// The layer's run.
+    pub run: RunId,
+    /// Ticks per sample of its series.
+    pub period: Ratio64,
+}
+
+/// Samples of one source's stretch whose ticks its layer owns, see the module docs of `timeline_series.rs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LayerStretch {
+    /// The source, an index into [SeriesMerge::sources].
+    pub source: usize,
+    /// The samples, cut to the owned ticks, on their grid and scale; indexes are the source chain's.
+    pub stretch: SeriesStretch,
+    /// Its source's ticks per sample.
+    pub period: Ratio64,
+    /// The ticks its layer owns where the stretch lies; the stretch's samples are inside them.
+    pub owned: TickSpan,
+    /// It starts where another layer's owned ticks end, or after a hole: the samples before it are another run's.
+    pub seam: bool,
+}
+
+impl LayerStretch {
+    /// The tick of sample `i`, rounded down; None past i64 or for a sample before the grid's.
+    pub fn tick(&self, i: u64) -> Option<i64> {
+        self.stretch.grid.tick(self.period, ItemNum::new(i))
+    }
+
+    /// The samples, as a range of the source chain's indexes.
+    pub fn samples(&self) -> Range<u64> {
+        self.stretch.first_item.get()..self.stretch.end_item.get()
+    }
+
+    /// The tick of its first sample.
+    pub fn first_tick(&self) -> Option<i64> {
+        self.tick(self.stretch.first_item.get())
+    }
+
+    /// The tick of its last sample.
+    pub fn last_tick(&self) -> Option<i64> {
+        self.tick(self.stretch.end_item.get().checked_sub(1)?)
+    }
+
+    /// Its samples whose ticks lie in `ticks`.
+    pub fn samples_in(&self, ticks: TickSpan) -> Range<u64> {
+        let r = self.samples();
+        let a = first_at(&self.stretch, self.period, r.clone(), ticks.start().0);
+        let b = first_at(&self.stretch, self.period, r, ticks.end().0);
+        a..b.max(a)
+    }
+}
+
+/// The first sample of `range` on `s`'s grid whose tick is at or after `t`; the range's end when none is.
+fn first_at(s: &SeriesStretch, period: Ratio64, range: Range<u64>, t: i64) -> u64 {
+    let before = |i: u64| s.grid.tick(period, ItemNum::new(i)).is_some_and(|x| x < t);
+    let (mut lo, mut hi) = (range.start, range.end);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if before(mid) { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// A series track's layers merged: which samples of which run show at each tick, see the module docs of
+/// `timeline_series.rs`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SeriesMerge {
+    /// The runs giving samples, in the order of the track's runs.
+    pub sources: Vec<SeriesSource>,
+    /// Every stretch shown, in tick order, none overlapping.
+    pub stretches: Vec<LayerStretch>,
+    /// The ticks of missing layers, in tick order.
+    pub holes: Vec<Hole>,
+}
+
+impl SeriesMerge {
+    /// The stretches with a sample in `ticks`, in order.
+    pub fn stretches_in(&self, ticks: TickSpan) -> &[LayerStretch] {
+        self.stretches.get(self.places_in(ticks)).unwrap_or_default()
+    }
+
+    /// The places in [Self::stretches] of those with a sample in `ticks`.
+    pub fn places_in(&self, ticks: TickSpan) -> Range<usize> {
+        let from = self.stretches.partition_point(|s| s.last_tick().is_some_and(|t| t < ticks.start().0));
+        let to = self.stretches.partition_point(|s| s.first_tick().is_some_and(|t| t < ticks.end().0));
+        from..to.max(from)
+    }
+
+    /// The stretch holding sample `i` of source `source`, with its place in [Self::stretches].
+    pub fn stretch_of(&self, source: usize, i: u64) -> Option<(usize, &LayerStretch)> {
+        self.stretches.iter().enumerate().find(|(_, s)| s.source == source && s.samples().contains(&i))
+    }
+}
+
+/// The merge of `runs`' series over `owned`, each run's stretches from `timeline_of`.
+fn merge<'t>(track: &TimelineTrack, owned: &[Owned], timeline_of: impl Fn(usize) -> Option<&'t SeriesTimeline>) -> SeriesMerge {
+    let runs = track.runs();
+    let mut out = SeriesMerge::default();
+    let mut source_of = Vec::with_capacity(runs.len());
+    for (slot, r) in runs.iter().enumerate() {
+        let source = match (r.state.gives(), timeline_of(slot)) {
+            (true, Some(t)) => {
+                out.sources.push(SeriesSource { run: r.run, period: t.period() });
+                Some(out.sources.len() - 1)
+            }
+            _ => None,
+        };
+        source_of.push(source);
+    }
+    let mut last_owner: Option<TickSpan> = None;
+    for o in owned {
+        let Some(r) = runs.get(o.run) else { continue };
+        if let TrackState::Missing(m) = r.state {
+            out.holes.push(Hole { layer: r.run, run: r.run, span: o.span, why: HoleWhy::Missing(m) });
+            last_owner = Some(o.span);
+            continue;
+        }
+        let (Some(source), Some(t)) = (source_of.get(o.run).copied().flatten(), timeline_of(o.run)) else {
+            continue;
+        };
+        let period = t.period();
+        let mut first = true;
+        for s in t.stretches() {
+            let all = LayerStretch { source, stretch: *s, period, owned: o.span, seam: false };
+            let r = all.samples_in(o.span);
+            let (a, b) = (ItemNum::new(r.start), ItemNum::new(r.end));
+            if r.is_empty() {
+                continue;
+            }
+            // a seam: the first stretch of an owned span that follows another owner's span
+            let seam = first && last_owner.is_some_and(|p| p.end() == o.span.start());
+            first = false;
+            let stretch = SeriesStretch { first_item: a, end_item: b, grid: s.grid };
+            out.stretches.push(LayerStretch { stretch, seam, ..all });
+        }
+        last_owner = Some(o.span);
+    }
+    out
+}
+
+impl TimelineTrack {
+    /// The merge of this series track's layers as the track was built, see the module docs of `timeline_series.rs`.
+    /// Refused for an events track.
+    pub fn series_merge(&self) -> Result<SeriesMerge, StoreError> {
+        self.series_merge_with(&[])
+    }
+
+    /// [Self::series_merge] with the stretches of each run in `fresh` taken instead of those it had when the track was
+    /// built: a run read on since, its layer reaching its newer samples when it has no range.
+    pub fn series_merge_with(&self, fresh: &[(RunId, &SeriesTimeline)]) -> Result<SeriesMerge, StoreError> {
+        self.refuse_events()?;
+        let runs = self.runs();
+        let fresh_of = |slot: usize| {
+            let r = runs.get(slot)?;
+            fresh.iter().find(|(run, _)| *run == r.run).map(|(_, t)| *t)
+        };
+        let timeline_of = |slot: usize| fresh_of(slot).or_else(|| runs.get(slot)?.series.as_ref().map(|s| &s.timeline));
+        if fresh.is_empty() {
+            return Ok(merge(self, self.owned(), timeline_of));
+        }
+        let extents: Vec<(RunId, Option<TickSpan>)> = fresh.iter().map(|(run, t)| (*run, series_extent(t))).collect();
+        Ok(merge(self, &self.owned_with(&extents), timeline_of))
+    }
+
+    /// The chain of `run`'s series of this track, as the track opened it; None for a run giving none.
+    pub fn series_chain(&self, run: RunId) -> Option<&ChainReader<PieceFiles>> {
+        let s = self.run_at(run)?.series.as_ref()?;
+        Some(s.index.reader.chain_of(self.id))
+    }
+
+    /// Reads of this series track's merged layers, see the module docs of `timeline_series.rs`. Refused for an
+    /// events track.
+    pub fn series(&self) -> Result<TimelineSeries<'_>, StoreError> {
+        let merge = self.series_merge()?;
+        let chains = merge.sources.iter().map(|s| self.series_chain(s.run)).collect::<Option<Vec<_>>>();
+        let chains = chains.ok_or(StoreError::Refused(Refused::UnknownTrackId { id: self.id }))?;
+        Ok(TimelineSeries { track: self.id, merge, chains })
+    }
+
+    /// Refused when a layer's run gives an events track.
+    fn refuse_events(&self) -> Result<(), StoreError> {
+        let events = self.runs().iter().any(|r| r.state.gives() && r.series.is_none() && r.has_sources());
+        if events {
+            return Err(StoreError::Refused(Refused::UnknownTrackId { id: self.id }));
+        }
+        Ok(())
+    }
+}
+
+/// One stretch's part of a merged read: the place of the stretch in [SeriesMerge::stretches], and its read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SeriesPart<R> {
+    pub stretch: usize,
+    pub read: R,
+}
+
+/// Columns of a merged read for drawing, a part per stretch; kept from read to read, see
+/// [TimelineSeries::columns_into].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MergedColumns {
+    parts: Vec<SeriesPart<SeriesColumns>>,
+    used: usize,
+}
+
+impl MergedColumns {
+    /// The parts of the last read, in tick order.
+    pub fn parts(&self) -> &[SeriesPart<SeriesColumns>] {
+        self.parts.get(..self.used).unwrap_or_default()
+    }
+}
+
+/// Reads of a series track's merged layers, see the module docs of `timeline_series.rs`.
+pub struct TimelineSeries<'t> {
+    track: TrackId,
+    merge: SeriesMerge,
+    chains: Vec<&'t ChainReader<PieceFiles>>,
+}
+
+impl core::fmt::Debug for TimelineSeries<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TimelineSeries")
+            .field("track", &self.track)
+            .field("merge", &self.merge)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'t> TimelineSeries<'t> {
+    /// The merge read.
+    pub fn merge(&self) -> &SeriesMerge {
+        &self.merge
+    }
+
+    /// The chain of source `source`.
+    pub fn chain(&self, source: usize) -> Option<&'t ChainReader<PieceFiles>> {
+        self.chains.get(source).copied()
+    }
+
+    /// The chain and samples in `ticks` of each stretch reaching into them, with its place.
+    fn parts(&self, ticks: TickSpan) -> impl Iterator<Item = (usize, &'t ChainReader<PieceFiles>, Range<u64>)> + '_ {
+        self.merge.places_in(ticks).filter_map(move |k| {
+            let s = self.merge.stretches.get(k)?;
+            let r = s.samples_in(ticks);
+            let chain = self.chain(s.source)?;
+            (!r.is_empty()).then_some((k, chain, r))
+        })
+    }
+
+    /// The samples whose ticks lie in `ticks`, a part per stretch, each from its layer's run, as
+    /// [ChainReader::samples] reads them.
+    pub fn samples<T: Sample>(&self, ticks: TickSpan) -> Result<Vec<SeriesPart<SamplesRead<T>>>, StoreError> {
+        self.parts(ticks)
+            .map(|(stretch, chain, r)| Ok(SeriesPart { stretch, read: chain.samples(self.track, Some(r))? }))
+            .collect()
+    }
+
+    /// The summary nodes at `level` over the samples in `ticks`, a part per stretch, as
+    /// [ChainReader::series_summaries] reads them; nodes at a stretch's ends may reach past its samples.
+    pub fn summaries(&self, level: u8, ticks: TickSpan) -> Result<Vec<SeriesPart<SummaryRead>>, StoreError> {
+        self.parts(ticks)
+            .map(|(stretch, chain, r)| Ok(SeriesPart { stretch, read: chain.series_summaries(self.track, level, r)? }))
+            .collect()
+    }
+
+    /// The samples in `ticks` in about `columns` columns, shared among the stretches by their ticks, each stretch's
+    /// read as [ChainReader::series_columns] gives it, into `out`. A column whose nodes reach past its stretch's
+    /// samples is left empty and those samples are in its part's [SeriesColumns::uncovered]: no column holds a
+    /// sample of another layer's ticks.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken invariant of this crate: a part read names a stretch of the merge.
+    pub fn columns_into(&self, ticks: TickSpan, columns: usize, out: &mut MergedColumns) -> Result<(), StoreError> {
+        out.used = 0;
+        let width = ticks.end().0.saturating_sub(ticks.start().0).max(1);
+        for (stretch, chain, r) in self.parts(ticks) {
+            let s = self.merge.stretches.get(stretch).expect("parts name stretches");
+            let (a, b) = (s.first_tick().unwrap_or(i64::MIN), s.last_tick().unwrap_or(i64::MAX));
+            let share = b.min(ticks.end().0).saturating_sub(a.max(ticks.start().0)).max(1);
+            #[expect(
+                clippy::cast_precision_loss,
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a share of drawn columns"
+            )]
+            let n = ((columns as f64) * (share as f64 / width as f64)).ceil().max(1.0) as usize;
+            if out.parts.len() <= out.used {
+                out.parts.push(SeriesPart { stretch, read: SeriesColumns::default() });
+            }
+            let part = out.parts.get_mut(out.used).expect("pushed above");
+            part.stretch = stretch;
+            chain.series_columns_into(self.track, r, n, &mut part.read)?;
+            clip_columns(&mut part.read, &s.samples());
+            out.used += 1;
+        }
+        Ok(())
+    }
+}
+
+/// Empties each column of `c` whose nodes reach outside `samples`, its samples inside them moved to
+/// [SeriesColumns::uncovered], and cuts the uncovered parts to `samples`.
+fn clip_columns(c: &mut SeriesColumns, samples: &Range<u64>) {
+    let channels = c.channels;
+    for (j, span) in c.spans.iter_mut().enumerate() {
+        if span.is_empty() || (samples.start <= span.start && span.end <= samples.end) {
+            continue;
+        }
+        let inside = span.start.max(samples.start)..span.end.min(samples.end);
+        if !inside.is_empty() {
+            c.uncovered.push(inside);
+        }
+        *span = span.start..span.start;
+        for s in c.stats.iter_mut().skip(j * channels).take(channels) {
+            *s = crate::read::ColumnStats::EMPTY;
+        }
+    }
+    for r in &mut c.uncovered {
+        *r = r.start.max(samples.start)..r.end.min(samples.end);
+    }
+    c.uncovered.retain(|r| r.start < r.end);
+    c.uncovered.sort_unstable_by_key(|r| r.start);
+}
