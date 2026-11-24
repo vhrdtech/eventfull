@@ -944,6 +944,13 @@ the storage.
   a new suite in widget-on-store (P2555#14nov-2105d).
 - ✅ **TL-13 random-lane-order**: fixed in the legacy widget, which drew host-ordered lanes; it is removed. Lanes from
   track identities in a stable order come with widget-on-store (P2555#14nov-2105d).
+- 🚧 **TL-92 widget-on-store**: the timeline over a store (P2555#14nov-2105d): `eventfull_timeline::widget::Timeline`
+  keeps the track catalogue (CORE-111) and lays out the visible lanes on a worker thread, two draw lists taking turns,
+  while a frame draws the last one finished (`widget/worker.rs`). Lanes are rebuilt only when the catalogue's version
+  or the layout moves; the scroll keeps the first lane in view by its track. Lane bodies go through the surface seam
+  (`surface.rs`, `SurfaceProvider`); texts over them stay on egui's painter. Tests: `tests/ui/widget.rs`. Open: the
+  GPU provider (P2555#23nov-2029), the view cache of bins, decoders by type, hover readouts, lane groups on their own
+  clocks, series of runs being written.
 - ✅ **TL-63 ui-gallery**: a native window to look at the new UI elements live instead of at snapshots:
   `eventfull_gallery` (binary `eventfull-gallery`, `just gallery`). A left list of pages, each registered by
   itself with `inventory` (`PageEntry`); a top bar of switches every page honours: light or dark, horizontal or

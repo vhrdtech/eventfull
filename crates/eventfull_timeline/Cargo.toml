@@ -14,6 +14,8 @@ publish = false
 egui = { workspace = true }
 # Track ids of the lane bodies handed to a surface provider (surface)
 eventfull_core = { workspace = true }
+# The store the widget follows and reads its lanes from (widget)
+eventfull_store = { workspace = true }
 eventfull_view = { workspace = true }
 # Ticks and tick spans of the window's markers, cursor and run (window)
 eventfull_time = { workspace = true }
@@ -21,8 +23,6 @@ eventfull_time = { workspace = true }
 [dev-dependencies]
 eventfull_datagen = { workspace = true }
 eventfull_samples = { workspace = true }
-# A run kept in memory whose bound dropped pieces (tests/ui/dropped.rs)
-eventfull_store = { workspace = true }
 # Headless UI tests: input, AccessKit queries, pixel reads and image snapshots (tests/ui)
 egui_kittest = { workspace = true }
 # The harness on a CPU rasteriser (tests/ui/main.rs)
