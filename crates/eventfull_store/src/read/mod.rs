@@ -2055,6 +2055,30 @@ impl RunReader {
         Ok(Self { events, series, manifest, missing, failed })
     }
 
+    /// Read run `run` of the project file at `path`: its tracks in the file, read by owner, their chunks' verdicts
+    /// kept in `verdicts`, their files opened through `open`. A run's series in stream files are not read yet.
+    pub(crate) fn open_project(
+        path: &std::path::Path,
+        run: RunId,
+        mode: ReadMode,
+        (open, cache): (&Arc<OpenFiles>, &Arc<ChunkCache>),
+        verdicts: &Arc<VerdictTable>,
+    ) -> Result<Self, StoreError> {
+        let files = PieceFiles::new(vec![path.to_path_buf()], Arc::clone(open));
+        // the file grows while it is written: a reader of its grown bytes keeps the verdicts of what it read before
+        let pieces = open.look(path, true).into_iter().collect();
+        let name = path.file_name().unwrap_or_default();
+        let generation = verdicts.generation(run, name, pieces);
+        let events = ChainReader::open_as(files, mode, TrackOwner::Of(run.to_tape()))?
+            .with_verdicts(Arc::clone(verdicts), run, generation)
+            .with_cache(cache, (run, crate::write::EVENTS_CHAIN));
+        let mut manifest: BTreeMap<ChainRef, BTreeSet<TrackId>> = BTreeMap::new();
+        for (chain, tracks) in &events.described().manifest {
+            manifest.entry(*chain).or_default().extend(tracks.iter().copied());
+        }
+        Ok(Self { events, series: BTreeMap::new(), manifest, missing: Vec::new(), failed: Vec::new() })
+    }
+
     /// The chain holding track `track`: a series' own chain, else the shared one (events and slow series).
     pub fn chain_of(&self, track: TrackId) -> &ChainReader<PieceFiles> {
         self.series.get(&track).unwrap_or(&self.events)
