@@ -20,6 +20,8 @@
 //!   mean, lines with dots, restarts cut, a pill and a range per scale, lanes per channel, reads bounded by its length.
 //! - [overlay]: the debug overlay over a lane (TL-68): chunk and piece boundaries, the levels that answered, the
 //!   lane's reads and timings, unread, lost and damaged stretches, from the store's explain; off by default.
+//! - [decode]: decoders keyed by item type (TL-90): an item's labels, colour category and tooltip lines, with a
+//!   fallback by field name from the type's API bundle, else text, else hex.
 //! - [EditIntent]: an edit a person makes in a view, turned into an `eventfull_core` [Op](eventfull_core::Op).
 //!
 //! The saved layout is on wire_weaver's wire version [VERSION] (`w0.0`), the design line, checked by the evolution test
@@ -32,6 +34,7 @@ pub mod arrange;
 mod axis;
 mod command;
 mod context;
+pub mod decode;
 mod digits;
 mod dropped;
 pub mod events;

@@ -1,0 +1,186 @@
+use std::sync::Arc;
+
+use shrink_wrap::SerializeShrinkWrapOwned as _;
+use ww_tape::TypeRefOwned;
+
+use super::*;
+
+fn labels(d: &TrackDecoder, payload: &[u8]) -> Vec<String> {
+    let mut t = Texts::default();
+    d.labels(payload, 0, &mut t);
+    t.list(t.list_since(0)).map(str::to_owned).collect()
+}
+
+fn tooltip(d: &TrackDecoder, payload: &[u8]) -> Vec<(String, String)> {
+    let mut t = Tooltip::default();
+    d.tooltip(payload, 0, &mut t);
+    t.items()
+        .flat_map(|i| i.lines().map(|(n, v)| (n.to_owned(), v.to_owned())).collect::<Vec<_>>())
+        .collect()
+}
+
+fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
+    v.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect()
+}
+
+/// An item type of `eventfull_core`'s bundle at `path`.
+fn core_type(path: &str) -> TypeRefOwned {
+    TypeRefOwned {
+        bundle: eventfull_core::API_HASH.to_vec(),
+        krate: eventfull_core::crate_version().make_owned(),
+        path: path.to_owned(),
+    }
+}
+
+fn with_core_bundle() -> Decoders {
+    let mut d = Decoders::default();
+    let hash = d.add_bundle(eventfull_core::BUNDLE).expect("eventfull_core's bundle");
+    assert_eq!(hash, eventfull_core::API_HASH, "the hash a track names it by");
+    d
+}
+
+#[test]
+fn text_payload_is_labelled_by_its_first_line() {
+    let d = Decoders::default().for_track(None);
+    assert_eq!(d.kind(), DecoderKind::Bytes);
+    assert_eq!(labels(&d, b"\nmotor started at 12 rpm\nsecond line"), ["motor started at 12 rpm", "motor starte.."]);
+    assert_eq!(labels(&d, b"short"), ["short"]);
+    let long = "x".repeat(100);
+    let got = labels(&d, long.as_bytes());
+    assert_eq!(got.first().map(|s| s.chars().count()), Some(fallback::LABEL_CHARS_MAX + 2), "cut, with ..");
+    assert_eq!(tooltip(&d, b"hello"), pairs(&[("text", "hello"), ("bytes", "5")]));
+}
+
+#[test]
+fn binary_payload_is_labelled_in_hex() {
+    let d = Decoders::default().for_track(None);
+    assert_eq!(labels(&d, &[0xFF, 0x01]), ["FF 01", "2 B"]);
+    assert_eq!(labels(&d, &[0, 1, 2, 3, 4, 5]), ["00 01 02 03 04 05", "00 01 02 03 ..", "6 B"]);
+    let many: Vec<u8> = (0..20).collect();
+    assert_eq!(
+        labels(&d, &many).first().map(String::as_str),
+        Some("00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F ..")
+    );
+    let lines = tooltip(&d, &many);
+    assert_eq!(
+        lines,
+        pairs(&[
+            ("bytes", "20"),
+            ("0000", "00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F"),
+            ("0010", "10 11 12 13")
+        ])
+    );
+    let big = vec![0xAA; 200];
+    let lines = tooltip(&d, &big);
+    assert_eq!(lines.last(), Some(&("..".to_owned(), "72 more bytes".to_owned())), "8 lines of 16 shown");
+}
+
+#[test]
+fn empty_payload_has_no_label() {
+    let d = Decoders::default().for_track(None);
+    assert_eq!(labels(&d, &[]), Vec::<String>::new());
+    assert_eq!(tooltip(&d, &[]), pairs(&[("bytes", "0")]));
+}
+
+#[test]
+fn typed_struct_is_shown_by_field_name() {
+    let d = with_core_bundle().for_track(Some(&core_type("LiveLogMark")));
+    assert_eq!(d.kind(), DecoderKind::Fields);
+    let v = eventfull_core::LiveLogMark { track: 3, on: true, first_ordinal: 1200 };
+    let bytes = v.to_ww_bytes_owned().expect("encodes");
+    assert_eq!(
+        labels(&d, &bytes),
+        [
+            "LiveLogMark track=3 on=true first_ordinal=1200",
+            "LiveLogMark track=3",
+            "LiveLogMark"
+        ]
+    );
+    assert_eq!(
+        tooltip(&d, &bytes),
+        pairs(&[("type", "LiveLogMark"), ("track", "3"), ("on", "true"), ("first_ordinal", "1200")])
+    );
+}
+
+#[test]
+fn typed_enum_is_shown_by_variant_and_nested_fields() {
+    let d = with_core_bundle().for_track(Some(&core_type("StoreNote")));
+    let v = eventfull_core::StoreNote::OriginMap { map: eventfull_core::TrackId(5), of: eventfull_core::TrackId(9) };
+    let bytes = v.to_ww_bytes_owned().expect("encodes");
+    let got = labels(&d, &bytes);
+    assert_eq!(got.last().map(String::as_str), Some("OriginMap"), "{got:?}");
+    assert_eq!(got.len(), 3, "{got:?}");
+    let lines = tooltip(&d, &bytes);
+    assert_eq!(lines.first(), Some(&("type".to_owned(), "StoreNote".to_owned())));
+    assert_eq!(lines.get(1), Some(&("value".to_owned(), "OriginMap".to_owned())), "{lines:?}");
+    assert!(lines.iter().any(|(n, _)| n.starts_with("map")), "{lines:?}");
+}
+
+#[test]
+fn typed_payload_that_does_not_decode_falls_back_to_hex() {
+    let d = with_core_bundle().for_track(Some(&core_type("LiveLogMark")));
+    assert_eq!(labels(&d, &[0xFF]), ["FF", "1 B"]);
+}
+
+#[test]
+fn type_without_its_bundle_falls_back_to_bytes() {
+    let d = Decoders::default().for_track(Some(&core_type("LiveLogMark")));
+    assert_eq!(d.kind(), DecoderKind::Bytes);
+    let unknown = with_core_bundle().for_track(Some(&core_type("NoSuchType")));
+    assert_eq!(unknown.kind(), DecoderKind::Bytes);
+}
+
+#[test]
+fn registered_decoder_wins_over_the_fallbacks() {
+    struct Fixed;
+    impl Decoder for Fixed {
+        fn labels(&self, _: &[u8], flags: u32, out: &mut Texts) {
+            out.list_fmt(format_args!("fixed {flags}"));
+        }
+        fn category(&self, payload: &[u8], _: u32) -> Option<u8> {
+            payload.first().copied()
+        }
+        fn tooltip(&self, payload: &[u8], _: u32, out: &mut Tooltip) {
+            out.line("len", format_args!("{}", payload.len()));
+        }
+    }
+    let mut decoders = with_core_bundle();
+    let t = core_type("LiveLogMark");
+    decoders.register(ItemType::from(&t), Arc::new(Fixed));
+    let d = decoders.for_track(Some(&t));
+    assert_eq!(d.kind(), DecoderKind::Registered);
+    let mut texts = Texts::default();
+    d.labels(&[2], 7, &mut texts);
+    assert_eq!(texts.list(texts.list_since(0)).collect::<Vec<_>>(), ["fixed 7"]);
+    assert_eq!(d.category(&[2], 0), Some(2));
+    assert_eq!(tooltip(&d, &[1, 2, 3]), pairs(&[("len", "3")]));
+    assert_eq!(decoders.for_type(Some(&ItemType::from(&t))).kind(), DecoderKind::Registered);
+}
+
+#[test]
+fn bad_bundle_is_refused() {
+    assert!(matches!(Decoders::default().add_bundle(&[1, 2, 3]), Err(DecodeError::Bundle(_))));
+}
+
+#[test]
+fn decoders_cross_threads() {
+    fn send_sync<T: Send + Sync>() {}
+    send_sync::<Decoders>();
+    send_sync::<TrackDecoder>();
+    send_sync::<Tooltip>();
+}
+
+#[test]
+fn tooltip_groups_lines_by_item() {
+    let mut t = Tooltip::default();
+    t.line("orphan", format_args!("1"));
+    t.item(5);
+    t.line("a", format_args!("x"));
+    t.item(6);
+    t.set_more(3);
+    let items: Vec<(u64, usize)> = t.items().map(|i| (i.ordinal(), i.lines().len())).collect();
+    assert_eq!(items, [(0, 1), (5, 1), (6, 0)]);
+    assert_eq!(t.more(), 3);
+    t.clear();
+    assert!(t.is_empty());
+}
