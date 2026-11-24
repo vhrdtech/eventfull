@@ -117,7 +117,7 @@ fn a_run_being_written_or_a_backfill_run_is_refused() {
 fn many_pieces(store: &Store) -> (eventfull_core::RunId, eventfull_core::RunId) {
     let items: Vec<(i64, i64)> = (0..400i64).map(|i| if i % 5 == 4 { (1000 - i, 1001 - i) } else { (i * 10, i * 10 + 1) }).collect();
     let mut o = options(4, 1);
-    o.cut.chunks = 2;
+    o.cut.chunks = exact_units::Count::new(2);
     let w = begin_with(store, &common::run_record(1), o, &items);
     let main = w.id();
     let done = w.close(CloseAs::Closed).expect("close");
@@ -265,8 +265,12 @@ fn a_straightened_run_replaces_the_events_tracks_only() {
     let mut w = begin(&store, &common::run_record(1), &items);
     let volts = crate::series::voltage();
     let series = crate::series::id(&volts);
-    w.add_series_track(&volts, Tick(crate::series::V_START), eventfull_store::default_codec(ww_tape::Element::I32))
-        .expect("series");
+    w.add_series_track(
+        &volts,
+        Tick(crate::series::V_START),
+        eventfull_store::default_codec(ww_tape::ElementDesc::of(ww_tape::Element::I32)),
+    )
+    .expect("series");
     w.push_samples(10, &(0..3000i32).collect::<Vec<_>>()).expect("samples");
     let main = w.id();
     w.close(CloseAs::Closed).expect("close");

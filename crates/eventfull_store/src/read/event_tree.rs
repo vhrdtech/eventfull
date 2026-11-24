@@ -65,8 +65,8 @@ impl<P: PieceSources> ChainReader<P> {
             .track_by_id(track)
             .ok_or(StoreError::Refused(Refused::UnknownTrackId { id: track }))?;
         match def.kind {
-            TrackKindOwned::Events(_) => Ok(def.number.0),
-            _ => Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 })),
+            TrackKindOwned::Events(_) => Ok(def.number.get()),
+            _ => Err(StoreError::Refused(Refused::WrongKind { number: def.number.get() })),
         }
     }
 

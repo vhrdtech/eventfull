@@ -23,7 +23,7 @@ fn followed(f: &RunFollower) -> Vec<EventItem> {
 fn a_follower_sees_every_sealed_chunk_of_a_writer() {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = options(16, 0);
-    o.cut.chunks = 3;
+    o.cut.chunks = exact_units::Count::new(3);
     let mut w = writer(root.path(), 11, o);
     let live = w.live();
     let mut f = RunFollower::new(w.dir().expect("a folder"), files());
@@ -48,8 +48,8 @@ fn a_follower_sees_every_sealed_chunk_of_a_writer() {
     assert!(f.damage().is_empty(), "{:?}", f.damage());
 }
 
-/// Copy the events chain of `from` into `to` the way a writer grows it: each piece as a partial file, `step` bytes at
-/// a time, renamed once whole; `each` runs after every step.
+/// Copy the events chain of `from` into `to` the way a writer grows it: each piece under its own name, `step` bytes at
+/// a time; `each` runs after every step.
 pub(crate) fn grow(from: &RunDir, to: &RunDir, step: usize, mut each: impl FnMut(usize)) {
     let src = from.events();
     let dst = to.events();
@@ -60,23 +60,19 @@ pub(crate) fn grow(from: &RunDir, to: &RunDir, step: usize, mut each: impl FnMut
     for p in pieces {
         let bytes = std::fs::read(&p).expect("piece");
         let done = dst.join(p.file_name().expect("a name"));
-        let partial = ww_tape_fs::partial_name(&done);
         let mut at = 0;
         while at < bytes.len() {
             at = at.saturating_add(step).min(bytes.len());
-            std::fs::write(&partial, &bytes[..at]).expect("write");
+            std::fs::write(&done, &bytes[..at]).expect("write");
             each(n);
             n += 1;
         }
-        std::fs::rename(&partial, &done).expect("rename");
-        each(n);
-        n += 1;
     }
 }
 
 pub(crate) fn written(root: &Path, seed: u64, chunks_per_piece: u64) -> RunDir {
     let mut o = options(8, 0);
-    o.cut.chunks = chunks_per_piece;
+    o.cut.chunks = exact_units::Count::new(chunks_per_piece);
     let mut w = writer(root, seed, o);
     for i in 0..200i64 {
         w.push(1, Tick(i * 3), Tick(i * 3), (i % 4) as u32, &[i as u8; 5]).expect("push");
@@ -130,16 +126,15 @@ fn damage_in_a_finished_piece_is_passed_and_the_next_piece_read() {
     let to = RunDir::new(other.path(), from.id());
     let mut f = RunFollower::new(&to, files());
     let first = to.events().join(ww_tape_fs::piece_name(0));
-    let partial = ww_tape_fs::partial_name(&first);
+    let second = to.events().join(ww_tape_fs::piece_name(1));
     let mut broke = false;
-    grow(&from, &to, usize::MAX, |_| {
-        // the first piece, whole but not yet renamed, gets a bad byte in its middle
-        if !broke && partial.exists() && !first.exists() {
-            let mut bytes = std::fs::read(&partial).expect("read");
-            let len = std::fs::metadata(from.events().join(ww_tape_fs::piece_name(0))).expect("len").len() as usize;
-            if bytes.len() == len {
+    grow(&from, &to, 64, |_| {
+        // the first piece has a bad byte in its middle from when it is written there until the second follows it
+        if first.exists() && !second.exists() {
+            let mut bytes = std::fs::read(&first).expect("read");
+            if bytes.len() > at {
                 bytes[at] ^= 0x55;
-                std::fs::write(&partial, &bytes).expect("write");
+                std::fs::write(&first, &bytes).expect("write");
                 broke = true;
             }
         }
@@ -196,15 +191,14 @@ fn a_followers_count_says_the_damage_after_a_lost_last_chunk() {
     let to = RunDir::new(other.path(), from.id());
     let mut f = RunFollower::new(&to, files());
     let piece = to.events().join(&name);
-    let partial = ww_tape_fs::partial_name(&piece);
-    let len = std::fs::metadata(from.events().join(&name)).expect("len").len() as usize;
     let mut broke = false;
-    grow(&from, &to, usize::MAX, |_| {
-        if !broke && partial.exists() && !piece.exists() {
-            let mut bytes = std::fs::read(&partial).expect("read");
-            if bytes.len() == len {
+    grow(&from, &to, 64, |_| {
+        // the last piece has a bad byte in its last chunk from when it is written there on
+        if piece.exists() {
+            let mut bytes = std::fs::read(&piece).expect("read");
+            if bytes.len() > at {
                 bytes[at] ^= 0x5a;
-                std::fs::write(&partial, &bytes).expect("write");
+                std::fs::write(&piece, &bytes).expect("write");
                 broke = true;
             }
         }

@@ -68,9 +68,9 @@ impl StoredValues {
             let bit = 1u16
                 .checked_shl(u32::from(s.index))
                 .expect("a definition holds at most RELATIONS_MAX (16) relations");
-            out.stored |= bit;
+            out.stored = out.stored | ww_tape::RelationSet::from_bits(bit);
             if s.monotone {
-                out.monotone |= bit;
+                out.monotone = out.monotone | ww_tape::RelationSet::from_bits(bit);
             }
         }
         out

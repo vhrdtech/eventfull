@@ -39,7 +39,7 @@ fn median_ms(mut f: impl FnMut()) -> f64 {
 
 pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir_in(scratch)?;
-    let shape = SampleShape::scalar(Element::I16);
+    let shape = SampleShape::scalar(ww_tape::ElementDesc::of(Element::I16));
     let track = def(shape, true);
     let id = eventfull_store::describe::track_def_id(&track);
     let mut w = RunWriter::create(dir.path(), &record(2), RunOptions::deterministic())?;

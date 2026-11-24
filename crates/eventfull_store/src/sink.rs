@@ -1,12 +1,12 @@
 //! Where a run's pieces go: piece files, a chain folder's by ww_tape_fs's [Files] store, or pieces in memory, a
-//! chain's by ww_tape's [MemTapes] ([RunTapes]).
+//! chain's by ww_tape's [MemPieces] ([RunTapes]).
 
 use std::path::Path;
 
 use ww_tape::piece::CUT_SLACK;
-use ww_tape::sink::{MemError, MemSink, MemTape, MemTapes, TapeSink, Tapes};
-use ww_tape::{BlockId, ByteSource, ChunkHead, ColumnSpec, Definitions, Placed, TapeWriter};
-use ww_tape_fs::{FileSink, FileSource, Files, FsError};
+use ww_tape::sink::{MemError, MemPiece, MemPieces, MemSink, PieceStore, TapeSink};
+use ww_tape::{BlockId, ByteSource, ChunkHead, ColumnSpec, Definitions, Placed, TapeWriter, TrackNum};
+use ww_tape_fs::{FilePieces, FileSink, FileSource, FsError};
 
 use crate::error::{StoreError, io};
 
@@ -21,7 +21,7 @@ impl Sinks {
         reason = "writers and recovery take the sink factory as a value; this one has no fields"
     )]
     pub fn at(self, dir: &Path) -> RunTapes {
-        RunTapes::Files(Files::new(dir))
+        RunTapes::Files(FilePieces::new(dir))
     }
 }
 
@@ -55,8 +55,8 @@ impl std::error::Error for SinkError {
 /// The tapes of a run's chain: a file per piece in the chain's folder, or a memory tape per piece.
 #[derive(Debug, Clone)]
 pub(crate) enum RunTapes {
-    Files(Files),
-    Memory(MemTapes),
+    Files(FilePieces),
+    Memory(MemPieces),
 }
 
 /// A piece being written: its file or its memory tape.
@@ -78,7 +78,7 @@ impl core::fmt::Debug for RunSink {
 #[derive(Debug)]
 pub(crate) enum RunSource {
     File(FileSource),
-    Memory(MemTape),
+    Memory(MemPiece),
 }
 
 impl TapeSink for RunSink {
@@ -132,7 +132,7 @@ impl TapeSink for RunSink {
         match self {
             Self::File(s) => s.reserve(bytes),
             Self::Memory(s) => {
-                let cut = bytes.saturating_sub(CUT_SLACK);
+                let cut = bytes.saturating_sub(CUT_SLACK.get());
                 s.reserve(cut.saturating_add(cut / 4));
             }
         }
@@ -188,7 +188,7 @@ impl RunTapes {
     }
 }
 
-impl Tapes for RunTapes {
+impl PieceStore for RunTapes {
     type Key = u64;
     type Error = SinkError;
     type Sink = RunSink;
@@ -201,35 +201,56 @@ impl Tapes for RunTapes {
     fn create(&mut self, key: &u64) -> Result<RunSink, SinkError> {
         match self {
             Self::Files(t) => t.create(key).map(RunSink::File).map_err(SinkError::File),
-            Self::Memory(t) => Tapes::create(t, key).map(RunSink::Memory).map_err(SinkError::Memory),
+            Self::Memory(t) => PieceStore::create(t, key).map(RunSink::Memory).map_err(SinkError::Memory),
         }
     }
 
     fn reopen(&mut self, key: &u64) -> Result<Option<RunSink>, SinkError> {
         match self {
             Self::Files(t) => t.reopen(key).map(|s| s.map(RunSink::File)).map_err(SinkError::File),
-            Self::Memory(t) => Tapes::reopen(t, key).map(|s| s.map(RunSink::Memory)).map_err(SinkError::Memory),
+            Self::Memory(t) => PieceStore::reopen(t, key).map(|s| s.map(RunSink::Memory)).map_err(SinkError::Memory),
         }
     }
 
     fn closed(&self, key: &u64) -> Result<Option<RunSource>, SinkError> {
         match self {
             Self::Files(t) => t.closed(key).map(|s| s.map(RunSource::File)).map_err(SinkError::File),
-            Self::Memory(t) => Tapes::closed(t, key).map(|s| s.map(RunSource::Memory)).map_err(SinkError::Memory),
+            Self::Memory(t) => PieceStore::closed(t, key).map(|s| s.map(RunSource::Memory)).map_err(SinkError::Memory),
         }
     }
 
     fn create_whole(&mut self, key: &u64) -> Result<RunSink, SinkError> {
         match self {
             Self::Files(t) => t.create_whole(key).map(RunSink::File).map_err(SinkError::File),
-            Self::Memory(t) => Tapes::create_whole(t, key).map(RunSink::Memory).map_err(SinkError::Memory),
+            Self::Memory(t) => PieceStore::create_whole(t, key).map(RunSink::Memory).map_err(SinkError::Memory),
         }
     }
 
     fn open_whole(&mut self, key: &u64) -> Result<Option<RunSink>, SinkError> {
         match self {
             Self::Files(t) => t.open_whole(key).map(|s| s.map(RunSink::File)).map_err(SinkError::File),
-            Self::Memory(t) => Tapes::open_whole(t, key).map(|s| s.map(RunSink::Memory)).map_err(SinkError::Memory),
+            Self::Memory(t) => PieceStore::open_whole(t, key).map(|s| s.map(RunSink::Memory)).map_err(SinkError::Memory),
+        }
+    }
+
+    fn first_from(&self, from: u64) -> Result<Option<u64>, SinkError> {
+        match self {
+            Self::Files(t) => t.first_from(from).map_err(SinkError::File),
+            Self::Memory(t) => PieceStore::first_from(t, from).map_err(SinkError::Memory),
+        }
+    }
+
+    fn remove(&mut self, key: &u64) -> Result<bool, SinkError> {
+        match self {
+            Self::Files(t) => t.remove(key).map_err(SinkError::File),
+            Self::Memory(t) => PieceStore::remove(t, key).map_err(SinkError::Memory),
+        }
+    }
+
+    fn drop_front(&mut self, key: &u64, to: u64) -> Result<Option<u64>, SinkError> {
+        match self {
+            Self::Files(t) => t.drop_front(key, to).map_err(SinkError::File),
+            Self::Memory(t) => PieceStore::drop_front(t, key, to).map_err(SinkError::Memory),
         }
     }
 }
@@ -258,9 +279,9 @@ impl Out<'_> {
     /// its unit hash as the writer states it.
     pub fn write_chunk(&mut self, head: &ChunkHead, columns: &[(ColumnSpec, &[u8])]) -> Result<Placed, StoreError> {
         let placed = self.w.write_chunk(self.defs, head, columns)?;
-        self.named.insert(head.track_number);
+        self.named.insert(head.track_number.get());
         if let Some(firsts) = self.firsts.as_deref_mut() {
-            let first = firsts.entry(head.track_id).or_insert(head.first_tick);
+            let first = firsts.entry(head.track_id.get()).or_insert(head.first_tick);
             *first = (*first).min(head.first_tick);
         }
         Ok(placed)
@@ -282,7 +303,7 @@ impl Out<'_> {
 
     /// Put a state track's item at `ticks` ([TapeWriter::put]).
     pub fn put(&mut self, track: u32, ticks: i64, item: &[u8]) -> Result<(), StoreError> {
-        self.w.put(self.defs, track, ticks, item)?;
+        self.w.put(self.defs, TrackNum::new(track), ticks, item)?;
         self.named.insert(track);
         Ok(())
     }
@@ -298,13 +319,16 @@ impl Out<'_> {
 fn name_tracks(block: &[u8], named: &mut std::collections::BTreeSet<u32>) {
     let Ok(b) = ww_tape::Block::read(block) else { return };
     if let Some(c) = b.chunk() {
-        named.insert(c.head().track_number);
+        named.insert(c.head().track_number.get());
     } else if let Some(head) = b.summary_head() {
-        named.insert(head.track_number);
+        named.insert(head.track_number.get());
     } else {
         let mut buf = Vec::new();
         if let Ok(d) = b.decode(&mut buf) {
-            named.extend(d.records().flatten().map(|r| r.track).filter(|t| *t != ww_tape::DESCRIBE_TRACK));
+            named.extend(d.records().flatten().map(|r| r.track).filter_map(|t| match t {
+                ww_tape::RecordTrack::Data(n) => Some(n.get()),
+                ww_tape::RecordTrack::Definitions => None,
+            }));
         }
     }
 }

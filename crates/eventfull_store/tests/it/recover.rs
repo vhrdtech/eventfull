@@ -18,7 +18,7 @@ const LATENCY: Duration = Duration::from_millis(50);
 /// Options of a writer whose live log runs on a clock the test moves, a piece cut every `cut` chunks.
 fn logged_options(clock: &Arc<AtomicU64>, cut: u64) -> RunOptions {
     let mut o = options(8, 0);
-    o.cut.chunks = cut;
+    o.cut.chunks = exact_units::Count::new(cut);
     o.live_log = Some(LiveLog { latency: LATENCY, clock: LiveClock::Manual(Arc::clone(clock)) });
     o
 }
@@ -72,10 +72,7 @@ pub(crate) fn copy_dir(from: &Path, to: &Path) {
 /// The unfinished piece of the events chain.
 fn partial(dir: &RunDir) -> std::path::PathBuf {
     let files = eventfull_store::layout::piece_files(&dir.events()).expect("pieces");
-    files
-        .into_iter()
-        .find(|p| p.extension().is_some_and(|e| e == "partial"))
-        .expect("an unfinished piece")
+    crate::common::unfinished(&files).expect("an unfinished piece")
 }
 
 /// Offsets of the block boundaries of the unaligned piece `bytes`.
@@ -203,8 +200,12 @@ fn a_run_with_a_series_chain_of_its_own_recovers_every_chain() {
     o.chunk_bytes = 4096;
     let mut w = writer(root.path(), 45, o.clone());
     let volts = crate::series::voltage();
-    w.add_series_track(&volts, Tick(crate::series::V_START), eventfull_store::default_codec(ww_tape::Element::I32))
-        .expect("series");
+    w.add_series_track(
+        &volts,
+        Tick(crate::series::V_START),
+        eventfull_store::default_codec(ww_tape::ElementDesc::of(ww_tape::Element::I32)),
+    )
+    .expect("series");
     let values = crate::series::wave_i32(20_000, 3);
     for (i, part) in values.chunks(1000).enumerate() {
         w.push_samples(10, part).expect("samples");
@@ -391,45 +392,37 @@ fn lock_files(dir: &Path) -> Vec<std::path::PathBuf> {
     out
 }
 
-/// The lock file ww_tape's writer holds beside the unfinished piece `partial`: named after its final name.
-fn piece_lock(partial: &Path) -> std::path::PathBuf {
-    ww_tape_fs::lock_name(&partial.with_extension(""))
-}
-
-/// A piece being written has its lock file beside it, which no listing of the run takes for a piece; a closed run
-/// leaves only the run's, held by no one.
+/// A piece being written is locked by the kernel on its open file (ww_tape_fs): the run's writer lock is the only lock
+/// file, while it is written and after its close, held by no one then.
 #[test]
-fn a_pieces_lock_file_is_no_piece_and_a_closed_run_leaves_only_its_own() {
+fn a_run_has_only_its_own_lock_file() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = writer(root.path(), 47, options(8, 0));
     w.push(1, Tick(1), Tick(1), 0, b"x").expect("push");
     let dir = w.dir().expect("a folder").clone();
     let partial = partial(&dir);
     let writer_lock = dir.path().join(eventfull_store::recover::WRITER_LOCK);
-    assert_eq!(lock_files(dir.path()), [piece_lock(&partial), writer_lock.clone()], "the run's and the piece's");
+    assert_eq!(lock_files(dir.path()), std::slice::from_ref(&writer_lock), "the run's only");
     assert_eq!(eventfull_store::layout::piece_files(&dir.events()).expect("pieces"), [partial]);
     w.close(CloseAs::Closed).expect("close");
     // the run's lock file stays, held by no one: removed while locked, two writers could lock two files of its name
     assert_eq!(lock_files(dir.path()), [writer_lock]);
 }
 
-/// What a crash leaves: the run's writer lock and the unfinished piece's lock file, held by no process. A reader
-/// passes them, a recovery takes them as they are and leaves none, and a deleted run's folder goes whole.
+/// What a crash leaves: the run's writer lock, held by no process. A reader passes it, a recovery takes it as it is,
+/// and a deleted run's folder goes whole.
 #[test]
-fn a_crashed_writers_lock_files_go_with_the_recovery_and_the_run() {
+fn a_crashed_writers_lock_file_goes_with_the_recovery_and_the_run() {
     let root = tempfile::tempdir().expect("scratch");
     let clock = Arc::new(AtomicU64::new(0));
     let o = logged_options(&clock, 0);
     let (dir, want) = stopped(root.path(), 48, 20, o.clone(), &clock);
-    let lock = piece_lock(&partial(&dir));
-    std::fs::write(&lock, b"").expect("left by a crash");
     std::fs::write(dir.path().join(eventfull_store::recover::WRITER_LOCK), b"").expect("left by a crash");
-    assert_eq!(read_all(&dir), want, "a reader passes the lock files");
+    assert_eq!(read_all(&dir), want, "a reader passes the lock file");
     RunWriter::recover(root.path(), dir.id(), &o).expect("recover");
     assert_recovered(&dir, &want);
     let writer_lock = dir.path().join(eventfull_store::recover::WRITER_LOCK);
     assert_eq!(lock_files(dir.path()), [writer_lock], "a recovery leaves the run's lock file, held by no one");
-    std::fs::write(&lock, b"").expect("left by a crash");
     let store =
         Store::open(StoreRoots::one(root.path()), StoreOptions { session: Some(1), ..StoreOptions::deterministic() }).expect("open");
     store.delete(dir.id()).expect("delete");

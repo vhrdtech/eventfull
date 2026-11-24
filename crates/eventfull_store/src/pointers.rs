@@ -214,7 +214,7 @@ impl Inner {
         for c in std::iter::once(&r.events).chain(r.series.values()) {
             for def in c.described().tracks.values() {
                 defined.insert(crate::describe::track_def_id(def));
-                if let Some(clock) = c.described().clocks.get(&def.clock.0) {
+                if let Some(clock) = c.described().clocks.get(&def.clock.get()) {
                     clocks.insert(crate::describe::track_def_id(def), clock.key());
                 }
             }

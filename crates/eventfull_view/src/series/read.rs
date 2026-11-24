@@ -33,15 +33,15 @@ fn steps_floor(period: Ratio64, t0: i64, t: i64) -> Option<i64> {
 /// The index of the sample of `s` at or before tick `t`, held to the stretch.
 pub(super) fn index_at(s: &SeriesStretch, period: Ratio64, t: i64) -> u64 {
     let Some(k) = steps_floor(period, s.grid.grid_tick, t) else {
-        return if t < s.grid.grid_tick { s.first_item } else { last(s) };
+        return if t < s.grid.grid_tick { s.first_item.get() } else { last(s) };
     };
     let i = i128::from(s.grid.grid_index) + i128::from(k);
-    u64::try_from(i.clamp(i128::from(s.first_item), i128::from(last(s)))).expect("held to the stretch's indices")
+    u64::try_from(i.clamp(i128::from(s.first_item.get()), i128::from(last(s)))).expect("held to the stretch's indices")
 }
 
 /// Tick of sample `i` of stretch `s`; None past i64.
 pub(super) fn tick(s: &SeriesStretch, period: Ratio64, i: u64) -> Option<i64> {
-    s.grid.tick(period, i)
+    s.grid.tick(period, ww_tape::ItemNum::new(i))
 }
 
 /// The stretches of `stretches` with samples between ticks `lo` and `hi` into `out`, each with its samples from the
@@ -58,7 +58,7 @@ pub(super) fn visible(
     let last_tick = |s: &SeriesStretch| tick(s, period, last(s)).unwrap_or(i64::MAX);
     let from = stretches.partition_point(|s| last_tick(s) < lo);
     for (k, s) in stretches.iter().enumerate().skip(from) {
-        let first = tick(s, period, s.first_item).unwrap_or(i64::MAX);
+        let first = tick(s, period, s.first_item.get()).unwrap_or(i64::MAX);
         if first > hi {
             break;
         }
@@ -66,7 +66,7 @@ pub(super) fn visible(
             return Some(first);
         }
         let a = index_at(s, period, lo);
-        let b = (index_at(s, period, hi) + 2).min(s.end_item);
+        let b = (index_at(s, period, hi) + 2).min(s.end_item.get());
         out.push(Visible { stretch: k, range: a..b });
     }
     None
@@ -530,7 +530,7 @@ const POINT_SLACK_PX: f64 = 1e-6;
 
 /// Index of the last sample of `s`: a stretch of a timeline holds one at least.
 pub(super) fn last(s: &SeriesStretch) -> u64 {
-    s.end_item.saturating_sub(1).max(s.first_item)
+    s.end_item.get().saturating_sub(1).max(s.first_item.get())
 }
 
 /// A part of a stretch's samples to fold: a column of the store's grid or a summary node inside the stretch, each

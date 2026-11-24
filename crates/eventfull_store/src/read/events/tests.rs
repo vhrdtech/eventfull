@@ -13,15 +13,17 @@ use crate::{ChainReader, PieceFiles, ReadMode, RunOptions, RunWriter};
 
 fn def() -> TrackDefOwned {
     TrackDefOwned {
-        number: UNib32(1),
+        number: ww_tape::TrackNum::new(1),
         key: ww_tape::track_key(0xabc, &[ww_tape::Segment::Name("rx")]),
-        clock: UNib32(1),
+        clock: ww_tape::ClockNum::new(1),
         dimensions: vec![DimensionOwned { name: "input".into(), value: "a".into() }],
-        api: FullVersionOwned::new("test_api".into(), VersionOwned::new(1, 0, 0)),
-        bundle: vec![],
-        path: vec![UNib32(1)],
-        keys: vec![],
-        item: None,
+        items: ww_tape::ItemsOwned::WireWeaver {
+            api: FullVersionOwned::new("test_api".into(), VersionOwned::new(1, 0, 0)),
+            bundle: vec![],
+            path: vec![UNib32(1)],
+            keys: vec![],
+            item: None,
+        },
         label: "rx".into(),
         repeat: ww_tape::TrackRepeat::Stream,
         kind: ww_tape::TrackKindOwned::Events(EventsDef { ends: eventfull_core::Ends::Instants, flags: true }),
@@ -1429,7 +1431,7 @@ mod damage_rule {
             for ci in &hurt {
                 let c = t.sealed.get(*ci).expect("a sealed chunk");
                 let done = c.piece.path().expect("a file");
-                let path = if done.exists() { done } else { ww_tape_fs::partial_name(&done) };
+                let path = done;
                 let mut bytes = std::fs::read(&path).expect("the piece");
                 bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
                 std::fs::write(&path, bytes).expect("the piece");
@@ -1944,7 +1946,7 @@ mod every_shape {
             for ci in &hurt.crc {
                 let c = t.sealed.get(*ci).expect("a sealed chunk");
                 let done = c.piece.path().expect("a file");
-                let path = if done.exists() { done } else { ww_tape_fs::partial_name(&done) };
+                let path = done;
                 let mut bytes = std::fs::read(&path).expect("the piece");
                 bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
                 std::fs::write(&path, bytes).expect("the piece");

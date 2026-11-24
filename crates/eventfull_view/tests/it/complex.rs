@@ -1,4 +1,4 @@
-//! A series lane over complex samples (TL-82): ww_tape_example's RF capture, its I and Q drawn as two values.
+//! A series lane over complex samples (TL-82): ww_tape's RF capture (example_rf), its I and Q drawn as two values.
 
 use std::sync::OnceLock;
 
@@ -7,7 +7,7 @@ use eventfull_store::{ChainReader, PieceBytes, ReadMode};
 use eventfull_time::{AxisAnchor, Clock, Tick};
 use eventfull_view::series::{self, Channels, SeriesLane, SeriesLaneInput, SeriesTrack, ValueAxisState};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
-use ww_tape_example::rf::{IQ, RF_CLOCK, Rf};
+use example_capture::rf::Rf;
 
 const PANEL_PX: f64 = 1000.0;
 
@@ -22,10 +22,22 @@ struct Capture {
 fn capture() -> &'static Capture {
     static CAPTURE: OnceLock<Capture> = OnceLock::new();
     CAPTURE.get_or_init(|| {
-        let captured = Rf::scaled(1000).expect("a scaled capture").record().expect("recorded");
+        let captured = example_rf::record(&Rf::scaled(1000).expect("a scaled capture")).expect("recorded");
         let chain = ChainReader::from_bytes(vec![captured.bytes], ReadMode::Prefix).expect("open");
-        let clock = chain.described().clocks.get(&RF_CLOCK).cloned().expect("the RF clock");
-        let id = chain.described().tracks.get(&IQ).map(track_def_id).expect("the track iq");
+        let clock = chain
+            .described()
+            .clocks
+            .values()
+            .find(|c| c.key().0 == example_capture::rf::clock().key.get())
+            .cloned()
+            .expect("the RF clock");
+        let id = chain
+            .described()
+            .tracks
+            .values()
+            .find(|t| t.key == example_capture::rf::iq_key())
+            .map(track_def_id)
+            .expect("the track iq");
         let track = SeriesTrack::open(&chain, id).expect("a complex track opens");
         let read = chain.samples::<i16>(id, None).expect("samples");
         assert_eq!(read.stopped, None);

@@ -27,7 +27,7 @@ pub(crate) fn assert_same<P: PieceSources + Sync, Q: PieceSources + Sync>(r: &Ch
     let tracks: Vec<_> = fresh.tracks().map(|(id, _)| id).collect();
     assert_eq!(r.tracks().map(|(id, _)| id).collect::<Vec<_>>(), tracks, "{at}: tracks");
     for def in fresh.described().tracks.values() {
-        let n = def.number.0;
+        let n = def.number.get();
         assert_eq!(r.records(n), fresh.records(n), "{at}: records of {n}");
     }
     for id in tracks {
@@ -122,7 +122,7 @@ pub(crate) fn warm<P: PieceSources + Sync>(r: &ChainReader<P>) {
 fn live_options(chunks_per_piece: u64) -> RunOptions {
     let mut o = RunOptions::deterministic();
     o.sync = SyncPolicy::None;
-    o.cut.chunks = chunks_per_piece;
+    o.cut.chunks = exact_units::Count::new(chunks_per_piece);
     o
 }
 
@@ -133,7 +133,8 @@ fn live_writer(root: &Path, o: RunOptions) -> W {
     for (def, _) in common::workloads(1, 31) {
         w.add_events_track(&def).expect("track");
     }
-    w.add_series_track(&voltage(), Tick(0), default_codec(Element::I32)).expect("series");
+    w.add_series_track(&voltage(), Tick(0), default_codec(ww_tape::ElementDesc::of(Element::I32)))
+        .expect("series");
     w
 }
 
@@ -151,7 +152,7 @@ fn a_reader_refreshed_as_a_writer_seals_reads_what_a_fresh_open_reads() {
         for i in round * 75..(round + 1) * 75 {
             for (def, items) in &tracks {
                 let it = &items[i];
-                w.push(def.number.0, Tick(it.start), Tick(it.end), it.flags, &it.payload).expect("push");
+                w.push(def.number.get(), Tick(it.start), Tick(it.end), it.flags, &it.payload).expect("push");
             }
         }
         if round == 20 {
@@ -159,9 +160,9 @@ fn a_reader_refreshed_as_a_writer_seals_reads_what_a_fresh_open_reads() {
         }
         if round >= 20 {
             let t = Tick(i64::try_from(round).expect("small"));
-            w.push(late.number.0, t, t, 0, b"late").expect("push");
+            w.push(late.number.get(), t, t, 0, b"late").expect("push");
         }
-        w.push_samples(voltage().number.0, &wave_i32(500, i32::try_from(round).expect("small")))
+        w.push_samples(voltage().number.get(), &wave_i32(500, i32::try_from(round).expect("small")))
             .expect("samples");
         samples += 500;
         w.seal_all().expect("seal");
@@ -323,7 +324,8 @@ fn second_seals_in(root: &Path, seals: usize, chunks_per_piece: u64) -> (W, Chai
     let mut w = common::start(root, 33, live_options(chunks_per_piece));
     w.chain = eventfull_store::SeriesChain::Shared;
     for n in 0..4 {
-        w.add_series_track(&ms_series(n), Tick(0), default_codec(Element::I32)).expect("series");
+        w.add_series_track(&ms_series(n), Tick(0), default_codec(ww_tape::ElementDesc::of(Element::I32)))
+            .expect("series");
     }
     w.add_events_track(&common::track(1, 1, "ev", "a", eventfull_core::EventsDef::INSTANTS))
         .expect("events");
@@ -344,7 +346,7 @@ fn second_seals_in(root: &Path, seals: usize, chunks_per_piece: u64) -> (W, Chai
 /// Series track `n` of [second_seals]: `i32` on a 1 ms grid.
 pub(crate) fn ms_series(n: u32) -> ww_tape::TrackDefOwned {
     let ms = exact_units::Ratio64::new(1_000_000, 1).expect("positive");
-    let scalar = ww_tape::SampleShape::scalar(Element::I32);
+    let scalar = ww_tape::SampleShape::scalar(ww_tape::ElementDesc::of(Element::I32));
     crate::series::series_track(20 + n, 1, &format!("s{n}"), scalar, ms, exact_units::Magnitude::ONE)
 }
 
@@ -427,7 +429,7 @@ fn a_piece_cut_back_under_a_reader_reads_the_chain_again() {
     let dir = w.dir().expect("a folder").events();
     let mut files: Vec<_> = std::fs::read_dir(&dir).expect("list").map(|e| e.expect("entry").path()).collect();
     files.sort();
-    let last = files.iter().find(|p| p.to_string_lossy().ends_with(".partial")).expect("the piece being written");
+    let last = &crate::common::unfinished(&files).expect("the piece being written");
     let len = std::fs::metadata(last).expect("size").len();
     std::fs::OpenOptions::new().write(true).open(last).expect("open").set_len(len / 2).expect("cut");
     let got = r.refresh().expect("refresh");

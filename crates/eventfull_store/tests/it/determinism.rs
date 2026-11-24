@@ -25,7 +25,7 @@ fn the_same_input_writes_the_same_bytes() {
     let (a, b) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
     let mut options = eventfull_store::RunOptions::deterministic();
     options.chunk_items = 300;
-    options.cut.chunks = 7;
+    options.cut.chunks = exact_units::Count::new(7);
     let (done_a, _) = common::write(a.path(), 4000, 5, options.clone());
     let (done_b, _) = common::write(b.path(), 4000, 5, options);
     assert_eq!(done_a.id, done_b.id);
@@ -54,7 +54,7 @@ fn a_live_writer_makes_its_own_id() {
 fn write_in_turns(root: &Path) -> Vec<(String, Vec<u8>)> {
     let mut options = eventfull_store::RunOptions::deterministic();
     options.chunk_items = 50;
-    options.cut.chunks = 9;
+    options.cut.chunks = exact_units::Count::new(9);
     let mut w = eventfull_store::RunWriter::create(root, &common::run_record(70), options).expect("create");
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     let handles: Vec<_> = (1..=3)

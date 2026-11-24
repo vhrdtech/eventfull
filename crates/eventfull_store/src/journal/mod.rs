@@ -147,7 +147,7 @@ fn read_from(path: &Path, seen: &mut FileSeen, mut take: impl FnMut(u64, Journal
                     };
                     for r in decoded.records() {
                         let Ok(r) = r else { return Ok(ReadEnd::Damage(at)) };
-                        if r.track != JOURNAL_TRACK {
+                        if r.track != ww_tape::RecordTrack::Data(ww_tape::TrackNum::new(JOURNAL_TRACK)) {
                             continue;
                         }
                         match JournalEntryOwned::from_ww_bytes_owned(r.item) {

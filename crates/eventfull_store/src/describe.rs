@@ -11,7 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use eventfull_core::{ChainEntryOwned, ChainRef, RunId, RunManifestOwned, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Tick};
 use shrink_wrap::prelude::*;
-use ww_tape::{ClockDefOwned, ClockMapOwned, Describe, DescribeOwned, TrackDefOwned, TypeRefOwned, TypedItemOwned};
+use ww_tape::open::DescribeError;
+use ww_tape::{
+    ClockDefOwned, ClockMapOwned, ClockNum, Describe, DescribeOwned, ItemsOwned, TrackDefOwned, TrackNum, TypeRefOwned, TypedItemOwned,
+};
 
 use crate::error::{Refused, StoreError};
 use crate::facts::{FACT_CLOCK, FACT_TRACK};
@@ -33,7 +36,7 @@ pub const LIVE_LOG_MARK_PATH: &str = "LiveLogMark";
 pub const JOURNAL_ENTRY_PATH: &str = "JournalEntry";
 
 /// The key of the store's own track or clock `name`: a name path under `eventfull_store`.
-pub(crate) fn store_key(name: &str) -> u64 {
+pub(crate) fn store_key(name: &str) -> ww_tape::TrackKey {
     ww_tape::track_key(ww_tape::api_root_id("eventfull_store"), &[ww_tape::Segment::Name(name)])
 }
 
@@ -48,23 +51,99 @@ pub(crate) fn definitions_of(defs: &[DescribeOwned]) -> Result<ww_tape::Definiti
         .map(|b| Describe::from_ww_bytes(b).map_err(StoreError::Encode))
         .collect::<Result<Vec<_>, _>>()?;
     let mut out = ww_tape::Definitions::new();
-    out.define_all(&decoded).map_err(StoreError::Describe)?;
+    hold(&mut out, &decoded).map_err(StoreError::Describe)?;
     Ok(out)
+}
+
+/// Hold `defs` in `held` as one batch, each track and clock under the number it names; none is held when one is
+/// refused.
+///
+/// ww_tape numbers a track or a clock by its identity ([ww_tape::Numbers]) and takes no number from a definition, so
+/// the numbers `defs` name are taken first and the definitions held before are held again under them.
+pub(crate) fn hold(held: &mut ww_tape::Definitions, defs: &[Describe<'_>]) -> Result<(), DescribeError> {
+    if !defs.iter().any(|d| matches!(d, Describe::Track(_) | Describe::Clock(_))) {
+        return held.define_all(defs);
+    }
+    let mut numbers = held.numbers().clone();
+    for d in defs {
+        match d {
+            Describe::Track(t) => numbers.take_track(t.number, t.id(), t.owner),
+            Describe::Clock(c) => numbers.take_clock(c.number, c.key),
+            _ => {}
+        }
+    }
+    let before: Vec<Vec<u8>> = held.definitions().map(|(_, bytes)| bytes.to_vec()).collect();
+    let mut all = before
+        .iter()
+        .map(|b| Describe::from_ww_bytes(b).map_err(DescribeError::Decode))
+        .collect::<Result<Vec<_>, _>>()?;
+    all.extend(defs.iter().cloned());
+    let mut fresh = ww_tape::Definitions::with_numbers(numbers);
+    define_numbered(&mut fresh, all)?;
+    *held = fresh;
+    Ok(())
+}
+
+/// Define `all` in `defs`, whose numbers name each track and clock of `all`: bundles and other definitions first, then
+/// the clocks (an epoch clock with its links, once the clocks they lead to are held), the maps, the tracks.
+fn define_numbered(defs: &mut ww_tape::Definitions, all: Vec<Describe<'_>>) -> Result<(), DescribeError> {
+    let mut clocks = Vec::new();
+    let mut maps = Vec::new();
+    let mut tracks = Vec::new();
+    let mut rest = Vec::new();
+    for d in all {
+        match d {
+            Describe::Clock(c) => clocks.push(c),
+            Describe::Map(m) => maps.push(m),
+            Describe::Track(t) => tracks.push(t),
+            d => rest.push(d),
+        }
+    }
+    defs.define_all(&rest)?;
+    let numbered = |want: u32, got: u32| if want == got { Ok(()) } else { Err(DescribeError::Numbered) };
+    while !clocks.is_empty() {
+        let before = clocks.len();
+        let mut waiting = Vec::new();
+        for c in clocks {
+            let links: Vec<_> = maps.iter().filter(|m| m.from == c.number && m.is_epoch_link()).collect();
+            if links.iter().any(|m| !defs.has_clock(m.to)) {
+                waiting.push(c);
+                continue;
+            }
+            let segments: Vec<Vec<ww_tape::MapSegment>> = links
+                .iter()
+                .map(|m| m.segments.iter().collect::<Result<Vec<_>, _>>())
+                .collect::<Result<_, _>>()
+                .map_err(DescribeError::Decode)?;
+            let with: Vec<(ClockNum, &[ww_tape::MapSegment])> = links.iter().zip(&segments).map(|(m, s)| (m.to, s.as_slice())).collect();
+            numbered(c.number.get(), defs.define_clock_with_maps(c.spec(), &with)?.get())?;
+        }
+        if waiting.len() == before {
+            // a link to a clock not held: refused as a lone clock would be
+            let c = waiting.swap_remove(0);
+            defs.define_clock(c.spec())?;
+            return Err(DescribeError::Numbered);
+        }
+        clocks = waiting;
+    }
+    let held_links = |m: &ww_tape::ClockMap<'_>| m.is_epoch_link();
+    let maps: Vec<Describe<'_>> = maps.into_iter().filter(|m| !held_links(m)).map(Describe::Map).collect();
+    defs.define_all(&maps)?;
+    for t in tracks {
+        numbered(t.number.get(), defs.define_track(t.spec())?.get())?;
+    }
+    Ok(())
 }
 
 /// A track of the store's own (the live log, the journal) numbered `number`: instants on clock `clock` whose items
 /// are of `eventfull_core`'s type at `item`, keyed by `name`.
 pub(crate) fn store_track(number: u32, clock: u32, name: &str, item: &str) -> TrackDefOwned {
     TrackDefOwned {
-        number: UNib32(number),
+        number: TrackNum::new(number),
         key: store_key(name),
-        clock: UNib32(clock),
+        clock: ClockNum::new(clock),
         dimensions: Vec::new(),
-        api: eventfull_core::crate_version().make_owned(),
-        bundle: eventfull_core::API_HASH.to_vec(),
-        path: Vec::new(),
-        keys: Vec::new(),
-        item: Some(TypeRefOwned {
+        items: ItemsOwned::ShrinkWrap(TypeRefOwned {
             bundle: eventfull_core::API_HASH.to_vec(),
             krate: eventfull_core::crate_version().make_owned(),
             path: item.to_owned(),
@@ -105,8 +184,8 @@ pub fn origin_from_tape(o: ww_tape::ClockOrigin) -> Option<ClockOrigin> {
 /// A clock as ww_tape describes it, numbered `number` in the file.
 pub fn clock_to_tape(number: u32, c: &Clock) -> ClockDefOwned {
     ClockDefOwned {
-        number: UNib32(number),
-        key: c.key().0,
+        number: ClockNum::new(number),
+        key: ww_tape::ClockKey::new(c.key().0),
         rate: c.rate(),
         resolution: c.resolution(),
         origin: origin_to_tape(c.origin()),
@@ -117,7 +196,7 @@ pub fn clock_to_tape(number: u32, c: &Clock) -> ClockDefOwned {
 /// The clock of a ww_tape clock record, refused where `eventfull_time` refuses it.
 pub fn clock_from_tape(c: &ClockDefOwned) -> Result<Clock, StoreError> {
     let origin = origin_from_tape(c.origin).ok_or(StoreError::Refused(Refused::UnknownOrigin))?;
-    Clock::new(ClockKey(c.key), origin, c.rate, c.resolution, c.label.clone()).map_err(StoreError::Clock)
+    Clock::new(ClockKey(c.key.get()), origin, c.rate, c.resolution, c.label.clone()).map_err(StoreError::Clock)
 }
 
 fn segment_to_tape(s: &MapSegment) -> Option<ww_tape::MapSegment> {
@@ -258,7 +337,7 @@ impl DescribeState {
                     s.added.push(Added::Item(s.items.len() - 1));
                 }
                 DescribeOwned::Clock(c) => {
-                    s.clocks.0.insert(clock_from_tape(&c)?.key(), c.number.0);
+                    s.clocks.0.insert(clock_from_tape(&c)?.key(), c.number.get());
                     s.defs.push(bytes.to_vec());
                     s.added.push(Added::Def(s.defs.len() - 1));
                 }
@@ -274,14 +353,14 @@ impl DescribeState {
         // tracks after the clocks they name, whatever order the files gave them in; the live log's and the facts' are
         // every chain's
         for (t, bytes) in tracks {
-            if t.number.0 == LIVE_LOG_TRACK || t.number.0 == FACT_TRACK {
-                s.facts |= t.number.0 == FACT_TRACK;
+            if t.number.get() == LIVE_LOG_TRACK || t.number.get() == FACT_TRACK {
+                s.facts |= t.number.get() == FACT_TRACK;
                 s.defs.push(bytes);
                 s.added.push(Added::Def(s.defs.len() - 1));
                 continue;
             }
-            s.tracks.insert(t.number.0, (Scope::Events, bytes));
-            s.added.push(Added::Track(t.number.0));
+            s.tracks.insert(t.number.get(), (Scope::Events, bytes));
+            s.added.push(Added::Track(t.number.get()));
         }
         for (number, bytes) in own {
             let DescribeOwned::Track(t) = DescribeOwned::from_ww_bytes_owned(bytes).map_err(StoreError::Encode)? else {
@@ -304,7 +383,7 @@ impl DescribeState {
             match d {
                 DescribeOwned::Track(t) if !tracks.iter().any(|(held, _)| held.number == t.number) => tracks.push((t, bytes)),
                 DescribeOwned::Clock(c) if !self.clocks.0.contains_key(&clock_from_tape(&c)?.key()) => {
-                    self.clocks.0.insert(clock_from_tape(&c)?.key(), c.number.0);
+                    self.clocks.0.insert(clock_from_tape(&c)?.key(), c.number.get());
                     self.defs.push(bytes);
                     self.added.push(Added::Def(self.defs.len() - 1));
                 }
@@ -342,7 +421,7 @@ impl DescribeState {
     /// Add the live log's own clock and track, which every chain holds and only the shared chain writes on.
     pub fn add_live_log(&mut self) -> Result<(), StoreError> {
         let clock = Clock::with_tick_resolution(
-            ClockKey(store_key("live log")),
+            ClockKey(store_key("live log").get()),
             ClockOrigin::Free,
             eventfull_time::Rate::new(ww_tape::Magnitude::pow10(9)),
             "live log".to_owned(),
@@ -377,7 +456,7 @@ impl DescribeState {
             .map(segment_to_tape)
             .collect::<Option<Vec<_>>>()
             .ok_or(StoreError::Refused(Refused::BadMap))?;
-        self.push_def(&DescribeOwned::Map(ClockMapOwned { from: UNib32(from), to: UNib32(to), segments }))
+        self.push_def(&DescribeOwned::Map(ClockMapOwned { from: ClockNum::new(from), to: ClockNum::new(to), segments }))
     }
 
     /// Whether a track has number `number`.
@@ -393,12 +472,12 @@ impl DescribeState {
     /// Refused when track `def` can't be added: its number taken, its clock not added, its definition refused.
     /// Returns the definition's record.
     pub fn check_track(&self, def: &TrackDefOwned) -> Result<Vec<u8>, StoreError> {
-        let number = def.number.0;
-        if number == ww_tape::DESCRIBE_TRACK || self.tracks.contains_key(&number) {
+        let number = def.number.get();
+        if self.tracks.contains_key(&number) {
             return Err(StoreError::Refused(Refused::TrackNumberTaken { number }));
         }
-        if !self.clocks.0.values().any(|n| *n == def.clock.0) {
-            return Err(StoreError::Refused(Refused::UnknownClockNumber { number: def.clock.0 }));
+        if !self.clocks.0.values().any(|n| *n == def.clock.get()) {
+            return Err(StoreError::Refused(Refused::UnknownClockNumber { number: def.clock.get() }));
         }
         let bytes = DescribeOwned::Track(def.clone()).to_ww_bytes_owned().map_err(StoreError::Encode)?;
         check_alone(&bytes)?;
@@ -408,7 +487,7 @@ impl DescribeState {
     /// Add a track definition held by the chain `scope` names, with `note`; nothing is added when it is refused
     /// ([Self::check_track]).
     pub fn add_track(&mut self, def: &TrackDefOwned, scope: Scope, note: Option<StoreNote>) -> Result<(), StoreError> {
-        let number = def.number.0;
+        let number = def.number.get();
         let bytes = self.check_track(def)?;
         let note = match note {
             Some(n) => Some(item_record(NOTE_PATH, n.to_ww_bytes_owned().map_err(StoreError::Encode)?)?),
@@ -513,7 +592,7 @@ fn check_alone(bytes: &[u8]) -> Result<(), StoreError> {
     // flush: refused here, before the track is added
     match d {
         Describe::Track(t) if !t.relations_built() => {
-            Err(StoreError::Describe(ww_tape::open::DescribeError::RelationNotBuilt { track: t.number.0 }))
+            Err(StoreError::Describe(ww_tape::open::DescribeError::RelationNotBuilt { track: t.number }))
         }
         _ => Ok(()),
     }
@@ -659,14 +738,14 @@ impl Described {
                 changed
             }
             // the live log's and the facts' own: not the run's
-            DescribeOwned::Clock(c) if c.number.0 == LIVE_LOG_CLOCK || c.number.0 == FACT_CLOCK => false,
-            DescribeOwned::Track(t) if t.number.0 == LIVE_LOG_TRACK || t.number.0 == FACT_TRACK => false,
-            DescribeOwned::Clock(c) => put(&mut self.clocks, c.number.0, clock_from_tape(&c)?),
+            DescribeOwned::Clock(c) if c.number.get() == LIVE_LOG_CLOCK || c.number.get() == FACT_CLOCK => false,
+            DescribeOwned::Track(t) if t.number.get() == LIVE_LOG_TRACK || t.number.get() == FACT_TRACK => false,
+            DescribeOwned::Clock(c) => put(&mut self.clocks, c.number.get(), clock_from_tape(&c)?),
             DescribeOwned::Map(m) => {
-                let from = self.clocks.get(&m.from.0).map(Clock::key);
-                let to = self.clocks.get(&m.to.0).map(Clock::key);
+                let from = self.clocks.get(&m.from.get()).map(Clock::key);
+                let to = self.clocks.get(&m.to.get()).map(Clock::key);
                 let (Some(from), Some(to)) = (from, to) else {
-                    return Err(StoreError::Refused(Refused::UnknownClockNumber { number: m.from.0.max(m.to.0) }));
+                    return Err(StoreError::Refused(Refused::UnknownClockNumber { number: m.from.get().max(m.to.get()) }));
                 };
                 let segments = m
                     .segments
@@ -675,11 +754,11 @@ impl Described {
                     .collect::<Option<Vec<_>>>()
                     .ok_or(StoreError::Refused(Refused::BadMap))?;
                 let map = ClockMap::new(from, to, segments).map_err(|_e| StoreError::Refused(Refused::BadMap))?;
-                put(&mut self.maps, (m.from.0, m.to.0), map)
+                put(&mut self.maps, (m.from.get(), m.to.get()), map)
             }
-            DescribeOwned::Track(t) if self.tracks.get(&t.number.0) == Some(&t) => false,
+            DescribeOwned::Track(t) if self.tracks.get(&t.number.get()) == Some(&t) => false,
             DescribeOwned::Track(t) => {
-                let number = t.number.0;
+                let number = t.number.get();
                 if let Some(old) = self.tracks.get(&number)
                     && self.by_id.get(&track_def_id(old)) == Some(&number)
                 {
@@ -707,9 +786,9 @@ impl Described {
             // a definition read stands; a later one replaces what this takes
             for d in definitions {
                 let held = match &d {
-                    DescribeOwned::Clock(c) => self.clocks.contains_key(&c.number.0),
-                    DescribeOwned::Map(m) => self.maps.contains_key(&(m.from.0, m.to.0)),
-                    DescribeOwned::Track(t) => self.tracks.contains_key(&t.number.0),
+                    DescribeOwned::Clock(c) => self.clocks.contains_key(&c.number.get()),
+                    DescribeOwned::Map(m) => self.maps.contains_key(&(m.from.get(), m.to.get())),
+                    DescribeOwned::Track(t) => self.tracks.contains_key(&t.number.get()),
                     _ => false,
                 };
                 if !held {
@@ -767,5 +846,5 @@ impl Described {
 /// The identity id of a ww_tape track definition.
 pub fn track_def_id(def: &TrackDefOwned) -> eventfull_core::TrackId {
     let dims = def.dimensions.iter().map(|d| ww_tape::Dimension { name: &d.name, value: &d.value });
-    eventfull_core::TrackId(ww_tape::track_id(def.key, dims))
+    eventfull_core::TrackId(ww_tape::track_id(def.key, dims).get())
 }

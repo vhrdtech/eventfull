@@ -83,7 +83,7 @@ fn damaged_describe(pick: impl Fn(&[ww_tape::IndexEntry]) -> Vec<ww_tape::IndexE
     let root = tempfile::tempdir().expect("scratch");
     let mut o = eventfull_store::RunOptions::deterministic();
     o.chunk_items = 200;
-    o.cut.chunks = 5;
+    o.cut.chunks = exact_units::Count::new(5);
     let (done, written) = common::write(root.path(), 2000, 43, o);
     assert!(done.events.len() >= 3, "{} pieces", done.events.len());
     let mut pieces: Vec<Vec<u8>> = done.events.iter().map(|f| std::fs::read(f.path.as_ref().expect("a file")).expect("read")).collect();
@@ -269,7 +269,7 @@ fn a_salvaged_chunk_of_another_track_is_never_damage_after_a_tracks_end() {
     let mut o = eventfull_store::RunOptions::deterministic();
     o.chunk_items = 64;
     o.window = 0;
-    o.cut.chunks = 4;
+    o.cut.chunks = exact_units::Count::new(4);
     // track 1 ends in two whole chunks early, track 2 goes on over later pieces
     let mut w = common::W::create(root.path(), &common::run_record(5), o).expect("create");
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");

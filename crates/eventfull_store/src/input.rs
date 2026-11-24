@@ -463,15 +463,11 @@ fn lock(s: &Mutex<InputState>) -> MutexGuard<'_, InputState> {
 pub(crate) fn lineage_def(clock: u32) -> TrackDefOwned {
     let krate = eventfull_core::crate_version().make_owned();
     TrackDefOwned {
-        number: UNib32(LINEAGE_TRACK),
+        number: ww_tape::TrackNum::new(LINEAGE_TRACK),
         key: ww_tape::track_key(0xef1e, &[ww_tape::Segment::Name("eventfull.lineage")]),
-        clock: UNib32(clock),
+        clock: ww_tape::ClockNum::new(clock),
         dimensions: Vec::new(),
-        api: krate.clone(),
-        bundle: eventfull_core::API_HASH.to_vec(),
-        path: Vec::new(),
-        keys: Vec::new(),
-        item: Some(TypeRefOwned {
+        items: ww_tape::ItemsOwned::ShrinkWrap(TypeRefOwned {
             bundle: eventfull_core::API_HASH.to_vec(),
             krate,
             path: CHECKPOINT_PATH.to_owned(),

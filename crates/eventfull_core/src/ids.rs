@@ -3,7 +3,7 @@
 use shrink_wrap::prelude::*;
 #[cfg(feature = "std")]
 use ww_tape::DimensionOwned;
-use ww_tape::{Dimension, track_id};
+use ww_tape::{Dimension, TrackKey, track_id};
 
 /// Which track this is, whatever run holds it: a stable key and declared dimensions.
 ///
@@ -25,7 +25,7 @@ pub struct TrackId(pub u64);
 impl TrackIdentity<'_> {
     /// The id of this identity; a dimension that doesn't decode is left out.
     pub fn id(&self) -> TrackId {
-        TrackId(track_id(self.key, self.dimensions.iter().filter_map(Result::ok)))
+        TrackId(track_id(TrackKey::new(self.key), self.dimensions.iter().filter_map(Result::ok)).get())
     }
 
     /// Whether the dimensions are in ascending order of name, names unique, and all decode.
@@ -56,7 +56,13 @@ impl TrackIdentityOwned {
 
     /// The id of this identity.
     pub fn id(&self) -> TrackId {
-        TrackId(track_id(self.key, self.dimensions.iter().map(|d| Dimension { name: &d.name, value: &d.value })))
+        TrackId(
+            track_id(
+                TrackKey::new(self.key),
+                self.dimensions.iter().map(|d| Dimension { name: &d.name, value: &d.value }),
+            )
+            .get(),
+        )
     }
 
     /// The readable form: `label{name=value,...}`, the label alone without dimensions.

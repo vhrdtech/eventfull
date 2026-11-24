@@ -212,7 +212,7 @@ impl Catalogue {
 /// The facts of track `id` defined by `def` in run `run`, described by `d`; None when its clock isn't defined or it
 /// has more channels than a [u16] counts, or its kind is not known.
 fn facts_of(id: TrackId, run: RunId, live: bool, d: &Described, def: &TrackDefOwned) -> Option<TrackFacts> {
-    let clock = d.clocks.get(&def.clock.0).map(Clock::key)?;
+    let clock = d.clocks.get(&def.clock.get()).map(Clock::key)?;
     let label = if def.label.is_empty() {
         format!("{:016x}", id.0)
     } else {
@@ -220,7 +220,7 @@ fn facts_of(id: TrackId, run: RunId, live: bool, d: &Described, def: &TrackDefOw
     };
     let kind = match &def.kind {
         TrackKindOwned::Events(e) => TrackShape::Events { spans: e.ends == Ends::Spans, flags: e.flags },
-        TrackKindOwned::Series(s) => TrackShape::Series { channels: u16::try_from(s.shape.channels.0).ok()? },
+        TrackKindOwned::Series(s) => TrackShape::Series { channels: u16::try_from(s.channels.0).ok()? },
         // a kind this reader doesn't know: no lane can draw it
         TrackKindOwned::Unknown(_) => return None,
     };
@@ -237,7 +237,10 @@ fn facts_of(id: TrackId, run: RunId, live: bool, d: &Described, def: &TrackDefOw
         relations: def
             .relations
             .iter()
-            .map(|r| RelationFact { name: r.name.clone(), target: r.target.map(|t| TrackId(t.track)) })
+            .map(|r| RelationFact {
+                name: r.name.clone(),
+                target: r.target.map(|t| TrackId(t.track.get())),
+            })
             .collect(),
     })
 }

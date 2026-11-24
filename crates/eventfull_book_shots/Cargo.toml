@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_book_shots"
-description = "The ww_tape book's data figures: eventfull views rendered headless from ww_tape_example's tapes"
+description = "The ww_tape book's data figures: eventfull views rendered headless from the ww_tape examples' tapes"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true
@@ -24,7 +24,9 @@ eventfull_view = { workspace = true }
 # PNG files of the rendered frames, encoded alike on every PC
 image = { workspace = true }
 # The drive's hour and the RF capture, the tapes every shot reads
-ww_tape_example = { workspace = true }
+example_drive = { workspace = true }
+example_capture = { workspace = true }
+example_rf = { workspace = true }
 # The memory sink's error the RF capture names
 ww_tape = { workspace = true }
 

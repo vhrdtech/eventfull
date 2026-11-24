@@ -14,7 +14,7 @@ use eventfull_store::{CloseAs, RunOptions, RunWriter, SeriesChain};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
-use ww_tape::{Codec, DimensionOwned, Element, SampleShape, SeriesDefOwned, SyncPolicy, TrackDefOwned, TrackKindOwned};
+use ww_tape::{Codec, DimensionOwned, Element, GridDefOwned, SampleShape, SyncPolicy, TrackDefOwned, TrackKindOwned};
 use ww_tape_summary::{SeriesStats, SeriesSummarySpec};
 use ww_version::{FullVersionOwned, VersionOwned};
 
@@ -42,20 +42,15 @@ pub(crate) fn record(seed: u64) -> RunRecordOwned {
 
 pub(crate) fn def(shape: SampleShape, summaries: bool) -> TrackDefOwned {
     TrackDefOwned {
-        number: UNib32(1),
+        number: ww_tape::TrackNum::new(1),
         key: ww_tape::track_key(0xbe7c, &[ww_tape::Segment::Name("iq")]),
-        clock: UNib32(1),
+        clock: ww_tape::ClockNum::new(1),
         dimensions: vec![DimensionOwned { name: "input".into(), value: "rx".into() }],
-        api: FullVersionOwned::new("bench".into(), VersionOwned::new(1, 0, 0)),
-        bundle: vec![],
-        path: vec![UNib32(1)],
-        keys: vec![],
-        item: None,
+        items: ww_tape::ItemsOwned::Numbers { element: shape.element, unit: None },
         label: "iq".into(),
         repeat: ww_tape::TrackRepeat::Stream,
-        kind: TrackKindOwned::Series(SeriesDefOwned {
-            sample: None,
-            shape,
+        kind: TrackKindOwned::Series(GridDefOwned {
+            channels: UNib32(shape.channels),
             // 8 ns per sample on a 1 GHz clock: 125 MS/s, 500 MB/s of complex i16
             period: Ratio64::new(8, 1).expect("positive"),
             scale: Magnitude::ONE,
@@ -65,6 +60,7 @@ pub(crate) fn def(shape: SampleShape, summaries: bool) -> TrackDefOwned {
                 clip: None,
             }),
             media: None,
+            axes: Vec::new(),
         }),
         owner: [0; 32],
         relations: Vec::new(),
@@ -176,7 +172,7 @@ fn disk(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
 fn stages(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     use std::io::Write;
     const REPS: usize = 256;
-    let shape = SampleShape::scalar(Element::ComplexI16);
+    let shape = SampleShape::scalar(ww_tape::ElementDesc::of(Element::ComplexI16));
     let xs = noise_i16(512 << 10);
     let frames = xs.len() / 2;
     let time = |f: &mut dyn FnMut()| {
@@ -194,9 +190,9 @@ fn stages(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         let spec = ww_tape::ColumnSpec { kind: ww_tape::ColumnKind::Samples, codec, param: 0, len };
         let head = ww_tape::ChunkHead {
             kind: ww_tape::BlockKind::Series,
-            track_id: 1,
-            track_number: 1,
-            first_item: 0,
+            track_id: ww_tape::TrackId::new(1),
+            track_number: ww_tape::TrackNum::MIN,
+            first_item: ww_tape::ItemNum::ZERO,
             count: frames as u32,
             first_tick: 0,
             last_tick: (frames as u64).cast_signed() - 1,
@@ -204,6 +200,7 @@ fn stages(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
             time_mode: 0,
             end_mode: ww_tape::EndMode::Absent,
             grid: Some(ww_tape::SeriesGrid::start(0, 0, ww_tape::Magnitude::ONE)),
+            tile: ww_tape::TileCoords::NONE,
         };
         let col = column.get(..len).ok_or("column")?;
         let mut block = vec![0u8; ww_tape::chunk::chunk_len(&head, &[spec], 0)];
@@ -227,9 +224,9 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         "== series ingest, one handle in its own chain, {BATCH_FRAMES} frames a push, {} MiB per case",
         BYTES >> 20
     );
-    let iq = SampleShape::scalar(Element::ComplexI16);
+    let iq = SampleShape::scalar(ww_tape::ElementDesc::of(Element::ComplexI16));
     let iq_batch = noise_i16(2 * BATCH_FRAMES);
-    let scalar = SampleShape::scalar(Element::I32);
+    let scalar = SampleShape::scalar(ww_tape::ElementDesc::of(Element::I32));
     let i32_batch: Vec<i32> = noise_i16(BATCH_FRAMES).into_iter().map(i32::from).collect();
     for (name, codec) in [("raw", Codec::RAW), ("delta", Codec::DELTA)] {
         for summaries in [false, true] {
@@ -244,7 +241,11 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     for (cut, how) in [(PIECE_BYTES, "pieces of 256 MiB"), (0, "one piece")] {
         let o = RunOptions {
             sync: SyncPolicy::None,
-            cut: ww_tape::CutPolicy { bytes: cut, chunks: 0, interval: None },
+            cut: ww_tape::CutPolicy {
+                bytes: exact_units::Bytes::new(cut),
+                chunks: exact_units::Count::new(0),
+                interval: None,
+            },
             ..RunOptions::deterministic()
         };
         let (mb, push_s, finish_s) = one(scratch, o, iq, Codec::RAW, true, &iq_batch, BYTES / 2)?;

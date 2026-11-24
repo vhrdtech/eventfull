@@ -146,18 +146,20 @@ pub(crate) fn run() {
         println!("kernel  {name:<26} {:6.2} GB/s", gbs(data.len() * 2 * reps, best));
         let spec = SeriesSummarySpec {
             base_shift: 10,
-            stats: SeriesStats::all(Element::ComplexI16),
+            stats: SeriesStats::all(ww_tape::ElementDesc::of(Element::ComplexI16)),
             clip: None,
         };
         let mut best = f64::MAX;
         for _ in 0..3 {
             let start = SeriesStart {
-                track_id: 1,
-                track_number: 1,
-                shape: SampleShape::scalar(Element::ComplexI16),
-                first_item: 0,
+                track_id: ww_tape::TrackId::new(1),
+                track_number: ww_tape::TrackNum::MIN,
+                shape: SampleShape::scalar(ww_tape::ElementDesc::of(Element::ComplexI16)),
+                first_item: ww_tape::ItemNum::ZERO,
                 grid: SeriesGrid::start(0, 0, Magnitude::ONE),
                 period: Ratio64::ONE,
+                tile: ww_tape::TileCoords::NONE,
+                tile_cells: 1,
             };
             let mut s = SeriesSummaries::<i16>::new(start, spec).expect("a valid spec");
             let t = Instant::now();

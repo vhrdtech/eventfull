@@ -15,9 +15,9 @@ use ww_tape_summary::EventTree;
 /// An events chunk head: what a chunk's length is measured with (an events chunk carries no grid).
 const EVENTS_HEAD: ChunkHead = ChunkHead {
     kind: BlockKind::Events,
-    track_id: 0,
-    track_number: 0,
-    first_item: 0,
+    track_id: ww_tape::TrackId::new(0),
+    track_number: ww_tape::TrackNum::MIN,
+    first_item: ww_tape::ItemNum::ZERO,
     count: 1,
     first_tick: 0,
     last_tick: 0,
@@ -25,6 +25,7 @@ const EVENTS_HEAD: ChunkHead = ChunkHead {
     time_mode: 0,
     end_mode: EndMode::Absent,
     grid: None,
+    tile: ww_tape::TileCoords::NONE,
 };
 
 use crate::describe::Scope;
@@ -296,9 +297,14 @@ impl EventTrack {
         let flags = batch.flags.get(p.from..p.to).expect("a range of the batch");
         // ww_tape's item tree takes items in order of start: a backfill run's track, whose chunks overlap, has none
         let mut tree = (!self.unordered).then(|| {
-            core.trees
-                .entry(self.number)
-                .or_insert_with(|| EventTree::new(self.id, self.number, self.fields(), first_item))
+            core.trees.entry(self.number).or_insert_with(|| {
+                EventTree::new(
+                    ww_tape::TrackId::new(self.id),
+                    ww_tape::TrackNum::new(self.number),
+                    self.fields(),
+                    ww_tape::ItemNum::new(first_item),
+                )
+            })
         });
         if let Some(tree) = tree.as_mut() {
             for ((s, e), f) in starts.iter().zip(ends).zip(flags) {
@@ -307,7 +313,11 @@ impl EventTrack {
         }
         let blocks = tree.map(EventTree::take_blocks).unwrap_or_default();
         let mut out = core.chain.out()?;
-        let head = p.times.head.chunk_head(self.id, self.number, first_item);
+        let head = p.times.head.chunk_head(
+            ww_tape::TrackId::new(self.id),
+            ww_tape::TrackNum::new(self.number),
+            ww_tape::ItemNum::new(first_item),
+        );
         let columns: Vec<_> = p
             .times
             .columns()
@@ -374,19 +384,19 @@ impl EventsWriter {
     /// Add events track `def` to the run of `shared` with reorder window `window` and make its handle.
     pub(crate) fn add(shared: &Arc<Shared>, def: &TrackDefOwned, note: Option<StoreNote>, window: u32) -> Result<Self, StoreError> {
         let TrackKindOwned::Events(kind) = def.kind else {
-            return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
+            return Err(StoreError::Refused(Refused::WrongKind { number: def.number.get() }));
         };
         let state = def.repeat.state().is_some();
         let stored = StoredValues::of(def);
         // a state record has a tick and an item: no end, no flags, no relation values
         if state && (kind.ends == Ends::Spans || kind.flags || !stored.is_empty()) {
-            return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
+            return Err(StoreError::Refused(Refused::WrongKind { number: def.number.get() }));
         }
         let (id, clock) = {
             let mut core = shared.core();
             let id = shared.add_track(&mut core, def, Scope::Events, note)?;
             // clock numbers count the clocks in the order added, from 1
-            let clock = (def.clock.0 as usize)
+            let clock = (def.clock.get() as usize)
                 .checked_sub(1)
                 .and_then(|i| core.clocks.get(i))
                 .map(eventfull_time::Clock::key);
@@ -397,7 +407,7 @@ impl EventsWriter {
         let live = shared.live.add_track(def.clone(), kind, TrackId(id), clock, rules);
         let t = EventTrack {
             id,
-            number: def.number.0,
+            number: def.number.get(),
             kind,
             unordered: shared.unordered,
             state,

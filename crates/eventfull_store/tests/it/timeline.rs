@@ -516,7 +516,7 @@ fn a_run_whose_files_read_with_damage_at_its_finish_journals_no_extent() {
     let mut w = begin(&store, &record(2, None), options(4, 0), &(0..8).collect::<Vec<_>>());
     let run = w.id();
     // a byte of a block of puts flipped while the run is written: a prefix read passes over it as damage
-    let partial = w.dir().expect("a folder").events().join("00000000.wwt.partial");
+    let partial = w.dir().expect("a folder").events().join("00000000.wwt");
     let at = {
         let bytes = std::fs::read(&partial).expect("piece");
         let t = ww_tape::TapeReader::open(bytes.as_slice()).expect("a piece");
@@ -527,7 +527,7 @@ fn a_run_whose_files_read_with_damage_at_its_finish_journals_no_extent() {
     let piece = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open(w.dir().expect("a folder").events().join("00000000.wwt.partial"))
+        .open(w.dir().expect("a folder").events().join("00000000.wwt"))
         .expect("piece");
     let mut byte = [0u8];
     std::os::unix::fs::FileExt::read_exact_at(&piece, &mut byte, at).expect("read");
@@ -856,7 +856,7 @@ fn a_read_holds_about_one_chunk_per_source() {
 fn derived(store: &Store, seed: u64, input: RunId, ranges: &[Option<(i64, i64)>], label: &str, reads: &str) -> RunId {
     let mut rec = record(seed, None);
     let key = ww_tape::track_key(0xabc, &[ww_tape::Segment::Name(reads)]);
-    let identity = eventfull_core::TrackIdentityOwned::new(key, [("input".into(), "a".into())]).expect("unique names");
+    let identity = eventfull_core::TrackIdentityOwned::new(key.get(), [("input".into(), "a".into())]).expect("unique names");
     rec.inputs.push(eventfull_core::InputReadOwned {
         run: input,
         tracks: ranges
@@ -1189,7 +1189,7 @@ proptest! {
         let root = tempfile::tempdir().expect("scratch");
         let store = open_with_read_bytes(root.path(), 1, budget);
         let mut o = options(chunk, window);
-        o.cut.chunks = cut_chunks;
+        o.cut.chunks = exact_units::Count::new(cut_chunks);
         let mut w = common::W::new(store.begin_run(&record(1, None), o).expect("begin"));
         w.add_clock(&common::clock(HOST, "host")).expect("clock");
         w.add_events_track(&common::track(1, 1, "rx", "a", SPANS)).expect("track");
@@ -1593,7 +1593,7 @@ fn a_state_whose_newer_put_was_lost_is_suspect_in_the_timeline() {
     };
     let (e, _) = puts
         .iter()
-        .find(|(_, s)| s.slot == ww_tape::Slot::State { track: 2 } && s.ticks == 30)
+        .find(|(_, s)| s.slot == ww_tape::Slot::State { track: ww_tape::TrackNum::new(2) } && s.ticks == 30)
         .expect("the newer state's entry");
     bytes[(start + e.offset + u64::from(e.len) / 2) as usize] ^= 0x10;
     std::fs::write(&piece, bytes).expect("damaged");

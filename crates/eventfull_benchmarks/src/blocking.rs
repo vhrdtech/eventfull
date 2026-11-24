@@ -164,7 +164,7 @@ fn events_many(scratch: &str, writers: u32, n: usize) -> Result<(), Box<dyn std:
 /// One series of i16, batches of [BATCH_SAMPLES], `n` batches, in `chain`.
 fn series_one(scratch: &str, chain: SeriesChain, n: usize) -> Result<(), Box<dyn std::error::Error>> {
     let (_dir, _store, mut w) = begin(scratch, live())?;
-    let shape = SampleShape::scalar(Element::I16);
+    let shape = SampleShape::scalar(ww_tape::ElementDesc::of(Element::I16));
     let mut s = w.add_series_track(&series_ingest::def(shape, true), Tick(0), Some(Codec::DELTA), chain)?;
     let batch = series_ingest::noise_i16(BATCH_SAMPLES);
     let mut lat = Vec::with_capacity(n);
@@ -370,7 +370,11 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     baseline(n);
     events_one(scratch, "events, one handle, live", live(), n)?;
     events_one(scratch, "events, one handle, live, no sync", RunOptions { sync: SyncPolicy::None, ..live() }, n)?;
-    let cuts = CutPolicy { bytes: 16 << 20, chunks: 0, interval: None };
+    let cuts = CutPolicy {
+        bytes: exact_units::Bytes::new(16 << 20),
+        chunks: exact_units::Count::new(0),
+        interval: None,
+    };
     events_one(scratch, "events, one handle, live, pieces of 16 MiB", RunOptions { cut: cuts, ..live() }, n)?;
     events_many(scratch, 4, n)?;
     series_one(scratch, SeriesChain::Shared, n)?;

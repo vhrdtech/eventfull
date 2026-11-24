@@ -283,8 +283,12 @@ fn a_pointer_names_no_aborted_or_partial_run_unless_allowed() {
     let mut w = common::W::new(store.begin_run(&common::run_record(2), options(4, 0)).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let volts = crate::series::voltage();
-    w.add_series_track(&volts, Tick(crate::series::V_START), eventfull_store::default_codec(ww_tape::Element::I32))
-        .expect("series");
+    w.add_series_track(
+        &volts,
+        Tick(crate::series::V_START),
+        eventfull_store::default_codec(ww_tape::ElementDesc::of(ww_tape::Element::I32)),
+    )
+    .expect("series");
     w.push_samples(10, &crate::series::wave_i32(100, 1)).expect("samples");
     let partial = w.id();
     let series_dir = w.dir().expect("a folder").series(crate::series::id(&volts));
@@ -347,11 +351,9 @@ fn gc_compacts_the_journal() {
         store.close().expect("close");
     }
     let before = Store::open(StoreRoots::one(root.path()), session(9)).expect("open").pointers().expect("pointers");
-    // the lock file a session that stopped without closing leaves beside its journal
-    std::fs::write(ww_tape_fs::lock_name(&journal.join(format!("{:016x}.wwt", 2))), b"").expect("a stale lock");
     let store = Store::open(StoreRoots::one(root.path()), session(4)).expect("open");
     assert_eq!(store.gc().expect("gc").journals_merged, 3);
-    assert_eq!(std::fs::read_dir(&journal).expect("list").count(), 1, "one file left, no lock file");
+    assert_eq!(std::fs::read_dir(&journal).expect("list").count(), 1, "one file left");
     assert_eq!(store.pointers().expect("pointers"), before);
     store.close().expect("close");
     let fresh = Store::open(StoreRoots::one(root.path()), session(5)).expect("open");
@@ -434,15 +436,22 @@ pub(crate) fn write_journal(root: &std::path::Path, session: u64, kinds: Vec<(u6
     let track = ww_tape::DescribeOwned::Track(crate::common::track(1, 1, "journal", "j", eventfull_core::EventsDef::INSTANTS));
     let bytes = [clock, track].map(|d| d.to_ww_bytes_owned().expect("encode"));
     let mut defs = ww_tape::Definitions::new();
-    defs.define_all(&bytes.iter().map(|b| ww_tape::Describe::from_ww_bytes(b).expect("decode")).collect::<Vec<_>>())
-        .expect("define");
+    for b in &bytes {
+        match ww_tape::Describe::from_ww_bytes(b).expect("decode") {
+            ww_tape::Describe::Clock(c) => assert_eq!(defs.define_clock(c.spec()).expect("define").get(), 1),
+            ww_tape::Describe::Track(t) => assert_eq!(defs.define_track(t.spec()).expect("define").get(), 1),
+            _ => unreachable!("a clock and a track"),
+        }
+    }
     for (lamport, kind) in kinds {
         let item = eventfull_store::journal::JournalEntryOwned { wall: Tick(0), lamport, kind }
             .to_ww_bytes_owned()
             .expect("encode");
         let mut buf = vec![0u8; 4096];
-        let mut b = ww_tape::BlockWriter::new(&mut buf, ww_tape::BlockKind::Records, tape.next_id(), &[1]).expect("block");
-        b.push(1, ww_tape::ClockTime::new(1, 0), &[&item]).expect("push");
+        let mut b =
+            ww_tape::BlockWriter::new(&mut buf, ww_tape::BlockKind::Records, tape.next_id(), &[ww_tape::ClockNum::new(1)]).expect("block");
+        b.push(ww_tape::TrackNum::new(1), ww_tape::ClockTime::new(ww_tape::ClockNum::new(1), 0), &[&item])
+            .expect("push");
         let len = b.finish();
         tape.write_block(&defs, &buf[..len]).expect("write");
     }

@@ -172,15 +172,17 @@ pub(crate) fn record() -> RunRecordOwned {
 /// The definition of an events track named `label` on clock number `clock`, with flags and spans.
 pub(crate) fn def(label: &str, clock: u32) -> TrackDefOwned {
     TrackDefOwned {
-        number: UNib32(1),
+        number: ww_tape::TrackNum::MIN,
         key: ww_tape::track_key(0x5a3e, &[ww_tape::Segment::Name(label)]),
-        clock: UNib32(clock),
+        clock: ww_tape::ClockNum::new(clock),
         dimensions: vec![DimensionOwned { name: "input".into(), value: label.into() }],
-        api: FullVersionOwned::new("samples".into(), VersionOwned::new(1, 0, 0)),
-        bundle: vec![],
-        path: vec![UNib32(1)],
-        keys: vec![],
-        item: None,
+        items: ww_tape::ItemsOwned::WireWeaver {
+            api: FullVersionOwned::new("samples".into(), VersionOwned::new(1, 0, 0)),
+            bundle: vec![],
+            path: vec![UNib32(1)],
+            keys: vec![],
+            item: None,
+        },
         label: label.into(),
         repeat: ww_tape::TrackRepeat::Stream,
         kind: TrackKindOwned::Events(EventsDef { ends: Ends::Spans, flags: true }),

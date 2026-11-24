@@ -59,15 +59,17 @@ fn record() -> RunRecordOwned {
 
 fn def(n: u32) -> TrackDefOwned {
     TrackDefOwned {
-        number: UNib32(n),
+        number: ww_tape::TrackNum::new(n),
         key: ww_tape::track_key(0xbe7c, &[ww_tape::Segment::Name("rx")]),
-        clock: UNib32(1),
+        clock: ww_tape::ClockNum::new(1),
         dimensions: vec![DimensionOwned { name: "input".into(), value: format!("{n}") }],
-        api: FullVersionOwned::new("bench".into(), VersionOwned::new(1, 0, 0)),
-        bundle: vec![],
-        path: vec![UNib32(1)],
-        keys: vec![],
-        item: None,
+        items: ww_tape::ItemsOwned::WireWeaver {
+            api: FullVersionOwned::new("bench".into(), VersionOwned::new(1, 0, 0)),
+            bundle: vec![],
+            path: vec![UNib32(1)],
+            keys: vec![],
+            item: None,
+        },
         label: "rx".into(),
         repeat: ww_tape::TrackRepeat::Stream,
         kind: TrackKindOwned::Events(EventsDef { ends: eventfull_core::Ends::Instants, flags: true }),
@@ -690,7 +692,7 @@ fn series(scratch: &str) -> Res<()> {
     use eventfull_store::{RunReader, RunWriter, SeriesChain};
     use ww_tape::{Codec, Element, SampleShape};
     let dir = tempfile::tempdir_in(scratch)?;
-    let mut track = def(SampleShape::new(Element::I16, 3), true);
+    let mut track = def(SampleShape::new(ww_tape::ElementDesc::of(Element::I16), 3), true);
     if let TrackKindOwned::Series(s) = &mut track.kind
         && let Some(spec) = &mut s.summaries
     {

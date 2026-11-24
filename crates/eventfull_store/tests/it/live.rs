@@ -304,7 +304,7 @@ fn a_snapshot_is_read_while_the_writer_goes_on() {
     let cache = cache();
     let mut o = options(16, 8);
     // pieces are cut and renamed under the snapshot's chunks
-    o.cut.chunks = 3;
+    o.cut.chunks = exact_units::Count::new(3);
     let mut w = writer(root.path(), 4, o);
     let live = w.live();
     let mut model = Model::default();
@@ -434,7 +434,7 @@ fn a_dropped_chunk_is_checked_again_and_a_damaged_one_stays_damaged() {
 
     let c = t.sealed.iter().next().expect("chunk 0").clone();
     let done = c.piece.path().expect("a file");
-    let path = if done.exists() { done } else { ww_tape_fs::partial_name(&done) };
+    let path = done;
     let whole = std::fs::read(&path).expect("the piece");
     let mut bad = whole.clone();
     bad[(c.offset + u64::from(c.len) - 8) as usize] ^= 0x20;

@@ -3,7 +3,7 @@
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
 use ww_tape::summary::{SeriesStats, SeriesSummarySpec};
-use ww_tape::{DimensionOwned, Element, SampleShape, SeriesDefOwned, TrackDefOwned, TrackKindOwned};
+use ww_tape::{ClockNum, DimensionOwned, Element, ElementDesc, GridDefOwned, ItemsOwned, TrackDefOwned, TrackKindOwned, TrackNum};
 use ww_version::{FullVersionOwned, VersionOwned};
 
 /// The frame track: milliseconds a frame takes.
@@ -38,17 +38,13 @@ const BASE_SHIFT: u8 = 6;
 /// The key space of the recorder's tracks.
 const KEY_SPACE: u64 = 0x5e1f;
 
-fn base(number: u32, clock: u32, label: &str, kind: TrackKindOwned) -> TrackDefOwned {
+fn base(number: u32, clock: u32, label: &str, (items, kind): (ItemsOwned, TrackKindOwned)) -> TrackDefOwned {
     TrackDefOwned {
-        number: UNib32(number),
+        number: TrackNum::new(number),
         key: ww_tape::track_key(KEY_SPACE, &[ww_tape::Segment::Name(label)]),
-        clock: UNib32(clock),
+        clock: ClockNum::new(clock),
         dimensions: vec![DimensionOwned { name: "selfperf".into(), value: label.into() }],
-        api: FullVersionOwned::new("eventfull_selfperf".into(), VersionOwned::new(1, 0, 0)),
-        bundle: vec![],
-        path: vec![UNib32(number)],
-        keys: vec![],
-        item: None,
+        items,
         label: label.into(),
         repeat: ww_tape::TrackRepeat::Stream,
         kind,
@@ -65,24 +61,31 @@ pub(crate) fn series(
     period: Ratio64,
     scale: Magnitude,
 ) -> TrackDefOwned {
-    let shape = SampleShape::new(element, channels);
-    let kind = TrackKindOwned::Series(SeriesDefOwned {
-        sample: None,
-        shape,
+    let kind = TrackKindOwned::Series(GridDefOwned {
+        channels: UNib32(channels),
         period,
         scale,
         summaries: Some(SeriesSummarySpec {
             base_shift: BASE_SHIFT,
-            stats: SeriesStats::all(element),
+            stats: SeriesStats::all(ElementDesc::of(element)),
             clip: None,
         }),
         media: None,
+        axes: Vec::new(),
     });
-    base(number, clock, label, kind)
+    let items = ItemsOwned::Numbers { element: ElementDesc::of(element), unit: None };
+    base(number, clock, label, (items, kind))
 }
 
 /// The hitch track: spans with flags.
 pub(crate) fn hitch(number: u32, clock: u32) -> TrackDefOwned {
     let kind = TrackKindOwned::Events(eventfull_core::EventsDef { ends: eventfull_core::Ends::Spans, flags: true });
-    base(number, clock, HITCH, kind)
+    let items = ItemsOwned::WireWeaver {
+        api: FullVersionOwned::new("eventfull_selfperf".into(), VersionOwned::new(1, 0, 0)),
+        bundle: vec![],
+        path: vec![UNib32(number)],
+        keys: vec![],
+        item: None,
+    };
+    base(number, clock, HITCH, (items, kind))
 }

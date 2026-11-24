@@ -2,7 +2,7 @@
 //!
 //! - Identity: a [TrackIdentity] is a key plus declared [Dimension]s, its [TrackId] the same hash ww_tape uses.
 //! - Tracks: ww_tape's `TrackDef` defines a track (identity, clock, item type); its [TrackKind] says whether it is
-//!   [events](EventsDef) or a fixed-rate [series](SeriesDef).
+//!   [events](EventsDef) or a fixed-rate [series](GridDef).
 //! - Runs: a [RunRecord] says what a producer run was, its [RunId] is the record's hash plus a nonce (R4).
 //!   A [StoreNote] says what the store saw. ww_tape's close records end each write session of its pieces.
 //! - Facts: a [Fact] says something about a run after its record, by an actor at a wall time: a [Put] shows the run
@@ -62,9 +62,9 @@ pub use ww_tape::summary::SeriesSummarySpec;
 pub use ww_tape::{Dimension, TypeRef, TypedItem, track_id, track_key};
 #[cfg(feature = "std")]
 pub use ww_tape::{DimensionOwned, TypeRefOwned, TypedItemOwned};
-pub use ww_tape::{Element, Ends, EventsDef, SampleShape, SeriesDef, SeriesGrid, TrackKind};
+pub use ww_tape::{Element, ElementDesc, Ends, EventsDef, GridDef, Items, SampleShape, SeriesGrid, TrackKind};
 #[cfg(feature = "std")]
-pub use ww_tape::{SeriesDefOwned, TrackKindOwned};
+pub use ww_tape::{GridDefOwned, ItemsOwned, TrackKindOwned};
 pub use ww_version::{FullVersion, Version, WireVersion};
 
 /// Wire version of this crate's types, as `[package.metadata.wire_weaver]` declares it.

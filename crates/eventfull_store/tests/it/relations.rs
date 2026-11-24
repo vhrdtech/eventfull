@@ -29,7 +29,7 @@ const KEY: u16 = 2;
 /// Track 1, instants, with `parent` (monotone, range), a `context` without values and `key` (any values).
 fn related_def() -> TrackDefOwned {
     let mut def = common::track(1, 1, "child", "a", EventsDef::INSTANTS);
-    let target = Some(RelationTarget { run: [7; 16], track: 99 });
+    let target = Some(RelationTarget { run: [7; 16], track: ww_tape::TrackId::new(99) });
     def.relations = vec![
         RelationDefOwned {
             name: "parent".into(),
@@ -367,14 +367,14 @@ fn a_relation_not_built_yet_is_refused_when_its_track_is_added() {
     let mut def = common::track(2, 1, "index only", "a", EventsDef::INSTANTS);
     def.relations = vec![RelationDefOwned {
         name: "parent".into(),
-        target: Some(RelationTarget { run: [7; 16], track: 99 }),
+        target: Some(RelationTarget { run: [7; 16], track: ww_tape::TrackId::new(99) }),
         values: RelationValues::IndexOnly,
         monotone: true,
         index: RelationIndex::Range,
     }];
     let refused = w.add_events_track(&def).expect_err("refused at declaration");
     assert!(
-        matches!(refused, StoreError::Describe(ww_tape::open::DescribeError::RelationNotBuilt { track: 2 })),
+        matches!(refused, StoreError::Describe(ww_tape::open::DescribeError::RelationNotBuilt { track }) if track.get() == 2),
         "{refused:?}"
     );
     let mut h = w.add_events_track(&related_def()).map(|()| w.events.remove(&1).expect("added")).expect("track");
@@ -445,15 +445,12 @@ fn values_survive_a_crash_at_every_block_boundary() {
     let root = tempfile::tempdir().expect("scratch");
     let clock = Arc::new(AtomicU64::new(0));
     let mut o = options(8, 0);
-    o.cut.chunks = 0;
+    o.cut.chunks = exact_units::Count::new(0);
     o.live_log = Some(LiveLog { latency: LATENCY, clock: LiveClock::Manual(Arc::clone(&clock)) });
     let (dir, want) = stopped(root.path(), o.clone(), &clock, 30);
     assert_eq!(read_values(&dir), want, "the log holds every item with its values");
-    let piece = eventfull_store::layout::piece_files(&dir.events())
-        .expect("pieces")
-        .into_iter()
-        .find(|p| p.extension().is_some_and(|e| e == "partial"))
-        .expect("an unfinished piece");
+    let piece =
+        crate::common::unfinished(&eventfull_store::layout::piece_files(&dir.events()).expect("pieces")).expect("an unfinished piece");
     let bytes = std::fs::read(&piece).expect("piece");
     let mut ends = vec![0];
     while let Some(rest) = bytes.get(*ends.last().expect("one")..) {
@@ -595,7 +592,7 @@ fn a_damaged_last_chunk_refuses_recovery_until_a_break_is_accepted() {
     let root = tempfile::tempdir().expect("scratch");
     let clock = Arc::new(AtomicU64::new(0));
     let mut o = options(4, 0);
-    o.cut.chunks = 1;
+    o.cut.chunks = exact_units::Count::new(1);
     o.live_log = Some(LiveLog { latency: LATENCY, clock: LiveClock::Manual(Arc::clone(&clock)) });
     let mut w = common::W::create(root.path(), &common::run_record(39), o.clone()).expect("create");
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
@@ -616,11 +613,8 @@ fn a_damaged_last_chunk_refuses_recovery_until_a_break_is_accepted() {
     drop(w);
     // a byte of the last chunk's payloads flipped: the chunk fails its check, its seq column is intact
     let (path, _) = crate::damage::agreement::hurt_file(&last, u64::from(last.len) / 2);
-    let partial = eventfull_store::layout::piece_files(&dir.events())
-        .expect("pieces")
-        .into_iter()
-        .find(|p| p.extension().is_some_and(|e| e == "partial"))
-        .expect("an unfinished piece");
+    let partial =
+        crate::common::unfinished(&eventfull_store::layout::piece_files(&dir.events()).expect("pieces")).expect("an unfinished piece");
     assert_ne!(path, partial, "the damaged chunk is in a finished piece");
     let before = std::fs::read(&partial).expect("piece");
     let first = RunWriter::recover(root.path(), dir.id(), &o);
@@ -684,9 +678,12 @@ fn a_track_is_read_with_the_state_its_context_relations_name() {
     // another run's state track, named by its record
     let (other, _) = context_run(&store, (41, 0), &[(0, b"far")], &[]);
     let record = eventfull_store::run_id(&common::run_record(40), 0).expect("a record").record;
-    let here = RelationTarget { run: record, track: state };
-    let there = RelationTarget { run: eventfull_store::read::target_run(other), track: state };
-    let nowhere = RelationTarget { run: [9; 16], track: 5 };
+    let here = RelationTarget { run: record, track: ww_tape::TrackId::new(state) };
+    let there = RelationTarget {
+        run: eventfull_store::read::target_run(other),
+        track: ww_tape::TrackId::new(state),
+    };
+    let nowhere = RelationTarget { run: [9; 16], track: ww_tape::TrackId::new(5) };
     // a put at 30 after the one at 50 is late: it stays in the state track's run and changes the state from 30 on
     let puts: [(i64, &[u8]); 3] = [(10, b"idle"), (50, b"busy"), (30, b"warm")];
     let (run, track) = context_run(

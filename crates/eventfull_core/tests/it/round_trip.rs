@@ -134,16 +134,16 @@ fn track_kinds() {
     rt(&TrackKindOwned::Events(EventsDef { ends: Ends::Spans, flags: true }));
     let summaries = SeriesSummarySpec {
         base_shift: 10,
-        stats: ww_tape::summary::SeriesStats::all(Element::I16),
+        stats: ww_tape::summary::SeriesStats::all(ww_tape::ElementDesc::of(Element::I16)),
         clip: None,
     };
-    rt(&TrackKindOwned::Series(SeriesDefOwned {
-        sample: Some(type_ref("units::MilliVolt")),
-        shape: SampleShape::new(Element::I16, 2),
+    rt(&TrackKindOwned::Series(GridDefOwned {
+        channels: shrink_wrap::UNib32(2),
         period: Ratio64::new(62_500, 3).expect("positive"),
         scale: Magnitude::pow10(-3),
         summaries: Some(summaries),
         media: None,
+        axes: Vec::new(),
     }));
 }
 
@@ -349,7 +349,7 @@ fn borrowed_reads_the_owned_bytes() {
 #[test]
 fn track_id_is_ww_tapes() {
     // the key without dimensions; FNV-1a of key, then each name and value with a 0 byte after
-    assert_eq!(track_id(42, []), 42);
+    assert_eq!(track_id(ww_tape::TrackKey::new(42), []).get(), 42);
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut feed = |bytes: &[u8]| {
         for b in bytes {

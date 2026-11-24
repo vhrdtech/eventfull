@@ -104,18 +104,14 @@ pub fn piece_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-/// Open the piece whose final name is `done`, or its partial file: the final name, else the partial, else the final
-/// again (renamed between the two). None when neither is there.
-pub(crate) fn open_piece<T, E: Missing>(done: &Path, mut open: impl FnMut(&Path) -> Result<T, E>) -> Result<Option<T>, E> {
-    let partial = ww_tape_fs::partial_name(done);
-    for path in [done, partial.as_path(), done] {
-        match open(path) {
-            Ok(f) => return Ok(Some(f)),
-            Err(e) if e.missing() => {}
-            Err(e) => return Err(e),
-        }
+/// Open the piece file at `path`; None when it isn't there. A piece is written under its own name from the start,
+/// whether it is finished or not is read from its bytes (its close and tail).
+pub(crate) fn open_piece<T, E: Missing>(path: &Path, open: impl FnOnce(&Path) -> Result<T, E>) -> Result<Option<T>, E> {
+    match open(path) {
+        Ok(f) => Ok(Some(f)),
+        Err(e) if e.missing() => Ok(None),
+        Err(e) => Err(e),
     }
-    Ok(None)
 }
 
 /// An open's error that can say the file isn't there.
@@ -136,15 +132,14 @@ impl Missing for ww_tape_fs::FsError {
     }
 }
 
-/// Whether `name` is a piece file's name as ww_tape's `piece_name` makes it (`00000003.wwt`), finished or not; never
-/// the lock file a piece's writer holds beside it (`00000003.wwt.lock`).
+/// Whether `name` is a piece file's name as ww_tape's `piece_name` makes it (`00000003.wwt`), finished or not.
 pub(crate) fn is_piece_name(name: &str) -> bool {
     piece_seq(name).is_some()
 }
 
-/// The seq a piece file `name` is named by: `00000003.wwt` or `00000003.wwt.partial`; None for another name.
+/// The seq a piece file `name` is named by: `00000003.wwt`; None for another name.
 pub(crate) fn piece_seq(name: &str) -> Option<u64> {
-    let stem = name.strip_suffix(".wwt").or_else(|| name.strip_suffix(".wwt.partial"))?;
+    let stem = name.strip_suffix(".wwt")?;
     (stem.len() == 8 && stem.bytes().all(|b| b.is_ascii_digit())).then(|| stem.parse().ok()).flatten()
 }
 
@@ -166,33 +161,23 @@ mod tests {
     }
 
     #[test]
-    fn a_piece_renamed_between_two_opens_is_opened_by_its_final_name() {
-        let done = Path::new("00000003.wwt");
-        // the final name is not there yet, the partial is gone by the time it is opened
-        let mut tried = Vec::new();
-        let opened = open_piece(done, |p| {
-            tried.push(p.to_path_buf());
-            if tried.len() < 3 {
-                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
-            } else {
-                Ok(p.to_path_buf())
-            }
-        });
-        assert_eq!(opened.expect("opened"), Some(done.to_path_buf()));
-        assert_eq!(tried, [done.to_path_buf(), ww_tape_fs::partial_name(done), done.to_path_buf()]);
-        let none = open_piece(done, |_| Err::<(), std::io::Error>(std::io::ErrorKind::NotFound.into()));
+    fn a_piece_not_there_opens_as_none() {
+        let path = Path::new("00000003.wwt");
+        assert_eq!(
+            open_piece(path, |p| Ok::<_, std::io::Error>(p.to_path_buf())).expect("opened"),
+            Some(path.to_path_buf())
+        );
+        let none = open_piece(path, |_| Err::<(), std::io::Error>(std::io::ErrorKind::NotFound.into()));
         assert_eq!(none.expect("no error"), None);
-        let denied = open_piece(done, |_| Err::<(), std::io::Error>(std::io::ErrorKind::PermissionDenied.into()));
+        let denied = open_piece(path, |_| Err::<(), std::io::Error>(std::io::ErrorKind::PermissionDenied.into()));
         assert_eq!(denied.expect_err("not a missing file").kind(), std::io::ErrorKind::PermissionDenied);
     }
 
     #[test]
     fn piece_names() {
         assert!(is_piece_name(&ww_tape_fs::piece_name(3)));
-        assert!(is_piece_name("00000000.wwt.partial"));
+        assert!(!is_piece_name("00000000.wwt.partial"), "ww_tape_fs names no partial file");
         assert!(!is_piece_name("0000000.wwt"));
         assert!(!is_piece_name("notes.txt"));
-        let lock = ww_tape_fs::lock_name(Path::new(&ww_tape_fs::piece_name(3)));
-        assert!(!is_piece_name(&lock.to_string_lossy()), "a piece's lock file is no piece");
     }
 }

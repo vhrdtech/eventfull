@@ -53,9 +53,13 @@ fn frame4_phase_run_reads_back() {
     let gaps = (0..timeline.stretches().len()).filter(|i| timeline.gap_before(*i)).count();
     assert_eq!(gaps, 1, "one restart");
     let n = 513_600 + 388_800;
-    assert_eq!(timeline.stretches().last().map(|s| s.end_item), Some(n));
-    assert_eq!(timeline.tick(3), Some(62_500), "3 samples at 48 kHz are 62 500 ns, exactly");
-    assert_eq!(timeline.tick(513_600), Some(11_900_000_000), "the second stretch starts at 11.9 s");
+    assert_eq!(timeline.stretches().last().map(|s| s.end_item.get()), Some(n));
+    assert_eq!(timeline.tick(ww_tape::ItemNum::new(3)), Some(62_500), "3 samples at 48 kHz are 62 500 ns, exactly");
+    assert_eq!(
+        timeline.tick(ww_tape::ItemNum::new(513_600)),
+        Some(11_900_000_000),
+        "the second stretch starts at 11.9 s"
+    );
     let level = chain.series_level(run.track(), 1000).expect("levels").expect("a level under 1000 samples");
     let s = chain.series_summaries(run.track(), level, 0..n).expect("summaries");
     assert!(s.uncovered.is_empty(), "{:?}", s.uncovered);

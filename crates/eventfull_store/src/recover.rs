@@ -165,7 +165,7 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
             .and_then(|c| c.described().track_by_id(*track))
             .ok_or(StoreError::Runs(RunRefused::Unreadable { run: id }))?;
         let bytes = DescribeOwned::Track(def.clone()).to_ww_bytes_owned().map_err(StoreError::Encode)?;
-        own.push((def.number.0, *track, bytes));
+        own.push((def.number.get(), *track, bytes));
     }
     let records = run_records(&dir, &series)?;
     let describe =
@@ -256,7 +256,7 @@ pub(crate) fn reopen(sinks: &Sinks, dir: &RunDir, options: RunOptions, verdicts:
             .and_then(|c| c.described().track_by_id(*track))
             .ok_or(StoreError::Runs(RunRefused::Unreadable { run: id }))?;
         let bytes = DescribeOwned::Track(def.clone()).to_ww_bytes_owned().map_err(StoreError::Encode)?;
-        own.push((def.number.0, *track, bytes));
+        own.push((def.number.get(), *track, bytes));
     }
     let records = run_records(dir, &series)?;
     let describe =
@@ -277,7 +277,7 @@ pub(crate) fn reopen(sinks: &Sinks, dir: &RunDir, options: RunOptions, verdicts:
         chain.cut_later();
         let last = reader.series.get(&track).map(|c| series_last(c, track)).transpose()?.flatten();
         let t = SeriesTrack::reopened(&shared, def, last, Some(chain))?;
-        shared.park(def.number.0, Parked::Series(t));
+        shared.park(def.number.get(), Parked::Series(t));
     }
     Ok(shared)
 }
@@ -295,7 +295,7 @@ fn park_reopened(
     follower.refresh()?;
     let unordered = shared.unordered;
     for def in d.tracks.values() {
-        let number = def.number.0;
+        let number = def.number.get();
         if [LIVE_LOG_TRACK, LINEAGE_TRACK, crate::facts::FACT_TRACK].contains(&number) {
             continue;
         }
@@ -307,7 +307,7 @@ fn park_reopened(
                     .sealed(track)
                     .cloned()
                     .unwrap_or_else(|| ChunkList::new(shared.live.verdicts().track(dir.id(), track)));
-                let clock = d.clocks.get(&def.clock.0).map(eventfull_time::Clock::key);
+                let clock = d.clocks.get(&def.clock.get()).map(eventfull_time::Clock::key);
                 let window = shared.options.window;
                 let rules = TrackRules { window, ordered: !unordered && !state, puts: state };
                 let (next_item, final_last) = (sealed.items(), sealed.last_tick());
@@ -362,7 +362,7 @@ fn unread_relations(events: &ChainReader<PieceFiles>) -> Vec<(u32, u16, u64)> {
         }
         for (k, r) in stored.0.iter().enumerate() {
             if let (true, false, Some(from)) = (r.monotone, r.range, open.relations.get(k).and_then(|c| c.first())) {
-                out.push((def.number.0, r.index, *from));
+                out.push((def.number.get(), r.index, *from));
             }
         }
     }
@@ -377,7 +377,7 @@ fn accept_breaks(shared: &Shared, unread: &[(u32, u16, u64)]) -> Result<(), Stor
     for (track, relation, from) in unread {
         core.before_chunk(shared, *track)?;
         let out = core.chain.out()?;
-        out.w.accept_relation_break(out.defs, *track, *relation, *from)?;
+        out.w.accept_relation_break(out.defs, ww_tape::TrackNum::new(*track), *relation, *from)?;
     }
     Ok(())
 }
@@ -386,7 +386,7 @@ fn accept_breaks(shared: &Shared, unread: &[(u32, u16, u64)]) -> Result<(), Stor
 fn unread_refused(e: StoreError) -> StoreError {
     match e {
         StoreError::Write(ww_tape::WriteError::Describe(ww_tape::DescribeError::RelationUnread { track, relation })) => {
-            StoreError::Refused(Refused::RelationUnread { track, relation })
+            StoreError::Refused(Refused::RelationUnread { track: track.get(), relation })
         }
         e => e,
     }
@@ -457,7 +457,7 @@ fn shared_chain(
             .tracks
             .values()
             .filter(|t| matches!(t.kind, TrackKindOwned::Events(_)) && t.repeat.state().is_some())
-            .filter_map(|t| events.records(t.number.0).last().map(|r| (t.number.0, r.clone())))
+            .filter_map(|t| events.records(t.number.get()).last().map(|r| (t.number.get(), r.clone())))
             .collect(),
         // a recovered run reopens no input: it keeps the lineage written before the crash
         inputs: Vec::new(),
@@ -489,7 +489,7 @@ fn shared_chain(
     }
     for (def, kind, (first, items)) in open {
         let track = track_def_id(&def);
-        let clock = d.clocks.get(&def.clock.0).map(eventfull_time::Clock::key);
+        let clock = d.clocks.get(&def.clock.get()).map(eventfull_time::Clock::key);
         // the window is the writer's, never recorded: a recovered run's open items are sealed by its end alone
         let live =
             shared
@@ -504,7 +504,7 @@ fn shared_chain(
         }
         shared.park_events(EventTrack {
             id: track.0,
-            number: def.number.0,
+            number: def.number.get(),
             kind,
             stored: crate::relations::StoredValues::of(&def),
             def,
@@ -556,7 +556,7 @@ fn describe_records_into(dir: &Path, out: &mut Vec<Vec<u8>>, seen: &mut BTreeSet
             let at = t.definitions_at(piece, u64::MAX).map_err(read_err)?;
             for (slot, item) in at.items.into_iter().map(|(slot, s)| (slot, s.item)) {
                 if let ww_tape::Slot::Track { number } = slot {
-                    named.insert(number);
+                    named.insert(number.get());
                 }
                 if seen.insert(item.clone()) {
                     out.push(item);
@@ -574,13 +574,15 @@ fn check_tail(run: RunId, dir: &Path) -> Result<(), StoreError> {
         return Ok(());
     }
     let files = piece_files(dir).map_err(io("listing a chain folder", dir))?;
-    let Some(path) = files.last().filter(|p| p.extension().is_some_and(|e| e == "partial")) else {
+    let Some(path) = files.last() else {
         return Ok(());
     };
     let file = FileSource::open(path).map_err(fs_err)?;
     let size = ByteSource::size(&file).map_err(fs_err)?;
     let t = TapeReader::open(&file).map_err(read_err)?;
     let (at, gaps) = match t.pieces().last() {
+        // finished: its close and tail read
+        Some(p) if p.close.is_some() => return Ok(()),
         Some(p) => (p.cut, !p.gaps.is_empty()),
         None => (Some(0), false),
     };

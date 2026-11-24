@@ -8,7 +8,7 @@ use crate::common;
 fn options() -> eventfull_store::RunOptions {
     let mut o = eventfull_store::RunOptions::deterministic();
     o.chunk_items = 200;
-    o.cut.chunks = 5;
+    o.cut.chunks = exact_units::Count::new(5);
     o
 }
 
@@ -68,7 +68,11 @@ fn concatenated_pieces_read_as_the_chain() {
 fn an_open_chain_reads_up_to_its_last_sealed_chunk() {
     let root = tempfile::tempdir().expect("scratch");
     let mut options = options();
-    options.index = ww_tape::IndexPolicy { bytes: 4096, interval: None, ..ww_tape::IndexPolicy::NONE };
+    options.index = ww_tape::IndexPolicy {
+        bytes: exact_units::Bytes::new(4096),
+        interval: None,
+        ..ww_tape::IndexPolicy::NONE
+    };
     let mut w = common::W::create(root.path(), &common::run_record(24), options).expect("create");
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     let tracks = common::workloads(1500, 24);
@@ -79,7 +83,7 @@ fn an_open_chain_reads_up_to_its_last_sealed_chunk() {
             .expect("push");
     }
     let dir = w.dir().expect("a folder").events();
-    // a crash: the writer goes away without a finish, its last piece stays `.partial`
+    // a crash: the writer goes away without a finish, its last piece stays without a close
     drop(w);
     let r = common::read_dir(&dir);
     assert_eq!(r.report().end, ChainEnd::Unclosed);
@@ -100,7 +104,7 @@ fn a_chain_of_3000_pieces_reads_with_8_files_open() {
     let mut o = eventfull_store::RunOptions::deterministic();
     o.chunk_items = 1;
     o.window = 0;
-    o.cut.chunks = 1;
+    o.cut.chunks = exact_units::Count::new(1);
     o.embed_bundles = false;
     let (done, written) = common::write(root.path(), 1000, 24, o);
     assert!(done.events.len() >= 3000, "{} pieces", done.events.len());
@@ -119,7 +123,7 @@ fn a_state_track_puts_its_item_in_force_in_each_piece() {
     let mut o = eventfull_store::RunOptions::deterministic();
     o.chunk_items = 4;
     o.window = 0;
-    o.cut.chunks = 1;
+    o.cut.chunks = exact_units::Count::new(1);
     o.embed_bundles = false;
     let mut w = common::start(root.path(), 12, o);
     w.add_events_track(&common::track(1, 1, "rx", "a", eventfull_core::EventsDef::INSTANTS))
@@ -188,7 +192,7 @@ fn a_state_push_of_the_payload_in_force_after_a_cut_adds_no_item() {
     let mut o = eventfull_store::RunOptions::deterministic();
     o.chunk_items = 1;
     o.window = 0;
-    o.cut.chunks = 1;
+    o.cut.chunks = exact_units::Count::new(1);
     let mut w = common::start(root.path(), 14, o);
     w.add_events_track(&common::track(1, 1, "rx", "a", eventfull_core::EventsDef::INSTANTS))
         .expect("track");
@@ -247,7 +251,7 @@ fn a_piece_full_of_puts_is_cut_by_the_run_before_it_writes() {
     o.window = 0;
     o.embed_bundles = false;
     // a small piece: states, definitions and the run's typed items fill it within a few rounds
-    o.index.state_entries_max = 48;
+    o.index.state_entries_max = exact_units::Count::new(48);
     let mut w = common::start(root.path(), 16, o);
     let rx = common::track(1, 1, "rx", "a", eventfull_core::EventsDef::INSTANTS);
     let state = ww_tape::TrackDefOwned {
@@ -264,9 +268,10 @@ fn a_piece_full_of_puts_is_cut_by_the_run_before_it_writes() {
         // with no chunk to check the room before them
         for j in 0..1 {
             let n = 100 + k + j;
-            let shape = ww_tape::SampleShape::scalar(ww_tape::Element::F32);
+            let shape = ww_tape::SampleShape::scalar(ww_tape::ElementDesc::of(ww_tape::Element::F32));
             let f = crate::series::series_track(n, 1, &format!("f{n}"), shape, slow, exact_units::Magnitude::ONE);
-            w.add_series_track(&f, t, eventfull_store::default_codec(ww_tape::Element::F32)).expect("series");
+            w.add_series_track(&f, t, eventfull_store::default_codec(ww_tape::ElementDesc::of(ww_tape::Element::F32)))
+                .expect("series");
         }
         w.push(1, t, t, 0, &[k as u8]).expect("push");
     }
@@ -330,7 +335,7 @@ fn a_state_read_across_a_lost_block_of_puts_is_not_whole() {
     };
     let of = |ticks| {
         puts.iter()
-            .find(|(_, s)| s.slot == ww_tape::Slot::State { track: 2 } && s.ticks == ticks)
+            .find(|(_, s)| s.slot == ww_tape::Slot::State { track: ww_tape::TrackNum::new(2) } && s.ticks == ticks)
             .map(|(e, _)| *e)
             .expect("the record's entry")
     };

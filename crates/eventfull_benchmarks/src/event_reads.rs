@@ -29,15 +29,17 @@ const QUERIES: usize = 1 << 20;
 
 fn def(number: u32, label: &str, kind: EventsDef) -> TrackDefOwned {
     TrackDefOwned {
-        number: UNib32(number),
+        number: ww_tape::TrackNum::new(number),
         key: ww_tape::track_key(0xbe7c, &[ww_tape::Segment::Name(label)]),
-        clock: UNib32(1),
+        clock: ww_tape::ClockNum::new(1),
         dimensions: vec![],
-        api: FullVersionOwned::new("bench".into(), VersionOwned::new(1, 0, 0)),
-        bundle: vec![],
-        path: vec![UNib32(number)],
-        keys: vec![],
-        item: None,
+        items: ww_tape::ItemsOwned::WireWeaver {
+            api: FullVersionOwned::new("bench".into(), VersionOwned::new(1, 0, 0)),
+            bundle: vec![],
+            path: vec![UNib32(number)],
+            keys: vec![],
+            item: None,
+        },
         label: label.into(),
         repeat: ww_tape::TrackRepeat::Stream,
         kind: TrackKindOwned::Events(kind),

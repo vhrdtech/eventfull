@@ -39,7 +39,7 @@ fn a_closed_run_reopened_takes_items_at_its_next_ordinals() {
     let id = done.id;
     let mut w = RunWriter::reopen(root.path(), id, RunOptions::deterministic()).expect("reopen");
     for t in &mut written {
-        let number = t.def.number.0;
+        let number = t.def.number.get();
         let mut h = w.events(number).expect("the track's handle again");
         let last = t.items.iter().map(|i| i.start).max().expect("items");
         let added = more(t.items.len() as u64, t.items.len() as u64 + 50, last);
@@ -109,7 +109,8 @@ fn a_reopened_series_takes_samples_once_told_when() {
             let mut w = common::start(root.path(), 44, RunOptions::deterministic());
             w.chain = chain;
             let def = voltage();
-            w.add_series_track(&def, Tick(1_000), default_codec(Element::I32)).expect("track");
+            w.add_series_track(&def, Tick(1_000), default_codec(ww_tape::ElementDesc::of(Element::I32)))
+                .expect("track");
             let first = wave_i32(500, 1);
             w.push_samples(10, &first).expect("samples");
             let done = w.close(CloseAs::Closed).expect("close");
@@ -134,7 +135,7 @@ fn a_reopened_series_takes_samples_once_told_when() {
             let r = series_chain(&dir, chain);
             let (timeline, errors) = r.series_timeline(id(&def)).expect("timeline");
             assert!(errors.is_empty(), "{chain:?} {go_on}: {errors:?}");
-            let stretches: Vec<_> = timeline.stretches().iter().map(|s| (s.first_item, s.end_item, s.grid)).collect();
+            let stretches: Vec<_> = timeline.stretches().iter().map(|s| (s.first_item.get(), s.end_item.get(), s.grid)).collect();
             let grid = SeriesGrid::start(0, 1_000, Magnitude::pow10(-3));
             let want = match go_on {
                 "continue" => vec![(0, 800, grid)],
@@ -161,9 +162,11 @@ fn tracks_with_no_data_are_reopened() {
         .expect("track");
     w.push(2, Tick(5), Tick(5), 0, b"x").expect("push");
     w.chain = SeriesChain::Shared;
-    w.add_series_track(&voltage(), Tick(1_000), default_codec(Element::I32)).expect("track");
+    w.add_series_track(&voltage(), Tick(1_000), default_codec(ww_tape::ElementDesc::of(Element::I32)))
+        .expect("track");
     w.chain = SeriesChain::Own;
-    w.add_series_track(&iq(), Tick(0), default_codec(Element::ComplexI16)).expect("track");
+    w.add_series_track(&iq(), Tick(0), default_codec(ww_tape::ElementDesc::of(Element::ComplexI16)))
+        .expect("track");
     let done = w.close(CloseAs::Closed).expect("close");
     let dir = done.dir.clone().expect("a folder");
     let tracks = |dir: &eventfull_store::RunDir| {
@@ -210,7 +213,8 @@ fn a_reopened_series_with_no_sample_is_told_its_first_tick() {
         let root = tempfile::tempdir().expect("scratch");
         let mut w = common::start(root.path(), 47, RunOptions::deterministic());
         w.chain = chain;
-        w.add_series_track(&voltage(), Tick(1_000), default_codec(Element::I32)).expect("track");
+        w.add_series_track(&voltage(), Tick(1_000), default_codec(ww_tape::ElementDesc::of(Element::I32)))
+            .expect("track");
         let done = w.close(CloseAs::Closed).expect("close");
         let dir = done.dir.clone().expect("a folder");
         let mut w = RunWriter::reopen(root.path(), done.id, RunOptions::deterministic()).expect("reopen");
@@ -284,7 +288,8 @@ fn a_reopen_that_writes_nothing_adds_no_piece() {
     let mut w = common::start(root.path(), 46, RunOptions::deterministic());
     let mut written = common::push_events(&mut w, 100, 46);
     w.chain = SeriesChain::Own;
-    w.add_series_track(&voltage(), Tick(1_000), default_codec(Element::I32)).expect("track");
+    w.add_series_track(&voltage(), Tick(1_000), default_codec(ww_tape::ElementDesc::of(Element::I32)))
+        .expect("track");
     w.push_samples(10, &wave_i32(500, 1)).expect("samples");
     let done = w.close(CloseAs::Closed).expect("close");
     let dir = done.dir.clone().expect("a folder");
@@ -304,7 +309,7 @@ fn a_reopen_that_writes_nothing_adds_no_piece() {
 
     let mut w = RunWriter::reopen(root.path(), done.id, RunOptions::deterministic()).expect("reopen");
     let t = &mut written[0];
-    let mut h = w.events(t.def.number.0).expect("events");
+    let mut h = w.events(t.def.number.get()).expect("events");
     let last = t.items.iter().map(|i| i.start).max().expect("items");
     let added = more(t.items.len() as u64, t.items.len() as u64 + 10, last);
     for i in &added {
@@ -389,7 +394,7 @@ fn a_refresh_after_a_reopen_reads_the_new_session() {
     common::assert_items(&r, &written);
     let mut w = RunWriter::reopen(root.path(), done.id, RunOptions::deterministic()).expect("reopen");
     for t in &mut written {
-        let mut h = w.events(t.def.number.0).expect("the track's handle again");
+        let mut h = w.events(t.def.number.get()).expect("the track's handle again");
         let last = t.items.iter().map(|i| i.start).max().expect("items");
         let added = more(t.items.len() as u64, t.items.len() as u64 + 30, last);
         for i in &added {

@@ -50,7 +50,7 @@ fn ids(mut runs: Vec<RunId>) -> Vec<RunId> {
 /// The source's track as a run record declares it.
 fn rx() -> TrackIdentityOwned {
     let key = ww_tape::track_key(0xabc, &[ww_tape::Segment::Name("rx")]);
-    TrackIdentityOwned::new(key, [("input".into(), "a".into())]).expect("unique names")
+    TrackIdentityOwned::new(key.get(), [("input".into(), "a".into())]).expect("unique names")
 }
 
 /// A run of `store` (record `seed`, declaring `declared` tracks of `source`) that reads `src` whole through

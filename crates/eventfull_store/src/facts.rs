@@ -11,7 +11,7 @@
 use eventfull_core::{FactKindOwned, FactOwned};
 use eventfull_time::{Clock, ClockOrigin};
 use shrink_wrap::prelude::*;
-use ww_tape::{BlockKind, BlockWriter, ClockTime, DescribeOwned};
+use ww_tape::{BlockKind, BlockWriter, ClockNum, ClockTime, DescribeOwned, TrackNum};
 
 use crate::describe::{clock_to_tape, store_key, store_track};
 use crate::error::{Refused, StoreError, push_error};
@@ -28,7 +28,7 @@ const FACT_BLOCK_BYTES: usize = 4 << 10;
 /// The definitions of [FACT_CLOCK] and [FACT_TRACK], which every chain holds.
 pub(crate) fn definitions() -> Result<[DescribeOwned; 2], StoreError> {
     let clock = Clock::with_tick_resolution(
-        eventfull_time::ClockKey(store_key("facts")),
+        eventfull_time::ClockKey(store_key("facts").get()),
         ClockOrigin::Free,
         eventfull_time::Rate::new(ww_tape::Magnitude::pow10(9)),
         "facts".to_owned(),
@@ -46,10 +46,10 @@ pub(crate) fn write(out: &mut crate::sink::Out<'_>, facts: &[FactOwned]) -> Resu
         return Ok(());
     }
     let mut buf = vec![0u8; FACT_BLOCK_BYTES];
-    let mut b = BlockWriter::new(&mut buf, BlockKind::Records, out.next_id(), &[FACT_CLOCK])?;
+    let mut b = BlockWriter::new(&mut buf, BlockKind::Records, out.next_id(), &[ClockNum::new(FACT_CLOCK)])?;
     for f in facts {
         let item = f.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-        match b.push(FACT_TRACK, ClockTime::new(FACT_CLOCK, f.wall.0), &[&item]) {
+        match b.push(TrackNum::new(FACT_TRACK), ClockTime::new(ClockNum::new(FACT_CLOCK), f.wall.0), &[&item]) {
             Ok(()) => {}
             // a session ends with at most a reason and two facts
             Err(ww_tape::PushError::Full) => return Err(StoreError::Refused(Refused::TooMany)),

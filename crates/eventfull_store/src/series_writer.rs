@@ -63,7 +63,7 @@ fn series_chunk_frames(codec: Codec, shape: SampleShape, wanted: u64) -> Option<
 fn declared_bytes_per_s(clock: &Clock, shape: SampleShape, period: Ratio64) -> Option<u128> {
     let (rate_num, rate_den) = clock.rate().to_ratio64()?.parts();
     let (period_num, period_den) = period.parts();
-    let frame_bits = u128::from(shape.element.scalar_bits()) * u128::from(shape.lanes()?);
+    let frame_bits = u128::from(shape.element.container_bits()) * u128::from(shape.lanes()?);
     // frame bytes x ticks per second / ticks per sample
     let num = frame_bits.checked_mul(u128::from(rate_num))?.checked_mul(u128::from(period_den))?;
     let den = 8u128.checked_mul(u128::from(rate_den))?.checked_mul(u128::from(period_num))?;
@@ -73,9 +73,9 @@ fn declared_bytes_per_s(clock: &Clock, shape: SampleShape, period: Ratio64) -> O
 /// A series chunk head with no grid: what [series_chunk_frames] measures a chunk's other bytes with.
 const HEAD_NO_GRID: ChunkHead = ChunkHead {
     kind: BlockKind::Series,
-    track_id: 0,
-    track_number: 0,
-    first_item: 0,
+    track_id: ww_tape::TrackId::new(0),
+    track_number: ww_tape::TrackNum::MIN,
+    first_item: ww_tape::ItemNum::ZERO,
     count: 1,
     first_tick: 0,
     last_tick: 0,
@@ -83,6 +83,7 @@ const HEAD_NO_GRID: ChunkHead = ChunkHead {
     time_mode: 0,
     end_mode: EndMode::Absent,
     grid: None,
+    tile: ww_tape::TileCoords::NONE,
 };
 
 fn series_err(e: SeriesError) -> StoreError {
@@ -122,12 +123,14 @@ impl SeriesTrack {
     /// Where the series' summaries start again at sample `index`, on the current grid.
     fn start_at(&self, index: u64) -> SeriesStart {
         SeriesStart {
-            track_id: self.id,
-            track_number: self.number,
+            track_id: ww_tape::TrackId::new(self.id),
+            track_number: ww_tape::TrackNum::new(self.number),
             shape: self.shape,
-            first_item: index,
+            first_item: ww_tape::ItemNum::new(index),
             grid: self.grid,
             period: self.period,
+            tile: ww_tape::TileCoords::NONE,
+            tile_cells: 1,
         }
     }
 
@@ -193,7 +196,10 @@ impl SeriesTrack {
             return Ok(());
         }
         let count = u32::try_from(frames).map_err(|_e| StoreError::Refused(Refused::TooMany))?;
-        let (first_tick, last_tick) = self.grid.chunk_ticks(self.period, self.next_index, count).map_err(series_err)?;
+        let (first_tick, last_tick) = self
+            .grid
+            .chunk_ticks(self.period, ww_tape::ItemNum::new(self.next_index), count)
+            .map_err(series_err)?;
         let at = SealAt {
             track_id: self.id,
             track_number: self.number,
@@ -218,7 +224,7 @@ impl SeriesTrack {
             chunk.write(&mut out, self.open.as_ref())?;
             let s = core.series.get_mut(&self.number).expect("a shared series keeps its summaries in the core");
             s.summaries.push(&mut out, self.open.as_ref())?;
-            s.next.first_item = self.next_index + frames;
+            s.next.first_item = ww_tape::ItemNum::new(self.next_index + frames);
         }
         self.open.clear();
         self.next_index += frames;
@@ -243,7 +249,7 @@ impl SeriesTrack {
         }
         if self.next_index == 0 {
             // no sample yet: nothing names the first grid, the new one takes its place
-            g.chunk_ticks(self.period, 0, 1).map_err(series_err)?;
+            g.chunk_ticks(self.period, ww_tape::ItemNum::ZERO, 1).map_err(series_err)?;
             self.grid = g;
             let start = self.start_at(0);
             if let Some(own) = self.own.as_mut() {
@@ -261,11 +267,13 @@ impl SeriesTrack {
             return Err(StoreError::Refused(Refused::BadItem { track: self.number, why: ItemRule::EmptySegment }));
         }
         let first_item = self.next_index;
-        g.chunk_ticks(self.period, first_item, 1).map_err(series_err)?;
+        g.chunk_ticks(self.period, ww_tape::ItemNum::new(first_item), 1).map_err(series_err)?;
         if !g.same_grid(&current) {
-            let last = current.tick(self.period, first_item - 1).ok_or(series_err(SeriesError::NoSamples { first_item }))?;
+            let last = current
+                .tick(self.period, ww_tape::ItemNum::new(first_item - 1))
+                .ok_or(series_err(SeriesError::NoSamples { first_item: ww_tape::ItemNum::new(first_item) }))?;
             if !ww_tape::series::is_gap(self.period, last, g.grid_tick) {
-                return Err(series_err(SeriesError::GridTooClose { first_item }));
+                return Err(series_err(SeriesError::GridTooClose { first_item: ww_tape::ItemNum::new(first_item) }));
             }
         }
         self.grid = g;
@@ -300,24 +308,24 @@ impl SeriesTrack {
         own: Option<Chain>,
     ) -> Result<Box<Self>, StoreError> {
         let TrackKindOwned::Series(series) = &def.kind else {
-            return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
+            return Err(StoreError::Refused(Refused::WrongKind { number: def.number.get() }));
         };
-        let shape = series.shape;
+        let shape = crate::series::series_shape(def).ok_or(series_err(ww_tape::SeriesError::Def("a series' items are numbers")))?;
         let codec = if own.is_some() { Codec::RAW } else { default_codec(shape.element) };
         let (open, mut summaries) =
             series_buf(shape, series.summaries).ok_or(series_err(ww_tape::SeriesError::Def("an element this writer doesn't know")))?;
-        let frame_bits = u64::from(shape.element.scalar_bits()) * shape.lanes().map_or(1, u64::from);
+        let frame_bits = u64::from(shape.element.container_bits()) * shape.lanes().map_or(1, u64::from);
         let wanted = ((shared.options.chunk_bytes as u64).saturating_mul(8) / frame_bits.max(1)).clamp(1, u64::from(u32::MAX));
         let chunk_frames =
             series_chunk_frames(codec, shape, wanted).ok_or(series_err(ww_tape::SeriesError::Def("a sample too large for a block")))?;
         let (next_index, grid, grid_from) = match last {
-            Some(l) => (l.end_item, l.grid, l.first_item),
+            Some(l) => (l.end_item.get(), l.grid, l.first_item.get()),
             // no sample: the first gap names the first grid
             None => (0, SeriesGrid::start(0, 0, series.scale), 0),
         };
         let mut t = Self {
             id: crate::describe::track_def_id(def).0,
-            number: def.number.0,
+            number: def.number.get(),
             codec,
             shape,
             period: series.period,
@@ -386,23 +394,20 @@ impl SeriesWriter {
         chain: SeriesChain,
     ) -> Result<Self, StoreError> {
         let TrackKindOwned::Series(series) = &def.kind else {
-            return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
+            return Err(StoreError::Refused(Refused::WrongKind { number: def.number.get() }));
         };
         if def.repeat.state().is_some() {
             return Err(series_err(SeriesError::Def("a series track is a stream track")));
         }
-        if def.item.is_some() {
-            return Err(series_err(ww_tape::SeriesError::Def(
-                "a series names its sample type in its definition, not as the item",
-            )));
-        }
+        let Some(shape) = crate::series::series_shape(def) else {
+            return Err(series_err(ww_tape::SeriesError::Def("a series' items are numbers")));
+        };
         if series.media.is_some() {
             return Err(series_err(ww_tape::SeriesError::Def("samples in a media file are not written to a run")));
         }
-        let shape = series.shape;
         // checks the element, channels and summaries as a decoded definition is checked
         let bytes = series.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-        ww_tape::SeriesDef::from_ww_bytes(&bytes).map_err(|_e| series_err(ww_tape::SeriesError::Def("an invalid series definition")))?;
+        ww_tape::GridDef::from_ww_bytes(&bytes).map_err(|_e| series_err(ww_tape::SeriesError::Def("an invalid series definition")))?;
         let own = Self::reserve_own(shared, def, shape, series.period, chain)?;
         let made = Self::make(shared, def, series, first_tick, codec, own);
         if made.is_err() && own {
@@ -416,27 +421,27 @@ impl SeriesWriter {
     fn make(
         shared: &Shared,
         def: &TrackDefOwned,
-        series: &ww_tape::SeriesDefOwned,
+        series: &ww_tape::GridDefOwned,
         first_tick: Tick,
         codec: Option<Codec>,
         own: bool,
     ) -> Result<(SeriesTrack, Box<dyn AnySummaries>), StoreError> {
-        let shape = series.shape;
+        let shape = crate::series::series_shape(def).ok_or(series_err(ww_tape::SeriesError::Def("a series' items are numbers")))?;
         // samples in their device format in a chain of their own, read in place; compact in the shared chain
         let codec = codec.unwrap_or(if own { Codec::RAW } else { default_codec(shape.element) });
         ww_tape::samples::max_encoded_len(codec, shape, 1).map_err(|e| StoreError::Codec(CodecError::Samples(e)))?;
         let (open, mut summaries) =
             series_buf(shape, series.summaries).ok_or(series_err(ww_tape::SeriesError::Def("an element this writer doesn't know")))?;
         let grid = SeriesGrid::start(0, first_tick.0, series.scale);
-        grid.chunk_ticks(series.period, 0, 1).map_err(series_err)?;
-        let frame_bits = u64::from(shape.element.scalar_bits()) * shape.lanes().map_or(1, u64::from);
+        grid.chunk_ticks(series.period, ww_tape::ItemNum::ZERO, 1).map_err(series_err)?;
+        let frame_bits = u64::from(shape.element.container_bits()) * shape.lanes().map_or(1, u64::from);
         let wanted = ((shared.options.chunk_bytes as u64).saturating_mul(8) / frame_bits.max(1)).clamp(1, u64::from(u32::MAX));
         let chunk_frames =
             series_chunk_frames(codec, shape, wanted).ok_or(series_err(ww_tape::SeriesError::Def("a sample too large for a block")))?;
         let id = shared.check_track(def)?;
         let t = SeriesTrack {
             id,
-            number: def.number.0,
+            number: def.number.get(),
             codec,
             shape,
             period: series.period,
@@ -524,8 +529,8 @@ impl SeriesWriter {
             SeriesChain::Own => true,
             SeriesChain::Shared => false,
             SeriesChain::Auto => {
-                let clock = (def.clock.0 as usize).checked_sub(1).and_then(|i| core.clocks.get(i));
-                let clock = clock.ok_or(StoreError::Refused(Refused::UnknownClockNumber { number: def.clock.0 }))?;
+                let clock = (def.clock.get() as usize).checked_sub(1).and_then(|i| core.clocks.get(i));
+                let clock = clock.ok_or(StoreError::Refused(Refused::UnknownClockNumber { number: def.clock.get() }))?;
                 room && declared_bytes_per_s(clock, shape, period).is_some_and(|b| b >= u128::from(shared.options.own_chain_bytes_per_s))
             }
         };

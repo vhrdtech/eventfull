@@ -40,14 +40,14 @@ pub struct CursorValue {
 /// The sample of stretch `s` at or before tick `t`, and whether it lies on `t`; None before its first sample or
 /// past its last.
 fn sample_at(s: &SeriesStretch, period: exact_units::Ratio64, t: i64) -> Option<(u64, bool)> {
-    let first = read::tick(s, period, s.first_item)?;
+    let first = read::tick(s, period, s.first_item.get())?;
     let last = read::tick(s, period, read::last(s))?;
     if t < first || t > last {
         return None;
     }
     // a sample's tick is its grid's, rounded: the one found is checked against its neighbours' own ticks
     let mut i = read::index_at(s, period, t);
-    while i > s.first_item && read::tick(s, period, i)? > t {
+    while i > s.first_item.get() && read::tick(s, period, i)? > t {
         i -= 1;
     }
     while i < read::last(s) && read::tick(s, period, i + 1)? <= t {
@@ -61,7 +61,7 @@ pub(super) fn locate(track: &SeriesTrack, t: i64) -> (CursorSample, Option<&Seri
     let period = track.timeline.period();
     for s in track.timeline.stretches() {
         match sample_at(s, period, t) {
-            Some((i, false)) if i + 1 < s.end_item => return (CursorSample::Between(i, i + 1), Some(s)),
+            Some((i, false)) if i + 1 < s.end_item.get() => return (CursorSample::Between(i, i + 1), Some(s)),
             Some((i, _)) => return (CursorSample::Exact(i), Some(s)),
             None => {}
         }

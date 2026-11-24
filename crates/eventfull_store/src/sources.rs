@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ww_tape::ByteSource;
-use ww_tape::sink::{MemError, MemTape, MemTapes};
+use ww_tape::sink::{MemError, MemPiece, MemPieces};
 use ww_tape_fs::{FileSource, FsError};
 
 use eventfull_core::RunId;
@@ -71,8 +71,7 @@ pub trait PieceSources {
     }
 
     /// Look for sources again, for a reader that follows a chain still being written
-    /// ([ChainReader::refresh](crate::ChainReader::refresh)): a source moved (a piece renamed once finished) keeps its
-    /// number, a new one is appended, the first ones may be dropped. Sources that never change find nothing.
+    /// ([ChainReader::refresh](crate::ChainReader::refresh)): a new one is appended, the first ones may be dropped. Sources that never change find nothing.
     fn rescan(&mut self) -> Result<Rescanned, StoreError> {
         Ok(Rescanned::default())
     }
@@ -92,14 +91,10 @@ pub struct ChainPlace {
 /// What a [PieceSources::rescan] found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Rescanned {
-    /// Sources whose place changed, the same bytes and more: a partial piece file renamed to its final name.
-    pub moved: Vec<usize>,
     /// Sources appended, from the old count on.
     pub added: usize,
     /// Sources dropped from the front, from the old [first](PieceSources::first) on: the others keep their numbers.
     pub dropped: usize,
-    /// A source is no longer there: the chain was cut or deleted, a reader reads it again whole.
-    pub gone: bool,
 }
 
 /// Pieces already in memory, one byte string per source.
@@ -139,18 +134,18 @@ impl PieceSources for PieceBytes {
 /// [rescan](PieceSources::rescan) finds them dropped: their bytes are freed then, with the last reader holding them.
 #[derive(Debug, Clone)]
 pub struct MemoryChain {
-    tapes: MemTapes,
+    tapes: MemPieces,
     /// The run and chain the pieces are of
     place: ChainPlace,
     /// The seq of the first piece held: the pieces before it were dropped
     first: u64,
     /// The pieces found from `first` on, in order
-    held: Vec<MemTape>,
+    held: Vec<MemPiece>,
 }
 
 impl MemoryChain {
     /// The pieces of `tapes` there now, of chain `place`.
-    pub(crate) fn new(tapes: MemTapes, place: ChainPlace) -> Self {
+    pub(crate) fn new(tapes: MemPieces, place: ChainPlace) -> Self {
         let first = tapes.keys().ok().and_then(|k| k.first().copied()).unwrap_or(0);
         let mut chain = Self { tapes, place, first, held: Vec::new() };
         chain.find_on();
@@ -180,7 +175,7 @@ impl MemoryChain {
 
 impl PieceSources for MemoryChain {
     type Error = MemError;
-    type Source = MemTape;
+    type Source = MemPiece;
 
     fn count(&self) -> usize {
         usize::try_from(self.end()).expect("a run in memory holds fewer pieces than an address")
@@ -190,7 +185,7 @@ impl PieceSources for MemoryChain {
         usize::try_from(self.first).expect("a run in memory holds fewer pieces than an address")
     }
 
-    fn open(&self, i: usize) -> Result<Arc<MemTape>, StoreError> {
+    fn open(&self, i: usize) -> Result<Arc<MemPiece>, StoreError> {
         let seq = i as u64;
         match seq.checked_sub(self.first) {
             Some(k) => {
@@ -330,8 +325,8 @@ impl OpenFiles {
     /// `path` (replaced from outside), told by the open handle's metadata, is closed first, so reads from now on open
     /// the one there. Where the system gives no file identity ([PieceId::is_file]) a kept file is always closed: it
     /// is opened again rather than trusted. None when the file can't be looked at.
-    pub(crate) fn look(&self, path: &Path) -> Option<PieceId> {
-        let now = PieceId::of(path)?;
+    pub(crate) fn look(&self, path: &Path, newest: bool) -> Option<PieceId> {
+        let now = PieceId::of(path, newest)?;
         let kept = self.lock().iter().find(|(p, _)| p == path).map(|(_, f)| Arc::clone(f));
         if let Some(kept) = kept
             && !kept.source.metadata().is_ok_and(|m| now.is_file(&m))
@@ -412,38 +407,18 @@ impl PieceSources for PieceFiles {
         named.unwrap_or(i as u64)
     }
 
-    /// For files made with [PieceFiles::in_dir]: a partial piece renamed to its final name is moved, and the pieces
-    /// numbered after the newest are added while there, under either name. Only those names are looked at, so the cost
-    /// doesn't grow with the pieces the folder holds; a piece deleted or added out of order is found by an open.
+    /// For files made with [PieceFiles::in_dir]: the pieces numbered after the newest are added while there. Only
+    /// those names are looked at, so the cost doesn't grow with the pieces the folder holds; a piece deleted or added out
+    /// of order is found by an open.
     fn rescan(&mut self) -> Result<Rescanned, StoreError> {
         let mut found = Rescanned::default();
         let Some(dir) = &self.dir else { return Ok(found) };
-        let there = |p: &Path| p.try_exists().is_ok_and(|e| e);
-        let mut next = 0;
-        for (i, path) in self.paths.iter_mut().enumerate() {
-            if let Some(seq) = piece_seq(path) {
-                next = next.max(seq + 1);
-            }
-            // a piece is written as `NAME.partial` and renamed to `NAME` once finished
-            if path.extension().is_none_or(|e| e != "partial") || there(path) {
-                continue;
-            }
-            let done = path.with_extension("");
-            if there(&done) {
-                *path = done;
-                found.moved.push(i);
-            } else {
-                found.gone = true;
-            }
-        }
+        let mut next = self.paths.iter().filter_map(|p| piece_seq(p)).max().map_or(0, |seq| seq + 1);
         loop {
-            let done = dir.join(ww_tape_fs::piece_name(next));
-            let partial = ww_tape_fs::partial_name(&done);
-            let path = match (there(&done), there(&partial)) {
-                (true, _) => done,
-                (false, true) => partial,
-                (false, false) => break,
-            };
+            let path = dir.join(ww_tape_fs::piece_name(next));
+            if !path.try_exists().is_ok_and(|e| e) {
+                break;
+            }
             self.paths.push(path);
             found.added += 1;
             next += 1;
@@ -482,7 +457,7 @@ mod tests {
         let open = OpenFiles::new(NonZeroUsize::new(4).expect("4"));
         let held = open.get(&path).expect("open");
         assert_eq!(read_all(&held), b"old bytes");
-        assert!(open.look(&path).is_some());
+        assert!(open.look(&path, true).is_some());
         // elsewhere a look can't tell the file and always closes it
         #[cfg(unix)]
         assert!(Arc::ptr_eq(&held, &open.get(&path).expect("open")), "an unchanged file stays open");
@@ -491,7 +466,7 @@ mod tests {
         std::fs::write(&aside, b"new bytes, longer").expect("write");
         std::fs::rename(&aside, &path).expect("rename");
         assert!(Arc::ptr_eq(&held, &open.get(&path).expect("open")), "kept until a look");
-        assert!(open.look(&path).is_some());
+        assert!(open.look(&path, true).is_some());
         let again = open.get(&path).expect("open");
         assert!(!Arc::ptr_eq(&held, &again), "the replaced file is closed");
         assert_eq!(read_all(&again), b"new bytes, longer");

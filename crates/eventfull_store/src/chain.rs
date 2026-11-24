@@ -13,10 +13,10 @@ use std::sync::Arc;
 use eventfull_core::RunId;
 use shrink_wrap::prelude::*;
 use ww_tape::piece::ChainEnd;
-use ww_tape::sink::{MemError, MemTapes};
+use ww_tape::sink::{MemError, MemPieces};
 use ww_tape::{
     ByteSource, ChainOptions, ClockRef, CloseReason, Closed, Definitions, Describe, DescribeError, HEAD_ENTRIES, Layout, PieceChain,
-    WriterOptions,
+    TrackNum, WriterOptions,
 };
 
 use crate::describe::{DescribeState, Scope};
@@ -105,7 +105,7 @@ pub struct MemoryHeld {
 
 /// The pieces of a chain in memory, its oldest dropped at a cut while they hold more than the bound.
 pub(crate) struct Ring {
-    tapes: MemTapes,
+    tapes: MemPieces,
     bytes_max: u64,
     dropped_pieces: u64,
     dropped_bytes: u64,
@@ -199,6 +199,8 @@ pub(crate) fn chain_options(scope: Scope, options: &RunOptions, producer: &str) 
             },
             producer: producer.to_owned(),
             clock: options.live_log.as_ref().map_or_else(ClockRef::default, |l| l.clock.to_tape()),
+            // every CRC and hash at once: range hashes, checkpoints and chunk verdicts read them from the index
+            integrity: ww_tape::Integrity::Full,
             ..WriterOptions::default()
         },
         cut: options.cut,
@@ -217,7 +219,7 @@ impl Chain {
             seen: 0,
             items_in: None,
             items: Vec::new(),
-            state_entries_max: options.index.state_entries_max,
+            state_entries_max: usize::try_from(options.index.state_entries_max.get()).unwrap_or(usize::MAX),
             ring: None,
             named: BTreeSet::new(),
             cut_pending: false,
@@ -243,7 +245,7 @@ impl Chain {
     /// Start chain `number` of run `id` in memory, its pieces cut as [MemoryBound] says and its oldest
     /// dropped past it, and with them their chunks from the lists of `live`; the pieces are kept in `tapes`.
     pub(crate) fn create_in_memory(
-        (tapes, bound, live): (MemTapes, MemoryBound, Arc<LiveRun>),
+        (tapes, bound, live): (MemPieces, MemoryBound, Arc<LiveRun>),
         (scope, producer): (Scope, &str),
         id: RunId,
         number: u64,
@@ -256,7 +258,7 @@ impl Chain {
         let cut = chain_options.cut.bytes;
         let most = (bound.bytes_max / 8).min(MEMORY_PIECE_BYTES_MAX);
         // a cut of 0 is no cut by bytes
-        chain_options.cut.bytes = if cut == 0 { most } else { cut.min(most) };
+        chain_options.cut.bytes = exact_units::Bytes::new(if cut.get() == 0 { most } else { cut.get().min(most) });
         let pieces = PieceChain::create_on(RunTapes::Memory(tapes.clone()), id.to_tape(), number, &[], chain_options)?;
         let mut chain = Self::with(scope, Some(pieces), options);
         chain.ring = Some(Ring {
@@ -276,7 +278,7 @@ impl Chain {
     }
 
     /// The pieces of a chain in memory; None for files.
-    pub(crate) fn memory_tapes(&self) -> Option<&MemTapes> {
+    pub(crate) fn memory_tapes(&self) -> Option<&MemPieces> {
         self.ring.as_ref().map(|r| &r.tapes)
     }
 
@@ -369,7 +371,7 @@ impl Chain {
         } else {
             describe_len.saturating_add(1)
         };
-        let needs = track.map_or(0, |t| self.defs.needs(t).len());
+        let needs = track.and_then(TrackNum::try_new).map_or(0, |t| self.defs.needs(t).len());
         let puts = items.saturating_add(needs).saturating_add(PUTS_MARGIN);
         let entries_max = self.state_entries_max;
         let Some(pieces) = self.pieces.as_mut() else { return false };
@@ -437,12 +439,12 @@ impl Chain {
             .iter()
             .map(|b| Describe::from_ww_bytes(b).map_err(StoreError::Encode))
             .collect::<Result<Vec<_>, _>>()?;
-        if self.defs.define_all(&decoded).is_ok() {
+        if crate::describe::hold(&mut self.defs, &decoded).is_ok() {
             return Ok(());
         }
         let mut waiting = Vec::new();
         for (d, bytes) in decoded.iter().zip(&batch) {
-            match self.defs.define(d) {
+            match crate::describe::hold(&mut self.defs, core::slice::from_ref(d)) {
                 Ok(()) => {}
                 Err(DescribeError::EpochUnmapped { .. } | DescribeError::UnknownClock { .. }) => waiting.push(bytes.clone()),
                 Err(e) => return Err(StoreError::Describe(e)),
@@ -453,7 +455,7 @@ impl Chain {
             .iter()
             .map(|b| Describe::from_ww_bytes(b).map_err(StoreError::Encode))
             .collect::<Result<Vec<_>, _>>()?;
-        if !rest.is_empty() && self.defs.define_all(&rest).is_ok() {
+        if !rest.is_empty() && crate::describe::hold(&mut self.defs, &rest).is_ok() {
             return Ok(());
         }
         self.waiting = waiting;
@@ -481,7 +483,11 @@ impl Chain {
     /// The tracks the chain holds that no block of it names, but the store's own (live log, facts).
     fn unnamed(&self) -> Vec<u32> {
         let own = [crate::livelog::LIVE_LOG_TRACK, crate::facts::FACT_TRACK];
-        self.defs.tracks().filter(|t| !self.named.contains(t) && !own.contains(t)).collect()
+        self.defs
+            .tracks()
+            .map(TrackNum::get)
+            .filter(|t| !self.named.contains(t) && !own.contains(t))
+            .collect()
     }
 
     /// Whether the piece lacks room for what a close puts: [Self::declare]'s items and the facts.
@@ -504,7 +510,13 @@ impl Chain {
             return Ok(());
         }
         for track in self.unnamed() {
-            let definitions = self.defs.needs(track).iter().filter_map(|slot| self.defs.get(slot)).map(<[u8]>::to_vec).collect();
+            let definitions = self
+                .defs
+                .needs(TrackNum::new(track))
+                .iter()
+                .filter_map(|slot| self.defs.get(slot))
+                .map(<[u8]>::to_vec)
+                .collect();
             let bytes = crate::describe::declared_record(&eventfull_core::DeclaredOwned { definitions })?;
             let Describe::Item(item) = Describe::from_ww_bytes(&bytes).map_err(StoreError::Encode)? else {
                 return Err(StoreError::Describe(DescribeError::Unknown));
@@ -518,7 +530,7 @@ impl Chain {
     /// Close the last piece for `reason`; every piece of the chain.
     pub(crate) fn close(mut self, reason: CloseReason) -> Result<Vec<ClosedPiece>, StoreError> {
         let pieces = self.pieces.take().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
-        let files = pieces.tapes().clone();
+        let files = pieces.store().clone();
         let done = pieces.close_as(reason)?;
         Ok(done.into_iter().map(|c| ClosedPiece { path: files.path_of(c.tape), piece: c.piece }).collect())
     }
