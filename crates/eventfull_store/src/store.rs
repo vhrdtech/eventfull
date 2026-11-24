@@ -653,12 +653,23 @@ impl Store {
     }
 
     /// What run `id`'s definitions and typed items say: from its writer in this process, as last read while another
-    /// process writes it, else read from its files (a run of 1,000 tracks takes about 12 ms).
+    /// process writes it, else read from its files, series in chains of their own included (a run of 1,000 tracks takes
+    /// about 12 ms).
     pub fn described(&self, id: RunId) -> Result<Arc<Described>, StoreError> {
-        match self.inner.described_held(id) {
-            Some(d) => d,
-            None => Ok(Arc::new(self.read_run(id)?.events.described().clone())),
+        if let Some(d) = self.inner.described_held(id) {
+            return d;
         }
+        let run = self.read_run(id)?;
+        let mut d = run.events.described().clone();
+        // a series in a chain of its own is defined there alone
+        for (track, chain) in &run.series {
+            if d.track_by_id(*track).is_none()
+                && let Some(def) = chain.described().track_by_id(*track)
+            {
+                d.take(&DescribeOwned::Track(def.clone()).to_ww_bytes_owned().map_err(StoreError::Encode)?)?;
+            }
+        }
+        Ok(Arc::new(d))
     }
 
     /// Read the run `id` from its files, held while the reader lives.

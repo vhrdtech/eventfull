@@ -164,3 +164,23 @@ fn a_run_another_process_writes_is_shown_live() {
     assert_eq!(f.run, w.id());
     w.close(CloseAs::Closed).expect("close");
 }
+
+#[test]
+fn a_closed_run_shows_its_series_in_chains_of_their_own() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
+    let mut w = begin(&store, 1, &[rx("a")]);
+    w.chain = eventfull_store::SeriesChain::Own;
+    let v = crate::series::voltage();
+    w.add_series_track(&v, Tick(0), eventfull_store::default_codec(ww_tape::Element::I32))
+        .expect("series");
+    w.push_samples(v.number.0, &crate::series::wave_i32(100, 1)).expect("samples");
+    let id = w.id();
+    w.close(CloseAs::Closed).expect("close");
+    store.set_current(id).expect("current");
+    let mut cat = Catalogue::new();
+    assert!(cat.refresh(&store, &store.subscribe().take()).expect("refresh"));
+    let f = cat.tracks().get(track_def_id(&v)).expect("the series is listed");
+    assert_eq!(f.kind, TrackShape::Series { channels: 1 });
+    assert!(!f.live);
+}
