@@ -55,7 +55,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use eventfull_core::{ActorId, FactKindOwned, FactOwned, InputReadOwned, RunId, RunRecordOwned, StoreNote, TrackId};
+use eventfull_core::{ActorId, FactKindOwned, FactOwned, InputReadOwned, RunId, RunRecordOwned, StoreNote, TrackHints, TrackId};
 use eventfull_time::{Clock, ClockMap, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::{CloseReason, Codec, CutPolicy, IndexPolicy, SyncPolicy, TrackDefOwned};
@@ -814,6 +814,22 @@ impl Shared {
         Ok(id)
     }
 
+    /// Keep the producer's `hints` for track `track`, written with its definition when it is added; refused for a
+    /// track added or given hints before. Its backfill run's copy of the track takes them too.
+    pub fn hint(&self, track: TrackId, hints: TrackHints) -> Result<(), StoreError> {
+        self.check_open()?;
+        let mut core = self.core();
+        if core.ids.contains(&track.0) {
+            return Err(StoreError::Refused(Refused::HintAfterAdd { id: track }));
+        }
+        core.describe.add_hints(track, hints)
+    }
+
+    /// The producer's hints for track `track`, when it gave any.
+    pub fn hints(&self, track: TrackId) -> Option<TrackHints> {
+        self.core().describe.hints(track)
+    }
+
     /// The writer of track `number` taken from its slot, waiting while the run seals it; None when a handle holds
     /// it, it is dead, or `want` refuses it (it is put back then).
     fn take<H>(&self, number: u32, want: impl FnOnce(Parked) -> Result<H, Parked>) -> Option<H> {
@@ -1285,6 +1301,14 @@ impl RunWriter {
     /// no such track.
     pub fn series(&self, number: u32) -> Option<SeriesWriter> {
         self.shared.take_series(number)
+    }
+
+    /// Give track `track` the producer's `hints`: where its lane goes, whether it starts shown, its size class.
+    /// Given before the track is added ([track_def_id](crate::describe::track_def_id) of its definition), written
+    /// with its definition, so every reader places the lane right at once. Once per track; refused for a track added
+    /// before.
+    pub fn hint(&self, track: TrackId, hints: TrackHints) -> Result<(), StoreError> {
+        self.shared.hint(track, hints)
     }
 
     /// Let time pass for the live log: tracks whose open chunk got old are logged, and the log is written when due.

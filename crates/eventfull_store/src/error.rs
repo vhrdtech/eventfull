@@ -121,6 +121,10 @@ pub enum Refused {
     WrongKind { number: u32 },
     /// The run holds no track with this id.
     UnknownTrackId { id: eventfull_core::TrackId },
+    /// The producer gave this track hints before: a track's hints are written once.
+    HintedBefore { id: eventfull_core::TrackId },
+    /// Hints for a track added before: they come before it, so no reader sees the track without them.
+    HintAfterAdd { id: eventfull_core::TrackId },
     /// An item or samples that break their track's rules.
     BadItem { track: u32, why: ItemRule },
     /// More clocks, tracks or items than the format numbers.

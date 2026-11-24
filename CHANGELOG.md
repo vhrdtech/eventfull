@@ -26,6 +26,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `events::paint_texts`, `series::paint_over` and `LaneContent::bodies`: a lane's texts apart from its body (TL-92).
 - `eventfull_gallery`: a Store page, the timeline widget over a sample store with a run that grows (TL-92).
 - `eventfull_samples::store::SampleStore`: a store with a closed run and runs being written, for widget tests (TL-92).
+- `eventfull_core::TrackHints` (place, shown, size class) and `HintedTrack`; `RunWriter::hint` writes them with the track; `TrackFacts::hints` (CORE-112).
 - `eventfull_store::Catalogue`: `TrackFacts` per shown track, with a version that moves only on structural changes (CORE-111).
 - `Store::described` and `LiveRun::described`: a run's definitions, from its writer, its follower or its files (CORE-111).
 - `eventfull_view::decode`: decoders by item type for labels, colour categories and tooltips; fallback by field name, text, hex (TL-90).

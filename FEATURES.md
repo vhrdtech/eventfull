@@ -774,6 +774,11 @@ the note says so.
   (`Store::described`, `LiveRun::described`, followed runs' shared). `Tracks::has_path` follows clock maps either way.
   The version moves only on a structural change; item changes allocate nothing (`catalogue.rs`, LP-1 of P2555 lane
   placement). Tests: `tests/it/catalogue.rs`.
+- ✅ **CORE-112 producer-hints**: a producer gives a track `TrackHints` (place `Auto`/`ByPath`/`Beside`/`Over`,
+  shown or hidden, size class) with `RunWriter::hint` before adding it. They are written as a `HintedTrack` describe
+  item with the track's definition, so no reader sees the track without them; once per track. A backfill run's copy
+  of the track takes them too. `TrackFacts::hints` gives them, the default when none (`eventfull_core` `hints.rs`,
+  `describe.rs`, LP-2 of P2555 lane placement). Tests: `tests/it/catalogue.rs`, `round_trip.rs`.
 - 📋 **CORE-100 memory-run-cut-cost**: a refresh at a cut of a run in memory costs about 250 us, at a drop about
   600 us at the high rate (load about 20): ww_tape's `TapeReader::open` and `definitions_at` of the new piece (its
   describe set read and decoded again), `FileBlocks` reading each block whole, and freeing what a drop lets go on the

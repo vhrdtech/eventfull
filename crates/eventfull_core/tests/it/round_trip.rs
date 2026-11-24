@@ -265,6 +265,30 @@ fn input_checkpoints() {
 }
 
 #[test]
+fn hints() {
+    rt(&TrackHints::default());
+    assert!(TrackHints::default().is_default());
+    for place in [
+        PlaceHint::Auto,
+        PlaceHint::ByPath,
+        PlaceHint::Beside(TrackId(3)),
+        PlaceHint::Over(TrackId(u64::MAX)),
+    ] {
+        for shown in [ShownHint::Shown, ShownHint::Hidden] {
+            for size in [
+                SizeClass::Auto,
+                SizeClass::Micro,
+                SizeClass::Small,
+                SizeClass::Medium,
+                SizeClass::Large,
+            ] {
+                rt(&HintedTrack { track: TrackId(9), hints: TrackHints { place, shown, size } });
+            }
+        }
+    }
+}
+
+#[test]
 fn run_id_maps_onto_a_tape_owner_id() {
     let id = run(7);
     let tape = id.to_tape();

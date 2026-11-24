@@ -24,6 +24,8 @@ use crate::livelog::{LIVE_LOG_CLOCK, LIVE_LOG_TRACK};
 pub const RUN_RECORD_PATH: &str = "RunRecord";
 /// Path of [LineageOff](eventfull_core::LineageOff): a run that read inputs and kept no lineage.
 pub const LINEAGE_OFF_PATH: &str = "LineageOff";
+/// Path of [HintedTrack](eventfull_core::HintedTrack): a producer's hints for one of its tracks.
+pub const HINTS_PATH: &str = "HintedTrack";
 /// Path of the run manifest in `eventfull_core`'s bundle.
 pub const MANIFEST_PATH: &str = "RunManifest";
 /// Path of a store note in `eventfull_core`'s bundle.
@@ -258,6 +260,8 @@ pub(crate) struct DescribeState {
     added: Vec<Added>,
     /// Whether [Self::defs] holds the facts' clock and track ([crate::facts::definitions])
     facts: bool,
+    /// The producer's hints by track, each given once and written with the track's definition
+    hints: BTreeMap<TrackId, eventfull_core::TrackHints>,
 }
 
 /// What a chain takes of a [DescribeState] since it last looked: definitions to hold, typed items to put.
@@ -278,6 +282,7 @@ impl DescribeState {
             manifest: BTreeMap::from([(ChainRef::Events, Vec::new())]),
             added: Vec::new(),
             facts: false,
+            hints: BTreeMap::new(),
         }
     }
 
@@ -332,7 +337,12 @@ impl DescribeState {
                         }
                     }
                 }
-                DescribeOwned::Item(_) => {
+                DescribeOwned::Item(item) => {
+                    if is_eventfull(&item, HINTS_PATH)
+                        && let Ok(h) = eventfull_core::HintedTrack::from_ww_bytes_owned(&item.value)
+                    {
+                        s.hints.insert(h.track, h.hints);
+                    }
                     s.items.push(bytes.to_vec());
                     s.added.push(Added::Item(s.items.len() - 1));
                 }
@@ -493,9 +503,16 @@ impl DescribeState {
             Some(n) => Some(item_record(NOTE_PATH, n.to_ww_bytes_owned().map_err(StoreError::Encode)?)?),
             None => None,
         };
+        let id = track_def_id(def);
+        let hinted = match self.hints.get(&id) {
+            Some(&hints) => {
+                let value = eventfull_core::HintedTrack { track: id, hints }.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+                Some(item_record(HINTS_PATH, value)?)
+            }
+            None => None,
+        };
         self.tracks.insert(number, (scope, bytes));
         self.added.push(Added::Track(number));
-        let id = track_def_id(def);
         match scope {
             Scope::Series(_) => {
                 self.manifest.entry(ChainRef::Series(id)).or_default();
@@ -506,7 +523,7 @@ impl DescribeState {
                 self.added.push(Added::InShared(id));
             }
         }
-        if let Some(record) = note {
+        for record in note.into_iter().chain(hinted) {
             self.items.push(record);
             self.added.push(Added::Item(self.items.len() - 1));
         }
@@ -517,6 +534,22 @@ impl DescribeState {
     pub fn add_lineage_off(&mut self, off: &eventfull_core::LineageOff) -> Result<(), StoreError> {
         let value = off.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         self.push_item(LINEAGE_OFF_PATH, value)
+    }
+
+    /// Keep the producer's `hints` for track `track`, added later: [Self::add_track] writes them right after its
+    /// definition, so no reader sees the track without them. Refused for a track given hints before; the caller
+    /// refuses a track added before.
+    pub fn add_hints(&mut self, track: TrackId, hints: eventfull_core::TrackHints) -> Result<(), StoreError> {
+        if self.hints.contains_key(&track) {
+            return Err(StoreError::Refused(Refused::HintedBefore { id: track }));
+        }
+        self.hints.insert(track, hints);
+        Ok(())
+    }
+
+    /// The producer's hints for track `track`, when it gave any.
+    pub fn hints(&self, track: TrackId) -> Option<eventfull_core::TrackHints> {
+        self.hints.get(&track).copied()
     }
 
     /// Add the facts' clock and track, which every chain holds, unless they are there: before the first fact.
@@ -687,6 +720,8 @@ pub struct Described {
     pub run: Option<RunRecordOwned>,
     /// Some when the run read inputs and kept no lineage: what it read is not known.
     pub lineage_off: Option<eventfull_core::LineageOff>,
+    /// The producer's hints by track; a later item for a track replaces an earlier one.
+    pub hints: BTreeMap<TrackId, eventfull_core::TrackHints>,
     /// The run's chains and their tracks: the union of every manifest read.
     pub manifest: BTreeMap<ChainRef, BTreeSet<TrackId>>,
     /// Hashes of the API bundles.
@@ -809,6 +844,10 @@ impl Described {
             let changed = self.lineage_off.as_ref() != Some(&off);
             self.lineage_off = Some(off);
             changed
+        } else if is_eventfull(&item, HINTS_PATH)
+            && let Ok(h) = eventfull_core::HintedTrack::from_ww_bytes_owned(&item.value)
+        {
+            put(&mut self.hints, h.track, h.hints)
         } else if is_eventfull(&item, MANIFEST_PATH)
             && let Ok(m) = RunManifestOwned::from_ww_bytes_owned(&item.value)
         {
