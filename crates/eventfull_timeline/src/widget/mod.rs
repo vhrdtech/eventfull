@@ -584,6 +584,7 @@ fn tooltip(ui: &mut Ui, theme: &Theme, clock: &eventfull_time::Clock, h: &worker
     let shown = h.items.len() as u64;
     if count > shown {
         ui.label(
+            // spirit-level: allow(ui-more-count) expires=2027-06-30 a hover tooltip cannot be opened, and the worker reads at most TOOLTIP_ITEMS_MAX items per hover
             egui::RichText::new(format!("and {} more", count - shown))
                 .font(theme.tick_font())
                 .color(theme.colors.ink3),

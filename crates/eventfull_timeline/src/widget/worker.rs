@@ -247,6 +247,7 @@ impl Worker {
             ready: Condvar::new(),
         });
         let s = Arc::clone(&shared);
+        // spirit-level: allow(ui-raw-spawn) expires=2027-06-30 the widget's one worker: named, asks for a repaint with every list, joined on drop; vhrd_egui has no spawn wrapper yet
         let thread = std::thread::Builder::new().name("eventfull-timeline".to_owned()).spawn(move || {
             if let Some(f) = options.worker_start {
                 f();

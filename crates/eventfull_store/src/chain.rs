@@ -270,7 +270,7 @@ impl Chain {
         }
         let cut = chain_options.cut.bytes;
         let most = bound.piece_bytes_max();
-        // a cut of 0 is no cut by bytes
+        // 0 asks for no cut by size; a memory chain still cuts where its bound's piece ends
         chain_options.cut.bytes = exact_units::Bytes::new(if cut.get() == 0 { most } else { cut.get().min(most) });
         let pieces = PieceChain::create_on(RunTapes::Memory(tapes.clone()), id.to_tape(), number, &[], chain_options)?;
         let mut chain = Self::with(scope, Some(pieces), options);

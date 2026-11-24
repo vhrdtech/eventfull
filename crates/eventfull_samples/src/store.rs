@@ -362,9 +362,13 @@ fn numbered(mut def: ww_tape::TrackDefOwned, n: u32) -> ww_tape::TrackDefOwned {
 
 /// A 50 Hz triangle of amplitude 1000 at sample `i` of 10 kHz.
 fn triangle(i: usize) -> i16 {
-    const PERIOD: usize = 200;
-    let phase = i % PERIOD;
-    let v = if phase < PERIOD / 2 { phase } else { PERIOD - phase };
+    const PERIOD_SAMPLES: usize = 200;
+    let phase = i % PERIOD_SAMPLES;
+    let v = if phase < PERIOD_SAMPLES / 2 {
+        phase
+    } else {
+        PERIOD_SAMPLES - phase
+    };
     i16::try_from(v * 20).expect("at most 2000") - 1000
 }
 
