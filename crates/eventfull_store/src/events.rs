@@ -60,6 +60,9 @@ pub(crate) struct EventTrack {
     pub live: Arc<LiveTrack>,
     /// The backfill run's handle of this track, taken with the first late item
     pub backfill: Option<Box<EventsWriter>>,
+    /// Where its chunks go in a project file; None for a run in a folder or in memory, whose chunks go to the shared
+    /// chain
+    pub out: Option<crate::project::run::TrackOut>,
 }
 
 /// Items of a batch encoded as one chunk block, written under the shared lock.
@@ -243,9 +246,12 @@ impl EventTrack {
     }
 
     /// Encode `batch` and write its chunks to the shared chain; where they are.
-    fn write_front(&self, shared: &Shared, batch: &OpenChunk) -> Result<Vec<Sealed>, StoreError> {
+    fn write_front(&mut self, shared: &Shared, batch: &OpenChunk) -> Result<Vec<Sealed>, StoreError> {
         let mut prepared = Vec::new();
         self.prepare(batch, 0, batch.len(), &mut prepared)?;
+        if self.out.is_some() {
+            return prepared.iter().map(|p| self.send_out(batch, p)).collect();
+        }
         let mut guard = shared.core();
         let core: &mut Core = &mut guard;
         core.before_chunk(shared, self.number)?;
@@ -335,6 +341,42 @@ impl EventTrack {
         for b in blocks {
             out.defer_block(b)?;
         }
+        Ok(self.sealed(batch, p, first_item, (Arc::clone(&core.piece), placed.offset, placed.unit)))
+    }
+
+    /// Write chunk `p` of `batch` through the track's sender of a project file; where it was placed.
+    fn send_out(&mut self, batch: &OpenChunk, p: &Prepared) -> Result<Sealed, StoreError> {
+        let first_item = self.next_item + p.from as u64;
+        let starts = batch.starts.get(p.from..p.to).expect("a range of the batch");
+        let ends = batch.ends.get(p.from..p.to).expect("a range of the batch");
+        let flags = batch.flags.get(p.from..p.to).expect("a range of the batch");
+        let out = self.out.as_mut().expect("a track of a project run has its sender");
+        let head = p
+            .times
+            .head
+            .chunk_head(ww_tape::TrackId::new(self.id), out.number(), ww_tape::ItemNum::new(first_item));
+        let columns: Vec<(ColumnSpec, Vec<u8>)> = p
+            .times
+            .columns()
+            .chain(p.payloads.columns())
+            .chain(p.relations.iter().map(EncodedRelation::column))
+            .map(|(spec, bytes)| (spec, bytes.to_vec()))
+            .collect();
+        let placed = out.send(&head, columns, (starts, ends, flags))?;
+        Ok(self.sealed(batch, p, first_item, (placed.piece, placed.offset, placed.unit)))
+    }
+
+    /// Where chunk `p` of `batch`, first item `first_item`, is: in `piece` at `offset`, unit hash `unit`.
+    fn sealed(
+        &self,
+        batch: &OpenChunk,
+        p: &Prepared,
+        first_item: u64,
+        (piece, offset, unit): (Arc<crate::live::PieceLoc>, u64, ww_tape::UnitHash),
+    ) -> Sealed {
+        let starts = batch.starts.get(p.from..p.to).expect("a range of the batch");
+        let ends = batch.ends.get(p.from..p.to).expect("a range of the batch");
+        let flags = batch.flags.get(p.from..p.to).expect("a range of the batch");
         let first_tick = *starts.first().expect("a chunk holds an item");
         let last_tick = *starts.last().expect("a chunk holds an item");
         let latest_end = if self.kind.ends == Ends::Spans {
@@ -351,9 +393,9 @@ impl EventTrack {
             batch.relations.iter().map(bounds).collect()
         });
         let loc = ChunkLoc {
-            piece: Arc::clone(&core.piece),
-            offset: placed.offset,
-            unit: placed.unit,
+            piece,
+            offset,
+            unit,
             len: u32::try_from(p.len).expect("a chunk block is at most MAX_BLOCK_LEN"),
             first_item,
             count: (p.to - p.from) as u64,
@@ -367,11 +409,11 @@ impl EventTrack {
             relation_break: false,
             values,
         };
-        Ok((
+        (
             loc,
             LeafNode::split(first_item, starts, ends, flags),
             Some(group_sums_of(first_item, starts, ends, flags)),
-        ))
+        )
     }
 }
 
@@ -399,15 +441,32 @@ impl EventsWriter {
         if state && (kind.ends == Ends::Spans || kind.flags || !stored.is_empty()) {
             return Err(StoreError::Refused(Refused::WrongKind { number: def.number.get() }));
         }
-        let (id, clock) = {
+        let fields = EventFields { flags: kind.flags, latest_end: kind.ends == Ends::Spans };
+        let (id, clock, out) = {
             let mut core = shared.core();
+            if state && core.project.is_some() {
+                return Err(StoreError::Refused(Refused::NotInProject { what: "a state track" }));
+            }
             let id = shared.add_track(&mut core, def, Scope::Events, note)?;
+            let items = if core.project.is_some() {
+                Some(core.describe.whole_items(Scope::Events)?)
+            } else {
+                None
+            };
+            let out = match (core.project.as_mut(), items) {
+                (Some(p), Some(items)) => {
+                    let out = p.add_track(def, id, fields, shared.unordered)?;
+                    p.put_items(&items)?;
+                    Some(out)
+                }
+                _ => None,
+            };
             // clock numbers count the clocks in the order added, from 1
             let clock = (def.clock.get() as usize)
                 .checked_sub(1)
                 .and_then(|i| core.clocks.get(i))
                 .map(eventfull_time::Clock::key);
-            (id, clock)
+            (id, clock, out)
         };
         // a backfill run's open items are never final, nor a state track's, which is read by tick, never by ordinal
         let rules = TrackRules { window, ordered: !shared.unordered && !state, puts: state };
@@ -425,6 +484,7 @@ impl EventsWriter {
             final_last: None,
             live,
             backfill: None,
+            out,
         };
         if let Some(log) = shared.log_at()
             // a state track's items are puts, in no chunk and no log

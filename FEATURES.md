@@ -118,8 +118,12 @@ by IOWeaver" rather than "verified here".
   to the `ProjectModel`, then written as `Entry` records on the project track, read back at open in file order. A call about one run goes on that run's facts track (`TrackOwner::Entries`,
   `ChainReader::entry_order` give every entry track in file order). An
   open writes nothing until its first call, which writes `Opened` first. Tested: entries survive close and reopen; an
-  open without a call leaves the bytes unchanged; a second writer and a refused call; run calls over three tracks replay in order (`project/tests.rs`). Open: runs
-  as owners on the same mux, puts and layers, delete entries, stream files, memory projects (tpm P2555
+  open without a call leaves the bytes unchanged; a second writer and a refused call; run calls over three tracks replay in order (`project/tests.rs`). `RunWriter::begin_in` writes a run into the project: its
+  clocks and events tracks defined through the mux with the run as owner, describe items held for its pieces
+  (`ItemCarry::Owner`), chunks sent by each track's `ChunkSender` with their summary leaves and read back live by
+  placement (`project/run.rs`, `PieceHome::File`); `Began`, `TracksAdded`, `Closed` on its facts track. Tested: two
+  runs written at once read back by owner, live and after close (`tests/it/project.rs`). Open: live log, lineage,
+  maps, hints, state and series tracks, late items in a project run (`Refused::NotInProject`); puts and layers, delete entries, stream files, memory projects (tpm P2555
   `project-file.md`, piece C).
 - ✅ **CORE-11 Pre-existing clippy warnings** (`cargo clippy --workspace --all-targets -- -D warnings`, carried
   over from IOWeaver): fixed while bumping `egui` for TL-10, since clippy now gates that port too. Included a

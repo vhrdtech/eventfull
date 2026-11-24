@@ -18,6 +18,8 @@ pub enum StoreError {
     Write(ww_tape::WriteError<crate::sink::SinkError>),
     /// The writing thread of a project file refused a unit or failed; once failed, the project takes no more.
     Mux(ww_tape_mux::MuxError<crate::sink::SinkError>),
+    /// A chunk sent to a project file's writing thread was not placed.
+    Unplaced(ww_tape_mux::Unplaced),
     /// The project refused a call: it breaks a rule of the project's state.
     Project(eventfull_core::Refusal),
     /// The tape writer of the store's journal failed.
@@ -110,6 +112,10 @@ pub enum Refused {
     Exists,
     /// The file is not a project file: its first piece's owner is not a project, or it has no project track.
     NotAProject,
+    /// A run written into a project file asked for what its writer doesn't do there yet: `what`.
+    NotInProject { what: &'static str },
+    /// A project is closed while a run's writer still holds it.
+    RunsOpen,
     /// A clock with this key was added before.
     ClockTaken { key: ClockKey },
     /// No clock with this key was added.
@@ -337,6 +343,7 @@ impl core::fmt::Display for StoreError {
             Self::Write(e) => write!(f, "writing a tape piece: {e}"),
             Self::Mux(e) => write!(f, "writing a project file: {e}"),
             Self::Project(e) => write!(f, "the project refused the call: {e:?}"),
+            Self::Unplaced(e) => write!(f, "a chunk was not placed: {e:?}"),
             Self::Journal(e) => write!(f, "writing the journal: {e}"),
             Self::Read(e) => write!(f, "reading a tape piece: {e}"),
             Self::Block(e) => write!(f, "reading a block: {e:?}"),

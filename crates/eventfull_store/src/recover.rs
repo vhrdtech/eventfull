@@ -333,6 +333,7 @@ fn park_reopened(
                     backfill: None,
                     unordered,
                     state,
+                    out: None,
                 });
             }
             // a series with a chain of its own is reopened with its chain
@@ -458,6 +459,7 @@ fn shared_chain(
         }),
         trees: BTreeMap::new(),
         series: BTreeMap::new(),
+        project: None,
         ids: d.tracks.values().map(|t| track_def_id(t).0).collect::<BTreeSet<_>>(),
         own_chains: 0,
         // the newest record of each state events track: what a new piece puts again
@@ -523,6 +525,7 @@ fn shared_chain(
             backfill: None,
             unordered,
             state: false,
+            out: None,
         });
     }
     Ok(shared)

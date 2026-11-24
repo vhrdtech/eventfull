@@ -464,6 +464,8 @@ pub(crate) struct Core {
     pub adding_lineage: bool,
     /// The run record each track's relation values point into, by track number
     pub targets: Vec<(u32, [u8; crate::read::TARGET_RUN_LEN])>,
+    /// The run's place in a project file, for a run written into one: its chunks go there, not to `chain`
+    pub project: Option<crate::project::run::ProjectRun>,
 }
 
 impl Core {
@@ -733,6 +735,9 @@ impl Shared {
         if let Some(b) = slot.as_ref() {
             return Ok(Arc::clone(b));
         }
+        if self.core().project.is_some() {
+            return Err(StoreError::Refused(Refused::NotInProject { what: "late items" }));
+        }
         let Some(dir) = self.dir.as_ref() else {
             return Err(StoreError::Refused(Refused::LateInMemory));
         };
@@ -785,6 +790,9 @@ impl Shared {
         let n = {
             let mut core = self.core();
             let n = core.describe.add_clock(clock)?;
+            if let Some(p) = core.project.as_mut() {
+                p.add_clock(&crate::describe::clock_to_tape(n, clock))?;
+            }
             core.clocks.push(clock.clone());
             self.describe_len.store(core.describe.len(), Ordering::Release);
             n
@@ -800,6 +808,9 @@ impl Shared {
         let slot = self.backfill.held("no panic holds the backfill slot");
         {
             let mut core = self.core();
+            if core.project.is_some() {
+                return Err(StoreError::Refused(Refused::NotInProject { what: "a clock map" }));
+            }
             core.describe.add_map(map)?;
             core.maps.push(map.clone());
             self.describe_len.store(core.describe.len(), Ordering::Release);
@@ -862,6 +873,9 @@ impl Shared {
     pub fn hint(&self, track: TrackId, hints: TrackHints) -> Result<(), StoreError> {
         self.check_open()?;
         let mut core = self.core();
+        if core.project.is_some() {
+            return Err(StoreError::Refused(Refused::NotInProject { what: "a track's hints" }));
+        }
         if core.ids.contains(&track.0) {
             return Err(StoreError::Refused(Refused::HintAfterAdd { id: track }));
         }
@@ -987,6 +1001,23 @@ impl Shared {
             }
         }
         let mut core = self.core();
+        if let Some(p) = core.project.as_ref() {
+            let facts = how.facts_of(self.id, &self.options).into_iter().map(|e| e.call).collect();
+            p.end(facts)?;
+            drop(core);
+            let tracks = self.live.tracks();
+            let late_items = tracks.iter().map(|t| (t.id, t.late_items())).filter(|(_, n)| *n > 0).collect();
+            return Ok(RunClosed {
+                id: self.id,
+                dir: None,
+                close,
+                events: Vec::new(),
+                series: BTreeMap::new(),
+                backfill,
+                late_items,
+                refused_late_items: BTreeMap::new(),
+            });
+        }
         // the facts' definitions held before the last cut, so every chain takes them
         core.describe.add_facts()?;
         // the last cut, before the summaries end: what follows fits the piece
@@ -1128,6 +1159,49 @@ impl RunWriter {
         Ok(Self { shared: Shared::into_arc(shared) })
     }
 
+    /// Start the run of `run` in project `project`: its tracks owned by the run in the project file, written through
+    /// the project's writing thread, its facts on its own facts track. The live log, lineage, clock maps, hints, state
+    /// and series tracks and late items are refused there ([Refused::NotInProject]).
+    pub fn begin_in(project: &crate::ProjectFile, run: &RunRecordOwned, options: RunOptions) -> Result<Self, StoreError> {
+        check_options(&options)?;
+        if options.live_log.is_some() {
+            return Err(StoreError::Refused(Refused::NotInProject { what: "a live log" }));
+        }
+        if options.lineage.is_some() {
+            return Err(StoreError::Refused(Refused::NotInProject { what: "lineage" }));
+        }
+        let id = run_id_of(run, options.nonce, None)?;
+        let describe = DescribeState::new(run, id, options.embed_bundles.then_some(options.bundles.as_slice()), None)?;
+        let items = describe.whole_items(Scope::Events)?;
+        let p = crate::project::run::ProjectRun::begin(Arc::clone(project.inner()), id, &items)?;
+        let live = LiveRun::new(id, VerdictTable::new());
+        let piece = Arc::new(PieceLoc {
+            run: id,
+            chain: EVENTS_CHAIN,
+            home: PieceHome::File(project.path().to_path_buf()),
+            seq: 0,
+        });
+        let core = Core {
+            describe,
+            clocks: Vec::new(),
+            maps: Vec::new(),
+            chain: Chain::closed(Scope::Events),
+            piece,
+            trees: BTreeMap::new(),
+            series: BTreeMap::new(),
+            states: BTreeMap::new(),
+            ids: BTreeSet::new(),
+            own_chains: 0,
+            inputs: Vec::new(),
+            lineage: None,
+            adding_lineage: false,
+            targets: Vec::new(),
+            project: Some(p),
+        };
+        let shared = Shared::new((id, None), Sinks, options, run.clone(), false, core, None, live);
+        Ok(Self { shared: Shared::into_arc(shared) })
+    }
+
     /// Start a run of `run` kept in memory, as `options` say but bounded by `bound`: no folder, no writer lock, no
     /// verdict files. Its one chain holds every track, a series asking for a chain of its own ([SeriesChain::Own]) is
     /// refused; its pieces are cut at [RunOptions::cut] bytes or an eighth of the bound, whichever is less, and its
@@ -1175,6 +1249,7 @@ impl RunWriter {
             lineage: None,
             adding_lineage: false,
             targets: Vec::new(),
+            project: None,
         };
         core.flush_describe()?;
         Ok(core)

@@ -1,0 +1,177 @@
+//! A run written into a project file: its tracks and clocks defined through the project's [TapeMux] with the run as
+//! owner, its chunks sent there by each track's [ChunkSender], its facts on its own facts track.
+//!
+//! The run keeps the numbers it gives its producer (clock and track numbers of its describe set) and maps them to the
+//! mux's: the project file numbers every owner's tracks in one space ([ww_tape::Definitions]).
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use eventfull_core::{CallOwned, RunId, TracksOwned};
+use shrink_wrap::prelude::*;
+use ww_tape::{ChunkHead, ClockDefOwned, ClockNum, ClockSpec, ColumnSpec, Describe, ItemNum, OwnerId, TrackDef, TrackDefOwned, TrackNum};
+use ww_tape_mux::{ChunkSender, ItemCarry, Leaves};
+use ww_tape_summary::{EventFields, EventRuns};
+
+use super::ProjectInner;
+use crate::error::{CodecError, Refused, StoreError};
+use crate::live::{PieceHome, PieceLoc};
+use crate::sink::RunTapes;
+
+/// A run's place in its project: the project, the run's owner id and the mux's numbers of its clocks.
+pub(crate) struct ProjectRun {
+    project: Arc<ProjectInner>,
+    run: RunId,
+    owner: OwnerId,
+    /// The mux's number of each clock, by the run's own number
+    clocks: BTreeMap<u32, ClockNum>,
+    /// The run's describe items held by the mux for later pieces
+    items: Vec<ww_tape::ItemHash>,
+}
+
+/// Where one track's chunks go: its sender, and the runs of its item tree's leaves (None for a track whose chunks
+/// may overlap, which has no tree).
+pub(crate) struct TrackOut {
+    sender: ChunkSender<RunTapes>,
+    runs: Option<EventRuns>,
+    path: Arc<PathBuf>,
+    run: RunId,
+}
+
+impl ProjectRun {
+    /// Start run `run` in `project`: its describe items (`items`, encoded [Describe] records: run record, notes,
+    /// manifest) put for every piece that holds its tracks, and its [Began](eventfull_core::Call::Began) entry.
+    pub(crate) fn begin(project: Arc<ProjectInner>, run: RunId, items: &[Vec<u8>]) -> Result<Self, StoreError> {
+        let mut r = Self {
+            owner: run.to_tape(),
+            project,
+            run,
+            clocks: BTreeMap::new(),
+            items: Vec::new(),
+        };
+        r.put_items(items)?;
+        r.project.call(CallOwned::Began(TracksOwned { run, tracks: Vec::new() }))?;
+        Ok(r)
+    }
+
+    /// Put the run's describe items `items` for every piece that holds its tracks, and hold those it put before no
+    /// more: the run's describe changes as tracks are added.
+    pub(crate) fn put_items(&mut self, items: &[Vec<u8>]) -> Result<(), StoreError> {
+        let mut held = Vec::with_capacity(items.len());
+        for bytes in items {
+            if let Describe::Item(item) = Describe::from_ww_bytes(bytes).map_err(StoreError::Encode)? {
+                held.push(self.project.mux.put_item(&item, ItemCarry::Owner(self.owner)).map_err(StoreError::Mux)?);
+            }
+        }
+        for old in std::mem::replace(&mut self.items, held.clone()) {
+            if !held.contains(&old) {
+                self.project.mux.release_item(old).map_err(StoreError::Mux)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Define clock `def`, numbered `def.number` by the run, in the project file.
+    pub(crate) fn add_clock(&mut self, def: &ClockDefOwned) -> Result<(), StoreError> {
+        let spec = ClockSpec {
+            key: def.key,
+            rate: def.rate,
+            resolution: def.resolution,
+            origin: def.origin,
+            label: &def.label,
+        };
+        let n = self.project.mux.define_clock(spec).map_err(StoreError::Mux)?;
+        self.clocks.insert(def.number.get(), n);
+        Ok(())
+    }
+
+    /// Define track `def` of the run in the project file, owned by the run and on the mux's number of its clock, name
+    /// it in a [TracksAdded](eventfull_core::Call::TracksAdded) entry, and give where its chunks go: summarized
+    /// unless `unordered`.
+    pub(crate) fn add_track(&self, def: &TrackDefOwned, id: u64, fields: EventFields, unordered: bool) -> Result<TrackOut, StoreError> {
+        let clock = *self
+            .clocks
+            .get(&def.clock.get())
+            .ok_or(StoreError::Refused(Refused::UnknownClockNumber { number: def.clock.get() }))?;
+        let bytes = def.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        let mut spec = TrackDef::from_ww_bytes(&bytes).map_err(StoreError::Encode)?.spec();
+        spec.clock = clock;
+        spec.owner = self.owner.0;
+        let mux = &self.project.mux;
+        let number = mux.define_track(spec).map_err(StoreError::Mux)?;
+        let sender = if unordered {
+            mux.chunks(number)
+        } else {
+            mux.summarized_chunks(number)
+        }
+        .map_err(StoreError::Mux)?;
+        let runs = if unordered {
+            None
+        } else {
+            Some(sender.event_runs(ItemNum::ZERO).unwrap_or_else(|| EventRuns::new(fields, ItemNum::ZERO)))
+        };
+        let tracks = vec![eventfull_core::TrackId(id)];
+        self.project.call(CallOwned::TracksAdded(TracksOwned { run: self.run, tracks }))?;
+        Ok(TrackOut {
+            sender,
+            runs,
+            path: Arc::new(self.project.path.clone()),
+            run: self.run,
+        })
+    }
+
+    /// End the run's session in the project: its `facts` (an abort or a recovery, then the close) on its facts track,
+    /// every unit sent before them placed.
+    pub(crate) fn end(&self, facts: Vec<CallOwned>) -> Result<(), StoreError> {
+        for call in facts {
+            self.project.call(call)?;
+        }
+        Ok(())
+    }
+}
+
+/// Where a chunk sent through a [TrackOut] was placed.
+pub(crate) struct Placed {
+    pub piece: Arc<PieceLoc>,
+    /// Where the chunk block starts in the project file
+    pub offset: u64,
+    pub unit: ww_tape::UnitHash,
+}
+
+impl TrackOut {
+    /// The mux's number of the track.
+    pub(crate) fn number(&self) -> TrackNum {
+        self.sender.track()
+    }
+
+    /// Send a chunk of items `starts`, `ends`, `flags` with head `head` and `columns`, its leaves taken from the
+    /// track's runs, and wait until it is placed.
+    pub(crate) fn send(
+        &mut self,
+        head: &ChunkHead,
+        columns: Vec<(ColumnSpec, Vec<u8>)>,
+        (starts, ends, flags): (&[i64], &[i64], &[u32]),
+    ) -> Result<Placed, StoreError> {
+        let leaves = match self.runs.as_mut() {
+            Some(runs) => {
+                for ((s, e), f) in starts.iter().zip(ends).zip(flags) {
+                    runs.push(*s, *e, *f).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
+                }
+                Some(Leaves::events(runs))
+            }
+            None => None,
+        };
+        let placing = self.sender.send_placed(*head, columns, leaves).map_err(StoreError::Mux)?;
+        // a sender's pressure is wait: a chunk is never dropped for want of room
+        let placing = placing.ok_or(StoreError::Refused(Refused::Closed))?;
+        let at = placing.wait().map_err(StoreError::Unplaced)?;
+        let piece = Arc::new(PieceLoc {
+            run: self.run,
+            chain: 0,
+            home: PieceHome::File(PathBuf::clone(&self.path)),
+            seq: at.piece,
+        });
+        Ok(Placed { piece, offset: at.tape_offset(), unit: at.unit })
+    }
+}

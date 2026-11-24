@@ -64,6 +64,8 @@ pub enum PieceHome {
     Dir(PathBuf),
     /// The run's pieces in memory.
     Memory(MemoryHome),
+    /// A project file: every piece in one file, a chunk's offset counted from the file's start.
+    File(PathBuf),
 }
 
 /// The pieces of a chain kept in memory ([RunWriter::create_in_memory](crate::RunWriter::create_in_memory)), shared
@@ -101,6 +103,7 @@ impl PieceLoc {
         match &self.home {
             PieceHome::Dir(dir) => Some(dir.join(ww_tape_fs::piece_name(self.seq))),
             PieceHome::Memory(_) => None,
+            PieceHome::File(path) => Some(path.clone()),
         }
     }
 
@@ -113,6 +116,12 @@ impl PieceLoc {
                 let file = open_piece(&done, |p| files.get_fs(p))
                     .map_err(fs_err)?
                     .ok_or_else(|| io("opening a piece", &done)(std::io::ErrorKind::NotFound.into()))?;
+                file.read_at(offset, buf).map_err(|e| StoreError::Read(Box::new(e)))
+            }
+            PieceHome::File(path) => {
+                let file = open_piece(path, |p| files.get_fs(p))
+                    .map_err(fs_err)?
+                    .ok_or_else(|| io("opening a project file", path)(std::io::ErrorKind::NotFound.into()))?;
                 file.read_at(offset, buf).map_err(|e| StoreError::Read(Box::new(e)))
             }
             PieceHome::Memory(MemoryHome { tapes, .. }) => {

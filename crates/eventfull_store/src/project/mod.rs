@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use eventfull_core::{
     Actor, CallOwned, CreateOwned, EntryOwned, EntryRef, OpenId, OpenedOwned, ProjectId, ProjectModel, ProjectState, RunId,
@@ -99,13 +99,18 @@ struct Written {
     facts: BTreeMap<RunId, TrackNum>,
 }
 
-/// An open project file, written by this process; see the [module docs](self).
+/// An open project file, written by this process; see the [module docs](self). Its runs' writers share it.
 pub struct ProjectFile {
-    path: PathBuf,
+    inner: Arc<ProjectInner>,
+}
+
+/// What a project file's runs share with it: its writing thread, its entries and its model.
+pub(crate) struct ProjectInner {
+    pub(crate) path: PathBuf,
     id: ProjectId,
     options: ProjectOptions,
     open: OpenId,
-    mux: TapeMux<RunTapes>,
+    pub(crate) mux: TapeMux<RunTapes>,
     records: RecordsHandle<RunTapes>,
     tracks: EntryTracks,
     written: Mutex<Written>,
@@ -115,6 +120,58 @@ impl ProjectFile {
     /// Create a project at `path`, a file that must not exist: its definitions, its project track and the
     /// [Create](eventfull_core::Call::Create) entry.
     pub fn create(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
+        Ok(Self { inner: Arc::new(ProjectInner::create(path, options)?) })
+    }
+
+    /// Open the project at `path` to write: its entries read into its model, its last piece resumed after its last
+    /// whole block. Refused while another writer holds the file.
+    pub fn open(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
+        Ok(Self { inner: Arc::new(ProjectInner::open(path, options)?) })
+    }
+
+    /// The project's file.
+    pub fn path(&self) -> &Path {
+        &self.inner.path
+    }
+
+    /// The project's id.
+    pub fn id(&self) -> ProjectId {
+        self.inner.id
+    }
+
+    /// The project's state as of every call made so far.
+    pub fn state(&self) -> ProjectState {
+        self.inner.state()
+    }
+
+    /// Make `call`: applied to the project's state, then written as the next entry of its track. A refused call
+    /// changes and writes nothing. The first call of an open writes the open's
+    /// [Opened](eventfull_core::Call::Opened) entry before it.
+    pub fn call(&self, call: CallOwned) -> Result<EntryRef, StoreError> {
+        self.inner.call(call)
+    }
+
+    /// What the project's runs share with it.
+    pub(crate) fn inner(&self) -> &Arc<ProjectInner> {
+        &self.inner
+    }
+
+    /// Close the project: every unit sent is placed and the piece closed. An open that wrote nothing leaves the
+    /// file's bytes as they were. Refused while a run's writer still holds the project; nothing changes then.
+    pub fn close(self) -> Result<(), StoreError> {
+        match Arc::try_unwrap(self.inner) {
+            Ok(inner) => inner.close(),
+            Err(inner) => {
+                drop(inner);
+                Err(StoreError::Refused(Refused::RunsOpen))
+            }
+        }
+    }
+}
+
+impl ProjectInner {
+    /// See [ProjectFile::create].
+    fn create(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
         let id = ProjectId(if options.deterministic { [0; 16] } else { random_id() });
         let tapes = RunTapes::Files(FilePieces::file(path));
         let mux = TapeMux::create(tapes, id.to_tape(), 0, &[], chain_options(), options.mux).map_err(StoreError::Mux)?;
@@ -127,9 +184,8 @@ impl ProjectFile {
         Ok(project)
     }
 
-    /// Open the project at `path` to write: its entries read into its model, its last piece resumed after its last
-    /// whole block. Refused while another writer holds the file.
-    pub fn open(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
+    /// See [ProjectFile::open].
+    fn open(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
         let (id, model) = read_model(path)?;
         let tapes = RunTapes::Files(FilePieces::file(path));
         let (mux, _) = TapeMux::resume(tapes, id.to_tape(), 0, chain_options(), options.mux).map_err(StoreError::Mux)?;
@@ -153,25 +209,15 @@ impl ProjectFile {
         })
     }
 
-    /// The project's file.
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// The project's id.
-    pub fn id(&self) -> ProjectId {
-        self.id
-    }
-
     /// The project's state as of every call made so far.
-    pub fn state(&self) -> ProjectState {
+    pub(crate) fn state(&self) -> ProjectState {
         self.lock().model.state.clone()
     }
 
     /// Make `call`: applied to the project's state, then written as the next entry of its track. A refused call
     /// changes and writes nothing. The first call of an open writes the open's
     /// [Opened](eventfull_core::Call::Opened) entry before it.
-    pub fn call(&self, call: CallOwned) -> Result<EntryRef, StoreError> {
+    pub(crate) fn call(&self, call: CallOwned) -> Result<EntryRef, StoreError> {
         let mut w = self.lock();
         if !w.opened && !matches!(call, CallOwned::Create(_)) {
             let opened = OpenedOwned {
@@ -212,7 +258,7 @@ impl ProjectFile {
 
     /// Close the project: every unit sent is placed and the piece closed. An open that wrote nothing leaves the
     /// file's bytes as they were.
-    pub fn close(self) -> Result<(), StoreError> {
+    fn close(self) -> Result<(), StoreError> {
         let wrote = self.lock().wrote;
         drop(self.records);
         if wrote {
@@ -310,6 +356,8 @@ fn random_id() -> [u8; 16] {
     hi.copy_from_slice(&crate::write::unique_nonce().to_le_bytes());
     b
 }
+
+pub(crate) mod run;
 
 #[cfg(test)]
 mod tests;
