@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- A live run's series seal raises subscribers with `Change::Track` (CORE-113).
+- `HeldRun` derefs mutably: a run being written is followed in place (CORE-113).
 - `Timeline` lays out a lane group on an unmapped clock on its own axis, under its clock's comb (TL-23).
 - `SampleStore::with_device_clock`: an events track on a 1 MHz clock with no map (TL-23).
 - `Timeline` dims an event lane outside the hovered mark: a veil over its glyphs, its other labels faded (TL-92).

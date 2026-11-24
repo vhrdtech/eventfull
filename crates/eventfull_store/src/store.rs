@@ -1425,6 +1425,13 @@ impl core::ops::Deref for HeldRun {
     }
 }
 
+impl core::ops::DerefMut for HeldRun {
+    /// The reader, to follow a run still being written in place ([crate::read::ChainReader::refresh]).
+    fn deref_mut(&mut self) -> &mut RunReader {
+        &mut self.reader
+    }
+}
+
 impl core::ops::Deref for StoreWriter {
     type Target = RunWriter;
 

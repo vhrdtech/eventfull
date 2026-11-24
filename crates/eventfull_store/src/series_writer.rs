@@ -228,6 +228,7 @@ impl SeriesTrack {
         }
         self.open.clear();
         self.next_index += frames;
+        shared.live.series_sealed(eventfull_core::TrackId(self.id));
         Ok(())
     }
 

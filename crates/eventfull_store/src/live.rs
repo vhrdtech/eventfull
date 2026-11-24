@@ -1428,6 +1428,8 @@ pub struct LiveRun {
     /// Where its chunks' verdicts are kept
     verdicts: Arc<VerdictTable>,
     tracks: Mutex<BTreeMap<TrackId, Arc<LiveTrack>>>,
+    /// Each series track's count of chunks sealed into the files: its version for subscribers
+    series: Mutex<BTreeMap<TrackId, u64>>,
     backfill: Mutex<Option<Arc<Self>>>,
     notify: Arc<Notify>,
     /// The run's live log is written up to this sequence number of its records
@@ -1449,6 +1451,7 @@ impl LiveRun {
             run,
             verdicts,
             tracks: Mutex::default(),
+            series: Mutex::default(),
             backfill: Mutex::default(),
             notify: Arc::default(),
             log_written: Arc::default(),
@@ -1624,6 +1627,13 @@ impl LiveRun {
     pub(crate) fn versions(&self, out: &mut Vec<(TrackId, u64)>) {
         let tracks: Vec<Arc<LiveTrack>> = self.tracks.held("no panic holds the track map").values().cloned().collect();
         out.extend(tracks.iter().map(|t| (t.id, t.version_now())));
+        out.extend(self.series.held("no panic holds the series versions").iter().map(|(t, v)| (*t, *v)));
+    }
+
+    /// Series track `id` sealed a chunk into the files: its version moves and subscribers are raised.
+    pub(crate) fn series_sealed(&self, id: TrackId) {
+        *self.series.held("no panic holds the series versions").entry(id).or_default() += 1;
+        self.notify.raise();
     }
 
     /// Events track `id` of this run, None when it has none.

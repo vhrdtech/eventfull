@@ -88,6 +88,39 @@ fn each_session_journals_the_runs_it_starts_and_finishes() {
     assert!(!read.sessions.contains_key(&9), "a store that only read writes no journal");
 }
 
+/// A series of a run written in this process moves its version at each chunk sealed into the files: a subscriber is
+/// raised for it as for an events track's items (TL-92).
+#[test]
+fn a_subscriber_sees_a_series_seal() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(StoreRoots::one(root.path()), session(0)).expect("open");
+    let mut sub = store.subscribe();
+    let mut w = begin(&store, 1, 4);
+    let id = w.id();
+    w.chain = eventfull_store::SeriesChain::Own;
+    let def = crate::series::series_track(
+        10,
+        1,
+        "adc.v",
+        ww_tape::SampleShape::scalar(ww_tape::ElementDesc::of(ww_tape::Element::I32)),
+        exact_units::Ratio64::new(1000, 1).expect("positive"),
+        exact_units::Magnitude::ONE,
+    );
+    w.add_series_track(&def, Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(ww_tape::Element::I32)))
+        .expect("track");
+    sub.take();
+    w.push_samples(10, &[1i32, 2, 3]).expect("samples");
+    assert_eq!(sub.take(), [], "nothing sealed yet");
+    w.seal_all().expect("seal");
+    let changes = sub.take();
+    let series = eventfull_store::describe::track_def_id(&def);
+    assert!(
+        matches!(changes[..], [Change::Track { run, track, version: 1 }] if run == id && track == series),
+        "{changes:?}"
+    );
+    w.close(CloseAs::Closed).expect("close");
+}
+
 #[test]
 fn a_subscriber_sees_each_change_once() {
     let root = tempfile::tempdir().expect("scratch");
