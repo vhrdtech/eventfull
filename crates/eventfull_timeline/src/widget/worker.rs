@@ -457,7 +457,7 @@ fn lay_out_lane(
                 look: &look,
                 explain: false,
             };
-            eventfull_view::events::layout_into(reads, &input, lane)?;
+            eventfull_view::events::layout_into(reads, &input, None, lane)?;
             if decoder.kind() == DecoderKind::Registered {
                 // a lone item's category from its payload where its flags give none (TL-40)
                 for m in lane.marks.iter_mut().filter(|m| m.count == 1 && m.category.is_none()) {

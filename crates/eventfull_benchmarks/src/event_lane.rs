@@ -115,11 +115,11 @@ pub fn run(events: Option<usize>) -> Res<()> {
                 // a lane kept across frames, as a widget keeps it: laid out again into the same value
                 let mut lane = layout(&reads, &input)?;
                 let (layout_ms, _) = time(|| {
-                    std::hint::black_box(layout_into(&reads, &input, &mut lane).ok());
+                    std::hint::black_box(layout_into(&reads, &input, None, &mut lane).ok());
                 });
                 // one more warm layout alone, counted: the layout and the store reads it makes
                 layout_allocs.push(allocs::count(|| {
-                    std::hint::black_box(layout_into(&reads, &input, &mut lane).ok());
+                    std::hint::black_box(layout_into(&reads, &input, None, &mut lane).ok());
                 }));
                 let size = match o {
                     Orientation::Horizontal => vec2(LANE_PX as f32, input.across_px as f32),
@@ -128,7 +128,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
                 let mut painted = Vec::new();
                 let mut kept = EventLane::default();
                 let mut draw = || {
-                    layout_into(&reads, &input, &mut kept).ok().map(|()| {
+                    layout_into(&reads, &input, None, &mut kept).ok().map(|()| {
                         painting.frame(size, |p, body, theme| {
                             events::paint(p, body, o, theme, &kept);
                         })

@@ -65,7 +65,7 @@ fn layout(z: usize, lane: &LaneDecoder<'_, '_>, reads: &eventfull_store::EventRe
         look: &look,
         explain: false,
     };
-    events::layout_into(reads, &input, out).expect("a lane");
+    events::layout_into(reads, &input, None, out).expect("a lane");
 }
 
 #[test]

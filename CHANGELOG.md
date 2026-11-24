@@ -29,6 +29,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Store::described` and `LiveRun::described`: a run's definitions, from its writer, its follower or its files (CORE-111).
 - `eventfull_view::decode`: decoders by item type for labels, colour categories and tooltips; fallback by field name, text, hex (TL-90).
 - `EventReads::open_first`: the first ordinal a later read may renumber (TL-91).
+- `eventfull_view::events::BinCache`: the view cache of bins of an events track, kept across frames (TL-91).
 - `eventfull_store::ChainReader::visit_samples`: a series read into the caller's buffer, each chunk's part in turn (TL-87).
 - `ChunkCache::process` and `ChunkCache::set_budget`: the cache of readers outside a store, and its budget (TL-87).
 - `eventfull_view::{Texts, Text, TextList}`: a lane's texts in one buffer kept across frames (TL-87).
@@ -55,6 +56,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A piece file is `<seq>.wwt` from its first byte, kernel-locked: no `.partial` name, no `.lock` file.
 - The window pans only on a primary-button drag; the secondary button zooms (TL-92).
 - `eventfull_benchmarks` and `eventfull_selfperf`'s tests count allocations with `vhrd_egui`'s `ve_alloc_count`; `stats_alloc` left the workspace.
+- Breaking: `events::layout_into` takes an `Option<&mut BinCache>` before the lane; pass `None` to read as before (TL-91).
 - Chain readers keep parsed chunks in a `ChunkCache` shared by a run's readers; a verify reads files again (TL-87).
 - **Breaking:** `SeriesLane` lists columns, points and ticks flat, named by ranges; texts live in `SeriesLane::texts` (TL-87).
 - A series lane folds the store's columns per point: one column a point, the band without gaps at 2x (TL-87).

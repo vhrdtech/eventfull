@@ -1375,6 +1375,22 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
 - 📋 **TL-93 bundles-from-the-run**: `Described` drops the bytes of a run's `Describe::Bundle` records and keeps only
   their hashes. Keep the bytes and give them by hash from `ChainReader`, so `Decoders` reads the types of any run, not
   only those whose bundle the host has (TL-90).
+- 🚧 **TL-91 view-bin-cache**: the view cache of bins of an events track, part 2 of the rendering design (tpm
+  P2555 `time-storage.md`, E7 widget-on-store). `eventfull_view::events::BinCache` (`events/bins.rs`).
+  - Bins of count, flags OR, first and last start, latest end and ordinals, on a global grid of the view's clock:
+    level `shift` has bins of `2^shift` ticks, levels a factor of two apart, a frame at the level of 2 to 4 bins a
+    point (`level_shift`). Kept sparse in tiles of 256 bins, built only for what a frame asks.
+  - A tile is built from the nearest finer level kept (joined, the parts it lacks from the store), else from the
+    store: items walked under 32 a bin, else a lower bound and `EventReads::node` per bin holding items. Every bin
+    is exact whatever built it.
+  - Tiles unused past the timeout go at `set_now` (time from the host); at most `TILES_MAX` kept, the request being
+    served never cut. New items drop the tiles reaching past the last sealed item's start (`EventReads::open_first`),
+    dropped first items the tiles holding them; another track or clock, or `clear`, empties the cache.
+  - `events::layout_into(reads, input, Some(&mut cache), lane)` reads a window of at least 4 items a point from
+    the bins, joined into columns of at most a point, within 512 points past each edge; sparser windows, and any
+    store error, read the store's segments as before. A warm frame over kept bins allocates nothing.
+  - Tested: `eventfull_view` `tests/it/bins.rs` against a naive model of counts, flags and extents per bin, for every
+    source; pan reuse, timeout, growth of a live run, a lane from bins against one from the store.
 - ✅ **TL-69 self-perf-tracks**: eventfull's own performance recorded as ordinary tracks and shown under the app's
   lanes on the same axis, so a hitch lines up with what the data did (`eventfull_selfperf`, tpm P2555#19nov-1515).
   - Producer: `SelfPerf::attach(&mut RunWriter, &Settings, host)` declares its clock and five tracks in a run the app

@@ -1,9 +1,12 @@
 //! The lane's one read: the store's segments of the window at a point's ticks, within the lane's budget; and the
 //! histograms built from them.
 
-use eventfull_store::{EventReads, Segment, StoreError};
-use eventfull_time::TickSpan;
+use std::ops::Range;
 
+use eventfull_store::{EventReads, Segment, StoreError};
+use eventfull_time::{ClockKey, TickSpan};
+
+use super::bins::BinCache;
 use super::merge::{self, Merged};
 use super::{BIN_PX, CountScale, ERROR_COLUMNS_MAX, FlagMasks, Glyph, GroupShape, Mark};
 
@@ -25,6 +28,52 @@ pub(super) fn lane(
         out.push(s);
     }
     Ok(None)
+}
+
+/// Where a lane reads its bins.
+pub(super) struct Cached {
+    /// The track's clock.
+    pub clock: ClockKey,
+    /// The ticks whose bins are read: the window and a reach past each edge.
+    pub clip: Range<i64>,
+    /// The first ordinal of the cells read.
+    pub held: u64,
+    /// The ticks of a point, as a window of the store's segments.
+    pub window: u64,
+    /// The ticks of a point.
+    pub tpp: f64,
+}
+
+/// The segments of `range` from `cache` into `out`, cleared: the store's segments reaching in from before the cells,
+/// then the bins of `range` within `at.clip`, joined into columns of a point at most. A segment reaching in whose
+/// items the first bin holds too is left out.
+pub(super) fn cached(
+    reads: &EventReads<'_>,
+    cache: &mut BinCache,
+    range: TickSpan,
+    at: &Cached,
+    out: &mut Vec<Segment>,
+) -> Result<(), StoreError> {
+    out.clear();
+    for s in reads.segments(range, at.window)? {
+        let s = s?;
+        if s.ordinals().end > at.held {
+            break;
+        }
+        out.push(s);
+    }
+    let reaching = out.len();
+    let ticks = range.start().0.max(at.clip.start)..range.end().0.min(at.clip.end);
+    cache.columns(reads, at.clock, ticks, at.tpp, out)?;
+    if let Some(first) = out.get(reaching).map(|s| s.ordinals().start) {
+        let mut i = 0;
+        out.retain(|s| {
+            let keep = i >= reaching || s.ordinals().end <= first;
+            i += 1;
+            keep
+        });
+    }
+    Ok(())
 }
 
 /// The errors among items `from` on that start by tick `hi`, the part of the window past the lane's bound: the items
