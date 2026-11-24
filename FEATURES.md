@@ -999,11 +999,19 @@ the storage.
   - Bench `eventfull_benchmarks widget` (gpd-omarchy, load 2.3, 24 Nov 2026), p95 of a pan frame, UI and worker list:
     a 10 M event track 0.24 and 0.08 ms; a 10 h series, 3 channels at 48 kHz, 0.27 and 0.62 ms; 100 tracks of 100 k
     events, all visible, 2.70 and 5.12 ms. All within 16.7 ms. First build: 10 M events 113 ms over 22 frames, 100
-    tracks 1.29 s over 35 frames; the series' first list 2.7 s (TL-98). UI frames allocate (egui's tessellation,
+    tracks 1.29 s over 35 frames; the series' first list 2.7 s (TL-98: 2.68 s on a 64 KiB-block store). UI frames allocate (egui's tessellation,
     1.3k to 8.9k a frame); the worker's warm list allocates nothing (`tests/ui/widget.rs`).
-- 📋 **TL-98 series-first-list**: the widget's first draw list over a 10 h series (3 i16 channels at 48 kHz) takes
-  2.7 s on the worker at full zoom-out (`eventfull_benchmarks widget`); the lane stays empty until then. Bound it
-  as TL-94 bounds the bin build, or find where the time goes.
+- 🚧 **TL-98 series-first-list**: the widget's first draw list over a 10 h series (3 i16 channels at 48 kHz) at full
+  zoom-out (`eventfull_benchmarks widget`, `CASE=series`); the lane stays empty until it is done.
+  - Profiled (samply, 24 Nov 2026): 98% was `ChainReader::open` of the series chain, three times a list. Summary
+    blocks of 2 KiB made 360 035 index entries an hour of samples beside 989 chunks; every open read and sorted them.
+  - Done: summary blocks up to `RunOptions::summary_block_bytes` (64 KiB; `write.rs`), 11 286 entries an hour;
+    `Store::described` of a closed run kept with the store's opened runs (`parts.rs`, `RunIndex::described`), two
+    opens a list. 10 h on gpd-omarchy (load 7 to 38): first list 5.47 s before, 2.68 s after; pan worker p95 2.56
+    ms before, 1.16 ms after.
+  - Open: 88% of what is left (4 h, build-1) is `ChainReader::series_timeline` reading every chunk's head for its
+    grid, one read a chunk (10 000 at 10 h). Index entries carry no grid or scale. Waits for ww_tape to mark in an
+    index entry where a grid starts (tpm P2646#24nov-1210); then the timeline comes from the index at open.
 - ✅ **TL-95 gpu-lane-bodies**: lane bodies are drawn on the GPU only, through wgpu (P2555#23nov-2029): `eventfull_gpu::GpuLanes`, the
   `SurfaceProvider` on vhrd_egui's `ve_gpu::Batch`. An event lane's glyphs are rects, segments, diamonds, hatches and a gradient for a dropped
   stretch's open end (`eventfull_gpu/src/events.rs`); a series lane's envelopes are range columns mapped to points on the CPU, so a log axis
@@ -1432,7 +1440,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
     and its store read allocate nothing at every zoom, both orientations. What a warm frame still allocates is egui's
     painting and tessellation (TL-88): event lane 98 to 20 888, series lane 43 to 80 (6787 before). Tested by
     `tests/it/event_allocs.rs` and `tests/it/series_allocs.rs`.
-- 📋 **TL-89 summary-blocks-in-cache**: decoded series summary blocks are kept per chain reader, up to
+- 📋 **TL-89 summary-blocks-in-cache** (tpm P2555#24nov-1211): decoded series summary blocks are kept per chain reader, up to
   `SERIES_BLOCKS_KEPT` (32 MiB) each, outside the store's `ChunkCache`. So the RAM of many runs read at once grows by
   32 MiB a chain reader, while parsed chunks share one budget. Keep them in the `ChunkCache` too, one budget for
   every decoded block (`read/series_summaries.rs`, `SeriesBlocks`).

@@ -27,6 +27,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `SampleStore::rerun_phase`, `RERUN_OFFSET`: a rerun layered over part of the phase (CORE-116).
 - `docs/how-it-works.md`: the time model, the files of a run, the store and the rendering as built.
 - `RunOptions::summary_block_bytes`: the size cap of a series' summary blocks, refused above 16 MiB (TL-98).
+- Bench `widget`: `CASE=events`, `series` or `many` runs one case (TL-98).
 - `Timeline::list_time`: the worker's time on the list drawn (TL-92).
 - `LargeStore::events` and `phase`: large closed runs in a scratch folder, for the widget bench (TL-92).
 - Bench `widget`: the timeline over a store, 10 M events, 10 h series, 100 tracks (TL-92).
