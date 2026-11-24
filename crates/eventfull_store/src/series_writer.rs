@@ -84,6 +84,7 @@ const HEAD_NO_GRID: ChunkHead = ChunkHead {
     end_mode: EndMode::Absent,
     grid: None,
     tile: ww_tape::TileCoords::NONE,
+    level: 0,
 };
 
 fn series_err(e: SeriesError) -> StoreError {

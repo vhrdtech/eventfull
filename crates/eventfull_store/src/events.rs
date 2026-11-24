@@ -26,6 +26,7 @@ const EVENTS_HEAD: ChunkHead = ChunkHead {
     end_mode: EndMode::Absent,
     grid: None,
     tile: ww_tape::TileCoords::NONE,
+    level: 0,
 };
 
 use crate::describe::Scope;

@@ -201,6 +201,7 @@ fn stages(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
             end_mode: ww_tape::EndMode::Absent,
             grid: Some(ww_tape::SeriesGrid::start(0, 0, ww_tape::Magnitude::ONE)),
             tile: ww_tape::TileCoords::NONE,
+            level: 0,
         };
         let col = column.get(..len).ok_or("column")?;
         let mut block = vec![0u8; ww_tape::chunk::chunk_len(&head, &[spec], 0)];

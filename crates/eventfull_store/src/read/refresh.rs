@@ -373,7 +373,8 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                     BlockKind::Records if is_state_block(&block) => take_state(&mut self.described, &mut self.records, &block, true)?,
                     BlockKind::Records => take_records(&self.described, &mut self.records, &mut self.log, &block)?,
                     BlockKind::Events | BlockKind::Series => {
-                        if let Some(e) = IndexEntry::of_block(piece_offset, &block) {
+                        // a grid's overview chunks (level above 0) are not the track's items
+                        if let Some(e) = IndexEntry::of_block(piece_offset, &block).filter(|e| e.level == 0) {
                             if e.kind == BlockKind::Events {
                                 self.log.chunk(e.number, e.first_item.get(), e.count);
                             }

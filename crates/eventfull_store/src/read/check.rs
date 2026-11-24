@@ -146,6 +146,7 @@ mod tests {
             end_mode: EndMode::Absent,
             grid: Some(SeriesGrid { grid_index: 0, grid_tick: 0, scale: Magnitude::ONE }),
             tile: ww_tape::TileCoords::NONE,
+            level: 0,
         };
         let column = [1u8, 0, 2, 0, 3, 0, 4, 0];
         let spec = ColumnSpec { kind, codec: Codec::RAW, param: 0, len: column.len() };

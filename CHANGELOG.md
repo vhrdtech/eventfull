@@ -93,6 +93,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- ww_tape 0.9: a grid's overview chunks are not read as a track's items; written chunks carry level 0.
 - **Breaking:** run facts are `Entry` records of `Call`s; `ChainReader::facts` gives `EntryOwned` (CORE-117).
 - **Breaking:** user items change by `Call`s: `UserItem::id` is an `EntryRef`; `EditIntent::call`, `into_entry`, `EntryStamp` (CORE-117).
 - **Breaking:** `RunOptions::actor` is an `Actor`; `RunOptions::open` names the open (CORE-117).

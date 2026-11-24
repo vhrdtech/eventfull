@@ -202,6 +202,7 @@ impl<T: Sample + Send + 'static> AnyOpen for SeriesOpen<T> {
             end_mode: EndMode::Absent,
             grid: Some(at.grid),
             tile: ww_tape::TileCoords::NONE,
+            level: 0,
         };
         let spec = ColumnSpec { kind: ColumnKind::Samples, codec: at.codec, param: 0, len };
         Ok(EncodedChunk { head, spec })
