@@ -136,6 +136,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- Series envelope edges are a point wide again on the GPU, not a one-pixel hairline (TL-96).
 - A closed run of series alone lists its tracks: `Store::described` takes their clocks from their chains (CORE-114).
 - `Timeline::settle` waits until the worker is parked, past its repaint request: tests no longer race it (TL-92).
 - A series column's mean no longer moves in its last bit when a pan merges its nodes differently (TL-87).

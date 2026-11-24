@@ -1013,10 +1013,11 @@ the storage.
   with `NoWgpu`, and the gallery says so. A warm frame allocates nothing in the provider (`tests/it/allocs.rs`). The lane-body snapshots
   render on llvmpipe through `eventfull_headless::gpu_harness` (`crates/eventfull_gpu/tests/`): frame 2's match the egui pictures within
   their tolerance; frame 1's within 0.6 % of pixels past 8 levels; frame 4's up to 2.3 % at 1x and 3.9 % at 2x, nearly all of it the 2 point
-  rings on samples (an exact circle against egui's polygon) and TL-96's edges.
-- 🐛 **TL-96 envelope-edges-hairline**: an envelope's edges are ve_gpu's one-pixel hairline at any scale, where egui's painter drew them a
-  point wide: at 2 pixels a point they are half as thick as before (book shots, `frame4_*_2x`). Needs ve_gpu edges of a width (vhrd_egui
-  GPU-7).
+  rings on samples (an exact circle against egui's polygon) and, before TL-96, the edges.
+- ✅ **TL-96 envelope-edges-hairline**: fixed: an envelope's edges were ve_gpu's one-pixel hairline at any scale, where egui's painter
+  drew them a point wide, so at 2 pixels a point they were half as thick. Now `EDGE_PX` (1 point) is the edges' stroke, drawn as egui
+  strokes a line by ve_gpu's column edges of a width (vhrd_egui GPU-7; `crates/eventfull_gpu/src/series.rs`). Snapshots `*_2x` and the
+  book shots refreshed.
 - ✅ **TL-97 overlay-lane-painting**: `Timeline` draws an overlay lane's layers (TRK-18) in its one rect, LP-6 of P2555 lane
   placement (`widget/layers.rs`). A lane with a series draws every track over the whole lane: series as channels of one lane in
   colours past the layers under them, on the union range of their value type (`Extents::merge`), a second type on its own range
