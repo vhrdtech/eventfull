@@ -83,6 +83,11 @@ impl ProjectRun {
         Ok(r)
     }
 
+    /// The project the run is written into.
+    pub(crate) fn project(&self) -> &Arc<ProjectInner> {
+        &self.project
+    }
+
     /// Put the run's describe items `items` for every piece that holds its tracks, and hold those it put before no
     /// more: the run's describe changes as tracks are added.
     pub(crate) fn put_items(&mut self, items: &[Vec<u8>]) -> Result<(), StoreError> {

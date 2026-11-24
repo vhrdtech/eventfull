@@ -747,18 +747,20 @@ impl Shared {
         if let Some(b) = slot.as_ref() {
             return Ok(Arc::clone(b));
         }
-        if self.core().project.is_some() {
-            return Err(StoreError::Refused(Refused::NotInProject { what: "late items" }));
+        let project = self.core().project.as_ref().map(|p| Arc::clone(p.project()));
+        if let Some(project) = project {
+            let run = backfill_run(&self.run, self.id);
+            let note = Some(StoreNote::Backfill { of: self.id });
+            // the nonce of the run, also when reopened by a session with options of its own
+            let options = RunOptions { nonce: self.id.nonce, ..self.options.clone() };
+            let b = RunWriter::begin_project(&project, &run, options, note)?;
+            return self.take_backfill(&mut slot, b);
         }
         let Some(dir) = self.dir.as_ref() else {
             return Err(StoreError::Refused(Refused::LateInMemory));
         };
         let run = backfill_run(&self.run, self.id);
         let root = dir.path().parent().expect("a run folder is under its root").to_path_buf();
-        let (clocks, maps) = {
-            let core = self.core();
-            (core.clocks.clone(), core.maps.clone())
-        };
         let note = Some(StoreNote::Backfill { of: self.id });
         let verdicts = Arc::clone(self.live.verdicts());
         // the nonce of the run, also when reopened by a session with options of its own
@@ -773,6 +775,15 @@ impl Shared {
                 }
             }
             made => made?,
+        };
+        self.take_backfill(&mut slot, b)
+    }
+
+    /// Give backfill run `b` this run's clocks and maps it lacks, and keep it in `slot`.
+    fn take_backfill(&self, slot: &mut Option<Arc<Self>>, b: RunWriter) -> Result<Arc<Self>, StoreError> {
+        let (clocks, maps) = {
+            let core = self.core();
+            (core.clocks.clone(), core.maps.clone())
         };
         let ready = (|| {
             let (held_clocks, held_maps) = {
@@ -1169,9 +1180,19 @@ impl RunWriter {
     }
 
     /// Start the run of `run` in project `project`: its tracks owned by the run in the project file, written through
-    /// the project's writing thread, its facts on its own facts track. The live log, lineage, a series chain of its
-    /// own and late items are refused there ([Refused::NotInProject]).
+    /// the project's writing thread, its facts on its own facts track. Late items go to a backfill run in the same
+    /// project. The live log, lineage and a series chain of its own are refused there ([Refused::NotInProject]).
     pub fn begin_in(project: &crate::ProjectFile, run: &RunRecordOwned, options: RunOptions) -> Result<Self, StoreError> {
+        Self::begin_project(project.inner(), run, options, None)
+    }
+
+    /// [Self::begin_in] with the store's `note` about the run (the run it is the backfill run of).
+    fn begin_project(
+        project: &Arc<crate::project::ProjectInner>,
+        run: &RunRecordOwned,
+        options: RunOptions,
+        note: Option<StoreNote>,
+    ) -> Result<Self, StoreError> {
         check_options(&options)?;
         if options.live_log.is_some() {
             return Err(StoreError::Refused(Refused::NotInProject { what: "a live log" }));
@@ -1179,15 +1200,16 @@ impl RunWriter {
         if options.lineage.is_some() {
             return Err(StoreError::Refused(Refused::NotInProject { what: "lineage" }));
         }
-        let id = run_id_of(run, options.nonce, None)?;
-        let describe = DescribeState::new(run, id, options.embed_bundles.then_some(options.bundles.as_slice()), None)?;
+        let id = run_id_of(run, options.nonce, note.as_ref())?;
+        let unordered = matches!(note, Some(StoreNote::Backfill { .. }));
+        let describe = DescribeState::new(run, id, options.embed_bundles.then_some(options.bundles.as_slice()), note)?;
         let items = describe.whole_items(Scope::Events)?;
-        let p = crate::project::run::ProjectRun::begin(Arc::clone(project.inner()), id, &items)?;
+        let p = crate::project::run::ProjectRun::begin(Arc::clone(project), id, &items)?;
         let live = LiveRun::new(id, VerdictTable::new());
         let piece = Arc::new(PieceLoc {
             run: id,
             chain: EVENTS_CHAIN,
-            home: PieceHome::File(project.path().to_path_buf()),
+            home: PieceHome::File(project.path.clone()),
             seq: 0,
         });
         let core = Core {
@@ -1207,7 +1229,7 @@ impl RunWriter {
             targets: Vec::new(),
             project: Some(p),
         };
-        let shared = Shared::new((id, None), Sinks, options, run.clone(), false, core, None, live);
+        let shared = Shared::new((id, None), Sinks, options, run.clone(), unordered, core, None, live);
         Ok(Self { shared: Shared::into_arc(shared) })
     }
 

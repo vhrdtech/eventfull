@@ -167,3 +167,35 @@ fn a_series_goes_into_the_project_file_with_its_summaries() {
     assert!(!sums.nodes.is_empty(), "summary nodes from the mux's tree");
     assert!(sums.uncovered.is_empty(), "every sample under a node: {:?}", sums.uncovered);
 }
+
+#[test]
+fn late_items_go_to_a_backfill_run_in_the_same_project() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("p.wwt");
+    let project = ProjectFile::create(&path, ProjectOptions::deterministic()).expect("created");
+    let options = RunOptions { lineage: None, live_log: None, ..RunOptions::deterministic() };
+    let mut w = RunWriter::begin_in(&project, &run_record(1), options).expect("begun");
+    w.add_clock(&clock(HOST, "host")).expect("clock");
+    let def = crate::common::track(3, 1, "rx", "r", ww_tape::EventsDef::INSTANTS);
+    let mut h = w.add_events_track_with(&def, eventfull_store::EventsOptions { window: Some(0) }).expect("track");
+    for t in [10, 20, 5, 30, 7] {
+        h.push(Tick(t), Tick(t), 0, &[t as u8]).expect("push");
+    }
+    drop(h);
+    let run = w.id();
+    let closed = w.close(CloseAs::Closed).expect("closed");
+    drop(w);
+    let backfill = closed.backfill.expect("late items made a backfill run");
+    assert_eq!(closed.late_items.values().sum::<u64>(), 2);
+    project.close().expect("project closed");
+
+    let starts = |r: &ChainReader<PieceFiles>| {
+        let id = eventfull_store::describe::track_def_id(&def);
+        r.items(id, None).expect("items").items.iter().map(|i| i.start).collect::<Vec<_>>()
+    };
+    assert_eq!(starts(&read(&path, run)), [10, 20, 30]);
+    assert_eq!(starts(&read(&path, backfill.id)), [5, 7], "the late ones, in their own owner's track");
+    let project = ProjectFile::open(&path, ProjectOptions::deterministic()).expect("reopened");
+    assert!(project.state().runs.contains_key(&backfill.id), "the backfill run is a run of the project");
+    project.close().expect("closed");
+}
