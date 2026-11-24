@@ -1893,8 +1893,7 @@ impl ChunkCache {
             self.changes.fetch_add(1, Ordering::Release);
         }
         self.relation_bounds
-            .lock()
-            .expect("no panic holds the bounds kept")
+            .held("no panic holds the bounds kept")
             .remove_range(((run, chain, generation, 0, 0), 0)..((run, chain, generation, first, 0), 0));
     }
 

@@ -7,8 +7,8 @@
 //! run) lands on one axis: one tick is the same moment in each. Off Unix, ticks count from the first reading of the
 //! process instead.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use eventfull_store::{Counting, LiveClock, OtherClock, ReadTimes, count_read_times};
 use eventfull_time::{Clock, ClockError, ClockKey, ClockOrigin, Rate, Tick};
@@ -97,6 +97,11 @@ pub struct ManualHost {
 }
 
 impl ManualHost {
+    /// The read times told so far; a poisoned lock panics.
+    fn reads(&self) -> MutexGuard<'_, ReadTimes> {
+        self.reads.lock().expect("the read times lock is never held across a panic")
+    }
+
     /// At tick `at`, still, resident set not told, no read times.
     pub fn new(at: Tick) -> Self {
         Self {
@@ -133,7 +138,7 @@ impl ManualHost {
     ///
     /// When a thread panicked while holding the read times.
     pub fn add_read_times(&self, more: ReadTimes) {
-        let mut r = self.reads.lock().expect("the read times lock is never held across a panic");
+        let mut r = self.reads();
         r.read_ns += more.read_ns;
         r.read_bytes += more.read_bytes;
         r.reads += more.reads;
@@ -153,7 +158,7 @@ impl Host for ManualHost {
     }
 
     fn read_times(&self) -> ReadTimes {
-        *self.reads.lock().expect("the read times lock is never held across a panic")
+        *self.reads()
     }
 
     fn count_read_times(&self) -> Result<Option<Counting>, OtherClock> {
