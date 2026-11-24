@@ -1,11 +1,14 @@
-//! What the worker reads tracks through: runs held open, series tracks opened, the snapshot of runs being written.
+//! What the worker reads tracks through: closed runs opened once per epoch, and the reads kept between frames.
+//!
+//! An epoch lasts from one structural change to the next. Its [Runs] are opened at its start and never change, so the
+//! event reads of their tracks, which borrow them, are kept for the whole epoch and a warm frame allocates nothing.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
-use eventfull_store::{Change, Described, HeldRun, Store, StoreError, StoreSnapshot, TrackFacts, TrackShape, Tracks};
+use eventfull_store::{Change, Described, EventReads, HeldRun, Store, StoreError, StoreSnapshot, TrackFacts, TrackShape, Tracks};
 use eventfull_view::events::{EventLane, EventLaneError, EventLaneInput};
 use eventfull_view::series::{SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
 
@@ -22,6 +25,8 @@ pub enum LaneError {
     NoClock,
     /// The run holds no such track, or a series track of a run being written, which is read once its files hold it.
     NotReadable,
+    /// The track's run could not be opened when its tracks were last listed.
+    RunFailed,
 }
 
 impl core::fmt::Display for LaneError {
@@ -32,6 +37,7 @@ impl core::fmt::Display for LaneError {
             Self::Series(e) => write!(f, "series lane: {e}"),
             Self::NoClock => f.write_str("the track's run names no clock with its key"),
             Self::NotReadable => f.write_str("the track is not readable from its run yet"),
+            Self::RunFailed => f.write_str("the track's run could not be opened"),
         }
     }
 }
@@ -42,7 +48,7 @@ impl std::error::Error for LaneError {
             Self::Store(e) => Some(e),
             Self::Events(e) => Some(e),
             Self::Series(e) => Some(e),
-            Self::NoClock | Self::NotReadable => None,
+            Self::NoClock | Self::NotReadable | Self::RunFailed => None,
         }
     }
 }
@@ -65,41 +71,73 @@ impl From<SeriesLaneError> for LaneError {
     }
 }
 
-/// Runs and tracks held open between frames, let go when the catalogue no longer names them.
+/// The closed runs of an epoch, opened from their files at its start.
 #[derive(Default)]
-pub(crate) struct Readers {
-    /// Closed runs, from their files.
-    runs: BTreeMap<RunId, HeldRun>,
+pub(crate) struct Runs {
+    open: BTreeMap<RunId, HeldRun>,
+    /// Runs that would not open, with why.
+    failed: BTreeMap<RunId, StoreError>,
+}
+
+impl Runs {
+    /// Opens every closed run `tracks` names.
+    pub(crate) fn open(store: &Store, tracks: &Tracks) -> Self {
+        let mut runs = Self::default();
+        for f in tracks.facts().filter(|f| !f.live) {
+            if runs.open.contains_key(&f.run) || runs.failed.contains_key(&f.run) {
+                continue;
+            }
+            match store.read_run(f.run) {
+                Ok(r) => {
+                    runs.open.insert(f.run, r);
+                }
+                Err(e) => {
+                    runs.failed.insert(f.run, e);
+                }
+            }
+        }
+        runs
+    }
+
+    /// Whether `changes` touch a run opened here: its files moved, so the epoch ends.
+    pub(crate) fn touched(&self, changes: &[Change]) -> bool {
+        changes
+            .iter()
+            .any(|c| matches!(c, Change::Track { run, .. } | Change::Run { run, .. } if self.open.contains_key(run)))
+    }
+}
+
+/// The reads of an epoch's tracks, kept between frames.
+pub(crate) struct Readers<'r> {
+    runs: &'r Runs,
     /// Each run's definitions.
     described: BTreeMap<RunId, Arc<Described>>,
-    /// Series tracks of closed runs, opened.
+    /// Event reads of closed runs' tracks.
+    closed: BTreeMap<TrackId, EventReads<'r>>,
+    /// Event reads of tracks of runs being written, taken again after a change.
+    live: BTreeMap<TrackId, EventReads<'static>>,
+    /// Series tracks of closed runs.
     series: BTreeMap<TrackId, SeriesTrack>,
     /// The runs being written as of the last change; taken again after one.
     snapshot: Option<StoreSnapshot>,
 }
 
-impl Readers {
-    /// Lets go of what `changes` made stale: the snapshot after any change, a run whose files moved.
-    pub(crate) fn changed(&mut self, changes: &[Change]) {
-        if changes.is_empty() {
-            return;
-        }
-        self.snapshot = None;
-        for c in changes {
-            if let Change::Track { run, track, .. } = c
-                && self.runs.remove(run).is_some()
-            {
-                self.series.remove(track);
-            }
+impl<'r> Readers<'r> {
+    pub(crate) fn new(runs: &'r Runs) -> Self {
+        Self {
+            runs,
+            described: BTreeMap::new(),
+            closed: BTreeMap::new(),
+            live: BTreeMap::new(),
+            series: BTreeMap::new(),
+            snapshot: None,
         }
     }
 
-    /// Keeps only the runs and tracks `tracks` names.
-    pub(crate) fn retain(&mut self, tracks: &Tracks) {
-        let named = |run: &RunId| tracks.facts().any(|f| f.run == *run);
-        self.runs.retain(|r, _| named(r));
-        self.described.retain(|r, _| named(r));
-        self.series.retain(|t, _| tracks.get(*t).is_some_and(|f| !f.live));
+    /// Lets go of what new items made stale: the runs being written.
+    pub(crate) fn changed(&mut self) {
+        self.snapshot = None;
+        self.live.clear();
     }
 
     /// The definitions of `run`.
@@ -112,6 +150,12 @@ impl Readers {
         Ok(d)
     }
 
+    /// The closed run `run`.
+    fn run(&self, run: RunId) -> Result<&'r HeldRun, LaneError> {
+        let runs = self.runs;
+        runs.open.get(&run).ok_or(LaneError::RunFailed)
+    }
+
     /// Lays out `facts`' events track into `lane`.
     pub(crate) fn events(
         &mut self,
@@ -121,33 +165,35 @@ impl Readers {
         lane: &mut EventLane,
     ) -> Result<(), LaneError> {
         if facts.live {
-            let snap = match &mut self.snapshot {
-                Some(s) => s,
-                None => self.snapshot.insert(store.snapshot()?),
+            let reads = match self.live.entry(facts.id) {
+                Entry::Occupied(o) => o.into_mut(),
+                Entry::Vacant(v) => {
+                    let snap = match &mut self.snapshot {
+                        Some(s) => s,
+                        None => self.snapshot.insert(store.snapshot()?),
+                    };
+                    let t = snap.runs.get(&facts.run).and_then(|r| r.tracks.get(&facts.id)).ok_or(LaneError::NotReadable)?;
+                    v.insert(t.reads(Arc::clone(store.cache()))?)
+                }
             };
-            let t = snap.runs.get(&facts.run).and_then(|r| r.tracks.get(&facts.id)).ok_or(LaneError::NotReadable)?;
-            let reads = t.reads(Arc::clone(store.cache()))?;
-            eventfull_view::events::layout_into(&reads, input, lane)?;
+            eventfull_view::events::layout_into(reads, input, lane)?;
         } else {
-            let run = held(&mut self.runs, store, facts.run)?;
-            let reads = run.events.event_reads(facts.id)?;
-            eventfull_view::events::layout_into(&reads, input, lane)?;
+            let run = self.run(facts.run)?;
+            let reads = match self.closed.entry(facts.id) {
+                Entry::Occupied(o) => o.into_mut(),
+                Entry::Vacant(v) => v.insert(run.events.event_reads(facts.id)?),
+            };
+            eventfull_view::events::layout_into(reads, input, lane)?;
         }
         Ok(())
     }
 
     /// Lays out `facts`' series track into `lane`.
-    pub(crate) fn series(
-        &mut self,
-        store: &Store,
-        facts: &TrackFacts,
-        input: &SeriesLaneInput<'_>,
-        lane: &mut SeriesLane,
-    ) -> Result<(), LaneError> {
+    pub(crate) fn series(&mut self, facts: &TrackFacts, input: &SeriesLaneInput<'_>, lane: &mut SeriesLane) -> Result<(), LaneError> {
         if facts.live || !matches!(facts.kind, TrackShape::Series { .. }) {
             return Err(LaneError::NotReadable);
         }
-        let run = held(&mut self.runs, store, facts.run)?;
+        let run = self.run(facts.run)?;
         let chain = run.series.get(&facts.id).ok_or(LaneError::NotReadable)?;
         let track = match self.series.entry(facts.id) {
             Entry::Occupied(o) => o.into_mut(),
@@ -156,12 +202,4 @@ impl Readers {
         eventfull_view::series::layout_into(chain, track, input, lane)?;
         Ok(())
     }
-}
-
-/// Run `run` of `runs`, held open from its files on first use.
-fn held<'r>(runs: &'r mut BTreeMap<RunId, HeldRun>, store: &Store, run: RunId) -> Result<&'r HeldRun, LaneError> {
-    Ok(match runs.entry(run) {
-        Entry::Occupied(o) => o.into_mut(),
-        Entry::Vacant(v) => v.insert(store.read_run(run)?),
-    })
 }

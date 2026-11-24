@@ -10,13 +10,13 @@ use std::thread::JoinHandle;
 
 use egui::{Context, FontId};
 use eventfull_core::TrackId;
-use eventfull_store::{Catalogue, Store, TrackFacts, TrackShape, Tracks};
+use eventfull_store::{Catalogue, Store, Subscription, TrackFacts, TrackShape, Tracks};
 use eventfull_time::Clock;
 use eventfull_view::events::{CountScale, EventLane, EventLaneInput, FlagTable, GroupGlyph};
 use eventfull_view::series::{Channels, SeriesLane, SeriesLaneInput, ValueAxisState};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
-use super::reads::{LaneError, Readers};
+use super::reads::{LaneError, Readers, Runs};
 
 /// One lane a frame asks for.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -213,61 +213,97 @@ impl Drop for Worker {
     }
 }
 
-/// The worker's loop: wait for a request or a store change, lay out, hand the list over.
+/// What the worker keeps across epochs.
+struct State {
+    sub: Subscription,
+    catalogue: Catalogue,
+    /// The latest request and its number.
+    request: Option<(u64, Request)>,
+    /// The list being filled, when the worker holds one.
+    next: Option<DrawList>,
+    /// The number of the last request answered.
+    done: u64,
+    /// The axis of the last request, kept for its room.
+    axis: Option<TimeAxis>,
+}
+
+/// Why an epoch ended.
+enum Ended {
+    /// The catalogue moved, or the files of a run opened changed: open the runs again.
+    Structure,
+    /// The timeline is dropped.
+    Stop,
+}
+
+/// The worker's loop: one epoch per structural change.
 fn run(store: &Store, ctx: &Context, shared: &Arc<Shared>) {
-    let mut sub = store.subscribe();
+    let sub = store.subscribe();
     let woken = Arc::clone(shared);
     sub.on_change(move || {
         woken.lock().store_changed = true;
         woken.wake.notify_one();
     });
-    let mut catalogue = Catalogue::new();
-    let mut readers = Readers::default();
-    let mut request: Option<(u64, Request)> = None;
-    let mut next = Some(DrawList::new(Arc::clone(catalogue.tracks())));
-    let mut done = 0;
+    let catalogue = Catalogue::new();
+    let next = Some(DrawList::new(Arc::clone(catalogue.tracks())));
+    let mut st = State { sub, catalogue, request: None, next, done: 0, axis: None };
+    loop {
+        let runs = Runs::open(store, st.catalogue.tracks());
+        let mut readers = Readers::new(&runs);
+        match epoch(store, ctx, shared, &mut st, (&runs, &mut readers)) {
+            Ended::Structure => {}
+            Ended::Stop => return,
+        }
+    }
+}
+
+/// Serves requests and store changes while the runs opened stay valid: wait, lay out, hand the list over.
+fn epoch(store: &Store, ctx: &Context, shared: &Shared, st: &mut State, (runs, readers): (&Runs, &mut Readers<'_>)) -> Ended {
     loop {
         let changed = {
             let mut x = shared.lock();
             loop {
                 if x.stop {
-                    return;
+                    return Ended::Stop;
                 }
-                if next.is_none() {
-                    next = x.spare.take();
+                if st.next.is_none() {
+                    st.next = x.spare.take();
                 }
-                let asked = x.request.as_ref().is_some_and(|(n, _)| *n != done);
-                if next.is_some() && (asked || x.store_changed) {
+                let asked = x.request.as_ref().is_some_and(|(n, _)| *n != st.done);
+                if st.next.is_some() && (asked || x.store_changed) {
                     break;
                 }
                 x = shared.wake.wait(x).expect("no panic holds the timeline's exchange");
             }
             if let Some((n, r)) = &x.request {
-                match &mut request {
+                match &mut st.request {
                     Some((m, q)) => {
                         *m = *n;
                         q.copy_from(r);
                     }
-                    None => request = Some((*n, r.clone())),
+                    None => st.request = Some((*n, r.clone())),
                 }
             }
             core::mem::take(&mut x.store_changed)
         };
         if changed {
-            let changes = sub.take();
-            readers.changed(&changes);
+            let changes = st.sub.take();
+            readers.changed();
             // a failed snapshot leaves the catalogue as it was; the next change tries again
-            if catalogue.refresh(store, &changes).unwrap_or(false) {
-                readers.retain(catalogue.tracks());
+            let moved = st.catalogue.refresh(store, &changes).unwrap_or(false);
+            if moved || runs.touched(&changes) {
+                // what this epoch read is let go before the runs are opened again; the request is served then
+                shared.lock().store_changed = true;
+                return Ended::Structure;
             }
         }
-        let Some(mut list) = next.take() else { continue };
-        if let Some((n, r)) = &request {
-            lay_out(store, ctx, (&mut readers, catalogue.tracks()), r, &mut list);
+        let Some(mut list) = st.next.take() else { continue };
+        let tracks = st.catalogue.tracks();
+        if let Some((n, r)) = &st.request {
+            lay_out(store, ctx, (readers, tracks, &mut st.axis), r, &mut list);
             list.answered = *n;
-            done = *n;
-        } else if !Arc::ptr_eq(&list.tracks, catalogue.tracks()) {
-            list.tracks = Arc::clone(catalogue.tracks());
+            st.done = *n;
+        } else if !Arc::ptr_eq(&list.tracks, tracks) {
+            list.tracks = Arc::clone(tracks);
         }
         shared.lock().ready = Some(list);
         shared.ready.notify_all();
@@ -285,13 +321,23 @@ struct Common<'a> {
 }
 
 /// Lays out every lane `r` asks for into `list`.
-fn lay_out(store: &Store, ctx: &Context, (readers, tracks): (&mut Readers, &Arc<Tracks>), r: &Request, list: &mut DrawList) {
+fn lay_out(
+    store: &Store,
+    ctx: &Context,
+    (readers, tracks, axis): (&mut Readers, &Arc<Tracks>, &mut Option<TimeAxis>),
+    r: &Request,
+    list: &mut DrawList,
+) {
     if !Arc::ptr_eq(&list.tracks, tracks) {
         list.tracks = Arc::clone(tracks);
         list.lanes.retain(|t, _| tracks.get(*t).is_some());
     }
-    let axis = Viewport::new(r.along_px).and_then(|vp| TimeAxis::new(&r.clock, r.window, vp, NO_SPANS, IdleMode::Folded).ok());
-    let Some(axis) = axis else { return };
+    let Some(vp) = Viewport::new(r.along_px) else { return };
+    let renewed = match axis {
+        Some(a) => a.renew(&r.clock, r.window, vp, NO_SPANS, IdleMode::Folded).is_ok(),
+        None => TimeAxis::new(&r.clock, r.window, vp, NO_SPANS, IdleMode::Folded).map(|a| *axis = Some(a)).is_ok(),
+    };
+    let Some(axis) = axis.as_ref().filter(|_| renewed) else { return };
     let font = &r.font.0;
     let width = |text: &str| ctx.fonts_mut(|f| text.chars().map(|c| f64::from(f.glyph_width(font, c))).sum());
     let common = Common {
@@ -362,7 +408,7 @@ fn lay_out_lane(
                 value: c.value,
                 cursor: c.r.cursor,
             };
-            readers.series(store, facts, &input, lane)
+            readers.series(facts, &input, lane)
         }
     }
 }
