@@ -3259,10 +3259,12 @@ dependencies = [
 [[package]]
 name = "ve_alloc_count"
 version = "0.37.1"
+source = "git+https://github.com/vhrdtech/vhrd_egui#acd3bdc3e6e6f0fb3c9217cb5723f4044de78bbc"
 
 [[package]]
 name = "ve_basics"
 version = "0.37.1"
+source = "git+https://github.com/vhrdtech/vhrd_egui#acd3bdc3e6e6f0fb3c9217cb5723f4044de78bbc"
 dependencies = [
  "egui",
  "image",
@@ -3274,6 +3276,7 @@ dependencies = [
 [[package]]
 name = "ve_gpu"
 version = "0.37.1"
+source = "git+https://github.com/vhrdtech/vhrd_egui#acd3bdc3e6e6f0fb3c9217cb5723f4044de78bbc"
 dependencies = [
  "bytemuck",
  "egui",
