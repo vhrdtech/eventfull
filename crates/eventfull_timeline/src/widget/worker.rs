@@ -341,7 +341,7 @@ fn lay_out(
     let font = &r.font.0;
     let width = |text: &str| ctx.fonts_mut(|f| text.chars().map(|c| f64::from(f.glyph_width(font, c))).sum());
     let common = Common {
-        axis: &axis,
+        axis,
         r,
         width: &width,
         flags: &FlagTable::default(),
