@@ -95,6 +95,8 @@ pub struct Timeline {
     built: Option<(u64, LayoutOwned)>,
     /// This frame's request, kept for its room.
     request: Request,
+    /// The tracks the newest request's lanes were arranged from.
+    asked_from: Arc<Tracks>,
     /// Points scrolled across, and the lane at the top of the lanes' area with how far into it the scroll is.
     scroll: f32,
     anchor: Option<(TrackId, f32)>,
@@ -122,6 +124,7 @@ impl Timeline {
         Ok(Self {
             worker,
             shown: DrawList::new(Arc::default()),
+            asked_from: Arc::default(),
             lanes: Lanes::default(),
             built: None,
             request: Request {
@@ -152,9 +155,10 @@ impl Timeline {
         &self.shown.tracks
     }
 
-    /// Whether the list drawn answers the newest request: nothing is being laid out.
+    /// Whether the list drawn answers the newest request, arranged from the tracks it holds: nothing is being laid out,
+    /// and the next frame asks nothing new unless the view or the layout moves.
     pub fn settled(&self) -> bool {
-        self.shown.answered != 0 && self.shown.answered == self.worker.asked()
+        self.shown.answered != 0 && self.shown.answered == self.worker.asked() && Arc::ptr_eq(&self.shown.tracks, &self.asked_from)
     }
 
     /// Takes the newest list the worker finished, waiting up to `timeout` for one; true when the list drawn then answers
@@ -338,6 +342,9 @@ impl Timeline {
             };
             s.track().map(|track| LaneAsk { track, across_px })
         }));
+        if !Arc::ptr_eq(&self.asked_from, &self.shown.tracks) {
+            self.asked_from = Arc::clone(&self.shown.tracks);
+        }
         self.worker.ask(&self.request);
     }
 

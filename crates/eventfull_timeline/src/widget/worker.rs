@@ -245,6 +245,9 @@ impl Worker {
         let Some(ready) = x.ready.take() else { return false };
         let old = core::mem::replace(shown, ready);
         x.spare = Some(old);
+        drop(x);
+        // a worker that saw a change while it held no list waits for this one
+        self.shared.wake.notify_one();
         true
     }
 }

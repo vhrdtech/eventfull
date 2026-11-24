@@ -69,6 +69,11 @@ fn state(seed: u64) -> State {
 }
 
 fn harness(seed: u64) -> Harness<'static, State> {
+    harness_with(seed, crate::alloc::count_this_thread)
+}
+
+/// The harness of [harness], its worker running `start` first.
+fn harness_with(seed: u64, start: fn()) -> Harness<'static, State> {
     let theme = Theme::of(eventfull_timeline::theme::Mode::Light);
     cpu_harness().with_size(vec2(SIZE[0], SIZE[1])).with_step_dt(1.0 / 60.0).build_ui_state(
         move |ui, s: &mut State| {
@@ -76,7 +81,7 @@ fn harness(seed: u64) -> Harness<'static, State> {
                 return;
             }
             let timeline = s.timeline.get_or_insert_with(|| {
-                let options = TimelineOptions { worker_start: Some(crate::alloc::count_this_thread) };
+                let options = TimelineOptions { worker_start: Some(start) };
                 Timeline::with_options(std::sync::Arc::clone(&s.sample.store), ui.ctx(), &s.view, options).expect("timeline")
             });
             let rect = Rect::from_min_size(ui.min_rect().min, vec2(SIZE[0], SIZE[1]));
@@ -316,4 +321,42 @@ fn decoders_give_categories_and_tooltip_lines() {
     let t = h.state().timeline.as_ref().expect("timeline");
     let first = t.hovered_lines().items().next().expect("an item");
     assert_eq!(first.lines().collect::<Vec<_>>(), [("kind", "crc")]);
+}
+
+/// A worker that starts late: the first frames ask before it has read the catalogue.
+fn late_start() {
+    crate::alloc::count_this_thread();
+    std::thread::sleep(Duration::from_millis(300));
+}
+
+#[test]
+fn settled_waits_for_the_lanes_of_new_tracks() {
+    let mut h = harness_with(8, late_start);
+    settle(&mut h, 8);
+    let frames = h.state().sample.tracks[0];
+    let t = h.state().timeline.as_ref().expect("timeline");
+    assert!(lane_tracks(t).contains(&frames), "the catalogue read");
+    assert!(t.body(frames).is_some(), "settled means the lanes of the tracks shown are laid out");
+}
+
+#[test]
+fn a_store_change_while_a_list_waits_is_served() {
+    let mut h = harness(9);
+    settle(&mut h, 8);
+    let mut live = h.state().sample.live("bus.wait").expect("live run");
+    live.push(4).expect("push");
+    let track = live.track;
+    until(&mut h, "the live track", |s| s.timeline.as_ref().is_some_and(|t| count(t, track) == 4));
+    // a new request finished but not taken: the worker holds no list to fill; earlier time keeps the items in view
+    h.state_mut()
+        .view
+        .pan_px(-40.0, eventfull_view::Viewport::new(1000.0).expect("viewport"))
+        .expect("pan");
+    h.step();
+    assert!(h.state().timeline.as_ref().expect("timeline").wait(SETTLE), "the pan answered");
+    // the change comes while the worker has no list; the next frame hands one back and asks nothing new
+    live.push(3).expect("push");
+    std::thread::sleep(Duration::from_millis(200));
+    until(&mut h, "three more items", |s| s.timeline.as_ref().is_some_and(|t| count(t, track) == 7));
+    live.close().expect("close");
 }
