@@ -957,7 +957,7 @@ the storage.
   a new suite in widget-on-store (P2555#14nov-2105d).
 - ✅ **TL-13 random-lane-order**: fixed in the legacy widget, which drew host-ordered lanes; it is removed. Lanes from
   track identities in a stable order come with widget-on-store (P2555#14nov-2105d).
-- 🚧 **TL-92 widget-on-store**: the timeline over a store (P2555#14nov-2105d): `eventfull_timeline::widget::Timeline`
+- ✅ **TL-92 widget-on-store**: the timeline over a store (P2555#14nov-2105d): `eventfull_timeline::widget::Timeline`
   keeps the track catalogue (CORE-111) and lays out the visible lanes on a worker thread, two draw lists taking turns,
   while a frame draws the last one finished (`widget/worker.rs`). Lanes are rebuilt only when the catalogue's version
   or the layout moves; the scroll keeps the first lane in view by its track. Lane bodies go through the surface seam
@@ -975,6 +975,14 @@ the storage.
   being written is read from the run's files as far as they hold it, and followed in place at each change
   (`reads.rs`, `followed_track`, CORE-113): a track whose chain changed takes its new samples, one whose chain was
   read again whole is opened again. The first frame's bin build runs under a budget per list (TL-94).
+  - Bench `eventfull_benchmarks widget` (gpd-omarchy, load 2.3, 24 Nov 2026), p95 of a pan frame, UI and worker list:
+    a 10 M event track 0.24 and 0.08 ms; a 10 h series, 3 channels at 48 kHz, 0.27 and 0.62 ms; 100 tracks of 100 k
+    events, all visible, 2.70 and 5.12 ms. All within 16.7 ms. First build: 10 M events 113 ms over 22 frames, 100
+    tracks 1.29 s over 35 frames; the series' first list 2.7 s (TL-98). UI frames allocate (egui's tessellation,
+    1.3k to 8.9k a frame); the worker's warm list allocates nothing (`tests/ui/widget.rs`).
+- 📋 **TL-98 series-first-list**: the widget's first draw list over a 10 h series (3 i16 channels at 48 kHz) takes
+  2.7 s on the worker at full zoom-out (`eventfull_benchmarks widget`); the lane stays empty until then. Bound it
+  as TL-94 bounds the bin build, or find where the time goes.
 - ✅ **TL-95 gpu-lane-bodies**: lane bodies are drawn on the GPU only, through wgpu (P2555#23nov-2029): `eventfull_gpu::GpuLanes`, the
   `SurfaceProvider` on vhrd_egui's `ve_gpu::Batch`. An event lane's glyphs are rects, segments, diamonds, hatches and a gradient for a dropped
   stretch's open end (`eventfull_gpu/src/events.rs`); a series lane's envelopes are range columns mapped to points on the CPU, so a log axis
@@ -1363,8 +1371,8 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
     toolbar's switch or the gallery's, with switches for S3, S11 and S12.
   - Tested: `eventfull_view` `tests/it/arrange.rs`; `eventfull_gallery` `tests/it/window.rs`; `eventfull_timeline` `tests/ui/window.rs`, snapshots
     `v01_window_{wide,narrow}_{light,dark}` and `frame1_window_wide_{light,dark}` with event and series lanes.
-  - E7 still owes: the store-backed draw list and view cache on a worker thread, the readout's item counts and
-    selected item, the marker lane's content, the overview's content (TL-51), the old widget's removal.
+  - E7 still owes: the readout's item counts and selected item, the marker lane's content, the overview's
+    content (TL-51).
 - 📋 **TL-86 vertical-inner-group-heads**: with time down, an open group inside another has no head of its own: its
   columns sit under the outer group's tier. Nested group heads, as stacked tiers or a prefix in the track tier, come
   with nested lanes and path groups (E8).

@@ -23,6 +23,7 @@ cargo run --release -p eventfull_benchmarks -- selfperf /tmp
 cargo run --release -p eventfull_benchmarks -- ruler
 TMPDIR=SCRATCH cargo run --release -p eventfull_benchmarks -- event-lane [EVENTS]
 TMPDIR=SCRATCH cargo run --release -p eventfull_benchmarks -- view-bins [EVENTS [LANES]]
+cargo run --release -p eventfull_benchmarks -- widget SCRATCH [EVENTS [HOURS]]
 cargo run --release -p eventfull_benchmarks -- series-lane ~/data/eventfull-bench [HOURS]
 cargo run --release -p eventfull_benchmarks -- series-sweep ~/data/eventfull-bench [HOURS]
 cargo run --release -p eventfull_benchmarks -- gpu-lanes [FRAMES] [--save DIR]
@@ -138,6 +139,32 @@ Measured on build-1 at load 18, 24 Nov 2026, 10 M events, 100 lanes:
 
 A warm frame allocates nothing. A lane lays out about 1500 segments from bins against 4900 bins kept at its level.
 The first frame walks every item of the track once per lane (TL-94).
+
+## Widget
+
+`widget SCRATCH [EVENTS [HOURS]]` drives the timeline widget over a store (TL-92), headless, against E7's targets.
+The cases are a busy track of 10 M events, a 10 h phase series (3 i16 channels at 48 kHz) and 100 tracks of 100 k
+events, all visible. Each store is written in a folder of SCRATCH, deleted after: about 10 GB, so give a folder on disk.
+
+Per frame it times the UI thread (the frame and its tessellation, the lane bodies' GPU instances built on the CPU)
+and the worker's draw list answering it (`Timeline::list_time`). A case is within a 60 Hz frame, 16.7 ms, when the
+95th percentile of both is. The first build counts frames and time until the timeline settles, bins built under the
+list budget (TL-94). Allocations are every thread's together.
+
+Measured on gpd-omarchy at load 2.3, 24 Nov 2026. Frames are p50/p95/max ms:
+
+| Case | UI | Worker | Allocations a frame |
+|---|---|---|---|
+| 10 M events, pan at full zoom-out | 0.22/0.24/0.71 | 0.05/0.08/0.16 | 1495, 1.35 MiB |
+| 10 M events, pan a 10 s window | 0.15/0.16/0.19 | 0.06/0.09/0.13 | |
+| 10 h series, pan at full zoom-out | 0.15/0.27/0.42 | 0.53/0.62/1.19 | 1301, 0.40 MiB |
+| 10 h series, pan a 1 min window | 0.14/0.21/0.28 | 0.46/0.77/0.92 | |
+| 100 tracks, still at full zoom-out | 1.50/1.70/1.74 | | |
+| 100 tracks, pan at full zoom-out | 1.83/2.70/3.38 | 4.26/5.12/6.69 | 8888, 4.32 MiB |
+
+Every case is within the frame. First builds: 10 M events 113 ms over 22 frames, 100 tracks 1.29 s over 35 frames.
+The series' first list takes 2.7 s (TL-98). A still frame allocates as many as a pan: the allocations are egui's own
+on the UI thread; the worker's warm list allocates nothing (`eventfull_timeline` `tests/ui/widget.rs`).
 
 ## Ruler
 
