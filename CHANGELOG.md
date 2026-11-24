@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - Checked at spirit_level's big tier: a crate map of layers, unsafe code forbidden outside the marked crates.
+- `docs/how-it-works.md` is an overview; time, files, store and rendering each have a page with a figure.
 
 ## [0.17.0] - 2026-11-24
 
