@@ -20,6 +20,11 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 - `eventfull_timeline` — egui painters of the timeline: ruler, event and series lanes, theme. The assembled
   widget over the store is in progress.
 
+## How it works
+
+[docs/how-it-works.md](docs/how-it-works.md) explains the time model, the files of a run, the store and how the
+timeline renders them.
+
 ## Status
 
 Early and still moving fast: the API changes as IOWeaver and RockFace need it to. See [FEATURES.md](FEATURES.md)
