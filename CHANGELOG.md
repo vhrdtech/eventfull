@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull_view::decode`: decoders by item type for labels, colour categories and tooltips; fallback by field name, text, hex (TL-90).
 - `eventfull_store::ChainReader::visit_samples`: a series read into the caller's buffer, each chunk's part in turn (TL-87).
 - `ChunkCache::process` and `ChunkCache::set_budget`: the cache of readers outside a store, and its budget (TL-87).
 - `eventfull_view::{Texts, Text, TextList}`: a lane's texts in one buffer kept across frames (TL-87).

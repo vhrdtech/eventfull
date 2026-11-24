@@ -1017,9 +1017,10 @@ the note says so.
   write its own: bytes of a stream (USART), text and log lines with level and module, state transitions (CORE-45),
   notes at a time. Protocol frames (CAN, I2C) stay with the app's decoders (N#36 list of track kinds; RockFace
   LOG-8 plain-text track, RF N#120).
-- 📋 **TL-40 colour-by-event-type**: ask a track for the colour or the type of an event, so a track can be
+- 🚧 **TL-40 colour-by-event-type**: ask a track for the colour or the type of an event, so a track can be
   coloured by event kind and not only by flags (N#36 "Color coding"). Errors and warnings already propagate up
-  through the flags of a group (CORE-4), and `Colorizer` is the hook (TL-2, TL-4).
+  through the flags of a group (CORE-4). `Decoder::category` gives an item's category from its payload (TL-90); lanes
+  do not draw it yet.
 - 💡 **TL-41 hdr-charts**: HDR output for charts and FFTs (N#143).
 - 💡 **TL-37 phosphor-glow**: float tracks drawn like an oscilloscope's phosphor (IOWeaver TL-16, N#163; EF
   sub-tracker).
@@ -1344,6 +1345,21 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   `SERIES_BLOCKS_KEPT` (32 MiB) each, outside the store's `ChunkCache`. So the RAM of many runs read at once grows by
   32 MiB a chain reader, while parsed chunks share one budget. Keep them in the `ChunkCache` too, one budget for
   every decoded block (`read/series_summaries.rs`, `SeriesBlocks`).
+- ✅ **TL-90 decoders-by-item-type**: what a lane shows of an item comes from a decoder registered for its type
+  (`eventfull_view::decode`, tpm P2555#14nov-2105d). Replaces the legacy `BinaryFormat` and `user_type_id` hooks (TL-2,
+  TL-4).
+  - `Decoders` keys decoders by `ItemType`: the bundle's ApiHash and the type path a track's `TypeRef` names. An app's
+    `Decoder` gives an item's labels longest first, its colour category from the payload (TL-40) and tooltip lines.
+  - No decoder: the type's fields by name, decoded by `ww_self`'s dynamic decoder from a bundle given to
+    `Decoders::add_bundle` (W1; ww_self had it, nothing new in eventfull). Else UTF-8 text, else hex.
+  - `LaneDecoder` reads payloads in place by ordinal: `look` for `EventLaneInput`, `category`, and `tooltip` over an
+    item or a group's first 16 items (`TOOLTIP_ITEMS_MAX`). `Send + Sync`; a warm call allocates nothing, except the
+    fields fallback, which builds a value tree per call.
+  - Gap: the store keeps a run's bundle hashes, not their bytes, so the host passes the bundles it knows. Keeping the
+    bytes of `Describe::Bundle` in `Described` would let the fallback read any run's types (TL-93).
+- 📋 **TL-93 bundles-from-the-run**: `Described` drops the bytes of a run's `Describe::Bundle` records and keeps only
+  their hashes. Keep the bytes and give them by hash from `ChainReader`, so `Decoders` reads the types of any run, not
+  only those whose bundle the host has (TL-90).
 - ✅ **TL-69 self-perf-tracks**: eventfull's own performance recorded as ordinary tracks and shown under the app's
   lanes on the same axis, so a hitch lines up with what the data did (`eventfull_selfperf`, tpm P2555#19nov-1515).
   - Producer: `SelfPerf::attach(&mut RunWriter, &Settings, host)` declares its clock and five tracks in a run the app
@@ -1973,9 +1989,9 @@ They use the timeline but know a protocol, a device or an app's UI, so they are 
 - ❌ **CORE-14 timeshift and active_ranges**: both gone with `eventfull_legacy`; capture state is P2555#20nov-0714c.
 - ❌ **CORE-40 events-vanish-briefly**: the legacy `Track` it was seen on is removed; recheck once RockFace runs on the store (P2555#20nov-0744).
 - ❌ **TL-1 TimelineView**: the legacy widget is removed with `eventfull_legacy`; the assembled widget over the store is widget-on-store (P2555#14nov-2105d).
-- ❌ **TL-2 Pluggable per-protocol rendering**: removed with the legacy widget; decoders keyed by item type come with widget-on-store.
+- ❌ **TL-2 Pluggable per-protocol rendering**: removed with the legacy widget; decoders keyed by item type are TL-90.
 - ❌ **TL-3 Hover and tooltips for event groups**: removed with the legacy widget; item and group tooltips are named on widget-on-store.
-- ❌ **TL-4 User-type-id based decoders**: removed with the legacy widget; decoders by item type (widget-on-store).
+- ❌ **TL-4 User-type-id based decoders**: removed with the legacy widget; decoders by item type are TL-90.
 - ❌ **TL-5 Skip painting tracks outside the visible rect**: legacy widget removed.
 - ❌ **TL-6 Un-hardcode lane height**: legacy widget removed; lanes have their own size (eventfull_view lanes).
 - ❌ **TL-7 Grid line spacing overflow**: the legacy grid is removed; the ruler (TL-47) replaces it.

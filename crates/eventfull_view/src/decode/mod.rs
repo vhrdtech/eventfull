@@ -1,0 +1,289 @@
+//! Decoders keyed by item type (TL-90): what an event lane shows of an item's payload.
+//!
+//! An app implements [Decoder] for each item type it knows and registers it in [Decoders] under the type's identity,
+//! [ItemType]: the ApiHash of the bundle that defines it and its path, as a track's [TypeRefOwned] names them. A
+//! decoder gives an item's labels, longest first, into the [Texts] an event lane keeps
+//! ([EventLaneInput::look](crate::events::EventLaneInput::look)); its colour category (TL-40); and its tooltip lines,
+//! name and value, into a [Tooltip].
+//!
+//! A type with no decoder falls back, in this order:
+//!
+//! 1. its fields by name, decoded from its bundle by wire_weaver's dynamic decoder (`ww_self`, W1), when the track
+//!    names its type and [Decoders::add_bundle] was given that bundle;
+//! 2. the payload as text, when it is UTF-8 with no control characters;
+//! 3. the payload's bytes in hex.
+//!
+//! [Decoders::for_track] picks one per track, once; [LaneDecoder] reads payloads by ordinal from a track's
+//! [EventReads](eventfull_store::EventReads) and gives `look` and tooltips, a group's listing up to [TOOLTIP_ITEMS_MAX] items. Everything is
+//! `Send + Sync`, for a lane laid out on a worker thread. A registered decoder, the text and the hex fallback allocate
+//! nothing once the buffers they write into have grown; the fields fallback builds a value tree per call.
+//!
+//! ```
+//! use std::sync::Arc;
+//! use eventfull_view::decode::{Decoder, Decoders, ItemType, Tooltip};
+//! use eventfull_view::Texts;
+//!
+//! /// Payload: a big-endian u16 temperature in tenths of a degree.
+//! struct Temperature;
+//!
+//! impl Decoder for Temperature {
+//!     fn labels(&self, payload: &[u8], _flags: u32, out: &mut Texts) {
+//!         if let [hi, lo] = payload {
+//!             let t = u16::from_be_bytes([*hi, *lo]);
+//!             out.list_fmt(format_args!("temperature {}.{} C", t / 10, t % 10));
+//!             out.list_fmt(format_args!("{}.{}", t / 10, t % 10));
+//!         }
+//!     }
+//!
+//!     fn tooltip(&self, payload: &[u8], _flags: u32, out: &mut Tooltip) {
+//!         if let [hi, lo] = payload {
+//!             out.line("tenths", format_args!("{}", u16::from_be_bytes([*hi, *lo])));
+//!         }
+//!     }
+//! }
+//!
+//! let ty = ItemType::new(&[1, 2, 3, 4, 5, 6, 7, 8], "sensors::Temperature");
+//! let mut decoders = Decoders::default();
+//! decoders.register(ty.clone(), Arc::new(Temperature));
+//!
+//! let track = decoders.for_type(Some(&ty));
+//! let mut texts = Texts::default();
+//! let start = texts.list_start();
+//! track.labels(&[0x00, 0xEB], 0, &mut texts);
+//! let labels: Vec<&str> = texts.list(texts.list_since(start)).collect();
+//! assert_eq!(labels, ["temperature 23.5 C", "23.5"]);
+//!
+//! // a type nobody registered: text, else hex
+//! let other = decoders.for_type(None);
+//! texts.clear();
+//! other.labels(&[0xFF, 0x01], 0, &mut texts);
+//! assert_eq!(texts.list(texts.list_since(0)).next(), Some("FF 01"));
+//! ```
+
+mod fallback;
+mod fields;
+mod lane;
+mod tooltip;
+
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::fmt;
+use std::sync::Arc;
+
+use ww_self::{ApiBundleOwned, TypeOwned};
+use ww_tape::TypeRefOwned;
+
+use crate::texts::Texts;
+
+pub use lane::{LaneDecoder, TOOLTIP_ITEMS_MAX};
+pub use tooltip::{Tooltip, TooltipItem};
+
+/// An item type's identity: the ApiHash of the bundle defining it and its path in that bundle.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ItemType {
+    bundle: Vec<u8>,
+    path: String,
+}
+
+impl ItemType {
+    /// The type at `path` (modules from the crate root and the type's name, `::` between them) of the bundle whose
+    /// ApiHash is `bundle`.
+    pub fn new(bundle: &[u8], path: &str) -> Self {
+        Self { bundle: bundle.to_vec(), path: path.to_owned() }
+    }
+
+    /// The ApiHash of the bundle defining it.
+    pub fn bundle(&self) -> &[u8] {
+        &self.bundle
+    }
+
+    /// Its path in the bundle.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+}
+
+impl From<&TypeRefOwned> for ItemType {
+    fn from(t: &TypeRefOwned) -> Self {
+        Self::new(&t.bundle, &t.path)
+    }
+}
+
+/// What a lane shows of the items of one type, from their payloads.
+///
+/// Called on a lane's worker thread, often: write into the buffers given and keep any scratch in the decoder, so a
+/// warm frame allocates nothing.
+pub trait Decoder: Send + Sync {
+    /// Lists the item's labels into `out`, longest first: full, short, id (TL-43), each by [Texts::list_str] or
+    /// [Texts::list_fmt]. None fits: none is drawn.
+    fn labels(&self, payload: &[u8], flags: u32, out: &mut Texts);
+
+    /// The item's colour category, 0 and up, from its payload (TL-40); None leaves the lane's colour.
+    fn category(&self, _payload: &[u8], _flags: u32) -> Option<u8> {
+        None
+    }
+
+    /// Adds the item's tooltip lines to `out`, name and value, by [Tooltip::line].
+    fn tooltip(&self, payload: &[u8], flags: u32, out: &mut Tooltip);
+}
+
+/// Why a bundle was not taken.
+#[derive(Debug)]
+pub enum DecodeError {
+    /// The bytes are not a `ww_self` API bundle.
+    Bundle(Box<dyn Error + Send + Sync>),
+}
+
+impl fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bundle(_) => f.write_str("not an API bundle"),
+        }
+    }
+}
+
+impl Error for DecodeError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Bundle(e) => Some(e.as_ref()),
+        }
+    }
+}
+
+/// The decoders an app registered, by item type, and the API bundles the fields fallback reads types from.
+#[derive(Default, Clone)]
+pub struct Decoders {
+    by_type: BTreeMap<ItemType, Arc<dyn Decoder>>,
+    bundles: BTreeMap<Vec<u8>, Arc<ApiBundleOwned>>,
+}
+
+impl fmt::Debug for Decoders {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Decoders")
+            .field("types", &self.by_type.keys().collect::<Vec<_>>())
+            .field("bundles", &self.bundles.len())
+            .finish()
+    }
+}
+
+impl Decoders {
+    /// Decodes the items of type `ty` by `decoder`, in place of any decoder it had.
+    pub fn register(&mut self, ty: ItemType, decoder: Arc<dyn Decoder>) {
+        self.by_type.insert(ty, decoder);
+    }
+
+    /// Takes the API bundle `bytes` (`ww_self` `ApiBundle` in shrink_wrap, as a run's describe set holds it), for the
+    /// fields fallback of the types it defines; returns its ApiHash.
+    pub fn add_bundle(&mut self, bytes: &[u8]) -> Result<[u8; 8], DecodeError> {
+        let bundle = ww_self::snapshot::decode(bytes).map_err(|e| DecodeError::Bundle(e.into()))?;
+        let hash = ww_self::signature::api_hash(bytes);
+        self.bundles.insert(hash.to_vec(), Arc::new(bundle));
+        Ok(hash)
+    }
+
+    /// The decoder of a track whose items are of type `ty` (its [TrackDefOwned::item](ww_tape::TrackDefOwned::item)),
+    /// chosen once for the track.
+    pub fn for_track(&self, ty: Option<&TypeRefOwned>) -> TrackDecoder {
+        if let Some(t) = ty {
+            if let Some(d) = self.by_type.get(&ItemType::from(t)) {
+                return TrackDecoder(Chosen::Registered(Arc::clone(d)));
+            }
+            if let Some(f) = self.fields_of(t) {
+                return TrackDecoder(Chosen::Fields(f));
+            }
+        }
+        TrackDecoder(Chosen::Bytes)
+    }
+
+    /// The decoder of items of type `ty` when the track's crate version is not at hand: a registered decoder, else
+    /// text or hex. The fields fallback needs [Self::for_track].
+    pub fn for_type(&self, ty: Option<&ItemType>) -> TrackDecoder {
+        match ty.and_then(|t| self.by_type.get(t)) {
+            Some(d) => TrackDecoder(Chosen::Registered(Arc::clone(d))),
+            None => TrackDecoder(Chosen::Bytes),
+        }
+    }
+
+    fn fields_of(&self, t: &TypeRefOwned) -> Option<Arc<fields::Fields>> {
+        let bundle = self.bundles.get(&t.bundle)?;
+        let idx = ww_self::inline::find_type(bundle, &t.krate, &t.path)?;
+        let ty = TypeOwned::OutOfLine { type_idx: shrink_wrap::UNib32(idx) };
+        Some(Arc::new(fields::Fields::new(Arc::clone(bundle), ty, &t.path)))
+    }
+}
+
+/// How one track's items are decoded: chosen by [Decoders::for_track], cheap to clone, `Send + Sync`.
+#[derive(Clone)]
+pub struct TrackDecoder(Chosen);
+
+#[derive(Clone)]
+enum Chosen {
+    Registered(Arc<dyn Decoder>),
+    Fields(Arc<fields::Fields>),
+    Bytes,
+}
+
+/// Which way a [TrackDecoder] decodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DecoderKind {
+    /// A decoder the app registered for the type.
+    Registered,
+    /// Fields by name from the type's bundle, falling back to text or hex where a payload does not decode.
+    Fields,
+    /// Text when the payload is UTF-8, else hex.
+    Bytes,
+}
+
+impl fmt::Debug for TrackDecoder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("TrackDecoder").field(&self.kind()).finish()
+    }
+}
+
+impl TrackDecoder {
+    /// Which way it decodes.
+    pub fn kind(&self) -> DecoderKind {
+        match &self.0 {
+            Chosen::Registered(_) => DecoderKind::Registered,
+            Chosen::Fields(_) => DecoderKind::Fields,
+            Chosen::Bytes => DecoderKind::Bytes,
+        }
+    }
+
+    /// Lists an item's labels into `out`, longest first, as [Decoder::labels].
+    pub fn labels(&self, payload: &[u8], flags: u32, out: &mut Texts) {
+        match &self.0 {
+            Chosen::Registered(d) => d.labels(payload, flags, out),
+            Chosen::Fields(f) => {
+                if !f.labels(payload, out) {
+                    fallback::labels(payload, out);
+                }
+            }
+            Chosen::Bytes => fallback::labels(payload, out),
+        }
+    }
+
+    /// An item's colour category, as [Decoder::category]; None for every fallback.
+    pub fn category(&self, payload: &[u8], flags: u32) -> Option<u8> {
+        match &self.0 {
+            Chosen::Registered(d) => d.category(payload, flags),
+            Chosen::Fields(_) | Chosen::Bytes => None,
+        }
+    }
+
+    /// Adds an item's tooltip lines to `out`, as [Decoder::tooltip].
+    pub fn tooltip(&self, payload: &[u8], flags: u32, out: &mut Tooltip) {
+        match &self.0 {
+            Chosen::Registered(d) => d.tooltip(payload, flags, out),
+            Chosen::Fields(f) => {
+                if !f.tooltip(payload, out) {
+                    fallback::tooltip(payload, out);
+                }
+            }
+            Chosen::Bytes => fallback::tooltip(payload, out),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

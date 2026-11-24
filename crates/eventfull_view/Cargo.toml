@@ -22,6 +22,8 @@ eventfull_time = { workspace = true, features = ["shrink_wrap", "std"] }
 exact_units = { workspace = true }
 shrink_wrap = { workspace = true, features = ["std"] }
 ww_tape = { workspace = true, features = ["std"] }
+# The fields fallback of decode: a type found in its API bundle, a payload decoded into a value tree by name (W1)
+ww_self = { workspace = true }
 
 [build-dependencies]
 # build.rs only: walks the source into the API bundle and encodes it with its ApiHash; nothing is linked
@@ -31,7 +33,6 @@ ww_version = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 wire_weaver_core = { workspace = true }
-ww_self = { workspace = true }
 ww_version = { workspace = true, features = ["std"] }
 eventfull_datagen = { workspace = true }
 eventfull_samples = { workspace = true }

@@ -5,6 +5,7 @@ mod arrange;
 mod commands;
 mod complex;
 mod context;
+mod decode;
 mod dropped;
 mod event_allocs;
 mod events;
