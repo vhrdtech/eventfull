@@ -51,7 +51,7 @@ pub mod timeline;
 pub mod verdicts;
 pub mod write;
 
-pub use catalogue::{Catalogue, RelationFact, TrackFacts, TrackShape, Tracks};
+pub use catalogue::{Catalogue, RelationFact, TrackFacts, TrackShape, Tracks, ValueType};
 pub use chain::{ClosedPiece, MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld};
 pub use checkpoints::{LineageCheck, ReaderCheck, SourceProofs, SpanCheck, SpanVerdict, StaleRead, check_lineage, check_span};
 pub use claims::{AmbiguousRead, Claim, ReadBy};

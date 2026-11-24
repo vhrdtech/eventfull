@@ -17,6 +17,7 @@ mod lanes;
 mod layout;
 mod overlay;
 mod overlay_styles;
+mod overlays;
 mod placement;
 mod ruler;
 mod series;

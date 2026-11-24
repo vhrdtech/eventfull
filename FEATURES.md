@@ -1674,15 +1674,22 @@ that model; the new viewer starts here.
 - 📋 **TRK-16 value-formats-and-maps**: per track, without code: hex, decimal, signed, binary, ASCII, fixed point
   with N bits; a value to name map from a text file, with an optional colour; a translator in an external
   process or a wasm module (GTKWave, Surfer, Saleae's radix). Beside the decoders in code of TL-2. *expected*
-
 - ✅ **TRK-17 lane-placement-rules**: lanes placed by the layout, then producer hints, then relations, then the path,
   then the id (`eventfull_view` `lanes.rs`, LP-3 of P2555 lane placement). A child (`parent`) nests in its parent's
   lane, a derived track (`source`) hangs under its source, children first; derived tracks group by the path they do
   not share with their source. Guards: a target hidden, absent or on another lane group places by path; a cycle
   breaks at its lowest id; pinned, `LaneDef::detach`, hint `ByPath` and a user group without the target place by the
   layout or path. `GroupKey::Under` folds a lane's subtree; `Layout::nest_max` cuts child levels into the deepest
-  shown lane's `Fold`. `TrackInfo::from(&TrackFacts)`. An `Over` hint places like `Beside` until TRK-10.
-  Tests: `tests/it/placement.rs`.
+  shown lane's `Fold`. `TrackInfo::from(&TrackFacts)`. An `Over` hint whose layer is refused places like `Beside`
+  (TRK-18). Tests: `tests/it/placement.rs`.
+- 🚧 **TRK-18 overlay-lanes**: a lane draws layers of other tracks over its host track, or the host in another run
+  (`eventfull_view` `lanes.rs`, LP-4 of P2555 lane placement). `Entry::Track::over` lists them bottom first; a layer's
+  track gets no lane. `Layout::overlays` (`OverlayDef`, `LayerRef` with an optional pinned run) replaces whole what
+  `Over` hints give a host. A layer is refused, and keeps its lane, when hidden, on another lane group, already in an
+  overlay, past `LAYERS_MAX` or of a third value type (`SCALES_MAX` 2, by `TrackFacts::values`). `add_layer` and
+  `remove_layer` write only what differs from the hints; `drop_gone` drops overlays of gone tracks. Painting the
+  layers is LP-6. Tests: `tests/it/overlays.rs`.
+
 ## Markers and annotations (`MRK`)
 
 TL-24 and TL-25 are the one-line origin of this area; these items say what they have to be.

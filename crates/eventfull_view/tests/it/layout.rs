@@ -2,13 +2,13 @@
 
 use core::fmt::Debug;
 
-use eventfull_core::TrackId;
+use eventfull_core::{RunId, TrackId};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick};
 use eventfull_view::events::GroupGlyph;
 use eventfull_view::series::{Channels, RangeRule, ValueScale};
 use eventfull_view::{
-    ClockMatch, ClockRefOwned, GroupDefOwned, GroupKeyOwned, LaneDef, LayoutOwned, LayoutsOwned, SavedWindow, ViewState, Window,
-    WindowError,
+    ClockMatch, ClockRefOwned, GroupDefOwned, GroupKeyOwned, LaneDef, LayerRef, LayoutOwned, LayoutsOwned, OverlayDefOwned, SavedWindow,
+    ViewState, Window, WindowError,
 };
 use exact_units::Magnitude;
 use shrink_wrap::prelude::*;
@@ -40,6 +40,13 @@ fn layout(name: &str) -> LayoutOwned {
     l.groups.push(GroupDefOwned { name: "power".into(), members: vec![TrackId(7), TrackId(8)] });
     l.set_collapsed(&GroupKeyOwned::Path { segments: vec!["link[1]".into(), "rx".into()] }, true);
     l.set_collapsed(&GroupKeyOwned::User { name: "power".into(), clock: None }, true);
+    let run = Some(RunId { record: [5; 16], nonce: 9 });
+    l.overlays.push(OverlayDefOwned {
+        host: TrackId(3),
+        layers: vec![LayerRef::current(TrackId(5)), LayerRef { track: TrackId(3), run }],
+    });
+    l.overlays.push(OverlayDefOwned { host: TrackId(9), layers: vec![LayerRef::current(TrackId(2))] });
+    l.overlays.push(OverlayDefOwned { host: TrackId(6), layers: Vec::new() });
     l.depth_max = 2;
     l.overlay.on = true;
     l.overlay.levels = false;
@@ -167,6 +174,7 @@ fn lanes_of_gone_tracks_are_dropped() {
     let mut l = layout("x");
     l.set_collapsed(&GroupKeyOwned::Under { track: TrackId(7) }, true);
     l.set_collapsed(&GroupKeyOwned::Under { track: TrackId(3) }, true);
+    l.overlays.push(OverlayDefOwned { host: TrackId(8), layers: vec![LayerRef::current(TrackId(3))] });
     assert_eq!(l.drop_gone(|t| t == TrackId(2) || t == TrackId(7) || t == TrackId(8)), 1, "one lane had settings");
     assert!(l.lane(TrackId(2)).is_none() && l.lane(TrackId(3)).is_some());
     assert!(l.groups.is_empty(), "a group left with no member goes");
@@ -174,5 +182,9 @@ fn lanes_of_gone_tracks_are_dropped() {
     assert!(l.is_collapsed(&GroupKeyOwned::Path { segments: vec!["link[1]".into(), "rx".into()] }), "paths stay");
     assert!(!l.is_collapsed(&GroupKeyOwned::Under { track: TrackId(7) }), "the fold under a gone track goes");
     assert!(l.is_collapsed(&GroupKeyOwned::Under { track: TrackId(3) }), "a kept track's fold stays");
+    assert_eq!(l.overlay_of(TrackId(3)).map(|o| o.layers.len()), Some(2), "kept layers stay");
+    assert!(l.overlay_of(TrackId(9)).is_none(), "an overlay left with no layer goes");
+    assert!(l.overlay_of(TrackId(8)).is_none(), "and one on a gone host");
+    assert!(l.overlay_of(TrackId(6)).is_some(), "one made empty stays: it takes out hinted layers");
     assert_eq!(l.drop_gone(|_| false), 0);
 }

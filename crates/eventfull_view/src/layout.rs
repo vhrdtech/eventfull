@@ -2,7 +2,7 @@
 
 use shrink_wrap::prelude::*;
 
-use eventfull_core::TrackId;
+use eventfull_core::{RunId, TrackId};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Tick};
 
 use crate::arrange::WindowSettings;
@@ -32,6 +32,8 @@ pub struct Layout<'i> {
     pub groups: RefVec<'i, GroupDef<'i>>,
     /// Groups shown folded, user groups and default ones alike.
     pub collapsed: RefVec<'i, GroupKey<'i>>,
+    /// Lanes a person drew other tracks over (TRK-18), one per host; each replaces whole what hints say of its host.
+    pub overlays: RefVec<'i, OverlayDef<'i>>,
     /// Levels of default groups made from the path prefix; 0 makes none.
     pub depth_max: u8,
     /// Child levels shown nested in a lane; deeper child tracks get no lane and fold into the deepest shown level.
@@ -143,6 +145,31 @@ pub struct LaneDef {
     pub values: ValueScale,
 }
 
+/// A lane with other tracks drawn over it (TRK-18): its host track and the layers, bottom first.
+#[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq, Eq))]
+pub struct OverlayDef<'i> {
+    /// The track whose lane the layers are drawn in.
+    pub host: TrackId,
+    /// The layers over the host, bottom first; empty takes out every layer the producers' hints give the host.
+    pub layers: RefVec<'i, LayerRef>,
+}
+
+/// One layer of an overlay lane: a track, read at its current pointer or in one run.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct LayerRef {
+    /// The track drawn.
+    pub track: TrackId,
+    /// The run it is read in alone: run 3 of a signal over run 5 of it; none reads the track's current pointer.
+    pub run: Option<RunId>,
+}
+
+impl LayerRef {
+    /// `track` at its current pointer.
+    pub fn current(track: TrackId) -> Self {
+        Self { track, run: None }
+    }
+}
+
 /// A group a person made: a name and its members.
 #[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq, Eq))]
 pub struct GroupDef<'i> {
@@ -212,6 +239,7 @@ impl LayoutOwned {
             lanes: Vec::new(),
             groups: Vec::new(),
             collapsed: Vec::new(),
+            overlays: Vec::new(),
             depth_max: DEPTH_DEFAULT,
             nest_max: NEST_DEFAULT,
             ruler_style: RulerStyle::Instrument,
@@ -240,8 +268,9 @@ impl LayoutOwned {
         self.lanes.get_mut(i).expect("the index was found or just pushed")
     }
 
-    /// Drops what names a track `gone` accepts: its lane settings, its place in groups and the fold of the lanes under
-    /// it, and a group left with no member and its fold. Returns how many tracks' settings went.
+    /// Drops what names a track `gone` accepts: its lane settings, its place in groups, the fold of the lanes under
+    /// it, its overlay and its layers, a group left with no member and its fold, and an overlay left with no layer.
+    /// Returns how many tracks' settings went.
     ///
     /// `gone` says a track will not return (its runs are deleted and collected): a track that is only not shown now,
     /// like a device not yet connected, keeps its lane. Without this, lanes of tracks that never return pile up.
@@ -254,12 +283,22 @@ impl LayoutOwned {
         }
         let emptied: Vec<String> = self.groups.iter().filter(|g| g.members.is_empty()).map(|g| g.name.clone()).collect();
         self.groups.retain(|g| !g.members.is_empty());
+        self.overlays.retain_mut(|o| {
+            let had = o.layers.len();
+            o.layers.retain(|l| !gone(l.track));
+            !gone(o.host) && (had == 0 || !o.layers.is_empty())
+        });
         self.collapsed.retain(|k| match k {
             GroupKeyOwned::User { name, .. } => !emptied.contains(name),
             GroupKeyOwned::Under { track } => !gone(*track),
             GroupKeyOwned::Path { .. } | GroupKeyOwned::Unknown(_) => true,
         });
         dropped
+    }
+
+    /// The overlay a person made on `host`'s lane, if any.
+    pub fn overlay_of(&self, host: TrackId) -> Option<&OverlayDefOwned> {
+        self.overlays.iter().find(|o| o.host == host)
     }
 
     /// Whether `key` is folded.

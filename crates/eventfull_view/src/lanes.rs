@@ -13,17 +13,29 @@
 //! Guards: a pinned lane, a lane with `detach`, a hint `ByPath` and a member of a group a person made that does not
 //! hold the target are placed by the layout or their path. A relation cycle breaks at its lowest [TrackId]. Child
 //! levels past the layout's `nest_max` get no lane; the deepest shown one carries them in its [Fold].
+//!
+//! Overlays (TRK-18): a lane can draw other tracks over its own, its layers. The layout's [OverlayDefOwned] for a host
+//! replaces whole the layers the producers' `Over` hints give it. A track drawn as a layer gets no lane; a layer that
+//! cannot be drawn (hidden, on another lane group, a third value type, a track already in another overlay) keeps a
+//! lane of its own, and a hinted one hangs under its host like a `Beside` hint. [add_layer] refuses such a layer.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use eventfull_core::{PlaceHint, ShownHint, TrackHints, TrackId};
-use eventfull_store::TrackFacts;
+use eventfull_store::{TrackFacts, ValueType};
 use eventfull_time::ClockKey;
 
-use crate::layout::{GroupKeyOwned, LaneDef, LayoutOwned};
+use crate::layout::{GroupKeyOwned, LaneDef, LayerRef, LayoutOwned, OverlayDefOwned};
 
 /// Hang levels that indent a lane; a lane hanging deeper keeps the indent of this level.
 pub const INDENT_MAX: u8 = 4;
+
+/// Layers one lane draws over its host.
+pub const LAYERS_MAX: usize = 8;
+
+/// Value ranges one lane draws: the host's and a second scale at the lane's far edge.
+pub const SCALES_MAX: usize = 2;
 
 /// What the lanes are made from: one track's identity, readable path, clock, relations and hints.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +52,8 @@ pub struct TrackInfo {
     pub source: Option<TrackId>,
     /// What its producer hints about its lane.
     pub hints: TrackHints,
+    /// The type of one value of a series; series of one type share a value range in an overlay.
+    pub values: Option<ValueType>,
 }
 
 impl TrackInfo {
@@ -52,6 +66,7 @@ impl TrackInfo {
             parent: None,
             source: None,
             hints: TrackHints::default(),
+            values: None,
         }
     }
 }
@@ -67,6 +82,7 @@ impl From<&TrackFacts> for TrackInfo {
             parent: target("parent"),
             source: target("source"),
             hints: f.hints,
+            values: f.values.clone(),
         }
     }
 }
@@ -127,6 +143,8 @@ pub enum Entry {
         under: Option<Under>,
         /// Lanes hang under this one: whether they are folded, and which tracks show no lane; none when none do.
         fold: Option<Fold>,
+        /// Tracks drawn over this lane's own, bottom first (TRK-18); their tracks show no lane of their own.
+        over: Vec<LayerRef>,
     },
 }
 
@@ -157,10 +175,7 @@ pub struct Lanes {
 /// has a map path to `to`. A track listed twice counts once.
 pub fn build(tracks: &[TrackInfo], layout: &LayoutOwned, reference: ClockKey, has_path: impl Fn(ClockKey, ClockKey) -> bool) -> Lanes {
     let cx = Cx::new(layout);
-    let mut order: Vec<&TrackInfo> = tracks.iter().collect();
-    order.sort_by(|a, b| (cx.position(a.id), &a.path, a.id).cmp(&(cx.position(b.id), &b.path, b.id)));
-    let mut seen = BTreeSet::new();
-    order.retain(|t| seen.insert(t.id));
+    let order = ordered(tracks, &cx);
 
     let mut lanes = Lanes::default();
     let mut mapped: BTreeMap<ClockKey, bool> = BTreeMap::new();
@@ -185,9 +200,20 @@ pub fn build(tracks: &[TrackInfo], layout: &LayoutOwned, reference: ClockKey, ha
     lanes
 }
 
+/// `tracks` in lane order, each once: layout position, then path, then id.
+fn ordered<'t>(tracks: &'t [TrackInfo], cx: &Cx) -> Vec<&'t TrackInfo> {
+    let mut order: Vec<&TrackInfo> = tracks.iter().collect();
+    order.sort_by(|a, b| (cx.position(a.id), &a.path, a.id).cmp(&(cx.position(b.id), &b.path, b.id)));
+    let mut seen = BTreeSet::new();
+    order.retain(|t| seen.insert(t.id));
+    order
+}
+
 fn lane_group(clock: ClockKey, main: bool, tracks: &[&TrackInfo], cx: &Cx) -> LaneGroup {
-    let tree = Tree::new(tracks, cx);
-    let emit = Emit { tree: &tree, cx };
+    let overlays = Overlays::new(tracks, cx);
+    let tracks: Vec<&TrackInfo> = tracks.iter().copied().filter(|t| !overlays.taken.contains(&t.id)).collect();
+    let tree = Tree::new(&tracks, cx);
+    let emit = Emit { tree: &tree, overlays: &overlays, cx };
     let mut out = LaneGroup { clock, main, pinned: Vec::new(), entries: Vec::new() };
     let roots: Vec<&TrackInfo> = tracks.iter().copied().filter(|t| !tree.host.contains_key(&t.id)).collect();
     for t in roots.iter().filter(|t| cx.pinned(t.id)) {
@@ -266,7 +292,7 @@ fn wanted(t: &TrackInfo, cx: &Cx) -> [Option<Under>; 2] {
         // a hint this reader doesn't know says nothing
         PlaceHint::Auto | PlaceHint::Unknown(_) => [t.parent.map(under(Relation::Parent)), t.source.map(under(Relation::Source))],
         PlaceHint::ByPath => [None, None],
-        // TODO(TRK-10): an Over hint makes the track a layer of its host's lane instead of a lane under it.
+        // an Over hint whose layer was refused: a lane under its host
         PlaceHint::Beside(track) | PlaceHint::Over(track) => [Some(under(Relation::Source)(track)), None],
     }
 }
@@ -330,6 +356,7 @@ impl Prefix {
 /// Places lanes of one lane group into entries.
 struct Emit<'a, 't> {
     tree: &'a Tree<'t>,
+    overlays: &'a Overlays,
     cx: &'a Cx<'a>,
 }
 
@@ -352,6 +379,7 @@ impl Emit<'_, '_> {
             across_px: self.cx.def(t.id).and_then(|l| l.across_px),
             under: hang.under,
             fold,
+            over: self.overlays.layers.get(&t.id).cloned().unwrap_or_default(),
         });
         let depth = if hang.level < INDENT_MAX { depth.saturating_add(1) } else { depth };
         let level = hang.level.saturating_add(1);
@@ -433,11 +461,228 @@ impl Emit<'_, '_> {
         out
     }
 
+    /// `track`, the tracks drawn over its lane and everything hanging under it.
     fn subtree(&self, track: TrackId, out: &mut Vec<TrackId>) {
         out.push(track);
+        if let Some(layers) = self.overlays.layers.get(&track) {
+            for l in layers {
+                if l.track != track && !out.contains(&l.track) {
+                    out.push(l.track);
+                }
+            }
+        }
         for (k, _) in self.tree.kids(track) {
             self.subtree(k.id, out);
         }
+    }
+}
+
+/// Why a layer can't be drawn over a lane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerRefused {
+    /// The host is not a shown track, or is drawn as a layer of another lane.
+    Host(TrackId),
+    /// The layer's track is not a shown track.
+    NotShown(TrackId),
+    /// The layer's track is on another lane group's time axis than the host.
+    OtherAxis(TrackId),
+    /// The host at its own current pointer: its lane draws it already.
+    Itself,
+    /// The lane draws this layer already.
+    Twice,
+    /// The layer's track is drawn over another lane, or other tracks are drawn over its own.
+    Taken(TrackId),
+    /// The lane draws [LAYERS_MAX] layers already.
+    Full,
+    /// The layer's values are of a third type: a lane draws at most [SCALES_MAX] value ranges.
+    ThirdScale(TrackId),
+}
+
+impl fmt::Display for LayerRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Host(t) => write!(f, "track {:016x} shows no lane to draw over", t.0),
+            Self::NotShown(t) => write!(f, "track {:016x} is not shown", t.0),
+            Self::OtherAxis(t) => write!(f, "track {:016x} is on another time axis", t.0),
+            Self::Itself => write!(f, "a lane draws its own track already"),
+            Self::Twice => write!(f, "the lane draws this layer already"),
+            Self::Taken(t) => write!(f, "track {:016x} is in another overlay", t.0),
+            Self::Full => write!(f, "a lane draws at most {LAYERS_MAX} layers"),
+            Self::ThirdScale(t) => write!(f, "track {:016x} would need a third value range", t.0),
+        }
+    }
+}
+
+impl std::error::Error for LayerRefused {}
+
+/// Draws `layer` over `host`'s lane, on top of the layers it draws now, and writes the overlay into `layout`.
+///
+/// `tracks`, `reference` and `has_path` are what [build] takes. The overlay is written only where it differs from
+/// what the producers' hints give the host, so an untouched layout stays empty.
+pub fn add_layer(
+    layout: &mut LayoutOwned,
+    tracks: &[TrackInfo],
+    reference: ClockKey,
+    has_path: impl Fn(ClockKey, ClockKey) -> bool,
+    host: TrackId,
+    layer: LayerRef,
+) -> Result<(), LayerRefused> {
+    let (layers, hinted) = {
+        let cx = Cx::new(layout);
+        let axis = |c: ClockKey| if c == reference || has_path(c, reference) { reference } else { c };
+        let shown: BTreeMap<TrackId, &TrackInfo> = ordered(tracks, &cx).into_iter().filter(|t| !cx.hidden(t)).map(|t| (t.id, t)).collect();
+        let h = *shown.get(&host).ok_or(LayerRefused::Host(host))?;
+        let on_axis = axis(h.clock);
+        let group: Vec<&TrackInfo> = ordered(tracks, &cx)
+            .into_iter()
+            .filter(|t| shown.contains_key(&t.id) && axis(t.clock) == on_axis)
+            .collect();
+        let overlays = Overlays::new(&group, &cx);
+        if overlays.taken.contains(&host) {
+            return Err(LayerRefused::Host(host));
+        }
+        let mut layers = overlays.layers.get(&host).cloned().unwrap_or_default();
+        let info = |t: TrackId| match shown.get(&t) {
+            None => Err(LayerRefused::NotShown(t)),
+            Some(i) if axis(i.clock) != on_axis => Err(LayerRefused::OtherAxis(t)),
+            Some(i) => Ok(*i),
+        };
+        overlays.check(h, &layers, layer, info)?;
+        layers.push(layer);
+        (layers, hinted(&group, &cx, host))
+    };
+    set_overlay(layout, host, layers, &hinted);
+    Ok(())
+}
+
+/// Takes `layer` out of `host`'s lane, whether a person or a hint put it there; its track gets its lane back. True
+/// when that changed the layout.
+pub fn remove_layer(layout: &mut LayoutOwned, tracks: &[TrackInfo], host: TrackId, layer: LayerRef) -> bool {
+    let (layers, hinted) = {
+        let cx = Cx::new(layout);
+        let order = ordered(tracks, &cx);
+        let hinted = hinted(&order, &cx, host);
+        let mut layers = layout.overlay_of(host).map_or_else(|| hinted.clone(), |o| o.layers.clone());
+        let before = layers.len();
+        layers.retain(|l| *l != layer);
+        if layers.len() == before {
+            return false;
+        }
+        (layers, hinted)
+    };
+    set_overlay(layout, host, layers, &hinted);
+    true
+}
+
+/// Writes `layers` as `host`'s overlay in `layout`, in the place of the first one it had; none when they are what
+/// the hints give.
+fn set_overlay(layout: &mut LayoutOwned, host: TrackId, layers: Vec<LayerRef>, hinted: &[LayerRef]) {
+    let at = layout.overlays.iter().position(|o| o.host == host).unwrap_or(layout.overlays.len());
+    layout.overlays.retain(|o| o.host != host);
+    if layers != hinted {
+        layout.overlays.insert(at.min(layout.overlays.len()), OverlayDefOwned { host, layers });
+    }
+}
+
+/// The layers the producers' `Over` hints give `host`, in lane order: tracks a person pinned or detached say nothing.
+fn hinted(tracks: &[&TrackInfo], cx: &Cx, host: TrackId) -> Vec<LayerRef> {
+    tracks
+        .iter()
+        .filter(|t| t.hints.place == PlaceHint::Over(host) && hint_counts(t, cx))
+        .map(|t| LayerRef::current(t.id))
+        .collect()
+}
+
+/// Whether `t`'s `Over` hint counts: not on its own lane, not pinned or detached by a person.
+fn hint_counts(t: &TrackInfo, cx: &Cx) -> bool {
+    t.hints.place != PlaceHint::Over(t.id) && !cx.pinned(t.id) && !cx.def(t.id).is_some_and(|l| l.detach)
+}
+
+/// The overlays of one lane group: the layers each host draws, and the tracks drawn as layers.
+#[derive(Default)]
+struct Overlays {
+    layers: BTreeMap<TrackId, Vec<LayerRef>>,
+    /// Tracks drawn over another track's lane, with no lane of their own
+    taken: BTreeSet<TrackId>,
+}
+
+impl Overlays {
+    /// The layout's overlays first, in its order, then the hinted ones by host; a layer that can't be drawn is left
+    /// out.
+    fn new(tracks: &[&TrackInfo], cx: &Cx) -> Self {
+        let mut out = Self::default();
+        let mut hints: BTreeMap<TrackId, Vec<LayerRef>> = BTreeMap::new();
+        for t in tracks {
+            if let PlaceHint::Over(host) = t.hints.place
+                && hint_counts(t, cx)
+                && cx.layout.overlay_of(host).is_none()
+            {
+                hints.entry(host).or_default().push(LayerRef::current(t.id));
+            }
+        }
+        if hints.is_empty() && cx.layout.overlays.is_empty() {
+            return out;
+        }
+        let by_id: BTreeMap<TrackId, &TrackInfo> = tracks.iter().map(|t| (t.id, *t)).collect();
+        let info = |t: TrackId| by_id.get(&t).copied().ok_or(LayerRefused::NotShown(t));
+        let made = cx.layout.overlays.iter().map(|o| (o.host, o.layers.as_slice()));
+        for (host, layers) in made.chain(hints.iter().map(|(h, l)| (*h, l.as_slice()))) {
+            let Some(h) = by_id.get(&host).copied() else { continue };
+            if out.taken.contains(&host) || out.layers.contains_key(&host) {
+                continue;
+            }
+            let mut kept: Vec<LayerRef> = Vec::new();
+            for &l in layers {
+                if out.check(h, &kept, l, info).is_ok() {
+                    if l.track != host {
+                        out.taken.insert(l.track);
+                    }
+                    kept.push(l);
+                }
+            }
+            if !kept.is_empty() {
+                out.layers.insert(host, kept);
+            }
+        }
+        out
+    }
+
+    /// Whether `layer` can be drawn over `host`'s lane on top of `kept`; `info` finds a shown track of the lane group.
+    fn check<'t>(
+        &self,
+        host: &TrackInfo,
+        kept: &[LayerRef],
+        layer: LayerRef,
+        info: impl Fn(TrackId) -> Result<&'t TrackInfo, LayerRefused>,
+    ) -> Result<(), LayerRefused> {
+        if layer.track == host.id && layer.run.is_none() {
+            return Err(LayerRefused::Itself);
+        }
+        if kept.contains(&layer) {
+            return Err(LayerRefused::Twice);
+        }
+        let t = info(layer.track)?;
+        if layer.track != host.id && (self.taken.contains(&layer.track) || self.layers.contains_key(&layer.track)) {
+            return Err(LayerRefused::Taken(layer.track));
+        }
+        if kept.len() >= LAYERS_MAX {
+            return Err(LayerRefused::Full);
+        }
+        let mut scales: Vec<&ValueType> = host.values.iter().collect();
+        for k in kept {
+            if let Some(v) = info(k.track).ok().and_then(|i| i.values.as_ref())
+                && !scales.contains(&v)
+            {
+                scales.push(v);
+            }
+        }
+        if let Some(v) = &t.values
+            && !scales.contains(&v)
+            && scales.len() >= SCALES_MAX
+        {
+            return Err(LayerRefused::ThirdScale(layer.track));
+        }
+        Ok(())
     }
 }
 

@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackHints, TrackId};
 use eventfull_time::{Clock, ClockKey};
-use ww_tape::{Ends, TrackDefOwned, TrackKindOwned};
+use ww_tape::{ElementDesc, Ends, ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
 
 use crate::StoreError;
 use crate::describe::{Described, track_def_id};
@@ -36,6 +36,15 @@ pub enum TrackShape {
         /// Values per sample.
         channels: u16,
     },
+}
+
+/// The type of one value of a series: what tells whether two series can share a value range.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ValueType {
+    /// How one value is stored.
+    pub element: ElementDesc,
+    /// The exact_units type of one value (`Fixed<Ampere, Milli, i32>`); none for a plain number.
+    pub unit: Option<TypeRefOwned>,
 }
 
 /// One relation a track declares: its name and the track its values point into.
@@ -68,6 +77,8 @@ pub struct TrackFacts {
     pub clock: ClockKey,
     /// How its items are stored.
     pub kind: TrackShape,
+    /// The type of one value, for a series whose items are numbers; none for an events track.
+    pub values: Option<ValueType>,
     /// Its relations, in the order declared.
     pub relations: Vec<RelationFact>,
     /// What its producer hints about its lane, written in [Self::run]; the default when it gave none.
@@ -235,6 +246,10 @@ fn facts_of(id: TrackId, run: RunId, live: bool, d: &Described, def: &TrackDefOw
         label,
         dimensions: def.dimensions.iter().map(|d| (d.name.clone(), d.value.clone())).collect(),
         clock,
+        values: match (&kind, &def.items) {
+            (TrackShape::Series { .. }, ItemsOwned::Numbers { element, unit }) => Some(ValueType { element: *element, unit: unit.clone() }),
+            _ => None,
+        },
         kind,
         relations: def
             .relations

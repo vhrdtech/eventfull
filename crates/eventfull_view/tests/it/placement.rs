@@ -6,35 +6,36 @@ use eventfull_time::ClockKey;
 use eventfull_view::lanes::{Entry, Fold, Lanes, Relation, TrackInfo, Under, build};
 use eventfull_view::{GroupDefOwned, GroupKeyOwned, LayoutOwned};
 
-fn t(id: u64, path: &str) -> TrackInfo {
+pub(crate) fn t(id: u64, path: &str) -> TrackInfo {
     TrackInfo::new(TrackId(id), path.split('.').map(str::to_owned).collect(), ClockKey(1))
 }
 
-fn derived(id: u64, path: &str, source: u64) -> TrackInfo {
+pub(crate) fn derived(id: u64, path: &str, source: u64) -> TrackInfo {
     TrackInfo { source: Some(TrackId(source)), ..t(id, path) }
 }
 
-fn child(id: u64, path: &str, parent: u64) -> TrackInfo {
+pub(crate) fn child(id: u64, path: &str, parent: u64) -> TrackInfo {
     TrackInfo { parent: Some(TrackId(parent)), ..t(id, path) }
 }
 
-fn hinted(mut info: TrackInfo, place: PlaceHint, shown: ShownHint) -> TrackInfo {
+pub(crate) fn hinted(mut info: TrackInfo, place: PlaceHint, shown: ShownHint) -> TrackInfo {
     info.hints = TrackHints { place, shown, ..TrackHints::default() };
     info
 }
 
 /// Clock 1 alone has a lane group on the main axis.
-fn no_path(_: ClockKey, _: ClockKey) -> bool {
+pub(crate) fn no_path(_: ClockKey, _: ClockKey) -> bool {
     false
 }
 
-fn lanes(tracks: &[TrackInfo], layout: &LayoutOwned) -> Lanes {
+pub(crate) fn lanes(tracks: &[TrackInfo], layout: &LayoutOwned) -> Lanes {
     build(tracks, layout, ClockKey(1), no_path)
 }
 
 /// Each lane group's lines as `depth:id`, `p`/`s` and the host's id when it hangs under a parent or a source, `[+]` or
-/// `[-]` when lanes hang under it; groups as `depth+label` (open) or `depth-label` (folded).
-fn lines(lanes: &Lanes) -> Vec<Vec<String>> {
+/// `[-]` when lanes hang under it, `{a,b}` the tracks drawn over it; groups as `depth+label` (open) or `depth-label`
+/// (folded).
+pub(crate) fn lines(lanes: &Lanes) -> Vec<Vec<String>> {
     lanes
         .groups
         .iter()
@@ -48,7 +49,7 @@ fn lines(lanes: &Lanes) -> Vec<Vec<String>> {
 fn line(e: &Entry) -> String {
     match e {
         Entry::Group { label, depth, collapsed, .. } => format!("{depth}{}{label}", if *collapsed { '-' } else { '+' }),
-        Entry::Track { track, depth, under, fold, .. } => {
+        Entry::Track { track, depth, under, fold, over, .. } => {
             let under = match under {
                 Some(Under { track, relation: Relation::Parent }) => format!("p{}", track.0),
                 Some(Under { track, relation: Relation::Source }) => format!("s{}", track.0),
@@ -59,16 +60,22 @@ fn line(e: &Entry) -> String {
                 Some(Fold { collapsed: false, .. }) => "[+]",
                 None => "",
             };
-            format!("{depth}:{}{under}{fold}", track.0)
+            let over = if over.is_empty() {
+                String::new()
+            } else {
+                let ids: Vec<String> = over.iter().map(|l| l.track.0.to_string()).collect();
+                format!("{{{}}}", ids.join(","))
+            };
+            format!("{depth}:{}{under}{fold}{over}", track.0)
         }
     }
 }
 
-fn main_lines(tracks: &[TrackInfo], layout: &LayoutOwned) -> Vec<String> {
+pub(crate) fn main_lines(tracks: &[TrackInfo], layout: &LayoutOwned) -> Vec<String> {
     lines(&lanes(tracks, layout)).into_iter().next().unwrap_or_default()
 }
 
-fn fold_of(lanes: &Lanes, id: u64) -> Option<Fold> {
+pub(crate) fn fold_of(lanes: &Lanes, id: u64) -> Option<Fold> {
     lanes.groups.iter().flat_map(|g| g.pinned.iter().chain(&g.entries)).find_map(|e| match e {
         Entry::Track { track, fold, .. } if *track == TrackId(id) => fold.clone(),
         _ => None,
@@ -267,6 +274,7 @@ fn info_takes_parent_source_and_hints_from_facts() {
         dimensions: Vec::new(),
         clock: ClockKey(1),
         kind: TrackShape::Events { spans: false, flags: false },
+        values: None,
         relations: vec![
             rel("entity.addr", None),
             rel("context", Some(9)),

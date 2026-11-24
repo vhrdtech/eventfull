@@ -187,6 +187,8 @@ fn a_closed_run_shows_its_series_in_chains_of_their_own() {
     assert!(cat.refresh(&store, &store.subscribe().take()).expect("refresh"));
     let f = cat.tracks().get(track_def_id(&v)).expect("the series is listed");
     assert_eq!(f.kind, TrackShape::Series { channels: 1 });
+    let values = f.values.as_ref().expect("a series of numbers has a value type");
+    assert_eq!(values.element, ww_tape::ElementDesc::of(ww_tape::Element::I32));
     assert!(!f.live);
 }
 
