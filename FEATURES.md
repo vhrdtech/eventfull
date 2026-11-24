@@ -949,9 +949,11 @@ the storage.
   while a frame draws the last one finished (`widget/worker.rs`). Lanes are rebuilt only when the catalogue's version
   or the layout moves; the scroll keeps the first lane in view by its track. Lane bodies go through the surface seam
   (`surface.rs`, `SurfaceProvider`); texts over them stay on egui's painter. A warm pan allocates nothing on the
-  worker. Hovering a mark lists its first 16 items (start, end, flags) in a tooltip, read on the worker. Tests:
-  `tests/ui/widget.rs`. Open: the GPU provider (P2555#23nov-2029), the view cache of bins, decoders by type (labels,
-  colours, tooltip fields), the hovered item dimmed, lane groups on their own clocks, series of runs being written.
+  worker. Hovering a mark lists its first 16 items (start, end, flags) in a tooltip, read on the worker. Items are
+  decoded by `Timeline::set_decoders` (TL-90): labels through the lane's `look`, a lone item's colour category, and
+  tooltip lines; each track's decoder is chosen once per epoch. Tests: `tests/ui/widget.rs`. Open: the GPU provider
+  (P2555#23nov-2029), the view cache of bins, the hovered item dimmed, lane groups on their own clocks, series of runs
+  being written.
 - ✅ **TL-63 ui-gallery**: a native window to look at the new UI elements live instead of at snapshots:
   `eventfull_gallery` (binary `eventfull-gallery`, `just gallery`). A left list of pages, each registered by
   itself with `inventory` (`PageEntry`); a top bar of switches every page honours: light or dark, horizontal or
@@ -1032,8 +1034,8 @@ the note says so.
   LOG-8 plain-text track, RF N#120).
 - 🚧 **TL-40 colour-by-event-type**: ask a track for the colour or the type of an event, so a track can be
   coloured by event kind and not only by flags (N#36 "Color coding"). Errors and warnings already propagate up
-  through the flags of a group (CORE-4). `Decoder::category` gives an item's category from its payload (TL-90); lanes
-  do not draw it yet.
+  through the flags of a group (CORE-4). `Decoder::category` gives an item's category from its payload (TL-90); the
+  store widget sets it on lone items' marks (TL-92).
 - 💡 **TL-41 hdr-charts**: HDR output for charts and FFTs (N#143).
 - 💡 **TL-37 phosphor-glow**: float tracks drawn like an oscilloscope's phosphor (IOWeaver TL-16, N#163; EF
   sub-tracker).

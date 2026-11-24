@@ -274,3 +274,46 @@ fn a_right_drag_zooms_and_a_double_click_fits_the_run() {
     fitted.fit(TickSpan::new(Tick(0), Tick(RUN_NS)).expect("run")).expect("fits");
     assert_eq!(h.state().view.window(), fitted.window(), "a double-click fits the run");
 }
+
+/// A decoder of the sample's CAN errors: a label, a category and a tooltip line from the payload.
+struct CanError;
+
+impl eventfull_view::decode::Decoder for CanError {
+    fn labels(&self, payload: &[u8], _flags: u32, out: &mut eventfull_view::Texts) {
+        out.list_fmt(format_args!("error {}", String::from_utf8_lossy(payload)));
+    }
+    fn category(&self, _payload: &[u8], _flags: u32) -> Option<u8> {
+        Some(3)
+    }
+    fn tooltip(&self, payload: &[u8], _flags: u32, out: &mut eventfull_view::decode::Tooltip) {
+        out.line("kind", format_args!("{}", String::from_utf8_lossy(payload)));
+    }
+}
+
+#[test]
+fn decoders_give_categories_and_tooltip_lines() {
+    use eventfull_view::decode::{Decoders, ItemType};
+    let mut h = harness(7);
+    settle(&mut h, 8);
+    let mut decoders = Decoders::default();
+    decoders.register(ItemType::from(&eventfull_samples::store::error_type()), std::sync::Arc::new(CanError));
+    h.state_mut().timeline.as_mut().expect("timeline").set_decoders(std::sync::Arc::new(decoders));
+    settle(&mut h, 8);
+    let errors = h.state().sample.tracks[1];
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Events(lane)) = t.body(errors) else {
+        panic!("errors laid out: {:?}", t.lane_error(errors))
+    };
+    let lone: Vec<_> = lane.marks.iter().filter(|m| m.count == 1).collect();
+    assert!(!lone.is_empty(), "some errors stand alone");
+    assert!(lone.iter().all(|m| m.category == Some(3)), "a lone item's category comes from its decoder");
+    let rect = t.lane_rect(errors).expect("errors on screen");
+    let m = lane.marks.first().expect("a mark");
+    h.hover_at(egui::pos2(rect.min.x + f64::midpoint(m.along0, m.along1) as f32, rect.center().y));
+    until(&mut h, "the decoded lines", |s| {
+        s.timeline.as_ref().is_some_and(|t| t.hovered_lines().items().next().is_some())
+    });
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let first = t.hovered_lines().items().next().expect("an item");
+    assert_eq!(first.lines().collect::<Vec<_>>(), [("kind", "crc")]);
+}

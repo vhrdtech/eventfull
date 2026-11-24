@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{Change, Described, EventReads, HeldRun, Store, StoreError, StoreSnapshot, TrackFacts, TrackShape, Tracks};
-use eventfull_view::events::{EventLane, EventLaneError, EventLaneInput};
+use eventfull_view::decode::{Decoders, TrackDecoder};
+use eventfull_view::events::EventLaneError;
 use eventfull_view::series::{SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
 
 /// Why a lane could not be laid out.
@@ -118,6 +119,10 @@ pub(crate) struct Readers<'r> {
     live: BTreeMap<TrackId, EventReads<'static>>,
     /// Series tracks of closed runs.
     series: BTreeMap<TrackId, SeriesTrack>,
+    /// Each events track's decoder, chosen from `decoders`.
+    decoders: BTreeMap<TrackId, TrackDecoder>,
+    /// The decoders they were chosen from.
+    chosen_from: Option<Arc<Decoders>>,
     /// The runs being written as of the last change; taken again after one.
     snapshot: Option<StoreSnapshot>,
 }
@@ -130,6 +135,8 @@ impl<'r> Readers<'r> {
             closed: BTreeMap::new(),
             live: BTreeMap::new(),
             series: BTreeMap::new(),
+            decoders: BTreeMap::new(),
+            chosen_from: None,
             snapshot: None,
         }
     }
@@ -179,16 +186,21 @@ impl<'r> Readers<'r> {
         })
     }
 
-    /// Lays out `facts`' events track into `lane`.
-    pub(crate) fn events(
-        &mut self,
-        store: &Store,
-        facts: &TrackFacts,
-        input: &EventLaneInput<'_>,
-        lane: &mut EventLane,
-    ) -> Result<(), LaneError> {
-        eventfull_view::events::layout_into(self.reads(store, facts)?, input, lane)?;
-        Ok(())
+    /// The decoder of `facts`' items from `decoders`, chosen on first use and kept while `decoders` stay.
+    pub(crate) fn decoder(&mut self, store: &Store, facts: &TrackFacts, decoders: &Arc<Decoders>) -> Result<TrackDecoder, LaneError> {
+        if !self.chosen_from.as_ref().is_some_and(|d| Arc::ptr_eq(d, decoders)) {
+            self.decoders.clear();
+            self.chosen_from = Some(Arc::clone(decoders));
+        }
+        if let Some(d) = self.decoders.get(&facts.id) {
+            return Ok(d.clone());
+        }
+        let described = self.described(store, facts.run)?;
+        let d = described
+            .track_by_id(facts.id)
+            .map_or_else(|| decoders.for_type(None), |def| decoders.for_track(&def.items));
+        self.decoders.insert(facts.id, d.clone());
+        Ok(d)
     }
 
     /// Lays out `facts`' series track into `lane`.

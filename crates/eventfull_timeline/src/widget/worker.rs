@@ -12,6 +12,7 @@ use egui::{Context, FontId};
 use eventfull_core::TrackId;
 use eventfull_store::{Catalogue, ItemTimes, Store, Subscription, TrackFacts, TrackShape, Tracks};
 use eventfull_time::Clock;
+use eventfull_view::decode::{DecoderKind, Decoders, LaneDecoder, TOOLTIP_ITEMS_MAX, Tooltip};
 use eventfull_view::events::{CountScale, EventLane, EventLaneInput, FlagTable, GroupGlyph};
 use eventfull_view::series::{Channels, SeriesLane, SeriesLaneInput, ValueAxisState};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
@@ -48,6 +49,18 @@ pub(crate) struct Request {
     pub lanes: Vec<LaneAsk>,
     /// The items under the pointer, to read for a tooltip.
     pub hover: Option<HoverAsk>,
+    /// What decodes the items of event lanes.
+    pub decoders: DecodersRef,
+}
+
+/// Decoders compared by identity: a request changes when they are replaced.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DecodersRef(pub Arc<Decoders>);
+
+impl PartialEq for DecodersRef {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// Items under the pointer: a mark of an event lane.
@@ -59,16 +72,15 @@ pub(crate) struct HoverAsk {
     pub ordinals: core::ops::Range<u64>,
 }
 
-/// Items a tooltip lists at most.
-pub(crate) const HOVER_ITEMS_MAX: u64 = 16;
-
 /// The items under the pointer, read.
 #[derive(Debug, Default)]
 pub(crate) struct Hovered {
     /// What was asked; none when nothing is under the pointer.
     pub ask: Option<HoverAsk>,
-    /// The first [HOVER_ITEMS_MAX] of them.
+    /// The first [TOOLTIP_ITEMS_MAX] of them.
     pub items: Vec<ItemTimes>,
+    /// Their decoded lines.
+    pub tooltip: Tooltip,
 }
 
 impl Request {
@@ -87,6 +99,9 @@ impl Request {
         }
         self.lanes.clone_from(&other.lanes);
         self.hover.clone_from(&other.hover);
+        if self.decoders != other.decoders {
+            self.decoders.clone_from(&other.decoders);
+        }
     }
 }
 
@@ -385,19 +400,25 @@ fn lay_out(
             *body = LaneBody::Failed(Arc::new(e));
         }
     }
-    hover(store, (readers, tracks), r.hover.as_ref(), &mut list.hovered);
+    hover(store, (readers, tracks), r, &mut list.hovered);
 }
 
-/// Reads the items `ask` names into `out`; nothing when they do not read.
-fn hover(store: &Store, (readers, tracks): (&mut Readers, &Tracks), ask: Option<&HoverAsk>, out: &mut Hovered) {
+/// Reads the items `ask` names into `out`, with their decoded lines; nothing when they do not read.
+fn hover(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Request, out: &mut Hovered) {
     out.items.clear();
-    out.ask = ask.cloned();
-    let Some(ask) = ask else { return };
+    out.tooltip.clear();
+    out.ask.clone_from(&r.hover);
+    let Some(ask) = &r.hover else { return };
     let Some(facts) = tracks.get(ask.track) else { return };
+    let Ok(decoder) = readers.decoder(store, facts, &r.decoders.0) else {
+        return;
+    };
     let Ok(reads) = readers.reads(store, facts) else { return };
-    let end = ask.ordinals.end.min(ask.ordinals.start.saturating_add(HOVER_ITEMS_MAX));
+    let end = ask.ordinals.end.min(ask.ordinals.start.saturating_add(TOOLTIP_ITEMS_MAX as u64));
     // an item that does not read is left out of the list
     out.items.extend((ask.ordinals.start..end).filter_map(|o| reads.times(o).ok().flatten()));
+    // lines that do not read are left out; the items' times still show
+    LaneDecoder::new(&decoder, reads).tooltip(ask.ordinals.clone(), &mut out.tooltip).ok();
 }
 
 /// Lays out the lane of `facts`, `across_px` thick, into `body`.
@@ -418,7 +439,10 @@ fn lay_out_lane(
             let LaneBody::Events(lane) = body else {
                 unreachable!("set to an event lane above")
             };
-            let look = |_: u64, _: u32, _: &mut eventfull_view::Texts| {};
+            let decoder = readers.decoder(store, facts, &c.r.decoders.0)?;
+            let reads = readers.reads(store, facts)?;
+            let lane_decoder = LaneDecoder::new(&decoder, reads);
+            let look = |o: u64, f: u32, out: &mut eventfull_view::Texts| lane_decoder.look(o, f, out);
             let input = EventLaneInput {
                 axis: c.axis,
                 clock,
@@ -433,7 +457,14 @@ fn lay_out_lane(
                 look: &look,
                 explain: false,
             };
-            readers.events(store, facts, &input, lane)
+            eventfull_view::events::layout_into(reads, &input, lane)?;
+            if decoder.kind() == DecoderKind::Registered {
+                // a lone item's category from its payload where its flags give none (TL-40)
+                for m in lane.marks.iter_mut().filter(|m| m.count == 1 && m.category.is_none()) {
+                    m.category = lane_decoder.category(m.ordinals.start).ok().flatten();
+                }
+            }
+            Ok(())
         }
         TrackShape::Series { .. } => {
             if !matches!(body, LaneBody::Series(_)) {

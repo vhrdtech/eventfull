@@ -18,6 +18,7 @@ use eventfull_view::arrange::{self, Arrangement, Hit, Input, LaneSize, NarrowRul
 use eventfull_view::lanes::{Lanes, TrackInfo};
 use eventfull_view::{LayoutOwned, NO_SPANS, Orientation, TimeAxis, ViewState, Viewport, WindowError};
 
+use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::Mark;
 pub use reads::LaneError;
 use worker::{DrawList, HoverAsk, LaneAsk, LaneBody, Request, Worker};
@@ -133,6 +134,7 @@ impl Timeline {
                 font: (egui::FontId::default(), 0.0),
                 lanes: Vec::new(),
                 hover: None,
+                decoders: worker::DecodersRef::default(),
             },
             scroll: 0.0,
             anchor: None,
@@ -178,6 +180,17 @@ impl Timeline {
     pub fn hovered(&self) -> Option<(TrackId, core::ops::Range<u64>, &[ItemTimes])> {
         let h = &self.shown.hovered;
         h.ask.as_ref().map(|a| (a.track, a.ordinals.clone(), h.items.as_slice()))
+    }
+
+    /// The decoded lines of the items under the pointer as last read (TL-90).
+    pub fn hovered_lines(&self) -> &Tooltip {
+        &self.shown.hovered.tooltip
+    }
+
+    /// Decodes the items of event lanes by `decoders` from the next frame on: their labels, colour categories and
+    /// tooltip lines. Until then, and without it, items show as text or hex.
+    pub fn set_decoders(&mut self, decoders: Arc<Decoders>) {
+        self.request.decoders = worker::DecodersRef(decoders);
     }
 
     /// The body of `track`'s lane as last laid out.
@@ -345,7 +358,8 @@ impl Timeline {
 /// How far along from a mark the pointer still hovers it, in points.
 const HOVER_REACH_PX: f64 = 3.0;
 
-/// The tooltip of the items under the pointer: each item's start, length and flags, at most [worker::HOVER_ITEMS_MAX].
+/// The tooltip of the items under the pointer: each item's start, length and flags, with each item's decoded lines, at most
+/// [TOOLTIP_ITEMS_MAX](eventfull_view::decode::TOOLTIP_ITEMS_MAX).
 fn tooltip(ui: &mut Ui, theme: &Theme, clock: &eventfull_time::Clock, h: &worker::Hovered) {
     let Some(ask) = &h.ask else { return };
     let count = ask.ordinals.end - ask.ordinals.start;
@@ -370,6 +384,12 @@ fn tooltip(ui: &mut Ui, theme: &Theme, clock: &eventfull_time::Clock, h: &worker
         };
         let line = format!("#{}  {}{end}{flags}", it.ordinal, at(it.start));
         ui.label(egui::RichText::new(line).font(theme.tick_font()).color(theme.colors.ink));
+        for d in h.tooltip.items().filter(|d| d.ordinal() == it.ordinal) {
+            for (name, value) in d.lines() {
+                let line = format!("    {name}  {value}");
+                ui.label(egui::RichText::new(line).font(theme.tick_font()).color(theme.colors.ink2));
+            }
+        }
     }
     let shown = h.items.len() as u64;
     if count > shown {

@@ -16,6 +16,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - The window: a double-click on the lanes fits the run, a right-drag along time zooms about where it started (TL-92).
 - `Timeline` hover: the hovered mark's items listed in a tooltip, 16 at most (TL-92).
+- `Timeline::set_decoders`: items decoded by type in the widget: labels, lone items' categories, tooltip lines (TL-92).
+- `eventfull_samples::store::error_type`: the item type of the sample errors track (TL-92).
 - `TimeAxis::renew`: an axis made again in place, allocating nothing without idle stretches to fold (TL-92).
 - `eventfull_timeline::widget::Timeline`: the timeline over a store, lanes from its catalogue, laid out on a worker thread (TL-92).
 - `TimelineOptions::worker_start`: a function run first on the timeline's worker thread, for profilers and allocation counts (TL-92).

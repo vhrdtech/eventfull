@@ -20,6 +20,17 @@ pub const FRAMES: usize = 20_000;
 pub const PHASE_SAMPLES: usize = 20_000;
 /// One error every this many frames.
 const ERROR_EVERY: usize = 97;
+/// The ApiHash the errors track's item type names; no bundle with it is in the store.
+const ERROR_BUNDLE: [u8; 8] = *b"samples1";
+
+/// The item type of the errors track of [SampleStore::new], for a test to register a decoder under.
+pub fn error_type() -> ww_tape::TypeRefOwned {
+    ww_tape::TypeRefOwned {
+        bundle: ERROR_BUNDLE.to_vec(),
+        krate: ww_version::FullVersionOwned::new("samples".into(), ww_version::VersionOwned::new(1, 0, 0)),
+        path: "can::Error".to_owned(),
+    }
+}
 
 /// A store in a scratch folder, deleted with it.
 pub struct SampleStore {
@@ -54,7 +65,10 @@ impl SampleStore {
         let mut w = store.begin_run(&record(), eventfull_store::RunOptions::deterministic())?;
         let number = w.add_clock(&clock)?;
         let frames = numbered(def("can0.frames", number), 1);
-        let errors = numbered(def("can0.errors", number), 2);
+        let mut errors = numbered(def("can0.errors", number), 2);
+        if let ww_tape::ItemsOwned::WireWeaver { item, .. } = &mut errors.items {
+            *item = Some(error_type());
+        }
         let phase = numbered(
             crate::series::def(
                 "motor.phase",
