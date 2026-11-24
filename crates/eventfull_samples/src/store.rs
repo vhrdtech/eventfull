@@ -297,3 +297,118 @@ fn triangle(i: usize) -> i16 {
     let v = if phase < PERIOD / 2 { phase } else { PERIOD - phase };
     i16::try_from(v * 20).expect("at most 2000") - 1000
 }
+
+/// A store of one large closed run in a scratch folder the caller names, deleted with it: what a benchmark of the
+/// timeline over a store reads ([Self::events], [Self::phase]).
+pub struct LargeStore {
+    /// The store.
+    pub store: Arc<Store>,
+    /// Its run, made current.
+    pub run: RunId,
+    /// The run's tracks, in the order written.
+    pub tracks: Vec<TrackId>,
+    /// From the first item's start to the last's, on the 1 GHz host clock.
+    pub span: eventfull_time::TickSpan,
+    _dir: tempfile::TempDir,
+}
+
+/// Frames are written into the run's tracks in blocks of this many a track.
+const LARGE_BLOCK: usize = 4096;
+
+impl LargeStore {
+    /// `tracks` events tracks `busN.frames` of `per_track` busy CAN frames each (`eventfull_datagen::can::busy`, a burst
+    /// of 12 every 2 ms, one in 20 000 an error), track `k` from seed `seed + k`, in a folder in `scratch`.
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn events(scratch: &std::path::Path, tracks: usize, per_track: usize, seed: u64) -> Result<Self, SampleError> {
+        let dir = tempfile::tempdir_in(scratch)?;
+        let store = Store::open(StoreRoots::one(dir.path()), StoreOptions { session: Some(1), ..StoreOptions::deterministic() })?;
+        let mut w = store.begin_run(&record(), eventfull_store::RunOptions::deterministic())?;
+        let number = w.add_clock(&ns_clock()?)?;
+        let mut handles = Vec::with_capacity(tracks);
+        let mut ids = Vec::with_capacity(tracks);
+        let mut sources = Vec::with_capacity(tracks);
+        for k in 0..tracks {
+            let d = numbered(def(&format!("bus{k:03}.frames"), number), u32::try_from(k + 1).map_err(|_e| SampleError::Empty)?);
+            handles.push(w.add_events_track(&d)?);
+            ids.push(track_def_id(&d));
+            sources.push(eventfull_datagen::can::busy(seed + k as u64, 0.002, 12.0, 0.000_05).take(per_track));
+        }
+        let (mut first, mut last) = (i64::MAX, i64::MIN);
+        let mut left = per_track;
+        while left > 0 {
+            let n = left.min(LARGE_BLOCK);
+            for (h, src) in handles.iter_mut().zip(&mut sources) {
+                for f in src.by_ref().take(n) {
+                    let it = crate::can::item(&f);
+                    (first, last) = (first.min(it.start.0), last.max(it.start.0));
+                    h.push(it.start, it.end, it.flags, &it.payload)?;
+                }
+            }
+            left -= n;
+        }
+        drop(handles);
+        Self::finish(store, w, ids, (first, last), dir)
+    }
+
+    /// Frame 4's three phase currents, `i16` at 48 kHz, for `hours` hours without a restart, in a chain of its own, in
+    /// a folder in `scratch`: about 1 GB an hour.
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused, or `hours` is not a positive length.
+    pub fn phase(scratch: &std::path::Path, hours: f64, seed: u64) -> Result<Self, SampleError> {
+        use eventfull_datagen::series::{PHASE_CHANNELS, PHASE_RATE_HZ, phase_currents};
+        if !(hours > 0.0 && hours.is_finite()) {
+            return Err(SampleError::Hours { hours });
+        }
+        let dir = tempfile::tempdir_in(scratch)?;
+        let store = Store::open(StoreRoots::one(dir.path()), StoreOptions { session: Some(1), ..StoreOptions::deterministic() })?;
+        let mut w = store.begin_run(&record(), eventfull_store::RunOptions::deterministic())?;
+        let clock = ns_clock()?;
+        let number = w.add_clock(&clock)?;
+        let (n, d) = clock.ticks_per_second().parts();
+        let period = d
+            .checked_mul(u64::from(PHASE_RATE_HZ))
+            .and_then(|den| Ratio64::new(n, den))
+            .ok_or(SampleError::Empty)?;
+        let (num, den) = eventfull_datagen::series::PHASE_AMPERE_PER_COUNT;
+        let scale = Magnitude::ratio(u64::from(num), u64::from(den));
+        let def = crate::series::def("phase.current", number, (PHASE_CHANNELS, Element::I16), period, scale)?;
+        let mut s = w.add_series_track(&def, Tick(0), None, SeriesChain::Own)?;
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a checked positive length in samples"
+        )]
+        let total = (hours * 3600.0 * f64::from(PHASE_RATE_HZ)) as u64;
+        let mut block = Vec::with_capacity(LARGE_BLOCK * 16 * PHASE_CHANNELS);
+        let mut at = 0;
+        while at < total {
+            let k = (total - at).min(LARGE_BLOCK as u64 * 16);
+            block.clear();
+            phase_currents(seed, at, usize::try_from(k).map_err(|_e| SampleError::Empty)?, &mut block);
+            s.push_samples(&block)?;
+            at += k;
+        }
+        drop(s);
+        let end = i64::try_from(u128::from(total) * u128::from(n) / (u128::from(d) * u128::from(PHASE_RATE_HZ))).unwrap_or(i64::MAX);
+        Self::finish(store, w, vec![track_def_id(&def)], (0, end), dir)
+    }
+
+    fn finish(
+        store: Store,
+        mut w: StoreWriter,
+        tracks: Vec<TrackId>,
+        (first, last): (i64, i64),
+        dir: tempfile::TempDir,
+    ) -> Result<Self, SampleError> {
+        let run = w.id();
+        w.close(CloseAs::Closed)?;
+        store.set_current(run)?;
+        let span = eventfull_time::TickSpan::new(Tick(first), Tick(last.saturating_add(1))).ok_or(SampleError::Empty)?;
+        Ok(Self { store: Arc::new(store), run, tracks, span, _dir: dir })
+    }
+}

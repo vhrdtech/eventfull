@@ -155,6 +155,8 @@ pub(crate) struct DrawList {
     pub clocks: Vec<OwnClock>,
     /// A lane's bins were not all built within the list's budget: the worker lays the request out again (TL-94).
     pub pending: bool,
+    /// How long the worker took to lay it out.
+    pub took: Duration,
 }
 
 /// A lane group's clock without a map to the view's, and the window its lanes were laid out over (TL-23).
@@ -175,6 +177,7 @@ impl DrawList {
             hovered: Hovered::default(),
             clocks: Vec::new(),
             pending: false,
+            took: Duration::ZERO,
         }
     }
 }
@@ -439,7 +442,9 @@ fn epoch(store: &Store, ctx: &Context, shared: &Shared, st: &mut State, (runs, r
                 budget: st.bin_build_cost,
                 now: st.started.elapsed(),
             };
+            let started = Instant::now();
             lay_out(store, ctx, readers, lanes, r, &mut list);
+            list.took = started.elapsed();
             list.answered = *n;
             st.done = *n;
             st.pending = list.pending;

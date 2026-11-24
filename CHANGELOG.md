@@ -14,6 +14,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Timeline::list_time`: the worker's time on the list drawn (TL-92).
+- `LargeStore::events` and `phase`: large closed runs in a scratch folder, for the widget bench (TL-92).
+- Bench `widget`: the timeline over a store, 10 M events, 10 h series, 100 tracks (TL-92).
 - `BinCache::set_budget` and `spent`, `EventLane::bins_pending`: a lane's first bin build spread over frames (TL-94).
 - `TimelineOptions::bin_build_cost`, `Timeline::bins_pending`: the worker builds bins under a budget per list (TL-94).
 - `Timeline` draws series of runs being written, followed in place as their files grow (TL-92).

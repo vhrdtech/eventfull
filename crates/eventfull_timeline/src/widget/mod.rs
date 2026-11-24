@@ -197,6 +197,11 @@ impl Timeline {
             && Arc::ptr_eq(&self.shown.tracks, &self.asked_from)
     }
 
+    /// How long the worker took to lay out the list drawn: its lanes, their reads and the hover's.
+    pub fn list_time(&self) -> std::time::Duration {
+        self.shown.took
+    }
+
     /// Whether a lane of the list drawn shows the store's segments while its bins are being built (TL-94).
     pub fn bins_pending(&self) -> bool {
         self.shown.pending
