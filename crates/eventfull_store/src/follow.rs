@@ -248,6 +248,7 @@ impl RunFollower {
             let into = Taken {
                 described: &mut self.described,
                 records: &mut self.records,
+                entries: &mut Vec::new(),
                 log: &mut self.log,
                 damage: &mut self.damage,
                 lost_states: &mut self.lost_states,
@@ -289,7 +290,7 @@ impl RunFollower {
                             None
                         }
                         BlockKind::Records => {
-                            take_records(&self.described, &mut self.records, &mut self.log, &b)?;
+                            take_records(&self.described, (&mut self.records, &mut Vec::new()), &mut self.log, &b)?;
                             None
                         }
                         _ => None,

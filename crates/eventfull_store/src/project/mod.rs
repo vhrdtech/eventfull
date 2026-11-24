@@ -12,10 +12,13 @@
 //! An open writes nothing by itself. Its first call writes an [Opened](eventfull_core::Call::Opened) entry first,
 //! naming the machine and eventfull's version; an open that makes no call leaves the file's bytes as they were.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use eventfull_core::{Actor, CallOwned, CreateOwned, EntryOwned, EntryRef, OpenId, OpenedOwned, ProjectId, ProjectModel, ProjectState};
+use eventfull_core::{
+    Actor, CallOwned, CreateOwned, EntryOwned, EntryRef, OpenId, OpenedOwned, ProjectId, ProjectModel, ProjectState, RunId,
+};
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 use ww_tape::{
@@ -92,6 +95,8 @@ struct Written {
     opened: bool,
     /// Anything was written in this open: its close closes the piece
     wrote: bool,
+    /// The facts track of each run that has one in this open, by the mux's number
+    facts: BTreeMap<RunId, TrackNum>,
 }
 
 /// An open project file, written by this process; see the [module docs](self).
@@ -144,7 +149,7 @@ impl ProjectFile {
             mux,
             tracks: EntryTracks { clock, project },
             options,
-            written: Mutex::new(Written { model, opened: false, wrote: false }),
+            written: Mutex::new(Written { model, opened: false, wrote: false, facts: BTreeMap::new() }),
         })
     }
 
@@ -186,7 +191,16 @@ impl ProjectFile {
         let (at, inverse) = after.apply(wall, &call).map_err(StoreError::Project)?;
         let track = match at {
             EntryRef::Project(_) => self.tracks.project,
-            EntryRef::Fact(_) => return Err(StoreError::Refused(Refused::NotProjectCall)),
+            EntryRef::Fact(f) => {
+                if let Some(n) = w.facts.get(&f.run) {
+                    *n
+                } else {
+                    let spec = entry_track(self.tracks.clock, FACTS_TRACK, f.run.to_tape().0);
+                    let n = self.mux.define_track(spec).map_err(StoreError::Mux)?;
+                    w.facts.insert(f.run, n);
+                    n
+                }
+            }
         };
         let entry = EntryOwned { wall, actor: self.options.actor, open: self.open, call, inverse };
         self.records.send(entry_block(self.tracks.clock, track, &entry)?).map_err(StoreError::Mux)?;
@@ -265,18 +279,23 @@ fn entry_block(clock: ClockNum, track: TrackNum, entry: &EntryOwned) -> Result<V
     Ok(buf)
 }
 
-/// The project in the file at `path` and its model, its entries applied in file order.
+/// The project in the file at `path` and its model: the entries of the project track and of every run's facts track
+/// applied in file order.
 fn read_model(path: &Path) -> Result<(ProjectId, ProjectModel), StoreError> {
     let files = PieceFiles::new(vec![path.to_path_buf()], OpenFiles::new(crate::sources::OPEN_FILES_MAX));
-    let r = ChainReader::open_as(files, ReadMode::Prefix, TrackOwner::Piece)?;
+    let r = ChainReader::open_as(files, ReadMode::Prefix, TrackOwner::Entries)?;
     let owner = r
         .piece_info(0)
         .and_then(crate::read::piece_owner)
         .ok_or(StoreError::Refused(Refused::NotAProject))?;
     let id = ProjectId::from_tape(&owner).ok_or(StoreError::Refused(Refused::NotAProject))?;
+    r.described().entry_track(PROJECT_TRACK).ok_or(StoreError::Refused(Refused::NotAProject))?;
     let mut model = ProjectModel::new(id);
-    let project = r.described().entry_track(PROJECT_TRACK).ok_or(StoreError::Refused(Refused::NotAProject))?;
-    for (wall, bytes) in r.records(project) {
+    let mut next: BTreeMap<u32, usize> = BTreeMap::new();
+    for &track in r.entry_order() {
+        let n = next.entry(track).or_insert(0);
+        let (wall, bytes) = r.records(track).get(*n).ok_or(StoreError::Refused(Refused::NotAProject))?;
+        *n += 1;
         let entry = EntryOwned::from_ww_bytes_owned(bytes).map_err(StoreError::Encode)?;
         model.apply(Tick(*wall), &entry.call).map_err(StoreError::Project)?;
     }

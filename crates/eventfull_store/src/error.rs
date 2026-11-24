@@ -110,8 +110,6 @@ pub enum Refused {
     Exists,
     /// The file is not a project file: its first piece's owner is not a project, or it has no project track.
     NotAProject,
-    /// A call about one run went to the project's own track.
-    NotProjectCall,
     /// A clock with this key was added before.
     ClockTaken { key: ClockKey },
     /// No clock with this key was added.

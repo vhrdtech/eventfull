@@ -235,6 +235,9 @@ pub struct ChainReader<P: PieceSources> {
     /// Records of every track by number, as (tick, item), in the order found: record blocks of data, and the puts of
     /// state tracks (an item once per piece and copy)
     records: BTreeMap<u32, Vec<(i64, Vec<u8>)>>,
+    /// The entry tracks' records in file order across tracks, by track number: the n-th of a number is its n-th
+    /// record ([Self::entry_order])
+    entry_order: Vec<u32>,
     /// Per piece by number, the records of each track found before it: where a dropped piece's records end
     record_marks: Numbered<BTreeMap<u32, usize>>,
     /// The definitions of the last piece taken by its index: each piece repeats those in force, decoded once
@@ -395,6 +398,7 @@ impl<P: PieceSources> ChainReader<P> {
             chunks: BTreeMap::new(),
             summaries: BTreeMap::new(),
             records: BTreeMap::new(),
+            entry_order: Vec::new(),
             record_marks: Numbered::starting_at(first),
             definitions: Vec::new(),
             log: LogReader::default(),
@@ -639,7 +643,7 @@ impl<P: PieceSources> ChainReader<P> {
                 }
                 match block.kind {
                     BlockKind::Records if is_state_block(&block) => take_state(&mut self.described, &mut self.records, &block, true)?,
-                    BlockKind::Records => take_records(&self.described, &mut self.records, &mut self.log, &block)?,
+                    BlockKind::Records => take_records(&self.described, (&mut self.records, &mut self.entry_order), &mut self.log, &block)?,
                     BlockKind::Summary => {
                         if let Some(e) = IndexEntry::of_block(offset - info.start, &block).filter(|e| self.described.reads(e.number)) {
                             self.summaries.entry((e.track_id.get(), e.level)).or_default().push(chunk_ref(i, info.start, &e));
@@ -1131,6 +1135,12 @@ impl<P: PieceSources> ChainReader<P> {
     /// [Self::unsealed].
     pub fn records(&self, number: u32) -> &[(i64, Vec<u8>)] {
         self.records.get(&number).map_or(&[], Vec::as_slice)
+    }
+
+    /// The entry tracks' records in file order across tracks, as track numbers: the n-th time a number comes, it is
+    /// that track's n-th record ([Self::records]). Empty once a refresh dropped a piece.
+    pub fn entry_order(&self) -> &[u32] {
+        &self.entry_order
     }
 
     /// The chain's facts about the run, in the order written ([facts](crate::facts)).
@@ -1704,6 +1714,8 @@ fn is_lone(p: &PieceInfo) -> bool {
 pub(crate) struct Taken<'a> {
     pub described: &'a mut Described,
     pub records: &'a mut TrackRecords,
+    /// The entry tracks' records in file order, by track number
+    pub entries: &'a mut Vec<u32>,
     pub log: &'a mut LogReader,
     pub damage: &'a mut Vec<Damage>,
     pub lost_states: &'a mut LostStates,
@@ -1769,7 +1781,7 @@ where
         if state {
             take_state(into.described, into.records, &block, false)?;
         } else {
-            take_records(into.described, into.records, into.log, &block)?;
+            take_records(into.described, (into.records, into.entries), into.log, &block)?;
         }
     }
     Ok(())
@@ -1896,7 +1908,12 @@ pub(crate) fn take_state(d: &mut Described, records: &mut TrackRecords, block: &
 
 /// Take a record block's records of every track: the live log's (marks, and items of events tracks `d` describes)
 /// into `log`, the others into `records`.
-pub(crate) fn take_records(d: &Described, records: &mut TrackRecords, log: &mut LogReader, block: &Block<'_>) -> Result<(), StoreError> {
+pub(crate) fn take_records(
+    d: &Described,
+    (records, entries): (&mut TrackRecords, &mut Vec<u32>),
+    log: &mut LogReader,
+    block: &Block<'_>,
+) -> Result<(), StoreError> {
     let mut buf = Vec::new();
     let block = block.decode(&mut buf).map_err(StoreError::Block)?;
     for r in block.records() {
@@ -1913,6 +1930,9 @@ pub(crate) fn take_records(d: &Described, records: &mut TrackRecords, log: &mut 
         if logged {
             log.record(track, at.ticks, r.item);
         } else {
+            if d.is_entry_track(track) {
+                entries.push(track);
+            }
             records.entry(track).or_default().push((at.ticks, r.item.to_vec()));
         }
     }

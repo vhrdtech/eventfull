@@ -115,10 +115,11 @@ by IOWeaver" rather than "verified here".
   the project file's writer (tpm P2555 `project-file.md`, piece C).
 - 🚧 **CORE-121 project-file**: a project is one file `<name>.wwt` written by one `TapeMux` (`project/mod.rs`):
   `ProjectFile::create`, `open`, `close`; the file's kernel lock refuses a second writer; project calls are applied
-  to the `ProjectModel`, then written as `Entry` records on the project track, read back at open in file order. An
+  to the `ProjectModel`, then written as `Entry` records on the project track, read back at open in file order. A call about one run goes on that run's facts track (`TrackOwner::Entries`,
+  `ChainReader::entry_order` give every entry track in file order). An
   open writes nothing until its first call, which writes `Opened` first. Tested: entries survive close and reopen; an
-  open without a call leaves the bytes unchanged; a second writer and a refused call (`project/tests.rs`). Open: runs
-  as owners on the same mux, facts tracks, puts and layers, delete entries, stream files, memory projects (tpm P2555
+  open without a call leaves the bytes unchanged; a second writer and a refused call; run calls over three tracks replay in order (`project/tests.rs`). Open: runs
+  as owners on the same mux, puts and layers, delete entries, stream files, memory projects (tpm P2555
   `project-file.md`, piece C).
 - ✅ **CORE-11 Pre-existing clippy warnings** (`cargo clippy --workspace --all-targets -- -D warnings`, carried
   over from IOWeaver): fixed while bumping `egui` for TL-10, since clippy now gates that port too. Included a

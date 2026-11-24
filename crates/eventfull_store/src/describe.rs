@@ -37,6 +37,11 @@ pub(crate) fn store_key(name: &str) -> ww_tape::TrackKey {
     ww_tape::track_key(ww_tape::api_root_id("eventfull_store"), &[ww_tape::Segment::Name(name)])
 }
 
+/// Whether `key` is an entry track's ([crate::project]).
+fn is_entry_key(key: &ww_tape::TrackKey) -> bool {
+    *key == store_key(crate::project::PROJECT_TRACK) || *key == store_key(crate::project::FACTS_TRACK)
+}
+
 /// `defs` held in a [ww_tape::Definitions], checked as one batch.
 pub(crate) fn definitions_of(defs: &[DescribeOwned]) -> Result<ww_tape::Definitions, StoreError> {
     let bytes = defs
@@ -785,6 +790,9 @@ pub enum TrackOwner {
     /// One owner's tracks among those of many: those naming it, and in its own pieces those naming none (a run in a
     /// project file, by [RunId::to_tape]).
     Of(ww_tape::OwnerId),
+    /// The pieces' own tracks, and the entry tracks of every owner ([crate::project]): what a project's open replays.
+    /// No run's describe items are taken.
+    Entries,
 }
 
 /// A count of changes, not part of what definitions say: any two are equal.
@@ -826,7 +834,7 @@ impl Described {
             // the live log's and the facts' own: not the run's
             DescribeOwned::Clock(c) if c.number.get() == LIVE_LOG_CLOCK || c.number.get() == FACT_CLOCK => false,
             DescribeOwned::Track(t) if t.number.get() == LIVE_LOG_TRACK || t.number.get() == FACT_TRACK => false,
-            DescribeOwned::Track(t) if !self.owns(&t.owner) => {
+            DescribeOwned::Track(t) if !self.owns(&t.owner, &t.key) => {
                 let other = self.others.insert(track_def_id(&t), t.owner) != Some(t.owner);
                 self.forget(t.number.get()) || other
             }
@@ -895,12 +903,13 @@ impl Described {
         self.piece = owner;
     }
 
-    /// Whether a track definition naming `owner` (zeros for the piece's) is one it takes.
-    fn owns(&self, owner: &[u8; 32]) -> bool {
+    /// Whether a track definition naming `owner` (zeros for the piece's) under `key` is one it takes.
+    fn owns(&self, owner: &[u8; 32], key: &ww_tape::TrackKey) -> bool {
         let piece = self.piece.is_some_and(|p| p.0 == *owner);
         let unnamed = *owner == [0; 32];
         match self.owner {
             TrackOwner::Piece => unnamed || piece,
+            TrackOwner::Entries => unnamed || piece || is_entry_key(key),
             TrackOwner::Of(o) => o.0 == *owner || (unnamed && self.piece == Some(o)),
         }
     }
@@ -911,6 +920,7 @@ impl Described {
         match self.owner {
             TrackOwner::Piece => self.piece.is_none_or(|p| p == owner),
             TrackOwner::Of(o) => o == owner,
+            TrackOwner::Entries => false,
         }
     }
 

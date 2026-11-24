@@ -133,6 +133,7 @@ impl<P: PieceSources> ChainReader<P> {
         let into = super::Taken {
             described: &mut self.described,
             records: &mut self.records,
+            entries: &mut self.entry_order,
             log: &mut self.log,
             damage: &mut self.damage,
             lost_states: &mut self.lost_states,
@@ -375,7 +376,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                         close = Some((read, piece_offset));
                     }
                     BlockKind::Records if is_state_block(&block) => take_state(&mut self.described, &mut self.records, &block, true)?,
-                    BlockKind::Records => take_records(&self.described, &mut self.records, &mut self.log, &block)?,
+                    BlockKind::Records => take_records(&self.described, (&mut self.records, &mut self.entry_order), &mut self.log, &block)?,
                     BlockKind::Events | BlockKind::Series => {
                         // a grid's overview chunks (level above 0) are not the track's items
                         if let Some(e) =
@@ -606,6 +607,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
 
     /// Drop the records found in the pieces before number `piece`, by the marks kept per piece.
     fn drop_records(&mut self, piece: usize, tracks: &mut BTreeSet<TrackId>) {
+        self.entry_order.clear();
         // past the pieces taken: every record found goes
         let marks = match self.record_marks.get(piece) {
             Some(m) => m.clone(),

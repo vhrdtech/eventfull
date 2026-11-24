@@ -66,3 +66,29 @@ fn a_refused_call_writes_nothing() {
     assert_eq!(p.state(), state);
     p.close().expect("closed");
 }
+
+#[test]
+fn run_calls_go_on_each_runs_facts_track_and_replay_in_file_order() {
+    use eventfull_core::{RunId, RunOnly, TracksOwned};
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("p.wwt");
+    let a = RunId { record: [0xa; 16], nonce: 1 };
+    let b = RunId { record: [0xb; 16], nonce: 2 };
+    let began = |run| CallOwned::Began(TracksOwned { run, tracks: Vec::new() });
+    let p = ProjectFile::create(&path, options()).expect("created");
+    p.call(began(a)).expect("a began");
+    p.call(began(b)).expect("b began");
+    p.call(CallOwned::DeleteRun(RunOnly { run: a })).expect("a hidden");
+    p.call(marker("m")).expect("a project call between");
+    p.call(CallOwned::RestoreRun(RunOnly { run: a })).expect("a back");
+    p.call(CallOwned::DeleteRun(RunOnly { run: b })).expect("b hidden");
+    let state = p.state();
+    p.close().expect("closed");
+
+    let p = ProjectFile::open(&path, options()).expect("opened");
+    assert_eq!(p.state(), state, "entries of three tracks replay in the order written");
+    p.call(CallOwned::RestoreRun(RunOnly { run: b })).expect("b's facts track numbered as before");
+    let state = p.state();
+    p.close().expect("closed");
+    assert_eq!(ProjectFile::open(&path, options()).expect("opened").state(), state);
+}
