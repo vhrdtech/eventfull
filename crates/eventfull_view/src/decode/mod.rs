@@ -181,7 +181,7 @@ impl Decoders {
         Ok(hash)
     }
 
-    /// The decoder of a track whose items are of type `ty` (its [TrackDefOwned::item](ww_tape::TrackDefOwned::item)),
+    /// The decoder of a track whose items are of type `ty` (from its [TrackDefOwned::items](ww_tape::TrackDefOwned::items)),
     /// chosen once for the track.
     pub fn for_track(&self, ty: Option<&TypeRefOwned>) -> TrackDecoder {
         if let Some(t) = ty {
