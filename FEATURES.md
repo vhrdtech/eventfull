@@ -113,6 +113,13 @@ by IOWeaver" rather than "verified here".
   the pieces' own tracks. Tested: one file of two pieces written by `TapeMux` with a track per owner, each reader in
   prefix and salvage mode gets only its items (`tests/it/owners.rs`); describe items by run (`describe.rs`). Open:
   the project file's writer (tpm P2555 `project-file.md`, piece C).
+- 🚧 **CORE-121 project-file**: a project is one file `<name>.wwt` written by one `TapeMux` (`project/mod.rs`):
+  `ProjectFile::create`, `open`, `close`; the file's kernel lock refuses a second writer; project calls are applied
+  to the `ProjectModel`, then written as `Entry` records on the project track, read back at open in file order. An
+  open writes nothing until its first call, which writes `Opened` first. Tested: entries survive close and reopen; an
+  open without a call leaves the bytes unchanged; a second writer and a refused call (`project/tests.rs`). Open: runs
+  as owners on the same mux, facts tracks, puts and layers, delete entries, stream files, memory projects (tpm P2555
+  `project-file.md`, piece C).
 - ✅ **CORE-11 Pre-existing clippy warnings** (`cargo clippy --workspace --all-targets -- -D warnings`, carried
   over from IOWeaver): fixed while bumping `egui` for TL-10, since clippy now gates that port too. Included a
   real bug, not just style: `Track::sink_blocking()`'s dispatcher future was constructed but never `.await`ed

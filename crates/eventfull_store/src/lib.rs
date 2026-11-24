@@ -35,6 +35,7 @@ pub mod notify;
 pub mod origin;
 pub(crate) mod parts;
 pub mod pointers;
+pub mod project;
 pub mod read;
 pub mod read_times;
 pub mod recover;
@@ -75,6 +76,7 @@ pub use livelog::{LiveClock, LiveLog, LogReader};
 pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};
 pub use parts::RUN_READERS_MAX;
 pub use pointers::Aborted;
+pub use project::{ProjectFile, ProjectOptions};
 pub use read::{
     Answered, BlockFacts, ChunkCodec, ChunkFacts, ChunkGroup, ChunksExplain, EXPLAIN_COLUMNS_MAX, EXPLAIN_STRETCHES_MAX, LevelBlocks,
     RAW_ITEM_BYTES, ReadCounters, Rung, Stretch, StretchKind,

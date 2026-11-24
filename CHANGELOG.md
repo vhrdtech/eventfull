@@ -12,6 +12,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `ProjectFile`: a project as one file written by one `TapeMux`, its calls as entries on the project track (CORE-121).
+- `ProjectId::to_tape`, `from_tape`: a project's owner id in its file's pieces (CORE-121).
+
 ## [0.18.0] - 2026-11-24
 
 ### Added

@@ -1908,7 +1908,8 @@ pub(crate) fn take_records(d: &Described, records: &mut TrackRecords, log: &mut 
         if !d.reads(track) {
             continue;
         }
-        let logged = track == LIVE_LOG_TRACK || d.tracks.get(&track).is_some_and(|t| matches!(t.kind, TrackKindOwned::Events(_)));
+        let logged = track == LIVE_LOG_TRACK
+            || (!d.is_entry_track(track) && d.tracks.get(&track).is_some_and(|t| matches!(t.kind, TrackKindOwned::Events(_))));
         if logged {
             log.record(track, at.ticks, r.item);
         } else {

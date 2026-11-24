@@ -16,6 +16,10 @@ pub enum StoreError {
     },
     /// The tape writer of a run's chain failed; the run takes no more items.
     Write(ww_tape::WriteError<crate::sink::SinkError>),
+    /// The writing thread of a project file refused a unit or failed; once failed, the project takes no more.
+    Mux(ww_tape_mux::MuxError<crate::sink::SinkError>),
+    /// The project refused a call: it breaks a rule of the project's state.
+    Project(eventfull_core::Refusal),
     /// The tape writer of the store's journal failed.
     Journal(ww_tape::WriteError<ww_tape_fs::FsError>),
     /// Reading a tape piece failed.
@@ -104,6 +108,10 @@ impl From<CodecError> for StoreError {
 pub enum Refused {
     /// The run's folder is there already.
     Exists,
+    /// The file is not a project file: its first piece's owner is not a project, or it has no project track.
+    NotAProject,
+    /// A call about one run went to the project's own track.
+    NotProjectCall,
     /// A clock with this key was added before.
     ClockTaken { key: ClockKey },
     /// No clock with this key was added.
@@ -329,6 +337,8 @@ impl core::fmt::Display for StoreError {
         match self {
             Self::Io { what, path, error } => write!(f, "{what} {}: {error}", path.display()),
             Self::Write(e) => write!(f, "writing a tape piece: {e}"),
+            Self::Mux(e) => write!(f, "writing a project file: {e}"),
+            Self::Project(e) => write!(f, "the project refused the call: {e:?}"),
             Self::Journal(e) => write!(f, "writing the journal: {e}"),
             Self::Read(e) => write!(f, "reading a tape piece: {e}"),
             Self::Block(e) => write!(f, "reading a block: {e:?}"),
@@ -353,6 +363,7 @@ impl std::error::Error for StoreError {
         match self {
             Self::Io { error, .. } => Some(error),
             Self::Write(e) => Some(e),
+            Self::Mux(e) => Some(e),
             Self::Journal(e) => Some(e),
             Self::Read(e) => Some(e.as_ref()),
             Self::Clock(e) => Some(e),

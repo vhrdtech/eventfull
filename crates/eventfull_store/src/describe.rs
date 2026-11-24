@@ -877,6 +877,20 @@ impl Described {
     }
 
     /// The records taken next are of a piece of `owner`; none when it is not known.
+    /// The number of the entry track `name` of the pieces' own ([crate::project]), when it is held.
+    pub fn entry_track(&self, name: &str) -> Option<u32> {
+        let key = store_key(name);
+        self.tracks.iter().find(|(_, t)| t.key == key && t.owner == [0; 32]).map(|(n, _)| *n)
+    }
+
+    /// Whether track `number` is an entry track ([crate::project]): its items are [Entry](eventfull_core::Entry)
+    /// records, read in the order written, not an events track's items.
+    pub(crate) fn is_entry_track(&self, number: u32) -> bool {
+        self.tracks
+            .get(&number)
+            .is_some_and(|t| t.key == store_key(crate::project::PROJECT_TRACK) || t.key == store_key(crate::project::FACTS_TRACK))
+    }
+
     pub(crate) fn at_piece(&mut self, owner: Option<ww_tape::OwnerId>) {
         self.piece = owner;
     }

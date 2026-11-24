@@ -21,6 +21,32 @@ use eventfull_time::{ClockKey, ClockSpan, MapSegment, Tick, TickSpan};
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
 pub struct ProjectId(pub [u8; 16]);
 
+impl ProjectId {
+    /// The last 8 bytes of a project's owner id: a run's owner id ends in 8 zeros instead ([RunId::to_tape]).
+    pub const OWNER_TAG: [u8; 8] = *b"project\0";
+
+    /// The id as ww_tape's 32-byte owner id of the project file's pieces: the id, 8 zeros, then [Self::OWNER_TAG].
+    pub fn to_tape(&self) -> ww_tape::OwnerId {
+        let mut b = [0u8; 32];
+        let (id, rest) = b.split_at_mut(16);
+        id.copy_from_slice(&self.0);
+        if let Some(tag) = rest.get_mut(8..) {
+            tag.copy_from_slice(&Self::OWNER_TAG);
+        }
+        ww_tape::OwnerId(b)
+    }
+
+    /// The project an owner id names, None when it is not a project's.
+    pub fn from_tape(id: &ww_tape::OwnerId) -> Option<Self> {
+        let (project, rest) = id.0.split_at(16);
+        let (zeros, tag) = rest.split_at(8);
+        if zeros.iter().any(|b| *b != 0) || tag != Self::OWNER_TAG {
+            return None;
+        }
+        Some(Self(project.try_into().ok()?))
+    }
+}
+
 /// One open of a project for writing: random 64 bits given at its first action, 0 in deterministic mode.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
 pub struct OpenId(pub u64);
