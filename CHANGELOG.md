@@ -21,6 +21,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `TimelineOptions::worker_start`: a function run first on the timeline's worker thread, for profilers and allocation counts (TL-92).
 - `eventfull_timeline::surface`: lane bodies handed to the app's `SurfaceProvider`; texts drawn over them by egui (TL-92).
 - `events::paint_texts`, `series::paint_over` and `LaneContent::bodies`: a lane's texts apart from its body (TL-92).
+- `eventfull_gallery`: a Store page, the timeline widget over a sample store with a run that grows (TL-92).
 - `eventfull_samples::store::SampleStore`: a store with a closed run and runs being written, for widget tests (TL-92).
 - `eventfull_store::Catalogue`: `TrackFacts` per shown track, with a version that moves only on structural changes (CORE-111).
 - `Store::described` and `LiveRun::described`: a run's definitions, from its writer, its follower or its files (CORE-111).

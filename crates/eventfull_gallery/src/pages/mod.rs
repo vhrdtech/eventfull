@@ -6,6 +6,7 @@ mod overlay;
 mod panel;
 mod ruler;
 mod series;
+mod store;
 mod theme;
 mod view_model;
 mod window;
