@@ -7,7 +7,7 @@ use egui::{Rect, Shape, vec2};
 use egui_kittest::Harness;
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, Tick, TickSpan};
 use eventfull_timeline::surface::{Body, Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline, TimelineOptions};
@@ -20,6 +20,8 @@ use crate::cpu_harness;
 /// How long a test waits for the worker before it fails.
 const SETTLE: Duration = Duration::from_secs(30);
 const SIZE: [f32; 2] = [1200.0, 700.0];
+/// The run the overview and a double-click fit to.
+const RUN_NS: i64 = 2_000_000_000;
 
 /// A provider that keeps the tracks of each frame's bodies.
 #[derive(Default)]
@@ -68,7 +70,7 @@ fn state(seed: u64) -> State {
 
 fn harness(seed: u64) -> Harness<'static, State> {
     let theme = Theme::of(eventfull_timeline::theme::Mode::Light);
-    cpu_harness().with_size(vec2(SIZE[0], SIZE[1])).build_ui_state(
+    cpu_harness().with_size(vec2(SIZE[0], SIZE[1])).with_step_dt(1.0 / 60.0).build_ui_state(
         move |ui, s: &mut State| {
             if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
                 return;
@@ -82,7 +84,7 @@ fn harness(seed: u64) -> Harness<'static, State> {
                 title: "widget",
                 clock_name: "host · 1 ns",
                 markers: &[],
-                run: None,
+                run: TickSpan::new(Tick(0), Tick(RUN_NS)),
                 narrow_ruler: NarrowRuler::AsSet,
             };
             timeline
@@ -226,7 +228,7 @@ fn hovering_a_mark_reads_its_items() {
         panic!("frames laid out")
     };
     let m = lane.marks.iter().find(|m| m.along1 - m.along0 >= 2.0).expect("a mark two points long");
-    let (along, ordinals) = ((m.along0 + m.along1) / 2.0, m.ordinals.clone());
+    let (along, ordinals) = (f64::midpoint(m.along0, m.along1), m.ordinals.clone());
     h.hover_at(egui::pos2(rect.min.x + along as f32, rect.center().y));
     until(&mut h, "the hovered items", |s| {
         s.timeline.as_ref().is_some_and(|t| t.hovered().is_some_and(|(_, _, items)| !items.is_empty()))
@@ -236,4 +238,39 @@ fn hovering_a_mark_reads_its_items() {
     let n = usize::try_from((got.end - got.start).min(16)).expect("small");
     assert_eq!(items.len(), n, "the first 16 items at most");
     assert_eq!(items.first().map(|i| i.ordinal), Some(got.start));
+}
+
+/// Presses `button` at `at`, moves by `by`, releases it, a frame for each.
+fn drag(h: &mut Harness<'_, State>, at: egui::Pos2, by: egui::Vec2, button: egui::PointerButton) {
+    let press = |pos, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
+    h.event(egui::Event::PointerMoved(at));
+    h.event(press(at, true));
+    h.step();
+    h.event(egui::Event::PointerMoved(at + by));
+    h.step();
+    h.event(press(at + by, false));
+    h.step();
+}
+
+#[test]
+fn a_right_drag_zooms_and_a_double_click_fits_the_run() {
+    let mut h = harness(6);
+    settle(&mut h, 8);
+    let frames = h.state().sample.tracks[0];
+    let rect = h.state().timeline.as_ref().and_then(|t| t.lane_rect(frames)).expect("frames on screen");
+    let span = |h: &Harness<'_, State>| h.state().view.window().span_s();
+    let before = span(&h);
+    drag(&mut h, rect.center(), egui::vec2(100.0, 0.0), egui::PointerButton::Secondary);
+    assert!(span(&h) < before * 0.9, "a right-drag towards later time zooms in: {} after {before}", span(&h));
+    // two clicks within 0.6 s of the clock's start count as a triple click
+    for _ in 0..60 {
+        h.step();
+    }
+    for _ in 0..2 {
+        drag(&mut h, rect.center(), egui::Vec2::ZERO, egui::PointerButton::Primary);
+    }
+    assert!(h.state().view.cursor().is_some(), "a click puts the cursor");
+    let mut fitted = h.state().view.clone();
+    fitted.fit(TickSpan::new(Tick(0), Tick(RUN_NS)).expect("run")).expect("fits");
+    assert_eq!(h.state().view.window(), fitted.window(), "a double-click fits the run");
 }

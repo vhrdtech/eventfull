@@ -9,7 +9,7 @@
 
 mod chrome;
 
-use egui::{Painter, Pos2, Rect, Sense, Ui, pos2};
+use egui::{Painter, PointerButton, Pos2, Rect, Sense, Ui, pos2};
 use eventfull_time::{Rounding, Tick, TickSpan};
 use eventfull_view::arrange::{self, Area, Arrangement, Hit, ReadoutField, Slot, Wheel, WheelAction};
 use eventfull_view::ruler::{DateStyle, LabelFit, RulerInput, RulerLayout, RulerStyle};
@@ -178,6 +178,9 @@ fn lay_out_ruler(painter: &Painter, theme: &Theme, view: &ViewState, input: &Win
     eventfull_view::ruler::layout(input.axis, &ri, &LabelFit::new(a.orientation, &width))
 }
 
+/// Points of a right-drag along time that zoom by a factor of e.
+const DRAG_ZOOM_PX: f64 = 200.0;
+
 /// The wheel, a drag along time and a click over the lanes, the ruler and the marker column.
 fn navigate(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowInput, scroll: &mut f32) -> Result<(), WindowError> {
     let a = input.arrangement;
@@ -195,7 +198,26 @@ fn navigate(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowInput, sc
         let t = view.window().tick_at(view.clock(), s, Rounding::NearestEven)?;
         view.set_cursor(Some(t));
     }
-    if lanes.dragged() {
+    if lanes.double_clicked()
+        && let Some(run) = input.run
+    {
+        view.fit(run)?;
+    }
+    if lanes.dragged_by(PointerButton::Secondary)
+        && let Some(p) = lanes.interact_pointer_pos()
+    {
+        // right-drag zooms about where it started: towards later time zooms in
+        let d = lanes.drag_delta();
+        let d = match a.orientation {
+            Orientation::Horizontal => d.x,
+            Orientation::Vertical => d.y,
+        };
+        let at = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
+        if d != 0.0 {
+            view.zoom_about_px(along(at), (f64::from(d) / DRAG_ZOOM_PX).exp(), vp)?;
+        }
+    }
+    if lanes.dragged_by(PointerButton::Primary) {
         let d = lanes.drag_delta();
         let d = match a.orientation {
             Orientation::Horizontal => d.x,

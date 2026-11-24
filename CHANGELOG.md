@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- The window: a double-click on the lanes fits the run, a right-drag along time zooms about where it started (TL-92).
 - `Timeline` hover: the hovered mark's items listed in a tooltip, 16 at most (TL-92).
 - `TimeAxis::renew`: an axis made again in place, allocating nothing without idle stretches to fold (TL-92).
 - `eventfull_timeline::widget::Timeline`: the timeline over a store, lanes from its catalogue, laid out on a worker thread (TL-92).
@@ -48,6 +49,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** on ww_tape 0.8.0 and current wire_weaver, shrink_wrap, ww_base: track defs use `ItemsOwned`, `GridDef`, `TrackNum`.
 - **Breaking:** `default_codec` takes an `ElementDesc`; a series' element is its `ItemsOwned::Numbers` item.
 - A piece file is `<seq>.wwt` from its first byte, kernel-locked: no `.partial` name, no `.lock` file.
+- The window pans only on a primary-button drag; the secondary button zooms (TL-92).
 - `eventfull_benchmarks` and `eventfull_selfperf`'s tests count allocations with `vhrd_egui`'s `ve_alloc_count`; `stats_alloc` left the workspace.
 - Chain readers keep parsed chunks in a `ChunkCache` shared by a run's readers; a verify reads files again (TL-87).
 - **Breaking:** `SeriesLane` lists columns, points and ticks flat, named by ranges; texts live in `SeriesLane::texts` (TL-87).
