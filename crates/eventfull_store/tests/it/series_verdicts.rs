@@ -34,6 +34,8 @@ fn volts() -> ww_tape::TrackDefOwned {
 fn write(root: &std::path::Path, seed: u64) -> RunClosed {
     let mut o = RunOptions::deterministic();
     o.chunk_bytes = 2048;
+    // several summary blocks a level, as small chunks make several chunks
+    o.summary_block_bytes = 2048;
     let mut w = common::start(root, seed, o);
     w.chain = eventfull_store::SeriesChain::Own;
     w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(Element::I32)))
@@ -1351,7 +1353,10 @@ fn write_long_in(root: &std::path::Path, seed: u64, rescale_at: Option<usize>, o
 fn columns_fold_merged_groups_of_nodes() {
     for rescale_at in [None, Some(100_003)] {
         let root = tempfile::tempdir().expect("scratch");
-        let done = write_long(root.path(), 61, rescale_at);
+        // blocks of 32 nodes, as the bounds below count
+        let mut o = RunOptions::deterministic();
+        o.summary_block_bytes = 2048;
+        let done = write_long_in(root.path(), 61, rescale_at, o);
         let r = open(&done, ReadMode::Prefix);
         let series = chain(&r).series_reads(id(&volts())).expect("a series");
         let l = LONG as u64;

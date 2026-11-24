@@ -28,7 +28,7 @@
 //! - `view-bins [EVENTS [LANES]]`: a frame of 100 event lanes over a 10 M event track at full zoom-out from the view
 //!   cache of bins (TL-91): first build, warm, against the store's segments, a pan and a zoom.
 //! - `widget [SCRATCH [EVENTS [HOURS]]]`: the timeline widget over a store (TL-92), headless: a 10 M event track and a
-//!   10 h series panned, 100 visible tracks at full zoom-out; first build, UI and worker per frame, allocations.
+//!   10 h series panned, 100 visible tracks at full zoom-out; first build, UI and worker per frame, allocations (`CASE=` names one case).
 //! - `render`: per-pixel counts and flags for one widget lane, three methods.
 //! - `event-reads [SCRATCH]`: reads on packed chunks and item tree levels of a written run, checked against the
 //!   items and timed, 10 M events per workload (`N=` sets the count).

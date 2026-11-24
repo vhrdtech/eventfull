@@ -39,6 +39,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `can::MESSAGES`, `frame_of`, `Signal`: the CAN samples' messages and signals with bits and scales (TL-99).
 - `widget` bench: the 10 M frame track with time down as packet rows, held to 2 ms a column (TL-99).
 - `docs/how-it-works.md`: the time model, the files of a run, the store and the rendering as built.
+- `RunOptions::summary_block_bytes`: the size cap of a series' summary blocks, refused above 16 MiB (TL-98).
+- Bench `widget`: `CASE=events`, `series` or `many` runs one case (TL-98).
 - `Timeline::list_time`: the worker's time on the list drawn (TL-92).
 - `LargeStore::events` and `phase`: large closed runs in a scratch folder, for the widget bench (TL-92).
 - Bench `widget`: the timeline over a store, 10 M events, 10 h series, 100 tracks (TL-92).
@@ -116,6 +118,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `series::layout`, `layout_into` and `overlay::series` take `SeriesChains`; one `ChainReader` still is one (CORE-116).
 - **Breaking:** `SeriesTrack::timeline` is `stretches` (`LayerStretch`); `tick_of` takes a source, `samples_in` gives one (CORE-116).
 - **Breaking:** `Widening` names the `source` of its sample (CORE-116).
+- `Store::described` of a closed run opens its files once, kept with the store's opened runs (TL-98).
+- Series summary blocks hold up to 64 KiB, not 2 KiB: opening a chain reads 32 times fewer entries (TL-98).
 - Breaking: `TimelineOptions` gains `bin_build_cost`; build it with `..TimelineOptions::default()` (TL-94).
 - Breaking: `Surface` gains `focus`; `events::paint_texts` takes `(rect, orientation)` and the focus (TL-92).
 - **Breaking:** `TrackInfo` and `Entry::Track` have new fields: build a `TrackInfo` with `new` or `from` (TRK-17).

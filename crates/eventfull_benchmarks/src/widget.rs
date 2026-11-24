@@ -292,11 +292,31 @@ fn allocations(host: &mut Host, frames: usize) -> Res<(allocs::Allocs, allocs::A
 }
 
 /// Writes each case's store in `scratch` and times the widget over it; a line per measure. `events` and `hours` set
-/// the sizes of the first two cases.
+/// the sizes of the first two cases; `CASE=events|series|many` runs one case only.
 pub fn run(scratch: &Path, events: Option<usize>, hours: Option<f64>) -> Res<()> {
     let (events, hours) = (events.unwrap_or(EVENTS_DEFAULT), hours.unwrap_or(HOURS_DEFAULT));
     let mut all_within = true;
+    let case = std::env::var("CASE").ok();
+    let wanted = |name: &str| case.as_deref().is_none_or(|c| c == name);
 
+    if wanted("events") {
+        all_within &= events_case(scratch, events)?;
+    }
+    if wanted("series") {
+        all_within &= series_case(scratch, hours)?;
+    }
+    if wanted("many") {
+        all_within &= many_case(scratch)?;
+    }
+    if !all_within {
+        println!("a case is over its frame");
+    }
+    Ok(())
+}
+
+/// One events track of `events` events: its first build, pans at full zoom-out and over 10 s, allocations.
+fn events_case(scratch: &Path, events: usize) -> Res<bool> {
+    let mut all_within = true;
     let t = Instant::now();
     let s = LargeStore::events(scratch, 1, events, 1)?;
     let span_s = (s.span.end().0 - s.span.start().0) as f64 / 1e9;
@@ -318,8 +338,12 @@ pub fn run(scratch: &Path, events: Option<usize>, hours: Option<f64>) -> Res<()>
     all_within &= pan_line("pan, 10 s window", host.pan()?);
     drop(host);
     all_within &= packets(&s, span_s)?;
-    drop(s);
+    Ok(all_within)
+}
 
+/// A phase series of `hours`: its first list, pans at full zoom-out and over 1 min, allocations.
+fn series_case(scratch: &Path, hours: f64) -> Res<bool> {
+    let mut all_within = true;
     let t = Instant::now();
     let s = LargeStore::phase(scratch, hours, 2)?;
     println!(
@@ -335,8 +359,12 @@ pub fn run(scratch: &Path, events: Option<usize>, hours: Option<f64>) -> Res<()>
     host.zoom(hours * 1800.0, 60.0)?;
     host.first_build()?;
     all_within &= pan_line("pan, 1 min window", host.pan()?);
-    drop((host, s));
+    Ok(all_within)
+}
 
+/// [MANY_TRACKS] events tracks, all visible: the first build, still frames, a pan, allocations.
+fn many_case(scratch: &Path) -> Res<bool> {
+    let mut all_within = true;
     let t = Instant::now();
     let s = LargeStore::events(scratch, MANY_TRACKS, MANY_EVENTS, 3)?;
     println!(
@@ -362,8 +390,5 @@ pub fn run(scratch: &Path, events: Option<usize>, hours: Option<f64>) -> Res<()>
     all_within &= pan_line("pan, full zoom-out", host.pan()?);
     let (p, q) = allocations(&mut host, 10)?;
     println!("  a frame, UI and worker: panning {p}, still {q}");
-    if !all_within {
-        println!("a case is over its frame");
-    }
-    Ok(())
+    Ok(all_within)
 }

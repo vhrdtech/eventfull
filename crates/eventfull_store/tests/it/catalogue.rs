@@ -130,6 +130,8 @@ fn a_closed_run_is_read_from_its_files_and_the_newest_layer_wins() {
     want.sort();
     assert_eq!(ids, want);
     assert!(tracks.facts().all(|f| !f.live && f.run == id));
+    let (d, again) = (store.described(id).expect("described"), store.described(id).expect("described"));
+    assert!(std::sync::Arc::ptr_eq(&d, &again), "a closed run's files are read once while they stay as they are");
     assert_eq!(tracks.get(track_def_id(&rx("a"))).expect("rx").display, "link.rx", "one variant only");
     assert!(tracks.has_path(DEV, HOST));
     assert!(

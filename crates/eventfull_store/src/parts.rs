@@ -11,12 +11,15 @@
 //! run may be reopened and written on after its close, so a timeline checks that once per run it reads.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_time::{Tick, TickSpan};
+use shrink_wrap::prelude::SerializeShrinkWrapOwned as _;
+use ww_tape::DescribeOwned;
 use ww_tape::piece::ChainEnd;
 
+use crate::describe::Described;
 use crate::error::{StoreError, io};
 use crate::layout::RunDir;
 use crate::live::{ChunkCache, ChunkLoc, OpenChunk, OpenPart, TrackSnapshot};
@@ -32,11 +35,22 @@ pub const RUN_READERS_MAX: usize = 256;
 pub(crate) struct RunIndex {
     pub reader: RunReader,
     orders: Mutex<BTreeMap<TrackId, Arc<ChunkOrder<ChunkRef>>>>,
+    /// The run's definitions, series in chains of their own included, made on first ask
+    described: OnceLock<Arc<Described>>,
 }
 
 impl RunIndex {
     pub(crate) fn new(reader: RunReader) -> Self {
-        Self { reader, orders: Mutex::default() }
+        Self { reader, orders: Mutex::default(), described: OnceLock::new() }
+    }
+
+    /// What the run's definitions and typed items say, its series in chains of their own included: made once.
+    pub(crate) fn described(&self) -> Result<Arc<Described>, StoreError> {
+        if let Some(d) = self.described.get() {
+            return Ok(Arc::clone(d));
+        }
+        let d = Arc::new(described_of(&self.reader)?);
+        Ok(Arc::clone(self.described.get_or_init(|| d)))
     }
 
     pub(crate) fn order(&self, track: TrackId) -> Arc<ChunkOrder<ChunkRef>> {
@@ -55,6 +69,25 @@ impl RunIndex {
             && r.failed.is_empty()
             && std::iter::once(&r.events).chain(r.series.values()).all(|c| c.end() != ChainEnd::Unclosed)
     }
+}
+
+/// What `run`'s definitions and typed items say: its events chain's, and the definitions of each series in a chain
+/// of its own, which may be there alone, with its clock: a run of series only has no events chain to define them.
+fn described_of(run: &RunReader) -> Result<Described, StoreError> {
+    let mut d = run.events.described().clone();
+    for (track, chain) in &run.series {
+        if d.track_by_id(*track).is_none()
+            && let Some(def) = chain.described().track_by_id(*track)
+        {
+            let number = def.clock.get();
+            if let Some(c) = chain.described().clocks.get(&number).filter(|_| !d.clocks.contains_key(&number)) {
+                let clock = DescribeOwned::Clock(crate::describe::clock_to_tape(number, c));
+                d.take(&clock.to_ww_bytes_owned().map_err(StoreError::Encode)?)?;
+            }
+            d.take(&DescribeOwned::Track(def.clone()).to_ww_bytes_owned().map_err(StoreError::Encode)?)?;
+        }
+    }
+    Ok(d)
 }
 
 /// What a [ChunkOrder] needs of a chunk.
