@@ -25,6 +25,8 @@
 //! - `gpu-lanes [FRAMES] [--software | --any] [--save DIR]`: series and event lanes drawn through egui's shapes and
 //!   through wgpu directly in a paint callback, headless: CPU, tessellation and GPU time, bytes uploaded, draw calls;
 //!   on the GPU, a CPU adapter (`--software`; `LIBGL_ALWAYS_SOFTWARE=1` for llvmpipe), or the tests' pick.
+//! - `view-bins [EVENTS [LANES]]`: a frame of 100 event lanes over a 10 M event track at full zoom-out from the view
+//!   cache of bins (TL-91): first build, warm, against the store's segments, a pan and a zoom.
 //! - `render`: per-pixel counts and flags for one widget lane, three methods.
 //! - `event-reads [SCRATCH]`: reads on packed chunks and item tree levels of a written run, checked against the
 //!   items and timed, 10 M events per workload (`N=` sets the count).
@@ -73,6 +75,7 @@ mod store_overlap;
 mod summary_kernel;
 mod timing;
 mod track;
+mod view_bins;
 
 use codec::{
     Codec, Delta128, DeltaVar, Dod128, DodVar, Durations, EliasFano, Fixed, For128, Lin64, Lin128, Lin256, LinC128, LinC256, Raw, end_sizes,
@@ -428,6 +431,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some("ruler") => ruler::run()?,
         Some("event-lane") => event_lane::run(args.get(2).map(|s| s.parse()).transpose()?)?,
+        Some("view-bins") => view_bins::run(args.get(2).map(|s| s.parse()).transpose()?, args.get(3).map(|s| s.parse()).transpose()?)?,
         Some("event-reads") => event_reads::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-ingest") => series_ingest::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-read") => series_read::run(args.get(2).map_or(".", String::as_str))?,

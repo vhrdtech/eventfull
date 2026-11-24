@@ -25,6 +25,8 @@ eventfull_store = { workspace = true }
 eventfull_time = { workspace = true, features = ["std", "shrink_wrap"] }
 eventfull_view = { workspace = true }
 exact_units = { workspace = true }
+# view-bins: the thread's CPU time beside the wall time, on a loaded machine
+rustix = { workspace = true, features = ["time"] }
 shrink_wrap = { workspace = true, features = ["std"] }
 tempfile = { workspace = true }
 ve_alloc_count = { workspace = true }
