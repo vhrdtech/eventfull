@@ -711,6 +711,10 @@ fn packet_harness(seed: u64, span_s: f64) -> Harness<'static, State> {
 /// With time down, a track whose decoder gives packets draws packet rows in a column of its own width (E14); the
 /// layout's look keeps it glyphs.
 #[test]
+#[expect(
+    clippy::float_cmp_const,
+    reason = "the layout takes this value from the constant itself; no arithmetic rounds it"
+)]
 fn with_time_down_decoded_frames_draw_packet_rows() {
     let mut h = packet_harness(21, 0.01);
     let frames = *h.state().sample.more.last().expect("can1.frames");

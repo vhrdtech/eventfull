@@ -311,6 +311,10 @@ fn pixel(h: &mut egui_kittest::Harness<'_, Out>, at: Pos2) -> Color32 {
 /// The parts land where the arrangement put them: the ruler's ground, the cursor's accent line across a lane, the
 /// overview strip down the right edge.
 #[test]
+#[expect(
+    clippy::float_cmp_const,
+    reason = "the layout takes this value from the constant itself; no arithmetic rounds it"
+)]
 fn v01_parts_sit_where_arranged() {
     let theme = Theme::LIGHT;
     let a = arranged(Orientation::Vertical, WIDE, &theme, 0.0);

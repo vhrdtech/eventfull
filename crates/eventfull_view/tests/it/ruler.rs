@@ -535,6 +535,10 @@ fn styles_share_the_rules_and_differ_in_parts() {
 
 /// Idle folded: a 22 point band with its length, the comb on one scale either side; in true time a skip pill.
 #[test]
+#[expect(
+    clippy::float_cmp_const,
+    reason = "the layout takes this value from the constant itself; no arithmetic rounds it"
+)]
 fn idle_folds_or_gets_a_skip_pill() {
     let clock = utc();
     let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), 0.0, 60.0).expect("valid");
