@@ -808,10 +808,10 @@ impl Shared {
         let slot = self.backfill.held("no panic holds the backfill slot");
         {
             let mut core = self.core();
-            if core.project.is_some() {
-                return Err(StoreError::Refused(Refused::NotInProject { what: "a clock map" }));
+            let held = core.describe.add_map(map)?;
+            if let Some(p) = core.project.as_ref() {
+                p.add_map(&held)?;
             }
-            core.describe.add_map(map)?;
             core.maps.push(map.clone());
             self.describe_len.store(core.describe.len(), Ordering::Release);
         }
@@ -873,9 +873,6 @@ impl Shared {
     pub fn hint(&self, track: TrackId, hints: TrackHints) -> Result<(), StoreError> {
         self.check_open()?;
         let mut core = self.core();
-        if core.project.is_some() {
-            return Err(StoreError::Refused(Refused::NotInProject { what: "a track's hints" }));
-        }
         if core.ids.contains(&track.0) {
             return Err(StoreError::Refused(Refused::HintAfterAdd { id: track }));
         }
@@ -1160,8 +1157,8 @@ impl RunWriter {
     }
 
     /// Start the run of `run` in project `project`: its tracks owned by the run in the project file, written through
-    /// the project's writing thread, its facts on its own facts track. The live log, lineage, clock maps, hints, state
-    /// and series tracks and late items are refused there ([Refused::NotInProject]).
+    /// the project's writing thread, its facts on its own facts track. The live log, lineage, series tracks and late
+    /// items are refused there ([Refused::NotInProject]).
     pub fn begin_in(project: &crate::ProjectFile, run: &RunRecordOwned, options: RunOptions) -> Result<Self, StoreError> {
         check_options(&options)?;
         if options.live_log.is_some() {

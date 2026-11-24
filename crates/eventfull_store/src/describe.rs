@@ -474,8 +474,8 @@ impl DescribeState {
         Ok(number)
     }
 
-    /// Add a map between two clocks added before.
-    pub fn add_map(&mut self, m: &ClockMap) -> Result<(), StoreError> {
+    /// Add a map between two clocks added before; the map as held, on the run's clock numbers.
+    pub fn add_map(&mut self, m: &ClockMap) -> Result<ClockMapOwned, StoreError> {
         let from = self.clocks.of(m.from())?;
         let to = self.clocks.of(m.to())?;
         let segments = m
@@ -484,7 +484,9 @@ impl DescribeState {
             .map(segment_to_tape)
             .collect::<Option<Vec<_>>>()
             .ok_or(StoreError::Refused(Refused::BadMap))?;
-        self.push_def(&DescribeOwned::Map(ClockMapOwned { from: ClockNum::new(from), to: ClockNum::new(to), segments }))
+        let map = ClockMapOwned { from: ClockNum::new(from), to: ClockNum::new(to), segments };
+        self.push_def(&DescribeOwned::Map(map.clone()))?;
+        Ok(map)
     }
 
     /// Whether a track has number `number`.

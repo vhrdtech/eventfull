@@ -11,7 +11,7 @@ use std::sync::Arc;
 use eventfull_core::{CallOwned, RunId, TracksOwned};
 use shrink_wrap::prelude::*;
 use ww_tape::{ChunkHead, ClockDefOwned, ClockNum, ClockSpec, ColumnSpec, Describe, ItemNum, OwnerId, TrackDef, TrackDefOwned, TrackNum};
-use ww_tape_mux::{ChunkSender, ItemCarry, Leaves};
+use ww_tape_mux::{ChunkSender, ItemCarry, Leaves, StateHandle};
 use ww_tape_summary::{EventFields, EventRuns};
 
 use super::ProjectInner;
@@ -33,10 +33,22 @@ pub(crate) struct ProjectRun {
 /// Where one track's chunks go: its sender, and the runs of its item tree's leaves (None for a track whose chunks
 /// may overlap, which has no tree).
 pub(crate) struct TrackOut {
-    sender: ChunkSender<RunTapes>,
-    runs: Option<EventRuns>,
+    to: To,
     path: Arc<PathBuf>,
     run: RunId,
+}
+
+/// What a track's writer sends through: chunks, or the puts of a state track.
+enum To {
+    Chunks {
+        sender: ChunkSender<RunTapes>,
+        runs: Option<EventRuns>,
+    },
+    /// A state track's handle and the item in force: the same item put again changes nothing
+    State {
+        handle: StateHandle<RunTapes>,
+        current: Option<Vec<u8>>,
+    },
 }
 
 impl ProjectRun {
@@ -86,10 +98,34 @@ impl ProjectRun {
         Ok(())
     }
 
+    /// Define map `map`, between clocks numbered by the run, in the project file.
+    pub(crate) fn add_map(&self, map: &ww_tape::ClockMapOwned) -> Result<(), StoreError> {
+        let num = |n: ClockNum| {
+            self.clocks
+                .get(&n.get())
+                .copied()
+                .ok_or(StoreError::Refused(Refused::UnknownClockNumber { number: n.get() }))
+        };
+        let held = ww_tape::DescribeOwned::Map(ww_tape::ClockMapOwned {
+            from: num(map.from)?,
+            to: num(map.to)?,
+            segments: map.segments.clone(),
+        });
+        let bytes = held.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        let def = Describe::from_ww_bytes(&bytes).map_err(StoreError::Encode)?;
+        self.project.mux.define_all(&[def]).map_err(StoreError::Mux)
+    }
+
     /// Define track `def` of the run in the project file, owned by the run and on the mux's number of its clock, name
     /// it in a [TracksAdded](eventfull_core::Call::TracksAdded) entry, and give where its chunks go: summarized
-    /// unless `unordered`.
-    pub(crate) fn add_track(&self, def: &TrackDefOwned, id: u64, fields: EventFields, unordered: bool) -> Result<TrackOut, StoreError> {
+    /// unless `unordered`; a state track's puts when `state`.
+    pub(crate) fn add_track(
+        &self,
+        def: &TrackDefOwned,
+        id: u64,
+        fields: EventFields,
+        (unordered, state): (bool, bool),
+    ) -> Result<TrackOut, StoreError> {
         let clock = *self
             .clocks
             .get(&def.clock.get())
@@ -100,25 +136,21 @@ impl ProjectRun {
         spec.owner = self.owner.0;
         let mux = &self.project.mux;
         let number = mux.define_track(spec).map_err(StoreError::Mux)?;
-        let sender = if unordered {
-            mux.chunks(number)
+        let to = if state {
+            To::State {
+                handle: mux.state(number).map_err(StoreError::Mux)?,
+                current: None,
+            }
+        } else if unordered {
+            To::Chunks { sender: mux.chunks(number).map_err(StoreError::Mux)?, runs: None }
         } else {
-            mux.summarized_chunks(number)
-        }
-        .map_err(StoreError::Mux)?;
-        let runs = if unordered {
-            None
-        } else {
-            Some(sender.event_runs(ItemNum::ZERO).unwrap_or_else(|| EventRuns::new(fields, ItemNum::ZERO)))
+            let sender = mux.summarized_chunks(number).map_err(StoreError::Mux)?;
+            let runs = sender.event_runs(ItemNum::ZERO).unwrap_or_else(|| EventRuns::new(fields, ItemNum::ZERO));
+            To::Chunks { sender, runs: Some(runs) }
         };
         let tracks = vec![eventfull_core::TrackId(id)];
         self.project.call(CallOwned::TracksAdded(TracksOwned { run: self.run, tracks }))?;
-        Ok(TrackOut {
-            sender,
-            runs,
-            path: Arc::new(self.project.path.clone()),
-            run: self.run,
-        })
+        Ok(TrackOut { to, path: Arc::new(self.project.path.clone()), run: self.run })
     }
 
     /// End the run's session in the project: its `facts` (an abort or a recovery, then the close) on its facts track,
@@ -142,7 +174,24 @@ pub(crate) struct Placed {
 impl TrackOut {
     /// The mux's number of the track.
     pub(crate) fn number(&self) -> TrackNum {
-        self.sender.track()
+        match &self.to {
+            To::Chunks { sender, .. } => sender.track(),
+            To::State { handle, .. } => handle.track(),
+        }
+    }
+
+    /// Put `item` at `ticks` as the item in force of a state track from then on. The item in force put again changes
+    /// nothing: the state keeps the tick it has in the file. Whether it put the item.
+    pub(crate) fn put(&mut self, ticks: i64, item: &[u8]) -> Result<bool, StoreError> {
+        let To::State { handle, current } = &mut self.to else {
+            return Err(StoreError::Refused(Refused::WrongKind { number: self.number().get() }));
+        };
+        if current.as_deref() == Some(item) {
+            return Ok(false);
+        }
+        handle.put(ticks, item).map_err(StoreError::Mux)?;
+        *current = Some(item.to_vec());
+        Ok(true)
     }
 
     /// Send a chunk of items `starts`, `ends`, `flags` with head `head` and `columns`, its leaves taken from the
@@ -153,7 +202,10 @@ impl TrackOut {
         columns: Vec<(ColumnSpec, Vec<u8>)>,
         (starts, ends, flags): (&[i64], &[i64], &[u32]),
     ) -> Result<Placed, StoreError> {
-        let leaves = match self.runs.as_mut() {
+        let To::Chunks { sender, runs } = &mut self.to else {
+            return Err(StoreError::Refused(Refused::WrongKind { number: self.number().get() }));
+        };
+        let leaves = match runs.as_mut() {
             Some(runs) => {
                 for ((s, e), f) in starts.iter().zip(ends).zip(flags) {
                     runs.push(*s, *e, *f).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
@@ -162,7 +214,7 @@ impl TrackOut {
             }
             None => None,
         };
-        let placing = self.sender.send_placed(*head, columns, leaves).map_err(StoreError::Mux)?;
+        let placing = sender.send_placed(*head, columns, leaves).map_err(StoreError::Mux)?;
         // a sender's pressure is wait: a chunk is never dropped for want of room
         let placing = placing.ok_or(StoreError::Refused(Refused::Closed))?;
         let at = placing.wait().map_err(StoreError::Unplaced)?;

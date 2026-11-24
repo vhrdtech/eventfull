@@ -76,3 +76,43 @@ fn two_runs_written_at_once_read_back_by_owner() {
     }
     project.close().expect("closed");
 }
+
+#[test]
+fn a_project_run_holds_its_map_hints_and_state_track() {
+    use eventfull_core::{ShownHint, TrackHints};
+    use eventfull_time::{ClockMap, MapSegment, Ratio64};
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("p.wwt");
+    let project = ProjectFile::create(&path, ProjectOptions::deterministic()).expect("created");
+    let options = RunOptions { lineage: None, live_log: None, ..RunOptions::deterministic() };
+    let mut w = RunWriter::begin_in(&project, &run_record(1), options).expect("begun");
+    w.add_clock(&clock(HOST, "host")).expect("clock");
+    w.add_clock(&clock(DEV, "dev")).expect("clock");
+    let map = ClockMap::new(DEV, HOST, vec![MapSegment::new(Tick(0), None, Tick(500), Ratio64::ONE, 3).expect("segment")]).expect("map");
+    w.add_map(&map).expect("map");
+    let hidden = TrackHints { shown: ShownHint::Hidden, ..TrackHints::default() };
+    let id = crate::common::state_id();
+    w.hint(id, hidden).expect("hint");
+    let mut h = w.add_events_track(&crate::common::state_track()).expect("state track");
+    for (t, mode) in [(10, b"a"), (20, b"a"), (30, b"b")] {
+        h.push(Tick(t), Tick(t), 0, mode).expect("put");
+    }
+    // the mux writes a clock, and a map on it, once a track is on it
+    let mut on_dev = w
+        .add_events_track(&crate::common::track(3, 2, "dev", "d", ww_tape::EventsDef::INSTANTS))
+        .expect("track");
+    on_dev.push(Tick(5), Tick(5), 0, b"x").expect("push");
+    drop((h, on_dev));
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    drop(w);
+    project.close().expect("project closed");
+
+    let r = read(&path, run);
+    let d = r.described();
+    assert_eq!(d.maps.len(), 1, "the map, on the run's clocks: {:?}", d.maps);
+    assert_eq!(d.hints.get(&id), Some(&hidden), "the hints, by track id");
+    let at = |t| r.state_at(id, Tick(t)).and_then(crate::common::whole).map(|i| (i.start, i.payload));
+    assert_eq!(at(25), Some((10, b"a".to_vec())), "the same mode put again changes nothing");
+    assert_eq!(at(i64::MAX), Some((30, b"b".to_vec())));
+}

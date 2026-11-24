@@ -119,7 +119,10 @@ impl EventTrack {
             return Err(bad(ItemRule::TooLarge { len: payload.len() }));
         }
         if self.state {
-            let put = shared.core().put_state(shared, track, start.0, payload)?;
+            let put = match self.out.as_mut() {
+                Some(out) => out.put(start.0, payload)?,
+                None => shared.core().put_state(shared, track, start.0, payload)?,
+            };
             if put {
                 // a put before the newest stays in the run, read by tick, but changes the state in force over a
                 // stretch a reader may have read already: it is counted late
@@ -444,9 +447,6 @@ impl EventsWriter {
         let fields = EventFields { flags: kind.flags, latest_end: kind.ends == Ends::Spans };
         let (id, clock, out) = {
             let mut core = shared.core();
-            if state && core.project.is_some() {
-                return Err(StoreError::Refused(Refused::NotInProject { what: "a state track" }));
-            }
             let id = shared.add_track(&mut core, def, Scope::Events, note)?;
             let items = if core.project.is_some() {
                 Some(core.describe.whole_items(Scope::Events)?)
@@ -455,7 +455,7 @@ impl EventsWriter {
             };
             let out = match (core.project.as_mut(), items) {
                 (Some(p), Some(items)) => {
-                    let out = p.add_track(def, id, fields, shared.unordered)?;
+                    let out = p.add_track(def, id, fields, (shared.unordered, state))?;
                     p.put_items(&items)?;
                     Some(out)
                 }
