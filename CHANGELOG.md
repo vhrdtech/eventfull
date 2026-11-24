@@ -102,7 +102,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `series::layout`, `layout_into` and `overlay::series` take `SeriesChains`; one `ChainReader` still is one (CORE-116).
 - **Breaking:** `SeriesTrack::timeline` is `stretches` (`LayerStretch`); `tick_of` takes a source, `samples_in` gives one (CORE-116).
 - **Breaking:** `Widening` names the `source` of its sample (CORE-116).
-- Series summary blocks hold up to 64 KiB, not 2 KiB: a chain's open reads 32 times fewer index entries (TL-98).
+- `Store::described` of a closed run opens its files once, kept with the store's opened runs (TL-98).
+- Series summary blocks hold up to 64 KiB, not 2 KiB: opening a chain reads 32 times fewer entries (TL-98).
 - Breaking: `TimelineOptions` gains `bin_build_cost`; build it with `..TimelineOptions::default()` (TL-94).
 - Breaking: `Surface` gains `focus`; `events::paint_texts` takes `(rect, orientation)` and the focus (TL-92).
 - **Breaking:** `TrackInfo` and `Entry::Track` have new fields: build a `TrackInfo` with `new` or `from` (TRK-17).
