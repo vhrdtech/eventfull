@@ -171,7 +171,8 @@ mod tests {
         let whole = fit(&mut texts, t, 200.0, &w);
         assert_eq!(texts.get(whole), "BMS_Status soc=81.5 %");
         let cut = fit(&mut texts, t, 60.0, &w);
-        assert_eq!(texts.get(cut), format!("BMS_Statu{ELLIPSIS}"));
+        let nine = "BMS_Status".get(..9).expect("ASCII");
+        assert_eq!(texts.get(cut), format!("{nine}{ELLIPSIS}"));
         assert!(fit(&mut texts, t, 3.0, &w).is_empty());
     }
 }

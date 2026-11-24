@@ -260,8 +260,8 @@ struct Scratch {
     /// The ids a group's sampled items carry, each with its count.
     ids: Texts,
     tally: Vec<(Text, u32)>,
-    /// The middles of the error rows' and error groups' lines.
-    error_lines: Vec<f64>,
+    /// The middles of the lines with texts so far: the errors', then each shown row's and group's.
+    taken: Vec<f64>,
 }
 
 impl PartialEq for Scratch {
@@ -315,7 +315,7 @@ impl PacketLane {
         self.has_card = false;
         self.bars.clear();
         self.texts.clear();
-        self.scratch.error_lines.clear();
+        self.scratch.taken.clear();
     }
 }
 
@@ -332,8 +332,38 @@ pub fn layout_into(
     lane: &mut PacketLane,
 ) -> Result<(), EventLaneError> {
     lane.clear(input.across_px);
+    merged(reads, input, bins, &mut lane.events)?;
+    let aff = input.axis.anchor().same_clock(input.clock).ok_or(EventLaneError::OtherClock)?;
+    let parts = Parts::for_width(input.across_px);
+    lane.parts = Some(parts);
+    let at = Placing {
+        len: input.axis.len_px(),
+        per_tick: aff.per_tick,
+        input,
+        parts,
+        decoder,
+        reads,
+    };
+    at.place(lane)?;
+    let PacketLane { rows, texts, scratch, card, has_card, .. } = lane;
+    if let Some(sel) = input.selected
+        && let Some(row) = rows.iter().find(|r| r.ordinal == sel)
+    {
+        let line = row.line;
+        *has_card = card::layout(reads, decoder, (input, at.len), (sel, line), (texts, &mut scratch.packet, card))?;
+    }
+    Ok(())
+}
+
+/// The items of `input`'s window merged into `events` by the rule of `input.rows`.
+fn merged(
+    reads: &EventReads<'_>,
+    input: &PacketLaneInput<'_>,
+    bins: Option<&mut BinCache>,
+    events: &mut EventLane,
+) -> Result<(), EventLaneError> {
     let no_look = |_: u64, _: u32, _: &mut Texts| {};
-    let events = EventLaneInput {
+    let glyphs = EventLaneInput {
         axis: input.axis,
         clock: input.clock,
         orientation: Orientation::Vertical,
@@ -351,51 +381,17 @@ pub fn layout_into(
         RowRule::Line | RowRule::Unknown(_) => merge::Rule::Rows(ROW_PX),
         RowRule::Glyph => merge::Rule::Glyphs,
     };
-    crate::events::layout_by(reads, &events, (bins, rule), &mut lane.events)?;
-    let aff = input.axis.anchor().same_clock(input.clock).ok_or(EventLaneError::OtherClock)?;
-    let parts = Parts::for_width(input.across_px);
-    lane.parts = Some(parts);
-    let at = Placing {
-        len: input.axis.len_px(),
-        per_tick: aff.per_tick,
-        input,
-        parts,
-        decoder,
-        reads,
-    };
-    let PacketLane { rows, groups, bars, events, texts, scratch, card, has_card, .. } = lane;
-    let (normal, errors) = events.marks.split_at(events.errors_from.min(events.marks.len()));
-    for m in errors {
-        scratch.error_lines.push(at.inside(start_along(m)));
-    }
-    let crowded = matches!(input.rows, RowRule::Glyph);
-    for (k, m) in normal.iter().enumerate() {
-        let next = normal.get(k + 1).map_or(f64::INFINITY, start_along);
-        if is_row(m) {
-            let line = at.inside(start_along(m));
-            let covered = scratch.error_lines.iter().any(|e| (line - e).abs() < ROW_PX);
-            let shown = !(covered || crowded && next - start_along(m) < ROW_PX);
-            rows.push(at.row(m, (line, shown, false), texts, &mut scratch.packet)?);
-        } else {
-            groups.push(at.group(m, events, false, (texts, scratch, bars))?);
-        }
-    }
-    for m in errors {
-        if is_row(m) {
-            let line = at.inside(start_along(m));
-            rows.push(at.row(m, (line, true, true), texts, &mut scratch.packet)?);
-        } else {
-            groups.push(at.group(m, events, true, (texts, scratch, bars))?);
-        }
-    }
-    if let Some(sel) = input.selected
-        && let Some(row) = rows.iter().find(|r| r.ordinal == sel)
-    {
-        let line = row.line;
-        *has_card = card::layout(reads, decoder, (input, at.len), (sel, line), (texts, &mut scratch.packet, card))?;
-    }
-    Ok(())
+    crate::events::layout_by(reads, &glyphs, (bins, rule), events)
 }
+
+/// Whether lines at `a` and `b` are nearer than a row: a line stepped a row past another is clear of it, whatever the
+/// rounding of the step.
+fn crowds(a: f64, b: f64) -> bool {
+    (a - b).abs() < ROW_PX - LINE_SLACK_PX
+}
+
+/// What two lines a row apart may be off by in rounding, in points.
+const LINE_SLACK_PX: f64 = 1e-6;
 
 /// Whether mark `m` is one item: a row.
 fn is_row(m: &Mark) -> bool {
@@ -423,6 +419,40 @@ struct Placing<'a, 'r> {
 }
 
 impl Placing<'_, '_> {
+    /// Places the rows and groups of `lane`'s merged marks: the errors' lines taken first, then each normal mark in
+    /// order, then the errors over them.
+    fn place(&self, lane: &mut PacketLane) -> Result<(), EventLaneError> {
+        let PacketLane { rows, groups, bars, events, texts, scratch, .. } = lane;
+        let (normal, errors) = events.marks.split_at(events.errors_from.min(events.marks.len()));
+        for m in errors {
+            scratch.taken.push(self.inside(start_along(m)));
+        }
+        let crowded = matches!(self.input.rows, RowRule::Glyph);
+        for (k, m) in normal.iter().enumerate() {
+            let next = normal.get(k + 1).map_or(f64::INFINITY, start_along);
+            if is_row(m) {
+                let line = self.inside(start_along(m));
+                let covered = scratch.taken.iter().any(|e| crowds(line, *e));
+                let shown = !(covered || crowded && next - start_along(m) < ROW_PX);
+                if shown {
+                    scratch.taken.push(line);
+                }
+                rows.push(self.row(m, (line, shown, false), texts, &mut scratch.packet)?);
+            } else {
+                groups.push(self.group(m, (events, next), false, (texts, scratch, bars))?);
+            }
+        }
+        for m in errors {
+            if is_row(m) {
+                let line = self.inside(start_along(m));
+                rows.push(self.row(m, (line, true, true), texts, &mut scratch.packet)?);
+            } else {
+                groups.push(self.group(m, (events, f64::INFINITY), true, (texts, scratch, bars))?);
+            }
+        }
+        Ok(())
+    }
+
     /// `along` held a half line inside the lane.
     fn inside(&self, along: f64) -> f64 {
         let half = ROW_PX / 2.0;
@@ -520,30 +550,40 @@ impl Placing<'_, '_> {
         })
     }
 
-    /// The group of `m`, its line stepped past the error rows, its ids read from its first items.
+    /// The group of `m`, whose next mark starts at `next` along; its line stepped past the lines taken, its ids read
+    /// from its first items.
     fn group(
         &self,
         m: &Mark,
-        events: &EventLane,
+        (events, next): (&EventLane, f64),
         error: bool,
         (texts, scratch, bars): (&mut Texts, &mut Scratch, &mut Vec<f64>),
     ) -> Result<Group, EventLaneError> {
         let half = ROW_PX / 2.0;
-        let lines = &scratch.error_lines;
-        let step_past = |mut y: f64| {
+        let taken = &mut scratch.taken;
+        let step_past = |mut y: f64, taken: &[f64]| {
             if error {
                 return y;
             }
-            while let Some(e) = lines.iter().find(|e| (y - **e).abs() < ROW_PX) {
+            while let Some(e) = taken.iter().find(|e| crowds(y, **e)) {
                 y = e + ROW_PX;
             }
             y
         };
         let a0 = start_along(m);
-        let line = step_past(a0.max(half));
+        let line = step_past(a0.max(half), taken);
+        if !error {
+            taken.push(line);
+        }
         let along0 = (a0 - half + 1.0).max(0.0).min(line - half + 1.0);
         let along1 = (m.reach.1 + half - 1.0).max(line + half - 1.0).min(self.len.max(line + half - 1.0));
-        let over_line = (along1 - along0 >= OVER_FROM_PX && m.end.0 > m.start.0).then(|| step_past(line + ROW_PX - 2.0));
+        // how long it lasts, on a line of its own that leaves the next mark's line free
+        let over_line = (along1 - along0 >= OVER_FROM_PX && m.end.0 > m.start.0)
+            .then(|| step_past(line + ROW_PX - 2.0, taken))
+            .filter(|y| y + ROW_PX <= self.inside(next));
+        if let Some(y) = over_line.filter(|_| !error) {
+            taken.push(y);
+        }
         let (bars_range, bars_from) = match &m.glyph {
             Glyph::Group(g) => {
                 let from = bars.len();
@@ -584,65 +624,15 @@ impl Placing<'_, '_> {
     /// The count, ids, warnings and length of group `g` of mark `m`.
     fn group_texts(&self, m: &Mark, g: &mut Group, (texts, scratch): (&mut Texts, &mut Scratch)) -> Result<(), EventLaneError> {
         let (input, w) = (self.input, self.input.width);
-        let masks = input.flags.masks();
         g.count_text = match (g.error, g.exact) {
             (true, true) => texts.push_fmt(format_args!("{} errors", Grouped(g.count))),
             (true, false) => texts.push("errors"),
             (false, _) => texts.push_fmt(format_args!("\u{d7}{}", Grouped(g.count))),
         };
-        // the first items, read for their ids, warnings and ticks
-        let total = m.ordinals.end - m.ordinals.start;
-        let sampled = m.ordinals.start..m.ordinals.end.min(m.ordinals.start.saturating_add(IDS_SAMPLE_MAX));
-        let whole = sampled.end == m.ordinals.end;
-        scratch.ids.clear();
-        scratch.tally.clear();
-        let (mut warned, mut first_start, mut one_tick) = (0u64, None, true);
-        let mut first_note = Text::EMPTY;
-        for o in sampled.clone() {
-            let Some(t) = self.reads.times(o)? else { continue };
-            if g.error && t.flags & masks.error == 0 {
-                continue;
-            }
-            if t.flags & masks.warning != 0 {
-                warned += 1;
-            }
-            match first_start {
-                None => first_start = Some(t.start),
-                Some(s) if s != t.start => one_tick = false,
-                Some(_) => {}
-            }
-            let (ids, tally, packet) = (&mut scratch.ids, &mut scratch.tally, &mut scratch.packet);
-            self.reads.with_payload(o, |p| {
-                self.decoder.packet(p, t.flags, packet);
-                if first_note.is_empty() && g.error {
-                    first_note = ids.push_fmt(format_args!("{} {}", packet.id(), packet.note()));
-                }
-                let id = packet.id();
-                if let Some((_, n)) = tally.iter_mut().find(|(t, _)| ids.get(*t) == id) {
-                    *n += 1;
-                } else {
-                    let t = ids.push(id);
-                    tally.push((t, 1));
-                }
-            })?;
-        }
-        if total < 2 {
-            one_tick = false;
-        }
+        let Sampled { warned, one_tick, first_note, whole } = self.sample(m, g.error, scratch)?;
         scratch.tally.sort_by_key(|t| std::cmp::Reverse(t.1));
         let named = if self.parts.fields { IDS_NAMED_MAX } else { IDS_NAMED_NARROW };
-        let ids_text = if g.error {
-            texts.push(scratch.ids.get(first_note).trim())
-        } else {
-            let summary = IdSummary {
-                ids: &scratch.ids,
-                tally: &scratch.tally,
-                named,
-                one_tick: one_tick && whole,
-                whole,
-            };
-            texts.push_fmt(format_args!("{summary}"))
-        };
+        let ids_text = ids_text(g, (input.flags, named), (&Sampled { warned, one_tick, first_note, whole }, scratch), texts);
         if g.severity == Severity::Warning || (warned > 0 && !g.error) {
             g.warnings = if whole {
                 texts.push_fmt(format_args!("\u{26a0} {warned}"))
@@ -664,6 +654,92 @@ impl Placing<'_, '_> {
             #[expect(clippy::cast_precision_loss, reason = "a drawn duration")]
             let s = m.end.0.saturating_sub(m.start.0) as f64 * self.per_tick;
             g.over = texts.push_fmt(format_args!("over {}", text::Dur(s)));
+        }
+        Ok(())
+    }
+
+    /// Reads the first items of mark `m`, its errors alone in an error group: their ids counted into the scratch's
+    /// tally, their warnings, whether they start on one tick, the first error's id and note.
+    fn sample(&self, m: &Mark, error: bool, scratch: &mut Scratch) -> Result<Sampled, EventLaneError> {
+        let masks = self.input.flags.masks();
+        let sampled = m.ordinals.start..m.ordinals.end.min(m.ordinals.start.saturating_add(IDS_SAMPLE_MAX));
+        let whole = sampled.end == m.ordinals.end;
+        scratch.ids.clear();
+        scratch.tally.clear();
+        let (mut warned, mut first_start, mut one_tick) = (0u64, None, m.ordinals.end - m.ordinals.start >= 2);
+        let mut first_note = Text::EMPTY;
+        for o in sampled {
+            let Some(t) = self.reads.times(o)? else { continue };
+            if error && t.flags & masks.error == 0 {
+                continue;
+            }
+            warned += u64::from(t.flags & masks.warning != 0);
+            one_tick &= first_start.is_none_or(|s| s == t.start);
+            first_start = Some(t.start);
+            let (ids, tally, packet) = (&mut scratch.ids, &mut scratch.tally, &mut scratch.packet);
+            self.reads.with_payload(o, |p| {
+                self.decoder.packet(p, t.flags, packet);
+                if first_note.is_empty() && error {
+                    first_note = ids.push_fmt(format_args!("{} {}", packet.id(), packet.note()));
+                }
+                let id = packet.id();
+                if let Some((_, n)) = tally.iter_mut().find(|(t, _)| ids.get(*t) == id) {
+                    *n += 1;
+                } else {
+                    let t = ids.push(id);
+                    tally.push((t, 1));
+                }
+            })?;
+        }
+        Ok(Sampled { warned, one_tick, first_note, whole })
+    }
+}
+
+/// The text naming group `g`'s items: an error group's first error, else the kinds its flags name; a normal group's
+/// ids, `named` of them with their counts.
+fn ids_text(g: &Group, (flags, named): (&FlagTable, usize), (sampled, scratch): (&Sampled, &Scratch), texts: &mut Texts) -> Text {
+    if g.error && sampled.first_note.is_empty() {
+        // none of its first items read as an error: the kinds its flags name
+        return texts.push_fmt(format_args!("{}", ErrorNames { table: flags, flags: g.flags }));
+    }
+    if g.error {
+        return texts.push(scratch.ids.get(sampled.first_note).trim());
+    }
+    let summary = IdSummary {
+        ids: &scratch.ids,
+        tally: &scratch.tally,
+        named,
+        one_tick: sampled.one_tick && sampled.whole,
+        whole: sampled.whole,
+    };
+    texts.push_fmt(format_args!("{summary}"))
+}
+
+/// What the first items of a group said.
+struct Sampled {
+    /// How many warn.
+    warned: u64,
+    /// Every one starts on one tick, and there are two at least.
+    one_tick: bool,
+    /// The first error's id and note, in the scratch's ids.
+    first_note: Text,
+    /// They are all of the group's items.
+    whole: bool,
+}
+
+/// The names of the error bits `flags` holds, ` · ` between them.
+struct ErrorNames<'a> {
+    table: &'a FlagTable,
+    flags: u32,
+}
+
+impl std::fmt::Display for ErrorNames<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (k, name) in self.table.error_names(self.flags).enumerate() {
+            if k > 0 {
+                f.write_str(" \u{b7} ")?;
+            }
+            f.write_str(name)?;
         }
         Ok(())
     }

@@ -182,55 +182,7 @@ pub(super) fn layout(
             text: text::fit(texts, head, inner, w),
             colour: None,
         };
-        // the field table: a head line, then one line a field
-        let fields = packet.fields().len();
-        if fields > 0 {
-            let names = ["field", "value", "unit", "bits", "raw \u{b7} scale"];
-            let mut widths = names.map(w);
-            let mut colour = 0u8;
-            for f in packet.fields() {
-                let bits = texts.push_fmt(format_args!("{}", Bits(f.bits.clone())));
-                let row = CardField {
-                    line: 0.0,
-                    colour: f.bits.as_ref().map(|_| {
-                        colour = colour.wrapping_add(1);
-                        colour - 1
-                    }),
-                    name: texts.push(f.name),
-                    value: texts.push(f.value),
-                    unit: texts.push(f.unit),
-                    bits,
-                    raw: texts.push(f.raw),
-                };
-                for (k, t) in [row.name, row.value, row.unit, row.bits, row.raw].into_iter().enumerate() {
-                    if let Some(m) = widths.get_mut(k) {
-                        *m = m.max(w(texts.get(t)));
-                    }
-                }
-                card.fields.push(row);
-            }
-            let mut cx = x0 + SWATCH_PX + 4.0;
-            for (k, c) in card.columns.iter_mut().enumerate() {
-                *c = cx;
-                cx += widths.get(k).copied().unwrap_or(0.0) + COLUMN_GAP_PX;
-            }
-            card.table_line = Some(y + FIELD_LINE_PX / 2.0);
-            for f in &mut card.fields {
-                y += FIELD_LINE_PX;
-                f.line = y + FIELD_LINE_PX / 2.0;
-            }
-            y += FIELD_LINE_PX;
-        }
-        if packet.fields_dropped() > 0 {
-            let more = texts.push_fmt(format_args!("+{} fields not kept", packet.fields_dropped()));
-            card.more = Some(Placed {
-                line: y + FIELD_LINE_PX / 2.0,
-                across: x0,
-                text: more,
-                colour: None,
-            });
-            y += FIELD_LINE_PX;
-        }
+        y = table(card, packet, (x0, y), (texts, w));
         let with_bits = packet.fields().any(|f| f.bits.is_some());
         if with_bits && !data.is_empty() && data.len() <= DIAGRAM_BYTES_MAX {
             y = diagram(card, (packet, data), (x0, inner, y + 22.0), texts);
@@ -247,6 +199,61 @@ pub(super) fn layout(
     card.along = (top, top + height);
     shift(card, top);
     Ok(true)
+}
+
+/// The field table of `packet` from `y` along: a head line, then a line a field, then what was not kept; answers
+/// where it ends along.
+fn table(card: &mut Card, packet: &Packet, (x0, mut y): (f64, f64), (texts, w): (&mut Texts, &dyn Fn(&str) -> f64)) -> f64 {
+    // the field table: a head line, then one line a field
+    let fields = packet.fields().len();
+    if fields > 0 {
+        let names = ["field", "value", "unit", "bits", "raw \u{b7} scale"];
+        let mut widths = names.map(w);
+        let mut colour = 0u8;
+        for f in packet.fields() {
+            let bits = texts.push_fmt(format_args!("{}", Bits(f.bits.clone())));
+            let row = CardField {
+                line: 0.0,
+                colour: f.bits.as_ref().map(|_| {
+                    colour = colour.wrapping_add(1);
+                    colour - 1
+                }),
+                name: texts.push(f.name),
+                value: texts.push(f.value),
+                unit: texts.push(f.unit),
+                bits,
+                raw: texts.push(f.raw),
+            };
+            for (k, t) in [row.name, row.value, row.unit, row.bits, row.raw].into_iter().enumerate() {
+                if let Some(m) = widths.get_mut(k) {
+                    *m = m.max(w(texts.get(t)));
+                }
+            }
+            card.fields.push(row);
+        }
+        let mut cx = x0 + SWATCH_PX + 4.0;
+        for (k, c) in card.columns.iter_mut().enumerate() {
+            *c = cx;
+            cx += widths.get(k).copied().unwrap_or(0.0) + COLUMN_GAP_PX;
+        }
+        card.table_line = Some(y + FIELD_LINE_PX / 2.0);
+        for f in &mut card.fields {
+            y += FIELD_LINE_PX;
+            f.line = y + FIELD_LINE_PX / 2.0;
+        }
+        y += FIELD_LINE_PX;
+    }
+    if packet.fields_dropped() > 0 {
+        let more = texts.push_fmt(format_args!("+{} fields not kept", packet.fields_dropped()));
+        card.more = Some(Placed {
+            line: y + FIELD_LINE_PX / 2.0,
+            across: x0,
+            text: more,
+            colour: None,
+        });
+        y += FIELD_LINE_PX;
+    }
+    y
 }
 
 /// Moves every along of `card`, laid out from its top at 0, to start at `top`.
