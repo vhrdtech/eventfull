@@ -27,6 +27,8 @@
 mod entry;
 mod hints;
 mod ids;
+#[cfg(feature = "std")]
+mod layers;
 mod media;
 #[cfg(feature = "std")]
 mod model;
@@ -64,6 +66,8 @@ pub use entry::{
 pub use eventfull_time::{ClockDefOwned, ClockMapDefOwned};
 #[cfg(feature = "std")]
 pub use ids::TrackIdentityOwned;
+#[cfg(feature = "std")]
+pub use layers::Layer;
 #[cfg(feature = "std")]
 pub use media::{MediaRefOwned, MediaStreamOwned};
 #[cfg(feature = "std")]

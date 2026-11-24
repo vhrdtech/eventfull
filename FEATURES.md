@@ -100,6 +100,12 @@ by IOWeaver" rather than "verified here".
   `RunDescribe` holds a run's whole id, record, store notes and manifest; the store writes it in every piece
   (`describe.rs`). Tested: every call round-trips in an entry and matches a trait method by name; any calls in any
   order, then one and its inverse or its undo, give the state before (`tests/it/entries.rs`, `model.rs`).
+- 🚧 **CORE-119 put-layers**: `ProjectModel::layers` gives a track's layers from puts (`layers.rs`): a put is above
+  the puts its `over` reaches, through withdrawn ones too; puts that don't reach each other are both layers, ordered
+  by wall, run and ordinal, each marked `concurrent`; an unranged put hides the puts it reaches. An undone withdrawal
+  puts the tracks back on the put withdrawn, in its place. Tested: puts and withdrawals in any interleaving match a
+  stack per track (`tests/it/layers.rs`). Open: the store's timeline, coverage, stale and catalogue read layers from
+  the journal until the project file (tpm P2555 `project-file.md`, piece C) writes puts.
 - ✅ **CORE-11 Pre-existing clippy warnings** (`cargo clippy --workspace --all-targets -- -D warnings`, carried
   over from IOWeaver): fixed while bumping `egui` for TL-10, since clippy now gates that port too. Included a
   real bug, not just style: `Track::sink_blocking()`'s dispatcher future was constructed but never `.await`ed

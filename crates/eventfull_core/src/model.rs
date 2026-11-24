@@ -16,6 +16,7 @@ use crate::entry::{
     WithdrawOwned,
 };
 use crate::ids::{RunId, TrackId};
+use crate::layers::Made;
 use crate::project::{Missing, Refusal};
 use crate::user::UserItemOwned;
 
@@ -99,6 +100,12 @@ pub struct ProjectModel {
     entries: BTreeMap<EntryRef, (CallOwned, Vec<CallOwned>)>,
     /// Entries in force no more: undone by an undo or a revert and not redone, or undos a redo undid.
     undone: BTreeSet<EntryRef>,
+    /// Every put made, withdrawn ones included: the order of a track's layers runs through them.
+    pub(crate) made: BTreeMap<FactRef, Made>,
+    /// The wall time of the entry being applied.
+    wall: Tick,
+    /// An undo or a redo applies an entry's inverse: a put of a withdrawn put's tracks puts them back on that put.
+    replaying: bool,
 }
 
 /// The result of one call: the inverse, or a refusal.
@@ -113,12 +120,15 @@ impl ProjectModel {
             next: BTreeMap::new(),
             entries: BTreeMap::new(),
             undone: BTreeSet::new(),
+            made: BTreeMap::new(),
+            wall: Tick(0),
+            replaying: false,
         }
     }
 
-    /// Apply `call` as the next entry of its track: the entry and the calls that undo it. Nothing changes when it is
-    /// refused.
-    pub fn apply(&mut self, call: &CallOwned) -> Result<(EntryRef, Vec<CallOwned>), Refusal> {
+    /// Apply `call`, written at `wall`, as the next entry of its track: the entry and the calls that undo it. Nothing
+    /// changes when it is refused.
+    pub fn apply(&mut self, wall: Tick, call: &CallOwned) -> Result<(EntryRef, Vec<CallOwned>), Refusal> {
         let track = call.track();
         let ordinal = self.next.get(&track).copied().unwrap_or(0);
         let at = match track {
@@ -126,6 +136,7 @@ impl ProjectModel {
             EntryTrack::Project => EntryRef::Project(ProjectRef { project: self.project, ordinal }),
         };
         let mut after = self.clone();
+        after.wall = wall;
         let inverse = after.take(at, call)?;
         *self = after;
         self.next.insert(track, ordinal + 1);
@@ -217,10 +228,26 @@ impl ProjectModel {
         if tracks.is_empty() {
             return Ok(Vec::new());
         }
-        self.state
-            .puts
-            .insert(at, PutState { tracks: tracks.clone(), range: p.range, over: p.over.clone() });
+        let back = self.replaying.then(|| self.withdrawn(p)).flatten();
+        if back.is_none() {
+            self.made.insert(at, Made { over: p.over.clone(), range: p.range, wall: self.wall });
+        }
+        let at = back.unwrap_or(at);
+        let empty = || PutState { tracks: BTreeSet::new(), range: p.range, over: p.over.clone() };
+        self.state.puts.entry(at).or_insert_with(empty).tracks.extend(tracks.iter().copied());
         Ok(vec![CallOwned::Withdraw(WithdrawOwned { put: at, tracks: tracks.into_iter().collect() })])
+    }
+
+    /// The newest put made of `p`'s run, range and over-references that shows none of its tracks: the put an undone
+    /// withdrawal puts them back on, so it keeps its place among the layers.
+    fn withdrawn(&self, p: &PutOwned) -> Option<FactRef> {
+        let fits = |m: &Made| m.over == p.over && m.range == p.range;
+        let shows_none = |at: &FactRef| self.state.puts.get(at).is_none_or(|s| p.tracks.iter().all(|t| !s.tracks.contains(t)));
+        self.made
+            .iter()
+            .rev()
+            .find(|(at, m)| at.run == p.run && fits(m) && shows_none(at))
+            .map(|(at, _)| *at)
     }
 
     /// A withdrawal; a new put of the tracks withdrawn, with the put's range and the puts it went over, undoes it,
@@ -431,12 +458,20 @@ impl ProjectModel {
 
     /// Apply `calls` in order as parts of the entry at `at`; the calls that undo them all, in the order to apply.
     fn apply_all(&mut self, at: EntryRef, calls: &[CallOwned]) -> Applied {
+        let replaying = core::mem::replace(&mut self.replaying, true);
         let mut undoes = Vec::new();
         for c in calls {
-            let mut u = self.take(at, c)?;
+            let mut u = match self.take(at, c) {
+                Ok(u) => u,
+                Err(r) => {
+                    self.replaying = replaying;
+                    return Err(r);
+                }
+            };
             u.append(&mut undoes);
             undoes = u;
         }
+        self.replaying = replaying;
         Ok(undoes)
     }
 }
