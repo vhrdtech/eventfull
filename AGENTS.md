@@ -68,8 +68,8 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
 - `crates/eventfull_async/` — futures and a stream over the store's `poll_*` methods, on any executor; no runtime (tokio only in tests).
 - `crates/eventfull_view/` — the view model, no egui:
   - `state.rs`, `window.rs`, `context.rs` (API-1), `layout.rs` (API-2, wire `w0.0`), `lanes.rs`, `command.rs` (IX-12), `intent.rs` (edits into ops). `axis.rs` (the time axis: pieces, folds), `exact.rs` (exact time: grids, instants, the calendar), `spans.rs` (sorted stretches).
-  - `ruler/` (the ruler's layout: ladder, texts, the second clock's comb), `events/` (an event lane's layout: cells, store reads, merge rule, labels). `series/` (a series lane's layout: envelopes, lines, cuts, value ranges). `decode/` (decoders by item type, fallbacks by field name, text, hex; tooltips).
-- `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans, CAN), libm only. `crates/eventfull_samples/` writes them to a closed store run for the gallery, tests and benches, once each into a cache every process shares (`cache.rs`).
+  - `ruler/` (the ruler's layout: ladder, texts, the second clock's comb), `events/` (an event lane's layout: cells, store reads, merge rule, labels). `series/` (a series lane's layout: envelopes, lines, cuts, value ranges). `packets/` (packet rows with time down, groups, the inspector card; TL-99). `decode/` (decoders by item type, fallbacks by field name, text, hex; tooltips; packets).
+- `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans, CAN), libm only. `crates/eventfull_samples/` writes them to a closed store run for the gallery, tests and benches, once each into a cache every process shares (`cache.rs`). `crates/eventfull_sample_decoders/`: the samples' CAN decoders, for tests, the gallery and benches.
 - `crates/eventfull_selfperf/` — own performance as tracks of a run the app lends (TL-69): `lib.rs` (`SelfPerf::attach`, the grid fill, hitches), `tracks.rs`, `host.rs` (the host clock, the `Host` port: `SystemHost`, `ManualHost`), `memory.rs` (resident set). Off by default; warm frames allocate nothing.
 - `crates/eventfull_testfork/` — tests only (unix): `HeldChild`, a child forked and held at a chosen point holding the parent's descriptors. It forces the races a fork opens; the one crate with `unsafe` for it (fork, pipe, `_exit`).
 - `crates/eventfull_book_shots/` — the ww_tape book's data figures (TL-79): `drive.rs` (example_drive's hour), `rf.rs` (example_rf's RF capture), `shots.rs`, `board.rs` (the timeline's painters), `render.rs` (PNG). `just book-shots` writes `shots/`; its tests fail when a committed shot differs from a fresh render. `crates/eventfull_headless/`: `cpu_harness`, egui_kittest on a CPU rasteriser.
@@ -78,9 +78,9 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   - `gallery.rs` (switches, page list), `registry.rs` (`Page`, `PageEntry` via inventory).
   - `pages/` (a module per page: theme, view model, ruler, event lane, series lane; `panel.rs` what the element pages share).
 - `crates/eventfull_timeline/` — the egui painters and the widget over a store (`widget/`); lane bodies go to a `SurfaceProvider` (`surface.rs`):
-  - `ruler.rs` (the time ruler's painter, both orientations), `events.rs` and `series.rs` (the lanes' texts), `frame.rs` (along and across to screen points), `overlay.rs` (the debug overlay), `cut.rs` (texts drawn shorter).
+  - `ruler.rs` (the time ruler's painter, both orientations), `events.rs`, `series.rs` and `packets.rs` (the lanes' texts; the packet card), `frame.rs` (along and across to screen points), `overlay.rs` (the debug overlay), `cut.rs` (texts drawn shorter).
   - `theme/` (the new UI's colour tokens, sizes and fonts; the fonts and their OFL licences in `fonts/`).
-- `crates/eventfull_gpu/` — lane bodies on the GPU, wgpu only (TL-95): `GpuLanes` on vhrd_egui's `ve_gpu::Batch`; `events.rs` (glyphs), `series.rs` (envelopes, traces, lines), `draw.rs`. Generic GPU pieces go into ve_gpu.
+- `crates/eventfull_gpu/` — lane bodies on the GPU, wgpu only (TL-95): `GpuLanes` on vhrd_egui's `ve_gpu::Batch`; `events.rs` (glyphs), `series.rs` (envelopes, traces, lines), `packets.rs` (packet rows, groups), `draw.rs`. Generic GPU pieces go into ve_gpu.
 
 Keep both crates free of app-specific code (IOWeaver protocol types, RockFace-specific UI). A protocol decoder belongs
 in the app that knows the protocol and reaches lanes through hooks (an event lane's `look`), not in this repo.

@@ -1027,7 +1027,7 @@ the storage.
   (`Timeline::active_layer`, `set_active_layer`). Cursor values of series layers stack under each other's. A warm pan over an
   overlay lane allocates nothing on the worker. Tests: `tests/ui/widget.rs` (rows, bands, shared and own ranges, chips, warm
   pan), `eventfull_gpu` `lib.rs` (bands, zero line). Open: layers pinned to another run (TRK-19).
-- 🚧 **TL-99 packet-rows**: with time down, an events track's items as packet rows and a selected row's inspector card
+- ✅ **TL-99 packet-rows**: with time down, an events track's items as packet rows and a selected row's inspector card
   (tpm P2555#18nov-1722b, element E14, frame v02).
   - Decoding: `Decoder::packet` fills a kept `decode::Packet`: direction, id, length, name or note, fields with unit,
     bit range (of the bytes shown raw) and raw value, and the data range shown raw. `Decoder::packets` says a track's
@@ -1045,8 +1045,18 @@ the storage.
     field with each byte's hex, else hex lines of 16 bytes with offsets.
   - Settings: `LaneDef::look` (auto: packets with time down where the decoder gives them; glyphs; packets) and
     `LaneDef::rows` (S8).
-  - Tested: `eventfull_view` `tests/it/packets.rs`.
-  - Open: painting, the widget (selection, column width), the gallery page, snapshots and the bench.
+  - Drawing: bodies on the GPU (`surface::Body::Packets`, `eventfull_gpu/src/packets.rs`), texts and the card on egui's
+    painter (`eventfull_timeline/src/packets.rs`). The widget gives a packet lane a 384 point column
+    (`PACKET_COLUMN_PX`); a click selects a row and a second click lets go (`Timeline::selected`); hover reads the row.
+  - Gallery page "Packet rows" (`pages/packets.rs`). Decoders of the samples' CAN frames: `eventfull_sample_decoders`.
+  - Bench (`eventfull_benchmarks widget`, 10 M frame CAN track, a 384 x 960 point column): worker p95 0.23 ms at full
+    zoom-out, 0.27 ms in a 10 s window, 0.32 ms in a 5 ms one (rows apart), against 2 ms; UI p95 0.21 ms.
+  - Tested: `eventfull_view` `tests/it/packets.rs`, `eventfull_gpu` `tests/it/packets.rs` (snapshots `v02_zooms_*`,
+    `v02_card_*`), `eventfull_timeline` `tests/ui/widget.rs` (rows, selection, warm pan without allocations),
+    `eventfull_gallery` `tests/it/packets.rs`.
+  - Open: the focus veil is not drawn on packet lanes. S9's time-stretched inspector is TL-100.
+- 📋 **TL-100 time-stretched-inspector**: S9's alternative card for a selected packet row: the time axis stretched
+  open under the row so the card takes room in time instead of lying over the rows below.
 - ✅ **TL-63 ui-gallery**: a native window to look at the new UI elements live instead of at snapshots:
   `eventfull_gallery` (binary `eventfull-gallery`, `just gallery`). A left list of pages, each registered by
   itself with `inventory` (`PageEntry`); a top bar of switches every page honours: light or dark, horizontal or
