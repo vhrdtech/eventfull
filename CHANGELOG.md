@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `TimeAxis::renew`: an axis made again in place, allocating nothing without idle stretches to fold (TL-92).
 - `eventfull_timeline::widget::Timeline`: the timeline over a store, lanes from its catalogue, laid out on a worker thread (TL-92).
 - `TimelineOptions::worker_start`: a function run first on the timeline's worker thread, for profilers and allocation counts (TL-92).
 - `eventfull_timeline::surface`: lane bodies handed to the app's `SurfaceProvider`; texts drawn over them by egui (TL-92).

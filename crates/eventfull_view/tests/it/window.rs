@@ -162,3 +162,22 @@ fn pans_stop_at_the_clock_ends() {
     }
     assert_eq!(v.visible().expect("visible").start(), Tick(i64::MIN));
 }
+
+#[test]
+fn a_renewed_axis_is_a_new_one_and_allocates_nothing() {
+    use eventfull_view::{IdleMode, NO_SPANS, TimeAxis};
+    let clock = ns();
+    let vp = Viewport::new(1000.0).expect("positive");
+    let mut a = TimeAxis::new(&clock, view(0.0, 1.0).window(), vp, NO_SPANS, IdleMode::Folded).expect("axis");
+    for (start_s, span_s, mode) in [
+        (0.5, 1.0, IdleMode::Folded),
+        (2.0, 0.25, IdleMode::TrueTime),
+        (-1.0, 3.0, IdleMode::Folded),
+    ] {
+        let w = view(start_s, span_s).window();
+        let before = crate::alloc::count();
+        a.renew(&clock, w, vp, NO_SPANS, mode).expect("renews");
+        assert_eq!(crate::alloc::count(), before, "a renewal without idle stretches allocates nothing");
+        assert_eq!(a, TimeAxis::new(&clock, w, vp, NO_SPANS, mode).expect("axis"));
+    }
+}
