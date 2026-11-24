@@ -1,7 +1,8 @@
 //! A store in a scratch folder holding sample runs, for what reads a whole store: the timeline widget, its tests.
 //!
 //! [SampleStore::new] writes one closed run, made current: bursty CAN frames, sparse errors with flags, and a phase
-//! current as a series; [SampleStore::with_more_series] adds two series to draw over the phase (TRK-18). [SampleStore::live] starts a second run whose one events track grows while it is written.
+//! current as a series; [SampleStore::with_more_series] adds two series to draw over the phase (TRK-18);
+//! [SampleStore::with_device_clock] an events track on a device clock without a map to the host's (TL-23). [SampleStore::live] starts a second run whose one events track grows while it is written.
 
 use std::sync::Arc;
 
@@ -42,8 +43,28 @@ pub struct SampleStore {
     pub tracks: [TrackId; 3],
     /// The series [Self::with_more_series] adds: torque, of the phase's value type, and speed, of another.
     pub more: Vec<TrackId>,
+    /// The track [Self::with_device_clock] adds, on [DEVICE_CLOCK].
+    pub device: Option<TrackId>,
     _dir: tempfile::TempDir,
 }
+
+/// What a sample store holds besides its three tracks.
+#[derive(Debug, Clone, Copy, Default)]
+struct Extras {
+    /// Torque and speed series.
+    more_series: bool,
+    /// An events track on a device clock.
+    device_clock: bool,
+}
+
+/// The device clock of [SampleStore::with_device_clock]: 1 MHz, no map to the host's.
+pub const DEVICE_CLOCK: eventfull_time::ClockKey = eventfull_time::ClockKey(0xDE70);
+/// The first item's tick on it: 7 s after its boot.
+pub const DEVICE_FIRST_TICK: i64 = 7_000_000;
+/// Items on it.
+pub const DEVICE_ITEMS: i64 = 200;
+/// Ticks between two items: 10 ms.
+pub const DEVICE_STEP_TICKS: i64 = 10_000;
 
 /// A run being written, its one events track growing.
 pub struct LiveSample {
@@ -61,7 +82,7 @@ impl SampleStore {
     ///
     /// The scratch folder or the store refused.
     pub fn new(seed: u64) -> Result<Self, SampleError> {
-        Self::build(seed, false)
+        Self::build(seed, Extras::default())
     }
 
     /// [Self::new] with two more series in the run: `motor.torque`, i16 samples as the phase's, and `motor.speed`, i32.
@@ -70,10 +91,20 @@ impl SampleStore {
     ///
     /// The scratch folder or the store refused.
     pub fn with_more_series(seed: u64) -> Result<Self, SampleError> {
-        Self::build(seed, true)
+        Self::build(seed, Extras { more_series: true, ..Extras::default() })
     }
 
-    fn build(seed: u64, more: bool) -> Result<Self, SampleError> {
+    /// [Self::new] with `dev0.events`: [DEVICE_ITEMS] items [DEVICE_STEP_TICKS] apart from tick [DEVICE_FIRST_TICK] of
+    /// [DEVICE_CLOCK], a 1 MHz clock with no map to the host's.
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn with_device_clock(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, Extras { device_clock: true, ..Extras::default() })
+    }
+
+    fn build(seed: u64, extras: Extras) -> Result<Self, SampleError> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(StoreRoots::one(dir.path()), StoreOptions { session: Some(1), ..StoreOptions::deterministic() })?;
         let clock = ns_clock()?;
@@ -109,7 +140,21 @@ impl SampleStore {
         s.push_samples(&samples)?;
         drop((h, e, s));
         let mut more_tracks = Vec::new();
-        if more {
+        let device = if extras.device_clock {
+            let dev = crate::clock(DEVICE_CLOCK, Magnitude::pow10(6), "dev0")?;
+            let dev_number = w.add_clock(&dev)?;
+            let d = numbered(def("dev0.events", dev_number), 6);
+            let mut t = w.add_events_track(&d)?;
+            for i in 0..DEVICE_ITEMS {
+                let at = Tick(DEVICE_FIRST_TICK + i * DEVICE_STEP_TICKS);
+                t.push(at, at, 0, b"dev")?;
+            }
+            drop(t);
+            Some(track_def_id(&d))
+        } else {
+            None
+        };
+        if extras.more_series {
             let period = Ratio64::new(100_000, 1).ok_or(SampleError::Empty)?;
             let torque = numbered(crate::series::def("motor.torque", number, (1, Element::I16), period, Magnitude::pow10(-3))?, 4);
             let speed = numbered(crate::series::def("motor.speed", number, (1, Element::I32), period, Magnitude::pow10(-3))?, 5);
@@ -131,6 +176,7 @@ impl SampleStore {
             run,
             tracks,
             more: more_tracks,
+            device,
             _dir: dir,
         })
     }

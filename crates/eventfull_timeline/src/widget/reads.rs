@@ -210,6 +210,11 @@ impl<'r> Readers<'r> {
         Ok(self.series_track(facts)?.1.extents())
     }
 
+    /// The tick of the first sample of `facts`' series track; none when it does not open or holds none.
+    pub(crate) fn series_first(&mut self, facts: &TrackFacts) -> Option<i64> {
+        self.series_track(facts).ok()?.1.tick_of(0)
+    }
+
     /// `facts`' series track, opened on first use and kept, with its chain.
     fn series_track(&mut self, facts: &TrackFacts) -> Result<(&'r ChainReader<PieceFiles>, &mut SeriesTrack), LaneError> {
         if facts.live || !matches!(facts.kind, TrackShape::Series { .. }) {

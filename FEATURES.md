@@ -960,9 +960,11 @@ the storage.
   the worker across epochs (TL-91). The worker measures labels from its own glyph widths, never waiting on egui's
   context lock (`widget/glyphs.rs`). Input: primary drag pans, right-drag zooms, double-click fits the run. Tests:
   `tests/ui/widget.rs`. The GPU provider is TL-95. The hovered mark is its lane's focus (`Surface::focus`): the
-  provider veils the lane outside it in the background colour, and its other labels fade (`surface::dimmed`). Open:
-  lane groups on their own clocks (TL-23), series of runs being written, the first frame's bin build under a budget
-  (TL-94).
+  provider veils the lane outside it in the background colour, and its other labels fade (`surface::dimmed`). A lane
+  group on a clock without a map to the view's (TL-23) is laid out on its own axis: the view's span and its offset
+  from the run's start (`Frame::run`), counted from the group's first item, kept once found (`worker.rs`,
+  `own_axes`). Its comb row draws that clock's own time (`ruler::own_comb`), its head names the clock. Open: series of
+  runs being written, the first frame's bin build under a budget (TL-94).
 - ✅ **TL-95 gpu-lane-bodies**: lane bodies are drawn on the GPU only, through wgpu (P2555#23nov-2029): `eventfull_gpu::GpuLanes`, the
   `SurfaceProvider` on vhrd_egui's `ve_gpu::Batch`. An event lane's glyphs are rects, segments, diamonds, hatches and a gradient for a dropped
   stretch's open end (`eventfull_gpu/src/events.rs`); a series lane's envelopes are range columns mapped to points on the CPU, so a log axis
@@ -1025,8 +1027,9 @@ the note says so.
   since the capture start, M+ since a marker, and the clock since the last reboot (IOWeaver TL-1, N#36).
 - 🚧 **TL-23 clock-domain-ui**: a horizontal separator with drag handles between clock domains, no dragging a
   track out of its domain, show the time base of a track and highlight the tracks on the same clock (N#36). The
-  storage side is CORE-28. Started: `eventfull_view::lanes` puts each clock with no map path to the view's
-  reference clock in a lane group of its own; the separator and handles wait for the widget.
+  storage side is CORE-28. `eventfull_view::lanes` puts each clock with no map path to the view's reference clock
+  in a lane group of its own; the widget lays it out on that clock's own axis from its first item, under a comb row
+  of its own time (TL-92). Open: drag handles on the separator, the tracks on one clock highlighted.
 - 📋 **TL-24 comments-annotations**: a comment pinned to an instant or a range, colours on events, jump between
   comments, measurements, text boxes and arrows; overlays pick a position that doesn't collide with others
   (IOWeaver TL-7 and TL-8, N#78, N#127, N#66).

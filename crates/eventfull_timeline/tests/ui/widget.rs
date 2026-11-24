@@ -188,6 +188,42 @@ fn a_series_track_gets_a_series_lane() {
     assert!(!lane.envelopes.is_empty() || !lane.traces.is_empty(), "phase drawn");
 }
 
+/// A track on a clock with no map to the view's sits in a lane group of its own under a comb row, laid out on its own
+/// axis: its first item at the run's start, panned with the view (TL-23).
+#[test]
+fn a_track_on_a_clock_of_its_own_gets_its_own_axis() {
+    let mut h = harness_of(state_of(SampleStore::with_device_clock(6).expect("sample store")), crate::alloc::count_this_thread);
+    settle(&mut h, 8);
+    let dev = h.state().sample.device.expect("device track");
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let groups = &t.lanes().groups;
+    assert_eq!(groups.len(), 2, "the main group and the device's");
+    assert_eq!(groups.get(1).map(|g| (g.clock, g.main)), Some((eventfull_samples::store::DEVICE_CLOCK, false)));
+    let first_along = |t: &Timeline| match t.body(dev) {
+        Some(Body::Events(lane)) => lane.marks.first().map(|m| m.along0),
+        _ => panic!("the device lane laid out: {:?}", t.lane_error(dev)),
+    };
+    let at = first_along(t).expect("a mark");
+    assert!(at.abs() < 1.0, "the first item at the run's start: {at}");
+    // the errors track's first item, at tick 0 of the view's clock, moves as the view does
+    let errors = h.state().sample.tracks[1];
+    let main_along = |t: &Timeline| match t.body(errors) {
+        Some(Body::Events(lane)) => lane.marks.iter().find(|m| m.ordinals.start == 0).map(|m| m.along0),
+        _ => None,
+    };
+    let main_at = main_along(t).expect("the first error");
+    let vp = eventfull_view::Viewport::new(1000.0).expect("viewport");
+    h.state_mut().view.pan_px(-100.0, vp).expect("pan");
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let (moved, main_moved) = (first_along(t).expect("a mark"), main_along(t).expect("the first error"));
+    assert!(moved - at > 10.0, "panned: {at} to {moved}");
+    assert!(
+        (moved - at - (main_moved - main_at)).abs() < 0.01,
+        "with the view: {at} to {moved}, {main_at} to {main_moved}"
+    );
+}
+
 /// The items `track`'s lane counts.
 fn count(t: &Timeline, track: TrackId) -> u64 {
     match t.body(track) {

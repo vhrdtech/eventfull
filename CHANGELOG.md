@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Timeline` lays out a lane group on an unmapped clock on its own axis, under its clock's comb (TL-23).
+- `SampleStore::with_device_clock`: an events track on a 1 MHz clock with no map (TL-23).
 - `Timeline` dims an event lane outside the hovered mark: a veil over its glyphs, its other labels faded (TL-92).
 - `Surface::focus`, `surface::dimmed` and `FOCUS_DIM_ALPHA`: the items a provider draws undimmed (TL-92).
 - `Timeline` draws overlay lanes: series on shared or second ranges, events as bands or rows (TL-97).

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use egui::{Context, FontId};
 use eventfull_core::TrackId;
 use eventfull_store::{Catalogue, ItemTimes, Store, Subscription, TrackFacts, TrackShape, Tracks};
-use eventfull_time::Clock;
+use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick};
 use eventfull_view::decode::{DecoderKind, Decoders, LaneDecoder, TOOLTIP_ITEMS_MAX, Tooltip};
 use eventfull_view::events::{BinCache, CountScale, EventLane, EventLaneInput, FlagTable, GroupGlyph};
 use eventfull_view::series::{Channels, Extents, SeriesLane, SeriesLaneInput, ValueAxisState};
@@ -32,6 +32,9 @@ pub(crate) struct LaneAsk {
     /// The value range it shares with the other asks of this key: an overlay lane's series of one value type, drawn
     /// as one lane of channels (TRK-18): the lane's host and which of its ranges. None follows its own track.
     pub range: Option<RangeKey>,
+    /// The clock of its lane group when that clock has no map to the view's (TL-23): the lane is laid out on that
+    /// clock's own axis. None is the view's axis.
+    pub clock: Option<ClockKey>,
 }
 
 /// A shared value range of a request: an overlay lane's host and which of its two ranges.
@@ -44,6 +47,9 @@ pub(crate) struct Request {
     pub clock: Clock,
     /// The view's window.
     pub window: Window,
+    /// Where the run starts on the view's clock: a lane group on a clock of its own has its first item there (TL-23).
+    /// None puts it at the window's anchor.
+    pub origin: Option<Tick>,
     /// The lanes' length along the axis, in points.
     pub along_px: f64,
     /// Which way time runs.
@@ -99,6 +105,7 @@ impl Request {
             self.clock.clone_from(&other.clock);
         }
         self.window = other.window;
+        self.origin = other.origin;
         self.along_px = other.along_px;
         self.orientation = other.orientation;
         self.cursor = other.cursor;
@@ -139,6 +146,17 @@ pub(crate) struct DrawList {
     pub lanes: BTreeMap<TrackId, LaneBody>,
     /// The items under the pointer.
     pub hovered: Hovered,
+    /// The window of each lane group on a clock of its own that the request asked for (TL-23).
+    pub clocks: Vec<OwnClock>,
+}
+
+/// A lane group's clock without a map to the view's, and the window its lanes were laid out over (TL-23).
+#[derive(Debug, Clone)]
+pub(crate) struct OwnClock {
+    /// The clock.
+    pub clock: Clock,
+    /// Its window: the view's span and offset in seconds, from the group's own origin.
+    pub window: Window,
 }
 
 impl DrawList {
@@ -148,6 +166,7 @@ impl DrawList {
             tracks,
             lanes: BTreeMap::new(),
             hovered: Hovered::default(),
+            clocks: Vec::new(),
         }
     }
 }
@@ -303,6 +322,8 @@ struct State {
     glyphs: Glyphs,
     /// The shared value ranges of the request, by key, kept for their room.
     ranges: Vec<(RangeKey, ValueAxisState)>,
+    /// The lane groups on clocks of their own, kept across epochs: each keeps its origin once found.
+    own: Vec<OwnAxis>,
     /// The origin of the caches' time.
     started: Instant,
 }
@@ -335,6 +356,7 @@ fn run(store: &Store, ctx: &Context, shared: &Arc<Shared>) {
         bins: BTreeMap::new(),
         glyphs: Glyphs::new(),
         ranges: Vec::new(),
+        own: Vec::new(),
         started: Instant::now(),
     };
     loop {
@@ -399,6 +421,7 @@ fn epoch(store: &Store, ctx: &Context, shared: &Shared, st: &mut State, (runs, r
                 bins: &mut st.bins,
                 glyphs: &mut st.glyphs,
                 ranges: &mut st.ranges,
+                own: &mut st.own,
                 now: st.started.elapsed(),
             };
             lay_out(store, ctx, readers, lanes, r, &mut list);
@@ -415,7 +438,8 @@ fn epoch(store: &Store, ctx: &Context, shared: &Shared, st: &mut State, (runs, r
 
 /// What every lane of a request is laid out with.
 struct Common<'a> {
-    axis: &'a TimeAxis,
+    /// The view's axis.
+    main: &'a TimeAxis,
     r: &'a Request,
     width: &'a dyn Fn(&str) -> f64,
     flags: &'a FlagTable,
@@ -429,13 +453,14 @@ struct Lanes<'a> {
     bins: &'a mut BTreeMap<TrackId, BinCache>,
     glyphs: &'a mut Glyphs,
     ranges: &'a mut Vec<(RangeKey, ValueAxisState)>,
+    own: &'a mut Vec<OwnAxis>,
     /// Time since the worker started.
     now: Duration,
 }
 
 /// Lays out every lane `r` asks for into `list`.
 fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>, r: &Request, list: &mut DrawList) {
-    let Lanes { tracks, axis, bins, glyphs, ranges, now } = lanes;
+    let Lanes { tracks, axis, bins, glyphs, ranges, own, now } = lanes;
     if !Arc::ptr_eq(&list.tracks, tracks) {
         list.tracks = Arc::clone(tracks);
         list.lanes.retain(|t, _| tracks.get(*t).is_some());
@@ -450,12 +475,13 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         None => TimeAxis::new(&r.clock, r.window, vp, NO_SPANS, IdleMode::Folded).map(|a| *axis = Some(a)).is_ok(),
     };
     let Some(axis) = axis.as_ref().filter(|_| renewed) else { return };
+    own_axes(store, readers, (tracks, r, vp), own, &mut list.clocks);
     glyphs.use_font(ctx, &r.font.0);
     let glyphs = RefCell::new(glyphs);
     let width = |text: &str| Glyphs::text(&glyphs, ctx, text);
     share_ranges(readers, tracks, &r.lanes, ranges);
     let common = Common {
-        axis,
+        main: axis,
         r,
         width: &width,
         flags: &FlagTable::default(),
@@ -466,7 +492,11 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         let body = list.lanes.entry(ask.track).or_default();
         let value = ask.range.and_then(|k| ranges.iter().find(|(r, _)| *r == k)).map(|(_, v)| v);
         let lane = (facts, f64::from(ask.across_px), value);
-        if let Err(e) = lay_out_lane(store, readers, &common, lane, (body, &mut *bins)) {
+        let on = match ask.clock {
+            None => Ok(axis),
+            Some(k) => own.iter().find(|o| o.key == k).and_then(|o| o.axis.as_ref()).ok_or(LaneError::NoClock),
+        };
+        if let Err(e) = on.and_then(|on| lay_out_lane(store, readers, (&common, on), lane, (body, &mut *bins))) {
             *body = LaneBody::Failed(Arc::new(e));
         }
     }
@@ -517,7 +547,7 @@ fn hover(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Request,
 fn lay_out_lane(
     store: &Store,
     readers: &mut Readers,
-    c: &Common<'_>,
+    (c, axis): (&Common<'_>, &TimeAxis),
     (facts, across_px, value): (&TrackFacts, f64, Option<&ValueAxisState>),
     (body, bins): (&mut LaneBody, &mut BTreeMap<TrackId, BinCache>),
 ) -> Result<(), LaneError> {
@@ -536,7 +566,7 @@ fn lay_out_lane(
             let lane_decoder = LaneDecoder::new(&decoder, reads);
             let look = |o: u64, f: u32, out: &mut eventfull_view::Texts| lane_decoder.look(o, f, out);
             let input = EventLaneInput {
-                axis: c.axis,
+                axis,
                 clock,
                 orientation: c.r.orientation,
                 across_px,
@@ -569,17 +599,100 @@ fn lay_out_lane(
             let LaneBody::Series(lane) = body else {
                 unreachable!("set to a series lane above")
             };
+            // the cursor counts the view's clock, which a lane on a clock of its own cannot read
+            let cursor = c.r.cursor.filter(|_| core::ptr::eq(axis, c.main));
             let input = SeriesLaneInput {
-                axis: c.axis,
+                axis,
                 clock,
                 orientation: c.r.orientation,
                 across_px,
                 channels: if value.is_some() { Channels::Overlay } else { Channels::Auto },
                 unit: "",
                 value: value.unwrap_or(c.value),
-                cursor: c.r.cursor,
+                cursor,
             };
             readers.series(facts, &input, lane)
         }
     }
+}
+
+/// A lane group on a clock without a map to the view's, as the worker keeps it (TL-23).
+struct OwnAxis {
+    key: ClockKey,
+    /// Its first item, once found: the tick at the run's start on the view's axis.
+    origin: Option<Tick>,
+    /// Its axis for the request served last, kept for its room.
+    axis: Option<TimeAxis>,
+}
+
+/// Lays out the axis of each lane group `r` asks for on a clock of its own into `own`, and lists their windows in `out`.
+///
+/// A group's window has the view's span and its offset in seconds from the run's start, counted from the group's own
+/// origin: its first item. A group whose clock no run defines, or whose window does not form, lays out no axis; its
+/// lanes fail with [LaneError::NoClock].
+fn own_axes(
+    store: &Store,
+    readers: &mut Readers,
+    (tracks, r, vp): (&Tracks, &Request, Viewport),
+    own: &mut Vec<OwnAxis>,
+    out: &mut Vec<OwnClock>,
+) {
+    own.retain(|o| r.lanes.iter().any(|a| a.clock == Some(o.key)));
+    out.retain(|c| own.iter().any(|o| o.key == c.clock.key()));
+    let main_off = r.origin.and_then(|t| r.window.seconds_of(&r.clock, t).ok()).unwrap_or(0.0);
+    for ask in &r.lanes {
+        let Some(key) = ask.clock else { continue };
+        let at = own.iter().position(|o| o.key == key).unwrap_or_else(|| {
+            own.push(OwnAxis { key, origin: None, axis: None });
+            own.len() - 1
+        });
+        let Some(o) = own.get_mut(at) else { continue };
+        if o.origin.is_none() {
+            o.origin = first_tick(store, readers, tracks, (&r.lanes, key));
+        }
+        let Some(facts) = tracks.get(ask.track) else { continue };
+        let Ok(described) = readers.described(store, facts.run) else {
+            continue;
+        };
+        let Some(clock) = described.clocks.values().find(|k| k.key() == key) else {
+            continue;
+        };
+        let anchor = AxisAnchor::new(key, o.origin.unwrap_or(Tick(0)));
+        let Ok(window) = Window::new(anchor, r.window.start_s() - main_off, r.window.span_s()) else {
+            o.axis = None;
+            continue;
+        };
+        let renewed = match &mut o.axis {
+            Some(a) => a.renew(clock, window, vp, NO_SPANS, IdleMode::Folded).is_ok(),
+            None => TimeAxis::new(clock, window, vp, NO_SPANS, IdleMode::Folded).map(|a| o.axis = Some(a)).is_ok(),
+        };
+        if !renewed {
+            o.axis = None;
+        }
+        match out.iter_mut().find(|c| c.clock.key() == key) {
+            Some(c) => {
+                if c.clock != *clock {
+                    c.clock.clone_from(clock);
+                }
+                c.window = window;
+            }
+            None => out.push(OwnClock { clock: clock.clone(), window }),
+        }
+    }
+}
+
+/// The earliest first item of the tracks `asks` lay out on clock `key`; none while none holds an item.
+fn first_tick(store: &Store, readers: &mut Readers, tracks: &Tracks, (asks, key): (&[LaneAsk], ClockKey)) -> Option<Tick> {
+    let mut first: Option<i64> = None;
+    for ask in asks.iter().filter(|a| a.clock == Some(key)) {
+        let Some(facts) = tracks.get(ask.track) else { continue };
+        let t = match facts.kind {
+            TrackShape::Events { .. } => readers.reads(store, facts).ok().and_then(|r| r.extent()).map(|(t, _)| t),
+            TrackShape::Series { .. } => readers.series_first(facts),
+        };
+        if let Some(t) = t {
+            first = Some(first.map_or(t, |f| f.min(t)));
+        }
+    }
+    first.map(Tick)
 }

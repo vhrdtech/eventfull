@@ -147,6 +147,7 @@ impl Timeline {
             request: Request {
                 clock: view.clock().clone(),
                 window: view.window(),
+                origin: None,
                 along_px: 0.0,
                 orientation: Orientation::Horizontal,
                 cursor: None,
@@ -303,7 +304,7 @@ impl Timeline {
         self.bodies
             .extend(a.visible_slots().filter_map(|(_, s)| s.track().map(|t| (t, window::rect(rect.min, s.body)))));
         let pointer = ui.input(|i| i.pointer.hover_pos()).and_then(|p| a.hit(p.x - rect.min.x, p.y - rect.min.y));
-        self.ask(&a, view, theme, pointer.as_ref());
+        self.ask(&a, (view, frame.run), theme, pointer.as_ref());
         let area = ui.allocate_rect(rect, Sense::hover());
         let input = WindowInput {
             arrangement: &a,
@@ -419,7 +420,7 @@ impl Timeline {
     }
 
     /// Asks the worker for the visible lanes of `a`.
-    fn ask(&mut self, a: &Arrangement, view: &ViewState, theme: &Theme, pointer: Option<&Hit>) {
+    fn ask(&mut self, a: &Arrangement, (view, run): (&ViewState, Option<TickSpan>), theme: &Theme, pointer: Option<&Hit>) {
         let hover = pointer.and_then(|p| self.under(a, p));
         let r = &mut self.request;
         if r.clock != *view.clock() {
@@ -427,6 +428,7 @@ impl Timeline {
         }
         r.hover = hover;
         r.window = view.window();
+        r.origin = run.map(|s| s.start());
         r.along_px = f64::from(a.along_len());
         r.orientation = a.orientation;
         r.cursor = view.cursor();
@@ -441,10 +443,12 @@ impl Timeline {
             let over = self.layers.get(&host).map_or(&[][..], Vec::as_slice);
             layers::plan(&self.shown.tracks, host, over, thick, &mut self.parts);
             let shared = self.parts.len() > 1;
+            let clock = self.lanes.groups.get(s.lane_group).filter(|g| !g.main).map(|g| g.clock);
             r.lanes.extend(self.parts.iter().filter(|p| p.drawn).map(|p| LaneAsk {
                 track: p.track,
                 across_px: p.across.1 - p.across.0,
                 range: p.scale.filter(|_| shared).map(|k| (host, k)),
+                clock,
             }));
         }
         if !Arc::ptr_eq(&self.asked_from, &self.shown.tracks) {
@@ -607,6 +611,11 @@ impl Content<'_, '_> {
 
 impl LaneContent for Content<'_, '_> {
     fn head(&mut self, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation) {
+        if let SlotKind::Clock(key) = slot.kind {
+            let name = self.list.clocks.iter().find(|c| c.clock.key() == key).map_or("clock", |c| c.clock.label());
+            crate::ruler::paint_clock_head(painter, rect, self.theme, name, "no map · own origin");
+            return;
+        }
         let SlotKind::Track(t) = slot.kind else { return };
         let Some(facts) = self.list.tracks.get(t) else { return };
         let indent = if o == Orientation::Horizontal {
@@ -644,7 +653,11 @@ impl LaneContent for Content<'_, '_> {
         }
     }
 
-    fn body(&mut self, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation, _axis: &TimeAxis) {
+    fn body(&mut self, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation, axis: &TimeAxis) {
+        if let SlotKind::Clock(key) = slot.kind {
+            self.comb(painter, key, (rect, o), axis);
+            return;
+        }
         let SlotKind::Track(host) = slot.kind else { return };
         let thick = match o {
             Orientation::Horizontal => rect.height(),
@@ -667,6 +680,21 @@ impl LaneContent for Content<'_, '_> {
 }
 
 impl Content<'_, '_> {
+    /// Draws the comb of the lane group on clock `key` in `rect`: its own time from its own origin (TL-23).
+    fn comb(&self, painter: &Painter, key: ClockKey, (rect, o): (Rect, Orientation), main: &TimeAxis) {
+        let Some(own) = self.list.clocks.iter().find(|c| c.clock.key() == key) else {
+            return;
+        };
+        let Some(vp) = Viewport::new(main.len_px()) else { return };
+        let Ok(axis) = TimeAxis::new(&own.clock, own.window, vp, NO_SPANS, eventfull_view::IdleMode::Folded) else {
+            return;
+        };
+        let width = crate::ruler::tick_width(painter, self.theme);
+        let fit = eventfull_view::ruler::LabelFit::new(o, &width);
+        let comb = eventfull_view::ruler::own_comb(&axis, &own.clock, &fit);
+        crate::ruler::paint_clock_comb(painter, rect, o, self.theme, &comb);
+    }
+
     /// Draws one part of a lane in `rect`, its row: its body through the provider, its texts over it.
     fn part(&mut self, painter: &Painter, part: &Part, rect: Rect, o: Orientation) {
         let track = part.track;
