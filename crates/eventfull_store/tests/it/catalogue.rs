@@ -1,0 +1,166 @@
+//! The track catalogue: facts per shown track, a version that moves on structure only.
+
+use eventfull_core::{EventsDef, RunId, TrackId};
+use eventfull_store::describe::track_def_id;
+use eventfull_store::{Catalogue, CloseAs, FollowOthers, RelationFact, Store, StoreOptions, StoreRoots, StoreWriter, TrackShape, Tracks};
+use eventfull_time::{ClockKey, ClockMap, MapSegment, Tick};
+use exact_units::Ratio64;
+use ww_tape::{RelationDefOwned, RelationIndex, RelationTarget, RelationValues, TrackDefOwned};
+
+use crate::alloc;
+use crate::common::{self, DEV, HOST};
+use crate::live::options;
+
+const OTHER: ClockKey = ClockKey(0x07e4);
+
+fn session(n: u64) -> StoreOptions {
+    StoreOptions { session: Some(n), ..StoreOptions::deterministic() }
+}
+
+fn rx(input: &str) -> TrackDefOwned {
+    let number = if input == "a" { 1 } else { 2 };
+    common::track(number, 1, "link.rx", input, EventsDef::INSTANTS)
+}
+
+/// A track on the device clock, made from `rx("a")`.
+fn decoded() -> TrackDefOwned {
+    let mut def = common::track(3, 2, "link.rx.frames", "a", EventsDef { ends: eventfull_core::Ends::Spans, flags: true });
+    def.relations.push(RelationDefOwned {
+        name: "source".into(),
+        target: Some(RelationTarget { run: [0; 16], track: track_def_id(&rx("a")).0 }),
+        values: RelationValues::None,
+        monotone: false,
+        index: RelationIndex::None,
+    });
+    def
+}
+
+/// A run with the host and device clocks mapped, an unmapped third clock, and `tracks`.
+fn begin(store: &Store, seed: u64, tracks: &[TrackDefOwned]) -> common::W<StoreWriter> {
+    let mut w = common::W::new(store.begin_run(&common::run_record(seed), options(4, 0)).expect("begin"));
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    w.add_clock(&common::clock(DEV, "dev")).expect("clock");
+    w.add_clock(&common::clock(OTHER, "other")).expect("clock");
+    let map = ClockMap::new(DEV, HOST, vec![MapSegment::new(Tick(0), None, Tick(500), Ratio64::ONE, 3).expect("segment")]).expect("map");
+    w.add_map(&map).expect("map");
+    for t in tracks {
+        w.add_events_track(t).expect("track");
+    }
+    w
+}
+
+/// The facts of [begin]'s run `run` with `rx("a")`, `rx("b")` and [decoded].
+fn assert_first_facts(tracks: &Tracks, run: RunId) {
+    let a = tracks.get(track_def_id(&rx("a"))).expect("rx a");
+    assert!(a.live);
+    assert_eq!(a.run, run);
+    assert_eq!(a.path, ["link", "rx"]);
+    assert_eq!(a.display, "link.rx (input=a)");
+    assert_eq!(a.clock, HOST);
+    assert_eq!(a.kind, TrackShape::Events { spans: false, flags: false });
+    let d = tracks.get(track_def_id(&decoded())).expect("decoded");
+    assert_eq!(d.display, "link.rx.frames", "no other track shares its label");
+    assert_eq!(d.kind, TrackShape::Events { spans: true, flags: true });
+    assert_eq!(d.relations, [RelationFact { name: "source".into(), target: Some(track_def_id(&rx("a"))) }]);
+    assert!(tracks.has_path(DEV, HOST) && tracks.has_path(HOST, DEV), "a map joins both ways");
+    assert!(!tracks.has_path(OTHER, HOST), "no map");
+    assert!(tracks.has_path(OTHER, OTHER));
+}
+
+#[test]
+fn a_run_being_written_shows_its_tracks_and_items_change_nothing() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
+    let mut sub = store.subscribe();
+    let mut cat = Catalogue::new();
+    assert_eq!(cat.tracks().version(), 0);
+    let mut w = begin(&store, 1, &[rx("a"), rx("b"), decoded()]);
+    assert!(cat.refresh(&store, &sub.take()).expect("refresh"), "three tracks appear");
+    let tracks = std::sync::Arc::clone(cat.tracks());
+    assert_eq!(tracks.version(), 1);
+    assert_eq!(tracks.facts().len(), 3);
+    assert_first_facts(&tracks, w.id());
+
+    for i in 0..10i64 {
+        w.push(1, Tick(i), Tick(i), 0, b"x").expect("push");
+    }
+    let changes = sub.take();
+    assert!(!changes.is_empty() && !cat.structural(&changes), "{changes:?}");
+    let before = alloc::counts();
+    let moved = cat.refresh(&store, &changes).expect("refresh");
+    assert_eq!(alloc::counts(), before, "item changes allocate nothing");
+    assert!(!moved);
+
+    let late = common::track(4, 3, "late", "a", EventsDef::INSTANTS);
+    w.add_events_track(&late).expect("track");
+    w.push(4, Tick(0), Tick(0), 0, b"y").expect("push");
+    let changes = sub.take();
+    assert!(cat.structural(&changes), "{changes:?}");
+    assert!(cat.refresh(&store, &changes).expect("refresh"));
+    assert_eq!(cat.tracks().version(), 2);
+    assert_eq!(cat.tracks().get(track_def_id(&late)).expect("late").clock, OTHER);
+    assert_eq!(tracks.facts().len(), 3, "a shared version stays as it was");
+    assert!(cat.failed().is_empty());
+}
+
+#[test]
+fn a_closed_run_is_read_from_its_files_and_the_newest_layer_wins() {
+    let root = tempfile::tempdir().expect("scratch");
+    let id = {
+        let store = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
+        let mut w = begin(&store, 1, &[rx("a"), decoded()]);
+        w.push(1, Tick(0), Tick(0), 0, b"x").expect("push");
+        let id = w.id();
+        w.close(CloseAs::Closed).expect("close");
+        store.set_current(id).expect("current");
+        id
+    };
+    let store = Store::open(StoreRoots::one(root.path()), session(2)).expect("open");
+    let mut sub = store.subscribe();
+    let mut cat = Catalogue::new();
+    assert!(cat.refresh(&store, &sub.take()).expect("refresh"));
+    let tracks = cat.tracks();
+    let ids: Vec<TrackId> = tracks.facts().map(|f| f.id).collect();
+    let mut want = vec![track_def_id(&rx("a")), track_def_id(&decoded())];
+    want.sort();
+    assert_eq!(ids, want);
+    assert!(tracks.facts().all(|f| !f.live && f.run == id));
+    assert_eq!(tracks.get(track_def_id(&rx("a"))).expect("rx").display, "link.rx", "one variant only");
+    assert!(tracks.has_path(DEV, HOST));
+    assert!(
+        !cat.refresh(&store, &[eventfull_store::Change::Journal { version: 9 }]).expect("refresh"),
+        "nothing new"
+    );
+    assert_eq!(cat.tracks().version(), 1);
+
+    let mut w = begin(&store, 2, &[rx("a")]);
+    w.push(1, Tick(0), Tick(0), 0, b"x").expect("push");
+    let rerun = w.id();
+    w.close(CloseAs::Closed).expect("close");
+    store.set_current(rerun).expect("current");
+    assert!(cat.refresh(&store, &sub.take()).expect("refresh"));
+    let tracks = cat.tracks();
+    assert_eq!(tracks.get(track_def_id(&rx("a"))).expect("rx").run, rerun, "the newest layer");
+    assert_eq!(tracks.get(track_def_id(&decoded())).expect("decoded").run, id, "not in the rerun");
+}
+
+#[test]
+fn a_run_another_process_writes_is_shown_live() {
+    let root = tempfile::tempdir().expect("scratch");
+    let writing = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
+    let reading = Store::open(StoreRoots::one(root.path()), StoreOptions { follow: FollowOthers::OnPoll, ..session(2) }).expect("open");
+    let mut sub = reading.subscribe();
+    let mut cat = Catalogue::new();
+    cat.refresh(&reading, &sub.take()).expect("refresh");
+    let mut w = begin(&writing, 1, &[rx("a")]);
+    for i in 0..10i64 {
+        w.push(1, Tick(i), Tick(i), 0, b"x").expect("push");
+    }
+    w.checkpoint().expect("checkpoint");
+    assert!(reading.poll().expect("poll"));
+    assert!(cat.refresh(&reading, &sub.take()).expect("refresh"));
+    let f = cat.tracks().get(track_def_id(&rx("a"))).expect("followed track");
+    assert!(f.live);
+    assert_eq!(f.run, w.id());
+    w.close(CloseAs::Closed).expect("close");
+}

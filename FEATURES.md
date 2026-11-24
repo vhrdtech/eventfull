@@ -769,12 +769,12 @@ the note says so.
 - ✅ **CORE-110 lone-tape-prefix**: `ChainReader` in `ReadMode::Prefix` reads a lone tape, a closed piece a bare
   `TapeWriter` wrote without a piece head (ww_tape_example's RF capture), as a chain of one piece by its index
   (`read/mod.rs` `is_lone`). A headless piece beside chain pieces, or one with a lost head, reads only in Salvage.
-- 🚧 **CORE-111 track-catalogue**: `Catalogue` gives `TrackFacts` per track identity a view shows (current pointers,
+- ✅ **CORE-111 track-catalogue**: `Catalogue` gives `TrackFacts` per track identity a view shows (current pointers,
   plus tracks of runs being written that no pointer names): label, path, display name, dimensions, clock, kind,
   relations. Facts come from the newest layer whose run defines the track. Definitions are kept per run
   (`Store::described`, `LiveRun::described`, followed runs' shared). `Tracks::has_path` follows clock maps either way.
   The version moves only on a structural change; item changes allocate nothing (`catalogue.rs`, LP-1 of P2555 lane
-  placement).
+  placement). Tests: `tests/it/catalogue.rs`.
 - 📋 **CORE-100 memory-run-cut-cost**: a refresh at a cut of a run in memory costs about 250 us, at a drop about
   600 us at the high rate (load about 20): ww_tape's `TapeReader::open` and `definitions_at` of the new piece (its
   describe set read and decoded again), `FileBlocks` reading each block whole, and freeing what a drop lets go on the
