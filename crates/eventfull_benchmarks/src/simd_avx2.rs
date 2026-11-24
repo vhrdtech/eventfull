@@ -183,7 +183,8 @@ mod x86 {
     #[target_feature(enable = "avx2")]
     #[inline]
     fn block<const WIDE: bool>(src: &HGroup, b: usize, c: &Ctx) -> __m256i {
-        debug_assert!(b < BLOCKS && c.w <= 32, "block {b} width {} out of range", c.w);
+        debug_assert!(b < BLOCKS, "block {b} out of range");
+        debug_assert!(c.w <= 32, "block {b} width {} out of range", c.w);
         debug_assert!(WIDE || c.w <= WIDTH_ONE_SHUFFLE_MAX as usize, "width {} needs the wide kernel", c.w);
         let p = src.as_ptr();
         // SAFETY: b w + w / 2 + 16 <= 15 * 32 + 16 + 16 = 512 <= HBYTES (asserted above); loadu has no alignment
