@@ -313,8 +313,8 @@ impl SeriesTrack {
         };
         let shape = crate::series::series_shape(def).ok_or(series_err(ww_tape::SeriesError::Def("a series' items are numbers")))?;
         let codec = if own.is_some() { Codec::RAW } else { default_codec(shape.element) };
-        let (open, mut summaries) =
-            series_buf(shape, series.summaries).ok_or(series_err(ww_tape::SeriesError::Def("an element this writer doesn't know")))?;
+        let (open, mut summaries) = series_buf(shape, series.summaries, shared.options.summary_block_bytes)
+            .ok_or(series_err(ww_tape::SeriesError::Def("an element this writer doesn't know")))?;
         let frame_bits = u64::from(shape.element.container_bits()) * shape.lanes().map_or(1, u64::from);
         let wanted = ((shared.options.chunk_bytes as u64).saturating_mul(8) / frame_bits.max(1)).clamp(1, u64::from(u32::MAX));
         let chunk_frames =
@@ -431,8 +431,8 @@ impl SeriesWriter {
         // samples in their device format in a chain of their own, read in place; compact in the shared chain
         let codec = codec.unwrap_or(if own { Codec::RAW } else { default_codec(shape.element) });
         ww_tape::samples::max_encoded_len(codec, shape, 1).map_err(|e| StoreError::Codec(CodecError::Samples(e)))?;
-        let (open, mut summaries) =
-            series_buf(shape, series.summaries).ok_or(series_err(ww_tape::SeriesError::Def("an element this writer doesn't know")))?;
+        let (open, mut summaries) = series_buf(shape, series.summaries, shared.options.summary_block_bytes)
+            .ok_or(series_err(ww_tape::SeriesError::Def("an element this writer doesn't know")))?;
         let grid = SeriesGrid::start(0, first_tick.0, series.scale);
         grid.chunk_ticks(series.period, ww_tape::ItemNum::ZERO, 1).map_err(series_err)?;
         let frame_bits = u64::from(shape.element.container_bits()) * shape.lanes().map_or(1, u64::from);

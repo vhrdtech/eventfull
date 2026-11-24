@@ -23,6 +23,7 @@ trait Summarizer<T>: Send {
     fn set_grid(&mut self, g: SeriesGrid) -> Result<(), BuildError>;
     fn finish(&mut self) -> Result<(), BuildError>;
     fn take_blocks(&mut self) -> Vec<Vec<u8>>;
+    fn set_max_block_bytes(&mut self, bytes: u32);
 }
 
 impl<T: Scalar + Send> Summarizer<T> for SeriesSummaries<T> {
@@ -37,6 +38,9 @@ impl<T: Scalar + Send> Summarizer<T> for SeriesSummaries<T> {
     }
     fn take_blocks(&mut self) -> Vec<Vec<u8>> {
         Self::take_blocks(self)
+    }
+    fn set_max_block_bytes(&mut self, bytes: u32) {
+        Self::set_max_block_bytes(self, exact_units::Bytes::new(bytes));
     }
 }
 
@@ -224,8 +228,23 @@ impl<T: Sample + Send + 'static> AnyOpen for SeriesOpen<T> {
 /// The summaries of a series track of scalar type `T`, over one stretch at a time.
 struct SeriesSums<T> {
     spec: Option<SeriesSummarySpec>,
+    /// Bytes a summary block holds at most
+    block_bytes: u32,
     summaries: Option<Box<dyn Summarizer<T>>>,
     make: MakeSummaries<T>,
+}
+
+impl<T> SeriesSums<T> {
+    /// The summary builder of a stretch from `start`, its blocks within [Self::block_bytes].
+    #[expect(
+        clippy::large_types_passed_by_value,
+        reason = "moved into ww_tape's SeriesSummaries::new, which takes it by value"
+    )]
+    fn made(&self, start: SeriesStart, spec: SeriesSummarySpec) -> Result<Box<dyn Summarizer<T>>, StoreError> {
+        let mut s = (self.make)(start, spec).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
+        s.set_max_block_bytes(self.block_bytes);
+        Ok(s)
+    }
 }
 
 impl<T: Sample + Send + 'static> AnySummaries for SeriesSums<T> {
@@ -246,7 +265,7 @@ impl<T: Sample + Send + 'static> AnySummaries for SeriesSums<T> {
 
     fn begin(&mut self, next: SeriesStart) -> Result<(), StoreError> {
         if let Some(spec) = self.spec {
-            self.summaries = Some((self.make)(next, spec).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?);
+            self.summaries = Some(self.made(next, spec)?);
         }
         Ok(())
     }
@@ -260,7 +279,7 @@ impl<T: Sample + Send + 'static> AnySummaries for SeriesSums<T> {
             }
         }
         if let (Some(spec), Some(start)) = (self.spec, next) {
-            self.summaries = Some((self.make)(start, spec).map_err(summary_err)?);
+            self.summaries = Some(self.made(start, spec)?);
         }
         Ok(())
     }
@@ -276,12 +295,16 @@ impl<T: Sample + Send + 'static> AnySummaries for SeriesSums<T> {
     }
 }
 
-/// The open frames and the summaries of a series of `shape` with summaries `spec`; None for an element this writer
-/// doesn't know or a shape with no lanes.
-pub(crate) fn series_buf(shape: SampleShape, spec: Option<SeriesSummarySpec>) -> Option<(Box<dyn AnyOpen>, Box<dyn AnySummaries>)> {
+/// The open frames and the summaries of a series of `shape` with summaries `spec`, in blocks of at most `block_bytes`;
+/// None for an element this writer doesn't know or a shape with no lanes.
+pub(crate) fn series_buf(
+    shape: SampleShape,
+    spec: Option<SeriesSummarySpec>,
+    block_bytes: u32,
+) -> Option<(Box<dyn AnyOpen>, Box<dyn AnySummaries>)> {
     fn of<T: Sample + Send + 'static>(
         shape: SampleShape,
-        spec: Option<SeriesSummarySpec>,
+        (spec, block_bytes): (Option<SeriesSummarySpec>, u32),
         make: MakeSummaries<T>,
     ) -> Option<(Box<dyn AnyOpen>, Box<dyn AnySummaries>)> {
         let lanes = usize::try_from(shape.lanes()?).ok().filter(|l| *l > 0)?;
@@ -293,21 +316,21 @@ pub(crate) fn series_buf(shape: SampleShape, spec: Option<SeriesSummarySpec>) ->
                 flags: Vec::new(),
                 column: Vec::new(),
             }),
-            Box::new(SeriesSums::<T> { spec, summaries: None, make }),
+            Box::new(SeriesSums::<T> { spec, block_bytes, summaries: None, make }),
         ))
     }
     match shape.element.scalar() {
-        SampleScalar::I8 => of::<i8>(shape, spec, summaries_of::<i8>),
-        SampleScalar::I16 => of::<i16>(shape, spec, summaries_of::<i16>),
-        SampleScalar::I32 => of::<i32>(shape, spec, summaries_of::<i32>),
-        SampleScalar::I64 => of::<i64>(shape, spec, summaries_of::<i64>),
-        SampleScalar::U8 => of::<u8>(shape, spec, summaries_of::<u8>),
-        SampleScalar::U16 => of::<u16>(shape, spec, summaries_of::<u16>),
-        SampleScalar::U32 => of::<u32>(shape, spec, summaries_of::<u32>),
-        SampleScalar::U64 => of::<u64>(shape, spec, summaries_of::<u64>),
-        SampleScalar::F32 => of::<f32>(shape, spec, summaries_of::<f32>),
-        SampleScalar::F64 => of::<f64>(shape, spec, summaries_of::<f64>),
-        SampleScalar::Bool => of::<bool>(shape, spec, no_summaries::<bool>),
+        SampleScalar::I8 => of::<i8>(shape, (spec, block_bytes), summaries_of::<i8>),
+        SampleScalar::I16 => of::<i16>(shape, (spec, block_bytes), summaries_of::<i16>),
+        SampleScalar::I32 => of::<i32>(shape, (spec, block_bytes), summaries_of::<i32>),
+        SampleScalar::I64 => of::<i64>(shape, (spec, block_bytes), summaries_of::<i64>),
+        SampleScalar::U8 => of::<u8>(shape, (spec, block_bytes), summaries_of::<u8>),
+        SampleScalar::U16 => of::<u16>(shape, (spec, block_bytes), summaries_of::<u16>),
+        SampleScalar::U32 => of::<u32>(shape, (spec, block_bytes), summaries_of::<u32>),
+        SampleScalar::U64 => of::<u64>(shape, (spec, block_bytes), summaries_of::<u64>),
+        SampleScalar::F32 => of::<f32>(shape, (spec, block_bytes), summaries_of::<f32>),
+        SampleScalar::F64 => of::<f64>(shape, (spec, block_bytes), summaries_of::<f64>),
+        SampleScalar::Bool => of::<bool>(shape, (spec, block_bytes), no_summaries::<bool>),
     }
 }
 

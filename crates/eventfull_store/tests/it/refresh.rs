@@ -321,7 +321,11 @@ fn second_seals(root: &Path, seals: usize) -> (W, ChainReader<Counted>, Arc<Atom
 
 /// [second_seals] with pieces cut every `chunks_per_piece` chunks, 0 for none.
 fn second_seals_in(root: &Path, seals: usize, chunks_per_piece: u64) -> (W, ChainReader<Counted>, Arc<AtomicU64>) {
-    let mut w = common::start(root, 33, live_options(chunks_per_piece));
+    let mut o = live_options(chunks_per_piece);
+    // a summary block every second or so: what a refresh reads then follows the second written, not where each
+    // level's batch is in filling a larger block, which differs by up to a kilobyte at any length of the run
+    o.summary_block_bytes = 2048;
+    let mut w = common::start(root, 33, o);
     w.chain = eventfull_store::SeriesChain::Shared;
     for n in 0..4 {
         w.add_series_track(&ms_series(n), Tick(0), default_codec(ww_tape::ElementDesc::of(Element::I32)))
