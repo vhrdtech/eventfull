@@ -164,6 +164,8 @@ struct Exchange {
     ready: Option<DrawList>,
     /// A list the UI thread gave back for the worker to fill.
     spare: Option<DrawList>,
+    /// The worker waits for work, done with everything it was handed: no request repaint or read under way.
+    parked: bool,
 }
 
 /// The exchange and its wake.
@@ -199,6 +201,7 @@ impl Worker {
                 stop: false,
                 ready: None,
                 spare: None,
+                parked: false,
             }),
             wake: Condvar::new(),
             ready: Condvar::new(),
@@ -245,6 +248,17 @@ impl Worker {
             .wait_timeout_while(x, timeout, |x| x.ready.is_none())
             .expect("no panic holds the timeline's exchange");
         x.ready.is_some()
+    }
+
+    /// Waits up to `timeout` for the worker to park with nothing to do and no list waiting; true when it has.
+    pub(crate) fn wait_parked(&self, timeout: std::time::Duration) -> bool {
+        let x = self.shared.lock();
+        let (x, _) = self
+            .shared
+            .ready
+            .wait_timeout_while(x, timeout, |x| !x.parked || x.ready.is_some())
+            .expect("no panic holds the timeline's exchange");
+        x.parked && x.ready.is_none()
     }
 
     /// Swaps `shown` for the newest finished list, if there is one, and hands the old one back to be filled.
@@ -349,7 +363,10 @@ fn epoch(store: &Store, ctx: &Context, shared: &Shared, st: &mut State, (runs, r
                 if st.next.is_some() && (asked || x.store_changed) {
                     break;
                 }
+                x.parked = true;
+                shared.ready.notify_all();
                 x = shared.wake.wait(x).expect("no panic holds the timeline's exchange");
+                x.parked = false;
             }
             if let Some((n, r)) = &x.request {
                 match &mut st.request {

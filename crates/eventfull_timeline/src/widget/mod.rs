@@ -184,12 +184,13 @@ impl Timeline {
     }
 
     /// Takes the newest list the worker finished, waiting up to `timeout` for one; true when the list drawn then answers
-    /// the newest request. For hosts that draw on demand and for tests: a frame never waits.
+    /// the newest request and the worker is parked, done with its repaint request and every read. For hosts that draw
+    /// on demand and for tests: a frame never waits.
     pub fn settle(&mut self, timeout: std::time::Duration) -> bool {
         if !self.settled() && self.worker.wait(timeout) {
             self.worker.take(&mut self.shown);
         }
-        self.settled()
+        self.settled() && self.worker.wait_parked(timeout)
     }
 
     /// Waits up to `timeout` for the worker to finish a list the next frame takes; true when one is there.
