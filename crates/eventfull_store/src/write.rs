@@ -473,6 +473,10 @@ impl Core {
     /// Take what the run added to the describe state into the shared chain's definitions, and put the run's typed
     /// items it has not put in its current piece.
     pub fn flush_describe(&mut self) -> Result<(), StoreError> {
+        if let Some(p) = self.project.as_mut() {
+            // a project run's definitions went to the mux as added; its items go again whole
+            return p.put_items(&self.describe.whole_items(Scope::Events)?);
+        }
         if !self.chain.describe_due(self.describe.len()) {
             return Ok(());
         }
@@ -1025,10 +1029,11 @@ impl Shared {
             }
         }
         let mut core = self.core();
-        if core.project.is_some()
-            && let Some(log) = self.log_at()
-        {
-            core.write_log(&log)?;
+        if core.project.is_some() {
+            if let Some(log) = self.log_at() {
+                core.write_log(&log)?;
+            }
+            core.write_checkpoints(true)?;
         }
         if let Some(p) = core.project.as_ref() {
             let facts = how.facts_of(self.id, &self.options).into_iter().map(|e| e.call).collect();
@@ -1190,7 +1195,7 @@ impl RunWriter {
 
     /// Start the run of `run` in project `project`: its tracks owned by the run in the project file, written through
     /// the project's writing thread, its facts on its own facts track. Late items go to a backfill run in the same
-    /// project, the live log to record blocks of its own. Lineage and a series chain of its own are refused there
+    /// project, the live log and lineage to tracks of its own. A series chain of its own is refused there
     /// ([Refused::NotInProject]).
     pub fn begin_in(project: &crate::ProjectFile, run: &RunRecordOwned, options: RunOptions) -> Result<Self, StoreError> {
         Self::begin_project(project.inner(), run, options, None)
@@ -1204,9 +1209,6 @@ impl RunWriter {
         note: Option<StoreNote>,
     ) -> Result<Self, StoreError> {
         check_options(&options)?;
-        if options.lineage.is_some() {
-            return Err(StoreError::Refused(Refused::NotInProject { what: "lineage" }));
-        }
         let id = run_id_of(run, options.nonce, note.as_ref())?;
         let unordered = matches!(note, Some(StoreNote::Backfill { .. }));
         let mut describe = DescribeState::new(run, id, options.embed_bundles.then_some(options.bundles.as_slice()), note)?;

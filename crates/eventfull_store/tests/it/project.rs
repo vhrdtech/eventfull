@@ -242,3 +242,61 @@ fn a_project_runs_slow_items_are_in_the_file_before_their_chunk() {
     drop(w);
     project.close().expect("project closed");
 }
+
+#[test]
+fn a_project_run_keeps_the_lineage_of_another_runs_track() {
+    use eventfull_store::{InputOptions, LineageOptions, LiveClock, RunLineage};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("p.wwt");
+    let project = ProjectFile::create(&path, ProjectOptions::deterministic()).expect("created");
+    let plain = RunOptions {
+        lineage: None,
+        live_log: None,
+        chunk_items: 16,
+        ..RunOptions::deterministic()
+    };
+    let mut src = RunWriter::begin_in(&project, &run_record(1), plain.clone()).expect("source");
+    src.add_clock(&clock(HOST, "host")).expect("clock");
+    let def = crate::common::track(1, 1, "rx", "r", ww_tape::EventsDef::INSTANTS);
+    let id = eventfull_store::describe::track_def_id(&def);
+    let mut h = src.add_events_track_with(&def, eventfull_store::EventsOptions { window: Some(0) }).expect("track");
+    let lineage = LineageOptions {
+        checkpoint_chunks: 1,
+        checkpoint_interval: None,
+        clock: LiveClock::Manual(Arc::new(AtomicU64::new(0))),
+    };
+    let mut w = RunWriter::begin_in(&project, &run_record(2), RunOptions { lineage: Some(lineage), ..plain }).expect("consumer");
+    w.add_clock(&clock(HOST, "host")).expect("clock");
+    let cache = eventfull_store::ChunkCache::new(1 << 20, OpenFiles::new(eventfull_store::OPEN_FILES_MAX));
+    let mut input = w.open_input(&src.input_source(), id, InputOptions::default(), &cache).expect("input");
+    for i in 0..64i64 {
+        h.push(Tick(i), Tick(i), 0, &[i as u8]).expect("push");
+    }
+    drop(h);
+    let src_id = src.id();
+    src.close(CloseAs::Closed).expect("source closed");
+    let mut got = 0;
+    loop {
+        let batch = input.read(64).expect("read");
+        if batch.is_empty() {
+            break;
+        }
+        got += batch.len();
+    }
+    assert_eq!(got, 64);
+    drop(input);
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    drop((src, w));
+    project.close().expect("project closed");
+
+    let lineage = eventfull_store::run_lineage(&read(&path, run)).expect("lineage");
+    let RunLineage::Kept { readers, .. } = lineage else {
+        panic!("the consumer's lineage is kept: {lineage:?}");
+    };
+    assert_eq!(readers.len(), 1);
+    assert_eq!((readers[0].run, readers[0].track), (src_id, id));
+    assert!(!readers[0].checkpoints.is_empty(), "checkpoints of what it read");
+}

@@ -241,7 +241,11 @@ impl EventTrack {
         self.prepare(batch, 0, batch.len(), &mut prepared)?;
         let mut chunks = Vec::with_capacity(prepared.len());
         for p in &prepared {
-            chunks.push(self.commit(core, batch, p)?);
+            if self.out.is_some() {
+                chunks.push(self.send_out(batch, p)?);
+            } else {
+                chunks.push(self.commit(core, batch, p)?);
+            }
         }
         self.live.sealed(0, chunks, None);
         self.final_last = batch.starts.last().copied().max(self.final_last);

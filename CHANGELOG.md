@@ -17,7 +17,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ProjectFile`: a project as one file written by one `TapeMux`, its calls as entries on the project track (CORE-121).
 - `ProjectId::to_tape`, `from_tape`: a project's owner id in its file's pieces (CORE-121).
 - `TrackOwner::Entries`, `ChainReader::entry_order`: every entry track's records in file order (CORE-121).
-- `RunWriter::begin_in`: a run's tracks, maps, hints, live log and backfill run written into a project file through its mux (CORE-121).
+- `RunWriter::begin_in`: a run's tracks, maps, hints, live log, lineage and backfill run written into a project file (CORE-121).
 
 ## [0.18.0] - 2026-11-24
 

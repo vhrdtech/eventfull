@@ -398,7 +398,8 @@ pub(crate) fn open(
     let Some(def) = source.live.tracks().into_iter().find(|t| t.id == track) else {
         return refused(InputRefused::NoTrack { track });
     };
-    if def.def.owner != [0; 32] {
+    // a run of a project names itself as its tracks' owner
+    if def.def.owner != [0; 32] && def.def.owner != source.run().to_tape().0 {
         return refused(InputRefused::ForeignOwner { track, owner: def.def.owner });
     }
     let run = source.run();
@@ -459,12 +460,17 @@ fn lock(s: &Mutex<InputState>) -> MutexGuard<'_, InputState> {
     s.held("no panic holds an input's state")
 }
 
+/// The key of every run's lineage track.
+fn lineage_key() -> ww_tape::TrackKey {
+    ww_tape::track_key(0xef1e, &[ww_tape::Segment::Name("eventfull.lineage")])
+}
+
 /// The lineage track's definition, on clock number `clock`.
 pub(crate) fn lineage_def(clock: u32) -> TrackDefOwned {
     let krate = eventfull_core::crate_version().make_owned();
     TrackDefOwned {
         number: ww_tape::TrackNum::new(LINEAGE_TRACK),
-        key: ww_tape::track_key(0xef1e, &[ww_tape::Segment::Name("eventfull.lineage")]),
+        key: lineage_key(),
         clock: ww_tape::ClockNum::new(clock),
         dimensions: Vec::new(),
         items: ww_tape::ItemsOwned::ShrinkWrap(TypeRefOwned {
@@ -637,7 +643,13 @@ pub fn run_lineage<P: PieceSources + Sync>(chain: &ChainReader<P>) -> Result<Run
     if let Some(off) = chain.described().lineage_off {
         return Ok(RunLineage::NotKept(off));
     }
-    let Some(def) = chain.described().tracks.get(&LINEAGE_TRACK) else {
+    // the store's number for it in a run's own chain, a track of its key in a project file
+    let Some(def) = chain
+        .described()
+        .tracks
+        .values()
+        .find(|t| t.number.get() == LINEAGE_TRACK || t.key == lineage_key())
+    else {
         return Ok(RunLineage::NoInputs);
     };
     let id = crate::describe::track_def_id(def);
