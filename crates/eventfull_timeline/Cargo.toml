@@ -12,13 +12,13 @@ publish = false
 
 [dependencies]
 egui = { workspace = true }
+# Track ids of the lane bodies handed to a surface provider (surface)
+eventfull_core = { workspace = true }
 eventfull_view = { workspace = true }
 # Ticks and tick spans of the window's markers, cursor and run (window)
 eventfull_time = { workspace = true }
 
 [dev-dependencies]
-# Track ids of the window test's lanes (tests/ui/window.rs)
-eventfull_core = { workspace = true }
 eventfull_datagen = { workspace = true }
 eventfull_samples = { workspace = true }
 # A run kept in memory whose bound dropped pieces (tests/ui/dropped.rs)

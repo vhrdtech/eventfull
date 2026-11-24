@@ -39,12 +39,16 @@ pub(super) fn lanes(painter: &Painter, origin: Pos2, theme: &Theme, input: &Wind
             _ => c.surface,
         };
         clip.rect_filled(r, 0.0, fill);
-        content.body(&clip, slot, r, a.orientation, input.axis);
         let (p0, p1) = match a.orientation {
             Orientation::Horizontal => (pos2(r.left(), r.bottom() - 0.5), pos2(r.right(), r.bottom() - 0.5)),
             Orientation::Vertical => (pos2(r.right() - 0.5, r.top()), pos2(r.right() - 0.5, r.bottom())),
         };
         clip.line_segment([p0, p1], Stroke::new(theme.sizes.hairline_px, c.grid));
+    }
+    // every body over every lane's background, so a body drawn in one pass for all lanes sits over them all
+    content.bodies(&clip);
+    for (_, slot) in a.visible_slots() {
+        content.body(&clip, slot, rect(origin, slot.body), a.orientation, input.axis);
     }
 }
 

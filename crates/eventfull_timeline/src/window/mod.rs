@@ -22,6 +22,11 @@ use crate::theme::Theme;
 pub trait LaneContent {
     /// Paints the head cell of `slot`, a track's lane or a clock lane group's comb.
     fn head(&mut self, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation);
+    /// Called once a frame after every lane's background and before the first [Self::body], with the lanes' clip:
+    /// where a pass that draws every body at once puts its shape. Nothing by default.
+    fn bodies(&mut self, painter: &Painter) {
+        let _ = painter;
+    }
     /// Paints the body of `slot` along `axis`: a track's lane, a group's summary, or a clock's comb.
     fn body(&mut self, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation, axis: &TimeAxis);
     /// Paints the overview strip's content inside `rect`, along its length; nothing by default (TL-51).

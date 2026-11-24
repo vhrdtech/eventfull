@@ -8,5 +8,6 @@ mod frame;
 pub mod overlay;
 pub mod ruler;
 pub mod series;
+pub mod surface;
 pub mod theme;
 pub mod window;
