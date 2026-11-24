@@ -214,3 +214,26 @@ fn a_warm_pan_allocates_nothing_on_the_worker() {
     }
     assert_eq!(crate::alloc::counted() - before, 0, "the worker's warm frames allocate nothing");
 }
+
+#[test]
+fn hovering_a_mark_reads_its_items() {
+    let mut h = harness(5);
+    settle(&mut h, 8);
+    let frames = h.state().sample.tracks[0];
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let rect = t.lane_rect(frames).expect("frames on screen");
+    let Some(Body::Events(lane)) = t.body(frames) else {
+        panic!("frames laid out")
+    };
+    let m = lane.marks.iter().find(|m| m.along1 - m.along0 >= 2.0).expect("a mark two points long");
+    let (along, ordinals) = ((m.along0 + m.along1) / 2.0, m.ordinals.clone());
+    h.hover_at(egui::pos2(rect.min.x + along as f32, rect.center().y));
+    until(&mut h, "the hovered items", |s| {
+        s.timeline.as_ref().is_some_and(|t| t.hovered().is_some_and(|(_, _, items)| !items.is_empty()))
+    });
+    let (track, got, items) = h.state().timeline.as_ref().and_then(Timeline::hovered).expect("hovered");
+    assert_eq!((track, got.clone()), (frames, ordinals));
+    let n = usize::try_from((got.end - got.start).min(16)).expect("small");
+    assert_eq!(items.len(), n, "the first 16 items at most");
+    assert_eq!(items.first().map(|i| i.ordinal), Some(got.start));
+}

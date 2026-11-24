@@ -12,14 +12,15 @@ use std::sync::Arc;
 
 use egui::{Align2, Painter, Pos2, Rect, Sense, Shape, Ui, layers::ShapeIdx, vec2};
 use eventfull_core::TrackId;
-use eventfull_store::{Store, TrackFacts, TrackShape, Tracks};
+use eventfull_store::{ItemTimes, Store, TrackFacts, TrackShape, Tracks};
 use eventfull_time::{ClockKey, TickSpan};
 use eventfull_view::arrange::{self, Arrangement, Hit, Input, LaneSize, NarrowRuler, Slot, SlotKind};
 use eventfull_view::lanes::{Lanes, TrackInfo};
 use eventfull_view::{LayoutOwned, NO_SPANS, Orientation, TimeAxis, ViewState, Viewport, WindowError};
 
+use eventfull_view::events::Mark;
 pub use reads::LaneError;
-use worker::{DrawList, LaneAsk, LaneBody, Request, Worker};
+use worker::{DrawList, HoverAsk, LaneAsk, LaneBody, Request, Worker};
 
 use crate::surface::{Body, Surface, SurfaceProvider};
 use crate::theme::Theme;
@@ -96,6 +97,8 @@ pub struct Timeline {
     /// Points scrolled across, and the lane at the top of the lanes' area with how far into it the scroll is.
     scroll: f32,
     anchor: Option<(TrackId, f32)>,
+    /// The body of each lane on screen last frame.
+    bodies: Vec<(TrackId, Rect)>,
 }
 
 impl Timeline {
@@ -117,11 +120,7 @@ impl Timeline {
         let worker = Worker::start(store, ctx.clone(), options.worker_start).map_err(TimelineError::Spawn)?;
         Ok(Self {
             worker,
-            shown: DrawList {
-                answered: 0,
-                tracks: Arc::default(),
-                lanes: std::collections::BTreeMap::new(),
-            },
+            shown: DrawList::new(Arc::default()),
             lanes: Lanes::default(),
             built: None,
             request: Request {
@@ -133,9 +132,11 @@ impl Timeline {
                 labels: true,
                 font: (egui::FontId::default(), 0.0),
                 lanes: Vec::new(),
+                hover: None,
             },
             scroll: 0.0,
             anchor: None,
+            bodies: Vec::new(),
         })
     }
 
@@ -166,6 +167,17 @@ impl Timeline {
     /// Waits up to `timeout` for the worker to finish a list the next frame takes; true when one is there.
     pub fn wait(&self, timeout: std::time::Duration) -> bool {
         self.worker.wait(timeout)
+    }
+
+    /// Where the body of `track`'s lane was on screen last frame, if it was.
+    pub fn lane_rect(&self, track: TrackId) -> Option<Rect> {
+        self.bodies.iter().find(|(t, _)| *t == track).map(|(_, r)| *r)
+    }
+
+    /// The items under the pointer as last read: the lane's track, the mark's items, and the first of them read.
+    pub fn hovered(&self) -> Option<(TrackId, core::ops::Range<u64>, &[ItemTimes])> {
+        let h = &self.shown.hovered;
+        h.ask.as_ref().map(|a| (a.track, a.ordinals.clone(), h.items.as_slice()))
     }
 
     /// The body of `track`'s lane as last laid out.
@@ -221,8 +233,12 @@ impl Timeline {
             return Err(WindowError::NotPositive);
         };
         let axis = TimeAxis::new(view.clock(), view.window(), vp, NO_SPANS, eventfull_view::IdleMode::Folded)?;
-        self.ask(&a, view, theme);
-        ui.allocate_rect(rect, Sense::hover());
+        self.bodies.clear();
+        self.bodies
+            .extend(a.visible_slots().filter_map(|(_, s)| s.track().map(|t| (t, window::rect(rect.min, s.body)))));
+        let pointer = ui.input(|i| i.pointer.hover_pos()).and_then(|p| a.hit(p.x - rect.min.x, p.y - rect.min.y));
+        self.ask(&a, view, theme, pointer.as_ref());
+        let area = ui.allocate_rect(rect, Sense::hover());
         let input = WindowInput {
             arrangement: &a,
             axis: &axis,
@@ -251,6 +267,10 @@ impl Timeline {
             Some(Hit::Lane { slot, .. } | Hit::Head(slot)) => a.slots.get(*slot).and_then(Slot::track),
             _ => None,
         };
+        let h = &self.shown.hovered;
+        if h.ask.is_some() && h.ask == self.request.hover && !h.items.is_empty() {
+            area.on_hover_ui_at_pointer(|ui| tooltip(ui, theme, view.clock(), h));
+        }
         Ok(TimelineResponse { window: w, hovered })
     }
 
@@ -285,9 +305,13 @@ impl Timeline {
     }
 
     /// Asks the worker for the visible lanes of `a`.
-    fn ask(&mut self, a: &Arrangement, view: &ViewState, theme: &Theme) {
+    fn ask(&mut self, a: &Arrangement, view: &ViewState, theme: &Theme, pointer: Option<&Hit>) {
+        let hover = pointer.and_then(|p| self.under(a, p));
         let r = &mut self.request;
-        r.clock.clone_from(view.clock());
+        if r.clock != *view.clock() {
+            r.clock.clone_from(view.clock());
+        }
+        r.hover = hover;
         r.window = view.window();
         r.along_px = f64::from(a.along_len());
         r.orientation = a.orientation;
@@ -302,6 +326,58 @@ impl Timeline {
             s.track().map(|track| LaneAsk { track, across_px })
         }));
         self.worker.ask(&self.request);
+    }
+
+    /// The mark of an event lane under `hit`: the nearest within [HOVER_REACH_PX] along.
+    fn under(&self, a: &Arrangement, hit: &Hit) -> Option<HoverAsk> {
+        let Hit::Lane { slot, along, .. } = *hit else { return None };
+        let track = a.slots.get(slot)?.track()?;
+        let Some(LaneBody::Events(lane)) = self.shown.lanes.get(&track) else {
+            return None;
+        };
+        let along = f64::from(along);
+        let gap = |m: &Mark| (m.along0 - along).max(along - m.along1).max(0.0);
+        let m = lane.marks.iter().filter(|m| gap(m) <= HOVER_REACH_PX).min_by(|x, y| gap(x).total_cmp(&gap(y)))?;
+        Some(HoverAsk { track, ordinals: m.ordinals.clone() })
+    }
+}
+
+/// How far along from a mark the pointer still hovers it, in points.
+const HOVER_REACH_PX: f64 = 3.0;
+
+/// The tooltip of the items under the pointer: each item's start, length and flags, at most [worker::HOVER_ITEMS_MAX].
+fn tooltip(ui: &mut Ui, theme: &Theme, clock: &eventfull_time::Clock, h: &worker::Hovered) {
+    let Some(ask) = &h.ask else { return };
+    let count = ask.ordinals.end - ask.ordinals.start;
+    if count > 1 {
+        ui.label(egui::RichText::new(format!("{count} items")).font(theme.label_font()).strong());
+    }
+    let at = |t: i64| {
+        clock
+            .display(eventfull_time::Tick(t), eventfull_time::Rounding::NearestEven)
+            .map_or_else(|| t.to_string(), |s| s.to_string())
+    };
+    for it in &h.items {
+        let end = if it.end == it.start {
+            String::new()
+        } else {
+            format!(" .. {}", at(it.end))
+        };
+        let flags = if it.flags == 0 {
+            String::new()
+        } else {
+            format!("  flags {:#x}", it.flags)
+        };
+        let line = format!("#{}  {}{end}{flags}", it.ordinal, at(it.start));
+        ui.label(egui::RichText::new(line).font(theme.tick_font()).color(theme.colors.ink));
+    }
+    let shown = h.items.len() as u64;
+    if count > shown {
+        ui.label(
+            egui::RichText::new(format!("and {} more", count - shown))
+                .font(theme.tick_font())
+                .color(theme.colors.ink3),
+        );
     }
 }
 

@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 
 use egui::{Context, FontId};
 use eventfull_core::TrackId;
-use eventfull_store::{Catalogue, Store, Subscription, TrackFacts, TrackShape, Tracks};
+use eventfull_store::{Catalogue, ItemTimes, Store, Subscription, TrackFacts, TrackShape, Tracks};
 use eventfull_time::Clock;
 use eventfull_view::events::{CountScale, EventLane, EventLaneInput, FlagTable, GroupGlyph};
 use eventfull_view::series::{Channels, SeriesLane, SeriesLaneInput, ValueAxisState};
@@ -46,6 +46,29 @@ pub(crate) struct Request {
     pub font: (FontId, f64),
     /// The visible lanes, in paint order.
     pub lanes: Vec<LaneAsk>,
+    /// The items under the pointer, to read for a tooltip.
+    pub hover: Option<HoverAsk>,
+}
+
+/// Items under the pointer: a mark of an event lane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HoverAsk {
+    /// The lane's track.
+    pub track: TrackId,
+    /// The mark's items.
+    pub ordinals: core::ops::Range<u64>,
+}
+
+/// Items a tooltip lists at most.
+pub(crate) const HOVER_ITEMS_MAX: u64 = 16;
+
+/// The items under the pointer, read.
+#[derive(Debug, Default)]
+pub(crate) struct Hovered {
+    /// What was asked; none when nothing is under the pointer.
+    pub ask: Option<HoverAsk>,
+    /// The first [HOVER_ITEMS_MAX] of them.
+    pub items: Vec<ItemTimes>,
 }
 
 impl Request {
@@ -63,6 +86,7 @@ impl Request {
             self.font.clone_from(&other.font);
         }
         self.lanes.clone_from(&other.lanes);
+        self.hover.clone_from(&other.hover);
     }
 }
 
@@ -89,11 +113,18 @@ pub(crate) struct DrawList {
     pub tracks: Arc<Tracks>,
     /// Each track's body, kept for tracks out of view too until the catalogue drops them.
     pub lanes: BTreeMap<TrackId, LaneBody>,
+    /// The items under the pointer.
+    pub hovered: Hovered,
 }
 
 impl DrawList {
-    fn new(tracks: Arc<Tracks>) -> Self {
-        Self { answered: 0, tracks, lanes: BTreeMap::new() }
+    pub(crate) fn new(tracks: Arc<Tracks>) -> Self {
+        Self {
+            answered: 0,
+            tracks,
+            lanes: BTreeMap::new(),
+            hovered: Hovered::default(),
+        }
     }
 }
 
@@ -354,6 +385,19 @@ fn lay_out(
             *body = LaneBody::Failed(Arc::new(e));
         }
     }
+    hover(store, (readers, tracks), r.hover.as_ref(), &mut list.hovered);
+}
+
+/// Reads the items `ask` names into `out`; nothing when they do not read.
+fn hover(store: &Store, (readers, tracks): (&mut Readers, &Tracks), ask: Option<&HoverAsk>, out: &mut Hovered) {
+    out.items.clear();
+    out.ask = ask.cloned();
+    let Some(ask) = ask else { return };
+    let Some(facts) = tracks.get(ask.track) else { return };
+    let Ok(reads) = readers.reads(store, facts) else { return };
+    let end = ask.ordinals.end.min(ask.ordinals.start.saturating_add(HOVER_ITEMS_MAX));
+    // an item that does not read is left out of the list
+    out.items.extend((ask.ordinals.start..end).filter_map(|o| reads.times(o).ok().flatten()));
 }
 
 /// Lays out the lane of `facts`, `across_px` thick, into `body`.

@@ -156,14 +156,8 @@ impl<'r> Readers<'r> {
         runs.open.get(&run).ok_or(LaneError::RunFailed)
     }
 
-    /// Lays out `facts`' events track into `lane`.
-    pub(crate) fn events(
-        &mut self,
-        store: &Store,
-        facts: &TrackFacts,
-        input: &EventLaneInput<'_>,
-        lane: &mut EventLane,
-    ) -> Result<(), LaneError> {
+    /// The event reads of `facts`' track, made on first use and kept.
+    pub(crate) fn reads(&mut self, store: &Store, facts: &TrackFacts) -> Result<&EventReads<'r>, LaneError> {
         if facts.live {
             let reads = match self.live.entry(facts.id) {
                 Entry::Occupied(o) => o.into_mut(),
@@ -176,15 +170,24 @@ impl<'r> Readers<'r> {
                     v.insert(t.reads(Arc::clone(store.cache()))?)
                 }
             };
-            eventfull_view::events::layout_into(reads, input, lane)?;
-        } else {
-            let run = self.run(facts.run)?;
-            let reads = match self.closed.entry(facts.id) {
-                Entry::Occupied(o) => o.into_mut(),
-                Entry::Vacant(v) => v.insert(run.events.event_reads(facts.id)?),
-            };
-            eventfull_view::events::layout_into(reads, input, lane)?;
+            return Ok(reads);
         }
+        let run = self.run(facts.run)?;
+        Ok(match self.closed.entry(facts.id) {
+            Entry::Occupied(o) => o.into_mut(),
+            Entry::Vacant(v) => v.insert(run.events.event_reads(facts.id)?),
+        })
+    }
+
+    /// Lays out `facts`' events track into `lane`.
+    pub(crate) fn events(
+        &mut self,
+        store: &Store,
+        facts: &TrackFacts,
+        input: &EventLaneInput<'_>,
+        lane: &mut EventLane,
+    ) -> Result<(), LaneError> {
+        eventfull_view::events::layout_into(self.reads(store, facts)?, input, lane)?;
         Ok(())
     }
 
