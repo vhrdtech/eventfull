@@ -26,7 +26,7 @@ those files. eventfull only maps its own model onto ww_tape's records, and never
 
 | Crate | What it is |
 |---|---|
-| `eventfull_core` | The contract: track identity, run records, the user log, as wire_weaver types. No I/O. |
+| `eventfull_core` | The contract: track identity, run records, the `Project` trait and its entries, as wire_weaver types. No I/O. |
 | `eventfull_time` | Clocks, ticks, periods, clock maps, epochs. |
 | `eventfull_store` | Runs on disk: writers, readers, the store with its pointers and journal. |
 | `eventfull_view` | The view model without egui: axis, lane list, layouts of event and series lanes. |

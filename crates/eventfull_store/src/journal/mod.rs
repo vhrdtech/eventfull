@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 mod entry;
 
 pub use entry::{
-    JOURNAL_FORMAT, JournalEntry, JournalEntryOwned, JournalKind, JournalKindOwned, JournalStamp, Layer, PointerState, PointerStateOwned,
-    RunExtent, RunExtentOwned, RunState, RunStatus, RunTimes, RunTimesOwned,
+    JOURNAL_ENTRY_PATH, JOURNAL_FORMAT, JournalEntry, JournalEntryOwned, JournalKind, JournalKindOwned, JournalStamp, Layer, PointerState,
+    PointerStateOwned, RunExtent, RunExtentOwned, RunState, RunStatus, RunTimes, RunTimesOwned,
 };
 
 use eventfull_core::{RunId, TrackId};

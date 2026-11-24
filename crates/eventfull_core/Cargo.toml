@@ -16,7 +16,7 @@ wire = "w0.0"
 
 [features]
 default = ["std"]
-std = ["shrink_wrap/std", "exact_units/std", "eventfull_time/std", "ww_version/std", "ww_tape/std"]
+std = ["shrink_wrap/std", "ww_api/std", "exact_units/std", "eventfull_time/std", "ww_version/std", "ww_tape/std"]
 
 [dependencies]
 # spirit-level: allow(core-crate-deps) expires=2027-11-21 the contract's time types are eventfull_time's own (CORE-62): one time model
@@ -25,6 +25,8 @@ eventfull_time = { workspace = true, features = ["shrink_wrap"] }
 exact_units = { workspace = true, features = ["shrink_wrap"] }
 # spirit-level: allow(core-crate-deps) expires=2027-11-21 every contract type's wire form derives from shrink_wrap
 shrink_wrap = { workspace = true }
+# spirit-level: allow(core-crate-deps) expires=2027-11-21 the Project trait is a ww_trait: its macros, no runtime
+ww_api = { workspace = true }
 # spirit-level: allow(core-crate-deps) expires=2027-11-21 type refs, typed items, dimensions and track kinds of the contract are ww_tape's, re-exported
 ww_tape = { workspace = true }
 # spirit-level: allow(core-crate-deps) expires=2027-11-21 run records and API bundles name versions as ww_version types
@@ -40,6 +42,8 @@ ww_self = { workspace = true }
 ww_version = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+# tests/it/model.rs: calls in any order against the model
+proptest = { workspace = true }
 # tests/it/evolution.rs: the wire_weaver evolution check
 wire_weaver_core = { workspace = true }
 wire_weaver_evolution = { workspace = true }

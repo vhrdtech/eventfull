@@ -1,0 +1,229 @@
+//! The model of a project's calls: after any calls in any order, a call accepted and then its inverse, or an undo of
+//! it, gives the state before.
+
+use std::collections::BTreeSet;
+
+use eventfull_core::*;
+use proptest::prelude::*;
+
+use crate::entries::{PROJECT, every_call};
+use crate::round_trip::{item, run, segment, span};
+
+const TICKS: core::ops::Range<i64> = -2..14;
+const ORDINALS: [u64; 6] = [0, 3, 9, 20, 41, 90];
+
+/// What a state's puts show: each track of each put with the put's run, range and the puts it goes over, whichever
+/// entry holds it. A put again after a withdrawal is a new entry showing the same.
+fn shown(s: &ProjectState) -> BTreeSet<(RunId, TrackId, String)> {
+    let mut out = BTreeSet::new();
+    for (at, put) in &s.puts {
+        for t in &put.tracks {
+            out.insert((at.run, *t, format!("{:?} over {:?}", put.range, put.over)));
+        }
+    }
+    out
+}
+
+/// What two states must agree on: every field, puts by what they show, cuts by what they remove of each probed
+/// item.
+fn assert_same(before: &ProjectState, after: &ProjectState, what: &str) {
+    let rest = |s: &ProjectState| ProjectState { cuts: Default::default(), puts: Default::default(), ..s.clone() };
+    assert_eq!(rest(after), rest(before), "{what}");
+    assert_eq!(shown(after), shown(before), "{what}");
+    for r in 1..=3 {
+        for t in 5..=7 {
+            for tick in TICKS {
+                for o in ORDINALS {
+                    let probe = |s: &ProjectState| s.removed(run(r), TrackId(t), Tick(tick), o).is_some();
+                    assert_eq!(probe(after), probe(before), "{what}: run {r} track {t} tick {tick} item {o}");
+                }
+            }
+        }
+    }
+}
+
+fn reach(a: i8, b: i8) -> Reach {
+    let start = i64::from(a.rem_euclid(12));
+    Reach {
+        start: Tick(start),
+        end: (b % 3 != 0).then(|| Tick(start + i64::from(b.rem_euclid(6)))),
+    }
+}
+
+fn frontier(b: i8) -> Option<Frontier> {
+    (b % 4 != 0).then(|| Frontier { next: u64::from(b.unsigned_abs() % 50), backfill: None })
+}
+
+/// A call over a small universe of runs, tracks, items, files and entries, so that calls meet each other.
+fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOwned {
+    let r = run(a % 3 + 1);
+    let track = TrackId(u64::from(b % 3) + 5);
+    let tracks = (0..=c % 3).map(|i| TrackId(u64::from((b % 3 + i) % 3) + 5)).collect::<Vec<_>>();
+    let fact = FactRef { run: r, ordinal: u64::from(c % 8) };
+    let entry = if x % 2 == 0 {
+        EntryRef::Fact(fact)
+    } else {
+        EntryRef::Project(ProjectRef { project: PROJECT, ordinal: u64::from(c % 8) })
+    };
+    let file = FileId([b % 2; 32]);
+    let item_id = EntryRef::Project(ProjectRef { project: PROJECT, ordinal: u64::from(b % 2) });
+    let stretch = Stretch { track, reach: reach(x, y), frontier: frontier(y) };
+    match kind % 22 {
+        0 => CallOwned::Began(TracksOwned { run: r, tracks }),
+        1 => CallOwned::TracksAdded(TracksOwned { run: r, tracks }),
+        2 | 3 => CallOwned::Put(PutOwned {
+            run: r,
+            tracks,
+            range: (x % 2 == 0).then(|| ClockSpan { clock: ClockKey(1), span: span(0, i64::from(y.unsigned_abs())) }),
+            over: if c % 2 == 0 {
+                Vec::new()
+            } else {
+                vec![FactRef { run: run(b % 3 + 1), ordinal: u64::from(c % 5) }]
+            },
+        }),
+        4 => CallOwned::Withdraw(WithdrawOwned { put: fact, tracks: vec![track] }),
+        5 => CallOwned::Cut(CutOwned { run: r, stretches: vec![stretch], why: None }),
+        6 => CallOwned::Keep(KeepOwned { of: fact, stretches: vec![stretch] }),
+        7 => CallOwned::Abort(AbortOwned { run: r, reason: "stop".into() }),
+        8 => CallOwned::Closed(RunOnly { run: r }),
+        9 => CallOwned::DeleteRun(RunOnly { run: r }),
+        10 => CallOwned::RestoreRun(RunOnly { run: r }),
+        11 => CallOwned::Attach(AttachOwned { path: format!("f{c}.wwt"), file, run: r, tracks, extent: None }),
+        12 => CallOwned::Relink(RelinkOwned { file, path: format!("g{c}.wwt") }),
+        13 => CallOwned::Detach(Detach { file }),
+        14 => CallOwned::PutItem(UserItemOwned {
+            id: item_id,
+            anchor: AnchorOwned { place: Place::At(Tick(x.into())), ..item().anchor },
+            ..item()
+        }),
+        15 => CallOwned::DeleteItem(DeleteItem { id: item_id }),
+        16 => CallOwned::PutMapSegment(PutMapSegment {
+            from: ClockKey(u64::from(b % 2)),
+            to: ClockKey(9),
+            segment: segment(),
+        }),
+        17 => CallOwned::DropMapSegment(DropMapSegment {
+            from: ClockKey(u64::from(b % 2)),
+            to: ClockKey(9),
+            a0: segment().a0(),
+        }),
+        18 => CallOwned::Pin(Pin { track, run: r, span: (x % 2 == 0).then(|| span(0, i64::from(c))) }),
+        19 => CallOwned::Unpin(Unpin { track, run: r }),
+        20 => CallOwned::SetMirror(SetMirrorOwned {
+            path: format!("m{}", b % 2),
+            tracks: (c % 2 == 0).then_some(tracks),
+        }),
+        _ => match y % 4 {
+            0 => CallOwned::Undo(Undo { of: entry }),
+            1 => CallOwned::Redo(Redo { of: entry }),
+            2 => CallOwned::Compact(CompactOwned { runs: vec![r] }),
+            _ => CallOwned::EndMirror(EndMirrorOwned { path: format!("m{}", b % 2) }),
+        },
+    }
+}
+
+/// `model` with runs 1 to 3 begun on tracks 5 to 7.
+fn begun() -> ProjectModel {
+    let mut model = ProjectModel::new(PROJECT);
+    for r in 1..=3 {
+        let call = CallOwned::Began(TracksOwned { run: run(r), tracks: vec![TrackId(5), TrackId(6), TrackId(7)] });
+        model.apply(&call).expect("a run begins once");
+    }
+    model
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// After any calls, each next call accepted is undone exactly by its inverse and by an undo.
+    #[test]
+    fn a_call_then_its_inverse_gives_the_state_before(
+        calls in prop::collection::vec(any::<(u8, u8, u8, u8, i8, i8)>(), 1..60),
+    ) {
+        let mut model = begun();
+        for raw in calls {
+            let call = call_of(raw);
+            let before = model.clone();
+            let Ok((at, inverse)) = model.apply(&call) else {
+                continue;
+            };
+            if inverse.is_empty() {
+                continue;
+            }
+            let mut by_inverse = model.clone();
+            for c in &inverse {
+                by_inverse.apply(c).unwrap_or_else(|r| panic!("{call:?}: its inverse {c:?} refused: {r:?}"));
+            }
+            assert_same(&before.state, &by_inverse.state, &format!("{call:?} then {inverse:?}"));
+            let mut by_undo = model.clone();
+            let undo = CallOwned::Undo(Undo { of: at });
+            let (undo_at, _) = by_undo.apply(&undo).unwrap_or_else(|r| panic!("undo of {call:?} refused: {r:?}"));
+            assert_same(&before.state, &by_undo.state, &format!("{call:?} undone"));
+            prop_assert_eq!(by_undo.apply(&undo), Err(Refusal::NotUndoable { of: at }), "undone once");
+            by_undo.apply(&CallOwned::Redo(Redo { of: undo_at })).unwrap_or_else(|r| panic!("redo of {call:?} refused: {r:?}"));
+            assert_same(&model.state, &by_undo.state, &format!("{call:?} undone and redone"));
+        }
+    }
+}
+
+/// Every kind of call meets the model without a panic: on an empty project every call about a run but a begin is
+/// refused; on one with runs, a run begins only once.
+#[test]
+fn every_call_meets_the_model() {
+    for call in every_call() {
+        let empty = ProjectModel::new(PROJECT).apply(&call);
+        if call.run().is_some() && !matches!(call, CallOwned::Began(_)) {
+            assert!(matches!(empty, Err(Refusal::Missing(_))), "{call:?}: {empty:?}");
+        }
+        let with_runs = begun().apply(&call);
+        if let CallOwned::Began(t) = &call {
+            assert_eq!(with_runs.map(|_| ()), Err(Refusal::BeganAlready { run: t.run }));
+        }
+    }
+}
+
+/// A put shows a run until withdrawn; a run is deleted only once no put of it shows, and restored until a compact.
+#[test]
+fn delete_waits_for_withdrawal_and_compact_ends_restore() {
+    let mut m = begun();
+    let r = run(1);
+    let put = CallOwned::Put(PutOwned { run: r, tracks: vec![TrackId(5)], range: None, over: Vec::new() });
+    let (EntryRef::Fact(at), _) = m.apply(&put).expect("put") else {
+        panic!("on the facts track")
+    };
+    assert_eq!(m.apply(&CallOwned::DeleteRun(RunOnly { run: r })), Err(Refusal::Shown { run: r }));
+    m.apply(&CallOwned::Withdraw(WithdrawOwned { put: at, tracks: vec![TrackId(5)] }))
+        .expect("withdraw");
+    m.apply(&CallOwned::DeleteRun(RunOnly { run: r })).expect("delete");
+    let put_hidden = m.apply(&put);
+    assert_eq!(put_hidden, Err(Refusal::Hidden { run: r }));
+    m.apply(&CallOwned::Compact(CompactOwned { runs: vec![r] })).expect("compact");
+    assert_eq!(m.apply(&CallOwned::RestoreRun(RunOnly { run: r })), Err(Refusal::Removed { run: r }));
+}
+
+/// A cut removes what was recorded before it in its reach; a keep carves out of it; recorded again is kept.
+#[test]
+fn a_cut_removes_up_to_its_frontier() {
+    let mut m = begun();
+    let r = run(2);
+    let s = Stretch {
+        track: TrackId(6),
+        reach: Reach { start: Tick(10), end: Some(Tick(20)) },
+        frontier: Some(Frontier { next: 50, backfill: None }),
+    };
+    let (EntryRef::Fact(cut), _) = m.apply(&CallOwned::Cut(CutOwned { run: r, stretches: vec![s], why: None })).expect("cut") else {
+        panic!("on the facts track")
+    };
+    assert_eq!(m.state.removed(r, TrackId(6), Tick(15), 49), Some(cut));
+    assert_eq!(m.state.removed(r, TrackId(6), Tick(15), 50), None, "recorded again");
+    assert_eq!(m.state.removed(r, TrackId(6), Tick(21), 0), None, "past its reach");
+    assert_eq!(m.state.removed(r, TrackId(5), Tick(15), 0), None, "another track");
+    let keep = Stretch {
+        reach: Reach { start: Tick(12), end: Some(Tick(13)) },
+        frontier: None,
+        ..s
+    };
+    m.apply(&CallOwned::Keep(KeepOwned { of: cut, stretches: vec![keep] })).expect("keep");
+    assert_eq!(m.state.removed(r, TrackId(6), Tick(12), 0), None, "kept");
+    assert_eq!(m.state.removed(r, TrackId(6), Tick(14), 0), Some(cut));
+}

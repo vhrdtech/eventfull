@@ -104,7 +104,6 @@ pub(crate) fn backfill_of(r: &RunReader) -> Option<RunId> {
             | StoreNote::Straightened { .. }
             | StoreNote::OriginMap { .. }
             | StoreNote::OriginBySource { .. }
-            | StoreNote::Began { .. }
             | StoreNote::Unknown(_) => None,
         })
     })
@@ -221,19 +220,15 @@ impl Inner {
         }
         // a series track in a chain of its own is named by its chain, with no track list
         let own = r.manifest.keys().filter_map(|c| match c {
-            ChainRef::Series(id) => Some(*id),
-            ChainRef::Events | ChainRef::Unknown(_) => None,
+            ChainRef::Stream(id) => Some(*id),
+            ChainRef::Shared | ChainRef::Unknown(_) => None,
         });
         let origins: BTreeSet<TrackId> = std::iter::once(&r.events)
             .chain(r.series.values())
             .flat_map(|c| c.described().notes.iter())
             .filter_map(|n| match n {
                 StoreNote::OriginMap { map, .. } | StoreNote::OriginBySource { map, .. } => Some(*map),
-                StoreNote::FloatSeries { .. }
-                | StoreNote::Backfill { .. }
-                | StoreNote::Straightened { .. }
-                | StoreNote::Began { .. }
-                | StoreNote::Unknown(_) => None,
+                StoreNote::FloatSeries { .. } | StoreNote::Backfill { .. } | StoreNote::Straightened { .. } | StoreNote::Unknown(_) => None,
             })
             .collect();
         let tracks = r.manifest.values().flatten().copied().chain(own).filter(|t| !origins.contains(t)).collect();

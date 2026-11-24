@@ -355,7 +355,7 @@ impl SeriesTrack {
         self: Box<Self>,
         describe: &DescribeState,
         close: CloseReason,
-        facts: &[eventfull_core::FactOwned],
+        facts: &[eventfull_core::EntryOwned],
     ) -> Result<Option<Vec<ClosedPiece>>, StoreError> {
         let Some(mut own) = self.own else {
             return Ok(None);

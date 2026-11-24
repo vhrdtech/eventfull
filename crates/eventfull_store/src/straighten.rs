@@ -351,14 +351,14 @@ pub const STRAIGHTENED_FROM: &str = "straightened from an aborted run: ";
 pub(crate) fn check_whole(r: &RunReader, dir: &RunDir) -> Result<(), StoreError> {
     let run = dir.id();
     let folder = |c: &ChainRef| match c {
-        ChainRef::Series(id) => dir.series(*id),
-        ChainRef::Events | ChainRef::Unknown(_) => dir.events(),
+        ChainRef::Stream(id) => dir.series(*id),
+        ChainRef::Shared | ChainRef::Unknown(_) => dir.events(),
     };
     let not_whole = |path: PathBuf| Err(StoreError::Runs(RunRefused::NotWhole { run, path }));
     if let Some(c) = r.missing.first().or(r.failed.first().map(|(c, _)| c)) {
         return not_whole(folder(c));
     }
-    let chains = std::iter::once((ChainRef::Events, &r.events)).chain(r.series.iter().map(|(id, c)| (ChainRef::Series(*id), c)));
+    let chains = std::iter::once((ChainRef::Shared, &r.events)).chain(r.series.iter().map(|(id, c)| (ChainRef::Stream(*id), c)));
     for (chain, c) in chains {
         let piece = |source: usize| c.sources().paths().get(source).cloned().unwrap_or_else(|| folder(&chain));
         if let Some(d) = c.damage().first() {

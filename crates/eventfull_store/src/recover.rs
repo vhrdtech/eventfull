@@ -10,7 +10,7 @@
 //! definitions and typed items in force at the end of each piece of the shared chain, looked up by the index; each
 //! chain holds them again and puts what it uses, which writes nothing where the same lies close behind. The items the live log holds past each events track's last chunk are sealed into
 //! chunks of a new piece, with summaries of their own; the resumed piece keeps the summaries it had. Every chain then
-//! closes after a [Recovered](eventfull_core::FactKind::Recovered) fact: the open chunks of tracks the log did not hold
+//! closes after a [Recovered](eventfull_core::Call::Recovered) fact: the open chunks of tracks the log did not hold
 //! are lost.
 //!
 //! A track whose items the log holds and whose last chunk doesn't read has lost the newest values of its relations
@@ -168,8 +168,12 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
         own.push((def.number.get(), *track, bytes));
     }
     let records = run_records(&dir, &series)?;
-    let describe =
-        DescribeState::from_records(id, records.records.iter().map(Vec::as_slice), own.iter().map(|(n, _, b)| (*n, b.as_slice())))?;
+    let describe = DescribeState::from_records(
+        id,
+        run.as_ref(),
+        records.records.iter().map(Vec::as_slice),
+        own.iter().map(|(n, _, b)| (*n, b.as_slice())),
+    )?;
     let mut options = options.clone();
     options.live_log = None;
     // the options a chain was written with name the run's producer
@@ -191,7 +195,7 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
         }
     }
     let how = Ending::Recovered;
-    let facts = how.facts_of(&options);
+    let facts = how.facts_of(id, &options);
     let (mut done, describe) = match (events, run) {
         (Some(chain), Some(run)) => {
             let shared = shared_chain(sinks, &dir, &reader.events, describe, chain, (options, run), (lock, None))?;
@@ -214,7 +218,7 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
                 late_items: BTreeMap::new(),
                 refused_late_items: BTreeMap::new(),
             };
-            (done, Holder::Own(describe))
+            (done, Holder::Own(Box::new(describe)))
         }
     };
     for (track, mut chain) in owns {
@@ -259,8 +263,12 @@ pub(crate) fn reopen(sinks: &Sinks, dir: &RunDir, options: RunOptions, verdicts:
         own.push((def.number.get(), *track, bytes));
     }
     let records = run_records(dir, &series)?;
-    let describe =
-        DescribeState::from_records(id, records.records.iter().map(Vec::as_slice), own.iter().map(|(n, _, b)| (*n, b.as_slice())))?;
+    let describe = DescribeState::from_records(
+        id,
+        Some(&run),
+        records.records.iter().map(Vec::as_slice),
+        own.iter().map(|(n, _, b)| (*n, b.as_slice())),
+    )?;
     let producer = run.producer.id.clone();
     let mut events = Chain::reopen(sinks, &dir.events(), (Scope::Events, &producer), (id, EVENTS_CHAIN), &options)?;
     events.named(records.events.iter().copied());
@@ -395,7 +403,7 @@ fn unread_refused(e: StoreError) -> StoreError {
 /// Where the describe state is once the shared chain ended: in its writer, or alone.
 enum Holder {
     Shared(Arc<Shared>),
-    Own(DescribeState),
+    Own(Box<DescribeState>),
 }
 
 impl Holder {

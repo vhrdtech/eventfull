@@ -28,8 +28,8 @@ fn the_description_reads_back() {
     assert_eq!(d.run, Some(common::run_record(7)));
     assert_eq!(r.last_close(), eventfull_store::facts::LastClose::default());
     assert_eq!(
-        r.facts().iter().map(|f| f.what.clone()).collect::<Vec<_>>(),
-        [eventfull_core::FactKindOwned::Closed]
+        r.facts().iter().map(|f| f.call.clone()).collect::<Vec<_>>(),
+        [eventfull_core::CallOwned::Closed(eventfull_core::RunOnly { run: done.id })]
     );
     assert_eq!(d.clocks.get(&1).map(|c| c.key()), Some(HOST));
     assert_eq!(d.clocks.get(&2).map(|c| c.key()), Some(DEV));

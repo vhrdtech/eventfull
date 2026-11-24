@@ -1,4 +1,4 @@
-//! Edits a person makes in a view, turned into `eventfull_core` ops with their inverses.
+//! Edits a person makes in a view, turned into `eventfull_core` project calls with their inverses: one entry each.
 //!
 //! Places are on the clock of the anchor, never on the view's reference clock: the widget converts a drag through
 //! the clock maps before it makes an intent.
@@ -6,18 +6,18 @@
 use core::fmt;
 
 use eventfull_core::{
-    API_HASH, AnchorOwned, ChangeOwned, LabelOwned, MarkerOwned, OpId, OpKindOwned, OpOwned, Place, Tick, TickSpan, TypeRefOwned,
-    TypedItemOwned, UserItemOwned, crate_version,
+    API_HASH, Actor, AnchorOwned, CallOwned, DeleteItem, EntryOwned, EntryRef, LabelOwned, MarkerOwned, OpenId, Place, Tick, TickSpan,
+    TypeRefOwned, TypedItemOwned, UserItemOwned, crate_version,
 };
 use shrink_wrap::prelude::{SerializeShrinkWrapOwned, ShrinkWrapError};
 
-/// The version of a user item: the id of the op that last put it. A new item is at its own id; a move or a resize
-/// puts it again, so the stamp of that op is its next version.
+/// The version of a user item: the entry that last put it. A new item is at its own id; a move or a resize puts it
+/// again, so that entry is its next version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ItemVersion(pub OpId);
+pub struct ItemVersion(pub EntryRef);
 
 impl ItemVersion {
-    /// The version of `item` as the log first put it, before any move or resize.
+    /// The version of `item` as the project first put it, before any move or resize.
     pub fn first(item: &UserItemOwned) -> Self {
         Self(item.id)
     }
@@ -71,16 +71,20 @@ pub enum EditIntent {
     },
 }
 
-/// What the store's session gives a new op: its id and wall time.
+/// What the project's writer gives a new entry: where it goes, when, by whom and in which open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OpStamp {
-    /// The op's id, from the session.
-    pub id: OpId,
-    /// Wall time when the op was made.
+pub struct EntryStamp {
+    /// The entry the call becomes, also the id of an item it creates.
+    pub id: EntryRef,
+    /// Wall time when the entry was made.
     pub wall: Tick,
+    /// Who makes the edit.
+    pub actor: Actor,
+    /// The open of the project it is made in.
+    pub open: OpenId,
 }
 
-/// Why an intent makes no op.
+/// Why an intent makes no call.
 #[derive(Debug, Clone, PartialEq)]
 pub enum IntentError {
     /// A move from a tick to a span or back; a span's length changes by [EditIntent::Resize].
@@ -94,7 +98,7 @@ pub enum IntentError {
     /// The item was edited since it was read: its version is not the one the intent carries.
     Stale {
         /// The item's id.
-        item: OpId,
+        item: EntryRef,
         /// The version the intent was made at.
         read_at: ItemVersion,
         /// The version the item has now.
@@ -103,7 +107,7 @@ pub enum IntentError {
     /// The item is deleted, or was never there.
     Gone {
         /// The item's id.
-        item: OpId,
+        item: EntryRef,
     },
     /// The payload did not encode.
     Encode(ShrinkWrapError),
@@ -133,13 +137,9 @@ impl core::error::Error for IntentError {
 }
 
 impl EditIntent {
-    /// The changes this intent makes and the changes that undo it; a new item takes the id `id`. `now` tells the
-    /// version an item has in the log now, none when it is gone; an edit of an item at another version is refused.
-    pub fn changes(
-        &self,
-        id: OpId,
-        now: &dyn Fn(OpId) -> Option<ItemVersion>,
-    ) -> Result<(Vec<ChangeOwned>, Vec<ChangeOwned>), IntentError> {
+    /// The call this intent makes and the calls that undo it; a new item takes the id `id`. `now` tells the version
+    /// an item has in the project now, none when it is gone; an edit of an item at another version is refused.
+    pub fn call(&self, id: EntryRef, now: &dyn Fn(EntryRef) -> Option<ItemVersion>) -> Result<(CallOwned, Vec<CallOwned>), IntentError> {
         if let Self::Move { item, read_at, .. } | Self::Resize { item, read_at, .. } | Self::Delete { item, read_at } = self {
             match now(item.id) {
                 None => return Err(IntentError::Gone { item: item.id }),
@@ -149,7 +149,7 @@ impl EditIntent {
         }
         let created = |anchor: &AnchorOwned, payload: TypedItemOwned| {
             let item = UserItemOwned { id, anchor: anchor.clone(), payload, based_on: None };
-            (vec![ChangeOwned::PutItem(item)], vec![ChangeOwned::DeleteItem { id }])
+            (CallOwned::PutItem(item), vec![CallOwned::DeleteItem(DeleteItem { id })])
         };
         Ok(match self {
             Self::CreateMarker { anchor, marker } => created(anchor, typed("Marker", marker)?),
@@ -181,24 +181,25 @@ impl EditIntent {
                 resized.anchor.place = Place::Span(*span);
                 replaced(item, resized)
             }
-            Self::Delete { item, .. } => (vec![ChangeOwned::DeleteItem { id: item.id }], vec![ChangeOwned::PutItem(item.clone())]),
+            Self::Delete { item, .. } => (CallOwned::DeleteItem(DeleteItem { id: item.id }), vec![CallOwned::PutItem(item.clone())]),
         })
     }
 
-    /// The op of this intent, stamped by `stamp`; `now` as in [EditIntent::changes].
-    pub fn into_op(&self, stamp: OpStamp, now: &dyn Fn(OpId) -> Option<ItemVersion>) -> Result<OpOwned, IntentError> {
-        let (changes, inverse) = self.changes(stamp.id, now)?;
-        Ok(OpOwned {
-            id: stamp.id,
+    /// The entry of this intent, stamped by `stamp`; `now` as in [EditIntent::call].
+    pub fn into_entry(&self, stamp: EntryStamp, now: &dyn Fn(EntryRef) -> Option<ItemVersion>) -> Result<EntryOwned, IntentError> {
+        let (call, inverse) = self.call(stamp.id, now)?;
+        Ok(EntryOwned {
             wall: stamp.wall,
-            kind: OpKindOwned::Apply { changes },
+            actor: stamp.actor,
+            open: stamp.open,
+            call,
             inverse,
         })
     }
 }
 
-fn replaced(old: &UserItemOwned, new: UserItemOwned) -> (Vec<ChangeOwned>, Vec<ChangeOwned>) {
-    (vec![ChangeOwned::PutItem(new)], vec![ChangeOwned::PutItem(old.clone())])
+fn replaced(old: &UserItemOwned, new: UserItemOwned) -> (CallOwned, Vec<CallOwned>) {
+    (CallOwned::PutItem(new), vec![CallOwned::PutItem(old.clone())])
 }
 
 /// `value`, a type of eventfull_core at `path`, as a typed item.

@@ -417,7 +417,7 @@ fn a_track_added_between_chunks_writes_its_definition_not_the_set() {
     // a track is defined in the files before its data, or declared at the close when it has none; the manifest
     // names every track
     assert_eq!(r.events.described().tracks.len(), TRACKS as usize);
-    assert_eq!(r.manifest[&eventfull_core::ChainRef::Events].len(), TRACKS as usize);
+    assert_eq!(r.manifest[&eventfull_core::ChainRef::Shared].len(), TRACKS as usize);
 }
 
 /// A producer joining a run it did not start finds the run's clock and a free track number with the regular calls.

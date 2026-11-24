@@ -1,0 +1,467 @@
+//! Entries: one call of the [Project](crate::Project) trait each, as records of the project track and of each run's
+//! facts track.
+//!
+//! The project track holds what is said about the project; a run's facts track what is said about that run after its
+//! record. Both carry [Entry] records, and [Call::track] fixes which one takes a call. One writer per file appends
+//! them, so an entry's place in its track is its order, and an [EntryRef] names one exactly. A run copied or split out
+//! by its owner carries its facts.
+
+use shrink_wrap::prelude::*;
+use ww_version::FullVersion;
+#[cfg(feature = "std")]
+use ww_version::FullVersionOwned;
+
+use crate::ids::{RunId, TrackId};
+#[cfg(feature = "std")]
+use crate::user::UserItemOwned;
+use crate::user::{ActorId, UserItem};
+use eventfull_time::{ClockKey, ClockSpan, MapSegment, Tick, TickSpan};
+
+/// One project: 16 random bytes given when it is created, new for a project saved under another name.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct ProjectId(pub [u8; 16]);
+
+/// One open of a project for writing: random 64 bits given at its first action, 0 in deterministic mode.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct OpenId(pub u64);
+
+/// Who calls: an actor and its session, unique per actor (random 64 bits).
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct Actor {
+    pub id: ActorId,
+    pub session: u64,
+}
+
+/// One entry: a call, who made it, when, in which open, and the calls that undo it.
+///
+/// `wall` is nanoseconds since the Unix epoch on the writing machine, 0 in deterministic mode; it is for people, and
+/// no order is taken from it except among puts that don't name each other. `inverse` is computed when the call is
+/// applied and kept with it, so undo works after a reload: applying its calls in order undoes the entry. Empty for a
+/// call nothing undoes (a close, an open, a compact).
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+pub struct Entry<'i> {
+    pub wall: Tick,
+    pub actor: Actor,
+    /// The open the entry was written in, which its [Call::Opened] names.
+    pub open: OpenId,
+    pub call: Call<'i>,
+    pub inverse: RefVec<'i, Call<'i>>,
+}
+
+/// One entry of a run's facts track: its place among the run's [Entry] records in track order, from 0.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct FactRef {
+    pub run: RunId,
+    pub ordinal: u64,
+}
+
+/// One entry of a project track: its place among the project's [Entry] records in track order, from 0.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct ProjectRef {
+    pub project: ProjectId,
+    pub ordinal: u64,
+}
+
+/// One entry, on a run's facts track or on the project track.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash), ww_repr = u1)]
+pub enum EntryRef {
+    Fact(FactRef),
+    Project(ProjectRef),
+}
+
+/// Which track an entry goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EntryTrack {
+    /// The facts track of this run.
+    Facts(RunId),
+    /// The project track.
+    Project,
+}
+
+impl EntryRef {
+    /// The track the entry is on.
+    pub fn track(&self) -> EntryTrack {
+        match self {
+            Self::Fact(f) => EntryTrack::Facts(f.run),
+            Self::Project(_) => EntryTrack::Project,
+        }
+    }
+}
+
+/// One call of the [Project](crate::Project) trait, the payload of an [Entry]: a variant per method, of the same
+/// name, holding the method's argument.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq), ww_repr = u6)]
+pub enum Call<'i> {
+    // Calls about one run, on its facts track
+    /// A writer begins a run, with its first tracks.
+    Began(Tracks<'i>),
+    /// Tracks added to a run after it began; their definitions are ww_tape's, on track 0.
+    TracksAdded(Tracks<'i>),
+    /// The run is shown over tracks.
+    Put(Put<'i>),
+    /// A put is taken back for some of its tracks.
+    Withdraw(Withdraw<'i>),
+    /// Stretches of a run's tracks are removed.
+    Cut(Cut<'i>),
+    /// Stretches are carved out of a cut.
+    Keep(Keep<'i>),
+    /// The producer stopped the run early, and why: written before the close that ends its writing.
+    Abort(Abort<'i>),
+    /// A writer ends its session on the run: written just before each close of the file holding it.
+    Closed(RunOnly),
+    /// A recovery ended a run whose writer stopped without closing it.
+    Recovered(RunOnly),
+    /// The run is hidden from every read; its bytes stay until a compact or a prune.
+    DeleteRun(RunOnly),
+    /// A hidden run is shown again; refused once its bytes are gone.
+    RestoreRun(RunOnly),
+
+    // Calls about the project, on the project track
+    /// The project is made: its first entry.
+    Create(Create<'i>),
+    /// An open's first action: the entry every later one of the open names.
+    Opened(Opened<'i>),
+    /// The project is a copy of `from`, under a new id.
+    SavedAs(SavedAs),
+    /// A file of another writer is part of the project: a run file or a stream file.
+    Attach(Attach<'i>),
+    /// An attached file was found at another path.
+    Relink(Relink<'i>),
+    /// An attached file is no longer part of the project; the file stays.
+    Detach(Detach),
+    /// A user item, new or replacing the one with its id: a marker, a label, an application's own.
+    PutItem(UserItem<'i>),
+    /// A user item deleted.
+    DeleteItem(DeleteItem),
+    /// A manual map segment overriding an estimated map over its range.
+    PutMapSegment(PutMapSegment),
+    /// A manual map segment dropped.
+    DropMapSegment(DropMapSegment),
+    /// A person pins a run as shown for a track over a range, over the puts.
+    Pin(Pin),
+    /// A pin dropped.
+    Unpin(Unpin),
+    /// A transaction of the project store that is a user action, named for the undo list.
+    StoreTransaction(StoreTransaction<'i>),
+    /// A named place in the file's history, where a standalone piece starts.
+    RestorePoint(RestorePoint<'i>),
+    /// Pieces removed by a prune, in piece-file mode.
+    Prune(Prune<'i>),
+    /// The file was compacted: hidden runs' bytes left out.
+    Compact(Compact<'i>),
+    /// Tracks of the project are mirrored to a file.
+    SetMirror(SetMirror<'i>),
+    /// A mirror ended on a write error.
+    MirrorFailed(MirrorFailed<'i>),
+    /// A mirror turned off by the user.
+    EndMirror(EndMirror<'i>),
+    /// Files were combined into the project file.
+    Combine(Combine<'i>),
+
+    // Undo, on the track of the entry named
+    /// An entry undone: its inverse applied.
+    Undo(Undo),
+    /// An undo undone: the entry it undid applied again.
+    Redo(Redo),
+    /// Another actor's entry undone, as an edit of this actor.
+    Revert(Revert),
+}
+
+/// A run and tracks of it: those it began with, or those added.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Tracks<'i> {
+    pub run: RunId,
+    /// Each once.
+    pub tracks: RefVec<'i, TrackId>,
+}
+
+/// A call naming a run and nothing else.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct RunOnly {
+    pub run: RunId,
+}
+
+/// The run is shown over these tracks: over `range`, or over everything it holds when none.
+///
+/// A put goes over the puts named in `over`, the tops of its tracks when it was written: the layers of a track are
+/// ordered by these references alone, newest on top. Two puts of one track neither of which reaches the other through
+/// `over` are concurrent, and readers say so rather than pick one.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Put<'i> {
+    pub run: RunId,
+    /// The track identities shown, each once.
+    pub tracks: RefVec<'i, TrackId>,
+    /// The range shown, on a named clock; none for everything the run holds, which hides every older put of the tracks.
+    pub range: Option<ClockSpan>,
+    /// The puts this one goes over, each once.
+    pub over: RefVec<'i, FactRef>,
+}
+
+/// A put taken back for `tracks`: those of its tracks the run is no longer shown over. On the facts track of the run
+/// the put shows, which holds the put.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Withdraw<'i> {
+    pub put: FactRef,
+    /// The put's tracks withdrawn, each once: all of them to take the put back whole.
+    pub tracks: RefVec<'i, TrackId>,
+}
+
+/// The ticks a stretch spans on its track's own clock, from `start`: up to and including `end`, or on with the writer
+/// when none ("from now on").
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct Reach {
+    pub start: Tick,
+    pub end: Option<Tick>,
+}
+
+/// What a cut reaches of a track as recorded when it was made: the items numbered below `next` (events) or samples
+/// below it (series), and of the run's backfill run below `backfill`. Items recorded later are kept.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct Frontier {
+    pub next: u64,
+    pub backfill: Option<u64>,
+}
+
+/// A stretch of one track: its ticks, and how far into the track's recorded items it reaches; frontier none while
+/// it moves on with the writer (a live "stop keeping").
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct Stretch {
+    pub track: TrackId,
+    pub reach: Reach,
+    pub frontier: Option<Frontier>,
+}
+
+/// Stretches of a run's tracks removed: the items whose start lies in a stretch and whose number lies below its
+/// frontier. Its [FactRef] names it.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Cut<'i> {
+    pub run: RunId,
+    /// Each track once.
+    pub stretches: RefVec<'i, Stretch>,
+    pub why: Option<&'i str>,
+}
+
+/// Stretches carved out of the cut `of`, kept; a stretch's frontier fixes that of the cut's open stretch of its
+/// track, none for a cut whose frontier is fixed. On the facts track of the cut's run.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Keep<'i> {
+    pub of: FactRef,
+    pub stretches: RefVec<'i, Stretch>,
+}
+
+/// The producer stopped run `run` early, and why.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Abort<'i> {
+    pub run: RunId,
+    pub reason: &'i str,
+}
+
+/// A project made: its id and the eventfull version that made it.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Create<'i> {
+    pub project: ProjectId,
+    pub version: FullVersion<'i>,
+}
+
+/// An open's first action: where it ran and with what. The entry's actor says who; its open is [Entry::open].
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Opened<'i> {
+    /// The machine's name.
+    pub machine: &'i str,
+    /// eventfull's version.
+    pub version: FullVersion<'i>,
+}
+
+/// The project a copy came from.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct SavedAs {
+    pub from: ProjectId,
+}
+
+/// A file named by the owner id of its first piece (ww_tape's `OwnerId`).
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct FileId(pub [u8; 32]);
+
+/// A file attached: where it lies relative to the project file, which file it is, the run and tracks it holds and the
+/// extent they had, which bounds the hole the run leaves while the file is missing.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Attach<'i> {
+    /// `/`-separated, relative to the folder of the project file.
+    pub path: &'i str,
+    pub file: FileId,
+    pub run: RunId,
+    /// Each once.
+    pub tracks: RefVec<'i, TrackId>,
+    /// The ticks the tracks held when the file was attached, on a named clock; none when it held none.
+    pub extent: Option<ClockSpan>,
+}
+
+/// Where an attached file was found.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Relink<'i> {
+    pub file: FileId,
+    /// As [Attach::path].
+    pub path: &'i str,
+}
+
+/// An attached file dropped from the project.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct Detach {
+    pub file: FileId,
+}
+
+/// A user item deleted, by its id.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct DeleteItem {
+    pub id: EntryRef,
+}
+
+/// A manual map segment from clock `from` to clock `to` (TRK-15), overriding an estimated map over its range.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub struct PutMapSegment {
+    pub from: ClockKey,
+    pub to: ClockKey,
+    pub segment: MapSegment,
+}
+
+/// The manual segment from `from` to `to` that starts at `a0`, dropped.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct DropMapSegment {
+    pub from: ClockKey,
+    pub to: ClockKey,
+    pub a0: Tick,
+}
+
+/// Run `run` pinned as shown for track `track` over `span` on the track's clock, or over all of it.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct Pin {
+    pub track: TrackId,
+    pub run: RunId,
+    pub span: Option<TickSpan>,
+}
+
+/// The pin of `run` for `track` dropped.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct Unpin {
+    pub track: TrackId,
+    pub run: RunId,
+}
+
+/// A store transaction named for people: its number among the project store's transactions and its name.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct StoreTransaction<'i> {
+    pub transaction: u64,
+    pub name: &'i str,
+}
+
+/// A restore point's name; the standalone piece cut at it starts after this entry.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct RestorePoint<'i> {
+    pub name: &'i str,
+}
+
+/// The pieces a prune removed, by sequence number, each once.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Prune<'i> {
+    pub pieces: RefVec<'i, u64>,
+}
+
+/// The hidden runs a compact left out, each once.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Compact<'i> {
+    pub runs: RefVec<'i, RunId>,
+}
+
+/// A mirror at `path` of tracks of the project: the whole file when none, else these and always the project track
+/// and every facts track.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct SetMirror<'i> {
+    /// As [Attach::path], or absolute.
+    pub path: &'i str,
+    pub tracks: Option<RefVec<'i, TrackId>>,
+}
+
+/// The mirror at `path` ended, and why.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct MirrorFailed<'i> {
+    pub path: &'i str,
+    pub why: &'i str,
+}
+
+/// The mirror at `path` turned off; the mirror file stays.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct EndMirror<'i> {
+    pub path: &'i str,
+}
+
+/// The attached files whose pieces were combined into the project file, in order, each once.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Combine<'i> {
+    pub files: RefVec<'i, FileId>,
+}
+
+/// The entry undone.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct Undo {
+    pub of: EntryRef,
+}
+
+/// The undo undone.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct Redo {
+    pub of: EntryRef,
+}
+
+/// Another actor's entry undone.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct Revert {
+    pub of: EntryRef,
+}
+
+/// The track of a call naming `run`, or of one naming the entry `of`.
+fn about(run: Option<RunId>, of: Option<EntryRef>) -> EntryTrack {
+    match (run, of) {
+        (Some(run), _) => EntryTrack::Facts(run),
+        (None, Some(of)) => of.track(),
+        (None, None) => EntryTrack::Project,
+    }
+}
+
+/// [Call::run], [Call::of] and [Call::track] on the borrowed and the owned form alike.
+macro_rules! call_targets {
+    ($ty:ty) => {
+        impl $ty {
+            /// The run this call is about; none for a call about the project or about another entry.
+            pub fn run(&self) -> Option<RunId> {
+                match self {
+                    Self::Began(t) | Self::TracksAdded(t) => Some(t.run),
+                    Self::Put(p) => Some(p.run),
+                    Self::Withdraw(w) => Some(w.put.run),
+                    Self::Cut(c) => Some(c.run),
+                    Self::Keep(k) => Some(k.of.run),
+                    Self::Abort(a) => Some(a.run),
+                    Self::Closed(r) | Self::Recovered(r) | Self::DeleteRun(r) | Self::RestoreRun(r) => Some(r.run),
+                    _ => None,
+                }
+            }
+
+            /// The entry an undo, a redo or a revert names.
+            pub fn of(&self) -> Option<EntryRef> {
+                match self {
+                    Self::Undo(Undo { of }) | Self::Redo(Redo { of }) | Self::Revert(Revert { of }) => Some(*of),
+                    _ => None,
+                }
+            }
+
+            /// The track that takes this call: a call about one run goes on that run's facts track, an undo, a redo
+            /// or a revert on the track of the entry it names, every other call on the project track.
+            pub fn track(&self) -> EntryTrack {
+                about(self.run(), self.of())
+            }
+        }
+    };
+}
+
+call_targets!(Call<'_>);
+#[cfg(feature = "std")]
+call_targets!(CallOwned);

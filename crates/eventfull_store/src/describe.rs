@@ -2,13 +2,14 @@
 //!
 //! Clocks and maps are `eventfull_time`'s, numbered for the file in the order they are added; tracks are ww_tape's
 //! `TrackDef`. Each chain holds them in a [ww_tape::Definitions] beside its writer, which puts each before the data
-//! that needs it. The [RunRecord](eventfull_core::RunRecord), the manifest and store notes are typed items named by
-//! `eventfull_core`'s [type_ref](eventfull_core::type_ref), put in every piece of every chain, with `eventfull_core`'s
-//! bundle before them. [Fact](eventfull_core::Fact)s are records in chain order ([facts](crate::facts)).
+//! that needs it. The [RunDescribe](eventfull_core::RunDescribe) (run id, record, store notes, manifest) is a typed item
+//! named by `eventfull_core`'s [type_ref](eventfull_core::type_ref), put in every piece of every chain, with
+//! `eventfull_core`'s bundle before it. Facts are [Entry](eventfull_core::Entry) records in chain order
+//! ([facts](crate::facts)).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eventfull_core::{ChainEntryOwned, ChainRef, RunId, RunManifestOwned, RunRecordOwned, StoreNote, TrackId};
+use eventfull_core::{ChainEntryOwned, ChainRef, RunDescribeOwned, RunId, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::open::DescribeError;
@@ -20,22 +21,16 @@ use crate::error::{Refused, StoreError};
 use crate::facts::{FACT_CLOCK, FACT_TRACK};
 use crate::livelog::{LIVE_LOG_CLOCK, LIVE_LOG_TRACK};
 
-/// Path of the run record in `eventfull_core`'s bundle.
-pub const RUN_RECORD_PATH: &str = "RunRecord";
+/// Path of a run's describe item in `eventfull_core`'s bundle.
+pub const RUN_DESCRIBE_PATH: &str = "RunDescribe";
 /// Path of [LineageOff](eventfull_core::LineageOff): a run that read inputs and kept no lineage.
 pub const LINEAGE_OFF_PATH: &str = "LineageOff";
 /// Path of [HintedTrack](eventfull_core::HintedTrack): a producer's hints for one of its tracks.
 pub const HINTS_PATH: &str = "HintedTrack";
-/// Path of the run manifest in `eventfull_core`'s bundle.
-pub const MANIFEST_PATH: &str = "RunManifest";
-/// Path of a store note in `eventfull_core`'s bundle.
-pub const NOTE_PATH: &str = "StoreNote";
 /// Path of [Declared](eventfull_core::Declared) in `eventfull_core`'s bundle.
 pub const DECLARED_PATH: &str = "Declared";
 /// Path of a live log mark in `eventfull_core`'s bundle.
 pub const LIVE_LOG_MARK_PATH: &str = "LiveLogMark";
-/// Path of a journal entry in `eventfull_core`'s bundle.
-pub const JOURNAL_ENTRY_PATH: &str = "JournalEntry";
 
 /// The key of the store's own track or clock `name`: a name path under `eventfull_store`.
 pub(crate) fn store_key(name: &str) -> ww_tape::TrackKey {
@@ -232,8 +227,10 @@ pub(crate) enum Scope {
 enum Added {
     /// A definition every chain holds (bundle, clock, map), by index into the definitions
     Def(usize),
-    /// A typed item every chain puts (run record, note, fact), by index into the items
+    /// A typed item every chain puts (lineage off, hints), by index into the items
     Item(usize),
+    /// A store note, by index into the notes
+    Note(usize),
     /// A track's definition, by number
     Track(u32),
     /// A chain of the run
@@ -248,8 +245,12 @@ enum Added {
 pub(crate) struct DescribeState {
     /// Definitions every chain holds, encoded: bundles, clocks, maps
     defs: Vec<Vec<u8>>,
-    /// Typed items every chain puts in each piece, encoded: run record, notes
+    /// Typed items every chain puts in each piece, encoded, but for the run's describe: lineage off, hints
     items: Vec<Vec<u8>>,
+    /// The run record, in every [RunDescribeOwned] item; none for a run whose files hold none, which gets no describe
+    record: Option<RunRecordOwned>,
+    /// What the store noted about the run, each once
+    notes: Vec<StoreNote>,
     /// Track definitions by number, encoded, with the chain that holds each
     tracks: BTreeMap<u32, (Scope, Vec<u8>)>,
     clocks: Numbers,
@@ -272,14 +273,16 @@ pub(crate) struct Taken {
 }
 
 impl DescribeState {
-    fn empty(run: RunId) -> Self {
+    fn empty(run: RunId, record: Option<RunRecordOwned>) -> Self {
         Self {
             defs: Vec::new(),
             items: Vec::new(),
+            record,
+            notes: Vec::new(),
             tracks: BTreeMap::new(),
             clocks: Numbers::default(),
             run,
-            manifest: BTreeMap::from([(ChainRef::Events, Vec::new())]),
+            manifest: BTreeMap::from([(ChainRef::Shared, Vec::new())]),
             added: Vec::new(),
             facts: false,
             hints: BTreeMap::new(),
@@ -294,7 +297,7 @@ impl DescribeState {
         bundles: Option<&[(Vec<u8>, Vec<u8>)]>,
         note: Option<StoreNote>,
     ) -> Result<Self, StoreError> {
-        let mut s = Self::empty(run);
+        let mut s = Self::empty(run, Some(record.clone()));
         if let Some(bundles) = bundles {
             s.push_def(&DescribeOwned::Bundle {
                 hash: eventfull_core::API_HASH.to_vec(),
@@ -304,31 +307,36 @@ impl DescribeState {
                 s.push_def(&DescribeOwned::Bundle { hash: hash.clone(), bytes: bytes.clone() })?;
             }
         }
-        s.push_item(RUN_RECORD_PATH, record.to_ww_bytes_owned().map_err(StoreError::Encode)?)?;
         if let Some(note) = note {
-            s.push_item(NOTE_PATH, note.to_ww_bytes_owned().map_err(StoreError::Encode)?)?;
+            s.push_note(note);
         }
         Ok(s)
     }
 
-    /// The state of run `run` as its files hold it, to go on writing after its writer stopped: `shared` the
-    /// definitions and typed items of the shared chain (each once, any order), `own` each series chain's own track
-    /// definition by number.
+    /// The state of run `run` with record `record`, when its files hold one, as they hold it, to go on writing after its writer stopped:
+    /// `shared` the definitions and typed items of the shared chain (each once, any order), `own` each series chain's
+    /// own track definition by number.
     pub fn from_records<'a>(
         run: RunId,
+        record: Option<&RunRecordOwned>,
         shared: impl IntoIterator<Item = &'a [u8]>,
         own: impl IntoIterator<Item = (u32, &'a [u8])>,
     ) -> Result<Self, StoreError> {
-        let mut s = Self::empty(run);
+        let mut s = Self::empty(run, record.cloned());
         let mut tracks = Vec::new();
         let mut declared = Vec::new();
         for bytes in shared {
             match DescribeOwned::from_ww_bytes_owned(bytes).map_err(StoreError::Encode)? {
                 DescribeOwned::Item(item) if is_eventfull(&item, DECLARED_PATH) => declared.extend(declared_of(&item).unwrap_or_default()),
                 DescribeOwned::Track(t) => tracks.push((t, bytes.to_vec())),
-                DescribeOwned::Item(item) if is_eventfull(&item, MANIFEST_PATH) => {
-                    let m = RunManifestOwned::from_ww_bytes_owned(&item.value).map_err(StoreError::Encode)?;
-                    for c in m.chains {
+                DescribeOwned::Item(item) if is_eventfull(&item, RUN_DESCRIBE_PATH) => {
+                    let d = RunDescribeOwned::from_ww_bytes_owned(&item.value).map_err(StoreError::Encode)?;
+                    for note in d.notes {
+                        if !s.notes.contains(&note) {
+                            s.push_note(note);
+                        }
+                    }
+                    for c in d.manifest {
                         let ids = s.manifest.entry(c.chain).or_default();
                         for t in c.tracks {
                             if !ids.contains(&t) {
@@ -376,7 +384,7 @@ impl DescribeState {
             let DescribeOwned::Track(t) = DescribeOwned::from_ww_bytes_owned(bytes).map_err(StoreError::Encode)? else {
                 return Err(StoreError::Refused(Refused::WrongKind { number }));
             };
-            s.manifest.entry(ChainRef::Series(track_def_id(&t))).or_default();
+            s.manifest.entry(ChainRef::Stream(track_def_id(&t))).or_default();
             // the shared chain's records may name it too: one addition, in its own chain's scope
             if s.tracks.insert(number, (Scope::Series(number), bytes.to_vec())).is_none() {
                 s.added.push(Added::Track(number));
@@ -418,6 +426,11 @@ impl DescribeState {
         self.defs.push(bytes);
         self.added.push(Added::Def(self.defs.len() - 1));
         Ok(())
+    }
+
+    fn push_note(&mut self, note: StoreNote) {
+        self.notes.push(note);
+        self.added.push(Added::Note(self.notes.len() - 1));
     }
 
     /// Add the typed item of `eventfull_core`'s type at `path` with `value`.
@@ -499,10 +512,6 @@ impl DescribeState {
     pub fn add_track(&mut self, def: &TrackDefOwned, scope: Scope, note: Option<StoreNote>) -> Result<(), StoreError> {
         let number = def.number.get();
         let bytes = self.check_track(def)?;
-        let note = match note {
-            Some(n) => Some(item_record(NOTE_PATH, n.to_ww_bytes_owned().map_err(StoreError::Encode)?)?),
-            None => None,
-        };
         let id = track_def_id(def);
         let hinted = match self.hints.get(&id) {
             Some(&hints) => {
@@ -515,15 +524,18 @@ impl DescribeState {
         self.added.push(Added::Track(number));
         match scope {
             Scope::Series(_) => {
-                self.manifest.entry(ChainRef::Series(id)).or_default();
-                self.added.push(Added::Chain(ChainRef::Series(id)));
+                self.manifest.entry(ChainRef::Stream(id)).or_default();
+                self.added.push(Added::Chain(ChainRef::Stream(id)));
             }
             Scope::Events => {
-                self.manifest.entry(ChainRef::Events).or_default().push(id);
+                self.manifest.entry(ChainRef::Shared).or_default().push(id);
                 self.added.push(Added::InShared(id));
             }
         }
-        for record in note.into_iter().chain(hinted) {
+        if let Some(note) = note {
+            self.push_note(note);
+        }
+        if let Some(record) = hinted {
             self.items.push(record);
             self.added.push(Added::Item(self.items.len() - 1));
         }
@@ -563,38 +575,46 @@ impl DescribeState {
         Ok(())
     }
 
-    /// The typed items chain `scope` puts in each of its pieces: the run's items and the manifest (a series chain's
-    /// names the chains; the shared chain's tracks are in the shared chain's).
+    /// The typed items chain `scope` puts in each of its pieces: the run's items and its describe with every note and
+    /// the manifest (a series chain's names the chains; the shared chain's tracks are in the shared chain's).
     pub fn whole_items(&self, scope: Scope) -> Result<Vec<Vec<u8>>, StoreError> {
         let mut out = self.items.clone();
         let manifest = self.manifest.iter().map(|(c, t)| (*c, if scope == Scope::Events { t.clone() } else { Vec::new() }));
-        out.extend(manifest_records(self.run, manifest)?);
+        out.extend(self.describe_records(&self.notes, manifest)?);
         Ok(out)
     }
 
     /// The records of every addition from `from` on, whatever chain holds them, for a reader in the writer's
-    /// process ([Described::take]); the manifest is left out.
-    pub fn records_since(&self, from: usize, out: &mut Vec<Vec<u8>>) {
+    /// process ([Described::take]): the run's describe with the notes added, the manifest left out.
+    pub fn records_since(&self, from: usize, out: &mut Vec<Vec<u8>>) -> Result<(), StoreError> {
+        let mut notes = Vec::new();
         for a in self.added.get(from..).unwrap_or_default() {
             match *a {
                 Added::Def(i) => out.push(self.defs.get(i).expect("additions name definitions made").clone()),
                 Added::Item(i) => out.push(self.items.get(i).expect("additions name items made").clone()),
+                Added::Note(i) => notes.push(*self.notes.get(i).expect("additions name notes made")),
                 Added::Track(n) => out.push(self.tracks.get(&n).expect("additions name tracks added").1.clone()),
                 Added::Chain(_) | Added::InShared(_) => {}
             }
         }
+        if from == 0 || !notes.is_empty() {
+            out.extend(self.describe_records(&notes, core::iter::empty())?);
+        }
+        Ok(())
     }
 
     /// What chain `scope` takes of the additions from `from` on: the definitions it holds (bundles, clocks, maps, its
-    /// own tracks) and the typed items it puts (the run's items, what the manifest gained: the shared chain its new
-    /// chains and tracks, a series chain new chains only).
+    /// own tracks) and the typed items it puts (the run's items, its describe with the notes added and what the
+    /// manifest gained: the shared chain its new chains and tracks, a series chain new chains only).
     pub fn take(&self, scope: Scope, from: usize) -> Result<Taken, StoreError> {
         let mut out = Taken::default();
         let mut chains: BTreeMap<ChainRef, Vec<TrackId>> = BTreeMap::new();
+        let mut notes = Vec::new();
         for a in self.added.get(from..).unwrap_or_default() {
             match *a {
                 Added::Def(i) => out.defs.push(self.defs.get(i).expect("additions name definitions made").clone()),
                 Added::Item(i) => out.items.push(self.items.get(i).expect("additions name items made").clone()),
+                Added::Note(i) => notes.push(*self.notes.get(i).expect("additions name notes made")),
                 Added::Track(n) => {
                     let (s, bytes) = self.tracks.get(&n).expect("additions name tracks added");
                     if *s == scope {
@@ -606,12 +626,56 @@ impl DescribeState {
                 }
                 Added::InShared(t) => {
                     if scope == Scope::Events {
-                        chains.entry(ChainRef::Events).or_default().push(t);
+                        chains.entry(ChainRef::Shared).or_default().push(t);
                     }
                 }
             }
         }
-        out.items.extend(manifest_records(self.run, chains.into_iter())?);
+        if from == 0 || !notes.is_empty() || !chains.is_empty() {
+            out.items.extend(self.describe_records(&notes, chains.into_iter())?);
+        }
+        Ok(out)
+    }
+
+    /// The describe records of the run with `notes` and a manifest naming `chains`: one, or several where the tracks
+    /// are many, each with the run's id and record, the notes in the first.
+    fn describe_records(
+        &self,
+        notes: &[StoreNote],
+        chains: impl Iterator<Item = (ChainRef, Vec<TrackId>)>,
+    ) -> Result<Vec<Vec<u8>>, StoreError> {
+        let mut out = Vec::new();
+        let Some(record) = &self.record else { return Ok(out) };
+        let mut notes = notes.to_vec();
+        let mut emit = |manifest: Vec<ChainEntryOwned>| -> Result<(), StoreError> {
+            let value = RunDescribeOwned {
+                id: self.run,
+                record: record.clone(),
+                notes: std::mem::take(&mut notes),
+                manifest,
+            }
+            .to_ww_bytes_owned()
+            .map_err(StoreError::Encode)?;
+            out.push(item_record(RUN_DESCRIBE_PATH, value)?);
+            Ok(())
+        };
+        let mut entries: Vec<ChainEntryOwned> = Vec::new();
+        let mut ids = 0usize;
+        for (chain, tracks) in chains {
+            if tracks.is_empty() {
+                entries.push(ChainEntryOwned { chain, tracks });
+                continue;
+            }
+            for part in tracks.chunks(MANIFEST_TRACKS_MAX) {
+                if ids + part.len() > MANIFEST_TRACKS_MAX {
+                    emit(std::mem::take(&mut entries))?;
+                    ids = 0;
+                }
+                ids += part.len();
+                entries.push(ChainEntryOwned { chain, tracks: part.to_vec() });
+            }
+        }
+        emit(entries)?;
         Ok(out)
     }
 }
@@ -651,44 +715,8 @@ fn item_record(path: &str, value: Vec<u8>) -> Result<Vec<u8>, StoreError> {
     DescribeOwned::Item(eventfull_item(path, value)).to_ww_bytes_owned().map_err(StoreError::Encode)
 }
 
-/// Most track ids in one manifest record: a record stays well inside a block, and a reader takes the union.
+/// Most track ids in one describe record: a record stays well inside a block, and a reader takes the union.
 const MANIFEST_TRACKS_MAX: usize = 2048;
-
-/// The manifest records of run `run` naming `chains`: none for no chains, several where the tracks are many.
-fn manifest_records(run: RunId, chains: impl Iterator<Item = (ChainRef, Vec<TrackId>)>) -> Result<Vec<Vec<u8>>, StoreError> {
-    let mut out = Vec::new();
-    let mut entries: Vec<ChainEntryOwned> = Vec::new();
-    let mut ids = 0usize;
-    let mut emit = |entries: &mut Vec<ChainEntryOwned>| -> Result<(), StoreError> {
-        let value = RunManifestOwned { run, chains: std::mem::take(entries) }
-            .to_ww_bytes_owned()
-            .map_err(StoreError::Encode)?;
-        out.push(
-            DescribeOwned::Item(eventfull_item(MANIFEST_PATH, value))
-                .to_ww_bytes_owned()
-                .map_err(StoreError::Encode)?,
-        );
-        Ok(())
-    };
-    for (chain, tracks) in chains {
-        if tracks.is_empty() {
-            entries.push(ChainEntryOwned { chain, tracks });
-            continue;
-        }
-        for part in tracks.chunks(MANIFEST_TRACKS_MAX) {
-            if ids + part.len() > MANIFEST_TRACKS_MAX {
-                emit(&mut entries)?;
-                ids = 0;
-            }
-            ids += part.len();
-            entries.push(ChainEntryOwned { chain, tracks: part.to_vec() });
-        }
-    }
-    if !entries.is_empty() {
-        emit(&mut entries)?;
-    }
-    Ok(out)
-}
 
 /// A typed item of `eventfull_core`'s type at `path`.
 fn eventfull_item(path: &str, value: Vec<u8>) -> TypedItemOwned {
@@ -717,6 +745,8 @@ pub struct Described {
     pub maps: BTreeMap<(u32, u32), ClockMap>,
     /// Tracks by number.
     pub tracks: BTreeMap<u32, TrackDefOwned>,
+    /// The run's id, as its describe holds it.
+    pub id: Option<RunId>,
     pub run: Option<RunRecordOwned>,
     /// Some when the run read inputs and kept no lineage: what it read is not known.
     pub lineage_off: Option<eventfull_core::LineageOff>,
@@ -832,12 +862,10 @@ impl Described {
             }
             return Ok(false);
         }
-        let changed = if is_eventfull(&item, RUN_RECORD_PATH)
-            && let Ok(run) = RunRecordOwned::from_ww_bytes_owned(&item.value)
+        let changed = if is_eventfull(&item, RUN_DESCRIBE_PATH)
+            && let Ok(d) = RunDescribeOwned::from_ww_bytes_owned(&item.value)
         {
-            let changed = self.run.as_ref() != Some(&run);
-            self.run = Some(run);
-            changed
+            self.take_describe(d)
         } else if is_eventfull(&item, LINEAGE_OFF_PATH)
             && let Ok(off) = eventfull_core::LineageOff::from_ww_bytes_owned(&item.value)
         {
@@ -848,25 +876,6 @@ impl Described {
             && let Ok(h) = eventfull_core::HintedTrack::from_ww_bytes_owned(&item.value)
         {
             put(&mut self.hints, h.track, h.hints)
-        } else if is_eventfull(&item, MANIFEST_PATH)
-            && let Ok(m) = RunManifestOwned::from_ww_bytes_owned(&item.value)
-        {
-            let mut changed = false;
-            for c in m.chains {
-                let held = self.manifest.entry(c.chain).or_default();
-                for t in c.tracks {
-                    changed |= held.insert(t);
-                }
-            }
-            changed
-        } else if is_eventfull(&item, NOTE_PATH)
-            && let Ok(note) = StoreNote::from_ww_bytes(&item.value)
-        {
-            let changed = !self.notes.contains(&note);
-            if changed {
-                self.notes.push(note);
-            }
-            changed
         } else if !self.items.contains(&item) {
             self.items.push(item);
             true
@@ -874,6 +883,27 @@ impl Described {
             false
         };
         Ok(changed)
+    }
+
+    /// Take a run's describe item: its id and record, the union of its notes and manifest; whether that changed
+    /// anything.
+    fn take_describe(&mut self, d: RunDescribeOwned) -> bool {
+        let mut changed = self.id != Some(d.id) || self.run.as_ref() != Some(&d.record);
+        self.id = Some(d.id);
+        self.run = Some(d.record);
+        for note in d.notes {
+            if !self.notes.contains(&note) {
+                self.notes.push(note);
+                changed = true;
+            }
+        }
+        for c in d.manifest {
+            let held = self.manifest.entry(c.chain).or_default();
+            for t in c.tracks {
+                changed |= held.insert(t);
+            }
+        }
+        changed
     }
 
     /// The track with identity id `id`.

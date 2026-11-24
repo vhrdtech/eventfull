@@ -304,7 +304,7 @@ fn a_reopen_that_writes_nothing_adds_no_piece() {
     let r = common::read_dir(&dir.events());
     assert_eq!(r.end(), ChainEnd::Closed { reason: CloseReason::Closed });
     common::assert_items(&r, &written);
-    let closes = r.facts().iter().filter(|f| f.what == eventfull_core::FactKindOwned::Closed).count();
+    let closes = r.facts().iter().filter(|f| matches!(f.call, eventfull_core::CallOwned::Closed(_))).count();
     assert_eq!(closes, 1 + IDLE, "a close per session");
 
     let mut w = RunWriter::reopen(root.path(), done.id, RunOptions::deterministic()).expect("reopen");
@@ -373,9 +373,10 @@ fn a_reopened_run_ends_at_its_last_close() {
             "{walls:?}"
         );
         assert!(!r.last_close().recovered, "no recovery closed it");
-        let kinds: Vec<_> = r.facts().into_iter().map(|f| f.what).collect();
-        let abort = |why: &str| eventfull_core::FactKindOwned::Abort { reason: why.to_owned() };
-        let closed = eventfull_core::FactKindOwned::Closed;
+        let kinds: Vec<_> = r.facts().into_iter().map(|f| f.call).collect();
+        let run = done.id;
+        let abort = |why: &str| eventfull_core::CallOwned::Abort(eventfull_core::AbortOwned { run, reason: why.to_owned() });
+        let closed = eventfull_core::CallOwned::Closed(eventfull_core::RunOnly { run });
         assert_eq!(
             kinds,
             [abort("first"), closed.clone(), closed.clone(), abort("third"), closed],

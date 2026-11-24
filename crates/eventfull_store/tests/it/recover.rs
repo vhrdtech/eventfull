@@ -373,7 +373,7 @@ fn a_recovered_run_keeps_a_track_that_holds_no_data() {
     RunWriter::recover(root.path(), dir.id(), &o).expect("recover");
     let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
     let id = eventfull_store::describe::track_def_id(&empty);
-    assert!(r.manifest[&eventfull_core::ChainRef::Events].contains(&id), "{:?}", r.manifest);
+    assert!(r.manifest[&eventfull_core::ChainRef::Shared].contains(&id), "{:?}", r.manifest);
     assert_eq!(r.events.items(id, None).expect("present and empty").items, []);
 }
 

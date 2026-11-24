@@ -3,13 +3,15 @@
 //! - Identity: a [TrackIdentity] is a key plus declared [Dimension]s, its [TrackId] the same hash ww_tape uses.
 //! - Tracks: ww_tape's `TrackDef` defines a track (identity, clock, item type); its [TrackKind] says whether it is
 //!   [events](EventsDef) or a fixed-rate [series](GridDef).
-//! - Runs: a [RunRecord] says what a producer run was, its [RunId] is the record's hash plus a nonce (R4).
-//!   A [StoreNote] says what the store saw. ww_tape's close records end each write session of its pieces.
-//! - Facts: a [Fact] says something about a run after its record, by an actor at a wall time: a [Put] shows the run
-//!   over tracks above the puts it names by [FactRef], a [Withdraw] takes one back, and [FactKind] says when a writer
-//!   aborted, closed or a recovery ended the run. Facts are records of the store's fact track, read in chain order.
-//! - The user log: [Op]s of [Change]s with stored inverses, [UserItem]s placed by an [Anchor] on the clock of what
-//!   they point at, with an optional exact [ItemRef] (R3); [Marker] and [Label] payloads.
+//! - Runs: a [RunRecord] says what a producer run was, its [RunId] is the record's hash plus a nonce (R4). A
+//!   [RunDescribe] carries both, the [StoreNote]s and the run's chains. ww_tape's close records end each write
+//!   session of a file.
+//! - The project: the [Project] trait is every change to a project, one call each. A call made is an [Entry], by an
+//!   [Actor] at a wall time with its inverse, on the facts track of the run it is about or on the project track
+//!   ([Call::track]): a [Put] shows a run over tracks above the puts it names by [FactRef], a [Withdraw] takes one
+//!   back, a [Cut] removes stretches, [Call::Closed] ends a writer's session.
+//! - User items: [UserItem]s placed by an [Anchor] on the clock of what they point at, with an optional exact
+//!   [ItemRef] (R3); [Marker] and [Label] payloads.
 //! - Hints: [TrackHints] a producer gives one of its tracks (place, shown, size class), a [HintedTrack] in its run.
 //! - Time: `eventfull_time`'s own types, which carry their wire form (re-exported here).
 //! - Media: [MediaRef] and the [Frame] item of a frame index.
@@ -22,42 +24,56 @@
 //! at build time, and [API_HASH] its hash, which [type_ref]s to this crate's types name.
 #![cfg_attr(not(feature = "std"), no_std)]
 
-mod fact;
+mod entry;
 mod hints;
 mod ids;
 mod media;
+#[cfg(feature = "std")]
+mod model;
+mod project;
 mod run;
 mod user;
 
+pub use entry::{
+    Abort, Actor, Attach, Call, Combine, Compact, Create, Cut, DeleteItem, Detach, DropMapSegment, EndMirror, Entry, EntryRef, EntryTrack,
+    FactRef, FileId, Frontier, Keep, MirrorFailed, OpenId, Opened, Pin, ProjectId, ProjectRef, Prune, Put, PutMapSegment, Reach, Redo,
+    Relink, RestorePoint, Revert, RunOnly, SavedAs, SetMirror, StoreTransaction, Stretch, Tracks, Undo, Unpin, Withdraw,
+};
 /// The time model, with its wire forms (feature `shrink_wrap` of `eventfull_time`).
 pub use eventfull_time;
 pub use eventfull_time::{
     At, ClockDef, ClockKey, ClockMapDef, ClockOrigin, ClockSpan, MapSegment, Period, Rate, Resolution, Tick, TickSpan, Ticks,
 };
-pub use fact::{Fact, FactKind, FactRef, Put, Withdraw};
 pub use hints::{HintedTrack, PlaceHint, ShownHint, SizeClass, TrackHints};
 pub use ids::{BlobRef, ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
 pub use media::{Frame, MediaRef, MediaStream};
+pub use project::{Missing, Refusal};
 pub use run::{
     ChainEntry, ChainRef, ChunkVerdictKind, ChunkVerdictRecord, Declared, InputCheckpoint, InputRead, LineageOff, LiveLogMark, OpenRead,
-    OriginStretch, Producer, RangeHashed, RepeatedSequence, RunManifest, RunRecord, StoreNote, TrackRead, Unfolded,
+    OriginStretch, Producer, RangeHashed, RepeatedSequence, RunDescribe, RunRecord, StoreNote, TrackRead, Unfolded,
 };
-pub use user::{ActorDef, ActorId, ActorKind, Anchor, Change, Colour, Label, Marker, MarkerKind, Op, OpId, OpKind, Place, UserItem};
+pub use user::{ActorDef, ActorId, ActorKind, Anchor, Colour, Label, Marker, MarkerKind, Place, UserItem};
 
 #[cfg(feature = "std")]
-pub use eventfull_time::{ClockDefOwned, ClockMapDefOwned};
+pub use entry::{
+    AbortOwned, AttachOwned, CallOwned, CombineOwned, CompactOwned, CreateOwned, CutOwned, EndMirrorOwned, EntryOwned, KeepOwned,
+    MirrorFailedOwned, OpenedOwned, PruneOwned, PutOwned, RelinkOwned, RestorePointOwned, SetMirrorOwned, StoreTransactionOwned,
+    TracksOwned, WithdrawOwned,
+};
 #[cfg(feature = "std")]
-pub use fact::{FactKindOwned, FactOwned, PutOwned, WithdrawOwned};
+pub use eventfull_time::{ClockDefOwned, ClockMapDefOwned};
 #[cfg(feature = "std")]
 pub use ids::TrackIdentityOwned;
 #[cfg(feature = "std")]
 pub use media::{MediaRefOwned, MediaStreamOwned};
 #[cfg(feature = "std")]
+pub use model::{CutState, ProjectModel, ProjectState, PutState, RunState};
+#[cfg(feature = "std")]
 pub use run::{
-    ChainEntryOwned, DeclaredOwned, InputReadOwned, ProducerOwned, RepeatedSequenceOwned, RunManifestOwned, RunRecordOwned, TrackReadOwned,
+    ChainEntryOwned, DeclaredOwned, InputReadOwned, ProducerOwned, RepeatedSequenceOwned, RunDescribeOwned, RunRecordOwned, TrackReadOwned,
 };
 #[cfg(feature = "std")]
-pub use user::{ActorDefOwned, AnchorOwned, ChangeOwned, LabelOwned, MarkerOwned, OpKindOwned, OpOwned, UserItemOwned};
+pub use user::{ActorDefOwned, AnchorOwned, LabelOwned, MarkerOwned, UserItemOwned};
 
 /// Track kinds as ww_tape defines them: events with ends and flags, or a fixed-rate series.
 pub use ww_tape::summary::SeriesSummarySpec;
@@ -109,3 +125,83 @@ pub fn type_ref(path: &str) -> TypeRef<'_> {
 }
 
 use shrink_wrap::prelude::RefVec;
+use ww_api::ww_trait;
+
+/// Every change to a project: what is said about one of its runs, on that run's facts track, and about the project
+/// itself, on the project track.
+///
+/// The trait is both the API and the record: each method takes the payload of the [Call] of its name, a call made is
+/// written as that [Call] in an [Entry] on the track [Call::track] names, and it returns the entry it wrote.
+#[ww_trait]
+#[effect(edit)]
+pub trait Project {
+    /// A writer begins run `run` with its first tracks.
+    fn began(tracks: Tracks<'i>) -> Result<EntryRef, Refusal>;
+    /// Tracks added to a run after it began.
+    fn tracks_added(tracks: Tracks<'i>) -> Result<EntryRef, Refusal>;
+    /// The run shown over tracks, above the puts it names. Refused for a run that is hidden, aborted or missing a
+    /// track, or a range on another clock than a track's.
+    fn put(put: Put<'i>) -> Result<EntryRef, Refusal>;
+    /// A put taken back for some of its tracks.
+    fn withdraw(withdraw: Withdraw<'i>) -> Result<EntryRef, Refusal>;
+    /// Stretches of a run's tracks removed.
+    fn cut(cut: Cut<'i>) -> Result<EntryRef, Refusal>;
+    /// Stretches of a cut kept.
+    fn keep(keep: Keep<'i>) -> Result<EntryRef, Refusal>;
+    /// The producer stops a run early.
+    fn abort(abort: Abort<'i>) -> Result<EntryRef, Refusal>;
+    /// A writer ends its session on a run.
+    fn closed(run: RunOnly) -> Result<EntryRef, Refusal>;
+    /// A recovery ends a run whose writer stopped without closing it.
+    fn recovered(run: RunOnly) -> Result<EntryRef, Refusal>;
+    /// A run hidden. Refused while a put of it is shown or another process writes it.
+    fn delete_run(run: RunOnly) -> Result<EntryRef, Refusal>;
+    /// A hidden run shown again. Refused once a compact or a prune removed its bytes.
+    fn restore_run(run: RunOnly) -> Result<EntryRef, Refusal>;
+    /// A project made.
+    fn create(create: Create<'i>) -> Result<EntryRef, Refusal>;
+    /// An open's first action.
+    fn opened(opened: Opened<'i>) -> Result<EntryRef, Refusal>;
+    /// The project a copy came from.
+    fn saved_as(saved_as: SavedAs) -> Result<EntryRef, Refusal>;
+    /// A file of another writer attached.
+    fn attach(attach: Attach<'i>) -> Result<EntryRef, Refusal>;
+    /// An attached file found at another path.
+    fn relink(relink: Relink<'i>) -> Result<EntryRef, Refusal>;
+    /// An attached file dropped.
+    fn detach(detach: Detach) -> Result<EntryRef, Refusal>;
+    /// A user item put.
+    fn put_item(item: UserItem<'i>) -> Result<EntryRef, Refusal>;
+    /// A user item deleted.
+    fn delete_item(delete: DeleteItem) -> Result<EntryRef, Refusal>;
+    /// A manual map segment put.
+    fn put_map_segment(segment: PutMapSegment) -> Result<EntryRef, Refusal>;
+    /// A manual map segment dropped.
+    fn drop_map_segment(segment: DropMapSegment) -> Result<EntryRef, Refusal>;
+    /// A run pinned for a track.
+    fn pin(pin: Pin) -> Result<EntryRef, Refusal>;
+    /// A pin dropped.
+    fn unpin(unpin: Unpin) -> Result<EntryRef, Refusal>;
+    /// A store transaction named.
+    fn store_transaction(transaction: StoreTransaction<'i>) -> Result<EntryRef, Refusal>;
+    /// A restore point made.
+    fn restore_point(point: RestorePoint<'i>) -> Result<EntryRef, Refusal>;
+    /// Pieces pruned.
+    fn prune(prune: Prune<'i>) -> Result<EntryRef, Refusal>;
+    /// The file compacted.
+    fn compact(compact: Compact<'i>) -> Result<EntryRef, Refusal>;
+    /// A mirror set.
+    fn set_mirror(mirror: SetMirror<'i>) -> Result<EntryRef, Refusal>;
+    /// A mirror ended.
+    fn mirror_failed(failed: MirrorFailed<'i>) -> Result<EntryRef, Refusal>;
+    /// A mirror turned off.
+    fn end_mirror(end: EndMirror<'i>) -> Result<EntryRef, Refusal>;
+    /// Files combined.
+    fn combine(combine: Combine<'i>) -> Result<EntryRef, Refusal>;
+    /// An entry undone. Refused for an entry with no inverse or undone already.
+    fn undo(undo: Undo) -> Result<EntryRef, Refusal>;
+    /// An undo undone.
+    fn redo(redo: Redo) -> Result<EntryRef, Refusal>;
+    /// Another actor's entry undone.
+    fn revert(revert: Revert) -> Result<EntryRef, Refusal>;
+}

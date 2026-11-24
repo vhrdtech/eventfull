@@ -14,6 +14,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Project` trait: one call per change to a project; an `Entry` holds a `Call` on its track (CORE-117).
+- `Refusal`, `Missing`, `EntryRef`, `ProjectRef`, `ProjectId`, `OpenId`, `Actor`, `FileId`: who calls, where entries go, why refused (CORE-117).
+- `ProjectModel`, `ProjectState`: what each call does and the calls that undo it, held in memory (CORE-117).
+- `RunDescribe`: a run's id, record, store notes and manifest in one typed item (CORE-117).
 - `TimelineTrack::series_merge`, `SeriesMerge`, `LayerStretch`: a series track's layers merged, seams and holes marked (CORE-116).
 - `TimelineTrack::series` (`TimelineSeries`): samples, summaries and columns read over a series track's layers (CORE-116).
 - `Missing::OtherShape`: a series layer of another element or channel count than the newest gives nothing (CORE-116).
@@ -89,6 +93,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** run facts are `Entry` records of `Call`s; `ChainReader::facts` gives `EntryOwned` (CORE-117).
+- **Breaking:** user items change by `Call`s: `UserItem::id` is an `EntryRef`; `EditIntent::call`, `into_entry`, `EntryStamp` (CORE-117).
+- **Breaking:** `RunOptions::actor` is an `Actor`; `RunOptions::open` names the open (CORE-117).
+- **Breaking:** `ChainRef::Events` and `Series` are `Shared` and `Stream`; `Described::id` holds the run's whole id (CORE-117).
+- Run pieces carry one `RunDescribe` item where they had a run record, store notes and a manifest (CORE-117).
 - **Breaking:** `series::layout`, `layout_into` and `overlay::series` take `SeriesChains`; one `ChainReader` still is one (CORE-116).
 - **Breaking:** `SeriesTrack::timeline` is `stretches` (`LayerStretch`); `tick_of` takes a source, `samples_in` gives one (CORE-116).
 - **Breaking:** `Widening` names the `source` of its sample (CORE-116).
@@ -133,6 +142,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Removed
 
+- **Breaking:** `Fact`, `FactKind`, `Op`, `OpKind`, `OpId`, `Change`, `RunManifest`, `StoreNote::Began`: folded into `Call` and `RunDescribe` (CORE-117).
+- **Breaking:** `describe::RUN_RECORD_PATH`, `MANIFEST_PATH`, `NOTE_PATH`; `JOURNAL_ENTRY_PATH` moved to `journal` (CORE-117).
 - **Breaking:** `events::paint` and `series::paint`, the egui-shape lane body painters with TL-71's mesh band (TL-95).
 - `Rescanned::moved` and `Rescanned::gone`: no piece is renamed any more.
 - **Breaking:** `EventReads::with_budget` and `PARSED_BYTES_DEFAULT`: the reader's `ChunkCache` budget bounds parsed chunks (TL-87).

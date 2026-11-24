@@ -55,7 +55,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use eventfull_core::{ActorId, FactKindOwned, FactOwned, InputReadOwned, RunId, RunRecordOwned, StoreNote, TrackHints, TrackId};
+use eventfull_core::{
+    Actor, ActorId, CallOwned, EntryOwned, InputReadOwned, OpenId, RunId, RunOnly, RunRecordOwned, StoreNote, TrackHints, TrackId,
+};
 use eventfull_time::{Clock, ClockMap, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::{CloseReason, Codec, CutPolicy, IndexPolicy, SyncPolicy, TrackDefOwned};
@@ -129,8 +131,10 @@ pub struct RunOptions {
     /// [LINEAGE_TRACK], see [input](crate::input). None writes no lineage track: what the
     /// run read is then not known.
     pub lineage: Option<LineageOptions>,
-    /// Who writes the run's facts ([Fact](eventfull_core::Fact)): the producer's actor.
-    pub actor: ActorId,
+    /// Who writes the run's facts ([Entry](eventfull_core::Entry) records): the producer's actor and its session.
+    pub actor: Actor,
+    /// The open of the project the run is written in, which its facts name.
+    pub open: OpenId,
     /// Where the wall time of the run's facts comes from.
     pub wall: WallClock,
 }
@@ -175,7 +179,8 @@ impl RunOptions {
             own_chain_bytes_per_s: OWN_CHAIN_BYTES_PER_S_DEFAULT,
             own_chains_max: OWN_CHAINS_MAX_DEFAULT,
             lineage: Some(LineageOptions::deterministic()),
-            actor: ActorId(0),
+            actor: Actor { id: ActorId(0), session: 0 },
+            open: OpenId(0),
             wall: WallClock::Fixed(0),
         }
     }
@@ -315,16 +320,29 @@ impl Ending<'_> {
         }
     }
 
-    /// The facts written before the close records, in order, by the writer `options` name, at its wall time now:
-    /// the last is always [FactKindOwned::Closed].
-    pub(crate) fn facts_of(self, options: &RunOptions) -> Vec<FactOwned> {
-        let kinds = match self {
-            Self::Closed => vec![FactKindOwned::Closed],
-            Self::Aborted(reason) => vec![FactKindOwned::Abort { reason: reason.to_owned() }, FactKindOwned::Closed],
-            Self::Recovered => vec![FactKindOwned::Recovered, FactKindOwned::Closed],
+    /// The facts of run `run` written before the close records, in order, by the writer `options` name, at its wall
+    /// time now: the last is always [CallOwned::Closed]. Nothing undoes them.
+    pub(crate) fn facts_of(self, run: RunId, options: &RunOptions) -> Vec<EntryOwned> {
+        let closed = CallOwned::Closed(RunOnly { run });
+        let calls = match self {
+            Self::Closed => vec![closed],
+            Self::Aborted(reason) => vec![
+                CallOwned::Abort(eventfull_core::AbortOwned { run, reason: reason.to_owned() }),
+                closed,
+            ],
+            Self::Recovered => vec![CallOwned::Recovered(RunOnly { run }), closed],
         };
         let wall = options.wall.now();
-        kinds.into_iter().map(|what| FactOwned { actor: options.actor, wall, what }).collect()
+        calls
+            .into_iter()
+            .map(|call| EntryOwned {
+                wall,
+                actor: options.actor,
+                open: options.open,
+                call,
+                inverse: Vec::new(),
+            })
+            .collect()
     }
 }
 
@@ -614,10 +632,10 @@ impl Shared {
     }
 
     /// The describe records added from `from` on, into `out`, and how many additions there are now.
-    pub(crate) fn describe_since(&self, from: usize, out: &mut Vec<Vec<u8>>) -> usize {
+    pub(crate) fn describe_since(&self, from: usize, out: &mut Vec<Vec<u8>>) -> Result<usize, StoreError> {
         let core = self.core();
-        core.describe.records_since(from, out);
-        core.describe.len()
+        core.describe.records_since(from, out)?;
+        Ok(core.describe.len())
     }
 
     /// `shared` behind its [Arc], its live run reading the definitions from it.
@@ -962,7 +980,7 @@ impl Shared {
             core.write_checkpoints(true)?;
         }
         core.end_summaries()?;
-        let facts = how.facts_of(&self.options);
+        let facts = how.facts_of(self.id, &self.options);
         let c = &mut *core;
         c.chain.sync(&c.describe)?;
         c.chain.declare()?;
@@ -1326,7 +1344,7 @@ impl RunWriter {
 
     /// Recover the run `id` under `root` whose writer stopped before the finish (a crash, a kill): each chain's
     /// unfinished piece reopened, the items the live log holds past each events track's last chunk sealed into chunks,
-    /// the run closed with a [Recovered](eventfull_core::FactKind::Recovered) fact. `options` are the ones the run
+    /// the run closed with a [Recovered](eventfull_core::Call::Recovered) fact. `options` are the ones the run
     /// was written with. A user's command: it appends to the run's files, see [recover](crate::recover).
     ///
     /// # Errors

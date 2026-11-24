@@ -428,7 +428,7 @@ fn series_chunks_stay_within_a_block() {
 #[test]
 fn a_reader_names_exactly_the_chain_that_is_missing() {
     use eventfull_core::ChainRef;
-    let chains = [ChainRef::Events, ChainRef::Series(id(&voltage())), ChainRef::Series(id(&iq()))];
+    let chains = [ChainRef::Shared, ChainRef::Stream(id(&voltage())), ChainRef::Stream(id(&iq()))];
     for gone in chains {
         let root = tempfile::tempdir().expect("scratch");
         let (done, written, volts, iq_values) = write_all(root.path(), small_chunks());
@@ -436,7 +436,7 @@ fn a_reader_names_exactly_the_chain_that_is_missing() {
         assert!(r.missing.is_empty() && r.failed.is_empty());
         assert_eq!(r.manifest.keys().copied().collect::<Vec<_>>(), chains);
         let dir = match gone {
-            ChainRef::Series(t) => done.dir.as_ref().expect("a folder").series(t),
+            ChainRef::Stream(t) => done.dir.as_ref().expect("a folder").series(t),
             _ => done.dir.as_ref().expect("a folder").events(),
         };
         std::fs::remove_dir_all(dir).expect("remove a chain");
@@ -444,7 +444,7 @@ fn a_reader_names_exactly_the_chain_that_is_missing() {
         assert_eq!(r.missing, [gone], "{gone:?} removed");
         assert!(r.failed.is_empty());
         // what is there still reads
-        if gone != ChainRef::Events {
+        if gone != ChainRef::Shared {
             common::assert_items(&r.events, &written);
         }
         if let Some(v) = r.series.get(&id(&voltage())) {
@@ -499,7 +499,7 @@ fn an_empty_events_chain_reads_as_missing_beside_the_series() {
     let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("an empty events chain is no error");
     assert!(r.events.pieces().is_empty());
     assert_eq!(r.events.end(), ww_tape::piece::ChainEnd::Unclosed);
-    assert_eq!(r.missing, [eventfull_core::ChainRef::Events]);
+    assert_eq!(r.missing, [eventfull_core::ChainRef::Shared]);
     assert_eq!(r.series[&id(&iq())].samples::<i16>(id(&iq()), None).expect("samples").runs[0].values, iq_values);
 }
 
@@ -535,7 +535,7 @@ fn a_series_started_late_is_in_the_manifests_written_after_it() {
     let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     assert_eq!(r.missing, [] as [eventfull_core::ChainRef; 0]);
     // the manifest is ordered by chain, series chains by track id
-    let mut chains = vec![ChainRef::Events, ChainRef::Series(id(&v)), ChainRef::Series(id(&late))];
+    let mut chains = vec![ChainRef::Shared, ChainRef::Stream(id(&v)), ChainRef::Stream(id(&late))];
     chains.sort();
     assert_eq!(r.manifest.keys().copied().collect::<Vec<_>>(), chains);
     common::assert_items(&r.events, &written);
@@ -547,7 +547,7 @@ fn a_series_started_late_is_in_the_manifests_written_after_it() {
 
     let lists_late = |path: &Path| {
         let r = ChainReader::from_bytes(vec![std::fs::read(path).expect("read")], ReadMode::Prefix).expect("a piece");
-        r.described().manifest.contains_key(&ChainRef::Series(id(&late)))
+        r.described().manifest.contains_key(&ChainRef::Stream(id(&late)))
     };
     let pieces = &done.series[&id(&v)];
     assert!(pieces.len() > 2, "{} pieces", pieces.len());
@@ -649,7 +649,7 @@ fn series_in_the_shared_chain_round_trip_across_cuts() {
         r.chain_of(id(&iq())).samples::<i16>(id(&iq()), None).expect("samples").runs,
         vec![SampleRun { first_index: 0, values: iq_values, suspect: false }]
     );
-    let shared = &r.manifest[&eventfull_core::ChainRef::Events];
+    let shared = &r.manifest[&eventfull_core::ChainRef::Shared];
     assert!(
         shared.contains(&id(&voltage())) && shared.contains(&id(&iq())),
         "the manifest names them in the shared chain"

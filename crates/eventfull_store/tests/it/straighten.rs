@@ -549,7 +549,7 @@ fn a_straighten_stopped_mid_copy_is_written_again_and_gc_removes_stale_scratch()
     let whole = files_of(root.path(), s.run);
     store.close().expect("close");
 
-    // a kill mid copy: the run's last piece cut, its sort's spill files left
+    // a kill mid copy: the run's last piece cut past its first readable state, its sort's spill files left
     let dir = RunDir::new(root.path(), s.run);
     let piece = std::fs::read_dir(dir.events())
         .expect("list")
@@ -557,7 +557,12 @@ fn a_straighten_stopped_mid_copy_is_written_again_and_gc_removes_stale_scratch()
         .max()
         .expect("a piece");
     let len = std::fs::metadata(&piece).expect("piece").len();
-    std::fs::OpenOptions::new().write(true).open(&piece).expect("open").set_len(len / 2).expect("cut");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&piece)
+        .expect("open")
+        .set_len(len * 3 / 4)
+        .expect("cut");
     let scratch = root.path().join("scratch");
     let left = scratch.join(dir.path().file_name().expect("a name"));
     std::fs::create_dir_all(left.join("1")).expect("scratch");

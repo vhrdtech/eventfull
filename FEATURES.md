@@ -79,20 +79,27 @@ by IOWeaver" rather than "verified here".
 - ✅ **CORE-63 core-contract**: `eventfull_core` as wire_weaver types only. Track identity (key plus dimensions, the
   same `TrackId` as ww_tape, `ids.rs`); track kinds are ww_tape's `TrackKind`, `EventsDef`, `Ends`, `GridDef`,
   `SeriesGrid`, `Items`, `Element`, `ElementDesc`, `SampleShape` and `SeriesSummarySpec`, re-exported; `RunRecord` with settings, inputs and an application value, `RunId` as SHA-256 of the record plus a
-  nonce and its place in ww_tape's result id; facts about a run (CORE-104, `fact.rs`); the user log of `Op`s
-  with stored inverses, `UserItem`s with `Anchor`s on the pointed-at clock and an optional exact item, `Marker`,
-  `Label` (`user.rs`); `MediaRef` and `Frame` (`media.rs`); the time types are `eventfull_time`'s, and `TypeRef`,
+  nonce and its place in ww_tape's result id; the `Project` trait and its entries (CORE-117, `entry.rs`);
+  `UserItem`s with `Anchor`s on the pointed-at clock and an optional exact item, `Marker`, `Label` (`user.rs`); `MediaRef` and `Frame` (`media.rs`); the time types are `eventfull_time`'s, and `TypeRef`,
   `TypedItem`, `Dimension`, `track_id` and `track_key` are ww_tape's, all re-exported. Wire
   version `w0.0`, the design line, checked by the wire_weaver evolution test (`tests/it/evolution.rs`, `just
   api-check`); `build.rs` embeds the crate's bundle, every definition in-line, and its ApiHash, which `type_ref` names.
-- 🚧 **CORE-104 run-facts**: what is said about a run after its record lives in the run's own chain, as `Fact` records
-  on the store's facts track (`u32::MAX - 2`, `facts.rs`) with an actor and a wall time (`eventfull_core` `fact.rs`).
-  Kinds: `Put` (the run shown over tracks, over a range or whole, above the puts it names by `FactRef`), `Withdraw`,
-  `Abort` with its reason, `Closed`, `Recovered`. `StoreNote::Began` holds a run's start time outside its record;
-  `InputRead::last_close` names the close record an input was read up to. Every close writes `Abort` or `Recovered`
-  where they apply, then `Closed` (`write.rs` `Ending::facts_of`). The store journal's entry types left the contract
-  for `eventfull_store::journal`. Open: puts, withdrawals, `Began` and `last_close` are not written yet; the journal
-  goes with the project file (tpm P2555 `project-file.md`, pieces B and C).
+- 🚧 **CORE-104 run-facts**: what is said about a run after its record lives in the run's own chain, as `Entry`
+  records (CORE-117) on the store's facts track (`u32::MAX - 2`, `facts.rs`). Every close writes `Abort` or
+  `Recovered` where they apply, then `Closed` (`write.rs` `Ending::facts_of`); `InputRead::last_close` names the close
+  record an input was read up to. The store journal's entry types left the contract for `eventfull_store::journal`.
+  Open: puts, withdrawals, `began` and `last_close` are not written yet; the journal goes with the project file (tpm
+  P2555 `project-file.md`, piece C).
+- ✅ **CORE-117 core-project**: the `Project` trait (`lib.rs`), a `#[ww_trait]` with one method per change to a
+  project, each taking the payload of the `Call` of its name. An `Entry { wall, actor, open, call, inverse }` holds a
+  call; `Call::track` puts a call about one run on its facts track, an undo on the track of what it names, the rest on
+  the project track (`entry.rs`). Run calls: began, tracks added, put, withdraw, cut, keep, abort, closed, recovered,
+  delete and restore. Project calls: create, opened, saved as, attach, relink, detach, user items, map segments, pins,
+  store transactions, restore points, prune, compact, mirrors, combine, undo, redo, revert. `Refusal` says why a call
+  is refused (`project.rs`). `ProjectModel` applies calls in memory and gives each its inverse (`model.rs`).
+  `RunDescribe` holds a run's whole id, record, store notes and manifest; the store writes it in every piece
+  (`describe.rs`). Tested: every call round-trips in an entry and matches a trait method by name; any calls in any
+  order, then one and its inverse or its undo, give the state before (`tests/it/entries.rs`, `model.rs`).
 - ✅ **CORE-11 Pre-existing clippy warnings** (`cargo clippy --workspace --all-targets -- -D warnings`, carried
   over from IOWeaver): fixed while bumping `egui` for TL-10, since clippy now gates that port too. Included a
   real bug, not just style: `Track::sink_blocking()`'s dispatcher future was constructed but never `.await`ed
@@ -120,7 +127,7 @@ the note says so.
   grids up to the first damage and says where it stopped, opens piece files only while it reads them, at most
   `OPEN_FILES_MAX` per run (`sources.rs`), with a salvaging mode that reads on after damage and marks suspect
   items; `RunReader` opens every chain of a run and names a chain the run's manifest lists but the folder
-  lacks; every chain's describe set carries that `RunManifest` (`read/mod.rs`). Tested: a piece cut at every byte
+  lacks; every chain's describe set carries that manifest in its `RunDescribe` (`read/mod.rs`). Tested: a piece cut at every byte
   reads its longest good prefix, for events and series; deterministic mode writes the same bytes twice; a run of
   events and two series round-trips (`tests/it/`). A sealed events chunk's `ChunkLoc::unit` is its unit hash as
   the writer stated it in the index, also for a followed run (`live.rs`, `events.rs`, `follow.rs`).

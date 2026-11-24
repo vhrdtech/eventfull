@@ -18,6 +18,9 @@ pub struct JournalEntry<'i> {
     pub kind: JournalKind<'i>,
 }
 
+/// The item path the journal's track names: [JournalEntry], this module's type.
+pub const JOURNAL_ENTRY_PATH: &str = "JournalEntry";
+
 /// The version of the journal's format a writer names in [JournalKind::Format].
 pub const JOURNAL_FORMAT: u32 = 1;
 

@@ -12,14 +12,14 @@ use ww_tape::TypedItemOwned;
 use crate::ids::TrackIdentityOwned;
 
 use crate::ids::{ContentHash, RunId, TrackId, TrackIdentity};
-use eventfull_time::{ClockSpan, Tick};
+use eventfull_time::ClockSpan;
 use ww_tape::TypedItem;
 
 /// What a producer run was: who ran, with what settings, on which inputs, over which range.
 ///
 /// Part of the run, written in its describe. Its shrink_wrap bytes, hashed, give the [RunId] (with a nonce), so
-/// it holds nothing that differs between two runs of the same inputs: no wall time (that is [StoreNote::Began]),
-/// no machine name.
+/// it holds nothing that differs between two runs of the same inputs: no wall time (that is the
+/// [began](crate::Call::Began) entry's), no machine name.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
 pub struct RunRecord<'i> {
     pub producer: Producer<'i>,
@@ -154,23 +154,29 @@ pub struct LineageOff {
     pub track: TrackId,
 }
 
-/// The chains of a run as of the describe set holding it: a typed describe item every chain carries, so any one
-/// file names its siblings and a reader finds a chain that is missing. It names chains and tracks by id only; each
-/// track's definition is in the chain that holds it. It only grows: a chain started later is in every manifest
-/// written after it, and a reader takes the union. It is not part of the [RunRecord], so the [RunId] doesn't
-/// depend on it.
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
-pub struct RunManifest<'i> {
-    pub run: RunId,
-    pub chains: RefVec<'i, ChainEntry<'i>>,
+/// A run as its files describe it: its whole id, its record, what the store noted about it and its chains. A typed
+/// item of track 0 of every file holding the run's tracks, whose [TrackDef](ww_tape::TrackDefOwned)s name the run as
+/// their owner ([RunId::to_tape]).
+///
+/// A run may have several: one written when it begins, then one for each thing added later (a note, a stream chain,
+/// shared tracks). All hold the same id and record; a reader takes the union of their notes and manifests, and a
+/// writer writes only what is new. Only the record is part of the [RunId].
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+pub struct RunDescribe<'i> {
+    pub id: RunId,
+    pub record: RunRecord<'i>,
+    /// Each once.
+    pub notes: RefVec<'i, StoreNote>,
+    /// The run's chains and their tracks, by id only: each track's definition is in the chain that holds it.
+    pub manifest: RefVec<'i, ChainEntry<'i>>,
 }
 
 /// One chain of a run and the tracks it holds.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct ChainEntry<'i> {
     pub chain: ChainRef,
-    /// The shared chain's tracks: events, spans and the series slow enough to share it; empty for a series track's
-    /// own chain, whose one track the chain names.
+    /// The shared chain's tracks: events, spans and the series slow enough to share it; empty for a stream chain,
+    /// whose one track the chain names.
     pub tracks: RefVec<'i, TrackId>,
 }
 
@@ -185,15 +191,16 @@ pub struct Declared<'i> {
     pub definitions: RefVec<'i, RefVec<'i, u8>>,
 }
 
-/// Which chain of a run: the shared one (event and span tracks, slow series), or a high-rate series track's own.
+/// Which chain of a run: the shared one, in the project file or the run's own file (event and span tracks, slow
+/// series), or the stream chain of a high-rate series track, in a stream file of its own.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash), ww_repr = u4)]
 pub enum ChainRef {
-    Events,
-    Series(TrackId),
+    Shared,
+    Stream(TrackId),
 }
 
-/// What the store says about a run that its run record doesn't: a typed describe item every chain carries, written
-/// by the store, never by a producer. Not part of the [RunRecord], so the [RunId] doesn't depend on it.
+/// What the store says about a run that its run record doesn't, in its [RunDescribe]: written by the store, never by
+/// a producer. Not part of the [RunRecord], so the [RunId] doesn't depend on it.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
 pub enum StoreNote {
     /// A series track holds floats. Fixed point is the default for data a producer controls, so float use stays a
@@ -211,8 +218,6 @@ pub enum StoreNote {
     /// Events track `map` of a straightened run holds the [OriginStretch]es of its events track `of` in order of
     /// source run, then [OriginStretch::source_first]: what an item of a source became.
     OriginBySource { map: TrackId, of: TrackId },
-    /// A writer began the run at `wall`: nanoseconds since the Unix epoch on its machine, 0 in deterministic mode.
-    Began { wall: Tick },
 }
 
 /// What a read found of one chunk's stored bytes: a store keeps verdicts in memory only and never writes them, and an

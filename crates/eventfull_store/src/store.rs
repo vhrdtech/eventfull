@@ -198,7 +198,7 @@ impl JournalWriter {
             "wall".to_owned(),
         )
         .map_err(StoreError::Clock)?;
-        let track = crate::describe::store_track(JOURNAL_TRACK, JOURNAL_CLOCK, "journal", crate::describe::JOURNAL_ENTRY_PATH);
+        let track = crate::describe::store_track(JOURNAL_TRACK, JOURNAL_CLOCK, "journal", crate::journal::JOURNAL_ENTRY_PATH);
         let defs = crate::describe::definitions_of(&[
             DescribeOwned::Clock(crate::describe::clock_to_tape(JOURNAL_CLOCK, &clock)),
             DescribeOwned::Track(track),

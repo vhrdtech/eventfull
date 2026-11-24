@@ -1126,7 +1126,7 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// The chain's facts about the run, in the order written ([facts](crate::facts)).
-    pub fn facts(&self) -> Vec<eventfull_core::FactOwned> {
+    pub fn facts(&self) -> Vec<eventfull_core::EntryOwned> {
         crate::facts::decode(self.records(crate::facts::FACT_TRACK))
     }
 
@@ -1980,7 +1980,7 @@ impl RunReader {
             Ok(r) => r,
             Err(StoreError::Refused(refused)) if let Some(e) = other(refused) => return Err(e),
             Err(e) => {
-                failed.push((ChainRef::Events, e));
+                failed.push((ChainRef::Shared, e));
                 empty()?
             }
         };
@@ -1991,7 +1991,7 @@ impl RunReader {
                     series.insert(id, r);
                 }
                 Err(StoreError::Refused(refused)) if let Some(e) = other(refused) => return Err(e),
-                Err(e) => failed.push((ChainRef::Series(id), e)),
+                Err(e) => failed.push((ChainRef::Stream(id), e)),
             }
         }
         let mut manifest: BTreeMap<ChainRef, BTreeSet<TrackId>> = BTreeMap::new();
@@ -2001,8 +2001,8 @@ impl RunReader {
             }
         }
         let present = |c: &ChainRef| match c {
-            ChainRef::Events => !events.pieces().is_empty(),
-            ChainRef::Series(id) => series.contains_key(id),
+            ChainRef::Shared => !events.pieces().is_empty(),
+            ChainRef::Stream(id) => series.contains_key(id),
             ChainRef::Unknown(_) => true,
         };
         let missing = manifest.keys().filter(|c| !present(c) && !failed.iter().any(|(f, _)| f == *c)).copied().collect();

@@ -1,12 +1,14 @@
-//! The user log (R2): user items, manual clock map segments and pins, as operations with their inverses.
+//! User items and actors (R2): what a person or an agent puts on the timeline, placed so it resolves without the runs
+//! it points at (R3).
 //!
-//! One writer per project file applies ops in log order; the log is portable: it names runs only through anchors,
-//! which resolve without them (R3), and pins.
+//! User items, manual clock map segments and pins change by [Call](crate::Call)s on the project track, each entry
+//! with its inverse.
 
 use shrink_wrap::prelude::*;
 
-use crate::ids::{ItemRef, RunId, TrackId};
-use eventfull_time::{ClockKey, MapSegment, Tick, TickSpan};
+use crate::entry::EntryRef;
+use crate::ids::{ItemRef, TrackId};
+use eventfull_time::{ClockKey, Tick, TickSpan};
 use ww_tape::TypedItem;
 #[cfg(feature = "std")]
 use ww_tape::TypedItemOwned;
@@ -15,7 +17,7 @@ use ww_tape::TypedItemOwned;
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
 pub struct ActorId(pub u64);
 
-/// An actor's name, written once at the head of each of its session logs.
+/// An actor's name and kind.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct ActorDef<'i> {
     pub id: ActorId,
@@ -31,77 +33,11 @@ pub enum ActorKind {
     Tool,
 }
 
-/// One op of one actor session, also the id of the user item it creates.
-#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
-pub struct OpId {
-    pub actor: ActorId,
-    /// The actor's session, unique per actor (random 64 bits).
-    pub session: u64,
-    /// 0 and up within the session.
-    pub seq: u64,
-}
-
-/// One change to the user state.
-///
-/// `inverse` is computed when the op is applied and stored with it, so undo works after a reload: applying it in
-/// order undoes the op. Undo appends an op; nothing is erased.
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
-pub struct Op<'i> {
-    pub id: OpId,
-    /// Nanoseconds since the Unix epoch on the writing machine, for people; order is log order.
-    pub wall: Tick,
-    pub kind: OpKind<'i>,
-    pub inverse: RefVec<'i, Change<'i>>,
-}
-
-/// What an op does.
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq), ww_repr = u4)]
-pub enum OpKind<'i> {
-    /// Changes applied together.
-    Apply { changes: RefVec<'i, Change<'i>> },
-    /// Undo an op of the same session: applies that op's inverse.
-    Undo { op: OpId },
-    /// Revert another actor's op (Q19): applies that op's inverse, as an edit of this actor.
-    Revert { op: OpId },
-}
-
-/// One change to the user state, the unit an op and its inverse are made of.
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq), ww_repr = u4)]
-pub enum Change<'i> {
-    /// A user item, new or replacing the one with its id.
-    PutItem(UserItem<'i>),
-    DeleteItem {
-        id: OpId,
-    },
-    /// A manual map segment from `from` to `to` (TRK-15), overriding an estimated map over its range (R5).
-    PutMapSegment {
-        from: ClockKey,
-        to: ClockKey,
-        segment: MapSegment,
-    },
-    /// Drop the manual segment of `from` to `to` that starts at `a0`.
-    DropMapSegment {
-        from: ClockKey,
-        to: ClockKey,
-        a0: Tick,
-    },
-    /// A person pins a run as current for a track identity over a range, over the store's pointer.
-    Pin {
-        track: TrackId,
-        run: RunId,
-        span: Option<TickSpan>,
-    },
-    Unpin {
-        track: TrackId,
-        run: RunId,
-    },
-}
-
 /// A user item: authoritative, apart from derived tracks, surviving any rerun.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
 pub struct UserItem<'i> {
-    /// The op that created it.
-    pub id: OpId,
+    /// The entry that created it.
+    pub id: EntryRef,
     pub anchor: Anchor<'i>,
     /// A [Marker], a [Label] or an application's own type.
     pub payload: TypedItem<'i>,

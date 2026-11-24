@@ -1483,7 +1483,7 @@ impl LiveRun {
             return Ok(held);
         };
         let mut records = Vec::new();
-        let to = writer.describe_since(from, &mut records);
+        let to = writer.describe_since(from, &mut records)?;
         if to == from {
             return Ok(held);
         }

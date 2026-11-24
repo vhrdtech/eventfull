@@ -1,0 +1,197 @@
+//! Entries: every call of the `Project` trait round-trips in an entry, goes on the track its call names, and matches
+//! a method of the trait by name.
+
+use std::collections::BTreeSet;
+
+use eventfull_core::*;
+use shrink_wrap::prelude::*;
+
+use crate::round_trip::{item, rt, run, segment, span, version};
+
+pub(crate) const PROJECT: ProjectId = ProjectId([7; 16]);
+
+pub(crate) fn fact(run_n: u8, ordinal: u64) -> FactRef {
+    FactRef { run: run(run_n), ordinal }
+}
+
+fn file(n: u8) -> FileId {
+    FileId([n; 32])
+}
+
+fn stretch(track: u64, start: i64, end: Option<i64>, next: Option<u64>) -> Stretch {
+    Stretch {
+        track: TrackId(track),
+        reach: Reach { start: Tick(start), end: end.map(Tick) },
+        frontier: next.map(|next| Frontier { next, backfill: Some(next / 2) }),
+    }
+}
+
+/// One call of each kind, in the order of [CallOwned]'s variants.
+pub(crate) fn every_call() -> Vec<CallOwned> {
+    let project_entry = EntryRef::Project(ProjectRef { project: PROJECT, ordinal: 4 });
+    vec![
+        CallOwned::Began(TracksOwned { run: run(1), tracks: vec![TrackId(5), TrackId(6)] }),
+        CallOwned::TracksAdded(TracksOwned { run: run(1), tracks: vec![TrackId(7)] }),
+        CallOwned::Put(PutOwned {
+            run: run(1),
+            tracks: vec![TrackId(5)],
+            range: Some(ClockSpan { clock: ClockKey(1), span: span(5, 9) }),
+            over: vec![fact(2, 0)],
+        }),
+        CallOwned::Withdraw(WithdrawOwned { put: fact(1, 2), tracks: vec![TrackId(5)] }),
+        CallOwned::Cut(CutOwned {
+            run: run(1),
+            stretches: vec![stretch(5, 0, Some(10), Some(40)), stretch(6, 100, None, None)],
+            why: Some("noise".into()),
+        }),
+        CallOwned::Keep(KeepOwned { of: fact(1, 4), stretches: vec![stretch(6, 150, None, Some(77))] }),
+        CallOwned::Abort(AbortOwned { run: run(1), reason: "killed".into() }),
+        CallOwned::Closed(RunOnly { run: run(1) }),
+        CallOwned::Recovered(RunOnly { run: run(1) }),
+        CallOwned::DeleteRun(RunOnly { run: run(1) }),
+        CallOwned::RestoreRun(RunOnly { run: run(1) }),
+        CallOwned::Create(CreateOwned { project: PROJECT, version: version() }),
+        CallOwned::Opened(OpenedOwned { machine: "gpd".into(), version: version() }),
+        CallOwned::SavedAs(SavedAs { from: ProjectId([1; 16]) }),
+        CallOwned::Attach(AttachOwned {
+            path: "capture.files/run.wwt".into(),
+            file: file(3),
+            run: run(3),
+            tracks: vec![TrackId(8)],
+            extent: Some(ClockSpan { clock: ClockKey(2), span: span(0, 1000) }),
+        }),
+        CallOwned::Relink(RelinkOwned { file: file(3), path: "moved/run.wwt".into() }),
+        CallOwned::Detach(Detach { file: file(3) }),
+        CallOwned::PutItem(item()),
+        CallOwned::DeleteItem(DeleteItem { id: project_entry }),
+        CallOwned::PutMapSegment(PutMapSegment { from: ClockKey(2), to: ClockKey(1), segment: segment() }),
+        CallOwned::DropMapSegment(DropMapSegment { from: ClockKey(2), to: ClockKey(1), a0: Tick(-5) }),
+        CallOwned::Pin(Pin { track: TrackId(5), run: run(2), span: Some(span(0, 5)) }),
+        CallOwned::Unpin(Unpin { track: TrackId(5), run: run(2) }),
+        CallOwned::StoreTransaction(StoreTransactionOwned { transaction: 12, name: "layout".into() }),
+        CallOwned::RestorePoint(RestorePointOwned { name: "before rerun".into() }),
+        CallOwned::Prune(PruneOwned { pieces: vec![0, 1, 2] }),
+        CallOwned::Compact(CompactOwned { runs: vec![run(4)] }),
+        CallOwned::SetMirror(SetMirrorOwned {
+            path: "/mnt/backup/capture.wwt".into(),
+            tracks: Some(vec![TrackId(5)]),
+        }),
+        CallOwned::MirrorFailed(MirrorFailedOwned { path: "/mnt/backup/capture.wwt".into(), why: "disk full".into() }),
+        CallOwned::EndMirror(EndMirrorOwned { path: "/mnt/backup/capture.wwt".into() }),
+        CallOwned::Combine(CombineOwned { files: vec![file(3), file(4)] }),
+        CallOwned::Undo(Undo { of: EntryRef::Fact(fact(1, 2)) }),
+        CallOwned::Redo(Redo { of: project_entry }),
+        CallOwned::Revert(Revert { of: project_entry }),
+    ]
+}
+
+/// The variant's name, in snake case as the trait's methods are named; a variant missing here doesn't compile.
+fn method_of(call: &CallOwned) -> &'static str {
+    match call {
+        CallOwned::Began(_) => "began",
+        CallOwned::TracksAdded(_) => "tracks_added",
+        CallOwned::Put(_) => "put",
+        CallOwned::Withdraw(_) => "withdraw",
+        CallOwned::Cut(_) => "cut",
+        CallOwned::Keep(_) => "keep",
+        CallOwned::Abort(_) => "abort",
+        CallOwned::Closed(_) => "closed",
+        CallOwned::Recovered(_) => "recovered",
+        CallOwned::DeleteRun(_) => "delete_run",
+        CallOwned::RestoreRun(_) => "restore_run",
+        CallOwned::Create(_) => "create",
+        CallOwned::Opened(_) => "opened",
+        CallOwned::SavedAs(_) => "saved_as",
+        CallOwned::Attach(_) => "attach",
+        CallOwned::Relink(_) => "relink",
+        CallOwned::Detach(_) => "detach",
+        CallOwned::PutItem(_) => "put_item",
+        CallOwned::DeleteItem(_) => "delete_item",
+        CallOwned::PutMapSegment(_) => "put_map_segment",
+        CallOwned::DropMapSegment(_) => "drop_map_segment",
+        CallOwned::Pin(_) => "pin",
+        CallOwned::Unpin(_) => "unpin",
+        CallOwned::StoreTransaction(_) => "store_transaction",
+        CallOwned::RestorePoint(_) => "restore_point",
+        CallOwned::Prune(_) => "prune",
+        CallOwned::Compact(_) => "compact",
+        CallOwned::SetMirror(_) => "set_mirror",
+        CallOwned::MirrorFailed(_) => "mirror_failed",
+        CallOwned::EndMirror(_) => "end_mirror",
+        CallOwned::Combine(_) => "combine",
+        CallOwned::Undo(_) => "undo",
+        CallOwned::Redo(_) => "redo",
+        CallOwned::Revert(_) => "revert",
+        CallOwned::Unknown(_) => "",
+    }
+}
+
+fn entry(call: CallOwned, inverse: Vec<CallOwned>) -> EntryOwned {
+    EntryOwned {
+        wall: Tick(1_763_200_000_000_000_000),
+        actor: Actor { id: ActorId(9), session: 0x1234_5678 },
+        open: OpenId(42),
+        call,
+        inverse,
+    }
+}
+
+/// Every call round-trips in an entry, owned and borrowed, with an inverse of other calls.
+#[test]
+fn every_call_round_trips_in_an_entry() {
+    let calls = every_call();
+    for call in &calls {
+        rt(call);
+        let bytes = rt(&entry(call.clone(), vec![CallOwned::Closed(RunOnly { run: run(1) }), call.clone()]));
+        let read = Entry::from_ww_bytes(&bytes).expect("decodes borrowed");
+        assert_eq!(read.call.track(), call.track(), "{call:?}");
+        assert_eq!(read.call.run(), call.run());
+    }
+    rt(&EntryRef::Fact(fact(1, u64::MAX)));
+    rt(&Refusal::Missing(Missing::Track { run: run(1), track: TrackId(5) }));
+    rt(&Refusal::NotUndoable {
+        of: EntryRef::Project(ProjectRef { project: PROJECT, ordinal: 0 }),
+    });
+}
+
+/// A call about one run goes on its facts track, an undo on the track of what it undoes, the rest on the project
+/// track.
+#[test]
+fn each_call_takes_its_track() {
+    for call in every_call() {
+        let want = match method_of(&call) {
+            "began" | "tracks_added" | "put" | "withdraw" | "cut" | "keep" | "abort" | "closed" | "recovered" | "delete_run"
+            | "restore_run" | "undo" => EntryTrack::Facts(run(1)),
+            _ => EntryTrack::Project,
+        };
+        assert_eq!(call.track(), want, "{call:?}");
+    }
+}
+
+/// The trait walked into the crate's bundle has one method per call, of the call's name, each taking one argument
+/// and returning the entry or a refusal.
+#[test]
+fn the_trait_has_a_method_per_call() {
+    let bundle = ww_self::snapshot::decode(BUNDLE).expect("decodes");
+    let project = bundle
+        .traits
+        .iter()
+        .find_map(|t| match t {
+            ww_self::ApiLevelLocationOwned::InLine { level, .. } if level.trait_name == "Project" => Some(level),
+            _ => None,
+        })
+        .expect("the Project trait is in the bundle");
+    let mut methods = BTreeSet::new();
+    for item in &project.items {
+        let ww_self::ApiItemKindOwned::Method { args, return_ty, .. } = &item.kind else {
+            panic!("{} is not a method", item.ident);
+        };
+        assert_eq!(args.len(), 1, "{} takes the call's payload", item.ident);
+        assert!(return_ty.is_some(), "{} returns", item.ident);
+        methods.insert(item.ident.clone());
+    }
+    let calls = every_call();
+    let named: BTreeSet<String> = calls.iter().map(|c| method_of(c).to_owned()).collect();
+    assert_eq!(named.len(), calls.len(), "one sample of each call");
+    assert_eq!(methods, named);
+}

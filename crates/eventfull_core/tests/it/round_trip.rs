@@ -7,7 +7,7 @@ use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::*;
 use ww_version::{FullVersionOwned, VersionOwned};
 
-fn rt<T: SerializeShrinkWrapOwned + DeserializeShrinkWrapOwned + PartialEq + Debug>(value: &T) -> Vec<u8> {
+pub(crate) fn rt<T: SerializeShrinkWrapOwned + DeserializeShrinkWrapOwned + PartialEq + Debug>(value: &T) -> Vec<u8> {
     let bytes = value.to_ww_bytes_owned().expect("encodes");
     let back = T::from_ww_bytes_owned(&bytes).expect("decodes");
     assert_eq!(&back, value);
@@ -19,11 +19,11 @@ fn hash(n: u8) -> ContentHash {
     ContentHash([n; 32])
 }
 
-fn run(n: u8) -> RunId {
+pub(crate) fn run(n: u8) -> RunId {
     RunId { record: [n; 16], nonce: u64::from(n) << 40 }
 }
 
-fn version() -> FullVersionOwned {
+pub(crate) fn version() -> FullVersionOwned {
     FullVersionOwned::new("vad".into(), VersionOwned::new(0, 4, 1))
 }
 
@@ -35,11 +35,11 @@ fn type_ref(path: &str) -> TypeRefOwned {
     }
 }
 
-fn typed(path: &str, value: Vec<u8>) -> TypedItemOwned {
+pub(crate) fn typed(path: &str, value: Vec<u8>) -> TypedItemOwned {
     TypedItemOwned { ty: type_ref(path), value }
 }
 
-fn span(a: i64, b: i64) -> TickSpan {
+pub(crate) fn span(a: i64, b: i64) -> TickSpan {
     TickSpan::new(Tick(a), Tick(b)).expect("start <= end")
 }
 
@@ -58,11 +58,11 @@ fn clock(key: u64) -> ClockDefOwned {
     }
 }
 
-fn segment() -> MapSegment {
+pub(crate) fn segment() -> MapSegment {
     MapSegment::new(Tick(-5), Some(Tick(1_000_000)), Tick(7), Ratio64::new(50_000, 3).expect("positive"), 12).expect("not empty")
 }
 
-fn marker() -> MarkerOwned {
+pub(crate) fn marker() -> MarkerOwned {
     MarkerOwned {
         name: "clap".into(),
         colour: Some(Colour { r: 255, g: 64, b: 0, a: 255 }),
@@ -71,11 +71,11 @@ fn marker() -> MarkerOwned {
     }
 }
 
-fn item() -> UserItemOwned {
-    let op = OpId { actor: ActorId(9), session: 0x1234_5678_9abc, seq: 3 };
+pub(crate) fn item() -> UserItemOwned {
+    let id = EntryRef::Project(ProjectRef { project: ProjectId([3; 16]), ordinal: 3 });
     let marker = marker().to_ww_bytes_owned().expect("encodes");
     UserItemOwned {
-        id: op,
+        id,
         anchor: AnchorOwned {
             clock: ClockKey(2),
             place: Place::Span(span(100, 250)),
@@ -178,31 +178,8 @@ fn run_record() -> RunRecordOwned {
 fn runs() {
     let record = run_record();
     rt(&record);
-    rt(&StoreNote::Began { wall: Tick(1_763_200_000_000_000_000) });
-}
-
-#[test]
-fn facts() {
-    let fact = |what| FactOwned { actor: ActorId(9), wall: Tick(1_763_200_000_000_000_000), what };
-    let put = FactRef { run: run(1), ordinal: 3 };
-    let kinds = [
-        FactKindOwned::Put(PutOwned {
-            tracks: vec![TrackId(5), TrackId(6)],
-            range: None,
-            over: Vec::new(),
-        }),
-        FactKindOwned::Put(PutOwned {
-            tracks: vec![TrackId(5)],
-            range: Some(ClockSpan { clock: ClockKey(1), span: span(5, 9) }),
-            over: vec![put, FactRef { run: run(2), ordinal: 0 }],
-        }),
-        FactKindOwned::Withdraw(WithdrawOwned { put, tracks: vec![TrackId(6)] }),
-        FactKindOwned::Abort { reason: "killed".into() },
-        FactKindOwned::Closed,
-        FactKindOwned::Recovered,
-    ];
-    for what in kinds {
-        rt(&fact(what));
+    for note in [StoreNote::Backfill { of: run(2) }, StoreNote::FloatSeries { track: TrackId(4) }] {
+        rt(&note);
     }
 }
 
@@ -307,30 +284,6 @@ fn user_log() {
     rt(&marker());
     rt(&LabelOwned { text: "speech".into(), colour: None });
     rt(&item());
-    let op = OpId { actor: ActorId(9), session: 1, seq: 0 };
-    let ops = [
-        OpKindOwned::Apply {
-            changes: vec![
-                ChangeOwned::PutItem(item()),
-                ChangeOwned::PutMapSegment { from: ClockKey(2), to: ClockKey(1), segment: segment() },
-                ChangeOwned::Pin { track: TrackId(5), run: run(2), span: Some(span(0, 5)) },
-            ],
-        },
-        OpKindOwned::Undo { op },
-        OpKindOwned::Revert { op },
-    ];
-    for kind in ops {
-        rt(&OpOwned {
-            id: OpId { seq: 1, ..op },
-            wall: Tick(1),
-            kind,
-            inverse: vec![
-                ChangeOwned::DeleteItem { id: op },
-                ChangeOwned::DropMapSegment { from: ClockKey(2), to: ClockKey(1), a0: Tick(-5) },
-                ChangeOwned::Unpin { track: TrackId(5), run: run(2) },
-            ],
-        });
-    }
     rt(&Place::At(Tick(3)));
 }
 
@@ -418,33 +371,38 @@ fn records_ride_in_a_tape_describe() {
     assert_eq!(RunRecordOwned::from_ww_bytes_owned(read.value.as_slice()).expect("record decodes"), record);
 }
 
+fn describe(manifest: Vec<ChainEntryOwned>) -> RunDescribeOwned {
+    RunDescribeOwned {
+        id: run(1),
+        record: run_record(),
+        notes: vec![StoreNote::Backfill { of: run(2) }],
+        manifest,
+    }
+}
+
 #[test]
-fn run_manifest() {
-    rt(&RunManifestOwned {
-        run: run(3),
-        chains: vec![
-            ChainEntryOwned { chain: ChainRef::Events, tracks: vec![TrackId(1), TrackId(2)] },
-            ChainEntryOwned { chain: ChainRef::Series(TrackId(9)), tracks: vec![] },
-        ],
-    });
+fn run_describe() {
+    rt(&describe(vec![
+        ChainEntryOwned { chain: ChainRef::Shared, tracks: vec![TrackId(1), TrackId(2)] },
+        ChainEntryOwned { chain: ChainRef::Stream(TrackId(9)), tracks: vec![] },
+    ]));
 }
 
 #[test]
 fn a_manifest_costs_a_few_bytes_per_track() {
-    let events = |n: u64| RunManifestOwned {
-        run: run(1),
-        chains: vec![ChainEntryOwned { chain: ChainRef::Events, tracks: (0..n).map(TrackId).collect() }],
-    };
-    let series = |n: u64| RunManifestOwned {
-        run: run(1),
-        chains: std::iter::once(ChainEntryOwned { chain: ChainRef::Events, tracks: vec![] })
-            .chain((0..n).map(|i| ChainEntryOwned { chain: ChainRef::Series(TrackId(i)), tracks: vec![] }))
-            .collect(),
+    let base = rt(&describe(Vec::new())).len() as u64;
+    let shared = |n: u64| describe(vec![ChainEntryOwned { chain: ChainRef::Shared, tracks: (0..n).map(TrackId).collect() }]);
+    let streams = |n: u64| {
+        describe(
+            std::iter::once(ChainEntryOwned { chain: ChainRef::Shared, tracks: vec![] })
+                .chain((0..n).map(|i| ChainEntryOwned { chain: ChainRef::Stream(TrackId(i)), tracks: vec![] }))
+                .collect(),
+        )
     };
     for n in [10u64, 1_000, 10_000] {
-        let (e, s) = (rt(&events(n)).len(), rt(&series(n)).len());
-        println!("{n} tracks: {e} B as events, {s} B as series");
-        assert!(e as u64 <= 64 + 9 * n, "{n} events tracks: {e} B");
-        assert!(s as u64 <= 64 + 16 * n, "{n} series tracks: {s} B");
+        let (e, s) = (rt(&shared(n)).len() as u64, rt(&streams(n)).len() as u64);
+        println!("{n} tracks: {e} B shared, {s} B as streams");
+        assert!(e <= base + 64 + 9 * n, "{n} shared tracks: {e} B");
+        assert!(s <= base + 64 + 16 * n, "{n} stream tracks: {s} B");
     }
 }
