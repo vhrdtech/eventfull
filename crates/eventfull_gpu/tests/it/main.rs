@@ -10,6 +10,7 @@ mod allocs;
 mod dropped;
 mod events;
 mod overlay;
+mod packets;
 mod series;
 mod window;
 
@@ -108,12 +109,21 @@ fn paint(p: &Painter, theme: &Theme, (body, o): (Rect, Orientation), lane: Body<
             eventfull_timeline::series::paint_over(p, body, o, theme, lane);
             Vec::new()
         }
+        Body::Packets(lane) => {
+            eventfull_timeline::packets::paint_texts(p, (body, o), theme, lane);
+            Vec::new()
+        }
     }
 }
 
 /// Paints an event lane over `body`: its glyphs on the GPU, its texts with `p`.
 pub fn paint_events(p: &Painter, body: Rect, o: Orientation, theme: &Theme, lane: &EventLane) -> Vec<Cut> {
     paint(p, theme, (body, o), Body::Events(lane))
+}
+
+/// Paints a packet lane over `body`: its bands, bars and ticks on the GPU, its texts and card with `p`.
+pub fn paint_packets(p: &Painter, body: Rect, theme: &Theme, lane: &eventfull_view::packets::PacketLane) {
+    paint(p, theme, (body, Orientation::Vertical), Body::Packets(lane));
 }
 
 /// Paints a series lane over `body`: its envelopes and traces on the GPU, its texts with `p`.

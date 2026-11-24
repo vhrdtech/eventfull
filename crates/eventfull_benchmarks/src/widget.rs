@@ -191,6 +191,7 @@ fn lane_text(host: &Host, track: eventfull_core::TrackId) -> String {
     match (host.timeline.body(track), host.timeline.lane_error(track)) {
         (Some(Body::Events(l)), _) => format!("{} marks, {} labels", l.marks.len(), l.labels.len()),
         (Some(Body::Series(l)), _) => format!("{} columns, {} points", l.columns.len(), l.points.len()),
+        (Some(Body::Packets(l)), _) => format!("{} rows, {} groups", l.rows.len(), l.groups.len()),
         (None, Some(e)) => format!("not laid out: {e}"),
         (None, None) => "not on screen".to_owned(),
     }

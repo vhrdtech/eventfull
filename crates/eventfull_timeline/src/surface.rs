@@ -12,6 +12,7 @@ use egui::{Painter, Rect, Shape};
 use eventfull_core::TrackId;
 use eventfull_view::Orientation;
 use eventfull_view::events::EventLane;
+use eventfull_view::packets::PacketLane;
 use eventfull_view::series::SeriesLane;
 
 use crate::cut::Cut;
@@ -25,6 +26,8 @@ pub enum Body<'a> {
     Events(&'a EventLane),
     /// A series lane's envelopes and traces.
     Series(&'a SeriesLane),
+    /// A packet lane's rows and groups (E14).
+    Packets(&'a PacketLane),
 }
 
 /// How a lane body draws as one of an overlay lane's layers (TRK-18); the default is a lane alone.
@@ -102,6 +105,10 @@ pub fn paint_texts(painter: &Painter, theme: &Theme, surface: &Surface<'_>) -> V
         Body::Events(lane) => events::paint_texts(painter, (rect, o), theme, lane, surface.focus),
         Body::Series(lane) => {
             series::paint_layer_over(painter, (rect, o), theme, lane, surface.layer);
+            Vec::new()
+        }
+        Body::Packets(lane) => {
+            crate::packets::paint_texts(painter, (rect, o), theme, lane);
             Vec::new()
         }
     }

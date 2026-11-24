@@ -21,6 +21,7 @@ ve_gpu = { workspace = true }
 eventfull_core = { workspace = true }
 eventfull_datagen = { workspace = true }
 eventfull_headless = { workspace = true }
+eventfull_sample_decoders = { workspace = true }
 eventfull_samples = { workspace = true }
 eventfull_store = { workspace = true }
 eventfull_time = { workspace = true }
