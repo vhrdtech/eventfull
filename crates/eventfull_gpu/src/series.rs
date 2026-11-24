@@ -23,6 +23,8 @@ const BAND_SHARED_ALPHA: f32 = 0.35;
 const BAND_ALONE_ALPHA: f32 = 0.45;
 /// The mean line's width, in points.
 const MEAN_PX: f32 = 1.2;
+/// The width of the band's edges, in points.
+const EDGE_PX: f32 = 1.0;
 /// Opacity of the band's edges.
 const EDGE_ALPHA: f32 = 0.8;
 /// A trace's width, in points.
@@ -125,7 +127,7 @@ fn envelope(b: &mut Batch, (f, ppp): (&Frame, f32), colour: Color32, (e, columns
         across_lo: 0.0,
         across_hi: 1.0,
         band: colour.gamma_multiply(alpha),
-        edge: colour.gamma_multiply(EDGE_ALPHA),
+        edge: Stroke::new(EDGE_PX, colour.gamma_multiply(EDGE_ALPHA)),
         mean: Stroke::new(MEAN_PX, colour),
     };
     let across = |v: f64| across0 + e.map.across(v) as f32;
