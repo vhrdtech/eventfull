@@ -574,13 +574,15 @@ fn check_tail(run: RunId, dir: &Path) -> Result<(), StoreError> {
         return Ok(());
     }
     let files = piece_files(dir).map_err(io("listing a chain folder", dir))?;
-    let Some(path) = files.last().filter(|p| p.extension().is_some_and(|e| e == "partial")) else {
+    let Some(path) = files.last() else {
         return Ok(());
     };
     let file = FileSource::open(path).map_err(fs_err)?;
     let size = ByteSource::size(&file).map_err(fs_err)?;
     let t = TapeReader::open(&file).map_err(read_err)?;
     let (at, gaps) = match t.pieces().last() {
+        // finished: its close and tail read
+        Some(p) if p.close.is_some() => return Ok(()),
         Some(p) => (p.cut, !p.gaps.is_empty()),
         None => (Some(0), false),
     };

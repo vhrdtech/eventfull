@@ -314,16 +314,11 @@ pub fn reseal(block: &mut [u8]) {
     block[n - 4..].copy_from_slice(&crc.to_le_bytes());
 }
 
-/// The name a piece is written under until it is finished: `NAME.partial`.
-pub fn partial_name(path: &std::path::Path) -> std::path::PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(".partial");
-    std::path::PathBuf::from(name)
-}
-
-/// The name of the lock file a piece's writer holds beside it: `NAME.lock`.
-pub fn lock_name(path: &std::path::Path) -> std::path::PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(".lock");
-    std::path::PathBuf::from(name)
+/// The chain's piece in `files` still being written: the newest, when its bytes end in no close. ww_tape_fs writes a
+/// piece under its own name from the start, so only its bytes tell.
+pub fn unfinished(files: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
+    let newest = files.last()?;
+    let file = ww_tape_fs::FileSource::open(newest).ok()?;
+    let t = ww_tape::TapeReader::open(&file).ok()?;
+    t.pieces().last().is_none_or(|p| p.close.is_none()).then(|| newest.clone())
 }

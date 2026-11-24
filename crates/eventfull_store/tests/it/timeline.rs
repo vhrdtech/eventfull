@@ -516,7 +516,7 @@ fn a_run_whose_files_read_with_damage_at_its_finish_journals_no_extent() {
     let mut w = begin(&store, &record(2, None), options(4, 0), &(0..8).collect::<Vec<_>>());
     let run = w.id();
     // a byte of a block of puts flipped while the run is written: a prefix read passes over it as damage
-    let partial = w.dir().expect("a folder").events().join("00000000.wwt.partial");
+    let partial = w.dir().expect("a folder").events().join("00000000.wwt");
     let at = {
         let bytes = std::fs::read(&partial).expect("piece");
         let t = ww_tape::TapeReader::open(bytes.as_slice()).expect("a piece");
@@ -527,7 +527,7 @@ fn a_run_whose_files_read_with_damage_at_its_finish_journals_no_extent() {
     let piece = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open(w.dir().expect("a folder").events().join("00000000.wwt.partial"))
+        .open(w.dir().expect("a folder").events().join("00000000.wwt"))
         .expect("piece");
     let mut byte = [0u8];
     std::os::unix::fs::FileExt::read_exact_at(&piece, &mut byte, at).expect("read");

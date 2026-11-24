@@ -10,7 +10,7 @@
 //! ww_tape owns every byte: this crate maps eventfull's model onto ww_tape's describe records, chunk blocks,
 //! summary blocks and pieces ([describe], [write](mod@write)) and reads it back through ww_tape's positional reader
 //! ([read](mod@read)), opening piece files only while it reads them ([sources]).
-//! A piece being written is `<seq>.wwt.partial` until it is finished.
+//! A piece is `<seq>.wwt` from its first byte; whether it is finished is read from its close and tail.
 
 pub mod catalogue;
 mod chain;

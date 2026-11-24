@@ -164,11 +164,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         if self.mode == ReadMode::Salvage {
             return self.reopen();
         }
-        let rescanned = self.sources.rescan()?;
-        self.moved |= !rescanned.moved.is_empty();
-        if rescanned.gone {
-            return self.reopen();
-        }
+        self.sources.rescan()?;
         let mut out = Refreshed::default();
         let mut unreported = std::mem::take(&mut self.unreported);
         let dropped = self.sources.first() <= self.infos.first() || self.drop_front(&mut unreported);
@@ -195,7 +191,6 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         self.merge(added, &mut out.tracks);
         self.changed_records(&saved.counts, &mut out.tracks);
         out.tracks.append(&mut self.unreported);
-        self.moved = false;
         Ok(out)
     }
 
@@ -282,12 +277,12 @@ impl<P: PieceSources + Clone> ChainReader<P> {
     fn take_new(&mut self, saved: &mut Saved, added: &mut Added) -> Result<bool, StoreError> {
         let mut rechain = self.infos.end() < self.sources.count();
         if let Some(w) = self.walk {
-            // a piece followed by another, or moved, is likely finished: the walk stops where its final index starts
-            let bound = if rechain || self.moved { self.final_index_at(w)? } else { None };
+            // a piece followed by another is likely finished: the walk stops where its final index starts
+            let bound = if rechain { self.final_index_at(w)? } else { None };
             match self.walk_on(w, bound, added)? {
                 Walked::Waiting { bad: false } => {}
                 // a bad block no later write completes: a fresh open reads past it once the piece is followed
-                Walked::Waiting { bad: true } if !rechain && !self.moved => {}
+                Walked::Waiting { bad: true } if !rechain => {}
                 Walked::Waiting { bad: true } | Walked::Unexpected => return Ok(false),
                 Walked::Finished => {
                     if !self.find_again(w, saved)? {

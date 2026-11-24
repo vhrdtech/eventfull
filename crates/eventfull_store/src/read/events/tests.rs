@@ -1431,7 +1431,7 @@ mod damage_rule {
             for ci in &hurt {
                 let c = t.sealed.get(*ci).expect("a sealed chunk");
                 let done = c.piece.path().expect("a file");
-                let path = if done.exists() { done } else { crate::layout::partial_name(&done) };
+                let path = done;
                 let mut bytes = std::fs::read(&path).expect("the piece");
                 bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
                 std::fs::write(&path, bytes).expect("the piece");
@@ -1946,7 +1946,7 @@ mod every_shape {
             for ci in &hurt.crc {
                 let c = t.sealed.get(*ci).expect("a sealed chunk");
                 let done = c.piece.path().expect("a file");
-                let path = if done.exists() { done } else { crate::layout::partial_name(&done) };
+                let path = done;
                 let mut bytes = std::fs::read(&path).expect("the piece");
                 bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
                 std::fs::write(&path, bytes).expect("the piece");

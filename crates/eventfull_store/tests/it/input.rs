@@ -514,11 +514,8 @@ fn checkpoints_survive_a_crash_at_every_block_boundary() {
     drop(w);
     let src_dir = src.dir().expect("a folder").clone();
     src.seal_all().expect("seal");
-    let piece = eventfull_store::layout::piece_files(&dir.events())
-        .expect("pieces")
-        .into_iter()
-        .find(|p| p.extension().is_some_and(|e| e == "partial"))
-        .expect("an unfinished piece");
+    let piece =
+        crate::common::unfinished(&eventfull_store::layout::piece_files(&dir.events()).expect("pieces")).expect("an unfinished piece");
     let bytes = std::fs::read(&piece).expect("piece");
     let mut ends = vec![0];
     let mut first_chunk = None;

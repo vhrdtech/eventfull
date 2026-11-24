@@ -199,6 +199,8 @@ pub(crate) fn chain_options(scope: Scope, options: &RunOptions, producer: &str) 
             },
             producer: producer.to_owned(),
             clock: options.live_log.as_ref().map_or_else(ClockRef::default, |l| l.clock.to_tape()),
+            // every CRC and hash at once: range hashes, checkpoints and chunk verdicts read them from the index
+            integrity: ww_tape::Integrity::Full,
             ..WriterOptions::default()
         },
         cut: options.cut,

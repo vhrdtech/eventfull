@@ -83,7 +83,7 @@ fn an_open_chain_reads_up_to_its_last_sealed_chunk() {
             .expect("push");
     }
     let dir = w.dir().expect("a folder").events();
-    // a crash: the writer goes away without a finish, its last piece stays `.partial`
+    // a crash: the writer goes away without a finish, its last piece stays without a close
     drop(w);
     let r = common::read_dir(&dir);
     assert_eq!(r.report().end, ChainEnd::Unclosed);

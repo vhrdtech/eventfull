@@ -341,7 +341,8 @@ fn a_run_seen_while_a_piece_is_cut_is_looked_at_again() {
     let to = eventfull_store::RunDir::new(&reading.roots().runs, id);
     std::fs::create_dir_all(to.events()).expect("the chain folder");
     let pieces = eventfull_store::layout::piece_files(&from.events()).expect("list");
-    let (partial, finished): (Vec<_>, Vec<_>) = pieces.into_iter().partition(|p| p.extension().is_some_and(|e| e == "partial"));
+    let partial: Vec<_> = crate::common::unfinished(&pieces).into_iter().collect();
+    let finished: Vec<_> = pieces.into_iter().filter(|p| !partial.contains(p)).collect();
     assert!(finished.len() >= 2, "{finished:?}");
     let copy = |p: &std::path::Path| std::fs::copy(p, to.events().join(p.file_name().expect("a name"))).expect("copy");
     // the moment between a piece's finish and the next piece's start: every piece there is finished and continued
@@ -396,7 +397,7 @@ fn damage_found_while_written_stays_after_the_run_is_done() {
     let t = live.tracks.get(&track_id()).expect("the track");
     let c = t.sealed.iter().next().expect("chunk 0").clone();
     let done = c.piece.path().expect("a file");
-    let path = if done.exists() { done } else { crate::common::partial_name(&done) };
+    let path = done;
     let whole = std::fs::read(&path).expect("the piece");
     let mut bad = whole.clone();
     bad[(c.offset + u64::from(c.len) - 8) as usize] ^= 0x20;
