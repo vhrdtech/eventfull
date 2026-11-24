@@ -25,6 +25,8 @@ ww_tape_summary = { workspace = true, features = ["std"] }
 eventfull_testfork = { workspace = true }
 
 [dev-dependencies]
+# the test binary's allocator, counting allocations per thread
+eventfull_testalloc = { workspace = true }
 eventfull_datagen = { workspace = true }
 proptest = { workspace = true }
 tempfile = { workspace = true }

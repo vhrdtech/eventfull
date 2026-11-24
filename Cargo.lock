@@ -1078,6 +1078,7 @@ version = "0.17.0"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
+ "eventfull_testalloc",
  "eventfull_testfork",
  "eventfull_time",
  "exact_units",
@@ -1095,6 +1096,10 @@ dependencies = [
  "ww_version",
  "yoke",
 ]
+
+[[package]]
+name = "eventfull_testalloc"
+version = "0.17.0"
 
 [[package]]
 name = "eventfull_testfork"
@@ -1125,6 +1130,7 @@ dependencies = [
  "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_store",
+ "eventfull_testalloc",
  "eventfull_time",
  "eventfull_view",
  "exact_units",
@@ -1138,6 +1144,7 @@ dependencies = [
  "eventfull_datagen",
  "eventfull_samples",
  "eventfull_store",
+ "eventfull_testalloc",
  "eventfull_time",
  "exact_units",
  "example_capture",

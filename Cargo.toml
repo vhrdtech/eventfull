@@ -23,6 +23,7 @@ eventfull_sample_decoders = { path = "crates/eventfull_sample_decoders" }
 eventfull_samples = { path = "crates/eventfull_samples" }
 eventfull_selfperf = { path = "crates/eventfull_selfperf" }
 eventfull_store = { path = "crates/eventfull_store" }
+eventfull_testalloc = { path = "crates/eventfull_testalloc" }
 eventfull_testfork = { path = "crates/eventfull_testfork" }
 eventfull_time = { path = "crates/eventfull_time" }
 eventfull_timeline = { path = "crates/eventfull_timeline" }
