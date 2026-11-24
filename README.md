@@ -1,6 +1,7 @@
 # eventfull
 
 [![CI](https://github.com/vhrdtech/eventfull/actions/workflows/ci.yml/badge.svg)](https://github.com/vhrdtech/eventfull/actions/workflows/ci.yml)
+[![spirit_level](.github/spl-badge.svg)](https://spl.vhrd.tech/tiers/big/)
 
 In-memory event database for timestamped data streams, plus an egui timeline renderer to go with it.
 
@@ -12,13 +13,27 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 
 ## Crates
 
-- `eventfull_core` — the contract: track identity and definitions, runs, run records, user items and ops, as
-  wire_weaver types with a versioned schema snapshot. No I/O.
-- `eventfull_time` — clocks with exact rates, ticks, spans, periods, clock maps and epochs.
-- `eventfull_store` — runs on disk: writers, live snapshots, reads by range, segments for drawing, recovery.
-- `eventfull_view` — the view model without egui: view state, axis, lane layouts.
-- `eventfull_timeline` — egui painters of the timeline: ruler, event and series lanes, theme. The assembled
-  widget over the store is in progress.
+<!-- spirit-level:crates -->
+| Crate | Layer | Description |
+|---|---|---|
+| [`eventfull_time`](crates/eventfull_time) | time | Clocks with exact rates and resolutions, ticks, spans, periods, clock maps, epochs and axis anchors for eventfull |
+| [`eventfull_core`](crates/eventfull_core) | model | The contract of eventfull: track identity and definitions, runs, run records, user items and ops as wire_weaver types |
+| [`eventfull_async`](crates/eventfull_async) | store | Runtime-neutral futures and streams over an eventfull store: wait for changes and for items without blocking a thread |
+| [`eventfull_selfperf`](crates/eventfull_selfperf) | store | eventfull's own frame times, store read times, memory and ingest rate recorded as ordinary tracks of a run |
+| [`eventfull_store`](crates/eventfull_store) | store | eventfull runs on disk: folders of ww_tape piece chains, written, read back and recovered |
+| [`eventfull_view`](crates/eventfull_view) | view | The view model of eventfull without egui: view state, a shared view context, the saved layout, rows, commands and edit intents |
+| [`eventfull_gpu`](crates/eventfull_gpu) | ui | The timeline's lane bodies drawn on the GPU: a surface provider on ve_gpu's wgpu batch |
+| [`eventfull_timeline`](crates/eventfull_timeline) | ui | egui painters of the eventfull timeline: ruler, event and series rows, and the theme |
+| [`eventfull_datagen`](crates/eventfull_datagen) | fixtures | Seeded synthetic event workloads (bursty traffic, jittered and exact periods, sparse events, spans) for tests, demos and benches |
+| [`eventfull_headless`](crates/eventfull_headless) | fixtures | egui_kittest harnesses that render on a CPU rasteriser, so a picture is the same on every PC |
+| [`eventfull_sample_decoders`](crates/eventfull_sample_decoders) | fixtures | Decoders of eventfull_samples' tracks for eventfull_view: CAN frames as labels, colour categories and packets |
+| [`eventfull_samples`](crates/eventfull_samples) | fixtures | Seeded sample runs of eventfull written to a store in a scratch folder, for the gallery, tests and benches |
+| [`eventfull_testalloc`](crates/eventfull_testalloc) | fixtures | Tests only: a counting global allocator over the system's, per thread, so a test sees only its own allocations |
+| [`eventfull_testfork`](crates/eventfull_testfork) | fixtures | Tests only: a child process forked and held at a chosen point, holding the parent's descriptors, to force races a fork opens (unix) |
+| [`eventfull_benchmarks`](crates/eventfull_benchmarks) | apps | Benchmarks of event time representations, chunk codecs and lane rendering on generated and real workloads |
+| [`eventfull_book_shots`](crates/eventfull_book_shots) | apps | The ww_tape book's data figures: eventfull views rendered headless from the ww_tape examples' tapes |
+| [`eventfull_gallery`](crates/eventfull_gallery) | apps | A native gallery of eventfull's new UI elements, each live on its own page under global switches |
+<!-- /spirit-level:crates -->
 
 ## How it works
 

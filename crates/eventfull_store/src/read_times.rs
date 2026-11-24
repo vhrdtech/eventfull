@@ -38,6 +38,7 @@ impl Line {
 // Process-wide: reads happen in every reader of the process, none of which takes a handle to report to; this module
 // owns the counters and only adds to them. The clock is set while the first [Counting] lives.
 static COUNTING: AtomicUsize = AtomicUsize::new(0);
+// spirit-level: allow(static-interior-mutability) expires=2027-06-30 every reader of the process reads it and none takes a handle; set only while counting starts or stops
 static CLOCK: Mutex<Option<LiveClock>> = Mutex::new(None);
 /// [CLOCK] is the system's: read without its lock.
 static SYSTEM: AtomicBool = AtomicBool::new(false);

@@ -1,5 +1,5 @@
 # spirit_level configuration: https://github.com/romixlab/spirit_level (book: configuration)
-extends = ["medium", "ai", "egui"]
+extends = ["big", "ai", "egui"]
 
 # Override a lint: a level and/or parameters, always with a reason, optionally an expiry.
 # [lints.crate-lines]
@@ -112,3 +112,82 @@ reason = "history up to main's tip of 24 Nov 2026 is pushed and cannot be rewrit
 [lints.commit-mixed-move]
 after = "2482292e8d709f5b59a1189cdba79cf546cc1376"
 reason = "history up to main's tip of 24 Nov 2026 is pushed and cannot be rewritten"
+
+# The crate map: layers bottom up, each crate's layer; the graph lints check cargo's graph against it. Dev-dependencies
+# are exempt from the layer rule.
+[map.layers.time]
+desc = "Time types: clocks, ticks, maps, epochs; no_std, no workspace dependency"
+allow = ["time"]
+
+[map.layers.model]
+desc = "The contract: wire_weaver types every store, file, widget and tool share; no I/O"
+allow = ["time", "model"]
+
+[map.layers.store]
+desc = "Runs on disk and what reads them without a UI: the store, its async adapter, self-performance tracks"
+allow = ["time", "model", "store"]
+
+[map.layers.view]
+desc = "The view model without egui"
+allow = ["time", "model", "store", "view"]
+
+[map.layers.ui]
+desc = "egui painters, the widget and the GPU lane bodies"
+allow = ["time", "model", "store", "view", "ui"]
+
+[map.layers.fixtures]
+desc = "Seeded workloads, sample runs and their decoders, test harnesses: for tests, the gallery and benches"
+allow = ["time", "model", "store", "view", "fixtures"]
+
+[map.layers.apps]
+desc = "Binaries run with cargo: the gallery, the benchmarks, the book shots"
+allow = ["time", "model", "store", "view", "ui", "fixtures", "apps"]
+
+[map.crates]
+eventfull_time = { layer = "time", no_std = true, wasm = true }
+eventfull_core = { layer = "model" }
+eventfull_store = { layer = "store" }
+eventfull_async = { layer = "store" }
+eventfull_selfperf = { layer = "store" }
+eventfull_view = { layer = "view" }
+eventfull_timeline = { layer = "ui" }
+eventfull_gpu = { layer = "ui" }
+eventfull_datagen = { layer = "fixtures", deterministic = true }
+eventfull_samples = { layer = "fixtures" }
+eventfull_sample_decoders = { layer = "fixtures" }
+eventfull_headless = { layer = "fixtures" }
+eventfull_testalloc = { layer = "fixtures", unsafe = true }
+eventfull_testfork = { layer = "fixtures", unsafe = true }
+eventfull_gallery = { layer = "apps" }
+eventfull_benchmarks = { layer = "apps", unsafe = true }
+eventfull_book_shots = { layer = "apps" }
+
+# Sibling repos by git, no pin (Cargo.lock fixes the commit); role: the lowest layer that may use the crate
+[map.external]
+exact_units = { git = "https://github.com/romixlab/exact_units", role = "time" }
+shrink_wrap = { git = "https://github.com/romixlab/shrink_wrap", role = "time" }
+wire_weaver_evolution = { git = "https://github.com/vhrdtech/wire_weaver", role = "time" }
+wire_weaver_core = { git = "https://github.com/vhrdtech/wire_weaver", role = "model" }
+ww_api = { git = "https://github.com/vhrdtech/wire_weaver", role = "model" }
+ww_self = { git = "https://github.com/vhrdtech/wire_weaver", role = "model" }
+ww_version = { git = "https://github.com/vhrdtech/ww_base", role = "model" }
+ww_tape = { git = "https://github.com/vhrdtech/ww_tape", role = "model" }
+ww_tape_codecs = { git = "https://github.com/vhrdtech/ww_tape", role = "store" }
+ww_tape_fs = { git = "https://github.com/vhrdtech/ww_tape", role = "store" }
+ww_tape_summary = { git = "https://github.com/vhrdtech/ww_tape", role = "store" }
+example_capture = { git = "https://github.com/vhrdtech/ww_tape", role = "store" }
+example_drive = { git = "https://github.com/vhrdtech/ww_tape", role = "store" }
+example_rf = { git = "https://github.com/vhrdtech/ww_tape", role = "store" }
+ve_alloc_count = { git = "https://github.com/vhrdtech/vhrd_egui", role = "store" }
+ve_gpu = { git = "https://github.com/vhrdtech/vhrd_egui", role = "ui" }
+ve_basics = { git = "https://github.com/vhrdtech/vhrd_egui", role = "apps" }
+
+[lints.hakari-generate]
+level = "allow"
+reason = "apps take this workspace's libraries by git; a workspace-hack crate would push its feature union into their builds"
+expires = "2027-06-30"
+
+[lints.hakari-manage-deps]
+level = "allow"
+reason = "apps take this workspace's libraries by git; a workspace-hack crate would push its feature union into their builds"
+expires = "2027-06-30"

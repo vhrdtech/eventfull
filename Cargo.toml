@@ -98,6 +98,10 @@ incremental = true
 [profile.dev.package."*"]
 opt-level = 2
 
+[workspace.lints.rust]
+# Unsafe code only in the crates spirit_level.toml's map marks unsafe; each sets unsafe_code = "deny" in its own [lints]
+unsafe_code = "forbid"
+
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 } # the stricter idioms; the opt-outs below are the ones that are noise for most code
 assigning_clones = "allow"                   # clone_into reads backwards

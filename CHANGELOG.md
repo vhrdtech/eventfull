@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- Checked at spirit_level's big tier: a crate map of layers, unsafe code forbidden outside the marked crates.
+
 ## [0.17.0] - 2026-11-24
 
 ### Added
