@@ -6,11 +6,7 @@ use eventfull_view::lanes::{Entry, Lanes, TrackInfo, build};
 use eventfull_view::{GroupDefOwned, GroupKeyOwned, LayoutOwned};
 
 fn t(id: u64, path: &str, clock: u64) -> TrackInfo {
-    TrackInfo {
-        id: TrackId(id),
-        path: path.split('.').map(str::to_owned).collect(),
-        clock: ClockKey(clock),
-    }
+    TrackInfo::new(TrackId(id), path.split('.').map(str::to_owned).collect(), ClockKey(clock))
 }
 
 fn tracks() -> Vec<TrackInfo> {

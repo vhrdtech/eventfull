@@ -71,7 +71,7 @@ pub use dropped::DroppedMark;
 pub use intent::{EditIntent, IntentError, ItemVersion, OpStamp};
 pub use layout::{
     ClockMatch, ClockRef, ClockRefOwned, DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, LaneDef, Layout, LayoutOwned,
-    Layouts, LayoutsOwned, SavedWindow,
+    Layouts, LayoutsOwned, NEST_DEFAULT, SavedWindow,
 };
 pub use spans::{NO_SPANS, Spans};
 pub use state::{LinkError, Selection, ViewState};

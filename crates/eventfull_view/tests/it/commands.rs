@@ -18,11 +18,7 @@ struct Env {
 
 impl Env {
     fn new() -> Self {
-        let t = |id, path: &str| TrackInfo {
-            id: TrackId(id),
-            path: path.split('.').map(str::to_owned).collect(),
-            clock: ClockKey(1),
-        };
+        let t = |id, path: &str| TrackInfo::new(TrackId(id), path.split('.').map(str::to_owned).collect(), ClockKey(1));
         Self { tracks: vec![t(1, "a.b"), t(2, "a.c"), t(3, "d")] }
     }
 }

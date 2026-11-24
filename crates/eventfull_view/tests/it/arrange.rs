@@ -39,11 +39,7 @@ fn sizes(o: Orientation) -> Sizes {
 }
 
 fn t(id: u64, path: &str, clock: u64) -> TrackInfo {
-    TrackInfo {
-        id: TrackId(id),
-        path: path.split('.').map(str::to_owned).collect(),
-        clock: ClockKey(clock),
-    }
+    TrackInfo::new(TrackId(id), path.split('.').map(str::to_owned).collect(), ClockKey(clock))
 }
 
 /// v01's tracks: can0 (frames, repeats, can1 folded), motor (phase, state, speed), power, log, a device clock.

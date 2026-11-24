@@ -165,10 +165,14 @@ fn the_reference_clock_survives_a_device_restart() {
 #[test]
 fn lanes_of_gone_tracks_are_dropped() {
     let mut l = layout("x");
+    l.set_collapsed(&GroupKeyOwned::Under { track: TrackId(7) }, true);
+    l.set_collapsed(&GroupKeyOwned::Under { track: TrackId(3) }, true);
     assert_eq!(l.drop_gone(|t| t == TrackId(2) || t == TrackId(7) || t == TrackId(8)), 1, "one lane had settings");
     assert!(l.lane(TrackId(2)).is_none() && l.lane(TrackId(3)).is_some());
     assert!(l.groups.is_empty(), "a group left with no member goes");
     assert!(!l.is_collapsed(&GroupKeyOwned::User { name: "power".into(), clock: None }), "and its fold");
     assert!(l.is_collapsed(&GroupKeyOwned::Path { segments: vec!["link[1]".into(), "rx".into()] }), "paths stay");
+    assert!(!l.is_collapsed(&GroupKeyOwned::Under { track: TrackId(7) }), "the fold under a gone track goes");
+    assert!(l.is_collapsed(&GroupKeyOwned::Under { track: TrackId(3) }), "a kept track's fold stays");
     assert_eq!(l.drop_gone(|_| false), 0);
 }

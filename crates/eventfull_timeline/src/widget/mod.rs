@@ -298,7 +298,7 @@ impl Timeline {
         if self.built.as_ref().is_some_and(|(v, l)| *v == tracks.version() && l == layout) {
             return;
         }
-        let infos: Vec<TrackInfo> = tracks.facts().map(info).collect();
+        let infos: Vec<TrackInfo> = tracks.facts().map(TrackInfo::from).collect();
         self.lanes = eventfull_view::lanes::build(&infos, layout, reference, |from, to| tracks.has_path(from, to));
         self.built = Some((tracks.version(), layout.clone()));
     }
@@ -410,10 +410,6 @@ fn tooltip(ui: &mut Ui, theme: &Theme, clock: &eventfull_time::Clock, h: &worker
 }
 
 /// The lane facts as the lane builder takes them.
-fn info(f: &TrackFacts) -> TrackInfo {
-    TrackInfo { id: f.id, path: f.path.clone(), clock: f.clock }
-}
-
 /// A lane's size: the layout's, else by its kind.
 fn lane_size(theme: &Theme, facts: Option<&TrackFacts>, px: Option<u16>, o: Orientation) -> LaneSize {
     let s = &theme.sizes;

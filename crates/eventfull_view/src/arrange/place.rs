@@ -130,7 +130,7 @@ pub(super) fn slots(input: &Input) -> Placed {
         let mut top: Option<usize> = None;
         for e in group.pinned.iter().chain(&group.entries) {
             match e {
-                Entry::Track { track, depth, across_px } => {
+                Entry::Track { track, depth, across_px, .. } => {
                     let size = (input.lane)(*track, *across_px);
                     out.tall_head |= size.tall_head;
                     if *depth == 0 {

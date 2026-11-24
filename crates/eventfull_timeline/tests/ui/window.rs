@@ -86,11 +86,7 @@ fn kind(t: TrackId) -> Option<(Kind, &'static str)> {
 fn lanes(folded: bool) -> Lanes {
     let tracks: Vec<TrackInfo> = TRACKS
         .iter()
-        .map(|(id, path, ..)| TrackInfo {
-            id: TrackId(*id),
-            path: path.split('.').map(str::to_owned).collect(),
-            clock: ClockKey(0),
-        })
+        .map(|(id, path, ..)| TrackInfo::new(TrackId(*id), path.split('.').map(str::to_owned).collect(), ClockKey(0)))
         .collect();
     let mut layout = LayoutOwned::new("v01");
     layout.set_collapsed(&GroupKeyOwned::Path { segments: vec!["can0".to_owned(), "can1".to_owned()] }, folded);

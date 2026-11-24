@@ -138,11 +138,7 @@ impl WindowPage {
         let o = self.layout.arrangement.orientation;
         let infos: Vec<TrackInfo> = TRACKS
             .iter()
-            .map(|(id, path, ..)| TrackInfo {
-                id: TrackId(*id),
-                path: path.split('.').map(str::to_owned).collect(),
-                clock: ClockKey(0),
-            })
+            .map(|(id, path, ..)| TrackInfo::new(TrackId(*id), path.split('.').map(str::to_owned).collect(), ClockKey(0)))
             .collect();
         let lanes = build(&infos, &self.layout, ClockKey(0), |_, _| false);
         let sizes = window::sizes(theme, o);

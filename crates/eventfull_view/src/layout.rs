@@ -14,6 +14,9 @@ use crate::series::{Channels, RangeRule, ValueScale};
 /// Group nesting depth of a new layout: path prefixes deeper than this do not make groups.
 pub const DEPTH_DEFAULT: u8 = 4;
 
+/// Child levels a new layout shows nested in a lane (TRK-8); deeper ones fold into the deepest shown.
+pub const NEST_DEFAULT: u8 = 4;
+
 /// One view's layout: what lanes show in which order, how they group, and where the view looks.
 #[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq))]
 pub struct Layout<'i> {
@@ -31,6 +34,8 @@ pub struct Layout<'i> {
     pub collapsed: RefVec<'i, GroupKey<'i>>,
     /// Levels of default groups made from the path prefix; 0 makes none.
     pub depth_max: u8,
+    /// Child levels shown nested in a lane; deeper child tracks get no lane and fold into the deepest shown level.
+    pub nest_max: u8,
     /// The time ruler's style (S2).
     pub ruler_style: RulerStyle,
     /// The debug overlay over the lanes, off by default (TL-68).
@@ -124,6 +129,8 @@ pub struct LaneDef {
     pub hidden: bool,
     /// Kept at the start of its lane group, out of any group.
     pub pinned: bool,
+    /// Placed by its path, not under the lane of its `parent` or `source` (TRK-17).
+    pub detach: bool,
     /// A series lane's channels: overlaid or a lane each (S5).
     pub channels: Channels,
     /// An event lane's groups: histogram, block or hatched (OQ1).
@@ -161,6 +168,11 @@ pub enum GroupKey<'i> {
         /// The clock of the lane group the header is in; none on the view's axis.
         clock: Option<ClockKey>,
     },
+    /// The lanes hanging under a track's lane: its children and derived tracks (TRK-17).
+    Under {
+        /// The track of that lane.
+        track: TrackId,
+    },
 }
 
 /// Named layouts of one capture or project, one of them in use.
@@ -180,6 +192,7 @@ impl LaneDef {
             across_px: None,
             hidden: false,
             pinned: false,
+            detach: false,
             channels: Channels::Auto,
             glyph: GroupGlyph::Histogram,
             range: RangeRule::Widen,
@@ -200,6 +213,7 @@ impl LayoutOwned {
             groups: Vec::new(),
             collapsed: Vec::new(),
             depth_max: DEPTH_DEFAULT,
+            nest_max: NEST_DEFAULT,
             ruler_style: RulerStyle::Instrument,
             overlay: OverlaySettings::default(),
             arrangement: WindowSettings::default(),
@@ -226,8 +240,8 @@ impl LayoutOwned {
         self.lanes.get_mut(i).expect("the index was found or just pushed")
     }
 
-    /// Drops what names a track `gone` accepts: its lane settings and its place in groups, and a group left with no
-    /// member and its fold. Returns how many tracks' settings went.
+    /// Drops what names a track `gone` accepts: its lane settings, its place in groups and the fold of the lanes under
+    /// it, and a group left with no member and its fold. Returns how many tracks' settings went.
     ///
     /// `gone` says a track will not return (its runs are deleted and collected): a track that is only not shown now,
     /// like a device not yet connected, keeps its lane. Without this, lanes of tracks that never return pile up.
@@ -240,7 +254,11 @@ impl LayoutOwned {
         }
         let emptied: Vec<String> = self.groups.iter().filter(|g| g.members.is_empty()).map(|g| g.name.clone()).collect();
         self.groups.retain(|g| !g.members.is_empty());
-        self.collapsed.retain(|k| !matches!(k, GroupKeyOwned::User { name, .. } if emptied.contains(name)));
+        self.collapsed.retain(|k| match k {
+            GroupKeyOwned::User { name, .. } => !emptied.contains(name),
+            GroupKeyOwned::Under { track } => !gone(*track),
+            GroupKeyOwned::Path { .. } | GroupKeyOwned::Unknown(_) => true,
+        });
         dropped
     }
 

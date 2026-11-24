@@ -14,6 +14,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `lanes::build` hangs child and derived lanes under their parent or source, by hints and the layout (TRK-17).
+- `GroupKey::Under`, `LaneDef::detach`, `Layout::nest_max`; `Entry::Track` gains `under` and `fold` (TRK-17).
+- `TrackInfo::from(&TrackFacts)`, with `parent`, `source` and `hints`; `TrackInfo::new` (TRK-17).
 - `Timeline`: each event lane reads from a `BinCache` kept on the worker across frames (TL-92).
 - The window: a double-click on the lanes fits the run, a right-drag along time zooms about where it started (TL-92).
 - `Timeline` hover: the hovered mark's items listed in a tooltip, 16 at most (TL-92).
@@ -53,6 +56,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** `TrackInfo` and `Entry::Track` have new fields: build a `TrackInfo` with `new` or `from` (TRK-17).
 - **Breaking:** on ww_tape 0.8.0 and current wire_weaver, shrink_wrap, ww_base: track defs use `ItemsOwned`, `GridDef`, `TrackNum`.
 - **Breaking:** `default_codec` takes an `ElementDesc`; a series' element is its `ItemsOwned::Numbers` item.
 - A piece file is `<seq>.wwt` from its first byte, kernel-locked: no `.partial` name, no `.lock` file.
