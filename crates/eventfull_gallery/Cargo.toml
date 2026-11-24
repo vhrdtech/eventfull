@@ -22,6 +22,7 @@ eventfull_core = { workspace = true }
 eventfull_datagen = { workspace = true }
 # The lane bodies, drawn on the GPU through eframe's wgpu renderer
 eventfull_gpu = { workspace = true }
+eventfull_sample_decoders = { workspace = true }
 eventfull_samples = { workspace = true }
 eventfull_selfperf = { workspace = true }
 eventfull_store = { workspace = true }
