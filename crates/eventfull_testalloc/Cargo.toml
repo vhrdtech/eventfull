@@ -1,0 +1,75 @@
+[package]
+name = "eventfull_testalloc"
+description = "Tests only: a counting global allocator over the system's, per thread, so a test sees only its own allocations"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+include.workspace = true
+publish = false
+
+# The workspace lints with unsafe code allowed to deny level (a GlobalAlloc impl is unsafe by definition); keep in step with [workspace.lints]
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 } # the stricter idioms; the opt-outs below are the ones that are noise for most code
+assigning_clones = "allow"                   # clone_into reads backwards
+cast_lossless = "allow"                      # a widening `as` cast loses nothing, and From is longer for no gain
+cast_possible_truncation = "allow"           # too noisy: most casts are of values known to fit
+cast_precision_loss = "allow"                # too noisy: integer to float for display and statistics is the common case
+cast_sign_loss = "allow"                     # too noisy: most casts are of values known to be non-negative
+default_trait_access = "allow"               # Default::default() is clear where the type is written beside it
+float_cmp = "allow"                          # exact float comparisons are usually intended; float_cmp_const stays on in big
+implicit_hasher = "allow"                    # a BuildHasher type parameter on public functions is not worth it
+inline_always = "allow"                      # #[inline(always)] is written where it was measured
+items_after_statements = "allow"             # a helper item next to its only use reads better
+many_single_char_names = "allow"             # r, g, b and x, y, z are fine
+map_unwrap_or = "allow"                      # `.map(f).unwrap_or(x)` often reads better than map_or
+missing_errors_doc = "allow"                 # the error type documents its cases
+must_use_candidate = "allow"                 # thousands of hits; must_use goes where ignoring the value is a bug
+needless_raw_string_hashes = "allow"         # r#"..."# keeps a string editable when a quote is added
+redundant_closure_for_method_calls = "allow" # a closure is often clearer than a path to a method
+return_self_not_must_use = "allow"           # thousands of hits on builders
+similar_names = "allow"                      # too many false positives: encoder and encoded are different things
+struct_excessive_bools = "allow"             # a struct of flags is often just that
+struct_field_names = "allow"                 # a field named after its struct is often the clearest name
+too_many_lines = "allow"                     # spl's function-lines measures function length, with a limit per crate and expiring exceptions
+trivially_copy_pass_by_ref = "allow"         # passing small Copy types by reference is harmless
+unnecessary_debug_formatting = "allow"       # paths printed with {:?} quote themselves, which helps with spaces
+unreadable_literal = "allow"                 # addresses and magic numbers are written as their sources write them
+used_underscore_binding = "allow"            # an underscore binding used in one cfg is common
+doc_markdown = "allow"                       # backticks wait until the pending store pieces land (owner, 20 Nov 2026), so the edit does not collide with them
+too_long_first_doc_paragraph = "warn"        # agents write long doc summaries; the first paragraph is one short sentence
+missing_panics_doc = "warn"                  # a public function that can panic says when in a # Panics section; the docs keep up with the asserts
+cognitive_complexity = "warn"                # a function past complexity 15 (clippy.toml) is split; the same limit as AGENTS.md
+print_stdout = "warn"                        # agents leave debugging prints behind
+use_self = "warn"                            # Self follows a rename
+self_named_module_files = "warn"             # one module layout, mod.rs, across the workspace
+let_underscore_must_use = "warn"             # `let _ =` on a must_use value drops an error unseen
+print_stderr = "warn"                        # agents leave debugging prints behind
+unwrap_used = "warn"                         # a panic says what failed (expect with a message), or the error is returned
+map_err_ignore = "warn"                      # `map_err(|_| ...)` throws the cause away; wrap it as the source
+str_to_string = "warn"                       # to_owned says what happens: a copy of a borrowed str
+cargo = { level = "warn", priority = -1 }    # manifest hygiene: feature names, wildcard versions
+allow_attributes = "warn"                    # #[expect] fails once the lint stops firing, so an exception cannot outlive its cause
+as_ptr_cast_mut = "warn"                     # `as_ptr() as *mut` writes through a shared borrow: undefined behaviour
+dbg_macro = "warn"                           # debugging output left behind
+debug_assert_with_mut_call = "warn"          # a debug_assert! that calls a &mut method makes debug and release builds behave differently
+exit = "warn"                                # process::exit skips every destructor; main returns instead
+fallible_impl_from = "warn"                  # a From that can panic is a TryFrom
+get_unwrap = "warn"                          # `.get(i).unwrap()` is indexing with a worse message: index, or handle the None
+ignore_without_reason = "warn"               # an ignored test says why, or nobody knows when it may run again
+mem_forget = "warn"                          # forget leaks the value and skips Drop; ManuallyDrop says it on purpose
+todo = "warn"                                # no stop-gaps: a todo!() is a panic waiting in shipped code
+undocumented_unsafe_blocks = "warn"          # every unsafe block says in a SAFETY: comment why it is sound
+unimplemented = "warn"                       # no stop-gaps: an unimplemented!() is a panic waiting in shipped code
+unnecessary_safety_doc = "warn"              # a # Safety section on a safe function sends readers looking for a contract that is not there
+cargo_common_metadata = "allow"              # keywords and categories matter only for published crates; package-description covers the rest
+multiple_crate_versions = "allow"            # spl's duplicate-versions checks this, with deny.toml's skip list
+indexing_slicing = "warn"                    # an index past the end panics; get() makes the miss a case the code handles
+float_cmp_const = "warn"                     # comparing a float to a constant exactly is almost always a bug
+imprecise_flops = "warn"                     # hypot, ln_1p and friends are more precise than the formula written out
+iter_over_hash_type = "warn"                 # iteration over a hash map changes order from run to run
+lossy_float_literal = "warn"                 # a float literal that does not fit its type silently becomes another number

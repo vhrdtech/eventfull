@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use eventfull_store::write::{SUMMARY_BLOCK_BYTES_DEFAULT, SUMMARY_BLOCK_BYTES_MAX};
 use eventfull_store::{
     ChainReader, CloseAs, Damage, ReadMode, Refused, RunClosed, RunOptions, RunReader, SampleRun, StoreError, default_codec,
 };
@@ -388,6 +389,80 @@ fn a_restart_at_a_new_scale_is_one_stretch() {
         ]
     );
     assert!(timeline.gap_before(1));
+}
+
+/// The summary blocks of `pieces` at level `level`: how many, and the longest.
+fn summary_blocks(pieces: &[eventfull_store::ClosedPiece], level: u8) -> (usize, usize) {
+    let (mut count, mut longest) = (0, 0);
+    for f in pieces {
+        let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(f.path.as_ref().expect("a file")).expect("open")).expect("a piece");
+        for e in t.entries(0).expect("entries").iter().filter(|e| e.kind == ww_tape::BlockKind::Summary) {
+            let mut buf = Vec::new();
+            let block = t.read_block(0, e, &mut buf).expect("block");
+            if block.summary_head().expect("a summary").level == level {
+                count += 1;
+                longest = longest.max(buf.len());
+            }
+        }
+    }
+    (count, longest)
+}
+
+/// Three `i16` channels of `frames` frames at 48 kHz in a run written with `options`: the run, the track and its
+/// level-0 nodes over all samples.
+fn three_channels(
+    root: &Path,
+    options: RunOptions,
+    frames: usize,
+) -> (RunClosed, eventfull_core::TrackId, Vec<eventfull_store::SummaryNode>) {
+    let mut w = common::start(root, 8, options);
+    let def = series_track(
+        10,
+        1,
+        "phase",
+        SampleShape::new(ww_tape::ElementDesc::of(Element::I16), 3),
+        period_48k(),
+        Magnitude::ONE,
+    );
+    w.add_series_track(&def, Tick(0), ww_tape::Codec::RAW).expect("track");
+    for part in wave_i16(3 * frames, 7).chunks(3 * 4096) {
+        w.push_samples(10, part).expect("samples");
+    }
+    let done = w.close(CloseAs::Closed).expect("close");
+    let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").series(id(&def)), ReadMode::Prefix).expect("open");
+    let nodes = r.series_reads(id(&def)).expect("reads").summaries(0, 0..frames as u64).expect("level 0").nodes;
+    (done, id(&def), nodes)
+}
+
+#[test]
+fn summary_blocks_hold_up_to_the_runs_bytes() {
+    let frames = 200_000;
+    let (a, b) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
+    let mut small = RunOptions::deterministic();
+    small.summary_block_bytes = 2048;
+    let (done_small, track, nodes_small) = three_channels(a.path(), small, frames);
+    let (done, _, nodes) = three_channels(b.path(), RunOptions::deterministic(), frames);
+    assert_eq!(nodes.len(), frames.div_ceil(64), "a level-0 node a 64 samples");
+    // compared as text: a statistic not kept is NaN, which equals nothing
+    assert_eq!(format!("{nodes:?}"), format!("{nodes_small:?}"), "the same nodes in larger blocks");
+    let (count_small, longest_small) = summary_blocks(&done_small.series[&track], 0);
+    let (count, longest) = summary_blocks(&done.series[&track], 0);
+    assert!(longest_small <= 2048, "{longest_small} bytes");
+    assert!(longest <= SUMMARY_BLOCK_BYTES_DEFAULT as usize, "{longest} bytes");
+    assert!(count * 16 < count_small, "{count} blocks of 64 KiB against {count_small} of 2 KiB");
+}
+
+#[test]
+fn summary_blocks_above_the_max_are_refused() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = RunOptions::deterministic();
+    o.summary_block_bytes = SUMMARY_BLOCK_BYTES_MAX + 1;
+    let run = eventfull_store::RunWriter::create(root.path(), &common::run_record(8), o);
+    assert!(
+        matches!(run, Err(StoreError::Refused(Refused::SummaryBlockAboveMax { bytes, max })) if bytes == SUMMARY_BLOCK_BYTES_MAX + 1 && max == SUMMARY_BLOCK_BYTES_MAX),
+        "{:?}",
+        run.err()
+    );
 }
 
 #[test]

@@ -316,7 +316,6 @@ pub struct VerdictTable {
     sums: Arc<GroupSums<TrackKey>>,
 }
 
-// spirit-level: allow(static-interior-mutability) a counter: each table of the process gets its own number
 static TABLES: AtomicU64 = AtomicU64::new(1);
 
 impl Default for VerdictTable {

@@ -30,7 +30,7 @@
 mod bins;
 mod cells;
 mod labels;
-mod merge;
+pub(crate) mod merge;
 mod read;
 
 use std::ops::Range;
@@ -676,18 +676,29 @@ pub fn layout_into(
     bins: Option<&mut BinCache>,
     lane: &mut EventLane,
 ) -> Result<(), EventLaneError> {
+    layout_by(reads, input, (bins, merge::Rule::Glyphs), lane)
+}
+
+/// Lays out the lane as [layout_into] does, neighbours merged by `rule`: the glyph rule, or the row rule of a packet
+/// lane (`crate::packets`).
+pub(crate) fn layout_by(
+    reads: &EventReads<'_>,
+    input: &EventLaneInput<'_>,
+    (bins, rule): (Option<&mut BinCache>, merge::Rule),
+    lane: &mut EventLane,
+) -> Result<(), EventLaneError> {
     lane.clear(input.across_px);
     let aff = input.axis.anchor().same_clock(input.clock).ok_or(EventLaneError::OtherClock)?;
-    layout_held(reads, input, bins, lane)?;
+    layout_held(reads, input, (bins, rule), lane)?;
     lane.dropped = crate::dropped::mark(reads.dropped(), input.axis, &aff);
     Ok(())
 }
 
-/// Lays out the items `reads` holds into `lane`, cleared.
+/// Lays out the items `reads` holds into `lane`, cleared, neighbours merged by `rule`.
 fn layout_held(
     reads: &EventReads<'_>,
     input: &EventLaneInput<'_>,
-    bins: Option<&mut BinCache>,
+    (bins, rule): (Option<&mut BinCache>, merge::Rule),
     lane: &mut EventLane,
 ) -> Result<(), EventLaneError> {
     let axis = input.axis;
@@ -800,7 +811,7 @@ fn layout_held(
         explained(&s.cells, leaves_read, &s.cell_of, &along, (&mut lane.cells, &mut lane.answered));
         read_spans(&s.leaves, &along, &mut lane.read);
     }
-    merge::passes(&s.leaves, &s.cell_of, read, (tpp, input.flags.masks()), (&mut s.normal, &mut s.errors));
+    merge::passes(&s.leaves, &s.cell_of, read, (tpp, input.flags.masks(), rule), (&mut s.normal, &mut s.errors));
     for m in s.normal.iter().chain(&s.errors) {
         lane.marks.push(merge::mark(m, input.flags.category(m.flags), input, (&along, len, tpp)));
     }

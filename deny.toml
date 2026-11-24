@@ -28,3 +28,37 @@ ignore = true
 # egui_kittest's image diff (dify) prints with colored; tests only, never in a consumer's build.
 crate = "colored"
 allow = ["MPL-2.0"]
+
+[graph]
+# The platforms the consumers (IOWeaver, RockFace) and the gallery build for, and wasm32 for eventfull_time; crates only
+# Redox, Android, iOS or UEFI pull in are not judged.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "wasm32-unknown-unknown",
+]
+
+[sources]
+# Sibling repos come by git (shrink_wrap, exact_units, wire_weaver, ww_base, ww_tape, vhrd_egui); every other crate from
+# crates.io.
+unknown-git = "deny"
+unknown-registry = "deny"
+allow-org = { github = ["romixlab", "vhrdtech"] }
+
+[bans]
+multiple-versions = "warn"
+skip-tree = [
+    # eframe 0.36's window stack: winit 0.30 still takes the older calloop, rustix, smithay-client-toolkit, objc2 and
+    # windows-sys that egui's own crates have moved past.
+    { crate = "winit@0.30.13", reason = "eframe 0.36 pins winit 0.30; goes with eframe's move to winit 0.31" },
+]
+skip = [
+    # accesskit_consumer 0.35 and gpu-allocator 0.28 (wgpu 30) take hashbrown 0.16; indexmap 2.14, which toml needs,
+    # takes 0.17.
+    { crate = "hashbrown@0.16.1", reason = "accesskit_consumer 0.35 and gpu-allocator 0.28 require it; goes with their next releases" },
+    # naga and wgpu-core 30 take rustc-hash 1; egui-wgpu 0.36 requires type-map 0.5.1, which takes rustc-hash 2.
+    { crate = "rustc-hash@1.1.0", reason = "naga and wgpu-core 30 require it; goes with wgpu's move to rustc-hash 2" },
+]

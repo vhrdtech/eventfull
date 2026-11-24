@@ -72,6 +72,19 @@ pub struct MemoryBound {
     pub bytes_max: u64,
 }
 
+impl MemoryBound {
+    /// Bytes a piece is cut at: an eighth of the bound or [MEMORY_PIECE_BYTES_MAX], whichever is least.
+    pub(crate) fn piece_bytes_max(self) -> u64 {
+        (self.bytes_max / 8).min(MEMORY_PIECE_BYTES_MAX)
+    }
+
+    /// Bytes a summary block holds at most: a sixteenth of a piece, so the blocks a cut writes stay within a piece's
+    /// cut.
+    pub(crate) fn summary_block_bytes_max(self) -> u32 {
+        u32::try_from(self.piece_bytes_max() / 16).unwrap_or(u32::MAX)
+    }
+}
+
 /// Default of [MemoryBound::bytes_max]: 32 MiB.
 pub const MEMORY_BYTES_DEFAULT: u64 = 32 << 20;
 
@@ -256,8 +269,8 @@ impl Chain {
             return Err(StoreError::Refused(Refused::MemoryBoundTooSmall { bytes_max: bound.bytes_max }));
         }
         let cut = chain_options.cut.bytes;
-        let most = (bound.bytes_max / 8).min(MEMORY_PIECE_BYTES_MAX);
-        // a cut of 0 is no cut by bytes
+        let most = bound.piece_bytes_max();
+        // 0 asks for no cut by size; a memory chain still cuts where its bound's piece ends
         chain_options.cut.bytes = exact_units::Bytes::new(if cut.get() == 0 { most } else { cut.get().min(most) });
         let pieces = PieceChain::create_on(RunTapes::Memory(tapes.clone()), id.to_tape(), number, &[], chain_options)?;
         let mut chain = Self::with(scope, Some(pieces), options);

@@ -12,6 +12,19 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-11-24
+
+### Changed
+
+- Checked at spirit_level's big tier: a crate map of layers, unsafe code forbidden outside the marked crates.
+- `docs/how-it-works.md` is an overview; time, files, store and rendering each have a page with a figure.
+
+### Fixed
+
+- `eventfull_datagen`: log-uniform and exponential draws go through libm, so a seed gives the same workload on every platform.
+
+## [0.17.0] - 2026-11-24
+
 ### Added
 
 - `ProjectModel::layers`, `Layer`: a track's layers from puts, ordered by over-references, concurrent ones marked (CORE-119).
@@ -26,7 +39,22 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `SeriesLane::seams`: where one layer's samples meet another's; the GPU lanes draw a solid line there (CORE-116).
 - `Timeline` draws a series track over its current layers, a run being written among them followed in place (CORE-116).
 - `SampleStore::rerun_phase`, `RERUN_OFFSET`: a rerun layered over part of the phase (CORE-116).
+- Gallery page Packet rows: frame v02's zooms, S8 and column widths, a click for a card (TL-99).
+- `Timeline` draws packet rows with time down where the decoder gives packets, a 384 point column (TL-99).
+- A click on a packet row selects it and grows its card; `Timeline::selected`, `set_selected` (TL-99).
+- `WindowResponse::clicked`: what a click on the lanes hit (TL-99).
+- `surface::Body::Packets` and `eventfull_timeline::packets`: packet lanes' texts and the inspector card on egui (TL-99).
+- `eventfull_gpu` draws packet lanes: group bands, density bars, brackets, row ticks, error fills, the selected outline (TL-99).
+- `eventfull_sample_decoders`: the samples' CAN frames as labels, categories and packets (TL-99).
+- `SampleStore::with_packets` and `can::packets_run`: frame v02's CAN frames, one pair on one tick, a 64-byte frame (TL-99).
+- `Decoder::packets` and `packet`, `decode::Packet`: an item as a packet with id, fields, units and bits (TL-99).
+- `eventfull_view::packets`: packet rows with time down, groups by the 16 point row rule, the inspector card (TL-99).
+- `LaneDef::look` (glyphs or packet rows) and `LaneDef::rows` (S8, where packet rows merge) (TL-99).
+- `can::MESSAGES`, `frame_of`, `Signal`: the CAN samples' messages and signals with bits and scales (TL-99).
+- `widget` bench: the 10 M frame track with time down as packet rows, held to 2 ms a column (TL-99).
 - `docs/how-it-works.md`: the time model, the files of a run, the store and the rendering as built.
+- `RunOptions::summary_block_bytes`: the size cap of a series' summary blocks, refused above 16 MiB (TL-98).
+- Bench `widget`: `CASE=events`, `series` or `many` runs one case (TL-98).
 - `Timeline::list_time`: the worker's time on the list drawn (TL-92).
 - `LargeStore::events` and `phase`: large closed runs in a scratch folder, for the widget bench (TL-92).
 - Bench `widget`: the timeline over a store, 10 M events, 10 h series, 100 tracks (TL-92).
@@ -96,6 +124,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - **Breaking:** `ProjectModel::apply` takes the entry's wall time (CORE-119).
 - ww_tape 0.9: a grid's overview chunks are not read as a track's items; written chunks carry level 0.
+- `LargeStore::events` types its frames as `store::frame_type()` (TL-99).
 - **Breaking:** run facts are `Entry` records of `Call`s; `ChainReader::facts` gives `EntryOwned` (CORE-117).
 - **Breaking:** user items change by `Call`s: `UserItem::id` is an `EntryRef`; `EditIntent::call`, `into_entry`, `EntryStamp` (CORE-117).
 - **Breaking:** `RunOptions::actor` is an `Actor`; `RunOptions::open` names the open (CORE-117).
@@ -104,6 +133,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `series::layout`, `layout_into` and `overlay::series` take `SeriesChains`; one `ChainReader` still is one (CORE-116).
 - **Breaking:** `SeriesTrack::timeline` is `stretches` (`LayerStretch`); `tick_of` takes a source, `samples_in` gives one (CORE-116).
 - **Breaking:** `Widening` names the `source` of its sample (CORE-116).
+- `Store::described` of a closed run opens its files once, kept with the store's opened runs (TL-98).
+- Series summary blocks hold up to 64 KiB, not 2 KiB: opening a chain reads 32 times fewer entries (TL-98).
 - Breaking: `TimelineOptions` gains `bin_build_cost`; build it with `..TimelineOptions::default()` (TL-94).
 - Breaking: `Surface` gains `focus`; `events::paint_texts` takes `(rect, orientation)` and the focus (TL-92).
 - **Breaking:** `TrackInfo` and `Entry::Track` have new fields: build a `TrackInfo` with `new` or `from` (TRK-17).
@@ -139,6 +170,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- Series envelope edges are a point wide again on the GPU, not a one-pixel hairline (TL-96).
 - A closed run of series alone lists its tracks: `Store::described` takes their clocks from their chains (CORE-114).
 - `Timeline::settle` waits until the worker is parked, past its repaint request: tests no longer race it (TL-92).
 - A series column's mean no longer moves in its last bit when a pan merges its nodes differently (TL-87).

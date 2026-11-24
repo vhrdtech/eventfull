@@ -1785,7 +1785,6 @@ impl ChunkCache {
     /// sets another budget ([Self::set_budget]). Its budget bounds those readers together, however many lanes, runs
     /// or chains they read.
     pub fn process() -> Arc<Self> {
-        // spirit-level: allow(static-interior-mutability) one cache for the process' readers outside a store, so one budget bounds them
         static PROCESS: LazyLock<Arc<ChunkCache>> =
             LazyLock::new(|| ChunkCache::new(CHUNK_CACHE_BYTES_DEFAULT, crate::sources::default_open_files()));
         Arc::clone(&PROCESS)
@@ -1894,8 +1893,7 @@ impl ChunkCache {
             self.changes.fetch_add(1, Ordering::Release);
         }
         self.relation_bounds
-            .lock()
-            .expect("no panic holds the bounds kept")
+            .held("no panic holds the bounds kept")
             .remove_range(((run, chain, generation, 0, 0), 0)..((run, chain, generation, first, 0), 0));
     }
 

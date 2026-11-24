@@ -1,6 +1,5 @@
 //! eventfull_view's tests: one binary, a module per part.
 
-mod alloc;
 mod arrange;
 mod bins;
 mod commands;
@@ -18,6 +17,7 @@ mod layout;
 mod overlay;
 mod overlay_styles;
 mod overlays;
+mod packets;
 mod placement;
 mod ruler;
 mod series;
@@ -30,6 +30,8 @@ use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use eventfull_view::{ViewState, Window};
 use exact_units::Magnitude;
+
+use eventfull_testalloc as alloc;
 
 #[global_allocator]
 static ALLOCATOR: alloc::Counting = alloc::Counting;

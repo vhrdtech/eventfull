@@ -22,6 +22,8 @@
 //!   lane's reads and timings, unread, lost and damaged stretches, from the store's explain; off by default.
 //! - [decode]: decoders keyed by item type (TL-90): an item's labels, colour category and tooltip lines, with a
 //!   fallback by field name from the type's API bundle, else text, else hex.
+//! - [packets]: a packet lane's layout (E14, frame v02): with time down, items as rows of decoded fields, rows nearer
+//!   than a line merged into groups, errors on top, and the inspector card of a selected row.
 //! - [EditIntent]: an edit a person makes in a view, turned into an `eventfull_core` [Entry](eventfull_core::Entry).
 //!
 //! The saved layout is on wire_weaver's wire version [VERSION] (`w0.0`), the design line, checked by the evolution test
@@ -43,6 +45,7 @@ mod intent;
 pub mod lanes;
 mod layout;
 pub mod overlay;
+pub mod packets;
 pub mod ruler;
 pub mod series;
 mod spans;

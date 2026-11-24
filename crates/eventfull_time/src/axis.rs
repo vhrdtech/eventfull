@@ -113,7 +113,7 @@ fn ratio_f64(num: u64, den: u64) -> f64 {
 )]
 fn round_f64(x: f64, r: Rounding) -> Option<i64> {
     // 2^63, exact in f64
-    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    const LIMIT: f64 = -(i64::MIN as f64);
     if !x.is_finite() || x >= LIMIT || x < -LIMIT {
         return None;
     }

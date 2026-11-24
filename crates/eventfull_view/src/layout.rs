@@ -8,6 +8,7 @@ use eventfull_time::{Clock, ClockKey, ClockOrigin, Tick};
 use crate::arrange::WindowSettings;
 use crate::events::{CountScale, GroupGlyph};
 use crate::overlay::OverlaySettings;
+use crate::packets::{LaneLook, RowRule};
 use crate::ruler::RulerStyle;
 use crate::series::{Channels, RangeRule, ValueScale};
 
@@ -143,6 +144,10 @@ pub struct LaneDef {
     pub scale: CountScale,
     /// How a series lane spaces its values: linear or log (TL-45).
     pub values: ValueScale,
+    /// How an event lane draws its items: glyphs or packet rows (E14).
+    pub look: LaneLook,
+    /// Where a packet lane's rows merge into groups (S8).
+    pub rows: RowRule,
 }
 
 /// A lane with other tracks drawn over it (TRK-18): its host track and the layers, bottom first.
@@ -225,6 +230,8 @@ impl LaneDef {
             range: RangeRule::Widen,
             values: ValueScale::Linear,
             scale: CountScale::To1M,
+            look: LaneLook::Auto,
+            rows: RowRule::Line,
         }
     }
 }

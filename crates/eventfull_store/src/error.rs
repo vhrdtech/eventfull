@@ -136,6 +136,8 @@ pub enum Refused {
     TrackHeld { number: u32 },
     /// A reorder window above [REORDER_WINDOW_MAX](crate::write::REORDER_WINDOW_MAX).
     WindowAboveMax { window: u32, max: u32 },
+    /// Summary blocks above [SUMMARY_BLOCK_BYTES_MAX](crate::write::SUMMARY_BLOCK_BYTES_MAX) bytes.
+    SummaryBlockAboveMax { bytes: u32, max: u32 },
     /// The run's writer closed it: a handle still out refuses every call.
     Closed,
     /// Series track `track` of a reopened run is not yet told when its next sample is: [SeriesWriter::gap],

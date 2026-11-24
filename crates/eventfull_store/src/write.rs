@@ -99,6 +99,13 @@ pub const REORDER_WINDOW_MAX: u32 = CHUNK_ITEMS_MAX;
 pub const OWN_CHAIN_BYTES_PER_S_DEFAULT: u64 = 1 << 20;
 /// Default of [RunOptions::own_chains_max].
 pub const OWN_CHAINS_MAX_DEFAULT: u32 = 128;
+/// Default of [RunOptions::summary_block_bytes]: 64 KiB.
+///
+/// That is about 260 nodes of a three-channel series with every statistic. A run being written has up to a block's
+/// nodes of each level not in a block yet, read from the level below: larger blocks make that tail longer.
+pub const SUMMARY_BLOCK_BYTES_DEFAULT: u32 = 64 << 10;
+/// Most bytes of [RunOptions::summary_block_bytes]: a summary block is decoded whole by every read of a node in it.
+pub const SUMMARY_BLOCK_BYTES_MAX: u32 = 16 << 20;
 
 /// How a [RunWriter] writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,6 +134,10 @@ pub struct RunOptions {
     pub own_chain_bytes_per_s: u64,
     /// Most series with a chain of their own: each keeps a file and its buffers open while written.
     pub own_chains_max: u32,
+    /// Bytes a series' summary block holds at most, at most [SUMMARY_BLOCK_BYTES_MAX]. Each block is an entry of
+    /// its piece's index, which every open of the chain reads: larger blocks, fewer entries. A run in memory takes at
+    /// most a sixteenth of its pieces.
+    pub summary_block_bytes: u32,
     /// Keep the run's lineage: a checkpoint of each input in the store-owned track
     /// [LINEAGE_TRACK], see [input](crate::input). None writes no lineage track: what the
     /// run read is then not known.
@@ -178,6 +189,7 @@ impl RunOptions {
             live_log: None,
             own_chain_bytes_per_s: OWN_CHAIN_BYTES_PER_S_DEFAULT,
             own_chains_max: OWN_CHAINS_MAX_DEFAULT,
+            summary_block_bytes: SUMMARY_BLOCK_BYTES_DEFAULT,
             lineage: Some(LineageOptions::deterministic()),
             actor: Actor { id: ActorId(0), session: 0 },
             open: OpenId(0),
@@ -238,6 +250,19 @@ pub(crate) fn unique_nonce() -> u64 {
 fn check_window(window: u32) -> Result<(), StoreError> {
     if window > REORDER_WINDOW_MAX {
         return Err(StoreError::Refused(Refused::WindowAboveMax { window, max: REORDER_WINDOW_MAX }));
+    }
+    Ok(())
+}
+
+/// Refused for a reorder window above [REORDER_WINDOW_MAX] or summary blocks above [SUMMARY_BLOCK_BYTES_MAX].
+fn check_options(options: &RunOptions) -> Result<(), StoreError> {
+    check_window(options.window)?;
+    let bytes = options.summary_block_bytes;
+    if bytes > SUMMARY_BLOCK_BYTES_MAX {
+        return Err(StoreError::Refused(Refused::SummaryBlockAboveMax { bytes, max: SUMMARY_BLOCK_BYTES_MAX }));
+    }
+    if let Some(l) = options.lineage.as_ref() {
+        l.check()?;
     }
     Ok(())
 }
@@ -1055,10 +1080,7 @@ impl RunWriter {
         note: Option<StoreNote>,
         verdicts: Arc<VerdictTable>,
     ) -> Result<Self, StoreError> {
-        check_window(options.window)?;
-        if let Some(l) = options.lineage.as_ref() {
-            l.check()?;
-        }
+        check_options(&options)?;
         let id = run_id_of(run, options.nonce, note.as_ref())?;
         let dir = RunDir::new(root, id);
         match std::fs::create_dir(dir.path()) {
@@ -1114,13 +1136,11 @@ impl RunWriter {
     /// ([RunOptions::index]): what they recover after a crash goes with the process, and a reader following it reads
     /// on past each block anyway. [Self::close] ends it as for files; nothing is renamed.
     pub fn create_in_memory(run: &RunRecordOwned, mut options: RunOptions, bound: MemoryBound) -> Result<Self, StoreError> {
-        check_window(options.window)?;
-        if let Some(l) = options.lineage.as_ref() {
-            l.check()?;
-        }
+        check_options(&options)?;
         options.own_chains_max = 0;
         options.live_log = None;
         options.index = IndexPolicy::NONE;
+        options.summary_block_bytes = options.summary_block_bytes.min(bound.summary_block_bytes_max());
         let id = run_id_of(run, options.nonce, None)?;
         let describe = DescribeState::new(run, id, options.embed_bundles.then_some(options.bundles.as_slice()), None)?;
         let tapes = ww_tape::sink::MemPieces::new();
@@ -1377,7 +1397,7 @@ impl RunWriter {
 
     /// [Self::reopen], its chunks' verdicts kept in the store's `verdicts`.
     pub(crate) fn reopen_in(root: &Path, id: RunId, options: RunOptions, verdicts: Arc<VerdictTable>) -> Result<Self, StoreError> {
-        check_window(options.window)?;
+        check_options(&options)?;
         let options = RunOptions { nonce: id.nonce, ..options };
         let dir = RunDir::new(root, id);
         match crate::recover::reopen(&Sinks, &dir, options.clone(), Arc::clone(&verdicts)) {

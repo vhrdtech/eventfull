@@ -1,7 +1,7 @@
 [workspace.package]
 authors = ["Roman Isaikin <roman@vhrd.tech>"]
 edition = "2024"
-version = "0.16.0"
+version = "0.17.1"
 rust-version = "1.99"
 repository = "https://github.com/vhrdtech/eventfull"
 include = [
@@ -19,9 +19,11 @@ eventfull_core = { path = "crates/eventfull_core" }
 eventfull_datagen = { path = "crates/eventfull_datagen" }
 eventfull_gpu = { path = "crates/eventfull_gpu" }
 eventfull_headless = { path = "crates/eventfull_headless" }
+eventfull_sample_decoders = { path = "crates/eventfull_sample_decoders" }
 eventfull_samples = { path = "crates/eventfull_samples" }
 eventfull_selfperf = { path = "crates/eventfull_selfperf" }
 eventfull_store = { path = "crates/eventfull_store" }
+eventfull_testalloc = { path = "crates/eventfull_testalloc" }
 eventfull_testfork = { path = "crates/eventfull_testfork" }
 eventfull_time = { path = "crates/eventfull_time" }
 eventfull_timeline = { path = "crates/eventfull_timeline" }
@@ -96,6 +98,10 @@ incremental = true
 [profile.dev.package."*"]
 opt-level = 2
 
+[workspace.lints.rust]
+# Unsafe code only in the crates spirit_level.toml's map marks unsafe; each sets unsafe_code = "deny" in its own [lints]
+unsafe_code = "forbid"
+
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 } # the stricter idioms; the opt-outs below are the ones that are noise for most code
 assigning_clones = "allow"                   # clone_into reads backwards
@@ -151,4 +157,8 @@ unimplemented = "warn"                       # no stop-gaps: an unimplemented!()
 unnecessary_safety_doc = "warn"              # a # Safety section on a safe function sends readers looking for a contract that is not there
 cargo_common_metadata = "allow"              # keywords and categories matter only for published crates; package-description covers the rest
 multiple_crate_versions = "allow"            # spl's duplicate-versions checks this, with deny.toml's skip list
-indexing_slicing = "warn"
+indexing_slicing = "warn"                    # an index past the end panics; get() makes the miss a case the code handles
+float_cmp_const = "warn"                     # comparing a float to a constant exactly is almost always a bug
+imprecise_flops = "warn"                     # hypot, ln_1p and friends are more precise than the formula written out
+iter_over_hash_type = "warn"                 # iteration over a hash map changes order from run to run
+lossy_float_literal = "warn"                 # a float literal that does not fit its type silently becomes another number

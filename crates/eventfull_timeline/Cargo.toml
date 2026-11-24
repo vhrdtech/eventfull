@@ -21,7 +21,10 @@ eventfull_view = { workspace = true }
 eventfull_time = { workspace = true }
 
 [dev-dependencies]
+# the test binary's allocator, counting allocations per thread
+eventfull_testalloc = { workspace = true }
 eventfull_datagen = { workspace = true }
+eventfull_sample_decoders = { workspace = true }
 eventfull_samples = { workspace = true }
 # Headless UI tests: input, AccessKit queries, pixel reads and image snapshots (tests/ui)
 egui_kittest = { workspace = true }

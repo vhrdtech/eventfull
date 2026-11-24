@@ -3,6 +3,7 @@
 mod events;
 mod live;
 mod overlay;
+mod packets;
 mod panel;
 mod ruler;
 mod series;

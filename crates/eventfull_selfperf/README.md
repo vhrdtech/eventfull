@@ -1,6 +1,10 @@
 # eventfull_selfperf
 
-eventfull's own performance recorded as ordinary tracks, on the host clock. Frame times (UI pass, interval, layout, the recorder's own), store read and parse times, memory and ingest rate are series; frames over budget are events naming the slowest lane.
+eventfull's own performance recorded as ordinary tracks, on the host clock:
+
+- series of frame times (UI pass, interval, layout, the recorder's own);
+- series of store read and parse times, memory and ingest rate;
+- events for frames over budget, each naming the slowest lane.
 
 The recorder is an ordinary producer: it declares its clock and tracks in a run the app lends it and pushes through their handles. It creates no run and writes no file. Where the run lives and when it ends are the app's: the gallery keeps it in memory with a bound (`RunWriter::create_in_memory`).
 
@@ -13,8 +17,15 @@ Off by default: with no run lent (`SelfPerf::off()`), it declares nothing and co
 3. Show the run beside the app's own tracks: its clock is the host clock (key `0x4057`, 1 GHz, a tick a nanosecond of `CLOCK_MONOTONIC`), so a run stamped with the same clock shares the axis. `SelfPerf::tracks` names the five track ids, the hitch track's before its first hitch too.
 4. On exit or when the setting goes off, `SelfPerf::close`, then finish the run. `SelfPerf::counts` tells how many points were cut from long frames, how many frames came out of order and whether the store refused a write (which stops the recorder).
 
-Frames a second are 1000 / the interval channel: no channel of their own. Store read cost per track is not split out: the store's counters are process-wide; a hitch names the slowest lane with its time instead.
+Two numbers have no track of their own:
+
+- Frames a second are 1000 / the interval channel.
+- Store read cost per track is not split out, because the store's counters are process-wide; a hitch names the slowest lane with its time instead.
 
 Tests and benches use `ManualHost`: the same frames give the same run bytes.
 
-The cost per frame: `cargo run --release -p eventfull_benchmarks -- selfperf /tmp` (the bench README has the numbers).
+The cost per frame is measured by a bench; its README has the numbers:
+
+```sh
+cargo run --release -p eventfull_benchmarks -- selfperf /tmp
+```

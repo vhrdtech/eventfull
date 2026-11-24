@@ -53,12 +53,12 @@ impl Rng {
 
     /// Log-uniform in `[lo, hi)`, truncated to an integer: as many values per decade.
     pub fn log_uniform(&mut self, lo: f64, hi: f64) -> i64 {
-        (lo.ln() + self.unit() * (hi.ln() - lo.ln())).exp() as i64
+        libm::exp(libm::log(lo) + self.unit() * (libm::log(hi) - libm::log(lo))) as i64
     }
 
     /// Exponential with the given mean, truncated to an integer (Poisson process gaps).
     pub fn exponential(&mut self, mean: f64) -> i64 {
-        (-(1.0 - self.unit()).ln() * mean) as i64
+        (-libm::log(1.0 - self.unit()) * mean) as i64
     }
 }
 
@@ -120,7 +120,8 @@ fn bursty_impl(n: usize, seed: u64, spans: bool) -> Workload {
 ///
 /// When `jitter` is not below half the period, since starts would then not be sorted.
 pub fn periodic_jitter(n: usize, seed: u64, period: i64, jitter: i64) -> Workload {
-    assert!(jitter >= 0 && 2 * jitter < period, "jitter {jitter} must be below half the period {period}");
+    assert!(jitter >= 0, "jitter {jitter} must not be negative");
+    assert!(2 * jitter < period, "jitter {jitter} must be below half the period {period}");
     let mut r = Rng::new(seed);
     let starts = (0..i64::try_from(n).expect("a count of items fits i64"))
         .map(|i| i * period + r.range(-jitter, jitter))
@@ -161,7 +162,8 @@ pub fn periodic_gaps(n: usize, seed: u64, period: i64, gap_every: u64) -> Worklo
 ///
 /// When `num` or `den` is 0.
 pub fn frames(n: usize, num: u64, den: u64, ticks_per_second: u64) -> Workload {
-    assert!(num > 0 && den > 0, "frame rate {num}/{den} must be positive");
+    assert!(num > 0, "frame rate {num}/{den} must be positive");
+    assert!(den > 0, "frame rate {num}/{den} must have a positive denominator");
     let starts = (0..n as u64)
         .map(|i| (i as u128 * den as u128 * ticks_per_second as u128 / num as u128) as i64)
         .collect();

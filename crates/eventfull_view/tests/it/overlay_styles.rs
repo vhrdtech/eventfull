@@ -167,12 +167,12 @@ fn a_series_lane_marks_the_blocks_this_frame_read() {
         let c = o.lane.chunks.as_ref().expect("the chunk band");
         assert_eq!((c.total, c.boxes.len()), (6, 6), "{frame}");
         let l0 = o.lane.pyramid.iter().find(|l| l.rung == Rung::Series(0)).expect("level 0");
-        assert_eq!((l0.total, l0.held), (1763, 1763), "{frame}");
-        assert_eq!(l0.boxes.iter().map(|b| b.blocks).sum::<usize>(), 1763, "{frame}: merged, never dropped");
+        assert_eq!((l0.total, l0.held), (56, 56), "{frame}");
+        assert_eq!(l0.boxes.iter().map(|b| b.blocks).sum::<usize>(), 56, "{frame}: merged, never dropped");
         assert!(l0.boxes.iter().all(|b| b.read), "{frame}: every level-0 block read this frame");
         assert_eq!(l0.answered, [(0.0, 1320.0)], "{frame}");
         let l1 = o.lane.pyramid.iter().find(|l| l.rung == Rung::Series(1)).expect("level 1");
-        assert_eq!((l1.total, l1.held), (111, 2), "{frame}");
+        assert_eq!((l1.total, l1.held), (4, 1), "{frame}");
         assert!(l1.boxes.iter().all(|b| !b.read) && l1.answered.is_empty(), "{frame}");
     }
 }

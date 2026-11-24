@@ -1,0 +1,18 @@
+[package]
+name = "eventfull_sample_decoders"
+description = "Decoders of eventfull_samples' tracks for eventfull_view: CAN frames as labels, colour categories and packets"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_datagen = { workspace = true }
+eventfull_samples = { workspace = true }
+eventfull_view = { workspace = true }
+
+[lints]
+workspace = true

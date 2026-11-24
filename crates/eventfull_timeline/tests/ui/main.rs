@@ -5,12 +5,13 @@
 //! After an intended visual change: `just snapshots` and commit the PNG files under `tests/snapshots/`.
 #![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 
-mod alloc;
 mod ruler;
 mod theme;
 mod widget;
 
 pub use eventfull_headless::cpu_harness;
+
+use eventfull_testalloc as alloc;
 
 #[global_allocator]
 static ALLOCATOR: alloc::Counting = alloc::Counting;

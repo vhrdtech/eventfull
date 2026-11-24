@@ -93,22 +93,7 @@ fn panel(
     let clock = run.clock();
     let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).expect("a window");
     let axis = TimeAxis::new(clock, w, Viewport::new(len(body, o)).expect("positive"), NO_SPANS, IdleMode::TrueTime).expect("an axis");
-    let tick_w = ruler::tick_width(p, theme);
-    let input = RulerInput {
-        style: RulerStyle::Compact,
-        clock,
-        cursor: None,
-        selection: None,
-        markers: &[],
-        data: NO_SPANS,
-        idle: NO_SPANS,
-        reference: OffsetReference::WindowStart,
-        date: DateStyle::default(),
-    };
-    let rl = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(o, &tick_w));
-    ruler::paint(p, rbody, theme, &rl);
-    let clock_name = format!("host · {}", fmt_dur((span_s * 1e9) as i128, 1_000_000_000));
-    ruler::show_head(ui, p, rhead, theme, &rl, &clock_name, &mut rl.style.clone());
+    compact_ruler(ui, p, theme, (rhead, rbody), (&axis, clock, o), span_s);
     p.rect_filled(head, 0.0, theme.colors.surface);
     p.text(
         head.left_center() + vec2(8.0, 0.0),
@@ -142,6 +127,33 @@ fn panel(
     }
     crate::paint_events(p, body, o, theme, &lane);
     lane
+}
+
+/// A compact ruler over `axis` in `rbody`, its head in `rhead`, the clock named with the window's `span_s`.
+pub(crate) fn compact_ruler(
+    ui: &Ui,
+    p: &Painter,
+    theme: &Theme,
+    (rhead, rbody): (Rect, Rect),
+    (axis, clock, o): (&TimeAxis, &eventfull_time::Clock, Orientation),
+    span_s: f64,
+) {
+    let tick_w = ruler::tick_width(p, theme);
+    let input = RulerInput {
+        style: RulerStyle::Compact,
+        clock,
+        cursor: None,
+        selection: None,
+        markers: &[],
+        data: NO_SPANS,
+        idle: NO_SPANS,
+        reference: OffsetReference::WindowStart,
+        date: DateStyle::default(),
+    };
+    let rl = eventfull_view::ruler::layout(axis, &input, &LabelFit::new(o, &tick_w));
+    ruler::paint(p, rbody, theme, &rl);
+    let clock_name = format!("host · {}", fmt_dur((span_s * 1e9) as i128, 1_000_000_000));
+    ruler::show_head(ui, p, rhead, theme, &rl, &clock_name, &mut rl.style.clone());
 }
 
 /// `lane` as if the store had given each of its groups from a chunk's directory entry alone, flags unknown: a sample
@@ -183,7 +195,7 @@ fn caption(p: &Painter, theme: &Theme, o: Orientation, k: usize, text: &str) -> 
     origin
 }
 
-fn background(ui: &Ui, theme: &Theme) -> Option<Painter> {
+pub(crate) fn background(ui: &Ui, theme: &Theme) -> Option<Painter> {
     if !theme::install_fonts(ui.ctx()) {
         return None;
     }
@@ -279,7 +291,7 @@ pub(crate) fn extent(theme: &Theme, o: Orientation, panels: usize) -> egui::Vec2
     }
 }
 
-fn snapshot(name: &str, size: egui::Vec2, board: impl FnMut(&mut Ui) + 'static) {
+pub(crate) fn snapshot(name: &str, size: egui::Vec2, board: impl FnMut(&mut Ui) + 'static) {
     let (builder, render_state) = gpu_harness();
     let mut h = builder.with_size(size).build_ui(with_lanes(render_state, board));
     h.run();

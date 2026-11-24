@@ -204,7 +204,8 @@ mod x86 {
     #[target_feature(enable = "avx512f")]
     #[inline]
     fn block_v8(src: &VGroup, b: usize, w: u32, m: __m512i) -> __m512i {
-        debug_assert!(b < BLOCKS && w <= 32, "block {b} width {w} out of range");
+        debug_assert!(b < BLOCKS, "block {b} out of range");
+        debug_assert!(w <= 32, "block {b} width {w} out of range");
         let (k0, s0) = pos(2 * b, w);
         let (k1, s1) = pos(2 * b + 1, w);
         let p = src.as_ptr();
@@ -230,7 +231,8 @@ mod x86 {
     #[target_feature(enable = "avx512f")]
     #[inline]
     fn block_v16(src: &V16Group, b: usize, w: u32, m: __m512i) -> __m512i {
-        debug_assert!(b < BLOCKS && w <= 32, "block {b} width {w} out of range");
+        debug_assert!(b < BLOCKS, "block {b} out of range");
+        debug_assert!(w <= 32, "block {b} width {w} out of range");
         let (k, s) = pos(b, w);
         let p = src.as_ptr();
         // SAFETY: k <= 7 * 32 / 32 = 7, so the last word read is (k + 2) * 16 - 1 = 143 < V16WORDS (asserted above);
@@ -280,7 +282,8 @@ mod x86 {
     #[target_feature(enable = "avx512f,avx512bw,avx512vbmi,avx512vbmi2")]
     #[inline]
     fn block_h(src: &HGroup, b: usize, c: &HCtx) -> __m512i {
-        debug_assert!(b < BLOCKS && c.w <= 32, "block {b} width {} out of range", c.w);
+        debug_assert!(b < BLOCKS, "block {b} out of range");
+        debug_assert!(c.w <= 32, "block {b} width {} out of range", c.w);
         // SAFETY: 2 b w + 64 <= 2 * 7 * 32 + 64 = 512 <= HBYTES (asserted above); loadu has no alignment requirement.
         let x = unsafe { _mm512_loadu_si512(src.as_ptr().add(2 * b * c.w).cast()) };
         let lo = _mm512_permutexvar_epi8(c.lo, x);

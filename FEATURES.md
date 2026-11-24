@@ -1005,11 +1005,19 @@ the storage.
   - Bench `eventfull_benchmarks widget` (gpd-omarchy, load 2.3, 24 Nov 2026), p95 of a pan frame, UI and worker list:
     a 10 M event track 0.24 and 0.08 ms; a 10 h series, 3 channels at 48 kHz, 0.27 and 0.62 ms; 100 tracks of 100 k
     events, all visible, 2.70 and 5.12 ms. All within 16.7 ms. First build: 10 M events 113 ms over 22 frames, 100
-    tracks 1.29 s over 35 frames; the series' first list 2.7 s (TL-98). UI frames allocate (egui's tessellation,
+    tracks 1.29 s over 35 frames; the series' first list 2.7 s (TL-98: 2.68 s on a 64 KiB-block store). UI frames allocate (egui's tessellation,
     1.3k to 8.9k a frame); the worker's warm list allocates nothing (`tests/ui/widget.rs`).
-- 📋 **TL-98 series-first-list**: the widget's first draw list over a 10 h series (3 i16 channels at 48 kHz) takes
-  2.7 s on the worker at full zoom-out (`eventfull_benchmarks widget`); the lane stays empty until then. Bound it
-  as TL-94 bounds the bin build, or find where the time goes.
+- 🚧 **TL-98 series-first-list**: the widget's first draw list over a 10 h series (3 i16 channels at 48 kHz) at full
+  zoom-out (`eventfull_benchmarks widget`, `CASE=series`); the lane stays empty until it is done.
+  - Profiled (samply, 24 Nov 2026): 98% was `ChainReader::open` of the series chain, three times a list. Summary
+    blocks of 2 KiB made 360 035 index entries an hour of samples beside 989 chunks; every open read and sorted them.
+  - Done: summary blocks up to `RunOptions::summary_block_bytes` (64 KiB; `write.rs`), 11 286 entries an hour;
+    `Store::described` of a closed run kept with the store's opened runs (`parts.rs`, `RunIndex::described`), two
+    opens a list. 10 h on gpd-omarchy (load 7 to 38): first list 5.47 s before, 2.68 s after; pan worker p95 2.56
+    ms before, 1.16 ms after.
+  - Open: 88% of what is left (4 h, build-1) is `ChainReader::series_timeline` reading every chunk's head for its
+    grid, one read a chunk (10 000 at 10 h). Index entries carry no grid or scale. Waits for ww_tape to mark in an
+    index entry where a grid starts (tpm P2646#24nov-1210); then the timeline comes from the index at open.
 - ✅ **TL-95 gpu-lane-bodies**: lane bodies are drawn on the GPU only, through wgpu (P2555#23nov-2029): `eventfull_gpu::GpuLanes`, the
   `SurfaceProvider` on vhrd_egui's `ve_gpu::Batch`. An event lane's glyphs are rects, segments, diamonds, hatches and a gradient for a dropped
   stretch's open end (`eventfull_gpu/src/events.rs`); a series lane's envelopes are range columns mapped to points on the CPU, so a log axis
@@ -1019,10 +1027,11 @@ the storage.
   with `NoWgpu`, and the gallery says so. A warm frame allocates nothing in the provider (`tests/it/allocs.rs`). The lane-body snapshots
   render on llvmpipe through `eventfull_headless::gpu_harness` (`crates/eventfull_gpu/tests/`): frame 2's match the egui pictures within
   their tolerance; frame 1's within 0.6 % of pixels past 8 levels; frame 4's up to 2.3 % at 1x and 3.9 % at 2x, nearly all of it the 2 point
-  rings on samples (an exact circle against egui's polygon) and TL-96's edges.
-- 🐛 **TL-96 envelope-edges-hairline**: an envelope's edges are ve_gpu's one-pixel hairline at any scale, where egui's painter drew them a
-  point wide: at 2 pixels a point they are half as thick as before (book shots, `frame4_*_2x`). Needs ve_gpu edges of a width (vhrd_egui
-  GPU-7).
+  rings on samples (an exact circle against egui's polygon) and, before TL-96, the edges.
+- ✅ **TL-96 envelope-edges-hairline**: fixed: an envelope's edges were ve_gpu's one-pixel hairline at any scale, where egui's painter
+  drew them a point wide, so at 2 pixels a point they were half as thick. Now `EDGE_PX` (1 point) is the edges' stroke, drawn as egui
+  strokes a line by ve_gpu's column edges of a width (vhrd_egui GPU-7; `crates/eventfull_gpu/src/series.rs`). Snapshots `*_2x` and the
+  book shots refreshed.
 - ✅ **TL-97 overlay-lane-painting**: `Timeline` draws an overlay lane's layers (TRK-18) in its one rect, LP-6 of P2555 lane
   placement (`widget/layers.rs`). A lane with a series draws every track over the whole lane: series as channels of one lane in
   colours past the layers under them, on the union range of their value type (`Extents::merge`), a second type on its own range
@@ -1033,6 +1042,36 @@ the storage.
   (`Timeline::active_layer`, `set_active_layer`). Cursor values of series layers stack under each other's. A warm pan over an
   overlay lane allocates nothing on the worker. Tests: `tests/ui/widget.rs` (rows, bands, shared and own ranges, chips, warm
   pan), `eventfull_gpu` `lib.rs` (bands, zero line). Open: layers pinned to another run (TRK-19).
+- ✅ **TL-99 packet-rows**: with time down, an events track's items as packet rows and a selected row's inspector card
+  (tpm P2555#18nov-1722b, element E14, frame v02).
+  - Decoding: `Decoder::packet` fills a kept `decode::Packet`: direction, id, length, name or note, fields with unit,
+    bit range (of the bytes shown raw) and raw value, and the data range shown raw. `Decoder::packets` says a track's
+    items read as packets. Without one, the fields fallback gives the type's name and its top-level fields; text and
+    hex give the length, the text and the bytes.
+  - Layout: `eventfull_view::packets::layout_into` reads, merges and bins as an event lane does, with the row rule
+    (S8, `RowRule::Line`: starts under 16 points apart merge, counted from each start) or the glyph rule
+    (`RowRule::Glyph`, a crowded row shows no texts). A row: tick, Δ, direction, id, length, decoded line cut to its
+    room, raw bytes (8, then `… +N B`); parts drop by width (raw under 520, fields under 240, Δ under 200, length under
+    160). A group: band, bracket, a density bar per 2 points, count, ids with counts read from its first 32 items,
+    warnings, `over` its length when tall; items on one tick say so. Errors are rows and groups of their own on top;
+    a normal row under one shows no texts, a group's line steps past it. A warm layout allocates nothing.
+  - Card: under the selected row, over the rows below (S9's default); over the row at the lane's foot. Header with the
+    exact time, a line per field (name, value, unit, bits, raw), the bit diagram of up to 16 data bytes coloured by
+    field with each byte's hex, else hex lines of 16 bytes with offsets.
+  - Settings: `LaneDef::look` (auto: packets with time down where the decoder gives them; glyphs; packets) and
+    `LaneDef::rows` (S8).
+  - Drawing: bodies on the GPU (`surface::Body::Packets`, `eventfull_gpu/src/packets.rs`), texts and the card on egui's
+    painter (`eventfull_timeline/src/packets.rs`). The widget gives a packet lane a 384 point column
+    (`PACKET_COLUMN_PX`); a click selects a row and a second click lets go (`Timeline::selected`); hover reads the row.
+  - Gallery page "Packet rows" (`pages/packets.rs`). Decoders of the samples' CAN frames: `eventfull_sample_decoders`.
+  - Bench (`eventfull_benchmarks widget`, 10 M frame CAN track, a 384 x 960 point column): worker p95 0.23 ms at full
+    zoom-out, 0.27 ms in a 10 s window, 0.32 ms in a 5 ms one (rows apart), against 2 ms; UI p95 0.21 ms.
+  - Tested: `eventfull_view` `tests/it/packets.rs`, `eventfull_gpu` `tests/it/packets.rs` (snapshots `v02_zooms_*`,
+    `v02_card_*`), `eventfull_timeline` `tests/ui/widget.rs` (rows, selection, warm pan without allocations),
+    `eventfull_gallery` `tests/it/packets.rs`.
+  - Open: the focus veil is not drawn on packet lanes. S9's time-stretched inspector is TL-100.
+- 📋 **TL-100 time-stretched-inspector**: S9's alternative card for a selected packet row: the time axis stretched
+  open under the row so the card takes room in time instead of lying over the rows below.
 - ✅ **TL-63 ui-gallery**: a native window to look at the new UI elements live instead of at snapshots:
   `eventfull_gallery` (binary `eventfull-gallery`, `just gallery`). A left list of pages, each registered by
   itself with `inventory` (`PageEntry`); a top bar of switches every page honours: light or dark, horizontal or
@@ -1438,7 +1477,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
     and its store read allocate nothing at every zoom, both orientations. What a warm frame still allocates is egui's
     painting and tessellation (TL-88): event lane 98 to 20 888, series lane 43 to 80 (6787 before). Tested by
     `tests/it/event_allocs.rs` and `tests/it/series_allocs.rs`.
-- 📋 **TL-89 summary-blocks-in-cache**: decoded series summary blocks are kept per chain reader, up to
+- 📋 **TL-89 summary-blocks-in-cache** (tpm P2555#24nov-1211): decoded series summary blocks are kept per chain reader, up to
   `SERIES_BLOCKS_KEPT` (32 MiB) each, outside the store's `ChunkCache`. So the RAM of many runs read at once grows by
   32 MiB a chain reader, while parsed chunks share one budget. Keep them in the `ChunkCache` too, one budget for
   every decoded block (`read/series_summaries.rs`, `SeriesBlocks`).

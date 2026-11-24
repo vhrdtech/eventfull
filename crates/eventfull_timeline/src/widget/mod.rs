@@ -26,6 +26,7 @@ use eventfull_view::{LayoutOwned, NO_SPANS, Orientation, TimeAxis, ViewState, Vi
 
 use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::Mark;
+use eventfull_view::packets::{LaneLook, RowRule};
 use layers::{Chip, Drawn, Part};
 pub use reads::LaneError;
 pub use worker::BIN_BUILD_COST_PER_LIST;
@@ -38,6 +39,8 @@ use crate::{events, series};
 
 /// A lane's width with time running down, unless the layout sets one.
 const LANE_COLUMN_PX: f32 = 110.0;
+/// A packet lane's width with time running down, unless the layout sets one: frame v01's can0.frames.
+pub const PACKET_COLUMN_PX: f32 = 384.0;
 
 /// Why a timeline could not start.
 #[derive(Debug)]
@@ -129,6 +132,8 @@ pub struct Timeline {
     chips: Vec<(TrackId, TrackId, Rect)>,
     /// A chip's value, kept for its room.
     readout: String,
+    /// The selected item: its packet row grows its card.
+    selected: Option<(TrackId, u64)>,
 }
 
 impl Timeline {
@@ -166,6 +171,7 @@ impl Timeline {
                 lanes: Vec::new(),
                 hover: None,
                 decoders: worker::DecodersRef::default(),
+                selected: None,
             },
             scroll: 0.0,
             anchor: None,
@@ -175,6 +181,7 @@ impl Timeline {
             parts: Vec::new(),
             chips: Vec::new(),
             readout: String::new(),
+            selected: None,
         })
     }
 
@@ -244,6 +251,16 @@ impl Timeline {
         self.request.decoders = worker::DecodersRef(decoders);
     }
 
+    /// The selected item, its track and ordinal: its packet row is outlined and grows its card (E14).
+    pub fn selected(&self) -> Option<(TrackId, u64)> {
+        self.selected
+    }
+
+    /// Selects item `ordinal` of `track`, or nothing, from the next frame on; a click on a packet row does the same.
+    pub fn set_selected(&mut self, selected: Option<(TrackId, u64)>) {
+        self.selected = selected;
+    }
+
     /// The tracks of `host`'s lane the pointer reads: its active layer, else the host (TRK-18).
     pub fn active_layer(&self, host: TrackId) -> TrackId {
         self.active.get(&host).copied().unwrap_or(host)
@@ -273,6 +290,7 @@ impl Timeline {
         match self.shown.lanes.get(&track)? {
             LaneBody::Events(lane) => Some(Body::Events(lane)),
             LaneBody::Series(lane) => Some(Body::Series(lane)),
+            LaneBody::Packets(lane) => Some(Body::Packets(lane)),
             LaneBody::Empty | LaneBody::Failed(_) => None,
         }
     }
@@ -307,7 +325,9 @@ impl Timeline {
         let sizes = window::sizes(theme, o);
         let tracks = Arc::clone(&self.shown.tracks);
         let overlays = core::mem::take(&mut self.layers);
-        let lane = |t: TrackId, px: Option<u16>| lane_size(theme, (&tracks, t, overlays.get(&t)), px, o);
+        let shown = &self.shown.lanes;
+        let packets = |t: TrackId| matches!(shown.get(&t), Some(LaneBody::Packets(_)));
+        let lane = |t: TrackId, px: Option<u16>| lane_size(theme, (&tracks, t, overlays.get(&t)), (px, packets(t)), o);
         let mut a = self.arrange(layout, frame.narrow_ruler, (rect, &sizes), &lane);
         if let Some((track, into)) = self.anchor
             && let Some(s) = a.slots.iter().find(|s| s.track() == Some(track))
@@ -327,7 +347,7 @@ impl Timeline {
         self.bodies
             .extend(a.visible_slots().filter_map(|(_, s)| s.track().map(|t| (t, window::rect(rect.min, s.body)))));
         let pointer = ui.input(|i| i.pointer.hover_pos()).and_then(|p| a.hit(p.x - rect.min.x, p.y - rect.min.y));
-        self.ask(&a, (view, frame.run), theme, pointer.as_ref());
+        self.ask(&a, (view, frame.run, layout), theme, pointer.as_ref());
         let area = ui.allocate_rect(rect, Sense::hover());
         let input = WindowInput {
             arrangement: &a,
@@ -358,6 +378,11 @@ impl Timeline {
         let w = window::show(ui, rect.min, theme, view, &input, &mut content, &mut self.scroll)?;
         content.finish(ui.painter());
         self.chip_clicks(ui);
+        if let Some(Hit::Lane { slot, along, .. }) = w.clicked
+            && let Some(track) = a.slots.get(slot).and_then(Slot::track)
+        {
+            self.click(self.active_layer(track), f64::from(along));
+        }
         if let Some(o) = w.orientation {
             layout.arrangement.orientation = o;
         }
@@ -377,6 +402,18 @@ impl Timeline {
             area.on_hover_ui_at_pointer(|ui| tooltip(ui, theme, view.clock(), h));
         }
         Ok(TimelineResponse { window: w, hovered })
+    }
+
+    /// A click at `along` on `track`'s packet lane selects the row there, or lets go of it when it was selected.
+    fn click(&mut self, track: TrackId, along: f64) {
+        let Some(LaneBody::Packets(lane)) = self.shown.lanes.get(&track) else {
+            return;
+        };
+        let Some(items) = lane.at(along).filter(|o| o.end - o.start == 1) else {
+            return;
+        };
+        let item = (track, items.start);
+        self.selected = (self.selected != Some(item)).then_some(item);
     }
 
     /// A click on a chip makes its track the one its lane's pointer reads.
@@ -443,9 +480,16 @@ impl Timeline {
     }
 
     /// Asks the worker for the visible lanes of `a`.
-    fn ask(&mut self, a: &Arrangement, (view, run): (&ViewState, Option<TickSpan>), theme: &Theme, pointer: Option<&Hit>) {
+    fn ask(
+        &mut self,
+        a: &Arrangement,
+        (view, run, layout): (&ViewState, Option<TickSpan>, &LayoutOwned),
+        theme: &Theme,
+        pointer: Option<&Hit>,
+    ) {
         let hover = pointer.and_then(|p| self.under(a, p));
         let r = &mut self.request;
+        r.selected = self.selected;
         if r.clock != *view.clock() {
             r.clock.clone_from(view.clock());
         }
@@ -467,11 +511,16 @@ impl Timeline {
             layers::plan(&self.shown.tracks, host, over, thick, &mut self.parts);
             let shared = self.parts.len() > 1;
             let clock = self.lanes.groups.get(s.lane_group).filter(|g| !g.main).map(|g| g.clock);
-            r.lanes.extend(self.parts.iter().filter(|p| p.drawn).map(|p| LaneAsk {
-                track: p.track,
-                across_px: p.across.1 - p.across.0,
-                range: p.scale.filter(|_| shared).map(|k| (host, k)),
-                clock,
+            r.lanes.extend(self.parts.iter().filter(|p| p.drawn).map(|p| {
+                let def = layout.lane(p.track);
+                LaneAsk {
+                    track: p.track,
+                    across_px: p.across.1 - p.across.0,
+                    range: p.scale.filter(|_| shared).map(|k| (host, k)),
+                    clock,
+                    look: def.map_or(LaneLook::Auto, |d| d.look),
+                    rows: def.map_or(RowRule::Line, |d| d.rows),
+                }
             }));
         }
         if !Arc::ptr_eq(&self.asked_from, &self.shown.tracks) {
@@ -484,10 +533,12 @@ impl Timeline {
     fn under(&self, a: &Arrangement, hit: &Hit) -> Option<HoverAsk> {
         let Hit::Lane { slot, along, .. } = *hit else { return None };
         let track = self.active_layer(a.slots.get(slot)?.track()?);
-        let Some(LaneBody::Events(lane)) = self.shown.lanes.get(&track) else {
-            return None;
-        };
         let along = f64::from(along);
+        let lane = match self.shown.lanes.get(&track) {
+            Some(LaneBody::Events(lane)) => lane,
+            Some(LaneBody::Packets(lane)) => return lane.at(along).map(|ordinals| HoverAsk { track, ordinals }),
+            _ => return None,
+        };
         let gap = |m: &Mark| (m.along0 - along).max(along - m.along1).max(0.0);
         let m = lane.marks.iter().filter(|m| gap(m) <= HOVER_REACH_PX).min_by(|x, y| gap(x).total_cmp(&gap(y)))?;
         Some(HoverAsk { track, ordinals: m.ordinals.clone() })
@@ -533,6 +584,7 @@ fn tooltip(ui: &mut Ui, theme: &Theme, clock: &eventfull_time::Clock, h: &worker
     let shown = h.items.len() as u64;
     if count > shown {
         ui.label(
+            // spirit-level: allow(ui-more-count) expires=2027-06-30 a hover tooltip cannot be opened, and the worker reads at most TOOLTIP_ITEMS_MAX items per hover
             egui::RichText::new(format!("and {} more", count - shown))
                 .font(theme.tick_font())
                 .color(theme.colors.ink3),
@@ -540,14 +592,20 @@ fn tooltip(ui: &mut Ui, theme: &Theme, clock: &eventfull_time::Clock, h: &worker
     }
 }
 
-/// A lane's size: the layout's, else by its kind: a lane drawing a series is large.
-fn lane_size(theme: &Theme, (tracks, track, layers): (&Tracks, TrackId, Option<&Vec<Drawn>>), px: Option<u16>, o: Orientation) -> LaneSize {
+/// A lane's size: the layout's, else by its kind: a lane drawing a series is large, a packet column wide.
+fn lane_size(
+    theme: &Theme,
+    (tracks, track, layers): (&Tracks, TrackId, Option<&Vec<Drawn>>),
+    (px, packets): (Option<u16>, bool),
+    o: Orientation,
+) -> LaneSize {
     let s = &theme.sizes;
     let is_series = |t: TrackId| matches!(tracks.get(t).map(|f: &TrackFacts| &f.kind), Some(TrackShape::Series { .. }));
     let series = is_series(track) || layers.is_some_and(|l| l.iter().any(|(t, drawn)| *drawn && is_series(*t)));
     let kind = match (o, series) {
         (Orientation::Horizontal, true) => s.lane_large_px,
         (Orientation::Horizontal, false) => s.lane_medium_px,
+        (Orientation::Vertical, _) if packets => PACKET_COLUMN_PX,
         (Orientation::Vertical, _) => LANE_COLUMN_PX,
     };
     LaneSize { across: px.map_or(kind, f32::from), tall_head: series }
@@ -724,6 +782,7 @@ impl Content<'_, '_> {
         let body = match self.list.lanes.get(&track) {
             Some(LaneBody::Events(lane)) => Body::Events(lane),
             Some(LaneBody::Series(lane)) => Body::Series(lane),
+            Some(LaneBody::Packets(lane)) => Body::Packets(lane),
             Some(LaneBody::Failed(e)) => {
                 let at = rect.left_center() + vec2(8.0, 0.0);
                 painter.text(at, Align2::LEFT_CENTER, e.to_string(), self.theme.tick_font(), self.theme.colors.error);

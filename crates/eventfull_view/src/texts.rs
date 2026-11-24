@@ -74,6 +74,21 @@ impl Texts {
         Text { from, to: self.bytes.len() }
     }
 
+    /// Adds the first `len` bytes of text `t`, then `suffix`: `t` cut where it has no room. `len` is held to `t` and
+    /// to a char boundary below it.
+    pub fn push_prefix(&mut self, t: Text, len: usize, suffix: &str) -> Text {
+        let from = self.bytes.len();
+        let mut end = t.from.saturating_add(len).min(t.to).min(from);
+        while end > t.from && !self.bytes.is_char_boundary(end) {
+            end -= 1;
+        }
+        if t.from < end {
+            self.bytes.extend_from_within(t.from..end);
+        }
+        self.bytes.push_str(suffix);
+        Text { from, to: self.bytes.len() }
+    }
+
     /// The text `t`; empty for a text of another buffer or one cleared since.
     pub fn get(&self, t: Text) -> &str {
         self.bytes.get(t.from..t.to).unwrap_or_default()

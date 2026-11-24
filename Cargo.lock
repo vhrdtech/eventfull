@@ -895,7 +895,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_async"
-version = "0.16.0"
+version = "0.17.1"
 dependencies = [
  "eventfull_core",
  "eventfull_store",
@@ -911,12 +911,13 @@ dependencies = [
 
 [[package]]
 name = "eventfull_benchmarks"
-version = "0.16.0"
+version = "0.17.1"
 dependencies = [
  "egui",
  "eventfull_core",
  "eventfull_datagen",
  "eventfull_gpu",
+ "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_selfperf",
  "eventfull_store",
@@ -936,7 +937,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_book_shots"
-version = "0.16.0"
+version = "0.17.1"
 dependencies = [
  "egui",
  "eventfull_core",
@@ -955,7 +956,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_core"
-version = "0.16.0"
+version = "0.17.1"
 dependencies = [
  "eventfull_time",
  "exact_units",
@@ -971,14 +972,14 @@ dependencies = [
 
 [[package]]
 name = "eventfull_datagen"
-version = "0.16.0"
+version = "0.17.1"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "eventfull_gallery"
-version = "0.16.0"
+version = "0.17.1"
 dependencies = [
  "eframe",
  "egui",
@@ -988,6 +989,7 @@ dependencies = [
  "eventfull_datagen",
  "eventfull_gpu",
  "eventfull_headless",
+ "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_selfperf",
  "eventfull_store",
@@ -1003,7 +1005,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_gpu"
-version = "0.16.0"
+version = "0.17.1"
 dependencies = [
  "egui",
  "egui-wgpu",
@@ -1011,6 +1013,7 @@ dependencies = [
  "eventfull_core",
  "eventfull_datagen",
  "eventfull_headless",
+ "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_store",
  "eventfull_time",
@@ -1023,15 +1026,24 @@ dependencies = [
 
 [[package]]
 name = "eventfull_headless"
-version = "0.16.0"
+version = "0.17.1"
 dependencies = [
  "egui-wgpu",
  "egui_kittest",
 ]
 
 [[package]]
+name = "eventfull_sample_decoders"
+version = "0.17.1"
+dependencies = [
+ "eventfull_datagen",
+ "eventfull_samples",
+ "eventfull_view",
+]
+
+[[package]]
 name = "eventfull_samples"
-version = "0.16.0"
+version = "0.17.1"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
@@ -1046,7 +1058,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_selfperf"
-version = "0.16.0"
+version = "0.17.1"
 dependencies = [
  "eventfull_core",
  "eventfull_store",
@@ -1062,10 +1074,11 @@ dependencies = [
 
 [[package]]
 name = "eventfull_store"
-version = "0.16.0"
+version = "0.17.1"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
+ "eventfull_testalloc",
  "eventfull_testfork",
  "eventfull_time",
  "exact_units",
@@ -1085,15 +1098,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_testalloc"
+version = "0.17.1"
+
+[[package]]
 name = "eventfull_testfork"
-version = "0.16.0"
+version = "0.17.1"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "eventfull_time"
-version = "0.16.0"
+version = "0.17.1"
 dependencies = [
  "exact_units",
  "proptest",
@@ -1103,15 +1120,17 @@ dependencies = [
 
 [[package]]
 name = "eventfull_timeline"
-version = "0.16.0"
+version = "0.17.1"
 dependencies = [
  "egui",
  "egui_kittest",
  "eventfull_core",
  "eventfull_datagen",
  "eventfull_headless",
+ "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_store",
+ "eventfull_testalloc",
  "eventfull_time",
  "eventfull_view",
  "exact_units",
@@ -1119,12 +1138,13 @@ dependencies = [
 
 [[package]]
 name = "eventfull_view"
-version = "0.16.0"
+version = "0.17.1"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
  "eventfull_samples",
  "eventfull_store",
+ "eventfull_testalloc",
  "eventfull_time",
  "exact_units",
  "example_capture",
@@ -1223,13 +1243,12 @@ checksum = "aedcfb3409746eddb02b9e19ebda1c3394f759a152e48ee875a0844d1b955484"
 
 [[package]]
 name = "flate2"
-version = "1.1.10"
+version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e634e2e0ebac1ee034020da1ca582e17ffe4e0f5e985823721e168928136dcb"
+checksum = "bfe33edd8e85a12a67454e37f8c75e730830d83e313556ab9ebf9ee7fbeb3bfb"
 dependencies = [
  "crc32fast",
- "miniz_oxide 0.9.1",
- "zlib-rs",
+ "miniz_oxide",
 ]
 
 [[package]]
@@ -1836,16 +1855,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "miniz_oxide"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
-dependencies = [
- "adler2",
- "simd-adler32",
-]
-
-[[package]]
 name = "moxcms"
 version = "0.7.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2412,7 +2421,7 @@ dependencies = [
  "crc32fast",
  "fdeflate",
  "flate2",
- "miniz_oxide 0.8.9",
+ "miniz_oxide",
 ]
 
 [[package]]
@@ -3115,7 +3124,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
@@ -3327,12 +3336,12 @@ dependencies = [
 [[package]]
 name = "ve_alloc_count"
 version = "0.37.1"
-source = "git+https://github.com/vhrdtech/vhrd_egui#acd3bdc3e6e6f0fb3c9217cb5723f4044de78bbc"
+source = "git+https://github.com/vhrdtech/vhrd_egui#918159f73712cab22068bdbfdfdf91842e3f9544"
 
 [[package]]
 name = "ve_basics"
 version = "0.37.1"
-source = "git+https://github.com/vhrdtech/vhrd_egui#acd3bdc3e6e6f0fb3c9217cb5723f4044de78bbc"
+source = "git+https://github.com/vhrdtech/vhrd_egui#918159f73712cab22068bdbfdfdf91842e3f9544"
 dependencies = [
  "egui",
  "image",
@@ -3344,7 +3353,7 @@ dependencies = [
 [[package]]
 name = "ve_gpu"
 version = "0.37.1"
-source = "git+https://github.com/vhrdtech/vhrd_egui#acd3bdc3e6e6f0fb3c9217cb5723f4044de78bbc"
+source = "git+https://github.com/vhrdtech/vhrd_egui#918159f73712cab22068bdbfdfdf91842e3f9544"
 dependencies = [
  "bytemuck",
  "egui",
@@ -4412,12 +4421,6 @@ dependencies = [
  "syn 3.0.6",
  "synstructure",
 ]
-
-[[package]]
-name = "zlib-rs"
-version = "0.6.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b268e58e7c693d7c271f93ffc4ba3b380412554231c85bf61ca7af91042a4112"
 
 [[package]]
 name = "zmij"

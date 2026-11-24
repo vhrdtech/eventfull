@@ -16,6 +16,7 @@ wire = "w0.0"
 
 [features]
 default = ["std"]
+# std in the dependencies (shrink_wrap, ww_api, exact_units, eventfull_time, ww_version, ww_tape); off, the types need only core and alloc
 std = ["shrink_wrap/std", "ww_api/std", "exact_units/std", "eventfull_time/std", "ww_version/std", "ww_tape/std"]
 
 [dependencies]

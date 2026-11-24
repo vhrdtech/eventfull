@@ -32,6 +32,8 @@ ww_self = { workspace = true }
 ww_version = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+# the test binary's allocator, counting allocations per thread
+eventfull_testalloc = { workspace = true }
 wire_weaver_core = { workspace = true }
 ww_version = { workspace = true, features = ["std"] }
 eventfull_datagen = { workspace = true }
