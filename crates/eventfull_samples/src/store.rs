@@ -387,7 +387,8 @@ const LARGE_BLOCK: usize = 4096;
 
 impl LargeStore {
     /// `tracks` events tracks `busN.frames` of `per_track` busy CAN frames each (`eventfull_datagen::can::busy`, a burst
-    /// of 12 every 2 ms, one in 20 000 an error), track `k` from seed `seed + k`, in a folder in `scratch`.
+    /// of 12 every 2 ms, one in 20 000 an error) of type [frame_type], track `k` from seed `seed + k`, in a folder in
+    /// `scratch`.
     ///
     /// # Errors
     ///
@@ -401,7 +402,10 @@ impl LargeStore {
         let mut ids = Vec::with_capacity(tracks);
         let mut sources = Vec::with_capacity(tracks);
         for k in 0..tracks {
-            let d = numbered(def(&format!("bus{k:03}.frames"), number), u32::try_from(k + 1).map_err(|_e| SampleError::Empty)?);
+            let mut d = numbered(def(&format!("bus{k:03}.frames"), number), u32::try_from(k + 1).map_err(|_e| SampleError::Empty)?);
+            if let ww_tape::ItemsOwned::WireWeaver { item, .. } = &mut d.items {
+                *item = Some(frame_type());
+            }
             handles.push(w.add_events_track(&d)?);
             ids.push(track_def_id(&d));
             sources.push(eventfull_datagen::can::busy(seed + k as u64, 0.002, 12.0, 0.000_05).take(per_track));

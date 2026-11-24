@@ -37,6 +37,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_view::packets`: packet rows with time down, groups by the 16 point row rule, the inspector card (TL-99).
 - `LaneDef::look` (glyphs or packet rows) and `LaneDef::rows` (S8, where packet rows merge) (TL-99).
 - `can::MESSAGES`, `frame_of`, `Signal`: the CAN samples' messages and signals with bits and scales (TL-99).
+- `widget` bench: the 10 M frame track with time down as packet rows, held to 2 ms a column (TL-99).
 - `docs/how-it-works.md`: the time model, the files of a run, the store and the rendering as built.
 - `Timeline::list_time`: the worker's time on the list drawn (TL-92).
 - `LargeStore::events` and `phase`: large closed runs in a scratch folder, for the widget bench (TL-92).
@@ -105,6 +106,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- `LargeStore::events` types its frames as `store::frame_type()` (TL-99).
 - **Breaking:** run facts are `Entry` records of `Call`s; `ChainReader::facts` gives `EntryOwned` (CORE-117).
 - **Breaking:** user items change by `Call`s: `UserItem::id` is an `EntryRef`; `EditIntent::call`, `into_entry`, `EntryStamp` (CORE-117).
 - **Breaking:** `RunOptions::actor` is an `Actor`; `RunOptions::open` names the open (CORE-117).

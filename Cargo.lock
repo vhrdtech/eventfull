@@ -917,6 +917,7 @@ dependencies = [
  "eventfull_core",
  "eventfull_datagen",
  "eventfull_gpu",
+ "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_selfperf",
  "eventfull_store",
