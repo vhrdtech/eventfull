@@ -26,9 +26,9 @@ impl fmt::Display for Allocs {
 
 /// Runs `f` once and returns what it allocated, on any thread.
 pub(crate) fn count(f: impl FnOnce()) -> Allocs {
-    let before = ve_alloc_count::totals().unwrap_or_default();
+    let before = ve_alloc_count::totals().expect("CountingAlloc is the global allocator");
     f();
-    let after = ve_alloc_count::totals().unwrap_or_default();
+    let after = ve_alloc_count::totals().expect("CountingAlloc is the global allocator");
     Allocs { count: after.0 - before.0, bytes: after.1 - before.1 }
 }
 

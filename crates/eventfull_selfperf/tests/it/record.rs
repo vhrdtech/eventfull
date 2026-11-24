@@ -426,11 +426,11 @@ fn warm_frames_stay_within_the_cost_bound() {
     for i in 0..warm {
         perf.frame(&frame(MS, i, cpu(i), 16)).expect("frame");
     }
-    let allocs_before = ve_alloc_count::totals().unwrap_or_default();
+    let allocs_before = ve_alloc_count::totals().expect("CountingAlloc is the global allocator");
     for i in warm..frames {
         perf.frame(&frame(MS, i, cpu(i), 16)).expect("frame");
     }
-    let allocs_after = ve_alloc_count::totals().unwrap_or_default();
+    let allocs_after = ve_alloc_count::totals().expect("CountingAlloc is the global allocator");
     let flushes = perf.counts().flushes;
     perf.close().expect("close");
     let allocations = allocs_after.0 - allocs_before.0;
@@ -459,9 +459,9 @@ fn a_warm_frame_allocates_nothing() {
     let mut allocating = Vec::new();
     for i in 600..4200 {
         let flushes = perf.counts().flushes;
-        let before = ve_alloc_count::totals().unwrap_or_default();
+        let before = ve_alloc_count::totals().expect("CountingAlloc is the global allocator");
         perf.frame(&frame(MS, i, cpu(i), 16)).expect("frame");
-        let after = ve_alloc_count::totals().unwrap_or_default();
+        let after = ve_alloc_count::totals().expect("CountingAlloc is the global allocator");
         let allocations = after.0 - before.0;
         if perf.counts().flushes == flushes && allocations > 0 {
             allocating.push((i, allocations));
