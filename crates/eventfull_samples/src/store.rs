@@ -1,7 +1,7 @@
 //! A store in a scratch folder holding sample runs, for what reads a whole store: the timeline widget, its tests.
 //!
 //! [SampleStore::new] writes one closed run, made current: bursty CAN frames, sparse errors with flags, and a phase
-//! current as a series. [SampleStore::live] starts a second run whose one events track grows while it is written.
+//! current as a series; [SampleStore::with_more_series] adds two series to draw over the phase (TRK-18). [SampleStore::live] starts a second run whose one events track grows while it is written.
 
 use std::sync::Arc;
 
@@ -40,6 +40,8 @@ pub struct SampleStore {
     pub run: RunId,
     /// Its tracks: CAN frames, errors, phase current.
     pub tracks: [TrackId; 3],
+    /// The series [Self::with_more_series] adds: torque, of the phase's value type, and speed, of another.
+    pub more: Vec<TrackId>,
     _dir: tempfile::TempDir,
 }
 
@@ -59,6 +61,19 @@ impl SampleStore {
     ///
     /// The scratch folder or the store refused.
     pub fn new(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, false)
+    }
+
+    /// [Self::new] with two more series in the run: `motor.torque`, i16 samples as the phase's, and `motor.speed`, i32.
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn with_more_series(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, true)
+    }
+
+    fn build(seed: u64, more: bool) -> Result<Self, SampleError> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(StoreRoots::one(dir.path()), StoreOptions { session: Some(1), ..StoreOptions::deterministic() })?;
         let clock = ns_clock()?;
@@ -93,11 +108,31 @@ impl SampleStore {
         let samples: Vec<i16> = (0..PHASE_SAMPLES).map(triangle).collect();
         s.push_samples(&samples)?;
         drop((h, e, s));
+        let mut more_tracks = Vec::new();
+        if more {
+            let period = Ratio64::new(100_000, 1).ok_or(SampleError::Empty)?;
+            let torque = numbered(crate::series::def("motor.torque", number, (1, Element::I16), period, Magnitude::pow10(-3))?, 4);
+            let speed = numbered(crate::series::def("motor.speed", number, (1, Element::I32), period, Magnitude::pow10(-3))?, 5);
+            let mut t = w.add_series_track(&torque, Tick(0), None, SeriesChain::Own)?;
+            let half: Vec<i16> = (0..PHASE_SAMPLES).map(|i| triangle(i) / 2).collect();
+            t.push_samples(&half)?;
+            let mut v = w.add_series_track(&speed, Tick(0), None, SeriesChain::Own)?;
+            let fast: Vec<i32> = (0..PHASE_SAMPLES).map(|i| i32::from(triangle(i)) * 50).collect();
+            v.push_samples(&fast)?;
+            drop((t, v));
+            more_tracks = vec![track_def_id(&torque), track_def_id(&speed)];
+        }
         let run = w.id();
         w.close(CloseAs::Closed)?;
         store.set_current(run)?;
         let tracks = [track_def_id(&frames), track_def_id(&errors), track_def_id(&phase)];
-        Ok(Self { store: Arc::new(store), run, tracks, _dir: dir })
+        Ok(Self {
+            store: Arc::new(store),
+            run,
+            tracks,
+            more: more_tracks,
+            _dir: dir,
+        })
     }
 
     /// Starts a run of one events track `label` and pushes nothing yet.

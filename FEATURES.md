@@ -974,6 +974,16 @@ the storage.
 - 🐛 **TL-96 envelope-edges-hairline**: an envelope's edges are ve_gpu's one-pixel hairline at any scale, where egui's painter drew them a
   point wide: at 2 pixels a point they are half as thick as before (book shots, `frame4_*_2x`). Needs ve_gpu edges of a width (vhrd_egui
   GPU-7).
+- ✅ **TL-97 overlay-lane-painting**: `Timeline` draws an overlay lane's layers (TRK-18) in its one rect, LP-6 of P2555 lane
+  placement (`widget/layers.rs`). A lane with a series draws every track over the whole lane: series as channels of one lane in
+  colours past the layers under them, on the union range of their value type (`Extents::merge`), a second type on its own range
+  with its scale at the lane's far edge; event tracks as bands (`eventfull_gpu` `events::bands`). Event tracks alone get a row
+  each, never interleaved. Each layer is a `Surface` of its own with its `surface::Layer`, more instances in the same paint
+  callback; only the host draws the zero lines and the cursor's line. The head lists a chip per track with its value at the
+  cursor (a series' first two channels, an event track's items there); a click makes a chip's track the one hover reads
+  (`Timeline::active_layer`, `set_active_layer`). Cursor values of series layers stack under each other's. A warm pan over an
+  overlay lane allocates nothing on the worker. Tests: `tests/ui/widget.rs` (rows, bands, shared and own ranges, chips, warm
+  pan), `eventfull_gpu` `lib.rs` (bands, zero line). Open: layers pinned to another run (TRK-19).
 - ✅ **TL-63 ui-gallery**: a native window to look at the new UI elements live instead of at snapshots:
   `eventfull_gallery` (binary `eventfull-gallery`, `just gallery`). A left list of pages, each registered by
   itself with `inventory` (`PageEntry`); a top bar of switches every page honours: light or dark, horizontal or
@@ -1697,13 +1707,16 @@ that model; the new viewer starts here.
   layout or path. `GroupKey::Under` folds a lane's subtree; `Layout::nest_max` cuts child levels into the deepest
   shown lane's `Fold`. `TrackInfo::from(&TrackFacts)`. An `Over` hint whose layer is refused places like `Beside`
   (TRK-18). Tests: `tests/it/placement.rs`.
-- 🚧 **TRK-18 overlay-lanes**: a lane draws layers of other tracks over its host track, or the host in another run
+- ✅ **TRK-18 overlay-lanes**: a lane draws layers of other tracks over its host track, or the host in another run
   (`eventfull_view` `lanes.rs`, LP-4 of P2555 lane placement). `Entry::Track::over` lists them bottom first; a layer's
   track gets no lane. `Layout::overlays` (`OverlayDef`, `LayerRef` with an optional pinned run) replaces whole what
   `Over` hints give a host. A layer is refused, and keeps its lane, when hidden, on another lane group, already in an
   overlay, past `LAYERS_MAX` or of a third value type (`SCALES_MAX` 2, by `TrackFacts::values`). `add_layer` and
   `remove_layer` write only what differs from the hints; `drop_gone` drops overlays of gone tracks. Painting the
-  layers is LP-6. Tests: `tests/it/overlays.rs`.
+  layers is TL-97. Tests: `tests/it/overlays.rs`.
+- 📋 **TRK-19 pinned-run-layers**: a layer pinned to a run other than its track's current one (`LayerRef::run`), "run 3 over
+  run 5" of one signal, is read in that run. Today such a layer shows a grey chip and is not drawn (TL-97): the worker
+  reads tracks by the catalogue's facts, one run per track, and its lanes key by track.
 
 ## Markers and annotations (`MRK`)
 

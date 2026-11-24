@@ -8,7 +8,7 @@ use egui_kittest::Harness;
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
-use eventfull_timeline::surface::{Body, Surface, SurfaceProvider};
+use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline, TimelineOptions};
 use eventfull_view::arrange::NarrowRuler;
@@ -23,25 +23,30 @@ const SIZE: [f32; 2] = [1200.0, 700.0];
 /// The run the overview and a double-click fit to.
 const RUN_NS: i64 = 2_000_000_000;
 
-/// A provider that keeps the tracks of each frame's bodies.
+/// A provider that keeps the tracks of each frame's bodies, with their rects and how each draws among a lane's layers.
 #[derive(Default)]
 struct Recorder {
     frame: Vec<TrackId>,
     last: Vec<TrackId>,
+    bodies: Vec<(TrackId, Rect, Layer)>,
+    last_bodies: Vec<(TrackId, Rect, Layer)>,
     frames: usize,
 }
 
 impl SurfaceProvider for Recorder {
     fn begin(&mut self) {
         self.frame.clear();
+        self.bodies.clear();
     }
     fn surface(&mut self, _theme: &Theme, s: &Surface<'_>) {
         assert!(s.clip.min.x >= s.rect.min.x - 0.5, "the clip lies inside the body");
         self.frame.push(s.track);
+        self.bodies.push((s.track, s.rect, s.layer));
     }
     fn finish(&mut self) -> Option<Shape> {
         self.frames += 1;
         self.last.clone_from(&self.frame);
+        self.last_bodies.clone_from(&self.bodies);
         None
     }
 }
@@ -55,7 +60,10 @@ struct State {
 }
 
 fn state(seed: u64) -> State {
-    let sample = SampleStore::new(seed).expect("sample store");
+    state_of(SampleStore::new(seed).expect("sample store"))
+}
+
+fn state_of(sample: SampleStore) -> State {
     let clock = eventfull_samples::ns_clock().expect("clock");
     let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, 2.0).expect("window");
     let view = ViewState::new(clock, window).expect("view");
@@ -74,6 +82,11 @@ fn harness(seed: u64) -> Harness<'static, State> {
 
 /// The harness of [harness], its worker running `start` first.
 fn harness_with(seed: u64, start: fn()) -> Harness<'static, State> {
+    harness_of(state(seed), start)
+}
+
+/// The harness over `state`, its worker running `start` first.
+fn harness_of(state: State, start: fn()) -> Harness<'static, State> {
     let theme = Theme::of(eventfull_timeline::theme::Mode::Light);
     cpu_harness().with_size(vec2(SIZE[0], SIZE[1])).with_step_dt(1.0 / 60.0).build_ui_state(
         move |ui, s: &mut State| {
@@ -96,7 +109,7 @@ fn harness_with(seed: u64, start: fn()) -> Harness<'static, State> {
                 .show(ui, rect, &theme, &mut s.view, &mut s.layout, &frame, Some(&mut s.recorder))
                 .expect("a frame");
         },
-        state(seed),
+        state,
     )
 }
 
@@ -386,4 +399,131 @@ fn a_warm_frame_never_waits_for_the_context() {
     holder.join().expect("holder");
     assert!(answered, "the worker measures warm labels without the context");
     live.close().expect("close");
+}
+
+/// A harness over the sample store with its extra series, drawing `layers` over `host`'s lane.
+fn overlay_harness(seed: u64, layers: impl Fn(&SampleStore) -> (TrackId, Vec<TrackId>)) -> Harness<'static, State> {
+    let mut st = state_of(SampleStore::with_more_series(seed).expect("sample store"));
+    let (host, over) = layers(&st.sample);
+    st.layout.overlays.push(eventfull_view::OverlayDefOwned {
+        host,
+        layers: over.into_iter().map(eventfull_view::LayerRef::current).collect(),
+    });
+    let mut h = harness_of(st, crate::alloc::count_this_thread);
+    settle(&mut h, 8);
+    h
+}
+
+/// The bodies handed over last frame of `tracks`, in paint order.
+fn bodies_of(h: &Harness<'_, State>, tracks: &[TrackId]) -> Vec<(TrackId, Rect, Layer)> {
+    h.state().recorder.last_bodies.iter().filter(|(t, ..)| tracks.contains(t)).copied().collect()
+}
+
+#[test]
+fn event_layers_over_events_draw_in_rows_of_one_lane() {
+    let mut h = overlay_harness(11, |s| (s.tracks[0], vec![s.tracks[1]]));
+    let [frames, errors, _] = h.state().sample.tracks;
+    let t = h.state().timeline.as_ref().expect("timeline");
+    assert!(!lane_tracks(t).contains(&errors), "a layer's track shows no lane of its own");
+    let lane = t.lane_rect(frames).expect("frames on screen");
+    let got = bodies_of(&h, &[frames, errors]);
+    let [(a, top, host), (b, bottom, layer)] = got[..] else {
+        panic!("host and layer handed over: {got:?}")
+    };
+    assert_eq!((a, b), (frames, errors), "the host first");
+    assert_eq!((host.index, layer.index, layer.count), (0, 1, 2));
+    assert!(!host.bands && !layer.bands, "events alone draw glyphs");
+    assert_eq!(top.top(), lane.top());
+    assert_eq!(bottom.bottom(), lane.bottom());
+    assert!((top.height() - lane.height() / 2.0).abs() < 0.01, "two rows of half height: {top:?} in {lane:?}");
+    assert_eq!(top.bottom(), bottom.top(), "rows side by side, never interleaved");
+    assert!(matches!(t.body(errors), Some(Body::Events(_))), "the layer laid out");
+    h.step();
+    let chips = [frames, errors].map(|k| h.state().timeline.as_ref().and_then(|t| t.chip_rect(frames, k)));
+    assert!(chips.iter().all(Option::is_some), "a chip per track in the head: {chips:?}");
+}
+
+#[test]
+fn event_layers_over_a_series_draw_as_bands() {
+    let h = overlay_harness(12, |s| (s.tracks[2], vec![s.tracks[1]]));
+    let [_, errors, phase] = h.state().sample.tracks;
+    let lane = h.state().timeline.as_ref().and_then(|t| t.lane_rect(phase)).expect("phase on screen");
+    let got = bodies_of(&h, &[phase, errors]);
+    let [(_, r0, host), (_, r1, layer)] = got[..] else {
+        panic!("host and layer handed over: {got:?}")
+    };
+    assert_eq!((r0, r1), (lane, lane), "both over the whole lane");
+    assert!(!host.bands && layer.bands, "the event layer draws bands: {layer:?}");
+    assert_eq!(layer.colour_from, 1, "after the phase's one channel");
+}
+
+/// The value axis `track` was laid out on.
+fn axis_of(t: &Timeline, track: TrackId) -> eventfull_view::series::ValueAxis {
+    match t.body(track) {
+        Some(Body::Series(l)) => l.axis.expect("an axis"),
+        _ => panic!("{track:?} laid out: {:?}", t.lane_error(track)),
+    }
+}
+
+#[test]
+fn series_of_one_type_share_a_range_and_another_type_gets_its_own() {
+    let mut h = overlay_harness(13, |s| (s.tracks[2], s.more.clone()));
+    let phase = h.state().sample.tracks[2];
+    let [torque, speed] = h.state().sample.more[..] else {
+        panic!("two more series")
+    };
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let (p, q, v) = (axis_of(t, phase), axis_of(t, torque), axis_of(t, speed));
+    assert_eq!(p, q, "torque on the phase's range: the union of both");
+    assert_ne!(p, v, "speed on a range of its own");
+    let got = bodies_of(&h, &[phase, torque, speed]);
+    let colours: Vec<u8> = got.iter().map(|(.., l)| l.colour_from).collect();
+    assert_eq!(colours, [0, 1, 2], "a colour each, bottom first");
+    let lines: Vec<u8> = got.iter().map(|(.., l)| l.lines_from).collect();
+    assert_eq!(lines, [0, 1, 2], "their values at the cursor one under the other");
+    let Some(Body::Series(lane)) = t.body(torque) else {
+        panic!("torque")
+    };
+    assert_eq!(lane.lanes.len(), 1, "a layer's channels in one lane");
+    // a warm pan over the overlay lane allocates nothing on the worker
+    for _ in 0..2 {
+        h.state_mut()
+            .view
+            .pan_px(40.0, eventfull_view::Viewport::new(1000.0).expect("viewport"))
+            .expect("pan");
+        settle(&mut h, 8);
+    }
+    let before = crate::alloc::counted();
+    for _ in 0..3 {
+        h.state_mut()
+            .view
+            .pan_px(40.0, eventfull_view::Viewport::new(1000.0).expect("viewport"))
+            .expect("pan");
+        settle(&mut h, 8);
+    }
+    assert_eq!(crate::alloc::counted() - before, 0, "the worker's warm frames allocate nothing");
+}
+
+#[test]
+fn a_click_on_a_chip_makes_its_layer_the_one_the_pointer_reads() {
+    let mut h = overlay_harness(14, |s| (s.tracks[2], vec![s.tracks[1]]));
+    let [_, errors, phase] = h.state().sample.tracks;
+    h.step();
+    let t = h.state().timeline.as_ref().expect("timeline");
+    assert_eq!(t.active_layer(phase), phase, "the host by default");
+    let chip = t.chip_rect(phase, errors).expect("the errors' chip");
+    drag(&mut h, chip.center(), egui::Vec2::ZERO, egui::PointerButton::Primary);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    assert_eq!(t.active_layer(phase), errors, "the click made errors active");
+    let lane = t.lane_rect(phase).expect("phase on screen");
+    let Some(Body::Events(l)) = t.body(errors) else {
+        panic!("errors laid out")
+    };
+    let m = l.marks.first().expect("a mark");
+    h.hover_at(egui::pos2(lane.min.x + f64::midpoint(m.along0, m.along1) as f32, lane.center().y));
+    until(&mut h, "the hovered errors", |s| {
+        s.timeline.as_ref().is_some_and(|t| t.hovered().is_some_and(|(_, _, items)| !items.is_empty()))
+    });
+    let (track, ..) = h.state().timeline.as_ref().and_then(Timeline::hovered).expect("hovered");
+    assert_eq!(track, errors, "hovering the lane reads the active layer");
 }

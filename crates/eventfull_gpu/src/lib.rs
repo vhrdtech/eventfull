@@ -3,7 +3,8 @@
 //!
 //! An event lane's glyphs become rects, segments, diamonds, hatches and gradients; a series lane's
 //! envelopes become range columns mapped on the CPU (so a log axis maps as a linear one does), its traces segments,
-//! its dashed lines dashed segments. Antialiasing is the shader's. The texts over the bodies (labels,
+//! its dashed lines dashed segments. An overlay lane's layers (TRK-18) are more instances in the same batch: series in
+//! colours past the layers under them, event tracks over a series as bands. Antialiasing is the shader's. The texts over the bodies (labels,
 //! pills, counts, cuts) stay with `eventfull_timeline`'s egui painters, drawn after the bodies.
 //!
 //! Drawing needs eframe's wgpu renderer: [GpuLanes::new] refuses without its render state, as under glow.
@@ -87,8 +88,9 @@ fn draw(batch: &mut Batch, theme: &Theme, surface: &Surface<'_>, ppp: f32) {
     let f = Frame { rect: surface.rect, o: surface.orientation, k: 1.0 };
     batch.set_clip(surface.clip);
     match surface.body {
+        Body::Events(lane) if surface.layer.bands => events::bands(batch, &f, theme, lane, surface.layer.colour_from),
         Body::Events(lane) => events::draw(batch, &f, theme, lane, ppp),
-        Body::Series(lane) => series::draw(batch, (&f, surface.clip), theme, lane, ppp),
+        Body::Series(lane) => series::draw(batch, (&f, surface.clip), theme, (lane, surface.layer), ppp),
     }
 }
 
@@ -142,7 +144,75 @@ impl SurfaceProvider for GpuLanes {
 
 #[cfg(test)]
 mod tests {
-    use super::{GpuLanes, NoWgpu};
+    use egui::{Rect, pos2};
+    use eventfull_core::TrackId;
+    use eventfull_time::Tick;
+    use eventfull_timeline::surface::{Body, Layer, Surface};
+    use eventfull_timeline::theme::Theme;
+    use eventfull_view::Orientation;
+    use eventfull_view::events::{EventLane, Glyph, Mark, Severity};
+    use eventfull_view::series::{Lane, SeriesLane, ValueTick};
+
+    use super::{GpuLanes, NoWgpu, instances};
+
+    fn mark(along0: f64, along1: f64) -> Mark {
+        Mark {
+            along0,
+            along1,
+            reach: (along0, along1),
+            start: Tick(0),
+            end: Tick(1),
+            ordinals: 0..1,
+            count: 1,
+            flags: 0,
+            flags_known: true,
+            unread: 0,
+            severity: Severity::Normal,
+            category: None,
+            glyph: Glyph::Span,
+        }
+    }
+
+    fn surface(body: Body<'_>, layer: Layer) -> Surface<'_> {
+        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 60.0));
+        Surface {
+            track: TrackId(1),
+            rect,
+            clip: rect,
+            orientation: Orientation::Horizontal,
+            body,
+            layer,
+        }
+    }
+
+    /// An event layer over a series draws one band a mark across the whole lane, an instant a point wide (TRK-18).
+    #[test]
+    fn an_event_layer_over_a_series_draws_a_band_a_mark() {
+        let mut lane = EventLane::default();
+        lane.marks.extend([mark(10.0, 40.0), mark(100.0, 100.0), mark(200.0, 260.0)]);
+        lane.errors_from = lane.marks.len();
+        let bands = Layer { index: 1, count: 2, colour_from: 1, lines_from: 1, bands: true };
+        assert_eq!(instances(&Theme::LIGHT, &surface(Body::Events(&lane), bands), 1.0), 3);
+    }
+
+    /// Only the host of an overlay lane draws its zero line: a layer on the same range would draw it again.
+    #[test]
+    fn a_layer_leaves_the_zero_line_to_its_host() {
+        let mut lane = SeriesLane::default();
+        let zero = lane.texts.push("0");
+        lane.ticks.push(ValueTick { across: 30.0, text: zero });
+        lane.lanes.push(Lane {
+            across0: 0.0,
+            across1: 60.0,
+            channels: 0..1,
+            name: None,
+            ticks: 0..1,
+        });
+        let host = instances(&Theme::LIGHT, &surface(Body::Series(&lane), Layer::default()), 1.0);
+        let over = Layer { index: 1, count: 2, colour_from: 1, lines_from: 1, bands: false };
+        let layer = instances(&Theme::LIGHT, &surface(Body::Series(&lane), over), 1.0);
+        assert_eq!((host, layer), (1, 0), "the zero line, drawn once");
+    }
 
     /// Without a wgpu render state, as under eframe's glow renderer, there are no lanes and the error says why.
     #[test]

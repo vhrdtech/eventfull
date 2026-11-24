@@ -13,7 +13,7 @@ use eventfull_samples::can::{
 use eventfull_samples::series::frame4_phase_run;
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::events;
-use eventfull_timeline::surface::{Body, Surface};
+use eventfull_timeline::surface::{Body, Layer, Surface};
 use eventfull_timeline::theme::Theme;
 use eventfull_view::events::{CategoryBits, CountScale, EventLane, EventLaneInput, FlagMasks, FlagTable, Glyph, GroupGlyph, GroupShape};
 use eventfull_view::series::{Channels, SeriesLane, SeriesLaneInput, SeriesTrack};
@@ -220,6 +220,7 @@ fn painted(theme: &Theme, lane: &EventLane) -> usize {
         clip: body,
         orientation: Orientation::Horizontal,
         body: Body::Events(lane),
+        layer: Layer::default(),
     };
     eventfull_gpu::instances(theme, &surface, 1.0)
 }

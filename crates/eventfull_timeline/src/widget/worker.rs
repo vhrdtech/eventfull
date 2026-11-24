@@ -16,7 +16,7 @@ use eventfull_store::{Catalogue, ItemTimes, Store, Subscription, TrackFacts, Tra
 use eventfull_time::Clock;
 use eventfull_view::decode::{DecoderKind, Decoders, LaneDecoder, TOOLTIP_ITEMS_MAX, Tooltip};
 use eventfull_view::events::{BinCache, CountScale, EventLane, EventLaneInput, FlagTable, GroupGlyph};
-use eventfull_view::series::{Channels, SeriesLane, SeriesLaneInput, ValueAxisState};
+use eventfull_view::series::{Channels, Extents, SeriesLane, SeriesLaneInput, ValueAxisState};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 use super::glyphs::Glyphs;
@@ -29,7 +29,13 @@ pub(crate) struct LaneAsk {
     pub track: TrackId,
     /// The lane body's thickness across the axis, in points.
     pub across_px: f32,
+    /// The value range it shares with the other asks of this key: an overlay lane's series of one value type, drawn
+    /// as one lane of channels (TRK-18): the lane's host and which of its ranges. None follows its own track.
+    pub range: Option<RangeKey>,
 }
+
+/// A shared value range of a request: an overlay lane's host and which of its two ranges.
+pub(crate) type RangeKey = (TrackId, u8);
 
 /// What a frame asks the worker to lay out.
 #[derive(Debug, Clone, PartialEq)]
@@ -281,6 +287,8 @@ struct State {
     bins: BTreeMap<TrackId, BinCache>,
     /// Label glyph widths, measured once each.
     glyphs: Glyphs,
+    /// The shared value ranges of the request, by key, kept for their room.
+    ranges: Vec<(RangeKey, ValueAxisState)>,
     /// The origin of the caches' time.
     started: Instant,
 }
@@ -312,6 +320,7 @@ fn run(store: &Store, ctx: &Context, shared: &Arc<Shared>) {
         axis: None,
         bins: BTreeMap::new(),
         glyphs: Glyphs::new(),
+        ranges: Vec::new(),
         started: Instant::now(),
     };
     loop {
@@ -372,6 +381,7 @@ fn epoch(store: &Store, ctx: &Context, shared: &Shared, st: &mut State, (runs, r
                 axis: &mut st.axis,
                 bins: &mut st.bins,
                 glyphs: &mut st.glyphs,
+                ranges: &mut st.ranges,
                 now: st.started.elapsed(),
             };
             lay_out(store, ctx, readers, lanes, r, &mut list);
@@ -401,13 +411,14 @@ struct Lanes<'a> {
     axis: &'a mut Option<TimeAxis>,
     bins: &'a mut BTreeMap<TrackId, BinCache>,
     glyphs: &'a mut Glyphs,
+    ranges: &'a mut Vec<(RangeKey, ValueAxisState)>,
     /// Time since the worker started.
     now: Duration,
 }
 
 /// Lays out every lane `r` asks for into `list`.
 fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>, r: &Request, list: &mut DrawList) {
-    let Lanes { tracks, axis, bins, glyphs, now } = lanes;
+    let Lanes { tracks, axis, bins, glyphs, ranges, now } = lanes;
     if !Arc::ptr_eq(&list.tracks, tracks) {
         list.tracks = Arc::clone(tracks);
         list.lanes.retain(|t, _| tracks.get(*t).is_some());
@@ -425,6 +436,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     glyphs.use_font(ctx, &r.font.0);
     let glyphs = RefCell::new(glyphs);
     let width = |text: &str| Glyphs::text(&glyphs, ctx, text);
+    share_ranges(readers, tracks, &r.lanes, ranges);
     let common = Common {
         axis,
         r,
@@ -435,12 +447,34 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     for ask in &r.lanes {
         let Some(facts) = tracks.get(ask.track) else { continue };
         let body = list.lanes.entry(ask.track).or_default();
-        let lane = (facts, f64::from(ask.across_px));
+        let value = ask.range.and_then(|k| ranges.iter().find(|(r, _)| *r == k)).map(|(_, v)| v);
+        let lane = (facts, f64::from(ask.across_px), value);
         if let Err(e) = lay_out_lane(store, readers, &common, lane, (body, &mut *bins)) {
             *body = LaneBody::Failed(Arc::new(e));
         }
     }
     hover(store, (readers, tracks), r, &mut list.hovered);
+}
+
+/// Fills `ranges` with the value range of each key `asks` share: the data of every series track of the key, merged.
+/// A key's room is kept while the request asks for it; a track that does not open adds nothing.
+fn share_ranges(readers: &mut Readers, tracks: &Tracks, asks: &[LaneAsk], ranges: &mut Vec<(RangeKey, ValueAxisState)>) {
+    ranges.retain(|(k, _)| asks.iter().any(|a| a.range == Some(*k)));
+    for (_, v) in ranges.iter_mut() {
+        v.fitted.get_or_insert_with(Extents::default).clear();
+    }
+    for ask in asks {
+        let (Some(key), Some(facts)) = (ask.range, tracks.get(ask.track)) else {
+            continue;
+        };
+        let at = ranges.iter().position(|(k, _)| *k == key).unwrap_or_else(|| {
+            ranges.push((key, ValueAxisState { fitted: Some(Extents::default()), ..ValueAxisState::default() }));
+            ranges.len() - 1
+        });
+        if let (Ok(extents), Some((_, v))) = (readers.series_extents(facts), ranges.get_mut(at)) {
+            v.fitted.get_or_insert_with(Extents::default).merge(extents);
+        }
+    }
 }
 
 /// Reads the items `ask` names into `out`, with their decoded lines; nothing when they do not read.
@@ -461,12 +495,13 @@ fn hover(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Request,
     LaneDecoder::new(&decoder, reads).tooltip(ask.ordinals.clone(), &mut out.tooltip).ok();
 }
 
-/// Lays out the lane of `facts`, `across_px` thick, into `body`.
+/// Lays out the lane of `facts`, `across_px` thick, into `body`; a series on the shared range `value` draws its
+/// channels in one lane.
 fn lay_out_lane(
     store: &Store,
     readers: &mut Readers,
     c: &Common<'_>,
-    (facts, across_px): (&TrackFacts, f64),
+    (facts, across_px, value): (&TrackFacts, f64, Option<&ValueAxisState>),
     (body, bins): (&mut LaneBody, &mut BTreeMap<TrackId, BinCache>),
 ) -> Result<(), LaneError> {
     let described = readers.described(store, facts.run)?;
@@ -522,9 +557,9 @@ fn lay_out_lane(
                 clock,
                 orientation: c.r.orientation,
                 across_px,
-                channels: Channels::Auto,
+                channels: if value.is_some() { Channels::Overlay } else { Channels::Auto },
                 unit: "",
-                value: c.value,
+                value: value.unwrap_or(c.value),
                 cursor: c.r.cursor,
             };
             readers.series(facts, &input, lane)

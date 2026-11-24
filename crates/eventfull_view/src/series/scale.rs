@@ -429,6 +429,13 @@ impl Extents {
         }
     }
 
+    /// Takes every scale's data of `other`: the data of two tracks drawn on one range (TRK-18).
+    pub fn merge(&mut self, other: &Self) {
+        for &(scale, lo, hi) in &other.per_scale {
+            self.add(scale, lo, hi);
+        }
+    }
+
     /// The lowest and highest value over every scale; None without data.
     pub fn whole(&self) -> Option<(f64, f64)> {
         self.per_scale.iter().map(|&(_, a, b)| (a, b)).reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))

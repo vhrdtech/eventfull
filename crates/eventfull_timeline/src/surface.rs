@@ -4,6 +4,9 @@
 //! the widget draws the texts over it (labels, pills, cut marks) with egui's painter, after the provider's shape. A
 //! frame hands the provider every visible body between [SurfaceProvider::begin] and [SurfaceProvider::finish], so it
 //! can draw them all in one paint callback. Without a provider a lane shows its background and its texts.
+//!
+//! An overlay lane (TRK-18) hands the provider one body per layer, host first, in the same rect or in a row of it each:
+//! [Surface::layer] says how each draws among the others.
 
 use egui::{Painter, Rect, Shape};
 use eventfull_core::TrackId;
@@ -24,6 +27,21 @@ pub enum Body<'a> {
     Series(&'a SeriesLane),
 }
 
+/// How a lane body draws as one of an overlay lane's layers (TRK-18); the default is a lane alone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Layer {
+    /// Its place in the lane, 0 the host: only the host draws the lane's own lines (zero lines, the cursor's line).
+    pub index: u8,
+    /// Bodies drawn in the lane, the host's counted; 0 and 1 are a lane alone.
+    pub count: u8,
+    /// Its colours start at this category: one for each channel of the series and each event track drawn under it.
+    pub colour_from: u8,
+    /// Its values at the cursor start below this many lines: the channels of the series drawn under it.
+    pub lines_from: u8,
+    /// Its event marks as bands across the whole lane, under a series' lines, not as glyphs; no labels.
+    pub bands: bool,
+}
+
 /// One lane body of a frame.
 #[derive(Debug, Clone, Copy)]
 pub struct Surface<'a> {
@@ -37,6 +55,8 @@ pub struct Surface<'a> {
     pub orientation: Orientation,
     /// What it shows.
     pub body: Body<'a>,
+    /// How it draws among an overlay lane's layers.
+    pub layer: Layer,
 }
 
 /// Draws lane bodies: the app's GPU renderer of them.
@@ -59,11 +79,18 @@ pub fn paint_lane(painter: &Painter, provider: &mut dyn SurfaceProvider, theme: 
     if let Some(shape) = provider.finish() {
         painter.add(shape);
     }
+    paint_texts(painter, theme, surface)
+}
+
+/// Draws the texts of `surface` over its body with `painter`, as its [Layer] says; answers the labels the lane's edge
+/// cuts.
+pub fn paint_texts(painter: &Painter, theme: &Theme, surface: &Surface<'_>) -> Vec<Cut> {
     let (rect, o) = (surface.rect, surface.orientation);
     match surface.body {
+        Body::Events(_) if surface.layer.bands => Vec::new(),
         Body::Events(lane) => events::paint_texts(painter, rect, o, theme, lane),
         Body::Series(lane) => {
-            series::paint_over(painter, rect, o, theme, lane);
+            series::paint_layer_over(painter, (rect, o), theme, lane, surface.layer);
             Vec::new()
         }
     }

@@ -14,7 +14,7 @@ use std::time::Duration;
 use egui::{LayerId, Rect};
 use eventfull_core::TrackId;
 use eventfull_gpu::GpuLanes;
-use eventfull_timeline::surface::{Body, Surface, SurfaceProvider};
+use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{events, series};
 use eventfull_view::Orientation;
@@ -117,6 +117,7 @@ fn surface(body: Rect, laid: &Laid) -> Surface<'_> {
         clip: body,
         orientation: Orientation::Horizontal,
         body: lane,
+        layer: Layer::default(),
     }
 }
 

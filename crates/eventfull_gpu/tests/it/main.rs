@@ -21,7 +21,7 @@ use egui_wgpu::RenderState;
 use eventfull_core::TrackId;
 use eventfull_gpu::GpuLanes;
 use eventfull_timeline::cut::Cut;
-use eventfull_timeline::surface::{Body, Surface, SurfaceProvider};
+use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
 
 use eventfull_timeline::theme::Theme;
 use eventfull_view::Orientation;
@@ -88,6 +88,7 @@ fn paint(p: &Painter, theme: &Theme, (body, o): (Rect, Orientation), lane: Body<
             clip: body.intersect(p.clip_rect()),
             orientation: o,
             body: lane,
+            layer: Layer::default(),
         };
         let before = allocations();
         lanes.begin();

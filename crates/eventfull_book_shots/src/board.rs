@@ -4,7 +4,7 @@
 use egui::{Align2, LayerId, Painter, Rect, Ui, Vec2, pos2, vec2};
 use eventfull_core::TrackId;
 use eventfull_time::{AxisAnchor, Tick};
-use eventfull_timeline::surface::{Body, Surface, SurfaceProvider, paint_lane};
+use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider, paint_lane};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{events, ruler, series};
 use eventfull_view::events::{CountScale, EventLaneInput, FlagTable, GroupGlyph};
@@ -182,6 +182,7 @@ fn surface(body: Rect, lane: Body<'_>) -> Surface<'_> {
         clip: body,
         orientation: ORIENTATION,
         body: lane,
+        layer: Layer::default(),
     }
 }
 

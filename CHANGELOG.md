@@ -14,6 +14,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Timeline` draws overlay lanes: series on shared or second ranges, events as bands or rows (TL-97).
+- Overlay lane heads list layer chips with values at the cursor; a click picks the layer hovered (TL-97).
+- `surface::Layer` on `Surface` and `surface::paint_texts`: how a body draws among a lane's layers (TL-97).
+- `SampleStore::with_more_series`: torque and speed series beside the phase, for overlay tests (TL-97).
+- `Extents::merge`: two tracks' data on one value range (TL-97).
 - Overlay lanes: `Entry::Track::over`, `Layout::overlays` with `OverlayDef` and `LayerRef`, hint `Over` (TRK-18).
 - `lanes::add_layer` and `remove_layer`: overlay edits checked for lane group, value types and size (TRK-18).
 - `TrackFacts::values` and `TrackInfo::values`: a series' element and unit (`ValueType`) (TRK-18).

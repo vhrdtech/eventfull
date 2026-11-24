@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use egui::{LayerId, Painter, Rect, pos2, vec2};
 use eventfull_core::TrackId;
 use eventfull_gpu::Instances;
-use eventfull_timeline::surface::{Body, Surface};
+use eventfull_timeline::surface::{Body, Layer, Surface};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{events, series};
 use eventfull_view::Orientation;
@@ -76,7 +76,14 @@ impl Painting {
     /// its texts painted with the theme, then egui tessellates the texts.
     pub(crate) fn lane(&self, size: egui::Vec2, o: Orientation, body: Body<'_>) -> Painted {
         self.frame(size, |p, rect, theme| {
-            let surface = Surface { track: TrackId(0), rect, clip: rect, orientation: o, body };
+            let surface = Surface {
+                track: TrackId(0),
+                rect,
+                clip: rect,
+                orientation: o,
+                body,
+                layer: Layer::default(),
+            };
             std::hint::black_box(self.instances.borrow_mut().fill(theme, &surface, 1.0));
             match body {
                 Body::Events(lane) => {

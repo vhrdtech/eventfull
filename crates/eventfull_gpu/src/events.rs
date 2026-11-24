@@ -67,6 +67,33 @@ pub(crate) fn draw(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, pp
     }
 }
 
+/// Opacity of an event layer's bands over a series, and of its errors' bands.
+const LAYER_BAND_ALPHA: f32 = 0.22;
+const LAYER_ERROR_BAND_ALPHA: f32 = 0.4;
+/// The least width of an event layer's band, in points: an instant still shows.
+const LAYER_BAND_MIN_PX: f64 = 1.0;
+
+/// Draws `lane`'s marks as bands across the whole of `f`'s body in colour category `colour`: an event track drawn as a
+/// layer over a series (TRK-18), a limits track over its signal. Errors are bands of the error colour; the stretch past
+/// the read bound is the stripe.
+pub(crate) fn bands(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, colour: u8) {
+    let c = &theme.colors;
+    let normal = c.cat.get(usize::from(colour) % CATEGORIES).copied().unwrap_or(c.ink2);
+    let thick = f.thick();
+    for m in &lane.marks {
+        let (along0, along1) = (m.along0, m.along1.max(m.along0 + LAYER_BAND_MIN_PX));
+        let fill_colour = match m.severity {
+            Severity::Error => c.error.gamma_multiply(LAYER_ERROR_BAND_ALPHA),
+            Severity::Warning => c.warn.gamma_multiply(LAYER_BAND_ALPHA),
+            Severity::Normal => normal.gamma_multiply(LAYER_BAND_ALPHA),
+        };
+        fill(b, f.rect(along0, along1, 0.0, thick), 0.0, fill_colour);
+    }
+    if let Some(at) = lane.truncated_at {
+        fill(b, f.rect(at, f.len(), 0.0, thick), 0.0, c.stripe);
+    }
+}
+
 /// The stretch whose items a run kept in memory dropped, across the whole lane: hatched on the stripe colour, its
 /// open end fading out over its last [DROPPED_OPEN_END_PX](eventfull_timeline::events::DROPPED_OPEN_END_PX), unhatched, as the last item dropped may run past it.
 pub(crate) fn dropped(b: &mut Batch, f: &Frame, theme: &Theme, d: &DroppedMark, ppp: f32) {

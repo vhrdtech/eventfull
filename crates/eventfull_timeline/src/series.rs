@@ -17,6 +17,7 @@ use eventfull_view::Orientation;
 use eventfull_view::series::{CursorSample, CursorValue, EdgeMark, Off, RangeMark, SeriesLane, ValueAxisState, ValueScale};
 
 use crate::frame::Frame;
+use crate::surface::Layer;
 use crate::theme::{CATEGORIES, Theme};
 
 /// A pill's inner pad and its distance from the lane's edge and its stretch's start, in points.
@@ -50,6 +51,11 @@ pub fn channel_colour(theme: &Theme, c: usize) -> Color32 {
 /// The count of a dropped stretch, the edge marks' counts, "no data" in a restart's gap, the lane names, the range
 /// marks' pills and the cursor's values, over the envelopes and traces the surface provider drew.
 pub fn paint_over(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, drawn: &SeriesLane) {
+    paint_layer_over(painter, (body, o), theme, drawn, Layer::default());
+}
+
+/// [paint_over] for one layer of an overlay lane: its cursor values in its own colours, under those of the layers below.
+pub fn paint_layer_over(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, drawn: &SeriesLane, layer: Layer) {
     let painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
     let f = Frame { rect: body, o, k: 1.0 };
     if let Some(d) = &drawn.dropped {
@@ -61,7 +67,7 @@ pub fn paint_over(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, 
     }
     paint_texts(&painter, &f, theme, drawn);
     if let Some(c) = &drawn.cursor {
-        cursor_value(&painter, &f, theme, drawn, c);
+        cursor_value(&painter, &f, theme, (drawn, c), layer);
     }
 }
 
@@ -181,17 +187,22 @@ fn edge_mark(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane, m:
 
 /// Beside the cursor's line (the surface provider's), at the top of each lane, its channels' values in their colours,
 /// one under the other, on the side with more room.
-fn cursor_value(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane, c: &CursorValue) {
+fn cursor_value(painter: &Painter, f: &Frame, theme: &Theme, (drawn, c): (&SeriesLane, &CursorValue), layer: Layer) {
     let after = c.along <= f.len() / 2.0;
+    let line = painter.ctx().fonts_mut(|f| f.row_height(&theme.tick_font()));
+    let below = f32::from(layer.lines_from) * line;
     for l in &drawn.lanes {
         // one value under the other on screen: across a horizontal lane, along a vertical one
-        let (mut across, mut down) = (l.across0 as f32 + PILL_INSET_PX, 0.0_f32);
+        let (mut across, mut down) = match f.o {
+            Orientation::Horizontal => (l.across0 as f32 + PILL_INSET_PX + below, 0.0_f32),
+            Orientation::Vertical => (l.across0 as f32 + PILL_INSET_PX, if after { below } else { -below }),
+        };
         for ch in l.channels.clone() {
             let Some(text) = drawn.texts.nth(c.texts, ch) else { continue };
             let colour = if c.at == CursorSample::NoData {
                 theme.colors.ink3
             } else {
-                channel_colour(theme, ch)
+                channel_colour(theme, usize::from(layer.colour_from) + ch)
             };
             let g = painter.layout_no_wrap(text.to_owned(), theme.tick_font(), colour);
             let size = g.size();

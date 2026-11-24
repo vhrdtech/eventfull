@@ -19,7 +19,7 @@ use eventfull_selfperf::{LaneCost, SelfPerf};
 use eventfull_store::{CloseAs, MemoryBound, RunOptions, RunWriter};
 use eventfull_time::Tick;
 use eventfull_timeline::cut::Cut;
-use eventfull_timeline::surface::{Body, Surface, SurfaceProvider, paint_lane};
+use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider, paint_lane};
 use ww_version::{FullVersionOwned, VersionOwned};
 
 /// Light or dark, as the theme switch shows it.
@@ -216,6 +216,7 @@ impl Globals {
             clip: rect.intersect(painter.clip_rect()),
             orientation: o,
             body,
+            layer: Layer::default(),
         };
         let mut none = NoBodies;
         match &self.lanes {

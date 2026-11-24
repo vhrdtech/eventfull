@@ -9,6 +9,7 @@
 use egui::{Color32, Pos2, Rect, Stroke, vec2};
 use eventfull_timeline::frame::Frame;
 use eventfull_timeline::series::{channel_colour, edge_bar};
+use eventfull_timeline::surface::Layer;
 use eventfull_timeline::theme::Theme;
 use eventfull_view::Orientation;
 use eventfull_view::series::{Column as LaneColumn, CursorSample, Envelope, SeriesLane, Trace};
@@ -32,19 +33,22 @@ const DOT_STROKE_PX: f32 = 1.2;
 
 /// Draws `drawn` over `f`'s body, `clip` the part on screen: the dropped stretch, the zero lines, the envelopes and
 /// traces each in its lane, the edge marks' bars, the restarts' cuts, the range marks' lines, the cursor's line and
-/// the stripe past the read bound.
-pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, drawn: &SeriesLane, ppp: f32) {
+/// the stripe past the read bound. A layer over others (`layer`'s index past 0) draws in the colours past theirs and
+/// leaves the zero lines and the cursor's line to the host.
+pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, (drawn, layer): (&SeriesLane, Layer), ppp: f32) {
     if let Some(d) = &drawn.dropped {
         events::dropped(b, f, theme, d, ppp);
     }
     let hair = theme.sizes.hairline_px;
-    for l in &drawn.lanes {
+    let host = layer.index == 0;
+    let colour = |channel: usize| channel_colour(theme, usize::from(layer.colour_from) + channel);
+    for l in drawn.lanes.iter().filter(|_| host) {
         if let Some(zero) = drawn.ticks_of(l).iter().find(|t| drawn.text(t.text) == "0") {
             let across = zero.across as f32;
             dashed(b, [f.pt(0.0, across), f.pt(f.len(), across)], Stroke::new(hair, theme.colors.grid));
         }
     }
-    let shared = drawn.lanes.iter().any(|l| l.channels.len() > 1);
+    let shared = layer.count > 1 || drawn.lanes.iter().any(|l| l.channels.len() > 1);
     let alpha = if shared { BAND_SHARED_ALPHA } else { BAND_ALONE_ALPHA };
     // values past a lane's range are drawn up to its edge, never into the next lane
     let lane = |k: usize| {
@@ -55,11 +59,11 @@ pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, draw
     };
     for e in &drawn.envelopes {
         b.set_clip(lane(e.lane));
-        envelope(b, (f, ppp), channel_colour(theme, e.channel), (e, drawn.columns_of(e)), alpha);
+        envelope(b, (f, ppp), colour(e.channel), (e, drawn.columns_of(e)), alpha);
     }
     for t in &drawn.traces {
         b.set_clip(lane(t.lane));
-        trace(b, f, theme, t, drawn);
+        trace(b, f, (theme, colour(t.channel)), t, drawn);
     }
     b.set_clip(clip);
     for m in &drawn.marks {
@@ -78,7 +82,7 @@ pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, draw
             dashed(b, [f.sharp(m.along, 0.0), f.sharp(m.along, thick)], Stroke::new(hair, colour));
         }
     }
-    if let Some(c) = &drawn.cursor {
+    if let Some(c) = drawn.cursor.as_ref().filter(|_| host) {
         // dashed where the cursor lies between two samples
         let (p, q) = (f.sharp(c.along, 0.0), f.sharp(c.along, thick));
         let stroke = Stroke::new(hair, theme.colors.accent);
@@ -128,8 +132,7 @@ fn envelope(b: &mut Batch, (f, ppp): (&Frame, f32), colour: Color32, (e, columns
 }
 
 /// A trace through the samples, a ring on each when the lane asks for them.
-fn trace(b: &mut Batch, f: &Frame, theme: &Theme, t: &Trace, drawn: &SeriesLane) {
-    let c = channel_colour(theme, t.channel);
+fn trace(b: &mut Batch, f: &Frame, (theme, c): (&Theme, Color32), t: &Trace, drawn: &SeriesLane) {
     let at = |k: usize| drawn.points_of(t).get(k).map(|p| f.pt(p.along, t.map.across(p.value) as f32));
     let n = drawn.points_of(t).len();
     let stroke = Stroke::new(LINE_PX, c);

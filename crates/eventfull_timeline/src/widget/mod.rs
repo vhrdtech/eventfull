@@ -4,11 +4,16 @@
 //! and lays out the lanes each frame asks for, while the frame draws the last list the worker finished. Lanes are
 //! rebuilt only when the catalogue's version or the layout moves, never on new items, and the scroll keeps the first
 //! lane in view where it was. Lane bodies go to the app's [SurfaceProvider]; the texts over them are drawn here.
+//!
+//! An overlay lane (TRK-18) hands the provider a body per track it draws, its host's first. Its head lists them as
+//! chips, each with its value at the cursor; a click on a chip makes that track the one the pointer reads.
 
 mod glyphs;
+mod layers;
 mod reads;
 mod worker;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use egui::{Align2, Painter, Pos2, Rect, Sense, Shape, Ui, layers::ShapeIdx, vec2};
@@ -21,6 +26,7 @@ use eventfull_view::{LayoutOwned, NO_SPANS, Orientation, TimeAxis, ViewState, Vi
 
 use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::Mark;
+use layers::{Chip, Drawn, Part};
 pub use reads::LaneError;
 use worker::{DrawList, HoverAsk, LaneAsk, LaneBody, Request, Worker};
 
@@ -103,6 +109,16 @@ pub struct Timeline {
     anchor: Option<(TrackId, f32)>,
     /// The body of each lane on screen last frame.
     bodies: Vec<(TrackId, Rect)>,
+    /// The layers each overlay lane draws, by its host, as last built.
+    layers: BTreeMap<TrackId, Vec<Drawn>>,
+    /// The track of each overlay lane the pointer reads, by its host, when it is not the host.
+    active: BTreeMap<TrackId, TrackId>,
+    /// One lane's parts, kept for their room.
+    parts: Vec<Part>,
+    /// The chips on screen: the lane's host, the chip's track and where it is.
+    chips: Vec<(TrackId, TrackId, Rect)>,
+    /// A chip's value, kept for its room.
+    readout: String,
 }
 
 impl Timeline {
@@ -143,6 +159,11 @@ impl Timeline {
             scroll: 0.0,
             anchor: None,
             bodies: Vec::new(),
+            layers: BTreeMap::new(),
+            active: BTreeMap::new(),
+            parts: Vec::new(),
+            chips: Vec::new(),
+            readout: String::new(),
         })
     }
 
@@ -198,6 +219,30 @@ impl Timeline {
         self.request.decoders = worker::DecodersRef(decoders);
     }
 
+    /// The tracks of `host`'s lane the pointer reads: its active layer, else the host (TRK-18).
+    pub fn active_layer(&self, host: TrackId) -> TrackId {
+        self.active.get(&host).copied().unwrap_or(host)
+    }
+
+    /// Makes `layer` of `host`'s lane the one the pointer reads, as a click on its chip does; `host` itself goes back
+    /// to the host. False, nothing changed, when the lane draws no such layer.
+    pub fn set_active_layer(&mut self, host: TrackId, layer: TrackId) -> bool {
+        if layer == host {
+            self.active.remove(&host);
+            return true;
+        }
+        if !self.layers.get(&host).is_some_and(|l| l.iter().any(|(t, drawn)| *t == layer && *drawn)) {
+            return false;
+        }
+        self.active.insert(host, layer);
+        true
+    }
+
+    /// Where the chip of `track` in `host`'s lane head was on screen last frame, if it was.
+    pub fn chip_rect(&self, host: TrackId, track: TrackId) -> Option<Rect> {
+        self.chips.iter().find(|(h, t, _)| *h == host && *t == track).map(|(.., r)| *r)
+    }
+
     /// The body of `track`'s lane as last laid out.
     pub fn body(&self, track: TrackId) -> Option<Body<'_>> {
         match self.shown.lanes.get(&track)? {
@@ -236,7 +281,8 @@ impl Timeline {
         let o = layout.arrangement.orientation;
         let sizes = window::sizes(theme, o);
         let tracks = Arc::clone(&self.shown.tracks);
-        let lane = |t: TrackId, px: Option<u16>| lane_size(theme, tracks.get(t), px, o);
+        let overlays = core::mem::take(&mut self.layers);
+        let lane = |t: TrackId, px: Option<u16>| lane_size(theme, (&tracks, t, overlays.get(&t)), px, o);
         let mut a = self.arrange(layout, frame.narrow_ruler, (rect, &sizes), &lane);
         if let Some((track, into)) = self.anchor
             && let Some(s) = a.slots.iter().find(|s| s.track() == Some(track))
@@ -245,6 +291,7 @@ impl Timeline {
             self.scroll = s.across0 + into;
             a = self.arrange(layout, frame.narrow_ruler, (rect, &sizes), &lane);
         }
+        self.layers = overlays;
         self.scroll = a.scroll.offset;
         self.anchor = a.visible_slots().find_map(|(_, s)| s.track().map(|t| (t, a.scroll.offset - s.across0)));
         let Some(vp) = Viewport::new(f64::from(a.along_len())) else {
@@ -268,9 +315,23 @@ impl Timeline {
             run: frame.run,
             readout: &[],
         };
-        let mut content = Content { theme, list: &self.shown, provider, reserved: None };
+        let cursor = view.cursor().and_then(|t| axis.seconds_of(view.clock(), t)).and_then(|s| axis.along_at(s));
+        self.chips.clear();
+        let mut content = Content {
+            theme,
+            list: &self.shown,
+            provider,
+            reserved: None,
+            layers: &self.layers,
+            active: &self.active,
+            parts: &mut self.parts,
+            chips: &mut self.chips,
+            readout: &mut self.readout,
+            cursor,
+        };
         let w = window::show(ui, rect.min, theme, view, &input, &mut content, &mut self.scroll)?;
         content.finish(ui.painter());
+        self.chip_clicks(ui);
         if let Some(o) = w.orientation {
             layout.arrangement.orientation = o;
         }
@@ -292,6 +353,23 @@ impl Timeline {
         Ok(TimelineResponse { window: w, hovered })
     }
 
+    /// A click on a chip makes its track the one its lane's pointer reads.
+    fn chip_clicks(&mut self, ui: &Ui) {
+        let mut clicked = None;
+        for &(host, track, r) in &self.chips {
+            let id = ui.id().with(("eventfull-layer-chip", host.0, track.0));
+            let resp = ui.interact(r, id, Sense::click());
+            let name = self.shown.tracks.get(track).map_or("", |f| f.display.as_str());
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, self.active_layer(host) == track, name));
+            if resp.clicked() {
+                clicked = Some((host, track));
+            }
+        }
+        if let Some((host, track)) = clicked {
+            self.set_active_layer(host, track);
+        }
+    }
+
     /// Rebuilds the lanes when the catalogue's version or the layout moved.
     fn upkeep(&mut self, layout: &LayoutOwned, reference: ClockKey) {
         let tracks = &self.shown.tracks;
@@ -300,6 +378,22 @@ impl Timeline {
         }
         let infos: Vec<TrackInfo> = tracks.facts().map(TrackInfo::from).collect();
         self.lanes = eventfull_view::lanes::build(&infos, layout, reference, |from, to| tracks.has_path(from, to));
+        self.layers.clear();
+        let entries = self.lanes.groups.iter().flat_map(|g| g.pinned.iter().chain(&g.entries));
+        for e in entries {
+            let eventfull_view::lanes::Entry::Track { track, over, .. } = e else {
+                continue;
+            };
+            if over.is_empty() {
+                continue;
+            }
+            // a layer pinned to a run other than its track's current one is listed, not drawn
+            let drawn = |l: &eventfull_view::LayerRef| l.run.is_none_or(|r| tracks.get(l.track).is_some_and(|f| f.run == r));
+            let layers = over.iter().filter(|l| l.track != *track).map(|l| (l.track, drawn(l))).collect();
+            self.layers.insert(*track, layers);
+        }
+        self.active
+            .retain(|host, layer| self.layers.get(host).is_some_and(|l| l.iter().any(|(t, d)| t == layer && *d)));
         self.built = Some((tracks.version(), layout.clone()));
     }
 
@@ -336,13 +430,21 @@ impl Timeline {
         r.cursor = view.cursor();
         r.font = (theme.label_font(), events::line_px(theme));
         r.lanes.clear();
-        r.lanes.extend(a.visible_slots().filter_map(|(_, s)| {
-            let across_px = match a.orientation {
+        for (_, s) in a.visible_slots() {
+            let Some(host) = s.track() else { continue };
+            let thick = match a.orientation {
                 Orientation::Horizontal => s.body.height(),
                 Orientation::Vertical => s.body.width(),
             };
-            s.track().map(|track| LaneAsk { track, across_px })
-        }));
+            let over = self.layers.get(&host).map_or(&[][..], Vec::as_slice);
+            layers::plan(&self.shown.tracks, host, over, thick, &mut self.parts);
+            let shared = self.parts.len() > 1;
+            r.lanes.extend(self.parts.iter().filter(|p| p.drawn).map(|p| LaneAsk {
+                track: p.track,
+                across_px: p.across.1 - p.across.0,
+                range: p.scale.filter(|_| shared).map(|k| (host, k)),
+            }));
+        }
         if !Arc::ptr_eq(&self.asked_from, &self.shown.tracks) {
             self.asked_from = Arc::clone(&self.shown.tracks);
         }
@@ -352,7 +454,7 @@ impl Timeline {
     /// The mark of an event lane under `hit`: the nearest within [HOVER_REACH_PX] along.
     fn under(&self, a: &Arrangement, hit: &Hit) -> Option<HoverAsk> {
         let Hit::Lane { slot, along, .. } = *hit else { return None };
-        let track = a.slots.get(slot)?.track()?;
+        let track = self.active_layer(a.slots.get(slot)?.track()?);
         let Some(LaneBody::Events(lane)) = self.shown.lanes.get(&track) else {
             return None;
         };
@@ -409,11 +511,11 @@ fn tooltip(ui: &mut Ui, theme: &Theme, clock: &eventfull_time::Clock, h: &worker
     }
 }
 
-/// The lane facts as the lane builder takes them.
-/// A lane's size: the layout's, else by its kind.
-fn lane_size(theme: &Theme, facts: Option<&TrackFacts>, px: Option<u16>, o: Orientation) -> LaneSize {
+/// A lane's size: the layout's, else by its kind: a lane drawing a series is large.
+fn lane_size(theme: &Theme, (tracks, track, layers): (&Tracks, TrackId, Option<&Vec<Drawn>>), px: Option<u16>, o: Orientation) -> LaneSize {
     let s = &theme.sizes;
-    let series = matches!(facts.map(|f| &f.kind), Some(TrackShape::Series { .. }));
+    let is_series = |t: TrackId| matches!(tracks.get(t).map(|f: &TrackFacts| &f.kind), Some(TrackShape::Series { .. }));
+    let series = is_series(track) || layers.is_some_and(|l| l.iter().any(|(t, drawn)| *drawn && is_series(*t)));
     let kind = match (o, series) {
         (Orientation::Horizontal, true) => s.lane_large_px,
         (Orientation::Horizontal, false) => s.lane_medium_px,
@@ -429,9 +531,66 @@ struct Content<'a, 'p> {
     provider: Option<&'p mut dyn SurfaceProvider>,
     /// Where the provider's shape goes in paint order.
     reserved: Option<ShapeIdx>,
+    /// The layers each overlay lane draws, by its host.
+    layers: &'a BTreeMap<TrackId, Vec<Drawn>>,
+    /// The track each overlay lane's pointer reads, by its host.
+    active: &'a BTreeMap<TrackId, TrackId>,
+    /// One lane's parts.
+    parts: &'a mut Vec<Part>,
+    /// The chips painted: the lane's host, the chip's track and where it is.
+    chips: &'a mut Vec<(TrackId, TrackId, Rect)>,
+    /// A chip's value.
+    readout: &'a mut String,
+    /// The cursor along the axis, when it lies on it.
+    cursor: Option<f64>,
 }
 
 impl Content<'_, '_> {
+    /// Fills [Self::parts] with the parts of `host`'s lane, `thick` across.
+    fn plan(&mut self, host: TrackId, thick: f32) {
+        let over = self.layers.get(&host).map_or(&[][..], Vec::as_slice);
+        layers::plan(&self.list.tracks, host, over, thick, self.parts);
+    }
+
+    /// The series lane drawn on value range `scale` of the lane planned: its first part on it.
+    fn series_on(&self, scale: u8) -> Option<(&Part, &eventfull_view::series::SeriesLane)> {
+        self.parts
+            .iter()
+            .filter(|p| p.drawn && p.scale == Some(scale))
+            .find_map(|p| match self.list.lanes.get(&p.track) {
+                Some(LaneBody::Series(lane)) => Some((p, lane.as_ref())),
+                _ => None,
+            })
+    }
+
+    /// The chips of the lane planned, after its name ending at `after` inside the head `rect`.
+    fn paint_chips(&mut self, painter: &Painter, host: TrackId, after: Rect, rect: Rect) {
+        let room = rect.shrink(2.0);
+        let mut at = Pos2::new(after.right() + 6.0, after.top() - 1.0);
+        let active = self.active.get(&host).copied().unwrap_or(host);
+        for k in 0..self.parts.len() {
+            let Some(part) = self.parts.get(k).copied() else { break };
+            let Some(facts) = self.list.tracks.get(part.track) else { continue };
+            let body = part.drawn.then(|| self.list.lanes.get(&part.track)).flatten();
+            layers::readout(body, self.cursor, self.readout);
+            let name = facts.path.last().map_or(facts.display.as_str(), String::as_str);
+            let chip = Chip {
+                part: &part,
+                name,
+                value: self.readout,
+                active: part.track == active,
+            };
+            let r = layers::paint_chip(painter, self.theme, at, room, &chip).or_else(|| {
+                // on a row of its own when it does not fit beside the one before
+                at = Pos2::new(room.left() + 8.0, at.y + after.height() + 2.0);
+                layers::paint_chip(painter, self.theme, at, room, &chip)
+            });
+            let Some(r) = r else { break };
+            self.chips.push((host, part.track, r));
+            at = layers::next_chip(r, room);
+        }
+    }
+
     /// Puts the provider's shape where the bodies start.
     fn finish(&mut self, painter: &Painter) {
         if let (Some(p), Some(idx)) = (self.provider.as_deref_mut(), self.reserved)
@@ -458,9 +617,19 @@ impl LaneContent for Content<'_, '_> {
         };
         let name = facts.path.last().map_or(facts.display.as_str(), String::as_str);
         let at: Pos2 = rect.left_top() + vec2(8.0 + indent, 6.0);
-        painter.text(at, Align2::LEFT_TOP, format!("{glyph} {name}"), self.theme.label_font(), self.theme.colors.ink);
-        if let Some(LaneBody::Series(lane)) = self.list.lanes.get(&t) {
+        let named = painter.text(at, Align2::LEFT_TOP, format!("{glyph} {name}"), self.theme.label_font(), self.theme.colors.ink);
+        let thick = match o {
+            Orientation::Horizontal => rect.height(),
+            Orientation::Vertical => rect.width(),
+        };
+        self.plan(t, thick);
+        if let Some((_, lane)) = self.series_on(0) {
             series::paint_value_axis(painter, rect, o, self.theme, lane);
+        } else if let Some(LaneBody::Series(lane)) = self.list.lanes.get(&t) {
+            series::paint_value_axis(painter, rect, o, self.theme, lane);
+        }
+        if self.parts.len() > 1 {
+            self.paint_chips(painter, t, named, rect);
         }
     }
 
@@ -472,7 +641,31 @@ impl LaneContent for Content<'_, '_> {
     }
 
     fn body(&mut self, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation, _axis: &TimeAxis) {
-        let SlotKind::Track(track) = slot.kind else { return };
+        let SlotKind::Track(host) = slot.kind else { return };
+        let thick = match o {
+            Orientation::Horizontal => rect.height(),
+            Orientation::Vertical => rect.width(),
+        };
+        self.plan(host, thick);
+        for k in 0..self.parts.len() {
+            let Some(part) = self.parts.get(k).copied().filter(|p| p.drawn) else {
+                continue;
+            };
+            self.part(painter, &part, part.rect(rect, o), o);
+        }
+        if self.parts.len() > 1
+            && let Some((part, lane)) = self.series_on(1)
+        {
+            let colour = series::channel_colour(self.theme, usize::from(part.layer.colour_from));
+            layers::paint_far_axis(&painter.with_clip_rect(rect.intersect(painter.clip_rect())), rect, o, self.theme, (lane, colour));
+        }
+    }
+}
+
+impl Content<'_, '_> {
+    /// Draws one part of a lane in `rect`, its row: its body through the provider, its texts over it.
+    fn part(&mut self, painter: &Painter, part: &Part, rect: Rect, o: Orientation) {
+        let track = part.track;
         let body = match self.list.lanes.get(&track) {
             Some(LaneBody::Events(lane)) => Body::Events(lane),
             Some(LaneBody::Series(lane)) => Body::Series(lane),
@@ -483,15 +676,11 @@ impl LaneContent for Content<'_, '_> {
             }
             Some(LaneBody::Empty) | None => return,
         };
+        let clip = rect.intersect(painter.clip_rect());
+        let surface = Surface { track, rect, clip, orientation: o, body, layer: part.layer };
         if let Some(p) = self.provider.as_deref_mut() {
-            let clip = rect.intersect(painter.clip_rect());
-            p.surface(self.theme, &Surface { track, rect, clip, orientation: o, body });
+            p.surface(self.theme, &surface);
         }
-        match body {
-            Body::Events(lane) => {
-                events::paint_texts(painter, rect, o, self.theme, lane);
-            }
-            Body::Series(lane) => series::paint_over(painter, rect, o, self.theme, lane),
-        }
+        crate::surface::paint_texts(painter, self.theme, &surface);
     }
 }

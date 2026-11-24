@@ -8,10 +8,12 @@ use std::collections::btree_map::Entry;
 use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
-use eventfull_store::{Change, Described, EventReads, HeldRun, Store, StoreError, StoreSnapshot, TrackFacts, TrackShape, Tracks};
+use eventfull_store::{
+    ChainReader, Change, Described, EventReads, HeldRun, PieceFiles, Store, StoreError, StoreSnapshot, TrackFacts, TrackShape, Tracks,
+};
 use eventfull_view::decode::{Decoders, TrackDecoder};
 use eventfull_view::events::EventLaneError;
-use eventfull_view::series::{SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
+use eventfull_view::series::{Extents, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
 
 /// Why a lane could not be laid out.
 #[derive(Debug)]
@@ -203,8 +205,13 @@ impl<'r> Readers<'r> {
         Ok(d)
     }
 
-    /// Lays out `facts`' series track into `lane`.
-    pub(crate) fn series(&mut self, facts: &TrackFacts, input: &SeriesLaneInput<'_>, lane: &mut SeriesLane) -> Result<(), LaneError> {
+    /// The data of `facts`' series track per scale, from its top summaries.
+    pub(crate) fn series_extents(&mut self, facts: &TrackFacts) -> Result<&Extents, LaneError> {
+        Ok(self.series_track(facts)?.1.extents())
+    }
+
+    /// `facts`' series track, opened on first use and kept, with its chain.
+    fn series_track(&mut self, facts: &TrackFacts) -> Result<(&'r ChainReader<PieceFiles>, &mut SeriesTrack), LaneError> {
         if facts.live || !matches!(facts.kind, TrackShape::Series { .. }) {
             return Err(LaneError::NotReadable);
         }
@@ -214,6 +221,12 @@ impl<'r> Readers<'r> {
             Entry::Occupied(o) => o.into_mut(),
             Entry::Vacant(v) => v.insert(SeriesTrack::open(chain, facts.id)?),
         };
+        Ok((chain, track))
+    }
+
+    /// Lays out `facts`' series track into `lane`.
+    pub(crate) fn series(&mut self, facts: &TrackFacts, input: &SeriesLaneInput<'_>, lane: &mut SeriesLane) -> Result<(), LaneError> {
+        let (chain, track) = self.series_track(facts)?;
         eventfull_view::series::layout_into(chain, track, input, lane)?;
         Ok(())
     }
