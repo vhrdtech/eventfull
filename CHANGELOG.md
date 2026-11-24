@@ -17,6 +17,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Checked at spirit_level's big tier: a crate map of layers, unsafe code forbidden outside the marked crates.
 - `docs/how-it-works.md` is an overview; time, files, store and rendering each have a page with a figure.
 
+### Fixed
+
+- `eventfull_datagen`: log-uniform and exponential draws go through libm, so a seed gives the same workload on every platform.
+
 ## [0.17.0] - 2026-11-24
 
 ### Added

@@ -53,12 +53,12 @@ impl Rng {
 
     /// Log-uniform in `[lo, hi)`, truncated to an integer: as many values per decade.
     pub fn log_uniform(&mut self, lo: f64, hi: f64) -> i64 {
-        (lo.ln() + self.unit() * (hi.ln() - lo.ln())).exp() as i64
+        libm::exp(libm::log(lo) + self.unit() * (libm::log(hi) - libm::log(lo))) as i64
     }
 
     /// Exponential with the given mean, truncated to an integer (Poisson process gaps).
     pub fn exponential(&mut self, mean: f64) -> i64 {
-        (-(1.0 - self.unit()).ln() * mean) as i64
+        (-libm::log(1.0 - self.unit()) * mean) as i64
     }
 }
 
