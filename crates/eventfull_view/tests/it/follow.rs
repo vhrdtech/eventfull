@@ -22,7 +22,7 @@ fn follow_work(seconds: u64) -> (u64, u64) {
         track.refresh(&r).expect("a track refresh");
         steps.push((crate::alloc::count() - allocs, r.sources().bytes_read() - read));
         let opened = SeriesTrack::open(&r, t).expect("a track");
-        assert_eq!(opened.timeline().stretches(), track.timeline().stretches());
+        assert_eq!(opened.stretches(), track.stretches());
         for scale in [ValueScale::Linear, ValueScale::Log] {
             assert_eq!(opened.axis(scale), track.axis(scale), "{scale:?}");
         }

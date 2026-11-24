@@ -3,11 +3,11 @@
 
 use std::ops::Range;
 
-use eventfull_store::{ChainReader, PieceSources, StoreError, SummaryRead};
+use eventfull_store::{ChainReader, LayerStretch, PieceSources, SeriesMerge, StoreError, SummaryRead};
 use shrink_wrap::prelude::*;
 use ww_tape::SeriesStretch;
 
-use super::{SeriesLaneError, SeriesTrack, ValueAxis, ValueScale, read, stretch_extent};
+use super::{SeriesChains, SeriesLaneError, SeriesTrack, ValueAxis, ValueScale, read, stretch_extent};
 
 /// How a growing track's value axes follow samples past them, saved per lane ([crate::LaneDef]).
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
@@ -23,6 +23,8 @@ pub enum RangeRule {
 /// and log, widens on its own.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Widening {
+    /// The source of the sample ([eventfull_store::LayerStretch::source]).
+    pub source: usize,
     /// The first sample past the axis before.
     pub index: u64,
     /// The axis before.
@@ -35,20 +37,62 @@ impl SeriesTrack {
     /// Takes the samples written since the track was opened or last refreshed: its stretches and levels anew, and
     /// their extent; past an axis, [RangeRule] says what follows. Returns whether an axis widened.
     pub fn refresh<P: PieceSources>(&mut self, chain: &ChainReader<P>) -> Result<bool, SeriesLaneError> {
-        let (timeline, _) = chain.series_timeline(self.track)?;
-        let mut levels = chain.series_levels(self.track)?;
-        levels.sort_unstable();
-        self.timeline = timeline;
-        self.levels = levels;
+        let stretches = super::single_stretches(chain, self.track)?;
+        self.take(chain, stretches, false)
+    }
+
+    /// [Self::refresh] of a track opened over layers ([SeriesTrack::open_merged]): its stretches from `merge`, each
+    /// source's new samples from its chain in `chains`.
+    pub fn refresh_merged<P: PieceSources, C: SeriesChains<P> + ?Sized>(
+        &mut self,
+        chains: &C,
+        merge: &SeriesMerge,
+    ) -> Result<bool, SeriesLaneError> {
+        self.take(chains, merge.stretches.clone(), false)
+    }
+
+    /// Takes `stretches` and each source's levels from `chains`, and the extent of the samples past each source's
+    /// seen ones: on `open`, into the axes as they are; else past an axis by [RangeRule]. Returns whether an axis
+    /// widened.
+    pub(super) fn take<P: PieceSources, C: SeriesChains<P> + ?Sized>(
+        &mut self,
+        chains: &C,
+        stretches: Vec<LayerStretch>,
+        open: bool,
+    ) -> Result<bool, SeriesLaneError> {
+        let sources = stretches.iter().map(|s| s.source + 1).max().unwrap_or(0).max(self.levels.len());
+        self.levels.resize(sources, Vec::new());
+        self.seen.resize(sources, 0);
+        for (source, levels) in self.levels.iter_mut().enumerate() {
+            let Some(chain) = chains.chain(source) else { continue };
+            *levels = chain.series_levels(self.track)?;
+            levels.sort_unstable();
+        }
+        self.stretches = stretches;
         let mut widened = false;
-        let stretches = self.timeline.stretches().to_vec();
-        let seen = self.seen;
-        for st in stretches.iter().filter(|s| s.end_item.get() > seen) {
-            let part = st.first_item.get().max(self.seen)..st.end_item.get();
-            let (lo, hi) = match self.levels.len().checked_sub(1) {
-                Some(top) => stretch_extent(chain, (self.track, self.element), st, part.clone(), (&self.levels, top))?,
+        let mut ends = self.seen.clone();
+        for k in 0..self.stretches.len() {
+            let Some(ls) = self.stretches.get(k).copied() else { continue };
+            let seen = self.seen.get(ls.source).copied().unwrap_or(0);
+            if ls.stretch.end_item.get() <= seen {
+                continue;
+            }
+            if let Some(e) = ends.get_mut(ls.source) {
+                *e = (*e).max(ls.stretch.end_item.get());
+            }
+            let chain = super::chain_of(chains, ls.source)?;
+            let st = &ls.stretch;
+            let part = st.first_item.get().max(seen)..st.end_item.get();
+            let levels = self.levels_of(ls.source);
+            let (lo, hi) = match levels.len().checked_sub(1) {
+                Some(top) => stretch_extent(chain, (self.track, self.element), st, part.clone(), (levels, top))?,
+                None if open => super::element_extent(self.element, st.grid.scale.to_f64()),
                 None => continue,
             };
+            if open {
+                self.extents.add(st.grid.scale, lo, hi);
+                continue;
+            }
             if lo > hi {
                 continue;
             }
@@ -63,14 +107,18 @@ impl SeriesTrack {
                     continue;
                 }
                 let to = from.union(self.extents.axis(scale));
-                let top = self.levels.len().checked_sub(1);
-                let index = first_beyond(chain, self, (st, part.clone()), top, from.fit_bounds())?.unwrap_or(part.start);
-                self.widened.push(Widening { index, from, to });
+                let levels = self.levels_of(ls.source);
+                let top = levels.len().checked_sub(1);
+                let index = first_beyond(chain, self, (st, part.clone()), (levels, top), from.fit_bounds())?.unwrap_or(part.start);
+                self.widened.push(Widening { source: ls.source, index, from, to });
                 *self.axis_mut(scale) = to;
                 widened = true;
             }
         }
-        self.seen = self.timeline.stretches().last().map_or(self.seen, |s| s.end_item.get().max(self.seen));
+        self.seen = ends;
+        if open {
+            self.axes = [self.extents.axis(ValueScale::Linear), self.extents.axis(ValueScale::Log)];
+        }
         Ok(widened)
     }
 
@@ -91,7 +139,7 @@ fn first_beyond<P: PieceSources>(
     chain: &ChainReader<P>,
     track: &SeriesTrack,
     (s, part): (&SeriesStretch, Range<u64>),
-    at: Option<usize>,
+    (levels, at): (&[(u8, u64)], Option<usize>),
     (lo, hi): (f64, f64),
 ) -> Result<Option<u64>, StoreError> {
     let beyond = |v: f64| v.is_finite() && (v < lo || v > hi);
@@ -100,7 +148,7 @@ fn first_beyond<P: PieceSources>(
     match at {
         Some(i) => {
             let stretch = s.first_item.get()..s.end_item.get();
-            read::pieces(chain, track.track, (&track.levels, i), part, &stretch, (&mut pieces, &mut SummaryRead::default()))?;
+            read::pieces(chain, track.track, (levels, i), part, &stretch, (&mut pieces, &mut SummaryRead::default()))?;
         }
         None => pieces.raw_range(part),
     }
@@ -112,8 +160,8 @@ fn first_beyond<P: PieceSources>(
             read::Piece::Column(..) => {}
             read::Piece::Node(n, stats) => {
                 if stats.iter().any(|(a, b, _)| beyond(*a) || beyond(*b)) {
-                    let below = n.level.checked_sub(1).and_then(|l| track.levels.iter().position(|(m, _)| *m == l));
-                    if let Some(i) = first_beyond(chain, track, (s, n.first..n.first + n.items), below, (lo, hi))? {
+                    let below = n.level.checked_sub(1).and_then(|l| levels.iter().position(|(m, _)| *m == l));
+                    if let Some(i) = first_beyond(chain, track, (s, n.first..n.first + n.items), (levels, below), (lo, hi))? {
                         return Ok(Some(i));
                     }
                 }

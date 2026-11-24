@@ -2,13 +2,14 @@
 //!
 //! [SampleStore::new] writes one closed run, made current: bursty CAN frames, sparse errors with flags, and a phase
 //! current as a series; [SampleStore::with_more_series] adds two series to draw over the phase (TRK-18);
-//! [SampleStore::with_device_clock] an events track on a device clock without a map to the host's (TL-23). [SampleStore::live] starts a second run whose one events track grows while it is written.
+//! [SampleStore::with_device_clock] an events track on a device clock without a map to the host's (TL-23). [SampleStore::live] starts a second run whose one events track grows while it is written; [SampleStore::rerun_phase] layers a rerun over part of the phase (CORE-116).
 
 use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::describe::track_def_id;
-use eventfull_store::{CloseAs, EventsWriter, SeriesChain, Store, StoreOptions, StoreRoots, StoreWriter};
+use eventfull_store::journal::Layer;
+use eventfull_store::{Aborted, CloseAs, EventsWriter, SeriesChain, Store, StoreOptions, StoreRoots, StoreWriter};
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::Element;
@@ -251,7 +252,39 @@ impl SampleStore {
         let series = writer.add_series_track(&d, Tick(0), None, SeriesChain::Own)?;
         Ok(LiveSeries { series, writer, track: track_def_id(&d), written: 0 })
     }
+
+    /// Writes a rerun of the phase track's samples `first..first + n` as a closed run of its own, each the phase's
+    /// plus [RERUN_OFFSET], and layers it over the first run: the phase track's current pointer is the first run, then
+    /// the rerun, which owns the ticks of its samples.
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    pub fn rerun_phase(&self, first: u32, n: u32) -> Result<RunId, SampleError> {
+        let clock = ns_clock()?;
+        let mut r = record();
+        r.producer.git_sha = "rerun".to_owned();
+        let mut w = self.store.begin_run(&r, eventfull_store::RunOptions::deterministic())?;
+        let number = w.add_clock(&clock)?;
+        let period = Ratio64::new(100_000, 1).ok_or(SampleError::Empty)?;
+        let phase = numbered(crate::series::def("motor.phase", number, (1, Element::I16), period, Magnitude::pow10(-3))?, 3);
+        let start = i64::from(first) * 100_000;
+        let mut s = w.add_series_track(&phase, Tick(start), None, SeriesChain::Own)?;
+        let samples: Vec<i16> = (first..first.saturating_add(n))
+            .map(|i| triangle(i as usize).saturating_add(RERUN_OFFSET))
+            .collect();
+        s.push_samples(&samples)?;
+        drop(s);
+        let run = w.id();
+        w.close(CloseAs::Closed)?;
+        let layers = [Layer { run: self.run, range: None }, Layer { run, range: None }];
+        self.store.set_pointer(&[track_def_id(&phase)], &layers, Aborted::Refuse)?;
+        Ok(run)
+    }
 }
+
+/// What a rerun of the phase adds to each sample ([SampleStore::rerun_phase]): far above the phase's range.
+pub const RERUN_OFFSET: i16 = 5000;
 
 impl LiveSample {
     /// Pushes `n` items 1 ms apart after the last one.

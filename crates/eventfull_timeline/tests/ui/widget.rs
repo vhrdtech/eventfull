@@ -192,6 +192,29 @@ fn a_series_track_gets_a_series_lane() {
     assert!(!lane.envelopes.is_empty() || !lane.traces.is_empty(), "phase drawn");
 }
 
+/// A series track's rerun layered over part of it draws over its ticks, a seam at each end (CORE-116).
+#[test]
+fn a_rerun_layer_draws_over_its_ticks() {
+    let sample = SampleStore::new(9).expect("sample store");
+    sample.rerun_phase(5_000, 2_000).expect("a rerun");
+    let mut h = harness_of(state_of(sample), crate::alloc::count_this_thread);
+    settle(&mut h, 8);
+    let phase = h.state().sample.tracks[2];
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Series(lane)) = t.body(phase) else {
+        panic!("phase laid out: {:?}", t.lane_error(phase))
+    };
+    assert_eq!(lane.seams.len(), 2, "a seam at each end of the rerun");
+    let high = f64::from(eventfull_samples::store::RERUN_OFFSET) * 1e-3 - 2.5;
+    let along1 = |k: usize| lane.seams.get(k).expect("a seam").along1;
+    let (a0, a1) = (along1(0), along1(1));
+    let inside = lane.columns.iter().filter(|c| c.along > a0 + 1.0 && c.along < a1 - 1.0);
+    assert!(
+        inside.clone().count() > 0 && inside.clone().all(|c| c.min > high),
+        "the rerun's samples between the seams"
+    );
+}
+
 /// A track on a clock with no map to the view's sits in a lane group of its own under a comb row, laid out on its own
 /// axis: its first item at the run's start, panned with the view (TL-23).
 #[test]

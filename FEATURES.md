@@ -788,7 +788,7 @@ the note says so.
   listed no track in the catalogue: `Store::described` took each series' definition from its chain but not its
   clock, which only that chain defines. Now it takes the clock too. Tested: `tests/it/catalogue.rs`
   `a_closed_run_of_one_series_shows_it`.
-- 🚧 **CORE-116 series-layers-merge**: a series track's current layers merged on read (`timeline_series.rs`). A
+- ✅ **CORE-116 series-layers-merge**: a series track's current layers merged on read (`timeline_series.rs`). A
   series layer without range or covers reaches its run's samples, first tick to last. `TimelineTrack::series_merge`
   cuts each layer's stretches to the ticks it owns (`LayerStretch`: source run, samples, period, owned span), marks
   a seam where a stretch follows another layer's span or a hole, and reports a missing layer's ticks as holes. A
@@ -796,7 +796,11 @@ the note says so.
   `series_merge_with` takes a run's newer stretches, for a run followed while written. `TimelineTrack::series`
   reads samples, summaries and columns over the merge, each stretch from its run's chain; a column whose nodes
   reach past its stretch's samples is left empty and its samples uncovered. Warm column reads allocate nothing.
-  Tested: `tests/it/timeline_series.rs`. Drawing it in the widget is next.
+  The view lays a lane out over the merge (`SeriesTrack::open_merged`, chains by source through `SeriesChains`),
+  each stretch from its layer's chain, a line broken and `SeriesLane::seams` marked where layers meet; the GPU lanes
+  draw a seam as a solid line. The widget draws every series track over its current layers (`widget/reads.rs`), a
+  run being written among them followed in place and its layer merged again at each change. Tested:
+  `tests/it/timeline_series.rs`, view `tests/it/series_layers.rs`, widget `a_rerun_layer_draws_over_its_ticks`.
 - 📋 **CORE-100 memory-run-cut-cost**: a refresh at a cut of a run in memory costs about 250 us, at a drop about
   600 us at the high rate (load about 20): ww_tape's `TapeReader::open` and `definitions_at` of the new piece (its
   describe set read and decoded again), `FileBlocks` reading each block whole, and freeing what a drop lets go on the

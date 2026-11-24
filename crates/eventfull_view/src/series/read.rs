@@ -8,7 +8,7 @@ use std::num::NonZeroU64;
 use std::ops::Range;
 
 use eventfull_core::TrackId;
-use eventfull_store::{Answered, ChainReader, ColumnStats, NodeView, PieceSources, SeriesColumns, StoreError, SummaryRead};
+use eventfull_store::{Answered, ChainReader, ColumnStats, LayerStretch, NodeView, PieceSources, SeriesColumns, StoreError, SummaryRead};
 use exact_units::Ratio64;
 use ww_tape::{Element, Sample, SeriesStretch};
 
@@ -17,7 +17,7 @@ use super::{Column, Off, TracePoint};
 /// A stretch's samples inside the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Visible {
-    /// The stretch's index in the timeline.
+    /// The stretch's index in the track's stretches.
     pub stretch: usize,
     /// Its samples from the last at or before the window's start to the first after its end.
     pub range: Range<u64>,
@@ -47,26 +47,20 @@ pub(super) fn tick(s: &SeriesStretch, period: Ratio64, i: u64) -> Option<i64> {
 /// The stretches of `stretches` with samples between ticks `lo` and `hi` into `out`, each with its samples from the
 /// last at or before `lo` to the first after `hi`, at most `max` of them; the first tick past them when `max` cut the
 /// list.
-pub(super) fn visible(
-    stretches: &[SeriesStretch],
-    period: Ratio64,
-    (lo, hi): (i64, i64),
-    max: usize,
-    out: &mut Vec<Visible>,
-) -> Option<i64> {
+pub(super) fn visible(stretches: &[LayerStretch], (lo, hi): (i64, i64), max: usize, out: &mut Vec<Visible>) -> Option<i64> {
     out.clear();
-    let last_tick = |s: &SeriesStretch| tick(s, period, last(s)).unwrap_or(i64::MAX);
-    let from = stretches.partition_point(|s| last_tick(s) < lo);
-    for (k, s) in stretches.iter().enumerate().skip(from) {
-        let first = tick(s, period, s.first_item.get()).unwrap_or(i64::MAX);
+    let from = stretches.partition_point(|s| s.last_tick().unwrap_or(i64::MAX) < lo);
+    for (k, ls) in stretches.iter().enumerate().skip(from) {
+        let first = ls.first_tick().unwrap_or(i64::MAX);
         if first > hi {
             break;
         }
         if out.len() >= max {
             return Some(first);
         }
-        let a = index_at(s, period, lo);
-        let b = (index_at(s, period, hi) + 2).min(s.end_item.get());
+        let s = &ls.stretch;
+        let a = index_at(s, ls.period, lo);
+        let b = (index_at(s, ls.period, hi) + 2).min(s.end_item.get());
         out.push(Visible { stretch: k, range: a..b });
     }
     None

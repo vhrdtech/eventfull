@@ -17,6 +17,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `TimelineTrack::series_merge`, `SeriesMerge`, `LayerStretch`: a series track's layers merged, seams and holes marked (CORE-116).
 - `TimelineTrack::series` (`TimelineSeries`): samples, summaries and columns read over a series track's layers (CORE-116).
 - `Missing::OtherShape`: a series layer of another element or channel count than the newest gives nothing (CORE-116).
+- `SeriesTrack::open_merged`, `refresh_merged`, `SeriesChains`: a series lane over a track's layers, each from its run (CORE-116).
+- `SeriesLane::seams`: where one layer's samples meet another's; the GPU lanes draw a solid line there (CORE-116).
+- `Timeline` draws a series track over its current layers, a run being written among them followed in place (CORE-116).
+- `SampleStore::rerun_phase`, `RERUN_OFFSET`: a rerun layered over part of the phase (CORE-116).
 - `docs/how-it-works.md`: the time model, the files of a run, the store and the rendering as built.
 - `Timeline::list_time`: the worker's time on the list drawn (TL-92).
 - `LargeStore::events` and `phase`: large closed runs in a scratch folder, for the widget bench (TL-92).
@@ -85,6 +89,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** `series::layout`, `layout_into` and `overlay::series` take `SeriesChains`; one `ChainReader` still is one (CORE-116).
+- **Breaking:** `SeriesTrack::timeline` is `stretches` (`LayerStretch`); `tick_of` takes a source, `samples_in` gives one (CORE-116).
+- **Breaking:** `Widening` names the `source` of its sample (CORE-116).
 - Breaking: `TimelineOptions` gains `bin_build_cost`; build it with `..TimelineOptions::default()` (TL-94).
 - Breaking: `Surface` gains `focus`; `events::paint_texts` takes `(rect, orientation)` and the focus (TL-92).
 - **Breaking:** `TrackInfo` and `Entry::Track` have new fields: build a `TrackInfo` with `new` or `from` (TRK-17).

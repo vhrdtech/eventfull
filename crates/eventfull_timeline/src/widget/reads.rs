@@ -2,6 +2,11 @@
 //!
 //! An epoch lasts from one structural change to the next. Its [Runs] are opened at its start and never change, so the
 //! event reads of their tracks, which borrow them, are kept for the whole epoch and a warm frame allocates nothing.
+//!
+//! A series track is drawn over its current layers ([Timeline]): each stretch from the layer owning its ticks, seams
+//! marked. The timeline is taken once per epoch; a run being written among the layers is read from its files and
+//! followed in place, its layer reaching its newer samples ([TimelineTrack::series_merge_with]). A track with no
+//! current pointer is its run alone.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -9,11 +14,12 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{
-    ChainReader, Change, Described, EventReads, HeldRun, PieceFiles, Store, StoreError, StoreSnapshot, TrackFacts, TrackShape, Tracks,
+    ChainReader, Change, Described, EventReads, HeldRun, PieceFiles, SeriesMerge, Store, StoreError, StoreSnapshot, Timeline,
+    TimelineTrack, TrackFacts, TrackShape, Tracks,
 };
 use eventfull_view::decode::{Decoders, TrackDecoder};
 use eventfull_view::events::EventLaneError;
-use eventfull_view::series::{Extents, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
+use eventfull_view::series::{Extents, RangeRule, SeriesChains, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
 
 /// Why a lane could not be laid out.
 #[derive(Debug)]
@@ -119,12 +125,12 @@ pub(crate) struct Readers<'r> {
     closed: BTreeMap<TrackId, EventReads<'r>>,
     /// Event reads of tracks of runs being written, taken again after a change.
     live: BTreeMap<TrackId, EventReads<'static>>,
-    /// Series tracks of closed runs.
-    series: BTreeMap<TrackId, SeriesTrack>,
+    /// The current layers of every track, taken on first use.
+    timeline: Option<Timeline>,
+    /// Series tracks, each over its layers or its run alone.
+    series: BTreeMap<TrackId, Series>,
     /// Runs being written whose series tracks are read from their files, followed in place after each change.
     followed: BTreeMap<RunId, HeldRun>,
-    /// Series tracks of those runs.
-    followed_series: BTreeMap<TrackId, SeriesTrack>,
     /// Each events track's decoder, chosen from `decoders`.
     decoders: BTreeMap<TrackId, TrackDecoder>,
     /// The decoders they were chosen from.
@@ -140,9 +146,9 @@ impl<'r> Readers<'r> {
             described: BTreeMap::new(),
             closed: BTreeMap::new(),
             live: BTreeMap::new(),
+            timeline: None,
             series: BTreeMap::new(),
             followed: BTreeMap::new(),
-            followed_series: BTreeMap::new(),
             decoders: BTreeMap::new(),
             chosen_from: None,
             snapshot: None,
@@ -150,30 +156,38 @@ impl<'r> Readers<'r> {
     }
 
     /// Lets go of what new items made stale: the runs being written. Their series chains read on from where they
-    /// were: a track whose chain changed takes its new samples; one whose chain was read again whole, or would not
-    /// read on, is opened again on next use.
+    /// were: a track whose chain changed takes its new samples, its layers merged again; one whose chain was read
+    /// again whole, or would not read on, is opened again on next use.
     pub(crate) fn changed(&mut self) {
         self.snapshot = None;
         self.live.clear();
         let mut gone = Vec::new();
+        let mut stale = Vec::new();
         for (run, held) in &mut self.followed {
             for (track, chain) in &mut held.series {
-                let fresh = match chain.refresh() {
-                    Ok(r) if r.reopened || r.described => false,
-                    Ok(r) if !r.tracks.contains(track) => true,
-                    Ok(_) => self.followed_series.get_mut(track).is_none_or(|t| t.refresh(chain).is_ok()),
+                match chain.refresh() {
+                    Ok(r) if r.reopened || r.described => stale.push(*track),
+                    Ok(r) if !r.tracks.contains(track) => {}
+                    Ok(_) => {}
                     Err(_) => {
                         gone.push(*run);
-                        false
+                        stale.push(*track);
                     }
-                };
-                if !fresh {
-                    self.followed_series.remove(track);
                 }
             }
         }
         for run in gone {
             self.followed.remove(&run);
+        }
+        let mut failed = Vec::new();
+        for (track, s) in &mut self.series {
+            let Some(run) = s.live else { continue };
+            if stale.contains(track) || s.refresh(&self.followed, run, *track).is_err() {
+                failed.push(*track);
+            }
+        }
+        for track in failed {
+            self.series.remove(&track);
         }
     }
 
@@ -235,47 +249,12 @@ impl<'r> Readers<'r> {
 
     /// The data of `facts`' series track per scale, from its top summaries.
     pub(crate) fn series_extents(&mut self, store: &Store, facts: &TrackFacts) -> Result<&Extents, LaneError> {
-        if facts.live {
-            return Ok(self.followed_track(store, facts)?.1.extents());
-        }
-        Ok(self.series_track(facts)?.1.extents())
+        Ok(self.series_of(store, facts)?.track.extents())
     }
 
     /// The tick of the first sample of `facts`' series track; none when it does not open or holds none.
     pub(crate) fn series_first(&mut self, store: &Store, facts: &TrackFacts) -> Option<i64> {
-        if facts.live {
-            return self.followed_track(store, facts).ok()?.1.tick_of(0);
-        }
-        self.series_track(facts).ok()?.1.tick_of(0)
-    }
-
-    /// `facts`' series track of a run being written, read from its files: the run opened on first use and kept,
-    /// followed in place by [Self::changed].
-    fn followed_track(&mut self, store: &Store, facts: &TrackFacts) -> Result<(&ChainReader<PieceFiles>, &mut SeriesTrack), LaneError> {
-        let held = match self.followed.entry(facts.run) {
-            Entry::Occupied(o) => o.into_mut(),
-            Entry::Vacant(v) => v.insert(store.read_run(facts.run)?),
-        };
-        let chain = held.series.get(&facts.id).ok_or(LaneError::NotReadable)?;
-        let track = match self.followed_series.entry(facts.id) {
-            Entry::Occupied(o) => o.into_mut(),
-            Entry::Vacant(v) => v.insert(SeriesTrack::open(chain, facts.id)?),
-        };
-        Ok((chain, track))
-    }
-
-    /// `facts`' series track, opened on first use and kept, with its chain.
-    fn series_track(&mut self, facts: &TrackFacts) -> Result<(&'r ChainReader<PieceFiles>, &mut SeriesTrack), LaneError> {
-        if facts.live || !matches!(facts.kind, TrackShape::Series { .. }) {
-            return Err(LaneError::NotReadable);
-        }
-        let run = self.run(facts.run)?;
-        let chain = run.series.get(&facts.id).ok_or(LaneError::NotReadable)?;
-        let track = match self.series.entry(facts.id) {
-            Entry::Occupied(o) => o.into_mut(),
-            Entry::Vacant(v) => v.insert(SeriesTrack::open(chain, facts.id)?),
-        };
-        Ok((chain, track))
+        self.series_of(store, facts).ok()?.track.first_tick()
     }
 
     /// Lays out `facts`' series track into `lane`.
@@ -286,12 +265,124 @@ impl<'r> Readers<'r> {
         input: &SeriesLaneInput<'_>,
         lane: &mut SeriesLane,
     ) -> Result<(), LaneError> {
-        let (chain, track) = if facts.live {
-            self.followed_track(store, facts)?
+        self.series_of(store, facts)?;
+        let s = self.series.get(&facts.id).ok_or(LaneError::NotReadable)?;
+        if s.merge.sources.is_empty() {
+            let chain = self.alone(facts).ok_or(LaneError::NotReadable)?;
+            eventfull_view::series::layout_into(chain, &s.track, input, lane)?;
         } else {
-            self.series_track(facts)?
-        };
-        eventfull_view::series::layout_into(chain, track, input, lane)?;
+            let chains = LayerChains {
+                layers: &s.layers,
+                merge: &s.merge,
+                track: facts.id,
+                followed: &self.followed,
+            };
+            eventfull_view::series::layout_into(&chains, &s.track, input, lane)?;
+        }
         Ok(())
+    }
+
+    /// The chain of `facts`' series track in its run alone: followed while written, else as the epoch opened it.
+    fn alone(&self, facts: &TrackFacts) -> Option<&ChainReader<PieceFiles>> {
+        match self.followed.get(&facts.run) {
+            Some(held) => held.series.get(&facts.id),
+            None => self.runs.open.get(&facts.run)?.series.get(&facts.id),
+        }
+    }
+
+    /// `facts`' series track, opened on first use and kept: over its current layers, else its run alone.
+    fn series_of(&mut self, store: &Store, facts: &TrackFacts) -> Result<&mut Series, LaneError> {
+        if !matches!(facts.kind, TrackShape::Series { .. }) {
+            return Err(LaneError::NotReadable);
+        }
+        if !self.series.contains_key(&facts.id) {
+            let s = self.open_series(store, facts)?;
+            self.series.insert(facts.id, s);
+        }
+        self.series.get_mut(&facts.id).ok_or(LaneError::NotReadable)
+    }
+
+    /// Opens `facts`' series track; a run being written is followed from its files.
+    fn open_series(&mut self, store: &Store, facts: &TrackFacts) -> Result<Series, LaneError> {
+        let live = facts.live.then_some(facts.run);
+        if let Some(run) = live
+            && let Entry::Vacant(v) = self.followed.entry(run)
+        {
+            v.insert(store.read_run(run)?);
+        }
+        let timeline = match &mut self.timeline {
+            Some(t) => t,
+            None => self.timeline.insert(store.timeline()?),
+        };
+        let layers = timeline.track(facts.id)?;
+        let merge = merged(&layers, &self.followed, live, facts.id)?;
+        let track = if merge.sources.is_empty() {
+            SeriesTrack::open(self.alone(facts).ok_or(LaneError::NotReadable)?, facts.id)?
+        } else {
+            let chains = LayerChains {
+                layers: &layers,
+                merge: &merge,
+                track: facts.id,
+                followed: &self.followed,
+            };
+            SeriesTrack::open_merged(&chains, facts.id, &merge, RangeRule::default())?
+        };
+        Ok(Series { layers, merge, live, track })
+    }
+}
+
+/// A series track as the widget draws it: over its layers' merge, or its run alone when the merge has no source.
+struct Series {
+    layers: Arc<TimelineTrack>,
+    merge: SeriesMerge,
+    /// The run being written it follows.
+    live: Option<RunId>,
+    track: SeriesTrack,
+}
+
+impl Series {
+    /// Takes the new samples of `run`, followed in `followed`: its layers merged again with its newer stretches.
+    fn refresh(&mut self, followed: &BTreeMap<RunId, HeldRun>, run: RunId, track: TrackId) -> Result<(), LaneError> {
+        let chain = followed.get(&run).and_then(|h| h.series.get(&track)).ok_or(LaneError::NotReadable)?;
+        if self.merge.sources.is_empty() {
+            self.track.refresh(chain)?;
+            return Ok(());
+        }
+        self.merge = merged(&self.layers, followed, Some(run), track)?;
+        let chains = LayerChains { layers: &self.layers, merge: &self.merge, track, followed };
+        self.track.refresh_merged(&chains, &self.merge)?;
+        Ok(())
+    }
+}
+
+/// The merge of `layers`, the run `live` taken as followed in `followed` now.
+fn merged(
+    layers: &TimelineTrack,
+    followed: &BTreeMap<RunId, HeldRun>,
+    live: Option<RunId>,
+    track: TrackId,
+) -> Result<SeriesMerge, LaneError> {
+    let Some((run, chain)) = live.and_then(|r| Some((r, followed.get(&r)?.series.get(&track)?))) else {
+        return Ok(layers.series_merge()?);
+    };
+    let (fresh, _) = chain.series_timeline(track)?;
+    Ok(layers.series_merge_with(&[(run, &fresh)])?)
+}
+
+/// The chains of a series track's layers: a followed run's from its files, the others' as the timeline opened them.
+struct LayerChains<'a> {
+    layers: &'a TimelineTrack,
+    merge: &'a SeriesMerge,
+    track: TrackId,
+    followed: &'a BTreeMap<RunId, HeldRun>,
+}
+
+impl SeriesChains<PieceFiles> for LayerChains<'_> {
+    fn chain(&self, source: usize) -> Option<&ChainReader<PieceFiles>> {
+        let run = self.merge.sources.get(source)?.run;
+        match self.followed.get(&run) {
+            Some(held) => held.series.get(&self.track),
+            None => self.layers.series_chain(run),
+        }
     }
 }

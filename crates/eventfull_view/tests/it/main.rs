@@ -22,6 +22,7 @@ mod placement;
 mod ruler;
 mod series;
 mod series_allocs;
+mod series_layers;
 mod series_runs;
 mod window;
 

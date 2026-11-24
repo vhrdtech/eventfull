@@ -72,16 +72,7 @@ pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, (dra
         }
     }
     let thick = f.thick();
-    for c in &drawn.cuts {
-        // a restart: a dashed line through the middle of its gap, a dashed cut where the samples start again
-        dashed(b, [f.pt(c.along0, thick / 2.0), f.pt(c.along1, thick / 2.0)], Stroke::new(hair, theme.colors.ink4));
-        dashed(b, [f.sharp(c.along1, 0.0), f.sharp(c.along1, thick)], Stroke::new(hair, theme.colors.ink3));
-    }
-    for (marks, colour) in [(&drawn.rescales, theme.colors.ink3), (&drawn.widenings, theme.colors.warn)] {
-        for m in marks {
-            dashed(b, [f.sharp(m.along, 0.0), f.sharp(m.along, thick)], Stroke::new(hair, colour));
-        }
-    }
+    breaks(b, f, theme, drawn, hair);
     if let Some(c) = drawn.cursor.as_ref().filter(|_| host) {
         // dashed where the cursor lies between two samples
         let (p, q) = (f.sharp(c.along, 0.0), f.sharp(c.along, thick));
@@ -93,6 +84,25 @@ pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, (dra
     }
     if let Some(at) = drawn.truncated_at {
         fill(b, f.rect(at, f.len(), 0.0, thick), 0.0, theme.colors.stripe);
+    }
+}
+
+/// The lane's breaks across it: restarts, seams between layers, rescales and widenings, each a line `hair` wide.
+fn breaks(b: &mut Batch, f: &Frame, theme: &Theme, drawn: &SeriesLane, hair: f32) {
+    let thick = f.thick();
+    for c in &drawn.cuts {
+        // a restart: a dashed line through the middle of its gap, a dashed cut where the samples start again
+        dashed(b, [f.pt(c.along0, thick / 2.0), f.pt(c.along1, thick / 2.0)], Stroke::new(hair, theme.colors.ink4));
+        dashed(b, [f.sharp(c.along1, 0.0), f.sharp(c.along1, thick)], Stroke::new(hair, theme.colors.ink3));
+    }
+    for c in &drawn.seams {
+        // a seam between two layers' samples: a solid line where the newer layer's samples start
+        line(b, [f.sharp(c.along1, 0.0), f.sharp(c.along1, thick)], Stroke::new(hair, theme.colors.ink3));
+    }
+    for (marks, colour) in [(&drawn.rescales, theme.colors.ink3), (&drawn.widenings, theme.colors.warn)] {
+        for m in marks {
+            dashed(b, [f.sharp(m.along, 0.0), f.sharp(m.along, thick)], Stroke::new(hair, colour));
+        }
     }
 }
 

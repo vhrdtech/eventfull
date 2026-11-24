@@ -3,7 +3,9 @@
 //! A series track's samples along the axis as a min-max envelope with a mean line where samples share a point, or a
 //! line through each sample, with a dot once samples are [DOTS_FROM_PX] apart.
 //!
-//! A track is opened once ([SeriesTrack::open]): its stretches between restarts and rescales, its summary levels,
+//! A track is opened once ([SeriesTrack::open], or over its layers by [SeriesTrack::open_merged], each stretch from the
+//! layer owning its ticks and read from that layer's chain, a seam marked where layers meet ([SeriesLane::seams])):
+//! its stretches between restarts and rescales, its summary levels,
 //! and its value axes, linear and log, around the data of every scale from its top summaries. Each frame, the window
 //! becomes a range of samples per stretch, each stretch on its own grid and period. Zoomed out, the lane reads the
 //! summary level whose nodes hold at most a point's samples (`series_summaries`) and folds the nodes into columns a
@@ -29,10 +31,10 @@ use std::num::NonZeroU64;
 use std::ops::Range;
 
 use eventfull_core::TrackId;
-use eventfull_store::{Answered, ChainReader, PieceSources, SeriesColumns, StoreError, SummaryRead};
-use eventfull_time::{Clock, Rounding, Tick};
+use eventfull_store::{Answered, ChainReader, LayerStretch, PieceSources, SeriesColumns, SeriesMerge, StoreError, SummaryRead};
+use eventfull_time::{Clock, Rounding, Tick, TickSpan};
 use shrink_wrap::prelude::*;
-use ww_tape::{Element, SeriesTimeline, TrackKindOwned};
+use ww_tape::{Element, TrackKindOwned};
 
 use crate::axis::{Orientation, TimeAxis};
 use crate::digits::Grouped;
@@ -105,6 +107,8 @@ pub enum SeriesLaneError {
     NotSeries,
     /// Samples of this element are not drawn as a line: complex and bit samples.
     Element(Element),
+    /// No chain was given for this source of the track's layers.
+    NoSource(usize),
 }
 
 impl std::fmt::Display for SeriesLaneError {
@@ -114,6 +118,7 @@ impl std::fmt::Display for SeriesLaneError {
             Self::OtherClock => write!(f, "the track's clock is not the axis' clock"),
             Self::NotSeries => write!(f, "not a series track of the chain"),
             Self::Element(e) => write!(f, "{e:?} samples are not drawn as a line"),
+            Self::NoSource(i) => write!(f, "no chain for source {i} of the track's layers"),
         }
     }
 }
@@ -133,25 +138,66 @@ impl From<StoreError> for SeriesLaneError {
     }
 }
 
+/// The chains a series track's layers are read from, by source ([SeriesMerge::sources]): one chain is the one
+/// source of a track read from a single run.
+pub trait SeriesChains<P: PieceSources> {
+    /// The chain of source `source`.
+    fn chain(&self, source: usize) -> Option<&ChainReader<P>>;
+}
+
+impl<P: PieceSources> SeriesChains<P> for ChainReader<P> {
+    fn chain(&self, source: usize) -> Option<&Self> {
+        (source == 0).then_some(self)
+    }
+}
+
+impl<P: PieceSources> SeriesChains<P> for [&ChainReader<P>] {
+    fn chain(&self, source: usize) -> Option<&ChainReader<P>> {
+        self.get(source).copied()
+    }
+}
+
+/// The chain of `source` in `chains`, or why there is none.
+fn chain_of<P: PieceSources, C: SeriesChains<P> + ?Sized>(chains: &C, source: usize) -> Result<&ChainReader<P>, SeriesLaneError> {
+    chains.chain(source).ok_or(SeriesLaneError::NoSource(source))
+}
+
 /// What a series track's lanes need of it beyond a frame: opened once, read by every frame.
+///
+/// Its stretches come from one chain ([Self::open]) or from the layers of a timeline track, each stretch from the
+/// layer owning its ticks ([Self::open_merged]); every list below that is per source is indexed by
+/// [LayerStretch::source].
 #[derive(Debug, Clone)]
 pub struct SeriesTrack {
     track: TrackId,
-    timeline: SeriesTimeline,
+    stretches: Vec<LayerStretch>,
     element: Element,
     /// Values drawn per sample: each channel's parts in turn (I, Q of a complex element).
     channels: usize,
     /// Parts of a value: 2 for a complex element, else 1.
     parts: usize,
-    levels: Vec<(u8, u64)>,
+    /// Each source's summary levels, ascending.
+    levels: Vec<Vec<(u8, u64)>>,
     /// The data's extent per scale, of the samples before [Self::seen].
     extents: Extents,
     /// The axes drawn, linear then log.
     axes: [ValueAxis; 2],
     rule: RangeRule,
-    /// Samples before this one are in [Self::ranges].
-    seen: u64,
+    /// Per source, samples before this one are in [Self::extents].
+    seen: Vec<u64>,
     widened: Vec<Widening>,
+}
+
+/// The stretches of series track `track` of `chain` as the one source of a track.
+fn single_stretches<P: PieceSources>(chain: &ChainReader<P>, track: TrackId) -> Result<Vec<LayerStretch>, StoreError> {
+    let (timeline, _) = chain.series_timeline(track)?;
+    let owned = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("ordered");
+    let period = timeline.period();
+    Ok(timeline
+        .stretches()
+        .iter()
+        .map(|s| LayerStretch { source: 0, stretch: *s, period, owned, seam: false })
+        .collect())
 }
 
 impl SeriesTrack {
@@ -164,6 +210,27 @@ impl SeriesTrack {
 
     /// [Self::open], the range following new samples by `rule`.
     pub fn open_with<P: PieceSources>(chain: &ChainReader<P>, track: TrackId, rule: RangeRule) -> Result<Self, SeriesLaneError> {
+        let mut t = Self::empty(chain, track, rule, 1)?;
+        t.take(chain, single_stretches(chain, track)?, true)?;
+        Ok(t)
+    }
+
+    /// Opens series track `track` over its layers as `merge` gives them, each source read from its chain in
+    /// `chains`, as [Self::open] does one chain.
+    pub fn open_merged<P: PieceSources, C: SeriesChains<P> + ?Sized>(
+        chains: &C,
+        track: TrackId,
+        merge: &SeriesMerge,
+        rule: RangeRule,
+    ) -> Result<Self, SeriesLaneError> {
+        let newest = merge.sources.len().checked_sub(1).ok_or(SeriesLaneError::NotSeries)?;
+        let mut t = Self::empty(chain_of(chains, newest)?, track, rule, merge.sources.len())?;
+        t.take(chains, merge.stretches.clone(), true)?;
+        Ok(t)
+    }
+
+    /// A track of `sources` sources with no stretches yet, its element and channels from `chain`'s definition.
+    fn empty<P: PieceSources>(chain: &ChainReader<P>, track: TrackId, rule: RangeRule, sources: usize) -> Result<Self, SeriesLaneError> {
         let def = chain.described().track_by_id(track).ok_or(SeriesLaneError::NotSeries)?;
         let (TrackKindOwned::Series(s), ww_tape::ItemsOwned::Numbers { element, .. }) = (&def.kind, &def.items) else {
             return Err(SeriesLaneError::NotSeries);
@@ -177,30 +244,19 @@ impl SeriesTrack {
             .ok()
             .and_then(|c| c.checked_mul(parts))
             .ok_or(SeriesLaneError::Element(element))?;
-        let (timeline, _) = chain.series_timeline(track)?;
-        let mut levels = chain.series_levels(track)?;
-        levels.sort_unstable();
-        let mut extents = Extents::default();
-        for st in timeline.stretches() {
-            let (lo, hi) = match levels.len().checked_sub(1) {
-                Some(top) => stretch_extent(chain, (track, element), st, st.first_item.get()..st.end_item.get(), (&levels, top))?,
-                None => element_extent(element, st.grid.scale.to_f64()),
-            };
-            extents.add(st.grid.scale, lo, hi);
-        }
+        let extents = Extents::default();
         let axes = [extents.axis(ValueScale::Linear), extents.axis(ValueScale::Log)];
-        let seen = timeline.stretches().last().map_or(0, |s| s.end_item.get());
         Ok(Self {
             track,
-            timeline,
+            stretches: Vec::new(),
             element,
             channels,
             parts,
-            levels,
+            levels: vec![Vec::new(); sources],
             extents,
             axes,
             rule,
-            seen,
+            seen: vec![0; sources],
             widened: Vec::new(),
         })
     }
@@ -223,9 +279,9 @@ impl SeriesTrack {
         }
     }
 
-    /// The stretches between restarts and rescales.
-    pub fn timeline(&self) -> &SeriesTimeline {
-        &self.timeline
+    /// The stretches between restarts, rescales and seams, in tick order.
+    pub fn stretches(&self) -> &[LayerStretch] {
+        &self.stretches
     }
 
     /// The axis its lanes draw on, spaced by `scale`, around every scale's data.
@@ -255,28 +311,40 @@ impl SeriesTrack {
         &self.extents
     }
 
-    /// The samples from the last at or before tick `lo` to the first after tick `hi`, over every stretch between: what
-    /// a lane of that window reads, for the store's explain of it ([SeriesReads::explain](eventfull_store::SeriesReads::explain)).
-    pub fn samples_in(&self, lo: i64, hi: i64) -> Range<u64> {
+    /// The samples from the last at or before tick `lo` to the first after tick `hi`, over the stretches between of
+    /// the source of the first, with that source: what a lane of that window reads of it, for the store's explain of it
+    /// ([SeriesReads::explain](eventfull_store::SeriesReads::explain)).
+    pub fn samples_in(&self, lo: i64, hi: i64) -> Option<(usize, Range<u64>)> {
         let mut v = Vec::new();
-        read::visible(self.timeline.stretches(), self.timeline.period(), (lo, hi), usize::MAX, &mut v);
-        match (v.first(), v.last()) {
-            (Some(a), Some(b)) => a.range.start..b.range.end,
-            _ => 0..0,
-        }
+        read::visible(&self.stretches, (lo, hi), usize::MAX, &mut v);
+        let source = self.stretches.get(v.first()?.stretch)?.source;
+        let mut of = v.iter().filter(|x| self.stretches.get(x.stretch).is_some_and(|s| s.source == source));
+        let first = of.next()?.range.clone();
+        let last = of.next_back().map_or(first.end, |x| x.range.end);
+        Some((source, first.start..last))
     }
 
-    /// The tick of sample `i`, from the stretch holding it; None for a sample no stretch holds or past i64.
-    pub fn tick_of(&self, i: u64) -> Option<i64> {
-        let ss = self.timeline.stretches();
-        let s = ss.get(ss.partition_point(|s| s.end_item.get() <= i))?;
-        (s.first_item.get() <= i).then(|| read::tick(s, self.timeline.period(), i)).flatten()
+    /// The tick of sample `i` of source `source`, from the stretch holding it; None for a sample no stretch holds or
+    /// past i64.
+    pub fn tick_of(&self, source: usize, i: u64) -> Option<i64> {
+        let s = self.stretches.iter().find(|s| s.source == source && s.samples().contains(&i))?;
+        s.tick(i)
     }
 
-    /// Where in [Self::levels] the highest summary level is whose nodes hold at most `samples` samples.
-    fn level_for(&self, samples: f64) -> Option<usize> {
+    /// The tick of the first sample shown.
+    pub fn first_tick(&self) -> Option<i64> {
+        self.stretches.first()?.first_tick()
+    }
+
+    /// Where in source `source`'s levels the highest summary level is whose nodes hold at most `samples` samples.
+    fn level_for(&self, source: usize, samples: f64) -> Option<usize> {
         #[expect(clippy::cast_precision_loss, reason = "node sizes against a drawn scale")]
-        self.levels.iter().rposition(|(_, n)| (*n as f64) <= samples)
+        self.levels.get(source)?.iter().rposition(|(_, n)| (*n as f64) <= samples)
+    }
+
+    /// The levels of source `source`, ascending.
+    fn levels_of(&self, source: usize) -> &[(u8, u64)] {
+        self.levels.get(source).map_or(&[], Vec::as_slice)
     }
 }
 
@@ -623,6 +691,8 @@ pub struct SeriesLane {
     pub cursor: Option<CursorValue>,
     /// Restarts in or touching the window.
     pub cuts: Vec<Cut>,
+    /// Seams in or touching the window: from the last sample of one layer's stretch to the first of another's.
+    pub seams: Vec<Cut>,
     /// Every text of the lane: names, ticks, marks and the cursor's value.
     pub texts: Texts,
     /// Samples per point of true time.
@@ -746,6 +816,7 @@ impl SeriesLane {
             seen,
             cursor,
             cuts,
+            seams,
             texts,
             samples_per_px,
             level,
@@ -766,6 +837,7 @@ impl SeriesLane {
         widenings.clear();
         rescales.clear();
         cuts.clear();
+        seams.clear();
         seen.clear();
         texts.clear();
         (*dropped, *dots, *axis, *cursor, *samples_per_px, *level) = (None, false, None, None, 0.0, None);
@@ -914,13 +986,8 @@ fn widenings(
     (along, len): (&impl Fn(i64) -> f64, f64),
     unit: &str,
 ) {
-    let stretches = track.timeline.stretches();
-    let period = track.timeline.period();
     for w in track.widened.iter().filter(|w| w.to.scale() == scale) {
-        let Some(s) = stretches.iter().find(|s| (s.first_item.get()..s.end_item.get()).contains(&w.index)) else {
-            continue;
-        };
-        let Some(a) = read::tick(s, period, w.index).map(along) else {
+        let Some(a) = track.tick_of(w.source, w.index).map(along) else {
             continue;
         };
         if (0.0..=len).contains(&a) {
@@ -933,22 +1000,23 @@ fn widenings(
     }
 }
 
-/// Lays out the lane of `track` from `chain` over `input.axis`: [layout_into] a new lane.
-pub fn layout<P: PieceSources>(
-    chain: &ChainReader<P>,
+/// Lays out the lane of `track` from `chains` over `input.axis`: [layout_into] a new lane.
+pub fn layout<P: PieceSources, C: SeriesChains<P> + ?Sized>(
+    chains: &C,
     track: &SeriesTrack,
     input: &SeriesLaneInput<'_>,
 ) -> Result<SeriesLane, SeriesLaneError> {
     let mut out = SeriesLane::default();
-    layout_into(chain, track, input, &mut out)?;
+    layout_into(chains, track, input, &mut out)?;
     Ok(out)
 }
 
-/// Lays out the lane of `track` from `chain` over `input.axis` into `out`, refilling its lists and texts in place.
+/// Lays out the lane of `track` from `chains` over `input.axis` into `out`, refilling its lists and texts in place.
 ///
-/// A frame over summary blocks and chunks the store keeps allocates nothing once the lists have grown.
-pub fn layout_into<P: PieceSources>(
-    chain: &ChainReader<P>,
+/// Each stretch is read from the chain of its source, a seam marked where a stretch follows another layer's
+/// ([SeriesLane::seams]). A frame over summary blocks and chunks the store keeps allocates nothing once the lists have grown.
+pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
+    chains: &C,
     track: &SeriesTrack,
     input: &SeriesLaneInput<'_>,
     out: &mut SeriesLane,
@@ -959,23 +1027,27 @@ pub fn layout_into<P: PieceSources>(
     let anchor = axis.anchor();
     let each = track.lane_each(input.channels);
     lanes(&mut out.lanes, &mut out.texts, input.across_px, (track.channels, track.parts), each);
-    out.dropped = crate::dropped::mark(chain.dropped(track.track), axis, &aff);
+    let newest = track.levels.len().saturating_sub(1);
+    out.dropped = chains.chain(newest).and_then(|c| crate::dropped::mark(c.dropped(track.track), axis, &aff));
     let (Some(lo), Some(hi)) = (
         anchor.tick_at(input.clock, axis.start_s(), Rounding::Floor),
         anchor.tick_at(input.clock, axis.end_s(), Rounding::Ceil),
     ) else {
         return Ok(());
     };
-    let period = track.timeline.period();
-    let (p_num, p_den) = period.parts();
-    #[expect(clippy::cast_precision_loss, reason = "a drawn scale")]
-    let sample_s = p_num as f64 / p_den as f64 * aff.per_tick;
-    out.samples_per_px = axis.s_per_px() / sample_s;
     let along = |t: i64| along_ext(axis, aff.x(Tick(t)));
-    let stretches = track.timeline.stretches();
+    let stretches = track.stretches.as_slice();
     let len = axis.len_px();
     let scratch = &mut out.scratch;
-    let cut_at = read::visible(stretches, period, (lo.0, hi.0), budget(len, STRETCHES_PER_PX_MAX), &mut scratch.visible);
+    let cut_at = read::visible(stretches, (lo.0, hi.0), budget(len, STRETCHES_PER_PX_MAX), &mut scratch.visible);
+    // the scale of the first stretch drawn: layers of one track may differ in period
+    let first = scratch.visible.first().and_then(|v| stretches.get(v.stretch)).or(stretches.last());
+    out.samples_per_px = first.map_or(0.0, |s| {
+        let (p_num, p_den) = s.period.parts();
+        #[expect(clippy::cast_precision_loss, reason = "a drawn scale")]
+        let sample_s = p_num as f64 / p_den as f64 * aff.per_tick;
+        axis.s_per_px() / sample_s
+    });
     let value_axis = input.value.axis(track);
     out.axis = Some(value_axis);
     scratch.maps.clear();
@@ -998,8 +1070,16 @@ pub fn layout_into<P: PieceSources>(
     out.dots = !envelope && 1.0 / out.samples_per_px >= DOTS_FROM_PX;
     let width = column_width(out.samples_per_px);
     #[expect(clippy::cast_precision_loss, reason = "a power of two samples, against node sizes")]
-    let level = if envelope { track.level_for(width.get() as f64) } else { None };
-    out.level = level.and_then(|i| track.levels.get(i)).map(|(l, _)| *l);
+    let level_of = |source: usize| {
+        if envelope {
+            track.level_for(source, width.get() as f64)
+        } else {
+            None
+        }
+    };
+    if let Some(s) = first {
+        out.level = level_of(s.source).and_then(|i| track.levels_of(s.source).get(i)).map(|(l, _)| *l);
+    }
     if !envelope {
         out.answered = Some(Answered::Samples);
     }
@@ -1012,15 +1092,16 @@ pub fn layout_into<P: PieceSources>(
     for k in 0..out.scratch.visible.len() {
         let scratch = &mut out.scratch;
         let Some(v) = scratch.visible.get(k).cloned() else { continue };
-        let Some(s) = stretches.get(v.stretch) else { continue };
-        let at = |i: u64| read::tick(s, period, i).map(|t| (along(t), t));
+        let Some(ls) = stretches.get(v.stretch) else { continue };
+        let (s, chain) = (&ls.stretch, chain_of(chains, ls.source)?);
+        let at = |i: u64| ls.tick(i).map(|t| (along(t), t));
         read::Chan::reset(&mut scratch.chans, track.channels);
         if envelope {
             let (answered, width) = fold_stretch(
                 chain,
-                track,
+                (track, track.levels_of(ls.source)),
                 (s, v.range.clone(), width),
-                (level, value_axis.fit_bounds()),
+                (level_of(ls.source), value_axis.fit_bounds()),
                 (&at, len),
                 &mut reads,
                 scratch,
@@ -1047,17 +1128,17 @@ pub fn layout_into<P: PieceSources>(
     out.samples_read = reads.samples;
     let scratch = &mut out.scratch;
     let first = scratch.visible.first().map(|v| v.stretch);
-    cuts(&mut out.cuts, &track.timeline, (&along, len), first);
+    cuts((&mut out.cuts, &mut out.seams), stretches, (&along, len), first);
     if input.value.fitted.is_none() {
         widenings((&mut out.widenings, &mut out.texts), track, input.value.scale, (&along, len), input.unit);
     }
-    rescales((&mut out.rescales, &mut out.texts), &track.timeline, (&along, len), input.unit);
+    rescales((&mut out.rescales, &mut out.texts), stretches, (&along, len), input.unit);
     out.truncated_at = reads.stop;
     if let Some(t) = input.cursor {
         let a = along(t.0);
         if (0.0..=len).contains(&a) {
             let at = cursor::locate(track, t.0);
-            let texts = cursor::texts(chain, track, at, input.unit, (&mut out.texts, &mut scratch.values, &mut scratch.raw))?;
+            let texts = cursor::texts(chains, track, at, input.unit, (&mut out.texts, &mut scratch.values, &mut scratch.raw))?;
             out.cursor = Some(CursorValue { along: a, at: at.0, texts });
         }
     }
@@ -1135,13 +1216,13 @@ pub fn column_width(samples_per_px: f64) -> NonZeroU64 {
 type At<'a> = &'a dyn Fn(u64) -> Option<(f64, i64)>;
 
 /// Folds samples `range` of stretch `s` into columns of `width` samples per channel on the track's column grid
-/// ([read::Grid]), read whole: from summary level `track.levels[at]` down, or raw where no level is given, within
+/// ([read::Grid]), read whole: from summary level `levels[at]` down, or raw where no level is given, within
 /// what `reads` has left, into the scratch's channels ([read::Chan]). A node falls in the column of its middle
 /// sample; values outside `fit` are marked. Returns the level that answered: the store's column read's, nodes one by
 /// one (group 0) where it fell back to summary reads, or samples; and the samples a column of the grid drawn holds.
 fn fold_stretch<P: PieceSources>(
     chain: &ChainReader<P>,
-    track: &SeriesTrack,
+    (track, levels): (&SeriesTrack, &[(u8, u64)]),
     (s, range, width): (&ww_tape::SeriesStretch, Range<u64>, NonZeroU64),
     (level, fit): (Option<usize>, (f64, f64)),
     (at, len_px): (At<'_>, f64),
@@ -1158,24 +1239,24 @@ fn fold_stretch<P: PieceSources>(
     let mut answered = Answered::Samples;
     match level {
         Some(i) => {
-            let size = track.levels.get(i).map_or(1, |(_, n)| *n);
+            let size = levels.get(i).map_or(1, |(_, n)| *n);
             let most = u64::try_from(reads.nodes_left).unwrap_or(u64::MAX).saturating_mul(size);
             let r = reads.clip(range, most, at);
             // as many columns as make the store's width this one: its samples per column from [width, 2 width)
             let columns = usize::try_from((r.end - r.start) / width).unwrap_or(usize::MAX).max(1);
             let stretch = s.first_item.get()..s.end_item.get();
             let n = if let Some((n, width, a)) =
-                read::column_pieces(chain, track.track, &track.levels, (r.clone(), columns), &stretch, (pieces, (column_read, summary)))?
+                read::column_pieces(chain, track.track, levels, (r.clone(), columns), &stretch, (pieces, (column_read, summary)))?
             {
                 // the store's grid is drawn as it is: its columns, from sample 0, a power of two wide
                 grid = read::Grid { width };
                 answered = a;
                 n
             } else {
-                if let Some(&(level, _)) = track.levels.get(i) {
+                if let Some(&(level, _)) = levels.get(i) {
                     answered = Answered::Nodes { level, group: 0 };
                 }
-                read::pieces(chain, track.track, (&track.levels, i), r, &stretch, (pieces, summary))?
+                read::pieces(chain, track.track, (levels, i), r, &stretch, (pieces, summary))?
             };
             reads.took_nodes(n);
         }
@@ -1217,28 +1298,27 @@ fn fold_stretch<P: PieceSources>(
     Ok((answered, grid.width.get()))
 }
 
-/// Marks where `timeline`'s scale changes inside a lane `len_px` long into `out`, at the first sample of the new
+/// Marks where the scale of `stretches` changes inside a lane `len_px` long into `out`, at the first sample of the new
 /// scale: what one stored number is worth before and after, with `unit`; their texts into `texts`.
 fn rescales(
     (out, texts): (&mut Vec<RangeMark>, &mut Texts),
-    timeline: &SeriesTimeline,
+    stretches: &[LayerStretch],
     (along, len_px): (&dyn Fn(i64) -> f64, f64),
     unit: &str,
 ) {
-    let period = timeline.period();
-    for w in timeline.stretches().windows(2) {
+    for w in stretches.windows(2) {
         let [b, a] = w else { continue };
-        if a.grid.scale == b.grid.scale {
+        if a.stretch.grid.scale == b.stretch.grid.scale {
             continue;
         }
-        let Some(at) = read::tick(a, period, a.first_item.get()).map(along) else {
+        let Some(at) = a.first_tick().map(along) else {
             continue;
         };
         if at > len_px {
             break;
         }
         if at >= 0.0 {
-            let (from, to) = (scale::worth_shown(b.grid.scale, unit), scale::worth_shown(a.grid.scale, unit));
+            let (from, to) = (scale::worth_shown(b.stretch.grid.scale, unit), scale::worth_shown(a.stretch.grid.scale, unit));
             let start = texts.list_start();
             texts.list_fmt(format_args!("rescaled: {from} \u{2192} {to} a count"));
             texts.list_fmt(format_args!("{from} \u{2192} {to}"));
@@ -1248,16 +1328,21 @@ fn rescales(
     }
 }
 
-/// The restarts of `timeline` that touch a lane `len_px` long into `out`, looked for from stretch `from` on, or all.
-fn cuts(out: &mut Vec<Cut>, timeline: &SeriesTimeline, (along, len_px): (&dyn Fn(i64) -> f64, f64), from: Option<usize>) {
-    let period = timeline.period();
-    let s = timeline.stretches();
+/// The restarts and seams of `stretches` that touch a lane `len_px` long into `cuts` and `seams`, looked for from
+/// stretch `from` on, or all. A restart is a new grid of one source; a seam is a stretch after another layer's.
+fn cuts(
+    (cuts, seams): (&mut Vec<Cut>, &mut Vec<Cut>),
+    s: &[LayerStretch],
+    (along, len_px): (&dyn Fn(i64) -> f64, f64),
+    from: Option<usize>,
+) {
     for k in from.unwrap_or(1).max(1)..s.len() {
         let (Some(b), Some(a)) = (s.get(k - 1), s.get(k)) else { continue };
-        if !timeline.gap_before(k) {
+        let seam = a.seam || a.source != b.source;
+        if !seam && b.stretch.grid.same_grid(&a.stretch.grid) {
             continue;
         }
-        let (Some(t0), Some(t1)) = (read::tick(b, period, read::last(b)), read::tick(a, period, a.first_item.get())) else {
+        let (Some(t0), Some(t1)) = (b.last_tick(), a.first_tick()) else {
             continue;
         };
         let (along0, along1) = (along(t0), along(t1));
@@ -1265,6 +1350,7 @@ fn cuts(out: &mut Vec<Cut>, timeline: &SeriesTimeline, (along, len_px): (&dyn Fn
             break;
         }
         if along1 >= 0.0 {
+            let out = if seam { &mut *seams } else { &mut *cuts };
             out.push(Cut { along0, along1 });
         }
     }

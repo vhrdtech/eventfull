@@ -13,9 +13,7 @@
 //! lane's facts make a readout line beside it, the labels of lines and bands a hover readout ([hover]).
 
 pub use eventfull_store::{Answered, Residency, Rung, StretchKind};
-use eventfull_store::{
-    ChainReader, ChunkFacts, ChunkGroup, ChunksExplain, EXPLAIN_STRETCHES_MAX, EventReads, PieceSources, ReadCounters, StoreError,
-};
+use eventfull_store::{ChunkFacts, ChunkGroup, ChunksExplain, EXPLAIN_STRETCHES_MAX, EventReads, PieceSources, ReadCounters, StoreError};
 use eventfull_time::push_fmt;
 use eventfull_time::{Clock, Rounding, Tick, TickSpan};
 use shrink_wrap::prelude::*;
@@ -304,10 +302,10 @@ pub fn events(
     })
 }
 
-/// The overlay of series lane `lane` of `track` in `chain` over `axis`: the store's explain of the samples the window
-/// reads, asked only when the overlay is on.
-pub fn series<P: PieceSources>(
-    chain: &ChainReader<P>,
+/// The overlay of series lane `lane` of `track` read from `chains` over `axis`: the store's explain of the samples the
+/// window reads of the source of its first stretch, asked only when the overlay is on.
+pub fn series<P: PieceSources, C: crate::series::SeriesChains<P> + ?Sized>(
+    chains: &C,
     track: &SeriesTrack,
     lane: &SeriesLane,
     (axis, clock): (&TimeAxis, &Clock),
@@ -317,8 +315,14 @@ pub fn series<P: PieceSources>(
     let Some((lo, hi)) = window_ticks(axis, clock).filter(|_| settings.on) else {
         return Ok(LaneOverlay::default());
     };
-    let explain = chain.series_reads(track.track())?.explain(track.samples_in(lo, hi), columns(axis));
-    let sample_tick = |i: u64| track.tick_of(i);
+    let Some((source, samples)) = track.samples_in(lo, hi) else {
+        return Ok(LaneOverlay::default());
+    };
+    let Some(chain) = chains.chain(source) else {
+        return Ok(LaneOverlay::default());
+    };
+    let explain = chain.series_reads(track.track())?.explain(samples, columns(axis));
+    let sample_tick = |i: u64| track.tick_of(source, i);
     Ok(layout(&OverlayInput {
         axis,
         clock,

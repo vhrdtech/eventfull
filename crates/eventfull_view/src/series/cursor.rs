@@ -3,11 +3,11 @@
 
 use std::fmt::{self, Write as _};
 
-use eventfull_store::{ChainReader, PieceSources, StoreError};
+use eventfull_store::{LayerStretch, PieceSources, StoreError};
 use exact_units::Magnitude;
 use ww_tape::{Element, SeriesStretch};
 
-use super::{SeriesTrack, read};
+use super::{SeriesChains, SeriesTrack, read};
 use crate::digits::{MinusSign, StackText};
 use crate::{TextList, Texts};
 
@@ -57,24 +57,24 @@ fn sample_at(s: &SeriesStretch, period: exact_units::Ratio64, t: i64) -> Option<
 }
 
 /// Where tick `t` falls among `track`'s samples.
-pub(super) fn locate(track: &SeriesTrack, t: i64) -> (CursorSample, Option<&SeriesStretch>) {
-    let period = track.timeline.period();
-    for s in track.timeline.stretches() {
-        match sample_at(s, period, t) {
-            Some((i, false)) if i + 1 < s.end_item.get() => return (CursorSample::Between(i, i + 1), Some(s)),
-            Some((i, _)) => return (CursorSample::Exact(i), Some(s)),
+pub(super) fn locate(track: &SeriesTrack, t: i64) -> (CursorSample, Option<&LayerStretch>) {
+    for ls in track.stretches() {
+        let s = &ls.stretch;
+        match sample_at(s, ls.period, t) {
+            Some((i, false)) if i + 1 < s.end_item.get() => return (CursorSample::Between(i, i + 1), Some(ls)),
+            Some((i, _)) => return (CursorSample::Exact(i), Some(ls)),
             None => {}
         }
     }
     (CursorSample::NoData, None)
 }
 
-/// The texts of `track`'s value at `at` in stretch `s`, per channel, with `unit`, into `texts`: two samples read at
+/// The texts of `track`'s value at `at` in stretch `s`, read from its source's chain in `chains`, per channel, with `unit`, into `texts`: two samples read at
 /// most, into `values` through `raw`.
-pub(super) fn texts<P: PieceSources>(
-    chain: &ChainReader<P>,
+pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
+    chains: &C,
     track: &SeriesTrack,
-    (at, s): (CursorSample, Option<&SeriesStretch>),
+    (at, s): (CursorSample, Option<&LayerStretch>),
     unit: &str,
     (texts, values, raw): (&mut Texts, &mut Vec<f64>, &mut read::RawBufs),
 ) -> Result<TextList, StoreError> {
@@ -91,7 +91,7 @@ pub(super) fn texts<P: PieceSources>(
         CursorSample::Between(a, b) => (a..b + 1, true),
         CursorSample::NoData => return Ok(no_data(texts)),
     };
-    let Some(s) = s else {
+    let Some((s, chain)) = s.and_then(|s| Some((&s.stretch, chains.chain(s.source)?))) else {
         return Ok(no_data(texts));
     };
     values.clear();
