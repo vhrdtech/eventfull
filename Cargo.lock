@@ -917,6 +917,7 @@ dependencies = [
  "eventfull_core",
  "eventfull_datagen",
  "eventfull_gpu",
+ "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_selfperf",
  "eventfull_store",
@@ -988,6 +989,7 @@ dependencies = [
  "eventfull_datagen",
  "eventfull_gpu",
  "eventfull_headless",
+ "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_selfperf",
  "eventfull_store",
@@ -1011,6 +1013,7 @@ dependencies = [
  "eventfull_core",
  "eventfull_datagen",
  "eventfull_headless",
+ "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_store",
  "eventfull_time",
@@ -1027,6 +1030,15 @@ version = "0.16.0"
 dependencies = [
  "egui-wgpu",
  "egui_kittest",
+]
+
+[[package]]
+name = "eventfull_sample_decoders"
+version = "0.16.0"
+dependencies = [
+ "eventfull_datagen",
+ "eventfull_samples",
+ "eventfull_view",
 ]
 
 [[package]]
@@ -1110,6 +1122,7 @@ dependencies = [
  "eventfull_core",
  "eventfull_datagen",
  "eventfull_headless",
+ "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_store",
  "eventfull_time",

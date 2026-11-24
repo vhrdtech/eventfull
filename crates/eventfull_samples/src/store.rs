@@ -34,6 +34,12 @@ pub fn error_type() -> ww_tape::TypeRefOwned {
     }
 }
 
+/// The item type of the CAN frames of [SampleStore::with_packets] (`can1.frames`), for a host to register a decoder
+/// under; no bundle with it is in the store.
+pub fn frame_type() -> ww_tape::TypeRefOwned {
+    ww_tape::TypeRefOwned { path: "can::Frame".to_owned(), ..error_type() }
+}
+
 /// A store in a scratch folder, deleted with it.
 pub struct SampleStore {
     /// The store, shared with what reads it.
@@ -42,7 +48,8 @@ pub struct SampleStore {
     pub run: RunId,
     /// Its tracks: CAN frames, errors, phase current.
     pub tracks: [TrackId; 3],
-    /// The series [Self::with_more_series] adds: torque, of the phase's value type, and speed, of another.
+    /// The series [Self::with_more_series] adds: torque, of the phase's value type, and speed, of another; the CAN frames
+    /// [Self::with_packets] adds.
     pub more: Vec<TrackId>,
     /// The track [Self::with_device_clock] adds, on [DEVICE_CLOCK].
     pub device: Option<TrackId>,
@@ -92,7 +99,12 @@ struct Extras {
     more_series: bool,
     /// An events track on a device clock.
     device_clock: bool,
+    /// CAN frames as `can::item` writes them, typed.
+    packets: bool,
 }
+
+/// How far `can1.frames` of [SampleStore::with_packets] reaches, ns: two seconds.
+pub const PACKETS_SPAN_NS: i64 = 2_000_000_000;
 
 /// The device clock of [SampleStore::with_device_clock]: 1 MHz, no map to the host's.
 pub const DEVICE_CLOCK: eventfull_time::ClockKey = eventfull_time::ClockKey(0xDE70);
@@ -129,6 +141,17 @@ impl SampleStore {
     /// The scratch folder or the store refused.
     pub fn with_more_series(seed: u64) -> Result<Self, SampleError> {
         Self::build(seed, Extras { more_series: true, ..Extras::default() })
+    }
+
+    /// [Self::new] with `can1.frames`: the first [PACKETS_SPAN_NS] of frame v02's CAN frames
+    /// (`eventfull_datagen::can::packets`) as `can::item` writes them, its items of type [frame_type], last in
+    /// [Self::more].
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn with_packets(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, Extras { packets: true, ..Extras::default() })
     }
 
     /// [Self::new] with `dev0.events`: [DEVICE_ITEMS] items [DEVICE_STEP_TICKS] apart from tick [DEVICE_FIRST_TICK] of
@@ -203,6 +226,20 @@ impl SampleStore {
             v.push_samples(&fast)?;
             drop((t, v));
             more_tracks = vec![track_def_id(&torque), track_def_id(&speed)];
+        }
+        if extras.packets {
+            let mut d = numbered(def("can1.frames", number), 7);
+            if let ww_tape::ItemsOwned::WireWeaver { item, .. } = &mut d.items {
+                *item = Some(frame_type());
+            }
+            let mut t = w.add_events_track(&d)?;
+            let span = Tick(PACKETS_SPAN_NS);
+            for f in eventfull_datagen::can::packets(seed).iter().take_while(|f| f.start < span.0) {
+                let it = crate::can::item(f);
+                t.push(it.start, it.end, it.flags, &it.payload)?;
+            }
+            drop(t);
+            more_tracks.push(track_def_id(&d));
         }
         let run = w.id();
         w.close(CloseAs::Closed)?;
@@ -350,7 +387,8 @@ const LARGE_BLOCK: usize = 4096;
 
 impl LargeStore {
     /// `tracks` events tracks `busN.frames` of `per_track` busy CAN frames each (`eventfull_datagen::can::busy`, a burst
-    /// of 12 every 2 ms, one in 20 000 an error), track `k` from seed `seed + k`, in a folder in `scratch`.
+    /// of 12 every 2 ms, one in 20 000 an error) of type [frame_type], track `k` from seed `seed + k`, in a folder in
+    /// `scratch`.
     ///
     /// # Errors
     ///
@@ -364,7 +402,10 @@ impl LargeStore {
         let mut ids = Vec::with_capacity(tracks);
         let mut sources = Vec::with_capacity(tracks);
         for k in 0..tracks {
-            let d = numbered(def(&format!("bus{k:03}.frames"), number), u32::try_from(k + 1).map_err(|_e| SampleError::Empty)?);
+            let mut d = numbered(def(&format!("bus{k:03}.frames"), number), u32::try_from(k + 1).map_err(|_e| SampleError::Empty)?);
+            if let ww_tape::ItemsOwned::WireWeaver { item, .. } = &mut d.items {
+                *item = Some(frame_type());
+            }
             handles.push(w.add_events_track(&d)?);
             ids.push(track_def_id(&d));
             sources.push(eventfull_datagen::can::busy(seed + k as u64, 0.002, 12.0, 0.000_05).take(per_track));

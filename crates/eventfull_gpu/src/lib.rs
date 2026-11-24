@@ -3,7 +3,8 @@
 //!
 //! An event lane's glyphs become rects, segments, diamonds, hatches and gradients; a series lane's
 //! envelopes become range columns mapped on the CPU (so a log axis maps as a linear one does), its traces segments,
-//! its dashed lines dashed segments. An overlay lane's layers (TRK-18) are more instances in the same batch: series in
+//! its dashed lines dashed segments. A packet lane's groups become bands, bars and brackets, its rows ticks, fills and
+//! the selected row's outline. An overlay lane's layers (TRK-18) are more instances in the same batch: series in
 //! colours past the layers under them, event tracks over a series as bands. Antialiasing is the shader's. The texts over the bodies (labels,
 //! pills, counts, cuts) stay with `eventfull_timeline`'s egui painters, drawn after the bodies.
 //!
@@ -11,6 +12,7 @@
 
 mod draw;
 mod events;
+mod packets;
 mod series;
 
 use std::fmt;
@@ -91,6 +93,7 @@ fn draw(batch: &mut Batch, theme: &Theme, surface: &Surface<'_>, ppp: f32) {
         Body::Events(lane) if surface.layer.bands => events::bands(batch, &f, theme, lane, surface.layer.colour_from),
         Body::Events(lane) => events::draw(batch, &f, theme, (lane, surface.focus), ppp),
         Body::Series(lane) => series::draw(batch, (&f, surface.clip), theme, (lane, surface.layer), ppp),
+        Body::Packets(lane) => packets::draw(batch, &f, theme, lane, ppp),
     }
 }
 

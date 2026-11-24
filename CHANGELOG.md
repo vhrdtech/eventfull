@@ -25,6 +25,19 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `SeriesLane::seams`: where one layer's samples meet another's; the GPU lanes draw a solid line there (CORE-116).
 - `Timeline` draws a series track over its current layers, a run being written among them followed in place (CORE-116).
 - `SampleStore::rerun_phase`, `RERUN_OFFSET`: a rerun layered over part of the phase (CORE-116).
+- Gallery page Packet rows: frame v02's zooms, S8 and column widths, a click for a card (TL-99).
+- `Timeline` draws packet rows with time down where the decoder gives packets, a 384 point column (TL-99).
+- A click on a packet row selects it and grows its card; `Timeline::selected`, `set_selected` (TL-99).
+- `WindowResponse::clicked`: what a click on the lanes hit (TL-99).
+- `surface::Body::Packets` and `eventfull_timeline::packets`: packet lanes' texts and the inspector card on egui (TL-99).
+- `eventfull_gpu` draws packet lanes: group bands, density bars, brackets, row ticks, error fills, the selected outline (TL-99).
+- `eventfull_sample_decoders`: the samples' CAN frames as labels, categories and packets (TL-99).
+- `SampleStore::with_packets` and `can::packets_run`: frame v02's CAN frames, one pair on one tick, a 64-byte frame (TL-99).
+- `Decoder::packets` and `packet`, `decode::Packet`: an item as a packet with id, fields, units and bits (TL-99).
+- `eventfull_view::packets`: packet rows with time down, groups by the 16 point row rule, the inspector card (TL-99).
+- `LaneDef::look` (glyphs or packet rows) and `LaneDef::rows` (S8, where packet rows merge) (TL-99).
+- `can::MESSAGES`, `frame_of`, `Signal`: the CAN samples' messages and signals with bits and scales (TL-99).
+- `widget` bench: the 10 M frame track with time down as packet rows, held to 2 ms a column (TL-99).
 - `docs/how-it-works.md`: the time model, the files of a run, the store and the rendering as built.
 - `Timeline::list_time`: the worker's time on the list drawn (TL-92).
 - `LargeStore::events` and `phase`: large closed runs in a scratch folder, for the widget bench (TL-92).
@@ -94,6 +107,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - ww_tape 0.9: a grid's overview chunks are not read as a track's items; written chunks carry level 0.
+- `LargeStore::events` types its frames as `store::frame_type()` (TL-99).
 - **Breaking:** run facts are `Entry` records of `Call`s; `ChainReader::facts` gives `EntryOwned` (CORE-117).
 - **Breaking:** user items change by `Call`s: `UserItem::id` is an `EntryRef`; `EditIntent::call`, `into_entry`, `EntryStamp` (CORE-117).
 - **Breaking:** `RunOptions::actor` is an `Actor`; `RunOptions::open` names the open (CORE-117).

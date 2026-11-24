@@ -16,6 +16,7 @@ eventfull_timeline = { workspace = true }
 eventfull_core = { workspace = true, features = ["std"] }
 eventfull_gpu = { workspace = true }
 eventfull_datagen = { workspace = true }
+eventfull_sample_decoders = { workspace = true }
 eventfull_samples = { workspace = true }
 eventfull_selfperf = { workspace = true }
 eventfull_store = { workspace = true }
