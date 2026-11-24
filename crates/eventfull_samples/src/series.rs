@@ -12,8 +12,7 @@ use eventfull_time::{Clock, Tick};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
 use ww_tape::summary::{SeriesStats, SeriesSummarySpec};
-use ww_tape::{DimensionOwned, Element, Sample, SampleShape, SeriesDefOwned, TrackDefOwned, TrackKindOwned};
-use ww_version::{FullVersionOwned, VersionOwned};
+use ww_tape::{DimensionOwned, Element, ElementDesc, GridDefOwned, Sample, TrackDefOwned, TrackKindOwned};
 
 use crate::cache::Key;
 use crate::{SampleError, ns_clock, record};
@@ -74,30 +73,25 @@ fn def(
         reason = "a TryFromIntError says only out of range; the variant names the value"
     )]
     let channels = u16::try_from(channels).map_err(|_| SampleError::Shape { channels })?;
-    let shape = SampleShape::new(element, u32::from(channels));
     Ok(TrackDefOwned {
-        number: UNib32(1),
+        number: ww_tape::TrackNum::MIN,
         key: ww_tape::track_key(0x5a3e, &[ww_tape::Segment::Name(label)]),
-        clock: UNib32(clock),
+        clock: ww_tape::ClockNum::new(clock),
         dimensions: vec![DimensionOwned { name: "input".into(), value: label.into() }],
-        api: FullVersionOwned::new("samples".into(), VersionOwned::new(1, 0, 0)),
-        bundle: vec![],
-        path: vec![UNib32(1)],
-        keys: vec![],
-        item: None,
+        items: ww_tape::ItemsOwned::Numbers { element: ElementDesc::of(element), unit: None },
         label: label.into(),
         repeat: ww_tape::TrackRepeat::Stream,
-        kind: TrackKindOwned::Series(SeriesDefOwned {
-            sample: None,
-            shape,
+        kind: TrackKindOwned::Series(GridDefOwned {
+            channels: UNib32(u32::from(channels)),
             period,
             scale,
             summaries: Some(SeriesSummarySpec {
                 base_shift: BASE_SHIFT,
-                stats: SeriesStats::all(element),
+                stats: SeriesStats::all(ElementDesc::of(element)),
                 clip: None,
             }),
             media: None,
+            axes: Vec::new(),
         }),
         owner: [0; 32],
         relations: Vec::new(),
@@ -351,7 +345,7 @@ impl LiveSeries {
         let dir = tempfile::tempdir()?;
         let mut o = RunOptions::deterministic();
         o.sync = ww_tape::SyncPolicy::None;
-        o.cut.chunks = cut_chunks;
+        o.cut.chunks = exact_units::Count::new(cut_chunks);
         let run = RunWriter::create(dir.path(), &record(), o)?;
         Self::with_run(run, Some(dir))
     }
@@ -371,8 +365,7 @@ impl LiveSeries {
         for n in 0..LIVE_SERIES {
             let label = format!("live.s{n}");
             let d = TrackDefOwned {
-                number: UNib32(n + 2),
-                path: vec![UNib32(n + 2)],
+                number: ww_tape::TrackNum::new(n + 2),
                 ..def(&label, number, (1, Element::I16), period, Magnitude::ONE)?
             };
             let h = run.add_series_track(&d, Tick(0), None, SeriesChain::Shared)?;

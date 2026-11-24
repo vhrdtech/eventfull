@@ -80,7 +80,7 @@ fn context_root(root: &std::path::Path, runs: usize) -> Result<(RunId, TrackId),
     state.close(CloseAs::Closed)?;
     let target = RelationTarget {
         run: eventfull_store::read::target_run(state_id),
-        track: eventfull_store::describe::track_def_id(&state_def).0,
+        track: ww_tape::TrackId::new(eventfull_store::describe::track_def_id(&state_def).0),
     };
     let context = RelationDefOwned {
         name: "context.mode".into(),

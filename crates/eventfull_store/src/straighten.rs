@@ -182,8 +182,8 @@ impl Store {
                 w.add_map(map)?;
             }
             let renumbered = |d: &TrackDefOwned| -> Result<TrackDefOwned, StoreError> {
-                let clock = numbers.get(&d.clock.0).ok_or(StoreError::Runs(RunRefused::Unreadable { run }))?;
-                Ok(TrackDefOwned { clock: shrink_wrap::prelude::UNib32(*clock), ..d.clone() })
+                let clock = numbers.get(&d.clock.get()).ok_or(StoreError::Runs(RunRefused::Unreadable { run }))?;
+                Ok(TrackDefOwned { clock: ww_tape::ClockNum::new(*clock), ..d.clone() })
             };
             for (id, def, origins, track) in &copies {
                 let origins = OriginDefs {

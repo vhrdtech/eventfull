@@ -6,7 +6,7 @@ use eventfull_store::{
 };
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
-use ww_tape::{Codec, Element, SampleShape, SeriesDefOwned, SeriesGrid, TrackDefOwned, TrackKindOwned};
+use ww_tape::{Codec, Element, GridDefOwned, SampleShape, SeriesGrid, TrackDefOwned, TrackKindOwned};
 use ww_tape_summary::{SeriesStats, SeriesSummarySpec, Value};
 
 use crate::common::{self, HOST};
@@ -14,14 +14,15 @@ use crate::common::{self, HOST};
 fn series(number: u32, label: &str, shape: SampleShape, period: Ratio64, base_shift: u8) -> TrackDefOwned {
     TrackDefOwned {
         repeat: ww_tape::TrackRepeat::Stream,
-        kind: TrackKindOwned::Series(SeriesDefOwned {
-            sample: None,
-            shape,
+        kind: TrackKindOwned::Series(GridDefOwned {
+            channels: shrink_wrap::UNib32(shape.channels),
             period,
             scale: Magnitude::pow10(-3),
             summaries: Some(SeriesSummarySpec { base_shift, stats: SeriesStats::all(shape.element), clip: None }),
             media: None,
+            axes: Vec::new(),
         }),
+        items: ww_tape::ItemsOwned::Numbers { element: shape.element, unit: None },
         ..common::track(number, 1, label, "s", eventfull_core::EventsDef::INSTANTS)
     }
 }
@@ -32,12 +33,24 @@ fn id(def: &TrackDefOwned) -> eventfull_core::TrackId {
 
 /// 48 kHz on a 1 ns clock: 62500/3 ns per sample.
 fn audio() -> TrackDefOwned {
-    series(1, "mic", SampleShape::scalar(Element::I32), Ratio64::new(62_500, 3).expect("positive"), 6)
+    series(
+        1,
+        "mic",
+        SampleShape::scalar(ww_tape::ElementDesc::of(Element::I32)),
+        Ratio64::new(62_500, 3).expect("positive"),
+        6,
+    )
 }
 
 /// 100 kHz of complex i16, two channels.
 fn radio() -> TrackDefOwned {
-    series(2, "iq", SampleShape::new(Element::ComplexI16, 2), Ratio64::new(10_000, 1).expect("positive"), 4)
+    series(
+        2,
+        "iq",
+        SampleShape::new(ww_tape::ElementDesc::of(Element::ComplexI16), 2),
+        Ratio64::new(10_000, 1).expect("positive"),
+        4,
+    )
 }
 
 /// A seeded walk of `n` values within ±`range`.
@@ -121,22 +134,22 @@ fn a_48k_and_a_100k_series_in_one_run_read_back_exactly() {
     let (timeline, errors) = a.series_timeline(id(&audio())).expect("timeline");
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(
-        timeline.stretches().iter().map(|s| (s.first_item, s.grid)).collect::<Vec<_>>(),
+        timeline.stretches().iter().map(|s| (s.first_item.get(), s.grid)).collect::<Vec<_>>(),
         [
             (0, SeriesGrid::start(0, AUDIO_START, Magnitude::pow10(-3))),
             (50 * 480, SeriesGrid::start(50 * 480, AUDIO_GAP, Magnitude::pow10(-3))),
         ]
     );
     // exact periods, no time per sample: sample 48 000 * k / 1000 is k ms after the start, to the nanosecond
-    assert_eq!(timeline.tick(48), Some(AUDIO_START + 1_000_000));
-    assert_eq!(timeline.tick(50 * 480 + 3), Some(AUDIO_GAP + 62_500));
+    assert_eq!(timeline.tick(ww_tape::ItemNum::new(48)), Some(AUDIO_START + 1_000_000));
+    assert_eq!(timeline.tick(ww_tape::ItemNum::new(50 * 480 + 3)), Some(AUDIO_GAP + 62_500));
     let q = r.chain_of(id(&radio()));
     let samples = q.samples::<i16>(id(&radio()), None).expect("radio").runs;
     assert_eq!(samples.len(), 1);
     let values: Vec<i64> = samples[0].values.iter().map(|&v| i64::from(v)).collect();
     assert_eq!(values, rw.values);
     let (timeline, _) = q.series_timeline(id(&radio())).expect("timeline");
-    assert_eq!(timeline.tick(100_000 - 1), Some(999_990_000));
+    assert_eq!(timeline.tick(ww_tape::ItemNum::new(100_000 - 1)), Some(999_990_000));
     // a range read in the middle
     let mid = q.samples::<i16>(id(&radio()), Some(12_345..12_350)).expect("range").runs;
     let want: Vec<i16> = rw.values[4 * 12_345..4 * 12_350].iter().map(|&v| v as i16).collect();
@@ -151,7 +164,7 @@ fn naive(w: &Written, complex: bool, ch: usize, from: u64, items: u64) -> ww_tap
     } else {
         (i64::from(i32::MIN), i64::from(i32::MAX))
     };
-    let mut s = ww_tape_summary::ChannelStats::empty(if complex { Element::ComplexI16 } else { Element::I32 });
+    let mut s = ww_tape_summary::ChannelStats::empty(ww_tape::ElementDesc::of(if complex { Element::ComplexI16 } else { Element::I32 }));
     let (mut sum, mut sq, mut pow, mut pmax) = ([0i128; 2], [0i128; 2], 0i128, 0i128);
     let (mut min, mut max) = ([i64::MAX; 2], [i64::MIN; 2]);
     for f in from..from + items {
@@ -227,7 +240,7 @@ fn summaries_match_a_naive_model_at_every_level() {
         let mut o = RunOptions::deterministic();
         // pieces of a few chunks, so summaries end and start again at cuts
         o.chunk_bytes = 64 << 10;
-        o.cut.bytes = 300 << 10;
+        o.cut.bytes = exact_units::Bytes::new(300 << 10);
         let (dir, aw, rw) = write(root.path(), o, [chain, chain]);
         let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
         assert!(check_levels(r.chain_of(id(&audio())), &audio(), &aw, false) > 0);
@@ -252,7 +265,13 @@ fn a_zoomed_out_read_costs_the_same_at_1_min_and_at_10_h() {
     let mut w = RunWriter::create(root.path(), &common::run_record(71), RunOptions::deterministic()).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     // 100 Hz: 10 h is 3.6 M samples
-    let def = series(1, "load", SampleShape::scalar(Element::I16), Ratio64::new(10_000_000, 1).expect("positive"), 4);
+    let def = series(
+        1,
+        "load",
+        SampleShape::scalar(ww_tape::ElementDesc::of(Element::I16)),
+        Ratio64::new(10_000_000, 1).expect("positive"),
+        4,
+    );
     let mut s = w.add_series_track(&def, Tick(0), None, SeriesChain::Own).expect("track");
     let values: Vec<i16> = walk(3_600_000, 3, 30_000).into_iter().map(|v| v as i16).collect();
     for batch in values.chunks(100 * 60) {
@@ -304,7 +323,7 @@ fn the_codec_follows_the_chain_when_none_is_given() {
                 .entries(0)
                 .expect("entries")
                 .iter()
-                .filter(|e| e.kind == ww_tape::BlockKind::Series && e.track_number == kind_track)
+                .filter(|e| e.kind == ww_tape::BlockKind::Series && e.number == kind_track)
             {
                 let mut buf = Vec::new();
                 let b = t.read_block(0, e, &mut buf).expect("block");
@@ -322,7 +341,13 @@ fn flags_changing_at_every_frame_seal_the_chunk_early() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = RunWriter::create(root.path(), &common::run_record(73), RunOptions::deterministic()).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
-    let def = series(1, "flaky", SampleShape::scalar(Element::I16), Ratio64::new(1000, 1).expect("positive"), 4);
+    let def = series(
+        1,
+        "flaky",
+        SampleShape::scalar(ww_tape::ElementDesc::of(Element::I16)),
+        Ratio64::new(1000, 1).expect("positive"),
+        4,
+    );
     let mut s = w.add_series_track(&def, Tick(0), None, SeriesChain::Own).expect("track");
     for i in 0..10_000u32 {
         s.push_flagged(&[i as i16], i % 2).expect("a frame");
@@ -341,7 +366,13 @@ fn flags_changing_at_every_frame_seal_the_chunk_early() {
 fn hour(root: &std::path::Path) -> (TrackDefOwned, Vec<i16>, Vec<eventfull_store::ClosedPiece>) {
     let mut w = RunWriter::create(root, &common::run_record(74), RunOptions::deterministic()).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
-    let def = series(1, "load", SampleShape::scalar(Element::I16), Ratio64::new(10_000_000, 1).expect("positive"), 4);
+    let def = series(
+        1,
+        "load",
+        SampleShape::scalar(ww_tape::ElementDesc::of(Element::I16)),
+        Ratio64::new(10_000_000, 1).expect("positive"),
+        4,
+    );
     let mut s = w.add_series_track(&def, Tick(0), None, SeriesChain::Own).expect("track");
     let values: Vec<i16> = walk(360_000, 4, 30_000).into_iter().map(|v| v as i16).collect();
     s.push_samples(&values).expect("samples");
@@ -373,7 +404,7 @@ fn a_bad_summary_block_stops_a_prefix_read_and_a_salvage_read_goes_on() {
     let entries = t.entries(0).expect("entries");
     let level0: Vec<_> = entries.iter().filter(|e| e.kind == ww_tape::BlockKind::Summary && e.level == 0).collect();
     let victim = level0[level0.len() / 2];
-    let (from, to) = (victim.first_item, victim.first_item + victim.count);
+    let (from, to) = (victim.first_item.get(), victim.first_item.get() + victim.count);
     let mut bytes = std::fs::read(path).expect("read");
     let at = (t.pieces()[0].start + victim.offset) as usize + victim.len as usize / 2;
     bytes[at] ^= 0x40;

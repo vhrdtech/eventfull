@@ -548,7 +548,7 @@ impl<P: PieceSources> ChainReader<P> {
         let head = Block::read(block).ok().and_then(|b| IndexEntry::of_block(o, &b));
         let items = head
             .filter(|e| matches!(e.kind, BlockKind::Events | BlockKind::Series))
-            .map(|e| (e.track_id, e.first_item, e.first_item.saturating_add(e.count)));
+            .map(|e| (e.track_id.get(), e.first_item.get(), e.first_item.get().saturating_add(e.count)));
         self.damage.push(items.map_or(d, |(_, a, b)| d.with_ordinals(a, b)));
         if head.is_some() {
             self.attributed.insert((source, start + o));
@@ -626,7 +626,7 @@ impl<P: PieceSources> ChainReader<P> {
                     // a salvaged chunk's head names its items
                     let items = IndexEntry::of_block(offset - info.start, &block)
                         .filter(|e| matches!(e.kind, BlockKind::Events | BlockKind::Series))
-                        .map(|e| (e.first_item, e.first_item.saturating_add(e.count)));
+                        .map(|e| (e.first_item.get(), e.first_item.get().saturating_add(e.count)));
                     self.damage.push(items.map_or(d, |(a, b)| d.with_ordinals(a, b)));
                     // its head read: the bytes are that block's
                     self.attributed.insert((at.source, offset));
@@ -637,7 +637,7 @@ impl<P: PieceSources> ChainReader<P> {
                     BlockKind::Records => take_records(&self.described, &mut self.records, &mut self.log, &block)?,
                     BlockKind::Summary => {
                         if let Some(e) = IndexEntry::of_block(offset - info.start, &block) {
-                            self.summaries.entry((e.track_id, e.level)).or_default().push(chunk_ref(i, info.start, &e));
+                            self.summaries.entry((e.track_id.get(), e.level)).or_default().push(chunk_ref(i, info.start, &e));
                         }
                     }
                     BlockKind::Index => {
@@ -646,19 +646,19 @@ impl<P: PieceSources> ChainReader<P> {
                             for e in ix.entries() {
                                 listed.push((at.source, info.start + e.offset));
                                 if matches!(e.kind, BlockKind::Events | BlockKind::Series) {
-                                    named(&mut self.named_end, e.track_id, e.first_item.saturating_add(e.count));
+                                    named(&mut self.named_end, e.track_id.get(), e.first_item.get().saturating_add(e.count));
                                 }
                             }
                         }
                     }
                     BlockKind::Events | BlockKind::Series => {
                         if let Some(e) = IndexEntry::of_block(offset - info.start, &block) {
-                            named(&mut self.named_end, e.track_id, e.first_item.saturating_add(e.count));
+                            named(&mut self.named_end, e.track_id.get(), e.first_item.get().saturating_add(e.count));
                             if e.kind == BlockKind::Events {
-                                self.log.chunk(e.track_number, e.first_item, e.count);
+                                self.log.chunk(e.number, e.first_item.get(), e.count);
                             }
-                            self.chunks.entry(e.track_id).or_default().push(chunk_ref(i, info.start, &e));
-                            last_chunk = Some(e.track_id);
+                            self.chunks.entry(e.track_id.get()).or_default().push(chunk_ref(i, info.start, &e));
+                            last_chunk = Some(e.track_id.get());
                         }
                     }
                     _ => {}
@@ -721,7 +721,11 @@ impl<P: PieceSources> ChainReader<P> {
     /// The tracks the chain holds chunks of, or held chunks of that a run kept in memory dropped ([Self::dropped]),
     /// by id, with their definitions where the definitions have them.
     pub fn tracks(&self) -> impl Iterator<Item = (TrackId, Option<&ww_tape::TrackDefOwned>)> + '_ {
-        let dropped = self.first_starts().iter().filter(|s| s.next_item > 0).map(|s| s.track_id);
+        let dropped = self
+            .first_starts()
+            .iter()
+            .filter(|s| s.next_item > ww_tape::ItemNum::ZERO)
+            .map(|s| s.track_id.get());
         let ids: BTreeSet<u64> = self.chunks.keys().copied().chain(dropped).collect();
         ids.into_iter().map(|id| (TrackId(id), self.described.track_by_id(TrackId(id))))
     }
@@ -736,8 +740,11 @@ impl<P: PieceSources> ChainReader<P> {
     /// Past the last item of track `track` that the chain's dropped pieces held, and that item's start: from the head
     /// of the first piece held, which names every track written before it; None when none was dropped.
     fn dropped_end(&self, track: TrackId) -> Option<(u64, i64)> {
-        let start = self.first_starts().iter().find(|s| s.track_id == track.0 && s.next_item > 0)?;
-        Some((start.next_item, start.from_tick))
+        let start = self
+            .first_starts()
+            .iter()
+            .find(|s| s.track_id.get() == track.0 && s.next_item > ww_tape::ItemNum::ZERO)?;
+        Some((start.next_item.get(), start.from_tick))
     }
 
     /// The items of track `track` that a run kept in memory dropped with its oldest pieces; None when none was. The
@@ -1104,7 +1111,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// the newest start, the last written of those with the same start. Not [whole](StateAt::whole) when a block of
     /// puts that didn't read may have held a newer one. None when the track is not a state events track.
     pub fn state_at(&self, track: TrackId, at: Tick) -> Option<StateAt> {
-        let number = self.described.track_by_id(track)?.number.0;
+        let number = self.described.track_by_id(track)?.number.get();
         let mut best: Option<EventItem> = None;
         for i in self.state_items(track)? {
             if i.start <= at.0 && best.as_ref().is_none_or(|b| i.start >= b.start) {
@@ -1137,7 +1144,7 @@ impl<P: PieceSources> ChainReader<P> {
     pub fn unsealed(&self, track: TrackId) -> Option<(u64, OpenChunk)> {
         let def = self.described.track_by_id(track)?;
         let TrackKindOwned::Events(kind) = def.kind else { return None };
-        self.log.open(def.number.0, kind, StoredValues::of(def).len())
+        self.log.open(def.number.get(), kind, StoredValues::of(def).len())
     }
 
     /// The live log as read: what [Self::unsealed] gives, and the tracks whose log was damaged.
@@ -1152,8 +1159,12 @@ impl<P: PieceSources> ChainReader<P> {
             .track_by_id(track)
             .ok_or(StoreError::Refused(Refused::UnknownTrackId { id: track }))?;
         match &def.kind {
-            TrackKindOwned::Series(s) => Ok((def.number.0, s.shape, s.period)),
-            _ => Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 })),
+            TrackKindOwned::Series(s) => Ok((
+                def.number.get(),
+                crate::series::series_shape(def).ok_or(StoreError::Refused(Refused::WrongKind { number: def.number.get() }))?,
+                s.period,
+            )),
+            _ => Err(StoreError::Refused(Refused::WrongKind { number: def.number.get() })),
         }
     }
 
@@ -1601,7 +1612,7 @@ fn chunk_ref(piece: usize, start: u64, e: &IndexEntry) -> ChunkRef {
         piece,
         offset: start + e.offset,
         len: e.len,
-        first_item: e.first_item,
+        first_item: e.first_item.get(),
         count: e.count,
         first_tick: e.first_tick,
         last_tick: e.last_tick,
@@ -1712,7 +1723,7 @@ where
     for e in &found.entries {
         if matches!(e.kind, BlockKind::Events | BlockKind::Series) {
             if e.kind == BlockKind::Events {
-                into.log.chunk(e.track_number, e.first_item, e.count);
+                into.log.chunk(e.number, e.first_item.get(), e.count);
             }
             chunk(e);
             continue;
@@ -1759,7 +1770,7 @@ impl LostStates {
     fn block(&mut self, entries: &[IndexEntry], offset: u64) {
         for s in entries.iter().filter(|e| e.offset == offset).filter_map(IndexEntry::state) {
             if let Slot::State { track } = s.slot {
-                self.records.entry(track).or_default().push((s.ticks, s.hash));
+                self.records.entry(track.get()).or_default().push((s.ticks, s.hash));
             }
         }
     }
@@ -1786,7 +1797,7 @@ pub(crate) fn state_items(described: &Described, records: &TrackRecords, lost: &
     if !matches!(def.kind, TrackKindOwned::Events(_)) || def.repeat.state().is_none() {
         return None;
     }
-    let number = def.number.0;
+    let number = def.number.get();
     let records = records.get(&number).map_or(&[][..], Vec::as_slice);
     let mut items: Vec<EventItem> = Vec::new();
     for (tick, payload) in records {
@@ -1844,7 +1855,7 @@ pub(crate) fn is_state_block(block: &Block<'_>) -> bool {
     block
         .decode(&mut buf)
         .ok()
-        .and_then(|b| b.records().next().and_then(Result::ok).map(|r| r.track == ww_tape::DESCRIBE_TRACK))
+        .and_then(|b| b.records().next().and_then(Result::ok).map(|r| r.track == ww_tape::RecordTrack::Definitions))
         .unwrap_or(false)
 }
 
@@ -1855,12 +1866,12 @@ pub(crate) fn take_state(d: &mut Described, records: &mut TrackRecords, block: &
     let block = block.decode(&mut buf).map_err(StoreError::Block)?;
     for r in block.records() {
         let r = r.map_err(StoreError::Block)?;
-        if r.track == ww_tape::DESCRIBE_TRACK {
+        if r.track == ww_tape::RecordTrack::Definitions {
             if definitions {
                 d.take(r.item)?;
             }
-        } else if let Some(at) = r.at {
-            records.entry(r.track).or_default().push((at.ticks, r.item.to_vec()));
+        } else if let (Some(at), ww_tape::RecordTrack::Data(track)) = (r.at, r.track) {
+            records.entry(track.get()).or_default().push((at.ticks, r.item.to_vec()));
         }
     }
     Ok(())
@@ -1873,12 +1884,15 @@ pub(crate) fn take_records(d: &Described, records: &mut TrackRecords, log: &mut 
     let block = block.decode(&mut buf).map_err(StoreError::Block)?;
     for r in block.records() {
         let r = r.map_err(StoreError::Block)?;
-        let Some(at) = r.at else { continue };
-        let logged = r.track == LIVE_LOG_TRACK || d.tracks.get(&r.track).is_some_and(|t| matches!(t.kind, TrackKindOwned::Events(_)));
+        let (Some(at), ww_tape::RecordTrack::Data(track)) = (r.at, r.track) else {
+            continue;
+        };
+        let track = track.get();
+        let logged = track == LIVE_LOG_TRACK || d.tracks.get(&track).is_some_and(|t| matches!(t.kind, TrackKindOwned::Events(_)));
         if logged {
-            log.record(r.track, at.ticks, r.item);
+            log.record(track, at.ticks, r.item);
         } else {
-            records.entry(r.track).or_default().push((at.ticks, r.item.to_vec()));
+            records.entry(track).or_default().push((at.ticks, r.item.to_vec()));
         }
     }
     Ok(())

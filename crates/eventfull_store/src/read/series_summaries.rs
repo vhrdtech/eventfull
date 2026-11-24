@@ -344,7 +344,7 @@ impl<P: PieceSources> ChainReader<P> {
             .ok_or(StoreError::Refused(Refused::UnknownTrackId { id: track }))?;
         match &def.kind {
             TrackKindOwned::Series(s) => Ok(s.summaries),
-            _ => Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 })),
+            _ => Err(StoreError::Refused(Refused::WrongKind { number: def.number.get() })),
         }
     }
 
@@ -926,7 +926,7 @@ mod tests {
     fn node(first_item: u64, items: u64) -> SummaryNode {
         let node = SeriesNode {
             scale: Magnitude::ONE,
-            channels: vec![ChannelStats::empty(Element::I16)],
+            channels: vec![ChannelStats::empty(ww_tape::ElementDesc::of(Element::I16))],
         };
         SummaryNode { level: 0, first_item, items, node }
     }
@@ -952,7 +952,7 @@ mod tests {
         // a block counts its nodes twice, for the groups it may make: 2/5 of the bytes each
         let stats = SERIES_BLOCKS_KEPT / 5 / size_of::<ChannelStats>();
         let block = || {
-            let stats = vec![ChannelStats::empty(Element::I16); stats];
+            let stats = vec![ChannelStats::empty(ww_tape::ElementDesc::of(Element::I16)); stats];
             Arc::new(SeriesBlock {
                 level: 0,
                 shift: 6,

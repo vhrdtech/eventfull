@@ -556,7 +556,7 @@ impl<'a> Relations<'a> {
             .0
             .iter()
             .position(|s| s.index == relation)
-            .ok_or(StoreError::Refused(Refused::NoRelationValues { track: self.def.number.0, relation }))
+            .ok_or(StoreError::Refused(Refused::NoRelationValues { track: self.def.number.get(), relation }))
     }
 
     /// The part an item of run `run` is in: the track's own or its backfill copy.
@@ -617,7 +617,7 @@ impl<'a> Relations<'a> {
     pub fn parent_item(&self, item: &ItemName) -> Result<Option<u64>, StoreError> {
         let relation = self
             .relation(PARENT)
-            .ok_or(StoreError::Refused(Refused::NoRelationValues { track: self.def.number.0, relation: u16::MAX }))?;
+            .ok_or(StoreError::Refused(Refused::NoRelationValues { track: self.def.number.get(), relation: u16::MAX }))?;
         self.value(item, relation)
     }
 
@@ -625,7 +625,7 @@ impl<'a> Relations<'a> {
     pub fn children(&self, parent: u64) -> Result<Related, StoreError> {
         let relation = self
             .relation(PARENT)
-            .ok_or(StoreError::Refused(Refused::NoRelationValues { track: self.def.number.0, relation: u16::MAX }))?;
+            .ok_or(StoreError::Refused(Refused::NoRelationValues { track: self.def.number.get(), relation: u16::MAX }))?;
         self.find(relation, parent, parent)
     }
 
@@ -718,7 +718,7 @@ impl RunReader {
             .track_by_id(track)
             .ok_or(StoreError::Refused(Refused::UnknownTrackId { id: track }))?
             .number
-            .0;
+            .get();
         self.events.state_at(track, at).ok_or(StoreError::Refused(Refused::WrongKind { number }))
     }
 }

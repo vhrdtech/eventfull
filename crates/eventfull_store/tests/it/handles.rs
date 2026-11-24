@@ -8,7 +8,7 @@ use eventfull_core::EventsDef;
 use eventfull_store::{CloseAs, ReadMode, Refused, RunOptions, RunReader, RunWriter, SeriesChain, StoreError, default_codec};
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
-use ww_tape::{Element, SampleShape, SeriesDefOwned, TrackDefOwned, TrackKindOwned};
+use ww_tape::{Element, GridDefOwned, SampleShape, TrackDefOwned, TrackKindOwned};
 use ww_tape_summary::{SeriesStats, SeriesSummarySpec};
 
 use crate::common::{self, HOST};
@@ -25,7 +25,7 @@ fn worker_threads_write_their_tracks_at_once_beside_a_reader() {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = RunOptions::deterministic();
     o.chunk_items = 500;
-    o.cut.chunks = 40;
+    o.cut.chunks = exact_units::Count::new(40);
     let mut w = RunWriter::create(root.path(), &common::run_record(51), o).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let handles: Vec<_> = (1..=WORKERS).map(|n| w.add_events_track(&events_track(n)).expect("track")).collect();
@@ -166,11 +166,11 @@ fn a_track_whose_chain_cant_be_made_is_not_added() {
     let folder = w.dir().expect("a folder").series(eventfull_store::describe::track_def_id(&def));
     // a file where the chain's folder goes: as a full disk or no file handles left, the chain can't be made
     std::fs::write(&folder, b"in the way").expect("a file");
-    w.add_series_track(&def, Tick(0), Some(default_codec(Element::I16)), SeriesChain::Own)
+    w.add_series_track(&def, Tick(0), Some(default_codec(ww_tape::ElementDesc::of(Element::I16))), SeriesChain::Own)
         .expect_err("no chain");
     std::fs::remove_file(&folder).expect("cleared");
     let mut h = w
-        .add_series_track(&def, Tick(0), Some(default_codec(Element::I16)), SeriesChain::Own)
+        .add_series_track(&def, Tick(0), Some(default_codec(ww_tape::ElementDesc::of(Element::I16))), SeriesChain::Own)
         .expect("added on a second try");
     h.push_samples(&[1i16, 2, 3]).expect("samples");
     drop(h);
@@ -186,13 +186,13 @@ fn an_auto_series_goes_to_the_shared_chain_past_the_cap() {
     let mut w = RunWriter::create(root.path(), &common::run_record(59), o).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let auto = |w: &mut RunWriter, def| {
-        w.add_series_track(&def, Tick(0), Some(default_codec(Element::I16)), SeriesChain::Auto)
+        w.add_series_track(&def, Tick(0), Some(default_codec(ww_tape::ElementDesc::of(Element::I16))), SeriesChain::Auto)
             .expect("auto")
     };
     assert!(auto(&mut w, fast(1)).has_own_chain());
     assert!(!auto(&mut w, fast(2)).has_own_chain(), "past the cap: shared");
     let e = w
-        .add_series_track(&fast(3), Tick(0), Some(default_codec(Element::I16)), SeriesChain::Own)
+        .add_series_track(&fast(3), Tick(0), Some(default_codec(ww_tape::ElementDesc::of(Element::I16))), SeriesChain::Own)
         .expect_err("own past the cap");
     assert!(matches!(e, StoreError::Refused(Refused::OwnChainsMax { max: 1 })), "{e}");
 }
@@ -278,12 +278,11 @@ fn a_dropped_handle_is_sealed_at_the_finish_with_its_backfill() {
 
 /// A slow series: one sample a second of `i16`.
 fn slow(number: u32) -> TrackDefOwned {
-    let shape = SampleShape::scalar(Element::I16);
+    let shape = SampleShape::scalar(ww_tape::ElementDesc::of(Element::I16));
     TrackDefOwned {
         repeat: ww_tape::TrackRepeat::Stream,
-        kind: TrackKindOwned::Series(SeriesDefOwned {
-            sample: None,
-            shape,
+        kind: TrackKindOwned::Series(GridDefOwned {
+            channels: shrink_wrap::UNib32(shape.channels),
             period: Ratio64::new(1_000_000_000, 1).expect("positive"),
             scale: Magnitude::ONE,
             summaries: Some(SeriesSummarySpec {
@@ -292,7 +291,9 @@ fn slow(number: u32) -> TrackDefOwned {
                 clip: None,
             }),
             media: None,
+            axes: Vec::new(),
         }),
+        items: ww_tape::ItemsOwned::Numbers { element: shape.element, unit: None },
         ..common::track(number, 1, "temp", &format!("s{number}"), EventsDef::INSTANTS)
     }
 }
@@ -301,7 +302,7 @@ fn slow(number: u32) -> TrackDefOwned {
 fn fast(number: u32) -> TrackDefOwned {
     TrackDefOwned {
         kind: match slow(number).kind {
-            TrackKindOwned::Series(s) => TrackKindOwned::Series(SeriesDefOwned { period: Ratio64::new(500, 1).expect("positive"), ..s }),
+            TrackKindOwned::Series(s) => TrackKindOwned::Series(GridDefOwned { period: Ratio64::new(500, 1).expect("positive"), ..s }),
             k => k,
         },
         label: "adc".into(),
@@ -327,20 +328,20 @@ fn ten_thousand_slow_series_and_four_fast_ones_write_with_a_handful_of_files() {
     const FAST: u32 = 4;
     let root = tempfile::tempdir().expect("scratch");
     let mut o = RunOptions::deterministic();
-    o.cut.bytes = 4 << 20;
+    o.cut.bytes = exact_units::Bytes::new(4 << 20);
     let mut w = RunWriter::create(root.path(), &common::run_record(54), o).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let mut slow_handles = Vec::new();
     for n in 1..=SLOW {
         slow_handles.push(
-            w.add_series_track(&slow(n), Tick(0), Some(default_codec(Element::I16)), SeriesChain::Auto)
+            w.add_series_track(&slow(n), Tick(0), Some(default_codec(ww_tape::ElementDesc::of(Element::I16))), SeriesChain::Auto)
                 .expect("slow"),
         );
     }
     let mut fast_handles = Vec::new();
     for n in SLOW + 1..=SLOW + FAST {
         fast_handles.push(
-            w.add_series_track(&fast(n), Tick(0), Some(default_codec(Element::I16)), SeriesChain::Auto)
+            w.add_series_track(&fast(n), Tick(0), Some(default_codec(ww_tape::ElementDesc::of(Element::I16))), SeriesChain::Auto)
                 .expect("fast"),
         );
     }

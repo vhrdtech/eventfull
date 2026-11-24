@@ -32,7 +32,7 @@ fn source_def(owner: [u8; 32]) -> TrackDefOwned {
 /// The source's options: chunks of 16 items, pieces of 16 chunks.
 fn source_options() -> eventfull_store::RunOptions {
     let mut o = options(16, 0);
-    o.cut.chunks = 16;
+    o.cut.chunks = exact_units::Count::new(16);
     o
 }
 
@@ -74,7 +74,7 @@ fn read_whole(root: &Path, finish: bool) -> (RunId, RunId) {
 /// [read_whole] from the source `src` writes.
 fn read_from<R: common::Closes>(mut src: common::W<R>, root: &Path, finish: bool) -> (RunId, RunId) {
     let mut o = options(16, 0);
-    o.cut.chunks = 2;
+    o.cut.chunks = exact_units::Count::new(2);
     o.lineage = Some(LineageOptions {
         checkpoint_chunks: 1,
         checkpoint_interval: None,

@@ -37,6 +37,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** on ww_tape 0.8.0 and current wire_weaver, shrink_wrap, ww_base: track defs use `ItemsOwned`, `GridDef`, `TrackNum`.
+- **Breaking:** `default_codec` takes an `ElementDesc`; a series' element is its `ItemsOwned::Numbers` item.
 - `eventfull_benchmarks` and `eventfull_selfperf`'s tests count allocations with `vhrd_egui`'s `ve_alloc_count`; `stats_alloc` left the workspace.
 - Chain readers keep parsed chunks in a `ChunkCache` shared by a run's readers; a verify reads files again (TL-87).
 - **Breaking:** `SeriesLane` lists columns, points and ticks flat, named by ranges; texts live in `SeriesLane::texts` (TL-87).

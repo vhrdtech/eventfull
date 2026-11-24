@@ -192,7 +192,7 @@ impl JournalWriter {
     fn new(mut tape: TapeWriter<FileSink>, entries: u64) -> Result<Self, StoreError> {
         tape.set_producer(JOURNAL_PRODUCER);
         let clock = Clock::with_tick_resolution(
-            ClockKey(ww_tape::UNIX_CLOCK_KEY),
+            ClockKey(ww_tape::UNIX_CLOCK_KEY.get()),
             ClockOrigin::UnixEpoch,
             Rate::new(ww_tape::Magnitude::pow10(9)),
             "wall".to_owned(),
@@ -757,8 +757,8 @@ impl Store {
             let claim = self.inner.lock_index().claim_record(target.run);
             let state = match claim {
                 Claim::None => None,
-                Claim::Run(one) if one == id => Some(reader.target_state(TrackId(target.track), at)?),
-                Claim::Run(one) => Some(self.read_run(one)?.target_state(TrackId(target.track), at)?),
+                Claim::Run(one) if one == id => Some(reader.target_state(TrackId(target.track.get()), at)?),
+                Claim::Run(one) => Some(self.read_run(one)?.target_state(TrackId(target.track.get()), at)?),
                 Claim::Ambiguous { count, .. } => {
                     let why = crate::Refused::AmbiguousTarget { run: target.run, claimants: count };
                     return Err(StoreError::Refused(why));
@@ -1269,8 +1269,13 @@ pub(crate) fn write_entry(writer: &mut JournalWriter, wall: i64, lamport: u64, k
         .to_ww_bytes_owned()
         .map_err(StoreError::Encode)?;
     let mut buf = vec![0u8; item.len() + JOURNAL_BLOCK_OVERHEAD_BYTES];
-    let mut b = BlockWriter::new(&mut buf, BlockKind::Records, writer.tape.next_id(), &[JOURNAL_CLOCK])?;
-    b.push(JOURNAL_TRACK, ClockTime::new(JOURNAL_CLOCK, wall), &[&item]).map_err(push_error)?;
+    let mut b = BlockWriter::new(&mut buf, BlockKind::Records, writer.tape.next_id(), &[ww_tape::ClockNum::new(JOURNAL_CLOCK)])?;
+    b.push(
+        ww_tape::TrackNum::new(JOURNAL_TRACK),
+        ClockTime::new(ww_tape::ClockNum::new(JOURNAL_CLOCK), wall),
+        &[&item],
+    )
+    .map_err(push_error)?;
     let len = b.finish();
     writer
         .tape
@@ -1558,7 +1563,7 @@ impl Inner {
         for c in chains() {
             let d = c.described();
             for def in d.tracks.values() {
-                let clock = d.clocks.get(&def.clock.0).map(eventfull_time::Clock::key)?;
+                let clock = d.clocks.get(&def.clock.get()).map(eventfull_time::Clock::key)?;
                 for ch in c.chunks(crate::describe::track_def_id(def)) {
                     let (lo, hi) = (ch.first_tick, ch.latest_end.max(ch.last_tick.saturating_add(1)));
                     let h = hulls.entry(clock).or_insert((lo, hi));
@@ -1939,15 +1944,17 @@ mod tests {
         let clock = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(exact_units::Magnitude::pow10(9)), "host".into());
         writer.add_clock(&clock.expect("clock")).expect("clock added");
         let def = ww_tape::TrackDefOwned {
-            number: UNib32(1),
+            number: ww_tape::TrackNum::new(1),
             key: ww_tape::track_key(0xabc, &[ww_tape::Segment::Name("rx")]),
-            clock: UNib32(1),
+            clock: ww_tape::ClockNum::new(1),
             dimensions: vec![],
-            api: FullVersionOwned::new("poll-test".into(), VersionOwned::new(1, 0, 0)),
-            bundle: vec![],
-            path: vec![UNib32(1)],
-            keys: vec![],
-            item: None,
+            items: ww_tape::ItemsOwned::WireWeaver {
+                api: FullVersionOwned::new("poll-test".into(), VersionOwned::new(1, 0, 0)),
+                bundle: vec![],
+                path: vec![UNib32(1)],
+                keys: vec![],
+                item: None,
+            },
             label: "rx".into(),
             repeat: ww_tape::TrackRepeat::Stream,
             kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),

@@ -670,7 +670,7 @@ mod tests {
         assert_eq!(more.0.len(), 2);
         assert_eq!(Stamp::of(&dir).expect("stamp"), more, "unchanged files, one stamp");
         // a lock file sorts after its piece: it neither changes the stamp nor hides the piece's growth
-        let lock = ww_tape_fs::lock_name(&dir.events().join("00000001.wwt"));
+        let lock = crate::layout::lock_name(&dir.events().join("00000001.wwt"));
         std::fs::write(&lock, b"").expect("a writer's lock file");
         assert_eq!(Stamp::of(&dir).expect("stamp"), more, "a lock file is no piece");
         std::fs::write(dir.events().join("00000001.wwt"), b"a").expect("grown");

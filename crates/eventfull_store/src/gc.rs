@@ -516,7 +516,7 @@ impl Inner {
             if let Some(session) = session.filter(|s| *s != self.session) {
                 std::fs::remove_file(&path).map_err(io("removing a merged journal", &path))?;
                 // the lock file a session that stopped without closing left beside its journal; no writer holds it
-                let lock = ww_tape_fs::lock_name(&path);
+                let lock = crate::layout::lock_name(&path);
                 match std::fs::remove_file(&lock) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io("removing a merged journal's lock", &lock)(e)),
                     _ => {}

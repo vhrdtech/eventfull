@@ -377,7 +377,10 @@ fn open_relations<'b>(chunk: &ww_tape::Chunk<'b>, intact: bool) -> Vec<(u16, Res
     let relations = || chunk.columns().filter(|c| c.kind == ww_tape::ColumnKind::Relation);
     // a param past the 16 relations a track holds has no bit: the check refuses its column
     let present = relations().fold(0u16, |m, c| m | 1u16.checked_shl(u32::from(c.param)).unwrap_or(0));
-    let held = StoredRelations { stored: present, monotone: 0 };
+    let held = StoredRelations {
+        stored: ww_tape::RelationSet::from_bits(present),
+        monotone: ww_tape::RelationSet::from_bits(0),
+    };
     relations()
         .map(|c| {
             let opened = if intact {
@@ -721,7 +724,7 @@ fn decode_into(
                 continue;
             }
             let (payload, payload_suspect) = run.as_mut().map_or((&[][..], true), |r| r.get(j));
-            out.push(j, (first_item + j as u64, start, item_end, flag), times_suspect || payload_suspect, payload);
+            out.push(j, (first_item.get() + j as u64, start, item_end, flag), times_suspect || payload_suspect, payload);
         }
         i = end;
     }
@@ -757,15 +760,17 @@ mod tests {
             aliases: Vec::new(),
         };
         let def = TrackDefOwned {
-            number: UNib32(1),
+            number: ww_tape::TrackNum::new(1),
             key: ww_tape::track_key(0xabc, &[ww_tape::Segment::Name("rx")]),
-            clock: UNib32(1),
+            clock: ww_tape::ClockNum::new(1),
             dimensions: vec![],
-            api: FullVersionOwned::new("test_api".into(), VersionOwned::new(1, 0, 0)),
-            bundle: vec![],
-            path: vec![UNib32(1)],
-            keys: vec![],
-            item: None,
+            items: ww_tape::ItemsOwned::WireWeaver {
+                api: FullVersionOwned::new("test_api".into(), VersionOwned::new(1, 0, 0)),
+                bundle: vec![],
+                path: vec![UNib32(1)],
+                keys: vec![],
+                item: None,
+            },
             label: "rx".into(),
             repeat: ww_tape::TrackRepeat::Stream,
             kind: TrackKindOwned::Events(EventsDef { ends: Ends::Spans, flags: true }),

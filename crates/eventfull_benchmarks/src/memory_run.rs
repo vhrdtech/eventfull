@@ -20,7 +20,7 @@ use eventfull_view::series::SeriesTrack;
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
 use ww_tape::summary::{SeriesStats, SeriesSummarySpec};
-use ww_tape::{DimensionOwned, Element, SampleShape, SeriesDefOwned, TrackDefOwned, TrackKindOwned};
+use ww_tape::{DimensionOwned, Element, ElementDesc, GridDefOwned, TrackDefOwned, TrackKindOwned};
 use ww_version::{FullVersionOwned, VersionOwned};
 
 const MS: i64 = 1_000_000;
@@ -70,15 +70,17 @@ impl Rng {
 
 fn track(number: u32, label: &str, kind: TrackKindOwned) -> TrackDefOwned {
     TrackDefOwned {
-        number: UNib32(number),
+        number: ww_tape::TrackNum::new(number),
         key: ww_tape::track_key(0xbe9c, &[ww_tape::Segment::Name(label)]),
-        clock: UNib32(1),
+        clock: ww_tape::ClockNum::new(1),
         dimensions: vec![DimensionOwned { name: "bench".into(), value: label.into() }],
-        api: FullVersionOwned::new("eventfull_benchmarks".into(), VersionOwned::new(1, 0, 0)),
-        bundle: vec![],
-        path: vec![UNib32(number)],
-        keys: vec![],
-        item: None,
+        items: ww_tape::ItemsOwned::WireWeaver {
+            api: FullVersionOwned::new("eventfull_benchmarks".into(), VersionOwned::new(1, 0, 0)),
+            bundle: vec![],
+            path: vec![UNib32(number)],
+            keys: vec![],
+            item: None,
+        },
         label: label.into(),
         repeat: ww_tape::TrackRepeat::Stream,
         kind,
@@ -89,15 +91,22 @@ fn track(number: u32, label: &str, kind: TrackKindOwned) -> TrackDefOwned {
 
 /// A series as the recorder's: `channels` of `element` on a 1 ms grid, summaries from 64 samples a node.
 fn series(number: u32, label: &str, channels: u32, element: Element, scale: Magnitude) -> TrackDefOwned {
-    let kind = TrackKindOwned::Series(SeriesDefOwned {
-        sample: None,
-        shape: SampleShape::new(element, channels),
+    let kind = TrackKindOwned::Series(GridDefOwned {
+        channels: shrink_wrap::UNib32(channels),
         period: Ratio64::new(1_000_000, 1).expect("positive"),
         scale,
-        summaries: Some(SeriesSummarySpec { base_shift: 6, stats: SeriesStats::all(element), clip: None }),
+        summaries: Some(SeriesSummarySpec {
+            base_shift: 6,
+            stats: SeriesStats::all(ElementDesc::of(element)),
+            clip: None,
+        }),
         media: None,
+        axes: Vec::new(),
     });
-    track(number, label, kind)
+    TrackDefOwned {
+        items: ww_tape::ItemsOwned::Numbers { element: ElementDesc::of(element), unit: None },
+        ..track(number, label, kind)
+    }
 }
 
 /// The recording's writer, its tracks' handles and the time it is at.

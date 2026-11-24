@@ -27,7 +27,10 @@ fn decoded() -> TrackDefOwned {
     let mut def = common::track(3, 2, "link.rx.frames", "a", EventsDef { ends: eventfull_core::Ends::Spans, flags: true });
     def.relations.push(RelationDefOwned {
         name: "source".into(),
-        target: Some(RelationTarget { run: [0; 16], track: track_def_id(&rx("a")).0 }),
+        target: Some(RelationTarget {
+            run: [0; 16],
+            track: ww_tape::TrackId::new(track_def_id(&rx("a")).0),
+        }),
         values: RelationValues::None,
         monotone: false,
         index: RelationIndex::None,
@@ -172,9 +175,9 @@ fn a_closed_run_shows_its_series_in_chains_of_their_own() {
     let mut w = begin(&store, 1, &[rx("a")]);
     w.chain = eventfull_store::SeriesChain::Own;
     let v = crate::series::voltage();
-    w.add_series_track(&v, Tick(0), eventfull_store::default_codec(ww_tape::Element::I32))
+    w.add_series_track(&v, Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(ww_tape::Element::I32)))
         .expect("series");
-    w.push_samples(v.number.0, &crate::series::wave_i32(100, 1)).expect("samples");
+    w.push_samples(v.number.get(), &crate::series::wave_i32(100, 1)).expect("samples");
     let id = w.id();
     w.close(CloseAs::Closed).expect("close");
     store.set_current(id).expect("current");

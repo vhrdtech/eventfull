@@ -85,15 +85,17 @@ impl Live {
             )
             .expect("clock added");
         let def = TrackDefOwned {
-            number: UNib32(1),
+            number: ww_tape::TrackNum::new(1),
             key: ww_tape::track_key(0xa5c, &[ww_tape::Segment::Name("rx")]),
-            clock: UNib32(1),
+            clock: ww_tape::ClockNum::new(1),
             dimensions: vec![DimensionOwned { name: "input".into(), value: "1".into() }],
-            api: FullVersionOwned::new("async-test".into(), VersionOwned::new(1, 0, 0)),
-            bundle: vec![],
-            path: vec![UNib32(1)],
-            keys: vec![],
-            item: None,
+            items: ww_tape::ItemsOwned::WireWeaver {
+                api: FullVersionOwned::new("async-test".into(), VersionOwned::new(1, 0, 0)),
+                bundle: vec![],
+                path: vec![UNib32(1)],
+                keys: vec![],
+                item: None,
+            },
             label: "rx".into(),
             repeat: ww_tape::TrackRepeat::Stream,
             kind: TrackKindOwned::Events(EventsDef::INSTANTS),

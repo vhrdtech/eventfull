@@ -761,7 +761,7 @@ fn a_block_over_lost_ordinals_counts_the_items_held() {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = RunOptions::deterministic();
     o.chunk_items = 200;
-    o.cut.chunks = 2;
+    o.cut.chunks = exact_units::Count::new(2);
     let mut w = common::W::create(root.path(), &common::run_record(9), o).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     w.add_events_track(&def()).expect("track");
@@ -935,13 +935,14 @@ fn exact_ordinals(items: &Items, range: TickSpan) -> core::ops::Range<u64> {
     from as u64..to.max(from) as u64
 }
 
-/// TL-80: entries of a track whose definition has no flags give flags 0, known without a read: ww_tape_example's
+/// TL-80: entries of a track whose definition has no flags give flags 0, known without a read: example_drive's
 /// `can0`, written by ww_tape without an item tree.
 #[test]
 fn entries_of_a_track_without_flags_have_them_known() {
-    let recording = ww_tape_example::Drive::scaled(10).expect("a scaled drive").record().expect("recorded");
+    let recording = example_drive::Drive::scaled(10).expect("a scaled drive").record().expect("recorded");
+    let recording_can0 = recording.numbers.can0;
     let r = eventfull_store::ChainReader::from_bytes(recording.pieces, eventfull_store::ReadMode::Prefix).expect("open");
-    let def = r.described().tracks.get(&ww_tape_example::CAN0).expect("can0");
+    let def = r.described().tracks.get(&recording_can0.get()).expect("can0");
     assert!(
         matches!(&def.kind, ww_tape::TrackKindOwned::Events(e) if !e.flags),
         "can0 has no flags: {:?}",

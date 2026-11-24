@@ -2,18 +2,26 @@
 
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{ChainReader, ReadMode};
-use ww_tape_example::rf::{IQ, RF_CLOCK, Rf};
+use example_capture::rf::Rf;
 
 #[test]
 fn a_lone_tape_reads_by_its_index() {
     let rf = Rf::scaled(1000).expect("a scaled capture");
-    let captured = rf.record().expect("recorded");
+    let captured = example_rf::record(&rf).expect("recorded");
     let r = ChainReader::from_bytes(vec![captured.bytes.clone()], ReadMode::Prefix).expect("open");
     assert_eq!(r.pieces().len(), 1, "the tape is one piece");
     assert!(r.damage().is_empty(), "no damage: {:?}", r.damage());
     let d = r.described();
-    assert!(d.clocks.contains_key(&RF_CLOCK), "the capture's clock is defined");
-    let id = d.tracks.get(&IQ).map(track_def_id).expect("the track iq is defined");
+    assert!(
+        d.clocks.values().find(|c| c.key().0 == example_capture::rf::clock().key.get()).is_some(),
+        "the capture's clock is defined"
+    );
+    let id = d
+        .tracks
+        .values()
+        .find(|t| t.key == example_capture::rf::iq_key())
+        .map(track_def_id)
+        .expect("the track iq is defined");
     assert_eq!(r.chunks(id).len() as u64, captured.chunks, "every chunk is found by the index");
 
     let salvaged = ChainReader::from_bytes(vec![captured.bytes], ReadMode::Salvage).expect("open");

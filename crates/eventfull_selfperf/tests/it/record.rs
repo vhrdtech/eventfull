@@ -112,7 +112,7 @@ impl Read {
         timeline
             .stretches()
             .iter()
-            .map(|s| (s.grid.grid_tick + ms(s.first_item - s.grid.grid_index), s.end_item - s.first_item))
+            .map(|s| (s.grid.grid_tick + ms(s.first_item.get() - s.grid.grid_index), s.end_item.get() - s.first_item.get()))
             .collect()
     }
 
@@ -289,15 +289,17 @@ fn it_joins_a_run_with_tracks_of_its_own() {
 fn own_track(number: u32, clock: u32) -> ww_tape::TrackDefOwned {
     use shrink_wrap::prelude::UNib32;
     ww_tape::TrackDefOwned {
-        number: UNib32(number),
+        number: ww_tape::TrackNum::new(number),
         key: ww_tape::track_key(0xabc, &[ww_tape::Segment::Name("app")]),
-        clock: UNib32(clock),
+        clock: ww_tape::ClockNum::new(clock),
         dimensions: vec![],
-        api: FullVersionOwned::new("app".into(), VersionOwned::new(1, 0, 0)),
-        bundle: vec![],
-        path: vec![UNib32(number)],
-        keys: vec![],
-        item: None,
+        items: ww_tape::ItemsOwned::WireWeaver {
+            api: FullVersionOwned::new("app".into(), VersionOwned::new(1, 0, 0)),
+            bundle: vec![],
+            path: vec![UNib32(number)],
+            keys: vec![],
+            item: None,
+        },
         label: "app".into(),
         repeat: ww_tape::TrackRepeat::Stream,
         kind: ww_tape::TrackKindOwned::Events(eventfull_core::EventsDef::INSTANTS),

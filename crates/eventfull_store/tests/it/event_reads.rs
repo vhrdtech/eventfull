@@ -645,7 +645,7 @@ fn a_state_tracks_reads_keep_its_suspect_items() {
     };
     let (e, _) = puts
         .iter()
-        .find(|(_, s)| s.slot == ww_tape::Slot::State { track: 2 } && s.ticks == 30)
+        .find(|(_, s)| s.slot == ww_tape::Slot::State { track: ww_tape::TrackNum::new(2) } && s.ticks == 30)
         .expect("the newer state's entry");
     bytes[(start + e.offset + u64::from(e.len) / 2) as usize] ^= 0x10;
     let r = ChainReader::from_bytes(vec![bytes], ReadMode::Prefix).expect("open");
@@ -661,7 +661,7 @@ fn reads_of_a_series_track_are_refused() {
     let mut w = common::start(root.path(), 1, RunOptions::deterministic());
     w.chain = eventfull_store::SeriesChain::Shared;
     let def = crate::series::voltage();
-    w.add_series_track(&def, Tick(0), eventfull_store::default_codec(ww_tape::Element::I32))
+    w.add_series_track(&def, Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(ww_tape::Element::I32)))
         .expect("track");
     w.push_samples(10, &[1i32, 2, 3]).expect("samples");
     let done = w.close(CloseAs::Closed).expect("close");

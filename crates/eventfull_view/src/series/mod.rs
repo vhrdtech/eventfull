@@ -165,15 +165,15 @@ impl SeriesTrack {
     /// [Self::open], the range following new samples by `rule`.
     pub fn open_with<P: PieceSources>(chain: &ChainReader<P>, track: TrackId, rule: RangeRule) -> Result<Self, SeriesLaneError> {
         let def = chain.described().track_by_id(track).ok_or(SeriesLaneError::NotSeries)?;
-        let TrackKindOwned::Series(s) = &def.kind else {
+        let (TrackKindOwned::Series(s), ww_tape::ItemsOwned::Numbers { element, .. }) = (&def.kind, &def.items) else {
             return Err(SeriesLaneError::NotSeries);
         };
-        let element = s.shape.element;
+        let element = element.element().ok_or(SeriesLaneError::NotSeries)?;
         if element == Element::Bool {
             return Err(SeriesLaneError::Element(element));
         }
         let parts = parts_of(element);
-        let channels = usize::try_from(s.shape.channels.0)
+        let channels = usize::try_from(s.channels.0)
             .ok()
             .and_then(|c| c.checked_mul(parts))
             .ok_or(SeriesLaneError::Element(element))?;
@@ -183,13 +183,13 @@ impl SeriesTrack {
         let mut extents = Extents::default();
         for st in timeline.stretches() {
             let (lo, hi) = match levels.len().checked_sub(1) {
-                Some(top) => stretch_extent(chain, (track, element), st, st.first_item..st.end_item, (&levels, top))?,
+                Some(top) => stretch_extent(chain, (track, element), st, st.first_item.get()..st.end_item.get(), (&levels, top))?,
                 None => element_extent(element, st.grid.scale.to_f64()),
             };
             extents.add(st.grid.scale, lo, hi);
         }
         let axes = [extents.axis(ValueScale::Linear), extents.axis(ValueScale::Log)];
-        let seen = timeline.stretches().last().map_or(0, |s| s.end_item);
+        let seen = timeline.stretches().last().map_or(0, |s| s.end_item.get());
         Ok(Self {
             track,
             timeline,
@@ -269,8 +269,8 @@ impl SeriesTrack {
     /// The tick of sample `i`, from the stretch holding it; None for a sample no stretch holds or past i64.
     pub fn tick_of(&self, i: u64) -> Option<i64> {
         let ss = self.timeline.stretches();
-        let s = ss.get(ss.partition_point(|s| s.end_item <= i))?;
-        (s.first_item <= i).then(|| read::tick(s, self.timeline.period(), i)).flatten()
+        let s = ss.get(ss.partition_point(|s| s.end_item.get() <= i))?;
+        (s.first_item.get() <= i).then(|| read::tick(s, self.timeline.period(), i)).flatten()
     }
 
     /// Where in [Self::levels] the highest summary level is whose nodes hold at most `samples` samples.
@@ -298,7 +298,7 @@ fn stretch_extent<P: PieceSources>(
         track,
         (levels, top),
         part,
-        &(s.first_item..s.end_item),
+        &(s.first_item.get()..s.end_item.get()),
         (&mut pieces, &mut SummaryRead::default()),
     )?;
     pieces.sort();
@@ -917,7 +917,7 @@ fn widenings(
     let stretches = track.timeline.stretches();
     let period = track.timeline.period();
     for w in track.widened.iter().filter(|w| w.to.scale() == scale) {
-        let Some(s) = stretches.iter().find(|s| (s.first_item..s.end_item).contains(&w.index)) else {
+        let Some(s) = stretches.iter().find(|s| (s.first_item.get()..s.end_item.get()).contains(&w.index)) else {
             continue;
         };
         let Some(a) = read::tick(s, period, w.index).map(along) else {
@@ -1152,7 +1152,7 @@ fn fold_stretch<P: PieceSources>(
     let mut grid = read::Grid { width };
     let along = |i: u64| at(i).map(|(a, _)| a);
     let whole = grid.whole(range);
-    let range = whole.start..whole.end.min(s.end_item);
+    let range = whole.start..whole.end.min(s.end_item.get());
     let Scratch { pieces, chans, block, raw, columns: column_read, summary, .. } = scratch;
     pieces.reset(track.parts);
     let mut answered = Answered::Samples;
@@ -1163,7 +1163,7 @@ fn fold_stretch<P: PieceSources>(
             let r = reads.clip(range, most, at);
             // as many columns as make the store's width this one: its samples per column from [width, 2 width)
             let columns = usize::try_from((r.end - r.start) / width).unwrap_or(usize::MAX).max(1);
-            let stretch = s.first_item..s.end_item;
+            let stretch = s.first_item.get()..s.end_item.get();
             let n = if let Some((n, width, a)) =
                 read::column_pieces(chain, track.track, &track.levels, (r.clone(), columns), &stretch, (pieces, (column_read, summary)))?
             {
@@ -1231,7 +1231,7 @@ fn rescales(
         if a.grid.scale == b.grid.scale {
             continue;
         }
-        let Some(at) = read::tick(a, period, a.first_item).map(along) else {
+        let Some(at) = read::tick(a, period, a.first_item.get()).map(along) else {
             continue;
         };
         if at > len_px {
@@ -1257,7 +1257,7 @@ fn cuts(out: &mut Vec<Cut>, timeline: &SeriesTimeline, (along, len_px): (&dyn Fn
         if !timeline.gap_before(k) {
             continue;
         }
-        let (Some(t0), Some(t1)) = (read::tick(b, period, read::last(b)), read::tick(a, period, a.first_item)) else {
+        let (Some(t0), Some(t1)) = (read::tick(b, period, read::last(b)), read::tick(a, period, a.first_item.get())) else {
             continue;
         };
         let (along0, along1) = (along(t0), along(t1));

@@ -9,7 +9,8 @@
 use std::any::Any;
 
 use ww_tape::chunk::{ColumnKind, ColumnSpec};
-use ww_tape::{BlockKind, ChunkHead, Codec, Element, EndMode, Sample, SampleShape, SeriesGrid};
+use ww_tape::samples::Scalar as SampleScalar;
+use ww_tape::{BlockKind, ChunkHead, Codec, ElementDesc, EndMode, Sample, SampleShape, SeriesGrid};
 use ww_tape_summary::{BuildError, Scalar, SeriesStart, SeriesSummaries, SeriesSummarySpec};
 
 use crate::sink::Out;
@@ -190,9 +191,9 @@ impl<T: Sample + Send + 'static> AnyOpen for SeriesOpen<T> {
         self.column.truncate(len);
         let head = ChunkHead {
             kind: BlockKind::Series,
-            track_id: at.track_id,
-            track_number: at.track_number,
-            first_item: at.first_item,
+            track_id: ww_tape::TrackId::new(at.track_id),
+            track_number: ww_tape::TrackNum::new(at.track_number),
+            first_item: ww_tape::ItemNum::new(at.first_item),
             count,
             first_tick: at.first_tick,
             last_tick: at.last_tick,
@@ -200,6 +201,7 @@ impl<T: Sample + Send + 'static> AnyOpen for SeriesOpen<T> {
             time_mode: 0,
             end_mode: EndMode::Absent,
             grid: Some(at.grid),
+            tile: ww_tape::TileCoords::NONE,
         };
         let spec = ColumnSpec { kind: ColumnKind::Samples, codec: at.codec, param: 0, len };
         Ok(EncodedChunk { head, spec })
@@ -295,17 +297,27 @@ pub(crate) fn series_buf(shape: SampleShape, spec: Option<SeriesSummarySpec>) ->
         ))
     }
     match shape.element.scalar() {
-        Element::I8 => of::<i8>(shape, spec, summaries_of::<i8>),
-        Element::I16 => of::<i16>(shape, spec, summaries_of::<i16>),
-        Element::I32 => of::<i32>(shape, spec, summaries_of::<i32>),
-        Element::I64 => of::<i64>(shape, spec, summaries_of::<i64>),
-        Element::U8 => of::<u8>(shape, spec, summaries_of::<u8>),
-        Element::U16 => of::<u16>(shape, spec, summaries_of::<u16>),
-        Element::U32 => of::<u32>(shape, spec, summaries_of::<u32>),
-        Element::U64 => of::<u64>(shape, spec, summaries_of::<u64>),
-        Element::F32 => of::<f32>(shape, spec, summaries_of::<f32>),
-        Element::F64 => of::<f64>(shape, spec, summaries_of::<f64>),
-        Element::Bool => of::<bool>(shape, spec, no_summaries::<bool>),
+        SampleScalar::I8 => of::<i8>(shape, spec, summaries_of::<i8>),
+        SampleScalar::I16 => of::<i16>(shape, spec, summaries_of::<i16>),
+        SampleScalar::I32 => of::<i32>(shape, spec, summaries_of::<i32>),
+        SampleScalar::I64 => of::<i64>(shape, spec, summaries_of::<i64>),
+        SampleScalar::U8 => of::<u8>(shape, spec, summaries_of::<u8>),
+        SampleScalar::U16 => of::<u16>(shape, spec, summaries_of::<u16>),
+        SampleScalar::U32 => of::<u32>(shape, spec, summaries_of::<u32>),
+        SampleScalar::U64 => of::<u64>(shape, spec, summaries_of::<u64>),
+        SampleScalar::F32 => of::<f32>(shape, spec, summaries_of::<f32>),
+        SampleScalar::F64 => of::<f64>(shape, spec, summaries_of::<f64>),
+        SampleScalar::Bool => of::<bool>(shape, spec, no_summaries::<bool>),
+    }
+}
+
+/// The shape of series track `def`'s samples: its items' element by its definition's channels; None for an events
+/// track or items that are no numbers.
+pub(crate) fn series_shape(def: &ww_tape::TrackDefOwned) -> Option<SampleShape> {
+    match (&def.items, &def.kind) {
+        (ww_tape::ItemsOwned::Numbers { element, .. }, ww_tape::TrackKindOwned::Series(s)) => {
+            Some(SampleShape::new(*element, s.channels.0))
+        }
         _ => None,
     }
 }
@@ -314,9 +326,9 @@ pub(crate) fn series_buf(shape: SampleShape, spec: Option<SeriesSummarySpec>) ->
 /// floats, plain bits for `Bool`.
 ///
 /// A series with a chain of its own stores its samples raw by default ([crate::RunWriter::add_series_track]).
-pub fn default_codec(element: Element) -> Codec {
+pub fn default_codec(element: ElementDesc) -> Codec {
     let scalar = element.scalar();
-    if scalar == Element::Bool {
+    if scalar == SampleScalar::Bool {
         Codec::RAW
     } else if scalar.is_float() {
         Codec::ALP
@@ -327,6 +339,8 @@ pub fn default_codec(element: Element) -> Codec {
 
 #[cfg(test)]
 mod tests {
+    use ww_tape::Element;
+
     use super::*;
 
     /// Every sample codec ww_tape has: a caller may name any of them.
@@ -390,7 +404,7 @@ mod tests {
                 }
             };
             for codec in CODECS {
-                let s = |e| SampleShape::scalar(e);
+                let s = |e| SampleShape::scalar(ElementDesc::of(e));
                 check("i8", both(s(Element::I8), codec, &values(frames, |v| v as i8)), codec);
                 check("i16", both(s(Element::I16), codec, &values(frames, |v| v as i16)), codec);
                 check("i32", both(s(Element::I32), codec, &values(frames, |v| v as i32)), codec);
@@ -401,7 +415,7 @@ mod tests {
                 check("f32", both(s(Element::F32), codec, &values(frames, |v| v as f32 * 0.25)), codec);
                 check("f64", both(s(Element::F64), codec, &values(frames, |v| v as f64 * 0.1)), codec);
                 check("bool", both(s(Element::Bool), codec, &values(frames, |v| v % 3 == 0)), codec);
-                let iq = SampleShape::new(Element::ComplexI16, 3);
+                let iq = SampleShape::new(ElementDesc::of(Element::ComplexI16), 3);
                 check("complex i16 x3", both(iq, codec, &values(frames * 6, |v| v as i16)), codec);
             }
         }

@@ -161,7 +161,11 @@ impl RunOptions {
             nonce: 0,
             sync: SyncPolicy::default(),
             index: IndexPolicy::default(),
-            cut: CutPolicy { bytes: PIECE_BYTES_DEFAULT, chunks: 0, interval: None },
+            cut: CutPolicy {
+                bytes: exact_units::Bytes::new(PIECE_BYTES_DEFAULT),
+                chunks: exact_units::Count::new(0),
+                interval: None,
+            },
             chunk_items: CHUNK_ITEMS_MAX,
             chunk_bytes: CHUNK_BYTES_DEFAULT,
             window: REORDER_WINDOW_DEFAULT,
@@ -772,8 +776,8 @@ impl Shared {
     pub fn check_track(&self, def: &TrackDefOwned) -> Result<u64, StoreError> {
         let id = crate::describe::track_def_id(def).0;
         let core = self.core();
-        if core.ids.contains(&id) || [LIVE_LOG_TRACK, LINEAGE_TRACK, crate::facts::FACT_TRACK].contains(&def.number.0) {
-            return Err(StoreError::Refused(Refused::TrackNumberTaken { number: def.number.0 }));
+        if core.ids.contains(&id) || [LIVE_LOG_TRACK, LINEAGE_TRACK, crate::facts::FACT_TRACK].contains(&def.number.get()) {
+            return Err(StoreError::Refused(Refused::TrackNumberTaken { number: def.number.get() }));
         }
         core.describe.check_track(def)?;
         Ok(id)
@@ -783,10 +787,10 @@ impl Shared {
     /// it is refused. Under the shared lock `core`, so the caller writes its first records in the same step.
     pub fn add_track(&self, core: &mut Core, def: &TrackDefOwned, scope: Scope, note: Option<StoreNote>) -> Result<u64, StoreError> {
         let id = crate::describe::track_def_id(def).0;
-        let reserved =
-            [LIVE_LOG_TRACK, crate::facts::FACT_TRACK].contains(&def.number.0) || (def.number.0 == LINEAGE_TRACK && !core.adding_lineage);
+        let reserved = [LIVE_LOG_TRACK, crate::facts::FACT_TRACK].contains(&def.number.get())
+            || (def.number.get() == LINEAGE_TRACK && !core.adding_lineage);
         if core.ids.contains(&id) || reserved {
-            return Err(StoreError::Refused(Refused::TrackNumberTaken { number: def.number.0 }));
+            return Err(StoreError::Refused(Refused::TrackNumberTaken { number: def.number.get() }));
         }
         // values stored or for an index only both name items of the target by ordinal; a relation without values
         // (a context) names no item
@@ -797,10 +801,14 @@ impl Shared {
             .filter_map(|r| r.target.as_ref().map(|t| t.run))
             .collect();
         if let Some((run, track)) = crate::input::past_stable_into(&core.inputs, &targets) {
-            return Err(StoreError::Refused(Refused::Input(InputRefused::PastStable { run, track, number: def.number.0 })));
+            return Err(StoreError::Refused(Refused::Input(InputRefused::PastStable {
+                run,
+                track,
+                number: def.number.get(),
+            })));
         }
         core.describe.add_track(def, scope, note)?;
-        core.targets.extend(targets.into_iter().map(|t| (def.number.0, t)));
+        core.targets.extend(targets.into_iter().map(|t| (def.number.get(), t)));
         core.ids.insert(id);
         self.describe_len.store(core.describe.len(), Ordering::Release);
         Ok(id)
@@ -1081,7 +1089,7 @@ impl RunWriter {
         options.index = IndexPolicy::NONE;
         let id = run_id_of(run, options.nonce, None)?;
         let describe = DescribeState::new(run, id, options.embed_bundles.then_some(options.bundles.as_slice()), None)?;
-        let tapes = ww_tape::sink::MemTapes::new();
+        let tapes = ww_tape::sink::MemPieces::new();
         let live = LiveRun::new(id, VerdictTable::new());
         let ring = (tapes.clone(), bound, Arc::clone(&live));
         let chain = Chain::create_in_memory(ring, (Scope::Events, &run.producer.id), id, EVENTS_CHAIN, &options)?;
@@ -1196,12 +1204,7 @@ impl RunWriter {
     /// joining a run it did not start numbers its tracks from here; none past the store's own numbers.
     pub fn next_track_number(&self) -> Result<u32, StoreError> {
         let core = self.shared.core();
-        let highest = core
-            .describe
-            .track_numbers()
-            .filter(|n| *n < LINEAGE_TRACK)
-            .max()
-            .unwrap_or(ww_tape::DESCRIBE_TRACK);
+        let highest = core.describe.track_numbers().filter(|n| *n < LINEAGE_TRACK).max().unwrap_or(0);
         highest.checked_add(1).filter(|n| *n < LINEAGE_TRACK).ok_or(StoreError::Refused(Refused::TooMany))
     }
 
@@ -1386,15 +1389,17 @@ mod tests {
 
     fn track() -> TrackDefOwned {
         TrackDefOwned {
-            number: UNib32(1),
+            number: ww_tape::TrackNum::new(1),
             key: ww_tape::track_key(0xabc, &[ww_tape::Segment::Name("rx")]),
-            clock: UNib32(1),
+            clock: ww_tape::ClockNum::new(1),
             dimensions: vec![DimensionOwned { name: "input".into(), value: "a".into() }],
-            api: FullVersionOwned::new("test_api".into(), VersionOwned::new(1, 0, 0)),
-            bundle: vec![],
-            path: vec![UNib32(1)],
-            keys: vec![],
-            item: None,
+            items: ww_tape::ItemsOwned::WireWeaver {
+                api: FullVersionOwned::new("test_api".into(), VersionOwned::new(1, 0, 0)),
+                bundle: vec![],
+                path: vec![UNib32(1)],
+                keys: vec![],
+                item: None,
+            },
             label: "rx".into(),
             repeat: ww_tape::TrackRepeat::Stream,
             kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),

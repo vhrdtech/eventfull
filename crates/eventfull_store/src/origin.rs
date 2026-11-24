@@ -72,15 +72,11 @@ pub(crate) fn origin_defs(def: &TrackDefOwned, number: u32) -> OriginDefs {
         dimensions.sort_by(|a, b| a.name.cmp(&b.name));
         let krate = eventfull_core::crate_version().make_owned();
         TrackDefOwned {
-            number: UNib32(number),
+            number: ww_tape::TrackNum::new(number),
             key: def.key,
             clock: def.clock,
             dimensions,
-            api: krate.clone(),
-            bundle: eventfull_core::API_HASH.to_vec(),
-            path: Vec::new(),
-            keys: Vec::new(),
-            item: Some(TypeRefOwned {
+            items: ww_tape::ItemsOwned::ShrinkWrap(TypeRefOwned {
                 bundle: eventfull_core::API_HASH.to_vec(),
                 krate,
                 path: ORIGIN_PATH.to_owned(),

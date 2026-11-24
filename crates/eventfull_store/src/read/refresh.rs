@@ -140,11 +140,11 @@ impl<P: PieceSources> ChainReader<P> {
         };
         let chunks = &mut added.chunks;
         super::index_piece(&*src, at.source, info, found, into, |e| {
-            chunks.entry(e.track_id).or_default().push(chunk_ref(i, info.start, e));
+            chunks.entry(e.track_id.get()).or_default().push(chunk_ref(i, info.start, e));
         })?;
         self.definitions.clone_from(&found.definitions);
         for e in found.entries.iter().filter(|e| e.kind == BlockKind::Summary) {
-            added.summaries.entry((e.track_id, e.level)).or_default().push(chunk_ref(i, info.start, e));
+            added.summaries.entry((e.track_id.get(), e.level)).or_default().push(chunk_ref(i, info.start, e));
         }
         Ok(())
     }
@@ -380,14 +380,14 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                     BlockKind::Events | BlockKind::Series => {
                         if let Some(e) = IndexEntry::of_block(piece_offset, &block) {
                             if e.kind == BlockKind::Events {
-                                self.log.chunk(e.track_number, e.first_item, e.count);
+                                self.log.chunk(e.number, e.first_item.get(), e.count);
                             }
-                            added.chunks.entry(e.track_id).or_default().push(chunk_ref(w.pos, start, &e));
+                            added.chunks.entry(e.track_id.get()).or_default().push(chunk_ref(w.pos, start, &e));
                         }
                     }
                     BlockKind::Summary => {
                         if let Some(e) = IndexEntry::of_block(piece_offset, &block) {
-                            added.summaries.entry((e.track_id, e.level)).or_default().push(chunk_ref(w.pos, start, &e));
+                            added.summaries.entry((e.track_id.get(), e.level)).or_default().push(chunk_ref(w.pos, start, &e));
                         }
                     }
                     _ => {}
@@ -834,11 +834,12 @@ impl<P: PieceSources + Clone> ChainReader<P> {
 /// `timeline` without its samples before `from`: the stretches past it pushed again, the first one cut at `from`.
 fn timeline_from(timeline: &ww_tape::SeriesTimeline, from: u64) -> ww_tape::SeriesTimeline {
     let mut out = ww_tape::SeriesTimeline::new(timeline.period());
-    for s in timeline.stretches().iter().filter(|s| s.end_item > from) {
-        let mut at = s.first_item.max(from);
-        while at < s.end_item {
-            let count = u32::try_from(s.end_item - at).unwrap_or(u32::MAX);
-            out.push(at, count, s.grid).expect("a stretch of a timeline is pushed again as it was taken");
+    for s in timeline.stretches().iter().filter(|s| s.end_item.get() > from) {
+        let mut at = s.first_item.get().max(from);
+        while at < s.end_item.get() {
+            let count = u32::try_from(s.end_item.get() - at).unwrap_or(u32::MAX);
+            out.push(ww_tape::ItemNum::new(at), count, s.grid)
+                .expect("a stretch of a timeline is pushed again as it was taken");
             at += u64::from(count);
         }
     }
@@ -853,7 +854,7 @@ mod tests {
     use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
     use exact_units::Magnitude;
     use shrink_wrap::prelude::UNib32;
-    use ww_tape::sink::{MemError, MemTape};
+    use ww_tape::sink::{MemError, MemPiece};
     use ww_tape::{SyncPolicy, TrackDefOwned};
     use ww_version::{FullVersionOwned, VersionOwned};
 
@@ -862,7 +863,7 @@ mod tests {
 
     /// A piece in memory whose read number `fail_at` fails, counting reads in `reads`.
     struct FailingTape {
-        tape: Arc<MemTape>,
+        tape: Arc<MemPiece>,
         reads: Arc<AtomicU64>,
         fail_at: Arc<AtomicU64>,
     }
@@ -918,15 +919,17 @@ mod tests {
 
     fn def() -> TrackDefOwned {
         TrackDefOwned {
-            number: UNib32(1),
+            number: ww_tape::TrackNum::new(1),
             key: ww_tape::track_key(0xabc, &[ww_tape::Segment::Name("ev")]),
-            clock: UNib32(1),
+            clock: ww_tape::ClockNum::new(1),
             dimensions: Vec::new(),
-            api: FullVersionOwned::new("test_api".into(), VersionOwned::new(1, 0, 0)),
-            bundle: vec![],
-            path: vec![UNib32(1)],
-            keys: vec![],
-            item: None,
+            items: ww_tape::ItemsOwned::WireWeaver {
+                api: FullVersionOwned::new("test_api".into(), VersionOwned::new(1, 0, 0)),
+                bundle: vec![],
+                path: vec![UNib32(1)],
+                keys: vec![],
+                item: None,
+            },
             label: "ev".into(),
             repeat: ww_tape::TrackRepeat::Stream,
             kind: ww_tape::TrackKindOwned::Events(EventsDef { ends: eventfull_core::Ends::Instants, flags: true }),
@@ -951,7 +954,7 @@ mod tests {
         };
         let mut o = RunOptions::deterministic();
         o.sync = SyncPolicy::None;
-        o.cut.chunks = 4;
+        o.cut.chunks = exact_units::Count::new(4);
         let mut w = RunWriter::create_in_memory(&rec, o, MemoryBound { bytes_max: MEMORY_BYTES_MIN }).expect("create");
         let c =
             Clock::with_tick_resolution(ClockKey(0x4057), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "h".into()).expect("clock");

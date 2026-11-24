@@ -18,7 +18,7 @@ const LATENCY: Duration = Duration::from_millis(50);
 /// Options of a writer whose live log runs on a clock the test moves, a piece cut every `cut` chunks.
 fn logged_options(clock: &Arc<AtomicU64>, cut: u64) -> RunOptions {
     let mut o = options(8, 0);
-    o.cut.chunks = cut;
+    o.cut.chunks = exact_units::Count::new(cut);
     o.live_log = Some(LiveLog { latency: LATENCY, clock: LiveClock::Manual(Arc::clone(clock)) });
     o
 }
@@ -203,8 +203,12 @@ fn a_run_with_a_series_chain_of_its_own_recovers_every_chain() {
     o.chunk_bytes = 4096;
     let mut w = writer(root.path(), 45, o.clone());
     let volts = crate::series::voltage();
-    w.add_series_track(&volts, Tick(crate::series::V_START), eventfull_store::default_codec(ww_tape::Element::I32))
-        .expect("series");
+    w.add_series_track(
+        &volts,
+        Tick(crate::series::V_START),
+        eventfull_store::default_codec(ww_tape::ElementDesc::of(ww_tape::Element::I32)),
+    )
+    .expect("series");
     let values = crate::series::wave_i32(20_000, 3);
     for (i, part) in values.chunks(1000).enumerate() {
         w.push_samples(10, part).expect("samples");
@@ -393,7 +397,7 @@ fn lock_files(dir: &Path) -> Vec<std::path::PathBuf> {
 
 /// The lock file ww_tape's writer holds beside the unfinished piece `partial`: named after its final name.
 fn piece_lock(partial: &Path) -> std::path::PathBuf {
-    ww_tape_fs::lock_name(&partial.with_extension(""))
+    crate::common::lock_name(&partial.with_extension(""))
 }
 
 /// A piece being written has its lock file beside it, which no listing of the run takes for a piece; a closed run
