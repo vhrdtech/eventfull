@@ -121,7 +121,7 @@ pub fn write_labels(payload: &[u8], mut label: impl FnMut(fmt::Arguments<'_>)) -
         return 0;
     };
     let id = u16::from_le_bytes([lo, hi]);
-    let category = IDS.iter().position(|x| *x == id).map_or(0, |i| (i % 4) as u8);
+    let category = category(id);
     match fault {
         2 => {
             label(format_args!("0x{id:03X} CRC error, stuff bit {bit}"));
@@ -252,4 +252,197 @@ pub fn glyph_board() -> Vec<Frame> {
     }
     v.sort_by_key(|f| f.start);
     v
+}
+
+/// A frame's head and data, read from an item's payload as [item] writes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameRead<'a> {
+    /// The 11-bit id.
+    pub id: u16,
+    /// What went wrong, if anything.
+    pub fault: Fault,
+    /// The data bytes.
+    pub data: &'a [u8],
+}
+
+/// Where a frame's data bytes start in its payload.
+pub const DATA_FROM: usize = HEAD_BYTES;
+
+/// The frame `payload` holds; None for a payload too short for one.
+pub fn frame_of(payload: &[u8]) -> Option<FrameRead<'_>> {
+    let (&[lo, hi, fault, bit], data) = (payload.get(..HEAD_BYTES)?.first_chunk::<4>()?, payload.get(HEAD_BYTES..)?);
+    let fault = match fault {
+        1 => Fault::Warning,
+        2 => Fault::Crc { stuff_bit: bit },
+        3 => Fault::Form,
+        _ => Fault::None,
+    };
+    Some(FrameRead { id: u16::from_le_bytes([lo, hi]), fault, data })
+}
+
+/// One signal of a message: `bits` bits from bit `start` of the data, the first byte's lowest bit first, scaled.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Signal {
+    /// Its name.
+    pub name: &'static str,
+    /// Its unit; empty for none.
+    pub unit: &'static str,
+    /// Its first bit.
+    pub start: u32,
+    /// How many bits, 1 to 32.
+    pub bits: u32,
+    /// Two's complement.
+    pub signed: bool,
+    /// The value is `raw × scale + offset`.
+    pub scale: f64,
+    /// ... and the offset.
+    pub offset: f64,
+    /// Decimals the value shows.
+    pub decimals: usize,
+}
+
+impl Signal {
+    /// Its bits, from and to.
+    pub fn bit_range(&self) -> core::ops::Range<u32> {
+        self.start..self.start + self.bits
+    }
+
+    /// Its raw bits in `data`; None where the data is too short for them.
+    pub fn raw(&self, data: &[u8]) -> Option<u32> {
+        let end = usize::try_from(self.start + self.bits).ok()?;
+        if end > data.len() * 8 || self.bits == 0 || self.bits > 32 {
+            return None;
+        }
+        let mut word = [0u8; 8];
+        for (w, d) in word.iter_mut().zip(data) {
+            *w = *d;
+        }
+        let v = (u64::from_le_bytes(word) >> self.start) & ((1u64 << self.bits) - 1);
+        u32::try_from(v).ok()
+    }
+
+    /// Its value in `data`: raw, sign-extended when signed, times scale plus offset.
+    pub fn value(&self, data: &[u8]) -> Option<f64> {
+        let raw = self.raw(data)?;
+        let r = if self.signed && raw >> (self.bits - 1) & 1 == 1 {
+            f64::from(raw) - f64::from(1u32 << (self.bits - 1)) * 2.0
+        } else {
+            f64::from(raw)
+        };
+        Some(r * self.scale + self.offset)
+    }
+
+    /// Writes its value in `data` with its decimals: `81.5`; `-` where the data is too short.
+    pub fn write_value(&self, data: &[u8], f: &mut impl fmt::Write) -> fmt::Result {
+        match self.value(data) {
+            Some(v) => write!(f, "{v:.*}", self.decimals),
+            None => f.write_str("-"),
+        }
+    }
+
+    /// Writes its raw value and scale: `0xA3 × 0.5`, `0x47 − 40`, `0xFDE × 0.1, signed`.
+    pub fn write_raw(&self, data: &[u8], f: &mut impl fmt::Write) -> fmt::Result {
+        let Some(raw) = self.raw(data) else { return f.write_str("-") };
+        write!(f, "0x{raw:0w$X}", w = self.bits.div_ceil(4) as usize)?;
+        if self.scale != 1.0 {
+            write!(f, " \u{d7} {}", self.scale)?;
+        }
+        if self.offset < 0.0 {
+            write!(f, " \u{2212} {}", -self.offset)?;
+        } else if self.offset > 0.0 {
+            write!(f, " + {}", self.offset)?;
+        }
+        if self.signed {
+            f.write_str(", signed")?;
+        }
+        Ok(())
+    }
+}
+
+/// A message by its id: its name, which way it goes, its signals.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Message {
+    /// The id it travels under.
+    pub id: u16,
+    /// Its name.
+    pub name: &'static str,
+    /// Sent by the capturing node.
+    pub tx: bool,
+    /// Its signals.
+    pub signals: &'static [Signal],
+}
+
+const fn sig(name: &'static str, unit: &'static str, (start, bits): (u32, u32), (scale, offset, decimals): (f64, f64, usize)) -> Signal {
+    Signal { name, unit, start, bits, signed: false, scale, offset, decimals }
+}
+
+const fn signed(s: Signal) -> Signal {
+    Signal { signed: true, ..s }
+}
+
+/// The messages of the frames [IDS] names.
+pub const MESSAGES: [Message; 6] = [
+    Message {
+        id: 0x123,
+        name: "BMS_Status",
+        tx: false,
+        signals: &[
+            sig("soc", "%", (0, 8), (0.5, 0.0, 1)),
+            sig("v", "V", (8, 16), (0.01, 0.0, 2)),
+            signed(sig("i", "A", (24, 12), (0.1, 0.0, 1))),
+            sig("temp", "\u{b0}C", (36, 8), (1.0, -40.0, 0)),
+            sig("flags", "", (56, 8), (1.0, 0.0, 0)),
+        ],
+    },
+    Message {
+        id: 0x0C4,
+        name: "Motor_Speed",
+        tx: false,
+        signals: &[
+            sig("rpm", "rpm", (0, 16), (1.0, 0.0, 0)),
+            signed(sig("torque", "N\u{b7}m", (16, 16), (0.1, 0.0, 1))),
+        ],
+    },
+    Message {
+        id: 0x2A0,
+        name: "Steer_Angle",
+        tx: false,
+        signals: &[
+            signed(sig("angle", "\u{b0}", (0, 16), (0.1, 0.0, 1))),
+            signed(sig("rate", "\u{b0}/s", (16, 16), (1.0, 0.0, 0))),
+        ],
+    },
+    Message {
+        id: 0x18F,
+        name: "Heartbeat",
+        tx: false,
+        signals: &[sig("counter", "", (0, 8), (1.0, 0.0, 0)), sig("state", "", (8, 8), (1.0, 0.0, 0))],
+    },
+    Message {
+        id: 0x301,
+        name: "Pack_Temps",
+        tx: false,
+        signals: &[
+            sig("t0", "\u{b0}C", (0, 8), (1.0, -40.0, 0)),
+            sig("t1", "\u{b0}C", (8, 8), (1.0, -40.0, 0)),
+            sig("t2", "\u{b0}C", (16, 8), (1.0, -40.0, 0)),
+            sig("t3", "\u{b0}C", (24, 8), (1.0, -40.0, 0)),
+        ],
+    },
+    Message {
+        id: 0x7DF,
+        name: "OBD_Request",
+        tx: true,
+        signals: &[sig("mode", "", (0, 8), (1.0, 0.0, 0)), sig("pid", "", (8, 8), (1.0, 0.0, 0))],
+    },
+];
+
+/// The message frames of `id` carry; None for an id with no message.
+pub fn message(id: u16) -> Option<&'static Message> {
+    MESSAGES.iter().find(|m| m.id == id)
+}
+
+/// The colour category a frame of `id` takes, as [name] gives it.
+pub fn category(id: u16) -> u8 {
+    IDS.iter().position(|x| *x == id).map_or(0, |i| (i % 4) as u8)
 }

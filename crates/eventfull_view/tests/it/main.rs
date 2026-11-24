@@ -18,6 +18,7 @@ mod layout;
 mod overlay;
 mod overlay_styles;
 mod overlays;
+mod packets;
 mod placement;
 mod ruler;
 mod series;

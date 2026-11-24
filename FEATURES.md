@@ -1027,6 +1027,26 @@ the storage.
   (`Timeline::active_layer`, `set_active_layer`). Cursor values of series layers stack under each other's. A warm pan over an
   overlay lane allocates nothing on the worker. Tests: `tests/ui/widget.rs` (rows, bands, shared and own ranges, chips, warm
   pan), `eventfull_gpu` `lib.rs` (bands, zero line). Open: layers pinned to another run (TRK-19).
+- 🚧 **TL-99 packet-rows**: with time down, an events track's items as packet rows and a selected row's inspector card
+  (tpm P2555#18nov-1722b, element E14, frame v02).
+  - Decoding: `Decoder::packet` fills a kept `decode::Packet`: direction, id, length, name or note, fields with unit,
+    bit range (of the bytes shown raw) and raw value, and the data range shown raw. `Decoder::packets` says a track's
+    items read as packets. Without one, the fields fallback gives the type's name and its top-level fields; text and
+    hex give the length, the text and the bytes.
+  - Layout: `eventfull_view::packets::layout_into` reads, merges and bins as an event lane does, with the row rule
+    (S8, `RowRule::Line`: starts under 16 points apart merge, counted from each start) or the glyph rule
+    (`RowRule::Glyph`, a crowded row shows no texts). A row: tick, Δ, direction, id, length, decoded line cut to its
+    room, raw bytes (8, then `… +N B`); parts drop by width (raw under 520, fields under 240, Δ under 200, length under
+    160). A group: band, bracket, a density bar per 2 points, count, ids with counts read from its first 32 items,
+    warnings, `over` its length when tall; items on one tick say so. Errors are rows and groups of their own on top;
+    a normal row under one shows no texts, a group's line steps past it. A warm layout allocates nothing.
+  - Card: under the selected row, over the rows below (S9's default); over the row at the lane's foot. Header with the
+    exact time, a line per field (name, value, unit, bits, raw), the bit diagram of up to 16 data bytes coloured by
+    field with each byte's hex, else hex lines of 16 bytes with offsets.
+  - Settings: `LaneDef::look` (auto: packets with time down where the decoder gives them; glyphs; packets) and
+    `LaneDef::rows` (S8).
+  - Tested: `eventfull_view` `tests/it/packets.rs`.
+  - Open: painting, the widget (selection, column width), the gallery page, snapshots and the bench.
 - ✅ **TL-63 ui-gallery**: a native window to look at the new UI elements live instead of at snapshots:
   `eventfull_gallery` (binary `eventfull-gallery`, `just gallery`). A left list of pages, each registered by
   itself with `inventory` (`PageEntry`); a top bar of switches every page honours: light or dark, horizontal or

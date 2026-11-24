@@ -25,6 +25,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `SeriesLane::seams`: where one layer's samples meet another's; the GPU lanes draw a solid line there (CORE-116).
 - `Timeline` draws a series track over its current layers, a run being written among them followed in place (CORE-116).
 - `SampleStore::rerun_phase`, `RERUN_OFFSET`: a rerun layered over part of the phase (CORE-116).
+- `Decoder::packets` and `packet`, `decode::Packet`: an item as a packet with id, fields, units and bits (TL-99).
+- `eventfull_view::packets`: packet rows with time down, groups by the 16 point row rule, the inspector card (TL-99).
+- `LaneDef::look` (glyphs or packet rows) and `LaneDef::rows` (S8, where packet rows merge) (TL-99).
+- `can::MESSAGES`, `frame_of`, `Signal`: the CAN samples' messages and signals with bits and scales (TL-99).
 - `docs/how-it-works.md`: the time model, the files of a run, the store and the rendering as built.
 - `Timeline::list_time`: the worker's time on the list drawn (TL-92).
 - `LargeStore::events` and `phase`: large closed runs in a scratch folder, for the widget bench (TL-92).

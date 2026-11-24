@@ -16,11 +16,23 @@ use super::{
 /// A cell a segment belongs to that never merges: a segment read in only because it reaches into the cells read.
 pub(super) const ALONE: usize = usize::MAX;
 
+/// When two neighbours merge into one glyph.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Rule {
+    /// The glyph rule: the gap between them is under [MERGE_GAP_PX] and one of them is narrow.
+    Glyphs,
+    /// The row rule of packet rows (S8): the next starts less than this many points after the last start taken in,
+    /// whatever their lengths.
+    Rows(f64),
+}
+
 /// Segments merged into one glyph.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Merged {
     pub(super) start: i64,
     pub(super) end: i64,
+    /// The latest start taken in: the row rule counts from it.
+    last: i64,
     first: u64,
     past: u64,
     count: u64,
@@ -64,6 +76,7 @@ impl Merged {
         Self {
             start: s.start(),
             end: s.end().max(s.start()),
+            last: s.start(),
             first: ords.start,
             past: ords.end,
             // an error mark counts the errors it knows: none of a store group's, whose items the normal pass counts
@@ -83,16 +96,21 @@ impl Merged {
         }
     }
 
-    /// Takes `n` in when both lie in one cell, the gap to it is under [MERGE_GAP_PX] and one of the two is narrow.
-    fn absorb(&mut self, n: &Self, tpp: f64) -> bool {
+    /// Takes `n` in when both lie in one cell and `rule` merges them.
+    fn absorb(&mut self, n: &Self, (tpp, rule): (f64, Rule)) -> bool {
         if self.cell == ALONE || n.cell != self.cell {
             return false;
         }
-        if span(self.end, n.start) >= ticks(MERGE_GAP_PX, tpp) || !(self.narrow(tpp) || n.narrow(tpp)) {
+        let apart = match rule {
+            Rule::Glyphs => span(self.end, n.start) >= ticks(MERGE_GAP_PX, tpp) || !(self.narrow(tpp) || n.narrow(tpp)),
+            Rule::Rows(line_px) => span(self.last, n.start) >= ticks(line_px, tpp),
+        };
+        if apart {
             return false;
         }
         self.start = self.start.min(n.start);
         self.end = self.end.max(n.end);
+        self.last = self.last.max(n.last);
         self.first = self.first.min(n.first);
         self.past = self.past.max(n.past);
         self.count += n.count;
@@ -120,18 +138,18 @@ pub(super) fn error(s: &Segment, masks: FlagMasks) -> bool {
 
 /// The segments of a lane merged in two passes, normal items and errors, each in along order; `cells[i]` is the cell
 /// of `leaves[i]`, and segments from `errors_only` on go to the errors' pass alone. `tpp` is the ticks of a point. The
-/// passes go to `normal` and `errors`, cleared.
+/// passes go to `normal` and `errors`, cleared; `rule` says when neighbours merge.
 pub(super) fn passes(
     leaves: &[Segment],
     cells: &[usize],
     errors_only: usize,
-    (tpp, masks): (f64, FlagMasks),
+    (tpp, masks, rule): (f64, FlagMasks, Rule),
     (normal, errors): (&mut Vec<Merged>, &mut Vec<Merged>),
 ) {
     normal.clear();
     errors.clear();
     let push = |pass: &mut Vec<Merged>, m: Merged| {
-        if !pass.last_mut().is_some_and(|l| l.absorb(&m, tpp)) {
+        if !pass.last_mut().is_some_and(|l| l.absorb(&m, (tpp, rule))) {
             pass.push(m);
         }
     };
@@ -211,7 +229,7 @@ pub(super) fn mark(
 mod tests {
     use eventfull_store::Segment;
 
-    use super::{ALONE, passes};
+    use super::{ALONE, Rule, passes};
     use crate::events::FlagMasks;
 
     const MASKS: FlagMasks = FlagMasks { error: 1, warning: 2 };
@@ -242,7 +260,7 @@ mod tests {
             Segment::Single { ordinal: 20, start: 100, end: 100, flags: 0 },
         ];
         let (mut normal, mut errors) = (Vec::new(), Vec::new());
-        passes(&leaves, &[0, 0, 0], leaves.len(), (1.0, MASKS), (&mut normal, &mut errors));
+        passes(&leaves, &[0, 0, 0], leaves.len(), (1.0, MASKS, Rule::Glyphs), (&mut normal, &mut errors));
         assert_eq!(normal.len(), 2, "{normal:?}");
         let joined = normal.first().expect("the merged groups");
         assert_eq!(joined.leaves, 0..2, "{joined:?}");
@@ -258,10 +276,10 @@ mod tests {
         let one = |ordinal: u64, start: i64| Segment::Single { ordinal, start, end: start, flags: 0 };
         let leaves = [one(0, 0), one(1, 1), one(2, 2), one(3, 3)];
         let (mut normal, mut errors) = (Vec::new(), Vec::new());
-        passes(&leaves, &[0, 0, 1, 1], leaves.len(), (1.0, MASKS), (&mut normal, &mut errors));
+        passes(&leaves, &[0, 0, 1, 1], leaves.len(), (1.0, MASKS, Rule::Glyphs), (&mut normal, &mut errors));
         let parts: Vec<_> = normal.iter().map(|m| m.leaves.clone()).collect();
         assert_eq!(parts, [0..2, 2..4], "{normal:?}");
-        passes(&leaves, &[ALONE, 0, 0, 0], leaves.len(), (1.0, MASKS), (&mut normal, &mut errors));
+        passes(&leaves, &[ALONE, 0, 0, 0], leaves.len(), (1.0, MASKS, Rule::Glyphs), (&mut normal, &mut errors));
         let parts: Vec<_> = normal.iter().map(|m| m.leaves.clone()).collect();
         assert_eq!(parts, [0..1, 1..4], "{normal:?}");
     }
