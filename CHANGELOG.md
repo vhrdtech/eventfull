@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-11-24
+
 ### Added
 
 - `ProjectModel::layers`, `Layer`: a track's layers from puts, ordered by over-references, concurrent ones marked (CORE-119).
