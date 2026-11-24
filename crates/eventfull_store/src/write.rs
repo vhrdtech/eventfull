@@ -492,11 +492,15 @@ impl Core {
     /// Write the live log's waiting records, the definitions taken first: a reader knows a track before its items.
     pub fn write_log(&mut self, log: &LogAt<'_>) -> Result<(), StoreError> {
         let mut taken = log.lock().take(log.now);
-        if taken.bytes() > 0 {
-            self.make_room(None)?;
-            self.flush_describe()?;
+        if let Some(p) = self.project.as_mut() {
+            p.write_log(&mut taken, log.now)?;
+        } else {
+            if taken.bytes() > 0 {
+                self.make_room(None)?;
+                self.flush_describe()?;
+            }
+            taken.flush(&mut self.chain.out()?, log.now)?;
         }
-        taken.flush(&mut self.chain.out()?, log.now)?;
         // under the shared lock: logs are written in the order taken
         log.live.log_written_to(taken.pushed());
         Ok(())
@@ -1021,6 +1025,11 @@ impl Shared {
             }
         }
         let mut core = self.core();
+        if core.project.is_some()
+            && let Some(log) = self.log_at()
+        {
+            core.write_log(&log)?;
+        }
         if let Some(p) = core.project.as_ref() {
             let facts = how.facts_of(self.id, &self.options).into_iter().map(|e| e.call).collect();
             p.end(facts)?;
@@ -1181,7 +1190,8 @@ impl RunWriter {
 
     /// Start the run of `run` in project `project`: its tracks owned by the run in the project file, written through
     /// the project's writing thread, its facts on its own facts track. Late items go to a backfill run in the same
-    /// project. The live log, lineage and a series chain of its own are refused there ([Refused::NotInProject]).
+    /// project, the live log to record blocks of its own. Lineage and a series chain of its own are refused there
+    /// ([Refused::NotInProject]).
     pub fn begin_in(project: &crate::ProjectFile, run: &RunRecordOwned, options: RunOptions) -> Result<Self, StoreError> {
         Self::begin_project(project.inner(), run, options, None)
     }
@@ -1194,17 +1204,18 @@ impl RunWriter {
         note: Option<StoreNote>,
     ) -> Result<Self, StoreError> {
         check_options(&options)?;
-        if options.live_log.is_some() {
-            return Err(StoreError::Refused(Refused::NotInProject { what: "a live log" }));
-        }
         if options.lineage.is_some() {
             return Err(StoreError::Refused(Refused::NotInProject { what: "lineage" }));
         }
         let id = run_id_of(run, options.nonce, note.as_ref())?;
         let unordered = matches!(note, Some(StoreNote::Backfill { .. }));
-        let describe = DescribeState::new(run, id, options.embed_bundles.then_some(options.bundles.as_slice()), note)?;
+        let mut describe = DescribeState::new(run, id, options.embed_bundles.then_some(options.bundles.as_slice()), note)?;
+        let log = options.live_log.is_some().then(|| describe.add_live_log()).transpose()?;
         let items = describe.whole_items(Scope::Events)?;
-        let p = crate::project::run::ProjectRun::begin(Arc::clone(project), id, &items)?;
+        let mut p = crate::project::run::ProjectRun::begin(Arc::clone(project), id, &items)?;
+        if let Some((clock, track)) = &log {
+            p.add_live_log((clock, track))?;
+        }
         let live = LiveRun::new(id, VerdictTable::new());
         let piece = Arc::new(PieceLoc {
             run: id,

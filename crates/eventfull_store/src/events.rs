@@ -254,6 +254,10 @@ impl EventTrack {
         let mut prepared = Vec::new();
         self.prepare(batch, 0, batch.len(), &mut prepared)?;
         if self.out.is_some() {
+            // a slow track's items are logged before the chunk that seals them
+            if let Some(log) = shared.log_at() {
+                shared.core().write_log(&log)?;
+            }
             return prepared.iter().map(|p| self.send_out(batch, p)).collect();
         }
         let mut guard = shared.core();

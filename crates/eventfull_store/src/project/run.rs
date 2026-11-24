@@ -14,12 +14,13 @@ use ww_tape::{
     ChunkHead, ClockDefOwned, ClockNum, ClockSpec, ColumnSpec, Describe, ItemNum, OwnerId, Sample, SeriesGrid, TrackDef, TrackDefOwned,
     TrackNum,
 };
-use ww_tape_mux::{ChunkSender, ItemCarry, Leaves, SampleLeaves, StateHandle};
+use ww_tape_mux::{ChunkSender, ItemCarry, Leaves, RecordsHandle, SampleLeaves, StateHandle};
 use ww_tape_summary::{EventFields, EventRuns, Scalar};
 
 use super::ProjectInner;
 use crate::error::{CodecError, Refused, StoreError};
 use crate::live::{PieceHome, PieceLoc};
+use crate::livelog::LogOut;
 use crate::sink::RunTapes;
 
 /// A run's place in its project: the project, the run's owner id and the mux's numbers of its clocks.
@@ -29,8 +30,12 @@ pub(crate) struct ProjectRun {
     owner: OwnerId,
     /// The mux's number of each clock, by the run's own number
     clocks: BTreeMap<u32, ClockNum>,
+    /// The mux's number of each track, by the run's own number
+    tracks: BTreeMap<u32, TrackNum>,
     /// The run's describe items held by the mux for later pieces
     items: Vec<ww_tape::ItemHash>,
+    /// Where the run's own record blocks go: its live log
+    records: RecordsHandle<RunTapes>,
 }
 
 /// Where one track's chunks go: its sender, and the runs of its item tree's leaves (None for a track whose chunks
@@ -73,9 +78,11 @@ impl ProjectRun {
     pub(crate) fn begin(project: Arc<ProjectInner>, run: RunId, items: &[Vec<u8>]) -> Result<Self, StoreError> {
         let mut r = Self {
             owner: run.to_tape(),
+            records: project.mux.records(),
             project,
             run,
             clocks: BTreeMap::new(),
+            tracks: BTreeMap::new(),
             items: Vec::new(),
         };
         r.put_items(items)?;
@@ -139,17 +146,9 @@ impl ProjectRun {
 
     /// Define track `def` of the run in the project file, owned by the run and on the mux's number of its clock, name
     /// it in a [TracksAdded](eventfull_core::Call::TracksAdded) entry, and give where its items go as `sends` says.
-    pub(crate) fn add_track(&self, def: &TrackDefOwned, id: u64, sends: Sends) -> Result<TrackOut, StoreError> {
-        let clock = *self
-            .clocks
-            .get(&def.clock.get())
-            .ok_or(StoreError::Refused(Refused::UnknownClockNumber { number: def.clock.get() }))?;
-        let bytes = def.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-        let mut spec = TrackDef::from_ww_bytes(&bytes).map_err(StoreError::Encode)?.spec();
-        spec.clock = clock;
-        spec.owner = self.owner.0;
+    pub(crate) fn add_track(&mut self, def: &TrackDefOwned, id: u64, sends: Sends) -> Result<TrackOut, StoreError> {
+        let number = self.define(def)?;
         let mux = &self.project.mux;
-        let number = mux.define_track(spec).map_err(StoreError::Mux)?;
         let to = match sends {
             Sends::State => To::State {
                 handle: mux.state(number).map_err(StoreError::Mux)?,
@@ -173,12 +172,62 @@ impl ProjectRun {
         Ok(TrackOut { to, path: Arc::new(self.project.path.clone()), run: self.run })
     }
 
+    /// Define track `def` of the run in the project file, owned by the run and on the mux's number of its clock; its
+    /// number there.
+    fn define(&mut self, def: &TrackDefOwned) -> Result<TrackNum, StoreError> {
+        let clock = LogOut::clock(self, def.clock.get())?;
+        let bytes = def.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        let mut spec = TrackDef::from_ww_bytes(&bytes).map_err(StoreError::Encode)?.spec();
+        spec.clock = clock;
+        spec.owner = self.owner.0;
+        let number = self.project.mux.define_track(spec).map_err(StoreError::Mux)?;
+        self.tracks.insert(def.number.get(), number);
+        Ok(number)
+    }
+
+    /// Define the run's live log, its clock `clock` and mark track `track` ([crate::livelog]), in the project file.
+    pub(crate) fn add_live_log(&mut self, (clock, track): (&ClockDefOwned, &TrackDefOwned)) -> Result<(), StoreError> {
+        self.add_clock(clock)?;
+        self.define(track)?;
+        Ok(())
+    }
+
+    /// Write the live log's waiting records `log` at `now` as record blocks of the run, and wait until they are placed:
+    /// they are in the file before any chunk sent after them.
+    pub(crate) fn write_log(&mut self, log: &mut crate::livelog::LogWriter, now: std::time::Duration) -> Result<(), StoreError> {
+        log.flush(self, now)?;
+        self.records.flush().map_err(StoreError::Mux)
+    }
+
     /// End the run's session in the project: its `facts` (an abort or a recovery, then the close) on its facts track,
     /// every unit sent before them placed.
     pub(crate) fn end(&self, facts: Vec<CallOwned>) -> Result<(), StoreError> {
         for call in facts {
             self.project.call(call)?;
         }
+        Ok(())
+    }
+}
+
+impl LogOut for ProjectRun {
+    fn next_id(&self) -> ww_tape::BlockId {
+        // the mux numbers each block as the file's next
+        ww_tape::BlockId::new(ww_tape::SessionTag::NONE, 0)
+    }
+
+    fn track(&self, track: u32) -> Result<TrackNum, StoreError> {
+        self.tracks.get(&track).copied().ok_or(StoreError::Refused(Refused::UnknownTrack { number: track }))
+    }
+
+    fn clock(&self, clock: u32) -> Result<ClockNum, StoreError> {
+        self.clocks
+            .get(&clock)
+            .copied()
+            .ok_or(StoreError::Refused(Refused::UnknownClockNumber { number: clock }))
+    }
+
+    fn write_block(&mut self, block: &[u8]) -> Result<(), StoreError> {
+        self.records.send(block.to_vec()).map_err(StoreError::Mux)?;
         Ok(())
     }
 }

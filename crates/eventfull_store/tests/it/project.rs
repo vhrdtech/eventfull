@@ -199,3 +199,46 @@ fn late_items_go_to_a_backfill_run_in_the_same_project() {
     assert!(project.state().runs.contains_key(&backfill.id), "the backfill run is a run of the project");
     project.close().expect("closed");
 }
+
+#[test]
+fn a_project_runs_slow_items_are_in_the_file_before_their_chunk() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+    let latency = Duration::from_millis(50);
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("p.wwt");
+    let project = ProjectFile::create(&path, ProjectOptions::deterministic()).expect("created");
+    let clock_ns = Arc::new(AtomicU64::new(0));
+    let options = RunOptions {
+        lineage: None,
+        chunk_items: 16,
+        live_log: Some(eventfull_store::LiveLog {
+            latency,
+            clock: eventfull_store::LiveClock::Manual(Arc::clone(&clock_ns)),
+        }),
+        ..RunOptions::deterministic()
+    };
+    let mut w = RunWriter::begin_in(&project, &run_record(1), options).expect("begun");
+    w.add_clock(&clock(HOST, "host")).expect("clock");
+    let def = crate::common::track(1, 1, "rx", "r", ww_tape::EventsDef::INSTANTS);
+    let id = eventfull_store::describe::track_def_id(&def);
+    let mut h = w.add_events_track_with(&def, eventfull_store::EventsOptions { window: Some(0) }).expect("track");
+    for i in 0..40i64 {
+        h.push(Tick(i), Tick(i), 0, &[i as u8]).expect("push");
+        clock_ns.fetch_add(u64::try_from(latency.as_nanos()).expect("short"), Ordering::Release);
+        w.tick().expect("tick");
+    }
+    // read from the file while the run is open: two chunks sealed, the rest in the live log
+    let r = read(&path, w.id());
+    let sealed = r.items(id, None).expect("items").items;
+    assert_eq!(sealed.len(), 32, "two chunks sealed");
+    let (first, open) = r.unsealed(id).expect("logged items");
+    assert_eq!(first, 32);
+    assert_eq!(open.starts, (32..40).collect::<Vec<i64>>());
+    assert!(r.tracks().all(|(t, _)| t == id), "the live log is no track of the run");
+    drop(h);
+    w.close(CloseAs::Closed).expect("closed");
+    drop(w);
+    project.close().expect("project closed");
+}

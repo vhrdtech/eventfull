@@ -28,6 +28,8 @@ use ww_tape::{BlockKind, BlockWriter, ClockNum, ClockTime, EventRecord, EventsDe
 use crate::error::{CodecError, Refused, StoreError, push_error};
 use crate::live::OpenChunk;
 
+/// Name of the live log's clock and mark track, its key's one segment under the store's root.
+pub const LIVE_LOG_NAME: &str = "live log";
 /// The record track of [LiveLogMark]s; refused as a track's number.
 pub const LIVE_LOG_TRACK: u32 = u32::MAX;
 /// The clock of [LIVE_LOG_TRACK]: nanoseconds of the live writer's [LiveClock], a number no clock of a run takes.
@@ -143,6 +145,32 @@ impl Pending {
     }
 }
 
+/// Where a live log's record blocks go: the numbers it gives the run's tracks and clocks, and the blocks.
+pub(crate) trait LogOut {
+    /// The id the next block is built with.
+    fn next_id(&self) -> ww_tape::BlockId;
+    /// The number of the run's track `track` where the blocks go.
+    fn track(&self, track: u32) -> Result<TrackNum, StoreError>;
+    /// The number of the run's clock `clock` where the blocks go.
+    fn clock(&self, clock: u32) -> Result<ClockNum, StoreError>;
+    fn write_block(&mut self, block: &[u8]) -> Result<(), StoreError>;
+}
+
+impl LogOut for crate::sink::Out<'_> {
+    fn next_id(&self) -> ww_tape::BlockId {
+        Self::next_id(self)
+    }
+    fn track(&self, track: u32) -> Result<TrackNum, StoreError> {
+        Ok(TrackNum::new(track))
+    }
+    fn clock(&self, clock: u32) -> Result<ClockNum, StoreError> {
+        Ok(ClockNum::new(clock))
+    }
+    fn write_block(&mut self, block: &[u8]) -> Result<(), StoreError> {
+        Self::write_block(self, block)
+    }
+}
+
 /// Log records not written yet.
 #[derive(Default)]
 pub(crate) struct LogWriter {
@@ -243,7 +271,7 @@ impl LogWriter {
     }
 
     /// Write the waiting records to `writer` as record blocks, in order; `now` becomes the last write.
-    pub fn flush(&mut self, writer: &mut crate::sink::Out<'_>, now: Duration) -> Result<(), StoreError> {
+    pub fn flush(&mut self, writer: &mut dyn LogOut, now: Duration) -> Result<(), StoreError> {
         self.flushed = now;
         if self.pending.is_empty() {
             return Ok(());
@@ -255,11 +283,12 @@ impl LogWriter {
             let mut clocks: Vec<ClockNum> = Vec::new();
             let mut n = 0;
             for p in rest {
-                if !clocks.contains(&ClockNum::new(p.clock)) {
+                let clock = writer.clock(p.clock)?;
+                if !clocks.contains(&clock) {
                     if clocks.len() == LOG_BLOCK_CLOCKS_MAX {
                         break;
                     }
-                    clocks.push(ClockNum::new(p.clock));
+                    clocks.push(clock);
                 }
                 n += 1;
             }
@@ -268,7 +297,15 @@ impl LogWriter {
             let mut b = BlockWriter::new(&mut buf, BlockKind::Records, writer.next_id(), &clocks)?;
             let mut taken = 0;
             for p in rest.get(..n).expect("n counts records of rest") {
-                match b.push(TrackNum::new(p.track), ClockTime::new(ClockNum::new(p.clock), p.at), &[&p.item]) {
+                let item = if p.track == LIVE_LOG_TRACK {
+                    // a mark names its track by the number where the blocks go
+                    let mut mark = LiveLogMark::from_ww_bytes(&p.item).map_err(StoreError::Encode)?;
+                    mark.track = writer.track(mark.track)?.get();
+                    std::borrow::Cow::Owned(mark.to_ww_bytes_owned().map_err(StoreError::Encode)?)
+                } else {
+                    std::borrow::Cow::Borrowed(p.item.as_slice())
+                };
+                match b.push(writer.track(p.track)?, ClockTime::new(writer.clock(p.clock)?, p.at), &[&item]) {
                     Ok(()) => taken += 1,
                     Err(ww_tape::PushError::Full) => break,
                     Err(e) => return Err(push_error(e)),

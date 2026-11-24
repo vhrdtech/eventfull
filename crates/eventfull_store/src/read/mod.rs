@@ -1925,10 +1925,12 @@ pub(crate) fn take_records(
         if !d.reads(track) {
             continue;
         }
-        let logged = track == LIVE_LOG_TRACK
-            || (!d.is_entry_track(track) && d.tracks.get(&track).is_some_and(|t| matches!(t.kind, TrackKindOwned::Events(_))));
+        let mark = d.is_log_track(track);
+        let logged =
+            mark || (!d.is_entry_track(track) && d.tracks.get(&track).is_some_and(|t| matches!(t.kind, TrackKindOwned::Events(_))));
         if logged {
-            log.record(track, at.ticks, r.item);
+            // the log reader names the mark track by the store's number for it, whatever the file numbers it
+            log.record(if mark { LIVE_LOG_TRACK } else { track }, at.ticks, r.item);
         } else {
             if d.is_entry_track(track) {
                 entries.push(track);

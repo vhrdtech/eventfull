@@ -446,18 +446,22 @@ impl DescribeState {
         Ok(())
     }
 
-    /// Add the live log's own clock and track, which every chain holds and only the shared chain writes on.
-    pub fn add_live_log(&mut self) -> Result<(), StoreError> {
+    /// Add the live log's own clock and track, which every chain holds and only the shared chain writes on; both
+    /// definitions.
+    pub fn add_live_log(&mut self) -> Result<(ClockDefOwned, TrackDefOwned), StoreError> {
+        let name = crate::livelog::LIVE_LOG_NAME;
         let clock = Clock::with_tick_resolution(
-            ClockKey(store_key("live log").get()),
+            ClockKey(store_key(name).get()),
             ClockOrigin::Free,
             eventfull_time::Rate::new(ww_tape::Magnitude::pow10(9)),
-            "live log".to_owned(),
+            name.to_owned(),
         )
         .map_err(StoreError::Clock)?;
-        let track = store_track(LIVE_LOG_TRACK, LIVE_LOG_CLOCK, "live log", LIVE_LOG_MARK_PATH);
-        self.push_def(&DescribeOwned::Clock(clock_to_tape(LIVE_LOG_CLOCK, &clock)))?;
-        self.push_def(&DescribeOwned::Track(track))
+        let track = store_track(LIVE_LOG_TRACK, LIVE_LOG_CLOCK, name, LIVE_LOG_MARK_PATH);
+        let clock = clock_to_tape(LIVE_LOG_CLOCK, &clock);
+        self.push_def(&DescribeOwned::Clock(clock.clone()))?;
+        self.push_def(&DescribeOwned::Track(track.clone()))?;
+        Ok((clock, track))
     }
 
     /// Add a clock under the next number; refused when its key is there already.
@@ -899,6 +903,12 @@ impl Described {
         self.tracks
             .get(&number)
             .is_some_and(|t| t.key == store_key(crate::project::PROJECT_TRACK) || t.key == store_key(crate::project::FACTS_TRACK))
+    }
+
+    /// Whether track `number` is the live log's mark track ([crate::livelog]): the store's number for it in a run's
+    /// own chain, a track of its key in a project file.
+    pub(crate) fn is_log_track(&self, number: u32) -> bool {
+        number == LIVE_LOG_TRACK || self.tracks.get(&number).is_some_and(|t| t.key == store_key(crate::livelog::LIVE_LOG_NAME))
     }
 
     pub(crate) fn at_piece(&mut self, owner: Option<ww_tape::OwnerId>) {
