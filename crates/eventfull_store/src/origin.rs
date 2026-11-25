@@ -86,6 +86,7 @@ pub(crate) fn origin_defs(def: &TrackDefOwned, number: u32) -> OriginDefs {
             kind: TrackKindOwned::Events(EventsDef { ends, flags: false }),
             owner: [0; 32],
             relations: Vec::new(),
+            defined_twice: false,
         }
     };
     OriginDefs {

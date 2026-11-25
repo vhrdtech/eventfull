@@ -163,7 +163,6 @@ fn a_reopened_series_takes_samples_once_told_when() {
 /// Tracks with no data keep their definitions over a close: an events track, a series in the project file and one
 /// with a stream file take their handles again after each reopen. Written on at last, their items read.
 #[test]
-#[ignore = "CORE-121: a track without data is defined in the project file once ww_tape's TapeMux::put_definitions lands"]
 fn tracks_with_no_data_are_reopened() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = common::start(root.path(), 45, RunOptions::deterministic());
@@ -213,7 +212,6 @@ fn tracks_with_no_data_are_reopened() {
 /// A series with no sample reopened has no grid to go on with: `continue_grid` is refused, and a gap names its first
 /// tick. In the project file and in a stream file.
 #[test]
-#[ignore = "CORE-121: a track without data is defined in the project file once ww_tape's TapeMux::put_definitions lands"]
 fn a_reopened_series_with_no_sample_is_told_its_first_tick() {
     for chain in [SeriesChain::Shared, SeriesChain::Own] {
         let root = tempfile::tempdir().expect("scratch");

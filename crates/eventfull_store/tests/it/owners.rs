@@ -40,6 +40,7 @@ fn track(clock: ClockNum, owner: [u8; 32]) -> TrackSpec<'static> {
         kind: TrackKind::Events(EventsDef::INSTANTS),
         relations: RefVec::Slice { slice: &[] },
         owner,
+        defined_twice: false,
     }
 }
 

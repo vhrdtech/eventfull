@@ -776,6 +776,7 @@ mod tests {
             kind: TrackKindOwned::Events(EventsDef { ends: Ends::Spans, flags: true }),
             owner: [0; 32],
             relations: Vec::new(),
+            defined_twice: false,
         };
         let mut o = RunOptions::deterministic();
         o.chunk_items = 1000;

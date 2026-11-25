@@ -64,6 +64,7 @@ pub(crate) fn def(shape: SampleShape, summaries: bool) -> TrackDefOwned {
         }),
         owner: [0; 32],
         relations: Vec::new(),
+        defined_twice: false,
     }
 }
 

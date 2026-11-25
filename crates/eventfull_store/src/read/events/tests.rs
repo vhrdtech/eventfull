@@ -67,6 +67,7 @@ fn def() -> TrackDefOwned {
         kind: ww_tape::TrackKindOwned::Events(EventsDef { ends: eventfull_core::Ends::Instants, flags: true }),
         owner: [0; 32],
         relations: Vec::new(),
+        defined_twice: false,
     }
 }
 

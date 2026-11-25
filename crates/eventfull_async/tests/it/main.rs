@@ -101,6 +101,7 @@ impl Live {
             kind: TrackKindOwned::Events(EventsDef::INSTANTS),
             owner: [0; 32],
             relations: Vec::new(),
+            defined_twice: false,
         };
         let track = writer.add_events_track_with(&def, EventsOptions { window: Some(0) }).expect("track");
         Self { _dir: dir, store, writer, track }

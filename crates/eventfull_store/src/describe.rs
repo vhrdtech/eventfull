@@ -138,6 +138,7 @@ pub(crate) fn store_track(number: u32, clock: u32, name: &str, item: &str) -> Tr
         kind: ww_tape::TrackKindOwned::Events(ww_tape::EventsDef::INSTANTS),
         owner: [0; 32],
         relations: Vec::new(),
+        defined_twice: false,
     }
 }
 

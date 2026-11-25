@@ -144,9 +144,9 @@ by IOWeaver" rather than "verified here".
   file torn before its first entry opens as the project its head names. `ProjectFile::close` ends the runs still
   written. Tested: three runs, a backfill and a straightened run with puts and a cut, killed at every block, keep
   every whole entry; closed and reopened with no new piece; a plain ww_tape reader splits the file by owner. A run is
-  deleted only once closed (`Refusal::Open`). Open: a track with no data has no definition in the file until
-  ww_tape's `TapeMux::put_definitions` (5 tests ignored); a memory project of puts alone keeps its bound once
-  ww_tape's mux cuts before a put (1 test ignored); CORE-122, CORE-123 (tpm P2555 `project-file.md`).
+  deleted only once closed (`Refusal::Open`). A track is put into
+  the file when defined (`TapeMux::put_definitions`): one with no data reads back present and empty. A memory project
+  of puts alone keeps its bound. Open: CORE-122, CORE-123 (tpm P2555 `project-file.md`).
 - 🐛 **CORE-123 follow-past-damage**: a store open to read stops following its project file at the first block
   that doesn't check, also in bytes the writer finished: ww_tape_fs's `ChainFollower` waits there for good, so no
   entry or chunk after it is read until the store is opened again, and `Store::follow_damage` names the rest of the

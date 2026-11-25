@@ -87,6 +87,7 @@ fn track(number: u32, label: &str, kind: TrackKindOwned) -> TrackDefOwned {
         kind,
         owner: [0; 32],
         relations: Vec::new(),
+        defined_twice: false,
     }
 }
 

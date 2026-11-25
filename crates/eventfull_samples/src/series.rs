@@ -98,6 +98,7 @@ pub(crate) fn def(
         }),
         owner: [0; 32],
         relations: Vec::new(),
+        defined_twice: false,
     })
 }
 

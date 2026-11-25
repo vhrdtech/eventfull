@@ -297,6 +297,7 @@ fn own_track(number: u32, clock: u32) -> ww_tape::TrackDefOwned {
         kind: ww_tape::TrackKindOwned::Events(eventfull_core::EventsDef::INSTANTS),
         owner: [0; 32],
         relations: Vec::new(),
+        defined_twice: false,
     }
 }
 

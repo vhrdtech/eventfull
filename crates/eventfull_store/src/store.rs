@@ -1740,6 +1740,7 @@ mod tests {
             kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
             owner: [0; 32],
             relations: Vec::new(),
+            defined_twice: false,
         };
         let track = writer.add_events_track_with(&def, crate::EventsOptions { window: Some(0) }).expect("track");
         (store, writer, std::rc::Rc::new(std::cell::RefCell::new(track)))

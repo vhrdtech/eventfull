@@ -271,14 +271,18 @@ impl ProjectRun {
     }
 
     /// Define track `def` as [Self::define] does, without a number of the run: a track the store keeps for the run,
-    /// which no producer's call names.
+    /// which no producer's call names. Its definition is put into the file now and into every later piece, so a track
+    /// that never gets data is read back present and empty.
     fn define_unnumbered(&self, def: &TrackDefOwned) -> Result<TrackNum, StoreError> {
         let clock = LogOut::clock(self, def.clock.get())?;
         let bytes = def.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         let mut spec = TrackDef::from_ww_bytes(&bytes).map_err(StoreError::Encode)?.spec();
         spec.clock = clock;
         spec.owner = self.owner.0;
-        self.project.mux()?.define_track(spec).map_err(StoreError::Mux)
+        let mux = self.project.mux()?;
+        let number = mux.define_track(spec).map_err(StoreError::Mux)?;
+        mux.put_definitions(&[number]).map_err(StoreError::Mux)?;
+        Ok(number)
     }
 
     /// Define state track `def`, kept by the store for the run ([Self::define_unnumbered]), and its handle.

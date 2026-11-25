@@ -52,6 +52,7 @@ pub(crate) fn def(number: u32, label: &str, relations: Vec<RelationDefOwned>) ->
         kind: TrackKindOwned::Events(EventsDef::INSTANTS),
         owner: [0; 32],
         relations,
+        defined_twice: false,
     }
 }
 

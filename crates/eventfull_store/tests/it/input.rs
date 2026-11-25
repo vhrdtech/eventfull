@@ -457,6 +457,17 @@ fn read_and_write(root: &Path, o: RunOptions, steps: i64, per_step: i64) -> (Run
     (w, src)
 }
 
+/// The reader of `copy`, cut at `cut`, covers its source up to `next`, the rest unknown. The lineage track is defined
+/// before its first record: a cut between them leaves no reader yet.
+fn assert_covered(copy: &common::RunAt, next: u64, cut: usize) {
+    if let RunLineage::Kept { readers, .. } = lineage(copy) {
+        match readers.first() {
+            Some(r) => assert_eq!((r.covered, r.after), (next, ReadsAfter::Unknown), "covered so far, the rest unknown at {cut}"),
+            None => assert_eq!(next, 0, "no reader, no checkpoint at {cut}"),
+        }
+    }
+}
+
 /// A run that stops at any block boundary recovers with its checkpoints a gap-free prefix of what it wrote, each hash
 /// the source's own; its lineage then says how far each reader is covered and that the rest is unknown. Only a cut
 /// inside the first describe set leaves a run that doesn't read.
@@ -506,10 +517,7 @@ fn checkpoints_survive_a_crash_at_every_block_boundary() {
             assert!(!cp.at_finish, "no finish before the crash");
             next = cp.end;
         }
-        if let RunLineage::Kept { readers, .. } = lineage(&copy) {
-            let r = readers.first().expect("one reader");
-            assert_eq!((r.covered, r.after), (next, ReadsAfter::Unknown), "covered so far, the rest unknown at {cut}");
-        }
+        assert_covered(&copy, next, cut);
         seen = seen.max(cps.len());
     }
     assert!(seen > 2, "checkpoints in the sweep: {seen}");

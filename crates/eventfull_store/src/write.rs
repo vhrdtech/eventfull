@@ -1263,6 +1263,7 @@ mod tests {
             kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
             owner: [0; 32],
             relations: Vec::new(),
+            defined_twice: false,
         }
     }
 

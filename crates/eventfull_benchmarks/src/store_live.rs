@@ -69,6 +69,7 @@ pub(crate) fn events_def(n: u32) -> TrackDefOwned {
         kind: TrackKindOwned::Events(EventsDef::INSTANTS),
         owner: [0; 32],
         relations: Vec::new(),
+        defined_twice: false,
     }
 }
 

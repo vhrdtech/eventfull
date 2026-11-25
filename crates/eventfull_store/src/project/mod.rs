@@ -644,6 +644,7 @@ fn entry_track(clock: ClockNum, name: &'static str, owner: [u8; 32]) -> TrackSpe
         kind: TrackKind::Events(EventsDef::INSTANTS),
         relations: RefVec::Slice { slice: &[] },
         owner,
+        defined_twice: false,
     }
 }
 

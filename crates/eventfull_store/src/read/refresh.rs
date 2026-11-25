@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use eventfull_core::TrackId;
 use ww_tape::index::IndexEntry;
-use ww_tape::{Block, BlockKind, ByteSource, Cut, FileBlocks, FileError, TapeReader};
+use ww_tape::{Block, BlockKind, ByteSource, Cut, FLAG_WITH_NEXT, FileBlocks, FileError, TapeReader};
 
 use super::held::Held;
 use super::{ChainReader, ChunkRef, LeafNode, PieceAt, PieceFound, ReadMode, SourceRead, chunk_ref, read_err, source_err};
@@ -32,6 +32,9 @@ use crate::describe::track_def_id;
 use crate::error::StoreError;
 use crate::read::{is_state_block, take_records, take_state};
 use crate::sources::PieceSources;
+
+/// A close block a walk read, and where in its piece.
+type WalkedClose = (Result<(ww_tape::piece::Close, Vec<ww_tape::piece::TrackRange>), ww_tape::index::IndexError>, u64);
 
 /// The piece still being written, as a reader follows it: its place in [ChainReader::pieces] and the offset in its
 /// source where its good bytes end.
@@ -381,6 +384,44 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         Ok(index.map(|o| p.start + o).filter(|o| *o >= w.at))
     }
 
+    /// Take block `bytes` at `offset` of the piece being walked (`pos` in the reader, starting at `start`) as an open
+    /// does: its records, its chunk or summary entry into `added`, a close into `close`.
+    fn take_walked(
+        &mut self,
+        bytes: &[u8],
+        offset: u64,
+        (pos, start): (usize, u64),
+        close: &mut Option<WalkedClose>,
+        added: &mut Added,
+    ) -> Result<(), StoreError> {
+        let block = Block::read(bytes).map_err(StoreError::Block)?;
+        let piece_offset = offset - start;
+        match block.kind {
+            BlockKind::Close => {
+                let read = ww_tape::piece::CloseBlock::read(&block).map(|c| (c.close(), c.tracks().collect::<Vec<_>>()));
+                *close = Some((read, piece_offset));
+            }
+            BlockKind::Records if is_state_block(&block) => take_state(&mut self.described, &mut self.records, &block, true)?,
+            BlockKind::Records => take_records(&self.described, (&mut self.records, &mut self.entry_order), &mut self.log, &block)?,
+            BlockKind::Events | BlockKind::Series => {
+                // a grid's overview chunks (level above 0) are not the track's items
+                if let Some(e) = IndexEntry::of_block(piece_offset, &block).filter(|e| e.level == 0 && self.described.reads(e.number)) {
+                    if e.kind == BlockKind::Events {
+                        self.log.chunk(e.number, e.first_item.get(), e.count);
+                    }
+                    added.chunks.entry(e.track_id.get()).or_default().push(chunk_ref(pos, start, &e));
+                }
+            }
+            BlockKind::Summary => {
+                if let Some(e) = IndexEntry::of_block(piece_offset, &block).filter(|e| self.described.reads(e.number)) {
+                    added.summaries.entry((e.track_id.get(), e.level)).or_default().push(chunk_ref(pos, start, &e));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// Walk the piece being written on from `w`, taking each block as an open does, to the end of its bytes now or to
     /// `bound`, where its final index starts ([Self::final_index_at]): there the piece is finished.
     fn walk_on(&mut self, w: Walk, bound: Option<u64>, added: &mut Added) -> Result<Walked, StoreError> {
@@ -405,6 +446,9 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         } else {
             let rd = SourceRead { src: &*src, at: w.at, len: stop };
             let mut blocks = FileBlocks::new(rd).starting_at(w.at);
+            // blocks of a run marked to go on with the next block: taken once the run is whole, as a scan lists it
+            // (ww_tape's reader::runs); a run the end of the bytes tears waits, the walk before it
+            let mut run: Vec<(Vec<u8>, u64)> = Vec::new();
             loop {
                 // the block borrows the walk: its bytes are taken out before the walk says where it was
                 let next = match blocks.next_block() {
@@ -421,36 +465,20 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                 };
                 let offset = blocks.offset();
                 let block = Block::read(&bytes).map_err(StoreError::Block)?;
-                let piece_offset = offset - start;
                 match block.kind {
                     BlockKind::PieceHead => break Walked::Unexpected,
                     BlockKind::Tail => break Walked::Finished,
-                    BlockKind::Close => {
-                        let read = ww_tape::piece::CloseBlock::read(&block).map(|c| (c.close(), c.tracks().collect::<Vec<_>>()));
-                        close = Some((read, piece_offset));
-                    }
-                    BlockKind::Records if is_state_block(&block) => take_state(&mut self.described, &mut self.records, &block, true)?,
-                    BlockKind::Records => take_records(&self.described, (&mut self.records, &mut self.entry_order), &mut self.log, &block)?,
-                    BlockKind::Events | BlockKind::Series => {
-                        // a grid's overview chunks (level above 0) are not the track's items
-                        if let Some(e) =
-                            IndexEntry::of_block(piece_offset, &block).filter(|e| e.level == 0 && self.described.reads(e.number))
-                        {
-                            if e.kind == BlockKind::Events {
-                                self.log.chunk(e.number, e.first_item.get(), e.count);
-                            }
-                            added.chunks.entry(e.track_id.get()).or_default().push(chunk_ref(w.pos, start, &e));
-                        }
-                    }
-                    BlockKind::Summary => {
-                        if let Some(e) = IndexEntry::of_block(piece_offset, &block).filter(|e| self.described.reads(e.number)) {
-                            added.summaries.entry((e.track_id.get(), e.level)).or_default().push(chunk_ref(w.pos, start, &e));
-                        }
+                    BlockKind::Close => {}
+                    _ if block.flags & FLAG_WITH_NEXT != 0 => {
+                        run.push((bytes, offset));
+                        continue;
                     }
                     _ => {}
                 }
-                let end = offset + bytes.len() as u64;
-                self.walk = Some(Walk { pos: w.pos, at: end });
+                for (bytes, offset) in run.drain(..).chain([(bytes, offset)]) {
+                    self.take_walked(&bytes, offset, (w.pos, start), &mut close, added)?;
+                    self.walk = Some(Walk { pos: w.pos, at: offset + bytes.len() as u64 });
+                }
             }
         };
         // the piece as an open finds it now: its good bytes end where the walk is
@@ -1027,6 +1055,7 @@ mod tests {
             kind: ww_tape::TrackKindOwned::Events(EventsDef { ends: eventfull_core::Ends::Instants, flags: true }),
             owner: [0; 32],
             relations: Vec::new(),
+            defined_twice: false,
         }
     }
 

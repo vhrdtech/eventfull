@@ -45,6 +45,7 @@ fn def(number: u32, label: &str, kind: EventsDef) -> TrackDefOwned {
         kind: TrackKindOwned::Events(kind),
         owner: [0; 32],
         relations: Vec::new(),
+        defined_twice: false,
     }
 }
 

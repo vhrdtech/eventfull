@@ -772,7 +772,6 @@ fn the_records_of_dropped_pieces_go_with_them() {
 }
 
 #[test]
-#[ignore = "CORE-121: waits for ww_tape's mux to cut before a put (session mux-defs)"]
 fn a_run_of_puts_alone_stays_within_its_bound() {
     let mut o = RunOptions::deterministic();
     o.sync = SyncPolicy::None;

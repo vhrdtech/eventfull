@@ -50,6 +50,7 @@ fn base(number: u32, clock: u32, label: &str, (items, kind): (ItemsOwned, TrackK
         kind,
         owner: [0; 32],
         relations: Vec::new(),
+        defined_twice: false,
     }
 }
 

@@ -107,7 +107,6 @@ fn a_run_being_written_shows_its_tracks_and_items_change_nothing() {
 }
 
 #[test]
-#[ignore = "CORE-121: a track without data is defined in the project file once ww_tape's TapeMux::put_definitions lands"]
 fn a_closed_run_is_read_from_its_files_and_the_newest_layer_wins() {
     let root = tempfile::tempdir().expect("scratch");
     let id = {
@@ -224,7 +223,6 @@ fn a_closed_run_of_one_series_shows_it() {
 /// Hints given before their track is added: in the catalogue at the track's first sighting, live and from the files,
 /// in a series' own chain and in the backfill run's copy of a track. Once per track, never after its add.
 #[test]
-#[ignore = "CORE-121: a track without data is defined in the project file once ww_tape's TapeMux::put_definitions lands"]
 fn a_producers_hints_come_with_its_tracks() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::open(&common::project_path(root.path()), session(1)).expect("open");

@@ -391,7 +391,6 @@ fn ten_thousand_slow_series_and_four_fast_ones_write_with_a_handful_of_files() {
 }
 
 #[test]
-#[ignore = "CORE-121: a track without data is defined in the project file once ww_tape's TapeMux::put_definitions lands"]
 fn a_track_added_between_chunks_writes_its_definition_not_the_set() {
     const TRACKS: u32 = 400;
     let root = tempfile::tempdir().expect("scratch");

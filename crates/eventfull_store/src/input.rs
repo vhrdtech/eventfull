@@ -515,6 +515,7 @@ pub(crate) fn lineage_def(clock: u32) -> TrackDefOwned {
         kind: TrackKindOwned::Events(EventsDef::INSTANTS),
         owner: [0; 32],
         relations: Vec::new(),
+        defined_twice: false,
     }
 }
 

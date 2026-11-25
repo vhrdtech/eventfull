@@ -31,6 +31,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- ww_tape 0.12.0: track definitions name `defined_twice`; struct literals of `TrackDefOwned` add it (CORE-121).
 - `Store::open(path, StoreOptions)` opens one project file; runs are owners in it, not folders (CORE-121).
 - `RunWriter::create`, `create_in_memory` give way to `RunWriter::begin_in` and `RunFile`; readers take a run by owner (CORE-121).
 - The core model accepts a put of an aborted run; the store's `Aborted::Refuse` still refuses it (CORE-119).
@@ -42,6 +43,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A track with no data is in the project file, put when defined: it reads back present and empty (CORE-121).
+- A refreshed reader waits for a run of blocks until its last block, as a fresh open does (CORE-121).
 - A series layer whose stream file is gone or unreadable is a hole, not an empty layer (CORE-121).
 
 ### Removed

@@ -1994,6 +1994,7 @@ mod tests {
             kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
             owner: [0; 32],
             relations: Vec::new(),
+            defined_twice: false,
         };
         let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 }, VerdictTable::new());
         let t = run.add_track(def, EventsDef::INSTANTS, TrackId(1), None, TrackRules { window: 0, ordered: false, puts: false });
@@ -2103,6 +2104,7 @@ mod tests {
             kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
             owner: [0; 32],
             relations: Vec::new(),
+            defined_twice: false,
         }
     }
 
