@@ -49,10 +49,14 @@ fn frame2() -> &'static EventsRun {
     RUN.get_or_init(|| frame2_run(2).expect("frame 2's run"))
 }
 
-/// A busy bus of 1 200 000 frames, in about 300 chunks.
+/// A busy bus of 1 200 000 frames, in about 300 chunks; read from a copy of its own, so the boards are the same
+/// whether this process wrote the samples cache's copy or found it there.
 fn long() -> &'static EventsRun {
     static RUN: OnceLock<EventsRun> = OnceLock::new();
-    RUN.get_or_init(|| eventfull_samples::can::busy_run(10, (0.002, 12.0, 0.0), 1_200_000).expect("the long run"))
+    RUN.get_or_init(|| {
+        let cached = eventfull_samples::can::busy_run(10, (0.002, 12.0, 0.0), 1_200_000).expect("the long run");
+        cached.copied().expect("the long run copied")
+    })
 }
 
 /// The long run's length in seconds, its last start included.

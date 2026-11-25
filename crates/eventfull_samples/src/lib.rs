@@ -126,6 +126,16 @@ impl EventsRun {
         self.reader.event_reads(self.track)
     }
 
+    /// The run copied into a scratch folder of its own, deleted with it, and opened there. Nothing this process
+    /// keeps of the [cache]'s copy, such as the verdicts its writer recorded when this process wrote it, is the
+    /// copy's: it reads the same whether the cache held the run or this process wrote it.
+    pub fn copied(&self) -> Result<Self, SampleError> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().to_path_buf();
+        std::fs::copy(&self.project, path.join(cache::PROJECT_FILE))?;
+        open_events(&path, self.clock.clone(), Some(dir))
+    }
+
     /// A new reader of the run, nothing read yet: what a frame after opening the run reads through, cold.
     /// It keeps its chunks in a cache of its own: what another reader read is not in it.
     pub fn reopen(&self) -> Result<ChainReader<PieceFiles>, StoreError> {
