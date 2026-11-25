@@ -6,10 +6,10 @@
 //! says whether the chain is whole, cut at its head (the first pieces deleted) or open. A source is open only while
 //! it is read, so a chain of thousands of pieces holds a bounded number of files open ([OpenFiles]).
 //!
-//! [ReadMode::Prefix], the default, trusts each piece's index and reads up to the first bad block. A piece's
+//! [ReadMode::Prefix], the default, trusts each piece's index and reads every block it lists that reads. A piece's
 //! definitions and typed items are looked up by the index's state entries ([TapeReader::definitions_at]), each
 //! slot's newest record that reads, so a bad block of definitions costs the copy behind it; a bad record block of
-//! data ends its piece ([ChainReader::damage]), a bad chunk ends a read of items or samples, which returns what came
+//! data costs its records and the live logs it may have held ([ChainReader::damage]), a bad chunk ends a read of items or samples, which returns what came
 //! before it and says where it stopped ([ItemsRead::stopped]). Damage never fails the open.
 //! [ReadMode::Salvage] walks every byte instead ([Recovery::Resync]): it reads on after damage, takes chunk blocks
 //! whose payload is damaged but whose head is good, and marks the items that may be wrong ([EventItem::suspect],
@@ -89,7 +89,7 @@ pub use series_summaries::{NodeView, SERIES_BLOCKS_KEPT, SummaryNode, SummaryRea
 /// How a reader takes damage.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ReadMode {
-    /// Each piece up to its first bad block, by its index.
+    /// Each piece by its index: blocks that don't read are passed over.
     #[default]
     Prefix,
     /// Every good block of every piece, damaged chunks salvaged.
@@ -153,7 +153,7 @@ pub struct SampleRun<T> {
     pub suspect: bool,
 }
 
-/// Bytes a reader passed over, or a block where a [ReadMode::Prefix] read stopped.
+/// Bytes a reader passed over, or a block a [ReadMode::Prefix] read passed over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Damage {
     pub source: usize,
@@ -782,8 +782,8 @@ impl<P: PieceSources> ChainReader<P> {
             || self.described.manifest.values().any(|t| t.contains(&track))
     }
 
-    /// Bytes skipped and chunks salvaged ([ReadMode::Salvage]); blocks of puts passed over and record blocks a [ReadMode::Prefix]
-    /// read stopped a piece at, and pieces whose index doesn't read.
+    /// Bytes skipped and chunks salvaged ([ReadMode::Salvage]); blocks of puts and record blocks a [ReadMode::Prefix]
+    /// read passed over, and pieces whose index doesn't read.
     pub fn damage(&self) -> &[Damage] {
         &self.damage
     }
@@ -1714,8 +1714,9 @@ pub(crate) struct Taken<'a> {
 }
 
 /// The chunk and record blocks a piece's index lists: its definitions as looked up by the index first, then each
-/// block in file order up to a record block of data that doesn't read. A block of puts that doesn't read is passed
-/// over: its records have copies, or older records stand. Each chunk block's entry goes to `chunk`.
+/// block in file order. A block of puts that doesn't read is passed over: its records have copies, or older records
+/// stand. A record block of data that doesn't read is damage: its records are lost, and the live log of every track
+/// switched on before it ([LogReader::gap]). Each chunk block's entry goes to `chunk`.
 pub(crate) fn index_piece<S: ByteSource + ?Sized>(
     src: &S,
     source: usize,
@@ -1765,8 +1766,9 @@ where
                 into.lost_states.block(&found.entries, e.offset);
                 continue;
             }
-            // a prefix read takes nothing of the piece past a bad block of data
-            break;
+            // its records are lost; the live log of every track loses its place
+            into.log.gap();
+            continue;
         };
         if state {
             take_state(into.described, into.records, &block, false)?;

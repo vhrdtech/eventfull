@@ -52,17 +52,21 @@ struct Taken {
     tracks: Vec<TrackDefOwned>,
 }
 
-/// Recover run `id` of `project`, whose writer stopped without closing it, see the [module docs](self).
-pub(crate) fn recover(project: &Arc<ProjectInner>, id: RunId) -> Result<(), StoreError> {
+/// Recover run `id` of `project`, whose writer stopped without closing it, see the [module docs](self). What could
+/// not be taken back (a stream file that doesn't read, an events track whose logged items don't go back in) is left
+/// as a hole and returned; the rest is recovered.
+pub(crate) fn recover(project: &Arc<ProjectInner>, id: RunId) -> Result<Vec<StoreError>, StoreError> {
     let path = project.path().ok_or(StoreError::Runs(RunRefused::NotFound { run: id }))?.to_path_buf();
     let verdicts = VerdictTable::of_project(&path);
     let Some(taken) = take(project, id, recovery_options(project, id), verdicts, Retake::Recover)? else {
-        // stopped before its record was written: nothing of it reads, so its end is its entries alone
-        project.call(CallOwned::Recovered(RunOnly { run: id }))?;
-        project.call(CallOwned::Closed(RunOnly { run: id }))?;
-        return Ok(());
+        end_by_entries(project, id)?;
+        return Ok(Vec::new());
     };
-    let Taken { shared, reader, tracks } = taken;
+    let Taken { shared, mut reader, tracks } = taken;
+    let mut holes: Vec<StoreError> = std::mem::take(&mut reader.failed).into_iter().map(|(_, why)| why).collect();
+    // a stream file gone, or one in which no piece reads: its samples are lost
+    let unread = reader.series.values().filter(|c| c.pieces().is_empty() || !c.unread().is_empty()).count() + reader.missing.len();
+    holes.extend((0..unread).map(|_| StoreError::Runs(RunRefused::Unreadable { run: id })));
     for def in &tracks {
         let TrackKindOwned::Events(kind) = def.kind else { continue };
         let track = track_def_id(def);
@@ -76,20 +80,34 @@ pub(crate) fn recover(project: &Arc<ProjectInner>, id: RunId) -> Result<(), Stor
         // the window is the writer's, never recorded: a recovered run's open items are sealed by its end alone
         let rules = TrackRules { window: 0, ordered: false, puts: false };
         let live = shared.live.add_track(def.clone(), kind, track, clock_key(&shared, def), rules);
-        for (i, payload) in items.payloads().enumerate() {
+        let logged = items.payloads().enumerate().try_for_each(|(i, payload)| {
             let (Some(&start), Some(&end), Some(&flags)) = (items.starts.get(i), items.ends.get(i), items.flags.get(i)) else {
-                break;
+                return Ok(());
             };
             let values: Vec<u64> = items.relations.iter().map(|c| *c.get(i).expect("a value per item")).collect();
-            live.insert((start, end, flags, payload), &values, None)?;
+            live.insert((start, end, flags, payload), &values, None).map(drop)
+        });
+        if let Err(why) = logged {
+            // the track's logged items are lost; what its chunks hold stays
+            holes.push(why);
+            continue;
         }
         let out = shared.core().project.retake_track(def, events_sends(&shared, def), first)?;
         let mut t = events_track(&shared, def, live, out, first);
         t.window = 0;
         shared.park(def.number.get(), Parked::Events(Box::new(t)));
     }
-    close_streams(project, &reader, &shared)?;
-    shared.end(Ending::Recovered).map(drop)
+    holes.extend(close_streams(project, &reader, &shared));
+    shared.end(Ending::Recovered)?;
+    Ok(holes)
+}
+
+/// End run `id` of `project` by its entries alone, [Recovered](CallOwned::Recovered) then
+/// [Closed](CallOwned::Closed): a run whose record the file doesn't hold, or one whose recovery failed, keeps what the
+/// file holds of it as it is.
+pub(crate) fn end_by_entries(project: &ProjectInner, id: RunId) -> Result<(), StoreError> {
+    project.call(CallOwned::Recovered(RunOnly { run: id }))?;
+    project.call(CallOwned::Closed(RunOnly { run: id })).map(drop)
 }
 
 /// Reopen run `id` of `project`, closed, to write on with `options`, its chunks' verdicts kept in `verdicts`, see the
@@ -175,7 +193,8 @@ fn take(
     let path = project.path().ok_or(StoreError::Runs(RunRefused::NotFound { run: id }))?.to_path_buf();
     let open = (&crate::sources::default_open_files(), &crate::live::ChunkCache::process());
     let reader = RunReader::open_project(&path, id, ReadMode::Prefix, open, &verdicts, true)?;
-    if !reader.failed.is_empty() {
+    // a recovery leaves a stream file that doesn't read as a hole; a reopen would write on past it
+    if how == Retake::Reopen && !reader.failed.is_empty() {
         return Err(StoreError::Runs(RunRefused::Unreadable { run: id }));
     }
     let d = reader.events.described();
@@ -323,10 +342,11 @@ fn series_last<P: crate::PieceSources>(
 
 /// Close each stream file of the run `reader` reads that its writer left open: its sealed chunks stay, its open
 /// samples are lost.
-fn close_streams(project: &ProjectInner, reader: &RunReader, shared: &Shared) -> Result<(), StoreError> {
+fn close_streams(project: &ProjectInner, reader: &RunReader, shared: &Shared) -> Vec<StoreError> {
     let Some(files) = project.files_dir() else {
-        return Ok(());
+        return Vec::new();
     };
+    let mut holes = Vec::new();
     for (track, chain) in &reader.series {
         if matches!(chain.end(), ChainEnd::Closed { .. }) {
             continue;
@@ -336,10 +356,13 @@ fn close_streams(project: &ProjectInner, reader: &RunReader, shared: &Shared) ->
         };
         let path = crate::layout::stream_file(&files, shared.id, *track);
         let scope = Scope::Series(def.number.get());
-        let resumed = Chain::resume_stream(&path, (scope, shared.producer()), shared.id, track.0, &shared.options)?;
-        resumed.close(CloseReason::Closed)?;
+        let closed = Chain::resume_stream(&path, (scope, shared.producer()), shared.id, track.0, &shared.options)
+            .and_then(|resumed| resumed.close(CloseReason::Closed).map(drop));
+        if let Err(why) = closed {
+            holes.push(why);
+        }
     }
-    Ok(())
+    holes
 }
 
 /// The tracks of the producer among those `d` holds: the store's own (live log, lineage) left out.

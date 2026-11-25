@@ -396,6 +396,15 @@ impl LogReader {
         t.base = t.base.max(end);
     }
 
+    /// A record block that doesn't read, of a track not known: every log switched on loses its place, so its items
+    /// are dropped and it counts as damaged until a mark switches it on again.
+    pub fn gap(&mut self) {
+        for (&track, t) in self.tracks.iter_mut().filter(|(_, t)| t.on || !t.items.is_empty()) {
+            *t = TrackLog { changes: t.changes + 1, ..TrackLog::default() };
+            self.damaged.push(track);
+        }
+    }
+
     /// Whether no record of the live log was read: no mark, no item, nothing damaged.
     pub fn is_empty(&self) -> bool {
         self.tracks.is_empty() && self.damaged.is_empty()
@@ -520,5 +529,23 @@ mod tests {
         log.record(1, 1, &item(1, 0));
         assert_eq!(log.open(1, KIND, 0), None);
         assert_eq!(log.all_changes(), 0);
+    }
+
+    #[test]
+    fn a_gap_drops_the_logs_it_may_hold_records_of_until_switched_on_again() {
+        let mut log = LogReader::default();
+        on(&mut log, 0);
+        log.record(1, 1, &item(1, 0));
+        log.gap();
+        log.record(1, 2, &item(2, 0));
+        assert_eq!(log.open(1, KIND, 0), None, "items past a lost block can't be numbered");
+        assert_eq!(log.damaged(), [1]);
+        on(&mut log, 5);
+        log.record(1, 3, &item(3, 0));
+        assert_eq!(
+            log.open(1, KIND, 0).map(|(first, o)| (first, o.starts)),
+            Some((5, vec![3])),
+            "a mark numbers them again"
+        );
     }
 }

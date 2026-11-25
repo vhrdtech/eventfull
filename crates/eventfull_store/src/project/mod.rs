@@ -133,6 +133,10 @@ pub(crate) struct ProjectInner {
     written: Mutex<Written>,
     /// Entries applied since the open, read without the model's lock
     version: std::sync::atomic::AtomicU64,
+    /// What the open's read of the file passed over
+    lost: EntriesLost,
+    /// What the open's recoveries could not take back
+    holes: std::sync::OnceLock<Vec<RunHole>>,
 }
 
 impl ProjectFile {
@@ -145,13 +149,35 @@ impl ProjectFile {
     /// Open the project at `path` to write: its entries read into its model, its last piece resumed after its last
     /// whole block. A run whose writer stopped without closing it is recovered then: the items its live log holds
     /// sealed, its [Recovered](eventfull_core::Call::Recovered) and [Closed](eventfull_core::Call::Closed) entries
-    /// written. Refused while another writer holds the file.
+    /// written. What a recovery could not take back stays a hole of that run ([ProjectFile::holes]); a run whose
+    /// recovery fails is ended by its entries alone, and the open goes on. Refused while another writer holds the
+    /// file.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken invariant of this crate: the holes of an open are set twice.
     pub fn open(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
         let inner = Arc::new(ProjectInner::open(path, options)?);
+        let mut holes = Vec::new();
         for run in inner.unclosed() {
-            resume::recover(&inner, run)?;
+            match resume::recover(&inner, run) {
+                Ok(lost) => holes.extend(lost.into_iter().map(|why| RunHole { run, why })),
+                Err(why) => {
+                    holes.push(RunHole { run, why });
+                    if let Err(why) = resume::end_by_entries(&inner, run) {
+                        holes.push(RunHole { run, why });
+                    }
+                }
+            }
         }
+        inner.holes.set(holes).expect("the holes of an open are set once, by the open");
         Ok(Self { inner })
+    }
+
+    /// What the open's recoveries could not take back, by run: a stream file that doesn't read, logged items that
+    /// don't go back in, a run ended by its entries alone. Empty for a project created in this process.
+    pub fn holes(&self) -> &[RunHole] {
+        self.inner.holes.get().map_or(&[], Vec::as_slice)
     }
 
     /// Create a project kept in memory, bounded by `bound`: no file, no lock, no stream files. Its pieces are cut at
@@ -162,6 +188,12 @@ impl ProjectFile {
     /// in the process reads a run through [RunWriter::memory_chain](crate::RunWriter::memory_chain).
     pub fn memory(options: ProjectOptions, bound: MemoryBound) -> Result<Self, StoreError> {
         Ok(Self { inner: Arc::new(ProjectInner::memory(options, bound)?) })
+    }
+
+    /// What the open's read of the file passed over: blocks that didn't read, and entries not applied after them.
+    /// Empty for a project created in this process.
+    pub fn lost(&self) -> &EntriesLost {
+        &self.inner.lost
     }
 
     /// The project's file; None for a memory project.
@@ -182,7 +214,7 @@ impl ProjectFile {
     /// The state of the project file at `path` as its entries say, read without opening it to write: no lock taken,
     /// nothing recovered. A file being written reads as far as its whole blocks go.
     pub fn read_state(path: &Path) -> Result<ProjectState, StoreError> {
-        read_model(path).map(|(_, model)| model.state)
+        read_model(path).map(|(_, model, _)| model.state)
     }
 
     /// Make `call`: applied to the project's state, then written as the next entry of its track. A refused call
@@ -263,11 +295,13 @@ impl ProjectInner {
 
     /// See [ProjectFile::open].
     fn open(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
-        let (id, model) = read_model(path)?;
+        let (id, model, lost) = read_model(path)?;
         let tapes = RunTapes::Files(FilePieces::file(path));
         let (mux, _) = TapeMux::resume(tapes, id.to_tape(), 0, chain_options(PieceTapes::One, options.cut, options.index), options.mux)
             .map_err(StoreError::Mux)?;
-        Self::start(Home::File(path.to_path_buf()), id, options, mux, model)
+        let mut project = Self::start(Home::File(path.to_path_buf()), id, options, mux, model)?;
+        project.lost = lost;
+        Ok(project)
     }
 
     /// The project written by `mux`, with its entry tracks defined (again, after a resume: same numbers).
@@ -285,6 +319,8 @@ impl ProjectInner {
             options,
             written: Mutex::new(Written { model, opened: false, wrote: false, facts: BTreeMap::new() }),
             version: std::sync::atomic::AtomicU64::new(0),
+            lost: EntriesLost::default(),
+            holes: std::sync::OnceLock::new(),
         })
     }
 
@@ -488,9 +524,10 @@ fn entry_block(clock: ClockNum, track: TrackNum, entry: &EntryOwned) -> Result<V
     Ok(buf)
 }
 
-/// The project in the file at `path` and its model: the entries of the project track and of every run's facts track
-/// applied in file order.
-fn read_model(path: &Path) -> Result<(ProjectId, ProjectModel), StoreError> {
+/// The project in the file at `path`, its model and what its read passed over: the entries of the project track and
+/// of every run's facts track applied in file order. A block that doesn't read costs the entries it held; an entry
+/// the model refuses after it (a call about a run whose start was lost) is passed over too. Neither fails the read.
+fn read_model(path: &Path) -> Result<(ProjectId, ProjectModel, EntriesLost), StoreError> {
     let files = PieceFiles::new(vec![path.to_path_buf()], OpenFiles::new(crate::sources::OPEN_FILES_MAX));
     let r = ChainReader::open_as(files, ReadMode::Prefix, TrackOwner::Entries)?;
     let owner = r
@@ -500,15 +537,53 @@ fn read_model(path: &Path) -> Result<(ProjectId, ProjectModel), StoreError> {
     let id = ProjectId::from_tape(&owner).ok_or(StoreError::Refused(Refused::NotAProject))?;
     r.described().entry_track(PROJECT_TRACK).ok_or(StoreError::Refused(Refused::NotAProject))?;
     let mut model = ProjectModel::new(id);
+    let mut lost = EntriesLost { damage: r.damage().to_vec(), refused: Vec::new() };
     let mut next: BTreeMap<u32, usize> = BTreeMap::new();
     for &track in r.entry_order() {
         let n = next.entry(track).or_insert(0);
         let (wall, bytes) = r.records(track).get(*n).ok_or(StoreError::Refused(Refused::NotAProject))?;
         *n += 1;
-        let entry = EntryOwned::from_ww_bytes_owned(bytes).map_err(StoreError::Encode)?;
-        model.apply(Tick(*wall), &entry.call).map_err(StoreError::Project)?;
+        let applied = EntryOwned::from_ww_bytes_owned(bytes)
+            .map_err(|e| LostEntry::Unread(e.to_string()))
+            .and_then(|entry| model.apply(Tick(*wall), &entry.call).map_err(LostEntry::Refused));
+        if let Err(why) = applied {
+            lost.refused.push((Tick(*wall), why));
+        }
     }
-    Ok((id, model))
+    Ok((id, model, lost))
+}
+
+/// What an open of a project file passed over ([ProjectFile::lost]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EntriesLost {
+    /// Blocks of the file that didn't read: the entries they held are lost.
+    pub damage: Vec<crate::read::Damage>,
+    /// Entries that read but were not applied, by wall time, in file order.
+    pub refused: Vec<(Tick, LostEntry)>,
+}
+
+impl EntriesLost {
+    /// Whether the open passed over nothing.
+    pub fn is_empty(&self) -> bool {
+        self.damage.is_empty() && self.refused.is_empty()
+    }
+}
+
+/// Part of a run that an open's recovery could not take back ([ProjectFile::holes]).
+#[derive(Debug)]
+pub struct RunHole {
+    pub run: RunId,
+    /// What failed.
+    pub why: StoreError,
+}
+
+/// Why an entry that read was not applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LostEntry {
+    /// Its bytes don't decode as an entry.
+    Unread(String),
+    /// The model refused its call: it names a run, put or item whose entry was lost.
+    Refused(eventfull_core::Refusal),
 }
 
 /// 16 random bytes.

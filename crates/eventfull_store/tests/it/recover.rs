@@ -423,3 +423,68 @@ fn a_lost_last_chunk_before_the_live_log_costs_no_item() {
     let c = reads.count(all).expect("count");
     assert_eq!((c.items, c.lost, c.lost_at_ends.len(), c.tail_damage.len()), (want.len() as u64, 0, 0, 0), "{c:?}");
 }
+
+#[test]
+fn a_stream_file_that_does_not_read_is_a_hole_of_its_run_not_a_failed_open() {
+    let root = tempfile::tempdir().expect("scratch");
+    let clock = Arc::new(AtomicU64::new(0));
+    let mut o = logged_options(&clock, 2);
+    o.chunk_bytes = 4096;
+    let mut w = writer(root.path(), 45, o);
+    w.chain = eventfull_store::SeriesChain::Own;
+    let volts = crate::series::voltage();
+    let codec = eventfull_store::default_codec(ww_tape::ElementDesc::of(ww_tape::Element::I32));
+    w.add_series_track(&volts, Tick(crate::series::V_START), codec).expect("series");
+    let values = crate::series::wave_i32(2_000, 3);
+    let mut want = Vec::new();
+    for (i, part) in values.chunks(1000).enumerate() {
+        w.push_samples(10, part).expect("samples");
+        let s = (i as u64).cast_signed() * 7;
+        w.push(1, Tick(s), Tick(s), 0, b"ev").expect("push");
+        log(&mut w, &clock);
+    }
+    want.extend(w.live().snapshot().tracks[&track_id()].items(None, &crate::live::cache()).expect("items").items);
+    let at = RunAt::new(root.path(), w.id());
+    drop(w);
+    let files = common::project_path(root.path()).with_extension("files");
+    for e in std::fs::read_dir(&files).expect("files dir") {
+        let f = std::fs::OpenOptions::new().write(true).open(e.expect("entry").path()).expect("open");
+        f.set_len(10).expect("truncate");
+    }
+
+    let p = ProjectFile::open(&common::project_path(root.path()), ProjectOptions::deterministic()).expect("the open goes on");
+    let holes: Vec<_> = p.holes().iter().map(|h| h.run).collect();
+    assert_eq!(holes, [at.id], "the stream file is the run's hole: {:?}", p.holes());
+    p.close().expect("close");
+    assert_recovered(&at, &want);
+    let p = ProjectFile::open(&common::project_path(root.path()), ProjectOptions::deterministic()).expect("opened again");
+    assert!(p.holes().is_empty(), "nothing left to recover: {:?}", p.holes());
+    p.close().expect("close");
+}
+
+#[test]
+fn a_crash_in_a_reopened_session_recovers_every_logged_item() {
+    let root = tempfile::tempdir().expect("scratch");
+    let clock = Arc::new(AtomicU64::new(0));
+    let (at, first) = stopped(root.path(), 7, 20, logged_options(&clock, 2), &clock);
+    reopen(root.path());
+    assert_recovered(&at, &first);
+    let w = common::InProject::reopen(root.path(), at.id, logged_options(&clock, 2)).expect("reopen");
+    {
+        let number = w.track_number(track_id()).expect("track");
+        let mut h = w.events(number).expect("handle");
+        for i in 20..40i64 {
+            h.push(Tick(i * 3), Tick(i * 3), 0, &[i as u8; 5]).expect("push");
+            clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
+        }
+    }
+    w.tick().expect("tick");
+    let want = w.live().snapshot().tracks[&track_id()].items(None, &crate::live::cache()).expect("items").items;
+    drop(w);
+    reopen(root.path());
+    let state = common::run_state(root.path(), at.id);
+    assert!(state.is_closed(), "the crashed session is closed by the recovery: {state:?}");
+    let r = at.open(ReadMode::Prefix).expect("open");
+    assert_eq!(r.events.unsealed(track_id()), None, "every logged item is in a chunk");
+    assert_eq!(sealed(&r), want, "both sessions' items");
+}

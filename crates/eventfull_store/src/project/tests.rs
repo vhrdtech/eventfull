@@ -94,3 +94,60 @@ fn run_calls_go_on_each_runs_facts_track_and_replay_in_file_order() {
     p.close().expect("closed");
     assert_eq!(ProjectFile::open(&path, options()).expect("opened").state(), state);
 }
+
+/// Flip one byte of the file at `path`, `back` bytes before `end`.
+fn flip(path: &Path, end: u64, back: u64) {
+    let mut bytes = std::fs::read(path).expect("the file");
+    let at = usize::try_from(end - back).expect("small");
+    *bytes.get_mut(at).expect("in the file") ^= 0x01;
+    std::fs::write(path, &bytes).expect("written back");
+}
+
+fn len(path: &Path) -> u64 {
+    std::fs::metadata(path).expect("the file").len()
+}
+
+#[test]
+fn a_damaged_entry_costs_only_itself_and_the_calls_that_need_it() {
+    use eventfull_core::{RunId, RunOnly, TracksOwned};
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("p.wwt");
+    let a = RunId { record: [0xa; 16], nonce: 1 };
+    let p = ProjectFile::create(&path, options()).expect("created");
+    p.call(marker("a")).expect("a");
+    p.close().expect("closed");
+    // every session goes on in the same piece: the damage sits before later sessions' entries
+    let p = ProjectFile::open(&path, options()).expect("opened");
+    p.call(marker("b")).expect("b");
+    p.call(CallOwned::Began(TracksOwned { run: a, tracks: Vec::new() })).expect("began");
+    let began = len(&path);
+    p.call(marker("c")).expect("c");
+    p.call(CallOwned::Closed(RunOnly { run: a })).expect("closed");
+    p.close().expect("closed");
+    flip(&path, began, 4);
+
+    let p = ProjectFile::open(&path, options()).expect("damage never fails the open");
+    let state = p.state();
+    assert_eq!(
+        state.mirrors.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["a", "b", "c"],
+        "entries after the damage are read"
+    );
+    assert!(state.runs.is_empty(), "the run's start was lost: {state:?}");
+    let lost = p.lost();
+    assert_eq!(lost.damage.len(), 1, "{lost:?}");
+    assert!(
+        matches!(lost.refused[..], [(_, LostEntry::Refused(_))]),
+        "the close of a run whose start was lost: {lost:?}"
+    );
+    p.call(marker("d")).expect("d");
+    p.close().expect("closed");
+
+    let p = ProjectFile::open(&path, options()).expect("opened again");
+    assert_eq!(
+        p.state().mirrors.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["a", "b", "c", "d"],
+        "a new entry reads back"
+    );
+    p.close().expect("closed");
+}
