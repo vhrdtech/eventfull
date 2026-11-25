@@ -9,6 +9,8 @@ fn main() {
     let dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("set by cargo"));
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=Cargo.toml");
+    // the versions of the crates the bundle names come from the workspace's lock file
+    println!("cargo:rerun-if-changed={}", dir.join("../../Cargo.lock").display());
     let mut bundle = wire_weaver_core::load_crate(&dir).unwrap_or_else(|e| panic!("walking eventfull_core's source: {e:#}"));
     // Definitions of other crates are skipped in a bundle, named by crate and version. eventfull_time has no
     // snapshot a reader could take its types from, so they go in-line; computing their signatures needs the
