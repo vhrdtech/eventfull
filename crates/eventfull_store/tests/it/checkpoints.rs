@@ -190,6 +190,30 @@ fn a_source_claimed_twice_is_ambiguous() {
     );
 }
 
+/// A source written into another project is no run of this one: unresolved, never checked.
+#[test]
+fn a_source_of_another_project_is_unresolved() {
+    let root = tempfile::tempdir().expect("scratch");
+    let other = tempfile::tempdir().expect("scratch");
+    let elsewhere = common::project_cut(other.path(), source_options().cut);
+    let src = with_track(common::W::begin_in(&elsewhere, &common::run_record(1), source_options()).expect("begin"), [0; 32]);
+    let (_, run) = read_from(src, common::project_cut(root.path(), source_options().cut), true);
+    elsewhere.close().expect("closed");
+    all(&checked(root.path(), run, ChunkChecks::Strict), &SpanCheck::Absent(Absent::Unresolved));
+}
+
+/// A deleted source keeps its bytes until they are removed: its ranges are still checked.
+#[test]
+fn a_deleted_source_is_still_checked() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (source, run) = read_whole(root.path(), true);
+    let s = store(root.path(), 2);
+    common::withdraw_run(&s, source);
+    s.delete_run(source).expect("delete");
+    s.close().expect("closed");
+    all(&checked(root.path(), run, ChunkChecks::Strict), &SpanCheck::ProvenEqual);
+}
+
 /// A run stopped without its finish says what it read up to its last checkpoint, and that its reads after it are not
 /// known.
 #[test]

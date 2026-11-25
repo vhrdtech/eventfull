@@ -121,6 +121,30 @@ fn a_backfill_run_is_shown_inside_its_run_and_closed_with_it() {
 /// The store's verdicts outlive each reader: damage a snapshot's read found while the run was written shows in the
 /// reads of its files after it is done, in each reader opened again and in one opened on the file alone, and
 /// stays when the bytes read again; a salvaging reader, with a table of its own, sees none of it (CORE-79).
+/// A late item after the project closed is refused the same way each time and begins no backfill run.
+#[test]
+fn a_backfill_run_that_fails_to_start_leaves_nothing_behind() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path());
+    let mut w = begin(&store, 1, 4);
+    for i in 0..8i64 {
+        w.push(1, Tick(i * 10), Tick(i * 10), 0, b"x").expect("push");
+    }
+    let id = w.id();
+    store.close().expect("close");
+    for _ in 0..2 {
+        let e = w.push(1, Tick(5), Tick(5), 0, b"late").expect_err("the run was ended by the close");
+        assert!(
+            matches!(e, StoreError::Refused(eventfull_store::Refused::Closed)),
+            "the same refusal each time: {e}"
+        );
+    }
+    drop(w);
+    let state = eventfull_store::ProjectFile::read_state(&common::project_path(root.path())).expect("state");
+    assert_eq!(state.runs.keys().copied().collect::<Vec<_>>(), [id], "no backfill run began");
+    assert!(state.runs[&id].is_closed());
+}
+
 #[test]
 fn damage_found_while_written_stays_after_the_run_is_done() {
     let root = tempfile::tempdir().expect("scratch");
