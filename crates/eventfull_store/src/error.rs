@@ -110,7 +110,8 @@ impl From<CodecError> for StoreError {
 pub enum Refused {
     /// The run's folder is there already.
     Exists,
-    /// The file is not a project file: its first piece's owner is not a project, or it has no project track.
+    /// The file is not a project file: its first piece's owner is not a project, or it has no project track. A file
+    /// torn inside its first block, the piece head, names no project: nothing of it can be recovered.
     NotAProject,
     /// A run written into a project file asked for what its writer doesn't do there yet: `what`.
     NotInProject { what: &'static str },

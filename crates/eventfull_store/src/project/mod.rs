@@ -214,7 +214,7 @@ impl ProjectFile {
     /// The state of the project file at `path` as its entries say, read without opening it to write: no lock taken,
     /// nothing recovered. A file being written reads as far as its whole blocks go.
     pub fn read_state(path: &Path) -> Result<ProjectState, StoreError> {
-        read_model(path).map(|(_, model, _)| model.state)
+        read_model(path)?.map(|(_, model, _)| model.state).ok_or(StoreError::Refused(Refused::NotAProject))
     }
 
     /// Make `call`: applied to the project's state, then written as the next entry of its track. A refused call
@@ -295,10 +295,23 @@ impl ProjectInner {
 
     /// See [ProjectFile::open].
     fn open(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
-        let (id, model, lost) = read_model(path)?;
+        // the first piece's head never changes once written: read before the lock, the entries after it
+        let id = file_project(path)?;
         let tapes = RunTapes::Files(FilePieces::file(path));
         let (mux, _) = TapeMux::resume(tapes, id.to_tape(), 0, chain_options(PieceTapes::One, options.cut, options.index), options.mux)
             .map_err(StoreError::Mux)?;
+        let Some((read, model, lost)) = read_model(path)? else {
+            // torn before its first entry was whole: the project was never made, its create is made now
+            let project = Self::start(Home::File(path.to_path_buf()), id, options, mux, ProjectModel::new(id))?;
+            project.call(CallOwned::Create(CreateOwned {
+                project: id,
+                version: eventfull_core::crate_version().make_owned(),
+            }))?;
+            return Ok(project);
+        };
+        if read != id {
+            return Err(StoreError::Refused(Refused::NotAProject));
+        }
         let mut project = Self::start(Home::File(path.to_path_buf()), id, options, mux, model)?;
         project.lost = lost;
         Ok(project)
@@ -527,7 +540,10 @@ fn entry_block(clock: ClockNum, track: TrackNum, entry: &EntryOwned) -> Result<V
 /// The project in the file at `path`, its model and what its read passed over: the entries of the project track and
 /// of every run's facts track applied in file order. A block that doesn't read costs the entries it held; an entry
 /// the model refuses after it (a call about a run whose start was lost) is passed over too. Neither fails the read.
-fn read_model(path: &Path) -> Result<(ProjectId, ProjectModel, EntriesLost), StoreError> {
+///
+/// None for a project file whose first piece holds no entry: one torn before its [Create](CallOwned::Create) entry was
+/// whole.
+fn read_model(path: &Path) -> Result<Option<(ProjectId, ProjectModel, EntriesLost)>, StoreError> {
     let files = PieceFiles::new(vec![path.to_path_buf()], OpenFiles::new(crate::sources::OPEN_FILES_MAX));
     let r = ChainReader::open_as(files, ReadMode::Prefix, TrackOwner::Entries)?;
     let owner = r
@@ -535,7 +551,13 @@ fn read_model(path: &Path) -> Result<(ProjectId, ProjectModel, EntriesLost), Sto
         .and_then(crate::read::piece_owner)
         .ok_or(StoreError::Refused(Refused::NotAProject))?;
     let id = ProjectId::from_tape(&owner).ok_or(StoreError::Refused(Refused::NotAProject))?;
-    r.described().entry_track(PROJECT_TRACK).ok_or(StoreError::Refused(Refused::NotAProject))?;
+    if r.described().entry_track(PROJECT_TRACK).is_none() {
+        return if r.entry_order().is_empty() && r.pieces().len() == 1 {
+            Ok(None)
+        } else {
+            Err(StoreError::Refused(Refused::NotAProject))
+        };
+    }
     let mut model = ProjectModel::new(id);
     let mut lost = EntriesLost { damage: r.damage().to_vec(), refused: Vec::new() };
     let mut next: BTreeMap<u32, usize> = BTreeMap::new();
@@ -550,7 +572,27 @@ fn read_model(path: &Path) -> Result<(ProjectId, ProjectModel, EntriesLost), Sto
             lost.refused.push((Tick(*wall), why));
         }
     }
-    Ok((id, model, lost))
+    Ok(Some((id, model, lost)))
+}
+
+/// Bytes of a piece head block read at most: one names a project in its fixed part.
+const HEAD_BYTES_MAX: u64 = 64 << 10;
+
+/// The project whose file is at `path`, by the owner its first block, the first piece's head, names.
+fn file_project(path: &Path) -> Result<ProjectId, StoreError> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(crate::error::io("open the project file", path))?;
+    let mut buf = Vec::new();
+    file.take(HEAD_BYTES_MAX)
+        .read_to_end(&mut buf)
+        .map_err(crate::error::io("read the project file's head", path))?;
+    let head = ww_tape::block_len(&buf)
+        .ok()
+        .and_then(|len| buf.get(..len))
+        .and_then(|bytes| ww_tape::Block::read(bytes).ok())
+        .and_then(|block| ww_tape::piece::PieceHeadBlock::read(&block).ok().map(|h| h.head()));
+    head.and_then(|h| ProjectId::from_tape(&h.ident.owner))
+        .ok_or(StoreError::Refused(Refused::NotAProject))
 }
 
 /// What an open of a project file passed over ([ProjectFile::lost]).

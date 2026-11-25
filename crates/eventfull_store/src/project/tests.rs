@@ -151,3 +151,28 @@ fn a_damaged_entry_costs_only_itself_and_the_calls_that_need_it() {
     );
     p.close().expect("closed");
 }
+
+#[test]
+fn a_file_torn_before_its_first_entry_opens_as_a_new_project() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("p.wwt");
+    let p = ProjectFile::create(&path, options()).expect("created");
+    let id = p.id();
+    p.close().expect("closed");
+    let bytes = std::fs::read(&path).expect("the file");
+    let head = ww_tape::block_len(&bytes).expect("a head block");
+    std::fs::write(&path, bytes.get(..head + 7).expect("past the head")).expect("torn");
+
+    let p = ProjectFile::open(&path, options()).expect("the head names the project");
+    assert_eq!(p.id(), id);
+    p.call(marker("a")).expect("a call");
+    let state = p.state();
+    p.close().expect("closed");
+    assert_eq!(ProjectFile::open(&path, options()).expect("opened again").state(), state);
+
+    std::fs::write(&path, bytes.get(..head - 1).expect("inside the head")).expect("torn in its head");
+    assert!(
+        matches!(ProjectFile::open(&path, options()), Err(StoreError::Refused(Refused::NotAProject))),
+        "a file torn inside its head names no project"
+    );
+}

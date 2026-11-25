@@ -25,6 +25,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `RunFile`: a run alone in a project file or memory project; `ProjectFile::read_state` reads entries without a lock (CORE-121).
 - `ProjectFile::cut`, `Store::cut`: end the piece being written now (CORE-121).
 - `ProjectFile::lost`, `holes`: an open reads past damaged entries and recovers what it can of each run (CORE-121).
+- A project file torn before its first entry opens as the project its head names (CORE-121).
 
 ### Changed
 
