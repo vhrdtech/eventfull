@@ -51,8 +51,8 @@ impl RunFile {
         &self.project
     }
 
-    /// Close the run as `how` says, then the project. A close refused with a handle out ([Refused::TrackHeld]) leaves
-    /// both open: drop the handles and call again.
+    /// Close the run as `how` says, then the project. A close refused with a handle out
+    /// ([Refused::TrackHeld](crate::Refused::TrackHeld)) leaves both open: drop the handles and call again.
     pub fn close(mut self, how: CloseAs<'_>) -> Result<RunClosed, StoreError> {
         let closed = self.writer.close(how)?;
         drop(self.writer);
