@@ -703,6 +703,16 @@ impl Timeline {
 
     /// Add run `id`'s source of `track` to `at`: its snapshot while it is followed, else its files.
     fn add_source(at: &mut RunAt, id: RunId, track: TrackId, index: &Arc<RunIndex>) {
+        // the stream file the run's description names for the track: gone, or there and not read
+        let stream = eventfull_core::ChainRef::Stream(track);
+        if index.reader.missing.contains(&stream) {
+            at.state = TrackState::Missing(Missing::Gone);
+            return;
+        }
+        if index.reader.failed.iter().any(|(c, _)| *c == stream) {
+            at.state = TrackState::Missing(Missing::Unreadable);
+            return;
+        }
         let chain = index.reader.chain_of(track);
         let Some(def) = chain.described().track_by_id(track) else {
             if !chain.chunks(track).is_empty() {

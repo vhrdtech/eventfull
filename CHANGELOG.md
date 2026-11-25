@@ -36,6 +36,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A prefix read passes over a record block that doesn't read instead of ending its piece there (CORE-121).
 - Timeline layers come from puts: `LayerView` names run, range, put and concurrency; `Change::Journal` is `Change::Project` (CORE-121).
 
+### Fixed
+
+- A series layer whose stream file is gone or unreadable is a hole of the timeline, not an empty layer (CORE-121).
+
 ### Removed
 
 - The store journal, run folders under a run root, `StoreRoots`, gc, holds, following other processes' runs, `set_pointer` (CORE-121).

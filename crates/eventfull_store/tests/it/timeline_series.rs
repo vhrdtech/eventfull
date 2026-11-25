@@ -2,7 +2,7 @@
 //! missing layers, and samples, summaries and columns read over the merge.
 
 use eventfull_core::{RunId, TrackId};
-use eventfull_store::{Aborted, CloseAs, MergedColumns, RunOptions, Store, StoreOptions, default_codec};
+use eventfull_store::{Aborted, CloseAs, HoleWhy, MergedColumns, Missing, RunOptions, Store, StoreOptions, default_codec};
 use eventfull_time::{Tick, TickSpan};
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::{Element, SampleShape, TrackDefOwned};
@@ -150,6 +150,36 @@ fn columns_hold_no_sample_of_another_layer() {
     let before = crate::alloc::counts().0;
     reads.columns_into(span(0, 1000 * PERIOD), 8, &mut out).expect("columns");
     assert_eq!(crate::alloc::counts().0 - before, 0, "a warm read allocates nothing");
+}
+
+/// A layer whose stream file is gone is a hole: the older layer's samples never show through it.
+#[test]
+fn a_missing_layer_is_a_hole_never_older_samples() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path());
+    let old = write(&store, 1, 0, &wave_i32(1000, 1));
+    let gone = {
+        let mut w = common::W::new(store.begin_run(&common::run_record(2), RunOptions::deterministic()).expect("begin"));
+        w.chain = eventfull_store::SeriesChain::Own;
+        w.add_clock(&common::clock(HOST, "host")).expect("clock");
+        w.add_series_track(&def(Element::I32), Tick(0), default_codec(ww_tape::ElementDesc::of(Element::I32)))
+            .expect("track");
+        w.push_samples(10, &wave_i32(10, 2)).expect("samples");
+        let id = w.id();
+        w.close(CloseAs::Closed).expect("close");
+        id
+    };
+    let range = eventfull_core::ClockSpan { clock: HOST, span: span(100 * PERIOD, 200 * PERIOD) };
+    layers(&store, &[whole(old), Layer { run: gone, range: Some(range) }]);
+    store.close().expect("closed");
+    std::fs::remove_file(common::stream_path(root.path(), gone, id())).expect("lost by hand");
+    let store = open(root.path());
+    let t = store.timeline().expect("timeline").track(id()).expect("track");
+    let m = t.series_merge().expect("a series");
+    assert_eq!(m.holes.len(), 1, "{:?}", m.holes);
+    assert_eq!((m.holes[0].span, m.holes[0].why), (range.span, HoleWhy::Missing(Missing::Gone)));
+    let got: Vec<(u64, u64, bool)> = m.stretches.iter().map(|s| (s.stretch.first_item.get(), s.stretch.end_item.get(), s.seam)).collect();
+    assert_eq!(got, [(0, 100), (200, 1000)].map(|(a, b)| (a, b, b == 1000)), "after the hole a seam");
 }
 
 #[test]
