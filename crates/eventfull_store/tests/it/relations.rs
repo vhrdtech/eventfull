@@ -8,9 +8,8 @@ use std::time::Duration;
 
 use eventfull_core::{EventsDef, ItemRef, RunId, TrackId};
 use eventfull_store::{
-    ChunkCache, CloseAs, EventItem, ItemName, ItemRule, LiveClock, LiveLog, Neighbour, OpenFiles, Placed, ReadMode, Refused, Related,
-    Relations, RunFollower, RunOptions, RunReader, RunSnapshot, RunWriter, Scanned, Store, StoreError, StoreOptions, StoreRoots,
-    TrackSnapshot,
+    ChunkCache, CloseAs, EventItem, ItemName, ItemRule, LiveClock, LiveLog, Neighbour, Placed, ProjectFile, ProjectOptions, ReadMode,
+    Refused, Related, Relations, RunOptions, RunReader, RunSnapshot, Scanned, Store, StoreError, StoreOptions, TrackSnapshot,
 };
 use eventfull_time::Tick;
 use proptest::prelude::*;
@@ -238,8 +237,8 @@ proptest! {
         check_snapshot(&live.snapshot(), &model, &asks, &cache, &mut exact)?;
         drop(h);
         let done = w.close(CloseAs::Closed).expect("close");
-        let main = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
-        let back = done.backfill.as_ref().map(|b| RunReader::open(b.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open backfill"));
+        let main = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
+        let back = done.backfill.as_ref().map(|b| RunReader::open(&common::project_path(root.path()), b.id, ReadMode::Prefix).expect("open backfill"));
         let rel = Relations::of_chain(&main.events, back.as_ref().map(|b| &b.events), related_id()).expect("relations");
         let run = main.events.items(related_id(), None).expect("items").items;
         let late = back.as_ref().map(|b| b.events.items(related_id(), None).expect("items").items).unwrap_or_default();
@@ -280,8 +279,8 @@ fn late_values_that_decrease_read_back() {
     check_snapshot(&w.live().snapshot(), &model, &asks, &cache, &mut Exact::new()).expect("live");
     drop(h);
     let done = w.close(CloseAs::Closed).expect("close");
-    let main = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
-    let back = RunReader::open(done.backfill.as_ref().expect("late items").dir.as_ref().expect("a folder"), ReadMode::Prefix)
+    let main = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
+    let back = RunReader::open(&common::project_path(root.path()), done.backfill.as_ref().expect("late items").id, ReadMode::Prefix)
         .expect("open backfill");
     let rel = Relations::of_chain(&main.events, Some(&back.events), related_id()).expect("relations");
     let run = main.events.items(related_id(), None).expect("items").items;
@@ -388,7 +387,7 @@ fn a_relation_not_built_yet_is_refused_when_its_track_is_added() {
 const LATENCY: Duration = Duration::from_millis(50);
 
 /// Write `n` related items each logged before the next, stop without a finish; the items with their values.
-fn stopped(root: &std::path::Path, o: RunOptions, clock: &AtomicU64, n: i64) -> (eventfull_store::RunDir, Vec<(EventItem, u64, u64)>) {
+fn stopped(root: &std::path::Path, o: RunOptions, clock: &AtomicU64, n: i64) -> (common::RunAt, Vec<(EventItem, u64, u64)>) {
     let (w, mut h) = related_writer(root, 35, o);
     for i in 0..n {
         h.push_related(Tick(i * 3), Tick(i * 3), 0, &(i as u32).to_le_bytes(), &[parent_of(i * 3), (i % 5) as u64])
@@ -398,7 +397,7 @@ fn stopped(root: &std::path::Path, o: RunOptions, clock: &AtomicU64, n: i64) -> 
     }
     let snap = w.live().snapshot();
     let want = values_of(&snap, &cache());
-    let dir = w.dir().expect("a folder").clone();
+    let dir = common::RunAt::new(root, w.id());
     drop(h);
     drop(w);
     (dir, want)
@@ -418,8 +417,8 @@ fn values_of(snap: &RunSnapshot, cache: &ChunkCache) -> Vec<(EventItem, u64, u64
 }
 
 /// Every item a prefix read takes of `dir` with its values: the chunks', then the live log's.
-fn read_values(dir: &eventfull_store::RunDir) -> Vec<(EventItem, u64, u64)> {
-    let r = RunReader::open(dir, ReadMode::Prefix).expect("open");
+fn read_values(dir: &common::RunAt) -> Vec<(EventItem, u64, u64)> {
+    let r = dir.open(ReadMode::Prefix).expect("open");
     let rel = match Relations::of_chain(&r.events, None, related_id()) {
         Ok(rel) => rel,
         // cut before the track was described
@@ -449,9 +448,7 @@ fn values_survive_a_crash_at_every_block_boundary() {
     o.live_log = Some(LiveLog { latency: LATENCY, clock: LiveClock::Manual(Arc::clone(&clock)) });
     let (dir, want) = stopped(root.path(), o.clone(), &clock, 30);
     assert_eq!(read_values(&dir), want, "the log holds every item with its values");
-    let piece =
-        crate::common::unfinished(&eventfull_store::layout::piece_files(&dir.events()).expect("pieces")).expect("an unfinished piece");
-    let bytes = std::fs::read(&piece).expect("piece");
+    let bytes = std::fs::read(dir.project()).expect("the project file");
     let mut ends = vec![0];
     while let Some(rest) = bytes.get(*ends.last().expect("one")..) {
         let Ok(len) = ww_tape::block_len(rest) else { break };
@@ -461,26 +458,26 @@ fn values_survive_a_crash_at_every_block_boundary() {
         }
         ends.push(end);
     }
-    assert!(ends.len() > 10, "a piece of many blocks");
+    assert!(ends.len() > 10, "a file of many blocks");
     for &end in &ends {
         for cut in [end, end + 5] {
             if cut > bytes.len() {
                 continue;
             }
             let scratch = tempfile::tempdir().expect("scratch");
-            let copy = eventfull_store::RunDir::new(scratch.path(), dir.id());
-            crate::recover::copy_dir(dir.path(), copy.path());
-            let name = piece.file_name().expect("a name");
-            std::fs::write(copy.events().join(name), &bytes[..cut]).expect("cut");
-            let before = read_values(&copy);
+            let copy = common::RunAt::new(scratch.path(), dir.id());
+            std::fs::write(copy.project(), &bytes[..cut]).expect("cut");
+            let before = if copy.open(ReadMode::Prefix).is_ok() {
+                read_values(&copy)
+            } else {
+                Vec::new()
+            };
             assert_eq!(before[..], want[..before.len()], "a prefix of what was written, values too, at {cut}");
-            match RunWriter::recover(scratch.path(), dir.id(), &o) {
-                Ok(_) => {}
-                Err(StoreError::Runs(eventfull_store::RunRefused::Unreadable { .. })) => {
-                    assert!(before.is_empty(), "cut in the first describe set");
-                    continue;
-                }
-                Err(e) => panic!("recover at {cut}: {e:?}"),
+            // the project's open recovers every run that began and never closed
+            let recovered = ProjectFile::open(&copy.project(), ProjectOptions::deterministic()).and_then(ProjectFile::close);
+            if recovered.is_err() || copy.open(ReadMode::Prefix).is_err() {
+                assert!(before.is_empty(), "cut in the first describe set: {recovered:?}");
+                continue;
             }
             let after = read_values(&copy);
             assert_eq!(after, before, "recovered at {cut}: every item a reader took, values as written");
@@ -488,8 +485,9 @@ fn values_survive_a_crash_at_every_block_boundary() {
     }
 }
 
+/// A reader of the file beside the writer reads the values of the items only the live log holds.
 #[test]
-fn a_follower_reads_the_values_of_logged_items() {
+fn a_reader_of_the_file_reads_the_values_of_logged_items() {
     let root = tempfile::tempdir().expect("scratch");
     let clock = Arc::new(AtomicU64::new(0));
     let mut o = options(100, 0);
@@ -500,11 +498,9 @@ fn a_follower_reads_the_values_of_logged_items() {
     }
     clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
     w.tick().expect("tick");
-    let mut f = RunFollower::new(w.dir().expect("a folder"), OpenFiles::new(std::num::NonZeroUsize::new(4).expect("4")));
-    f.refresh().expect("refresh");
-    let snap = f.snapshot();
-    let cache = cache();
-    let rel = Relations::of_snapshot(&snap, &related_def(), &cache).expect("relations");
+    let r = common::RunAt::new(root.path(), w.id()).open(ReadMode::Prefix).expect("open");
+    assert!(r.events.unsealed(related_id()).is_some(), "the items only the live log holds");
+    let rel = Relations::of_chain(&r.events, None, related_id()).expect("relations");
     let third = rel.name(Placed::Run(3)).expect("held");
     assert!(third.is_provisional(), "a logged item is open");
     assert_eq!(rel.value(&third, KEY).expect("key"), Some(43));
@@ -574,68 +570,6 @@ fn a_scan_past_its_max_is_refused_not_answered_in_part() {
     w.close(CloseAs::Closed).expect("close");
 }
 
-/// Track 1 with one relation, `seq`: stored, never decreasing, no index.
-fn seq_def() -> TrackDefOwned {
-    let mut def = common::track(1, 1, "seq", "a", EventsDef::INSTANTS);
-    def.relations = vec![RelationDefOwned {
-        name: "seq".into(),
-        target: None,
-        values: RelationValues::Stored,
-        monotone: true,
-        index: RelationIndex::None,
-    }];
-    def
-}
-
-#[test]
-fn a_damaged_last_chunk_refuses_recovery_until_a_break_is_accepted() {
-    let root = tempfile::tempdir().expect("scratch");
-    let clock = Arc::new(AtomicU64::new(0));
-    let mut o = options(4, 0);
-    o.cut.chunks = exact_units::Count::new(1);
-    o.live_log = Some(LiveLog { latency: LATENCY, clock: LiveClock::Manual(Arc::clone(&clock)) });
-    let mut w = common::W::create(root.path(), &common::run_record(39), o.clone()).expect("create");
-    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
-    let mut h = w.add_events_track(&seq_def()).map(|()| w.events.remove(&1).expect("added")).expect("track");
-    let id = eventfull_store::describe::track_def_id(&seq_def());
-    // two chunks of 64-byte payloads with seq 10..18, then two items only the live log holds
-    for i in 0..10u64 {
-        h.push_related(Tick(i.cast_signed()), Tick(i.cast_signed()), 0, &[i as u8; 64], &[10 + i])
-            .expect("push");
-    }
-    clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
-    w.tick().expect("tick");
-    let snap = w.live().snapshot();
-    let last = snap.tracks[&id].sealed.iter().last().expect("two chunks").clone();
-    assert_eq!((last.first_item, snap.tracks[&id].len()), (4, 10));
-    let dir = w.dir().expect("a folder").clone();
-    drop(h);
-    drop(w);
-    // a byte of the last chunk's payloads flipped: the chunk fails its check, its seq column is intact
-    let (path, _) = crate::damage::agreement::hurt_file(&last, u64::from(last.len) / 2);
-    let partial =
-        crate::common::unfinished(&eventfull_store::layout::piece_files(&dir.events()).expect("pieces")).expect("an unfinished piece");
-    assert_ne!(path, partial, "the damaged chunk is in a finished piece");
-    let before = std::fs::read(&partial).expect("piece");
-    let first = RunWriter::recover(root.path(), dir.id(), &o);
-    assert_eq!(refused(first), Refused::RelationUnread { track: 1, relation: 0 });
-    assert_eq!(std::fs::read(&partial).expect("piece"), before, "a refused recovery writes nothing");
-    RunWriter::recover_with(root.path(), dir.id(), &o, eventfull_store::recover::Breaks::Accept).expect("recover with a break");
-    // a prefix read lists the damaged chunk: a lookup reaching it is refused, never answered without it
-    let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
-    let flags: Vec<bool> = r.events.chunks(id).iter().map(|c| c.relation_break).collect();
-    assert_eq!(flags, [false, false, true], "the recovered chunk starts a stretch");
-    let rel = Relations::of_chain(&r.events, None, id).expect("relations");
-    assert!(matches!(rel.find(0, 12, 19), Err(StoreError::Damaged(_))));
-    // a salvage read leaves the damaged chunk out: the stretches before and after the break
-    let r = RunReader::open(&dir, ReadMode::Salvage).expect("open");
-    let rel = Relations::of_chain(&r.events, None, id).expect("relations");
-    let across = rel.find(0, 12, 19).expect("find across the break");
-    assert_eq!((across.items.iter().map(ord).collect(), across.break_in_span), (vec![2, 3, 8, 9], true));
-    let after = rel.find(0, 18, 19).expect("find after the break");
-    assert_eq!((after.items.iter().map(ord).collect(), after.break_in_span), (vec![8, 9], false));
-}
-
 /// A run of `store` with record `seed` and `nonce`, its state track's puts `(tick, mode)` and, when `contexts` holds any, track 1
 /// with those context relations and one item at 60; finished.
 fn context_run(store: &Store, (seed, nonce): (u64, u64), puts: &[(i64, &[u8])], contexts: &[(&str, RelationTarget)]) -> (RunId, TrackId) {
@@ -672,8 +606,7 @@ fn context_run(store: &Store, (seed, nonce): (u64, u64), puts: &[(i64, &[u8])], 
 #[test]
 fn a_track_is_read_with_the_state_its_context_relations_name() {
     let root = tempfile::tempdir().expect("scratch");
-    let store =
-        Store::open(StoreRoots::one(root.path()), StoreOptions { session: Some(1), ..StoreOptions::deterministic() }).expect("open");
+    let store = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("open");
     let state = common::state_id().0;
     // another run's state track, named by its record
     let (other, _) = context_run(&store, (41, 0), &[(0, b"far")], &[]);
@@ -812,8 +745,8 @@ fn a_lookup_outside_every_late_value_reads_no_backfill_chunk() {
     assert_eq!((found, scanned.map(|s| s.chunks)), (None, Some(0)), "every late item ends before it");
     drop(h);
     let done = w.close(CloseAs::Closed).expect("close");
-    let main = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
-    let back = RunReader::open(done.backfill.as_ref().expect("late items").dir.as_ref().expect("a folder"), ReadMode::Prefix)
+    let main = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
+    let back = RunReader::open(&common::project_path(root.path()), done.backfill.as_ref().expect("late items").id, ReadMode::Prefix)
         .expect("open backfill");
     let scanned = || {
         let rel = Relations::of_chain(&main.events, Some(&back.events), id).expect("relations");
@@ -837,7 +770,7 @@ fn a_chunk_found_bad_after_a_lookup_read_it_is_refused() {
     let first = w.live().snapshot().tracks[&related_id()].sealed.iter().next().expect("a chunk").clone();
     drop(h);
     let done = w.close(CloseAs::Closed).expect("close");
-    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
+    let r = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
     let rel = Relations::of_chain(&r.events, None, related_id()).expect("relations");
     assert_eq!(rel.find(PARENT, 0, 5).expect("find").items.iter().map(ord).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
     let second = rel.name(Placed::Run(1)).expect("held");

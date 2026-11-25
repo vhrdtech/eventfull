@@ -57,23 +57,20 @@ pub struct PieceLoc {
     pub seq: u64,
 }
 
-/// Where a chain's pieces are kept: a folder of piece files, or memory.
+/// Where a chain's pieces are kept: a file, or memory.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PieceHome {
-    /// The chain's folder: a file per piece.
-    Dir(PathBuf),
-    /// The run's pieces in memory.
+    /// A memory project's pieces, a memory tape each.
     Memory(MemoryHome),
     /// A project file: every piece in one file, a chunk's offset counted from the file's start.
     File(PathBuf),
 }
 
-/// The pieces of a chain kept in memory ([RunWriter::create_in_memory](crate::RunWriter::create_in_memory)), shared
-/// with its writer. Every two compare equal: a piece in memory is named by its run, chain and seq.
+/// The pieces of a memory project ([ProjectFile::memory](crate::ProjectFile::memory)), shared with its writer. Every two compare equal: a piece in memory is named by its run, chain and seq.
 #[derive(Debug, Clone)]
 pub struct MemoryHome {
     pub(crate) tapes: MemPieces,
-    /// The first piece its run holds: caches let go of the chunks before it
+    /// The first piece the project holds: caches let go of its run's chunks before it
     pub(crate) first_piece: Arc<AtomicU64>,
 }
 
@@ -101,7 +98,6 @@ impl PieceLoc {
     /// The piece's file once finished; None in memory.
     pub fn path(&self) -> Option<PathBuf> {
         match &self.home {
-            PieceHome::Dir(dir) => Some(dir.join(ww_tape_fs::piece_name(self.seq))),
             PieceHome::Memory(_) => None,
             PieceHome::File(path) => Some(path.clone()),
         }
@@ -111,13 +107,6 @@ impl PieceLoc {
     /// its run's bound is [StoreError::NoLongerHeld].
     pub(crate) fn read_at(&self, files: &OpenFiles, offset: u64, buf: &mut [u8]) -> Result<(), StoreError> {
         match &self.home {
-            PieceHome::Dir(dir) => {
-                let done = dir.join(ww_tape_fs::piece_name(self.seq));
-                let file = open_piece(&done, |p| files.get_fs(p))
-                    .map_err(fs_err)?
-                    .ok_or_else(|| io("opening a piece", &done)(std::io::ErrorKind::NotFound.into()))?;
-                file.read_at(offset, buf).map_err(|e| StoreError::Read(Box::new(e)))
-            }
             PieceHome::File(path) => {
                 let file = open_piece(path, |p| files.get_fs(p))
                     .map_err(fs_err)?
@@ -1256,37 +1245,6 @@ impl TrackSnapshot {
         })
     }
 
-    /// A track as a follower reads it from the files: it knows no window, so its stable items are the sealed ones.
-    pub(crate) fn followed(
-        id: TrackId,
-        number: u32,
-        clock: Option<ClockKey>,
-        sealed: ChunkList,
-        open: Arc<OpenChunk>,
-        version: u64,
-        (tail_damage, tail_damage_places): (Vec<Damage>, u64),
-    ) -> Self {
-        Self {
-            id,
-            number,
-            clock,
-            sealed,
-            open,
-            final_open: 0,
-            durable_open: 0,
-            late: 0,
-            refused_late: 0,
-            version,
-            tail_damage,
-            tail_damage_places,
-        }
-    }
-
-    /// Where the track's last sealed chunk lies, as damage names a place: (piece number, offset).
-    pub(crate) fn last_place(sealed: &ChunkList) -> Option<(usize, u64)> {
-        sealed.len().checked_sub(1).and_then(|i| sealed.get(i)).map(|c| (c.piece.seq as usize, c.offset))
-    }
-
     /// Items whose ordinals are final: the sealed ones and the open ones past which the track's writer holds W later
     /// items (every open item when W is 0). An item never goes in before one of them.
     ///
@@ -1959,7 +1917,7 @@ mod tests {
         Arc::new(PieceLoc {
             run: RunId { record: [1; 16], nonce: 0 },
             chain: 0,
-            home: PieceHome::Dir(PathBuf::from("/nonexistent")),
+            home: PieceHome::File(PathBuf::from("/nonexistent")),
             seq: 0,
         })
     }

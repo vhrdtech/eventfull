@@ -369,8 +369,8 @@ impl LineageCore {
         if batch.is_empty() {
             return Ok(());
         }
-        self.track.write_now(core, &batch)?;
-        let Some(project) = core.project.as_ref() else { return Ok(()) };
+        self.track.write_now(&batch)?;
+        let project = &core.project;
         // every piece the project file's mux starts carries each reader's newest checkpoint as its state in force
         for (reader, bytes) in newest {
             let out = match self.now.entry(reader) {
@@ -481,6 +481,17 @@ fn lock(s: &Mutex<InputState>) -> MutexGuard<'_, InputState> {
     s.held("no panic holds an input's state")
 }
 
+/// The identity of the lineage track a run's definitions `d` hold, found by its key: the project file numbers it.
+pub fn lineage_track(d: &crate::describe::Described) -> Option<TrackId> {
+    d.tracks.values().find(|t| t.key == lineage_key()).map(crate::describe::track_def_id)
+}
+
+/// Whether `key` is that of a track the store keeps of a run's lineage: its lineage track or a reader's newest
+/// checkpoint.
+pub(crate) fn is_lineage_key(key: &ww_tape::TrackKey) -> bool {
+    *key == lineage_key() || (0..INPUTS_MAX).filter_map(|r| u32::try_from(r).ok()).any(|r| lineage_now_key(r) == *key)
+}
+
 /// The key of every run's lineage track.
 fn lineage_key() -> ww_tape::TrackKey {
     ww_tape::track_key(0xef1e, &[ww_tape::Segment::Name("eventfull.lineage")])
@@ -535,9 +546,13 @@ pub fn lineage_now<P: PieceSources + Sync>(chain: &ChainReader<P>) -> Result<Vec
     let mut now = Vec::new();
     for reader in 0..READERS {
         let key = lineage_now_key(reader);
-        let Some(def) = chain.described().tracks.values().find(|t| t.key == key) else { break };
+        let Some(def) = chain.described().tracks.values().find(|t| t.key == key) else {
+            break;
+        };
         let id = crate::describe::track_def_id(def);
-        let Some(item) = chain.state_at(id, eventfull_time::Tick(i64::MAX)).and_then(|s| s.item) else { continue };
+        let Some(item) = chain.state_at(id, eventfull_time::Tick(i64::MAX)).and_then(|s| s.item) else {
+            continue;
+        };
         now.push(InputCheckpoint::from_ww_bytes_owned(&item.payload).map_err(StoreError::Encode)?);
     }
     Ok(now)
@@ -700,16 +715,9 @@ pub fn run_lineage<P: PieceSources + Sync>(chain: &ChainReader<P>) -> Result<Run
     if let Some(off) = chain.described().lineage_off {
         return Ok(RunLineage::NotKept(off));
     }
-    // the store's number for it in a run's own chain, a track of its key in a project file
-    let Some(def) = chain
-        .described()
-        .tracks
-        .values()
-        .find(|t| t.number.get() == LINEAGE_TRACK || t.key == lineage_key())
-    else {
+    let Some(id) = lineage_track(chain.described()) else {
         return Ok(RunLineage::NoInputs);
     };
-    let id = crate::describe::track_def_id(def);
     let (items, mut damaged) = chain.items_each_chunk(id)?;
     if chain.report().head_cut {
         // items before the first piece at hand went with the run's removed head pieces: gone, not damaged

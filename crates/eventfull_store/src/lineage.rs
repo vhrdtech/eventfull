@@ -130,7 +130,7 @@ impl Timeline {
                         }
                     } else {
                         // what was read is what the input holds now only when it was finished first
-                        if !self.inner().lock_state().finished_before(input.run, run) {
+                        if !self.inner().finished_before(input.run, run) {
                             out.push(stale(Stale::RangeUnknown));
                             continue;
                         }

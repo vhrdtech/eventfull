@@ -742,7 +742,7 @@ mod tests {
     use ww_version::{FullVersionOwned, VersionOwned};
 
     use super::*;
-    use crate::{ChainReader, ReadMode, RunOptions, RunWriter};
+    use crate::{ReadMode, RunOptions};
 
     /// One chunk of 1000 spans with payloads of 0 to 6 bytes and flags, read back from a closed run.
     fn chunk() -> ParsedChunk {
@@ -780,7 +780,7 @@ mod tests {
         let mut o = RunOptions::deterministic();
         o.chunk_items = 1000;
         o.window = 0;
-        let mut w = RunWriter::create(root.path(), &rec, o).expect("create");
+        let mut w = crate::project::unit_projects::Alone::begin(root.path(), &rec, o);
         let c =
             Clock::with_tick_resolution(ClockKey(0x4057), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "h".into()).expect("clock");
         w.add_clock(&c).expect("clock");
@@ -790,8 +790,9 @@ mod tests {
             ev.push(Tick(i * 10), Tick(i * 10 + (i % 5) * 15), (i % 3) as u32, &payload).expect("push");
         }
         drop(ev);
-        let done = w.close(CloseAs::Closed).expect("close");
-        let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").events(), ReadMode::Prefix).expect("open");
+        let path = w.path.clone();
+        let id = w.close(CloseAs::Closed);
+        let r = crate::RunReader::open(&path, id, ReadMode::Prefix).expect("open").events;
         let c = *r.chunks(crate::describe::track_def_id(&def)).first().expect("a chunk");
         let mut buf = Vec::new();
         r.chunk_bytes(&c, &mut buf).expect("bytes");

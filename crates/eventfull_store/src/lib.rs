@@ -19,13 +19,8 @@ pub mod claims;
 pub mod describe;
 mod error;
 mod events;
-pub mod facts;
-pub mod follow;
-pub mod gc;
-pub mod holds;
 pub mod input;
 pub mod item_name;
-pub mod journal;
 pub mod layout;
 pub mod lineage;
 pub mod live;
@@ -34,11 +29,9 @@ pub(crate) mod merge;
 pub mod notify;
 pub mod origin;
 pub(crate) mod parts;
-pub mod pointers;
 pub mod project;
 pub mod read;
 pub mod read_times;
-pub mod recover;
 mod relations;
 pub mod repeating;
 mod series;
@@ -54,19 +47,16 @@ pub mod verdicts;
 pub mod write;
 
 pub use catalogue::{Catalogue, RelationFact, TrackFacts, TrackShape, Tracks, ValueType};
-pub use chain::{ClosedPiece, MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld};
+pub use chain::ClosedPiece;
 pub use checkpoints::{LineageCheck, ReaderCheck, SourceProofs, SpanCheck, SpanVerdict, StaleRead, check_lineage, check_span};
 pub use claims::{AmbiguousRead, Claim, ReadBy};
 pub use describe::{Described, TrackOwner};
 pub use error::{BlockWriteError, CodecError, ItemRule, Neighbour, Refused, RepeatRefused, RunRefused, StoreError};
 pub use events::EventsWriter;
-pub use follow::RunFollower;
-pub use gc::{GcReport, Kept};
-pub use holds::Hold;
-pub use input::{InputOptions, InputReader, InputRefused, InputSource, LineageOptions, ReaderLineage, ReadsAfter, RunLineage, lineage_now, run_lineage};
+pub use input::{
+    InputOptions, InputReader, InputRefused, InputSource, LineageOptions, ReaderLineage, ReadsAfter, RunLineage, lineage_now, run_lineage,
+};
 pub use item_name::{ItemName, ProvisionalItem, Resolved};
-pub use journal::JournalRead;
-pub use layout::RunDir;
 pub use lineage::{JoinBatch, JoinCursor, Stale, StaleInput};
 pub use live::{
     ChunkCache, ChunkList, ChunkLoc, Count, Dropped, ItemCounts, LiveRun, LiveTrack, MemoryHome, OpenChunk, PieceHome, PieceLoc,
@@ -75,8 +65,10 @@ pub use live::{
 pub use livelog::{LiveClock, LiveLog, LogReader};
 pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};
 pub use parts::RUN_READERS_MAX;
-pub use pointers::Aborted;
-pub use project::{ProjectFile, ProjectOptions};
+pub use project::{
+    MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld, PUT_TRACKS_MAX, ProjectFile, ProjectOptions,
+    RunFile,
+};
 pub use read::{
     Answered, BlockFacts, ChunkCodec, ChunkFacts, ChunkGroup, ChunksExplain, EXPLAIN_COLUMNS_MAX, EXPLAIN_STRETCHES_MAX, LevelBlocks,
     RAW_ITEM_BYTES, ReadCounters, Rung, Stretch, StretchKind,
@@ -96,7 +88,7 @@ pub use repeating::{
 pub use series::default_codec;
 pub use series_writer::SeriesWriter;
 pub use sources::{ChainPlace, MemoryChain, OPEN_FILES_MAX, OpenFiles, PieceBytes, PieceFiles, PieceSources, Rescanned};
-pub use store::{Change, FollowOthers, HeldRelations, HeldRun, Store, StoreOptions, StoreRoots, StoreSnapshot, StoreWriter, Subscription};
+pub use store::{Aborted, Change, HeldRelations, HeldRun, Store, StoreOptions, StoreSnapshot, StoreWriter, Subscription};
 pub use straighten::Straightened;
 pub use timeline::{
     Batch, Covered, Cursor, Hole, HoleWhy, LayerView, Missing, Owner, Timeline, TimelineItem, TimelineItems, TimelineTrack, TrackState,

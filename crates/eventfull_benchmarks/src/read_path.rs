@@ -24,9 +24,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use eventfull_core::{EventsDef, ProducerOwned, RunRecordOwned, TrackId};
-use eventfull_store::{
-    ChainReader, ChunkChecks, CloseAs, Cursor, EventsWriter, ReadMode, RunOptions, Store, StoreOptions, StoreRoots, StoreWriter,
-};
+use eventfull_store::{ChainReader, ChunkChecks, CloseAs, Cursor, EventsWriter, RunOptions, Store, StoreOptions, StoreWriter};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::UNib32;
@@ -82,11 +80,8 @@ fn id(n: u32) -> TrackId {
     eventfull_store::describe::track_def_id(&def(n))
 }
 
-fn open(root: &std::path::Path, session: u64) -> Res<Store> {
-    Ok(Store::open(
-        StoreRoots::one(root),
-        StoreOptions { session: Some(session), ..StoreOptions::deterministic() },
-    )?)
+fn open(root: &std::path::Path) -> Res<Store> {
+    Ok(Store::open(&crate::run_file::project_path(root), StoreOptions::deterministic())?)
 }
 
 /// A run of `tracks` events tracks in `store`, chunk 4096.
@@ -152,7 +147,7 @@ fn span(from: u64, to: u64) -> Res<TickSpan> {
 /// and from sealed chunks.
 fn newest(scratch: &str) -> Res<()> {
     let dir = tempfile::tempdir_in(scratch)?;
-    let store = open(dir.path(), 1)?;
+    let store = open(dir.path())?;
     let (mut w, mut hs) = begin(&store, 1)?;
     let h = hs.first_mut().ok_or("a track")?;
     // 97 chunks sealed, the rest open
@@ -206,7 +201,7 @@ fn sealed_20(scratch: &str) -> Res<()> {
     println!("== 20 sealed items from a new snapshot per frame, by chunk bytes (chunk 4096 items)");
     for payload in [3usize, 33, 254] {
         let dir = tempfile::tempdir_in(scratch)?;
-        let store = open(dir.path(), 1)?;
+        let store = open(dir.path())?;
         let (mut w, mut hs) = begin(&store, 1)?;
         let h = hs.first_mut().ok_or("a track")?;
         push(h, 0, 8 * 4096 + 100, payload)?;
@@ -249,13 +244,13 @@ fn sealed_20(scratch: &str) -> Res<()> {
 /// `iter_items` on a finished run with no cache against the reader's cache, ns per item.
 fn iter_past_budget(scratch: &str) -> Res<()> {
     let dir = tempfile::tempdir_in(scratch)?;
-    let store = open(dir.path(), 1)?;
+    let store = open(dir.path())?;
     let (mut w, mut hs) = begin(&store, 1)?;
     let n = 40 * 4096;
     push(hs.first_mut().ok_or("a track")?, 0, n, 8)?;
     drop(hs);
     let done = w.close(CloseAs::Closed)?;
-    let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").events(), ReadMode::Prefix)?;
+    let r = crate::run_file::events(dir.path(), done.id)?;
     let span = 20_000u64;
     let walk = |cached: bool| -> Res<f64> {
         let (median, _) = timed(5, || {
@@ -280,7 +275,7 @@ fn snapshots(scratch: &str) -> Res<()> {
     for (tracks, per_frame) in [(16u32, 100i64), (16, 1000), (256, 100), (256, 1000)] {
         for hold in [false, true] {
             let dir = tempfile::tempdir_in(scratch)?;
-            let store = open(dir.path(), 1)?;
+            let store = open(dir.path())?;
             let (mut w, mut hs) = begin(&store, tracks)?;
             let live = w.live();
             let mut last = None;
@@ -323,7 +318,7 @@ fn nodes(scratch: &str) -> Res<()> {
     let n = 2442 * 4096i64;
     println!("== nodes over equal slices of {n} items, chunk 4096, new reads per frame");
     let dir = tempfile::tempdir_in(scratch)?;
-    let store = open(dir.path(), 1)?;
+    let store = open(dir.path())?;
     let (mut w, mut hs) = begin(&store, 1)?;
     let h = hs.first_mut().ok_or("a track")?;
     for i in 0..n {
@@ -356,7 +351,7 @@ fn nodes(scratch: &str) -> Res<()> {
     }
     drop(hs);
     let done = w.close(CloseAs::Closed)?;
-    let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").events(), ReadMode::Prefix)?;
+    let r = crate::run_file::events(dir.path(), done.id)?;
     for ((slices, snap), snap_ns) in cases.into_iter().zip(snap_ns) {
         let (chain_ns, _) = timed(20, || frame(&r.event_reads(id(1))?, (slices, snap)))?;
         let edges = if snap { "leaf edges" } else { "exact" };
@@ -368,10 +363,9 @@ fn nodes(scratch: &str) -> Res<()> {
     }
     // the first look at a run not opened before, 1600 nodes at leaf edges: overview checks read no chunk, strict
     // checks check every chunk once; and the pass that checks the whole run
-    let path = done.dir.as_ref().expect("a folder").events();
-    let (open_ns, _) = timed(5, || ChainReader::open_dir(&path, ReadMode::Prefix).map(|_| 0).map_err(Into::into))?;
+    let (open_ns, _) = timed(5, || crate::run_file::events(dir.path(), done.id).map(|_| 0).map_err(Into::into))?;
     let (first_ns, _) = timed(5, || {
-        let r = ChainReader::open_dir(&path, ReadMode::Prefix)?;
+        let r = crate::run_file::events(dir.path(), done.id)?;
         let reads = r.event_reads(id(1))?;
         let k = frame(&reads, (1600, true))?;
         if reads.parses() != 0 {
@@ -380,23 +374,23 @@ fn nodes(scratch: &str) -> Res<()> {
         Ok(k)
     })?;
     let (strict_ns, _) = timed(5, || {
-        let r = ChainReader::open_dir(&path, ReadMode::Prefix)?;
+        let r = crate::run_file::events(dir.path(), done.id)?;
         frame(&r.event_reads(id(1))?.with_checks(ChunkChecks::Strict), (1600, true))
     })?;
     let (verify_ns, _) = timed(5, || {
-        let r = ChainReader::open_dir(&path, ReadMode::Prefix)?;
+        let r = crate::run_file::events(dir.path(), done.id)?;
         Ok(r.event_reads(id(1))?.verify(0..u64::MAX)?.checked as u64)
     })?;
     // the overview look split: the track's reads made (its chunk directory and leaf nodes), then the nodes asked
     let (reads_ns, _) = timed(5, || {
-        let r = ChainReader::open_dir(&path, ReadMode::Prefix)?;
+        let r = crate::run_file::events(dir.path(), done.id)?;
         Ok(r.event_reads(id(1))?.end_ordinal())
     })?;
     // the first items of a run not opened before: 20 items in the middle, read by the chain reader
     let mid = (n / 2) as u64;
     let range = span(mid, mid + 20)?;
     let (items_ns, _) = timed(5, || {
-        let r = ChainReader::open_dir(&path, ReadMode::Prefix)?;
+        let r = crate::run_file::events(dir.path(), done.id)?;
         Ok(r.items(id(1), Some(range))?.items.len() as u64)
     })?;
     println!(
@@ -419,7 +413,7 @@ fn segments(scratch: &str) -> Res<()> {
     let n = 2442 * 4096i64;
     println!("== segments of {n} items, chunk 4096, new reads per frame");
     let dir = tempfile::tempdir_in(scratch)?;
-    let store = open(dir.path(), 1)?;
+    let store = open(dir.path())?;
     let (mut w, mut hs) = begin(&store, 1)?;
     let h = hs.first_mut().ok_or("a track")?;
     for i in 0..n {
@@ -447,7 +441,7 @@ fn segments(scratch: &str) -> Res<()> {
     }
     drop(hs);
     let done = w.close(CloseAs::Closed)?;
-    let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").events(), ReadMode::Prefix)?;
+    let r = crate::run_file::events(dir.path(), done.id)?;
     for (segments, (snap_ns, _)) in [160, 1600].into_iter().zip(snap) {
         let (chain_ns, _) = timed(20, || frame(&r.event_reads(id(1))?, segments))?;
         println!(
@@ -457,11 +451,10 @@ fn segments(scratch: &str) -> Res<()> {
         );
     }
     // the first look at a run not opened before: a reader opened per frame
-    let path = done.dir.as_ref().expect("a folder").events();
-    let (open_ns, _) = timed(5, || ChainReader::open_dir(&path, ReadMode::Prefix).map(|_| 0).map_err(Into::into))?;
+    let (open_ns, _) = timed(5, || crate::run_file::events(dir.path(), done.id).map(|_| 0).map_err(Into::into))?;
     for checks in [ChunkChecks::Overview, ChunkChecks::Strict] {
         let (first_ns, _) = timed(5, || {
-            let r = ChainReader::open_dir(&path, ReadMode::Prefix)?;
+            let r = crate::run_file::events(dir.path(), done.id)?;
             frame(&r.event_reads(id(1))?.with_checks(checks), 1600)
         })?;
         println!(
@@ -502,7 +495,7 @@ fn can_bursts(h: &mut EventsWriter, n: i64) -> Res<()> {
 fn zoom(scratch: &str) -> Res<()> {
     let n = ZOOM_ITEMS;
     let dir = tempfile::tempdir_in(scratch)?;
-    let store = open(dir.path(), 1)?;
+    let store = open(dir.path())?;
     let mut spans = def(1);
     spans.kind = TrackKindOwned::Events(EventsDef { ends: eventfull_core::Ends::Spans, flags: true });
     let id = eventfull_store::describe::track_def_id(&spans);
@@ -510,8 +503,7 @@ fn zoom(scratch: &str) -> Res<()> {
     can_bursts(hs.first_mut().ok_or("a track")?, n)?;
     drop(hs);
     let done = w.close(CloseAs::Closed)?;
-    let path = done.dir.as_ref().expect("a folder").events();
-    let r = ChainReader::open_dir(&path, ReadMode::Prefix)?;
+    let r = crate::run_file::events(dir.path(), done.id)?;
     for checks in [ChunkChecks::Overview, ChunkChecks::Strict] {
         zoom_frames(&r, id, n, checks)?;
     }
@@ -561,7 +553,7 @@ fn residency(scratch: &str) -> Res<()> {
     let n = 2442 * 4096i64;
     println!("== residency of {n} items, chunk 4096, new reads per frame");
     let dir = tempfile::tempdir_in(scratch)?;
-    let store = open(dir.path(), 1)?;
+    let store = open(dir.path())?;
     let (mut w, mut hs) = begin(&store, 1)?;
     let h = hs.first_mut().ok_or("a track")?;
     for i in 0..n {
@@ -593,7 +585,7 @@ fn residency(scratch: &str) -> Res<()> {
     }
     drop(hs);
     let done = w.close(CloseAs::Closed)?;
-    let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").events(), ReadMode::Prefix)?;
+    let r = crate::run_file::events(dir.path(), done.id)?;
     let reads = r.event_reads(id(1))?;
     reads.verify(0..(n / 2) as u64)?;
     held(&reads)?;
@@ -633,7 +625,7 @@ fn timeline(scratch: &str) -> Res<()> {
     let n = 250 * 4096i64;
     println!("== timeline read of {n} items, payload 8 B, chunk 4096");
     let dir = tempfile::tempdir_in(scratch)?;
-    let store = open(dir.path(), 1)?;
+    let store = open(dir.path())?;
     let (mut w, mut hs) = begin(&store, 1)?;
     push(hs.first_mut().ok_or("a track")?, 0, n, 8)?;
     let row = |name: &str, store: &Store| -> Res<()> {
@@ -689,7 +681,7 @@ const SERIES_COLUMNS: u64 = 1600;
 /// the run, the nodes of the level a column holds, with the reader kept between frames.
 fn series(scratch: &str) -> Res<()> {
     use crate::series_ingest::{def, noise_i16, record};
-    use eventfull_store::{RunReader, RunWriter, SeriesChain};
+    use eventfull_store::SeriesChain;
     use ww_tape::{Codec, Element, SampleShape};
     let dir = tempfile::tempdir_in(scratch)?;
     let mut track = def(SampleShape::new(ww_tape::ElementDesc::of(Element::I16), 3), true);
@@ -699,7 +691,7 @@ fn series(scratch: &str) -> Res<()> {
         spec.base_shift = 6;
     }
     let id = eventfull_store::describe::track_def_id(&track);
-    let mut w = RunWriter::create(dir.path(), &record(3), RunOptions::deterministic())?;
+    let mut w = crate::run_file::create(dir.path(), &record(3), RunOptions::deterministic())?;
     w.add_clock(&Clock::with_tick_resolution(
         ClockKey(1),
         ClockOrigin::Boot,
@@ -713,7 +705,7 @@ fn series(scratch: &str) -> Res<()> {
     }
     drop(s);
     let done = w.close(CloseAs::Closed)?;
-    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix)?;
+    let r = crate::run_file::open(dir.path(), done.id)?;
     let chain = r.chain_of(id);
     println!("== series summaries of {SERIES_FRAMES} frames of 3 i16 channels, {SERIES_COLUMNS} columns, reader kept");
     for zoom in [1u64, 10, 100] {
@@ -759,23 +751,25 @@ fn sweep(scratch: &str) -> Res<()> {
     let id = eventfull_store::describe::track_def_id(&spans);
     // SWEEP_RUN keeps the run written there and reads it on later runs; SWEEP_PER picks one row
     let kept_run = std::env::var("SWEEP_RUN").ok().map(std::path::PathBuf::from);
-    let events = match &kept_run {
-        Some(p) if p.join("events").exists() => p.join("events"),
+    let dir = match &kept_run {
+        Some(p) if crate::run_file::project_path(p).exists() => p.clone(),
         _ => {
             let dir = tempfile::tempdir_in(scratch)?.keep();
-            let store = open(&dir, 1)?;
+            let store = open(&dir)?;
             let (mut w, mut hs) = begin_defs(&store, &[spans])?;
             can_bursts(hs.first_mut().ok_or("a track")?, n)?;
             drop(hs);
-            let events = w.close(CloseAs::Closed)?.dir.as_ref().expect("a folder").events();
+            w.close(CloseAs::Closed)?;
+            drop(w);
+            store.close()?;
             if let Some(p) = &kept_run {
                 std::fs::create_dir_all(p)?;
-                std::os::unix::fs::symlink(&events, p.join("events"))?;
+                std::os::unix::fs::symlink(crate::run_file::project_path(&dir), crate::run_file::project_path(p))?;
             }
-            events
+            dir
         }
     };
-    let r = ChainReader::open_dir(&events, ReadMode::Prefix)?;
+    let r = crate::run_file::events(&dir, crate::run_file::only_run(&dir)?)?;
     // the reader keeps its chunks in the process' cache: the budget bounds it
     if let Some(b) = std::env::var("SWEEP_BUDGET").ok().map(|b| b.parse()).transpose()? {
         eventfull_store::ChunkCache::process().set_budget(b);

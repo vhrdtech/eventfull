@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use eventfull_core::{ProducerOwned, RunId, RunRecordOwned, TrackId};
 use eventfull_store::{
-    ChunkCache, ChunkChecks, CloseAs, InputOptions, LineageCheck, LineageOptions, OpenFiles, RunOptions, Store, StoreOptions, StoreRoots,
+    ChunkCache, ChunkChecks, CloseAs, InputOptions, LineageCheck, LineageOptions, OpenFiles, RunOptions, Store, StoreOptions,
 };
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::Magnitude;
@@ -46,11 +46,8 @@ fn host() -> Result<Clock, Box<dyn std::error::Error>> {
     )?)
 }
 
-fn store(root: &std::path::Path, session: u64) -> Result<Store, Box<dyn std::error::Error>> {
-    Ok(Store::open(
-        StoreRoots::one(root),
-        StoreOptions { session: Some(session), ..StoreOptions::deterministic() },
-    )?)
+fn store(root: &std::path::Path) -> Result<Store, Box<dyn std::error::Error>> {
+    Ok(Store::open(&crate::run_file::project_path(root), StoreOptions::deterministic())?)
 }
 
 /// Best of three, ns per call.
@@ -69,7 +66,7 @@ fn ns_per(iters: usize, mut f: impl FnMut() -> Result<usize, Box<dyn std::error:
 /// A root of `runs` runs: a state run, a run whose track names it by a context relation, the rest empty. The context
 /// run and its track.
 fn context_root(root: &std::path::Path, runs: usize) -> Result<(RunId, TrackId), Box<dyn std::error::Error>> {
-    let s = store(root, 1)?;
+    let s = store(root)?;
     let mut state = s.begin_run(&record("state"), RunOptions::deterministic())?;
     state.add_clock(&host()?)?;
     let state_def = ww_tape::TrackDefOwned { repeat: ww_tape::TrackRepeat::STATE, ..def(2, "mode", vec![]) };
@@ -111,7 +108,7 @@ fn context(scratch: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> 
     for runs in RUNS {
         let dir = tempfile::tempdir_in(scratch)?;
         let (id, track) = context_root(dir.path(), runs)?;
-        let s = store(dir.path(), 2)?;
+        let s = store(dir.path())?;
         let context_at = ns_per(200, || Ok(s.context_at(id, track, Tick(60))?.len()))?;
         let read_by = ns_per(200, || Ok(s.read_by(id, track)?.runs.len()))?;
         println!("lineage | {runs} | {context_at:.0} | {read_by:.0}");
@@ -121,7 +118,7 @@ fn context(scratch: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> 
 
 /// The run that read a whole source of `n` items in chunks of `chunk`, a checkpoint per 64 chunks.
 fn verify_root(root: &std::path::Path, n: usize, chunk: u32) -> Result<RunId, Box<dyn std::error::Error>> {
-    let s = store(root, 1)?;
+    let s = store(root)?;
     let mut o = RunOptions::deterministic();
     o.chunk_items = chunk;
     o.window = 0;
@@ -165,7 +162,7 @@ fn verify(scratch: &std::path::Path, n: usize) -> Result<(), Box<dyn std::error:
     for chunk in [16, 64, 1024] {
         let dir = tempfile::tempdir_in(scratch)?;
         let id = verify_root(dir.path(), n, chunk)?;
-        let s = store(dir.path(), 2)?;
+        let s = store(dir.path())?;
         let mut per_item = Vec::new();
         for checks in [ChunkChecks::Overview, ChunkChecks::Strict] {
             let spans = || match s.verify_lineage(id, checks)? {

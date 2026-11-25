@@ -23,9 +23,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use eventfull_store::{
-    ChunkCache, CloseAs, FollowOthers, OpenFiles, RunOptions, SeriesChain, Store, StoreOptions, StoreRoots, StoreWriter,
-};
+use eventfull_store::{ChunkCache, CloseAs, OpenFiles, RunOptions, SeriesChain, Store, StoreOptions, StoreWriter};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use exact_units::Magnitude;
 use ww_tape::{Codec, CutPolicy, Element, SampleShape, SyncPolicy};
@@ -95,10 +93,7 @@ fn pushes() -> usize {
 /// A store in a new folder under `scratch`, and a run begun in it with `options` and a 1 GHz clock.
 fn begin(scratch: &str, options: RunOptions) -> Result<(tempfile::TempDir, Store, StoreWriter), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir_in(scratch)?;
-    let store = Store::open(
-        StoreRoots::one(dir.path()),
-        StoreOptions { follow: FollowOthers::Off, ..StoreOptions::deterministic() },
-    )?;
+    let store = Store::open(&crate::run_file::project_path(dir.path()), StoreOptions::deterministic())?;
     let mut w = store.begin_run(&series_ingest::record(options.nonce), options)?;
     w.add_clock(&Clock::with_tick_resolution(
         ClockKey(1),

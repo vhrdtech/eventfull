@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
-use eventfull_core::{RunId, TrackId};
+use eventfull_core::RunId;
 
 use crate::error::StoreError;
 use crate::live::{Count, ItemCounts};
@@ -406,10 +406,9 @@ impl TrackWaits {
     }
 }
 
-/// One subscription waiting for a count of a run another process writes.
+/// One subscription waiting for a count of a run not made yet: a backfill run that may come.
 pub(crate) struct FollowedWait {
     pub run: RunId,
-    pub track: TrackId,
     pub wait: ItemWait,
 }
 

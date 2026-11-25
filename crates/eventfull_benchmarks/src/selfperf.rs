@@ -14,7 +14,7 @@ use std::time::Instant;
 use eventfull_core::{ProducerOwned, RunRecordOwned};
 use eventfull_selfperf::host::{ManualHost, SystemHost};
 use eventfull_selfperf::{Frame, LaneCost, SelfPerf, Settings, tracks};
-use eventfull_store::{ChainReader, CloseAs, MemoryBound, PieceSources, ReadMode, RunOptions, RunWriter};
+use eventfull_store::{ChainReader, CloseAs, MemoryBound, PieceSources, ProjectOptions, ReadMode, RunFile, RunOptions, RunWriter};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_view::series::{Channels, SeriesLaneInput, SeriesTrack, layout};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
@@ -93,8 +93,8 @@ fn record() -> RunRecordOwned {
     }
 }
 
-fn memory_run() -> Result<RunWriter, Box<dyn std::error::Error>> {
-    Ok(RunWriter::create_in_memory(&record(), options(), MemoryBound::default())?)
+fn memory_run() -> Result<RunFile, Box<dyn std::error::Error>> {
+    Ok(RunFile::memory(ProjectOptions::deterministic(), MemoryBound::default(), &record(), options())?)
 }
 
 pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -118,13 +118,13 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         show("memory", &mut run, minutes, |r| r.memory_chain().ok_or_else(|| "in memory".into()))?;
         run.close(CloseAs::Closed)?;
         let dir = tempfile::tempdir_in(scratch)?;
-        let mut run = RunWriter::create(dir.path(), &record(), options())?;
-        show("folder", &mut run, minutes, |r| {
-            let dir = r.dir().ok_or("in a folder")?.events();
-            Ok(eventfull_store::PieceFiles::in_dir(
-                &dir,
+        let mut run = crate::run_file::create(dir.path(), &record(), options())?;
+        let path = crate::run_file::project_path(dir.path());
+        show("file", &mut run, minutes, |_| {
+            Ok(eventfull_store::PieceFiles::new(
+                vec![path.clone()],
                 eventfull_store::OpenFiles::new(eventfull_store::OPEN_FILES_MAX),
-            )?)
+            ))
         })?;
         run.close(CloseAs::Closed)?;
     }
@@ -146,9 +146,9 @@ fn show<P: PieceSources + Clone>(
     }
     perf.flush()?;
     let (open_ms, open_max) = time(|| {
-        std::hint::black_box(sources(run).ok().and_then(|s| ChainReader::open(s, ReadMode::Prefix).ok()));
+        std::hint::black_box(sources(run).ok().and_then(|s| ChainReader::open_as(s, ReadMode::Prefix, run.owner()).ok()));
     });
-    let mut chain = ChainReader::open(sources(run)?, ReadMode::Prefix)?;
+    let mut chain = ChainReader::open_as(sources(run)?, ReadMode::Prefix, run.owner())?;
     let tracks = perf.tracks().ok_or("attached")?;
     let mut series: Vec<SeriesTrack> = tracks.series().iter().map(|t| SeriesTrack::open(&chain, *t)).collect::<Result<_, _>>()?;
     let (mut follow, mut refresh, mut lanes, mut reopened) = (Vec::new(), Vec::new(), Vec::new(), false);

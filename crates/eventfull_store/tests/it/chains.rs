@@ -16,16 +16,18 @@ fn options() -> eventfull_store::RunOptions {
 fn a_chain_of_pieces_reads_as_one() {
     let root = tempfile::tempdir().expect("scratch");
     let (done, written) = common::write(root.path(), 3000, 21, options());
-    assert!(done.events.len() >= 9, "{} pieces", done.events.len());
-    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
+    assert!(
+        common::project_pieces(root.path()).len() >= 9,
+        "{} pieces",
+        common::project_pieces(root.path()).len()
+    );
+    let r = common::read_run(root.path(), done.id);
     assert!(r.report().is_whole(), "{:?}", r.report());
-    assert_eq!(r.pieces().len(), done.events.len());
+    assert_eq!(r.pieces().len(), common::project_pieces(root.path()).len());
     assert!(r.report().links.iter().all(|l| *l == ChainLink::Linked));
     common::assert_items(&r, &written);
     // every piece reads alone: its describe set, its own chunks
-    let first =
-        ChainReader::from_bytes(vec![std::fs::read(done.events[1].path.as_ref().expect("a file")).expect("read")], ReadMode::Prefix)
-            .expect("open");
+    let first = common::from_bytes(vec![common::project_pieces(root.path())[1].clone()], ReadMode::Prefix).expect("open");
     assert_eq!(first.described().tracks.len(), 3);
     assert_eq!(first.described().run, Some(common::run_record(21)));
     assert!(first.report().head_cut);
@@ -34,11 +36,9 @@ fn a_chain_of_pieces_reads_as_one() {
 #[test]
 fn a_chain_whose_first_pieces_are_gone_is_head_cut() {
     let root = tempfile::tempdir().expect("scratch");
-    let (done, written) = common::write(root.path(), 3000, 22, options());
-    for f in &done.events[..2] {
-        std::fs::remove_file(f.path.as_ref().expect("a file")).expect("delete");
-    }
-    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
+    let (_done, written) = common::write(root.path(), 3000, 22, options());
+    // the pieces after the first two, as a file whose head was cut leaves them
+    let r = common::from_bytes(common::project_pieces(root.path())[2..].to_vec(), ReadMode::Prefix).expect("open");
     assert!(r.report().head_cut);
     assert_eq!(r.report().end, ChainEnd::Closed { reason: ww_tape::CloseReason::Closed });
     assert!(r.report().links.iter().all(|l| *l == ChainLink::Linked));
@@ -54,12 +54,12 @@ fn a_chain_whose_first_pieces_are_gone_is_head_cut() {
 #[test]
 fn concatenated_pieces_read_as_the_chain() {
     let root = tempfile::tempdir().expect("scratch");
-    let (done, written) = common::write(root.path(), 2000, 23, options());
+    let (_done, written) = common::write(root.path(), 2000, 23, options());
     let mut all = Vec::new();
-    for f in &done.events {
-        all.extend(std::fs::read(f.path.as_ref().expect("a file")).expect("read"));
+    for piece in common::project_pieces(root.path()) {
+        all.extend(piece);
     }
-    let r = ChainReader::from_bytes(vec![all], ReadMode::Prefix).expect("open");
+    let r = common::from_bytes(vec![all], ReadMode::Prefix).expect("open");
     assert!(r.report().is_whole(), "{:?}", r.report());
     common::assert_items(&r, &written);
 }
@@ -82,10 +82,10 @@ fn an_open_chain_reads_up_to_its_last_sealed_chunk() {
         w.push(1, eventfull_time::Tick(it.start), eventfull_time::Tick(it.end), it.flags, &it.payload)
             .expect("push");
     }
-    let dir = w.dir().expect("a folder").events();
-    // a crash: the writer goes away without a finish, its last piece stays without a close
+    let run = w.id();
+    // a crash: the writer goes away without a finish, the project's last piece stays without a close
     drop(w);
-    let r = common::read_dir(&dir);
+    let r = common::read_run(root.path(), run);
     assert_eq!(r.report().end, ChainEnd::Unclosed);
     assert_eq!(r.end(), ChainEnd::Unclosed);
     let sealed = 1400; // 7 chunks of 200; the open chunk's 100 items were never written
@@ -107,11 +107,25 @@ fn a_chain_of_3000_pieces_reads_with_8_files_open() {
     o.cut.chunks = exact_units::Count::new(1);
     o.embed_bundles = false;
     let (done, written) = common::write(root.path(), 1000, 24, o);
-    assert!(done.events.len() >= 3000, "{} pieces", done.events.len());
+    assert!(
+        common::project_pieces(root.path()).len() >= 3000,
+        "{} pieces",
+        common::project_pieces(root.path()).len()
+    );
     let open = eventfull_store::OpenFiles::new(std::num::NonZeroUsize::new(8).expect("8"));
-    let r = eventfull_store::RunReader::open_with(done.dir.as_ref().expect("a folder"), ReadMode::Prefix, &open).expect("open");
+    let path = common::project_path(root.path());
+    let verdicts = eventfull_store::VerdictTable::of_project(&path);
+    let r = eventfull_store::RunReader::open_project(
+        &path,
+        done.id,
+        ReadMode::Prefix,
+        (&open, &eventfull_store::ChunkCache::process()),
+        &verdicts,
+        false,
+    )
+    .expect("open");
     assert!(r.events.report().is_whole(), "{:?}", r.events.report());
-    assert_eq!(r.events.pieces().len(), done.events.len());
+    assert_eq!(r.events.pieces().len(), common::project_pieces(root.path()).len());
     common::assert_items(&r.events, &written);
     assert!(open.open_most() <= 8, "{} files open at once", open.open_most());
     assert!(open.open_now() <= 8);
@@ -142,18 +156,22 @@ fn a_state_track_puts_its_item_in_force_in_each_piece() {
             written.push((t.0, vec![i, 0xa5]));
         }
     }
-    let done = w.close(CloseAs::Closed).expect("close");
-    assert!(done.events.len() > 3, "{} pieces", done.events.len());
+    let _done = w.close(CloseAs::Closed).expect("close");
+    assert!(
+        common::project_pieces(root.path()).len() > 3,
+        "{} pieces",
+        common::project_pieces(root.path()).len()
+    );
     let id = eventfull_store::describe::track_def_id(&state);
     let of = |r: &ChainReader<eventfull_store::PieceBytes>| -> Vec<(i64, Vec<u8>)> {
         r.items(id, None).expect("items").items.into_iter().map(|i| (i.start, i.payload)).collect()
     };
-    let pieces: Vec<Vec<u8>> = done.events.iter().map(|f| std::fs::read(f.path.as_ref().expect("a file")).expect("read")).collect();
-    let whole = ChainReader::from_bytes(pieces.clone(), ReadMode::Prefix).expect("the chain");
+    let pieces: Vec<Vec<u8>> = common::project_pieces(root.path());
+    let whole = common::from_bytes(pieces.clone(), ReadMode::Prefix).expect("the chain");
     assert_eq!(of(&whole), written, "each item once, in write order");
     let mut in_force: Option<(i64, Vec<u8>)> = None;
     for (n, piece) in pieces.into_iter().enumerate() {
-        let r = ChainReader::from_bytes(vec![piece], ReadMode::Prefix).expect("a piece");
+        let r = common::from_bytes(vec![piece], ReadMode::Prefix).expect("a piece");
         let items = of(&r);
         // a piece read alone starts with the item in force where it begins
         if let Some(f) = &in_force {
@@ -179,7 +197,7 @@ fn a_state_push_of_the_payload_in_force_keeps_its_first_tick() {
         w.push(2, eventfull_time::Tick(t), eventfull_time::Tick(t), 0, payload).expect("put");
     }
     let done = w.close(CloseAs::Closed).expect("close");
-    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
+    let r = common::read_run(root.path(), done.id);
     let id = eventfull_store::describe::track_def_id(&state);
     let items: Vec<_> = r.items(id, None).expect("items").items.into_iter().map(|i| (i.start, i.payload)).collect();
     assert_eq!(items, [(10, b"a".to_vec()), (30, b"b".to_vec()), (40, b"a".to_vec())]);
@@ -209,16 +227,19 @@ fn a_state_push_of_the_payload_in_force_after_a_cut_adds_no_item() {
     w.push(2, eventfull_time::Tick(20), eventfull_time::Tick(20), 0, b"a").expect("put");
     w.push(1, eventfull_time::Tick(21), eventfull_time::Tick(21), 0, b"x").expect("push");
     let done = w.close(CloseAs::Closed).expect("close");
-    assert!(done.events.len() > 2, "{} pieces", done.events.len());
+    assert!(
+        common::project_pieces(root.path()).len() > 2,
+        "{} pieces",
+        common::project_pieces(root.path()).len()
+    );
     let id = eventfull_store::describe::track_def_id(&state);
-    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
+    let r = common::read_run(root.path(), done.id);
     let items: Vec<_> = r.items(id, None).expect("items").items.into_iter().map(|i| (i.start, i.payload)).collect();
     assert_eq!(items, [(10, b"a".to_vec())]);
-    for f in &done.events {
-        let alone = ChainReader::from_bytes(vec![std::fs::read(f.path.as_ref().expect("a file")).expect("read")], ReadMode::Prefix)
-            .expect("a piece");
+    for (i, piece) in common::project_pieces(root.path()).into_iter().enumerate() {
+        let alone = common::from_bytes(vec![piece], ReadMode::Prefix).expect("a piece");
         let starts: Vec<_> = alone.items(id, None).expect("items").items.iter().map(|i| i.start).collect();
-        assert!(starts.iter().all(|s| *s == 10), "{}: {starts:?}", f.path.as_ref().expect("a file").display());
+        assert!(starts.iter().all(|s| *s == 10), "piece {i}: {starts:?}");
     }
 }
 
@@ -235,7 +256,7 @@ fn the_state_in_force_has_the_newest_start_not_the_last_write() {
         w.push(2, eventfull_time::Tick(t), eventfull_time::Tick(t), 0, payload).expect("put");
     }
     let done = w.close(CloseAs::Closed).expect("close");
-    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
+    let r = common::read_run(root.path(), done.id);
     let id = eventfull_store::describe::track_def_id(&state);
     let at = |t| r.state_at(id, eventfull_time::Tick(t)).and_then(common::whole).map(|i| i.payload);
     assert_eq!(at(200), Some(b"c".to_vec()), "the newest start; of two at 100 the last written");
@@ -276,31 +297,35 @@ fn a_piece_full_of_puts_is_cut_by_the_run_before_it_writes() {
         w.push(1, t, t, 0, &[k as u8]).expect("push");
     }
     let snapshot = w.live().snapshot();
-    let done = w.close(CloseAs::Closed).expect("close");
-    assert!(done.events.len() > 1, "{} pieces", done.events.len());
+    let _done = w.close(CloseAs::Closed).expect("close");
+    assert!(
+        common::project_pieces(root.path()).len() > 1,
+        "{} pieces",
+        common::project_pieces(root.path()).len()
+    );
     // the run names the piece each chunk is in: a chunk block starts at its offset there
     for c in snapshot.tracks[&eventfull_store::describe::track_def_id(&rx)].sealed.iter() {
-        let f = done
-            .events
-            .iter()
-            .find(|f| f.path.as_ref().expect("a file").ends_with(ww_tape_fs::piece_name(c.piece.seq)))
-            .expect("its piece");
-        let bytes = std::fs::read(f.path.as_ref().expect("a file")).expect("read");
-        let t = ww_tape::TapeReader::open(bytes.as_slice()).expect("a piece");
-        let at = t.entries(0).expect("entries").into_iter().find(|e| e.offset == c.offset).map(|e| e.kind);
+        let bytes = std::fs::read(c.piece.path().expect("a file")).expect("read");
+        let t = ww_tape::TapeReader::open(bytes.as_slice()).expect("the project file");
+        let piece = usize::try_from(c.piece.seq).expect("small");
+        let start = t.pieces()[piece].start;
+        let at = t
+            .entries(piece)
+            .expect("entries")
+            .into_iter()
+            .find(|e| start + e.offset == c.offset)
+            .map(|e| e.kind);
         assert_eq!(at, Some(ww_tape::BlockKind::Events), "piece {} offset {}", c.piece.seq, c.offset);
     }
     // each piece reads alone: the state in force and the run's items in it
     let id = eventfull_store::describe::track_def_id(&state);
-    for f in &done.events {
-        let alone = ChainReader::from_bytes(vec![std::fs::read(f.path.as_ref().expect("a file")).expect("read")], ReadMode::Prefix)
-            .expect("a piece");
+    for (i, piece) in common::project_pieces(root.path()).into_iter().enumerate() {
+        let alone = common::from_bytes(vec![piece], ReadMode::Prefix).expect("a piece");
         assert!(alone.damage().is_empty(), "{:?}", alone.damage());
-        assert!(alone.described().run.is_some(), "{}: the run record", f.path.as_ref().expect("a file").display());
+        assert!(alone.described().run.is_some(), "piece {i}: the run record");
         assert!(
             alone.state_at(id, eventfull_time::Tick(i64::MAX)).and_then(common::whole).is_some(),
-            "{}: the state",
-            f.path.as_ref().expect("a file").display()
+            "piece {i}: the state"
         );
     }
 }
@@ -325,8 +350,14 @@ fn a_state_read_across_a_lost_block_of_puts_is_not_whole() {
     }
     w.push(2, eventfull_time::Tick(30), eventfull_time::Tick(30), 0, b"b").expect("put");
     let done = w.close(CloseAs::Closed).expect("close");
-    assert_eq!(done.events.len(), 1, "one piece");
-    let path = done.events[0].path.as_ref().expect("a file");
+    assert_eq!(common::project_pieces(root.path()).len(), 1, "one piece");
+    let path = &common::project_path(root.path());
+    let number = common::read_run(root.path(), done.id)
+        .described()
+        .track_by_id(eventfull_store::describe::track_def_id(&state))
+        .expect("the state track")
+        .number
+        .get();
     let mut bytes = std::fs::read(path).expect("read");
     let (start, puts) = {
         let t = ww_tape::TapeReader::open(bytes.as_slice()).expect("tape");
@@ -335,7 +366,7 @@ fn a_state_read_across_a_lost_block_of_puts_is_not_whole() {
     };
     let of = |ticks| {
         puts.iter()
-            .find(|(_, s)| s.slot == ww_tape::Slot::State { track: ww_tape::TrackNum::new(2) } && s.ticks == ticks)
+            .find(|(_, s)| s.slot == ww_tape::Slot::State { track: ww_tape::TrackNum::new(number) } && s.ticks == ticks)
             .map(|(e, _)| *e)
             .expect("the record's entry")
     };
@@ -344,7 +375,7 @@ fn a_state_read_across_a_lost_block_of_puts_is_not_whole() {
     bytes[(start + b.offset + u64::from(b.len) / 2) as usize] ^= 0x10;
     std::fs::write(path, bytes).expect("write");
 
-    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
+    let r = common::read_run(root.path(), done.id);
     assert!(!r.damage().is_empty(), "the block of puts is damage");
     let id = eventfull_store::describe::track_def_id(&state);
     let at = |t| r.state_at(id, eventfull_time::Tick(t)).expect("a state track");

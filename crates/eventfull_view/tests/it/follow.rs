@@ -11,7 +11,7 @@ fn follow_work(seconds: u64) -> (u64, u64) {
     for _ in 0..seconds {
         live.second().expect("a second");
     }
-    let mut r = live.counted_reader().expect("open");
+    let mut r = live.counted_reader().expect("a run in a file").expect("open");
     let t = *live.series().first().expect("a series");
     let mut track = SeriesTrack::open(&r, t).expect("a track");
     let mut steps = Vec::new();

@@ -2,6 +2,7 @@
 //! found of each chunk's bytes, shared by every reader of the run root, as event reads do. Each test is one rule.
 
 use std::ops::Range;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -46,8 +47,8 @@ fn write(root: &std::path::Path, seed: u64) -> RunClosed {
     w.close(CloseAs::Closed).expect("close")
 }
 
-fn open(done: &RunClosed, mode: ReadMode) -> RunReader {
-    RunReader::open(done.dir.as_ref().expect("a folder"), mode).expect("open")
+fn open(root: &Path, done: &RunClosed, mode: ReadMode) -> RunReader {
+    RunReader::open(&common::project_path(root), done.id, mode).expect("open")
 }
 
 fn chain(r: &RunReader) -> &ChainReader<eventfull_store::PieceFiles> {
@@ -56,11 +57,11 @@ fn chain(r: &RunReader) -> &ChainReader<eventfull_store::PieceFiles> {
 
 /// Flip a byte `from_end` bytes before the end of chunk `k`'s block (a large one: in its head), keeping the file's
 /// change time as bit rot does; the chunk's first sample and its damage.
-fn rot(done: &RunClosed, k: usize, from_end: bool) -> (u64, Damage) {
-    let r = open(done, ReadMode::Prefix);
+fn rot(root: &Path, done: &RunClosed, k: usize, from_end: bool) -> (u64, Damage) {
+    let r = open(root, done, ReadMode::Prefix);
     let c = chain(&r).chunks(id(&volts()))[k];
     let at = chain(&r).pieces()[c.piece];
-    let path = &done.series[&id(&volts())][at.source].path.as_ref().expect("a file");
+    let path = &common::stream_path(root, done.id, id(&volts()));
     let was = std::fs::metadata(path).expect("piece").modified().expect("mtime");
     let mut bytes = std::fs::read(path).expect("piece");
     let byte = if from_end { c.offset + u64::from(c.len) - 8 } else { c.offset + 12 };
@@ -93,8 +94,8 @@ fn chunks(r: &RunReader) -> u32 {
 fn a_summary_gives_the_damage_samples_found() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 1);
-    let (first, bad) = rot(&done, 3, true);
-    let r = open(&done, ReadMode::Prefix);
+    let (first, bad) = rot(root.path(), &done, 3, true);
+    let r = open(root.path(), &done, ReadMode::Prefix);
     let before = summaries(&r, ChunkChecks::Overview);
     assert_eq!((before.stopped, before.unread), (None, chunks(&r)), "nothing read yet");
     let read = chain(&r).samples::<i32>(id(&volts()), None).expect("samples");
@@ -105,7 +106,7 @@ fn a_summary_gives_the_damage_samples_found() {
     assert_eq!(after.unread, 0, "the chunks before it were read");
     let level1 = chain(&r).series_summaries(id(&volts()), 1, 0..SAMPLES as u64).expect("level 1");
     assert_eq!(level1.stopped, Some(bad), "at every level");
-    let again = open(&done, ReadMode::Prefix);
+    let again = open(root.path(), &done, ReadMode::Prefix);
     assert_eq!(summaries(&again, ChunkChecks::Overview).stopped, Some(bad), "a new reader of the root");
 }
 
@@ -115,8 +116,8 @@ fn a_summary_gives_the_damage_samples_found() {
 fn a_strict_summary_checks_its_chunks_first() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 2);
-    let (_, bad) = rot(&done, 5, true);
-    let r = open(&done, ReadMode::Prefix);
+    let (_, bad) = rot(root.path(), &done, 5, true);
+    let r = open(root.path(), &done, ReadMode::Prefix);
     let strict = summaries(&r, ChunkChecks::Strict);
     assert_eq!((strict.stopped, strict.unread), (Some(bad), 0));
 }
@@ -127,10 +128,10 @@ fn a_strict_summary_checks_its_chunks_first() {
 fn a_verify_finds_a_series_chunk_gone_bad_after_a_good_read() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 3);
-    let r = open(&done, ReadMode::Prefix);
+    let r = open(root.path(), &done, ReadMode::Prefix);
     assert_eq!(chain(&r).samples::<i32>(id(&volts()), None).expect("samples").stopped, None);
     assert_eq!(summaries(&r, ChunkChecks::Overview).unread, 0, "every chunk read");
-    let (_, bad) = rot(&done, 2, true);
+    let (_, bad) = rot(root.path(), &done, 2, true);
     let reads = chain(&r).series_reads(id(&volts())).expect("a series");
     let v = reads.verify(0..SAMPLES as u64).expect("verify");
     assert_eq!((v.checked, v.damaged), (chunks(&r) as usize, vec![bad]));
@@ -140,16 +141,16 @@ fn a_verify_finds_a_series_chunk_gone_bad_after_a_good_read() {
 
 /// Chunk `bad` (samples `held`), bad in a way only a read finds: unread to an overview of a fresh reader, which reads
 /// no chunk; damage to every shape of that reader once `find` read it, and to a second reader without a read.
-fn unread_until_found(done: &RunClosed, held: &Range<u64>, bad: Damage, find: impl Fn(&RunReader)) {
+fn unread_until_found(root: &Path, done: &RunClosed, held: &Range<u64>, bad: Damage, find: impl Fn(&RunReader)) {
     let all = 0..SAMPLES as u64;
-    let r = open(done, ReadMode::Prefix);
+    let r = open(root, done, ReadMode::Prefix);
     for level in 0..2 {
         let s = summ(&r, level, all.clone(), ChunkChecks::Overview);
         assert_eq!(s.stopped, None, "level {level}: no read found it yet");
         assert_eq!(s.unread, chunks(&r), "level {level}: every chunk unread");
     }
     find(&r);
-    let r2 = open(done, ReadMode::Prefix);
+    let r2 = open(root, done, ReadMode::Prefix);
     for (who, r) in [("the finder", &r), ("a second reader", &r2)] {
         for level in 0..2 {
             for checks in [ChunkChecks::Overview, ChunkChecks::Strict] {
@@ -171,10 +172,10 @@ fn unread_until_found(done: &RunClosed, held: &Range<u64>, bad: Damage, find: im
 fn a_head_the_timeline_finds_bad_shows_in_summaries() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 4);
-    let (_, bad) = rot(&done, 4, false);
-    let c = chain(&open(&done, ReadMode::Prefix)).chunks(id(&volts()))[4];
+    let (_, bad) = rot(root.path(), &done, 4, false);
+    let c = chain(&open(root.path(), &done, ReadMode::Prefix)).chunks(id(&volts()))[4];
     let held = c.first_item..c.first_item + c.count;
-    unread_until_found(&done, &held, bad, |r| {
+    unread_until_found(root.path(), &done, &held, bad, |r| {
         assert_eq!(chain(r).series_timeline(id(&volts())).expect("timeline").1, [bad]);
     });
 }
@@ -186,8 +187,8 @@ fn a_head_the_timeline_finds_bad_shows_in_summaries() {
 fn a_salvaging_summary_reads_around_a_lost_chunk() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 5);
-    let (first, _) = rot(&done, 4, false);
-    let r = open(&done, ReadMode::Salvage);
+    let (first, _) = rot(root.path(), &done, 4, false);
+    let r = open(root.path(), &done, ReadMode::Salvage);
     let read = chain(&r).samples::<i32>(id(&volts()), None).expect("samples");
     assert!(
         read.runs
@@ -207,9 +208,9 @@ fn a_salvaging_summary_reads_around_a_lost_chunk() {
 fn a_salvaging_summary_leaves_out_a_chunk_found_damaged() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 7);
-    let r = open(&done, ReadMode::Salvage);
+    let r = open(root.path(), &done, ReadMode::Salvage);
     assert_eq!(summaries(&r, ChunkChecks::Overview).skipped, [] as [eventfull_store::Damage; 0]);
-    let (first, bad) = rot(&done, 4, false);
+    let (first, bad) = rot(root.path(), &done, 4, false);
     let s = summaries(&r, ChunkChecks::Strict);
     assert_eq!(s.skipped, vec![bad]);
     assert!(s.uncovered.iter().any(|u| u.contains(&first)), "{:?}", s.uncovered);
@@ -224,8 +225,8 @@ fn a_salvaging_summary_leaves_out_a_chunk_found_damaged() {
 fn a_series_restored_from_a_good_copy_is_read_anew() {
     let (root, other) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
     let done = write(root.path(), 6);
-    let (_, bad) = rot(&done, 3, true);
-    let r = open(&done, ReadMode::Prefix);
+    let (_, bad) = rot(root.path(), &done, 3, true);
+    let r = open(root.path(), &done, ReadMode::Prefix);
     assert_eq!(chain(&r).samples::<i32>(id(&volts()), None).expect("samples").stopped, Some(bad));
     let good = write(other.path(), 6);
     let from = &good.series[&id(&volts())];
@@ -235,7 +236,7 @@ fn a_series_restored_from_a_good_copy_is_read_anew() {
         std::fs::copy(f.path.as_ref().expect("a file"), &aside).expect("copy");
         std::fs::rename(&aside, t.path.as_ref().expect("a file")).expect("rename");
     }
-    let again = open(&done, ReadMode::Prefix);
+    let again = open(root.path(), &done, ReadMode::Prefix);
     assert_eq!(summaries(&again, ChunkChecks::Overview).stopped, None);
     assert_eq!(chain(&again).samples::<i32>(id(&volts()), None).expect("samples").stopped, None);
     assert_eq!(summaries(&r, ChunkChecks::Overview).stopped, Some(bad), "the reader of the old files keeps theirs");
@@ -278,14 +279,19 @@ fn over(s: &SummaryRead, bad: &Range<u64>) -> bool {
 /// Write chunk `k` again as `change` makes its head and the kind of its samples column, its length and CRCs good
 /// and the file's change time kept: bytes that pass their check and say something else. The chunk's samples and
 /// damage.
-fn rewrite(done: &RunClosed, k: usize, change: impl FnOnce(&mut ww_tape::ChunkHead, &mut ww_tape::ColumnKind)) -> (Range<u64>, Damage) {
-    let r = open(done, ReadMode::Prefix);
+fn rewrite(
+    root: &Path,
+    done: &RunClosed,
+    k: usize,
+    change: impl FnOnce(&mut ww_tape::ChunkHead, &mut ww_tape::ColumnKind),
+) -> (Range<u64>, Damage) {
+    let r = open(root, done, ReadMode::Prefix);
     let c = chain(&r).chunks(id(&volts()))[k];
     let at = chain(&r).pieces()[c.piece];
-    let path = &done.series[&id(&volts())][at.source].path.as_ref().expect("a file");
+    let path = &common::stream_path(root, done.id, id(&volts()));
     let was = std::fs::metadata(path).expect("piece").modified().expect("mtime");
     let mut bytes = std::fs::read(path).expect("piece");
-    let place = c.offset as usize..(c.offset + u64::from(c.len)) as usize;
+    let place = (c.offset) as usize..(c.offset + u64::from(c.len)) as usize;
     let old = bytes[place.clone()].to_vec();
     let block = ww_tape::Block::read(&old).expect("a good block");
     let chunk = block.chunk().expect("a chunk");
@@ -329,8 +335,8 @@ fn rewrite(done: &RunClosed, k: usize, change: impl FnOnce(&mut ww_tape::ChunkHe
 fn an_edge_node_over_damage_past_the_range_gives_its_part_uncovered() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 21);
-    let (first, bad) = rot(&done, 3, true);
-    let r = open(&done, ReadMode::Prefix);
+    let (first, bad) = rot(root.path(), &done, 3, true);
+    let r = open(root.path(), &done, ReadMode::Prefix);
     let end = first + chain(&r).chunks(id(&volts()))[3].count;
     assert_eq!(chain(&r).samples::<i32>(id(&volts()), Some(first..end)).expect("samples").stopped, Some(bad));
     for range in [first.saturating_sub(600)..first, end..end + 600] {
@@ -353,8 +359,8 @@ fn an_edge_node_over_damage_past_the_range_gives_its_part_uncovered() {
 fn a_salvaging_summary_leaves_out_nodes_over_a_salvaged_chunk() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 22);
-    let (first, _) = rot(&done, 3, true);
-    let r = open(&done, ReadMode::Salvage);
+    let (first, _) = rot(root.path(), &done, 3, true);
+    let r = open(root.path(), &done, ReadMode::Salvage);
     let end = first + chain(&r).chunks(id(&volts()))[3].count;
     let read = chain(&r).samples::<i32>(id(&volts()), Some(first..end)).expect("samples");
     assert!(read.runs.iter().any(|run| run.suspect), "salvaged");
@@ -374,8 +380,8 @@ fn a_salvaging_summary_leaves_out_nodes_over_a_salvaged_chunk() {
 fn a_damaged_chunk_past_a_salvaging_range_leaves_it_tiled() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 23);
-    let r = open(&done, ReadMode::Salvage);
-    let (first, bad) = rot(&done, 3, false);
+    let r = open(root.path(), &done, ReadMode::Salvage);
+    let (first, bad) = rot(root.path(), &done, 3, false);
     let end = first + chain(&r).chunks(id(&volts()))[3].count;
     let v = chain(&r).series_reads(id(&volts())).expect("a series").verify(first..end).expect("verify");
     assert_eq!(v.damaged, vec![bad]);
@@ -445,7 +451,7 @@ impl eventfull_store::PieceSources for Flaky {
 fn a_head_hurt_in_flight_is_no_damage() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 24);
-    let r = open(&done, ReadMode::Prefix);
+    let r = open(root.path(), &done, ReadMode::Prefix);
     let c = chain(&r).chunks(id(&volts()))[3];
     let at = chain(&r).pieces()[c.piece];
     let files = &done.series[&id(&volts())];
@@ -480,11 +486,11 @@ fn a_head_hurt_in_flight_is_no_damage() {
 fn a_chunk_the_timeline_refuses_is_damage_to_every_read() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 25);
-    let (held, bad) = rewrite(&done, 3, |head, _| {
+    let (held, bad) = rewrite(root.path(), &done, 3, |head, _| {
         let g = head.grid.as_mut().expect("a series chunk has a grid");
         g.grid_tick += 1;
     });
-    unread_until_found(&done, &held, bad, |r| {
+    unread_until_found(root.path(), &done, &held, bad, |r| {
         assert_eq!(chain(r).samples::<i32>(id(&volts()), None).expect("samples").stopped, Some(bad));
     });
 }
@@ -497,7 +503,7 @@ fn a_chunk_the_timeline_refuses_is_damage_to_every_read() {
 fn an_overview_reads_no_chunk() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 29);
-    let r = open(&done, ReadMode::Prefix);
+    let r = open(root.path(), &done, ReadMode::Prefix);
     let refs = chain(&r).chunks(id(&volts())).to_vec();
     let pieces = chain(&r).pieces().to_vec();
     let files = &done.series[&id(&volts())];
@@ -621,26 +627,26 @@ impl eventfull_store::PieceSources for Counted {
 fn strict_and_verify_find_a_refusal_before_any_samples_read() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 30);
-    let (held, bad) = rewrite(&done, 3, |head, _| {
+    let (held, bad) = rewrite(root.path(), &done, 3, |head, _| {
         let g = head.grid.as_mut().expect("a series chunk has a grid");
         g.grid_tick += 1;
     });
-    let r = open(&done, ReadMode::Prefix);
+    let r = open(root.path(), &done, ReadMode::Prefix);
     let s = summ(&r, 0, held.clone(), ChunkChecks::Strict);
     assert_eq!(s.stopped, Some(bad), "strict finds the refusal");
     assert_eq!(summ(&r, 1, 0..SAMPLES as u64, ChunkChecks::Overview).stopped, Some(bad), "and it is kept");
     assert_eq!(chain(&r).samples::<i32>(id(&volts()), Some(held.clone())).expect("samples").stopped, Some(bad));
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 31);
-    let (held, bad) = rewrite(&done, 3, |head, _| {
+    let (held, bad) = rewrite(root.path(), &done, 3, |head, _| {
         let g = head.grid.as_mut().expect("a series chunk has a grid");
         g.grid_tick += 1;
     });
-    let r = open(&done, ReadMode::Prefix);
+    let r = open(root.path(), &done, ReadMode::Prefix);
     let v = chain(&r).series_reads(id(&volts())).expect("a series").verify(held.clone()).expect("verify");
     assert_eq!(v.damaged, vec![bad], "verify finds the refusal");
     assert_eq!(
-        summ(&open(&done, ReadMode::Prefix), 0, held, ChunkChecks::Overview).stopped,
+        summ(&open(root.path(), &done, ReadMode::Prefix), 0, held, ChunkChecks::Overview).stopped,
         Some(bad),
         "a second reader"
     );
@@ -652,8 +658,8 @@ fn strict_and_verify_find_a_refusal_before_any_samples_read() {
 fn a_series_chunk_without_a_samples_column_is_damage() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 26);
-    let (held, bad) = rewrite(&done, 3, |_, kind| *kind = ww_tape::ColumnKind::Other(200));
-    let r = open(&done, ReadMode::Prefix);
+    let (held, bad) = rewrite(root.path(), &done, 3, |_, kind| *kind = ww_tape::ColumnKind::Other(200));
+    let r = open(root.path(), &done, ReadMode::Prefix);
     assert_eq!(chain(&r).samples::<i32>(id(&volts()), None).expect("samples").stopped, Some(bad));
     let s = summ(&r, 1, 0..SAMPLES as u64, ChunkChecks::Overview);
     assert_eq!(s.stopped, Some(bad));
@@ -666,14 +672,15 @@ fn a_series_chunk_without_a_samples_column_is_damage() {
 fn a_series_run_written_again_starts_without_verdicts() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 27);
-    let (_, bad) = rot(&done, 3, true);
-    let r = open(&done, ReadMode::Prefix);
+    let (_, bad) = rot(root.path(), &done, 3, true);
+    let r = open(root.path(), &done, ReadMode::Prefix);
     assert_eq!(chain(&r).samples::<i32>(id(&volts()), None).expect("samples").stopped, Some(bad));
     drop(r);
-    std::fs::remove_dir_all(done.dir.as_ref().expect("a folder").path()).expect("rm");
+    std::fs::remove_file(common::project_path(root.path())).expect("rm");
+    std::fs::remove_dir_all(eventfull_store::layout::files_dir(&common::project_path(root.path()))).expect("rm");
     let again = write(root.path(), 27);
     assert_eq!(again.id, done.id, "the same run");
-    let r = open(&again, ReadMode::Prefix);
+    let r = open(root.path(), &again, ReadMode::Prefix);
     assert_eq!(summaries(&r, ChunkChecks::Overview).stopped, None);
     assert_eq!(chain(&r).samples::<i32>(id(&volts()), None).expect("samples").stopped, None);
 }
@@ -705,7 +712,7 @@ fn a_multi_channel_chunk_gone_bad_is_found_by_every_read() {
     fn chain<'r>(r: &'r RunReader, def: &ww_tape::TrackDefOwned) -> &'r ChainReader<eventfull_store::PieceFiles> {
         &r.series[&id(def)]
     }
-    let r = open(&done, ReadMode::Prefix);
+    let r = open(root.path(), &done, ReadMode::Prefix);
     let c = chain(&r, &def).chunks(id(&def))[2];
     let at = chain(&r, &def).pieces()[c.piece];
     let bad = Damage::new(at.source, c.offset, u64::from(c.len)).with_ordinals(c.first_item, c.first_item + c.count);
@@ -715,7 +722,7 @@ fn a_multi_channel_chunk_gone_bad_is_found_by_every_read() {
     bytes[(c.offset + u64::from(c.len) - 8) as usize] ^= 0x20;
     std::fs::write(path, bytes).expect("write");
     std::fs::File::options().write(true).open(path).expect("piece").set_modified(was).expect("mtime");
-    let r = open(&done, ReadMode::Prefix);
+    let r = open(root.path(), &done, ReadMode::Prefix);
     let read = chain(&r, &def).samples::<i32>(id(&def), None).expect("samples");
     assert_eq!(read.stopped, Some(bad));
     let got: Vec<i32> = read.runs.iter().flat_map(|run| run.values.clone()).collect();
@@ -733,8 +740,8 @@ fn series_residency_shows_what_reads_found() {
     use eventfull_store::Residency::{self, *};
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 32);
-    let (_, bad) = rot(&done, 3, true);
-    let r = open(&done, ReadMode::Prefix);
+    let (_, bad) = rot(root.path(), &done, 3, true);
+    let r = open(root.path(), &done, ReadMode::Prefix);
     let refs = chain(&r).chunks(id(&volts())).to_vec();
     // a column over each chunk's own samples
     let states = |reads: &eventfull_store::SeriesReads<'_, _>| -> Vec<Residency> {
@@ -753,13 +760,13 @@ fn series_residency_shows_what_reads_found() {
     let got = states(&reads);
     assert_eq!(&got[..4], &[Disk, Disk, Disk, Damaged], "read good, then the bad chunk: {got:?}");
     assert!(got[4..].iter().all(|s| *s == Unread), "{got:?}");
-    let other = open(&done, ReadMode::Prefix);
+    let other = open(root.path(), &done, ReadMode::Prefix);
     assert_eq!(states(&chain(&other).series_reads(id(&volts())).expect("a series")), got, "a second reader");
     let bytes: Vec<Vec<u8>> = done.series[&id(&volts())]
         .iter()
         .map(|f| std::fs::read(f.path.as_ref().expect("a file")).expect("piece"))
         .collect();
-    let mem = ChainReader::from_bytes(bytes, ReadMode::Prefix).expect("open");
+    let mem = common::from_bytes(bytes, ReadMode::Prefix).expect("open");
     let in_mem = mem.series_reads(id(&volts())).expect("a series");
     let all: Vec<Residency> = in_mem.residency(0..SAMPLES as u64, 9).columns.iter().map(|c| c.state()).collect();
     assert_eq!(all, vec![Ram; 9], "pieces in memory");
@@ -886,11 +893,11 @@ mod every_shape {
             let root = tempfile::tempdir().expect("scratch");
             let done = write(root.path(), 40);
             // a chunk the timeline refuses, its bytes good
-            let refused = refused.map(|k| k % chunks(&open(&done, ReadMode::Prefix)) as usize);
+            let refused = refused.map(|k| k % chunks(&open(root.path(), &done, ReadMode::Prefix)) as usize);
             if let Some(k) = refused {
-                rewrite(&done, k, |head, _| head.grid.as_mut().expect("a grid").grid_tick += 1);
+                rewrite(root.path(), &done, k, |head, _| head.grid.as_mut().expect("a grid").grid_tick += 1);
             }
-            let mut readers = [open(&done, ReadMode::Prefix), open(&done, ReadMode::Prefix)];
+            let mut readers = [open(root.path(), &done, ReadMode::Prefix), open(root.path(), &done, ReadMode::Prefix)];
             let refs = chain(&readers[0]).chunks(id(&volts())).to_vec();
             let pieces = chain(&readers[0]).pieces().to_vec();
             let mut m = Model {
@@ -996,10 +1003,10 @@ mod every_shape {
                         let k = k % m.chunks.len();
                         if m.rotten.insert(k) {
                             rots += 1;
-                            rot(&done, k, true);
+                            rot(root.path(), &done, k, true);
                         }
                     }
-                    Op::Reopen => readers[who] = open(&done, ReadMode::Prefix),
+                    Op::Reopen => readers[who] = open(root.path(), &done, ReadMode::Prefix),
                 }
             }
         }
@@ -1088,7 +1095,7 @@ fn columns_are_exact_folds_on_a_grid_that_does_not_move() {
     for (seed, rescale_at) in [(43u64, None), (47, Some(3333))] {
         let root = tempfile::tempdir().expect("scratch");
         let done = write_scaled(root.path(), seed, rescale_at);
-        let r = open(&done, ReadMode::Prefix);
+        let r = open(root.path(), &done, ReadMode::Prefix);
         let scale_of = |i: u64| if rescale_at.is_some_and(|at| i >= at as u64) { 1e-6 } else { 1.0 };
         let samples = chain(&r).samples::<i32>(id(&volts()), None).expect("samples");
         let value = |i: u64| -> f64 {
@@ -1130,13 +1137,12 @@ fn columns_are_exact_folds_on_a_grid_that_does_not_move() {
 }
 
 /// Flip a byte in the middle of every summary block of the run, keeping the files' change time as bit rot does.
-fn rot_summaries(done: &RunClosed) {
-    let r = open(done, ReadMode::Prefix);
+fn rot_summaries(root: &Path, done: &RunClosed) {
+    let r = open(root, done, ReadMode::Prefix);
     let blocks = chain(&r).series_blocks_in(id(&volts()), &(0..SAMPLES as u64));
     assert!(!blocks.is_empty(), "summary blocks");
     for (_, b) in blocks {
-        let at = chain(&r).pieces()[b.piece];
-        let path = &done.series[&id(&volts())][at.source].path.as_ref().expect("a file");
+        let path = &common::stream_path(root, done.id, id(&volts()));
         let was = std::fs::metadata(path).expect("piece").modified().expect("mtime");
         let mut bytes = std::fs::read(path).expect("piece");
         bytes[(b.offset + u64::from(b.len) / 2) as usize] ^= 0x10;
@@ -1155,10 +1161,10 @@ fn a_summary_block_gone_bad_after_a_good_read_is_bad_for_every_reader() {
     for verify_first in [true, false] {
         let root = tempfile::tempdir().expect("scratch");
         let done = write(root.path(), 41);
-        let a = open(&done, ReadMode::Prefix);
+        let a = open(root.path(), &done, ReadMode::Prefix);
         assert!(!level1(&a).nodes.is_empty() && level1(&a).stopped.is_none(), "a good read first");
-        rot_summaries(&done);
-        let b = open(&done, ReadMode::Prefix);
+        rot_summaries(root.path(), &done);
+        let b = open(root.path(), &done, ReadMode::Prefix);
         let found = if verify_first {
             chain(&a).series_reads(id(&volts())).expect("a series").verify(all.clone()).expect("verify").damaged
         } else {
@@ -1263,7 +1269,7 @@ fn a_summary_block_read_wrong_once_is_no_damage() {
 fn coarser_columns_are_folds_of_finer_ones() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 59);
-    let r = open(&done, ReadMode::Prefix);
+    let r = open(root.path(), &done, ReadMode::Prefix);
     let mut x = 0x9e37_79b9_7f4a_7c15u64;
     let mut next = |n: u64| {
         x ^= x << 13;
@@ -1357,7 +1363,7 @@ fn columns_fold_merged_groups_of_nodes() {
         let mut o = RunOptions::deterministic();
         o.summary_block_bytes = 2048;
         let done = write_long_in(root.path(), 61, rescale_at, o);
-        let r = open(&done, ReadMode::Prefix);
+        let r = open(root.path(), &done, ReadMode::Prefix);
         let series = chain(&r).series_reads(id(&volts())).expect("a series");
         let l = LONG as u64;
         for (range, columns) in [
@@ -1422,7 +1428,7 @@ fn columns_fold_merged_groups_of_nodes() {
 fn summary_nodes_are_what_ww_tape_decodes() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write_scaled(root.path(), 67, Some(2500));
-    let r = open(&done, ReadMode::Prefix);
+    let r = open(root.path(), &done, ReadMode::Prefix);
     let all = 0..SAMPLES as u64;
     let files = &done.series[&id(&volts())];
     for (level, b) in chain(&r).series_blocks_in(id(&volts()), &all) {
@@ -1507,7 +1513,7 @@ fn float_columns_fold_infinities_and_nan_as_the_nodes_hold_them() {
     values[nan] = f32::NAN;
     w.push_samples(12, &values).expect("samples");
     let done = w.close(CloseAs::Closed).expect("close");
-    let r = open(&done, ReadMode::Prefix);
+    let r = open(root.path(), &done, ReadMode::Prefix);
     // 16 columns of 512 samples: level 0, merged groups of 8 nodes
     let cols = r.series[&id(&def)].series_columns(id(&def), 0..8192, 16).expect("columns");
     assert_eq!((cols.level, cols.width, cols.columns), (Some(0), 512, 16));
@@ -1536,13 +1542,13 @@ fn columns_over_a_bad_chunk_lose_only_its_nodes() {
         let mut o = RunOptions::deterministic();
         o.chunk_bytes = 60_000;
         let done = write_long_in(root.path(), 79, None, o);
-        let r = open(&done, ReadMode::Prefix);
+        let r = open(root.path(), &done, ReadMode::Prefix);
         let chunks = chain(&r).chunks(id(&volts())).to_vec();
         assert!(chunks.len() >= 3, "{} chunks", chunks.len());
         drop(r);
         let k = chunks.len() / 2;
-        rot_chunk(&done, k);
-        let r = open(&done, mode);
+        rot_chunk(root.path(), &done, k);
+        let r = open(root.path(), &done, mode);
         let series = chain(&r).series_reads(id(&volts())).expect("a series");
         series.verify(0..LONG as u64).expect("verify");
         let l = LONG as u64;
@@ -1560,10 +1566,10 @@ fn columns_over_a_bad_chunk_lose_only_its_nodes() {
 }
 
 /// Flip a byte in the payload of chunk `k` of [write_long]'s run, keeping the file's change time.
-fn rot_chunk(done: &RunClosed, k: usize) {
-    let r = open(done, ReadMode::Prefix);
+fn rot_chunk(root: &Path, done: &RunClosed, k: usize) {
+    let r = open(root, done, ReadMode::Prefix);
     let c = chain(&r).chunks(id(&volts()))[k];
-    let path = &done.series[&id(&volts())][chain(&r).pieces()[c.piece].source].path.as_ref().expect("a file");
+    let path = &common::stream_path(root, done.id, id(&volts()));
     let was = std::fs::metadata(path).expect("piece").modified().expect("mtime");
     let mut bytes = std::fs::read(path).expect("piece");
     bytes[(c.offset + u64::from(c.len) / 2) as usize] ^= 0x20;
@@ -1577,7 +1583,7 @@ fn rot_chunk(done: &RunClosed, k: usize) {
 fn a_series_explain_lists_chunks_and_summary_blocks() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 21);
-    let r = open(&done, ReadMode::Prefix);
+    let r = open(root.path(), &done, ReadMode::Prefix);
     let reads = chain(&r).series_reads(id(&volts())).expect("a series");
     let e = reads.explain(0..SAMPLES as u64, 2);
     unread_series_explain(&e, chunks(&r) as usize);

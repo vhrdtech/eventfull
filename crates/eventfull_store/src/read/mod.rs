@@ -28,14 +28,13 @@ use eventfull_time::{Tick, TickSpan};
 use ww_tape::index::IndexEntry;
 use ww_tape::piece::{ChainEnd, ChainReport};
 use ww_tape::{
-    Block, BlockKind, ByteSource, CHUNK_HEAD_PREFIX, ChunkHead, CloseReason, FileBlocks, FileError, ItemHash, PieceId, PieceInfo, Recovery,
-    Sample, SampleShape, Samples, SeriesTimeline, Slot, TapeReader, TrackKindOwned,
+    Block, BlockKind, ByteSource, CHUNK_HEAD_PREFIX, ChunkHead, FileBlocks, FileError, ItemHash, PieceInfo, Recovery, Sample, SampleShape,
+    Samples, SeriesTimeline, Slot, TapeReader, TrackKindOwned,
 };
 use ww_tape_codecs::samples::SampleError as SampleColumnError;
 
 use crate::describe::{Described, TrackOwner};
 use crate::error::{CodecError, Refused, StoreError};
-use crate::layout::RunDir;
 use crate::live::{ChunkCache, ChunkKey, Dropped, OpenChunk};
 use crate::livelog::{LIVE_LOG_TRACK, LogReader};
 use crate::relations::StoredValues;
@@ -59,7 +58,7 @@ mod segments;
 mod series_columns;
 mod series_reads;
 mod series_summaries;
-use crate::sources::{ChainPlace, OpenFiles, PieceBytes, PieceFiles, PieceSources, default_open_files};
+use crate::sources::{ChainPlace, OpenFiles, PieceBytes, PieceFiles, PieceSources};
 pub(crate) use check::{Copy, Fetched, Keep};
 pub(crate) use chunk::{ItemColumns, ParsedChunk, decode_items, read_items};
 pub(crate) use directory::{Directory, Entry};
@@ -341,13 +340,6 @@ where
         self.at += n as u64;
         Ok(n)
     }
-}
-
-/// How piece `p` ended, as [check_chain](ww_tape::piece::check_chain) reads it: the reason its close in force
-/// gives and the piece that close continues in; None while it is unclosed (no close, or blocks after its last).
-pub(crate) fn piece_end(p: &PieceInfo) -> Option<(CloseReason, Option<PieceId>)> {
-    let summary = p.summary().filter(|s| !s.unclosed)?;
-    summary.end.map(|(reason, _, next)| (reason, next))
 }
 
 pub(crate) fn read_err<E: core::fmt::Debug + Send + Sync + 'static>(e: ww_tape::ReadError<E>) -> StoreError {
@@ -1143,16 +1135,6 @@ impl<P: PieceSources> ChainReader<P> {
         &self.entry_order
     }
 
-    /// The chain's facts about the run, in the order written ([facts](crate::facts)).
-    pub fn facts(&self) -> Vec<eventfull_core::EntryOwned> {
-        crate::facts::decode(self.records(crate::facts::FACT_TRACK))
-    }
-
-    /// What the chain's facts say of the session its last close ends: whether the close is the end is [Self::end].
-    pub fn last_close(&self) -> crate::facts::LastClose {
-        crate::facts::LastClose::of(&self.facts())
-    }
-
     /// Items of events track `track` the live log holds past its last chunk, sorted as the writer's open chunk, and
     /// the ordinal of the first: what a writer that stopped without finishing had not sealed yet. None when there are
     /// none.
@@ -1449,12 +1431,6 @@ impl<P: PieceSources> ChainReader<P> {
         }
     }
 
-    /// Whether chunk `c` reads with every check holding, as a writer resuming the chain needs it to.
-    pub(crate) fn chunk_reads(&self, c: &ChunkRef) -> bool {
-        let mut buf = Vec::new();
-        self.chunk_bytes(c, &mut buf).is_ok() && Block::read(&buf).is_ok()
-    }
-
     /// Chunk `c` of track `track` read and checked, kept parsed in the reader's [ChunkCache] for the reads after it:
     /// a lane reading the same window each frame parses and copies nothing, and readers of one run share one copy. A
     /// kept chunk's verdict is asked on each read.
@@ -1674,28 +1650,42 @@ where
     let t = TapeReader::open(src).map_err(read_err)?;
     let mut entries = Vec::new();
     if prefix {
-        for (piece, info) in t.pieces().iter().enumerate() {
-            match t.entries(piece) {
-                Ok(e) => {
-                    // a lookup never fails on damage: what didn't read is listed, an older record taken
-                    let at = t.definitions_at(piece, u64::MAX).map_err(read_err)?;
-                    let lost = at.lost.iter().map(|l| l.offset).collect();
-                    let partial = !at.uncovered.is_empty() || at.spent;
-                    let definitions = at.items.into_values().map(|s| s.item).collect();
-                    entries.push(Some(PieceFound { entries: e, definitions, lost, partial }));
-                }
-                // the source failing is no fact of the piece: the read fails, and the next one reads it again
-                Err(ww_tape::ReadError::Source(e)) => return Err(source_err(e)),
-                // any other error is of the piece's bytes
-                Err(_) => {
-                    // an index that doesn't read: the piece gives nothing after its head
-                    damage.push(Damage::new(source, info.start, info.end - info.start));
-                    entries.push(None);
-                }
-            }
+        for piece in 0..t.pieces().len() {
+            entries.push(piece_found(&t, piece, source, damage)?);
         }
     }
     Ok((t.pieces().to_vec(), t.len(), entries))
+}
+
+/// What pass one finds of piece `piece` of `t`, source `source`: None where its index doesn't read, which is damage.
+pub(crate) fn piece_found<S: ByteSource + ?Sized>(
+    t: &TapeReader<&S>,
+    piece: usize,
+    source: usize,
+    damage: &mut Vec<Damage>,
+) -> Result<Option<PieceFound>, StoreError>
+where
+    S::Error: core::fmt::Debug + Send + Sync + 'static,
+{
+    let Some(info) = t.pieces().get(piece) else { return Ok(None) };
+    match t.entries(piece) {
+        Ok(e) => {
+            // a lookup never fails on damage: what didn't read is listed, an older record taken
+            let at = t.definitions_at(piece, u64::MAX).map_err(read_err)?;
+            let lost = at.lost.iter().map(|l| l.offset).collect();
+            let partial = !at.uncovered.is_empty() || at.spent;
+            let definitions = at.items.into_values().map(|s| s.item).collect();
+            Ok(Some(PieceFound { entries: e, definitions, lost, partial }))
+        }
+        // the source failing is no fact of the piece: the read fails, and the next one reads it again
+        Err(ww_tape::ReadError::Source(e)) => Err(source_err(e)),
+        // any other error is of the piece's bytes
+        Err(_) => {
+            // an index that doesn't read: the piece gives nothing after its head
+            damage.push(Damage::new(source, info.start, info.end - info.start));
+            Ok(None)
+        }
+    }
 }
 
 /// The owner a piece names in its head or its close; none when neither reads.
@@ -1948,135 +1938,80 @@ impl ChainReader<PieceBytes> {
     }
 }
 
-impl ChainReader<PieceFiles> {
-    /// Read the chain in folder `dir`: every piece file in it, finished or not, at most [OPEN_FILES_MAX](crate::OPEN_FILES_MAX) open at once.
-    pub fn open_dir(dir: &std::path::Path, mode: ReadMode) -> Result<Self, StoreError> {
-        Self::open(PieceFiles::in_dir(dir, default_open_files())?, mode)
-    }
-}
-
-/// Every chain of one run: the shared chain (events tracks and slow series) and each high-rate series' own.
+/// Every chain of one run: its tracks in the project file (events tracks and slow series) and each high-rate series'
+/// stream file.
 ///
-/// Every chain carries the run's manifest, the chains of the run and their tracks by id; the reader takes the
-/// union of all it finds. A chain a manifest names that is not in the folder is [missing](Self::missing); an absent
-/// or empty events chain reads as an empty chain beside whatever series chains there are. Damage in one chain stops
-/// only that chain's reads ([ChainReader::damage]); a chain whose folder can't be listed is [failed](Self::failed).
-/// The chains share one bounded set of open files.
+/// The run's manifest names its chains and their tracks by id. A stream file the manifest names that is not there is
+/// [missing](Self::missing). Damage in one chain stops only that chain's reads ([ChainReader::damage]); a stream file
+/// that can't be opened is [failed](Self::failed). The chains share one bounded set of open files.
 pub struct RunReader {
-    /// The events chain; empty when the folder has none.
+    /// The run's tracks in the project file.
     pub events: ChainReader<PieceFiles>,
     /// The chain of each series track, by track id.
     pub series: BTreeMap<TrackId, ChainReader<PieceFiles>>,
     /// The run's chains and their tracks, the union of every chain's manifest.
     pub manifest: BTreeMap<ChainRef, BTreeSet<TrackId>>,
-    /// Chains the manifest names that are not in the folder (the events chain when it has no piece).
+    /// Stream files the manifest names that are not there.
     pub missing: Vec<ChainRef>,
     /// Chains that could not be read, with why.
     pub failed: Vec<(ChainRef, StoreError)>,
 }
 
 impl RunReader {
-    /// Read the chains of the run in `dir`, at most [OPEN_FILES_MAX](crate::OPEN_FILES_MAX) files open at once, its
-    /// chunks' verdicts kept as [Self::open_with] keeps them.
-    pub fn open(dir: &RunDir, mode: ReadMode) -> Result<Self, StoreError> {
-        Self::open_with(dir, mode, &default_open_files())
-    }
-
-    /// Read the chains of the run in `dir`, their files opened through `open`. A [ReadMode::Prefix] reader keeps its
-    /// chunks' verdicts in the table of the run root holding `dir`, which the root's stores share; a
+    /// Read run `run` of the project file at `path`, at most [OPEN_FILES_MAX](crate::OPEN_FILES_MAX) files open at
+    /// once. A [ReadMode::Prefix] reader keeps its chunks' verdicts in the project's table, which its stores share; a
     /// [ReadMode::Salvage] reader, which takes its entries from the blocks, in a table of its own.
-    pub fn open_with(dir: &RunDir, mode: ReadMode, open: &Arc<OpenFiles>) -> Result<Self, StoreError> {
+    pub fn open(path: &std::path::Path, run: RunId, mode: ReadMode) -> Result<Self, StoreError> {
         let verdicts = match mode {
-            ReadMode::Prefix => VerdictTable::of_run(dir),
+            ReadMode::Prefix => VerdictTable::of_project(path),
             ReadMode::Salvage => VerdictTable::new(),
         };
-        Self::open_in(dir, mode, (open, &ChunkCache::process()), &verdicts)
+        Self::open_project(path, run, mode, (&crate::sources::default_open_files(), &ChunkCache::process()), &verdicts, false)
     }
 
-    /// Read the chains of the run in `dir`: its events chain and every folder named as a series track's, their
-    /// files opened through `open`, their chunks' verdicts kept in `verdicts`, which only the store's own runs may
-    /// share. Fails only when the run's folder can't be listed.
-    pub(crate) fn open_in(
-        dir: &RunDir,
-        mode: ReadMode,
-        (open, cache): (&Arc<OpenFiles>, &Arc<ChunkCache>),
-        verdicts: &Arc<VerdictTable>,
-    ) -> Result<Self, StoreError> {
-        let mut failed = Vec::new();
-        // only a chain's newest piece grows, and only while a writer holds the run; a probe that fails can't tell
-        let writing = crate::recover::writer_holds(dir).unwrap_or(true);
-        let chain = |files: PieceFiles, number: u64| {
-            // the files as they are before the read: replaced ones start a generation of verdicts of their own
-            let folder = files.paths().first().and_then(|p| p.parent()?.file_name()).map(ToOwned::to_owned);
-            let newest = files.paths().len().saturating_sub(1);
-            let pieces = files.paths().iter().enumerate().filter_map(|(i, p)| open.look(p, writing && i == newest)).collect();
-            let generation = folder.map_or(0, |f| verdicts.generation(dir.id(), &f, pieces));
-            ChainReader::open(files, mode)
-                .map(|r| r.with_verdicts(Arc::clone(verdicts), dir.id(), generation).with_cache(cache, (dir.id(), number)))
-        };
-        let empty = || chain(PieceFiles::new(Vec::new(), Arc::clone(open)), crate::write::EVENTS_CHAIN);
-        let events_dir = dir.events();
-        let opened = if events_dir.is_dir() {
-            PieceFiles::in_dir(&events_dir, Arc::clone(open)).and_then(|f| chain(f, crate::write::EVENTS_CHAIN))
-        } else {
-            empty()
-        };
-        let other = |refused| crate::RunRefused::of_chain(dir.id(), refused).map(StoreError::Runs);
-        let events = match opened {
-            Ok(r) => r,
-            Err(StoreError::Refused(refused)) if let Some(e) = other(refused) => return Err(e),
-            Err(e) => {
-                failed.push((ChainRef::Shared, e));
-                empty()?
-            }
-        };
-        let mut series = BTreeMap::new();
-        for (id, path) in dir.series_chains().map_err(crate::error::io("listing the series chains", dir.path()))? {
-            match PieceFiles::in_dir(&path, Arc::clone(open)).and_then(|f| chain(f, id.0)) {
-                Ok(r) => {
-                    series.insert(id, r);
-                }
-                Err(StoreError::Refused(refused)) if let Some(e) = other(refused) => return Err(e),
-                Err(e) => failed.push((ChainRef::Stream(id), e)),
-            }
-        }
-        let mut manifest: BTreeMap<ChainRef, BTreeSet<TrackId>> = BTreeMap::new();
-        for r in std::iter::once(&events).chain(series.values()) {
-            for (chain, tracks) in &r.described().manifest {
-                manifest.entry(*chain).or_default().extend(tracks.iter().copied());
-            }
-        }
-        let present = |c: &ChainRef| match c {
-            ChainRef::Shared => !events.pieces().is_empty(),
-            ChainRef::Stream(id) => series.contains_key(id),
-            ChainRef::Unknown(_) => true,
-        };
-        let missing = manifest.keys().filter(|c| !present(c) && !failed.iter().any(|(f, _)| f == *c)).copied().collect();
-        Ok(Self { events, series, manifest, missing, failed })
-    }
-
-    /// Read run `run` of the project file at `path`: its tracks in the file, read by owner, their chunks' verdicts
-    /// kept in `verdicts`, their files opened through `open`. A run's series in stream files are not read yet.
-    pub(crate) fn open_project(
+    /// Read run `run` of the project file at `path`: its tracks in the file, read by owner, and each of its series in
+    /// a stream file of its own, their chunks' verdicts kept in `verdicts`, their files opened through `open`. A
+    /// stream file the run's manifest names that is not there is [missing](Self::missing); one that can't be read is
+    /// [failed](Self::failed). `growing` says this process writes the project file: a reader of its grown bytes
+    /// keeps the verdicts of what it read before, where a file of another length or change time is read anew.
+    pub fn open_project(
         path: &std::path::Path,
         run: RunId,
         mode: ReadMode,
         (open, cache): (&Arc<OpenFiles>, &Arc<ChunkCache>),
         verdicts: &Arc<VerdictTable>,
+        growing: bool,
     ) -> Result<Self, StoreError> {
-        let files = PieceFiles::new(vec![path.to_path_buf()], Arc::clone(open));
-        // the file grows while it is written: a reader of its grown bytes keeps the verdicts of what it read before
-        let pieces = open.look(path, true).into_iter().collect();
-        let name = path.file_name().unwrap_or_default();
-        let generation = verdicts.generation(run, name, pieces);
-        let events = ChainReader::open_as(files, mode, TrackOwner::Of(run.to_tape()))?
-            .with_verdicts(Arc::clone(verdicts), run, generation)
-            .with_cache(cache, (run, crate::write::EVENTS_CHAIN));
+        let chain = |file: &std::path::Path, number: u64| {
+            let pieces = open.look(file, growing).into_iter().collect();
+            let name = file.file_name().unwrap_or_default();
+            let generation = verdicts.generation(run, name, pieces);
+            let files = PieceFiles::new(vec![file.to_path_buf()], Arc::clone(open));
+            ChainReader::open_as(files, mode, TrackOwner::Of(run.to_tape()))
+                .map(|r| r.with_verdicts(Arc::clone(verdicts), run, generation).with_cache(cache, (run, number)))
+        };
+        let events = chain(path, crate::write::EVENTS_CHAIN)?;
         let mut manifest: BTreeMap<ChainRef, BTreeSet<TrackId>> = BTreeMap::new();
-        for (chain, tracks) in &events.described().manifest {
-            manifest.entry(*chain).or_default().extend(tracks.iter().copied());
+        for (c, tracks) in &events.described().manifest {
+            manifest.entry(*c).or_default().extend(tracks.iter().copied());
         }
-        Ok(Self { events, series: BTreeMap::new(), manifest, missing: Vec::new(), failed: Vec::new() })
+        let files = crate::layout::files_dir(path);
+        let (mut series, mut missing, mut failed) = (BTreeMap::new(), Vec::new(), Vec::new());
+        for c in manifest.keys() {
+            let ChainRef::Stream(id) = *c else { continue };
+            let file = crate::layout::stream_file(&files, run, id);
+            if !file.try_exists().unwrap_or(true) {
+                missing.push(*c);
+                continue;
+            }
+            match chain(&file, id.0) {
+                Ok(r) => {
+                    series.insert(id, r);
+                }
+                Err(e) => failed.push((*c, e)),
+            }
+        }
+        Ok(Self { events, series, manifest, missing, failed })
     }
 
     /// The chain holding track `track`: a series' own chain, else the shared one (events and slow series).

@@ -19,6 +19,22 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `TrackOwner::Entries`, `ChainReader::entry_order`: every entry track's records in file order (CORE-121).
 - `RunWriter::begin_in`: a run's tracks, maps, hints, live log, lineage and backfill run written into a project file (CORE-121).
 - `lineage_now`, `ProjectOptions::cut`: every piece of a project file carries each reader's newest checkpoint (CORE-121).
+- `Store::put`, `withdraw`, `layers`, `RunOptions::put`: puts of the project file give each track's layers (CORE-121).
+- A project's open recovers runs left unclosed: logged items sealed, stream files closed, `Recovered` and `Closed` entries (CORE-121).
+- `RunWriter::reopen_in`, `track_number`, core `Call::Reopened`: a closed run written on again in its project (CORE-121).
+- `RunFile`: a run alone in a project file or memory project; `ProjectFile::read_state` reads entries without a lock (CORE-121).
+- `ProjectFile::cut`, `Store::cut`: end the piece being written now (CORE-121).
+
+### Changed
+
+- `Store::open(path, StoreOptions)` opens one project file; runs are owners in it, not folders (CORE-121).
+- `RunWriter::create`, `create_in_memory` give way to `RunWriter::begin_in` and `RunFile`; readers take a run by owner (CORE-121).
+- The core model accepts a put of an aborted run; the store's `Aborted::Refuse` still refuses it (CORE-119).
+- Timeline layers come from puts: `LayerView` names run, range, put and concurrency; `Change::Journal` is `Change::Project` (CORE-121).
+
+### Removed
+
+- The store journal, run folders under a run root, `StoreRoots`, gc, holds, following other processes' runs, `set_pointer` (CORE-121).
 
 ## [0.18.0] - 2026-11-24
 

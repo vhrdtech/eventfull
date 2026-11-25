@@ -1,9 +1,10 @@
-//! A run kept in memory ([RunWriter::create_in_memory]): its pieces stay within its bound, what it drops is counted,
-//! and a reader in the process reads and follows it as it reads a chain of files.
+//! A run of a project kept in memory ([ProjectFile::memory](eventfull_store::ProjectFile::memory)): its pieces stay
+//! within the bound, what it drops is counted, and a reader in the process reads and follows it as it reads a chain of
+//! files.
 
 use eventfull_store::{
     ChainReader, ChunkCache, CloseAs, Dropped, MEMORY_BYTES_MIN, MemoryBound, MemoryChain, OpenFiles, PieceSources, ReadMode, Refused,
-    Rescanned, RunOptions, RunWriter, SeriesChain, StoreError, default_codec,
+    Rescanned, RunOptions, SeriesChain, StoreError, default_codec,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -39,7 +40,7 @@ fn memory_run_with(bytes_max: u64, options: impl FnOnce(&mut RunOptions)) -> W {
     let mut o = RunOptions::deterministic();
     o.sync = SyncPolicy::None;
     options(&mut o);
-    let w = RunWriter::create_in_memory(&common::run_record(51), o, MemoryBound { bytes_max }).expect("create");
+    let w = common::in_memory(&common::run_record(51), o, MemoryBound { bytes_max }).expect("create");
     let mut w = W::new(w);
     w.chain = SeriesChain::Auto;
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
@@ -60,7 +61,7 @@ fn chain(w: &W) -> MemoryChain {
 #[test]
 fn a_memory_run_holds_its_bound_and_counts_what_it_drops() {
     let mut w = memory_run();
-    assert!(w.dir().is_none(), "no folder");
+    assert!(w.w.project.path().is_none(), "no file");
     let mut largest = 0;
     let mut s = 0;
     while w.memory_held().expect("in memory").expect("held").dropped_pieces <= 20 {
@@ -81,16 +82,14 @@ fn a_memory_run_holds_its_bound_and_counts_what_it_drops() {
     assert!(held.dropped_pieces > 20, "{held:?}");
     assert!(held.dropped_bytes > 20 * BOUND / 16, "{held:?}");
     assert!(largest <= BOUND / 8 + (64 << 10), "a piece is cut at an eighth of the bound: {largest}");
-    let done = w.close(CloseAs::Closed).expect("close");
-    assert!(done.dir.is_none());
-    assert!(done.events.iter().all(|p| p.path.is_none()), "pieces in memory have no file");
+    w.close(CloseAs::Closed).expect("close");
 }
 
 /// A bound below [MEMORY_BYTES_MIN] is refused; the minimum is taken.
 #[test]
 fn a_bound_below_the_least_is_refused() {
     for bytes_max in [0, 7, MEMORY_BYTES_MIN - 1] {
-        let got = RunWriter::create_in_memory(&common::run_record(52), RunOptions::deterministic(), MemoryBound { bytes_max });
+        let got = common::in_memory(&common::run_record(52), RunOptions::deterministic(), MemoryBound { bytes_max });
         assert!(
             matches!(got, Err(StoreError::Refused(Refused::MemoryBoundTooSmall { bytes_max: b })) if b == bytes_max),
             "{bytes_max}: {:?}",
@@ -98,7 +97,7 @@ fn a_bound_below_the_least_is_refused() {
         );
     }
     let bound = MemoryBound { bytes_max: MEMORY_BYTES_MIN };
-    RunWriter::create_in_memory(&common::run_record(53), RunOptions::deterministic(), bound).expect("the least bound");
+    common::in_memory(&common::run_record(53), RunOptions::deterministic(), bound).expect("the least bound");
 }
 
 /// The verdict cells of the chunks a drop let go go too, in the writer's table and in a reader's: each holds cells for
@@ -107,7 +106,7 @@ fn a_bound_below_the_least_is_refused() {
 fn a_drop_lets_go_of_the_verdict_cells_of_its_chunks() {
     let mut w = memory_run();
     second(&mut w, 0);
-    let mut r = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    let mut r = ChainReader::open_as(chain(&w), ReadMode::Prefix, w.owner()).expect("open");
     let ev = id(&events_track());
     let all = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("a span");
     let mut s = 1;
@@ -153,7 +152,7 @@ fn a_drop_lets_go_of_the_verdict_cells_of_its_chunks() {
 fn a_memory_chain_refreshed_across_drops_reads_what_a_fresh_open_reads() {
     let mut w = memory_run();
     second(&mut w, 0);
-    let mut r = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    let mut r = ChainReader::open_as(chain(&w), ReadMode::Prefix, w.owner()).expect("open");
     let mut drops = 0;
     let mut s = 0;
     while drops <= 5 {
@@ -168,7 +167,7 @@ fn a_memory_chain_refreshed_across_drops_reads_what_a_fresh_open_reads() {
         drops += usize::from(now != dropped);
         assert!(got.tracks.contains(&id(&ms_series(0))), "second {s}: {got:?}");
         assert_eq!(r.pieces().first() as u64, now, "second {s}: pieces numbered by the run's");
-        let fresh = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+        let fresh = ChainReader::open_as(chain(&w), ReadMode::Prefix, w.owner()).expect("open");
         assert_same(&r, &fresh, &format!("second {s}"));
         let ev = eventfull_store::describe::track_def_id(&events_track());
         let writer = w.live().snapshot().tracks[&ev].dropped();
@@ -187,7 +186,11 @@ fn a_memory_chain_refreshed_across_drops_reads_what_a_fresh_open_reads() {
     w.close(CloseAs::Closed).expect("close");
     r.refresh().expect("refresh");
     assert_eq!(r.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::piece::CloseReason::Closed });
-    assert_same(&r, &ChainReader::open(chain_of_finished(&r), ReadMode::Prefix).expect("open"), "finished");
+    assert_same(
+        &r,
+        &ChainReader::open_as(chain_of_finished(&r), ReadMode::Prefix, r.described().owner()).expect("open"),
+        "finished",
+    );
 }
 
 /// The chain a reader reads, for a fresh open after its writer ended.
@@ -206,7 +209,7 @@ fn a_memory_chain_whose_first_pieces_are_gone_reads() {
         second(&mut w, seconds);
         seconds += 1;
     }
-    let r = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    let r = ChainReader::open_as(chain(&w), ReadMode::Prefix, w.owner()).expect("open");
     assert!(r.damage().is_empty(), "{:?}", r.damage());
     let ev = eventfull_store::describe::track_def_id(&events_track());
     let items = r.items(ev, None).expect("items");
@@ -238,7 +241,7 @@ fn a_memory_chain_whose_first_pieces_are_gone_reads() {
 fn the_explain_of_a_memory_run_counts_only_the_chunks_held() {
     let mut w = memory_run();
     second(&mut w, 0);
-    let mut r = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    let mut r = ChainReader::open_as(chain(&w), ReadMode::Prefix, w.owner()).expect("open");
     let mut seconds = 1;
     while w.memory_held().expect("in memory").expect("held").first_piece <= 10 {
         assert!(seconds < 3000, "{seconds} seconds and 10 pieces held");
@@ -246,7 +249,7 @@ fn the_explain_of_a_memory_run_counts_only_the_chunks_held() {
         seconds += 1;
         assert!(!r.refresh().expect("refresh").reopened, "second {seconds}: read on in place");
     }
-    let fresh = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    let fresh = ChainReader::open_as(chain(&w), ReadMode::Prefix, w.owner()).expect("open");
     let ev = eventfull_store::describe::track_def_id(&events_track());
     let all = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("a span");
     let (x, y) = (
@@ -281,7 +284,7 @@ fn the_explain_of_a_memory_run_lets_go_of_its_largest_chunk() {
     second(&mut w, 0);
     let ev = eventfull_store::describe::track_def_id(&events_track());
     let all = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("a span");
-    let mut r = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    let mut r = ChainReader::open_as(chain(&w), ReadMode::Prefix, w.owner()).expect("open");
     let first = r.event_reads(ev).expect("reads").explain(all, 64).largest;
     let mut seconds = 1;
     let mut last = first;
@@ -290,7 +293,7 @@ fn the_explain_of_a_memory_run_lets_go_of_its_largest_chunk() {
         second(&mut w, seconds);
         seconds += 1;
         assert!(!r.refresh().expect("refresh").reopened, "second {seconds}: read on in place");
-        let fresh = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+        let fresh = ChainReader::open_as(chain(&w), ReadMode::Prefix, w.owner()).expect("open");
         let (x, y) = (
             r.event_reads(ev).expect("reads").explain(all, 64),
             fresh.event_reads(ev).expect("reads").explain(all, 64),
@@ -332,7 +335,7 @@ fn a_memory_run_refuses_late_items_and_chains_of_their_own() {
     ));
     let mut o = RunOptions::deterministic();
     o.window = 0;
-    let mut w = W::new(RunWriter::create_in_memory(&common::run_record(52), o, MemoryBound::default()).expect("create"));
+    let mut w = W::new(common::in_memory(&common::run_record(52), o, MemoryBound::default()).expect("create"));
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     w.add_events_track(&events_track()).expect("events");
     w.push(1, Tick(10), Tick(10), 0, b"a").expect("push");
@@ -440,7 +443,7 @@ fn drop_work(bytes_max: u64) -> ([u64; 3], [u64; 3]) {
     let mut w = memory_run_of(bytes_max);
     second(&mut w, 0);
     let bytes = Arc::new(AtomicU64::new(0));
-    let mut r = ChainReader::open(Counted { chain: chain(&w), bytes: Arc::clone(&bytes) }, ReadMode::Prefix).expect("open");
+    let mut r = ChainReader::open_as(Counted { chain: chain(&w), bytes: Arc::clone(&bytes) }, ReadMode::Prefix, w.owner()).expect("open");
     let (mut drops, mut cuts) = ([0; 3], [0; 3]);
     let (mut dropping, mut cutting) = (0, 0);
     let mut s = 1;
@@ -528,7 +531,7 @@ fn a_track_wholly_dropped_keeps_its_count() {
         w.push(2, Tick(k), Tick(k), 0, b"q").expect("push");
     }
     second(&mut w, 0);
-    let mut follower = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    let mut follower = ChainReader::open_as(chain(&w), ReadMode::Prefix, w.owner()).expect("open");
     let mut s = 1;
     while !w.live().snapshot().tracks[&quiet].sealed.is_empty() {
         assert!(
@@ -552,7 +555,7 @@ fn a_track_wholly_dropped_keeps_its_count() {
         (15, None, 0),
         "the writer's reads go on from the drop"
     );
-    let r = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    let r = ChainReader::open_as(chain(&w), ReadMode::Prefix, w.owner()).expect("open");
     for (r, who) in [(&r, "a fresh open"), (&follower, "a follower")] {
         assert_reads_go_on_from_the_drop(r, who, quiet, &dropped);
     }
@@ -578,7 +581,7 @@ fn a_track_wholly_dropped_keeps_its_definition() {
     let quiet = eventfull_store::describe::track_def_id(&quiet_def);
     w.push(2, Tick(0), Tick(0), 0, b"q").expect("push");
     second(&mut w, 0);
-    let mut follower = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    let mut follower = ChainReader::open_as(chain(&w), ReadMode::Prefix, w.owner()).expect("open");
     let mut s = 1;
     while !w.live().snapshot().tracks[&quiet].sealed.is_empty() {
         assert!(s < 3000, "{s} seconds and the quiet track's chunks still held");
@@ -586,7 +589,7 @@ fn a_track_wholly_dropped_keeps_its_definition() {
         follower.refresh().expect("refresh");
         s += 1;
     }
-    let fresh = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    let fresh = ChainReader::open_as(chain(&w), ReadMode::Prefix, w.owner()).expect("open");
     for (r, who) in [(&fresh, "a fresh open"), (&follower, "a follower")] {
         let def = r.tracks().find(|(id, _)| *id == quiet).and_then(|(_, def)| def.cloned());
         assert_eq!(def.map(|d| d.label), Some(quiet_def.label.clone()), "{who}");
@@ -687,7 +690,7 @@ fn a_refresh_that_meets_a_read_error_leaves_its_reader_whole() {
             reads: Arc::clone(&reads),
             fail_at: Arc::clone(&fail_at),
         };
-        (ChainReader::open(sources, ReadMode::Prefix).expect("open"), reads, fail_at)
+        (ChainReader::open_as(sources, ReadMode::Prefix, w.owner()).expect("open"), reads, fail_at)
     };
     let (mut r, reads, fail_at) = failing(&w);
     let (mut clean, clean_reads, _) = failing(&twin);
@@ -702,7 +705,7 @@ fn a_refresh_that_meets_a_read_error_leaves_its_reader_whole() {
         fail_at.store(k.wrapping_mul(7919) % n, Ordering::Relaxed);
         let got = r.refresh();
         fail_at.store(u64::MAX, Ordering::Relaxed);
-        let fresh = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+        let fresh = ChainReader::open_as(chain(&w), ReadMode::Prefix, w.owner()).expect("open");
         match got {
             Ok(got) => {
                 assert!(!got.reopened, "case {k}");
@@ -725,7 +728,7 @@ fn a_refresh_that_meets_a_read_error_leaves_its_reader_whole() {
 fn a_reader_behind_its_whole_chain_drops_it_in_place() {
     let mut w = memory_run();
     second(&mut w, 0);
-    let mut r = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    let mut r = ChainReader::open_as(chain(&w), ReadMode::Prefix, w.owner()).expect("open");
     let read = r.pieces().end() as u64;
     let mut s = 1;
     while w.memory_held().expect("in memory").expect("held").first_piece <= read + 2 {
@@ -735,7 +738,7 @@ fn a_reader_behind_its_whole_chain_drops_it_in_place() {
     }
     let got = r.refresh().expect("refresh");
     assert!(!got.reopened, "{got:?}");
-    assert_same(&r, &ChainReader::open(chain(&w), ReadMode::Prefix).expect("open"), "behind");
+    assert_same(&r, &ChainReader::open_as(chain(&w), ReadMode::Prefix, w.owner()).expect("open"), "behind");
 }
 
 /// A state track's puts in the pieces dropped leave a reader's records with them, as a fresh open finds none of them
@@ -745,7 +748,7 @@ fn the_records_of_dropped_pieces_go_with_them() {
     let mut w = memory_run();
     w.add_events_track(&common::state_track()).expect("state");
     second(&mut w, 0);
-    let mut r = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    let mut r = ChainReader::open_as(chain(&w), ReadMode::Prefix, w.owner()).expect("open");
     let (mut drops, mut s) = (0, 1);
     while drops < 4 {
         assert!(s < 3000, "{s} seconds and {drops} refreshes dropped pieces");
@@ -756,7 +759,7 @@ fn the_records_of_dropped_pieces_go_with_them() {
         s += 1;
         let got = r.refresh().expect("refresh");
         assert!(!got.reopened, "second {s}");
-        let fresh = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+        let fresh = ChainReader::open_as(chain(&w), ReadMode::Prefix, w.owner()).expect("open");
         assert_same(&r, &fresh, &format!("second {s}"));
         assert_eq!(r.records(2), fresh.records(2), "second {s}");
         let t = Tick(i64::try_from(s).expect("small") * 1_000_000_000);

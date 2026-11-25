@@ -1,0 +1,368 @@
+//! A run of a project file taken again by a writer: the recovery of a run whose writer stopped without closing it,
+//! and the reopen of a closed run to write on.
+//!
+//! The project file's mux resumed its last piece after its last whole block ([TapeMux::resume]); what the run wrote
+//! up to there reads. Its writer is made again from what the file holds of it: its record, notes, clocks, maps,
+//! hints and typed items ([DescribeState::resumed]), its tracks taken again from the mux under the numbers they have
+//! in the file ([ProjectRun::retake_track]).
+//!
+//! A recovery seals the items the live log holds past each events track's last chunk, then ends the run with
+//! [Recovered](eventfull_core::Call::Recovered) and [Closed](eventfull_core::Call::Closed) entries: the open chunks of
+//! tracks the log did not hold are lost. A reopen writes a [Reopened](eventfull_core::Call::Reopened) entry and parks
+//! every track: an events track at its next ordinal, its chunks in the file listed for live reads; a series needing a
+//! time ([SeriesWriter::gap](crate::SeriesWriter::gap), [SeriesWriter::continue_grid](crate::SeriesWriter::continue_grid)),
+//! its stream file taken again.
+//!
+//! [TapeMux::resume]: ww_tape_mux::TapeMux::resume
+
+use std::sync::Arc;
+
+use eventfull_core::{CallOwned, ChainRef, RunId, RunOnly, StoreNote, TrackId};
+use ww_tape::piece::ChainEnd;
+use ww_tape::{CloseReason, TrackDefOwned, TrackKindOwned};
+use ww_tape_summary::EventFields;
+
+use super::ProjectInner;
+use super::run::{ProjectRun, Sends};
+use crate::chain::Chain;
+use crate::describe::{DescribeState, Described, Scope, store_key, track_def_id};
+use crate::error::{Refused, RunRefused, StoreError};
+use crate::events::EventTrack;
+use crate::live::{ChunkList, ChunkLoc, LiveRun, PieceHome, PieceLoc, TrackRules};
+use crate::read::{ReadMode, RunReader};
+use crate::relations::StoredValues;
+use crate::series_writer::{Retaken, SeriesTrack, def_summaries};
+use crate::verdicts::VerdictTable;
+use crate::write::{Core, Ending, Parked, RunOptions, Shared, WallClock};
+
+/// Why a run is taken again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Retake {
+    /// Its writer stopped without closing it: it is ended.
+    Recover,
+    /// It is closed: a writer writes on.
+    Reopen,
+}
+
+/// A run taken again: its writer, and what the file holds of it.
+struct Taken {
+    shared: Arc<Shared>,
+    reader: RunReader,
+    /// The producer's tracks, on the run's clock numbers
+    tracks: Vec<TrackDefOwned>,
+}
+
+/// Recover run `id` of `project`, whose writer stopped without closing it, see the [module docs](self).
+pub(crate) fn recover(project: &Arc<ProjectInner>, id: RunId) -> Result<(), StoreError> {
+    let path = project.path().ok_or(StoreError::Runs(RunRefused::NotFound { run: id }))?.to_path_buf();
+    let verdicts = VerdictTable::of_project(&path);
+    let Some(taken) = take(project, id, recovery_options(project, id), verdicts, Retake::Recover)? else {
+        // stopped before its record was written: nothing of it reads, so its end is its entries alone
+        project.call(CallOwned::Recovered(RunOnly { run: id }))?;
+        project.call(CallOwned::Closed(RunOnly { run: id }))?;
+        return Ok(());
+    };
+    let Taken { shared, reader, tracks } = taken;
+    for def in &tracks {
+        let TrackKindOwned::Events(kind) = def.kind else { continue };
+        let track = track_def_id(def);
+        // a state track's puts are in the file as they were made: nothing of it is open
+        if def.repeat.state().is_some() {
+            continue;
+        }
+        let Some((first, items)) = reader.events.unsealed(track) else {
+            continue;
+        };
+        // the window is the writer's, never recorded: a recovered run's open items are sealed by its end alone
+        let rules = TrackRules { window: 0, ordered: false, puts: false };
+        let live = shared.live.add_track(def.clone(), kind, track, clock_key(&shared, def), rules);
+        for (i, payload) in items.payloads().enumerate() {
+            let (Some(&start), Some(&end), Some(&flags)) = (items.starts.get(i), items.ends.get(i), items.flags.get(i)) else {
+                break;
+            };
+            let values: Vec<u64> = items.relations.iter().map(|c| *c.get(i).expect("a value per item")).collect();
+            live.insert((start, end, flags, payload), &values, None)?;
+        }
+        let out = shared.core().project.retake_track(def, events_sends(&shared, def), first)?;
+        let mut t = events_track(&shared, def, live, out, first);
+        t.window = 0;
+        shared.park(def.number.get(), Parked::Events(Box::new(t)));
+    }
+    close_streams(project, &reader, &shared)?;
+    shared.end(Ending::Recovered).map(drop)
+}
+
+/// Reopen run `id` of `project`, closed, to write on with `options`, its chunks' verdicts kept in `verdicts`, see the
+/// [module docs](self). Refused while a writer writes it ([RunRefused::Writing]).
+pub(crate) fn reopen(
+    project: &Arc<ProjectInner>,
+    id: RunId,
+    options: RunOptions,
+    verdicts: Arc<VerdictTable>,
+) -> Result<Arc<Shared>, StoreError> {
+    if project.is_memory() {
+        return Err(StoreError::Refused(Refused::NotInProject { what: "reopen in memory" }));
+    }
+    match project.run(id) {
+        None => return Err(StoreError::Runs(RunRefused::NotFound { run: id })),
+        Some(r) if !r.is_closed() => return Err(StoreError::Runs(RunRefused::Writing { run: id })),
+        Some(_) => {}
+    }
+    let options = RunOptions { nonce: id.nonce, ..options };
+    let taken = take(project, id, options, verdicts, Retake::Reopen)?;
+    let Taken { shared, reader, tracks } = taken.ok_or(StoreError::Runs(RunRefused::Unreadable { run: id }))?;
+    let files = project.files_dir();
+    let path = project.path().ok_or(StoreError::Runs(RunRefused::NotFound { run: id }))?.to_path_buf();
+    for def in &tracks {
+        let track = track_def_id(def);
+        let number = def.number.get();
+        match def.kind {
+            TrackKindOwned::Events(kind) => {
+                let state = def.repeat.state().is_some();
+                let sealed = sealed_list(&shared, &reader, track, &path);
+                let rules = TrackRules {
+                    window: shared.options.window,
+                    ordered: !shared.unordered && !state,
+                    puts: state,
+                };
+                let (next_item, final_last) = (sealed.items(), sealed.last_tick());
+                let live = shared.live.add_track_sealed(def.clone(), kind, track, clock_key(&shared, def), rules, sealed);
+                let sends = if state { Sends::State } else { events_sends(&shared, def) };
+                let out = shared.core().project.retake_track(def, sends, next_item)?;
+                let mut t = events_track(&shared, def, live, out, next_item);
+                t.final_last = final_last;
+                if let Some(log) = shared.log_at()
+                    && !state
+                {
+                    t.live.log_from_start(&log)?;
+                }
+                shared.park(number, Parked::Events(Box::new(t)));
+            }
+            TrackKindOwned::Series(_) => {
+                let stream = reader.series.get(&track);
+                let last = match stream {
+                    Some(chain) => series_last(chain, track)?,
+                    None => series_last(&reader.events, track)?,
+                };
+                let place = if let (Some(_), Some(files)) = (stream, &files) {
+                    let path = crate::layout::stream_file(files, id, track);
+                    let scope = (Scope::Series(number), shared.producer());
+                    let mut chain = Chain::resume_stream(&path, scope, id, track.0, &shared.options)?;
+                    chain.sync(&shared.core().describe)?;
+                    Retaken::Own(Box::new(chain))
+                } else {
+                    let sends = Sends::Series { summaries: def_summaries(def) };
+                    let next = last.map_or(0, |l| l.end_item.get());
+                    Retaken::Out(Box::new(shared.core().project.retake_track(def, sends, next)?))
+                };
+                shared.park(number, Parked::Series(SeriesTrack::reopened(&shared, def, last, place)?));
+            }
+            TrackKindOwned::Unknown(_) => {}
+        }
+    }
+    Ok(shared)
+}
+
+/// Take run `id` of `project` again for `how` with `options`: its writer, with no track parked yet. None for a run
+/// whose record the file does not hold.
+fn take(
+    project: &Arc<ProjectInner>,
+    id: RunId,
+    options: RunOptions,
+    verdicts: Arc<VerdictTable>,
+    how: Retake,
+) -> Result<Option<Taken>, StoreError> {
+    let path = project.path().ok_or(StoreError::Runs(RunRefused::NotFound { run: id }))?.to_path_buf();
+    let open = (&crate::sources::default_open_files(), &crate::live::ChunkCache::process());
+    let reader = RunReader::open_project(&path, id, ReadMode::Prefix, open, &verdicts, true)?;
+    if !reader.failed.is_empty() {
+        return Err(StoreError::Runs(RunRefused::Unreadable { run: id }));
+    }
+    let d = reader.events.described();
+    let Some(record) = d.run.clone() else {
+        return Ok(None);
+    };
+    let mut producer = producer_tracks(d);
+    for chain in reader.series.values() {
+        producer.extend(producer_tracks(chain.described()));
+    }
+    let bundles = (how == Retake::Reopen && options.embed_bundles).then_some(options.bundles.as_slice());
+    let mut resumed = DescribeState::resumed(&record, id, d, &producer, bundles)?;
+    let log = options.live_log.is_some().then(|| resumed.describe.add_live_log()).transpose()?;
+    let items = resumed.describe.whole_items(Scope::Events)?;
+    let reopened = (how == Retake::Reopen).then_some(CallOwned::Reopened(RunOnly { run: id }));
+    let mut p = ProjectRun::resume(Arc::clone(project), id, (reopened, resumed.describe.bundle_defs()), &items)?;
+    for (i, clock) in resumed.clocks.iter().enumerate() {
+        let number = u32::try_from(i + 1).expect("clock numbers fit u32");
+        p.add_clock(&crate::describe::clock_to_tape(number, clock))?;
+    }
+    for map in &resumed.held_maps {
+        p.add_map(map)?;
+    }
+    if let Some((clock, track)) = &log {
+        p.add_live_log((clock, track))?;
+    }
+    let unordered = d.notes.iter().any(|n| matches!(n, StoreNote::Backfill { .. }));
+    let ids = resumed.tracks.iter().map(|t| (track_def_id(t).0, t.number.get())).collect();
+    let own_chains = u32::try_from(d.manifest.keys().filter(|c| matches!(c, ChainRef::Stream(_))).count()).expect("stream files fit u32");
+    let core = Core {
+        describe: resumed.describe,
+        clocks: resumed.clocks.clone(),
+        maps: resumed.maps,
+        ids,
+        own_chains,
+        // a run taken again reopens no input: it keeps the lineage written before
+        inputs: Vec::new(),
+        lineage: None,
+        adding_lineage: false,
+        targets: Vec::new(),
+        project: p,
+    };
+    let live = LiveRun::new(id, verdicts);
+    let shared = Shared::into_arc(Shared::new(id, options, record, unordered, core, live));
+    Ok(Some(Taken { shared, reader, tracks: resumed.tracks }))
+}
+
+/// How events track `def` of the run of `shared` sends its chunks.
+fn events_sends(shared: &Shared, def: &TrackDefOwned) -> Sends {
+    match def.kind {
+        TrackKindOwned::Events(kind) if !shared.unordered => Sends::Events(EventFields {
+            flags: kind.flags,
+            latest_end: kind.ends == eventfull_core::Ends::Spans,
+        }),
+        _ => Sends::Unordered,
+    }
+}
+
+/// The key of the clock events track `def` of the run of `shared` is on.
+fn clock_key(shared: &Shared, def: &TrackDefOwned) -> Option<eventfull_core::ClockKey> {
+    let core = shared.core();
+    (def.clock.get() as usize)
+        .checked_sub(1)
+        .and_then(|i| core.clocks.get(i))
+        .map(eventfull_time::Clock::key)
+}
+
+/// The writer of events track `def` taken again, its next item `next_item`, readers in this process reading it
+/// through `live`, its chunks sent through `out`.
+fn events_track(
+    shared: &Shared,
+    def: &TrackDefOwned,
+    live: Arc<crate::live::LiveTrack>,
+    out: crate::project::run::TrackOut,
+    next_item: u64,
+) -> EventTrack {
+    let TrackKindOwned::Events(kind) = def.kind else {
+        unreachable!("called for events tracks only")
+    };
+    EventTrack {
+        id: track_def_id(def).0,
+        number: def.number.get(),
+        kind,
+        stored: StoredValues::of(def),
+        def: def.clone(),
+        next_item,
+        window: shared.options.window,
+        final_last: None,
+        live,
+        backfill: None,
+        unordered: shared.unordered,
+        state: def.repeat.state().is_some(),
+        out,
+    }
+}
+
+/// The chunks of events track `track` the file holds of the run `reader` reads, as the run's live reads list them.
+fn sealed_list(shared: &Shared, reader: &RunReader, track: TrackId, path: &std::path::Path) -> ChunkList {
+    let mut list = ChunkList::new(shared.live.verdicts().track(shared.id, track));
+    let home = PieceHome::File(path.to_path_buf());
+    let mut piece: Option<(usize, Arc<PieceLoc>)> = None;
+    for c in reader.events.chunks(track) {
+        let loc = match &piece {
+            Some((i, loc)) if *i == c.piece => Arc::clone(loc),
+            _ => {
+                let seq = reader.events.piece_info(c.piece).and_then(|p| p.head.as_ref()).map_or(0, |(h, _)| h.ident.seq);
+                let loc = Arc::new(PieceLoc { run: shared.id, chain: 0, home: home.clone(), seq });
+                piece = Some((c.piece, Arc::clone(&loc)));
+                loc
+            }
+        };
+        list.push(
+            ChunkLoc {
+                piece: loc,
+                offset: c.offset,
+                unit: ww_tape::UnitHash::NONE,
+                len: c.len,
+                first_item: c.first_item,
+                count: c.count,
+                first_tick: c.first_tick,
+                last_tick: c.last_tick,
+                latest_end: c.latest_end,
+                range: c.range,
+                relation_break: c.relation_break,
+                values: None,
+            },
+            None,
+        );
+    }
+    list
+}
+
+/// The last stretch of series `track`'s samples in `chain`: its grid and where it ends; None when it has no sample.
+fn series_last<P: crate::PieceSources>(
+    chain: &crate::ChainReader<P>,
+    track: TrackId,
+) -> Result<Option<ww_tape::series::SeriesStretch>, StoreError> {
+    match chain.series_timeline(track) {
+        Ok((timeline, _)) => Ok(timeline.stretches().last().copied()),
+        // a series with no chunk: no grid yet
+        Err(StoreError::Refused(Refused::UnknownTrackId { .. })) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Close each stream file of the run `reader` reads that its writer left open: its sealed chunks stay, its open
+/// samples are lost.
+fn close_streams(project: &ProjectInner, reader: &RunReader, shared: &Shared) -> Result<(), StoreError> {
+    let Some(files) = project.files_dir() else {
+        return Ok(());
+    };
+    for (track, chain) in &reader.series {
+        if matches!(chain.end(), ChainEnd::Closed { .. }) {
+            continue;
+        }
+        let Some(def) = chain.described().track_by_id(*track) else {
+            continue;
+        };
+        let path = crate::layout::stream_file(&files, shared.id, *track);
+        let scope = Scope::Series(def.number.get());
+        let resumed = Chain::resume_stream(&path, (scope, shared.producer()), shared.id, track.0, &shared.options)?;
+        resumed.close(CloseReason::Closed)?;
+    }
+    Ok(())
+}
+
+/// The tracks of the producer among those `d` holds: the store's own (live log, lineage) left out.
+fn producer_tracks(d: &Described) -> Vec<TrackDefOwned> {
+    let log = store_key(crate::livelog::LIVE_LOG_NAME);
+    d.tracks
+        .values()
+        .filter(|t| t.key != log && !crate::input::is_lineage_key(&t.key))
+        .cloned()
+        .collect()
+}
+
+/// The options of a recovery's writer in `project`: the project's actor, deterministic as the project is, no live
+/// log and no lineage of its own.
+fn recovery_options(project: &ProjectInner, id: RunId) -> RunOptions {
+    let mut o = RunOptions::deterministic();
+    o.nonce = id.nonce;
+    o.live_log = None;
+    o.lineage = None;
+    o.embed_bundles = false;
+    o.actor = project.options.actor;
+    if !project.options.deterministic {
+        o.wall = WallClock::System;
+    }
+    o
+}

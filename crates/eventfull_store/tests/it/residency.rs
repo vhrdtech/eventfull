@@ -1,6 +1,7 @@
 //! Residency reads (P2555#18nov-2042): per column of a range, the chunks held in RAM, on disk and checked, on disk
 //! and unread, and found bad, from what reads found and what caches and reads hold, reading nothing.
 
+use crate::common;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -30,10 +31,10 @@ fn finished(root: &std::path::Path, seed: u64) -> RunClosed {
 }
 
 /// Flip a byte near the end of chunk `k`'s block, keeping the file's change time, as bit rot does.
-pub(crate) fn rot(done: &RunClosed, k: usize) {
-    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
+pub(crate) fn rot(root: &std::path::Path, done: &RunClosed, k: usize) {
+    let path = &common::project_path(root);
+    let r = RunReader::open(path, done.id, ReadMode::Prefix).expect("open");
     let c = r.events.chunks(track_id())[k];
-    let path = &done.events[r.events.pieces()[c.piece].source].path.as_ref().expect("a file");
     let was = std::fs::metadata(path).expect("piece").modified().expect("mtime");
     let mut bytes = std::fs::read(path).expect("piece");
     bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
@@ -53,8 +54,8 @@ fn a_finished_run_shows_what_reads_found_and_keep() {
     use Residency::*;
     let root = tempfile::tempdir().expect("scratch");
     let done = finished(root.path(), 1);
-    rot(&done, 7);
-    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
+    rot(root.path(), &done, 7);
+    let r = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
     let all = span(0, ITEMS * 10);
     let reads = r.events.event_reads(track_id()).expect("reads");
     let before = reads.residency(all, 10);
@@ -71,7 +72,7 @@ fn a_finished_run_shows_what_reads_found_and_keep() {
     assert_eq!(states(&after.columns), want);
     let next = r.events.event_reads(track_id()).expect("reads");
     assert_eq!(states(&next.residency(all, 10).columns), want, "kept by the reader's cache for all its reads");
-    let other = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
+    let other = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
     assert_eq!(
         states(&other.events.event_reads(track_id()).expect("reads").residency(all, 10).columns),
         want,
@@ -133,13 +134,9 @@ fn pieces_in_memory_are_in_ram() {
     use Residency::*;
     let root = tempfile::tempdir().expect("scratch");
     let done = finished(root.path(), 3);
-    rot(&done, 4);
-    let bytes: Vec<Vec<u8>> = done
-        .events
-        .iter()
-        .map(|f| std::fs::read(f.path.as_ref().expect("a file")).expect("piece"))
-        .collect();
-    let chain = ChainReader::from_bytes(bytes, ReadMode::Prefix).expect("open");
+    rot(root.path(), &done, 4);
+    let bytes: Vec<Vec<u8>> = common::project_pieces(root.path());
+    let chain = common::from_bytes(bytes, ReadMode::Prefix).expect("open");
     let reads = chain.event_reads(track_id()).expect("reads");
     assert_eq!(states(&reads.residency(span(0, ITEMS * 10), 10).columns), vec![Ram; 10]);
     assert!(reads.get(450).is_err());
@@ -153,18 +150,15 @@ fn pieces_in_memory_are_in_ram() {
 fn a_residency_read_reads_nothing() {
     let root = tempfile::tempdir().expect("scratch");
     let done = finished(root.path(), 4);
-    let pieces: Vec<Arc<[u8]>> = done
-        .events
-        .iter()
-        .map(|f| Arc::from(std::fs::read(f.path.as_ref().expect("a file")).expect("piece")))
-        .collect();
+    let pieces: Vec<Arc<[u8]>> = common::project_pieces(root.path()).into_iter().map(Arc::from).collect();
     let reads_made = Arc::new(AtomicUsize::new(0));
     let counted = Counted {
         chunks: Arc::new(Mutex::new(pieces.iter().enumerate().map(|(i, p)| (i, 0..p.len() as u64)).collect())),
         pieces,
         reads: Arc::clone(&reads_made),
     };
-    let chain = ChainReader::open(counted, ReadMode::Prefix).expect("open");
+    let owner = eventfull_store::TrackOwner::Of(done.id.to_tape());
+    let chain = ChainReader::open_as(counted, ReadMode::Prefix, owner).expect("open");
     let reads = chain.event_reads(track_id()).expect("reads");
     reads_made.store(0, Ordering::Relaxed);
     for columns in [1, 7, 10, 1000] {
@@ -216,7 +210,7 @@ mod model {
         ) {
             let root = tempfile::tempdir().expect("scratch");
             let done = finished(root.path(), 9);
-            let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
+            let r = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
             let chunks: Vec<(u64, u64, i64, i64)> = r.events.chunks(track_id()).iter().map(|c| (c.first_item, c.first_item + c.count, c.first_tick, c.last_tick)).collect();
             let mut reads = r.events.event_reads(track_id()).expect("reads");
             let (mut rotten, mut found, mut good, mut held) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
@@ -256,7 +250,7 @@ mod model {
                     }
                     Op::Rot(k) => {
                         if rotten.insert(k) {
-                            rot(&done, k);
+                            rot(root.path(), &done, k);
                         }
                     }
                     Op::NewReads => {

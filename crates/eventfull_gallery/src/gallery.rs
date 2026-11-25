@@ -16,7 +16,7 @@ use eventfull_core::{ProducerOwned, RunRecordOwned, TrackId};
 use eventfull_gpu::{GpuLanes, NoWgpu};
 use eventfull_selfperf::host::{Host, SystemHost};
 use eventfull_selfperf::{LaneCost, SelfPerf};
-use eventfull_store::{CloseAs, MemoryBound, RunOptions, RunWriter};
+use eventfull_store::{CloseAs, MemoryBound, RunFile, RunOptions};
 use eventfull_time::Tick;
 use eventfull_timeline::cut::Cut;
 use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider, paint_lane};
@@ -262,7 +262,7 @@ pub struct Gallery {
 
 /// The self-performance run the gallery keeps in memory and the recorder it lends it to.
 struct Recording {
-    run: RunWriter,
+    run: RunFile,
     perf: SelfPerf,
     bound: MemoryBound,
 }
@@ -291,7 +291,7 @@ impl SelfPerfState {
 
     /// Closes the recorder and finishes the run, which goes with it.
     fn stop(&mut self) {
-        let Some(Recording { mut run, mut perf, .. }) = self.on.take() else {
+        let Some(Recording { run, mut perf, .. }) = self.on.take() else {
             return;
         };
         let closed = perf.close().map_err(|e| e.to_string());
@@ -361,7 +361,8 @@ fn start_self_perf(settings: &Settings, host: &Arc<dyn Host>) -> Result<Recordin
         aliases: Vec::new(),
     };
     let options = RunOptions { lineage: None, ..RunOptions::live() };
-    let mut run = RunWriter::create_in_memory(&record, options, bound).map_err(|e| e.to_string())?;
+    let project = eventfull_store::ProjectOptions::new(eventfull_core::Actor { id: eventfull_core::ActorId(0), session: 0 }, "gallery");
+    let mut run = RunFile::memory(project, bound, &record, options).map_err(|e| e.to_string())?;
     let perf = SelfPerf::attach(&mut run, &eventfull_selfperf::Settings::default(), Arc::clone(host)).map_err(|e| e.to_string())?;
     Ok(Recording { run, perf, bound })
 }

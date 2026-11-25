@@ -1,29 +1,12 @@
-//! Where a run's pieces go: piece files, a chain folder's by ww_tape_fs's [Files] store, or pieces in memory, a
-//! chain's by ww_tape's [MemPieces] ([RunTapes]).
-
-use std::path::Path;
+//! Where a project's pieces go ([RunTapes]): its file or a stream file, by ww_tape_fs's [FilePieces], or a memory
+//! project's tape, by ww_tape's [MemPieces].
 
 use ww_tape::piece::CUT_SLACK;
 use ww_tape::sink::{MemError, MemPiece, MemPieces, MemSink, PieceStore, TapeSink};
-use ww_tape::{BlockId, ByteSource, ChunkHead, ColumnSpec, Definitions, Placed, TapeWriter, TrackNum};
+use ww_tape::{BlockId, ByteSource, ChunkHead, ColumnSpec, Definitions, Placed, TapeWriter};
 use ww_tape_fs::{FilePieces, FileSink, FileSource, FsError};
 
-use crate::error::{StoreError, io};
-
-/// The factory of a store's pieces: the tape store of each chain folder.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Sinks;
-
-impl Sinks {
-    /// The store of the pieces of the chain folder `dir`, a file per piece.
-    #[expect(
-        clippy::unused_self,
-        reason = "writers and recovery take the sink factory as a value; this one has no fields"
-    )]
-    pub fn at(self, dir: &Path) -> RunTapes {
-        RunTapes::Files(FilePieces::new(dir))
-    }
-}
+use crate::error::StoreError;
 
 /// Why a piece's sink failed: its file's, or its memory tape's.
 #[derive(Debug)]
@@ -258,18 +241,11 @@ impl PieceStore for RunTapes {
 /// A piece writer on a sink of [RunTapes].
 pub(crate) type Writer = TapeWriter<RunSink>;
 
-/// Make the folder `path` of a run or a chain; refused when it is there.
-pub(crate) fn create_dir(path: &Path) -> Result<(), StoreError> {
-    std::fs::create_dir(path).map_err(io("creating a folder", path))
-}
-
 /// The piece being written with the definitions its chain holds: what every write of data passes to ww_tape, which
 /// puts the definitions the data needs before it.
 pub(crate) struct Out<'a> {
     pub w: &'a mut Writer,
     pub defs: &'a Definitions,
-    /// The first tick of each track with a chunk in the piece, by track id: kept for a chain in memory
-    pub firsts: Option<&'a mut std::collections::BTreeMap<u64, i64>>,
     /// The tracks a block of the chain names ([Chain::declare](crate::chain::Chain::declare))
     pub named: &'a mut std::collections::BTreeSet<u32>,
 }
@@ -280,10 +256,6 @@ impl Out<'_> {
     pub fn write_chunk(&mut self, head: &ChunkHead, columns: &[(ColumnSpec, &[u8])]) -> Result<Placed, StoreError> {
         let placed = self.w.write_chunk(self.defs, head, columns)?;
         self.named.insert(head.track_number.get());
-        if let Some(firsts) = self.firsts.as_deref_mut() {
-            let first = firsts.entry(head.track_id.get()).or_insert(head.first_tick);
-            *first = (*first).min(head.first_tick);
-        }
         Ok(placed)
     }
 
@@ -298,13 +270,6 @@ impl Out<'_> {
     pub fn write_block(&mut self, block: &[u8]) -> Result<(), StoreError> {
         self.w.write_block(self.defs, block)?;
         name_tracks(block, self.named);
-        Ok(())
-    }
-
-    /// Put a state track's item at `ticks` ([TapeWriter::put]).
-    pub fn put(&mut self, track: u32, ticks: i64, item: &[u8]) -> Result<(), StoreError> {
-        self.w.put(self.defs, TrackNum::new(track), ticks, item)?;
-        self.named.insert(track);
         Ok(())
     }
 

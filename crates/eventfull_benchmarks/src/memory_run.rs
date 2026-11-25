@@ -13,7 +13,8 @@ use std::time::Instant;
 
 use eventfull_core::ProducerOwned;
 use eventfull_store::{
-    ChainReader, CloseAs, EventsWriter, MemoryBound, MemoryChain, ReadMode, RunOptions, RunWriter, SeriesChain, SeriesWriter,
+    ChainReader, CloseAs, EventsWriter, MemoryBound, MemoryChain, ProjectOptions, ReadMode, RunFile, RunOptions, RunWriter, SeriesChain,
+    SeriesWriter,
 };
 use eventfull_time::Tick;
 use eventfull_view::series::SeriesTrack;
@@ -111,7 +112,7 @@ fn series(number: u32, label: &str, channels: u32, element: Element, scale: Magn
 
 /// The recording's writer, its tracks' handles and the time it is at.
 struct Recording {
-    run: RunWriter,
+    run: RunFile,
     frame: SeriesWriter,
     store: SeriesWriter,
     memory: SeriesWriter,
@@ -142,7 +143,7 @@ impl Recording {
             sync: ww_tape::SyncPolicy::None,
             ..RunOptions::live()
         };
-        let mut run = RunWriter::create_in_memory(&record, options, MemoryBound { bytes_max })?;
+        let mut run = RunFile::memory(ProjectOptions::deterministic(), MemoryBound { bytes_max }, &record, options)?;
         run.add_clock(&eventfull_selfperf::host::clock()?)?;
         let hitch_kind = TrackKindOwned::Events(eventfull_core::EventsDef { ends: eventfull_core::Ends::Spans, flags: true });
         let hitch = run.add_events_track(&track(1, "hitch", hitch_kind))?;
@@ -169,7 +170,7 @@ impl Recording {
 
     /// Closes the recording: drops its handles, then finishes the run.
     fn close(self) -> Result<(), Box<dyn std::error::Error>> {
-        let Self { mut run, frame, store, memory, ingest, hitch, .. } = self;
+        let Self { run, frame, store, memory, ingest, hitch, .. } = self;
         drop((frame, store, memory, ingest, hitch));
         run.close(CloseAs::Closed)?;
         Ok(())
@@ -231,7 +232,7 @@ struct Follower {
 
 impl Follower {
     fn new(run: &RunWriter) -> Result<Self, Box<dyn std::error::Error>> {
-        let chain = ChainReader::open(run.memory_chain().ok_or("a run in memory")?, ReadMode::Prefix)?;
+        let chain = ChainReader::open_as(run.memory_chain().ok_or("a run in memory")?, ReadMode::Prefix, run.owner())?;
         let lanes = chain
             .tracks()
             .filter(|(_, d)| d.is_some_and(|d| matches!(d.kind, TrackKindOwned::Series(_))))

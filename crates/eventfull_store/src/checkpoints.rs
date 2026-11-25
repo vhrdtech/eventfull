@@ -16,7 +16,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::journal::{JournalStamp, RunStatus};
 use eventfull_core::{InputCheckpoint, LineageOff, OpenRead, RangeHashed, RunId, TrackId, Unfolded};
 use ww_tape::TapeReader;
 use ww_tape::piece::TrackHash;
@@ -53,9 +52,7 @@ pub enum SpanCheck {
 pub enum Absent {
     /// The store knew the source, and it is gone.
     Gone(Gone),
-    /// No run of the store claims the source run's id, and its journal names no such run: the source is not here.
-    /// That is a run the store never held, or one collected before the journal was compacted, which leaves collected
-    /// runs out (CORE-90): never read as "never existed".
+    /// No run of the project claims the source run's id: the source is not here, a run the project never held.
     Unresolved,
     /// Several runs claim the source run's id; none is picked. `claimants` lists at most
     /// [CLAIMANTS_LISTED_MAX](crate::claims::CLAIMANTS_LISTED_MAX) of them, `count` says how many.
@@ -70,9 +67,8 @@ pub enum Absent {
 pub enum Gone {
     /// Its pieces holding the range were removed from the head of its chain.
     HeadPieces,
-    /// The whole run: deleted or collected as the journal entry `at` says, or, with none, its folder removed outside
-    /// the store.
-    Run { removed: Option<(RunStatus, JournalStamp)> },
+    /// The whole run: hidden in the project, or with `removed`, its bytes removed by a compact or a prune.
+    Run { removed: bool },
 }
 
 /// Why a range isn't compared.
@@ -381,7 +377,11 @@ pub fn check_span<P: PieceSources + Sync>(
         }
         let r = match tape.range_hash(
             ww_tape::TrackId::new(track.0),
-            ww_tape::OwnerId([0; 32]),
+            // a run in a project file: its tracks are its owner's; a lone chain's name none
+            match chain.described().owner() {
+                crate::describe::TrackOwner::Of(o) => o,
+                _ => ww_tape::OwnerId([0; 32]),
+            },
             ww_tape::ItemNum::new(want.start)..ww_tape::ItemNum::new(want.end),
             folded,
         ) {

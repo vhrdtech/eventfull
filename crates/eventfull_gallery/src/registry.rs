@@ -48,6 +48,14 @@ pub struct PerfRun {
     pub counts: eventfull_selfperf::Counts,
 }
 
+impl PerfRun {
+    /// A reader of the run's tracks in its memory project, read by the run as owner.
+    pub fn reader(&self) -> Result<eventfull_store::ChainReader<eventfull_store::MemoryChain>, eventfull_store::StoreError> {
+        let owner = eventfull_store::TrackOwner::Of(self.run.to_tape());
+        eventfull_store::ChainReader::open_as(self.chain.clone(), eventfull_store::ReadMode::Prefix, owner)
+    }
+}
+
 /// A page's registration: its name in the list, the group it is listed under, and how to make it.
 ///
 /// ```ignore

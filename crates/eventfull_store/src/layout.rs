@@ -1,76 +1,27 @@
-//! Where a run's files are: `<root>/<run id>/events/<seq>.wwt` and `<root>/<run id>/<track id>/<seq>.wwt`.
+//! Where a project's files are: the project file `<name>.wwt`, and beside it the folder `<name>.files/` holding each
+//! high-rate series' stream file, `<run id>-<track id>.wwt`.
 
 use eventfull_time::push_fmt;
 use std::path::{Path, PathBuf};
 
 use eventfull_core::{RunId, TrackId};
 
-/// Name of the folder of a run's event and span tracks.
-pub const EVENTS_DIR: &str = "events";
-
-/// The folder of one run: its chains of tape pieces.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunDir {
-    path: PathBuf,
-    id: RunId,
+/// The folder beside project file `project` for its other files: `<name>.files`.
+pub fn files_dir(project: &Path) -> PathBuf {
+    let mut name = project.file_stem().unwrap_or_default().to_os_string();
+    name.push(".files");
+    project.with_file_name(name)
 }
 
-impl RunDir {
-    /// The folder of run `id` under `root`.
-    pub fn new(root: &Path, id: RunId) -> Self {
-        Self { path: root.join(run_dir_name(&id)), id }
-    }
-
-    /// A run folder at `path`, its id read from its name; None when the name is not a run id.
-    pub fn at(path: &Path) -> Option<Self> {
-        let id = parse_run_dir_name(path.file_name()?.to_str()?)?;
-        Some(Self { path: path.to_path_buf(), id })
-    }
-
-    pub fn id(&self) -> RunId {
-        self.id
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// The chain of the event and span tracks.
-    pub fn events(&self) -> PathBuf {
-        self.path.join(EVENTS_DIR)
-    }
-
-    /// The chain of series track `track`.
-    pub fn series(&self, track: TrackId) -> PathBuf {
-        self.path.join(format!("{:016x}", track.0))
-    }
-
-    /// The series chains in the folder, by track id: every folder named as [Self::series] names one.
-    pub fn series_chains(&self) -> std::io::Result<Vec<(TrackId, PathBuf)>> {
-        let mut out = Vec::new();
-        for e in std::fs::read_dir(&self.path)? {
-            let path = e?.path();
-            if let Some(id) = path.file_name().and_then(|n| n.to_str()).and_then(parse_series_dir_name)
-                && path.is_dir()
-            {
-                out.push((id, path));
-            }
-        }
-        out.sort();
-        Ok(out)
-    }
+/// The stream file of series track `track` of run `run`, in a project's folder `files`.
+pub fn stream_file(files: &Path, run: RunId, track: TrackId) -> PathBuf {
+    let mut name = run_name(&run);
+    push_fmt!(name, "-{:016x}.wwt", track.0);
+    files.join(name)
 }
 
-/// The track id of a series chain's folder name: 16 lowercase hex digits.
-pub fn parse_series_dir_name(name: &str) -> Option<TrackId> {
-    if name.len() != 16 || !name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
-        return None;
-    }
-    u64::from_str_radix(name, 16).ok().map(TrackId)
-}
-
-/// The folder name of a run: its id in hex, the record hash then the nonce (big endian), 48 digits.
-pub fn run_dir_name(id: &RunId) -> String {
+/// A run's id in hex, the record hash then the nonce (big endian), 48 digits: how its files are named.
+pub fn run_name(id: &RunId) -> String {
     let mut s = String::with_capacity(2 * RunId::LEN);
     for b in id.record {
         push_fmt!(s, "{b:02x}");
@@ -79,8 +30,8 @@ pub fn run_dir_name(id: &RunId) -> String {
     s
 }
 
-/// The run id of a folder name made by [run_dir_name].
-pub fn parse_run_dir_name(name: &str) -> Option<RunId> {
+/// The run id of a name made by [run_name].
+pub fn parse_run_name(name: &str) -> Option<RunId> {
     if name.len() != 2 * RunId::LEN || !name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
         return None;
     }
@@ -93,19 +44,7 @@ pub fn parse_run_dir_name(name: &str) -> Option<RunId> {
     Some(RunId { record, nonce })
 }
 
-/// The piece files of a chain folder, by name (which sorts in chain order); files not named as pieces are left out.
-pub fn piece_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(is_piece_name))
-        .collect();
-    files.sort();
-    Ok(files)
-}
-
-/// Open the piece file at `path`; None when it isn't there. A piece is written under its own name from the start,
-/// whether it is finished or not is read from its bytes (its close and tail).
+/// Open the file at `path`; None when it isn't there.
 pub(crate) fn open_piece<T, E: Missing>(path: &Path, open: impl FnOnce(&Path) -> Result<T, E>) -> Result<Option<T>, E> {
     match open(path) {
         Ok(f) => Ok(Some(f)),
@@ -132,37 +71,34 @@ impl Missing for ww_tape_fs::FsError {
     }
 }
 
-/// Whether `name` is a piece file's name as ww_tape's `piece_name` makes it (`00000003.wwt`), finished or not.
-pub(crate) fn is_piece_name(name: &str) -> bool {
-    piece_seq(name).is_some()
-}
-
-/// The seq a piece file `name` is named by: `00000003.wwt`; None for another name.
-pub(crate) fn piece_seq(name: &str) -> Option<u64> {
-    let stem = name.strip_suffix(".wwt")?;
-    (stem.len() == 8 && stem.bytes().all(|b| b.is_ascii_digit())).then(|| stem.parse().ok()).flatten()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn run_dir_names_round_trip() {
+    fn run_names_round_trip() {
         let id = RunId { record: [0xab; 16], nonce: 0x0102_0304_0506_0708 };
-        let name = run_dir_name(&id);
+        let name = run_name(&id);
         assert_eq!(name.len(), 48);
         assert!(name.ends_with("0102030405060708"));
-        assert_eq!(parse_run_dir_name(&name), Some(id));
-        assert_eq!(parse_run_dir_name(&name.to_uppercase()), None);
-        assert_eq!(parse_run_dir_name("events"), None);
-        assert_eq!(parse_series_dir_name("00000000000000ab"), Some(TrackId(0xab)));
-        assert_eq!(parse_series_dir_name("events"), None);
+        assert_eq!(parse_run_name(&name), Some(id));
+        assert_eq!(parse_run_name(&name.to_uppercase()), None);
+        assert_eq!(parse_run_name("events"), None);
     }
 
     #[test]
-    fn a_piece_not_there_opens_as_none() {
-        let path = Path::new("00000003.wwt");
+    fn a_stream_file_is_named_by_run_and_track() {
+        let files = files_dir(Path::new("/p/capture.wwt"));
+        assert_eq!(files, Path::new("/p/capture.files"));
+        let id = RunId { record: [0; 16], nonce: 1 };
+        let path = stream_file(&files, id, TrackId(0xab));
+        let name = path.file_name().and_then(|n| n.to_str()).expect("a name");
+        assert_eq!(name, format!("{}-00000000000000ab.wwt", run_name(&id)));
+    }
+
+    #[test]
+    fn a_file_not_there_opens_as_none() {
+        let path = Path::new("p.wwt");
         assert_eq!(
             open_piece(path, |p| Ok::<_, std::io::Error>(p.to_path_buf())).expect("opened"),
             Some(path.to_path_buf())
@@ -171,13 +107,5 @@ mod tests {
         assert_eq!(none.expect("no error"), None);
         let denied = open_piece(path, |_| Err::<(), std::io::Error>(std::io::ErrorKind::PermissionDenied.into()));
         assert_eq!(denied.expect_err("not a missing file").kind(), std::io::ErrorKind::PermissionDenied);
-    }
-
-    #[test]
-    fn piece_names() {
-        assert!(is_piece_name(&ww_tape_fs::piece_name(3)));
-        assert!(!is_piece_name("00000000.wwt.partial"), "ww_tape_fs names no partial file");
-        assert!(!is_piece_name("0000000.wwt"));
-        assert!(!is_piece_name("notes.txt"));
     }
 }

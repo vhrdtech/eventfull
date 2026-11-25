@@ -1,16 +1,18 @@
-//! Recovery of a run whose writer stopped: every item a reader takes of it is sealed, and the run closes after a `Recovered` fact.
+//! Recovery of a run whose writer stopped: the project's next open seals every item a reader takes of it, and the
+//! run ends with `Recovered` and `Closed` entries.
 
+use crate::common;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use eventfull_store::{
-    CloseAs, EventItem, LiveClock, LiveLog, ReadMode, RunDir, RunOptions, RunReader, RunRefused, RunWriter, Store, StoreError,
-    StoreOptions, StoreRoots,
+    CloseAs, EventItem, LiveClock, LiveLog, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader, Store, StoreError, StoreOptions,
 };
 use eventfull_time::Tick;
 
+use crate::common::RunAt;
 use crate::live::{options, track_id, writer};
 
 const LATENCY: Duration = Duration::from_millis(50);
@@ -23,21 +25,34 @@ fn logged_options(clock: &Arc<AtomicU64>, cut: u64) -> RunOptions {
     o
 }
 
-/// Write `n` items to track 1, each logged before the next, and stop without a finish; the items written.
-fn stopped(root: &Path, seed: u64, n: i64, o: RunOptions, clock: &AtomicU64) -> (RunDir, Vec<EventItem>) {
+/// Move the live log's clock past its latency and let the writer write the log.
+fn log(w: &mut common::W, clock: &AtomicU64) {
+    clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
+    w.tick().expect("tick");
+}
+
+/// Write `n` items to track 1, each logged before the next, and stop without a close; the run and the items written.
+fn stopped(root: &Path, seed: u64, n: i64, o: RunOptions, clock: &AtomicU64) -> (RunAt, Vec<EventItem>) {
     let mut w = writer(root, seed, o);
     for i in 0..n {
         w.push(1, Tick(i * 3), Tick(i * 3), 0, &[i as u8; 5]).expect("push");
-        clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
-        w.tick().expect("tick");
+        log(&mut w, clock);
     }
     let want = w.live().snapshot().tracks[&track_id()].items(None, &crate::live::cache()).expect("items").items;
-    let dir = w.dir().expect("a folder").clone();
+    let at = RunAt::new(root, w.id());
     drop(w);
-    (dir, want)
+    (at, want)
 }
 
-/// The sealed items of track 1; none where a piece cut in its head never described it.
+/// The project under `root` opened, which recovers the runs it holds unclosed, and closed.
+fn reopen(root: &Path) {
+    ProjectFile::open(&common::project_path(root), ProjectOptions::deterministic())
+        .expect("open and recover")
+        .close()
+        .expect("close");
+}
+
+/// The sealed items of track 1; none where the file holds no chunk of it.
 fn sealed(r: &RunReader) -> Vec<EventItem> {
     match r.events.items(track_id(), None) {
         Ok(read) => read.items,
@@ -47,32 +62,15 @@ fn sealed(r: &RunReader) -> Vec<EventItem> {
 }
 
 /// Every item a prefix read takes of the run: its chunks, then what the live log holds past them.
-fn read_all(dir: &RunDir) -> Vec<EventItem> {
-    let r = RunReader::open(dir, ReadMode::Prefix).expect("open");
+fn read_all(at: &RunAt) -> Vec<EventItem> {
+    let Ok(r) = at.open(ReadMode::Prefix) else {
+        return Vec::new();
+    };
     let mut items = sealed(&r);
     if let Some((first, open)) = r.events.unsealed(track_id()) {
         open.items(first, None, &mut items);
     }
     items
-}
-
-pub(crate) fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).expect("folder");
-    for e in std::fs::read_dir(from).expect("list") {
-        let e = e.expect("entry");
-        let dest = to.join(e.file_name());
-        if e.file_type().expect("type").is_dir() {
-            copy_dir(&e.path(), &dest);
-        } else {
-            std::fs::copy(e.path(), &dest).expect("copy");
-        }
-    }
-}
-
-/// The unfinished piece of the events chain.
-fn partial(dir: &RunDir) -> std::path::PathBuf {
-    let files = eventfull_store::layout::piece_files(&dir.events()).expect("pieces");
-    crate::common::unfinished(&files).expect("an unfinished piece")
 }
 
 /// Offsets of the block boundaries of the unaligned piece `bytes`.
@@ -90,15 +88,15 @@ fn boundaries(bytes: &[u8]) -> Vec<usize> {
     out
 }
 
-fn assert_recovered(dir: &RunDir, want: &[EventItem]) {
-    let r = RunReader::open(dir, ReadMode::Prefix).expect("open");
-    assert_eq!(r.events.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Closed });
-    assert!(r.events.last_close().recovered, "a recovery closed it");
-    assert_eq!(r.events.last_close().abort, None, "a recovery is no abort");
+/// The run at `at` ended by a recovery, every item it logged in chunks: `want`.
+fn assert_recovered(at: &RunAt, want: &[EventItem]) {
+    let state = common::run_state(&at.root, at.id);
+    assert!(state.recovered, "a recovery closed it: {state:?}");
+    assert!(state.last_closed.is_some_and(|c| c > state.began), "{state:?}");
+    assert_eq!(state.abort, None, "a recovery is no abort");
+    let r = at.open(ReadMode::Prefix).expect("open");
     assert_eq!(r.events.unsealed(track_id()), None, "every logged item is in a chunk");
     assert!(r.events.damage().is_empty(), "{:?}", r.events.damage());
-    let report = r.events.report();
-    assert!(report.links.iter().all(|l| *l == ww_tape::piece::ChainLink::Linked), "{report:?}");
     assert_eq!(sealed(&r), want);
 }
 
@@ -106,17 +104,15 @@ fn assert_recovered(dir: &RunDir, want: &[EventItem]) {
 fn a_stopped_run_recovers_with_every_item_it_logged() {
     let root = tempfile::tempdir().expect("scratch");
     let clock = Arc::new(AtomicU64::new(0));
-    let o = logged_options(&clock, 3);
-    let (dir, want) = stopped(root.path(), 41, 60, o.clone(), &clock);
-    assert_eq!(read_all(&dir), want, "the log holds every item");
-    let done = RunWriter::recover(root.path(), dir.id(), &o).expect("recover");
-    assert_eq!(done.close, ww_tape::CloseReason::Closed);
-    assert_recovered(&dir, &want);
-    assert!(
-        matches!(
-            RunWriter::recover(root.path(), dir.id(), &o),
-            Err(StoreError::Refused(eventfull_store::Refused::Closed))
-        ),
+    let (at, want) = stopped(root.path(), 41, 60, logged_options(&clock, 3), &clock);
+    assert_eq!(read_all(&at), want, "the log holds every item");
+    reopen(root.path());
+    assert_recovered(&at, &want);
+    let before = std::fs::read(at.project()).expect("the file");
+    reopen(root.path());
+    assert_eq!(
+        std::fs::read(at.project()).expect("the file"),
+        before,
         "a recovered run has nothing left to recover"
     );
 }
@@ -125,12 +121,12 @@ fn a_stopped_run_recovers_with_every_item_it_logged() {
 fn a_run_killed_at_every_block_boundary_recovers_what_a_reader_took() {
     let root = tempfile::tempdir().expect("scratch");
     let clock = Arc::new(AtomicU64::new(0));
-    let o = logged_options(&clock, 0);
-    let (dir, want) = stopped(root.path(), 42, 40, o.clone(), &clock);
-    let bytes = std::fs::read(partial(&dir)).expect("piece");
+    let (at, want) = stopped(root.path(), 42, 40, logged_options(&clock, 0), &clock);
+    let bytes = std::fs::read(at.project()).expect("the file");
     let ends = boundaries(&bytes);
-    assert!(ends.len() > 10, "a piece of many blocks");
+    assert!(ends.len() > 10, "a file of many blocks");
     let mut whole = 0;
+    let mut opened = false;
     for &end in &ends {
         // cut at the boundary, and inside the next block as a torn write leaves it
         for cut in [end, end + 7] {
@@ -138,58 +134,63 @@ fn a_run_killed_at_every_block_boundary_recovers_what_a_reader_took() {
                 continue;
             }
             let scratch = tempfile::tempdir().expect("scratch");
-            let copy = RunDir::new(scratch.path(), dir.id());
-            copy_dir(dir.path(), copy.path());
-            std::fs::write(partial(&copy), &bytes[..cut]).expect("cut");
+            let copy = RunAt::new(scratch.path(), at.id);
+            std::fs::write(copy.project(), &bytes[..cut]).expect("cut");
             let before = read_all(&copy);
-            let described = RunReader::open(&copy, ReadMode::Prefix).expect("open").events.described().run.is_some();
-            let recovered = RunWriter::recover(scratch.path(), dir.id(), &o);
-            if !described {
-                // cut inside the first describe set: no run record to finish the run with, and nothing to lose
-                assert_eq!(before, [] as [eventfull_store::EventItem; 0]);
-                assert!(matches!(recovered, Err(StoreError::Runs(RunRefused::Unreadable { .. }))), "{recovered:?}");
+            let p = match ProjectFile::open(&copy.project(), ProjectOptions::deterministic()) {
+                Ok(p) => p,
+                Err(e) => {
+                    // cut inside the project's first blocks: no project to open, and no item to lose
+                    assert!(!opened, "at {cut}: a longer file opened: {e:?}");
+                    assert_eq!(before, [] as [EventItem; 0], "at {cut}");
+                    continue;
+                }
+            };
+            opened = true;
+            let began = p.state().runs.contains_key(&at.id);
+            p.close().unwrap_or_else(|e| panic!("close at {cut}: {e:?}"));
+            if !began {
+                assert_eq!(before, [] as [EventItem; 0], "at {cut}");
                 continue;
             }
-            recovered.unwrap_or_else(|e| panic!("recover at {cut}: {e:?}"));
-            assert_recovered(&copy, &before);
+            let state = common::run_state(scratch.path(), at.id);
+            assert!(state.recovered && state.last_closed.is_some(), "at {cut}: {state:?}");
+            assert_eq!(read_all(&copy), before, "at {cut}: the items a reader took");
             if before == want {
                 whole += 1;
             }
         }
     }
-    assert!(whole >= 1, "the uncut piece recovers every item written");
+    assert!(whole >= 1, "the uncut file recovers every item written");
 }
 
 #[test]
-fn a_run_being_written_is_not_recovered() {
+fn a_project_being_written_is_not_opened_again() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = writer(root.path(), 43, options(8, 0));
     w.push(1, Tick(1), Tick(1), 0, b"x").expect("push");
     let id = w.id();
-    assert!(matches!(
-        RunWriter::recover(root.path(), id, &options(8, 0)),
-        Err(StoreError::Runs(RunRefused::Writing { run })) if run == id
-    ));
+    let second = ProjectFile::open(&common::project_path(root.path()), ProjectOptions::deterministic());
+    assert!(second.is_err(), "the writer holds the file");
     w.close(CloseAs::Closed).expect("close");
+    assert!(!common::run_state(root.path(), id).recovered, "a closed run is not recovered");
 }
 
 #[test]
 fn damage_with_data_after_it_is_not_dropped() {
     let root = tempfile::tempdir().expect("scratch");
     let clock = Arc::new(AtomicU64::new(0));
-    let o = logged_options(&clock, 0);
-    let (dir, _) = stopped(root.path(), 44, 40, o.clone(), &clock);
-    let path = partial(&dir);
-    let mut bytes = std::fs::read(&path).expect("piece");
+    let (at, _) = stopped(root.path(), 44, 40, logged_options(&clock, 0), &clock);
+    let path = at.project();
+    let mut bytes = std::fs::read(&path).expect("the file");
     let ends = boundaries(&bytes);
     let mid = ends[ends.len() / 2] + 20;
     bytes[mid] ^= 0xff;
     std::fs::write(&path, &bytes).expect("damaged");
-    assert!(matches!(
-        RunWriter::recover(root.path(), dir.id(), &o),
-        Err(StoreError::Runs(RunRefused::WouldDrop { .. }))
-    ));
-    assert_eq!(std::fs::read(&path).expect("piece"), bytes, "nothing is cut off");
+    let opened = ProjectFile::open(&path, ProjectOptions::deterministic());
+    assert!(opened.is_err(), "an open that would cut good blocks off is refused");
+    drop(opened);
+    assert_eq!(std::fs::read(&path).expect("the file"), bytes, "nothing is cut off");
 }
 
 #[test]
@@ -198,7 +199,8 @@ fn a_run_with_a_series_chain_of_its_own_recovers_every_chain() {
     let clock = Arc::new(AtomicU64::new(0));
     let mut o = logged_options(&clock, 2);
     o.chunk_bytes = 4096;
-    let mut w = writer(root.path(), 45, o.clone());
+    let mut w = writer(root.path(), 45, o);
+    w.chain = eventfull_store::SeriesChain::Own;
     let volts = crate::series::voltage();
     w.add_series_track(
         &volts,
@@ -209,64 +211,44 @@ fn a_run_with_a_series_chain_of_its_own_recovers_every_chain() {
     let values = crate::series::wave_i32(20_000, 3);
     for (i, part) in values.chunks(1000).enumerate() {
         w.push_samples(10, part).expect("samples");
-        w.push(1, Tick((i as u64).cast_signed() * 7), Tick((i as u64).cast_signed() * 7), 0, b"ev")
-            .expect("push");
-        clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
-        w.tick().expect("tick");
+        let s = (i as u64).cast_signed() * 7;
+        w.push(1, Tick(s), Tick(s), 0, b"ev").expect("push");
+        log(&mut w, &clock);
     }
     let want = w.live().snapshot().tracks[&track_id()].items(None, &crate::live::cache()).expect("items").items;
-    let dir = w.dir().expect("a folder").clone();
+    let at = RunAt::new(root.path(), w.id());
     drop(w);
     let volts_id = eventfull_store::describe::track_def_id(&volts);
-    let before = RunReader::open(&dir, ReadMode::Prefix).expect("open").series[&volts_id]
-        .samples::<i32>(volts_id, None)
-        .expect("samples")
-        .runs;
+    let stream = |mode| common::open_stream(root.path(), at.id, volts_id, mode).expect("the stream file");
+    let before = stream(ReadMode::Prefix).samples::<i32>(volts_id, None).expect("samples").runs;
     assert!(!before.is_empty(), "sealed samples before the stop");
-    let done = RunWriter::recover(root.path(), dir.id(), &o).expect("recover");
-    assert_eq!(done.series.len(), 1, "the series chain ended too");
-    assert_recovered(&dir, &want);
-    let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
-    let v = &r.series[&volts_id];
+    reopen(root.path());
+    assert_recovered(&at, &want);
+    let v = stream(ReadMode::Prefix);
     assert_eq!(v.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Closed });
-    assert!(v.last_close().recovered, "a recovery closed it");
     let after = v.samples::<i32>(volts_id, None).expect("samples");
     assert_eq!((after.runs, after.stopped), (before, None), "the sealed samples stay");
 }
 
 #[test]
-fn a_store_recovers_a_run_another_session_left_and_journals_it() {
+fn a_store_recovers_a_run_another_session_left() {
     let root = tempfile::tempdir().expect("scratch");
-    let roots = eventfull_store::StoreRoots { runs: root.path().join("runs"), user: root.path().join("user") };
-    let session = |n| eventfull_store::StoreOptions {
-        session: Some(n),
-        ..eventfull_store::StoreOptions::deterministic()
-    };
-    let first = eventfull_store::Store::open(roots.clone(), session(1)).expect("open");
-    let mut w = crate::common::W::new(first.begin_run(&crate::common::run_record(46), options(8, 0)).expect("begin"));
-    w.add_clock(&crate::common::clock(crate::common::HOST, "host")).expect("clock");
-    let def = crate::common::track(1, 1, "rx", "a", eventfull_core::EventsDef { ends: eventfull_core::Ends::Instants, flags: true });
+    let path = common::project_path(root.path());
+    let first = Store::open(&path, StoreOptions::deterministic()).expect("open");
+    let mut w = common::W::new(first.begin_run(&common::run_record(46), options(8, 0)).expect("begin"));
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    let def = common::track(1, 1, "rx", "a", eventfull_core::EventsDef { ends: eventfull_core::Ends::Instants, flags: true });
     w.add_events_track(&def).expect("track");
     for i in 0..20 {
         w.push(1, Tick(i), Tick(i), 0, b"x").expect("push");
     }
     let id = w.id();
-    assert!(
-        matches!(first.recover(id, &options(8, 0)), Err(StoreError::Runs(RunRefused::Writing { .. }))),
-        "the store writing it refuses"
-    );
-    // the writer stops without a finish, its store with it
+    // the writer stops without a close, its store with it
     drop(w);
     drop(first);
-    let second = eventfull_store::Store::open(roots.clone(), session(2)).expect("open");
-    let done = second.recover(id, &options(8, 0)).expect("recover");
-    assert_eq!(done.close, ww_tape::CloseReason::Closed);
+    let second = Store::open(&path, StoreOptions::deterministic()).expect("open");
     assert!(second.snapshot().expect("snapshot").closed.contains(&id));
-    let journal = second.journal().expect("journal");
-    let finished = journal.sessions[&2]
-        .iter()
-        .any(|e| e.kind == eventfull_store::journal::JournalKindOwned::Finished { run: id, complete: false });
-    assert!(finished, "{journal:?}");
+    assert!(second.project().state().runs[&id].recovered);
     assert_eq!(sealed(&second.read_run(id).expect("read")), first_sixteen(), "the sealed chunks stay");
 }
 
@@ -288,27 +270,25 @@ fn first_sixteen() -> Vec<EventItem> {
 fn a_stopped_backfill_run_recovers_its_items_in_any_order() {
     let root = tempfile::tempdir().expect("scratch");
     let clock = Arc::new(AtomicU64::new(0));
-    let o = logged_options(&clock, 2);
-    let mut w = writer(root.path(), 43, o.clone());
-    let mut late = Vec::new();
+    let mut w = writer(root.path(), 43, logged_options(&clock, 2));
     for i in 0..120i64 {
         // every third item far back: the backfill run's chunks overlap, and its open items start before them
         let s = if i % 3 == 2 { 1000 - i * 7 } else { 1000 + i * 10 };
         w.push(1, Tick(s), Tick(s), 0, &[i as u8; 3]).expect("push");
-        clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
-        w.tick().expect("tick");
+        log(&mut w, &clock);
     }
     let main = w.id();
     let snapshot = w.live().snapshot();
     let b = snapshot.backfill.as_ref().expect("a backfill run");
-    late.extend(b.tracks[&track_id()].items(None, &crate::live::cache()).expect("items").items);
+    let late = b.tracks[&track_id()].items(None, &crate::live::cache()).expect("items").items;
     let backfill = b.run;
     drop(w);
+    reopen(root.path());
     for id in [main, backfill] {
-        let done = RunWriter::recover(root.path(), id, &o).expect("recover");
-        assert_eq!(done.close, ww_tape::CloseReason::Closed);
+        let state = common::run_state(root.path(), id);
+        assert!(state.recovered && state.last_closed.is_some(), "{state:?}");
     }
-    let r = RunReader::open(&RunDir::new(root.path(), backfill), ReadMode::Prefix).expect("open");
+    let r = RunAt::new(root.path(), backfill).open(ReadMode::Prefix).expect("open");
     assert!(r.events.damage().is_empty(), "{:?}", r.events.damage());
     assert_eq!(r.events.unsealed(track_id()), None, "every logged item is in a chunk");
     let got = sealed(&r);
@@ -320,11 +300,10 @@ fn a_stopped_backfill_run_recovers_its_items_in_any_order() {
 fn a_recovered_run_puts_its_state_tracks_item_in_its_new_piece() {
     let root = tempfile::tempdir().expect("scratch");
     let clock = Arc::new(AtomicU64::new(0));
-    let o = logged_options(&clock, 2);
-    let mut w = writer(root.path(), 44, o.clone());
+    let mut w = writer(root.path(), 44, logged_options(&clock, 2));
     let state = ww_tape::TrackDefOwned {
         repeat: ww_tape::TrackRepeat::STATE,
-        ..crate::common::track(2, 1, "mode", "m", eventfull_core::EventsDef::INSTANTS)
+        ..common::track(2, 1, "mode", "m", eventfull_core::EventsDef::INSTANTS)
     };
     w.add_events_track(&state).expect("state track");
     let mut newest = None;
@@ -334,50 +313,44 @@ fn a_recovered_run_puts_its_state_tracks_item_in_its_new_piece() {
             w.push(2, Tick(i * 3), Tick(i * 3), 0, &[i as u8, 7]).expect("put");
             newest = Some((i * 3, vec![i as u8, 7]));
         }
-        clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
-        w.tick().expect("tick");
+        log(&mut w, &clock);
     }
-    let dir = w.dir().expect("a folder").clone();
+    let at = RunAt::new(root.path(), w.id());
     drop(w);
-    let done = RunWriter::recover(root.path(), dir.id(), &o).expect("recover");
+    let pieces = common::project_pieces(root.path()).len();
+    reopen(root.path());
     let id = eventfull_store::describe::track_def_id(&state);
-    let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
-    assert_eq!(
-        r.events.state_at(id, Tick(i64::MAX)).and_then(crate::common::whole).map(|i| (i.start, i.payload)),
-        newest
-    );
+    let r = at.open(ReadMode::Prefix).expect("open");
+    assert_eq!(r.events.state_at(id, Tick(i64::MAX)).and_then(common::whole).map(|i| (i.start, i.payload)), newest);
     // the piece the recovery wrote the open items to reads the state alone
-    let last = std::fs::read(done.events.last().expect("a piece").path.as_ref().expect("a file")).expect("read");
-    let alone = eventfull_store::ChainReader::from_bytes(vec![last], ReadMode::Prefix).expect("a piece");
-    assert_eq!(
-        alone.state_at(id, Tick(i64::MAX)).and_then(crate::common::whole).map(|i| (i.start, i.payload)),
-        newest
-    );
+    let all = common::project_pieces(root.path());
+    assert!(all.len() >= pieces, "{} pieces, {pieces} before", all.len());
+    let last = all.last().expect("a piece").clone();
+    let alone = common::from_bytes(vec![last], ReadMode::Prefix).expect("a piece");
+    assert_eq!(alone.state_at(id, Tick(i64::MAX)).and_then(common::whole).map(|i| (i.start, i.payload)), newest);
 }
 
 #[test]
 fn a_recovered_run_keeps_a_track_that_holds_no_data() {
     let root = tempfile::tempdir().expect("scratch");
     let clock = Arc::new(AtomicU64::new(0));
-    let o = logged_options(&clock, 2);
-    let mut w = writer(root.path(), 45, o.clone());
-    let empty = crate::common::track(2, 1, "idle", "i", eventfull_core::EventsDef::INSTANTS);
+    let mut w = writer(root.path(), 45, logged_options(&clock, 2));
+    let empty = common::track(2, 1, "idle", "i", eventfull_core::EventsDef::INSTANTS);
     w.add_events_track(&empty).expect("track");
     for i in 0..40i64 {
         w.push(1, Tick(i * 3), Tick(i * 3), 0, &[i as u8]).expect("push");
-        clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
-        w.tick().expect("tick");
+        log(&mut w, &clock);
     }
-    let dir = w.dir().expect("a folder").clone();
+    let at = RunAt::new(root.path(), w.id());
     drop(w);
-    RunWriter::recover(root.path(), dir.id(), &o).expect("recover");
-    let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
+    reopen(root.path());
+    let r = at.open(ReadMode::Prefix).expect("open");
     let id = eventfull_store::describe::track_def_id(&empty);
     assert!(r.manifest[&eventfull_core::ChainRef::Shared].contains(&id), "{:?}", r.manifest);
     assert_eq!(r.events.items(id, None).expect("present and empty").items, []);
 }
 
-/// The lock files under `dir`: the run's writer lock, and ww_tape's `NAME.lock` beside each piece being written.
+/// The lock files under `dir`.
 fn lock_files(dir: &Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     for e in std::fs::read_dir(dir).expect("list") {
@@ -392,69 +365,35 @@ fn lock_files(dir: &Path) -> Vec<std::path::PathBuf> {
     out
 }
 
-/// A piece being written is locked by the kernel on its open file (ww_tape_fs): the run's writer lock is the only lock
-/// file, while it is written and after its close, held by no one then.
+/// The project file is locked by the kernel on its open file (ww_tape_fs): no lock file beside it, while it is
+/// written, after a crash or after its close.
 #[test]
-fn a_run_has_only_its_own_lock_file() {
-    let root = tempfile::tempdir().expect("scratch");
-    let mut w = writer(root.path(), 47, options(8, 0));
-    w.push(1, Tick(1), Tick(1), 0, b"x").expect("push");
-    let dir = w.dir().expect("a folder").clone();
-    let partial = partial(&dir);
-    let writer_lock = dir.path().join(eventfull_store::recover::WRITER_LOCK);
-    assert_eq!(lock_files(dir.path()), std::slice::from_ref(&writer_lock), "the run's only");
-    assert_eq!(eventfull_store::layout::piece_files(&dir.events()).expect("pieces"), [partial]);
-    w.close(CloseAs::Closed).expect("close");
-    // the run's lock file stays, held by no one: removed while locked, two writers could lock two files of its name
-    assert_eq!(lock_files(dir.path()), [writer_lock]);
-}
-
-/// What a crash leaves: the run's writer lock, held by no process. A reader passes it, a recovery takes it as it is,
-/// and a deleted run's folder goes whole.
-#[test]
-fn a_crashed_writers_lock_file_goes_with_the_recovery_and_the_run() {
+fn a_project_has_no_lock_file() {
     let root = tempfile::tempdir().expect("scratch");
     let clock = Arc::new(AtomicU64::new(0));
-    let o = logged_options(&clock, 0);
-    let (dir, want) = stopped(root.path(), 48, 20, o.clone(), &clock);
-    std::fs::write(dir.path().join(eventfull_store::recover::WRITER_LOCK), b"").expect("left by a crash");
-    assert_eq!(read_all(&dir), want, "a reader passes the lock file");
-    RunWriter::recover(root.path(), dir.id(), &o).expect("recover");
-    assert_recovered(&dir, &want);
-    let writer_lock = dir.path().join(eventfull_store::recover::WRITER_LOCK);
-    assert_eq!(lock_files(dir.path()), [writer_lock], "a recovery leaves the run's lock file, held by no one");
-    let store =
-        Store::open(StoreRoots::one(root.path()), StoreOptions { session: Some(1), ..StoreOptions::deterministic() }).expect("open");
-    store.delete(dir.id()).expect("delete");
-    store.gc().expect("gc");
-    assert!(!dir.path().exists(), "the run's folder is gone with its lock file");
+    let mut w = writer(root.path(), 47, logged_options(&clock, 0));
+    w.push(1, Tick(1), Tick(1), 0, b"x").expect("push");
+    assert_eq!(lock_files(root.path()), [] as [std::path::PathBuf; 0], "while written");
+    drop(w);
+    assert_eq!(lock_files(root.path()), [] as [std::path::PathBuf; 0], "after a crash");
+    reopen(root.path());
+    assert_eq!(lock_files(root.path()), [] as [std::path::PathBuf; 0], "after a recovery");
 }
 
-/// A child forked while a writer lives and not exec'd holds copies of the writer's descriptors, and with them the
-/// run's writer lock (a `flock`, the open file description's): a recovery after the writer is dropped is refused
-/// while the child lives, and takes the run once it is gone. eventfull never forks without an exec, and std opens
-/// files with `O_CLOEXEC`, so a child an application spawns lets it go at its exec. While the writer lives, refused
-/// recoveries leave its lock held.
+/// A child forked while a writer lives and not exec'd holds no lock of the project file (ww_tape_fs gives it back in
+/// the child): an open right after the writer is dropped recovers the run while the child lives.
 #[cfg(unix)]
 #[test]
-fn a_child_forked_without_exec_holds_the_writer_lock_until_it_exits() {
+fn a_child_forked_without_exec_holds_no_project_lock() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = writer(root.path(), 46, options(8, 0));
     w.push(1, Tick(1), Tick(1), 0, b"x").expect("push");
-    let dir = w.dir().expect("a folder").clone();
-    for _ in 0..2 {
-        let refused = RunWriter::recover(root.path(), dir.id(), &options(8, 0));
-        assert!(matches!(refused, Err(StoreError::Runs(RunRefused::Writing { .. }))), "{refused:?}");
-    }
+    let id = w.id();
     let child = eventfull_testfork::HeldChild::fork();
     drop(w);
-    let refused = RunWriter::recover(root.path(), dir.id(), &options(8, 0));
-    assert!(
-        matches!(refused, Err(StoreError::Runs(RunRefused::Writing { .. }))),
-        "the child holds it: {refused:?}"
-    );
+    reopen(root.path());
     drop(child);
-    RunWriter::recover(root.path(), dir.id(), &options(8, 0)).expect("taken once the child is gone");
+    assert!(common::run_state(root.path(), id).recovered, "taken while the child lives");
 }
 
 /// A stopped writer's last chunk lost to a salvaging read, its live log after it: the log still holds the chunk's
@@ -463,17 +402,17 @@ fn a_child_forked_without_exec_holds_the_writer_lock_until_it_exits() {
 fn a_lost_last_chunk_before_the_live_log_costs_no_item() {
     let root = tempfile::tempdir().expect("scratch");
     let clock = Arc::new(AtomicU64::new(0));
-    let (dir, want) = stopped(root.path(), 7, 100, logged_options(&clock, 1000), &clock);
-    let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
+    let (at, want) = stopped(root.path(), 7, 100, logged_options(&clock, 1000), &clock);
+    let r = at.open(ReadMode::Prefix).expect("open");
     let last = *r.events.chunks(track_id()).last().expect("chunks");
     let (first, _) = r.events.unsealed(track_id()).expect("the live log holds items past the chunks");
     assert_eq!(first, last.first_item + last.count, "the log follows the last chunk");
-    let files = eventfull_store::layout::piece_files(&dir.events()).expect("pieces");
-    let piece = files.last().expect("a piece");
-    let mut bytes = std::fs::read(piece).expect("the piece");
+    drop(r);
+    let path = at.project();
+    let mut bytes = std::fs::read(&path).expect("the file");
     bytes[(last.offset + 12) as usize] ^= 0x5a;
-    std::fs::write(piece, &bytes).expect("hurt");
-    let r = RunReader::open(&dir, ReadMode::Salvage).expect("open");
+    std::fs::write(&path, &bytes).expect("hurt");
+    let r = at.open(ReadMode::Salvage).expect("open");
     assert_eq!(
         r.events.chunks(track_id()).last().map(|c| c.first_item + c.count),
         Some(last.first_item),

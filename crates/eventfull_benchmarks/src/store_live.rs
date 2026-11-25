@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use eventfull_core::{EventsDef, ProducerOwned, RunRecordOwned};
-use eventfull_store::{ChunkCache, CloseAs, EventsWriter, OpenFiles, RunOptions, RunWriter};
+use eventfull_store::{ChunkCache, CloseAs, EventsWriter, OpenFiles, RunOptions};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::UNib32;
@@ -77,7 +77,7 @@ fn make_run(
     seed: u64,
     writers: u32,
     window: u32,
-) -> Result<(RunWriter, Vec<EventsWriter>), Box<dyn std::error::Error>> {
+) -> Result<(eventfull_store::RunFile, Vec<EventsWriter>), Box<dyn std::error::Error>> {
     let run = RunRecordOwned {
         producer: ProducerOwned {
             id: "bench".into(),
@@ -93,7 +93,7 @@ fn make_run(
     let mut o = RunOptions::deterministic();
     o.chunk_items = 4096;
     o.window = window;
-    let mut w = RunWriter::create(dir, &run, o)?;
+    let mut w = crate::run_file::create(dir, &run, o)?;
     let rate = Rate::new(Magnitude::pow10(9));
     w.add_clock(&Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, rate, "host".into())?)?;
     let mut handles = Vec::new();
@@ -105,7 +105,7 @@ fn make_run(
 
 /// Append `arrivals` on each of `writers` tracks from its own thread with `reader` beside them.
 fn one(dir: &std::path::Path, arrivals: &Arc<Vec<i64>>, writers: u32, reader: Reader) -> Result<Measured, Box<dyn std::error::Error>> {
-    let (mut w, handles) = make_run(dir, u64::from(writers), writers, 64)?;
+    let (w, handles) = make_run(dir, u64::from(writers), writers, 64)?;
     let live = w.live();
     let newest = Arc::new(AtomicU64::new(0));
     let stop = Arc::new(AtomicBool::new(false));
@@ -232,7 +232,7 @@ fn windows(scratch: &str, disordered: &[i64]) -> Result<(), Box<dyn std::error::
     ];
     for (name, window, arrivals) in cases {
         let dir = tempfile::tempdir_in(scratch)?;
-        let (mut w, mut handles) = make_run(dir.path(), 100 + u64::from(window), 1, window)?;
+        let (w, mut handles) = make_run(dir.path(), 100 + u64::from(window), 1, window)?;
         let mut h = handles.pop().ok_or("one track")?;
         let mut lat = Vec::with_capacity(arrivals.len());
         let start = Instant::now();

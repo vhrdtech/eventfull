@@ -1,10 +1,10 @@
-//! A series track being written through its handle, [SeriesWriter]: in the shared chain with the events tracks, or
-//! in a chain of its own when its rate is high.
+//! A series track being written through its handle, [SeriesWriter]: in the project file with the events tracks, or
+//! in a stream file of its own when its rate is high.
 //!
-//! A series in the shared chain keeps its open frames in its handle and its summaries under the shared lock
-//! ([SharedSeries]): a seal encodes the frames first, then writes the chunk and feeds the summaries under the lock, so
-//! a cut of the chain by any track ends the summaries in their piece. A series with a chain of its own keeps both in
-//! its handle, with its chain's definitions, and takes the shared lock only to take what the run added since.
+//! A series in the project file keeps its open frames in its handle: a seal encodes the frames and sends the chunk
+//! with its summary leaves through the track's sender; the project's mux keeps its summaries. A series with a stream
+//! file keeps its summaries in its handle, with its file's definitions, and takes the run's lock only to take what the
+//! run added since.
 //!
 //! Each series chunk's head carries its samples' [SeriesGrid] and scale: a gap or a change of scale holds from the
 //! next chunk on, and a series track has no records.
@@ -16,7 +16,6 @@ use eventfull_core::{StoreNote, TrackId};
 use eventfull_time::{Clock, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::chunk::{SERIES_GRID_LEN, chunk_len};
-use ww_tape::series::SeriesStretch;
 use ww_tape::{
     ALIGNMENT, BlockKind, ChunkHead, CloseReason, Codec, ColumnKind, ColumnSpec, EndMode, MAX_BLOCK_LEN, Magnitude, Ratio64, Sample,
     SampleShape, SeriesError, SeriesGrid, TrackDefOwned, TrackKindOwned,
@@ -28,7 +27,7 @@ use crate::describe::{DescribeState, Scope};
 use crate::error::{CodecError, ItemRule, Refused, StoreError};
 use crate::project::run::{Sends, TrackOut};
 use crate::series::{AnyOpen, AnySummaries, FLAG_RUNS_MAX, SealAt, SeriesOpen, default_codec, series_buf};
-use crate::write::{Parked, SeriesChain, Shared, SharedSeries};
+use crate::write::{Parked, SeriesChain, Shared};
 
 /// The most frames, at most `wanted`, whose chunk fits a block in `codec` whatever the alignment padding; None when
 /// not even one does.
@@ -89,12 +88,18 @@ const HEAD_NO_GRID: ChunkHead = ChunkHead {
 };
 
 /// Whether series track `def` keeps summaries.
-fn def_summaries(def: &TrackDefOwned) -> bool {
+pub(crate) fn def_summaries(def: &TrackDefOwned) -> bool {
     matches!(&def.kind, TrackKindOwned::Series(s) if s.summaries.is_some())
 }
 
 fn series_err(e: SeriesError) -> StoreError {
     StoreError::Codec(CodecError::Series(e))
+}
+
+/// Where a reopened series' chunks go: its stream file, taken again, or the project file through the mux.
+pub(crate) enum Retaken {
+    Own(Box<Chain>),
+    Out(Box<TrackOut>),
 }
 
 /// A series' own chain and its summaries.
@@ -129,6 +134,57 @@ pub(crate) struct SeriesTrack {
 }
 
 impl SeriesTrack {
+    /// Series track `def` of a reopened run, to be parked as needing a time: `last` is the last stretch of its samples
+    /// in the files, `place` where its chunks go now. Its summaries start at its next sample on its last grid. The
+    /// codec is the one [RunWriter::add_series_track](crate::RunWriter::add_series_track) takes without one.
+    pub(crate) fn reopened(
+        shared: &Shared,
+        def: &TrackDefOwned,
+        last: Option<ww_tape::series::SeriesStretch>,
+        place: Retaken,
+    ) -> Result<Box<Self>, StoreError> {
+        let TrackKindOwned::Series(series) = &def.kind else {
+            return Err(StoreError::Refused(Refused::WrongKind { number: def.number.get() }));
+        };
+        let shape = crate::series::series_shape(def).ok_or(series_err(ww_tape::SeriesError::Def("a series' items are numbers")))?;
+        let own = matches!(place, Retaken::Own(_));
+        let codec = if own { Codec::RAW } else { default_codec(shape.element) };
+        let (open, mut summaries) = series_buf(shape, series.summaries, shared.options.summary_block_bytes)
+            .ok_or(series_err(ww_tape::SeriesError::Def("an element this writer doesn't know")))?;
+        let frame_bits = u64::from(shape.element.container_bits()) * shape.lanes().map_or(1, u64::from);
+        let wanted = ((shared.options.chunk_bytes as u64).saturating_mul(8) / frame_bits.max(1)).clamp(1, u64::from(u32::MAX));
+        let chunk_frames =
+            series_chunk_frames(codec, shape, wanted).ok_or(series_err(ww_tape::SeriesError::Def("a sample too large for a block")))?;
+        let (next_index, grid, grid_from) = match last {
+            Some(l) => (l.end_item.get(), l.grid, l.first_item.get()),
+            // no sample: the first gap names the first grid
+            None => (0, SeriesGrid::start(0, 0, series.scale), 0),
+        };
+        let mut t = Self {
+            id: crate::describe::track_def_id(def).0,
+            number: def.number.get(),
+            codec,
+            shape,
+            period: series.period,
+            chunk_frames,
+            next_index,
+            grid,
+            grid_from,
+            open,
+            own: None,
+            out: None,
+            needs_time: true,
+        };
+        match place {
+            Retaken::Own(chain) => {
+                summaries.begin(t.start_at(next_index))?;
+                t.own = Some(Own { chain: *chain, summaries });
+            }
+            Retaken::Out(out) => t.out = Some(*out),
+        }
+        Ok(Box::new(t))
+    }
+
     /// Where the series' summaries start again at sample `index`, on the current grid.
     fn start_at(&self, index: u64) -> SeriesStart {
         SeriesStart {
@@ -221,21 +277,12 @@ impl SeriesTrack {
         let chunk = self.open.encode(&at)?;
         if let Some(out) = self.out.as_mut() {
             chunk.send(out, self.open.as_ref())?;
-        } else if self.own.is_some() {
+        } else {
             self.before_own_chunk(shared)?;
-            let own = self.own.as_mut().expect("checked above");
+            let own = self.own.as_mut().expect("a series sends to the project file or to its stream file");
             let mut out = own.chain.out()?;
             chunk.write(&mut out, self.open.as_ref())?;
             own.summaries.push(&mut out, self.open.as_ref())?;
-        } else {
-            let mut core = shared.core();
-            core.before_chunk(shared, self.number)?;
-            let core = &mut *core;
-            let mut out = core.chain.out()?;
-            chunk.write(&mut out, self.open.as_ref())?;
-            let s = core.series.get_mut(&self.number).expect("a shared series keeps its summaries in the core");
-            s.summaries.push(&mut out, self.open.as_ref())?;
-            s.next.first_item = ww_tape::ItemNum::new(self.next_index + frames);
         }
         self.open.clear();
         self.next_index += frames;
@@ -264,15 +311,9 @@ impl SeriesTrack {
             g.chunk_ticks(self.period, ww_tape::ItemNum::ZERO, 1).map_err(series_err)?;
             self.grid = g;
             let start = self.start_at(0);
-            if self.out.is_some() {
-                // the project's mux takes the grid from each chunk's head
-            } else if let Some(own) = self.own.as_mut() {
+            // the project's mux takes the grid from each chunk's head
+            if let Some(own) = self.own.as_mut() {
                 own.summaries.begin(start)?;
-            } else {
-                let mut core = shared.core();
-                let s = core.series.get_mut(&self.number).expect("a shared series keeps its summaries in the core");
-                s.summaries.begin(start)?;
-                s.next = start;
             }
             return Ok(());
         }
@@ -293,97 +334,27 @@ impl SeriesTrack {
         self.grid = g;
         self.grid_from = first_item;
         let start = self.start_at(first_item);
-        if self.out.is_some() {
-            // the project's mux takes the grid from each chunk's head
-        } else if self.own.is_some() {
+        // the project's mux takes the grid from each chunk's head
+        if self.own.is_some() {
             self.before_own_chunk(shared)?;
             let own = self.own.as_mut().expect("checked above");
             own.summaries.set_grid(&mut own.chain.out()?, g, start)?;
-        } else {
-            let mut core = shared.core();
-            core.flush_describe()?;
-            // a restart of the summaries writes blocks of the track: room for its definitions
-            core.make_room(Some(self.number))?;
-            let core = &mut *core;
-            let mut out = core.chain.out()?;
-            let shared_series = core.series.get_mut(&self.number).expect("a shared series keeps its summaries in the core");
-            shared_series.summaries.set_grid(&mut out, g, start)?;
-            shared_series.next = start;
         }
         Ok(())
     }
 
-    /// Series track `def` of a reopened run, parked as needing a time: `last` is the last stretch of its samples in
-    /// the files, `own` its chain of its own, reopened and cut. Its summaries start in the current piece, at its next
-    /// sample on its last grid. The codec is the one [RunWriter::add_series_track](crate::RunWriter::add_series_track)
-    /// takes without one.
-    pub(crate) fn reopened(
-        shared: &Shared,
-        def: &TrackDefOwned,
-        last: Option<SeriesStretch>,
-        own: Option<Chain>,
-    ) -> Result<Box<Self>, StoreError> {
-        let TrackKindOwned::Series(series) = &def.kind else {
-            return Err(StoreError::Refused(Refused::WrongKind { number: def.number.get() }));
-        };
-        let shape = crate::series::series_shape(def).ok_or(series_err(ww_tape::SeriesError::Def("a series' items are numbers")))?;
-        let codec = if own.is_some() { Codec::RAW } else { default_codec(shape.element) };
-        let (open, mut summaries) = series_buf(shape, series.summaries, shared.options.summary_block_bytes)
-            .ok_or(series_err(ww_tape::SeriesError::Def("an element this writer doesn't know")))?;
-        let frame_bits = u64::from(shape.element.container_bits()) * shape.lanes().map_or(1, u64::from);
-        let wanted = ((shared.options.chunk_bytes as u64).saturating_mul(8) / frame_bits.max(1)).clamp(1, u64::from(u32::MAX));
-        let chunk_frames =
-            series_chunk_frames(codec, shape, wanted).ok_or(series_err(ww_tape::SeriesError::Def("a sample too large for a block")))?;
-        let (next_index, grid, grid_from) = match last {
-            Some(l) => (l.end_item.get(), l.grid, l.first_item.get()),
-            // no sample: the first gap names the first grid
-            None => (0, SeriesGrid::start(0, 0, series.scale), 0),
-        };
-        let mut t = Self {
-            id: crate::describe::track_def_id(def).0,
-            number: def.number.get(),
-            codec,
-            shape,
-            period: series.period,
-            chunk_frames,
-            next_index,
-            grid,
-            grid_from,
-            open,
-            own: None,
-            out: None,
-            needs_time: true,
-        };
-        let start = t.start_at(next_index);
-        summaries.begin(start)?;
-        match own {
-            Some(chain) => t.own = Some(Own { chain, summaries }),
-            None => {
-                shared.core().series.insert(t.number, SharedSeries { summaries, next: start });
-            }
-        }
-        Ok(Box::new(t))
-    }
-
-    /// Close the own chain for `close`: summaries ended, what the run added since it last took it, the close. None
-    /// for a series in the shared chain, which ends with it.
-    pub fn finish_own(
-        self: Box<Self>,
-        describe: &DescribeState,
-        close: CloseReason,
-        facts: &[eventfull_core::EntryOwned],
-    ) -> Result<Option<Vec<ClosedPiece>>, StoreError> {
+    /// Close the stream file for `close`: summaries ended, what the run added since it last took it, the close. None
+    /// for a series in the project file, which ends with it.
+    pub fn finish_own(self: Box<Self>, describe: &DescribeState, close: CloseReason) -> Result<Option<Vec<ClosedPiece>>, StoreError> {
         let Some(mut own) = self.own else {
             return Ok(None);
         };
-        own.chain.close_in_place();
         if own.chain.close_cut_due() {
             own.chain.cut()?;
         }
         own.summaries.restart(&mut own.chain.out()?, None)?;
         own.chain.sync(describe)?;
         own.chain.declare()?;
-        crate::facts::write(&mut own.chain.out()?, facts)?;
         own.chain.close(close).map(Some)
     }
 }
@@ -484,27 +455,28 @@ impl SeriesWriter {
         own: bool,
     ) -> Result<Self, StoreError> {
         let (id, number, shape) = (t.id, t.number, t.shape);
-        let start = t.start_at(0);
-        let mut summaries = Some(summaries);
         let scope = if own { Scope::Series(number) } else { Scope::Events };
         let note = shape.element.scalar().is_float().then_some(StoreNote::FloatSeries { track: TrackId(id) });
         let own_chain = if own {
-            let dir = shared
-                .dir
-                .as_ref()
-                .expect("a run kept in memory gives no series a chain of its own")
-                .series(TrackId(id));
-            let made = Chain::create(&shared.sinks, &dir, (scope, shared.producer()), shared.id, id, &shared.options);
+            let files = shared.core().project.project().files_dir();
+            // a memory project has no stream files: its runs reserve none
+            let files = files.expect("a series of a project file gets a stream file");
+            let path = crate::layout::stream_file(&files, shared.id, TrackId(id));
+            let made = Chain::create_stream(&path, (scope, shared.producer()), shared.id, id, &shared.options);
             let added = made.and_then(|chain| {
                 let mut core = shared.core();
                 shared.add_track(&mut core, def, scope, note).map(|_| (chain, core))
             });
             match added {
-                Ok((mut chain, core)) => {
-                    let synced = chain.sync(&core.describe);
+                Ok((mut chain, mut core)) => {
+                    // the project file's pieces carry the run's manifest, which names the stream file
+                    let synced = chain
+                        .sync(&core.describe)
+                        .and_then(|()| core.flush_describe())
+                        .and_then(|()| core.project.add_stream(id));
                     drop(core);
                     if let Err(e) = synced {
-                        // added: the run keeps the track as dead, its chain as written so far
+                        // added: the run keeps the track as dead, its stream file as written so far
                         shared.park(number, Parked::Dead);
                         return Err(e);
                     }
@@ -512,8 +484,8 @@ impl SeriesWriter {
                 }
                 Err(e) => {
                     shared.core().own_chains -= 1;
-                    // nothing names the folder: a later try makes it again
-                    std::fs::remove_dir_all(&dir).ok();
+                    // nothing names the file: a later try makes it again
+                    std::fs::remove_file(&path).ok();
                     return Err(e);
                 }
             }
@@ -522,11 +494,7 @@ impl SeriesWriter {
             shared.add_track(&mut core, def, scope, note)?;
             let sends = Sends::Series { summaries: def_summaries(def) };
             match core.add_to_project(def, id, sends) {
-                Ok(Some(out)) => t.out = Some(out),
-                Ok(None) => {
-                    core.series
-                        .insert(number, SharedSeries { summaries: summaries.take().expect("made above"), next: start });
-                }
+                Ok(out) => t.out = Some(out),
                 Err(e) => {
                     // added: the run keeps the track as dead
                     drop(core);
@@ -536,7 +504,7 @@ impl SeriesWriter {
             }
             None
         };
-        if let (Some(chain), Some(summaries)) = (own_chain, summaries) {
+        if let Some(chain) = own_chain {
             t.own = Some(Own { chain, summaries });
         }
         Ok(Self::new(Arc::clone(shared), Box::new(t)))
@@ -553,11 +521,7 @@ impl SeriesWriter {
         chain: SeriesChain,
     ) -> Result<bool, StoreError> {
         let mut core = shared.core();
-        // TODO(CORE-121): a series of a project run with a chain of its own goes to a stream file
-        if core.project.is_some() && chain == SeriesChain::Own {
-            return Err(StoreError::Refused(Refused::NotInProject { what: "a series chain of its own" }));
-        }
-        let room = core.own_chains < shared.options.own_chains_max && core.project.is_none();
+        let room = core.own_chains < shared.options.own_chains_max;
         let own = match chain {
             SeriesChain::Own if !room => return Err(StoreError::Refused(Refused::OwnChainsMax { max: shared.options.own_chains_max })),
             SeriesChain::Own => true,

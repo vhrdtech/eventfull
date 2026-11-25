@@ -5,7 +5,6 @@
 //! mux's: the project file numbers every owner's tracks in one space ([ww_tape::Definitions]).
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use eventfull_core::{CallOwned, RunId, TracksOwned};
@@ -17,11 +16,12 @@ use ww_tape::{
 use ww_tape_mux::{ChunkSender, ItemCarry, Leaves, RecordsHandle, SampleLeaves, StateHandle};
 use ww_tape_summary::{EventFields, EventRuns, Scalar};
 
-use super::ProjectInner;
+use super::{Home, ProjectInner};
 use crate::error::{CodecError, Refused, StoreError};
-use crate::live::{PieceHome, PieceLoc};
+use crate::live::{LiveRun, MemoryHome, PieceHome, PieceLoc};
 use crate::livelog::LogOut;
 use crate::sink::RunTapes;
+use crate::sync::Guarded;
 
 /// A run's place in its project: the project, the run's owner id and the mux's numbers of its clocks.
 pub(crate) struct ProjectRun {
@@ -32,18 +32,22 @@ pub(crate) struct ProjectRun {
     clocks: BTreeMap<u32, ClockNum>,
     /// The mux's number of each track, by the run's own number
     tracks: BTreeMap<u32, TrackNum>,
-    /// The run's describe items held by the mux for later pieces
-    items: Vec<ww_tape::ItemHash>,
+    /// The run's describe items held by the mux: their bytes and hashes.
+    items: Vec<(Vec<u8>, ww_tape::ItemHash)>,
     /// Where the run's own record blocks go: its live log
     records: RecordsHandle<RunTapes>,
+    /// Where the pieces its chunks are placed in are kept
+    home: PieceHome,
 }
 
 /// Where one track's chunks go: its sender, and the runs of its item tree's leaves (None for a track whose chunks
 /// may overlap, which has no tree).
 pub(crate) struct TrackOut {
     to: To,
-    path: Arc<PathBuf>,
+    home: PieceHome,
     run: RunId,
+    /// The project, told of each placement when it is kept in memory
+    project: Arc<ProjectInner>,
 }
 
 /// What a track of a run sends into the project file.
@@ -75,8 +79,23 @@ enum To {
 impl ProjectRun {
     /// Start run `run` in `project`: its describe items (`items`, encoded [Describe] records: run record, notes,
     /// manifest) put for every piece that holds its tracks, and its [Began](eventfull_core::Call::Began) entry.
-    pub(crate) fn begin(project: Arc<ProjectInner>, run: RunId, items: &[Vec<u8>]) -> Result<Self, StoreError> {
+    /// Readers in the process see it through `live`.
+    pub(crate) fn begin<'b>(
+        project: Arc<ProjectInner>,
+        run: RunId,
+        (bundles, items): (impl Iterator<Item = &'b [u8]>, &[Vec<u8>]),
+        live: &Arc<LiveRun>,
+    ) -> Result<Self, StoreError> {
+        let home = match &project.home {
+            Home::File(path) => PieceHome::File(path.clone()),
+            Home::Memory { ring, .. } => {
+                let mut ring = ring.held("no panic holds the memory project's pieces");
+                ring.add_run(live);
+                PieceHome::Memory(MemoryHome { tapes: ring.tapes.clone(), first_piece: live.first_piece() })
+            }
+        };
         let mut r = Self {
+            home,
             owner: run.to_tape(),
             records: project.mux.records(),
             project,
@@ -85,8 +104,46 @@ impl ProjectRun {
             tracks: BTreeMap::new(),
             items: Vec::new(),
         };
-        r.put_items(items)?;
+        // a run that began already is refused before anything of it is sent
         r.project.call(CallOwned::Began(TracksOwned { run, tracks: Vec::new() }))?;
+        let bundles = bundles
+            .map(|b| Describe::from_ww_bytes(b).map_err(StoreError::Encode))
+            .collect::<Result<Vec<_>, _>>()?;
+        r.project.mux.define_all(&bundles).map_err(StoreError::Mux)?;
+        r.put_items(items)?;
+        Ok(r)
+    }
+
+    /// Take run `run` of the project file `project` again to write on: no entry is written, its describe items
+    /// (`items`) are put again as at [Self::begin]. Only a run in a file: a memory project's runs end with it.
+    pub(crate) fn resume<'b>(
+        project: Arc<ProjectInner>,
+        run: RunId,
+        (entry, bundles): (Option<CallOwned>, impl Iterator<Item = &'b [u8]>),
+        items: &[Vec<u8>],
+    ) -> Result<Self, StoreError> {
+        let Home::File(path) = &project.home else {
+            return Err(StoreError::Refused(Refused::NotInProject { what: "resume in memory" }));
+        };
+        let mut r = Self {
+            home: PieceHome::File(path.clone()),
+            owner: run.to_tape(),
+            records: project.mux.records(),
+            project,
+            run,
+            clocks: BTreeMap::new(),
+            tracks: BTreeMap::new(),
+            items: Vec::new(),
+        };
+        // a reopen refused writes nothing
+        if let Some(call) = entry {
+            r.project.call(call)?;
+        }
+        let bundles = bundles
+            .map(|b| Describe::from_ww_bytes(b).map_err(StoreError::Encode))
+            .collect::<Result<Vec<_>, _>>()?;
+        r.project.mux.define_all(&bundles).map_err(StoreError::Mux)?;
+        r.put_items(items)?;
         Ok(r)
     }
 
@@ -99,14 +156,22 @@ impl ProjectRun {
     /// more: the run's describe changes as tracks are added.
     pub(crate) fn put_items(&mut self, items: &[Vec<u8>]) -> Result<(), StoreError> {
         let mut held = Vec::with_capacity(items.len());
+        let mut old = std::mem::take(&mut self.items);
         for bytes in items {
+            // an item held already is in every piece the run's tracks are in: not put again
+            if let Some(at) = old.iter().position(|(b, _)| b == bytes) {
+                held.push(old.swap_remove(at));
+                continue;
+            }
             if let Describe::Item(item) = Describe::from_ww_bytes(bytes).map_err(StoreError::Encode)? {
-                held.push(self.project.mux.put_item(&item, ItemCarry::Owner(self.owner)).map_err(StoreError::Mux)?);
+                let hash = self.project.mux.put_item(&item, ItemCarry::Owner(self.owner)).map_err(StoreError::Mux)?;
+                held.push((bytes.clone(), hash));
             }
         }
-        for old in std::mem::replace(&mut self.items, held.clone()) {
-            if !held.contains(&old) {
-                self.project.mux.release_item(old).map_err(StoreError::Mux)?;
+        self.items = held;
+        for (_, hash) in old {
+            if !self.items.iter().any(|(_, h)| *h == hash) {
+                self.project.mux.release_item(hash).map_err(StoreError::Mux)?;
             }
         }
         Ok(())
@@ -148,8 +213,16 @@ impl ProjectRun {
     /// it in a [TracksAdded](eventfull_core::Call::TracksAdded) entry, and give where its items go as `sends` says.
     pub(crate) fn add_track(&mut self, def: &TrackDefOwned, id: u64, sends: Sends) -> Result<TrackOut, StoreError> {
         let number = self.define(def)?;
+        let to = self.to(number, sends, 0)?;
+        let tracks = vec![eventfull_core::TrackId(id)];
+        self.project.call(CallOwned::TracksAdded(TracksOwned { run: self.run, tracks }))?;
+        Ok(self.out(to))
+    }
+
+    /// What track `number` of the mux sends through as `sends` says, its chunks from item `first` on.
+    fn to(&self, number: TrackNum, sends: Sends, first: u64) -> Result<To, StoreError> {
         let mux = &self.project.mux;
-        let to = match sends {
+        Ok(match sends {
             Sends::State => To::State {
                 handle: mux.state(number).map_err(StoreError::Mux)?,
                 current: None,
@@ -163,13 +236,28 @@ impl ProjectRun {
             },
             Sends::Events(fields) => {
                 let sender = mux.summarized_chunks(number).map_err(StoreError::Mux)?;
-                let runs = sender.event_runs(ItemNum::ZERO).unwrap_or_else(|| EventRuns::new(fields, ItemNum::ZERO));
+                let first = ItemNum::new(first);
+                // a track taken again goes on with the item tree the mux holds of it, else a new one from its next item
+                let runs = sender.event_runs(first).unwrap_or_else(|| EventRuns::new(fields, first));
                 To::Chunks { sender, runs: Some(runs) }
             }
-        };
+        })
+    }
+
+    /// Take track `def` of the run, in the project file already, again: defined as before (the mux gives it the number
+    /// it has), no entry written, its chunks sent as `sends` says from item `next_item` on.
+    pub(crate) fn retake_track(&mut self, def: &TrackDefOwned, sends: Sends, next_item: u64) -> Result<TrackOut, StoreError> {
+        let number = self.define(def)?;
+        let to = self.to(number, sends, next_item)?;
+        Ok(self.out(to))
+    }
+
+    /// Name track `id`, written to a stream file of its own, in a [TracksAdded](eventfull_core::Call::TracksAdded)
+    /// entry: the project knows every track of the run.
+    pub(crate) fn add_stream(&self, id: u64) -> Result<(), StoreError> {
         let tracks = vec![eventfull_core::TrackId(id)];
         self.project.call(CallOwned::TracksAdded(TracksOwned { run: self.run, tracks }))?;
-        Ok(TrackOut { to, path: Arc::new(self.project.path.clone()), run: self.run })
+        Ok(())
     }
 
     /// Define track `def` of the run in the project file, owned by the run and on the mux's number of its clock; its
@@ -195,11 +283,17 @@ impl ProjectRun {
     pub(crate) fn add_state(&self, def: &TrackDefOwned) -> Result<TrackOut, StoreError> {
         let number = self.define_unnumbered(def)?;
         let handle = self.project.mux.state(number).map_err(StoreError::Mux)?;
-        Ok(TrackOut {
-            to: To::State { handle, current: None },
-            path: Arc::new(self.project.path.clone()),
+        Ok(self.out(To::State { handle, current: None }))
+    }
+
+    /// Where a track of the run sends `to`.
+    fn out(&self, to: To) -> TrackOut {
+        TrackOut {
+            to,
+            home: self.home.clone(),
             run: self.run,
-        })
+            project: Arc::clone(&self.project),
+        }
     }
 
     /// Define the run's live log, its clock `clock` and mark track `track` ([crate::livelog]), in the project file.
@@ -321,12 +415,10 @@ impl TrackOut {
         // a sender's pressure is wait: a chunk is never dropped for want of room
         let placing = placing.ok_or(StoreError::Refused(Refused::Closed))?;
         let at = placing.wait().map_err(StoreError::Unplaced)?;
-        let piece = Arc::new(PieceLoc {
-            run: self.run,
-            chain: 0,
-            home: PieceHome::File(PathBuf::clone(&self.path)),
-            seq: at.piece,
-        });
+        if let Some(mut ring) = self.project.ring() {
+            ring.placed(at.piece, (self.run, head.track_id.get()), head.first_tick)?;
+        }
+        let piece = Arc::new(PieceLoc { run: self.run, chain: 0, home: self.home.clone(), seq: at.piece });
         Ok(Placed { piece, offset: at.tape_offset(), unit: at.unit })
     }
 }

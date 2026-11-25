@@ -134,8 +134,6 @@ fn a_series_goes_into_the_project_file_with_its_summaries() {
     w.add_clock(&clock(HOST, "host")).expect("clock");
     let v = voltage();
     let codec = eventfull_store::default_codec(ww_tape::ElementDesc::of(ww_tape::Element::I32));
-    let own = w.add_series_track(&v, Tick(V_START), Some(codec), eventfull_store::SeriesChain::Own);
-    assert!(own.is_err(), "no chain of its own in a project yet");
     let mut h = w
         .add_series_track(&v, Tick(V_START), Some(codec), eventfull_store::SeriesChain::Auto)
         .expect("series");

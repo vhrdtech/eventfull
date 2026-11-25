@@ -117,8 +117,6 @@ pub(crate) struct RecordIndex {
     declared_by: BTreeMap<(RunId, TrackId), BTreeSet<RunId>>,
     /// By id, the runs claiming it
     claims: BTreeMap<RunId, BTreeSet<RunId>>,
-    /// The journal's version when every run it named was learned
-    pub(crate) learned_version: Option<u64>,
 }
 
 impl RecordIndex {

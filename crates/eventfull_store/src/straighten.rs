@@ -15,32 +15,23 @@
 //!   [OriginStretch](eventfull_core::OriginStretch) per stretch of items that came from consecutive items of one
 //!   run, in order of the new ordinal ([StoreNote::OriginMap]) and of the source ([StoreNote::OriginBySource]). A
 //!   reference taken before resolves to the item after with [Store::item_straightened], and back with
-//!   [Store::item_origin], each a binary search over an origin track's chunks. A completed straighten is journalled
-//!   ([JournalKind::Straightened](crate::journal::JournalKind::Straightened)), so a reference resolves after the run
-//!   is deleted and collected.
+//!   [Store::item_origin], each a binary search over an origin track's chunks. The new run's note names the run, so a
+//!   reference resolves after the run is hidden.
 //!
-//! Nothing is deleted or pointed at by a straighten. [Store::set_current] of the new run moves the pointers of its
-//! events tracks only ([Straightened::events]). Origin tracks take no pointer and are no timeline tracks: they are
-//! read through the new run ([RunRefused::OriginTrack]). A series track's pointer
-//! stays on the run, and [Store::set_pointer] of a series track to the new run is refused.
-//! The run, with its series data, stays until the application deletes it; [Store::delete] refuses while a pointer
-//! names it.
+//! Nothing is hidden or put by a straighten. [Store::set_current] of the new run shows it over its events tracks
+//! only ([Straightened::events]). Origin tracks take no put and are no timeline tracks: they are read through the new
+//! run ([RunRefused::OriginTrack]). A series track stays shown from the run, and a put of a series track to the new
+//! run is refused.
 
 use std::path::PathBuf;
 
-use crate::journal::JournalKindOwned;
-use eventfull_core::{ChainRef, RunId, StoreNote, TrackId};
-use ww_tape::piece::ChainEnd;
-use ww_tape::{CloseReason, TrackDefOwned, TrackKindOwned};
+use eventfull_core::{CallOwned, RunId, RunOnly, StoreNote, TrackId};
+use ww_tape::{TrackDefOwned, TrackKindOwned};
 
 use crate::error::{Refused, RunRefused, StoreError};
-use crate::facts::LastClose;
-use crate::gc::Kept;
-use crate::layout::RunDir;
 use crate::origin::{OriginDefs, SCRATCH_DIR, copy_track, origin_defs};
-use crate::pointers::{backfill_of, run_of};
-use crate::read::{ReadMode, RunReader};
-use crate::store::Store;
+use crate::read::RunReader;
+use crate::store::{Store, backfill_of, run_of};
 use crate::timeline::TrackState;
 use crate::write::Ending;
 use crate::write::{CloseAs, RunOptions, run_id_of};
@@ -71,7 +62,7 @@ impl Store {
     /// application makes on the user's command, never on its own: it reads every item of the run.
     ///
     /// An aborted run, or one with an aborted backfill run, may be straightened: the new run ends
-    /// aborted too, its reason [STRAIGHTENED_FROM] and the sources' reasons, and a pointer names it only as
+    /// aborted too, its reason [STRAIGHTENED_FROM] and the sources' reasons, and a put shows it only as
     /// [Aborted::Allow](crate::Aborted::Allow) lets it.
     ///
     /// # Errors
@@ -80,17 +71,20 @@ impl Store {
     /// close, [RunRefused::IsBackfill] for a
     /// backfill run, [RunRefused::Unreadable] when a backfill run is gone or a chunk doesn't read: a straighten
     /// copies every item or none, [RunRefused::NotWhole] when a chain of the run or a backfill run doesn't read whole.
-    /// A failed write is aborted and deleted. The next straighten of the run removes what a failed or stopped one left
-    /// under its id, and its scratch folder, and writes it again.
+    /// A failed write is aborted and deleted; a straighten of the run after a failed or stopped one is refused with
+    /// [Refused::Exists], as the project holds a run of that id.
     pub fn straighten(&self, run: RunId) -> Result<Option<Straightened>, StoreError> {
         let refused = |r| Err(StoreError::Runs(r));
-        if self.inner.writer_on(run)? {
+        if self.inner.writes(run) {
             return refused(RunRefused::Writing { run });
         }
-        let index = self.inner.run_index(run)?;
-        if !index.closed() {
+        let Some(state) = self.inner.run_state(run) else {
+            return refused(RunRefused::NotFound { run });
+        };
+        if state.closes == 0 {
             return refused(RunRefused::Unclosed { run });
         }
+        let index = self.inner.run_index(run)?;
         if let Some(of) = backfill_of(&index.reader) {
             return refused(RunRefused::IsBackfill { run, of });
         }
@@ -102,8 +96,7 @@ impl Store {
         let mut events = Vec::new();
         let mut series_left: Vec<TrackId> = index.reader.series.keys().copied().collect();
         let mut backfilled = false;
-        let runs = &self.inner.roots.runs;
-        check_whole(&index.reader, &RunDir::new(runs, run))?;
+        check_whole(&index.reader, run)?;
         let mut checked = vec![run];
         for def in described.tracks.values() {
             let id = crate::describe::track_def_id(def);
@@ -121,7 +114,7 @@ impl Store {
                 // a backfill run's lost piece gives no hole to a read: its files are checked whole, as the run's
                 for s in sources {
                     if !checked.contains(&s) {
-                        check_whole(&self.inner.run_index(s)?.reader, &RunDir::new(runs, s))?;
+                        check_whole(&self.inner.run_index(s)?.reader, s)?;
                         checked.push(s);
                     }
                 }
@@ -147,9 +140,7 @@ impl Store {
         series_left.dedup();
         let note = StoreNote::Straightened { of: run };
         let id = run_id_of(&record, run.nonce, Some(&note))?;
-        if self.straightened_before(id, run, end.ending())? {
-            // the entry is missing when the store stopped between the finish and it
-            self.journal_straightened(id, &checked)?;
+        if self.straightened_before(id, run)? {
             return Ok(Some(Straightened {
                 run: id,
                 written: false,
@@ -159,7 +150,6 @@ impl Store {
                 series_left,
             }));
         }
-        self.remove_failed(id, run)?;
         // eventfull_core's bundle goes in, for the origin tracks' type; the run's other bundles don't
         let options = RunOptions {
             nonce: run.nonce,
@@ -170,7 +160,7 @@ impl Store {
         let mut w = self.begin_noted(&record, options, Some(note))?;
         debug_assert_eq!(w.id(), id, "the writer derives the same id");
         // this straighten's own: a folder a stopped one left goes first
-        let scratch = self.inner.roots.runs.join(SCRATCH_DIR).join(crate::layout::run_dir_name(&id));
+        let scratch = crate::layout::files_dir(&self.inner.path).join(SCRATCH_DIR).join(crate::layout::run_name(&id));
         remove_scratch(&scratch)?;
         let copied = (|| {
             // a run's files define only the clocks its data counts: the new run numbers them anew, by key
@@ -198,7 +188,6 @@ impl Store {
         match copied {
             Ok(()) => {
                 w.end_as(end.ending())?;
-                self.journal_straightened(id, &checked)?;
                 removed?;
                 Ok(Some(Straightened {
                     run: id,
@@ -212,7 +201,7 @@ impl Store {
             Err(e) => {
                 // a part copy is no straightened run: it goes, and the error says why
                 w.close(CloseAs::Aborted { why: "straighten failed" })?;
-                self.delete(id)?;
+                self.inner.project.call(CallOwned::DeleteRun(RunOnly { run: id }))?;
                 Err(e)
             }
         }
@@ -220,75 +209,24 @@ impl Store {
 }
 
 impl Store {
-    /// Whether run `id` is a whole straighten of run `of` that ended as a completed straighten ends it ([end_of]),
-    /// not deleted: a straighten done before. A part left by a failed one ends otherwise: aborted with another
-    /// reason, or not closed.
-    fn straightened_before(&self, id: RunId, of: RunId, end: Ending<'_>) -> Result<bool, StoreError> {
-        if !RunDir::new(&self.inner.roots.runs, id).path().is_dir() || self.inner.lock_state().status(id) != crate::journal::RunStatus::Live
-        {
+    /// Whether an earlier straighten of `of` wrote run `id` whole and closed it. Refused when the project holds `id`
+    /// otherwise: a straighten that stopped part way, hidden or not.
+    fn straightened_before(&self, id: RunId, of: RunId) -> Result<bool, StoreError> {
+        let Some(state) = self.inner.run_state(id) else {
             return Ok(false);
-        }
-        let index = self.inner.run_index(id)?;
-        let noted = index.reader.events.described().notes.contains(&StoreNote::Straightened { of });
-        let r = &index.reader;
-        let want = LastClose {
-            abort: match end {
-                Ending::Aborted(reason) => Some(reason.to_owned()),
-                Ending::Closed | Ending::Recovered => None,
-            },
-            recovered: end == Ending::Recovered,
         };
-        let ended = std::iter::once(&r.events)
-            .chain(r.series.values())
-            .all(|c| c.end() == ChainEnd::Closed { reason: end.close() } && c.last_close() == want);
-        Ok(noted && ended && check_whole(r, &RunDir::new(&self.inner.roots.runs, id)).is_ok())
-    }
-
-    /// Remove run `id`, when it is there and is no straighten done before ([Self::straightened_before]): a straighten
-    /// of run `of` that stopped or failed left it. Its id is the straighten's own and its files carry
-    /// [StoreNote::Straightened] of `of`; a run under the id without that note is refused ([Refused::Exists]).
-    /// Refused while a writer in any process writes it, and as [Self::delete] refuses: a pointer, a run kept or a
-    /// hold of this process keeps it. The files go at once, as gc collects them, under the writer lock.
-    fn remove_failed(&self, id: RunId, of: RunId) -> Result<(), StoreError> {
-        let dir = RunDir::new(&self.inner.roots.runs, id);
-        if !dir.path().is_dir() {
-            return Ok(());
-        }
         if self.inner.writes(id) {
             return Err(StoreError::Runs(RunRefused::Writing { run: id }));
         }
-        // a writer holds it while it lives; the operating system lets it go when the writer's process dies
-        let lock = crate::recover::writer_lock(&dir)?;
-        let reader = RunReader::open_in(&dir, ReadMode::Prefix, (self.inner.files(), &self.inner.cache), &self.inner.verdicts)?;
-        if !reader.events.described().notes.contains(&StoreNote::Straightened { of }) {
-            return Err(StoreError::Refused(Refused::Exists));
+        let index = self.inner.run_index(id)?;
+        let noted = index.reader.events.described().notes.contains(&StoreNote::Straightened { of });
+        if noted && state.closes > 0 && !state.hidden && check_whole(&index.reader, id).is_ok() {
+            return Ok(true);
         }
-        drop(reader);
-        self.delete_locked(id, &lock)?;
-        if !self.inner.holds.claim(id) {
-            return Err(StoreError::Runs(RunRefused::Kept { run: id, why: Kept::Held }));
-        }
-        let removed = self.inner.remove(&[id]).map_err(|(_, e)| e);
-        drop(lock);
-        removed?;
-        self.inner.record_collected(&[id], None)
-    }
-
-    /// Journal that a straighten wrote run `into` from runs `of`, unless the journal says so already.
-    fn journal_straightened(&self, into: RunId, of: &[RunId]) -> Result<(), StoreError> {
-        let mut state = self.inner.lock_state();
-        self.inner.refresh_journal(&mut state)?;
-        if of.iter().all(|r| state.straightened_into(*r) == Some(into)) {
-            return Ok(());
-        }
-        for part in of.chunks(crate::journal::ENTRY_ITEMS_MAX) {
-            self.inner.journal_locked(&mut state, JournalKindOwned::Straightened { into, of: part.to_vec() })?;
-        }
-        Ok(())
+        Err(StoreError::Refused(Refused::Exists))
     }
 }
 
-/// Remove a straighten's scratch folder `dir` and what it holds, when there is one.
 fn remove_scratch(dir: &std::path::Path) -> Result<(), StoreError> {
     match std::fs::remove_dir_all(dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(crate::error::io("removing a scratch folder", dir)(e)),
@@ -296,26 +234,16 @@ fn remove_scratch(dir: &std::path::Path) -> Result<(), StoreError> {
     }
 }
 
-/// How a straighten of the runs `sources` (a run and its backfill runs) ends its run. Aborted when a source's last
-/// close was an abort, its reason naming each aborted source's reason; else recovered when a recovery closed a
-/// source; else closed. An aborted or recovered source may have lost items, and its straightened run says so as it
-/// did.
+/// How the straightened run ends, from how its sources ended.
 fn end_of(inner: &crate::store::Inner, sources: &[RunId]) -> Result<SourcesEnd, StoreError> {
-    let mut reasons: Vec<String> = Vec::new();
-    let mut recovered = false;
+    let (mut reasons, mut recovered) = (Vec::new(), false);
     for s in sources {
-        let index = inner.run_index(*s)?;
-        let r = &index.reader;
-        for c in std::iter::once(&r.events).chain(r.series.values()) {
-            let last = c.last_close();
-            recovered |= last.recovered;
-            if c.end() == (ChainEnd::Closed { reason: CloseReason::Aborted }) {
-                let reason = last.abort.as_deref().unwrap_or("no reason given");
-                if !reasons.iter().any(|r| r == reason) {
-                    reasons.push(reason.to_owned());
-                }
-            }
+        let state = inner.run_state(*s).ok_or(StoreError::Runs(RunRefused::NotFound { run: *s }))?;
+        // a run and its backfill run aborted together give one reason
+        if let Some(r) = state.abort.filter(|r| !reasons.contains(r)) {
+            reasons.push(r);
         }
+        recovered |= state.recovered;
     }
     Ok(match (reasons.is_empty(), recovered) {
         (false, _) => SourcesEnd::Aborted(format!("{STRAIGHTENED_FROM}{}", reasons.join("; "))),
@@ -345,30 +273,28 @@ impl SourcesEnd {
 /// reasons follow.
 pub const STRAIGHTENED_FROM: &str = "straightened from an aborted run: ";
 
-/// Refused unless every chain of run `run` reads whole: none missing or failed, every piece read and linked from the
-/// first to a closed end, nothing damaged, every finished piece verified ([ChainReader::verify_pieces](crate::ChainReader::verify_pieces)). A prefix
-/// read passes over a piece whose index doesn't read, so a read of the run's items alone would not see it gone.
-pub(crate) fn check_whole(r: &RunReader, dir: &RunDir) -> Result<(), StoreError> {
-    let run = dir.id();
-    let folder = |c: &ChainRef| match c {
-        ChainRef::Stream(id) => dir.series(*id),
-        ChainRef::Shared | ChainRef::Unknown(_) => dir.events(),
-    };
+/// Refused unless run `run`, read as `r`, reads whole: every stream file there, every piece of each chain linked to
+/// the next from the first, no damage, nothing unread, every piece holding it verified. The last piece may be open:
+/// the project file is written on.
+pub(crate) fn check_whole(r: &RunReader, run: RunId) -> Result<(), StoreError> {
     let not_whole = |path: PathBuf| Err(StoreError::Runs(RunRefused::NotWhole { run, path }));
     if let Some(c) = r.missing.first().or(r.failed.first().map(|(c, _)| c)) {
-        return not_whole(folder(c));
+        let path = r.events.sources().paths().first().cloned().unwrap_or_default();
+        return not_whole(match c {
+            eventfull_core::ChainRef::Stream(id) => crate::layout::stream_file(&crate::layout::files_dir(&path), run, *id),
+            _ => path,
+        });
     }
-    let chains = std::iter::once((ChainRef::Shared, &r.events)).chain(r.series.iter().map(|(id, c)| (ChainRef::Stream(*id), c)));
-    for (chain, c) in chains {
-        let piece = |source: usize| c.sources().paths().get(source).cloned().unwrap_or_else(|| folder(&chain));
+    for c in std::iter::once(&r.events).chain(r.series.values()) {
+        let piece = |source: usize| c.sources().paths().get(source).cloned().unwrap_or_default();
+        if !links_whole(c.report()) {
+            return not_whole(piece(0));
+        }
         if let Some(d) = c.damage().first() {
             return not_whole(piece(d.source));
         }
         if let Some((source, _)) = c.unread().first() {
             return not_whole(piece(*source));
-        }
-        if !ends_whole(c.report()) || c.end() == ChainEnd::Unclosed {
-            return not_whole(folder(&chain));
         }
         if let Some(source) = c.verify_pieces()? {
             return not_whole(piece(source));
@@ -377,11 +303,13 @@ pub(crate) fn check_whole(r: &RunReader, dir: &RunDir) -> Result<(), StoreError>
     Ok(())
 }
 
-/// Every piece there, linked, from the first to a close of the last, closed or aborted. A recovered run closes and holds
-/// every item a reader takes of it.
-fn ends_whole(report: &ww_tape::piece::ChainReport) -> bool {
+/// Every piece there and linked to the next from the first; the last may be open or closed.
+fn links_whole(report: &ww_tape::piece::ChainReport) -> bool {
+    use ww_tape::piece::{ChainEnd, ChainLink};
     !report.head_cut
-        && report.strays.is_empty()
-        && matches!(report.end, ww_tape::piece::ChainEnd::Closed { .. })
-        && report.links.iter().all(|l| *l == ww_tape::piece::ChainLink::Linked)
+        && report.end != ChainEnd::TailCut
+        && report
+            .links
+            .iter()
+            .all(|l| matches!(l, ChainLink::Linked | ChainLink::Unproven | ChainLink::Removed { .. }))
 }

@@ -62,6 +62,7 @@ mod relations;
 mod render;
 mod repeating;
 mod ruler;
+mod run_file;
 mod selfperf;
 mod series_ingest;
 mod series_lane;

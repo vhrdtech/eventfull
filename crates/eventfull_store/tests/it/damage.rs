@@ -1,7 +1,7 @@
 //! A damaged chunk under the leaf nodes, as the read path review probed it (CORE-79): what a query says of a chunk
 //! depends only on what reads found out about it, never on how the query's range lines up with the nodes.
 
-use eventfull_store::{ChainReader, ChunkChecks, ReadMode, StoreError};
+use eventfull_store::{ChunkChecks, ReadMode, StoreError};
 use eventfull_time::{Tick, TickSpan};
 
 use super::common;
@@ -16,10 +16,10 @@ pub(crate) fn hurt_chain() -> (Vec<u8>, eventfull_core::TrackId, u64) {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = eventfull_store::RunOptions::deterministic();
     o.chunk_items = 256;
-    let (done, written) = common::write(root.path(), 5000, 41, o);
-    let mut bytes = std::fs::read(done.events[0].path.as_ref().expect("a file")).expect("read");
+    let (_done, written) = common::write(root.path(), 5000, 41, o);
+    let mut bytes = std::fs::read(common::project_path(root.path())).expect("read");
     let id = eventfull_store::describe::track_def_id(&written[2].def);
-    let hit = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id)[3];
+    let hit = common::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id)[3];
     bytes[(hit.offset + u64::from(hit.len) - 40) as usize] ^= 0x10;
     (bytes, id, hit.first_item)
 }
@@ -34,7 +34,7 @@ fn segments(reads: &eventfull_store::EventReads<'_>, window: u64) -> Result<usiz
 #[test]
 fn damage_found_by_any_read_is_said_by_every_range() {
     let (bytes, id, hit) = hurt_chain();
-    let r = ChainReader::from_bytes(vec![bytes], ReadMode::Prefix).expect("open");
+    let r = common::from_bytes(vec![bytes], ReadMode::Prefix).expect("open");
     let reads = r.event_reads(id).expect("reads");
     let wide = reads.node(0..2048).expect("no read found it yet").expect("items");
     assert!(wide.unread > 0, "taken unread: {wide:?}");
@@ -54,7 +54,7 @@ fn damage_found_by_any_read_is_said_by_every_range() {
 #[test]
 fn strict_checks_find_damage_at_the_first_look() {
     let (bytes, id, _) = hurt_chain();
-    let r = ChainReader::from_bytes(vec![bytes], ReadMode::Prefix).expect("open");
+    let r = common::from_bytes(vec![bytes], ReadMode::Prefix).expect("open");
     let reads = r.event_reads(id).expect("reads").with_checks(ChunkChecks::Strict);
     assert!(damaged(&reads.node(0..2048).expect_err("checked first")));
     assert!(damaged(&segments(&reads, 1 << 40).expect_err("segments")));
@@ -66,7 +66,7 @@ fn strict_checks_find_damage_at_the_first_look() {
 #[test]
 fn a_salvaged_chunk_answers_every_range() {
     let (bytes, id, hit) = hurt_chain();
-    let r = ChainReader::from_bytes(vec![bytes], ReadMode::Salvage).expect("open");
+    let r = common::from_bytes(vec![bytes], ReadMode::Salvage).expect("open");
     let reads = r.event_reads(id).expect("reads");
     let wide = reads.node(0..2048).expect("wide");
     assert!(reads.get(hit + 5).expect("get").expect("an item").suspect);
@@ -111,7 +111,7 @@ fn a_snapshot_says_damage_from_the_read_that_finds_it() {
 #[test]
 fn a_salvaged_chunk_walks_as_it_looks_up() {
     let (bytes, id, hit) = hurt_chain();
-    let r = ChainReader::from_bytes(vec![bytes], ReadMode::Salvage).expect("open");
+    let r = common::from_bytes(vec![bytes], ReadMode::Salvage).expect("open");
     let reads = r.event_reads(id).expect("reads");
     let range = hit.saturating_sub(10)..hit + 300;
     let walked: Vec<_> = reads.iter_items(range.clone()).map(|i| i.expect("an item")).collect();
@@ -125,7 +125,7 @@ fn a_salvaged_chunk_walks_as_it_looks_up() {
 /// kept the chunk parsed from before; strict checks and verify read a chunk's stored bytes, never trusting its writer.
 /// Each test is one of the review's probes, asserting what the store now agrees on.
 pub(crate) mod agreement {
-    use eventfull_store::{ChainReader, ChunkChecks, CloseAs, ReadMode, Store, StoreError, StoreOptions, StoreRoots, StoreWriter};
+    use eventfull_store::{ChunkChecks, CloseAs, ReadMode, Store, StoreError, StoreOptions, StoreWriter};
     use eventfull_time::{Tick, TickSpan};
 
     use super::super::common::{self, HOST};
@@ -149,8 +149,8 @@ pub(crate) mod agreement {
         c
     }
 
-    fn store(root: &std::path::Path, session: u64) -> Store {
-        Store::open(StoreRoots::one(root), StoreOptions { session: Some(session), ..StoreOptions::deterministic() }).expect("open")
+    fn store(root: &std::path::Path, _session: u64) -> Store {
+        Store::open(&common::project_path(root), StoreOptions::deterministic()).expect("open")
     }
 
     fn begin(store: &Store, seed: u64, chunk: u32) -> common::W<StoreWriter> {
@@ -177,7 +177,7 @@ pub(crate) mod agreement {
     #[test]
     fn count_over_known_damage_gives_it() {
         let (bytes, id, hit) = hurt_chain();
-        let r = ChainReader::from_bytes(vec![bytes], ReadMode::Prefix).expect("open");
+        let r = common::from_bytes(vec![bytes], ReadMode::Prefix).expect("open");
         let reads = r.event_reads(id).expect("reads");
         let (a, b) = reads.extent().expect("extent");
         let all = TickSpan::new(Tick(a), Tick(b + 1)).expect("span");
@@ -211,8 +211,9 @@ pub(crate) mod agreement {
         drop(w);
     }
 
-    /// Probe P4: after the hand-over to files, with a snapshot still held, a strict node and verify of the files read
-    /// the bytes the writer wrote.
+    /// Probe P4: after the hand-over to files, a strict node and verify of the files read the bytes the writer wrote,
+    /// not the chunks a snapshot taken while writing holds. The store is closed before the hurt: in a project file
+    /// still open a bad block reads as its torn tail.
     #[test]
     fn after_the_hand_over_verify_reads_the_files() {
         let root = tempfile::tempdir().expect("scratch");
@@ -225,44 +226,15 @@ pub(crate) mod agreement {
         let (_, live) = snap.runs.iter().next().expect("run");
         let c = live.tracks.get(&track_id()).expect("track").sealed.iter().next().expect("chunk 0").clone();
         let done = w.close(CloseAs::Closed).expect("close");
+        drop(snap);
+        store.close().expect("close the store");
         hurt_file(&c, 8);
+        let store = self::store(root.path(), 4);
         let r = store.read_run(done.id).expect("read");
         let strict = r.events.event_reads(track_id()).expect("reads").with_checks(ChunkChecks::Strict);
         assert!(damaged(&strict.node(0..200).expect_err("strict reads the file")));
         let v = r.events.event_reads(track_id()).expect("reads").verify(0..u64::MAX).expect("verify");
         assert_eq!(v.damaged.len(), 1, "{v:?}");
-        drop(snap);
-    }
-
-    /// Probe P5: two stores opened on one folder in one process share the folder's verdicts: damage one found is the
-    /// other's too, and stays for a reader of the bytes found bad after the file is written again.
-    #[test]
-    fn two_stores_of_one_folder_share_verdicts() {
-        let root = tempfile::tempdir().expect("scratch");
-        let (a, b) = (store(root.path(), 4), store(root.path(), 5));
-        let mut w = begin(&a, 12, 50);
-        for i in 0..200i64 {
-            w.push(1, Tick(i), Tick(i), 0, &[i as u8; 32]).expect("push");
-        }
-        let done = w.close(CloseAs::Closed).expect("close");
-        let id = done.id;
-        let ra = a.read_run(id).expect("a reads");
-        let c = ra.events.chunks(track_id())[0];
-        let piece = eventfull_store::layout::piece_files(&done.dir.as_ref().expect("a folder").events()).expect("pieces")[0].clone();
-        let whole = std::fs::read(&piece).expect("piece");
-        let mut bad = whole.clone();
-        bad[(c.offset + u64::from(c.len) - 8) as usize] ^= 0x20;
-        // bit rot: the bytes change, the file's change time doesn't
-        let was = std::fs::metadata(&piece).expect("piece").modified().expect("mtime");
-        std::fs::write(&piece, &bad).expect("write");
-        std::fs::File::options().write(true).open(&piece).expect("piece").set_modified(was).expect("mtime");
-        assert!(damaged(&ra.events.event_reads(track_id()).expect("reads").get(5).expect_err("a finds it")));
-        let rb = b.read_run(id).expect("b reads");
-        // an overview reads no chunk: b gives the damage only as a found it
-        let overview = rb.events.event_reads(track_id()).expect("reads").node(0..200);
-        assert!(damaged(&overview.expect_err("b knows")));
-        std::fs::write(&piece, &whole).expect("write");
-        assert!(damaged(&ra.events.event_reads(track_id()).expect("reads").get(5).expect_err("a still knows")));
     }
 
     /// Probe P6: readers of pieces given as bytes, outside any run root, keep verdicts of their own: what one found,
@@ -270,8 +242,8 @@ pub(crate) mod agreement {
     #[test]
     fn readers_outside_a_store_keep_their_own_verdicts() {
         let (bytes, id, hit) = hurt_chain();
-        let r1 = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
-        let r2 = ChainReader::from_bytes(vec![bytes], ReadMode::Prefix).expect("open");
+        let r1 = common::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
+        let r2 = common::from_bytes(vec![bytes], ReadMode::Prefix).expect("open");
         assert!(damaged(&r1.event_reads(id).expect("reads").get(hit + 5).expect_err("r1 finds it")));
         let n = r2.event_reads(id).expect("reads").node(0..2048).expect("r2 read nothing").expect("items");
         assert!(n.unread > 0, "{n:?}");
@@ -332,7 +304,7 @@ pub(crate) mod agreement {
     #[test]
     fn chain_items_then_wide_node() {
         let (bytes, id, _) = hurt_chain();
-        let r = ChainReader::from_bytes(vec![bytes], ReadMode::Prefix).expect("open");
+        let r = common::from_bytes(vec![bytes], ReadMode::Prefix).expect("open");
         assert!(r.items(id, None).expect("items").stopped.is_some());
         assert!(damaged(&r.event_reads(id).expect("reads").node(0..2048).expect_err("known damaged")));
     }
@@ -348,7 +320,7 @@ pub(crate) mod agreement {
         }
         let done = w.close(CloseAs::Closed).expect("close");
         let (r1, r2) = (store.read_run(done.id).expect("read"), store.read_run(done.id).expect("read"));
-        let piece = eventfull_store::layout::piece_files(&done.dir.as_ref().expect("a folder").events()).expect("pieces")[0].clone();
+        let piece = common::project_path(root.path());
         let c = r1.events.chunks(track_id())[0];
         let mut bytes = std::fs::read(&piece).expect("piece");
         bytes[(c.offset + u64::from(c.len) - 8) as usize] ^= 0x20;

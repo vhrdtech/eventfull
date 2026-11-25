@@ -1,4 +1,4 @@
-//! Deterministic mode: the same input gives the same folder and the same bytes.
+//! Deterministic mode: the same input gives the same project file and the same bytes.
 
 use eventfull_store::CloseAs;
 use std::path::Path;
@@ -30,7 +30,7 @@ fn the_same_input_writes_the_same_bytes() {
     let (done_b, _) = common::write(b.path(), 4000, 5, options);
     assert_eq!(done_a.id, done_b.id);
     assert_eq!(done_a.id.nonce, 0);
-    assert!(done_a.events.len() > 3, "several pieces");
+    assert!(common::read_run(a.path(), done_a.id).pieces().len() > 3, "several pieces");
     let (fa, fb) = (files(a.path()), files(b.path()));
     assert_ne!(fa, [] as [(std::string::String, std::vec::Vec<u8>); 0]);
     assert_eq!(fa.len(), fb.len());
@@ -55,7 +55,8 @@ fn write_in_turns(root: &Path) -> Vec<(String, Vec<u8>)> {
     let mut options = eventfull_store::RunOptions::deterministic();
     options.chunk_items = 50;
     options.cut.chunks = exact_units::Count::new(9);
-    let mut w = eventfull_store::RunWriter::create(root, &common::run_record(70), options).expect("create");
+    let project = common::project_cut(root, options.cut);
+    let mut w = eventfull_store::RunWriter::begin_in(&project, &common::run_record(70), options).expect("begun");
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     let handles: Vec<_> = (1..=3)
         .map(|n| {
@@ -93,6 +94,8 @@ fn write_in_turns(root: &Path) -> Vec<(String, Vec<u8>)> {
         t.join().expect("a writer");
     }
     w.close(CloseAs::Closed).expect("close");
+    drop(w);
+    project.close().expect("closed");
     files(root)
 }
 

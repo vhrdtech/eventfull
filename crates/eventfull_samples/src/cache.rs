@@ -20,13 +20,14 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
-use eventfull_store::layout::RunDir;
 use eventfull_time::Tick;
 
 use crate::SampleError;
 
 /// Bumped whenever a generator or the way runs are written changes, so a cached run is never one of an older form.
-pub const GENERATION: u32 = 3;
+pub const GENERATION: u32 = 4;
+/// The project file a cached run's folder holds the run in.
+pub const PROJECT_FILE: &str = "run.wwt";
 /// The cache's folder under the system's temporary folder.
 pub const CACHE_DIR: &str = "eventfull-samples";
 /// The file a cached run's folder ends with: written last, before the folder takes its final name.
@@ -187,12 +188,14 @@ pub fn is_whole(dir: &Path) -> bool {
     dir.join(COMPLETE).is_file()
 }
 
-/// The run folder in cached folder `dir`: the one entry named as a run.
-pub fn run_dir(dir: &Path) -> Result<RunDir, SampleError> {
-    let mut runs = fs::read_dir(dir)?.filter_map(|e| e.ok().and_then(|e| RunDir::at(&e.path())));
+/// The project file in folder `dir` ([PROJECT_FILE]) and the one run it holds, read without opening it to write.
+pub fn project_run(dir: &Path) -> Result<(PathBuf, eventfull_core::RunId), SampleError> {
+    let path = dir.join(PROJECT_FILE);
+    let state = eventfull_store::ProjectFile::read_state(&path)?;
+    let mut runs = state.runs.keys();
     match (runs.next(), runs.next()) {
-        (Some(r), None) => Ok(r),
-        _ => Err(SampleError::Io(io::Error::other(format!("{} holds no single run", dir.display())))),
+        (Some(r), None) => Ok((path, *r)),
+        _ => Err(SampleError::Io(io::Error::other(format!("{} holds no single run", path.display())))),
     }
 }
 

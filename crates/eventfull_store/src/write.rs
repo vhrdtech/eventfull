@@ -1,27 +1,24 @@
-//! [RunWriter]: one producer run written as a run folder, by a write handle per track.
+//! [RunWriter]: one producer run written into a project file, by a write handle per track.
 //!
 //! The run writer adds clocks, maps and tracks and hands out a handle per track: an [EventsWriter] for an events
 //! track, a [SeriesWriter] for a series. Each handle owns its track's open chunk and is used from its own thread, so
 //! worker threads write their tracks at the same time. A handle dropped goes back to the run
 //! ([RunWriter::events], [RunWriter::series] take it again); the run finishes once every handle is back.
 //!
-//! The event and span tracks and every series without a chain of its own go into one chain of tape pieces, the
-//! shared chain `events/<seq>.wwt`. A series whose declared rate reaches [RunOptions::own_chain_bytes_per_s] (or
-//! that asks for it, [SeriesChain]) gets a chain of its own, `<track id>/<seq>.wwt`, whose chunk payloads are aligned
-//! to 4 KiB. Each piece starts with a piece head and its chain's whole describe set (producer, bundles, clocks, maps,
-//! the chain's tracks, run record, manifest), holds sealed chunks with their summaries, and ends with ww_tape's final
-//! index, finish block and tail. Between piece heads a chain writes only what was added to the describe records since
-//! it last wrote: a track added to a run of 10 000 costs its own definition, not the set again.
+//! A run is an owner in its project file ([ProjectFile](crate::ProjectFile)): its clocks and tracks are defined
+//! through the project's one [TapeMux](ww_tape_mux::TapeMux) with the run as owner, its describe items carried into
+//! every piece that holds its tracks, its facts written as entries on its own facts track. Each track sends its sealed
+//! chunks with their summary leaves through its own sender; the mux orders them, cuts the pieces and keeps the
+//! summary trees. A series whose declared rate reaches [RunOptions::own_chain_bytes_per_s] (or that asks for it,
+//! [SeriesChain]) goes to a stream file of its own, `<name>.files/<run>-<track>.wwt`, whose chunk payloads are
+//! aligned to 4 KiB, written by its handle's thread.
 //!
-//! Locks. The shared chain, the describe records, the item trees and the summaries of shared series are behind one
-//! lock, taken for a seal: the chunk is encoded before it, and in it written with its summaries. A track's open chunk
-//! is behind its own short lock ([LiveTrack](crate::LiveTrack)), the one lock a reader waits for. A series with its
-//! own chain takes the shared lock only when the describe records changed. The live log's waiting records are behind a
-//! leaf lock, taken inside a track's lock (a logged item goes in with the item) and inside the shared one (written
-//! before a chunk); nothing else is taken while it is held. The backfill run is made under its slot's lock, which
-//! takes the shared lock to copy the clocks. With the live log on, a push that finds the log due writes it under the
-//! shared lock, so it may wait behind another track's seal or cut; without it, a push takes the shared lock only to
-//! seal its own chunk.
+//! Locks. The run's describe state, inputs and lineage are behind one lock, taken to add a track or a clock and for a
+//! seal of a slow track (whose live log goes first). A track's open chunk is behind its own short lock
+//! ([LiveTrack](crate::LiveTrack)), the one lock a reader waits for. The live log's waiting records are behind a leaf
+//! lock, taken inside a track's lock (a logged item goes in with the item) and inside the run's lock (written before
+//! a chunk); nothing else is taken while it is held. The backfill run is made under its slot's lock, which takes the
+//! run's lock to copy the clocks.
 //!
 //! An events track's items may come out of order by start: each goes into the track's open chunk where its start
 //! puts it, after every item with the same start. An open item is final once the track holds W later items, its
@@ -35,14 +32,11 @@
 //! late, and the run's own tracks stay strictly ordered. A backfill run's tracks write no item tree: ww_tape's
 //! tree takes items in order of start only. A series track's samples are sealed at
 //! [RunOptions::chunk_bytes] bytes of values, and at every new [SeriesGrid](ww_tape::SeriesGrid): a gap, a restart
-//! or a change of scale. Each chunk's head carries its grid, so a chunk reads alone. A piece is cut before a chunk by [RunOptions::cut]. Each piece
-//! carries the summaries of its own items, so a piece reads alone and a chain whose first pieces were deleted keeps its
-//! summaries.
+//! or a change of scale. Each chunk's head carries its grid, so a chunk reads alone.
 //!
-//! A run kept in memory ([RunWriter::create_in_memory]) has no folder, writer lock or verdict files: its one chain,
-//! every series in it, is pieces in memory, cut by bytes, and once they hold more than its [MemoryBound] its oldest
-//! pieces are dropped, counted in [RunWriter::memory_held]. A reader in the process reads it through
-//! [RunWriter::memory_chain]. Late items are refused there: such a run has no backfill run.
+//! A memory project ([ProjectFile::memory](crate::ProjectFile::memory)) keeps its pieces in memory, its oldest dropped
+//! past its [MemoryBound](crate::MemoryBound). Late items are refused there: such a run has no backfill run, and no
+//! series gets a stream file.
 //!
 //! In deterministic mode ([RunOptions::deterministic]) the same calls in the same order give the same bytes: the
 //! nonce is 0, chunks and pieces are cut by counts and bytes only, tracks are sealed in order of number at the finish.
@@ -50,8 +44,7 @@
 //! them. Handles written from several threads at once interleave their chunks as the threads run, so their bytes
 //! differ from run to run.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -61,21 +54,18 @@ use eventfull_core::{
 use eventfull_time::{Clock, ClockMap, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::{CloseReason, Codec, CutPolicy, IndexPolicy, SyncPolicy, TrackDefOwned};
-use ww_tape_summary::{EventTree, SeriesStart};
 
-use crate::chain::{Chain, ClosedPiece, MemoryBound, MemoryHeld};
+use crate::chain::ClosedPiece;
+use crate::describe::TrackOwner;
 use crate::describe::{DescribeState, Scope};
-use crate::error::{Refused, StoreError, io};
+use crate::error::{Refused, StoreError};
 use crate::events::{EventTrack, EventsWriter};
 use crate::input::{InputOptions, InputReader, InputRefused, InputSource, LINEAGE_CLOCK, LINEAGE_TRACK, LineageOptions};
-use crate::layout::RunDir;
-use crate::live::{LiveRun, LogAt, MemoryHome, PieceHome, PieceLoc};
+use crate::live::{LiveRun, LogAt};
 use crate::livelog::{LIVE_LOG_TRACK, LiveLog, LogWriter};
+use crate::project::MemoryHeld;
 use crate::project::run::{Sends, TrackOut};
-use crate::recover::writer_lock;
-use crate::series::AnySummaries;
 use crate::series_writer::{SeriesTrack, SeriesWriter};
-use crate::sink::Sinks;
 use crate::sources::MemoryChain;
 use crate::sync::Guarded;
 use crate::verdicts::VerdictTable;
@@ -149,6 +139,9 @@ pub struct RunOptions {
     pub open: OpenId,
     /// Where the wall time of the run's facts comes from.
     pub wall: WallClock,
+    /// Show the run over these tracks from its start, over the range or whole: a put the store writes as the run
+    /// begins, over the tracks' tops then ([Store::put](crate::Store::put)). What a rerun asks for.
+    pub put: Option<(Vec<eventfull_core::TrackId>, Option<eventfull_core::ClockSpan>)>,
 }
 
 /// Where a writer takes the wall time of what it records: nanoseconds since the Unix epoch.
@@ -195,6 +188,7 @@ impl RunOptions {
             actor: Actor { id: ActorId(0), session: 0 },
             open: OpenId(0),
             wall: WallClock::Fixed(0),
+            put: None,
         }
     }
 
@@ -385,29 +379,18 @@ impl<'a> From<CloseAs<'a>> for Ending<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunClosed {
     pub id: RunId,
-    /// The run's folder; None for a run kept in memory.
-    pub dir: Option<RunDir>,
-    /// Why its chains closed, as [CloseAs] said.
+    /// Why its stream files closed, as [CloseAs] said.
     pub close: CloseReason,
-    /// The pieces of the shared chain (events tracks and series without a chain of their own), in order.
-    pub events: Vec<ClosedPiece>,
-    /// The pieces of each series chain of its own, in order, by track id.
+    /// The pieces of each series' stream file, in order, by track id.
     pub series: BTreeMap<TrackId, Vec<ClosedPiece>>,
     /// The run late items went to, when there were any.
     pub backfill: Option<Box<Self>>,
     /// Items that came late, by track id: tracks with any, over the writer's life (kept in memory only, so a recovered
     /// run has none).
     pub late_items: BTreeMap<TrackId, u64>,
-    /// Items that came late to a run kept in memory and were refused ([Refused::LateInMemory]), by track id: tracks
+    /// Items that came late to a run of a memory project and were refused ([Refused::LateInMemory]), by track id: tracks
     /// with any.
     pub refused_late_items: BTreeMap<TrackId, u64>,
-}
-
-/// The summaries of a series in the shared chain, kept under its lock so a cut ends them in their piece.
-pub(crate) struct SharedSeries {
-    pub summaries: Box<dyn AnySummaries>,
-    /// Where the summaries start again after a cut: the track's next chunk, on its current grid
-    pub next: SeriesStart,
 }
 
 /// The shared lock held. Let go, it wakes the item waits a write of the live log under it reached: no task is woken
@@ -438,25 +421,17 @@ impl Drop for CoreGuard<'_> {
     }
 }
 
-/// What the shared lock guards: the shared chain and everything a seal or a cut of it touches.
+/// What the run's lock guards: its describe state and what a seal of a slow track, a track's add or a checkpoint
+/// touches.
 pub(crate) struct Core {
     pub describe: DescribeState,
     /// Clocks and maps in the order added, for a backfill run
     pub clocks: Vec<Clock>,
     pub maps: Vec<ClockMap>,
-    pub chain: Chain,
-    /// The shared chain's current piece, as sealed chunks name it
-    pub piece: Arc<PieceLoc>,
-    /// Item trees of the current piece, made at a track's first chunk in it
-    pub trees: BTreeMap<u32, EventTree>,
-    /// Series in the shared chain, by number
-    pub series: BTreeMap<u32, SharedSeries>,
-    /// Identity ids of every track
-    pub ids: BTreeSet<u64>,
-    /// Series with a chain of their own
+    /// The number of every track, by identity id
+    pub ids: BTreeMap<u64, u32>,
+    /// Series with a stream file of their own
     pub own_chains: u32,
-    /// The item in force of each state events track, by number, as (tick, payload): put again in each new piece
-    pub states: BTreeMap<u32, (i64, Vec<u8>)>,
     /// The inputs opened, in order
     pub inputs: Vec<Arc<Mutex<crate::input::InputState>>>,
     /// The lineage track, from the first input opened with the lineage kept
@@ -465,64 +440,26 @@ pub(crate) struct Core {
     pub adding_lineage: bool,
     /// The run record each track's relation values point into, by track number
     pub targets: Vec<(u32, [u8; crate::read::TARGET_RUN_LEN])>,
-    /// The run's place in a project file, for a run written into one: its chunks go there, not to `chain`
-    pub project: Option<crate::project::run::ProjectRun>,
+    /// The run's place in its project file: its definitions, items, live log and facts go there
+    pub project: crate::project::run::ProjectRun,
 }
 
 impl Core {
-    /// Take what the run added to the describe state into the shared chain's definitions, and put the run's typed
-    /// items it has not put in its current piece.
+    /// Put the run's describe items again whole: its definitions went to the mux as they were added.
     pub fn flush_describe(&mut self) -> Result<(), StoreError> {
-        if let Some(p) = self.project.as_mut() {
-            // a project run's definitions went to the mux as added; its items go again whole
-            return p.put_items(&self.describe.whole_items(Scope::Events)?);
-        }
-        if !self.chain.describe_due(self.describe.len()) {
-            return Ok(());
-        }
-        self.make_room(None)?;
-        self.chain.sync(&self.describe)
+        self.project.put_items(&self.describe.whole_items(Scope::Events)?)
     }
 
-    /// Cut when the piece is full or may have no room for the puts of a write of track `track` (or of none): every
-    /// cut of the shared chain is [Self::cut].
-    pub fn make_room(&mut self, track: Option<u32>) -> Result<(), StoreError> {
-        if self.chain.cut_due(track, self.describe.len()) {
-            self.cut()?;
-        }
-        Ok(())
-    }
-
-    /// Write the live log's waiting records, the definitions taken first: a reader knows a track before its items.
+    /// Write the live log's waiting records.
     pub fn write_log(&mut self, log: &LogAt<'_>) -> Result<(), StoreError> {
         let mut taken = log.lock().take(log.now);
-        if let Some(p) = self.project.as_mut() {
-            p.write_log(&mut taken, log.now)?;
-        } else {
-            if taken.bytes() > 0 {
-                self.make_room(None)?;
-                self.flush_describe()?;
-            }
-            taken.flush(&mut self.chain.out()?, log.now)?;
-        }
-        // under the shared lock: logs are written in the order taken
+        self.project.write_log(&mut taken, log.now)?;
+        // under the run's lock: logs are written in the order taken
         log.live.log_written_to(taken.pushed());
         Ok(())
     }
 
-    /// Everything before a chunk of track `track` in the shared chain: the live log, a cut when due, the definitions.
-    pub fn before_chunk(&mut self, shared: &Shared, track: u32) -> Result<(), StoreError> {
-        if self.chain.is_closed() {
-            return Err(StoreError::Refused(Refused::Closed));
-        }
-        self.make_room(Some(track))?;
-        if let Some(log) = shared.log_at() {
-            self.write_log(&log)?;
-        }
-        self.flush_describe()
-    }
-
-    /// Write a checkpoint of every input with something new, into the lineage track: room for them made by the caller.
+    /// Write a checkpoint of every input with something new, into the lineage track.
     pub(crate) fn write_checkpoints(&mut self, at_finish: bool) -> Result<(), StoreError> {
         let Some(mut lineage) = self.lineage.take() else { return Ok(()) };
         let inputs = std::mem::take(&mut self.inputs);
@@ -532,61 +469,13 @@ impl Core {
         written
     }
 
-    /// End every item tree and the summaries of every shared series in the current piece.
-    fn end_summaries(&mut self) -> Result<(), StoreError> {
-        let mut out = self.chain.out()?;
-        for (_, mut tree) in std::mem::take(&mut self.trees) {
-            tree.finish().map_err(|e| StoreError::Codec(crate::CodecError::Summary(e)))?;
-            for b in tree.take_blocks() {
-                out.defer_block(b)?;
-            }
-        }
-        for s in self.series.values_mut() {
-            s.summaries.restart(&mut out, None)?;
-        }
-        Ok(())
-    }
-
-    /// End the shared chain's current piece and start the next with the run's typed items, its summaries started
-    /// again.
-    pub(crate) fn cut(&mut self) -> Result<(), StoreError> {
-        // the piece ends with the lineage of what it holds
-        self.write_checkpoints(false)?;
-        self.end_summaries()?;
-        self.chain.cut()?;
-        self.chain.sync(&self.describe)?;
-        self.piece = Arc::new(PieceLoc { seq: self.chain.seq(), ..PieceLoc::clone(&self.piece) });
-        let mut out = self.chain.out()?;
-        for s in self.series.values_mut() {
-            s.summaries.restart(&mut out, Some(s.next))?;
-        }
-        for (track, (ticks, item)) in &self.states {
-            out.put(*track, *ticks, item)?;
-        }
-        Ok(())
-    }
-
-    /// For a run in a project: define track `def`, identity `id`, just added to the describe state, in the project
-    /// file, put the run's describe items again, and give where the track's items go as `sends` says. None for a run
-    /// in a folder or in memory.
-    pub(crate) fn add_to_project(&mut self, def: &TrackDefOwned, id: u64, sends: Sends) -> Result<Option<TrackOut>, StoreError> {
-        let Some(p) = self.project.as_mut() else { return Ok(None) };
+    /// Define track `def`, identity `id`, just added to the describe state, in the project file, put the run's
+    /// describe items again, and give where the track's items go as `sends` says.
+    pub(crate) fn add_to_project(&mut self, def: &TrackDefOwned, id: u64, sends: Sends) -> Result<TrackOut, StoreError> {
         let items = self.describe.whole_items(Scope::Events)?;
-        let out = p.add_track(def, id, sends)?;
-        p.put_items(&items)?;
-        Ok(Some(out))
-    }
-
-    /// Put `item` at `ticks` as the item in force of state events track `track` from then on. The item in force
-    /// pushed again changes nothing: the state keeps the tick it has in the files. Whether it put the item.
-    pub fn put_state(&mut self, shared: &Shared, track: u32, ticks: i64, item: &[u8]) -> Result<bool, StoreError> {
-        if self.states.get(&track).is_some_and(|(_, current)| current.as_slice() == item) {
-            return Ok(false);
-        }
-        self.before_chunk(shared, track)?;
-        self.chain.out()?.put(track, ticks, item)?;
-        self.states.insert(track, (ticks, item.to_vec()));
-        Ok(true)
+        let out = self.project.add_track(def, id, sends)?;
+        self.project.put_items(&items)?;
+        Ok(out)
     }
 }
 
@@ -608,10 +497,6 @@ fn lock_slot(slot: &Slot) -> MutexGuard<'_, Option<Parked>> {
 /// What a run's handles share, see the [module docs](self).
 pub(crate) struct Shared {
     pub id: RunId,
-    /// The run's folder; None for a run kept in memory
-    pub dir: Option<RunDir>,
-    /// Where the run's pieces go
-    pub sinks: Sinks,
     pub options: RunOptions,
     run: RunRecordOwned,
     /// A backfill run: its tracks take items in any order, their chunks may overlap
@@ -621,7 +506,7 @@ pub(crate) struct Shared {
     core: Mutex<Core>,
     /// Live log records not written yet: a leaf lock
     log: Mutex<LogWriter>,
-    /// [DescribeState::len], read by series chains of their own without the shared lock
+    /// [DescribeState::len], read by stream files without the run's lock
     pub describe_len: AtomicUsize,
     /// Where late items go, made with the first one
     backfill: Mutex<Option<Arc<Self>>>,
@@ -629,32 +514,14 @@ pub(crate) struct Shared {
     parked: Mutex<BTreeMap<u32, Slot>>,
     /// The run's writer closed it: a handle still out refuses every call
     pub closed: AtomicBool,
-    /// The run's writer lock ([writer_lock]), held until the close; None in memory
-    lock: Mutex<Option<crate::recover::WriterLock>>,
 }
 
 impl Shared {
-    /// The run in `dir` written with `core` from here on, holding its writer lock `lock`, seen by readers in this
-    /// process through `live`.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "each is a part of the writer made before it, by its two makers"
-    )]
-    pub(crate) fn new(
-        (id, dir): (RunId, Option<RunDir>),
-        sinks: Sinks,
-        options: RunOptions,
-        run: RunRecordOwned,
-        unordered: bool,
-        core: Core,
-        lock: Option<crate::recover::WriterLock>,
-        live: Arc<LiveRun>,
-    ) -> Self {
+    /// Run `id` written with `core` from here on, seen by readers in this process through `live`.
+    pub(crate) fn new(id: RunId, options: RunOptions, run: RunRecordOwned, unordered: bool, core: Core, live: Arc<LiveRun>) -> Self {
         Self {
             live,
             id,
-            dir,
-            sinks,
             options,
             run,
             unordered,
@@ -664,7 +531,6 @@ impl Shared {
             backfill: Mutex::default(),
             parked: Mutex::default(),
             closed: AtomicBool::new(false),
-            lock: Mutex::new(lock),
         }
     }
 
@@ -733,18 +599,14 @@ impl Shared {
         Ok(())
     }
 
-    /// Write a checkpoint of every input with something new, the piece cut first when due.
+    /// Write a checkpoint of every input with something new, the live log first.
     pub fn checkpoint(&self) -> Result<(), StoreError> {
         let mut core = self.core();
         if core.lineage.is_none() {
             return Ok(());
         }
-        if core.project.is_some() {
-            if let Some(log) = self.log_at() {
-                core.write_log(&log)?;
-            }
-        } else {
-            core.before_chunk(self, LINEAGE_TRACK)?;
+        if let Some(log) = self.log_at() {
+            core.write_log(&log)?;
         }
         core.write_checkpoints(false)
     }
@@ -754,6 +616,11 @@ impl Shared {
         *lock_slot(&self.slot(number)) = Some(t);
     }
 
+    /// The number of track `id` in the run; None for no such track.
+    pub(crate) fn track_number(&self, id: TrackId) -> Option<u32> {
+        self.core().ids.get(&id.0).copied()
+    }
+
     /// The backfill run, made now when there is none. A backfill run has none: its tracks take every item.
     pub fn backfill(&self) -> Result<Arc<Self>, StoreError> {
         assert!(!self.unordered, "a backfill run takes late items itself, it gets no backfill run");
@@ -761,34 +628,23 @@ impl Shared {
         if let Some(b) = slot.as_ref() {
             return Ok(Arc::clone(b));
         }
-        let project = self.core().project.as_ref().map(|p| Arc::clone(p.project()));
-        if let Some(project) = project {
-            let run = backfill_run(&self.run, self.id);
-            let note = Some(StoreNote::Backfill { of: self.id });
-            // the nonce of the run, also when reopened by a session with options of its own
-            let options = RunOptions { nonce: self.id.nonce, ..self.options.clone() };
-            let b = RunWriter::begin_project(&project, &run, options, note)?;
-            return self.take_backfill(&mut slot, b);
-        }
-        let Some(dir) = self.dir.as_ref() else {
+        let project = Arc::clone(self.core().project.project());
+        if project.is_memory() {
             return Err(StoreError::Refused(Refused::LateInMemory));
-        };
+        }
         let run = backfill_run(&self.run, self.id);
-        let root = dir.path().parent().expect("a run folder is under its root").to_path_buf();
         let note = Some(StoreNote::Backfill { of: self.id });
-        let verdicts = Arc::clone(self.live.verdicts());
         // the nonce of the run, also when reopened by a session with options of its own
         let options = RunOptions { nonce: self.id.nonce, ..self.options.clone() };
-        let b = match RunWriter::create_at(&self.sinks, &root, &run, options.clone(), note, Arc::clone(&verdicts)) {
-            // a reopened run's backfill run from before: taken again, with the clocks and maps it holds
-            Err(StoreError::Refused(Refused::Exists)) => {
-                let id = run_id(&run, self.id.nonce).expect("encoded by the create");
-                let dir = RunDir::new(&root, id);
-                RunWriter {
-                    shared: crate::recover::reopen(&self.sinks, &dir, options, verdicts)?,
-                }
+        let verdicts = Arc::clone(self.live.verdicts());
+        let b_id = run_id_of(&run, options.nonce, note.as_ref())?;
+        // a reopened run takes the backfill run it had again
+        let b = if project.run(b_id).is_some() {
+            RunWriter {
+                shared: crate::project::resume::reopen(&project, b_id, options, verdicts)?,
             }
-            made => made?,
+        } else {
+            RunWriter::begin_project(&project, &run, options, note, verdicts)?
         };
         self.take_backfill(&mut slot, b)
     }
@@ -827,9 +683,7 @@ impl Shared {
         let n = {
             let mut core = self.core();
             let n = core.describe.add_clock(clock)?;
-            if let Some(p) = core.project.as_mut() {
-                p.add_clock(&crate::describe::clock_to_tape(n, clock))?;
-            }
+            core.project.add_clock(&crate::describe::clock_to_tape(n, clock))?;
             core.clocks.push(clock.clone());
             self.describe_len.store(core.describe.len(), Ordering::Release);
             n
@@ -846,9 +700,7 @@ impl Shared {
         {
             let mut core = self.core();
             let held = core.describe.add_map(map)?;
-            if let Some(p) = core.project.as_ref() {
-                p.add_map(&held)?;
-            }
+            core.project.add_map(&held)?;
             core.maps.push(map.clone());
             self.describe_len.store(core.describe.len(), Ordering::Release);
         }
@@ -867,7 +719,7 @@ impl Shared {
     pub fn check_track(&self, def: &TrackDefOwned) -> Result<u64, StoreError> {
         let id = crate::describe::track_def_id(def).0;
         let core = self.core();
-        if core.ids.contains(&id) || [LIVE_LOG_TRACK, LINEAGE_TRACK, crate::facts::FACT_TRACK].contains(&def.number.get()) {
+        if core.ids.contains_key(&id) || [LIVE_LOG_TRACK, LINEAGE_TRACK].contains(&def.number.get()) {
             return Err(StoreError::Refused(Refused::TrackNumberTaken { number: def.number.get() }));
         }
         core.describe.check_track(def)?;
@@ -878,9 +730,8 @@ impl Shared {
     /// it is refused. Under the shared lock `core`, so the caller writes its first records in the same step.
     pub fn add_track(&self, core: &mut Core, def: &TrackDefOwned, scope: Scope, note: Option<StoreNote>) -> Result<u64, StoreError> {
         let id = crate::describe::track_def_id(def).0;
-        let reserved = [LIVE_LOG_TRACK, crate::facts::FACT_TRACK].contains(&def.number.get())
-            || (def.number.get() == LINEAGE_TRACK && !core.adding_lineage);
-        if core.ids.contains(&id) || reserved {
+        let reserved = def.number.get() == LIVE_LOG_TRACK || (def.number.get() == LINEAGE_TRACK && !core.adding_lineage);
+        if core.ids.contains_key(&id) || reserved {
             return Err(StoreError::Refused(Refused::TrackNumberTaken { number: def.number.get() }));
         }
         // values stored or for an index only both name items of the target by ordinal; a relation without values
@@ -900,7 +751,7 @@ impl Shared {
         }
         core.describe.add_track(def, scope, note)?;
         core.targets.extend(targets.into_iter().map(|t| (def.number.get(), t)));
-        core.ids.insert(id);
+        core.ids.insert(id, def.number.get());
         self.describe_len.store(core.describe.len(), Ordering::Release);
         Ok(id)
     }
@@ -910,7 +761,7 @@ impl Shared {
     pub fn hint(&self, track: TrackId, hints: TrackHints) -> Result<(), StoreError> {
         self.check_open()?;
         let mut core = self.core();
-        if core.ids.contains(&track.0) {
+        if core.ids.contains_key(&track.0) {
             return Err(StoreError::Refused(Refused::HintAfterAdd { id: track }));
         }
         core.describe.add_hints(track, hints)
@@ -952,11 +803,6 @@ impl Shared {
         })
     }
 
-    /// Whether the run has a track numbered `number`.
-    pub fn has_track(&self, number: u32) -> bool {
-        self.core().describe.has_track(number)
-    }
-
     /// Let time pass for the live log: tracks whose open chunk got old are logged, and the log is written when due.
     fn tick(&self) -> Result<(), StoreError> {
         if let Some(b) = self.backfill_now() {
@@ -986,11 +832,6 @@ impl Shared {
             }
         }
         Ok(())
-    }
-
-    /// Park recovered events track `t`: [Self::end] seals it.
-    pub(crate) fn park_events(&self, t: EventTrack) {
-        self.park(t.number, Parked::Events(Box::new(t)));
     }
 
     /// Seal everything, write the facts of `how` and close every chain with its reason. [Ending::Closed] is refused
@@ -1034,72 +875,30 @@ impl Shared {
                 Some(Parked::Dead) | None => {}
             }
         }
-        let mut core = self.core();
-        if core.project.is_some() {
-            if let Some(log) = self.log_at() {
-                core.write_log(&log)?;
+        let mut series = BTreeMap::new();
+        {
+            let core = self.core();
+            for t in own {
+                let id = TrackId(t.id);
+                if let Some(finished) = t.finish_own(&core.describe, close)? {
+                    series.insert(id, finished);
+                }
             }
-            core.write_checkpoints(true)?;
         }
-        if let Some(p) = core.project.as_ref() {
-            let facts = how.facts_of(self.id, &self.options).into_iter().map(|e| e.call).collect();
-            p.end(facts)?;
-            drop(core);
-            let tracks = self.live.tracks();
-            let late_items = tracks.iter().map(|t| (t.id, t.late_items())).filter(|(_, n)| *n > 0).collect();
-            return Ok(RunClosed {
-                id: self.id,
-                dir: None,
-                close,
-                events: Vec::new(),
-                series: BTreeMap::new(),
-                backfill,
-                late_items,
-                refused_late_items: BTreeMap::new(),
-            });
-        }
-        // the facts' definitions held before the last cut, so every chain takes them
-        core.describe.add_facts()?;
-        // the last cut, before the summaries end: what follows fits the piece
-        core.chain.close_in_place();
-        core.make_room(None)?;
-        if core.chain.close_cut_due() {
-            core.cut()?;
-        }
-        core.flush_describe()?;
+        let mut core = self.core();
         if let Some(log) = self.log_at() {
             core.write_log(&log)?;
         }
-        if core.lineage.is_some() {
-            core.make_room(Some(LINEAGE_TRACK))?;
-            core.flush_describe()?;
-            core.write_checkpoints(true)?;
-        }
-        core.end_summaries()?;
-        let facts = how.facts_of(self.id, &self.options);
-        let c = &mut *core;
-        c.chain.sync(&c.describe)?;
-        c.chain.declare()?;
-        crate::facts::write(&mut c.chain.out()?, &facts)?;
-        let mut series = BTreeMap::new();
-        for t in own {
-            let id = TrackId(t.id);
-            if let Some(finished) = t.finish_own(&core.describe, close, &facts)? {
-                series.insert(id, finished);
-            }
-        }
-        let chain = std::mem::replace(&mut core.chain, Chain::closed(Scope::Events));
-        let events = chain.close(close)?;
-        // closed: a writer may take the run again
-        drop(self.lock.held("no panic holds the writer lock's slot").take());
+        core.write_checkpoints(true)?;
+        let facts = how.facts_of(self.id, &self.options).into_iter().map(|e| e.call).collect();
+        core.project.end(facts)?;
+        drop(core);
         let tracks = self.live.tracks();
         let late_items = tracks.iter().map(|t| (t.id, t.late_items())).filter(|(_, n)| *n > 0).collect();
         let refused_late_items = tracks.iter().map(|t| (t.id, t.refused_late_items())).filter(|(_, n)| *n > 0).collect();
         Ok(RunClosed {
             id: self.id,
-            dir: self.dir.clone(),
             close,
-            events,
             series,
             backfill,
             late_items,
@@ -1108,31 +907,12 @@ impl Shared {
     }
 }
 
-/// Writes one producer run as a run folder, see the [module docs](self).
+/// Writes one producer run into a project file, see the [module docs](self).
 pub struct RunWriter {
     shared: Arc<Shared>,
 }
 
 impl RunWriter {
-    /// Start the run of `run` under `root` (which must exist): its folder, the first piece of its shared chain and
-    /// the describe set. Refused when the run's folder is there already.
-    /// Its chunks' verdicts are kept in the table of the run root `root`, which the root's stores and readers share.
-    pub fn create(root: &Path, run: &RunRecordOwned, options: RunOptions) -> Result<Self, StoreError> {
-        Self::create_at(&Sinks, root, run, options, None, VerdictTable::of_root(root))
-    }
-
-    /// [Self::create] with the store's `note` about the run in its files, its chunks' verdicts in the store's
-    /// `verdicts`.
-    pub(crate) fn create_in(
-        root: &Path,
-        run: &RunRecordOwned,
-        options: RunOptions,
-        note: Option<StoreNote>,
-        verdicts: Arc<VerdictTable>,
-    ) -> Result<Self, StoreError> {
-        Self::create_at(&Sinks, root, run, options, note, verdicts)
-    }
-
     /// The ids of the run of `run` with the store's `note` and of the backfill run it may get: what a store claims
     /// before anything of them is on disk.
     pub(crate) fn ids_of(run: &RunRecordOwned, options: &RunOptions, note: Option<&StoreNote>) -> Result<Vec<RunId>, StoreError> {
@@ -1142,69 +922,25 @@ impl RunWriter {
         Ok(vec![id, run_id(&backfill, options.nonce).expect("the record encodes, checked above")])
     }
 
-    /// Make the run of `run` under `root`, with the store's `note` about it (the run it is the backfill run of).
-    fn create_at(
-        sinks: &Sinks,
-        root: &Path,
-        run: &RunRecordOwned,
-        options: RunOptions,
-        note: Option<StoreNote>,
-        verdicts: Arc<VerdictTable>,
-    ) -> Result<Self, StoreError> {
-        check_options(&options)?;
-        let id = run_id_of(run, options.nonce, note.as_ref())?;
-        let dir = RunDir::new(root, id);
-        match std::fs::create_dir(dir.path()) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(StoreError::Refused(Refused::Exists)),
-            Err(e) => return Err(io("creating the run folder", dir.path())(e)),
-        }
-        // verdicts of a run of this id that was here before, deleted from outside the store, are not of these bytes
-        verdicts.forget(id);
-        let made = writer_lock(&dir).and_then(|lock| Self::start_in(sinks, dir.clone(), run, options, note, lock, verdicts));
-        if made.is_err() {
-            // the folder is this call's own: a later try makes it again
-            std::fs::remove_dir_all(dir.path()).ok();
-        }
-        made
-    }
-
-    /// Start the run in its folder `dir`, just made.
-    fn start_in(
-        sinks: &Sinks,
-        dir: RunDir,
-        run: &RunRecordOwned,
-        options: RunOptions,
-        note: Option<StoreNote>,
-        lock: crate::recover::WriterLock,
-        verdicts: Arc<VerdictTable>,
-    ) -> Result<Self, StoreError> {
-        let id = dir.id();
-        let bundles = options.embed_bundles.then_some(options.bundles.as_slice());
-        let unordered = matches!(note, Some(StoreNote::Backfill { .. }));
-        let mut describe = DescribeState::new(run, id, bundles, note)?;
-        if options.live_log.is_some() {
-            describe.add_live_log()?;
-        }
-        let chain = Chain::create(sinks, &dir.events(), (Scope::Events, &run.producer.id), id, EVENTS_CHAIN, &options)?;
-        let piece = Arc::new(PieceLoc {
-            run: id,
-            chain: EVENTS_CHAIN,
-            home: PieceHome::Dir(dir.events()),
-            seq: 0,
-        });
-        let core = Self::core_of(describe, chain, piece)?;
-        let live = LiveRun::new(id, verdicts);
-        let shared = Shared::new((id, Some(dir)), *sinks, options, run.clone(), unordered, core, Some(lock), live);
-        Ok(Self { shared: Shared::into_arc(shared) })
-    }
-
     /// Start the run of `run` in project `project`: its tracks owned by the run in the project file, written through
     /// the project's writing thread, its facts on its own facts track. Late items go to a backfill run in the same
     /// project, the live log and lineage to tracks of its own. A series chain of its own is refused there
     /// ([Refused::NotInProject]).
     pub fn begin_in(project: &crate::ProjectFile, run: &RunRecordOwned, options: RunOptions) -> Result<Self, StoreError> {
-        Self::begin_project(project.inner(), run, options, None)
+        // the verdicts every reader of the project file shares, the sums its chunks' first reads keep with them
+        let verdicts = project.inner().path().map_or_else(VerdictTable::new, VerdictTable::of_project);
+        Self::begin_project(project.inner(), run, options, None, verdicts)
+    }
+
+    /// [Self::begin_in] for a store: with the store's `note` about the run, its chunks' verdicts kept in `verdicts`.
+    pub(crate) fn begin_noted_in(
+        project: &crate::ProjectFile,
+        run: &RunRecordOwned,
+        options: RunOptions,
+        note: Option<StoreNote>,
+        verdicts: Arc<VerdictTable>,
+    ) -> Result<Self, StoreError> {
+        Self::begin_project(project.inner(), run, options, note, verdicts)
     }
 
     /// [Self::begin_in] with the store's `note` about the run (the run it is the backfill run of).
@@ -1213,110 +949,46 @@ impl RunWriter {
         run: &RunRecordOwned,
         options: RunOptions,
         note: Option<StoreNote>,
+        verdicts: Arc<VerdictTable>,
     ) -> Result<Self, StoreError> {
         check_options(&options)?;
+        let mut options = options;
+        if let Some(bound) = project.memory_bound() {
+            // what a live log and checkpoint index blocks recover after a crash goes with the process
+            options.own_chains_max = 0;
+            options.live_log = None;
+            options.index = IndexPolicy::NONE;
+            options.summary_block_bytes = options.summary_block_bytes.min(bound.summary_block_bytes_max());
+        }
         let id = run_id_of(run, options.nonce, note.as_ref())?;
         let unordered = matches!(note, Some(StoreNote::Backfill { .. }));
         let mut describe = DescribeState::new(run, id, options.embed_bundles.then_some(options.bundles.as_slice()), note)?;
         let log = options.live_log.is_some().then(|| describe.add_live_log()).transpose()?;
         let items = describe.whole_items(Scope::Events)?;
-        let mut p = crate::project::run::ProjectRun::begin(Arc::clone(project), id, &items)?;
+        let live = LiveRun::new(id, verdicts);
+        let mut p = crate::project::run::ProjectRun::begin(Arc::clone(project), id, (describe.bundle_defs(), &items), &live)?;
         if let Some((clock, track)) = &log {
             p.add_live_log((clock, track))?;
         }
-        let live = LiveRun::new(id, VerdictTable::new());
-        let piece = Arc::new(PieceLoc {
-            run: id,
-            chain: EVENTS_CHAIN,
-            home: PieceHome::File(project.path.clone()),
-            seq: 0,
-        });
         let core = Core {
             describe,
             clocks: Vec::new(),
             maps: Vec::new(),
-            chain: Chain::closed(Scope::Events),
-            piece,
-            trees: BTreeMap::new(),
-            series: BTreeMap::new(),
-            states: BTreeMap::new(),
-            ids: BTreeSet::new(),
+            ids: BTreeMap::new(),
             own_chains: 0,
             inputs: Vec::new(),
             lineage: None,
             adding_lineage: false,
             targets: Vec::new(),
-            project: Some(p),
+            project: p,
         };
-        let shared = Shared::new((id, None), Sinks, options, run.clone(), unordered, core, None, live);
+        let shared = Shared::new(id, options, run.clone(), unordered, core, live);
         Ok(Self { shared: Shared::into_arc(shared) })
     }
 
-    /// Start a run of `run` kept in memory, as `options` say but bounded by `bound`: no folder, no writer lock, no
-    /// verdict files. Its one chain holds every track, a series asking for a chain of its own ([SeriesChain::Own]) is
-    /// refused; its pieces are cut at [RunOptions::cut] bytes or an eighth of the bound, whichever is less, and its
-    /// oldest pieces are dropped once they hold more than the bound ([Self::memory_held]). A late item is refused
-    /// ([Refused::LateInMemory]). It keeps no live log ([RunOptions::live_log]) and places no checkpoint index blocks
-    /// ([RunOptions::index]): what they recover after a crash goes with the process, and a reader following it reads
-    /// on past each block anyway. [Self::close] ends it as for files; nothing is renamed.
-    pub fn create_in_memory(run: &RunRecordOwned, mut options: RunOptions, bound: MemoryBound) -> Result<Self, StoreError> {
-        check_options(&options)?;
-        options.own_chains_max = 0;
-        options.live_log = None;
-        options.index = IndexPolicy::NONE;
-        options.summary_block_bytes = options.summary_block_bytes.min(bound.summary_block_bytes_max());
-        let id = run_id_of(run, options.nonce, None)?;
-        let describe = DescribeState::new(run, id, options.embed_bundles.then_some(options.bundles.as_slice()), None)?;
-        let tapes = ww_tape::sink::MemPieces::new();
-        let live = LiveRun::new(id, VerdictTable::new());
-        let ring = (tapes.clone(), bound, Arc::clone(&live));
-        let chain = Chain::create_in_memory(ring, (Scope::Events, &run.producer.id), id, EVENTS_CHAIN, &options)?;
-        let piece = Arc::new(PieceLoc {
-            run: id,
-            chain: EVENTS_CHAIN,
-            home: PieceHome::Memory(MemoryHome { tapes, first_piece: live.first_piece() }),
-            seq: 0,
-        });
-        let core = Self::core_of(describe, chain, piece)?;
-        let shared = Shared::new((id, None), Sinks, options, run.clone(), false, core, None, live);
-        Ok(Self { shared: Shared::into_arc(shared) })
-    }
-
-    /// The shared lock's state of a run just started, its describe set in its first piece.
-    fn core_of(describe: DescribeState, chain: Chain, piece: Arc<PieceLoc>) -> Result<Core, StoreError> {
-        let mut core = Core {
-            describe,
-            clocks: Vec::new(),
-            maps: Vec::new(),
-            chain,
-            piece,
-            trees: BTreeMap::new(),
-            series: BTreeMap::new(),
-            states: BTreeMap::new(),
-            ids: BTreeSet::new(),
-            own_chains: 0,
-            inputs: Vec::new(),
-            lineage: None,
-            adding_lineage: false,
-            targets: Vec::new(),
-            project: None,
-        };
-        core.flush_describe()?;
-        Ok(core)
-    }
-
-    /// Drop a run just made and remove its folder: a later try makes it again.
+    /// Drop a run just made: its tracks, definitions and facts stay in the project, written as far as they got.
     pub(crate) fn discard(self) {
-        let path = self.shared.dir.as_ref().map(|d| d.path().to_path_buf());
         drop(self);
-        if let Some(path) = path {
-            std::fs::remove_dir_all(&path).ok();
-        }
-    }
-
-    /// The run's folder; None for a run kept in memory.
-    pub fn dir(&self) -> Option<&RunDir> {
-        self.shared.dir.as_ref()
     }
 
     /// The run's id.
@@ -1324,26 +996,38 @@ impl RunWriter {
         self.shared.id
     }
 
-    /// The pieces of a run kept in memory, as a reader in this process reads them ([ChainReader](crate::ChainReader)
-    /// over [MemoryChain]); None for a run in a folder.
+    /// The pieces of a memory project, as a reader in this process reads the run in them
+    /// ([ChainReader::open_as](crate::ChainReader::open_as) over [MemoryChain], owner [TrackOwner::Of] the run's);
+    /// None for a run in a file.
     pub fn memory_chain(&self) -> Option<MemoryChain> {
+        let project = Arc::clone(self.shared.core().project.project());
+        let tapes = project.ring()?.tapes.clone();
         let place = crate::sources::ChainPlace {
             run: self.id(),
             chain: EVENTS_CHAIN,
             files: self.shared.live.verdicts().id(),
         };
-        self.shared.core().chain.memory_tapes().map(|t| MemoryChain::new(t.clone(), place))
+        Some(MemoryChain::new(tapes, place))
     }
 
-    /// What a run kept in memory holds and what its bound dropped; None for a run in a folder, and once it ended.
+    /// The owner a reader reads the run by ([TrackOwner::Of] its id).
+    pub fn owner(&self) -> TrackOwner {
+        TrackOwner::Of(self.id().to_tape())
+    }
+
+    /// What the memory project the run is in holds and what its bound dropped; None for a run in a file.
     pub fn memory_held(&self) -> Option<Result<MemoryHeld, StoreError>> {
-        self.shared.core().chain.memory_held()
+        let project = Arc::clone(self.shared.core().project.project());
+        let ring = project.ring()?;
+        Some(ring.held())
     }
 
-    /// The first tick of track `id`'s chunks in the pieces a run kept in memory holds, or of any track's for None: what
-    /// its bound left of the track. None for a run in a folder, once it ended, and while no piece holds a chunk of it.
+    /// The first tick of track `id`'s chunks in the pieces a memory project holds, or of any of the run's tracks for
+    /// None: what its bound left of the track. None for a run in a file, and while no piece holds a chunk of it.
     pub fn memory_first_tick(&self, id: Option<TrackId>) -> Option<i64> {
-        self.shared.core().chain.memory_first_tick(id.map(|t| t.0))
+        let project = Arc::clone(self.shared.core().project.project());
+        let ring = project.ring()?;
+        ring.first_tick(self.id(), id.map(|t| t.0))
     }
 
     /// The run as readers in this process see it while it is written ([LiveRun::snapshot]).
@@ -1460,6 +1144,12 @@ impl RunWriter {
         self.shared.take_events(number)
     }
 
+    /// The number of track `id` in the run: the producer's, or the project file's in a reopened run; None for no
+    /// such track.
+    pub fn track_number(&self, id: TrackId) -> Option<u32> {
+        self.shared.track_number(id)
+    }
+
     /// The handle of series track `number` again, after the one before was dropped; None while one is held, or for
     /// no such track.
     pub fn series(&self, number: u32) -> Option<SeriesWriter> {
@@ -1487,51 +1177,26 @@ impl RunWriter {
         self.shared.seal_parked()
     }
 
-    /// Recover the run `id` under `root` whose writer stopped before the finish (a crash, a kill): each chain's
-    /// unfinished piece reopened, the items the live log holds past each events track's last chunk sealed into chunks,
-    /// the run closed with a [Recovered](eventfull_core::Call::Recovered) fact. `options` are the ones the run
-    /// was written with. A user's command: it appends to the run's files, see [recover](crate::recover).
-    ///
-    /// # Errors
-    ///
-    /// [RunRefused::Writing](crate::RunRefused::Writing) while a writer holds the run,
-    /// [RunRefused::WouldDrop](crate::RunRefused::WouldDrop) where recovering would drop data a reader may take, and
-    /// [Refused::Closed] for a run whose chains all ended.
-    pub fn recover(root: &Path, id: RunId, options: &RunOptions) -> Result<RunClosed, StoreError> {
-        Self::recover_with(root, id, options, crate::recover::Breaks::Refuse)
+    /// Reopen run `id` of `project` to write on after its close: a [Reopened](eventfull_core::Call::Reopened) entry,
+    /// then every track of the run parked under the number it has in the project file ([Self::track_number] finds it
+    /// by id). An events track goes on at its next ordinal. A series takes no sample until told when the next one is
+    /// ([SeriesWriter::gap], [SeriesWriter::continue_grid]). A late item goes to the backfill run the run had, taken
+    /// again. Refused while a writer writes the run ([RunRefused::Writing](crate::RunRefused::Writing)), and in a memory project.
+    pub fn reopen_in(project: &crate::ProjectFile, id: RunId, options: RunOptions) -> Result<Self, StoreError> {
+        let verdicts = project.inner().path().map_or_else(VerdictTable::new, VerdictTable::of_project);
+        Self::reopen_noted_in(project, id, options, verdicts)
     }
 
-    /// [Self::recover], with `breaks` saying what to do where a track's newest value of a relation that never
-    /// decreases is in a chunk that doesn't read ([Refused::RelationUnread] unless accepted).
-    pub fn recover_with(root: &Path, id: RunId, options: &RunOptions, breaks: crate::recover::Breaks) -> Result<RunClosed, StoreError> {
-        crate::recover::recover(&Sinks, root, id, options, breaks)
-    }
-
-    /// Reopen run `id` under `root` to write on after its close: every chain written on after its last close, each
-    /// track's handle taken again with [Self::events] and [Self::series], at its next ordinal or sample. A reopened
-    /// series is told when its next sample is before it takes samples ([SeriesWriter::continue_grid]). A run whose
-    /// writer stopped before its close is recovered first ([Self::recover]). `options` are the new session's.
-    ///
-    /// # Errors
-    ///
-    /// [RunRefused::Writing](crate::RunRefused::Writing) while a writer holds the run, in this process or another;
-    /// a recovery's refusals for a run whose writer stopped.
-    pub fn reopen(root: &Path, id: RunId, options: RunOptions) -> Result<Self, StoreError> {
-        Self::reopen_in(root, id, options, VerdictTable::of_root(root))
-    }
-
-    /// [Self::reopen], its chunks' verdicts kept in the store's `verdicts`.
-    pub(crate) fn reopen_in(root: &Path, id: RunId, options: RunOptions, verdicts: Arc<VerdictTable>) -> Result<Self, StoreError> {
+    /// [Self::reopen_in] for a store, its chunks' verdicts kept in the store's `verdicts`.
+    pub(crate) fn reopen_noted_in(
+        project: &crate::ProjectFile,
+        id: RunId,
+        options: RunOptions,
+        verdicts: Arc<VerdictTable>,
+    ) -> Result<Self, StoreError> {
         check_options(&options)?;
-        let options = RunOptions { nonce: id.nonce, ..options };
-        let dir = RunDir::new(root, id);
-        match crate::recover::reopen(&Sinks, &dir, options.clone(), Arc::clone(&verdicts)) {
-            Err(StoreError::Runs(crate::RunRefused::Unclosed { .. })) => {
-                Self::recover(root, id, &options)?;
-                crate::recover::reopen(&Sinks, &dir, options, verdicts).map(|shared| Self { shared })
-            }
-            reopened => reopened.map(|shared| Self { shared }),
-        }
+        let shared = crate::project::resume::reopen(project.inner(), id, options, verdicts)?;
+        Ok(Self { shared })
     }
 
     /// Seal everything and close every chain as `how` says. The writer refuses every call after.
@@ -1595,15 +1260,21 @@ mod tests {
         }
     }
 
-    /// A closed run of `run` holding `starts`, the backfill run of `of` when given; its id.
-    fn write(root: &Path, run: &RunRecordOwned, of: Option<RunId>, starts: &[i64]) -> RunId {
-        let mut o = RunOptions::deterministic();
-        o.embed_bundles = false;
-        let mut w =
-            RunWriter::create_at(&Sinks, root, run, o, of.map(|of| StoreNote::Backfill { of }), VerdictTable::new()).expect("create");
+    /// A run of `run` begun in `project`, the backfill run of `of` when given.
+    fn begin(project: &crate::ProjectFile, run: &RunRecordOwned, o: RunOptions, of: Option<RunId>) -> RunWriter {
+        let note = of.map(|of| StoreNote::Backfill { of });
+        let mut w = RunWriter::begin_project(project.inner(), run, o, note, VerdictTable::new()).expect("begin");
         let clock =
             Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into()).expect("a clock");
         w.add_clock(&clock).expect("clock");
+        w
+    }
+
+    /// A closed run of `run` in `project` holding `starts`; its id.
+    fn write(project: &crate::ProjectFile, run: &RunRecordOwned, starts: &[i64]) -> RunId {
+        let mut o = RunOptions::deterministic();
+        o.embed_bundles = false;
+        let mut w = begin(project, run, o, None);
         let mut h = w.add_events_track(&track()).expect("track");
         for s in starts {
             h.push(Tick(*s), Tick(*s), 0, b"x").expect("push");
@@ -1619,24 +1290,24 @@ mod tests {
     #[test]
     fn a_failed_directory_is_kept() {
         let root = tempfile::tempdir().expect("scratch");
-        let main = write(root.path(), &record(), None, &[0]);
+        let path = root.path().join("p.wwt");
+        let project = crate::ProjectFile::create(&path, crate::ProjectOptions::deterministic()).expect("project");
+        let main = write(&project, &record(), &[0]);
         let mut o = RunOptions::deterministic();
         o.chunk_items = 1;
         o.window = 0;
         let rec = backfill_run(&record(), main);
-        let mut w = RunWriter::create_at(&Sinks, root.path(), &rec, o, Some(StoreNote::Backfill { of: main }), VerdictTable::new())
-            .expect("create");
-        let clock =
-            Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into()).expect("a clock");
-        w.add_clock(&clock).expect("clock");
+        let mut w = begin(&project, &rec, o, Some(main));
         let mut h = w.add_events_track(&track()).expect("track");
         for s in [100, 0, 50, 10] {
             h.push(Tick(s), Tick(s), 0, b"x").expect("push");
         }
         drop(h);
-        let dir = w.dir().expect("a folder").clone();
+        let backfill = w.id();
         w.close(CloseAs::Closed).expect("close");
-        let r = crate::RunReader::open(&dir, crate::ReadMode::Prefix).expect("open");
+        drop(w);
+        project.close().expect("close the project");
+        let r = crate::RunReader::open(&path, backfill, crate::ReadMode::Prefix).expect("open");
         let id = crate::describe::track_def_id(&track());
         for _ in 0..2 {
             let e = r.events.event_reads(id).expect_err("chunks overlap");
@@ -1646,46 +1317,5 @@ mod tests {
         assert_eq!(r.events.items(id, None).expect("items").items.len(), 4);
         let cells = r.events.directory_kept(id).verdicts().cells_of(r.events.chunks(id).iter().map(|c| c.first_item));
         assert_eq!(cells, (0..4).collect::<Vec<u32>>(), "every chunk has its cell, in order of first item");
-    }
-
-    /// v0.10.x sent a backfill run's late items to a backfill run of its own, up to 4 deep: such runs still read, in
-    /// order, as their run's layer.
-    #[test]
-    fn nested_backfill_runs_of_v0_10_still_read() {
-        let root = tempfile::tempdir().expect("scratch");
-        let main_record = record();
-        let main = write(root.path(), &main_record, None, &[0, 100, 200]);
-        let (mut parent, mut rec) = (main, main_record);
-        let mut runs = vec![main];
-        for depth in 1..=4i64 {
-            rec = backfill_run(&rec, parent);
-            parent = write(root.path(), &rec, Some(parent), &[50 - depth, 150 - depth]);
-            runs.push(parent);
-        }
-        let store = crate::Store::open(crate::StoreRoots::one(root.path()), crate::StoreOptions::deterministic()).expect("open");
-        store.set_current(main).expect("current");
-        let t = store.timeline().expect("timeline");
-        let items = t.track(crate::describe::track_def_id(&track())).expect("track").items(None).expect("items");
-        assert_eq!(items.holes, []);
-        let got: Vec<(i64, usize)> = items
-            .items
-            .iter()
-            .map(|i| (i.start, runs.iter().position(|r| *r == i.run()).expect("one of the runs")))
-            .collect();
-        let want = [
-            (0, 0),
-            (46, 4),
-            (47, 3),
-            (48, 2),
-            (49, 1),
-            (100, 0),
-            (146, 4),
-            (147, 3),
-            (148, 2),
-            (149, 1),
-            (200, 0),
-        ];
-        assert_eq!(got, want);
-        assert!(items.items.iter().all(|i| i.layer == main), "every one in the run's layer");
     }
 }

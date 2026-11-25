@@ -34,6 +34,7 @@ use crate::read::{ChainReader, ReadMode};
 use crate::sink::RunTapes;
 use crate::sources::{OpenFiles, PieceFiles};
 use crate::sync::Guarded;
+pub use memory::{MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld};
 
 /// Path of an entry in `eventfull_core`'s bundle: the item of the project track and of every facts track.
 pub const ENTRY_PATH: &str = "Entry";
@@ -45,6 +46,8 @@ pub const FACTS_TRACK: &str = "facts";
 pub const ENTRY_CLOCK: &str = "wall";
 /// Bytes of the record block one entry goes in; an entry past it is refused.
 pub const ENTRY_BYTES_MAX: usize = 64 << 10;
+/// Tracks one put names at most: their ids take half of [ENTRY_BYTES_MAX].
+pub const PUT_TRACKS_MAX: usize = 4096;
 
 /// How a project is opened and written.
 #[derive(Debug, Clone)]
@@ -59,6 +62,8 @@ pub struct ProjectOptions {
     pub mux: MuxOptions,
     /// When the project file's current piece is cut: every run's tracks share its pieces.
     pub cut: ww_tape::CutPolicy,
+    /// What each piece's index lists, and the most state entries a piece holds before the mux cuts it.
+    pub index: ww_tape::IndexPolicy,
 }
 
 impl ProjectOptions {
@@ -70,6 +75,7 @@ impl ProjectOptions {
             deterministic: false,
             mux: MuxOptions::default(),
             cut: ChainOptions::default().cut,
+            index: ww_tape::IndexPolicy::default(),
         }
     }
 
@@ -107,9 +113,17 @@ pub struct ProjectFile {
     inner: Arc<ProjectInner>,
 }
 
+/// Where a project's pieces are kept.
+pub(crate) enum Home {
+    /// Its file, every piece in it.
+    File(PathBuf),
+    /// Memory tapes, a piece each, bounded.
+    Memory { bound: MemoryBound, ring: Mutex<memory::Ring> },
+}
+
 /// What a project file's runs share with it: its writing thread, its entries and its model.
 pub(crate) struct ProjectInner {
-    pub(crate) path: PathBuf,
+    pub(crate) home: Home,
     id: ProjectId,
     options: ProjectOptions,
     open: OpenId,
@@ -117,6 +131,8 @@ pub(crate) struct ProjectInner {
     records: RecordsHandle<RunTapes>,
     tracks: EntryTracks,
     written: Mutex<Written>,
+    /// Entries applied since the open, read without the model's lock
+    version: std::sync::atomic::AtomicU64,
 }
 
 impl ProjectFile {
@@ -127,14 +143,30 @@ impl ProjectFile {
     }
 
     /// Open the project at `path` to write: its entries read into its model, its last piece resumed after its last
-    /// whole block. Refused while another writer holds the file.
+    /// whole block. A run whose writer stopped without closing it is recovered then: the items its live log holds
+    /// sealed, its [Recovered](eventfull_core::Call::Recovered) and [Closed](eventfull_core::Call::Closed) entries
+    /// written. Refused while another writer holds the file.
     pub fn open(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
-        Ok(Self { inner: Arc::new(ProjectInner::open(path, options)?) })
+        let inner = Arc::new(ProjectInner::open(path, options)?);
+        for run in inner.unclosed() {
+            resume::recover(&inner, run)?;
+        }
+        Ok(Self { inner })
     }
 
-    /// The project's file.
-    pub fn path(&self) -> &Path {
-        &self.inner.path
+    /// Create a project kept in memory, bounded by `bound`: no file, no lock, no stream files. Its pieces are cut at
+    /// [ProjectOptions::cut] bytes or [MemoryBound]'s piece size, whichever is less, and its oldest pieces dropped once
+    /// they hold more than the bound ([RunWriter::memory_held](crate::RunWriter::memory_held)). A run in it keeps no
+    /// live log and places no checkpoint index blocks: what they recover after a crash goes with the process. A late
+    /// item is refused ([Refused::LateInMemory]), and a series goes to the project's pieces whatever its rate. A reader
+    /// in the process reads a run through [RunWriter::memory_chain](crate::RunWriter::memory_chain).
+    pub fn memory(options: ProjectOptions, bound: MemoryBound) -> Result<Self, StoreError> {
+        Ok(Self { inner: Arc::new(ProjectInner::memory(options, bound)?) })
+    }
+
+    /// The project's file; None for a memory project.
+    pub fn path(&self) -> Option<&Path> {
+        self.inner.path()
     }
 
     /// The project's id.
@@ -147,11 +179,29 @@ impl ProjectFile {
         self.inner.state()
     }
 
+    /// The state of the project file at `path` as its entries say, read without opening it to write: no lock taken,
+    /// nothing recovered. A file being written reads as far as its whole blocks go.
+    pub fn read_state(path: &Path) -> Result<ProjectState, StoreError> {
+        read_model(path).map(|(_, model)| model.state)
+    }
+
     /// Make `call`: applied to the project's state, then written as the next entry of its track. A refused call
     /// changes and writes nothing. The first call of an open writes the open's
     /// [Opened](eventfull_core::Call::Opened) entry before it.
     pub fn call(&self, call: CallOwned) -> Result<EntryRef, StoreError> {
         self.inner.call(call)
+    }
+
+    /// End the piece being written now: every unit sent before is placed, and the piece gets its index and summary
+    /// trees. The runs written go on in the next piece. A reader of the file then reads what was written as it
+    /// reads a closed file; before, the piece being written reads by its blocks alone.
+    pub fn cut(&self) -> Result<(), StoreError> {
+        self.inner.mux.cut().map_err(StoreError::Mux)
+    }
+
+    /// Another handle of this open project, for its closer: the project closes once no other handle holds it.
+    pub(crate) fn clone_handle(&self) -> Self {
+        Self { inner: Arc::clone(&self.inner) }
     }
 
     /// What the project's runs share with it.
@@ -177,8 +227,32 @@ impl ProjectInner {
     fn create(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
         let id = ProjectId(if options.deterministic { [0; 16] } else { random_id() });
         let tapes = RunTapes::Files(FilePieces::file(path));
-        let mux = TapeMux::create(tapes, id.to_tape(), 0, &[], chain_options(options.cut), options.mux).map_err(StoreError::Mux)?;
-        let project = Self::start(path, id, options, mux, ProjectModel::new(id))?;
+        let mux = TapeMux::create(tapes, id.to_tape(), 0, &[], chain_options(PieceTapes::One, options.cut, options.index), options.mux)
+            .map_err(StoreError::Mux)?;
+        let project = Self::start(Home::File(path.to_path_buf()), id, options, mux, ProjectModel::new(id))?;
+        let create = CreateOwned {
+            project: id,
+            version: eventfull_core::crate_version().make_owned(),
+        };
+        project.call(CallOwned::Create(create))?;
+        Ok(project)
+    }
+
+    /// See [ProjectFile::memory].
+    fn memory(options: ProjectOptions, bound: MemoryBound) -> Result<Self, StoreError> {
+        if bound.bytes_max < MEMORY_BYTES_MIN {
+            return Err(StoreError::Refused(Refused::MemoryBoundTooSmall { bytes_max: bound.bytes_max }));
+        }
+        let id = ProjectId(if options.deterministic { [0; 16] } else { random_id() });
+        let tapes = ww_tape::sink::MemPieces::new();
+        let most = bound.piece_bytes_max();
+        let mut cut = options.cut;
+        // 0 asks for no cut by size; a memory project still cuts where its bound's piece ends
+        cut.bytes = exact_units::Bytes::new(if cut.bytes.get() == 0 { most } else { cut.bytes.get().min(most) });
+        let chain = chain_options(PieceTapes::Each, cut, options.index);
+        let mux = TapeMux::create(RunTapes::Memory(tapes.clone()), id.to_tape(), 0, &[], chain, options.mux).map_err(StoreError::Mux)?;
+        let home = Home::Memory { bound, ring: Mutex::new(memory::Ring::new(tapes, bound)) };
+        let project = Self::start(home, id, options, mux, ProjectModel::new(id))?;
         let create = CreateOwned {
             project: id,
             version: eventfull_core::crate_version().make_owned(),
@@ -191,17 +265,18 @@ impl ProjectInner {
     fn open(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
         let (id, model) = read_model(path)?;
         let tapes = RunTapes::Files(FilePieces::file(path));
-        let (mux, _) = TapeMux::resume(tapes, id.to_tape(), 0, chain_options(options.cut), options.mux).map_err(StoreError::Mux)?;
-        Self::start(path, id, options, mux, model)
+        let (mux, _) = TapeMux::resume(tapes, id.to_tape(), 0, chain_options(PieceTapes::One, options.cut, options.index), options.mux)
+            .map_err(StoreError::Mux)?;
+        Self::start(Home::File(path.to_path_buf()), id, options, mux, model)
     }
 
     /// The project written by `mux`, with its entry tracks defined (again, after a resume: same numbers).
-    fn start(path: &Path, id: ProjectId, options: ProjectOptions, mux: TapeMux<RunTapes>, model: ProjectModel) -> Result<Self, StoreError> {
+    fn start(home: Home, id: ProjectId, options: ProjectOptions, mux: TapeMux<RunTapes>, model: ProjectModel) -> Result<Self, StoreError> {
         let clock = mux.define_clock(entry_clock()).map_err(StoreError::Mux)?;
         let project = mux.define_track(entry_track(clock, PROJECT_TRACK, [0; 32])).map_err(StoreError::Mux)?;
         let open = OpenId(if options.deterministic { 0 } else { crate::write::unique_nonce() });
         Ok(Self {
-            path: path.to_path_buf(),
+            home,
             id,
             open,
             records: mux.records(),
@@ -209,12 +284,90 @@ impl ProjectInner {
             tracks: EntryTracks { clock, project },
             options,
             written: Mutex::new(Written { model, opened: false, wrote: false, facts: BTreeMap::new() }),
+            version: std::sync::atomic::AtomicU64::new(0),
         })
+    }
+
+    /// The runs whose last session (began or reopened) was not closed: their writer stopped, or writes them still.
+    fn unclosed(&self) -> Vec<RunId> {
+        let state = self.state();
+        state.runs.iter().filter(|(_, r)| !r.is_closed()).map(|(id, _)| *id).collect()
     }
 
     /// The project's state as of every call made so far.
     pub(crate) fn state(&self) -> ProjectState {
         self.lock().model.state.clone()
+    }
+
+    /// Run `run` as the project's entries say, None for a run the project doesn't hold.
+    pub(crate) fn run(&self, run: RunId) -> Option<eventfull_core::RunState> {
+        self.lock().model.state.runs.get(&run).cloned()
+    }
+
+    /// The project's file; None in memory.
+    pub(crate) fn path(&self) -> Option<&Path> {
+        match &self.home {
+            Home::File(path) => Some(path),
+            Home::Memory { .. } => None,
+        }
+    }
+
+    /// The folder beside the project file for files of its own: `<name>.files`, made when first needed. None in
+    /// memory.
+    pub(crate) fn files_dir(&self) -> Option<PathBuf> {
+        self.path().map(crate::layout::files_dir)
+    }
+
+    /// The bound of a memory project; None for a file.
+    pub(crate) fn memory_bound(&self) -> Option<MemoryBound> {
+        match &self.home {
+            Home::File(_) => None,
+            Home::Memory { bound, .. } => Some(*bound),
+        }
+    }
+
+    /// Whether the project is kept in memory.
+    pub(crate) fn is_memory(&self) -> bool {
+        matches!(self.home, Home::Memory { .. })
+    }
+
+    /// The pieces of a memory project and what its bound dropped; None for a file.
+    pub(crate) fn ring(&self) -> Option<std::sync::MutexGuard<'_, memory::Ring>> {
+        match &self.home {
+            Home::File(_) => None,
+            Home::Memory { ring, .. } => Some(ring.held("no panic holds the memory project's pieces")),
+        }
+    }
+
+    /// How many entries this open applied: changes with every call.
+    /// Whether this open wrote anything into the project file: the file grows while it is open.
+    pub(crate) fn wrote(&self) -> bool {
+        self.lock().wrote
+    }
+
+    pub(crate) fn version(&self) -> u64 {
+        self.version.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// The layers of every track some put shows, oldest first.
+    pub(crate) fn layers(&self) -> BTreeMap<eventfull_core::TrackId, Vec<eventfull_core::Layer>> {
+        let w = self.lock();
+        let tracks: std::collections::BTreeSet<eventfull_core::TrackId> =
+            w.model.state.puts.values().flat_map(|p| p.tracks.iter().copied()).collect();
+        tracks.into_iter().map(|t| (t, w.model.layers(t))).filter(|(_, l)| !l.is_empty()).collect()
+    }
+
+    /// The puts on top of `tracks` now: the newest layer of each and those concurrent with it, each once. A put over
+    /// them is the newest of each track.
+    pub(crate) fn tops(&self, tracks: &[eventfull_core::TrackId]) -> Vec<eventfull_core::FactRef> {
+        let w = self.lock();
+        let mut tops = std::collections::BTreeSet::new();
+        for t in tracks {
+            let layers = w.model.layers(*t);
+            let last = layers.last().map(|l| l.put);
+            tops.extend(layers.iter().filter(|l| l.concurrent || Some(l.put) == last).map(|l| l.put));
+        }
+        tops.into_iter().collect()
     }
 
     /// Make `call`: applied to the project's state, then written as the next entry of its track. A refused call
@@ -256,6 +409,7 @@ impl ProjectInner {
         self.mux.flush().map_err(StoreError::Mux)?;
         w.model = after;
         w.wrote = true;
+        self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
         Ok(at)
     }
 
@@ -278,13 +432,15 @@ impl ProjectInner {
     }
 }
 
-/// The chain options of a project file: every piece in the one file.
-fn chain_options(cut: ww_tape::CutPolicy) -> ChainOptions {
-    ChainOptions {
-        tapes: PieceTapes::One,
-        cut,
-        ..ChainOptions::default()
-    }
+/// The chain options of a project's pieces on `tapes` (one file, or a tape each in memory), cut as `cut` says.
+fn chain_options(tapes: PieceTapes, cut: ww_tape::CutPolicy, index: ww_tape::IndexPolicy) -> ChainOptions {
+    let writer = ww_tape::WriterOptions {
+        index,
+        // every CRC and hash at once: range hashes, checkpoints and chunk verdicts read them from the index
+        integrity: ww_tape::Integrity::Full,
+        ..ww_tape::WriterOptions::default()
+    };
+    ChainOptions { writer, tapes, cut }
 }
 
 /// The clock of the entry tracks: wall nanoseconds since the Unix epoch.
@@ -364,7 +520,13 @@ fn random_id() -> [u8; 16] {
     b
 }
 
+pub(crate) mod memory;
+pub(crate) mod resume;
 pub(crate) mod run;
+mod run_file;
+pub use run_file::RunFile;
+#[cfg(test)]
+pub(crate) mod unit_projects;
 
 #[cfg(test)]
 mod tests;

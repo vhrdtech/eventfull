@@ -10,7 +10,7 @@ use std::num::NonZeroUsize;
 use std::time::Instant;
 
 use eventfull_core::{EventsDef, ProducerOwned, RunRecordOwned};
-use eventfull_store::{CloseAs, Cursor, ReadStats, RunOptions, Store, StoreOptions, StoreRoots};
+use eventfull_store::{CloseAs, Cursor, ReadStats, RunOptions, Store, StoreOptions};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::UNib32;
@@ -60,20 +60,16 @@ fn track() -> TrackDefOwned {
     }
 }
 
-fn open(root: &std::path::Path, session: u64, read_alloc_bytes_max: usize) -> Result<Store, Box<dyn std::error::Error>> {
+fn open(root: &std::path::Path, read_alloc_bytes_max: usize) -> Result<Store, Box<dyn std::error::Error>> {
     Ok(Store::open(
-        StoreRoots::one(root),
-        StoreOptions {
-            session: Some(session),
-            read_alloc_bytes_max,
-            ..StoreOptions::deterministic()
-        },
+        &crate::run_file::project_path(root),
+        StoreOptions { read_alloc_bytes_max, ..StoreOptions::deterministic() },
     )?)
 }
 
 /// Write the run with `late` late items into `root`, finished and current; returns its id.
 fn write(root: &std::path::Path, late: usize) -> Result<eventfull_core::RunId, Box<dyn std::error::Error>> {
-    let store = open(root, 1, eventfull_store::READ_ALLOC_BYTES_MAX_DEFAULT)?;
+    let store = open(root, eventfull_store::READ_ALLOC_BYTES_MAX_DEFAULT)?;
     let mut o = RunOptions::deterministic();
     o.chunk_items = 4096;
     let mut w = store.begin_run(&record(), o)?;
@@ -114,7 +110,7 @@ fn drain(mut cursor: Cursor) -> Result<(u64, f64, ReadStats), Box<dyn std::error
 }
 
 fn row(name: &str, budget: usize, root: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
-    let store = open(root, 2, budget)?;
+    let store = open(root, budget)?;
     let timeline = store.timeline()?;
     let track = timeline.track(eventfull_store::describe::track_def_id(&track()))?;
     let depth = track.overlap_depth();
@@ -145,7 +141,7 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
             row(&format!("late {late}"), budget, dir.path())?;
         }
         if late > 0 {
-            let store = open(dir.path(), 3, eventfull_store::READ_ALLOC_BYTES_MAX_DEFAULT)?;
+            let store = open(dir.path(), eventfull_store::READ_ALLOC_BYTES_MAX_DEFAULT)?;
             let s = store.straighten(main)?.ok_or("a backfill run")?;
             store.set_current(s.run)?;
             store.close()?;

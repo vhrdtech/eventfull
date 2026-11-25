@@ -8,7 +8,7 @@ use egui::{Align2, Rect, RichText, Sense, Ui, UiBuilder, vec2};
 use eventfull_core::TrackId;
 use eventfull_samples::{Item, LiveEvents};
 use eventfull_selfperf::{HITCH_CPU, HITCH_LATE, Tracks, host, tracks};
-use eventfull_store::{ChainReader, MemoryChain, ReadMode};
+use eventfull_store::{ChainReader, MemoryChain};
 use eventfull_time::Clock;
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::Theme;
@@ -78,7 +78,7 @@ struct PerfLanes {
 impl PerfLanes {
     /// The chain of `run`, a lane for each of the recorder's tracks.
     fn open(run: &PerfRun) -> Result<Self, String> {
-        let chain = ChainReader::open(run.chain.clone(), ReadMode::Prefix).map_err(|e| e.to_string())?;
+        let chain = run.reader().map_err(|e| e.to_string())?;
         let lanes = Self::lanes(&chain, &run.tracks)?;
         Ok(Self { chain, lanes })
     }

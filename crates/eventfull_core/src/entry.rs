@@ -137,6 +137,8 @@ pub enum Call<'i> {
     Closed(RunOnly),
     /// A recovery ended a run whose writer stopped without closing it.
     Recovered(RunOnly),
+    /// A writer takes a closed run again to write on: its session ends at the next close.
+    Reopened(RunOnly),
     /// The run is hidden from every read; its bytes stay until a compact or a prune.
     DeleteRun(RunOnly),
     /// A hidden run is shown again; refused once its bytes are gone.
@@ -466,7 +468,7 @@ macro_rules! call_targets {
                     Self::Cut(c) => Some(c.run),
                     Self::Keep(k) => Some(k.of.run),
                     Self::Abort(a) => Some(a.run),
-                    Self::Closed(r) | Self::Recovered(r) | Self::DeleteRun(r) | Self::RestoreRun(r) => Some(r.run),
+                    Self::Closed(r) | Self::Recovered(r) | Self::Reopened(r) | Self::DeleteRun(r) | Self::RestoreRun(r) => Some(r.run),
                     _ => None,
                 }
             }

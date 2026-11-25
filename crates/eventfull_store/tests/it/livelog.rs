@@ -1,10 +1,11 @@
-//! The live log: slow tracks' open items reach a reader in another process, and outlive a writer that stops.
+//! The live log: slow tracks' open items reach a reader of the project file, and outlive a writer that stops.
 
+use crate::common;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use eventfull_store::{CloseAs, EventItem, LiveClock, LiveLog, OpenFiles, ReadMode, RunFollower, RunOptions, RunReader};
+use eventfull_store::{CloseAs, EventItem, LiveClock, LiveLog, ReadMode, RunOptions, RunReader};
 use eventfull_time::Tick;
 use proptest::prelude::*;
 
@@ -24,16 +25,36 @@ fn advance(clock: &AtomicU64, by: Duration) {
     clock.fetch_add(u64::try_from(by.as_nanos()).expect("short"), Ordering::Release);
 }
 
-fn files() -> Arc<OpenFiles> {
-    OpenFiles::new(std::num::NonZeroUsize::new(4).expect("4"))
+/// A reader of the project file a run is written into, opened afresh at each look: what another process reads.
+struct Follow {
+    root: std::path::PathBuf,
+    run: eventfull_core::RunId,
 }
 
-fn followed(f: &RunFollower) -> Vec<EventItem> {
-    let snap = f.snapshot();
-    let Some(t) = snap.tracks.get(&track_id()) else { return Vec::new() };
-    let read = t.items(None, &cache()).expect("items");
-    assert_eq!(read.stopped, None);
-    read.items
+impl Follow {
+    fn new(root: &std::path::Path, w: &crate::common::W) -> Self {
+        Self { root: root.to_path_buf(), run: w.id() }
+    }
+
+    /// Items of track `track`: those in chunks, then those the live log holds past them.
+    fn items_of(&self, track: eventfull_core::TrackId) -> Vec<EventItem> {
+        let r = common::read_run(&self.root, self.run);
+        let mut items = match r.items(track, None) {
+            Ok(read) => {
+                assert_eq!(read.stopped, None);
+                read.items
+            }
+            Err(_) => Vec::new(),
+        };
+        if let Some((first, open)) = r.unsealed(track) {
+            open.items(first, None, &mut items);
+        }
+        items
+    }
+}
+
+fn followed(f: &Follow) -> Vec<EventItem> {
+    f.items_of(track_id())
 }
 
 fn written(w: &crate::common::W) -> Vec<EventItem> {
@@ -44,15 +65,13 @@ fn written(w: &crate::common::W) -> Vec<EventItem> {
 fn a_slow_tracks_items_reach_a_follower_before_their_chunk() {
     let root = tempfile::tempdir().expect("scratch");
     let (mut w, clock) = logged(root.path(), 21, 16, 4);
-    let mut f = RunFollower::new(w.dir().expect("a folder"), files());
+    let f = Follow::new(root.path(), &w);
     for i in 0..3i64 {
         w.push(1, Tick(i * 10), Tick(i * 10), 1, &[i as u8]).expect("push");
     }
-    f.refresh().expect("refresh");
     assert_eq!(followed(&f), [], "the log waits for half the latency");
     advance(&clock, LATENCY / 2);
     w.tick().expect("tick");
-    assert!(f.refresh().expect("refresh"));
     assert_eq!(followed(&f), written(&w));
     assert_eq!(followed(&f).len(), 3);
     // slow on: every push, seal and tick keeps the follower level with the writer once the log is written
@@ -60,7 +79,6 @@ fn a_slow_tracks_items_reach_a_follower_before_their_chunk() {
         w.push(1, Tick(i * 10 - (i % 3)), Tick(i * 10 - (i % 3)), 0, &[i as u8]).expect("push");
         advance(&clock, LATENCY);
         w.tick().expect("tick");
-        f.refresh().expect("refresh");
         assert_eq!(followed(&f), written(&w), "after item {i}");
     }
 }
@@ -69,19 +87,17 @@ fn a_slow_tracks_items_reach_a_follower_before_their_chunk() {
 fn a_fast_track_stops_logging_and_starts_again_when_it_slows() {
     let root = tempfile::tempdir().expect("scratch");
     let (mut w, clock) = logged(root.path(), 22, 8, 2);
-    let mut f = RunFollower::new(w.dir().expect("a folder"), files());
+    let f = Follow::new(root.path(), &w);
     // ten items at once: the first chunk fills within the latency, the log switches off
     for i in 0..10i64 {
         w.push(1, Tick(i), Tick(i), 0, b"fast").expect("push");
     }
     advance(&clock, LATENCY / 2);
     w.tick().expect("tick");
-    f.refresh().expect("refresh");
     assert_eq!(followed(&f), written(&w)[..8], "the open items are not logged any more");
     // then nothing for a while: the open chunk is old, the log switches on with every open item
     advance(&clock, LATENCY);
     w.tick().expect("tick");
-    f.refresh().expect("refresh");
     assert_eq!(followed(&f), written(&w));
     assert_eq!(followed(&f).len(), 10);
 }
@@ -96,10 +112,10 @@ fn a_writer_that_stops_leaves_its_logged_items_to_read() {
         w.tick().expect("tick");
     }
     let want = written(&w);
-    let dir = w.dir().expect("a folder").clone();
-    // no finish: the pieces stay partial, as after a kill
+    let run = w.id();
+    // no finish: the project's piece stays unclosed, as after a kill
     drop(w);
-    let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(&common::project_path(root.path()), run, ReadMode::Prefix).expect("open");
     let sealed = r.events.items(track_id(), None).expect("items").items;
     assert_eq!(sealed.len(), 32, "two chunks sealed");
     let (first, open) = r.events.unsealed(track_id()).expect("logged items");
@@ -123,11 +139,11 @@ fn a_finished_run_reads_the_same_with_or_without_the_log() {
         w.tick().expect("tick");
     }
     let (a, b) = (w.close(CloseAs::Closed).expect("close"), plain.close(CloseAs::Closed).expect("close"));
-    let ra = RunReader::open(a.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
-    let rb = RunReader::open(b.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
+    let ra = RunReader::open(&common::project_path(root.path()), a.id, ReadMode::Prefix).expect("open");
+    let rb = RunReader::open(&common::project_path(root.path()), b.id, ReadMode::Prefix).expect("open");
     assert_eq!(ra.events.items(track_id(), None).expect("items"), rb.events.items(track_id(), None).expect("items"));
     assert_eq!(ra.events.unsealed(track_id()), None, "everything is sealed at the finish");
-    let rs = RunReader::open(a.dir.as_ref().expect("a folder"), ReadMode::Salvage).expect("salvage");
+    let rs = RunReader::open(&common::project_path(root.path()), a.id, ReadMode::Salvage).expect("salvage");
     assert_eq!(rs.events.items(track_id(), None).expect("items").items.len(), 50);
     assert_eq!(rs.events.unsealed(track_id()), None);
 }
@@ -140,7 +156,7 @@ fn tracks_on_several_clocks_are_logged_in_one_block() {
     let def = crate::common::track(2, dev, "tx", "b", eventfull_core::EventsDef::INSTANTS);
     let id = eventfull_store::describe::track_def_id(&def);
     w.add_events_track(&def).expect("track");
-    let mut f = RunFollower::new(w.dir().expect("a folder"), files());
+    let f = Follow::new(root.path(), &w);
     // the tracks' marks go first, then a block whose first record is on the later clock
     advance(&clock, LATENCY / 2);
     w.tick().expect("tick");
@@ -148,10 +164,8 @@ fn tracks_on_several_clocks_are_logged_in_one_block() {
     w.push(1, Tick(3), Tick(3), 1, b"host").expect("push");
     advance(&clock, LATENCY / 2);
     w.tick().expect("tick");
-    f.refresh().expect("refresh");
     assert_eq!(followed(&f), written(&w));
-    let snap = f.snapshot();
-    assert_eq!(snap.tracks[&id].items(None, &cache()).expect("items").items.len(), 1);
+    assert_eq!(f.items_of(id).len(), 1);
 }
 
 proptest! {
@@ -167,7 +181,7 @@ proptest! {
     ) {
         let root = tempfile::tempdir().expect("scratch");
         let (mut w, clock) = logged(root.path(), 25, chunk, window);
-        let mut f = RunFollower::new(w.dir().expect("a folder"), files());
+        let f = Follow::new(root.path(), &w);
         let mut at = 0i64;
         for (jitter, wait_ms, burst) in steps {
             for _ in 0..burst {
@@ -180,7 +194,6 @@ proptest! {
             w.tick().expect("tick");
             advance(&clock, LATENCY);
             w.tick().expect("tick");
-            f.refresh().expect("refresh");
             prop_assert_eq!(followed(&f), written(&w));
         }
     }

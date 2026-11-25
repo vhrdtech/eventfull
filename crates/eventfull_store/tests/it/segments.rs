@@ -247,7 +247,7 @@ fn segments_of(
         })
         .collect();
     let done = w.close(CloseAs::Closed).expect("close");
-    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
+    let r = common::read_run(root.path(), done.id);
     let mut parses = Vec::new();
     let finished: Vec<Vec<Segment>> = queries
         .iter()
@@ -668,7 +668,7 @@ fn bursts(n: i64, chunk: u32) -> (tempfile::TempDir, eventfull_store::ChainReade
         w.push(1, Tick(t), Tick(t + 2), u32::from(i % 1000 == 0), b"").expect("push");
     }
     let done = w.close(CloseAs::Closed).expect("close");
-    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
+    let r = common::read_run(root.path(), done.id);
     (root, r)
 }
 
@@ -715,7 +715,7 @@ fn below_a_leaf_block_the_cut_decodes_no_item_down_to_16() {
         w.push(1, Tick(i * 10), Tick(i * 10 + 1), u32::from(i % 97 == 0), b"").expect("push");
     }
     let done = w.close(CloseAs::Closed).expect("close");
-    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
+    let r = common::read_run(root.path(), done.id);
     let id = track_def_id(&def());
     // items 30 000 to 33 999
     let range = span(300_000, 340_000);
@@ -768,12 +768,13 @@ fn a_block_over_lost_ordinals_counts_the_items_held() {
     for i in 0..4000i64 {
         w.push(1, Tick(i * 10), Tick(i * 10 + 1), 0, b"").expect("push");
     }
-    let events = w.close(CloseAs::Closed).expect("close").dir.as_ref().expect("a folder").events();
-    let mut pieces: Vec<std::path::PathBuf> = std::fs::read_dir(&events).expect("list").map(|e| e.expect("entry").path()).collect();
-    pieces.sort();
-    let middle = pieces.get(pieces.len() / 2).expect("pieces");
-    std::fs::write(middle, vec![0u8; std::fs::metadata(middle).expect("piece").len() as usize]).expect("trashed");
-    let r = eventfull_store::ChainReader::open_dir(&events, eventfull_store::ReadMode::Salvage).expect("open");
+    let at = common::RunAt::new(root.path(), w.close(CloseAs::Closed).expect("close").id);
+    let spans = common::piece_spans(&at.project());
+    let middle = spans.get(spans.len() / 2).expect("pieces").clone();
+    let mut bytes = std::fs::read(at.project()).expect("the project file");
+    bytes[middle].fill(0);
+    std::fs::write(at.project(), bytes).expect("trashed");
+    let r = at.open(eventfull_store::ReadMode::Salvage).expect("open").events;
     for checks in [ChunkChecks::Overview, ChunkChecks::Strict] {
         let reads = r.event_reads(track_def_id(&def())).expect("reads").with_checks(checks);
         let range = span(0, 40_000);
@@ -908,7 +909,7 @@ fn items_reaching_in_are_found_lazily() {
         w.push(1, Tick(i * 10), Tick(i * 10 + 1_000_000_000), 0, b"").expect("push");
     }
     let done = w.close(CloseAs::Closed).expect("close");
-    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
+    let r = common::read_run(root.path(), done.id);
     let id = track_def_id(&def());
     let range = span(55_000 * 10 + 5, 55_010 * 10);
     let levels = top(n as u64) as usize + 1;
@@ -941,7 +942,7 @@ fn exact_ordinals(items: &Items, range: TickSpan) -> core::ops::Range<u64> {
 fn entries_of_a_track_without_flags_have_them_known() {
     let recording = example_drive::Drive::scaled(10).expect("a scaled drive").record().expect("recorded");
     let recording_can0 = recording.numbers.can0;
-    let r = eventfull_store::ChainReader::from_bytes(recording.pieces, eventfull_store::ReadMode::Prefix).expect("open");
+    let r = common::from_bytes(recording.pieces, eventfull_store::ReadMode::Prefix).expect("open");
     let def = r.described().tracks.get(&recording_can0.get()).expect("can0");
     assert!(
         matches!(&def.kind, ww_tape::TrackKindOwned::Events(e) if !e.flags),

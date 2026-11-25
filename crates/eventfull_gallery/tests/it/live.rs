@@ -8,7 +8,6 @@ use egui_kittest::kittest::Queryable;
 use eventfull_gallery::{Gallery, Orientation, Settings};
 use eventfull_selfperf::HITCH_LATE;
 use eventfull_selfperf::host::ManualHost;
-use eventfull_store::{ChainReader, ReadMode};
 use eventfull_time::Tick;
 
 use crate::WINDOW;
@@ -89,7 +88,7 @@ fn self_perf_lanes_show_under_the_stream() {
         assert!(s.contains("self-performance 5 tracks"), "{o:?}: {s}");
         assert!(s.contains("0 points cut, 0 frames out of order"), "{o:?}: {s}");
         let run = h.state().self_perf_run().expect("a run while on");
-        let r = ChainReader::open(run.chain, ReadMode::Prefix).expect("the run reads");
+        let r = run.reader().expect("the run reads");
         let t = run.tracks;
         let ids: Vec<_> = r.tracks().map(|(id, _)| id).collect();
         for id in t.series() {
@@ -111,7 +110,7 @@ fn a_late_frame_is_a_hitch() {
     host.advance(100 * MS);
     h.run_steps(1);
     h.state_mut().flush_self_perf();
-    let r = ChainReader::open(run.chain, ReadMode::Prefix).expect("the run reads");
+    let r = run.reader().expect("the run reads");
     let hitches = r.items(run.tracks.hitch, None).expect("hitches").items;
     let late: Vec<_> = hitches.iter().filter(|h| h.flags & HITCH_LATE != 0).collect();
     assert_eq!(late.len(), 1, "one late frame: {hitches:?}");

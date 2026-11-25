@@ -4,7 +4,8 @@
 //! walks it on from there block by block, as a [RunFollower](crate::RunFollower) walks its piece, and takes what it
 //! finds as an open would: chunk and summary blocks, definitions, records, live log items. A block cut by the end of
 //! the file waits for the next refresh. Its [sources](PieceSources::rescan) are looked at again first: a piece
-//! renamed once finished keeps its source, a new piece is read by its own index, as an open reads it. The kept
+//! renamed once finished keeps its source, a new piece is read by its own index, as an open reads it; so is a piece
+//! after the tail of the last one in the same file, as a project file's chain cuts its pieces. The kept
 //! per-track caches (chunk directories with their leaf nodes, series timelines) are extended with the new chunks,
 //! never built again from the whole run, so a refresh costs what was added, not what the run holds.
 //!
@@ -65,14 +66,34 @@ pub(super) struct Added {
     pub summaries: BTreeMap<(u64, u8), Vec<ChunkRef>>,
 }
 
+/// Pieces found after the last one of a source read before: a chain whose pieces follow each other in one file.
+pub(super) struct Grown {
+    source: usize,
+    /// The number in its source of the first new piece
+    from: usize,
+    /// What pass one found of each new piece
+    found: Vec<Option<super::PieceFound>>,
+}
+
+/// What looking at a source's pieces again found.
+enum Again {
+    /// The pieces read before, and no more
+    Same,
+    /// The pieces read before, then more
+    Grown(Grown),
+    /// Other pieces: the chain is read again whole
+    Other,
+}
+
 /// What a refresh changes before it takes what it found, kept to put back when it fails.
 pub(super) struct Saved {
     walk: Option<Walk>,
     /// What a walk changes of the walked piece, and its source's length: a few fields, never the piece's entries,
     /// whose copy would cost the piece's size
     walked: Option<WalkedPiece>,
-    /// The pieces of the walked source as they were, when the refresh found them again ([ChainReader::find_again])
-    found_again: Option<(usize, Vec<ww_tape::PieceInfo>)>,
+    /// The pieces of a source and its length as they were, when the refresh found them again
+    /// ([ChainReader::find_again])
+    found_again: Option<(usize, Vec<ww_tape::PieceInfo>, Option<u64>)>,
     infos_end: usize,
     lens_end: usize,
     pieces_end: usize,
@@ -234,10 +255,13 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         self.walk = saved.walk;
         self.infos.truncate(saved.infos_end);
         self.lens.truncate(saved.lens_end);
-        if let Some((source, infos)) = saved.found_again
-            && let Some(p) = self.infos.get_mut(source)
-        {
-            *p = infos;
+        if let Some((source, infos, len)) = saved.found_again {
+            if let Some(p) = self.infos.get_mut(source) {
+                *p = infos;
+            }
+            if let (Some(l), Some(len)) = (self.lens.get_mut(source), len) {
+                *l = len;
+            }
         }
         if let Some(w) = saved.walked {
             if let Some(p) = self.infos.get_mut(w.source).and_then(|p| p.get_mut(w.piece)) {
@@ -277,6 +301,21 @@ impl<P: PieceSources + Clone> ChainReader<P> {
     /// false when the chain must be read again whole.
     fn take_new(&mut self, saved: &mut Saved, added: &mut Added) -> Result<bool, StoreError> {
         let mut rechain = self.infos.end() < self.sources.count();
+        let mut grown = None;
+        if self.walk.is_none()
+            && !rechain
+            && let Some(source) = self.grew_after_last()?
+        {
+            // the last piece finished before, its file written on: the chain's next pieces follow in it
+            match self.find_again(source, saved, true)? {
+                Again::Same => {}
+                Again::Grown(g) => {
+                    grown = Some(g);
+                    rechain = true;
+                }
+                Again::Other => return Ok(false),
+            }
+        }
         if let Some(w) = self.walk {
             // a piece followed by another is likely finished: the walk stops where its final index starts
             let bound = if rechain { self.final_index_at(w)? } else { None };
@@ -286,8 +325,11 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                 Walked::Waiting { bad: true } if !rechain => {}
                 Walked::Waiting { bad: true } | Walked::Unexpected => return Ok(false),
                 Walked::Finished => {
-                    if !self.find_again(w, saved)? {
-                        return Ok(false);
+                    let at = *self.pieces.get(w.pos).expect("the walk names a piece of this reader");
+                    match self.find_again(at.source, saved, false)? {
+                        Again::Same => {}
+                        Again::Grown(g) => grown = Some(g),
+                        Again::Other => return Ok(false),
                     }
                     self.walk = None;
                     rechain = true;
@@ -297,9 +339,21 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         if rechain {
             saved.report = Some(self.report.clone());
             saved.definitions = Some(self.definitions.clone());
-            return self.add_sources(added);
+            return self.add_sources(added, grown);
         }
         Ok(true)
+    }
+
+    /// The source of the chain's last piece when that piece is finished and the source is longer than read: a chain
+    /// whose pieces follow each other in one file goes on there.
+    fn grew_after_last(&self) -> Result<Option<usize>, StoreError> {
+        let Some((_, at)) = self.pieces.last() else { return Ok(None) };
+        let finished = self.infos.get(at.source).and_then(|p| p.get(at.piece)).is_some_and(|p| p.tail.is_some());
+        let Some(&read) = self.lens.get(at.source).filter(|_| finished) else {
+            return Ok(None);
+        };
+        let len = self.sources.open(at.source)?.size().map_err(source_err)?;
+        Ok((len > read).then_some(at.source))
     }
 
     /// The chain read again whole from its sources, its verdicts kept where they were.
@@ -424,23 +478,48 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         Ok(walked)
     }
 
-    /// Find the pieces of the walked piece's source again, now that its tail is written; false when they are not
-    /// the pieces found before.
-    fn find_again(&mut self, w: Walk, saved: &mut Saved) -> Result<bool, StoreError> {
-        let at = *self.pieces.get(w.pos).expect("the walk names a piece of this reader");
-        let src = self.sources.open(at.source)?;
+    /// Find the pieces of `source` again, now that its last piece's tail is written or more was written after it:
+    /// the pieces found before, more pieces after them, or other pieces. `finished`: the last piece was read finished,
+    /// so a tail moved, or blocks of the piece past it, mean its writer resumed it.
+    fn find_again(&mut self, source: usize, saved: &mut Saved, finished: bool) -> Result<Again, StoreError> {
+        let src = self.sources.open(source)?;
         let t = TapeReader::open(&*src).map_err(read_err)?;
-        let Some(old) = self.infos.get_mut(at.source) else {
-            return Ok(false);
+        let Some(old) = self.infos.get(source) else {
+            return Ok(Again::Other);
         };
-        let same = t.pieces().len() == old.len() && t.pieces().iter().zip(old.iter()).all(|(a, b)| a.start == b.start);
-        if same {
-            saved.found_again = Some((at.source, std::mem::replace(old, t.pieces().to_vec())));
-            if let Some(l) = self.lens.get_mut(at.source) {
-                *l = t.len();
+        let same = t.pieces().len() >= old.len() && t.pieces().iter().zip(old.iter()).all(|(a, b)| a.start == b.start);
+        // a piece read finished and written on again (a project file's writer resumes its closed last piece): its
+        // index and close are not those read
+        let resumed = finished
+            && old
+                .last()
+                .zip(t.pieces().get(old.len().wrapping_sub(1)))
+                .is_some_and(|(a, b)| a.tail.is_some_and(|t| a.tail != b.tail || b.end > a.start + t.piece_len));
+        if !same || resumed {
+            return Ok(Again::Other);
+        }
+        // a piece found before whose head was not whole yet is not in the chain: it counts as new
+        let from = self.pieces.iter().filter(|p| p.source == source).map(|p| p.piece + 1).max().unwrap_or(0);
+        let mut found = Vec::new();
+        if t.pieces().len() > from {
+            // only the new pieces' indexes are read: those before were taken
+            for piece in from..t.pieces().len() {
+                found.push(super::piece_found(&t, piece, source, &mut self.damage)?);
             }
         }
-        Ok(same)
+        let len = self.lens.get(source).copied();
+        let old = std::mem::replace(self.infos.get_mut(source).expect("looked at above"), t.pieces().to_vec());
+        if saved.found_again.is_none() {
+            saved.found_again = Some((source, old, len));
+        }
+        if let Some(l) = self.lens.get_mut(source) {
+            *l = t.len();
+        }
+        Ok(if found.is_empty() {
+            Again::Same
+        } else {
+            Again::Grown(Grown { source, from, found })
+        })
     }
 
     /// Leave the last source to be found again when it holds no piece with a head: a piece being started, its head not
@@ -456,7 +535,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
     /// Find the pieces of the sources not read yet, link the chain again and take its new pieces; false when the
     /// chain no longer starts with the pieces read before. A last source without a piece head yet (a piece being
     /// started) is left for the next refresh.
-    fn add_sources(&mut self, added: &mut Added) -> Result<bool, StoreError> {
+    fn add_sources(&mut self, added: &mut Added, mut grown: Option<Grown>) -> Result<bool, StoreError> {
         let from = self.infos.end();
         let mut found = Vec::new();
         // a source that doesn't open fails the refresh: the next one looks at it again
@@ -478,6 +557,11 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         if self.infos.numbered().filter(|(s, _)| *s >= from).flat_map(|(_, p)| p).any(refused) {
             return Ok(false);
         }
+        if let Some(g) = &grown
+            && self.infos.get(g.source).and_then(|p| p.get(g.from..)).is_some_and(|p| p.iter().any(refused))
+        {
+            return Ok(false);
+        }
         let (report, order) = self.link();
         let read = self.pieces.len();
         if order.get(..read) != Some(self.pieces.as_slice()) {
@@ -489,11 +573,15 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         for i in self.pieces.first() + read..self.pieces.end() {
             self.mark_records(i);
             let at = *self.pieces.get(i).expect("i is below the count");
-            // a new piece of a source read before: not one this reader can add
-            let Some(f) = at.source.checked_sub(from).and_then(|s| found.get_mut(s)) else {
+            // a new piece of a source read before: one after its last piece read, or not one this reader can add
+            let f = match grown.as_mut().filter(|g| g.source == at.source) {
+                Some(g) => at.piece.checked_sub(g.from).and_then(|k| g.found.get_mut(k)),
+                None => at.source.checked_sub(from).and_then(|s| found.get_mut(s)).and_then(|f| f.get_mut(at.piece)),
+            };
+            let Some(f) = f else {
                 return Ok(false);
             };
-            if let Some(f) = f.get_mut(at.piece).and_then(Option::take) {
+            if let Some(f) = f.take() {
                 self.index_found(i, &f, added)?;
                 indexed = true;
             } else {
@@ -959,7 +1047,9 @@ mod tests {
         let mut o = RunOptions::deterministic();
         o.sync = SyncPolicy::None;
         o.cut.chunks = exact_units::Count::new(4);
-        let mut w = RunWriter::create_in_memory(&rec, o, MemoryBound { bytes_max: MEMORY_BYTES_MIN }).expect("create");
+        let options = crate::ProjectOptions { cut: o.cut, ..crate::ProjectOptions::deterministic() };
+        let project = crate::ProjectFile::memory(options, MemoryBound { bytes_max: MEMORY_BYTES_MIN }).expect("project");
+        let mut w = RunWriter::begin_in(&project, &rec, o).expect("begin");
         let c =
             Clock::with_tick_resolution(ClockKey(0x4057), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "h".into()).expect("clock");
         w.add_clock(&c).expect("clock");
@@ -990,7 +1080,7 @@ mod tests {
             let (reads, fail_at) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(u64::MAX)));
             let chain = w.memory_chain().expect("in memory");
             let sources = Failing { chain, reads: Arc::clone(&reads), fail_at: Arc::clone(&fail_at) };
-            let r = ChainReader::open(sources, ReadMode::Prefix).expect("open");
+            let r = ChainReader::open_as(sources, ReadMode::Prefix, w.owner()).expect("open");
             r.event_reads(id).expect("reads");
             (r, reads, fail_at)
         };
@@ -1000,7 +1090,7 @@ mod tests {
         for s in 12..16 {
             second(&mut ev, s);
         }
-        let fresh = ChainReader::open(w.memory_chain().expect("in memory"), ReadMode::Prefix).expect("open");
+        let fresh = ChainReader::open_as(w.memory_chain().expect("in memory"), ReadMode::Prefix, w.owner()).expect("open");
         let want = fresh.event_reads(id).expect("reads").directory().nodes();
         let mut returned = 0;
         for (i, (r, reads, fail_at)) in readers.iter_mut().enumerate() {
@@ -1027,7 +1117,7 @@ mod tests {
         for s in 0..16 {
             second(&mut ev, s);
         }
-        let fresh = ChainReader::open(w.memory_chain().expect("in memory"), ReadMode::Prefix).expect("open");
+        let fresh = ChainReader::open_as(w.memory_chain().expect("in memory"), ReadMode::Prefix, w.owner()).expect("open");
         let want = fresh.event_reads(id).expect("reads").directory().nodes();
         assert!(want.len() > 1, "{} leaf nodes", want.len());
         let mut i = 0;
@@ -1035,7 +1125,7 @@ mod tests {
             let (reads, fail_at) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(u64::MAX)));
             let chain = w.memory_chain().expect("in memory");
             let sources = Failing { chain, reads: Arc::clone(&reads), fail_at: Arc::clone(&fail_at) };
-            let r = ChainReader::open(sources, ReadMode::Prefix).expect("open");
+            let r = ChainReader::open_as(sources, ReadMode::Prefix, w.owner()).expect("open");
             reads.store(0, Ordering::Relaxed);
             fail_at.store(i, Ordering::Relaxed);
             let first = r.event_reads(id).map(|e| e.directory().nodes().len());

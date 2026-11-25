@@ -8,8 +8,7 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::describe::track_def_id;
-use eventfull_store::journal::Layer;
-use eventfull_store::{Aborted, CloseAs, EventsWriter, SeriesChain, Store, StoreOptions, StoreRoots, StoreWriter};
+use eventfull_store::{Aborted, CloseAs, EventsWriter, SeriesChain, Store, StoreOptions, StoreWriter};
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::Element;
@@ -166,7 +165,7 @@ impl SampleStore {
 
     fn build(seed: u64, extras: Extras) -> Result<Self, SampleError> {
         let dir = tempfile::tempdir()?;
-        let store = Store::open(StoreRoots::one(dir.path()), StoreOptions { session: Some(1), ..StoreOptions::deterministic() })?;
+        let store = Store::open(&dir.path().join(crate::cache::PROJECT_FILE), StoreOptions::deterministic())?;
         let clock = ns_clock()?;
         let mut w = store.begin_run(&record(), eventfull_store::RunOptions::deterministic())?;
         let number = w.add_clock(&clock)?;
@@ -291,8 +290,7 @@ impl SampleStore {
     }
 
     /// Writes a rerun of the phase track's samples `first..first + n` as a closed run of its own, each the phase's
-    /// plus [RERUN_OFFSET], and layers it over the first run: the phase track's current pointer is the first run, then
-    /// the rerun, which owns the ticks of its samples.
+    /// plus [RERUN_OFFSET], and puts it over the first run across the ticks of its samples.
     ///
     /// # Errors
     ///
@@ -314,8 +312,10 @@ impl SampleStore {
         drop(s);
         let run = w.id();
         w.close(CloseAs::Closed)?;
-        let layers = [Layer { run: self.run, range: None }, Layer { run, range: None }];
-        self.store.set_pointer(&[track_def_id(&phase)], &layers, Aborted::Refuse)?;
+        let end = i64::from(first.saturating_add(n)) * 100_000;
+        let span = eventfull_time::TickSpan::new(Tick(start), Tick(end)).ok_or(SampleError::Empty)?;
+        let range = eventfull_core::ClockSpan { clock: crate::HOST, span };
+        self.store.put(run, &[track_def_id(&phase)], Some(range), Aborted::Refuse)?;
         Ok(run)
     }
 }
@@ -399,7 +399,7 @@ impl LargeStore {
     /// The scratch folder or the store refused.
     pub fn events(scratch: &std::path::Path, tracks: usize, per_track: usize, seed: u64) -> Result<Self, SampleError> {
         let dir = tempfile::tempdir_in(scratch)?;
-        let store = Store::open(StoreRoots::one(dir.path()), StoreOptions { session: Some(1), ..StoreOptions::deterministic() })?;
+        let store = Store::open(&dir.path().join(crate::cache::PROJECT_FILE), StoreOptions::deterministic())?;
         let mut w = store.begin_run(&record(), eventfull_store::RunOptions::deterministic())?;
         let number = w.add_clock(&ns_clock()?)?;
         let mut handles = Vec::with_capacity(tracks);
@@ -443,7 +443,7 @@ impl LargeStore {
             return Err(SampleError::Hours { hours });
         }
         let dir = tempfile::tempdir_in(scratch)?;
-        let store = Store::open(StoreRoots::one(dir.path()), StoreOptions { session: Some(1), ..StoreOptions::deterministic() })?;
+        let store = Store::open(&dir.path().join(crate::cache::PROJECT_FILE), StoreOptions::deterministic())?;
         let mut w = store.begin_run(&record(), eventfull_store::RunOptions::deterministic())?;
         let clock = ns_clock()?;
         let number = w.add_clock(&clock)?;

@@ -1,15 +1,15 @@
 //! A run's lineage checked against its sources: stated equal by the source's index, proven equal by its bytes,
-//! changed, gone, unresolved, ambiguous, and the ranges the lineage can't speak for.
+//! damaged, ambiguous, and the ranges the lineage can't speak for.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use eventfull_core::{EventsDef, RunId, RunRecordOwned};
-use eventfull_store::checkpoints::{Absent, Gone, Unchecked};
-use eventfull_store::input::{FaultKind, LINEAGE_TRACK};
+use eventfull_store::checkpoints::{Absent, Unchecked};
+use eventfull_store::input::FaultKind;
 use eventfull_store::{
-    ChunkChecks, CloseAs, InputOptions, InputReader, InputRefused, LineageCheck, LineageOptions, LiveClock, ReadMode, ReaderCheck,
-    ReadsAfter, Refused, RunReader, RunWriter, SpanCheck, Store, StoreError, StoreOptions, StoreRoots,
+    ChunkChecks, CloseAs, InputOptions, InputReader, InputRefused, LineageCheck, LineageOptions, LiveClock, ProjectFile, ReadMode,
+    ReaderCheck, ReadsAfter, Refused, RunWriter, SpanCheck, Store, StoreError, StoreOptions,
 };
 use eventfull_store::{RunLineage, run_lineage};
 use eventfull_time::Tick;
@@ -54,13 +54,6 @@ fn push_source<R: common::Closes>(src: &mut common::W<R>, from: u64, to: u64, pa
     }
 }
 
-/// A source written whole and finished, its items holding `payload`, its track owned by `owner`.
-fn finished_source(root: &Path, payload: &[u8], owner: [u8; 32]) -> RunId {
-    let mut src = source(root, owner);
-    push_source(&mut src, 0, ITEMS, payload);
-    src.close(CloseAs::Closed).expect("close").id
-}
-
 fn drain(r: &mut InputReader) {
     while !r.read(100).expect("read").is_empty() {}
 }
@@ -68,11 +61,13 @@ fn drain(r: &mut InputReader) {
 /// A source and a run reading all of it as it is written, a checkpoint every 1024 items, its own pieces cut every
 /// two chunks of its output; `finish` says whether the reading run finishes.
 fn read_whole(root: &Path, finish: bool) -> (RunId, RunId) {
-    read_from(source(root, [0; 32]), root, finish)
+    let project = common::project_cut(root, source_options().cut);
+    let src = with_track(common::W::begin_in(&project, &common::run_record(1), source_options()).expect("begin"), [0; 32]);
+    read_from(src, project, finish)
 }
 
-/// [read_whole] from the source `src` writes.
-fn read_from<R: common::Closes>(mut src: common::W<R>, root: &Path, finish: bool) -> (RunId, RunId) {
+/// [read_whole] from the source `src` writes in `project`, which closes after both runs.
+fn read_from<R: common::Closes>(mut src: common::W<R>, project: ProjectFile, finish: bool) -> (RunId, RunId) {
     let mut o = options(16, 0);
     o.cut.chunks = exact_units::Count::new(2);
     o.lineage = Some(LineageOptions {
@@ -80,7 +75,7 @@ fn read_from<R: common::Closes>(mut src: common::W<R>, root: &Path, finish: bool
         checkpoint_interval: None,
         clock: LiveClock::Manual(Arc::default()),
     });
-    let mut w = RunWriter::create(root, &common::run_record(2), o).expect("create");
+    let mut w = RunWriter::begin_in(&project, &common::run_record(2), o).expect("begin");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let mut out = w.add_events_track(&common::track(1, 1, "out", "b", EventsDef::INSTANTS)).expect("track");
     let mut input = w.open_input(&src.input_source(), track_id(), InputOptions::default(), &cache()).expect("open");
@@ -100,11 +95,13 @@ fn read_from<R: common::Closes>(mut src: common::W<R>, root: &Path, finish: bool
     if finish {
         w.close(CloseAs::Closed).expect("close");
     }
+    drop(w);
+    project.close().expect("close the project");
     (source, id)
 }
 
-fn store(root: &Path, session: u64) -> Store {
-    Store::open(StoreRoots::one(root), StoreOptions { session: Some(session), ..StoreOptions::deterministic() }).expect("open")
+fn store(root: &Path, _session: u64) -> Store {
+    Store::open(&common::project_path(root), StoreOptions::deterministic()).expect("open")
 }
 
 /// The one reader of run `id`, its lineage checked with `checks` by a store opened now.
@@ -135,24 +132,16 @@ fn all(r: &ReaderCheck, want: &SpanCheck) {
     assert_eq!(r.covered, ITEMS);
 }
 
-/// The source's piece file holding item `item`, and the offset and length of the chunk holding it.
+/// The project file holding the source's item `item`, and the offset in it and length of the chunk holding it.
 fn chunk_of(root: &Path, source: RunId, item: u64) -> (std::path::PathBuf, u64, u32) {
-    let r = RunReader::open(&eventfull_store::RunDir::new(root, source), ReadMode::Prefix).expect("open");
+    let r = common::RunAt::new(root, source).open(ReadMode::Prefix).expect("open");
     let c = *r
         .events
         .chunks(track_id())
         .iter()
         .find(|c| c.first_item <= item && item < c.first_item + c.count)
         .expect("a chunk");
-    let at = r.events.pieces()[c.piece];
-    (r.events.sources().paths()[at.source].clone(), c.offset, c.len)
-}
-
-/// Unlink the first piece file of the chain in `dir`: what retention does.
-fn remove_first_piece(dir: &Path) {
-    let mut pieces = eventfull_store::layout::piece_files(dir).expect("pieces");
-    pieces.sort();
-    std::fs::remove_file(&pieces[0]).expect("remove");
+    (common::project_path(root), c.offset, c.len)
 }
 
 /// The overview takes the source's index at its word; a strict check proves each unit hash, and finds a chunk whose
@@ -165,7 +154,7 @@ fn a_lineage_is_stated_equal_by_the_index_and_proven_equal_by_the_bytes() {
     all(&overview, &SpanCheck::StatedEqual);
     assert_eq!((overview.after, overview.tail, overview.stale.len()), (ReadsAfter::Nothing, None, 0));
     all(&checked(root.path(), run, ChunkChecks::Strict), &SpanCheck::ProvenEqual);
-    // a byte of a chunk's payload in the source's sixth piece, its index left as it was
+    // a byte of a chunk's payload in the source's sixth chunk of 256 items, its index left as it was
     let (piece, offset, len) = chunk_of(root.path(), source, 5 * 256 + 40);
     let mut bytes = std::fs::read(&piece).expect("piece");
     let at = usize::try_from(offset).expect("small") + usize::try_from(len).expect("small") - 8;
@@ -180,59 +169,9 @@ fn a_lineage_is_stated_equal_by_the_index_and_proven_equal_by_the_bytes() {
     }
 }
 
-/// A source of the same id holding other items is changed: by its index's word with the overview, proven by its bytes
-/// with a strict check.
+/// A source two runs claim is ambiguous and not checked.
 #[test]
-fn a_source_holding_other_items_is_changed() {
-    let root = tempfile::tempdir().expect("scratch");
-    let other = tempfile::tempdir().expect("scratch");
-    let (source, run) = read_whole(root.path(), true);
-    assert_eq!(finished_source(other.path(), b"no", [0; 32]), source, "one run record, one id");
-    let dir = eventfull_store::RunDir::new(root.path(), source);
-    std::fs::remove_dir_all(dir.path()).expect("remove");
-    crate::recover::copy_dir(eventfull_store::RunDir::new(other.path(), source).path(), dir.path());
-    all(&checked(root.path(), run, ChunkChecks::Overview), &SpanCheck::Changed { proven: false });
-    all(&checked(root.path(), run, ChunkChecks::Strict), &SpanCheck::Changed { proven: true });
-}
-
-/// Source pieces removed from the head of its chain leave their ranges gone, never changed; the run's own removed
-/// pieces take the lineage of theirs with them.
-#[test]
-fn removed_pieces_leave_the_source_gone_or_the_lineage_gone() {
-    let root = tempfile::tempdir().expect("scratch");
-    let (source, run) = read_whole(root.path(), true);
-    remove_first_piece(&eventfull_store::RunDir::new(root.path(), source).events());
-    let got = spans(&checked(root.path(), run, ChunkChecks::Overview));
-    for (first, end, check) in &got {
-        let want = if *first < 256 {
-            SpanCheck::Absent(Absent::Gone(Gone::HeadPieces))
-        } else {
-            SpanCheck::StatedEqual
-        };
-        assert_eq!(*check, want, "{first}..{end}: {got:?}");
-    }
-    // the run's pieces from its head, until the first checkpoint goes with one
-    let own = eventfull_store::RunDir::new(root.path(), run).events();
-    for _ in 0..eventfull_store::layout::piece_files(&own).expect("pieces").len() {
-        remove_first_piece(&own);
-        let got = spans(&checked(root.path(), run, ChunkChecks::Overview));
-        if got.first().is_some_and(|(_, _, c)| *c == SpanCheck::Unchecked(Unchecked::LineageGone)) {
-            assert!(got.iter().skip(1).all(|(_, _, c)| *c != SpanCheck::Unchecked(Unchecked::LineageGone)), "{got:?}");
-            assert_eq!(got.last().map(|(_, end, _)| *end), Some(ITEMS), "{got:?}");
-            return;
-        }
-        assert_eq!(
-            got.first().map(|(_, _, c)| c),
-            Some(&SpanCheck::Absent(Absent::Gone(Gone::HeadPieces))),
-            "the first checkpoint is there: {got:?}"
-        );
-    }
-    panic!("no piece held the first checkpoint");
-}
-
-/// A source no run of the store claims is unresolved; one two runs claim is ambiguous; neither is checked.
-#[test]
-fn a_source_not_here_is_unresolved_and_one_claimed_twice_is_ambiguous() {
+fn a_source_claimed_twice_is_ambiguous() {
     let root = tempfile::tempdir().expect("scratch");
     let (source, run) = read_whole(root.path(), true);
     // a copy registered with the store, under a new id with the source's as its alias
@@ -249,9 +188,6 @@ fn a_source_not_here_is_unresolved_and_one_claimed_twice_is_ambiguous() {
         &checked(root.path(), run, ChunkChecks::Strict),
         &SpanCheck::Absent(Absent::Ambiguous { claimants: both, count: 2 }),
     );
-    std::fs::remove_dir_all(eventfull_store::RunDir::new(root.path(), copy).path()).expect("remove");
-    std::fs::remove_dir_all(eventfull_store::RunDir::new(root.path(), source).path()).expect("remove");
-    all(&checked(root.path(), run, ChunkChecks::Strict), &SpanCheck::Absent(Absent::Unresolved));
 }
 
 /// A run stopped without its finish says what it read up to its last checkpoint, and that its reads after it are not
@@ -265,14 +201,12 @@ fn a_run_without_its_finish_leaves_its_reads_after_unknown() {
     assert!(r.spans.iter().all(|s| s.check == SpanCheck::StatedEqual), "{:?}", r.spans);
 }
 
-/// A track that carries an owner, a ww_tape file of another kind, is refused as an input; a checkpoint whose source
-/// now holds such a track is checked as that, never by its id alone.
+/// A track that carries an owner other than its run, a ww_tape file of another kind, is refused as an input.
 #[test]
-fn a_track_with_an_owner_is_named_by_no_checkpoint() {
-    let root = tempfile::tempdir().expect("scratch");
+fn a_track_with_another_owner_is_refused_as_an_input() {
     let owned = tempfile::tempdir().expect("scratch");
     let src = source(owned.path(), [5; 32]);
-    let mut w = RunWriter::create(owned.path(), &common::run_record(2), options(16, 0)).expect("create");
+    let mut w = RunWriter::begin_in(&src.w.project, &common::run_record(2), options(16, 0)).expect("begin");
     let refused = w
         .open_input(&src.input_source(), track_id(), InputOptions::default(), &cache())
         .expect_err("an owner");
@@ -281,24 +215,14 @@ fn a_track_with_an_owner_is_named_by_no_checkpoint() {
         "{refused:?}"
     );
     drop((w, src));
-    let other = tempfile::tempdir().expect("scratch");
-    let (source, run) = read_whole(root.path(), true);
-    assert_eq!(finished_source(other.path(), b"in", [5; 32]), source, "one run record, one id");
-    let dir = eventfull_store::RunDir::new(root.path(), source);
-    std::fs::remove_dir_all(dir.path()).expect("remove");
-    crate::recover::copy_dir(eventfull_store::RunDir::new(other.path(), source).path(), dir.path());
-    all(
-        &checked(root.path(), run, ChunkChecks::Strict),
-        &SpanCheck::Absent(Absent::ForeignOwner { owner: [5; 32] }),
-    );
 }
 
-/// A byte of `piece` flipped near the end of the block at `offset` of `len` bytes.
-fn flip(piece: &Path, offset: u64, len: u32) {
-    let mut bytes = std::fs::read(piece).expect("piece");
+/// A byte of `file` flipped near the end of the block at `offset` of `len` bytes.
+fn flip(file: &Path, offset: u64, len: u32) {
+    let mut bytes = std::fs::read(file).expect("file");
     let at = usize::try_from(offset).expect("small") + usize::try_from(len).expect("small") - 8;
     bytes[at] ^= 0xff;
-    std::fs::write(piece, bytes).expect("damage");
+    std::fs::write(file, bytes).expect("damage");
 }
 
 /// A lineage chunk that doesn't read is a fault named by its items, never a shorter answer: the gap it leaves is
@@ -307,9 +231,8 @@ fn flip(piece: &Path, offset: u64, len: u32) {
 fn a_damaged_lineage_chunk_is_a_fault_and_the_checkpoints_after_it_stand() {
     let root = tempfile::tempdir().expect("scratch");
     let (_, run) = read_whole(root.path(), true);
-    let tmp_root = root.path().to_path_buf();
-    let r = RunReader::open(&eventfull_store::RunDir::new(root.path(), run), ReadMode::Prefix).expect("open");
-    let id = eventfull_store::describe::track_def_id(r.events.described().tracks.get(&LINEAGE_TRACK).expect("lineage"));
+    let r = common::RunAt::new(root.path(), run).open(ReadMode::Prefix).expect("open");
+    let id = eventfull_store::input::lineage_track(r.events.described()).expect("lineage");
     // the lineage item of the checkpoint naming 1024..2048
     let RunLineage::Kept { readers, .. } = run_lineage(&r.events).expect("lineage") else {
         panic!("kept");
@@ -326,19 +249,13 @@ fn a_damaged_lineage_chunk_is_a_fault_and_the_checkpoints_after_it_stand() {
         .iter()
         .find(|c| c.first_item <= ordinal && ordinal < c.first_item + c.count)
         .expect("a chunk");
-    let piece = r.events.sources().paths()[r.events.pieces()[c.piece].source].clone();
     drop(r);
-    // checked on a copy at a fresh path: the verdicts this process keeps of the root it wrote would take the chunk
+    // checked on a copy at a fresh path: the verdicts this process keeps of the file it wrote would take the chunk
     // as written
     let fresh = tempfile::tempdir().expect("scratch");
-    for e in std::fs::read_dir(root.path()).expect("list") {
-        let e = e.expect("entry");
-        if e.file_type().expect("type").is_dir() {
-            crate::recover::copy_dir(&e.path(), &fresh.path().join(e.file_name()));
-        }
-    }
+    std::fs::copy(common::project_path(root.path()), common::project_path(fresh.path())).expect("copy");
     let root = fresh;
-    flip(&root.path().join(piece.strip_prefix(&tmp_root).expect("in the root")), c.offset, c.len);
+    flip(&common::project_path(root.path()), c.offset, c.len);
     let lost = c.first_item..c.first_item + c.count;
     let LineageCheck::Checked { readers, faults, .. } = store(root.path(), 9).verify_lineage(run, ChunkChecks::Overview).expect("verify")
     else {
@@ -354,49 +271,6 @@ fn a_damaged_lineage_chunk_is_a_fault_and_the_checkpoints_after_it_stand() {
     assert_eq!(got.iter().filter(|(_, _, c)| *c == damaged).count(), 1, "{got:?}");
     assert!(got.iter().all(|(_, _, c)| *c == damaged || *c == SpanCheck::StatedEqual), "{got:?}");
     assert_eq!((r.covered, r.after), (ITEMS, ReadsAfter::Nothing), "the checkpoints after the fault read");
-}
-
-/// A source the store's journal knows is gone, never unresolved; a deleted one is checked while its files are kept.
-#[test]
-fn a_source_the_store_knew_is_gone_never_unresolved() {
-    let root = tempfile::tempdir().expect("scratch");
-    let s = store(root.path(), 1);
-    let src = with_track(common::W::new(s.begin_run(&common::run_record(1), source_options()).expect("begin")), [0; 32]);
-    let (source, run) = read_from(src, root.path(), true);
-    s.close().expect("close");
-    let dir = eventfull_store::RunDir::new(root.path(), source);
-    let aside = root.path().join("aside");
-    std::fs::rename(dir.path(), &aside).expect("move away");
-    all(
-        &checked(root.path(), run, ChunkChecks::Strict),
-        &SpanCheck::Absent(Absent::Gone(Gone::Run { removed: None })),
-    );
-    std::fs::rename(&aside, dir.path()).expect("move back");
-    let s = store(root.path(), 2);
-    // deleted, its files kept until gc: still checked
-    s.delete(source).expect("delete");
-    all(&checked(root.path(), run, ChunkChecks::Strict), &SpanCheck::ProvenEqual);
-    // collected: gc compacts the journal to a snapshot without collected runs, so the store no longer knows it (CORE-90)
-    s.gc().expect("gc");
-    all(&checked(root.path(), run, ChunkChecks::Strict), &SpanCheck::Absent(Absent::Unresolved));
-    drop(s);
-}
-
-/// A source piece lost from the middle of its chain leaves its ranges damaged: neither gone nor changed.
-#[test]
-fn a_source_piece_lost_mid_chain_is_damage() {
-    let root = tempfile::tempdir().expect("scratch");
-    let (source, run) = read_whole(root.path(), true);
-    let mut pieces = eventfull_store::layout::piece_files(&eventfull_store::RunDir::new(root.path(), source).events()).expect("pieces");
-    pieces.sort();
-    std::fs::remove_file(&pieces[5]).expect("remove");
-    let got = spans(&checked(root.path(), run, ChunkChecks::Overview));
-    for (first, end, check) in &got {
-        let holds = *first < 6 * 256 && *end > 5 * 256;
-        assert!(!holds || *check == SpanCheck::Damaged, "{first}..{end}: {got:?}");
-        assert!(holds || *first >= 6 * 256 || *check == SpanCheck::StatedEqual, "{first}..{end}: {got:?}");
-    }
-    assert!(got.iter().any(|(_, _, c)| *c == SpanCheck::Damaged), "{got:?}");
 }
 
 /// A source chunk damaged before the run reads it stops the read at the chunk: no checkpoint names it as read, the
@@ -415,7 +289,7 @@ fn a_source_chunk_damaged_before_its_read_stops_the_read_and_the_lineage() {
         checkpoint_interval: None,
         clock: LiveClock::Manual(Arc::default()),
     });
-    let mut w = RunWriter::create(root.path(), &common::run_record(2), o).expect("create");
+    let mut w = RunWriter::begin_in(&src.w.project, &common::run_record(2), o).expect("begin");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let mut input = w.open_input(&src.input_source(), track_id(), InputOptions::default(), &cache()).expect("open");
     let mut read = 0;
@@ -434,8 +308,10 @@ fn a_source_chunk_damaged_before_its_read_stops_the_read_and_the_lineage() {
     drop(input);
     let run = w.id();
     w.close(CloseAs::Closed).expect("close");
+    // the writer holds the project open: the source's close closes it once this one is gone
+    drop(w);
     src.close(CloseAs::Closed).expect("finish source");
-    let r = RunReader::open(&eventfull_store::RunDir::new(root.path(), run), ReadMode::Prefix).expect("open");
+    let r = common::RunAt::new(root.path(), run).open(ReadMode::Prefix).expect("open");
     let RunLineage::Kept { readers, .. } = run_lineage(&r.events).expect("lineage") else {
         panic!("kept")
     };
@@ -447,20 +323,4 @@ fn a_source_chunk_damaged_before_its_read_stops_the_read_and_the_lineage() {
     // the piece of 1280..1536 holds the damaged chunk and the range's last chunks
     let strict = spans(&checked(root.path(), run, ChunkChecks::Strict));
     assert_eq!(strict, [(0, 1088, SpanCheck::ProvenEqual), (1088, 1296, SpanCheck::Damaged)]);
-}
-
-/// A source copied under a new id that names the old one as its alias stands for it once the original is gone.
-#[test]
-fn a_source_moved_under_an_alias_is_checked_through_it() {
-    let root = tempfile::tempdir().expect("scratch");
-    let (source, run) = read_whole(root.path(), true);
-    let s = store(root.path(), 3);
-    let record = RunRecordOwned { aliases: vec![source], ..common::run_record(7) };
-    let mut copy = with_track(common::W::new(s.begin_run(&record, source_options()).expect("begin")), [0; 32]);
-    push_source(&mut copy, 0, ITEMS, b"in");
-    copy.close(CloseAs::Closed).expect("close");
-    s.close().expect("close");
-    std::fs::remove_dir_all(eventfull_store::RunDir::new(root.path(), source).path()).expect("remove");
-    all(&checked(root.path(), run, ChunkChecks::Overview), &SpanCheck::StatedEqual);
-    all(&checked(root.path(), run, ChunkChecks::Strict), &SpanCheck::ProvenEqual);
 }

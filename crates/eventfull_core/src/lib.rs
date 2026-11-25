@@ -158,6 +158,8 @@ pub trait Project {
     fn closed(run: RunOnly) -> Result<EntryRef, Refusal>;
     /// A recovery ends a run whose writer stopped without closing it.
     fn recovered(run: RunOnly) -> Result<EntryRef, Refusal>;
+    /// A writer takes a closed run again to write on. Refused while a session writes it.
+    fn reopened(run: RunOnly) -> Result<EntryRef, Refusal>;
     /// A run hidden. Refused while a put of it is shown or another process writes it.
     fn delete_run(run: RunOnly) -> Result<EntryRef, Refusal>;
     /// A hidden run shown again. Refused once a compact or a prune removed its bytes.

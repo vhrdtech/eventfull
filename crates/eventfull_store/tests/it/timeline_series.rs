@@ -2,13 +2,12 @@
 //! missing layers, and samples, summaries and columns read over the merge.
 
 use eventfull_core::{RunId, TrackId};
-use eventfull_store::journal::Layer;
-use eventfull_store::{Aborted, CloseAs, HoleWhy, MergedColumns, Missing, RunOptions, Store, StoreOptions, StoreRoots, default_codec};
+use eventfull_store::{Aborted, CloseAs, MergedColumns, RunOptions, Store, StoreOptions, default_codec};
 use eventfull_time::{Tick, TickSpan};
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::{Element, SampleShape, TrackDefOwned};
 
-use crate::common::{self, DEV, HOST};
+use crate::common::{self, DEV, HOST, Layer};
 use crate::series::{series_track, wave_i32};
 
 /// Ticks per sample.
@@ -30,7 +29,7 @@ fn id() -> TrackId {
 }
 
 fn open(root: &std::path::Path) -> Store {
-    Store::open(StoreRoots::one(root), StoreOptions { session: Some(1), ..StoreOptions::deterministic() }).expect("open")
+    Store::open(&common::project_path(root), StoreOptions::deterministic()).expect("open")
 }
 
 fn span(a: i64, b: i64) -> TickSpan {
@@ -50,20 +49,22 @@ fn write(store: &Store, seed: u64, first: i64, values: &[i32]) -> RunId {
     id
 }
 
+/// Put each of `l` over the series in order: the last is on top.
 fn layers(store: &Store, l: &[Layer]) {
-    store.set_pointer(&[id()], l, Aborted::Refuse).expect("pointer");
+    common::set_layers(store, id(), l, Aborted::Refuse);
 }
 
 fn whole(run: RunId) -> Layer {
     Layer { run, range: None }
 }
 
-/// An old run of 1000 samples from tick 0 and a rerun of 200 from sample 300's tick, layered over it.
+/// An old run of 1000 samples from tick 0 and a rerun of 200 from sample 300's tick, put over it on its range.
 fn rerun(store: &Store) -> (RunId, RunId, Vec<i32>, Vec<i32>) {
     let (a, b) = (wave_i32(1000, 1), wave_i32(200, 7));
     let old = write(store, 1, 0, &a);
     let new = write(store, 2, 300 * PERIOD, &b);
-    layers(store, &[whole(old), whole(new)]);
+    let range = eventfull_core::ClockSpan { clock: HOST, span: span(300 * PERIOD, 500 * PERIOD) };
+    layers(store, &[whole(old), Layer { run: new, range: Some(range) }]);
     (old, new, a, b)
 }
 
@@ -152,23 +153,6 @@ fn columns_hold_no_sample_of_another_layer() {
 }
 
 #[test]
-fn a_missing_layer_is_a_hole_never_older_samples() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path());
-    let old = write(&store, 1, 0, &wave_i32(1000, 1));
-    let gone = write(&store, 2, 0, &wave_i32(10, 2));
-    let range = eventfull_core::ClockSpan { clock: HOST, span: span(100 * PERIOD, 200 * PERIOD) };
-    layers(&store, &[whole(old), Layer { run: gone, range: Some(range) }]);
-    std::fs::remove_dir_all(root.path().join(eventfull_store::layout::run_dir_name(&gone))).expect("lost by hand");
-    let t = store.timeline().expect("timeline").track(id()).expect("track");
-    let m = t.series_merge().expect("a series");
-    assert_eq!(m.holes.len(), 1);
-    assert_eq!((m.holes[0].span, m.holes[0].why), (range.span, HoleWhy::Missing(Missing::Gone)));
-    let got: Vec<(u64, u64, bool)> = m.stretches.iter().map(|s| (s.stretch.first_item.get(), s.stretch.end_item.get(), s.seam)).collect();
-    assert_eq!(got, [(0, 100), (200, 1000)].map(|(a, b)| (a, b, b == 1000)), "after the hole a seam");
-}
-
-#[test]
 fn a_layer_of_another_element_gives_nothing() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(root.path());
@@ -202,7 +186,7 @@ fn an_events_track_is_refused() {
     let run = w.id();
     w.close(CloseAs::Closed).expect("close");
     let track = eventfull_store::describe::track_def_id(&ev);
-    store.set_pointer(&[track], &[whole(run)], Aborted::Refuse).expect("pointer");
+    store.put(run, &[track], None, Aborted::Refuse).expect("put");
     let t = store.timeline().expect("timeline").track(track).expect("track");
     assert!(t.series_merge().is_err());
 }

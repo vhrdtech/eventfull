@@ -21,8 +21,7 @@
 //! backfill runs; they read as well.
 //!
 //! Every layer of a track has a [TrackState]. A run that gives nothing ([Missing]) still owns its reach, so its
-//! hole shows instead of older data: its range, else what the journal says it covers or took on the track's clock
-//! (journaled at its finish, so every process sees the same), else every tick. A layer whose
+//! hole shows instead of older data: its range, else what its run record says it covers, else every tick. A layer whose
 //! backfill run is gone is [TrackState::Partial]. A read reports every hole in its range ([Hole]): a missing layer's
 //! owned ticks, a partial layer's, and a damaged chunk's, and goes on with what is whole.
 //!
@@ -30,9 +29,9 @@
 //! is [Missing::OtherClock], one whose track names no known clock [Missing::UnknownClock]; maps between clocks are
 //! not applied here.
 //!
-//! A [Timeline] keeps the pointers of one moment, shared with the journal state, and reads a run when a track of it
-//! is first built: a run written here is snapshotted then, one track at a time. A [TimelineTrack] holds every run it
-//! reads, so its cursors read files gc can't remove, whatever happens to the timeline or the pointers since.
+//! A [Timeline] keeps the layers of one moment, as the project's puts gave them, and reads a run when a track of it is
+//! first built: a run written here is snapshotted then, one track at a time. A [TimelineTrack] holds every run it
+//! reads, whatever puts come since.
 //!
 //! [Timeline::coverage] says which run owns each sub-range, [Timeline::stale] which current runs read inputs that
 //! are no longer current, [Timeline::join] matches the items of one track in two runs ([lineage](crate::lineage)).
@@ -41,21 +40,17 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
-use crate::journal::{Layer, RunExtentOwned};
-use eventfull_core::{ItemRef, RunId, RunRecordOwned, TrackId};
+use eventfull_core::{ClockSpan, FactRef, ItemRef, Layer, RunId, RunRecordOwned, TrackId};
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use ww_tape::TrackKindOwned;
 
-use crate::error::{Refused, RunRefused, StoreError};
-use crate::holds::Hold;
+use crate::error::{Refused, StoreError};
 use crate::item_name::{ItemName, ProvisionalItem};
-use crate::journal::Pointers;
-use crate::layout::RunDir;
 use crate::merge::{Engine, Out, Owned, PartStream, ReadStats, owners};
 use crate::parts::{RunIndex, Source, Stamp};
-use crate::pointers::{backfill_of, run_of};
 use crate::read::{Damage, EventItem, ReadMode, RunReader};
 use crate::store::Inner;
+use crate::store::{backfill_of, run_of};
 use crate::sync::Guarded;
 use crate::timeline_series::{SeriesAt, series_extent};
 use crate::write::backfill_run;
@@ -104,7 +99,14 @@ pub enum Missing {
 /// One layer of a track as the timeline takes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LayerView {
-    pub layer: Layer,
+    /// The run shown.
+    pub run: RunId,
+    /// What of it is shown: a range, or everything it holds.
+    pub range: Option<ClockSpan>,
+    /// The put that shows it; None for a run read alone ([Timeline::join]).
+    pub put: Option<FactRef>,
+    /// Another put of the track was made at once with this one: readers name both.
+    pub concurrent: bool,
     pub state: TrackState,
     /// The ticks the layer reaches; None when it reaches none.
     pub reach: Option<TickSpan>,
@@ -196,12 +198,10 @@ pub(crate) struct RunAt {
     pub clock: Option<ClockKey>,
     /// The run record, as its files hold it
     pub record: Option<RunRecordOwned>,
-    /// What the journal says the closed run covers and takes per clock
-    journaled: Option<RunExtentOwned>,
 }
 
 impl RunAt {
-    fn missing(run: RunId, why: Missing, journaled: Option<RunExtentOwned>) -> Self {
+    fn missing(run: RunId, why: Missing) -> Self {
         Self {
             run,
             state: TrackState::Missing(why),
@@ -209,7 +209,6 @@ impl RunAt {
             series: None,
             clock: None,
             record: None,
-            journaled,
         }
     }
 
@@ -236,7 +235,6 @@ pub struct TimelineTrack {
     owned: Arc<[Owned]>,
     /// [StoreOptions::read_alloc_bytes_max](crate::StoreOptions::read_alloc_bytes_max)
     read_alloc_bytes_max: usize,
-    _holds: Vec<Hold>,
 }
 
 impl core::fmt::Debug for TimelineTrack {
@@ -292,13 +290,9 @@ impl TimelineTrack {
     pub fn current(&self) -> Vec<RunId> {
         let mut out: Vec<RunId> = Vec::new();
         for l in self.layers.iter().rev() {
-            let owns = self
-                .runs
-                .iter()
-                .position(|r| r.run == l.layer.run)
-                .is_some_and(|i| self.owned.iter().any(|o| o.run == i));
-            if owns && !out.contains(&l.layer.run) {
-                out.push(l.layer.run);
+            let owns = self.runs.iter().position(|r| r.run == l.run).is_some_and(|i| self.owned.iter().any(|o| o.run == i));
+            if owns && !out.contains(&l.run) {
+                out.push(l.run);
             }
         }
         out
@@ -400,10 +394,10 @@ impl TimelineTrack {
             .layers
             .iter()
             .filter_map(|l| {
-                let slot = self.runs.iter().position(|r| r.run == l.layer.run)?;
+                let slot = self.runs.iter().position(|r| r.run == l.run)?;
                 let r = self.runs.get(slot)?;
                 let extent = extents.iter().find(|(run, _)| *run == r.run).map_or_else(|| r.extent(), |(_, e)| *e);
-                Some((layer_reach(&l.layer, r, self.clock, extent).1, slot))
+                Some((layer_reach(l.range, r, self.clock, extent).1, slot))
             })
             .collect();
         owners(&reaches)
@@ -501,10 +495,10 @@ impl Cursor {
     }
 }
 
-/// Every track's current layers merged on read, of one moment of the journal; see the [module docs](self).
+/// Every track's layers merged on read, of one moment of the project; see the [module docs](self).
 pub struct Timeline {
     inner: Arc<Inner>,
-    pointers: Pointers,
+    layers: Arc<BTreeMap<TrackId, Vec<Layer>>>,
     built: Mutex<BTreeMap<TrackId, Arc<TimelineTrack>>>,
     /// The runs this timeline opened: each is checked against its files once per timeline, not once per track
     opened: Mutex<BTreeMap<RunId, Arc<RunIndex>>>,
@@ -512,28 +506,23 @@ pub struct Timeline {
 
 impl core::fmt::Debug for Timeline {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Timeline").field("tracks", &self.pointers.len()).finish_non_exhaustive()
+        f.debug_struct("Timeline").field("tracks", &self.layers.len()).finish_non_exhaustive()
     }
 }
 
 impl Timeline {
-    pub(crate) fn new(inner: Arc<Inner>, pointers: Pointers) -> Self {
-        Self {
-            inner,
-            pointers,
-            built: Mutex::default(),
-            opened: Mutex::default(),
-        }
+    pub(crate) fn new(inner: Arc<Inner>, layers: Arc<BTreeMap<TrackId, Vec<Layer>>>) -> Self {
+        Self { inner, layers, built: Mutex::default(), opened: Mutex::default() }
     }
 
     /// The tracks with a current pointer, in order of id.
     pub fn tracks(&self) -> impl Iterator<Item = TrackId> + '_ {
-        self.pointers.iter().filter(|(_, p)| !p.layers.is_empty()).map(|(t, _)| *t)
+        self.layers.iter().filter(|(_, l)| !l.is_empty()).map(|(t, _)| *t)
     }
 
-    /// The layers of `track`'s current pointer as journaled, oldest first; empty when it has none.
+    /// The layers of `track` as the puts gave them, oldest first; empty when it has none.
     pub fn layers(&self, track: TrackId) -> &[Layer] {
-        self.pointers.get(&track).map_or(&[], |p| p.layers.as_slice())
+        self.layers.get(&track).map_or(&[], Vec::as_slice)
     }
 
     /// Track `track` as its layers give it; one with no pointer has no layers and covers nothing. Built once per
@@ -557,14 +546,13 @@ impl Timeline {
     }
 
     fn build(&self, track: TrackId, layers: &[Layer]) -> Result<TimelineTrack, StoreError> {
-        let mut holds = Vec::new();
         let mut runs: Vec<RunAt> = Vec::new();
         let mut slots = Vec::with_capacity(layers.len());
         for l in layers {
-            let slot = if let Some(i) = runs.iter().position(|r| r.run == l.run) {
+            let slot = if let Some(i) = runs.iter().position(|r| r.run == l.put.run) {
                 i
             } else {
-                runs.push(self.run_at(l.run, track, &mut holds)?);
+                runs.push(self.run_at(l.put.run, track)?);
                 runs.len() - 1
             };
             slots.push(slot);
@@ -575,8 +563,15 @@ impl Timeline {
         let mut reaches = Vec::with_capacity(layers.len());
         for (l, slot) in layers.iter().zip(&slots) {
             let r = runs.get(*slot).expect("slots name runs");
-            let (state, reach) = layer_reach(l, r, clock, r.extent());
-            views.push(LayerView { layer: *l, state, reach });
+            let (state, reach) = layer_reach(l.range, r, clock, r.extent());
+            views.push(LayerView {
+                run: l.put.run,
+                range: l.range,
+                put: Some(l.put),
+                concurrent: l.concurrent,
+                state,
+                reach,
+            });
             reaches.push((reach, *slot));
         }
         Ok(TimelineTrack {
@@ -586,20 +581,21 @@ impl Timeline {
             owned: owners(&reaches).into(),
             runs,
             read_alloc_bytes_max: self.inner.options.read_alloc_bytes_max,
-            _holds: holds,
         })
     }
 
     /// Run `run` alone as a track of its own: every tick its, its backfill runs with it; what a join reads.
     pub(crate) fn run_track(&self, run: RunId, track: TrackId) -> Result<Arc<TimelineTrack>, StoreError> {
-        let mut holds = Vec::new();
-        let r = self.run_at(run, track, &mut holds)?;
+        let r = self.run_at(run, track)?;
         let mut runs = vec![r];
         let clock = check_clocks(&mut runs, &[0]);
         let state = runs.first().map_or(TrackState::Missing(Missing::Gone), |r| r.state);
         let owned: Arc<[Owned]> = vec![Owned { span: every_tick(), run: 0 }].into();
         let layers = vec![LayerView {
-            layer: Layer { run, range: None },
+            run,
+            range: None,
+            put: None,
+            concurrent: false,
             state,
             reach: Some(every_tick()),
         }];
@@ -610,27 +606,13 @@ impl Timeline {
             owned,
             runs,
             read_alloc_bytes_max: self.inner.options.read_alloc_bytes_max,
-            _holds: holds,
         }))
     }
 
-    /// Hold `run` into `holds`; false when its folder is gone.
-    fn hold(&self, run: RunId, holds: &mut Vec<Hold>) -> Result<bool, StoreError> {
-        match self.inner.holds.take(run) {
-            Ok(h) => {
-                holds.push(h);
-                Ok(true)
-            }
-            Err(StoreError::Runs(RunRefused::NotFound { .. })) => Ok(false),
-            Err(e) => Err(e),
-        }
-    }
-
-    /// Run `run` as a layer of `track` reads it, with its backfill runs, each held into `holds`.
-    pub(crate) fn run_at(&self, run: RunId, track: TrackId, holds: &mut Vec<Hold>) -> Result<RunAt, StoreError> {
-        let journaled = self.inner.lock_state().extent(run).cloned();
-        if !self.hold(run, holds)? {
-            return Ok(RunAt::missing(run, Missing::Gone, journaled));
+    /// Run `run` as a layer of `track` reads it, with its backfill runs.
+    pub(crate) fn run_at(&self, run: RunId, track: TrackId) -> Result<RunAt, StoreError> {
+        if !self.inner.holds(run) || self.inner.run_state(run).is_some_and(|r| r.hidden || r.removed) {
+            return Ok(RunAt::missing(run, Missing::Gone));
         }
         let mut at = RunAt {
             run,
@@ -639,17 +621,12 @@ impl Timeline {
             series: None,
             clock: None,
             record: None,
-            journaled,
         };
         if let Some(live) = self.inner.live_of(run) {
             // a run written here: its backfill runs ride inside it, snapshotted now, this track only
             at.record = self.inner.record_of(run);
             let mut l = Some(live);
             while let Some(r) = l {
-                if r.run != run && !self.hold(r.run, holds)? {
-                    at.state = TrackState::Partial { backfill: r.run, why: Missing::Gone };
-                    break;
-                }
                 if let Some(t) = r.track_snapshot(track) {
                     at.clock = at.clock.or(t.clock);
                     at.sources.push(Source::Snap { run: r.run, track: t, cache: Arc::clone(&self.inner.cache) });
@@ -660,32 +637,34 @@ impl Timeline {
                 && let Ok(index) = self.run_index(run)
             {
                 // a series track: a writer's snapshot holds events tracks only
-                self.add_source(&mut at, run, track, &index);
+                Self::add_source(&mut at, run, track, &index);
             }
         } else {
             let index = match self.run_index(run) {
                 Ok(i) => i,
                 // a run of another format is no hole: its data is there, this build doesn't read it
                 Err(StoreError::Runs(e)) if e.is_other_format() => return Err(StoreError::Runs(e)),
-                Err(_) => return Ok(RunAt::missing(run, Missing::Unreadable, at.journaled)),
+                Err(_) => return Ok(RunAt::missing(run, Missing::Unreadable)),
             };
             at.record = run_of(&index.reader).cloned();
             if let Some(r) = &at.record {
                 self.inner.learn_record(run, r);
             }
-            self.add_source(&mut at, run, track, &index);
-            self.add_backfills(&mut at, track, holds)?;
+            Self::add_source(&mut at, run, track, &index);
+            self.add_backfills(&mut at, track)?;
         }
-        if at.sources.is_empty() && at.series.is_none() && at.state.gives() {
+        // a track the run's entries name and no block defines holds no data: present and empty
+        let added = || self.inner.run_state(run).is_some_and(|r| r.tracks.contains(&track));
+        if at.sources.is_empty() && at.series.is_none() && at.state.gives() && !added() {
             at.state = TrackState::Missing(Missing::NoTrack);
         }
         Ok(at)
     }
 
-    /// The backfill runs of `at`'s run, by the ids their records give: each one the journal or the run root knows
+    /// The backfill runs of `at`'s run, by the ids their records give: each one the project holds
     /// is read, or makes the layer partial. A run under such an id whose files don't note it as the backfill run of
     /// the one before ends the list.
-    fn add_backfills(&self, at: &mut RunAt, track: TrackId, holds: &mut Vec<Hold>) -> Result<(), StoreError> {
+    fn add_backfills(&self, at: &mut RunAt, track: TrackId) -> Result<(), StoreError> {
         let Some(mut record) = at.record.clone() else { return Ok(()) };
         let mut ids = Vec::with_capacity(usize::from(NESTED_BACKFILL_DEPTH_MAX));
         let mut parent = at.run;
@@ -697,17 +676,10 @@ impl Timeline {
             ids.push(id);
             parent = id;
         }
-        let known: Vec<bool> = {
-            let state = self.inner.lock_state();
-            ids.iter().map(|id| state.knows(*id)).collect()
-        };
         let mut parent = at.run;
-        for (id, known) in ids.into_iter().zip(known) {
-            let here = RunDir::new(&self.inner.roots.runs, id).path().is_dir();
-            if !here && !known {
-                break;
-            }
-            if !self.hold(id, holds)? {
+        for id in ids {
+            let Some(state) = self.inner.run_state(id) else { break };
+            if state.hidden || state.removed {
                 at.state = TrackState::Partial { backfill: id, why: Missing::Gone };
                 return Ok(());
             }
@@ -721,22 +693,16 @@ impl Timeline {
             };
             // a run made by a producer under the derived id is not a backfill run: the store's note says which is
             if backfill_of(&index.reader) != Some(parent) {
-                holds.pop();
                 break;
             }
-            self.add_source(at, id, track, &index);
+            Self::add_source(at, id, track, &index);
             parent = id;
         }
         Ok(())
     }
 
     /// Add run `id`'s source of `track` to `at`: its snapshot while it is followed, else its files.
-    fn add_source(&self, at: &mut RunAt, id: RunId, track: TrackId, index: &Arc<RunIndex>) {
-        if let Some(t) = self.inner.followed_of(id).and_then(|s| s.tracks.get(&track).cloned()) {
-            at.clock = at.clock.or(t.clock);
-            at.sources.push(Source::Snap { run: id, track: t, cache: Arc::clone(&self.inner.cache) });
-            return;
-        }
+    fn add_source(at: &mut RunAt, id: RunId, track: TrackId, index: &Arc<RunIndex>) {
         let chain = index.reader.chain_of(track);
         let Some(def) = chain.described().track_by_id(track) else {
             if !chain.chunks(track).is_empty() {
@@ -831,22 +797,19 @@ fn check_shapes(runs: &mut [RunAt], slots: &[usize]) {
     }
 }
 
-/// A layer's state and reach: its range, or what its run covers, or `extent`, the run's. A run giving nothing reaches
-/// what the journal says it covers, else its journaled span on `clock`, else nothing when the journal knows its
-/// extent and it took no tick on `clock`, else every tick: no older data shows through it. A range on another clock
-/// than `clock` reaches every tick.
-fn layer_reach(l: &Layer, r: &RunAt, clock: Option<ClockKey>, extent: Option<TickSpan>) -> (TrackState, Option<TickSpan>) {
+/// A layer's state and reach: its `range`, or what its run covers, or `extent`, the run's. A run giving nothing reaches
+/// every tick: no older data shows through it. A range on another clock than `clock` reaches every tick.
+fn layer_reach(range: Option<ClockSpan>, r: &RunAt, clock: Option<ClockKey>, extent: Option<TickSpan>) -> (TrackState, Option<TickSpan>) {
     let other = |c: ClockKey| clock.is_some_and(|k| k != c);
-    let covers = r.record.as_ref().and_then(|rec| rec.covers).or_else(|| r.journaled.as_ref().and_then(|e| e.covers));
-    if let Some(b) = l.range.or(covers) {
+    let covers = r.record.as_ref().and_then(|rec| rec.covers);
+    if let Some(b) = range.or(covers) {
         if other(b.clock) {
             return (TrackState::Missing(Missing::OtherClock { clock: b.clock }), Some(every_tick()));
         }
         return (r.state, Some(b.span));
     }
-    match (r.state, r.journaled.as_ref(), clock) {
-        (TrackState::Missing(_), Some(e), Some(k)) => (r.state, e.spans.iter().find(|s| s.clock == k).map(|s| s.span)),
-        (TrackState::Missing(_), _, _) => (r.state, Some(every_tick())),
+    match r.state {
+        TrackState::Missing(_) => (r.state, Some(every_tick())),
         _ => (r.state, extent),
     }
 }
@@ -866,22 +829,26 @@ impl Inner {
     /// Run `id`'s files opened, kept for later timelines ([Readers](crate::parts::Readers)), and opened again once its
     /// files changed: any run may be written on after its close. Files are read outside the lock of the kept set.
     pub(crate) fn run_index(&self, id: RunId) -> Result<Arc<RunIndex>, StoreError> {
-        let dir = RunDir::new(&self.roots.runs, id);
+        // a run's bytes change only while this process writes it: its closes count each session that did
+        let stamp = Stamp(self.run_state(id).map_or(0, |r| r.closes));
         let kept = self.lock_readers().get(id);
-        let stamp = Stamp::of(&dir)?;
         if let Some((index, was)) = kept
             && was == stamp
+            && !self.writes(id)
         {
             return Ok(index);
         }
-        // the stamp is taken first: files changing while they are opened make the next lookup open them again
-        let index = Arc::new(RunIndex::new(RunReader::open_in(
-            &dir,
+        let index = Arc::new(RunIndex::new(RunReader::open_project(
+            &self.path,
+            id,
             ReadMode::Prefix,
             (self.files(), &self.cache),
             &self.verdicts,
+            self.project.inner().wrote(),
         )?));
-        self.lock_readers().put(id, Arc::clone(&index), stamp);
+        if !self.writes(id) {
+            self.lock_readers().put(id, Arc::clone(&index), stamp);
+        }
         Ok(index)
     }
 }

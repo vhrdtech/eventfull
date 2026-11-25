@@ -124,8 +124,20 @@ by IOWeaver" rather than "verified here".
   placement (`project/run.rs`, `PieceHome::File`); `Began`, `TracksAdded`, `Closed` on its facts track. Tested: two
   runs written at once read back by owner, live and after close (`tests/it/project.rs`). Maps, hints, state and
   series tracks, the live log, lineage and late items go there too. Each reader's newest checkpoint is a state of its
-  own (`lineage_now`), carried into every piece the mux starts: tested on a piece read alone. Open: a series chain
-  of its own, puts and layers, delete entries, stream files, memory projects (tpm P2555 `project-file.md`, piece C).
+  own (`lineage_now`), carried into every piece the mux starts: tested on a piece read alone. `Store::open(path)`
+  is an open project: puts and withdrawals give each track's layers (`Store::put`, `layers`); a series of its own
+  goes to a stream file `<name>.files/<run>-<track>.wwt`; a memory project keeps its pieces in a bounded ring
+  (`ProjectFile::memory`, `project/memory.rs`). `ProjectFile::open` recovers each run left unclosed
+  (`project/resume.rs`): the live log's items sealed, its stream files closed, `Recovered` and `Closed` entries.
+  `RunWriter::reopen_in` writes a closed run on after a `Reopened` entry, its tracks retaken under their file
+  numbers (`track_number`). `RunFile` holds a run alone in a project. Tested: the store's suites on the project
+  file, a kill at every block boundary, reopen of events, series and backfill runs (`tests/it/recover.rs`,
+  `reopen.rs`). Open: a track with no data has no definition in the file until ww_tape's
+  `TapeMux::put_definitions` (3 tests, 2 ignored), read-only second opens, CORE-122 (tpm P2555 `project-file.md`).
+- 📋 **CORE-122 recovery-relation-breaks**: a recovery at a project's open that meets a damaged chunk whose
+  relation values the live log continues has no `Breaks::Accept`: the folder store refused it until a break was
+  accepted (`recover_with`), the project file's open does not ask. Open: decide the refusal at `ProjectFile::open`
+  and the accepted break's flag on the recovered chunk.
 - ✅ **CORE-11 Pre-existing clippy warnings** (`cargo clippy --workspace --all-targets -- -D warnings`, carried
   over from IOWeaver): fixed while bumping `egui` for TL-10, since clippy now gates that port too. Included a
   real bug, not just style: `Track::sink_blocking()`'s dispatcher future was constructed but never `.await`ed
@@ -524,16 +536,11 @@ the note says so.
   it was accepted and then failed the chain's next describe flush and every later write. Code:
   `crates/eventfull_store/src/describe.rs` (`check_alone`). Tested: `tests/it/relations.rs`
   (`a_relation_not_built_yet_is_refused_when_its_track_is_added`).
-- 🐛 **CORE-84 fork-held-locks**: a child process forked at the wrong moment (an application spawning a process, a
-  test harness running a test binary) holds copies of every descriptor until it execs, and with them every `flock`
-  (P2555#18nov-2253). The run's writer lock is std's file lock (`flock`) again (CORE-105): a process-owned record
-  lock (`fcntl`) is dropped by any close of the file in the process, so a probe there let the writer's lock go. std
-  opens files with `O_CLOEXEC` and eventfull never forks without an exec; a child forked and not exec'd holds the
-  lock until it exits (`tests/it/recover.rs` `a_child_forked_without_exec_holds_the_writer_lock_until_it_exits`;
-  `recover::tests::a_probe_in_the_writers_process_leaves_the_lock_held`). Pieces and the journal: ww_tape
-  0.8.0 (FS-1) locks a piece file by the kernel's lock on the open file itself: no lock file beside it, nothing a crash
-  leaves; a piece is written under its own name from the start, finished or not read from its close and tail.
-  The store lock (`holds.rs`) is std's flock too, so a forked child makes a gc refuse (`InUse`) until its exec.
+- ✅ **CORE-84 fork-held-locks**: a child process forked at the wrong moment (an application spawning a process, a
+  test harness running a test binary) held copies of every descriptor until it execs, and with them every `flock`
+  (P2555#18nov-2253). The project file is the only lock now (CORE-121): ww_tape_fs locks it by the kernel's lock on
+  the open file and gives the lock back in a forked child, so an open right after the writer is dropped recovers
+  the run while the child lives (`tests/it/recover.rs` `a_child_forked_without_exec_holds_no_project_lock`).
 - ✅ **CORE-86 count-over-lost-chunk**: `EventReads::count` says lost chunks' ordinals apart from `items`, the
   items held (what a walk and segments give): `lost` and `lost_spans` for those certainly inside the range,
   `lost_at_ends` for stretches at its ends whose items may start inside or outside (P2555#19nov-0157; the directory

@@ -183,11 +183,6 @@ pub(crate) struct LogWriter {
 }
 
 impl LogWriter {
-    /// Bytes of records waiting.
-    pub fn bytes(&self) -> usize {
-        self.bytes
-    }
-
     /// An item of track `track` on clock `clock` with its relation values; its record's sequence number.
     pub fn item(
         &mut self,

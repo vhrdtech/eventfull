@@ -1,11 +1,9 @@
-//! What checks found of each chunk's stored bytes: one table per run root per process.
+//! What checks found of each chunk's stored bytes: one table per project file per process.
 //!
-//! The table is kept for the process's life and shared by every store of the root, every reader by the index opened
-//! on one of its runs (a store's, or [RunReader::open](crate::RunReader::open) and
-//! [RunFollower::new](crate::RunFollower::new) alone), every snapshot and opened run, across a live run's hand-over
-//! to its files.
+//! The table is kept for the process's life and shared by every store of the project, every reader by the index
+//! opened on one of its runs, every snapshot and opened run, across a live run's hand-over to its file.
 //!
-//! A root is known by its folder's device and inode, so a symlink or a bind mount to it shares its table. A salvaging
+//! A project file is known by its device and inode, so a symlink or a bind mount to it shares its table. A salvaging
 //! reader and a reader of pieces given as bytes keep a table of their own.
 //!
 //! Series summary blocks have verdicts of their own in the same table, by track, level and first sample, under the
@@ -270,9 +268,8 @@ struct Chains {
     next: u64,
 }
 
-/// Which run root a table is of: the runs folder's device and inode where the system has them, which a bind mount
-/// or a symlink to the folder shares and a folder made again in its place most often does not; else its canonical
-/// path.
+/// Which project file a table is of: its device and inode where the system has them, which a bind mount or a symlink
+/// to the file shares and a file made again in its place most often does not; else its canonical path.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum RootKey {
     #[cfg(unix)]
@@ -296,19 +293,19 @@ impl RootKey {
     }
 }
 
-/// The table of each run root opened in this process, with the path it was opened by; its one owner is
-/// [VerdictTable::of_root]. Verdicts are facts of a file's bytes, so two stores of one root in one process (an
+/// The table of each project file opened in this process, with the path it was opened by; its one owner is
+/// [VerdictTable::of_project]. Verdicts are facts of a file's bytes, so two stores of one project in one process (an
 /// application's recorder and viewer, or a test playing two processes) and readers opened on its runs alone share
 /// them, and a bad verdict outlives every store and reader of the root. A table stays while its path names its
-/// root: once the path names another folder or none, the next open of a root drops it.
-// spirit-level: allow(static-interior-mutability) verdicts are shared by every store and reader of a root in the process
+/// project: once the path names another file or none, the next open of a project drops it.
+// spirit-level: allow(static-interior-mutability) verdicts are shared by every store and reader of a project in the process
 static ROOTS: Mutex<BTreeMap<RootKey, (std::path::PathBuf, Arc<VerdictTable>)>> = Mutex::new(BTreeMap::new());
 
-/// The verdicts of a run root, see the [module docs](self).
+/// The verdicts of a project file, see the [module docs](self).
 #[derive(Debug)]
 pub struct VerdictTable {
     /// A number no other table of the process has: a [ChunkCache](crate::ChunkCache) keeps the chunks read under it
-    /// apart from those of another root's runs, whose ids may be the same
+    /// apart from those of another project's runs, whose ids may be the same
     id: u64,
     tracks: Mutex<BTreeMap<TrackKey, Arc<TrackVerdicts>>>,
     chains: Mutex<Chains>,
@@ -335,15 +332,15 @@ impl VerdictTable {
         self.id
     }
 
-    /// A table of its own, for readers outside any run root: pieces given as bytes, salvaging readers.
+    /// A table of its own, for readers outside any project: pieces given as bytes, salvaging readers.
     pub(crate) fn new() -> Arc<Self> {
         Arc::default()
     }
 
-    /// The table of run root `root` in this process: the one every store and reader of it holds, made at the first
-    /// ask. A root that can't be looked at (gone, no access) gets a table of its own: its readers can read nothing
-    /// there to share.
-    pub(crate) fn of_root(root: &Path) -> Arc<Self> {
+    /// The table of project file `root` in this process: the one every store and reader of it holds, made at the
+    /// first ask. A file that can't be looked at (gone, no access) gets a table of its own: its readers can read
+    /// nothing there to share.
+    pub fn of_project(root: &Path) -> Arc<Self> {
         let Ok(key) = RootKey::of(root) else {
             return Self::new();
         };
@@ -356,14 +353,6 @@ impl VerdictTable {
             roots.remove(k);
         }
         Arc::clone(&roots.entry(key).or_insert_with(|| (root.to_path_buf(), Self::new())).1)
-    }
-
-    /// The table of the run root holding run folder `dir`.
-    pub(crate) fn of_run(dir: &crate::RunDir) -> Arc<Self> {
-        match dir.path().parent() {
-            Some(root) => Self::of_root(root),
-            None => Self::new(),
-        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<TrackKey, Arc<TrackVerdicts>>> {
@@ -937,12 +926,12 @@ mod tests {
         let base = tempfile::tempdir().expect("scratch");
         let (root, moved) = (base.path().join("root"), base.path().join("moved"));
         std::fs::create_dir(&root).expect("mk");
-        let t = VerdictTable::of_root(&root);
+        let t = VerdictTable::of_project(&root);
         std::fs::rename(&root, &moved).expect("move");
         std::fs::create_dir(&root).expect("mk");
-        assert!(!Arc::ptr_eq(&t, &VerdictTable::of_root(&root)), "the folder at the path is another one");
-        assert!(!Arc::ptr_eq(&t, &VerdictTable::of_root(&moved)), "the moved folder's table went with its path");
-        assert!(Arc::ptr_eq(&VerdictTable::of_root(&root), &VerdictTable::of_root(&root)));
+        assert!(!Arc::ptr_eq(&t, &VerdictTable::of_project(&root)), "the folder at the path is another one");
+        assert!(!Arc::ptr_eq(&t, &VerdictTable::of_project(&moved)), "the moved folder's table went with its path");
+        assert!(Arc::ptr_eq(&VerdictTable::of_project(&root), &VerdictTable::of_project(&root)));
     }
 
     #[cfg(unix)]
@@ -951,17 +940,20 @@ mod tests {
     #[test]
     fn one_table_per_root() {
         let (a, b) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
-        let t = VerdictTable::of_root(a.path());
-        assert!(Arc::ptr_eq(&t, &VerdictTable::of_root(&a.path().join("."))));
+        let t = VerdictTable::of_project(a.path());
+        assert!(Arc::ptr_eq(&t, &VerdictTable::of_project(&a.path().join("."))));
         let link = b.path().join("link");
         std::os::unix::fs::symlink(a.path(), &link).expect("symlink");
-        assert!(Arc::ptr_eq(&t, &VerdictTable::of_root(&link)), "a symlink names the same folder");
-        assert!(!Arc::ptr_eq(&t, &VerdictTable::of_root(b.path())));
+        assert!(Arc::ptr_eq(&t, &VerdictTable::of_project(&link)), "a symlink names the same folder");
+        assert!(!Arc::ptr_eq(&t, &VerdictTable::of_project(b.path())));
         let weak = Arc::downgrade(&t);
         drop(t);
         assert!(weak.upgrade().is_some(), "kept for the process's life");
         let gone = a.path().join("gone");
-        assert!(!Arc::ptr_eq(&VerdictTable::of_root(&gone), &VerdictTable::of_root(&gone)), "no folder, no sharing");
+        assert!(
+            !Arc::ptr_eq(&VerdictTable::of_project(&gone), &VerdictTable::of_project(&gone)),
+            "no folder, no sharing"
+        );
     }
 
     /// The typed record of a verdict.

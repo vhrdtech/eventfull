@@ -45,13 +45,29 @@ pub struct ProjectState {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunState {
     pub tracks: BTreeSet<TrackId>,
-    pub aborted: bool,
+    /// Why it was last aborted; None for a run never aborted.
+    pub abort: Option<String>,
     /// Sessions closed on it.
     pub closes: u64,
     pub recovered: bool,
     pub hidden: bool,
     /// A compact or a prune removed its bytes.
     pub removed: bool,
+    /// The place of its [Began](crate::Call::Began) entry among all the project's entries, from 0.
+    pub began: u64,
+    /// The place of its last [Began](crate::Call::Began) or [Reopened](crate::Call::Reopened) entry among all the
+    /// project's entries: the start of its last session.
+    pub opened: u64,
+    /// The place of its last [Closed](crate::Call::Closed) entry among all the project's entries; none before one.
+    pub last_closed: Option<u64>,
+}
+
+impl RunState {
+    /// Whether its last session is closed: a [Closed](crate::Call::Closed) entry after its last
+    /// [Began](crate::Call::Began) or [Reopened](crate::Call::Reopened).
+    pub fn is_closed(&self) -> bool {
+        self.last_closed.is_some_and(|c| c > self.opened)
+    }
 }
 
 /// One put of a [ProjectState].
@@ -104,6 +120,8 @@ pub struct ProjectModel {
     pub(crate) made: BTreeMap<FactRef, Made>,
     /// The wall time of the entry being applied.
     wall: Tick,
+    /// Entries applied so far: the place of the next among all the project's entries.
+    applied: u64,
     /// An undo or a redo applies an entry's inverse: a put of a withdrawn put's tracks puts them back on that put.
     replaying: bool,
 }
@@ -122,6 +140,7 @@ impl ProjectModel {
             undone: BTreeSet::new(),
             made: BTreeMap::new(),
             wall: Tick(0),
+            applied: 0,
             replaying: false,
         }
     }
@@ -139,6 +158,7 @@ impl ProjectModel {
         after.wall = wall;
         let inverse = after.take(at, call)?;
         *self = after;
+        self.applied += 1;
         self.next.insert(track, ordinal + 1);
         self.entries.insert(at, (call.clone(), inverse.clone()));
         Ok((at, inverse))
@@ -180,7 +200,8 @@ impl ProjectModel {
             CallOwned::Began(t) if self.state.runs.contains_key(&t.run) => Err(Refusal::BeganAlready { run: t.run }),
             CallOwned::Began(t) => {
                 let tracks = t.tracks.iter().copied().collect();
-                self.state.runs.insert(t.run, RunState { tracks, ..RunState::default() });
+                let began = self.applied;
+                self.state.runs.insert(t.run, RunState { tracks, began, opened: began, ..RunState::default() });
                 Ok(Vec::new())
             }
             CallOwned::TracksAdded(t) => self.run(t.run).map(|r| {
@@ -192,17 +213,31 @@ impl ProjectModel {
             CallOwned::Cut(c) => self.cut(at, c),
             CallOwned::Keep(k) => self.keep(k),
             CallOwned::Abort(a) => self.run(a.run).map(|r| {
-                r.aborted = true;
+                r.abort = Some(a.reason.clone());
                 Vec::new()
             }),
-            CallOwned::Closed(RunOnly { run }) => self.run(*run).map(|r| {
-                r.closes += 1;
-                Vec::new()
-            }),
+            CallOwned::Closed(RunOnly { run }) => {
+                let at = self.applied;
+                self.run(*run).map(|r| {
+                    r.closes += 1;
+                    r.last_closed = Some(at);
+                    Vec::new()
+                })
+            }
             CallOwned::Recovered(RunOnly { run }) => self.run(*run).map(|r| {
                 r.recovered = true;
                 Vec::new()
             }),
+            CallOwned::Reopened(RunOnly { run }) => {
+                let at = self.applied;
+                self.run(*run).and_then(|r| {
+                    if !r.is_closed() {
+                        return Err(Refusal::Open { run: *run });
+                    }
+                    r.opened = at;
+                    Ok(Vec::new())
+                })
+            }
             CallOwned::DeleteRun(RunOnly { run }) => self.delete_run(*run),
             CallOwned::RestoreRun(RunOnly { run }) => self.restore_run(*run),
             _ => return None,
@@ -216,9 +251,6 @@ impl ProjectModel {
         let r = self.state.runs.get(&p.run).ok_or(Refusal::Missing(Missing::Run(p.run)))?;
         if r.hidden {
             return Err(Refusal::Hidden { run: p.run });
-        }
-        if r.aborted {
-            return Err(Refusal::Aborted { run: p.run });
         }
         self.has_tracks(p.run, &p.tracks)?;
         if let Some(missing) = p.over.iter().find(|o| !self.entries.contains_key(&EntryRef::Fact(**o))) {
@@ -250,10 +282,8 @@ impl ProjectModel {
             .map(|(at, _)| *at)
     }
 
-    /// A withdrawal; a new put of the tracks withdrawn, with the put's range and the puts it went over, undoes it,
-    /// unless the run is aborted, which refuses a put.
+    /// A withdrawal; a new put of the tracks withdrawn, with the put's range and the puts it went over, undoes it.
     fn withdraw(&mut self, w: &WithdrawOwned) -> Applied {
-        let aborted = self.state.runs.get(&w.put.run).is_some_and(|r| r.aborted);
         let put = self.state.puts.get_mut(&w.put).ok_or(Refusal::Missing(Missing::Entry(EntryRef::Fact(w.put))))?;
         if let Some(&track) = w.tracks.iter().find(|t| !put.tracks.contains(t)) {
             return Err(Refusal::Missing(Missing::Track { run: w.put.run, track }));
@@ -270,7 +300,7 @@ impl ProjectModel {
         if put.tracks.is_empty() {
             self.state.puts.remove(&w.put);
         }
-        Ok(if aborted { Vec::new() } else { vec![CallOwned::Put(again)] })
+        Ok(vec![CallOwned::Put(again)])
     }
 
     /// A cut; a keep of its whole reach undoes it.

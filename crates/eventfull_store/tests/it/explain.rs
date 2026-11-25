@@ -6,6 +6,7 @@ use eventfull_store::{
 };
 use eventfull_time::{Tick, TickSpan};
 
+use crate::common;
 use crate::live::{options, track_id, writer};
 
 fn span(from: i64, to: i64) -> TickSpan {
@@ -63,8 +64,8 @@ fn an_explain_reads_nothing_and_says_what_reads_found() {
         w.push(1, Tick(i * 10), Tick(i * 10), 0, &[i as u8; 16]).expect("push");
     }
     let done = w.close(CloseAs::Closed).expect("close");
-    crate::residency::rot(&done, 7);
-    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
+    crate::residency::rot(root.path(), &done, 7);
+    let r = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
     let reads = r.events.event_reads(track_id()).expect("reads");
     let all = span(0, 10_000);
     let before = reads.counters();
@@ -98,7 +99,7 @@ fn segments_say_which_level_answered() {
         w.push(1, Tick(i), Tick(i), 0, &[]).expect("push");
     }
     let done = w.close(CloseAs::Closed).expect("close");
-    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
+    let r = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
     let reads = r.events.event_reads(track_id()).expect("reads");
     let levels = |window: u64| -> Vec<Answered> {
         let mut v: Vec<Answered> = reads
@@ -130,15 +131,16 @@ fn an_explain_is_true_to_the_chunk_list_with_lost_and_damaged_chunks() {
         w.push(1, Tick(t), Tick(t), u32::from(i % 97 == 0), &[(i % 251) as u8; 24]).expect("push");
     }
     let done = w.close(CloseAs::Closed).expect("close");
-    crate::residency::rot(&done, 12);
-    let r0 = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
+    crate::residency::rot(root.path(), &done, 12);
+    let r0 = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
     let c5 = r0.events.chunks(track_id())[5];
-    let path = done.events[r0.events.pieces()[c5.piece].source].path.clone().expect("a file");
+    let path = common::project_path(root.path());
+    let at = c5.offset as usize;
     let mut bytes = std::fs::read(&path).expect("piece");
-    bytes[c5.offset as usize..c5.offset as usize + c5.len as usize].fill(0);
+    bytes[at..at + c5.len as usize].fill(0);
     std::fs::write(&path, &bytes).expect("zero chunk 5");
     drop(r0);
-    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Salvage).expect("open salvage");
+    let r = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Salvage).expect("open salvage");
     let refs: Vec<_> = r.events.chunks(track_id()).to_vec();
     let reads = r.events.event_reads(track_id()).expect("reads");
     let all = span(0, t + 1);
@@ -182,7 +184,7 @@ fn a_cut_stretch_list_counts_and_covers_the_rest() {
         w.push(1, Tick(i * 10), Tick(i * 10), 0, &[]).expect("push");
     }
     let done = w.close(CloseAs::Closed).expect("close");
-    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
+    let r = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
     let reads = r.events.event_reads(track_id()).expect("reads");
     for k in 0..200u64 {
         reads.get(k * 32 + 1).expect("an item");
@@ -211,7 +213,7 @@ fn an_explain_gives_the_summary_levels_and_the_bytes_held() {
         w.push(1, Tick(i), Tick(i), 0, &[]).expect("push");
     }
     let done = w.close(CloseAs::Closed).expect("close");
-    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
+    let r = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
     let reads = r.events.event_reads(track_id()).expect("reads");
     let all = span(0, 20_000);
     let tree_bytes = levels_before_reads(&reads.explain(all, FINE));
@@ -297,7 +299,7 @@ fn an_explain_covers_a_long_run_at_the_columns_resolution() {
         w.push(1, Tick(i), Tick(i), 0, &[]).expect("push");
     }
     let done = w.close(CloseAs::Closed).expect("close");
-    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
+    let r = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
     let reads = r.events.event_reads(track_id()).expect("reads");
     for k in 0..2000u64 {
         reads.get(k * 50 * 16 + 3).expect("an item");
@@ -353,7 +355,7 @@ fn sums_entries_say_how_many_of_their_chunks_hold_sums() {
         w.push(1, Tick(i), Tick(i), 0, &[]).expect("push");
     }
     let done = w.close(CloseAs::Closed).expect("close");
-    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
+    let r = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
     let reads = r.events.event_reads(track_id()).expect("reads");
     reads.segments(span(0, 100), 20).expect("segments").for_each(drop);
     reads.segments(span(12_300, 12_400), 20).expect("segments").for_each(drop);

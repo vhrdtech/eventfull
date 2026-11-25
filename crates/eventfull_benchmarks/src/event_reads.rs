@@ -14,7 +14,7 @@ use eventfull_core::TrackId;
 use eventfull_core::{Ends, EventsDef, ProducerOwned, RunRecordOwned};
 use eventfull_datagen::Workload;
 use eventfull_store::EventSummary;
-use eventfull_store::{ChainReader, CloseAs, EventReads, PieceFiles, ReadMode, RunOptions, RunWriter, tree_node_items};
+use eventfull_store::{ChainReader, CloseAs, EventReads, PieceFiles, RunOptions, tree_node_items};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::UNib32;
@@ -98,7 +98,7 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         };
         let mut o = RunOptions::deterministic();
         o.chunk_items = 4096;
-        let mut w = RunWriter::create(dir.path(), &run, o)?;
+        let mut w = crate::run_file::create(dir.path(), &run, o)?;
         let rate = Rate::new(Magnitude::pow10(9));
         w.add_clock(&Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, rate, "host".into())?)?;
         let d = def(1, label, kind);
@@ -113,9 +113,9 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         drop(h);
         let done = w.close(CloseAs::Closed)?;
         let write_ns = t0.elapsed().as_nanos() as f64 / n as f64;
-        let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").events(), ReadMode::Prefix)?;
+        let r = crate::run_file::events(dir.path(), done.id)?;
         let reads = r.event_reads(id)?;
-        let bytes: u64 = done.events.iter().map(|p| p.piece.len).sum();
+        let bytes = crate::run_file::bytes(dir.path())?;
 
         // checked first
         let mut rng = Rng::new(7);

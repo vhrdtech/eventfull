@@ -7,8 +7,8 @@
 //! filters a part it reads to the items its run owns, and gives a part that doesn't read as damage ([Loaded]).
 //!
 //! Opened runs are kept per store ([Readers]) until the least recently used past [RUN_READERS_MAX], each only while
-//! its files are unchanged ([Stamp]): the same chain folders, each with as many files and its newest piece as long. Any
-//! run may be reopened and written on after its close, so a timeline checks that once per run it reads.
+//! no session wrote it since ([Stamp]). Any run may be reopened and written on after its close, so a timeline checks
+//! that once per run it reads.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -17,11 +17,9 @@ use eventfull_core::{RunId, TrackId};
 use eventfull_time::{Tick, TickSpan};
 use shrink_wrap::prelude::SerializeShrinkWrapOwned as _;
 use ww_tape::DescribeOwned;
-use ww_tape::piece::ChainEnd;
 
 use crate::describe::Described;
-use crate::error::{StoreError, io};
-use crate::layout::RunDir;
+use crate::error::StoreError;
 use crate::live::{ChunkCache, ChunkLoc, OpenChunk, OpenPart, TrackSnapshot};
 use crate::merge::{Loaded, Owned, PartStream, Sealed, keep_owned, owned_parts, owner_at, owns_all, touches};
 use crate::read::{ChunkRef, Damage, ItemColumns, RunReader, decode_items};
@@ -61,14 +59,6 @@ impl RunIndex {
                 .or_insert_with(|| Arc::new(ChunkOrder::new(self.reader.chain_of(track).chunks(track).iter()))),
         )
     }
-
-    /// Whether every chain of the run ends at a close as read, none missing or failed.
-    pub(crate) fn closed(&self) -> bool {
-        let r = &self.reader;
-        r.missing.is_empty()
-            && r.failed.is_empty()
-            && std::iter::once(&r.events).chain(r.series.values()).all(|c| c.end() != ChainEnd::Unclosed)
-    }
 }
 
 /// What `run`'s definitions and typed items say: its events chain's, and the definitions of each series in a chain
@@ -79,12 +69,29 @@ fn described_of(run: &RunReader) -> Result<Described, StoreError> {
         if d.track_by_id(*track).is_none()
             && let Some(def) = chain.described().track_by_id(*track)
         {
-            let number = def.clock.get();
-            if let Some(c) = chain.described().clocks.get(&number).filter(|_| !d.clocks.contains_key(&number)) {
-                let clock = DescribeOwned::Clock(crate::describe::clock_to_tape(number, c));
-                d.take(&clock.to_ww_bytes_owned().map_err(StoreError::Encode)?)?;
+            let mut def = def.clone();
+            // clock numbers are each file's own: the clock under the shared chain's number for it, else a free one
+            if let Some(c) = chain.described().clocks.get(&def.clock.get()) {
+                let number = if let Some((n, _)) = d.clocks.iter().find(|(_, k)| k.key() == c.key()) {
+                    *n
+                } else {
+                    let free = (1..=u32::MAX).find(|n| !d.clocks.contains_key(n)).expect("fewer clocks than numbers");
+                    let clock = DescribeOwned::Clock(crate::describe::clock_to_tape(free, c));
+                    d.take(&clock.to_ww_bytes_owned().map_err(StoreError::Encode)?)?;
+                    free
+                };
+                def.clock = ww_tape::ClockNum::try_new(number).expect("clock numbers start at 1");
             }
-            d.take(&DescribeOwned::Track(def.clone()).to_ww_bytes_owned().map_err(StoreError::Encode)?)?;
+            // track numbers are each file's own too: the stream file's number may be another track's in the shared chain
+            if d.tracks.contains_key(&def.number.get()) {
+                let free = (1..=u32::MAX).find(|n| !d.tracks.contains_key(n)).expect("fewer tracks than numbers");
+                def.number = ww_tape::TrackNum::try_new(free).expect("track numbers start at 1");
+            }
+            // a stream file's definitions name no owner: the piece's, the run's, which the shared chain names
+            if let crate::describe::TrackOwner::Of(o) = d.owner() {
+                def.owner = o.0;
+            }
+            d.take(&DescribeOwned::Track(def).to_ww_bytes_owned().map_err(StoreError::Encode)?)?;
         }
     }
     Ok(d)
@@ -182,53 +189,10 @@ impl<C: ChunkTicks> ChunkOrder<C> {
     }
 }
 
-/// What a run's files are at one moment: each chain folder's name, how many piece files it holds, and the length of
-/// the newest piece (the greatest name). A writer adding a piece, appending or finishing changes it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Stamp(Vec<(std::ffi::OsString, usize, u64)>);
-
-impl Stamp {
-    /// The stamp of the files of run folder `dir` now.
-    pub(crate) fn of(dir: &RunDir) -> Result<Self, StoreError> {
-        let mut chains = vec![dir.events()];
-        chains.extend(
-            dir.series_chains()
-                .map_err(io("listing the series chains", dir.path()))?
-                .into_iter()
-                .map(|(_, p)| p),
-        );
-        let mut out = Vec::with_capacity(chains.len());
-        for chain in chains {
-            let name = chain.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
-            let entries = match std::fs::read_dir(&chain) {
-                Ok(e) => e,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    out.push((name, 0, 0));
-                    continue;
-                }
-                Err(e) => return Err(io("listing a chain", &chain)(e)),
-            };
-            let (mut count, mut newest) = (0usize, None);
-            for e in entries {
-                let e = e.map_err(io("listing a chain", &chain))?;
-                // a lock file comes and goes with its piece's writer: no change of the run's data
-                if !e.file_name().to_str().is_some_and(crate::layout::is_piece_name) {
-                    continue;
-                }
-                count += 1;
-                if newest.as_ref().is_none_or(|n: &std::fs::DirEntry| e.file_name() > n.file_name()) {
-                    newest = Some(e);
-                }
-            }
-            let len = match newest {
-                Some(n) => n.metadata().map_err(io("reading a piece's length", &chain))?.len(),
-                None => 0,
-            };
-            out.push((name, count, len));
-        }
-        Ok(Self(out))
-    }
-}
+/// What a kept reader of a run was opened at: the number of sessions closed on the run then. A run's bytes in the
+/// project file change only while a writer writes it, and each such session ends with a close.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stamp(pub u64);
 
 /// The opened runs a store keeps, see the [module docs](self).
 #[derive(Default)]
@@ -247,7 +211,7 @@ impl Readers {
         self.uses += 1;
         *used = self.uses;
         self.order.insert(self.uses, id);
-        Some((Arc::clone(index), stamp.clone()))
+        Some((Arc::clone(index), *stamp))
     }
 
     /// Keep `index` of run `id`, with the stamp of its files taken before it was opened.
@@ -660,10 +624,11 @@ mod tests {
     use super::*;
 
     fn index(root: &std::path::Path) -> Arc<RunIndex> {
-        let dir = crate::layout::RunDir::new(root, RunId { record: [0; 16], nonce: 0 });
-        std::fs::create_dir(dir.path()).expect("folder");
+        let (path, project) = crate::project::unit_projects::project_at(root);
+        project.close().expect("close");
         Arc::new(RunIndex::new(
-            RunReader::open(&dir, crate::ReadMode::Prefix).expect("an empty folder reads as an empty run"),
+            RunReader::open(&path, RunId { record: [0; 16], nonce: 0 }, crate::ReadMode::Prefix)
+                .expect("a run the project doesn't hold reads as an empty run"),
         ))
     }
 
@@ -673,36 +638,14 @@ mod tests {
         let mut r = Readers::default();
         let id = |n: usize| RunId { record: [0; 16], nonce: n as u64 + 1 };
         let i = index(root.path());
-        let stamp = Stamp(Vec::new());
+        let stamp = Stamp(0);
         for n in 0..RUN_READERS_MAX {
-            r.put(id(n), Arc::clone(&i), stamp.clone());
+            r.put(id(n), Arc::clone(&i), stamp);
         }
         assert!(r.get(id(0)).is_some(), "used again");
         r.put(id(RUN_READERS_MAX), Arc::clone(&i), stamp);
         assert_eq!(r.len(), RUN_READERS_MAX);
         assert!(r.get(id(0)).is_some(), "kept: used last but one");
         assert!(r.get(id(1)).is_none(), "the least recently used went");
-    }
-
-    #[test]
-    fn a_stamp_changes_with_a_piece_added_or_grown() {
-        let root = tempfile::tempdir().expect("scratch");
-        let dir = crate::layout::RunDir::new(root.path(), RunId { record: [0; 16], nonce: 0 });
-        std::fs::create_dir_all(dir.events()).expect("folder");
-        let empty = Stamp::of(&dir).expect("stamp");
-        std::fs::write(dir.events().join("00000000.wwt"), b"ab").expect("piece");
-        let one = Stamp::of(&dir).expect("stamp");
-        assert_ne!(one, empty);
-        std::fs::write(dir.events().join("00000000.wwt"), b"abc").expect("grown");
-        let grown = Stamp::of(&dir).expect("stamp");
-        assert_ne!(grown, one);
-        std::fs::write(dir.events().join("00000001.wwt"), b"").expect("another");
-        assert_ne!(Stamp::of(&dir).expect("stamp"), grown);
-        std::fs::create_dir(dir.series(TrackId(7))).expect("a series chain");
-        let more = Stamp::of(&dir).expect("stamp");
-        assert_eq!(more.0.len(), 2);
-        assert_eq!(Stamp::of(&dir).expect("stamp"), more, "unchanged files, one stamp");
-        std::fs::write(dir.events().join("00000001.wwt"), b"a").expect("grown");
-        assert_ne!(Stamp::of(&dir).expect("stamp"), more, "the piece grew");
     }
 }

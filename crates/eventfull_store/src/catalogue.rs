@@ -6,7 +6,7 @@
 //! structural change, which costs only what its writer added since.
 //!
 //! [Catalogue::refresh] takes the [Change]s a [Subscription](crate::Subscription) gave. Only a structural change
-//! reads anything: a run seen or let go, a journal change (pointers, deletes), or a track not seen before in its run.
+//! reads anything: a run seen or let go, a project change (puts, withdrawals), or a track not seen before in its run.
 //! Item changes return at once without allocating. The [Tracks] version moves only when the facts or the clock
 //! paths changed, so a view rebuilds its lanes on the version alone.
 
@@ -147,10 +147,10 @@ impl Catalogue {
         &self.failed
     }
 
-    /// Whether `changes` may change the facts: a run or journal change, or a track not seen in its run.
+    /// Whether `changes` may change the facts: a run or project change, or a track not seen in its run.
     pub fn structural(&self, changes: &[Change]) -> bool {
         changes.iter().any(|c| match *c {
-            Change::Run { .. } | Change::Journal { .. } => true,
+            Change::Run { .. } | Change::Project { .. } => true,
             Change::Track { run, track, .. } => !self.seen.contains(&(run, track)),
         })
     }
@@ -166,12 +166,12 @@ impl Catalogue {
                 // reopened, closed or gone: read again
                 Change::Run { run, .. } => _ = self.runs.remove(&run),
                 Change::Track { run, track, .. } => _ = self.seen.insert((run, track)),
-                Change::Journal { .. } => {}
+                Change::Project { .. } => {}
             }
         }
         let snap = store.snapshot()?;
         let mut want: BTreeSet<RunId> = snap.runs.keys().copied().collect();
-        want.extend(snap.pointers.values().flatten().map(|l| l.run));
+        want.extend(snap.layers.values().flatten().map(|l| l.put.run));
         self.runs.retain(|r, _| want.contains(r));
         self.failed.clear();
         for &run in &want {
@@ -187,8 +187,8 @@ impl Catalogue {
             }
         }
         let mut facts = BTreeMap::new();
-        for (&track, layers) in &snap.pointers {
-            let found = layers.iter().rev().find_map(|l| Some((l.run, self.runs.get(&l.run)?.track_by_id(track)?)));
+        for (&track, layers) in &snap.layers {
+            let found = layers.iter().rev().find_map(|l| Some((l.put.run, self.runs.get(&l.put.run)?.track_by_id(track)?)));
             if let Some((run, def)) = found
                 && let Some(d) = self.runs.get(&run)
                 && let Some(f) = facts_of(track, run, snap.runs.contains_key(&run), d, def)

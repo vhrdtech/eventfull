@@ -2,8 +2,7 @@
 
 use eventfull_core::{Ends, EventsDef};
 use eventfull_store::{
-    ChainReader, CloseAs, Damage, EventItem, EventReads, EventSummary, ItemTimes, ReadMode, RunOptions, StoreError, TreeNode,
-    tree_node_items,
+    CloseAs, Damage, EventItem, EventReads, EventSummary, ItemTimes, ReadMode, RunOptions, StoreError, TreeNode, tree_node_items,
 };
 use eventfull_time::{Tick, TickSpan};
 use ww_tape_summary::EventNode;
@@ -125,7 +124,7 @@ fn event_reads_match_a_naive_model() {
     let mut options = RunOptions::deterministic();
     options.chunk_items = 512;
     let (done, written) = common::write(root.path(), 20_000, 21, options);
-    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
+    let r = common::read_run(root.path(), done.id);
     for w in &written {
         let id = eventfull_store::describe::track_def_id(&w.def);
         let reads = r.event_reads(id).expect("reads");
@@ -143,7 +142,7 @@ fn event_tree_levels_match_a_naive_model() {
     options.chunk_items = 512;
     let n = 40_000u64;
     let (done, written) = common::write(root.path(), n as usize, 22, options);
-    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
+    let r = common::read_run(root.path(), done.id);
     for w in &written {
         let id = eventfull_store::describe::track_def_id(&w.def);
         let naive = Naive(&w.items);
@@ -228,7 +227,7 @@ fn a_track_whose_chunks_overlap_is_refused() {
     }
     let done = w.close(CloseAs::Closed).expect("close");
     let backfill = done.backfill.as_ref().expect("a backfill run");
-    let r = common::read_dir(&backfill.dir.as_ref().expect("a folder").events());
+    let r = common::read_run(root.path(), backfill.id);
     let e = r.event_reads(track_id()).expect_err("overlapping chunks");
     assert!(
         matches!(e, eventfull_store::StoreError::Refused(eventfull_store::Refused::UnorderedTrack { .. })),
@@ -399,7 +398,7 @@ fn edges(n: usize, chunk: u32, window: u32) {
     let reads = snap.tracks.get(&id).expect("the track").reads(cache()).expect("snapshot reads");
     check(&reads, &items, &format!("live n={n} chunk={chunk}"));
     let done = w.close(CloseAs::Closed).expect("close");
-    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
+    let r = common::read_run(root.path(), done.id);
     check(&r.event_reads(id).expect("reads"), &items, &format!("done n={n} chunk={chunk}"));
     check(
         &r.event_reads(id).expect("reads").without_cache(),
@@ -429,7 +428,7 @@ fn an_empty_track_reads_as_empty() {
     let w = span_writer(root.path(), RunOptions::deterministic());
     let id = eventfull_store::describe::track_def_id(&span_def());
     let done = w.close(CloseAs::Closed).expect("close");
-    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
+    let r = common::read_run(root.path(), done.id);
     let reads = r.event_reads(id).expect("reads");
     check(&reads, &[], "empty");
     assert_eq!(reads.first_ordinal(), None);
@@ -461,11 +460,7 @@ fn ticks_at_the_ends_of_i64_read() {
     }
     let id = eventfull_store::describe::track_def_id(&span_def());
     let done = w.close(CloseAs::Closed).expect("close");
-    check(
-        &common::read_dir(&done.dir.as_ref().expect("a folder").events()).event_reads(id).expect("reads"),
-        &items,
-        "extreme",
-    );
+    check(&common::read_run(root.path(), done.id).event_reads(id).expect("reads"), &items, "extreme");
 }
 
 /// Items late inside the reorder window: snapshots on the way and the finished run give the naive answers.
@@ -489,7 +484,7 @@ fn items_reordered_in_the_window_read_live_and_finished() {
     }
     let id = eventfull_store::describe::track_def_id(&span_def());
     let done = w.close(CloseAs::Closed).expect("close");
-    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
+    let r = common::read_run(root.path(), done.id);
     let items = r.items(id, None).expect("items").items;
     check(&r.event_reads(id).expect("reads"), &items, "reordered, finished");
     for (i, snap) in &snapshots {
@@ -511,8 +506,8 @@ fn damaged_run() -> (tempfile::TempDir, Vec<u8>, Vec<common::Written>) {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = RunOptions::deterministic();
     o.chunk_items = 256;
-    let (done, written) = common::write(root.path(), 2000, 41, o);
-    let bytes = std::fs::read(done.events[0].path.as_ref().expect("a file")).expect("read");
+    let (_done, written) = common::write(root.path(), 2000, 41, o);
+    let bytes = std::fs::read(common::project_path(root.path())).expect("read");
     (root, bytes, written)
 }
 
@@ -521,14 +516,14 @@ fn a_bad_chunk_is_damage_to_the_queries_that_reach_it() {
     let (_root, mut bytes, written) = damaged_run();
     let w = &written[2];
     let id = eventfull_store::describe::track_def_id(&w.def);
-    let hit = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id)[3];
+    let hit = common::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id)[3];
     let at = (hit.offset + u64::from(hit.len) - 40) as usize;
     bytes[at] ^= 0x10;
     let bad = Damage::new(0, hit.offset, u64::from(hit.len)).with_ordinals(hit.first_item, hit.first_item + hit.count);
     let in_hit = hit.first_item + 5;
     let past_hit = hit.first_item + hit.count;
 
-    let r = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
+    let r = common::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
     let reads = r.event_reads(id).expect("reads");
     let damaged = |e: StoreError| matches!(e, StoreError::Damaged(d) if d == bad);
     assert!(damaged(reads.get(in_hit).expect_err("in the bad chunk")));
@@ -543,7 +538,7 @@ fn a_bad_chunk_is_damage_to_the_queries_that_reach_it() {
     assert_eq!(r.items(id, None).expect("items").stopped, Some(bad));
 
     // a salvaging read reads the chunk and marks what may be wrong, as items() does
-    let r = ChainReader::from_bytes(vec![bytes], ReadMode::Salvage).expect("open");
+    let r = common::from_bytes(vec![bytes], ReadMode::Salvage).expect("open");
     let reads = r.event_reads(id).expect("reads");
     let got: Vec<EventItem> = reads.iter_items(0..w.items.len() as u64).collect::<Result<_, _>>().expect("salvaged");
     assert_eq!(got, r.items(id, None).expect("items").items);
@@ -556,9 +551,9 @@ fn a_lost_chunk_is_a_gap_the_queries_step_over() {
     let (_root, mut bytes, written) = damaged_run();
     let w = &written[0];
     let id = eventfull_store::describe::track_def_id(&w.def);
-    let hit = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id)[2];
+    let hit = common::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id)[2];
     bytes[hit.offset as usize + 60] ^= 0x01;
-    let r = ChainReader::from_bytes(vec![bytes], ReadMode::Salvage).expect("open");
+    let r = common::from_bytes(vec![bytes], ReadMode::Salvage).expect("open");
     let reads = r.event_reads(id).expect("reads");
     let (lo, hi) = (hit.first_item, hit.first_item + hit.count);
     let held: Vec<&EventItem> = w.items.iter().filter(|it| it.ordinal < lo || it.ordinal >= hi).collect();
@@ -608,10 +603,10 @@ fn a_stopped_writers_logged_items_are_open_items() {
         clock.fetch_add(u64::try_from(latency.as_nanos()).expect("short"), Ordering::Release);
         w.tick().expect("tick");
     }
-    let dir = w.dir().expect("a folder").clone();
+    let at = common::RunAt::new(root.path(), w.id());
     // no finish: the pieces stay partial, as after a kill
     drop(w);
-    let r = eventfull_store::RunReader::open(&dir, ReadMode::Prefix).expect("open");
+    let r = at.open(ReadMode::Prefix).expect("open");
     let (first, open) = r.events.unsealed(track_id()).expect("logged items");
     let mut all = r.events.items(track_id(), None).expect("items").items;
     open.items(first, None, &mut all);
@@ -637,18 +632,18 @@ fn a_state_tracks_reads_keep_its_suspect_items() {
         w.push(1, Tick(t), Tick(t), 0, b"x").expect("push");
     }
     w.push(2, Tick(30), Tick(30), 0, b"b").expect("put");
-    let done = w.close(CloseAs::Closed).expect("close");
-    let mut bytes = std::fs::read(done.events[0].path.as_ref().expect("a file")).expect("piece");
+    let _done = w.close(CloseAs::Closed).expect("close");
+    let mut bytes = std::fs::read(common::project_path(root.path())).expect("piece");
     let (start, puts) = {
         let t = ww_tape::TapeReader::open(bytes.as_slice()).expect("tape");
         (t.pieces()[0].start, t.state_entries(0).expect("state entries"))
     };
     let (e, _) = puts
         .iter()
-        .find(|(_, s)| s.slot == ww_tape::Slot::State { track: ww_tape::TrackNum::new(2) } && s.ticks == 30)
+        .find(|(_, s)| matches!(s.slot, ww_tape::Slot::State { .. }) && s.ticks == 30)
         .expect("the newer state's entry");
     bytes[(start + e.offset + u64::from(e.len) / 2) as usize] ^= 0x10;
-    let r = ChainReader::from_bytes(vec![bytes], ReadMode::Prefix).expect("open");
+    let r = common::from_bytes(vec![bytes], ReadMode::Prefix).expect("open");
     let items = r.items(common::state_id(), None).expect("items").items;
     assert!(items.iter().any(|i| i.suspect), "{items:?}");
     let reads = r.event_reads(common::state_id()).expect("reads");
@@ -665,7 +660,8 @@ fn reads_of_a_series_track_are_refused() {
         .expect("track");
     w.push_samples(10, &[1i32, 2, 3]).expect("samples");
     let done = w.close(CloseAs::Closed).expect("close");
-    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
+    let r = common::read_run(root.path(), done.id);
     let e = r.event_reads(crate::series::id(&def)).expect_err("a series track");
-    assert!(matches!(e, StoreError::Refused(eventfull_store::Refused::WrongKind { number: 10 })), "{e:?}");
+    // the number is the track's in the project file, which the mux gives
+    assert!(matches!(e, StoreError::Refused(eventfull_store::Refused::WrongKind { .. })), "{e:?}");
 }

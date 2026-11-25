@@ -2,16 +2,14 @@
 //! id, their own or an alias.
 
 use eventfull_core::{EventsDef, InputReadOwned, RunId, RunRecordOwned, TrackId, TrackIdentityOwned, TrackReadOwned};
-use eventfull_store::{
-    AmbiguousRead, Claim, CloseAs, InputOptions, ReadBy, RunLineage, RunRefused, Store, StoreError, StoreOptions, StoreRoots,
-};
+use eventfull_store::{AmbiguousRead, Claim, CloseAs, InputOptions, ReadBy, RunLineage, RunRefused, Store, StoreError, StoreOptions};
 use eventfull_time::Tick;
 
 use crate::common::{self, HOST};
 use crate::live::{cache, options, track_id};
 
-fn session(n: u64) -> StoreOptions {
-    StoreOptions { session: Some(n), ..StoreOptions::deterministic() }
+fn session(_n: u64) -> StoreOptions {
+    StoreOptions::deterministic()
 }
 
 /// Write a finished run of `run` with one events track of a few items.
@@ -86,7 +84,7 @@ fn lineage_on() -> eventfull_store::LineageOptions {
 
 /// What run `id`'s lineage, read from its files, names as read.
 fn lineage_reads(root: &std::path::Path, id: RunId) -> Vec<(RunId, TrackId)> {
-    let r = eventfull_store::RunReader::open(&eventfull_store::RunDir::new(root, id), eventfull_store::ReadMode::Prefix).expect("open");
+    let r = eventfull_store::RunReader::open(&common::project_path(root), id, eventfull_store::ReadMode::Prefix).expect("open");
     match eventfull_store::run_lineage(&r.events).expect("lineage") {
         RunLineage::Kept { readers, .. } => readers.iter().filter(|r| !r.checkpoints.is_empty()).map(|r| (r.run, r.track)).collect(),
         RunLineage::NotKept(off) => vec![(off.run, off.track)],
@@ -100,7 +98,7 @@ fn lineage_reads(root: &std::path::Path, id: RunId) -> Vec<(RunId, TrackId)> {
 #[test]
 fn the_runs_reading_a_track_come_from_their_lineage() {
     let root = tempfile::tempdir().expect("scratch");
-    let store = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
+    let store = Store::open(&common::project_path(root.path()), session(1)).expect("open");
     let mut src = common::W::new(store.begin_run(&common::run_record(1), options(4, 0)).expect("begin"));
     src.add_clock(&common::clock(HOST, "host")).expect("clock");
     src.add_events_track(&common::track(1, 1, "rx", "a", EventsDef::INSTANTS)).expect("track");
@@ -133,7 +131,7 @@ fn the_runs_reading_a_track_come_from_their_lineage() {
         .copied()
         .filter(|r| lineage_reads(root.path(), *r).contains(&(source, track_id())))
         .collect();
-    let later = Store::open(StoreRoots::one(root.path()), session(2)).expect("open");
+    let later = Store::open(&common::project_path(root.path()), session(2)).expect("open");
     let got = later.read_by(source, track_id()).expect("read by");
     assert_eq!(got.runs, ids(naive), "a scan of every run's lineage");
     assert_eq!(got.runs, want.runs);
@@ -143,7 +141,7 @@ fn the_runs_reading_a_track_come_from_their_lineage() {
 #[test]
 fn a_copy_claims_its_old_id_and_two_claimants_are_ambiguous() {
     let root = tempfile::tempdir().expect("scratch");
-    let store = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
+    let store = Store::open(&common::project_path(root.path()), session(1)).expect("open");
     let track = identity("a").id();
     // the original was written elsewhere; a run read it there
     let original = eventfull_store::run_id(&common::run_record(1), 0).expect("an id");
@@ -186,7 +184,7 @@ fn a_copy_claims_its_old_id_and_two_claimants_are_ambiguous() {
 fn aliases_and_listed_claimants_have_named_limits() {
     use eventfull_store::claims::{ALIASES_MAX, CLAIMANTS_LISTED_MAX};
     let root = tempfile::tempdir().expect("scratch");
-    let store = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
+    let store = Store::open(&common::project_path(root.path()), session(1)).expect("open");
     let many = (0..=ALIASES_MAX as u64).map(|n| RunId { record: [3; 16], nonce: n }).collect();
     let Err(refused) = store.begin_run(&RunRecordOwned { aliases: many, ..common::run_record(1) }, options(4, 0)) else {
         panic!("too many aliases");

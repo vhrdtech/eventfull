@@ -18,8 +18,6 @@ pub enum Refusal {
     NotHidden { run: RunId },
     /// A compact or a prune removed the run's bytes.
     Removed { run: RunId },
-    /// The run was aborted.
-    Aborted { run: RunId },
     /// A range on another clock than the track's.
     OtherClock { run: RunId, track: TrackId },
     /// Another process writes the run.
@@ -30,6 +28,8 @@ pub enum Refusal {
     NotUndoable { of: EntryRef },
     /// A list of the call is longer than its limit.
     TooMany,
+    /// A session writes the run: it began or was reopened, and is not closed since.
+    Open { run: RunId },
 }
 
 /// What a refused call names that the project doesn't hold.

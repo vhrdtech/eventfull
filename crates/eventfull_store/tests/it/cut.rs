@@ -26,7 +26,7 @@ fn options() -> eventfull_store::RunOptions {
 /// The items read from `bytes`, per written track; a track the cut left no trace of reads empty. `found` counts
 /// the pieces found from a checkpoint.
 fn read(bytes: &[u8], written: &[Written], found: &mut usize) -> Vec<Vec<eventfull_store::EventItem>> {
-    let r = ChainReader::from_bytes(vec![bytes.to_vec()], ReadMode::Prefix).expect("a cut file opens");
+    let r = common::from_bytes(vec![bytes.to_vec()], ReadMode::Prefix).expect("a cut file opens");
     *found += (0..r.pieces().len())
         .filter(|i| matches!(r.piece_info(*i).map(|p| p.found), Some(ww_tape::reader::Found::Checkpoint { .. })))
         .count();
@@ -68,10 +68,10 @@ fn expected(
 #[test]
 fn a_piece_cut_at_every_byte_reads_its_longest_good_prefix() {
     let root = tempfile::tempdir().expect("scratch");
-    let (done, written) = common::write(root.path(), 60, 31, options());
-    assert_eq!(done.events.len(), 1);
-    let bytes = std::fs::read(done.events[0].path.as_ref().expect("a file")).expect("read");
-    let full = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
+    let (_done, written) = common::write(root.path(), 60, 31, options());
+    assert_eq!(common::project_pieces(root.path()).len(), 1);
+    let bytes = std::fs::read(common::project_path(root.path())).expect("read");
+    let full = common::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
     let mut found = 0;
     assert_eq!(read(&bytes, &written, &mut found), written.iter().map(|w| w.items.clone()).collect::<Vec<_>>());
     for len in 0..bytes.len() {
@@ -86,17 +86,17 @@ fn the_last_piece_of_a_chain_cut_at_every_byte() {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = options();
     o.cut.chunks = exact_units::Count::new(6);
-    let (done, written) = common::write(root.path(), 40, 32, o);
-    assert!(done.events.len() >= 2, "{} pieces", done.events.len());
-    let mut chain = Vec::new();
-    for f in &done.events {
-        chain.extend(std::fs::read(f.path.as_ref().expect("a file")).expect("read"));
-    }
-    let last_len = std::fs::metadata(done.events[done.events.len() - 1].path.as_ref().expect("a file"))
-        .expect("stat")
-        .len() as usize;
+    let (_done, written) = common::write(root.path(), 40, 32, o);
+    assert!(
+        common::project_pieces(root.path()).len() >= 2,
+        "{} pieces",
+        common::project_pieces(root.path()).len()
+    );
+    let pieces = common::project_pieces(root.path());
+    let chain: Vec<u8> = pieces.concat();
+    let last_len = pieces.last().expect("a piece").len();
     let base = chain.len() - last_len;
-    let full = ChainReader::from_bytes(vec![chain.clone()], ReadMode::Prefix).expect("open");
+    let full = common::from_bytes(vec![chain.clone()], ReadMode::Prefix).expect("open");
     for len in 0..last_len {
         let cut = &chain[..base + len];
         assert_eq!(
@@ -128,7 +128,7 @@ fn a_series_piece_cut_at_every_byte_reads_its_longest_good_prefix() {
     let pieces = &done.series[&id(&def)];
     assert_eq!(pieces.len(), 1);
     let bytes = std::fs::read(pieces[0].path.as_ref().expect("a file")).expect("read");
-    let full = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
+    let full = common::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
     let chunks = full.chunks(id(&def)).to_vec();
     assert!(chunks.len() > 5, "{} chunks", chunks.len());
     for len in 0..bytes.len() {
@@ -137,7 +137,7 @@ fn a_series_piece_cut_at_every_byte_reads_its_longest_good_prefix() {
             .take_while(|c| c.offset + u64::from(c.len) <= len as u64)
             .map(|c| c.count)
             .sum::<u64>() as usize;
-        let r = ChainReader::from_bytes(vec![bytes[..len].to_vec()], ReadMode::Prefix).expect("a cut file opens");
+        let r = common::from_bytes(vec![bytes[..len].to_vec()], ReadMode::Prefix).expect("a cut file opens");
         let got = match r.samples::<i32>(id(&def), None) {
             Ok(read) => {
                 assert_eq!(read.stopped, None, "a cut is no damage, at {len}");
@@ -174,7 +174,7 @@ fn the_last_piece_of_a_series_chain_cut_at_every_byte() {
     let mut pieces: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(f.path.as_ref().expect("a file")).expect("read")).collect();
     let last = pieces.pop().expect("a last piece");
     let source = pieces.len();
-    let full = ChainReader::from_bytes([pieces.clone(), vec![last.clone()]].concat(), ReadMode::Prefix).expect("open");
+    let full = common::from_bytes([pieces.clone(), vec![last.clone()]].concat(), ReadMode::Prefix).expect("open");
     let chunks = full.chunks(id(&def)).to_vec();
     for len in 0..last.len() {
         // every chunk of the earlier pieces, and those of the last piece wholly before the cut
@@ -183,8 +183,7 @@ fn the_last_piece_of_a_series_chain_cut_at_every_byte() {
             .take_while(|c| full.pieces()[c.piece].source < source || c.offset + u64::from(c.len) <= len as u64)
             .map(|c| c.count)
             .sum::<u64>() as usize;
-        let r =
-            ChainReader::from_bytes([pieces.clone(), vec![last[..len].to_vec()]].concat(), ReadMode::Prefix).expect("a cut chain opens");
+        let r = common::from_bytes([pieces.clone(), vec![last[..len].to_vec()]].concat(), ReadMode::Prefix).expect("a cut chain opens");
         let read = r.samples::<i32>(id(&def), None).expect("samples");
         assert_eq!(read.stopped, None, "a cut is no damage, at {len}");
         let got: Vec<i32> = read.runs.into_iter().flat_map(|run| run.values).collect();

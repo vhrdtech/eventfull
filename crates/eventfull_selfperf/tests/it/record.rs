@@ -12,8 +12,8 @@ use eventfull_selfperf::{
     WARM_ALLOCATIONS_MAX,
 };
 use eventfull_store::{
-    ChainReader, CloseAs, EventItem, MemoryBound, MemoryChain, ReadMode, ReadTimes, Refused, RunOptions, RunWriter, StoreError,
-    counts_read_times,
+    ChainReader, CloseAs, EventItem, MemoryBound, MemoryChain, ProjectOptions, ReadMode, ReadTimes, Refused, RunFile, RunOptions,
+    StoreError, counts_read_times,
 };
 use eventfull_time::Tick;
 use ww_version::{FullVersionOwned, VersionOwned};
@@ -49,8 +49,8 @@ fn options() -> RunOptions {
 }
 
 /// A run in memory at the default bound, as an app lends the recorder.
-fn memory_run() -> RunWriter {
-    RunWriter::create_in_memory(&record(), options(), MemoryBound::default()).expect("a run in memory")
+fn memory_run() -> RunFile {
+    RunFile::memory(ProjectOptions::deterministic(), MemoryBound::default(), &record(), options()).expect("a run in memory")
 }
 
 /// A manual host at tick 0 whose clock moves 7 µs at each reading, resident set 1 MiB.
@@ -62,7 +62,7 @@ fn manual() -> Arc<ManualHost> {
 }
 
 /// A recorder of `settings` attached to a run in memory, reading `host`.
-fn recorder(settings: &Settings, host: Arc<ManualHost>) -> (RunWriter, SelfPerf) {
+fn recorder(settings: &Settings, host: Arc<ManualHost>) -> (RunFile, SelfPerf) {
     let mut run = memory_run();
     let perf = SelfPerf::attach(&mut run, settings, host).expect("attach");
     (run, perf)
@@ -122,11 +122,11 @@ impl Read {
 }
 
 /// Closes `perf`, reads `run` through its memory chain, then finishes the run as the app does.
-fn close_and_read((mut run, mut perf): (RunWriter, SelfPerf)) -> Read {
+fn close_and_read((run, mut perf): (RunFile, SelfPerf)) -> Read {
     let tracks = perf.tracks().expect("attached");
     perf.close().expect("close");
     assert!(!perf.is_on(), "closed");
-    let r = ChainReader::open(run.memory_chain().expect("in memory"), ReadMode::Prefix).expect("open");
+    let r = ChainReader::open_as(run.memory_chain().expect("in memory"), ReadMode::Prefix, run.owner()).expect("open");
     run.close(CloseAs::Closed).expect("the handles were given back: the app finishes the run");
     Read { r, tracks }
 }
@@ -204,27 +204,19 @@ fn store_times_go_to_their_channels() {
 fn the_same_frames_give_the_same_bytes() {
     let run = || {
         let root = tempfile::tempdir().expect("scratch");
-        let mut run = RunWriter::create(root.path(), &record(), options()).expect("a run in a folder");
+        let path = root.path().join("run.wwt");
+        let mut run = RunFile::create(&path, ProjectOptions::deterministic(), &record(), options()).expect("a run in a file");
         let mut perf = SelfPerf::attach(&mut run, &Settings::default(), manual()).expect("attach");
         for i in 0..300 {
             perf.frame(&frame(MS, i, if i % 60 == 0 { 20 } else { 4 }, 16)).expect("frame");
         }
         perf.close().expect("close");
-        let done = run.close(CloseAs::Closed).expect("close");
-        let dir = done.dir.expect("a folder").events();
-        let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(&dir)
-            .expect("chain")
-            .map(|e| {
-                let e = e.expect("entry");
-                (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).expect("piece"))
-            })
-            .collect();
-        files.sort();
-        files
+        run.close(CloseAs::Closed).expect("close");
+        std::fs::read(&path).expect("the project file")
     };
     let (a, b) = (run(), run());
-    assert!(!a.is_empty(), "pieces written");
-    assert_eq!(a, b, "the same pieces, the same bytes");
+    assert!(!a.is_empty(), "the run written");
+    assert_eq!(a, b, "the same file, the same bytes");
 }
 
 /// A pause longer than the longest hold starts a new stretch: no points between, the frame after starts it.
@@ -327,7 +319,7 @@ fn read_times_are_counted_while_it_records() {
 /// A write the store refuses (the app ended the run) stops the recorder: counted, its error returned once.
 #[test]
 fn a_refused_write_stops_it() {
-    let (mut run, mut perf) = recorder(&Settings::default(), manual());
+    let (run, mut perf) = recorder(&Settings::default(), manual());
     perf.frame(&frame(0, 0, 4, 0)).expect("frame");
     run.close(CloseAs::Aborted { why: "the app ended it" }).expect("close");
     let e = perf.frame(&frame(0, 1, 4, 0));

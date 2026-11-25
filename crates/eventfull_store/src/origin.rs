@@ -9,7 +9,7 @@
 //! [StoreOptions::origin_cache_bytes_max](crate::StoreOptions::origin_cache_bytes_max) bytes.
 //!
 //! A straighten sorts the stretches by source in batches of at most [ORIGIN_SORT_BYTES_MAX] bytes, spilled to a
-//! scratch folder of the run root ([SCRATCH_DIR]) and merged from there, at most [ORIGIN_SORT_FILES_MAX] files at
+//! scratch folder beside the project file (`<name>.files/`[SCRATCH_DIR]) and merged from there, at most [ORIGIN_SORT_FILES_MAX] files at
 //! once: its memory does not grow with the track.
 
 use std::cmp::Reverse;
@@ -42,7 +42,7 @@ pub const ORIGIN_DIMENSION: (&str, &str, &str) = ("eventfull.origin", "items", "
 /// Path of [OriginStretch] in `eventfull_core`'s bundle: the item type of an origin track.
 const ORIGIN_PATH: &str = "OriginStretch";
 
-/// Folder of the run root where a straighten sorts stretches; a straighten of a run removes its own when done.
+/// Folder in the project's `<name>.files` where a straighten sorts stretches; a straighten of a run removes its own when done.
 pub const SCRATCH_DIR: &str = "scratch";
 
 /// Most bytes of stretches a straighten sorts in memory at once; more are spilled to [SCRATCH_DIR].
@@ -463,23 +463,18 @@ impl Store {
     }
 
     /// The item of the straightened run that item `item` of a run or of one of its backfill runs became: the
-    /// reference taken before a [straighten](Self::straighten), resolved after it through the journal
-    /// ([JournalKind::Straightened](crate::journal::JournalKind::Straightened)) and the straightened run's origin
-    /// tracks ([StoreNote::OriginBySource]): it needs no file of the run, which may be deleted and collected. None
-    /// when no straighten of the run completed, the straightened run is deleted or gone, or it holds no such item.
+    /// reference taken before a [straighten](Self::straighten), resolved after it through the straightened run's note
+    /// ([StoreNote::Straightened]) and its origin tracks ([StoreNote::OriginBySource]): it needs nothing of the run,
+    /// which may be hidden. None when no straighten of the run completed, the straightened run is hidden or gone, or it
+    /// holds no such item.
     ///
     /// # Errors
     ///
     /// When the straightened run doesn't read, or doesn't read whole ([RunRefused::NotWhole] names it and the file),
     /// or a chunk of its origin track doesn't ([RunRefused::Unreadable]).
     pub fn item_straightened(&self, item: ItemRef) -> Result<Option<ItemRef>, StoreError> {
-        let id = {
-            let mut state = self.inner.lock_state();
-            self.inner.refresh_journal(&mut state)?;
-            match state.straightened_into(item.run) {
-                Some(id) if state.status(id) == crate::journal::RunStatus::Live => id,
-                _ => return Ok(None),
-            }
+        let Some(id) = self.inner.straightened_into(item.run) else {
+            return Ok(None);
         };
         let key = (item.run, item.ordinal);
         let Some(s) = self.find_stretch(id, item.track, Order::BySource, &|s| (s.source, s.source_first) <= key)? else {
@@ -509,7 +504,7 @@ impl Store {
         let events = &index.reader.events;
         // lost blocks take chunks and notes out of what reads: a search over the rest would answer "no such item"
         if events.described().notes.iter().any(|n| matches!(n, StoreNote::Straightened { .. })) {
-            crate::straighten::check_whole(&index.reader, &crate::layout::RunDir::new(&self.inner.roots.runs, run))?;
+            crate::straighten::check_whole(&index.reader, run)?;
         }
         let Some(map) = events.described().notes.iter().find_map(|n| match (n, order) {
             (StoreNote::OriginMap { map, of }, Order::Map) | (StoreNote::OriginBySource { map, of }, Order::BySource) if *of == track => {

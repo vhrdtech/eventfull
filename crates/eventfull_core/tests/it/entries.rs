@@ -48,6 +48,7 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
         CallOwned::Abort(AbortOwned { run: run(1), reason: "killed".into() }),
         CallOwned::Closed(RunOnly { run: run(1) }),
         CallOwned::Recovered(RunOnly { run: run(1) }),
+        CallOwned::Reopened(RunOnly { run: run(1) }),
         CallOwned::DeleteRun(RunOnly { run: run(1) }),
         CallOwned::RestoreRun(RunOnly { run: run(1) }),
         CallOwned::Create(CreateOwned { project: PROJECT, version: version() }),
@@ -97,6 +98,7 @@ fn method_of(call: &CallOwned) -> &'static str {
         CallOwned::Abort(_) => "abort",
         CallOwned::Closed(_) => "closed",
         CallOwned::Recovered(_) => "recovered",
+        CallOwned::Reopened(_) => "reopened",
         CallOwned::DeleteRun(_) => "delete_run",
         CallOwned::RestoreRun(_) => "restore_run",
         CallOwned::Create(_) => "create",
@@ -160,8 +162,8 @@ fn every_call_round_trips_in_an_entry() {
 fn each_call_takes_its_track() {
     for call in every_call() {
         let want = match method_of(&call) {
-            "began" | "tracks_added" | "put" | "withdraw" | "cut" | "keep" | "abort" | "closed" | "recovered" | "delete_run"
-            | "restore_run" | "undo" => EntryTrack::Facts(run(1)),
+            "began" | "tracks_added" | "put" | "withdraw" | "cut" | "keep" | "abort" | "closed" | "recovered" | "reopened"
+            | "delete_run" | "restore_run" | "undo" => EntryTrack::Facts(run(1)),
             _ => EntryTrack::Project,
         };
         assert_eq!(call.track(), want, "{call:?}");

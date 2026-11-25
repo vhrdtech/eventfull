@@ -8,14 +8,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use eventfull_core::TrackId;
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{
-    ChainReader, ChunksExplain, CloseAs, PieceFiles, PieceSources, ReadMode, Refreshed, Rescanned, RunDir, RunOptions, Rung, StoreError,
+    ChainReader, ChunksExplain, CloseAs, PieceFiles, PieceSources, ReadMode, Refreshed, Rescanned, RunOptions, Rung, StoreError,
     default_codec,
 };
 use eventfull_time::{Tick, TickSpan};
 use ww_tape::{ByteSource, Element, SyncPolicy, TrackKindOwned};
 
 use crate::common::{self, W};
-use crate::follow::{grow, written};
 use crate::series::{id, voltage, wave_i32};
 
 /// Every read a view makes of `r` gives what it gives of `fresh`, a reader opened on the same bytes.
@@ -144,9 +143,9 @@ fn a_reader_refreshed_as_a_writer_seals_reads_what_a_fresh_open_reads() {
     let mut w = live_writer(root.path(), live_options(9));
     let tracks = common::workloads(3000, 31);
     let late = common::track(4, 1, "late", "c", eventfull_core::EventsDef::INSTANTS);
-    let events = w.dir().expect("a folder").events();
+    let run = w.id();
     w.seal_all().expect("seal");
-    let mut r = ChainReader::open_dir(&events, ReadMode::Prefix).expect("open");
+    let mut r = common::open_run(root.path(), run, ReadMode::Prefix).expect("open");
     let mut samples = 0;
     for round in 0..40 {
         for i in round * 75..(round + 1) * 75 {
@@ -171,7 +170,7 @@ fn a_reader_refreshed_as_a_writer_seals_reads_what_a_fresh_open_reads() {
         assert!(!got.reopened, "round {round}: read on in place");
         assert!(got.tracks.contains(&id(&voltage())), "round {round}: {got:?}");
         assert!(got.described || round != 20, "round {round}: the new track's definition read");
-        assert_same(&r, &common::read_dir(&events), &format!("round {round}"));
+        assert_same(&r, &common::read_run(root.path(), run), &format!("round {round}"));
     }
     assert!(r.pieces().len() > 3, "{} pieces: the writer cut pieces", r.pieces().len());
     assert_eq!(r.samples::<i32>(id(&voltage()), None).expect("samples").runs[0].values.len(), samples);
@@ -180,7 +179,7 @@ fn a_reader_refreshed_as_a_writer_seals_reads_what_a_fresh_open_reads() {
     let done = r.refresh().expect("refresh");
     assert!(!done.reopened);
     assert_eq!(r.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::piece::CloseReason::Closed });
-    assert_same(&r, &common::read_dir(&events), "finished");
+    assert_same(&r, &common::read_run(root.path(), run), "finished");
 }
 
 #[test]
@@ -188,20 +187,20 @@ fn a_reader_refreshed_as_the_bytes_grow_reads_what_a_fresh_open_reads() {
     let root = tempfile::tempdir().expect("scratch");
     let from = written(root.path(), 32, 4);
     let other = tempfile::tempdir().expect("scratch");
-    let to = RunDir::new(other.path(), from.id());
+    let to = other.path();
     let mut r: Option<ChainReader<PieceFiles>> = None;
     let mut reopened = 0;
     // 97 bytes: most steps end inside a block, some inside a piece's head
-    grow(&from, &to, 97, |n| {
+    grow(root.path(), to, 97, |n| {
         let r = match &mut r {
             Some(r) => {
                 reopened += usize::from(r.refresh().expect("refresh").reopened);
                 r
             }
-            None => r.insert(ChainReader::open_dir(&to.events(), ReadMode::Prefix).expect("open")),
+            None => r.insert(common::open_run(to, from, ReadMode::Prefix).expect("open")),
         };
         warm(r);
-        assert_same(r, &common::read_dir(&to.events()), &format!("step {n}"));
+        assert_same(r, &common::read_run(to, from), &format!("step {n}"));
     });
     assert_eq!(reopened, 0, "every step read on in place");
     let r = r.expect("a reader");
@@ -214,8 +213,8 @@ fn a_salvaging_reader_reads_the_chain_again_whole() {
     let mut w = live_writer(root.path(), live_options(0));
     w.push(1, Tick(1), Tick(1), 0, b"a").expect("push");
     w.seal_all().expect("seal");
-    let events = w.dir().expect("a folder").events();
-    let mut r = ChainReader::open_dir(&events, ReadMode::Salvage).expect("open");
+    let run = w.id();
+    let mut r = common::open_run(root.path(), run, ReadMode::Salvage).expect("open");
     w.push(1, Tick(2), Tick(2), 0, b"b").expect("push");
     w.seal_all().expect("seal");
     let got = r.refresh().expect("refresh");
@@ -279,12 +278,11 @@ fn refresh_bytes(n: usize) -> (u64, Refreshed) {
         w.seal_all().expect("seal");
     }
     let bytes = Arc::new(AtomicU64::new(0));
-    let files = PieceFiles::in_dir(
-        &w.dir().expect("a folder").events(),
+    let files = PieceFiles::new(
+        vec![common::project_path(root.path())],
         eventfull_store::OpenFiles::new(eventfull_store::OPEN_FILES_MAX),
-    )
-    .expect("list");
-    let mut r = ChainReader::open(Counted { files, bytes: Arc::clone(&bytes) }, ReadMode::Prefix).expect("open");
+    );
+    let mut r = ChainReader::open_as(Counted { files, bytes: Arc::clone(&bytes) }, ReadMode::Prefix, w.owner()).expect("open");
     warm(&r);
     let t = Tick(i64::try_from(n).expect("small"));
     w.push(track, t, t, 0, &n.to_le_bytes()).expect("push");
@@ -337,12 +335,8 @@ fn second_seals_in(root: &Path, seals: usize, chunks_per_piece: u64) -> (W, Chai
         second(&mut w, s);
     }
     let bytes = Arc::new(AtomicU64::new(0));
-    let files = PieceFiles::in_dir(
-        &w.dir().expect("a folder").events(),
-        eventfull_store::OpenFiles::new(eventfull_store::OPEN_FILES_MAX),
-    )
-    .expect("list");
-    let r = ChainReader::open(Counted { files, bytes: Arc::clone(&bytes) }, ReadMode::Prefix).expect("open");
+    let files = PieceFiles::new(vec![common::project_path(root)], eventfull_store::OpenFiles::new(eventfull_store::OPEN_FILES_MAX));
+    let r = ChainReader::open_as(Counted { files, bytes: Arc::clone(&bytes) }, ReadMode::Prefix, w.owner()).expect("open");
     warm(&r);
     (w, r, bytes)
 }
@@ -430,14 +424,34 @@ fn assert_work_alike(short: (u64, u64, u64), long: (u64, u64, u64)) {
 fn a_piece_cut_back_under_a_reader_reads_the_chain_again() {
     let root = tempfile::tempdir().expect("scratch");
     let (w, mut r, _) = second_seals(root.path(), 5);
-    let dir = w.dir().expect("a folder").events();
-    let mut files: Vec<_> = std::fs::read_dir(&dir).expect("list").map(|e| e.expect("entry").path()).collect();
-    files.sort();
-    let last = &crate::common::unfinished(&files).expect("the piece being written");
-    let len = std::fs::metadata(last).expect("size").len();
-    std::fs::OpenOptions::new().write(true).open(last).expect("open").set_len(len / 2).expect("cut");
+    let path = common::project_path(root.path());
+    let len = std::fs::metadata(&path).expect("size").len();
+    std::fs::OpenOptions::new().write(true).open(&path).expect("open").set_len(len / 2).expect("cut");
     let got = r.refresh().expect("refresh");
     assert!(got.reopened, "{got:?}");
-    let files = PieceFiles::in_dir(&dir, eventfull_store::OpenFiles::new(eventfull_store::OPEN_FILES_MAX)).expect("list");
-    assert_same(&r, &ChainReader::open(files, ReadMode::Prefix).expect("open"), "cut back");
+    assert_same(&r, &common::read_run(root.path(), w.id()), "cut back");
+}
+
+/// The project file under `from` copied to `to`, `step` bytes more at a time, calling `each` after each step.
+fn grow(from: &Path, to: &Path, step: usize, mut each: impl FnMut(usize)) {
+    let bytes = std::fs::read(common::project_path(from)).expect("the project file");
+    let done = common::project_path(to);
+    let (mut at, mut n) = (0, 0);
+    while at < bytes.len() {
+        at = at.saturating_add(step).min(bytes.len());
+        std::fs::write(&done, &bytes[..at]).expect("write");
+        each(n);
+        n += 1;
+    }
+}
+
+/// A closed run of events cut every `chunks_per_piece` chunks under `root`; its id.
+fn written(root: &Path, seed: u64, chunks_per_piece: u64) -> eventfull_core::RunId {
+    let mut o = crate::live::options(8, 0);
+    o.cut.chunks = exact_units::Count::new(chunks_per_piece);
+    let mut w = crate::live::writer(root, seed, o);
+    for i in 0..200i64 {
+        w.push(1, Tick(i * 3), Tick(i * 3), (i % 4) as u32, &[i as u8; 5]).expect("push");
+    }
+    w.close(CloseAs::Closed).expect("close").id
 }

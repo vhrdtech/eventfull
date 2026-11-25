@@ -1,9 +1,7 @@
 //! Fixed-rate series as a recorder writes them: two rates in one run read back exactly, summaries equal a naive
 //! model at every level, a zoomed-out read costs the same at 1 min and at 10 h, and the codec follows the chain.
 
-use eventfull_store::{
-    ChainReader, CloseAs, PieceFiles, ReadMode, RunDir, RunOptions, RunReader, RunWriter, SampleRun, SeriesChain, SummaryNode,
-};
+use eventfull_store::{ChainReader, CloseAs, PieceFiles, ReadMode, RunOptions, SampleRun, SeriesChain, SummaryNode};
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::{Codec, Element, GridDefOwned, SampleShape, SeriesGrid, TrackDefOwned, TrackKindOwned};
@@ -80,8 +78,8 @@ const AUDIO_GAP: i64 = 2_000_000_000;
 
 /// A run with the 48 kHz and the 100 kHz series, pushed in a driver's batches with some flags, the audio with a gap.
 /// `chains`: where the audio and the radio go.
-fn write(root: &std::path::Path, options: RunOptions, chains: [SeriesChain; 2]) -> (RunDir, Written, Written) {
-    let mut w = RunWriter::create(root, &common::run_record(70), options).expect("create");
+fn write(root: &std::path::Path, options: RunOptions, chains: [SeriesChain; 2]) -> (common::RunAt, Written, Written) {
+    let mut w = common::InProject::create(root, &common::run_record(70), options).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let mut a = w.add_series_track(&audio(), Tick(AUDIO_START), None, chains[0]).expect("audio");
     let mut r = w.add_series_track(&radio(), Tick(0), None, chains[1]).expect("radio");
@@ -115,14 +113,14 @@ fn write(root: &std::path::Path, options: RunOptions, chains: [SeriesChain; 2]) 
     }
     drop((a, r));
     let done = w.close(CloseAs::Closed).expect("close");
-    (done.dir.clone().expect("a folder"), aw, rw)
+    (common::RunAt::new(root, done.id), aw, rw)
 }
 
 #[test]
 fn a_48k_and_a_100k_series_in_one_run_read_back_exactly() {
     let root = tempfile::tempdir().expect("scratch");
     let (dir, aw, rw) = write(root.path(), RunOptions::deterministic(), [SeriesChain::Auto, SeriesChain::Own]);
-    let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
+    let r = dir.open(ReadMode::Prefix).expect("open");
     // 48 kHz of i32 is 192 kB/s, below the rate of a chain of its own
     assert!(!r.series.contains_key(&id(&audio())));
     assert!(r.series.contains_key(&id(&radio())));
@@ -242,7 +240,7 @@ fn summaries_match_a_naive_model_at_every_level() {
         o.chunk_bytes = 64 << 10;
         o.cut.bytes = exact_units::Bytes::new(300 << 10);
         let (dir, aw, rw) = write(root.path(), o, [chain, chain]);
-        let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
+        let r = dir.open(ReadMode::Prefix).expect("open");
         assert!(check_levels(r.chain_of(id(&audio())), &audio(), &aw, false) > 0);
         assert!(check_levels(r.chain_of(id(&radio())), &radio(), &rw, true) > 0);
         // the flags of an overrun reach the summaries
@@ -262,7 +260,7 @@ fn summaries_match_a_naive_model_at_every_level() {
 fn a_zoomed_out_read_costs_the_same_at_1_min_and_at_10_h() {
     const PIXELS: u64 = 300;
     let root = tempfile::tempdir().expect("scratch");
-    let mut w = RunWriter::create(root.path(), &common::run_record(71), RunOptions::deterministic()).expect("create");
+    let mut w = common::InProject::create(root.path(), &common::run_record(71), RunOptions::deterministic()).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     // 100 Hz: 10 h is 3.6 M samples
     let def = series(
@@ -279,7 +277,7 @@ fn a_zoomed_out_read_costs_the_same_at_1_min_and_at_10_h() {
     }
     drop(s);
     let done = w.close(CloseAs::Closed).expect("close");
-    let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").series(id(&def)), ReadMode::Prefix).expect("open");
+    let r = common::open_stream(root.path(), done.id, id(&def), ReadMode::Prefix).expect("open");
     let mut cost = Vec::new();
     for (span, samples) in [("1 min", 6_000u64), ("10 h", 3_600_000)] {
         let level = r.series_level(id(&def), samples / PIXELS).expect("levels").expect("a level");
@@ -305,7 +303,7 @@ fn a_zoomed_out_read_costs_the_same_at_1_min_and_at_10_h() {
 #[test]
 fn the_codec_follows_the_chain_when_none_is_given() {
     let root = tempfile::tempdir().expect("scratch");
-    let mut w = RunWriter::create(root.path(), &common::run_record(72), RunOptions::deterministic()).expect("create");
+    let mut w = common::InProject::create(root.path(), &common::run_record(72), RunOptions::deterministic()).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let own = w.add_series_track(&audio(), Tick(0), None, SeriesChain::Own).expect("own");
     let shared = w.add_series_track(&radio(), Tick(0), None, SeriesChain::Shared).expect("shared");
@@ -314,32 +312,37 @@ fn the_codec_follows_the_chain_when_none_is_given() {
     shared.push_samples(&[1i16, 2, 3, 4]).expect("samples");
     drop((own, shared));
     let done = w.close(CloseAs::Closed).expect("close");
-    let codec_of = |files: &[eventfull_store::ClosedPiece], kind_track: u32| -> Vec<Codec> {
+    let r = common::RunAt::new(root.path(), done.id).open(ReadMode::Prefix).expect("open");
+    let number = |c: &eventfull_store::ChainReader<eventfull_store::PieceFiles>, t: &TrackDefOwned| {
+        c.described().track_by_id(id(t)).expect("the track").number.get()
+    };
+    let own = (common::stream_path(root.path(), done.id, id(&audio())), number(r.chain_of(id(&audio())), &audio()));
+    let shared = (common::project_path(root.path()), number(&r.events, &radio()));
+    let codec_of = |(path, kind_track): &(std::path::PathBuf, u32)| -> Vec<Codec> {
         let mut codecs = Vec::new();
-        for f in files {
-            let t =
-                ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(f.path.as_ref().expect("a file")).expect("open")).expect("a piece");
+        let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(path).expect("open")).expect("a file");
+        for piece in 0..t.pieces().len() {
             for e in t
-                .entries(0)
+                .entries(piece)
                 .expect("entries")
                 .iter()
-                .filter(|e| e.kind == ww_tape::BlockKind::Series && e.number == kind_track)
+                .filter(|e| e.kind == ww_tape::BlockKind::Series && e.number == *kind_track)
             {
                 let mut buf = Vec::new();
-                let b = t.read_block(0, e, &mut buf).expect("block");
+                let b = t.read_block(piece, e, &mut buf).expect("block");
                 codecs.extend(b.chunk().expect("a chunk").columns().map(|c| c.codec));
             }
         }
         codecs
     };
-    assert_eq!(codec_of(&done.series[&id(&audio())], 1), vec![Codec::RAW], "raw in a chain of its own");
-    assert_eq!(codec_of(&done.events, 2), vec![Codec::DELTA], "compact in the shared chain");
+    assert_eq!(codec_of(&own), vec![Codec::RAW], "raw in a chain of its own");
+    assert_eq!(codec_of(&shared), vec![Codec::DELTA], "compact in the shared chain");
 }
 
 #[test]
 fn flags_changing_at_every_frame_seal_the_chunk_early() {
     let root = tempfile::tempdir().expect("scratch");
-    let mut w = RunWriter::create(root.path(), &common::run_record(73), RunOptions::deterministic()).expect("create");
+    let mut w = common::InProject::create(root.path(), &common::run_record(73), RunOptions::deterministic()).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let def = series(
         1,
@@ -354,7 +357,7 @@ fn flags_changing_at_every_frame_seal_the_chunk_early() {
     }
     drop(s);
     let done = w.close(CloseAs::Closed).expect("close");
-    let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").series(id(&def)), ReadMode::Prefix).expect("open");
+    let r = common::open_stream(root.path(), done.id, id(&def), ReadMode::Prefix).expect("open");
     // 4096 runs of flags at most in an open chunk: 10 000 frames are three chunks, not one
     assert_eq!(r.chunks(id(&def)).len(), 3);
     let nodes = r.series_summaries(id(&def), 0, 0..10_000).expect("level 0").nodes;
@@ -362,9 +365,9 @@ fn flags_changing_at_every_frame_seal_the_chunk_early() {
     assert!(nodes.iter().all(|n| n.node.channels[0].flags == 1), "every node of 16 has odd frames");
 }
 
-/// A run of one 100 Hz series of an hour, its samples, and the piece files of its chain.
-fn hour(root: &std::path::Path) -> (TrackDefOwned, Vec<i16>, Vec<eventfull_store::ClosedPiece>) {
-    let mut w = RunWriter::create(root, &common::run_record(74), RunOptions::deterministic()).expect("create");
+/// A run of one 100 Hz series of an hour, its samples, and the run.
+fn hour(root: &std::path::Path) -> (TrackDefOwned, Vec<i16>, eventfull_core::RunId) {
+    let mut w = common::InProject::create(root, &common::run_record(74), RunOptions::deterministic()).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let def = series(
         1,
@@ -378,16 +381,14 @@ fn hour(root: &std::path::Path) -> (TrackDefOwned, Vec<i16>, Vec<eventfull_store
     s.push_samples(&values).expect("samples");
     drop(s);
     let done = w.close(CloseAs::Closed).expect("close");
-    let files = done.series[&id(&def)].clone();
-    (def, values, files)
+    (def, values, done.id)
 }
 
 #[test]
 fn a_read_names_what_no_summary_covers() {
     let root = tempfile::tempdir().expect("scratch");
-    let (def, _, files) = hour(root.path());
-    let dir = files[0].path.as_ref().expect("a file").parent().expect("the chain folder").to_path_buf();
-    let r = ChainReader::open_dir(&dir, ReadMode::Prefix).expect("open");
+    let (def, _, run) = hour(root.path());
+    let r = common::open_stream(root.path(), run, id(&def), ReadMode::Prefix).expect("open");
     let read = r.series_summaries(id(&def), 0, 0..400_000).expect("level 0");
     // past the last sample nothing is summarised: a caller reads samples there, and finds none
     assert_eq!(read.uncovered, vec![360_000..400_000]);
@@ -398,8 +399,8 @@ fn a_read_names_what_no_summary_covers() {
 #[test]
 fn a_bad_summary_block_stops_a_prefix_read_and_a_salvage_read_goes_on() {
     let root = tempfile::tempdir().expect("scratch");
-    let (def, values, files) = hour(root.path());
-    let path = files[0].path.as_ref().expect("a file");
+    let (def, values, run) = hour(root.path());
+    let path = &common::stream_path(root.path(), run, id(&def));
     let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(path).expect("open")).expect("a piece");
     let entries = t.entries(0).expect("entries");
     let level0: Vec<_> = entries.iter().filter(|e| e.kind == ww_tape::BlockKind::Summary && e.level == 0).collect();
@@ -409,14 +410,13 @@ fn a_bad_summary_block_stops_a_prefix_read_and_a_salvage_read_goes_on() {
     let at = (t.pieces()[0].start + victim.offset) as usize + victim.len as usize / 2;
     bytes[at] ^= 0x40;
     std::fs::write(path, bytes).expect("damaged");
-    let dir = path.parent().expect("the chain folder").to_path_buf();
 
-    let prefix = ChainReader::open_dir(&dir, ReadMode::Prefix).expect("open");
+    let prefix = common::open_stream(root.path(), run, id(&def), ReadMode::Prefix).expect("open");
     let read = prefix.series_summaries(id(&def), 0, 0..360_000).expect("level 0");
     assert_eq!(read.stopped.map(|d| d.offset), Some(t.pieces()[0].start + victim.offset), "stops at the bad block");
     assert!(read.nodes.iter().all(|n| n.first_item + n.items <= from), "nothing past it");
 
-    let salvage = ChainReader::open_dir(&dir, ReadMode::Salvage).expect("open");
+    let salvage = common::open_stream(root.path(), run, id(&def), ReadMode::Salvage).expect("open");
     let read = salvage.series_summaries(id(&def), 0, 0..360_000).expect("level 0");
     assert_eq!(read.stopped, None);
     // the bad block's samples are named, the rest is summarised

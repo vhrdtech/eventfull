@@ -7,9 +7,47 @@ use ww_version::{FullVersionOwned, VersionOwned};
 
 use super::*;
 use crate::CloseAs;
+use crate::project::unit_projects::Alone;
 use crate::read::directory::Verdict;
 use crate::sync::Guarded;
-use crate::{ChainReader, PieceFiles, ReadMode, RunOptions, RunWriter};
+use crate::{ChainReader, PieceBytes, PieceFiles, ReadMode, RunOptions, TrackOwner};
+
+/// The project file under `root`.
+fn project_file(root: &std::path::Path) -> std::path::PathBuf {
+    root.join("p.wwt")
+}
+
+/// The owner of the tracks of the run of `rec` in its project file.
+fn owner_of(rec: &RunRecordOwned) -> TrackOwner {
+    TrackOwner::Of(crate::run_id(rec, 0).expect("an id").to_tape())
+}
+
+/// The tracks of the run of [record] in `sources`, the pieces of its project file.
+fn from_bytes(sources: Vec<Vec<u8>>, mode: ReadMode) -> Result<ChainReader<PieceBytes>, crate::StoreError> {
+    ChainReader::open_as(PieceBytes::from(sources), mode, owner_of(&record()))
+}
+
+/// The tracks of the run of [record] in the project file under `root`.
+fn open_run(root: &std::path::Path, mode: ReadMode) -> ChainReader<PieceFiles> {
+    let files = PieceFiles::new(vec![project_file(root)], crate::sources::default_open_files());
+    ChainReader::open_as(files, mode, owner_of(&record())).expect("open")
+}
+
+/// The record of the tests' runs.
+fn record() -> RunRecordOwned {
+    RunRecordOwned {
+        producer: ProducerOwned {
+            id: "t".into(),
+            version: FullVersionOwned::new("x".into(), VersionOwned::new(0, 1, 0)),
+            git_sha: "0".into(),
+        },
+        settings: None,
+        inputs: vec![],
+        covers: None,
+        application: None,
+        aliases: Vec::new(),
+    }
+}
 
 fn def() -> TrackDefOwned {
     TrackDefOwned {
@@ -74,22 +112,10 @@ fn run(root: &std::path::Path) -> ChainReader<PieceFiles> {
 
 /// A closed run of one track: `items` items in chunks of `chunk_items`, starts 0, 10, ...
 fn run_with(root: &std::path::Path, chunk_items: u32, items: i64) -> ChainReader<PieceFiles> {
-    let rec = RunRecordOwned {
-        producer: ProducerOwned {
-            id: "t".into(),
-            version: FullVersionOwned::new("x".into(), VersionOwned::new(0, 1, 0)),
-            git_sha: "0".into(),
-        },
-        settings: None,
-        inputs: vec![],
-        covers: None,
-        application: None,
-        aliases: Vec::new(),
-    };
     let mut o = RunOptions::deterministic();
     o.chunk_items = chunk_items;
     o.window = 0;
-    let mut w = RunWriter::create(root, &rec, o).expect("create");
+    let mut w = Alone::begin(root, &record(), o);
     let c = Clock::with_tick_resolution(ClockKey(0x4057), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "h".into()).expect("clock");
     w.add_clock(&c).expect("clock");
     let mut ev = w.add_events_track(&def()).expect("track");
@@ -97,8 +123,8 @@ fn run_with(root: &std::path::Path, chunk_items: u32, items: i64) -> ChainReader
         ev.push(Tick(i * 10), Tick(i * 10), flag_of(i), &[i as u8]).expect("push");
     }
     drop(ev);
-    let done = w.close(CloseAs::Closed).expect("close");
-    ChainReader::open_dir(&done.dir.as_ref().expect("a folder").events(), ReadMode::Prefix).expect("open")
+    w.close(CloseAs::Closed);
+    open_run(root, ReadMode::Prefix)
 }
 
 /// Verdicts of `track` in a table of their own: a directory changed by a test says nothing to the reader's.
@@ -293,11 +319,9 @@ fn a_damaged_chunk_past_the_range_fails_no_overview() {
     let clean = run_with(root.path(), 256, 20_000);
     let id = crate::describe::track_def_id(&def());
     let c = clean.chunks(id)[21];
-    let dir = std::fs::read_dir(root.path()).expect("the root").find_map(Result::ok).expect("a run folder");
-    let pieces = crate::layout::piece_files(&crate::layout::RunDir::at(&dir.path()).expect("a run").events()).expect("pieces");
-    let mut bytes = std::fs::read(pieces.first().expect("a piece")).expect("the piece");
+    let mut bytes = std::fs::read(project_file(root.path())).expect("the project file");
     bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
-    let r = ChainReader::from_bytes(vec![bytes], ReadMode::Prefix).expect("open");
+    let r = from_bytes(vec![bytes], ReadMode::Prefix).expect("open");
     let reads = r.event_reads(id).expect("reads");
     assert!(matches!(reads.get(c.first_item + 3), Err(StoreError::Damaged(_))), "chunk 21 found damaged");
     // items 1000 to 4999; the end block from 4096 reaches past chunk 21 (5376 to 5631)
@@ -319,9 +343,7 @@ fn a_damaged_chunk_past_the_range_fails_no_overview() {
 fn a_lone_item_of_a_chunk_known_damaged_fails_the_overview() {
     let root = tempfile::tempdir().expect("scratch");
     drop(run_with(root.path(), 700, 4097));
-    let run = std::fs::read_dir(root.path()).expect("the root").find_map(Result::ok).expect("a run folder");
-    let events = crate::layout::RunDir::at(&run.path()).expect("a run folder").events();
-    let r = ChainReader::open_dir(&events, ReadMode::Salvage).expect("open");
+    let r = open_run(root.path(), ReadMode::Salvage);
     let EventReads { track, dir, fetch, open, open_first, open_suspect, salvage, .. } =
         r.event_reads(crate::describe::track_def_id(&def())).expect("reads");
     // the last chunk, items 3500 to 4096: its entry says another latest end than its head
@@ -447,17 +469,13 @@ fn a_damaged_chunk_stays_damaged() {
 fn prefix_and_salvage_reads_agree_in_either_order() {
     let id = crate::describe::track_def_id(&def());
     let mut bytes = damage_rule::PIECE.clone();
-    let c = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id)[3];
+    let c = from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id)[3];
     bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
     let hit = c.first_item;
     let run = eventfull_core::RunId { record: [9; 16], nonce: 0 };
     for prefix_first in [true, false] {
         let table = crate::verdicts::VerdictTable::new();
-        let open = |mode| {
-            ChainReader::from_bytes(vec![bytes.clone()], mode)
-                .expect("open")
-                .with_verdicts(Arc::clone(&table), run, 0)
-        };
+        let open = |mode| from_bytes(vec![bytes.clone()], mode).expect("open").with_verdicts(Arc::clone(&table), run, 0);
         let (p, s) = (open(ReadMode::Prefix), open(ReadMode::Salvage));
         let (pr, sr) = (p.event_reads(id).expect("reads"), s.event_reads(id).expect("reads"));
         let prefix = |pr: &EventReads<'_>| {
@@ -483,9 +501,9 @@ fn prefix_and_salvage_reads_agree_in_either_order() {
 fn a_whole_block_over_a_salvaged_chunk_takes_its_items() {
     let id = crate::describe::track_def_id(&def());
     let mut bytes = damage_rule::PIECE.clone();
-    let c = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id)[3];
+    let c = from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id)[3];
     bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
-    let r = ChainReader::from_bytes(vec![bytes], ReadMode::Salvage).expect("open");
+    let r = from_bytes(vec![bytes], ReadMode::Salvage).expect("open");
     let EventReads { track, dir, fetch, open, open_first, open_suspect, salvage, .. } = r.event_reads(id).expect("reads");
     // the nodes over chunk 3 lie: every flag set
     let bad = c.first_item..c.first_item + c.count;
@@ -682,7 +700,7 @@ fn reads_over_the_same_chunks_share_one_directory() {
     o.chunk_items = 100;
     o.window = 0;
     let rec = r.described().run.clone().expect("a run record");
-    let mut w = RunWriter::create(live_root.path(), &rec, o).expect("create");
+    let mut w = Alone::begin(live_root.path(), &rec, o);
     let c = Clock::with_tick_resolution(ClockKey(0x4057), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "h".into()).expect("clock");
     w.add_clock(&c).expect("clock");
     let mut ev = w.add_events_track(&def()).expect("track");
@@ -703,7 +721,7 @@ fn reads_over_the_same_chunks_share_one_directory() {
     assert!(!Arc::ptr_eq(a.directory(), c.directory()), "a chunk sealed since");
     assert_eq!(c.directory().len(), 3);
     drop(ev);
-    w.close(CloseAs::Closed).expect("close");
+    w.close(CloseAs::Closed);
 }
 
 /// A node takes the stretches the directory's level-0 nodes cover whole from them, reading a chunk only for items
@@ -743,7 +761,7 @@ fn a_snapshot_node_reads_chunks_only_outside_whole_leaf_nodes() {
     o.chunk_items = 3000;
     o.window = 0;
     let rec = r.described().run.clone().expect("a run record");
-    let mut w = RunWriter::create(live_root.path(), &rec, o).expect("create");
+    let mut w = Alone::begin(live_root.path(), &rec, o);
     let c = Clock::with_tick_resolution(ClockKey(0x4057), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "h".into()).expect("clock");
     w.add_clock(&c).expect("clock");
     let mut ev = w.add_events_track(&def()).expect("track");
@@ -765,7 +783,7 @@ fn a_snapshot_node_reads_chunks_only_outside_whole_leaf_nodes() {
     }
     drop((reads, snap));
     drop(ev);
-    w.close(CloseAs::Closed).expect("close");
+    w.close(CloseAs::Closed);
 }
 
 /// Count and node read at most the two chunks at the range's ends, never one between, and equal the item-by-item
@@ -865,9 +883,7 @@ fn a_damaged_end_chunk_fails_count_and_node() {
     let strict = fetched_by(&r, |i, copy, own| if i == 2 { hurt(own(i, copy)) } else { own(i, copy) }).with_checks(ChunkChecks::Strict);
     assert!(damaged(strict.count(span).map(|_| ()), &strict, 2), "strict count");
     // a salvaging read: the last chunk's head says another latest end than its entry, and the salvage takes nothing
-    let run = std::fs::read_dir(root.path()).expect("the root").find_map(Result::ok).expect("a run folder");
-    let events = crate::layout::RunDir::at(&run.path()).expect("a run folder").events();
-    let s = ChainReader::open_dir(&events, ReadMode::Salvage).expect("open");
+    let s = open_run(root.path(), ReadMode::Salvage);
     let EventReads { track, dir, fetch, open, open_first, open_suspect, salvage, .. } =
         s.event_reads(crate::describe::track_def_id(&def())).expect("reads");
     let mut entries = dir.entries();
@@ -998,11 +1014,9 @@ fn tail_damage_lists_the_first_places_and_counts_all() {
 fn a_lost_last_chunk_is_never_a_smaller_count() {
     let root = tempfile::tempdir().expect("scratch");
     drop(run_with(root.path(), 50, 1000));
-    let run = std::fs::read_dir(root.path()).expect("the root").find_map(Result::ok).expect("a run folder");
-    let pieces = crate::layout::piece_files(&crate::layout::RunDir::at(&run.path()).expect("a run").events()).expect("pieces");
-    let clean = std::fs::read(pieces.first().expect("a piece")).expect("the piece");
+    let clean = std::fs::read(project_file(root.path())).expect("the project file");
     let id = crate::describe::track_def_id(&def());
-    let r = ChainReader::from_bytes(vec![clean.clone()], ReadMode::Salvage).expect("open");
+    let r = from_bytes(vec![clean.clone()], ReadMode::Salvage).expect("open");
     let last = *r.chunks(id).last().expect("chunks");
     let blocks = blocks_of(&clean);
     let of = |kind: ww_tape::BlockKind| blocks.iter().filter(move |(_, k, _)| *k == kind).map(|(o, _, _)| *o);
@@ -1013,7 +1027,7 @@ fn a_lost_last_chunk_is_never_a_smaller_count() {
     let head = |bytes: &mut Vec<u8>, offset: u64| bytes[(offset + 12) as usize] ^= 0x5a;
     // items held, lost at the ends, and how many places of damage no block owns, over items 900 to 979 and 100 to 199
     let tail = |bytes: &[u8]| {
-        let r = ChainReader::from_bytes(vec![bytes.to_vec()], ReadMode::Salvage).expect("open");
+        let r = from_bytes(vec![bytes.to_vec()], ReadMode::Salvage).expect("open");
         let reads = r.event_reads(id).expect("reads");
         let span = |a: i64, b: i64| TickSpan::new(Tick(a), Tick(b)).expect("a span");
         let quiet = reads.count(span(1_000, 2_000)).expect("count");
@@ -1052,7 +1066,7 @@ fn a_lost_last_chunk_is_never_a_smaller_count() {
     let (ix_at, _, ix_len) = *blocks.iter().rev().find(|(_, k, _)| *k == ww_tape::BlockKind::Index).expect("an index block");
     let mut index = clean.clone();
     index[(ix_at + ix_len / 2) as usize] ^= 0x10;
-    let r = ChainReader::from_bytes(vec![index], ReadMode::Salvage).expect("open");
+    let r = from_bytes(vec![index], ReadMode::Salvage).expect("open");
     let c = r
         .event_reads(id)
         .expect("reads")
@@ -1127,8 +1141,7 @@ mod damage_rule {
         let root = tempfile::tempdir().expect("scratch");
         let r = run_with(root.path(), CHUNK, ITEMS.cast_signed());
         assert_eq!(r.chunks(crate::describe::track_def_id(&def())).len(), CHUNKS);
-        let dir = std::fs::read_dir(root.path()).expect("the root").find_map(Result::ok).expect("a run folder");
-        let pieces = crate::layout::piece_files(&crate::layout::RunDir::at(&dir.path()).expect("a run folder").events()).expect("pieces");
+        let pieces = vec![project_file(root.path())];
         let [piece] = pieces.as_slice() else {
             panic!("one piece: {pieces:?}")
         };
@@ -1147,14 +1160,14 @@ mod damage_rule {
     fn reader(hurt: &[(usize, Hurt)], mode: ReadMode) -> ChainReader<PieceBytes> {
         let id = crate::describe::track_def_id(&def());
         let mut bytes = PIECE.clone();
-        let clean = ChainReader::from_bytes(vec![bytes.clone()], mode).expect("open");
+        let clean = from_bytes(vec![bytes.clone()], mode).expect("open");
         for (ci, h) in hurt {
             if let Hurt::Crc = h {
                 let c = clean.chunks(id)[*ci];
                 bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
             }
         }
-        ChainReader::from_bytes(vec![bytes], mode).expect("open")
+        from_bytes(vec![bytes], mode).expect("open")
     }
 
     fn reads_of<'r>(r: &'r ChainReader<PieceBytes>, hurt: &[(usize, Hurt)], checks: ChunkChecks) -> EventReads<'r> {
@@ -1414,11 +1427,11 @@ mod damage_rule {
             strict in any::<bool>(),
         ) {
             let root = tempfile::tempdir().expect("scratch");
-            let rec = ChainReader::from_bytes(vec![PIECE.clone()], ReadMode::Prefix).expect("open").described().run.clone();
+            let rec = from_bytes(vec![PIECE.clone()], ReadMode::Prefix).expect("open").described().run.clone();
             let mut o = RunOptions::deterministic();
             o.chunk_items = CHUNK;
             o.window = 0;
-            let mut w = RunWriter::create(root.path(), &rec.expect("a run record"), o).expect("create");
+            let mut w = Alone::begin(root.path(), &rec.expect("a run record"), o);
             let c = Clock::with_tick_resolution(ClockKey(0x4057), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "h".into())
                 .expect("clock");
             w.add_clock(&c).expect("clock");
@@ -1521,7 +1534,7 @@ mod every_shape {
     use super::damage_rule::{CHUNK, CHUNKS, ITEMS, PIECE};
     use super::*;
     use crate::verdicts::VerdictTable;
-    use crate::{PieceBytes, PieceSources, Segment, Store, StoreOptions, StoreRoots};
+    use crate::{PieceBytes, PieceSources, Segment, Store, StoreOptions};
 
     #[derive(Debug, Clone)]
     enum Shape {
@@ -1677,7 +1690,7 @@ mod every_shape {
     fn hurt_piece(hurt: &Hurt) -> Vec<u8> {
         let id = crate::describe::track_def_id(&def());
         let mut bytes = PIECE.clone();
-        let chunks = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id).to_vec();
+        let chunks = from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id).to_vec();
         for ci in &hurt.heads {
             wrong_entry(&mut bytes, chunks[*ci].offset);
         }
@@ -1692,9 +1705,7 @@ mod every_shape {
     fn open(bytes: &[u8], salvage: bool, table: &Arc<VerdictTable>) -> ChainReader<PieceBytes> {
         let run = eventfull_core::RunId { record: [3; 16], nonce: 0 };
         let mode = if salvage { ReadMode::Salvage } else { ReadMode::Prefix };
-        ChainReader::from_bytes(vec![bytes.to_vec()], mode)
-            .expect("open")
-            .with_verdicts(Arc::clone(table), run, 0)
+        from_bytes(vec![bytes.to_vec()], mode).expect("open").with_verdicts(Arc::clone(table), run, 0)
     }
 
     /// Ask `q` of `reads`, and of `r` for the chain reader's own shapes.
@@ -1880,7 +1891,7 @@ mod every_shape {
     }
     /// The clean run, read strictly.
     fn clean_reader() -> ChainReader<PieceBytes> {
-        ChainReader::from_bytes(vec![PIECE.clone()], ReadMode::Prefix).expect("open")
+        from_bytes(vec![PIECE.clone()], ReadMode::Prefix).expect("open")
     }
 
     proptest! {
@@ -1936,8 +1947,7 @@ mod every_shape {
             let checks = if strict { ChunkChecks::Strict } else { ChunkChecks::Overview };
             let hurt = Hurt { crc, heads: BTreeSet::new() };
             let root = tempfile::tempdir().expect("scratch");
-            let store = Store::open(StoreRoots::one(root.path()), StoreOptions { session: Some(1), ..StoreOptions::deterministic() })
-                .expect("store");
+            let store = Store::open(&project_file(root.path()), StoreOptions::deterministic()).expect("store");
             let (mut w, ev) = write_fixture(&store);
             let snap = store.snapshot().expect("snapshot");
             let (run, live) = snap.runs.iter().next().expect("the run");
@@ -1961,6 +1971,8 @@ mod every_shape {
             }
             drop(ev);
             w.close(CloseAs::Closed).expect("close");
+            // the run's piece ended: read with its index and trees, as a closed file reads
+            store.cut().expect("cut");
             let first = store.read_run(run).expect("read");
             let first_reads = first.events.event_reads(id).expect("reads").with_checks(checks);
             for (who, q) in &after {
@@ -1989,13 +2001,15 @@ mod every_shape {
         ) {
             let id = crate::describe::track_def_id(&def());
             let root = tempfile::tempdir().expect("scratch");
-            let store = Store::open(StoreRoots::one(root.path()), StoreOptions { session: Some(1), ..StoreOptions::deterministic() })
-                .expect("store");
+            let store = Store::open(&project_file(root.path()), StoreOptions::deterministic()).expect("store");
             let (mut w, ev) = write_fixture(&store);
             drop(ev);
-            let run = w.close(CloseAs::Closed).expect("close").dir.clone().expect("a folder");
-            store.set_current(run.id()).expect("current");
-            let walking = store.read_run(run.id()).expect("read");
+            let run = w.close(CloseAs::Closed).expect("close").id;
+            drop(w);
+            // the run's piece ended: read with its index and trees, as a closed file reads
+            store.cut().expect("cut");
+            store.set_current(run).expect("current");
+            let walking = store.read_run(run).expect("read");
             let reads = walking.events.event_reads(id).expect("reads");
             let mut cursor = store.timeline().expect("timeline").track(id).expect("track").cursor(None).expect("cursor");
             let mut steps = walker(walk, &reads, &mut cursor);
@@ -2006,14 +2020,14 @@ mod every_shape {
             // the chunk in hand, its bytes on disk flipped and found bad by another reader of the store
             let chunks = walking.events.chunks(id);
             let c = *chunks.iter().find(|c| c.first_item <= last && last < c.end_item()).expect("the held chunk");
-            let piece = crate::layout::piece_files(&run.events()).expect("pieces")[c.piece].clone();
+            let piece = project_file(root.path());
             let mut bytes = std::fs::read(&piece).expect("the piece");
             bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
             // bit rot: the bytes change, the file's change time doesn't (else it is a file written again)
             let was = std::fs::metadata(&piece).expect("the piece").modified().expect("mtime");
             std::fs::write(&piece, bytes).expect("the piece");
             std::fs::File::options().write(true).open(&piece).expect("the piece").set_modified(was).expect("mtime");
-            let other = store.read_run(run.id()).expect("read");
+            let other = store.read_run(run).expect("read");
             let found = other.events.event_reads(id).expect("reads").verify(c.first_item..c.end_item()).expect("verify");
             prop_assert_eq!(found.damaged.len(), 1, "found bad: {:?}", found);
             // in hand: nothing for an iterator, which asks before each item; a decode group for the cursor

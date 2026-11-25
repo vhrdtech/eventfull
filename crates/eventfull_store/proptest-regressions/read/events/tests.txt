@@ -25,3 +25,4 @@ cc 8540325d13d2291077ba5e937de96a6f475e68b69e62d0d55b6b0ff5464aab73 # shrinks to
 cc a900d279847e22bdd7db64accb9889fdbfc32b749b70826ed29830d999b30123 # shrinks to hurt = [(2, Crc), (3, Head)], queries = [Segments(1401..2800, 32768)], salvage = true
 cc 204c4243d0bc4b41cb4cdc953910ea368bbaa8590fb1a7da3387ec44a8b74a39 # shrinks to hurt = {6}, queries = [Segments(0..5120, 2048)], strict = true
 cc 644cdd52ab1539dd1755f7897a487003f03eec2d1fb1804bb53d3c84344b5b51 # shrinks to crc = {2}, before = [Segments(0..2176, 2048)], after = [(0, Get(0))], strict = true
+cc 485f17becca029d6da041dbbd7a93119fc13d30d55ed90264f54811f74b6d30f # shrinks to crc = {}, before = [], after = [(0, Segments(1203..4097, 32768))], strict = false

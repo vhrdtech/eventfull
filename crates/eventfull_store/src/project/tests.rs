@@ -78,6 +78,8 @@ fn run_calls_go_on_each_runs_facts_track_and_replay_in_file_order() {
     let p = ProjectFile::create(&path, options()).expect("created");
     p.call(began(a)).expect("a began");
     p.call(began(b)).expect("b began");
+    p.call(CallOwned::Closed(RunOnly { run: a })).expect("a closed");
+    p.call(CallOwned::Closed(RunOnly { run: b })).expect("b closed");
     p.call(CallOwned::DeleteRun(RunOnly { run: a })).expect("a hidden");
     p.call(marker("m")).expect("a project call between");
     p.call(CallOwned::RestoreRun(RunOnly { run: a })).expect("a back");

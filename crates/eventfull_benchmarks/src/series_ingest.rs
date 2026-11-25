@@ -10,7 +10,7 @@
 use std::time::Instant;
 
 use eventfull_core::{ProducerOwned, RunRecordOwned};
-use eventfull_store::{CloseAs, RunOptions, RunWriter, SeriesChain};
+use eventfull_store::{CloseAs, RunOptions, SeriesChain};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
@@ -107,7 +107,7 @@ fn one<T: ww_tape::Sample + Send + 'static>(
     total: usize,
 ) -> Result<(f64, f64, f64), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir_in(scratch)?;
-    let mut w = RunWriter::create(dir.path(), &record(1), options)?;
+    let mut w = crate::run_file::create(dir.path(), &record(1), options)?;
     w.add_clock(&Clock::with_tick_resolution(
         ClockKey(1),
         ClockOrigin::Boot,

@@ -10,7 +10,6 @@ use ww_tape::lz4::lz4_max_len;
 use ww_tape::payloads::EncodedPayloads;
 use ww_tape::times::{EncodedRelation, EncodedTimes};
 use ww_tape::{BlockKind, ChunkHead, ColumnSpec, EndMode, Ends, EventFields, EventsDef, MAX_BLOCK_LEN, TrackDefOwned, TrackKindOwned};
-use ww_tape_summary::EventTree;
 
 /// An events chunk head: what a chunk's length is measured with (an events chunk carries no grid).
 const EVENTS_HEAD: ChunkHead = ChunkHead {
@@ -36,7 +35,7 @@ use crate::project::run::Sends;
 use crate::read::LeafNode;
 use crate::read::chunk::group_sums_of;
 use crate::relations::{StoredValues, backfill_def};
-use crate::write::{CHUNK_ITEMS_MAX, Core, Parked, Shared};
+use crate::write::{CHUNK_ITEMS_MAX, Parked, Shared};
 
 /// One events track's writer: what its handle holds, and the run while no handle does.
 pub(crate) struct EventTrack {
@@ -61,9 +60,8 @@ pub(crate) struct EventTrack {
     pub live: Arc<LiveTrack>,
     /// The backfill run's handle of this track, taken with the first late item
     pub backfill: Option<Box<EventsWriter>>,
-    /// Where its chunks go in a project file; None for a run in a folder or in memory, whose chunks go to the shared
-    /// chain
-    pub out: Option<crate::project::run::TrackOut>,
+    /// Where its chunks go in the project file
+    pub out: crate::project::run::TrackOut,
 }
 
 /// Items of a batch encoded as one chunk block, written under the shared lock.
@@ -93,13 +91,6 @@ fn front_reaching(open: &OpenChunk, (front, front_bytes): (usize, usize), chunk_
 }
 
 impl EventTrack {
-    pub fn fields(&self) -> EventFields {
-        EventFields {
-            flags: self.kind.flags,
-            latest_end: self.kind.ends == Ends::Spans,
-        }
-    }
-
     /// Append an item with its relation values; see [EventsWriter::push_related].
     fn push(&mut self, shared: &Shared, (start, end, flags, payload): (Tick, Tick, u32, &[u8]), values: &[u64]) -> Result<(), StoreError> {
         let track = self.number;
@@ -120,10 +111,7 @@ impl EventTrack {
             return Err(bad(ItemRule::TooLarge { len: payload.len() }));
         }
         if self.state {
-            let put = match self.out.as_mut() {
-                Some(out) => out.put(start.0, payload)?,
-                None => shared.core().put_state(shared, track, start.0, payload)?,
-            };
+            let put = self.out.put(start.0, payload)?;
             if put {
                 // a put before the newest stays in the run, read by tick, but changes the state in force over a
                 // stretch a reader may have read already: it is counted late
@@ -181,16 +169,15 @@ impl EventTrack {
                 }
                 Err(e) => return Err(e),
             };
-            let h = match b.take_events(self.number) {
-                Some(h) => h,
-                None if b.has_track(self.number) => return Err(StoreError::Refused(Refused::TrackHeld { number: self.number })),
-                None => {
-                    let id = crate::describe::track_def_id(&self.def);
-                    if let Some(hints) = shared.hints(id) {
-                        b.hint(id, hints)?;
-                    }
-                    EventsWriter::add(&b, &backfill_def(&self.def), None, self.window)?
+            let id = crate::describe::track_def_id(&self.def);
+            // a reopened backfill run has the track already, under the number the project file gives it
+            let h = if let Some(number) = b.track_number(id) {
+                b.take_events(number).ok_or(StoreError::Refused(Refused::TrackHeld { number }))?
+            } else {
+                if let Some(hints) = shared.hints(id) {
+                    b.hint(id, hints)?;
                 }
+                EventsWriter::add(&b, &backfill_def(&self.def), None, self.window)?
             };
             self.backfill = Some(Box::new(h));
         }
@@ -234,18 +221,13 @@ impl EventTrack {
         Ok(())
     }
 
-    /// Write `batch`, items that never were open, as chunks now, under the shared lock `core` the caller holds: the
-    /// store's own track, written at a cut or a checkpoint. The caller made room for them.
-    pub(crate) fn write_now(&mut self, core: &mut Core, batch: &OpenChunk) -> Result<(), StoreError> {
+    /// Write `batch`, items that never were open, as chunks now: the store's own track, written at a checkpoint.
+    pub(crate) fn write_now(&mut self, batch: &OpenChunk) -> Result<(), StoreError> {
         let mut prepared = Vec::new();
         self.prepare(batch, 0, batch.len(), &mut prepared)?;
         let mut chunks = Vec::with_capacity(prepared.len());
         for p in &prepared {
-            if self.out.is_some() {
-                chunks.push(self.send_out(batch, p)?);
-            } else {
-                chunks.push(self.commit(core, batch, p)?);
-            }
+            chunks.push(self.send_out(batch, p)?);
         }
         self.live.sealed(0, chunks, None);
         self.final_last = batch.starts.last().copied().max(self.final_last);
@@ -253,25 +235,15 @@ impl EventTrack {
         Ok(())
     }
 
-    /// Encode `batch` and write its chunks to the shared chain; where they are.
+    /// Encode `batch` and send its chunks to the project file, a slow track's items logged before the chunk that
+    /// seals them; where they are.
     fn write_front(&mut self, shared: &Shared, batch: &OpenChunk) -> Result<Vec<Sealed>, StoreError> {
         let mut prepared = Vec::new();
         self.prepare(batch, 0, batch.len(), &mut prepared)?;
-        if self.out.is_some() {
-            // a slow track's items are logged before the chunk that seals them
-            if let Some(log) = shared.log_at() {
-                shared.core().write_log(&log)?;
-            }
-            return prepared.iter().map(|p| self.send_out(batch, p)).collect();
+        if let Some(log) = shared.log_at() {
+            shared.core().write_log(&log)?;
         }
-        let mut guard = shared.core();
-        let core: &mut Core = &mut guard;
-        core.before_chunk(shared, self.number)?;
-        let mut chunks = Vec::with_capacity(prepared.len());
-        for p in &prepared {
-            chunks.push(self.commit(core, batch, p)?);
-        }
-        Ok(chunks)
+        prepared.iter().map(|p| self.send_out(batch, p)).collect()
     }
 
     /// Encode items `from..to` of `batch` as chunk blocks: one, or halves of it where one would be longer than a block.
@@ -313,56 +285,13 @@ impl EventTrack {
         }
     }
 
-    /// Write chunk `p` of `batch` to the shared chain, its items pushed into the piece's item tree first (everything
-    /// that can refuse them passes before the chunk is written); where the chunk is.
-    fn commit(&self, core: &mut Core, batch: &OpenChunk, p: &Prepared) -> Result<Sealed, StoreError> {
-        let first_item = self.next_item + p.from as u64;
-        let starts = batch.starts.get(p.from..p.to).expect("a range of the batch");
-        let ends = batch.ends.get(p.from..p.to).expect("a range of the batch");
-        let flags = batch.flags.get(p.from..p.to).expect("a range of the batch");
-        // ww_tape's item tree takes items in order of start: a backfill run's track, whose chunks overlap, has none
-        let mut tree = (!self.unordered).then(|| {
-            core.trees.entry(self.number).or_insert_with(|| {
-                EventTree::new(
-                    ww_tape::TrackId::new(self.id),
-                    ww_tape::TrackNum::new(self.number),
-                    self.fields(),
-                    ww_tape::ItemNum::new(first_item),
-                )
-            })
-        });
-        if let Some(tree) = tree.as_mut() {
-            for ((s, e), f) in starts.iter().zip(ends).zip(flags) {
-                tree.push(*s, *e, *f).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
-            }
-        }
-        let blocks = tree.map(EventTree::take_blocks).unwrap_or_default();
-        let mut out = core.chain.out()?;
-        let head = p.times.head.chunk_head(
-            ww_tape::TrackId::new(self.id),
-            ww_tape::TrackNum::new(self.number),
-            ww_tape::ItemNum::new(first_item),
-        );
-        let columns: Vec<_> = p
-            .times
-            .columns()
-            .chain(p.payloads.columns())
-            .chain(p.relations.iter().map(EncodedRelation::column))
-            .collect();
-        let placed = out.write_chunk(&head, &columns)?;
-        for b in blocks {
-            out.defer_block(b)?;
-        }
-        Ok(self.sealed(batch, p, first_item, (Arc::clone(&core.piece), placed.offset, placed.unit)))
-    }
-
     /// Write chunk `p` of `batch` through the track's sender of a project file; where it was placed.
     fn send_out(&mut self, batch: &OpenChunk, p: &Prepared) -> Result<Sealed, StoreError> {
         let first_item = self.next_item + p.from as u64;
         let starts = batch.starts.get(p.from..p.to).expect("a range of the batch");
         let ends = batch.ends.get(p.from..p.to).expect("a range of the batch");
         let flags = batch.flags.get(p.from..p.to).expect("a range of the batch");
-        let out = self.out.as_mut().expect("a track of a project run has its sender");
+        let out = &mut self.out;
         let head = p
             .times
             .head

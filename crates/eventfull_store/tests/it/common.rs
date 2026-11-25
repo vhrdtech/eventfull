@@ -2,8 +2,12 @@
 
 use std::path::Path;
 
+use eventfull_core::RunId;
 use eventfull_core::{Ends, EventsDef, ProducerOwned, RunRecordOwned};
-use eventfull_store::{ChainReader, CloseAs, EventItem, ReadMode, RunClosed, RunOptions, RunWriter};
+use eventfull_store::{
+    ChainReader, CloseAs, EventItem, OpenFiles, PieceFiles, ProjectFile, ProjectOptions, ReadMode, RunClosed, RunOptions, RunReader,
+    RunWriter, TrackOwner,
+};
 use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Tick};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
@@ -90,6 +94,76 @@ pub fn workloads(n: usize, seed: u64) -> Vec<(TrackDefOwned, Vec<EventItem>)> {
     ]
 }
 
+/// The project file of the tests' runs under scratch folder `root`.
+pub fn project_path(root: &Path) -> std::path::PathBuf {
+    root.join("p.wwt")
+}
+
+/// The project under `root`, deterministic: opened when it is there, else created.
+pub fn project(root: &Path) -> ProjectFile {
+    project_cut(root, ProjectOptions::deterministic().cut)
+}
+
+/// [project], its pieces cut as `cut` says.
+pub fn project_cut(root: &Path, cut: ww_tape::CutPolicy) -> ProjectFile {
+    project_with(root, ProjectOptions { cut, ..ProjectOptions::deterministic() })
+}
+
+/// [project] with `options`.
+pub fn project_with(root: &Path, options: ProjectOptions) -> ProjectFile {
+    let path = project_path(root);
+    if path.exists() {
+        ProjectFile::open(&path, options).expect("open the project")
+    } else {
+        ProjectFile::create(&path, options).expect("create the project")
+    }
+}
+
+/// Run `run` of the project under `root`, its tracks in the project file read by owner.
+pub fn read_run(root: &Path, run: RunId) -> ChainReader<PieceFiles> {
+    read_run_as(root, run, ReadMode::Prefix)
+}
+
+/// [read_run] in `mode`.
+pub fn read_run_as(root: &Path, run: RunId, mode: ReadMode) -> ChainReader<PieceFiles> {
+    open_run(root, run, mode).expect("open")
+}
+
+/// Run `run` of the project under `root` read in `mode`, its tracks in the project file read by owner.
+pub fn open_run(root: &Path, run: RunId, mode: ReadMode) -> Result<ChainReader<PieceFiles>, eventfull_store::StoreError> {
+    let files = PieceFiles::new(vec![project_path(root)], OpenFiles::new(eventfull_store::OPEN_FILES_MAX));
+    ChainReader::open_as(files, mode, TrackOwner::Of(run.to_tape()))
+}
+
+/// The stream file of series `track` of run `run` of the project under `root`.
+pub fn stream_path(root: &Path, run: RunId, track: eventfull_core::TrackId) -> std::path::PathBuf {
+    eventfull_store::layout::stream_file(&eventfull_store::layout::files_dir(&project_path(root)), run, track)
+}
+
+/// The stream file of series `track` of run `run` read in `mode`.
+pub fn open_stream(
+    root: &Path,
+    run: RunId,
+    track: eventfull_core::TrackId,
+    mode: ReadMode,
+) -> Result<ChainReader<PieceFiles>, eventfull_store::StoreError> {
+    let files = PieceFiles::new(vec![stream_path(root, run, track)], OpenFiles::new(eventfull_store::OPEN_FILES_MAX));
+    ChainReader::open_as(files, mode, TrackOwner::Of(run.to_tape()))
+}
+
+/// Run `run` as the entries of the project under `root` say.
+pub fn run_state(root: &Path, run: RunId) -> eventfull_core::RunState {
+    let p = project(root);
+    let state = p.state().runs.get(&run).cloned().expect("the run is in the project");
+    p.close().expect("closed");
+    state
+}
+
+/// Every chain of run `run` of the project under `root`: the project file and its stream files.
+pub fn run_reader(root: &Path, run: RunId) -> RunReader {
+    RunReader::open(&project_path(root), run, ReadMode::Prefix).expect("open")
+}
+
 /// Write the [workloads] as one run under `root`, interleaving the tracks by item.
 pub fn write(root: &Path, n: usize, seed: u64, options: RunOptions) -> (RunClosed, Vec<Written>) {
     let mut w = start(root, seed, options);
@@ -130,15 +204,93 @@ pub fn assert_items<P: eventfull_store::PieceSources>(r: &ChainReader<P>, writte
     }
 }
 
-pub fn read_dir(dir: &Path) -> ChainReader<eventfull_store::PieceFiles> {
-    ChainReader::open_dir(dir, ReadMode::Prefix).expect("open")
-}
-
 /// A writer that closes as a [RunWriter] does: a [RunWriter] or a store's [StoreWriter](eventfull_store::StoreWriter).
 pub trait Closes: Sized {
     fn get(&self) -> &RunWriter;
     fn get_mut(&mut self) -> &mut RunWriter;
     fn end(self, how: CloseAs<'_>) -> Result<RunClosed, eventfull_store::StoreError>;
+}
+
+/// A run writer with the project it writes into, which closes with it when no other writer holds it.
+pub struct InProject {
+    pub w: RunWriter,
+    pub project: ProjectFile,
+}
+
+impl InProject {
+    /// A run of `run` in the project under `root`, which it opens or creates and closes with the run: its pieces cut
+    /// as the run's options say.
+    pub fn create(root: &Path, run: &RunRecordOwned, options: RunOptions) -> Result<Self, eventfull_store::StoreError> {
+        // the run's cut and index policy are the project's: its tracks share the project file's pieces
+        let project = project_with(
+            root,
+            ProjectOptions {
+                cut: options.cut,
+                index: options.index,
+                ..ProjectOptions::deterministic()
+            },
+        );
+        let w = RunWriter::begin_in(&project, run, options)?;
+        Ok(Self { w, project })
+    }
+
+    /// Run `id` of the project under `root` reopened to write on, the project opened for it and closed with the run.
+    pub fn reopen(root: &Path, id: RunId, options: RunOptions) -> Result<Self, eventfull_store::StoreError> {
+        let project = project(root);
+        match RunWriter::reopen_in(&project, id, options) {
+            Ok(w) => Ok(Self { w, project }),
+            Err(e) => {
+                project.close().expect("a refused reopen holds no run");
+                Err(e)
+            }
+        }
+    }
+
+    /// Close the run, then the project when no other writer holds it.
+    pub fn close(self, how: CloseAs<'_>) -> Result<RunClosed, eventfull_store::StoreError> {
+        Closes::end(self, how)
+    }
+}
+
+/// A run of `run` in a new project kept in memory, bounded at `bound`, deterministic.
+pub fn in_memory(
+    run: &RunRecordOwned,
+    options: RunOptions,
+    bound: eventfull_store::MemoryBound,
+) -> Result<InProject, eventfull_store::StoreError> {
+    let project = ProjectFile::memory(ProjectOptions::deterministic(), bound)?;
+    let w = RunWriter::begin_in(&project, run, options)?;
+    Ok(InProject { w, project })
+}
+
+impl std::ops::Deref for InProject {
+    type Target = RunWriter;
+    fn deref(&self) -> &RunWriter {
+        &self.w
+    }
+}
+
+impl std::ops::DerefMut for InProject {
+    fn deref_mut(&mut self) -> &mut RunWriter {
+        &mut self.w
+    }
+}
+
+impl Closes for InProject {
+    fn get(&self) -> &RunWriter {
+        &self.w
+    }
+    fn get_mut(&mut self) -> &mut RunWriter {
+        &mut self.w
+    }
+    fn end(mut self, how: CloseAs<'_>) -> Result<RunClosed, eventfull_store::StoreError> {
+        let closed = self.w.close(how)?;
+        drop(self.w);
+        match self.project.close() {
+            Ok(()) | Err(eventfull_store::StoreError::Refused(eventfull_store::Refused::RunsOpen)) => Ok(closed),
+            Err(e) => Err(e),
+        }
+    }
 }
 
 impl Closes for RunWriter {
@@ -166,7 +318,7 @@ impl Closes for eventfull_store::StoreWriter {
 }
 
 /// A run writer with the handle of every track it added, called by track number as one thread would.
-pub struct W<R: Closes = RunWriter> {
+pub struct W<R: Closes = InProject> {
     pub w: R,
     pub events: std::collections::BTreeMap<u32, eventfull_store::EventsWriter>,
     pub series: std::collections::BTreeMap<u32, eventfull_store::SeriesWriter>,
@@ -174,9 +326,18 @@ pub struct W<R: Closes = RunWriter> {
     pub chain: eventfull_store::SeriesChain,
 }
 
-impl W<RunWriter> {
+impl W<InProject> {
+    /// A run of `run` in the project under `root`, which it opens or creates and closes with the run: its pieces cut
+    /// as the run's options say.
     pub fn create(root: &Path, run: &RunRecordOwned, options: RunOptions) -> Result<Self, eventfull_store::StoreError> {
-        RunWriter::create(root, run, options).map(Self::new)
+        InProject::create(root, run, options).map(Self::new)
+    }
+}
+
+impl W<RunWriter> {
+    /// A run of `run` in `project`, which stays open after the run's close.
+    pub fn begin_in(project: &ProjectFile, run: &RunRecordOwned, options: RunOptions) -> Result<Self, eventfull_store::StoreError> {
+        RunWriter::begin_in(project, run, options).map(Self::new)
     }
 }
 
@@ -314,11 +475,105 @@ pub fn reseal(block: &mut [u8]) {
     block[n - 4..].copy_from_slice(&crc.to_le_bytes());
 }
 
-/// The chain's piece in `files` still being written: the newest, when its bytes end in no close. ww_tape_fs writes a
-/// piece under its own name from the start, so only its bytes tell.
-pub fn unfinished(files: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
-    let newest = files.last()?;
-    let file = ww_tape_fs::FileSource::open(newest).ok()?;
-    let t = ww_tape::TapeReader::open(&file).ok()?;
-    t.pieces().last().is_none_or(|p| p.close.is_none()).then(|| newest.clone())
+/// Where each piece of the one-file chain at `path` is in it, in order.
+pub fn piece_spans(path: &Path) -> Vec<std::ops::Range<usize>> {
+    let file = ww_tape_fs::FileSource::open(path).expect("open");
+    let t = ww_tape::TapeReader::open(&file).expect("a tape");
+    t.pieces().iter().map(|p| p.start as usize..p.end as usize).collect()
+}
+
+/// The bytes of each piece of the one-file chain at `path`, in order: each reads alone.
+pub fn pieces_of(path: &Path) -> Vec<Vec<u8>> {
+    let bytes = std::fs::read(path).expect("read");
+    piece_spans(path).into_iter().map(|p| bytes[p].to_vec()).collect()
+}
+
+/// Track `written` as `d` reads it from a project file: under the file's track and clock numbers and the run's owner,
+/// else as written.
+pub fn assert_def(d: &eventfull_store::Described, written: &TrackDefOwned) {
+    let id = eventfull_store::describe::track_def_id(written);
+    let read = d.track_by_id(id).unwrap_or_else(|| panic!("track {} read", written.label));
+    let as_written = TrackDefOwned {
+        number: written.number,
+        clock: written.clock,
+        owner: written.owner,
+        ..read.clone()
+    };
+    assert_eq!(&as_written, written, "track {}", written.label);
+}
+
+/// The one run's owner among the tracks of `sources`, as a reader of the pieces' own tracks lists them: other owners'.
+fn only_owner(sources: &[Vec<u8>]) -> Option<ww_tape::OwnerId> {
+    let r = ChainReader::from_bytes(sources.to_vec(), ReadMode::Salvage).ok()?;
+    let owners: std::collections::BTreeSet<[u8; 32]> = r.described().others.values().copied().collect();
+    (owners.len() == 1).then(|| ww_tape::OwnerId(*owners.first().expect("one")))
+}
+
+/// The pieces `sources` of a project file holding one run, read in `mode` by that run's owner.
+pub fn from_bytes(sources: Vec<Vec<u8>>, mode: ReadMode) -> Result<ChainReader<eventfull_store::PieceBytes>, eventfull_store::StoreError> {
+    let owner = only_owner(&sources).map_or(TrackOwner::Piece, TrackOwner::Of);
+    ChainReader::open_as(eventfull_store::PieceBytes::from(sources), mode, owner)
+}
+
+/// The pieces of the project file under `root`, each read alone.
+pub fn project_pieces(root: &Path) -> Vec<Vec<u8>> {
+    pieces_of(&project_path(root))
+}
+
+/// Where a run is: the project under a scratch folder, and the run's id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunAt {
+    pub root: std::path::PathBuf,
+    pub id: RunId,
+}
+
+impl RunAt {
+    pub fn new(root: &Path, id: RunId) -> Self {
+        Self { root: root.to_path_buf(), id }
+    }
+
+    pub fn id(&self) -> RunId {
+        self.id
+    }
+
+    /// The project file holding the run.
+    pub fn project(&self) -> std::path::PathBuf {
+        project_path(&self.root)
+    }
+
+    /// Every chain of the run, read in `mode`.
+    pub fn open(&self, mode: ReadMode) -> Result<RunReader, eventfull_store::StoreError> {
+        RunReader::open(&self.project(), self.id, mode)
+    }
+
+    /// The owner its tracks name in the project file.
+    pub fn owner(&self) -> ww_tape::OwnerId {
+        self.id.to_tape()
+    }
+}
+
+/// A layer as a test asks for it: run `run` shown over `range`, or over everything it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Layer {
+    pub run: RunId,
+    pub range: Option<eventfull_core::ClockSpan>,
+}
+
+/// Every put over `track` taken back for it, then each of `l` put over it in order: the last is on top.
+pub fn set_layers(store: &eventfull_store::Store, track: eventfull_core::TrackId, l: &[Layer], aborted: eventfull_store::Aborted) {
+    let puts: std::collections::BTreeSet<_> = store.layers(track).into_iter().map(|l| l.put).collect();
+    for put in puts {
+        store.withdraw(put, &[track]).expect("withdraw");
+    }
+    for layer in l {
+        store.put(layer.run, &[track], layer.range, aborted).expect("put");
+    }
+}
+
+/// Take back every put of `run`, hidden ones included, so the run may be deleted.
+pub fn withdraw_run(store: &eventfull_store::Store, run: RunId) {
+    let puts: Vec<_> = store.project().state().puts.into_iter().filter(|(at, _)| at.run == run).collect();
+    for (at, put) in puts {
+        store.withdraw(at, &put.tracks.into_iter().collect::<Vec<_>>()).expect("withdraw");
+    }
 }

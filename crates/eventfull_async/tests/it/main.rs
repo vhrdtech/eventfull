@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 
 use eventfull_core::{EventsDef, ProducerOwned, RunRecordOwned};
-use eventfull_store::{EventsOptions, EventsWriter, RunOptions, Store, StoreOptions, StoreRoots, StoreWriter};
+use eventfull_store::{EventsOptions, EventsWriter, RunOptions, Store, StoreOptions, StoreWriter};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::UNib32;
@@ -65,7 +65,7 @@ struct Live {
 impl Live {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("scratch");
-        let store = Store::open(StoreRoots::one(dir.path()), StoreOptions::deterministic()).expect("store");
+        let store = Store::open(&dir.path().join("p.wwt"), StoreOptions::deterministic()).expect("store");
         let record = RunRecordOwned {
             producer: ProducerOwned {
                 id: "async-test".into(),

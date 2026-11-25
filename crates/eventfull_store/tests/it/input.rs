@@ -8,8 +8,8 @@ use std::time::Duration;
 use eventfull_core::{EventsDef, InputCheckpoint, OpenRead, RangeHashed, RunId, TrackId};
 use eventfull_store::input::{CHECKPOINT_CHUNKS_MAX, CHECKPOINT_ITEMS_MIN, LINEAGE_CLOCK, LINEAGE_TRACK};
 use eventfull_store::{
-    CloseAs, EventItem, InputOptions, InputReader, InputRefused, LineageOptions, LiveClock, ReadMode, ReadsAfter, Refused, RunLineage,
-    RunOptions, RunReader, RunRefused, RunWriter, StoreError, run_lineage,
+    CloseAs, EventItem, InputOptions, InputReader, InputRefused, LineageOptions, LiveClock, ProjectFile, ProjectOptions, ReadMode,
+    ReadsAfter, Refused, RunLineage, RunOptions, RunWriter, StoreError, run_lineage,
 };
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
@@ -24,11 +24,11 @@ fn source(root: &Path, chunk: u32, window: u32) -> common::W {
     crate::live::writer(root, 1, options(chunk, window))
 }
 
-/// A run reading inputs, its lineage as `lineage` says.
-fn consumer(root: &Path, lineage: Option<LineageOptions>) -> RunWriter {
+/// A run reading inputs in `project`, its lineage as `lineage` says.
+fn consumer(project: &ProjectFile, lineage: Option<LineageOptions>) -> RunWriter {
     let mut o = options(16, 0);
     o.lineage = lineage;
-    let mut w = RunWriter::create(root, &common::run_record(2), o).expect("create");
+    let mut w = RunWriter::begin_in(project, &common::run_record(2), o).expect("begin");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     w
 }
@@ -43,12 +43,11 @@ fn by_chunks(chunks: u32, clock: &Arc<AtomicU64>) -> LineageOptions {
 }
 
 /// The checkpoints of the run in `dir`, with their ticks.
-fn checkpoints(dir: &eventfull_store::RunDir) -> Vec<(i64, InputCheckpoint)> {
-    let r = RunReader::open(dir, ReadMode::Prefix).expect("open");
-    let Some(def) = r.events.described().tracks.get(&LINEAGE_TRACK) else {
+fn checkpoints(dir: &common::RunAt) -> Vec<(i64, InputCheckpoint)> {
+    let r = dir.open(ReadMode::Prefix).expect("open");
+    let Some(id) = eventfull_store::input::lineage_track(r.events.described()) else {
         return Vec::new();
     };
-    let id = eventfull_store::describe::track_def_id(def);
     let items = r.events.items(id, None).expect("items").items;
     items
         .iter()
@@ -57,20 +56,20 @@ fn checkpoints(dir: &eventfull_store::RunDir) -> Vec<(i64, InputCheckpoint)> {
 }
 
 /// The lineage of the run in `dir`.
-fn lineage(dir: &eventfull_store::RunDir) -> RunLineage {
-    run_lineage(&RunReader::open(dir, ReadMode::Prefix).expect("open").events).expect("lineage")
+fn lineage(dir: &common::RunAt) -> RunLineage {
+    run_lineage(&dir.open(ReadMode::Prefix).expect("open").events).expect("lineage")
 }
 
-/// The range hash of items `first..end` of the source's track as its finished files state it, folded alone.
-fn source_hash(dir: &eventfull_store::RunDir, track: TrackId, first: u64, end: u64) -> [u8; 32] {
+/// The range hash of items `first..end` of the source's track as the pieces of its project file state it, folded
+/// alone.
+fn source_hash(dir: &common::RunAt, track: TrackId, first: u64, end: u64) -> [u8; 32] {
     let mut hash = TrackHash::START;
-    for p in eventfull_store::layout::piece_files(&dir.events()).expect("pieces") {
-        let file = ww_tape_fs::FileSource::open(&p).expect("piece");
-        let t = TapeReader::open(&file).expect("tape");
+    for bytes in common::pieces_of(&dir.project()) {
+        let t = TapeReader::open(bytes.as_slice()).expect("tape");
         hash = t
             .range_hash(
                 ww_tape::TrackId::new(track.0),
-                ww_tape::OwnerId([0; 32]),
+                dir.owner(),
                 ww_tape::ItemNum::new(first)..ww_tape::ItemNum::new(end),
                 hash,
             )
@@ -102,7 +101,7 @@ fn drain(r: &mut InputReader, max: usize) -> Vec<EventItem> {
 
 /// Checkpoints `cps` of the reads of `run` name whole chunks, one range after the other from 0 to `n`, each hash
 /// the source's own (`src_dir`) over that range; the last one, at the finish, names every read.
-fn checkpoints_follow(cps: &[(i64, InputCheckpoint)], run: eventfull_core::RunId, src_dir: &eventfull_store::RunDir, n: u64) {
+fn checkpoints_follow(cps: &[(i64, InputCheckpoint)], run: eventfull_core::RunId, src_dir: &common::RunAt, n: u64) {
     let mut next = 0;
     for (tick, cp) in cps {
         assert_eq!((cp.run, cp.track, cp.reader), (run, track_id(), 0));
@@ -129,7 +128,7 @@ fn checkpoints_cover_the_chunks_read_whole_and_hash_as_the_source_states() {
     let root = tempfile::tempdir().expect("scratch");
     let clock = Arc::new(AtomicU64::new(0));
     let mut src = source(root.path(), 64, 4);
-    let mut w = consumer(root.path(), Some(by_chunks(2, &clock)));
+    let mut w = consumer(&src.w.project, Some(by_chunks(2, &clock)));
     let mut input = w.open_input(&src.input_source(), track_id(), InputOptions::default(), &cache()).expect("open");
     let n = 6400i64;
     let mut read = Vec::new();
@@ -142,7 +141,7 @@ fn checkpoints_cover_the_chunks_read_whole_and_hash_as_the_source_states() {
             clock.fetch_add(1, Ordering::Release);
         }
     }
-    let src_dir = src.dir().expect("a folder").clone();
+    let src_dir = common::RunAt::new(root.path(), src.id());
     let finished = src.close(CloseAs::Closed).expect("finish source");
     read.extend(drain(&mut input, 64));
     assert_eq!((read.len() as u64).cast_signed(), n, "every item, once the source finished");
@@ -154,7 +153,7 @@ fn checkpoints_cover_the_chunks_read_whole_and_hash_as_the_source_states() {
     );
     drop(input);
     let done = w.close(CloseAs::Closed).expect("close");
-    let cps = checkpoints(done.dir.as_ref().expect("a folder"));
+    let cps = checkpoints(&common::RunAt::new(root.path(), done.id));
     assert!(cps.len() > 3, "checkpoints along the way: {}", cps.len());
     checkpoints_follow(&cps, finished.id, &src_dir, n as u64);
 }
@@ -164,7 +163,7 @@ fn checkpoints_cover_the_chunks_read_whole_and_hash_as_the_source_states() {
 fn a_run_without_lineage_says_its_reads_are_unknown() {
     let root = tempfile::tempdir().expect("scratch");
     let mut src = source(root.path(), 4, 0);
-    let mut w = consumer(root.path(), None);
+    let mut w = consumer(&src.w.project, None);
     let mut input = w.open_input(&src.input_source(), track_id(), InputOptions::default(), &cache()).expect("open");
     for i in 0..20i64 {
         src.push(1, Tick(i), Tick(i), 0, b"x").expect("push");
@@ -172,16 +171,18 @@ fn a_run_without_lineage_says_its_reads_are_unknown() {
     assert_eq!(drain(&mut input, 3).len(), 20, "window 0: every item is final at once");
     drop(input);
     let done = w.close(CloseAs::Closed).expect("close");
-    assert_eq!(checkpoints(done.dir.as_ref().expect("a folder")), [] as [(i64, eventfull_core::InputCheckpoint); 0]);
+    assert_eq!(
+        checkpoints(&common::RunAt::new(root.path(), done.id)),
+        [] as [(i64, eventfull_core::InputCheckpoint); 0]
+    );
     assert!(
-        matches!(lineage(done.dir.as_ref().expect("a folder")), RunLineage::NotKept(off) if off.run == src.id() && off.track == track_id())
+        matches!(lineage(&common::RunAt::new(root.path(), done.id)), RunLineage::NotKept(off) if off.run == src.id() && off.track == track_id())
     );
     let root2 = tempfile::tempdir().expect("scratch");
-    let mut quiet = consumer(root2.path(), Some(LineageOptions::deterministic()));
-    assert_eq!(
-        lineage(quiet.close(CloseAs::Closed).expect("close").dir.as_ref().expect("a folder")),
-        RunLineage::NoInputs
-    );
+    let project = common::project(root2.path());
+    let quiet = consumer(&project, Some(LineageOptions::deterministic())).close(CloseAs::Closed).expect("close").id;
+    project.close().expect("close the project");
+    assert_eq!(lineage(&common::RunAt::new(root2.path(), quiet)), RunLineage::NoInputs);
     src.close(CloseAs::Closed).expect("finish source");
 }
 
@@ -197,7 +198,7 @@ fn a_checkpoint_comes_after_the_interval_of_the_writers_clock() {
         checkpoint_interval: Some(Duration::from_secs(10)),
         clock: LiveClock::Manual(Arc::clone(&clock)),
     };
-    let mut w = consumer(root.path(), Some(lineage_options));
+    let mut w = consumer(&src.w.project, Some(lineage_options));
     let mut input = w.open_input(&src.input_source(), track_id(), InputOptions::default(), &cache()).expect("open");
     for i in 0..8i64 {
         src.push(1, Tick(i), Tick(i), 0, b"x").expect("push");
@@ -215,7 +216,7 @@ fn a_checkpoint_comes_after_the_interval_of_the_writers_clock() {
     drop(input);
     clock.store(ns(40), Ordering::Release);
     let done = w.close(CloseAs::Closed).expect("close");
-    let cps = checkpoints(done.dir.as_ref().expect("a folder"));
+    let cps = checkpoints(&common::RunAt::new(root.path(), done.id));
     let got: Vec<_> = cps.iter().map(|(t, c)| (*t, c.first, c.end, c.at_finish)).collect();
     assert_eq!(
         got,
@@ -249,7 +250,7 @@ fn a_read_past_the_final_items_and_references_into_its_source_exclude_each_other
     };
     let past = InputOptions { past_stable: true };
     for (seed, values) in [(4, RelationValues::Stored), (5, RelationValues::IndexOnly)] {
-        let mut w = RunWriter::create(root.path(), &common::run_record(seed), options(16, 0)).expect("create");
+        let mut w = RunWriter::begin_in(&src.w.project, &common::run_record(seed), options(16, 0)).expect("begin");
         w.add_clock(&common::clock(HOST, "host")).expect("clock");
         let input = w.open_input(&src.input_source(), track_id(), past, &cache()).expect("open past");
         let refused = w.add_events_track(&into(src.id(), 2, values)).expect_err("a reference into a source read past");
@@ -262,7 +263,7 @@ fn a_read_past_the_final_items_and_references_into_its_source_exclude_each_other
             // ww_tape builds no index for values alone yet (R4): such a track is refused when it is added
             continue;
         }
-        let mut w2 = RunWriter::create(root.path(), &common::run_record(seed + 10), options(16, 0)).expect("create");
+        let mut w2 = RunWriter::begin_in(&src.w.project, &common::run_record(seed + 10), options(16, 0)).expect("begin");
         w2.add_clock(&common::clock(HOST, "host")).expect("clock");
         drop(w2.add_events_track(&into(src.id(), 3, values)).expect("a track with references"));
         let refused = w2.open_input(&src.input_source(), track_id(), past, &cache()).expect_err("refused");
@@ -279,7 +280,8 @@ fn a_read_past_the_final_items_and_references_into_its_source_exclude_each_other
 #[test]
 fn the_lineage_tracks_number_and_clock_are_refused_to_producers() {
     let root = tempfile::tempdir().expect("scratch");
-    let mut w = consumer(root.path(), None);
+    let project = common::project(root.path());
+    let mut w = consumer(&project, None);
     let def = common::track(LINEAGE_TRACK, 1, "mine", "a", EventsDef::INSTANTS);
     assert!(matches!(w.add_events_track(&def), Err(StoreError::Refused(Refused::TrackNumberTaken { .. }))));
     assert!(matches!(
@@ -295,7 +297,7 @@ fn a_reader_past_the_final_items_counts_late_items_among_those_it_read() {
     let root = tempfile::tempdir().expect("scratch");
     let clock = Arc::new(AtomicU64::new(0));
     let mut src = source(root.path(), 4, 4);
-    let mut w = consumer(root.path(), Some(by_chunks(1, &clock)));
+    let mut w = consumer(&src.w.project, Some(by_chunks(1, &clock)));
     let past = InputOptions { past_stable: true };
     let mut input = w.open_input(&src.input_source(), track_id(), past, &cache()).expect("open");
     for s in [10, 20, 30] {
@@ -312,7 +314,7 @@ fn a_reader_past_the_final_items_counts_late_items_among_those_it_read() {
     drain(&mut input, 100);
     drop(input);
     let done = w.close(CloseAs::Closed).expect("close");
-    let cps = checkpoints(done.dir.as_ref().expect("a folder"));
+    let cps = checkpoints(&common::RunAt::new(root.path(), done.id));
     let first = &cps.first().expect("the checkpoint asked for").1;
     assert_eq!((first.end, first.tail, first.past_final), (0, Some(OpenRead { count: 3, last_start: 30 }), true));
     assert_eq!(
@@ -329,7 +331,7 @@ fn a_reader_past_the_final_items_counts_late_items_among_those_it_read() {
 fn reads_of_items_not_sealed_yet_are_named_at_the_finish() {
     let root = tempfile::tempdir().expect("scratch");
     let mut src = source(root.path(), 100, 0);
-    let mut w = consumer(root.path(), Some(LineageOptions::deterministic()));
+    let mut w = consumer(&src.w.project, Some(LineageOptions::deterministic()));
     let mut input = w.open_input(&src.input_source(), track_id(), InputOptions::default(), &cache()).expect("open");
     for i in 0..50i64 {
         src.push(1, Tick(i), Tick(i), 0, b"x").expect("push");
@@ -337,7 +339,7 @@ fn reads_of_items_not_sealed_yet_are_named_at_the_finish() {
     assert_eq!(drain(&mut input, 100).len(), 50);
     drop(input);
     let done = w.close(CloseAs::Closed).expect("close");
-    let RunLineage::Kept { readers, .. } = lineage(done.dir.as_ref().expect("a folder")) else {
+    let RunLineage::Kept { readers, .. } = lineage(&common::RunAt::new(root.path(), done.id)) else {
         panic!("kept")
     };
     let r = readers.first().expect("one reader");
@@ -351,7 +353,7 @@ fn reads_of_items_not_sealed_yet_are_named_at_the_finish() {
 fn the_sources_late_items_are_counted_for_every_reader() {
     let root = tempfile::tempdir().expect("scratch");
     let mut src = source(root.path(), 4, 0);
-    let mut w = consumer(root.path(), Some(LineageOptions::deterministic()));
+    let mut w = consumer(&src.w.project, Some(LineageOptions::deterministic()));
     let mut input = w.open_input(&src.input_source(), track_id(), InputOptions::default(), &cache()).expect("open");
     for s in [10, 20, 30, 5, 40] {
         src.push(1, Tick(s), Tick(s), 0, b"x").expect("push");
@@ -359,7 +361,7 @@ fn the_sources_late_items_are_counted_for_every_reader() {
     assert_eq!(drain(&mut input, 100).iter().map(|i| i.start).collect::<Vec<_>>(), [10, 20, 30, 40], "5 came late");
     drop(input);
     let done = w.close(CloseAs::Closed).expect("close");
-    assert_eq!(checkpoints(done.dir.as_ref().expect("a folder")).last().map(|(_, c)| c.source_late), Some(1));
+    assert_eq!(checkpoints(&common::RunAt::new(root.path(), done.id)).last().map(|(_, c)| c.source_late), Some(1));
     src.close(CloseAs::Closed).expect("finish source");
 }
 
@@ -368,7 +370,7 @@ fn the_sources_late_items_are_counted_for_every_reader() {
 fn one_input_read_twice_gives_two_readers() {
     let root = tempfile::tempdir().expect("scratch");
     let mut src = source(root.path(), 4, 0);
-    let mut w = consumer(root.path(), Some(LineageOptions::deterministic()));
+    let mut w = consumer(&src.w.project, Some(LineageOptions::deterministic()));
     let mut a = w.open_input(&src.input_source(), track_id(), InputOptions::default(), &cache()).expect("open");
     let mut b = w.open_input(&src.input_source(), track_id(), InputOptions::default(), &cache()).expect("open");
     assert_eq!((a.reader(), b.reader()), (0, 1));
@@ -379,7 +381,7 @@ fn one_input_read_twice_gives_two_readers() {
     b.read(10).expect("read");
     drop((a, b));
     let done = w.close(CloseAs::Closed).expect("close");
-    let RunLineage::Kept { readers, .. } = lineage(done.dir.as_ref().expect("a folder")) else {
+    let RunLineage::Kept { readers, .. } = lineage(&common::RunAt::new(root.path(), done.id)) else {
         panic!("kept")
     };
     let ends: Vec<_> = readers.iter().map(|r| (r.reader, r.covered, r.after)).collect();
@@ -394,31 +396,34 @@ fn one_input_read_twice_gives_two_readers() {
 fn a_source_damaged_after_its_read_keeps_the_hash_its_writer_stated() {
     let root = tempfile::tempdir().expect("scratch");
     let mut src = source(root.path(), 4, 0);
-    let mut w = consumer(root.path(), Some(LineageOptions::deterministic()));
+    let mut w = consumer(&src.w.project, Some(LineageOptions::deterministic()));
     let mut input = w.open_input(&src.input_source(), track_id(), InputOptions::default(), &cache()).expect("open");
     for i in 0..40i64 {
         src.push(1, Tick(i), Tick(i), 0, &[7; 64]).expect("push");
     }
     src.seal_all().expect("seal");
-    let src_dir = src.dir().expect("a folder").clone();
-    drop(src);
+    let src_dir = common::RunAt::new(root.path(), src.id());
     assert_eq!(drain(&mut input, 100).len(), 40);
     drop(input);
     let stated = source_hash(&src_dir, track_id(), 0, 40);
-    // the source's piece ended as it is, its index then its middle damaged: a walk would meet bytes no block explains
-    let piece = eventfull_store::layout::piece_files(&src_dir.events())
-        .expect("pieces")
-        .into_iter()
-        .next()
-        .expect("a piece");
-    let mut bytes = std::fs::read(&piece).expect("piece");
-    let len = bytes.len();
-    for b in bytes.iter_mut().skip(len / 2).take(len / 2) {
-        *b ^= 0x5a;
+    // the second half of each of the source's chunks damaged in place: its bytes no longer give the hash stated
+    let r = src_dir.open(ReadMode::Prefix).expect("open");
+    let spans: Vec<(u64, usize)> = r.events.chunks(track_id()).iter().map(|c| (c.offset, c.len as usize)).collect();
+    drop(r);
+    let file = std::fs::File::options().read(true).write(true).open(src_dir.project()).expect("open");
+    for (at, len) in spans {
+        let mut bytes = vec![0; len];
+        std::os::unix::fs::FileExt::read_exact_at(&file, &mut bytes, at).expect("read");
+        for b in bytes.iter_mut().skip(len / 2) {
+            *b ^= 0x5a;
+        }
+        std::os::unix::fs::FileExt::write_all_at(&file, &bytes, at).expect("damage");
     }
-    std::fs::write(&piece, &bytes).expect("damage");
     let done = w.close(CloseAs::Closed).expect("close");
-    let cps = checkpoints(done.dir.as_ref().expect("a folder"));
+    drop(w);
+    // closed, the file's index lists the blocks after the damaged ones
+    src.close(CloseAs::Closed).expect("close the source and the project");
+    let cps = checkpoints(&common::RunAt::new(root.path(), done.id));
     let folded: Vec<_> = cps.iter().filter(|(_, c)| c.end > c.first).map(|(_, c)| *c).collect();
     assert!(
         folded
@@ -430,36 +435,11 @@ fn a_source_damaged_after_its_read_keeps_the_hash_its_writer_stated() {
     assert_eq!(folded.first().map(hash_of), Some(stated), "the hash stated before the damage");
 }
 
-/// Lineage chunks in each piece file of `dir`'s events chain, finished or not, in order of the pieces.
-fn lineage_chunks_per_piece(dir: &eventfull_store::RunDir) -> Vec<usize> {
-    let mut pieces = eventfull_store::layout::piece_files(&dir.events()).expect("pieces");
-    pieces.sort();
-    pieces
-        .iter()
-        .map(|p| {
-            let bytes = std::fs::read(p).expect("piece");
-            let mut at = 0;
-            let mut n = 0;
-            while let Some(rest) = bytes.get(at..) {
-                let Ok(len) = ww_tape::block_len(rest) else { break };
-                let Some(block) = rest.get(..len) else { break };
-                if let Ok(b) = ww_tape::Block::read(block)
-                    && b.chunk().is_some_and(|c| c.head().track_number.get() == LINEAGE_TRACK)
-                {
-                    n += 1;
-                }
-                at += len;
-            }
-            n
-        })
-        .collect()
-}
-
 /// A producer that reads a little, then writes, step by step: `steps` of `per_step` source items read and 16 items of
 /// its own pushed; its run, the source's.
 fn read_and_write(root: &Path, o: RunOptions, steps: i64, per_step: i64) -> (RunWriter, common::W) {
     let mut src = source(root, 4, 0);
-    let mut w = RunWriter::create(root, &common::run_record(2), o).expect("create");
+    let mut w = RunWriter::begin_in(&src.w.project, &common::run_record(2), o).expect("begin");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let mut out = w.add_events_track(&common::track(1, 1, "out", "b", EventsDef::INSTANTS)).expect("track");
     let mut input = w.open_input(&src.input_source(), track_id(), InputOptions::default(), &cache()).expect("open");
@@ -476,29 +456,6 @@ fn read_and_write(root: &Path, o: RunOptions, steps: i64, per_step: i64) -> (Run
     (w, src)
 }
 
-/// Each piece of the run carries the lineage of what was read before it was cut: checkpoints come at every cut with
-/// something new, none by chunks or time here. Each step reads before it writes, so every cut follows a read.
-#[test]
-fn every_piece_carries_the_lineage_read_before_its_cut() {
-    let root = tempfile::tempdir().expect("scratch");
-    let mut o = options(16, 0);
-    o.cut.chunks = exact_units::Count::new(2);
-    o.lineage = Some(by_chunks(CHECKPOINT_CHUNKS_MAX, &Arc::default()));
-    let (mut w, src) = read_and_write(root.path(), o, 10, 8);
-    let done = w.close(CloseAs::Closed).expect("close");
-    let per_piece = lineage_chunks_per_piece(done.dir.as_ref().expect("a folder"));
-    assert!(per_piece.len() > 3, "several pieces: {per_piece:?}");
-    // the last piece holds what was written after the last read: nothing new to checkpoint there but the finish's
-    assert!(per_piece.iter().all(|n| *n >= 1), "a checkpoint in every piece: {per_piece:?}");
-    let cps = checkpoints(done.dir.as_ref().expect("a folder"));
-    assert_eq!(
-        cps.last().map(|(_, c)| (c.end, c.at_finish)),
-        Some((80, true)),
-        "every chunk of the source read: {cps:?}"
-    );
-    drop(src);
-}
-
 /// A run that stops at any block boundary recovers with its checkpoints a gap-free prefix of what it wrote, each hash
 /// the source's own; its lineage then says how far each reader is covered and that the rest is unknown. Only a cut
 /// inside the first describe set leaves a run that doesn't read.
@@ -510,13 +467,11 @@ fn checkpoints_survive_a_crash_at_every_block_boundary() {
     o.cut.chunks = exact_units::Count::new(0);
     o.lineage = Some(by_chunks(1, &clock));
     let (w, mut src) = read_and_write(root.path(), o.clone(), 12, 400);
-    let dir = w.dir().expect("a folder").clone();
+    let dir = common::RunAt::new(root.path(), w.id());
     drop(w);
-    let src_dir = src.dir().expect("a folder").clone();
+    let src_dir = common::RunAt::new(root.path(), src.id());
     src.seal_all().expect("seal");
-    let piece =
-        crate::common::unfinished(&eventfull_store::layout::piece_files(&dir.events()).expect("pieces")).expect("an unfinished piece");
-    let bytes = std::fs::read(&piece).expect("piece");
+    let bytes = std::fs::read(dir.project()).expect("the project file");
     let mut ends = vec![0];
     let mut first_chunk = None;
     while let Some(rest) = bytes.get(*ends.last().expect("one")..) {
@@ -534,16 +489,13 @@ fn checkpoints_survive_a_crash_at_every_block_boundary() {
     let mut seen = 0;
     for &cut in &ends {
         let scratch = tempfile::tempdir().expect("scratch");
-        let copy = eventfull_store::RunDir::new(scratch.path(), dir.id());
-        crate::recover::copy_dir(dir.path(), copy.path());
-        std::fs::write(copy.events().join(piece.file_name().expect("a name")), &bytes[..cut]).expect("cut");
-        match RunWriter::recover(scratch.path(), dir.id(), &o) {
-            Ok(_) => {}
-            Err(StoreError::Runs(RunRefused::Unreadable { .. })) => {
-                assert!(cut <= first_chunk, "only a cut inside the first describe set leaves no run: {cut}");
-                continue;
-            }
-            Err(e) => panic!("recover at {cut}: {e:?}"),
+        let copy = common::RunAt::new(scratch.path(), dir.id());
+        std::fs::write(copy.project(), &bytes[..cut]).expect("cut");
+        // the project's open recovers every run that began and never closed
+        let recovered = ProjectFile::open(&copy.project(), ProjectOptions::deterministic()).and_then(ProjectFile::close);
+        if recovered.is_err() || copy.open(ReadMode::Prefix).is_err() {
+            assert!(cut <= first_chunk, "only a cut inside the first describe set leaves no run: {cut}: {recovered:?}");
+            continue;
         }
         let cps = checkpoints(&copy);
         let mut next = 0;
@@ -573,8 +525,11 @@ fn a_run_with_inputs_writes_the_same_bytes_again() {
         o.cut.chunks = exact_units::Count::new(3);
         let (mut w, mut src) = read_and_write(root.path(), o, 6, 8);
         let done = w.close(CloseAs::Closed).expect("close");
-        assert_ne!(checkpoints(done.dir.as_ref().expect("a folder")), [] as [(i64, eventfull_core::InputCheckpoint); 0]);
-        runs.push(crate::determinism::files(done.dir.as_ref().expect("a folder").path()));
+        assert_ne!(
+            checkpoints(&common::RunAt::new(root.path(), done.id)),
+            [] as [(i64, eventfull_core::InputCheckpoint); 0]
+        );
+        runs.push(std::fs::read(common::project_path(root.path())).expect("the project file"));
         src.seal_all().expect("seal");
         drop(root);
     }

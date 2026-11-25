@@ -193,7 +193,7 @@ pub enum Refused {
     ScanAboveMax { chunks: usize, max: usize },
     /// Recovering the run would write a chunk of track `track` whose newest value of relation `relation`, which never
     /// decreases, is in a chunk that doesn't read: ww_tape can't check the new chunk against it. A recovery that
-    /// accepts a break ([Breaks::Accept](crate::recover::Breaks::Accept)) goes on.
+    /// accepts the break goes on.
     RelationUnread { track: u32, relation: u16 },
     /// A relation target names run `run` (a run record's hash, [target_run](crate::read::target_run)), and
     /// `claimants` runs of the store have that record: which one it means is not known, and none is picked.
@@ -226,7 +226,7 @@ pub enum RepeatRefused {
 pub enum RunRefused {
     /// A run record with `aliases` aliases, above [ALIASES_MAX](crate::claims::ALIASES_MAX).
     AliasesAboveMax { aliases: usize, max: usize },
-    /// The run root holds no such run, or gc removed it.
+    /// The project holds no such run.
     NotFound { run: RunId },
     /// The run is deleted: no new pointer and no new run may name it.
     Deleted { run: RunId },
@@ -245,8 +245,6 @@ pub enum RunRefused {
     OtherClock { run: RunId, track: TrackId, clock: ClockKey },
     /// The run's track names a clock its files don't define: its ticks can't be merged with any other's.
     UnknownClock { run: RunId, track: TrackId },
-    /// The run is kept, and why: a current pointer, an input of a kept run, a hold or a writer here.
-    Kept { run: RunId, why: crate::Kept },
     /// A chain of the run ends past its last close, and no writer holds it: a writer stopped there. Recover it.
     Unclosed { run: RunId },
     /// A chain of the run doesn't read whole: `path`, a piece file or a chain folder, is damaged, missing, unlinked
@@ -254,8 +252,6 @@ pub enum RunRefused {
     NotWhole { run: RunId, path: std::path::PathBuf },
     /// The run is the backfill run of run `of`: straighten `of`, which reads it.
     IsBackfill { run: RunId, of: RunId },
-    /// The run is not deleted: only a deleted run is collected.
-    Live { run: RunId },
     /// More layers or tracks than the limits allow.
     TooMany,
     /// A writer, in this process or another, holds the run now: it is not recovered, reopened or straightened.
@@ -263,12 +259,6 @@ pub enum RunRefused {
     /// Recovering the run would drop bytes of the piece at `path` that a reader may take: past where the piece stops
     /// reading there is more than one block cut off by the end (damage with data after it). A salvage read takes them.
     WouldDrop { run: RunId, path: std::path::PathBuf },
-    /// Another opener, in this process or another, has the run root open, or runs gc on it: files are collected
-    /// only by the one opener of a root.
-    InUse,
-    /// The journal of `session` may say more than this build read (damage, an unknown entry, a newer format, a file
-    /// that didn't open): nothing is collected.
-    JournalUnsure { session: u64, why: crate::journal::Unsure },
     /// The run's files are of ww_tape format `version`, not the one this build reads ([ww_tape::VERSION]): it is
     /// not read at all.
     OtherFormat { run: RunId, version: u8 },
@@ -279,16 +269,6 @@ pub enum RunRefused {
 }
 
 impl RunRefused {
-    /// The refusal of run `run` for a chain that `refused` refuses as a whole: a format or layout this build doesn't
-    /// read.
-    pub(crate) fn of_chain(run: RunId, refused: Refused) -> Option<Self> {
-        match refused {
-            Refused::OtherFormat { version } => Some(Self::OtherFormat { run, version }),
-            Refused::OtherLayout { error } => Some(Self::OtherLayout { run, error }),
-            _ => None,
-        }
-    }
-
     /// Whether the run's files are of a format or layout this build doesn't read: its data is there, never a hole.
     pub(crate) fn is_other_format(&self) -> bool {
         matches!(self, Self::OtherFormat { .. } | Self::OtherLayout { .. })
@@ -353,9 +333,6 @@ impl core::fmt::Display for StoreError {
             Self::Clock(e) => write!(f, "clock: {e}"),
             Self::BlockWrite(e) => write!(f, "writing a record block: {e:?}"),
             Self::Refused(r) => write!(f, "refused: {r:?}"),
-            Self::Runs(RunRefused::InUse) => {
-                write!(f, "refused: the run root is in use by another opener; gc needs it to itself")
-            }
             Self::Runs(r) => write!(f, "refused: {r:?}"),
             Self::Damaged(d) => write!(f, "a chunk doesn't read: {} bytes at {} of source {}", d.len, d.offset, d.source),
             Self::NoLongerHeld { piece } => write!(f, "piece {piece} of a run in memory is no longer held: its bound dropped it"),

@@ -7,7 +7,9 @@ use eventfull_core::TrackId;
 use eventfull_datagen::series::{
     AUTORANGE_RATE_HZ, MIC_RATE_HZ, PHASE_CHANNELS, PHASE_RATE_HZ, Stretch, autorange_current, frame4_mic, frame4_phase, phase_currents,
 };
-use eventfull_store::{ChainReader, CloseAs, PieceFiles, PieceSources, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
+use eventfull_store::{
+    ChainReader, CloseAs, PieceFiles, PieceSources, ProjectOptions, ReadMode, RunFile, RunOptions, RunReader, SeriesChain,
+};
 use eventfull_time::{Clock, Tick};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
@@ -29,8 +31,9 @@ pub struct SeriesRun {
     track: TrackId,
     clock: Clock,
     channels: usize,
-    /// The run's folder
-    run_dir: eventfull_store::RunDir,
+    /// The project file holding the run
+    project: std::path::PathBuf,
+    run: eventfull_core::RunId,
     _dir: Option<tempfile::TempDir>,
 }
 
@@ -57,7 +60,7 @@ impl SeriesRun {
 
     /// The run opened again by a reader of its own: one that has read nothing yet.
     pub fn reopen(&self) -> Result<RunReader, SampleError> {
-        Ok(RunReader::open(&self.run_dir, ReadMode::Prefix)?)
+        Ok(RunReader::open(&self.project, self.run, ReadMode::Prefix)?)
     }
 }
 
@@ -121,7 +124,7 @@ fn write_series<T: Sample + Send + 'static>(
     // ticks per sample, exact: 48 kHz is 62 500/3 ns
     let (n, d) = clock.ticks_per_second().parts();
     let period = d.checked_mul(u64::from(rate_hz)).and_then(|den| Ratio64::new(n, den)).ok_or(SampleError::Empty)?;
-    let mut w = RunWriter::create(dir, &record(), RunOptions::deterministic())?;
+    let mut w = crate::run_file(dir, RunOptions::deterministic())?;
     let number = w.add_clock(clock)?;
     let mut track_def = None;
     let mut writer = None;
@@ -155,10 +158,10 @@ fn write_series<T: Sample + Send + 'static>(
 
 /// The series run in folder `dir` (a cached folder or a scratch one, kept by `keep`), opened read-only.
 fn open_series(dir: &Path, clock: Clock, channels: usize, keep: Option<tempfile::TempDir>) -> Result<SeriesRun, SampleError> {
-    let run_dir = crate::cache::run_dir(dir)?;
-    let reader = RunReader::open(&run_dir, ReadMode::Prefix)?;
+    let (project, run) = crate::cache::project_run(dir)?;
+    let reader = RunReader::open(&project, run, ReadMode::Prefix)?;
     let track = reader.series.keys().next().copied().ok_or(SampleError::Empty)?;
-    Ok(SeriesRun { reader, track, clock, channels, run_dir, _dir: keep })
+    Ok(SeriesRun { reader, track, clock, channels, project, run, _dir: keep })
 }
 
 /// The series run of `key` from the [cache](crate::cache), written by [write_series] from what `fill` gives when it
@@ -330,7 +333,7 @@ const LIVE_EVENTS: i64 = 5;
 /// [LIVE_SERIES] series of `i16` counts on a 1 ms grid and one events track, all in the shared chain, every track
 /// sealed each second, nothing synced. Written in a scratch folder deleted with it, or kept in memory within a bound.
 pub struct LiveSeries {
-    run: RunWriter,
+    run: RunFile,
     series: Vec<(TrackId, eventfull_store::SeriesWriter)>,
     events: eventfull_store::EventsWriter,
     events_track: TrackId,
@@ -346,18 +349,18 @@ impl LiveSeries {
         let mut o = RunOptions::deterministic();
         o.sync = ww_tape::SyncPolicy::None;
         o.cut.chunks = exact_units::Count::new(cut_chunks);
-        let run = RunWriter::create(dir.path(), &record(), o)?;
+        let run = crate::run_file(dir.path(), o)?;
         Self::with_run(run, Some(dir))
     }
 
     /// The run kept in memory within `bound`, its oldest pieces dropped past it; nothing written yet.
     pub fn in_memory(bound: eventfull_store::MemoryBound) -> Result<Self, SampleError> {
-        let run = RunWriter::create_in_memory(&record(), RunOptions::deterministic(), bound)?;
+        let run = RunFile::memory(ProjectOptions::deterministic(), bound, &record(), RunOptions::deterministic())?;
         Self::with_run(run, None)
     }
 
     /// The tracks added to `run`, which lives in `dir`.
-    fn with_run(mut run: RunWriter, dir: Option<tempfile::TempDir>) -> Result<Self, SampleError> {
+    fn with_run(mut run: RunFile, dir: Option<tempfile::TempDir>) -> Result<Self, SampleError> {
         let clock = ns_clock()?;
         let number = run.add_clock(&clock)?;
         let period = Ratio64::new(1_000_000_000 / u64::from(LIVE_RATE_HZ), 1).ok_or(SampleError::Empty)?;
@@ -414,7 +417,7 @@ impl LiveSeries {
     /// A reader of the run kept in memory ([Self::in_memory]); None for a run in a folder.
     pub fn memory_reader(&self) -> Option<Result<ChainReader<eventfull_store::MemoryChain>, SampleError>> {
         let chain = self.run.memory_chain()?;
-        Some(ChainReader::open(chain, ReadMode::Prefix).map_err(SampleError::from))
+        Some(ChainReader::open_as(chain, ReadMode::Prefix, self.run.owner()).map_err(SampleError::from))
     }
 
     /// What the run kept in memory holds and dropped; None for a run in a folder.
@@ -422,21 +425,25 @@ impl LiveSeries {
         self.run.memory_held().map(|h| h.map_err(SampleError::from))
     }
 
-    /// The shared chain's folder, for a [ChainReader::open_dir] that follows it.
-    ///
-    /// # Panics
-    ///
-    /// For a run kept in memory ([Self::in_memory]).
-    pub fn chain_dir(&self) -> std::path::PathBuf {
-        self.run.dir().expect("a folder").events()
+    /// The project file the run is written into; None for a run kept in memory ([Self::in_memory]).
+    pub fn project_path(&self) -> Option<&Path> {
+        self.run.path()
     }
 
-    /// A reader of the shared chain whose reads of its files are counted ([CountedFiles::bytes_read]).
-    pub fn counted_reader(&self) -> Result<ChainReader<CountedFiles>, SampleError> {
-        let open = std::num::NonZeroUsize::new(LIVE_OPEN_FILES).ok_or(SampleError::Empty)?;
-        let files = PieceFiles::in_dir(&self.chain_dir(), eventfull_store::OpenFiles::new(open))?;
+    /// A reader of the run in its project file, which a refresh follows; None for a run kept in memory.
+    pub fn reader(&self) -> Option<Result<ChainReader<PieceFiles>, SampleError>> {
+        let path = self.project_path()?;
+        Some(RunReader::open(path, self.run.id(), ReadMode::Prefix).map(|r| r.events).map_err(SampleError::from))
+    }
+
+    /// A reader of the run in its project file whose reads of the file are counted ([CountedFiles::bytes_read]); None
+    /// for a run kept in memory.
+    pub fn counted_reader(&self) -> Option<Result<ChainReader<CountedFiles>, SampleError>> {
+        let path = self.project_path()?.to_path_buf();
+        let open = std::num::NonZeroUsize::new(LIVE_OPEN_FILES)?;
+        let files = PieceFiles::new(vec![path], eventfull_store::OpenFiles::new(open));
         let counted = CountedFiles { files, bytes: std::sync::Arc::default() };
-        Ok(ChainReader::open(counted, ReadMode::Prefix)?)
+        Some(ChainReader::open_as(counted, ReadMode::Prefix, self.run.owner()).map_err(SampleError::from))
     }
 
     /// The series tracks, in order.

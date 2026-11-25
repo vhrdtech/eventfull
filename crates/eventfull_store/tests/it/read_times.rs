@@ -12,13 +12,13 @@ fn reads_count_while_on() {
     let (done, written) = common::write(root.path(), 2000, 7, RunOptions::deterministic());
     let before = ReadTimes::now();
     let counting = count_read_times(LiveClock::System).expect("counting");
-    common::assert_items(&common::read_dir(&done.dir.as_ref().expect("a folder").events()), &written);
+    common::assert_items(&common::read_run(root.path(), done.id), &written);
     let on = ReadTimes::now().since(&before);
     assert!(on.reads > 0, "piece reads counted: {on:?}");
     assert!(on.read_bytes > 0, "their bytes counted: {on:?}");
     assert!(on.parses > 0, "parses counted: {on:?}");
     drop(counting);
     let off = ReadTimes::now();
-    common::assert_items(&common::read_dir(&done.dir.as_ref().expect("a folder").events()), &written);
+    common::assert_items(&common::read_run(root.path(), done.id), &written);
     assert_eq!(ReadTimes::now(), off, "counting off counts nothing");
 }

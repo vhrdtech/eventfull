@@ -16,7 +16,7 @@ use std::time::Instant;
 use eventfull_core::{EventsDef, ProducerOwned, RunRecordOwned};
 use std::num::NonZeroUsize;
 
-use eventfull_store::{ChunkCache, CloseAs, ItemName, OpenFiles, Placed, ReadMode, Relations, RunOptions, RunReader, RunWriter};
+use eventfull_store::{ChunkCache, CloseAs, ItemName, OpenFiles, Placed, Relations, RunOptions};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::UNib32;
@@ -102,7 +102,7 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     let mut o = RunOptions::deterministic();
     o.chunk_items = 4096;
     o.window = 0;
-    let mut w = RunWriter::create(dir.path(), &run, o)?;
+    let mut w = crate::run_file::create(dir.path(), &run, o)?;
     let rate = Rate::new(Magnitude::pow10(9));
     w.add_clock(&Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, rate, "host".into())?)?;
     let plain = def(1, "plain", vec![]);
@@ -138,8 +138,8 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         push_fmt!(live, " | live, cache {} MiB: children {children:.0} ns, value {value:.0} ns", bytes >> 20);
     }
     let done = w.close(CloseAs::Closed)?;
-    let bytes: u64 = done.events.iter().map(|p| p.piece.len).sum();
-    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix)?;
+    let bytes = crate::run_file::bytes(dir.path())?;
+    let r = crate::run_file::open(dir.path(), done.id)?;
     let rel = Relations::of_chain(&r.events, None, id)?;
     let key = rel.relation("key").ok_or("key")?;
     let (children_ns, value_ns) = lookups(&rel, n)?;

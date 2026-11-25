@@ -1,11 +1,10 @@
-//! eventfull's model as ww_tape definitions: clocks, maps, tracks, the run record and its facts.
+//! eventfull's model as ww_tape definitions: clocks, maps, tracks and the run record.
 //!
 //! Clocks and maps are `eventfull_time`'s, numbered for the file in the order they are added; tracks are ww_tape's
 //! `TrackDef`. Each chain holds them in a [ww_tape::Definitions] beside its writer, which puts each before the data
 //! that needs it. The [RunDescribe](eventfull_core::RunDescribe) (run id, record, store notes, manifest) is a typed item
 //! named by `eventfull_core`'s [type_ref](eventfull_core::type_ref), put in every piece of every chain, with
-//! `eventfull_core`'s bundle before it. Facts are [Entry](eventfull_core::Entry) records in chain order
-//! ([facts](crate::facts)).
+//! `eventfull_core`'s bundle before it. A run's facts are entries of its project ([project](crate::project)).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,7 +17,6 @@ use ww_tape::{
 };
 
 use crate::error::{Refused, StoreError};
-use crate::facts::{FACT_CLOCK, FACT_TRACK};
 use crate::livelog::{LIVE_LOG_CLOCK, LIVE_LOG_TRACK};
 
 /// Path of a run's describe item in `eventfull_core`'s bundle.
@@ -40,21 +38,6 @@ pub(crate) fn store_key(name: &str) -> ww_tape::TrackKey {
 /// Whether `key` is an entry track's ([crate::project]).
 fn is_entry_key(key: &ww_tape::TrackKey) -> bool {
     *key == store_key(crate::project::PROJECT_TRACK) || *key == store_key(crate::project::FACTS_TRACK)
-}
-
-/// `defs` held in a [ww_tape::Definitions], checked as one batch.
-pub(crate) fn definitions_of(defs: &[DescribeOwned]) -> Result<ww_tape::Definitions, StoreError> {
-    let bytes = defs
-        .iter()
-        .map(|d| d.to_ww_bytes_owned().map_err(StoreError::Encode))
-        .collect::<Result<Vec<_>, _>>()?;
-    let decoded = bytes
-        .iter()
-        .map(|b| Describe::from_ww_bytes(b).map_err(StoreError::Encode))
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut out = ww_tape::Definitions::new();
-    hold(&mut out, &decoded).map_err(StoreError::Describe)?;
-    Ok(out)
 }
 
 /// Hold `defs` in `held` as one batch, each track and clock under the number it names; none is held when one is
@@ -264,10 +247,20 @@ pub(crate) struct DescribeState {
     manifest: BTreeMap<ChainRef, Vec<TrackId>>,
     /// Every addition, in order
     added: Vec<Added>,
-    /// Whether [Self::defs] holds the facts' clock and track ([crate::facts::definitions])
-    facts: bool,
     /// The producer's hints by track, each given once and written with the track's definition
     hints: BTreeMap<TrackId, eventfull_core::TrackHints>,
+}
+
+/// A run's describe state made again from its project file ([DescribeState::resumed]).
+pub(crate) struct Resumed {
+    pub describe: DescribeState,
+    /// The producer's tracks as added: the file's numbers, the clocks' new ones
+    pub tracks: Vec<TrackDefOwned>,
+    /// The clocks in the order added, numbered from 1
+    pub clocks: Vec<Clock>,
+    pub maps: Vec<ClockMap>,
+    /// The maps as held, on the new clock numbers
+    pub held_maps: Vec<ClockMapOwned>,
 }
 
 /// What a chain takes of a [DescribeState] since it last looked: definitions to hold, typed items to put.
@@ -289,7 +282,6 @@ impl DescribeState {
             run,
             manifest: BTreeMap::from([(ChainRef::Shared, Vec::new())]),
             added: Vec::new(),
-            facts: false,
             hints: BTreeMap::new(),
         }
     }
@@ -318,111 +310,78 @@ impl DescribeState {
         Ok(s)
     }
 
-    /// The state of run `run` with record `record`, when its files hold one, as they hold it, to go on writing after its writer stopped:
-    /// `shared` the definitions and typed items of the shared chain (each once, any order), `own` each series chain's
-    /// own track definition by number.
-    pub fn from_records<'a>(
+    /// The state of run `run` of record `record` as its tracks in a project file `d` say, written on again: its clocks
+    /// (renumbered from 1, as [Self::add_clock] numbers them), maps, notes, hints and typed items, and the producer's
+    /// tracks of `tracks` (the store's own left out), each on its clock's new number and in the chain the manifest
+    /// names. `bundles` are the new session's ([Self::new]).
+    pub(crate) fn resumed(
+        record: &RunRecordOwned,
         run: RunId,
-        record: Option<&RunRecordOwned>,
-        shared: impl IntoIterator<Item = &'a [u8]>,
-        own: impl IntoIterator<Item = (u32, &'a [u8])>,
-    ) -> Result<Self, StoreError> {
-        let mut s = Self::empty(run, record.cloned());
-        let mut tracks = Vec::new();
-        let mut declared = Vec::new();
-        for bytes in shared {
-            match DescribeOwned::from_ww_bytes_owned(bytes).map_err(StoreError::Encode)? {
-                DescribeOwned::Item(item) if is_eventfull(&item, DECLARED_PATH) => declared.extend(declared_of(&item).unwrap_or_default()),
-                DescribeOwned::Track(t) => tracks.push((t, bytes.to_vec())),
-                DescribeOwned::Item(item) if is_eventfull(&item, RUN_DESCRIBE_PATH) => {
-                    let d = RunDescribeOwned::from_ww_bytes_owned(&item.value).map_err(StoreError::Encode)?;
-                    for note in d.notes {
-                        if !s.notes.contains(&note) {
-                            s.push_note(note);
-                        }
-                    }
-                    for c in d.manifest {
-                        let ids = s.manifest.entry(c.chain).or_default();
-                        for t in c.tracks {
-                            if !ids.contains(&t) {
-                                ids.push(t);
-                            }
-                        }
-                    }
-                }
-                DescribeOwned::Item(item) => {
-                    if is_eventfull(&item, HINTS_PATH)
-                        && let Ok(h) = eventfull_core::HintedTrack::from_ww_bytes_owned(&item.value)
-                    {
-                        s.hints.insert(h.track, h.hints);
-                    }
-                    s.items.push(bytes.to_vec());
-                    s.added.push(Added::Item(s.items.len() - 1));
-                }
-                DescribeOwned::Clock(c) => {
-                    s.clocks.0.insert(clock_from_tape(&c)?.key(), c.number.get());
-                    s.defs.push(bytes.to_vec());
-                    s.added.push(Added::Def(s.defs.len() - 1));
-                }
-                DescribeOwned::Map(_) | DescribeOwned::Bundle { .. } => {
-                    s.defs.push(bytes.to_vec());
-                    s.added.push(Added::Def(s.defs.len() - 1));
-                }
-                // the writer's own: its options name them
-                _ => {}
+        d: &Described,
+        tracks: &[TrackDefOwned],
+        bundles: Option<&[(Vec<u8>, Vec<u8>)]>,
+    ) -> Result<Resumed, StoreError> {
+        let mut s = Self::new(record, run, bundles, None)?;
+        let (mut clocks, mut maps, mut held_maps) = (Vec::new(), Vec::new(), Vec::new());
+        for note in &d.notes {
+            if !s.notes.contains(note) {
+                s.push_note(*note);
             }
         }
-        s.take_declared(declared, &mut tracks)?;
-        // tracks after the clocks they name, whatever order the files gave them in; the live log's and the facts' are
-        // every chain's
-        for (t, bytes) in tracks {
-            if t.number.get() == LIVE_LOG_TRACK || t.number.get() == FACT_TRACK {
-                s.facts |= t.number.get() == FACT_TRACK;
-                s.defs.push(bytes);
-                s.added.push(Added::Def(s.defs.len() - 1));
-                continue;
-            }
-            s.tracks.insert(t.number.get(), (Scope::Events, bytes));
-            s.added.push(Added::Track(t.number.get()));
+        // the clocks the tracks are on, in the file's order: the mux writes a clock only once a track uses it
+        let used: BTreeSet<u32> = tracks.iter().map(|t| t.clock.get()).collect();
+        let mut renumbered = BTreeMap::new();
+        for n in used {
+            let c = d.clocks.get(&n).ok_or(StoreError::Refused(Refused::UnknownClockNumber { number: n }))?;
+            renumbered.insert(n, s.add_clock(c)?);
+            clocks.push(c.clone());
         }
-        for (number, bytes) in own {
-            let DescribeOwned::Track(t) = DescribeOwned::from_ww_bytes_owned(bytes).map_err(StoreError::Encode)? else {
-                return Err(StoreError::Refused(Refused::WrongKind { number }));
+        for ((from, to), map) in &d.maps {
+            if renumbered.contains_key(from) && renumbered.contains_key(to) {
+                held_maps.push(s.add_map(map)?);
+                maps.push(map.clone());
+            }
+        }
+        s.hints.clone_from(&d.hints);
+        let shared = d.manifest.get(&ChainRef::Shared);
+        let mut added = Vec::with_capacity(tracks.len());
+        for t in tracks {
+            let id = track_def_id(t);
+            let mut def = t.clone();
+            let clock = renumbered.get(&t.clock.get()).expect("every track's clock is renumbered above");
+            def.clock = ClockNum::new(*clock);
+            // the run's own definitions name no owner: its project run gives it
+            def.owner = [0; 32];
+            let scope = if shared.is_some_and(|ids| ids.contains(&id)) || !d.manifest.contains_key(&ChainRef::Stream(id)) {
+                Scope::Events
+            } else {
+                Scope::Series(def.number.get())
             };
-            s.manifest.entry(ChainRef::Stream(track_def_id(&t))).or_default();
-            // the shared chain's records may name it too: one addition, in its own chain's scope
-            if s.tracks.insert(number, (Scope::Series(number), bytes.to_vec())).is_none() {
-                s.added.push(Added::Track(number));
-            }
+            s.add_track(&def, scope, None)?;
+            added.push(def);
         }
-        Ok(s)
-    }
-
-    /// Take the definitions of declared tracks ([eventfull_core::Declared]) where no chain wrote them, the tracks into
-    /// `tracks`: those tracks had no data.
-    fn take_declared(&mut self, declared: Vec<DescribeOwned>, tracks: &mut Vec<(TrackDefOwned, Vec<u8>)>) -> Result<(), StoreError> {
-        for d in declared {
-            let bytes = d.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-            match d {
-                DescribeOwned::Track(t) if !tracks.iter().any(|(held, _)| held.number == t.number) => tracks.push((t, bytes)),
-                DescribeOwned::Clock(c) if !self.clocks.0.contains_key(&clock_from_tape(&c)?.key()) => {
-                    self.clocks.0.insert(clock_from_tape(&c)?.key(), c.number.get());
-                    self.defs.push(bytes);
-                    self.added.push(Added::Def(self.defs.len() - 1));
-                }
-                DescribeOwned::Map(_) | DescribeOwned::Bundle { .. } if !self.defs.contains(&bytes) => {
-                    self.defs.push(bytes);
-                    self.added.push(Added::Def(self.defs.len() - 1));
-                }
-                _ => {}
-            }
+        if let Some(off) = &d.lineage_off {
+            s.add_lineage_off(off.run, off.track)?;
         }
-        Ok(())
+        for item in &d.items {
+            let bytes = DescribeOwned::Item(item.clone()).to_ww_bytes_owned().map_err(StoreError::Encode)?;
+            s.items.push(bytes);
+            s.added.push(Added::Item(s.items.len() - 1));
+        }
+        Ok(Resumed { describe: s, tracks: added, clocks, maps, held_maps })
     }
 
     /// Additions so far: a chain that took up to this many has taken everything.
     pub fn len(&self) -> usize {
         self.added.len()
+    }
+
+    /// The bundles the run's data names, encoded: [Self::new]'s.
+    pub(crate) fn bundle_defs(&self) -> impl Iterator<Item = &[u8]> {
+        self.defs
+            .iter()
+            .filter(|d| matches!(ww_tape::Describe::from_ww_bytes(d), Ok(ww_tape::Describe::Bundle { .. })))
+            .map(Vec::as_slice)
     }
 
     fn push_def(&mut self, d: &DescribeOwned) -> Result<(), StoreError> {
@@ -471,7 +430,7 @@ impl DescribeState {
         }
         let number = u32::try_from(self.clocks.0.len() + 1)
             .ok()
-            .filter(|n| *n < FACT_CLOCK)
+            .filter(|n| *n < LIVE_LOG_CLOCK)
             .ok_or(StoreError::Refused(Refused::TooMany))?;
         self.push_def(&DescribeOwned::Clock(clock_to_tape(number, c)))?;
         self.clocks.0.insert(c.key(), number);
@@ -491,11 +450,6 @@ impl DescribeState {
         let map = ClockMapOwned { from: ClockNum::new(from), to: ClockNum::new(to), segments };
         self.push_def(&DescribeOwned::Map(map.clone()))?;
         Ok(map)
-    }
-
-    /// Whether a track has number `number`.
-    pub fn has_track(&self, number: u32) -> bool {
-        self.tracks.contains_key(&number)
     }
 
     /// Track numbers, ascending.
@@ -576,17 +530,6 @@ impl DescribeState {
     /// The producer's hints for track `track`, when it gave any.
     pub fn hints(&self, track: TrackId) -> Option<eventfull_core::TrackHints> {
         self.hints.get(&track).copied()
-    }
-
-    /// Add the facts' clock and track, which every chain holds, unless they are there: before the first fact.
-    pub fn add_facts(&mut self) -> Result<(), StoreError> {
-        if !self.facts {
-            for d in crate::facts::definitions()? {
-                self.push_def(&d)?;
-            }
-            self.facts = true;
-        }
-        Ok(())
     }
 
     /// The typed items chain `scope` puts in each of its pieces: the run's items and its describe with every note and
@@ -729,8 +672,9 @@ fn item_record(path: &str, value: Vec<u8>) -> Result<Vec<u8>, StoreError> {
     DescribeOwned::Item(eventfull_item(path, value)).to_ww_bytes_owned().map_err(StoreError::Encode)
 }
 
-/// Most track ids in one describe record: a record stays well inside a block, and a reader takes the union.
-const MANIFEST_TRACKS_MAX: usize = 2048;
+/// Most track ids in one describe record: a reader takes the union. The records before the last stay as they were
+/// when a track is added, so a project run puts again only the last, at most this many ids.
+const MANIFEST_TRACKS_MAX: usize = 64;
 
 /// A typed item of `eventfull_core`'s type at `path`.
 fn eventfull_item(path: &str, value: Vec<u8>) -> TypedItemOwned {
@@ -837,9 +781,9 @@ impl Described {
                 }
                 changed
             }
-            // the live log's and the facts' own: not the run's
-            DescribeOwned::Clock(c) if c.number.get() == LIVE_LOG_CLOCK || c.number.get() == FACT_CLOCK => false,
-            DescribeOwned::Track(t) if t.number.get() == LIVE_LOG_TRACK || t.number.get() == FACT_TRACK => false,
+            // the live log's own: not the run's
+            DescribeOwned::Clock(c) if c.number.get() == LIVE_LOG_CLOCK => false,
+            DescribeOwned::Track(t) if t.number.get() == LIVE_LOG_TRACK => false,
             DescribeOwned::Track(t) if !self.owns(&t.owner, &t.key) => {
                 let other = self.others.insert(track_def_id(&t), t.owner) != Some(t.owner);
                 self.forget(t.number.get()) || other
@@ -922,7 +866,8 @@ impl Described {
         match self.owner {
             TrackOwner::Piece => unnamed || piece,
             TrackOwner::Entries => unnamed || piece || is_entry_key(key),
-            TrackOwner::Of(o) => o.0 == *owner || (unnamed && self.piece == Some(o)),
+            // a run's facts track is the project's record of it, read on the project's open
+            TrackOwner::Of(o) => (o.0 == *owner || (unnamed && self.piece == Some(o))) && !is_entry_key(key),
         }
     }
 
@@ -939,7 +884,7 @@ impl Described {
     /// Whether the records and chunks of track number `number` are of the tracks it takes: a track it holds, or one
     /// of the store's own numbers in a run's chain.
     pub(crate) fn reads(&self, number: u32) -> bool {
-        self.tracks.contains_key(&number) || (self.owner == TrackOwner::Piece && number >= FACT_TRACK)
+        self.tracks.contains_key(&number) || (self.owner == TrackOwner::Piece && number >= crate::input::LINEAGE_TRACK)
     }
 
     /// A definition of another owner's track numbered `number`: a track it holds under that number is no longer

@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use eventfull_core::{Ends, EventsDef, RunRecordOwned};
-use eventfull_store::{CloseAs, ReadMode, RunDir, RunOptions, RunReader, RunRefused, Store, StoreError, StoreOptions, StoreRoots};
+use eventfull_core::{Ends, EventsDef, Refusal, RunId, RunRecordOwned};
+use eventfull_store::{Aborted, CloseAs, ReadMode, RunOptions, RunRefused, Store, StoreError, StoreOptions};
 use eventfull_time::Tick;
 
 use crate::common::{self, HOST};
@@ -11,8 +11,15 @@ use crate::live::{options, track_id};
 
 const SPANS: EventsDef = EventsDef { ends: Ends::Spans, flags: false };
 
-pub(crate) fn open(root: &std::path::Path, n: u64) -> Store {
-    Store::open(StoreRoots::one(root), StoreOptions { session: Some(n), ..StoreOptions::deterministic() }).expect("open")
+pub(crate) fn open(root: &std::path::Path, _n: u64) -> Store {
+    Store::open(&common::project_path(root), StoreOptions::deterministic()).expect("open")
+}
+
+/// [open], the project's pieces cut every `chunks` chunks.
+fn open_cut(root: &std::path::Path, chunks: u64) -> Store {
+    let mut o = StoreOptions::deterministic();
+    o.project.cut.chunks = exact_units::Count::new(chunks);
+    Store::open(&common::project_path(root), o).expect("open")
 }
 
 /// A run of one spans track holding `items` pushed in the order given; the writer, not finished.
@@ -35,6 +42,16 @@ fn refused(e: StoreError) -> RunRefused {
         StoreError::Runs(r) => r,
         other => panic!("not a refusal of the runs: {other}"),
     }
+}
+
+/// Run `run` as the project's model holds it.
+fn state(store: &Store, run: RunId) -> eventfull_core::RunState {
+    store.project().state().runs.get(&run).cloned().expect("a run of the project")
+}
+
+/// Where run `run` under `root` is.
+fn at(root: &std::path::Path, run: RunId) -> common::RunAt {
+    common::RunAt::new(root, run)
 }
 
 /// (start, end, payload) of every item of [track_id] the timeline gives.
@@ -60,9 +77,9 @@ fn a_straightened_run_holds_every_item_in_order_and_nothing_else_moves() {
 
     let s = store.straighten(main).expect("straighten").expect("there was a backfill run");
     assert!(s.written);
-    let dir = RunDir::new(root.path(), s.run);
+    let dir = at(root.path(), s.run);
     assert_eq!(s.series_left, []);
-    let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
+    let r = dir.open(ReadMode::Prefix).expect("open");
     let got: Vec<(i64, i64, Vec<u8>)> = r
         .events
         .items(track_id(), None)
@@ -75,15 +92,16 @@ fn a_straightened_run_holds_every_item_in_order_and_nothing_else_moves() {
     assert!(r.events.described().notes.contains(&eventfull_core::StoreNote::Straightened { of: main }));
     assert_eq!(r.events.described().run.as_ref(), Some(&common::run_record(1)), "the run's own record");
 
-    // nothing deleted, no pointer moved: the application does that
-    assert_eq!(store.pointer(track_id()).expect("pointer")[0].run, main);
+    // nothing deleted, no put made: the application does that
+    assert_eq!(store.layers(track_id()).last().map(|l| l.put.run), Some(main));
     for id in [main, backfill] {
-        assert!(root.path().join(eventfull_store::layout::run_dir_name(&id)).is_dir());
+        assert!(!state(&store, id).hidden);
     }
-    store.set_current(s.run).expect("the application points at it");
+    store.set_current(s.run).expect("the application shows it");
     assert_eq!(timeline_items(&store), want, "the same items through the new run");
-    store.delete(main).expect("and deletes the old run when it wants to");
-    store.gc().expect("gc");
+    common::withdraw_run(&store, main);
+    store.delete_run(main).expect("and deletes the old run when it wants to");
+    store.close().expect("close");
     assert_eq!(timeline_items(&open(root.path(), 2)), want);
 }
 
@@ -113,56 +131,43 @@ fn a_run_being_written_or_a_backfill_run_is_refused() {
 }
 
 /// Rising items with every fifth one far back, in a run cut into a piece every two chunks: the run and its backfill
-/// run both have several pieces.
+/// run both have several pieces. `store` is opened by [open_cut] with 2 chunks.
 fn many_pieces(store: &Store) -> (eventfull_core::RunId, eventfull_core::RunId) {
     let items: Vec<(i64, i64)> = (0..400i64).map(|i| if i % 5 == 4 { (1000 - i, 1001 - i) } else { (i * 10, i * 10 + 1) }).collect();
-    let mut o = options(4, 1);
-    o.cut.chunks = exact_units::Count::new(2);
-    let w = begin_with(store, &common::run_record(1), o, &items);
+    let w = begin_with(store, &common::run_record(1), options(4, 1), &items);
     let main = w.id();
     let done = w.close(CloseAs::Closed).expect("close");
     (main, done.backfill.as_ref().expect("a backfill run").id)
 }
 
-/// The middle piece of `run`'s events chain overwritten with zeros: its index doesn't read, so a prefix read passes
-/// over it without a hole.
-fn trash_middle_piece(root: &std::path::Path, run: eventfull_core::RunId) -> std::path::PathBuf {
-    let dir = RunDir::new(root, run).events();
-    let mut pieces: Vec<std::path::PathBuf> = std::fs::read_dir(&dir).expect("list").map(|e| e.expect("entry").path()).collect();
-    pieces.sort();
-    assert!(pieces.len() >= 3, "{} pieces", pieces.len());
-    let middle = pieces[pieces.len() / 2].clone();
-    let len = std::fs::metadata(&middle).expect("piece").len();
-    std::fs::write(&middle, vec![0u8; len as usize]).expect("trashed");
-    middle
+/// The middle piece of the project file under `root` overwritten with zeros: its index doesn't read, so a prefix read
+/// passes over it without a hole.
+fn trash_middle_piece(root: &std::path::Path) -> std::path::PathBuf {
+    let path = common::project_path(root);
+    let spans = common::piece_spans(&path);
+    assert!(spans.len() >= 3, "{} pieces", spans.len());
+    let mut bytes = std::fs::read(&path).expect("read");
+    bytes[spans[spans.len() / 2].clone()].fill(0);
+    std::fs::write(&path, bytes).expect("trashed");
+    path
 }
 
 #[test]
 fn a_run_or_backfill_run_with_a_lost_piece_is_not_straightened() {
-    for which in ["run", "backfill run"] {
-        let root = tempfile::tempdir().expect("scratch");
-        let store = open(root.path(), 1);
-        let (main, backfill) = many_pieces(&store);
-        store.close().expect("close");
-        let lost = if which == "run" { main } else { backfill };
-        let piece = trash_middle_piece(root.path(), lost);
-        let store = open(root.path(), 2);
-        match refused(store.straighten(main).expect_err(which)) {
-            RunRefused::NotWhole { run, path } => {
-                assert_eq!(run, lost, "{which}");
-                assert!(path == piece || path == piece.parent().expect("chain folder"), "{which}: {}", path.display());
-            }
-            other => panic!("{which}: {other:?}"),
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open_cut(root.path(), 2);
+    let (main, backfill) = many_pieces(&store);
+    store.close().expect("close");
+    let path = trash_middle_piece(root.path());
+    let store = open(root.path(), 2);
+    match refused(store.straighten(main).expect_err("a lost piece")) {
+        RunRefused::NotWhole { run, path: at } => {
+            assert!(run == main || run == backfill, "{run:?}");
+            assert_eq!(at, path);
         }
-        assert_eq!(
-            std::fs::read_dir(root.path())
-                .expect("list")
-                .filter(|e| RunDir::at(&e.as_ref().expect("entry").path()).is_some())
-                .count(),
-            2,
-            "{which}: nothing written"
-        );
+        other => panic!("{other:?}"),
     }
+    assert_eq!(store.project().state().runs.len(), 2, "nothing written");
 }
 
 /// The last piece of a run whose finish and tail state another content hash than its blocks give, both blocks' CRCs
@@ -171,15 +176,14 @@ fn a_run_or_backfill_run_with_a_lost_piece_is_not_straightened() {
 #[test]
 fn a_run_whose_piece_does_not_verify_is_not_straightened() {
     let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+    let store = open_cut(root.path(), 2);
     let (main, _) = many_pieces(&store);
     store.close().expect("close");
-    let dir = RunDir::new(root.path(), main).events();
-    let piece = std::fs::read_dir(&dir).expect("list").map(|e| e.expect("entry").path()).max().expect("a piece");
+    let piece = common::project_path(root.path());
     let mut bytes = std::fs::read(&piece).expect("read");
     let (finish, finish_len, tail, tail_len) = {
         let t = ww_tape::TapeReader::open(&bytes[..]).expect("open");
-        let p = &t.pieces()[0];
+        let p = t.pieces().last().expect("a piece");
         let finish = (p.start + p.close_offset.expect("closed")) as usize;
         let finish_len = ww_tape::Block::read(&bytes[finish..]).expect("finish").len();
         let tail = finish + finish_len;
@@ -191,33 +195,15 @@ fn a_run_whose_piece_does_not_verify_is_not_straightened() {
     bytes[tail + 56] ^= 0x55;
     common::reseal(&mut bytes[tail..tail + tail_len]);
     let t = ww_tape::TapeReader::open(&bytes[..]).expect("open");
-    assert!(t.pieces()[0].close_error.is_none() && t.pieces()[0].tail.is_some(), "close and tail read");
-    assert!(!t.verify(0).expect("verify").holds, "the piece does not verify");
+    let last = t.pieces().len() - 1;
+    assert!(t.pieces()[last].close_error.is_none() && t.pieces()[last].tail.is_some(), "close and tail read");
+    assert!(!t.verify(last).expect("verify").holds, "the piece does not verify");
     std::fs::write(&piece, &bytes).expect("forged");
     let store = open(root.path(), 2);
     match refused(store.straighten(main).expect_err("not verified")) {
         RunRefused::NotWhole { run, path } => assert_eq!((run, path), (main, piece)),
         other => panic!("{other:?}"),
     }
-}
-
-/// Every file of run `run`'s folder under `root`, by path inside it, with its bytes.
-fn files_of(root: &std::path::Path, run: eventfull_core::RunId) -> Vec<(std::path::PathBuf, Vec<u8>)> {
-    let top = RunDir::new(root, run).path().to_path_buf();
-    let mut out = Vec::new();
-    let mut dirs = vec![top.clone()];
-    while let Some(d) = dirs.pop() {
-        for e in std::fs::read_dir(&d).expect("list") {
-            let p = e.expect("entry").path();
-            if p.is_dir() {
-                dirs.push(p);
-            } else {
-                out.push((p.strip_prefix(&top).expect("inside").to_path_buf(), std::fs::read(&p).expect("read")));
-            }
-        }
-    }
-    out.sort();
-    out
 }
 
 #[test]
@@ -237,9 +223,11 @@ fn a_second_straighten_returns_the_first_and_two_stores_write_the_same_bytes() {
         let again = store.straighten(main).expect("again").expect("a backfill run");
         assert_eq!((again.run, again.written), (first.run, false), "the run written before");
         made.push(first.run);
+        store.close().expect("close");
     }
     assert_eq!(made[0], made[1], "one id for one source");
-    assert_eq!(files_of(roots[0].path(), made[0]), files_of(roots[1].path(), made[1]), "byte for byte");
+    let bytes = |root: &tempfile::TempDir| std::fs::read(common::project_path(root.path())).expect("read");
+    assert!(bytes(&roots[0]) == bytes(&roots[1]), "byte for byte");
 }
 
 #[test]
@@ -280,37 +268,25 @@ fn a_straightened_run_replaces_the_events_tracks_only() {
     assert_eq!((s.events.clone(), s.series_left.clone()), (vec![track_id()], vec![series]));
     assert_eq!(store.set_current(s.run).expect("current"), s.events, "only the events tracks move");
     for t in [s.origins[0], s.origins_by_source[0]] {
-        assert_eq!(store.pointer(t).expect("pointer"), vec![], "an origin track takes no pointer");
+        assert_eq!(store.layers(t), vec![], "an origin track takes no put");
     }
     assert!(
         store.timeline().expect("timeline").tracks().all(|t| !s.origins.contains(&t)),
         "nor is it a timeline track"
     );
-    let layer = eventfull_store::journal::Layer { run: s.run, range: None };
     assert_eq!(
-        refused(
-            store
-                .set_pointer(&[s.origins[0]], &[layer], eventfull_store::Aborted::Refuse)
-                .expect_err("an origin track")
-        ),
+        refused(store.put(s.run, &[s.origins[0]], None, Aborted::Refuse).expect_err("an origin track")),
         RunRefused::OriginTrack { run: s.run, track: s.origins[0] }
     );
-    assert_eq!(store.pointer(series).expect("pointer")[0].run, main, "the series pointer stays on the run");
-    let layer = eventfull_store::journal::Layer { run: s.run, range: None };
+    assert_eq!(store.layers(series).last().map(|l| l.put.run), Some(main), "the series stays shown from the run");
     assert_eq!(
-        refused(
-            store
-                .set_pointer(&[series], &[layer], eventfull_store::Aborted::Refuse)
-                .expect_err("no series there")
-        ),
+        refused(store.put(s.run, &[series], None, Aborted::Refuse).expect_err("no series there")),
         RunRefused::NoTrack { run: s.run, track: series }
     );
-    assert_eq!(
-        refused(store.delete(main).expect_err("the series pointer names it")),
-        RunRefused::Kept { run: main, why: eventfull_store::Kept::Pointed { track: series } }
+    assert!(
+        matches!(store.delete_run(main), Err(StoreError::Project(Refusal::Shown { run })) if run == main),
+        "the series put shows it"
     );
-    store.gc().expect("gc");
-    assert!(RunDir::new(root.path(), main).path().is_dir(), "the run and its series data stay");
 }
 
 /// An item's start, end and payload.
@@ -318,7 +294,7 @@ type Item = (i64, i64, Vec<u8>);
 
 /// Every item of run `run`'s track [track_id] in its files, by reference.
 fn refs_of(root: &std::path::Path, run: eventfull_core::RunId) -> Vec<(eventfull_core::ItemRef, Item)> {
-    let r = RunReader::open(&RunDir::new(root, run), ReadMode::Prefix).expect("open");
+    let r = at(root, run).open(ReadMode::Prefix).expect("open");
     let read = r.events.items(track_id(), None).expect("items");
     assert_eq!(read.stopped, None);
     read.items
@@ -361,11 +337,9 @@ fn references_taken_before_a_straighten_resolve_to_the_same_items_after() {
 
     let s = store.straighten(main).expect("straighten").expect("a backfill run");
     let after: BTreeMap<u64, Item> = refs_of(root.path(), s.run).into_iter().map(|(r, v)| (r.ordinal, v)).collect();
-    for store in [&store, &open(root.path(), 2)] {
-        assert_resolve(store, &before, &after, s.run);
-    }
+    assert_resolve(&store, &before, &after, s.run);
     // the map holds stretches: the run's items between two late ones are one
-    let r = RunReader::open(&RunDir::new(root.path(), s.run), ReadMode::Prefix).expect("open");
+    let r = at(root.path(), s.run).open(ReadMode::Prefix).expect("open");
     let stretches = r.events.items(s.origins[0], None).expect("origin items").items.len();
     assert!(
         r.events.described().bundles.iter().any(|b| b.as_slice() == eventfull_core::API_HASH.as_slice()),
@@ -376,19 +350,17 @@ fn references_taken_before_a_straighten_resolve_to_the_same_items_after() {
     assert_eq!(store.item_straightened(past).expect("resolve"), None, "no such item");
     assert_eq!(store.item_origin(some).expect("origin"), None, "the run is no straightened run");
 
-    // the documented workflow: point at the new run, delete the old one, collect it; the journal is compacted
+    // the documented workflow: show the new run, delete the old one
     store.set_current(s.run).expect("current");
-    store.delete(main).expect("delete");
-    store.gc().expect("gc");
-    for id in [main, backfill] {
-        assert!(!root.path().join(eventfull_store::layout::run_dir_name(&id)).exists(), "collected");
-    }
-    drop(store);
+    common::withdraw_run(&store, main);
+    store.delete_run(main).expect("delete");
+    assert!(state(&store, main).hidden);
+    store.close().expect("close");
     let store = open(root.path(), 3);
     assert_resolve(&store, &before, &after, s.run);
-    store.delete(s.run).expect_err("the pointers name it");
-    store.set_pointer(&s.events, &[], eventfull_store::Aborted::Refuse).expect("clear");
-    store.delete(s.run).expect("delete");
+    store.delete_run(s.run).expect_err("a put shows it");
+    common::withdraw_run(&store, s.run);
+    store.delete_run(s.run).expect("delete");
     assert_eq!(store.item_straightened(some).expect("resolve"), None, "the straightened run is deleted");
 }
 
@@ -407,23 +379,16 @@ fn a_straighten_of_aborted_runs_stays_aborted_with_their_reason() {
     );
 
     let s = store.straighten(main).expect("straighten").expect("a backfill run");
-    let r = RunReader::open(&RunDir::new(root.path(), s.run), ReadMode::Prefix).expect("open");
-    assert_eq!(
-        r.events.end(),
-        ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Aborted },
-        "aborted stays aborted"
-    );
     let reason = format!("{}a worker hung", eventfull_store::straighten::STRAIGHTENED_FROM);
-    assert_eq!(r.events.last_close().abort.as_deref(), Some(reason.as_str()));
+    assert_eq!(state(&store, s.run).abort.as_deref(), Some(reason.as_str()), "aborted stays aborted");
     assert_eq!(refused(store.set_current(s.run).expect_err("aborted")), RunRefused::Aborted { run: s.run });
-    let layer = eventfull_store::journal::Layer { run: s.run, range: None };
-    store.set_pointer(&s.events, &[layer], eventfull_store::Aborted::Allow).expect("allowed");
+    store.put(s.run, &s.events, None, Aborted::Allow).expect("allowed");
     let again = store.straighten(main).expect("straighten").expect("a backfill run");
     assert_eq!((again.run, again.written), (s.run, false), "the aborted result is a completed straighten");
 }
 
-/// Runs a recovery closed: their straightened run closes after a `Recovered` fact, as they did, and a pointer names
-/// either only as `Aborted::Allow` lets it.
+/// Runs a recovery closed, at the project's next open: their straightened run closes after a `Recovered` fact, as they
+/// did, and a put shows either only as `Aborted::Allow` lets it.
 #[test]
 fn a_straighten_of_recovered_runs_stays_recovered() {
     let root = tempfile::tempdir().expect("scratch");
@@ -437,17 +402,15 @@ fn a_straighten_of_recovered_runs_stays_recovered() {
     drop(first);
     let store = open(root.path(), 2);
     for id in [main, backfill] {
-        assert_eq!(store.recover(id, &options(4, 1)).expect("recover").close, ww_tape::CloseReason::Closed);
+        let s = state(&store, id);
+        assert!(s.recovered && s.closes == 1, "{id:?} recovered: {s:?}");
     }
     assert_eq!(refused(store.set_current(main).expect_err("recovered")), RunRefused::Aborted { run: main });
 
     let s = store.straighten(main).expect("straighten").expect("a backfill run");
-    let r = RunReader::open(&RunDir::new(root.path(), s.run), ReadMode::Prefix).expect("open");
-    assert_eq!(r.events.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Closed });
-    assert!(r.events.last_close().recovered, "recovered stays recovered");
+    assert!(state(&store, s.run).recovered, "recovered stays recovered");
     assert_eq!(refused(store.set_current(s.run).expect_err("recovered")), RunRefused::Aborted { run: s.run });
-    let layer = eventfull_store::journal::Layer { run: s.run, range: None };
-    store.set_pointer(&s.events, &[layer], eventfull_store::Aborted::Allow).expect("allowed");
+    store.put(s.run, &s.events, None, Aborted::Allow).expect("allowed");
     let again = store.straighten(main).expect("straighten").expect("a backfill run");
     assert_eq!((again.run, again.written), (s.run, false), "the recovered result is a completed straighten");
 }
@@ -457,12 +420,8 @@ fn lookups_in_a_map_of_one_stretch_per_item_hold_a_bounded_number_of_bytes() {
     // a few origin chunks, not both whole maps
     const BUDGET: usize = 512 << 10;
     let root = tempfile::tempdir().expect("scratch");
-    let store_options = StoreOptions {
-        session: Some(1),
-        origin_cache_bytes_max: BUDGET,
-        ..StoreOptions::deterministic()
-    };
-    let store = Store::open(StoreRoots::one(root.path()), store_options).expect("open");
+    let store_options = StoreOptions { origin_cache_bytes_max: BUDGET, ..StoreOptions::deterministic() };
+    let store = Store::open(&common::project_path(root.path()), store_options).expect("open");
     // the run's items, then late ones between each two of them: the run and its backfill run alternate
     let n = 10_000i64;
     let items: Vec<(i64, i64)> = (0..n).map(|k| (k * 20, k * 20 + 1)).chain((0..n).map(|k| (k * 20 + 10, k * 20 + 11))).collect();
@@ -473,12 +432,12 @@ fn lookups_in_a_map_of_one_stretch_per_item_hold_a_bounded_number_of_bytes() {
     let before: Vec<_> = [main, backfill].into_iter().flat_map(|run| refs_of(root.path(), run)).collect();
     let s = store.straighten(main).expect("straighten").expect("a backfill run");
 
-    let scratch = root.path().join(eventfull_store::origin::SCRATCH_DIR);
+    let scratch = eventfull_store::layout::files_dir(&common::project_path(root.path())).join(eventfull_store::origin::SCRATCH_DIR);
     assert!(
-        !scratch.join(eventfull_store::layout::run_dir_name(&s.run)).exists(),
+        !scratch.join(eventfull_store::layout::run_name(&s.run)).exists(),
         "the sort's scratch folder is gone"
     );
-    let r = RunReader::open(&RunDir::new(root.path(), s.run), ReadMode::Prefix).expect("open");
+    let r = at(root.path(), s.run).open(ReadMode::Prefix).expect("open");
     for map in [s.origins[0], s.origins_by_source[0]] {
         // the last few late ones still fit the run's open chunk
         let stretches = r.events.items(map, None).expect("origin items").items.len();
@@ -522,68 +481,28 @@ fn a_lookup_in_a_straightened_run_with_lost_chunks_names_the_run() {
     assert!(store.item_origin(last).expect("origin").is_some());
     store.close().expect("close");
 
-    // the second half of the straightened run's piece is lost: its chunks leave the directory
-    let dir = RunDir::new(root.path(), s.run).events();
-    let piece = std::fs::read_dir(&dir).expect("list").map(|e| e.expect("entry").path()).max().expect("a piece");
-    let mut bytes = std::fs::read(&piece).expect("read");
-    let half = bytes.len() / 2;
-    bytes[half..].fill(0);
-    std::fs::write(&piece, &bytes).expect("trash");
+    // the second half of the straightened run's origin map is lost: its chunks don't read
+    let path = common::project_path(root.path());
+    let r = at(root.path(), s.run).open(ReadMode::Prefix).expect("open");
+    let chunks = r.events.chunks(s.origins[0]);
+    let lost: Vec<std::ops::Range<usize>> = chunks
+        .iter()
+        .skip(chunks.len() / 2)
+        .map(|c| {
+            let start = usize::try_from(c.offset).expect("small");
+            start..start + c.len as usize
+        })
+        .collect();
+    drop(r);
+    let mut bytes = std::fs::read(&path).expect("read");
+    for span in lost {
+        bytes[span].fill(0);
+    }
+    std::fs::write(&path, &bytes).expect("trash");
     let store = open(root.path(), 2);
     let not_whole = |e: StoreError| matches!(refused(e), RunRefused::NotWhole { run, .. } if run == s.run);
     assert!(not_whole(store.item_origin(last).expect_err("not whole")), "not 'no such item'");
     assert!(not_whole(store.item_straightened(late).expect_err("not whole")));
-}
-
-#[test]
-fn a_straighten_stopped_mid_copy_is_written_again_and_gc_removes_stale_scratch() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
-    let items: Vec<(i64, i64)> = (0..2_000i64)
-        .map(|i| if i % 7 == 6 { (9_000 - i, 9_005 - i) } else { (i * 10, i * 10 + 3) })
-        .collect();
-    let w = begin(&store, &common::run_record(1), &items);
-    let main = w.id();
-    w.close(CloseAs::Closed).expect("close");
-    let s = store.straighten(main).expect("straighten").expect("a backfill run");
-    let whole = files_of(root.path(), s.run);
-    store.close().expect("close");
-
-    // a kill mid copy: the run's last piece cut past its first readable state, its sort's spill files left
-    let dir = RunDir::new(root.path(), s.run);
-    let piece = std::fs::read_dir(dir.events())
-        .expect("list")
-        .map(|e| e.expect("entry").path())
-        .max()
-        .expect("a piece");
-    let len = std::fs::metadata(&piece).expect("piece").len();
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(&piece)
-        .expect("open")
-        .set_len(len * 3 / 4)
-        .expect("cut");
-    let scratch = root.path().join("scratch");
-    let left = scratch.join(dir.path().file_name().expect("a name"));
-    std::fs::create_dir_all(left.join("1")).expect("scratch");
-    std::fs::write(left.join("1").join("0.wwt"), b"spilled").expect("spill");
-
-    let store = open(root.path(), 2);
-    let again = store.straighten(main).expect("straighten again").expect("a backfill run");
-    assert_eq!((again.run, again.written), (s.run, true), "written again under its id");
-    assert_eq!(files_of(root.path(), s.run), whole, "byte for byte");
-    assert!(!left.exists(), "its scratch folder went");
-    assert!(
-        !store.straighten(main).expect("a third").expect("a backfill run").written,
-        "the run written again is reused"
-    );
-
-    // a folder a straighten of another store's process left, which stopped
-    let stale = scratch.join("stale");
-    std::fs::create_dir_all(&stale).expect("stale");
-    std::fs::write(stale.join("0.wwt"), b"spilled").expect("spill");
-    assert_eq!(store.gc().expect("gc").scratch_removed, 1);
-    assert!(!stale.exists());
 }
 
 #[test]
@@ -622,7 +541,7 @@ fn a_straightened_run_keeps_a_state_track_as_puts() {
     assert!(done.backfill.is_some(), "a backfill run");
     let s = store.straighten(main).expect("straighten").expect("there was a backfill run");
     assert!(s.events.contains(&common::state_id()));
-    let r = RunReader::open(&RunDir::new(root.path(), s.run), ReadMode::Prefix).expect("open");
+    let r = at(root.path(), s.run).open(ReadMode::Prefix).expect("open");
     let def = r.events.described().track_by_id(common::state_id()).expect("the state track");
     assert!(def.repeat.state().is_some(), "a state track in the new run");
     let want = [(12, b"a".to_vec()), (35, b"b".to_vec())];

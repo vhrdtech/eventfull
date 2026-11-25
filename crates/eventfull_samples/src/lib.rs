@@ -8,8 +8,12 @@
 //! The gallery draws them; view tests and benches read them through the real store, so what they test is what the
 //! widget will read. Each run is written once into a [cache] every process shares and opened read-only.
 
+use eventfull_core::RunId;
 use eventfull_core::{Ends, EventsDef, ProducerOwned, RunRecordOwned, TrackId};
-use eventfull_store::{ChainReader, CloseAs, EventReads, PieceFiles, ReadMode, RunOptions, RunWriter, StoreError};
+use eventfull_store::{
+    ChainReader, ChunkCache, CloseAs, EventReads, OPEN_FILES_MAX, OpenFiles, PieceFiles, ProjectOptions, ReadMode, RunFile, RunOptions,
+    RunReader, StoreError, VerdictTable,
+};
 use eventfull_time::{Clock, ClockError, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::UNib32;
@@ -110,7 +114,9 @@ pub struct EventsRun {
     track: TrackId,
     clock: Clock,
     items: u64,
-    chain: std::path::PathBuf,
+    /// The project file holding the run
+    project: std::path::PathBuf,
+    run: RunId,
     _dir: Option<tempfile::TempDir>,
 }
 
@@ -121,8 +127,12 @@ impl EventsRun {
     }
 
     /// A new reader of the run, nothing read yet: what a frame after opening the run reads through, cold.
+    /// It keeps its chunks in a cache of its own: what another reader read is not in it.
     pub fn reopen(&self) -> Result<ChainReader<PieceFiles>, StoreError> {
-        ChainReader::open_dir(&self.chain, ReadMode::Prefix)
+        let files = OpenFiles::new(OPEN_FILES_MAX);
+        let cache = ChunkCache::new(REOPEN_CACHE_BYTES, std::sync::Arc::clone(&files));
+        let verdicts = VerdictTable::of_project(&self.project);
+        Ok(RunReader::open_project(&self.project, self.run, ReadMode::Prefix, (&files, &cache), &verdicts, false)?.events)
     }
 
     /// The track's clock.
@@ -169,6 +179,17 @@ pub(crate) fn record() -> RunRecordOwned {
         application: None,
         aliases: Vec::new(),
     }
+}
+
+/// A run of the sample record written with `options` alone into a new deterministic project file in folder `dir`
+/// ([cache::PROJECT_FILE]).
+pub(crate) fn run_file(dir: &std::path::Path, options: RunOptions) -> Result<RunFile, SampleError> {
+    Ok(RunFile::create(
+        &dir.join(cache::PROJECT_FILE),
+        ProjectOptions::deterministic(),
+        &record(),
+        options,
+    )?)
 }
 
 /// The definition of an events track named `label` on clock number `clock`, with flags and spans.
@@ -225,7 +246,7 @@ pub(crate) fn write_events(
     label: &str,
     items: impl IntoIterator<Item = Item>,
 ) -> Result<(), SampleError> {
-    let mut w = RunWriter::create(dir, &record(), RunOptions::deterministic())?;
+    let mut w = run_file(dir, RunOptions::deterministic())?;
     let number = w.add_clock(clock)?;
     let mut h = w.add_events_track(&def(label, number))?;
     for it in items {
@@ -242,7 +263,7 @@ pub(crate) fn write_events(
 pub struct LiveEvents {
     events: eventfull_store::EventsWriter,
     /// The run being written, kept open while the track grows.
-    _run: RunWriter,
+    _run: RunFile,
     live: std::sync::Arc<eventfull_store::LiveRun>,
     cache: std::sync::Arc<eventfull_store::ChunkCache>,
     clock: Clock,
@@ -253,12 +274,14 @@ pub struct LiveEvents {
 const LIVE_OPEN_FILES: usize = 4;
 /// Chunk bytes a [LiveEvents] keeps parsed.
 const LIVE_CACHE_BYTES: usize = 1 << 24;
+/// Chunk bytes a reader of [EventsRun::reopen] keeps parsed.
+const REOPEN_CACHE_BYTES: usize = 1 << 24;
 
 impl LiveEvents {
     /// A live run of one events track `label` on `clock`, nothing pushed yet.
     pub fn new(clock: Clock, label: &str) -> Result<Self, SampleError> {
         let dir = tempfile::tempdir()?;
-        let mut run = RunWriter::create(dir.path(), &record(), RunOptions::deterministic())?;
+        let mut run = run_file(dir.path(), RunOptions::deterministic())?;
         let number = run.add_clock(&clock)?;
         let events = run.add_events_track(&def(label, number))?;
         let live = run.live();
@@ -317,9 +340,9 @@ pub struct StoredEvents {
 impl StoredEvents {
     /// The run of one events track `label` on `clock` holding `items`, in start order.
     pub fn new(clock: Clock, label: &str, items: impl IntoIterator<Item = Item>) -> Result<Self, SampleError> {
-        use eventfull_store::{Store, StoreOptions, StoreRoots};
+        use eventfull_store::{Store, StoreOptions};
         let dir = tempfile::tempdir()?;
-        let store = Store::open(StoreRoots::one(dir.path()), StoreOptions { session: Some(1), ..StoreOptions::deterministic() })?;
+        let store = Store::open(&dir.path().join(cache::PROJECT_FILE), StoreOptions::deterministic())?;
         let mut w = store.begin_run(&record(), RunOptions::deterministic())?;
         let number = w.add_clock(&clock)?;
         let mut h = w.add_events_track(&def(label, number))?;
@@ -346,11 +369,11 @@ impl StoredEvents {
 
 /// The events run in folder `dir`, opened read-only; `keep` is deleted with it.
 fn open_events(dir: &std::path::Path, clock: Clock, keep: Option<tempfile::TempDir>) -> Result<EventsRun, SampleError> {
-    let chain = cache::run_dir(dir)?.events();
-    let reader = ChainReader::open_dir(&chain, ReadMode::Prefix)?;
+    let (project, run) = cache::project_run(dir)?;
+    let reader = RunReader::open(&project, run, ReadMode::Prefix)?.events;
     let track = reader.tracks().map(|(t, _)| t).next().ok_or(SampleError::Empty)?;
     let items = reader.event_reads(track)?.len();
-    Ok(EventsRun { reader, track, clock, items, chain, _dir: keep })
+    Ok(EventsRun { reader, track, clock, items, project, run, _dir: keep })
 }
 
 /// An events run of `items` streamed into a scratch folder in the system's temporary folder, deleted with the run:

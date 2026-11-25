@@ -8,7 +8,7 @@
 use std::time::Instant;
 
 use eventfull_core::{ProducerOwned, RunRecordOwned};
-use eventfull_store::{ChunkCache, CloseAs, InputOptions, LineageOptions, OpenFiles, RunOptions, RunWriter};
+use eventfull_store::{ChunkCache, CloseAs, InputOptions, LineageOptions, OpenFiles, ProjectFile, ProjectOptions, RunOptions, RunWriter};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::Magnitude;
 use ww_version::{FullVersionOwned, VersionOwned};
@@ -54,13 +54,15 @@ fn one(
     let mut o = RunOptions::deterministic();
     o.chunk_items = chunk;
     o.window = 0;
-    let mut src = RunWriter::create(scratch, &record(&format!("src-{tag}")), o.clone())?;
+    let dir = tempfile::tempdir_in(scratch)?;
+    let project = ProjectFile::create(&crate::run_file::project_path(dir.path()), ProjectOptions::deterministic())?;
+    let mut src = RunWriter::begin_in(&project, &record(&format!("src-{tag}")), o.clone())?;
     src.add_clock(&host()?)?;
     let src_def = def(1, "src", vec![]);
     let id = eventfull_store::describe::track_def_id(&src_def);
     let mut h = src.add_events_track(&src_def)?;
     o.lineage = lineage;
-    let mut w = RunWriter::create(scratch, &record(&format!("dst-{tag}")), o)?;
+    let mut w = RunWriter::begin_in(&project, &record(&format!("dst-{tag}")), o)?;
     w.add_clock(&host()?)?;
     let cache = ChunkCache::new(256 << 20, OpenFiles::new(std::num::NonZeroUsize::new(64).ok_or("64")?));
     let mut input = w.open_input(&src.input_source(), id, InputOptions::default(), &cache)?;
@@ -86,6 +88,8 @@ fn one(
     drop((h, input));
     w.close(CloseAs::Closed)?;
     src.close(CloseAs::Closed)?;
+    drop((w, src));
+    project.close()?;
     Ok(busy.as_nanos() as f64 / n as f64)
 }
 

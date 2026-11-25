@@ -7,7 +7,7 @@
 
 use std::time::Instant;
 
-use eventfull_store::{CloseAs, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
+use eventfull_store::{CloseAs, RunOptions, RunReader, SeriesChain};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::Magnitude;
 use ww_tape::{Codec, Element, SampleShape};
@@ -42,7 +42,7 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     let shape = SampleShape::scalar(ww_tape::ElementDesc::of(Element::I16));
     let track = def(shape, true);
     let id = eventfull_store::describe::track_def_id(&track);
-    let mut w = RunWriter::create(dir.path(), &record(2), RunOptions::deterministic())?;
+    let mut w = crate::run_file::create(dir.path(), &record(2), RunOptions::deterministic())?;
     w.add_clock(&Clock::with_tick_resolution(
         ClockKey(1),
         ClockOrigin::Boot,
@@ -56,7 +56,7 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     }
     drop(s);
     let done = w.close(CloseAs::Closed)?;
-    let open = || RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("the run opens");
+    let open = || crate::run_file::open(dir.path(), done.id).expect("the run opens");
     let open_allocs = |f: &dyn Fn(&RunReader)| {
         allocs::count(|| {
             let r = open();

@@ -18,7 +18,7 @@ use ww_tape_fs::{FileSource, FsError};
 
 use eventfull_core::RunId;
 
-use crate::error::{StoreError, fs_err, io};
+use crate::error::{StoreError, fs_err};
 use crate::sync::Guarded;
 use crate::verdicts::PieceId;
 
@@ -343,20 +343,6 @@ impl OpenFiles {
         Some(now)
     }
 
-    /// Close every file under folder `dir` that no read holds: its files were removed, and a file written again at
-    /// the same path opens anew.
-    pub(crate) fn forget(&self, dir: &Path) {
-        let mut gone = Vec::new();
-        self.lock().retain(|(p, f)| {
-            let keep = !p.starts_with(dir);
-            if !keep {
-                gone.push(Arc::clone(f));
-            }
-            keep
-        });
-        drop(gone);
-    }
-
     fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<(PathBuf, Arc<PieceFile>)>> {
         self.open.held("a reader that panicked holding the open files leaves them in no state to trust")
     }
@@ -367,20 +353,12 @@ impl OpenFiles {
 pub struct PieceFiles {
     paths: Vec<PathBuf>,
     open: Arc<OpenFiles>,
-    /// The chain folder they were listed from, looked at again by a rescan
-    dir: Option<PathBuf>,
 }
 
 impl PieceFiles {
     /// The files at `paths`, opened through `open`.
     pub fn new(paths: Vec<PathBuf>, open: Arc<OpenFiles>) -> Self {
-        Self { paths, open, dir: None }
-    }
-
-    /// Every piece file in folder `dir`, finished or not, in name order.
-    pub fn in_dir(dir: &Path, open: Arc<OpenFiles>) -> Result<Self, StoreError> {
-        let paths = crate::layout::piece_files(dir).map_err(io("listing the pieces", dir))?;
-        Ok(Self { paths, open, dir: Some(dir.to_path_buf()) })
+        Self { paths, open }
     }
 
     /// The files' paths, by source.
@@ -400,36 +378,6 @@ impl PieceSources for PieceFiles {
     fn open(&self, i: usize) -> Result<Arc<PieceFile>, StoreError> {
         self.open.get(self.paths.get(i).expect("the reader asks only for sources below the count"))
     }
-
-    /// The seq its file is named by; its number among the files for a file of another name.
-    fn seq(&self, i: usize) -> u64 {
-        let named = self.paths.get(i).and_then(|p| p.file_name()?.to_str()).and_then(crate::layout::piece_seq);
-        named.unwrap_or(i as u64)
-    }
-
-    /// For files made with [PieceFiles::in_dir]: the pieces numbered after the newest are added while there. Only
-    /// those names are looked at, so the cost doesn't grow with the pieces the folder holds; a piece deleted or added out
-    /// of order is found by an open.
-    fn rescan(&mut self) -> Result<Rescanned, StoreError> {
-        let mut found = Rescanned::default();
-        let Some(dir) = &self.dir else { return Ok(found) };
-        let mut next = self.paths.iter().filter_map(|p| piece_seq(p)).max().map_or(0, |seq| seq + 1);
-        loop {
-            let path = dir.join(ww_tape_fs::piece_name(next));
-            if !path.try_exists().is_ok_and(|e| e) {
-                break;
-            }
-            self.paths.push(path);
-            found.added += 1;
-            next += 1;
-        }
-        Ok(found)
-    }
-}
-
-/// The number in a piece file's name.
-fn piece_seq(path: &Path) -> Option<u64> {
-    path.file_name()?.to_str()?.get(..8)?.parse().ok()
 }
 
 /// The default set of open files, [OPEN_FILES_MAX].

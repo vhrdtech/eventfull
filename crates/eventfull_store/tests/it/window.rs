@@ -7,10 +7,7 @@ use std::time::Duration;
 
 use eventfull_core::EventsDef;
 use eventfull_store::write::REORDER_WINDOW_MAX;
-use eventfull_store::{
-    ChunkCache, CloseAs, EventItem, EventsOptions, LiveClock, LiveLog, OpenFiles, ReadMode, Refused, RunFollower, RunReader, RunSnapshot,
-    RunWriter, StoreError,
-};
+use eventfull_store::{ChunkCache, CloseAs, EventItem, EventsOptions, LiveClock, LiveLog, ReadMode, Refused, RunSnapshot, StoreError};
 use eventfull_time::Tick;
 use proptest::prelude::*;
 
@@ -120,8 +117,8 @@ fn three_puts(root: &std::path::Path, seed: u64) -> (common::W, Arc<eventfull_st
 }
 
 /// The state in force at 70 and at 200 in the run's files.
-fn states(dir: &eventfull_store::RunDir) -> [Option<Vec<u8>>; 2] {
-    let r = common::read_dir(&dir.events());
+fn states(root: &std::path::Path, run: eventfull_core::RunId) -> [Option<Vec<u8>>; 2] {
+    let r = common::read_run(root, run);
     [70, 200].map(|t| r.state_at(common::state_id(), Tick(t)).and_then(common::whole).map(|i| i.payload))
 }
 
@@ -137,26 +134,22 @@ fn a_state_put_before_the_newest_stays_in_the_run_and_is_counted_late() {
         "read by tick, never stable"
     );
     assert!(snap.backfill.is_none(), "nothing rerouted");
-    let mut f = RunFollower::new(w.dir().expect("a folder"), OpenFiles::new(std::num::NonZeroUsize::new(4).expect("4")));
-    f.refresh().expect("refresh");
-    let theirs = f.snapshot();
-    let theirs = &theirs.tracks[&common::state_id()];
-    assert_eq!((theirs.len(), theirs.stable_items()), (3, 0), "a follower's state items are never stable either");
     let done = w.close(CloseAs::Closed).expect("close");
     assert!(done.backfill.is_none(), "nothing in a backfill run");
     assert_eq!(done.late_items.get(&common::state_id()), Some(&1));
-    assert_eq!(states(done.dir.as_ref().expect("a folder")), [Some(b"b".to_vec()), Some(b"c".to_vec())]);
+    assert_eq!(states(root.path(), done.id), [Some(b"b".to_vec()), Some(b"c".to_vec())]);
 }
 
 #[test]
 fn a_recovered_run_reads_the_state_a_late_put_set() {
     let root = tempfile::tempdir().expect("scratch");
     let (w, _) = three_puts(root.path(), 20);
-    let dir = w.dir().expect("a folder").clone();
+    let run = w.id();
+    // a crash: the project's next open recovers the run
     drop(w);
-    let done = RunWriter::recover(root.path(), dir.id(), &options(100, 64)).expect("recover");
-    assert!(done.backfill.is_none());
-    assert_eq!(states(&dir), [Some(b"b".to_vec()), Some(b"c".to_vec())]);
+    common::project(root.path()).close().expect("recovered");
+    assert!(common::run_state(root.path(), run).recovered);
+    assert_eq!(states(root.path(), run), [Some(b"b".to_vec()), Some(b"c".to_vec())]);
 }
 
 #[test]
@@ -171,9 +164,11 @@ fn a_window_above_the_max_is_refused_for_a_track_and_for_a_run() {
     );
     w.add_events_track_with(&def, EventsOptions { window: Some(REORDER_WINDOW_MAX) })
         .expect("the max is taken");
+    // one writer holds the project file at a time
+    w.close(CloseAs::Closed).expect("close");
     let mut o = options(4, REORDER_WINDOW_MAX + 1);
     o.nonce = 1;
-    let run = RunWriter::create(root.path(), &common::run_record(15), o);
+    let run = common::InProject::create(root.path(), &common::run_record(15), o);
     assert!(matches!(run, Err(StoreError::Refused(Refused::WindowAboveMax { .. }))), "{:?}", run.err());
 }
 
@@ -193,23 +188,6 @@ fn the_byte_cap_seals_final_items_at_the_largest_window() {
     // 2000 final items of 256 bytes, sealed four at a time by the cap of 1024 bytes
     assert_eq!((t.sealed_items(), t.stable_items(), t.len()), (2000, 2000, n as u64));
     drop(h);
-    w.close(CloseAs::Closed).expect("close");
-}
-
-#[test]
-fn a_follower_takes_the_sealed_items_as_stable() {
-    let root = tempfile::tempdir().expect("scratch");
-    let mut w = writer(root.path(), 17, options(8, 4));
-    for i in 0..30i64 {
-        w.push(1, Tick(i), Tick(i), 0, b"x").expect("push");
-    }
-    let mut f = RunFollower::new(w.dir().expect("a folder"), OpenFiles::new(std::num::NonZeroUsize::new(4).expect("4")));
-    f.refresh().expect("refresh");
-    let mine = w.live().snapshot();
-    let theirs = f.snapshot();
-    let (mine, theirs) = (&mine.tracks[&track_id()], &theirs.tracks[&track_id()]);
-    assert_eq!((mine.sealed_items(), mine.stable_items()), (24, 26), "26 final, 24 of them sealed in chunks of 8");
-    assert_eq!((theirs.stable_items(), theirs.durable_items()), (24, 24), "a follower knows no window");
     w.close(CloseAs::Closed).expect("close");
 }
 
@@ -236,11 +214,12 @@ fn a_crash_keeps_the_durable_items_and_may_shift_the_stable_ones_past_them() {
     let t = &snap.tracks[&track_id()];
     let items = t.items(None, &cache).expect("items").items;
     assert_eq!((t.sealed_items(), t.durable_items(), t.stable_items()), (0, 1, 2));
-    let dir = w.dir().expect("a folder").clone();
-    // the writer stops without a finish: its waiting records are lost
+    let dir = common::RunAt::new(root.path(), w.id());
+    // the writer stops without a finish: its waiting records are lost; the project's open recovers the run
     drop(w);
-    RunWriter::recover(root.path(), dir.id(), &o).expect("recover");
-    let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
+    let project = eventfull_store::ProjectFile::open(&dir.project(), eventfull_store::ProjectOptions::deterministic()).expect("recover");
+    project.close().expect("close");
+    let r = dir.open(ReadMode::Prefix).expect("open");
     let got = r.events.items(track_id(), None).expect("items").items;
     let durable = usize::try_from(t.durable_items()).expect("small");
     assert_eq!(got[..durable], items[..durable], "durable items survive the crash as they were");

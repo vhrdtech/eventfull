@@ -30,9 +30,7 @@ fn repeats_of_a_written_track_round_trip_as_a_track() {
     }
     let done = w.close(CloseAs::Closed).expect("close");
 
-    let read = common::read_dir(&done.dir.as_ref().expect("a folder").events())
-        .items(track_def_id(&input), None)
-        .expect("items");
+    let read = common::read_run(root.path(), done.id).items(track_def_id(&input), None).expect("items");
     assert_eq!((read.items.len(), read.stopped), (frames.len(), None));
     let options = RepeatOptions {
         propagate_flags: true,
@@ -55,10 +53,7 @@ fn repeats_of_a_written_track_round_trip_as_a_track() {
     assert_eq!(write_repeats(&read.items, &options, handle).expect("write"), found.len());
     let done = w.close(CloseAs::Closed).expect("close");
 
-    let back = common::read_dir(&done.dir.as_ref().expect("a folder").events())
-        .items(track_def_id(&output), None)
-        .expect("items")
-        .items;
+    let back = common::read_run(root.path(), done.id).items(track_def_id(&output), None).expect("items").items;
     let back: Vec<_> = back
         .into_iter()
         .map(|i| (i.start, i.end, i.flags, RepeatedSequenceOwned::from_ww_bytes_owned(&i.payload).expect("decodes")))
@@ -100,7 +95,7 @@ fn repeats_refuse_a_destination_that_cannot_take_them() {
     assert_eq!(refused(write_repeats(&polls, &flags, out)), ItemRule::FlagsWithout);
     assert_eq!(write_repeats(&polls, &RepeatOptions::new(2), out).expect("no flags asked"), 1);
     let done = w.close(CloseAs::Closed).expect("close");
-    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
+    let r = common::read_run(root.path(), done.id);
     assert_eq!(r.items(track_def_id(&instants), None).expect("items").items, vec![], "nothing pushed");
     let back = r.items(track_def_id(&unflagged), None).expect("items").items;
     assert_eq!(
