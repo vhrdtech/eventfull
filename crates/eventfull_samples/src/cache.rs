@@ -25,7 +25,7 @@ use eventfull_time::Tick;
 use crate::SampleError;
 
 /// Bumped whenever a generator or the way runs are written changes, so a cached run is never one of an older form.
-pub const GENERATION: u32 = 4;
+pub const GENERATION: u32 = 5;
 /// The project file a cached run's folder holds the run in.
 pub const PROJECT_FILE: &str = "run.wwt";
 /// The cache's folder under the system's temporary folder.
