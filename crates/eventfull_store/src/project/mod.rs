@@ -451,12 +451,12 @@ impl ProjectInner {
         }
     }
 
-    /// How many entries this open applied: changes with every call.
     /// Whether this open wrote anything into the project file: the file grows while it is open.
     pub(crate) fn wrote(&self) -> bool {
         self.lock().wrote
     }
 
+    /// How many entries this open applied: changes with every call.
     pub(crate) fn version(&self) -> u64 {
         self.version.load(std::sync::atomic::Ordering::Acquire)
     }

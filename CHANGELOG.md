@@ -36,11 +36,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The core model accepts a put of an aborted run; the store's `Aborted::Refuse` still refuses it (CORE-119).
 - `ProjectFile::close`, `Store::close` end runs still written; `Refused::RunsOpen` gives way to `ProjectClosed` (CORE-121).
 - A prefix read passes over a record block that doesn't read instead of ending its piece there (CORE-121).
+- An unranged put hides every older layer of its tracks, also of a track the run left empty (CORE-121).
+- The core model refuses `DeleteRun` of a run being written, begun or reopened and not closed (CORE-121).
 - Timeline layers come from puts: `LayerView` names run, range, put and concurrency; `Change::Journal` is `Change::Project` (CORE-121).
 
 ### Fixed
 
-- A series layer whose stream file is gone or unreadable is a hole of the timeline, not an empty layer (CORE-121).
+- A series layer whose stream file is gone or unreadable is a hole, not an empty layer (CORE-121).
 
 ### Removed
 

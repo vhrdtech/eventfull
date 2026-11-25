@@ -122,12 +122,15 @@ fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOwned {
     }
 }
 
-/// `model` with runs 1 to 3 begun on tracks 5 to 7.
+/// `model` with runs 1 to 3 begun on tracks 5 to 7; runs 1 and 2 closed, run 3 still written.
 fn begun() -> ProjectModel {
     let mut model = ProjectModel::new(PROJECT);
     for r in 1..=3 {
         let call = CallOwned::Began(TracksOwned { run: run(r), tracks: vec![TrackId(5), TrackId(6), TrackId(7)] });
         model.apply(Tick(0), &call).expect("a run begins once");
+    }
+    for r in 1..=2 {
+        model.apply(Tick(0), &CallOwned::Closed(RunOnly { run: run(r) })).expect("a run closes");
     }
     model
 }
@@ -199,6 +202,18 @@ fn delete_waits_for_withdrawal_and_compact_ends_restore() {
     assert_eq!(put_hidden, Err(Refusal::Hidden { run: r }));
     m.apply(Tick(0), &CallOwned::Compact(CompactOwned { runs: vec![r] })).expect("compact");
     assert_eq!(m.apply(Tick(0), &CallOwned::RestoreRun(RunOnly { run: r })), Err(Refusal::Removed { run: r }));
+}
+
+/// A run is deleted only once its session closed: a run being written, begun or reopened, is refused.
+#[test]
+fn a_run_being_written_is_not_deleted() {
+    let mut m = begun();
+    let delete = |r| CallOwned::DeleteRun(RunOnly { run: run(r) });
+    assert_eq!(m.apply(Tick(0), &delete(3)), Err(Refusal::Open { run: run(3) }));
+    m.apply(Tick(0), &CallOwned::Reopened(RunOnly { run: run(1) })).expect("reopened");
+    assert_eq!(m.apply(Tick(0), &delete(1)), Err(Refusal::Open { run: run(1) }));
+    m.apply(Tick(0), &CallOwned::Closed(RunOnly { run: run(1) })).expect("closed again");
+    m.apply(Tick(0), &delete(1)).expect("deleted once closed");
 }
 
 /// A cut removes what was recorded before it in its reach; a keep carves out of it; recorded again is kept.

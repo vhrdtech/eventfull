@@ -347,6 +347,9 @@ impl ProjectModel {
             return Err(Refusal::Shown { run });
         }
         let r = self.run(run)?;
+        if !r.is_closed() {
+            return Err(Refusal::Open { run });
+        }
         if r.hidden {
             return Err(Refusal::Hidden { run });
         }

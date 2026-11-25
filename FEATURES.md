@@ -139,9 +139,14 @@ by IOWeaver" rather than "verified here".
   the file once closed; a thread woken by inotify (`Follow::Watched`) or `Store::refresh` reads on and raises the
   subscriptions. Tested: `tests/it/follow.rs` (sealed chunks, a block cut by the end of the file, state tracks, a
   reopened run, writes refused, a watched store's subscription), `tests/it/procs.rs` (a reader in another process
-  follows each item; a writer killed with SIGKILL loses only what its log had not written). Open: a track with no
-  data has no definition in the file until ww_tape's `TapeMux::put_definitions` (3 tests, 2 ignored), CORE-122,
-  CORE-123 (tpm P2555 `project-file.md`).
+  follows each item; a writer killed with SIGKILL loses only what its log had not written). An open reads past a
+  damaged entry block (`ProjectFile::lost`) and recovers what it can of each run, the rest a hole (`holes`); a
+  file torn before its first entry opens as the project its head names. `ProjectFile::close` ends the runs still
+  written. Tested: three runs, a backfill and a straightened run with puts and a cut, killed at every block, keep
+  every whole entry; closed and reopened with no new piece; a plain ww_tape reader splits the file by owner. A run is
+  deleted only once closed (`Refusal::Open`). Open: a track with no data has no definition in the file until
+  ww_tape's `TapeMux::put_definitions` (5 tests ignored); a memory project of puts alone keeps its bound once
+  ww_tape's mux cuts before a put (1 test ignored); CORE-122, CORE-123 (tpm P2555 `project-file.md`).
 - 🐛 **CORE-123 follow-past-damage**: a store open to read stops following its project file at the first block
   that doesn't check, also in bytes the writer finished: ww_tape_fs's `ChainFollower` waits there for good, so no
   entry or chunk after it is read until the store is opened again, and `Store::follow_damage` names the rest of the
