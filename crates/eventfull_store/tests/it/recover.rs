@@ -164,6 +164,189 @@ fn a_run_killed_at_every_block_boundary_recovers_what_a_reader_took() {
     assert!(whole >= 1, "the uncut file recovers every item written");
 }
 
+/// A writer of one events track in `store`, as [writer] makes one.
+fn store_writer(store: &Store, seed: u64, o: RunOptions) -> common::W<eventfull_store::StoreWriter> {
+    let mut w = common::W::new(store.begin_run(&common::run_record(seed), o).expect("begin"));
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    let def = common::track(1, 1, "rx", "a", eventfull_core::EventsDef { ends: eventfull_core::Ends::Instants, flags: true });
+    w.add_events_track(&def).expect("track");
+    w
+}
+
+/// The design's project of many runs in a store on `root`: a closed run with a backfill run and its straightened run,
+/// then three runs written at once with puts and a cut between them, returned still written.
+fn many_runs(root: &Path, clock: &Arc<AtomicU64>) -> (Store, Vec<common::W<eventfull_store::StoreWriter>>) {
+    let store = Store::open(&common::project_path(root), StoreOptions::deterministic()).expect("open");
+    let tick = |w: &mut common::W<eventfull_store::StoreWriter>| {
+        clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
+        w.tick().expect("tick");
+    };
+    let mut late = store_writer(&store, 60, logged_options(clock, 0));
+    for i in 0..24i64 {
+        // every fifth item far back: a late item, for the backfill run
+        let t = if i % 5 == 4 { 2 } else { i * 10 };
+        late.push(1, Tick(t), Tick(t), 0, &[i as u8; 3]).expect("push");
+        tick(&mut late);
+    }
+    let main = late.id();
+    late.close(CloseAs::Closed).expect("close");
+    store.straighten(main).expect("straighten").expect("a backfill run");
+    let mut ws: Vec<_> = (61..64).map(|seed| store_writer(&store, seed, logged_options(clock, 0))).collect();
+    for i in 0..24i64 {
+        for w in &mut ws {
+            w.push(1, Tick(i * 3), Tick(i * 3), 0, &[i as u8; 5]).expect("push");
+            tick(w);
+        }
+        if i == 8 {
+            store.put(ws[0].id(), &[track_id()], None, eventfull_store::Aborted::Allow).expect("put");
+        }
+        if i == 12 {
+            store.cut().expect("cut");
+        }
+        if i == 16 {
+            let range = eventfull_core::ClockSpan {
+                clock: common::HOST,
+                span: eventfull_time::TickSpan::new(Tick(9), Tick(30)).expect("ordered"),
+            };
+            store.put(ws[1].id(), &[track_id()], Some(range), eventfull_store::Aborted::Allow).expect("put");
+        }
+    }
+    (store, ws)
+}
+
+/// The design's crash test: [many_runs] killed. Cut at every block boundary, and inside the next block, the open
+/// keeps every whole entry, recovers every run left open and seals the items a reader took of each.
+#[test]
+fn a_project_of_many_runs_killed_at_every_block_keeps_every_whole_entry() {
+    let root = tempfile::tempdir().expect("scratch");
+    let clock = Arc::new(AtomicU64::new(0));
+    let (store, ws) = many_runs(root.path(), &clock);
+    // killed: nothing closed, the mux's last units placed
+    drop((ws, store));
+
+    let bytes = std::fs::read(common::project_path(root.path())).expect("the file");
+    let all = ProjectFile::read_state(&common::project_path(root.path())).expect("state");
+    assert_eq!((all.runs.len(), all.puts.len()), (6, 2), "four runs, a backfill run, a straightened one; two puts");
+    let mut opened = false;
+    let mut whole = 0;
+    for end in boundaries(&bytes) {
+        for cut in [end, end + 7].into_iter().filter(|c| *c <= bytes.len()) {
+            match open_cut(&bytes[..cut], opened) {
+                Some(before) => {
+                    opened = true;
+                    whole += usize::from(before.runs.len() == all.runs.len() && before.puts == all.puts);
+                }
+                None => assert!(!opened, "at {cut}: a longer file held entries"),
+            }
+        }
+    }
+    assert!(whole >= 1, "the uncut file holds every run and put");
+}
+
+/// The project file cut to `bytes` opened: every whole entry kept, every run left open recovered, the items a reader
+/// took of each sealed. The state before the open; None for a file torn before its first entry.
+fn open_cut(bytes: &[u8], opened: bool) -> Option<eventfull_core::ProjectState> {
+    let cut = bytes.len();
+    let scratch = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(scratch.path());
+    std::fs::write(&path, bytes).expect("cut");
+    let Ok(before) = ProjectFile::read_state(&path) else {
+        // torn inside its head, or before its first entry: none to keep
+        if let Ok(p) = ProjectFile::open(&path, ProjectOptions::deterministic()) {
+            assert!(p.state().runs.is_empty(), "at {cut}");
+            p.close().expect("close");
+        }
+        return None;
+    };
+    let items: Vec<_> = before.runs.keys().map(|id| read_all(&RunAt::new(scratch.path(), *id))).collect();
+    let p = ProjectFile::open(&path, ProjectOptions::deterministic()).unwrap_or_else(|e| panic!("open at {cut} ({opened}): {e:?}"));
+    assert!(p.holes().is_empty(), "at {cut}: {:?}", p.holes());
+    let after = p.state();
+    p.close().unwrap_or_else(|e| panic!("close at {cut}: {e:?}"));
+    assert_eq!(after.puts, before.puts, "at {cut}: every whole put, nothing more");
+    for ((id, was), items) in before.runs.iter().zip(&items) {
+        let now = &after.runs[id];
+        if was.is_closed() {
+            assert_eq!(now, was, "at {cut}: a closed run is left as it was");
+        } else {
+            assert!(now.recovered && now.is_closed(), "at {cut}: {now:?}");
+        }
+        assert_eq!(&read_all(&RunAt::new(scratch.path(), *id)), items, "at {cut}: the items a reader took of {id:?}");
+    }
+    Some(before)
+}
+
+/// The pieces of the project file `bytes` and the tracks each owner's definitions name in them, as a reader of
+/// ww_tape alone lists them: each piece's definitions, its track-0 records, in order.
+fn owners(bytes: &[u8]) -> (usize, std::collections::BTreeMap<[u8; 32], std::collections::BTreeSet<u64>>) {
+    let mut pieces = 0;
+    let mut defs = ww_tape::Definitions::new();
+    let mut by_owner: std::collections::BTreeMap<[u8; 32], std::collections::BTreeSet<u64>> = Default::default();
+    let mut at = 0;
+    while let Some(rest) = bytes.get(at..) {
+        let Ok(len) = ww_tape::block_len(rest) else { break };
+        let Some(block) = rest.get(..len).and_then(|b| ww_tape::Block::read(b).ok()) else {
+            break;
+        };
+        match block.kind {
+            ww_tape::BlockKind::PieceHead => {
+                pieces += 1;
+                defs = ww_tape::Definitions::new();
+            }
+            ww_tape::BlockKind::Records => {
+                defs.take_block(&block).expect("definitions");
+                for n in defs.tracks().collect::<Vec<_>>() {
+                    let (id, owner) = defs.track_identity(n).expect("a track held");
+                    by_owner.entry(owner).or_default().insert(id.get());
+                }
+            }
+            _ => {}
+        }
+        at += len;
+    }
+    (pieces, by_owner)
+}
+
+/// [many_runs] closed: an open that writes goes on in the last piece, and a reader of ww_tape alone splits the
+/// tracks by owner, every run's own.
+#[test]
+fn a_closed_project_of_many_runs_reopens_with_no_new_piece_and_splits_by_owner() {
+    let root = tempfile::tempdir().expect("scratch");
+    let clock = Arc::new(AtomicU64::new(0));
+    let (store, ws) = many_runs(root.path(), &clock);
+    for w in ws {
+        w.close(CloseAs::Closed).expect("close");
+    }
+    store.close().expect("close");
+    let path = common::project_path(root.path());
+    let before = std::fs::read(&path).expect("the file");
+    ProjectFile::open(&path, ProjectOptions::deterministic()).expect("open").close().expect("close");
+    assert_eq!(std::fs::read(&path).expect("the file"), before, "an open that does nothing writes nothing");
+    let p = ProjectFile::open(&path, ProjectOptions::deterministic()).expect("open");
+    let state = p.state();
+    let any = *state.runs.keys().next().expect("a run");
+    p.call(eventfull_core::CallOwned::SetMirror(eventfull_core::SetMirrorOwned {
+        path: "m".to_owned(),
+        tracks: None,
+    }))
+    .expect("a call");
+    p.close().expect("close");
+    let after = std::fs::read(&path).expect("the file");
+    assert!(after.len() > before.len() && after.starts_with(&before), "written on after the last close");
+    let ((pieces_before, _), (pieces_after, split)) = (owners(&before), owners(&after));
+    assert_eq!(pieces_after, pieces_before, "no new piece");
+    assert!(pieces_before >= 2, "the cut started a piece");
+    let rx = track_id().0;
+    for id in state.runs.keys() {
+        let tracks = split.get(&id.to_tape().0).unwrap_or_else(|| panic!("{id:?} owns tracks"));
+        assert!(tracks.contains(&rx), "{id:?}: its own rx track");
+    }
+    assert!(
+        split.get(&any.to_tape().0).is_some_and(|t| t.len() >= 2),
+        "the run's rx and facts tracks: {split:?}"
+    );
+}
+
 #[test]
 fn a_project_being_written_is_not_opened_again() {
     let root = tempfile::tempdir().expect("scratch");
