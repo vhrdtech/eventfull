@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-11-25
+
 ### Added
 
 - `ProjectFile`: a project as one file written by one `TapeMux`, its calls as entries on the project track (CORE-121).
