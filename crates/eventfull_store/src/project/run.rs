@@ -422,7 +422,14 @@ impl TrackOut {
         let placing = sender.send_placed(*head, columns, leaves).map_err(StoreError::Mux)?;
         // a sender's pressure is wait: a chunk is never dropped for want of room
         let placing = placing.ok_or(StoreError::Refused(Refused::Closed))?;
-        let at = placing.wait().map_err(StoreError::Unplaced)?;
+        // a chunk lost when the mux failed: the failure says why
+        let at = placing.wait().map_err(|e| {
+            self.project
+                .mux()
+                .and_then(|m| m.flush().map_err(StoreError::Mux))
+                .err()
+                .unwrap_or(StoreError::Unplaced(e))
+        })?;
         if let Some(mut ring) = self.project.ring() {
             ring.placed(at.piece, (self.run, head.track_id.get()), head.first_tick)?;
         }

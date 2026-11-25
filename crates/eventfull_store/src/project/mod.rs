@@ -106,6 +106,8 @@ struct Written {
     wrote: bool,
     /// The facts track of each run that has one in this open, by the mux's number
     facts: BTreeMap<RunId, TrackNum>,
+    /// An entry applied to the model failed to be written ([Refused::EntryUnwritten])
+    unwritten: bool,
 }
 
 /// An open project file, written by this process; see the [module docs](self). Its runs' writers share it.
@@ -347,6 +349,7 @@ impl ProjectInner {
                 opened: false,
                 wrote: false,
                 facts: BTreeMap::new(),
+                unwritten: false,
             }),
             version: std::sync::atomic::AtomicU64::new(0),
             lost: EntriesLost::default(),
@@ -393,7 +396,13 @@ impl ProjectInner {
             writers: Mutex::new(Vec::new()),
             tracks: Some(EntryTracks { clock, project }),
             options,
-            written: Mutex::new(Written { model, opened: false, wrote: false, facts: BTreeMap::new() }),
+            written: Mutex::new(Written {
+                model,
+                opened: false,
+                wrote: false,
+                facts: BTreeMap::new(),
+                unwritten: false,
+            }),
             version: std::sync::atomic::AtomicU64::new(0),
             lost: EntriesLost::default(),
             holes: std::sync::OnceLock::new(),
@@ -502,12 +511,29 @@ impl ProjectInner {
 
     /// Apply `call` to the model and write its entry, under the model's lock.
     fn write(&self, mux: &TapeMux<RunTapes>, w: &mut Written, call: CallOwned) -> Result<EntryRef, StoreError> {
+        if self.tracks.is_none() || self.records.is_none() {
+            return Err(StoreError::Refused(Refused::ReadOnly));
+        }
+        if w.unwritten {
+            return Err(StoreError::Refused(Refused::EntryUnwritten));
+        }
+        let wall = self.options.wall();
+        // applied in place: a refused call changes nothing, and an accepted one that fails to be written stops the open
+        let (at, inverse) = w.model.apply(wall, &call).map_err(StoreError::Project)?;
+        let written = self.write_entry(mux, w, at, &EntryOwned { wall, actor: self.options.actor, open: self.open, call, inverse });
+        w.unwritten = written.is_err();
+        written?;
+        self.trim_memory()?;
+        w.wrote = true;
+        self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
+        Ok(at)
+    }
+
+    /// Write `entry`, applied at `at`, on its track, defining the run's facts track at its first entry.
+    fn write_entry(&self, mux: &TapeMux<RunTapes>, w: &mut Written, at: EntryRef, entry: &EntryOwned) -> Result<(), StoreError> {
         let (Some(tracks), Some(records)) = (self.tracks, &self.records) else {
             return Err(StoreError::Refused(Refused::ReadOnly));
         };
-        let wall = self.options.wall();
-        let mut after = w.model.clone();
-        let (at, inverse) = after.apply(wall, &call).map_err(StoreError::Project)?;
         let track = match at {
             EntryRef::Project(_) => tracks.project,
             EntryRef::Fact(f) => {
@@ -521,14 +547,8 @@ impl ProjectInner {
                 }
             }
         };
-        let entry = EntryOwned { wall, actor: self.options.actor, open: self.open, call, inverse };
-        records.send(entry_block(tracks.clock, track, &entry)?).map_err(StoreError::Mux)?;
-        mux.flush().map_err(StoreError::Mux)?;
-        self.trim_memory()?;
-        w.model = after;
-        w.wrote = true;
-        self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
-        Ok(at)
+        records.send(entry_block(tracks.clock, track, entry)?).map_err(StoreError::Mux)?;
+        mux.flush().map_err(StoreError::Mux)
     }
 
     /// Something other than a chunk was sent: a memory project drops its oldest pieces past its bound.

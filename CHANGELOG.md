@@ -27,6 +27,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ProjectFile::lost`, `holes`: an open reads past damaged entries and recovers what it can of each run (CORE-121).
 - A project file torn before its first entry opens as the project its head names (CORE-121).
 - `Store::open_read`, `Follow`, `Store::refresh`: a project file another process writes, followed read-only by owner (CORE-121).
+- `Refused::EntryUnwritten`: an open whose entry failed to be written takes no more calls (CORE-121).
 - `Refused::ReadOnly`, `ProjectFile::flush`: writes refused in a store open to read; units placed for other readers (CORE-121).
 
 ### Changed
@@ -43,6 +44,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A project call no longer copies the whole model: 10k tracks added cost linear time, not quadratic (CORE-121).
+- A chunk lost when the project's writer failed reports the writer's failure (CORE-121).
 - A track with no data is in the project file, put when defined: it reads back present and empty (CORE-121).
 - A refreshed reader waits for a run of blocks until its last block, as a fresh open does (CORE-121).
 - A series layer whose stream file is gone or unreadable is a hole, not an empty layer (CORE-121).

@@ -169,6 +169,25 @@ proptest! {
     }
 }
 
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// After any calls, a call refused leaves the model as it was: `apply` changes it only when it accepts.
+    #[test]
+    fn a_refused_call_changes_nothing(
+        calls in prop::collection::vec(any::<(u8, u8, u8, u8, i8, i8)>(), 1..80),
+    ) {
+        let mut model = begun();
+        for raw in calls {
+            let call = call_of(raw);
+            let before = format!("{model:?}");
+            if model.apply(Tick(0), &call).is_err() {
+                prop_assert_eq!(format!("{model:?}"), before, "{:?} refused", call);
+            }
+        }
+    }
+}
+
 /// Every kind of call meets the model without a panic: on an empty project every call about a run but a begin is
 /// refused; on one with runs, a run begins only once.
 #[test]

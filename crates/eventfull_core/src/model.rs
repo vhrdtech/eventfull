@@ -154,10 +154,9 @@ impl ProjectModel {
             EntryTrack::Facts(run) => EntryRef::Fact(FactRef { run, ordinal }),
             EntryTrack::Project => EntryRef::Project(ProjectRef { project: self.project, ordinal }),
         };
-        let mut after = self.clone();
-        after.wall = wall;
-        let inverse = after.take(at, call)?;
-        *self = after;
+        // every call checks before it changes anything: a refused call leaves the model as it was
+        let wall_before = core::mem::replace(&mut self.wall, wall);
+        let inverse = self.take(at, call).inspect_err(|_| self.wall = wall_before)?;
         self.applied += 1;
         self.next.insert(track, ordinal + 1);
         self.entries.insert(at, (call.clone(), inverse.clone()));
