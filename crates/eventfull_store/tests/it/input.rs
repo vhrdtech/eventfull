@@ -142,7 +142,7 @@ fn checkpoints_cover_the_chunks_read_whole_and_hash_as_the_source_states() {
         }
     }
     let src_dir = common::RunAt::new(root.path(), src.id());
-    let finished = src.close(CloseAs::Closed).expect("finish source");
+    let (finished, project) = src.close_run(CloseAs::Closed).expect("finish source");
     read.extend(drain(&mut input, 64));
     assert_eq!((read.len() as u64).cast_signed(), n, "every item, once the source finished");
     assert!(
@@ -153,6 +153,7 @@ fn checkpoints_cover_the_chunks_read_whole_and_hash_as_the_source_states() {
     );
     drop(input);
     let done = w.close(CloseAs::Closed).expect("close");
+    project.close().expect("project closed");
     let cps = checkpoints(&common::RunAt::new(root.path(), done.id));
     assert!(cps.len() > 3, "checkpoints along the way: {}", cps.len());
     checkpoints_follow(&cps, finished.id, &src_dir, n as u64);

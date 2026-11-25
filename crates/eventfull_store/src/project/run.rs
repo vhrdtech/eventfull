@@ -94,10 +94,11 @@ impl ProjectRun {
                 PieceHome::Memory(MemoryHome { tapes: ring.tapes.clone(), first_piece: live.first_piece() })
             }
         };
+        let records = project.mux()?.records();
         let mut r = Self {
             home,
             owner: run.to_tape(),
-            records: project.mux.records(),
+            records,
             project,
             run,
             clocks: BTreeMap::new(),
@@ -109,7 +110,7 @@ impl ProjectRun {
         let bundles = bundles
             .map(|b| Describe::from_ww_bytes(b).map_err(StoreError::Encode))
             .collect::<Result<Vec<_>, _>>()?;
-        r.project.mux.define_all(&bundles).map_err(StoreError::Mux)?;
+        r.project.mux()?.define_all(&bundles).map_err(StoreError::Mux)?;
         r.put_items(items)?;
         Ok(r)
     }
@@ -125,10 +126,11 @@ impl ProjectRun {
         let Home::File(path) = &project.home else {
             return Err(StoreError::Refused(Refused::NotInProject { what: "resume in memory" }));
         };
+        let records = project.mux()?.records();
         let mut r = Self {
             home: PieceHome::File(path.clone()),
             owner: run.to_tape(),
-            records: project.mux.records(),
+            records,
             project,
             run,
             clocks: BTreeMap::new(),
@@ -142,7 +144,7 @@ impl ProjectRun {
         let bundles = bundles
             .map(|b| Describe::from_ww_bytes(b).map_err(StoreError::Encode))
             .collect::<Result<Vec<_>, _>>()?;
-        r.project.mux.define_all(&bundles).map_err(StoreError::Mux)?;
+        r.project.mux()?.define_all(&bundles).map_err(StoreError::Mux)?;
         r.put_items(items)?;
         Ok(r)
     }
@@ -164,14 +166,14 @@ impl ProjectRun {
                 continue;
             }
             if let Describe::Item(item) = Describe::from_ww_bytes(bytes).map_err(StoreError::Encode)? {
-                let hash = self.project.mux.put_item(&item, ItemCarry::Owner(self.owner)).map_err(StoreError::Mux)?;
+                let hash = self.project.mux()?.put_item(&item, ItemCarry::Owner(self.owner)).map_err(StoreError::Mux)?;
                 held.push((bytes.clone(), hash));
             }
         }
         self.items = held;
         for (_, hash) in old {
             if !self.items.iter().any(|(_, h)| *h == hash) {
-                self.project.mux.release_item(hash).map_err(StoreError::Mux)?;
+                self.project.mux()?.release_item(hash).map_err(StoreError::Mux)?;
             }
         }
         Ok(())
@@ -186,7 +188,7 @@ impl ProjectRun {
             origin: def.origin,
             label: &def.label,
         };
-        let n = self.project.mux.define_clock(spec).map_err(StoreError::Mux)?;
+        let n = self.project.mux()?.define_clock(spec).map_err(StoreError::Mux)?;
         self.clocks.insert(def.number.get(), n);
         Ok(())
     }
@@ -206,7 +208,7 @@ impl ProjectRun {
         });
         let bytes = held.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         let def = Describe::from_ww_bytes(&bytes).map_err(StoreError::Encode)?;
-        self.project.mux.define_all(&[def]).map_err(StoreError::Mux)
+        self.project.mux()?.define_all(&[def]).map_err(StoreError::Mux)
     }
 
     /// Define track `def` of the run in the project file, owned by the run and on the mux's number of its clock, name
@@ -221,7 +223,7 @@ impl ProjectRun {
 
     /// What track `number` of the mux sends through as `sends` says, its chunks from item `first` on.
     fn to(&self, number: TrackNum, sends: Sends, first: u64) -> Result<To, StoreError> {
-        let mux = &self.project.mux;
+        let mux = self.project.mux()?;
         Ok(match sends {
             Sends::State => To::State {
                 handle: mux.state(number).map_err(StoreError::Mux)?,
@@ -276,13 +278,13 @@ impl ProjectRun {
         let mut spec = TrackDef::from_ww_bytes(&bytes).map_err(StoreError::Encode)?.spec();
         spec.clock = clock;
         spec.owner = self.owner.0;
-        self.project.mux.define_track(spec).map_err(StoreError::Mux)
+        self.project.mux()?.define_track(spec).map_err(StoreError::Mux)
     }
 
     /// Define state track `def`, kept by the store for the run ([Self::define_unnumbered]), and its handle.
     pub(crate) fn add_state(&self, def: &TrackDefOwned) -> Result<TrackOut, StoreError> {
         let number = self.define_unnumbered(def)?;
-        let handle = self.project.mux.state(number).map_err(StoreError::Mux)?;
+        let handle = self.project.mux()?.state(number).map_err(StoreError::Mux)?;
         Ok(self.out(To::State { handle, current: None }))
     }
 

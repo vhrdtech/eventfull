@@ -514,6 +514,8 @@ pub(crate) struct Shared {
     parked: Mutex<BTreeMap<u32, Slot>>,
     /// The run's writer closed it: a handle still out refuses every call
     pub closed: AtomicBool,
+    /// Held by an end from its check to its last entry: the writer's own and the project's close end it once
+    ending: Mutex<()>,
 }
 
 impl Shared {
@@ -531,6 +533,7 @@ impl Shared {
             backfill: Mutex::default(),
             parked: Mutex::default(),
             closed: AtomicBool::new(false),
+            ending: Mutex::new(()),
         }
     }
 
@@ -555,6 +558,8 @@ impl Shared {
     pub(crate) fn into_arc(shared: Self) -> Arc<Self> {
         let shared = Arc::new(shared);
         shared.live.describe_from(Arc::downgrade(&shared));
+        let project = Arc::clone(shared.core().project.project());
+        project.register(Arc::downgrade(&shared));
         shared
     }
 
@@ -839,6 +844,7 @@ impl Shared {
     /// every later call.
     pub(crate) fn end(&self, how: Ending<'_>) -> Result<RunClosed, StoreError> {
         let close = how.close();
+        let _ending = self.ending.held("no panic holds a run's end");
         self.check_open()?;
         if self.options.lineage.is_some() {
             // the last fold reads the sources' files: outside the shared lock

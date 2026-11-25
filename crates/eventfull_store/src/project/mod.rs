@@ -127,8 +127,11 @@ pub(crate) struct ProjectInner {
     id: ProjectId,
     options: ProjectOptions,
     open: OpenId,
-    pub(crate) mux: TapeMux<RunTapes>,
+    /// None once the project is closed
+    mux: std::sync::RwLock<Option<TapeMux<RunTapes>>>,
     records: RecordsHandle<RunTapes>,
+    /// The writers of runs written into the project in this open, for its close
+    writers: Mutex<Vec<std::sync::Weak<crate::write::Shared>>>,
     tracks: EntryTracks,
     written: Mutex<Written>,
     /// Entries applied since the open, read without the model's lock
@@ -228,12 +231,7 @@ impl ProjectFile {
     /// trees. The runs written go on in the next piece. A reader of the file then reads what was written as it
     /// reads a closed file; before, the piece being written reads by its blocks alone.
     pub fn cut(&self) -> Result<(), StoreError> {
-        self.inner.mux.cut().map_err(StoreError::Mux)
-    }
-
-    /// Another handle of this open project, for its closer: the project closes once no other handle holds it.
-    pub(crate) fn clone_handle(&self) -> Self {
-        Self { inner: Arc::clone(&self.inner) }
+        self.inner.mux()?.cut().map_err(StoreError::Mux)
     }
 
     /// What the project's runs share with it.
@@ -241,16 +239,12 @@ impl ProjectFile {
         &self.inner
     }
 
-    /// Close the project: every unit sent is placed and the piece closed. An open that wrote nothing leaves the
-    /// file's bytes as they were. Refused while a run's writer still holds the project; nothing changes then.
+    /// Close the project: every run still written is ended, every unit sent placed and the piece closed. A run
+    /// whose writer is still held is closed, or aborted when a handle of one of its tracks is out; its writer and
+    /// every other handle of the project refuse their next call ([Refused::ProjectClosed]). An open that wrote nothing
+    /// leaves the file's bytes as they were.
     pub fn close(self) -> Result<(), StoreError> {
-        match Arc::try_unwrap(self.inner) {
-            Ok(inner) => inner.close(),
-            Err(inner) => {
-                drop(inner);
-                Err(StoreError::Refused(Refused::RunsOpen))
-            }
-        }
+        self.inner.close()
     }
 }
 
@@ -327,7 +321,8 @@ impl ProjectInner {
             id,
             open,
             records: mux.records(),
-            mux,
+            mux: std::sync::RwLock::new(Some(mux)),
+            writers: Mutex::new(Vec::new()),
             tracks: EntryTracks { clock, project },
             options,
             written: Mutex::new(Written { model, opened: false, wrote: false, facts: BTreeMap::new() }),
@@ -423,20 +418,22 @@ impl ProjectInner {
     /// changes and writes nothing. The first call of an open writes the open's
     /// [Opened](eventfull_core::Call::Opened) entry before it.
     pub(crate) fn call(&self, call: CallOwned) -> Result<EntryRef, StoreError> {
+        // held until the entry is placed: a close waits for it
+        let mux = self.mux()?;
         let mut w = self.lock();
         if !w.opened && !matches!(call, CallOwned::Create(_)) {
             let opened = OpenedOwned {
                 machine: self.options.machine.clone(),
                 version: eventfull_core::crate_version().make_owned(),
             };
-            self.write(&mut w, CallOwned::Opened(opened))?;
+            self.write(&mux, &mut w, CallOwned::Opened(opened))?;
             w.opened = true;
         }
-        self.write(&mut w, call)
+        self.write(&mux, &mut w, call)
     }
 
     /// Apply `call` to the model and write its entry, under the model's lock.
-    fn write(&self, w: &mut Written, call: CallOwned) -> Result<EntryRef, StoreError> {
+    fn write(&self, mux: &TapeMux<RunTapes>, w: &mut Written, call: CallOwned) -> Result<EntryRef, StoreError> {
         let wall = self.options.wall();
         let mut after = w.model.clone();
         let (at, inverse) = after.apply(wall, &call).map_err(StoreError::Project)?;
@@ -447,7 +444,7 @@ impl ProjectInner {
                     *n
                 } else {
                     let spec = entry_track(self.tracks.clock, FACTS_TRACK, f.run.to_tape().0);
-                    let n = self.mux.define_track(spec).map_err(StoreError::Mux)?;
+                    let n = mux.define_track(spec).map_err(StoreError::Mux)?;
                     w.facts.insert(f.run, n);
                     n
                 }
@@ -455,29 +452,76 @@ impl ProjectInner {
         };
         let entry = EntryOwned { wall, actor: self.options.actor, open: self.open, call, inverse };
         self.records.send(entry_block(self.tracks.clock, track, &entry)?).map_err(StoreError::Mux)?;
-        self.mux.flush().map_err(StoreError::Mux)?;
+        mux.flush().map_err(StoreError::Mux)?;
         w.model = after;
         w.wrote = true;
         self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
         Ok(at)
     }
 
-    /// Close the project: every unit sent is placed and the piece closed. An open that wrote nothing leaves the
-    /// file's bytes as they were.
-    fn close(self) -> Result<(), StoreError> {
-        let wrote = self.lock().wrote;
-        drop(self.records);
-        if wrote {
-            self.mux.close().map_err(StoreError::Mux)?;
-        } else {
-            drop(self.mux);
+    /// The project's writer; refused once the project is closed ([Refused::ProjectClosed]). A close waits until no
+    /// [MuxRef] is held.
+    pub(crate) fn mux(&self) -> Result<MuxRef<'_>, StoreError> {
+        let guard = self.mux.read().expect("no panic holds the project's writer");
+        if guard.is_none() {
+            return Err(StoreError::Refused(Refused::ProjectClosed));
         }
-        Ok(())
+        Ok(MuxRef(guard))
+    }
+
+    /// Note the writer of a run written into the project, for its close.
+    pub(crate) fn register(&self, writer: std::sync::Weak<crate::write::Shared>) {
+        let mut writers = self.writers.held("no panic holds the project's list of writers");
+        writers.retain(|w| w.strong_count() > 0);
+        writers.push(writer);
+    }
+
+    /// Close the project, see [ProjectFile::close]. A second close does nothing.
+    pub(crate) fn close(&self) -> Result<(), StoreError> {
+        let writers: Vec<_> = std::mem::take(&mut *self.writers.held("no panic holds the project's list of writers"));
+        let mut first_error = None;
+        for shared in writers.iter().filter_map(std::sync::Weak::upgrade) {
+            if let Err(e) = end_writer(&shared) {
+                first_error.get_or_insert(e);
+            }
+        }
+        let mux = self.mux.write().expect("no panic holds the project's writer").take();
+        let wrote = self.lock().wrote;
+        match mux {
+            Some(mux) if wrote => mux.close().map(drop).map_err(StoreError::Mux)?,
+            Some(mux) => drop(mux),
+            None => {}
+        }
+        first_error.map_or(Ok(()), Err)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Written> {
         self.written
             .held("a call that panicked writing an entry leaves the project's model in no state to trust")
+    }
+}
+
+/// The project's writer while it is open ([ProjectInner::mux]).
+pub(crate) struct MuxRef<'a>(std::sync::RwLockReadGuard<'a, Option<TapeMux<RunTapes>>>);
+
+impl std::ops::Deref for MuxRef<'_> {
+    type Target = TapeMux<RunTapes>;
+    fn deref(&self) -> &TapeMux<RunTapes> {
+        self.0.as_ref().expect("a MuxRef is made only while the mux is there")
+    }
+}
+
+/// End the run `shared` writes at the project's close: closed, or aborted when a handle of one of its tracks is out
+/// (what that handle holds is not in the file). A run ended before is left as it is.
+fn end_writer(shared: &crate::write::Shared) -> Result<(), StoreError> {
+    if shared.check_open().is_err() {
+        return Ok(());
+    }
+    match shared.end(crate::write::Ending::Closed) {
+        Err(StoreError::Refused(Refused::TrackHeld { .. })) => shared
+            .end(crate::write::Ending::Aborted("the project closed while a handle of the run was out"))
+            .map(drop),
+        r => r.map(drop),
     }
 }
 

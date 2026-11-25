@@ -366,3 +366,56 @@ fn a_piece_read_alone_carries_the_current_lineage() {
     drop((src, w));
     project.close().expect("project closed");
 }
+
+#[test]
+fn a_close_ends_the_runs_still_written_and_their_writers_refuse_from_then_on() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("p.wwt");
+    let project = ProjectFile::create(&path, ProjectOptions::deterministic()).expect("created");
+    let (mut a, ha, wa) = begin(&project, 1);
+    let (b, mut hb, wb) = begin(&project, 2);
+    // a: every handle back, so it closes whole; b: a handle out, so it is aborted
+    for (h, w) in ha.into_iter().zip(&wa) {
+        let mut h = h;
+        for it in &w.items {
+            h.push(Tick(it.start), Tick(it.end), it.flags, &it.payload).expect("push");
+        }
+    }
+    let first = &wb[0].items[0];
+    hb[0].push(Tick(first.start), Tick(first.end), first.flags, &first.payload).expect("push");
+    let (ida, idb) = (a.id(), b.id());
+    project.close().expect("closed with two runs written");
+    assert!(
+        matches!(
+            hb[0].push(Tick(first.start), Tick(first.end), 0, &first.payload),
+            Err(eventfull_store::StoreError::Refused(_))
+        ),
+        "a handle out refuses once its run is ended"
+    );
+    assert!(a.close(CloseAs::Closed).is_err(), "the run was closed by the project");
+    drop((a, b, hb));
+
+    assert_items(&read(&path, ida), &wa);
+    let project = ProjectFile::open(&path, ProjectOptions::deterministic()).expect("reopened");
+    assert!(project.holes().is_empty(), "nothing left to recover: {:?}", project.holes());
+    let state = project.state();
+    let (ra, rb) = (&state.runs[&ida], &state.runs[&idb]);
+    assert!(ra.is_closed() && ra.abort.is_none(), "{ra:?}");
+    assert!(rb.is_closed() && rb.abort.is_some(), "a run with a handle out is aborted: {rb:?}");
+    project.close().expect("closed");
+}
+
+#[test]
+fn a_store_closes_with_a_writer_still_held() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("p.wwt");
+    let store = eventfull_store::Store::open(&path, eventfull_store::StoreOptions::deterministic()).expect("opened");
+    let mut w = store.begin_run(&run_record(3), RunOptions::deterministic()).expect("begun");
+    w.add_clock(&clock(HOST, "host")).expect("clock");
+    let id = w.id();
+    store.close().expect("closed while a writer holds it");
+    assert!(w.add_clock(&clock(DEV, "dev")).is_err(), "the run was ended by the close");
+    drop(w);
+    let state = ProjectFile::read_state(&path).expect("state");
+    assert!(state.runs[&id].is_closed(), "{:?}", state.runs[&id]);
+}

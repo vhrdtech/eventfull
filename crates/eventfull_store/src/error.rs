@@ -115,8 +115,8 @@ pub enum Refused {
     NotAProject,
     /// A run written into a project file asked for what its writer doesn't do there yet: `what`.
     NotInProject { what: &'static str },
-    /// A project is closed while a run's writer still holds it.
-    RunsOpen,
+    /// The project is closed: it takes no more calls, runs or items.
+    ProjectClosed,
     /// A clock with this key was added before.
     ClockTaken { key: ClockKey },
     /// No clock with this key was added.

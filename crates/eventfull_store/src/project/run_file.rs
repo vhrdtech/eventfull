@@ -5,7 +5,7 @@ use std::path::Path;
 use eventfull_core::RunRecordOwned;
 
 use super::{MemoryBound, ProjectFile, ProjectOptions};
-use crate::error::{Refused, StoreError};
+use crate::error::StoreError;
 use crate::write::{CloseAs, RunClosed, RunOptions, RunWriter};
 
 /// A run in a project that holds it alone: the run's writer, and the project it closes with.
@@ -56,11 +56,8 @@ impl RunFile {
     pub fn close(mut self, how: CloseAs<'_>) -> Result<RunClosed, StoreError> {
         let closed = self.writer.close(how)?;
         drop(self.writer);
-        match self.project.close() {
-            // a handle still out holds the project: it closes when the last one goes
-            Ok(()) | Err(StoreError::Refused(Refused::RunsOpen)) => Ok(closed),
-            Err(e) => Err(e),
-        }
+        self.project.close()?;
+        Ok(closed)
     }
 }
 

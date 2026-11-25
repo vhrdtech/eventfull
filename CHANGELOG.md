@@ -32,6 +32,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Store::open(path, StoreOptions)` opens one project file; runs are owners in it, not folders (CORE-121).
 - `RunWriter::create`, `create_in_memory` give way to `RunWriter::begin_in` and `RunFile`; readers take a run by owner (CORE-121).
 - The core model accepts a put of an aborted run; the store's `Aborted::Refuse` still refuses it (CORE-119).
+- `ProjectFile::close`, `Store::close` end runs still written; `Refused::RunsOpen` gives way to `ProjectClosed` (CORE-121).
 - A prefix read passes over a record block that doesn't read instead of ending its piece there (CORE-121).
 - Timeline layers come from puts: `LayerView` names run, range, put and concurrency; `Change::Journal` is `Change::Project` (CORE-121).
 

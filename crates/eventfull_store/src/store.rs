@@ -557,16 +557,11 @@ impl Store {
         self.inner.project.cut()
     }
 
-    /// Close the store and its project file: every unit sent placed, the file's lock let go. Refused while a run's
-    /// writer, a timeline or a subscription's wait still holds the store; nothing changes then.
+    /// Close the store and its project file ([ProjectFile::close]): every run still written ended, every unit sent
+    /// placed, the file's lock let go. A run's writer, a timeline or a subscription still holding the store refuses
+    /// what would write from then on ([Refused::ProjectClosed]) and reads what the file held.
     pub fn close(self) -> Result<(), StoreError> {
-        match Arc::try_unwrap(self.inner) {
-            Ok(inner) => inner.end(),
-            Err(inner) => {
-                drop(inner);
-                Err(StoreError::Refused(Refused::RunsOpen))
-            }
-        }
+        self.inner.project.inner().close()
     }
 }
 
@@ -590,13 +585,6 @@ impl Drop for Inner {
 }
 
 impl Inner {
-    /// Close the project file of a store no one else holds.
-    fn end(self) -> Result<(), StoreError> {
-        let project = ProjectFile::clone_handle(&self.project);
-        drop(self);
-        project.close()
-    }
-
     fn lock_runs(&self) -> MutexGuard<'_, BTreeMap<RunId, Entry>> {
         self.runs.held("no panic holds the run map")
     }

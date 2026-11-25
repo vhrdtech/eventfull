@@ -286,10 +286,8 @@ impl Closes for InProject {
     fn end(mut self, how: CloseAs<'_>) -> Result<RunClosed, eventfull_store::StoreError> {
         let closed = self.w.close(how)?;
         drop(self.w);
-        match self.project.close() {
-            Ok(()) | Err(eventfull_store::StoreError::Refused(eventfull_store::Refused::RunsOpen)) => Ok(closed),
-            Err(e) => Err(e),
-        }
+        self.project.close()?;
+        Ok(closed)
     }
 }
 
@@ -429,6 +427,17 @@ impl<R: Closes> W<R> {
         drop(events);
         drop(series);
         w.end(how)
+    }
+}
+
+impl W<InProject> {
+    /// Close the run alone: its project, which other runs may still write, is left open and handed back.
+    pub fn close_run(self, how: CloseAs<'_>) -> Result<(RunClosed, ProjectFile), eventfull_store::StoreError> {
+        let Self { w, events, series, .. } = self;
+        drop((events, series));
+        let InProject { mut w, project } = w;
+        let closed = w.close(how)?;
+        Ok((closed, project))
     }
 }
 
