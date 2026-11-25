@@ -26,6 +26,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ProjectFile::cut`, `Store::cut`: end the piece being written now (CORE-121).
 - `ProjectFile::lost`, `holes`: an open reads past damaged entries and recovers what it can of each run (CORE-121).
 - A project file torn before its first entry opens as the project its head names (CORE-121).
+- `Store::open_read`, `Follow`, `Store::refresh`: a project file another process writes, followed read-only by owner (CORE-121).
+- `Refused::ReadOnly`, `ProjectFile::flush`: writes refused in a store open to read; units placed for other readers (CORE-121).
 
 ### Changed
 
@@ -42,7 +44,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Removed
 
-- The store journal, run folders under a run root, `StoreRoots`, gc, holds, following other processes' runs, `set_pointer` (CORE-121).
+- The store journal, run folders under a run root, `StoreRoots`, gc, holds, `RunFollower`, `FollowOthers`, `set_pointer` (CORE-121).
 
 ## [0.18.0] - 2026-11-24
 

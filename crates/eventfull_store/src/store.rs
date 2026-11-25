@@ -6,7 +6,8 @@
 //! layers of every track are the puts that show it, ordered by over-reference ([ProjectModel](eventfull_core::ProjectModel)).
 //! The tracks so chosen across runs are the timeline a reader looks at ([Store::timeline], merged on read).
 //!
-//! One process writes a project file at a time: the file's lock refuses a second writer. Runs written in this process
+//! One process writes a project file at a time: the file's lock refuses a second writer. Any other process may open
+//! it to read ([Store::open_read]): no lock, no write, the file followed as it grows. Runs written in this process
 //! ([Store::begin_run]) are read live from their writers. The store registers such a run, and each backfill run it may
 //! get, before anything of it is in the file; a backfill run is shown inside the run it is the backfill of. Changes
 //! raise the store's [Hub]; a [Subscription] says which runs and tracks changed since it last looked.
@@ -25,6 +26,7 @@ use crate::checkpoints::{Absent, Gone, LineageCheck, SourceProofs, SpanCheck, ch
 use crate::claims::{Claim, ReadBy, Reads};
 use crate::describe::Described;
 use crate::error::{Refused, StoreError};
+use crate::follow::{ProjectFollower, Refreshed};
 use crate::input::RunLineage;
 use crate::live::{CHUNK_CACHE_BYTES_DEFAULT, ChunkCache, Count, ItemCounts, LiveRun, LiveTrack, RunSnapshot};
 use crate::notify::{Attached, FollowedWait, FollowedWaits, Hub, ItemWait, Registry, Signal, WaitSlot, WaitsEnded};
@@ -111,6 +113,25 @@ enum Entry {
     Live(Arc<LiveRun>),
     /// In the project file with no writer: read it from the file.
     Closed,
+    /// Written by the process that writes the project file, as last read, in a store open to read
+    /// ([Store::open_read]).
+    Followed(Arc<RunSnapshot>, Arc<Described>),
+}
+
+/// How a store open to read ([Store::open_read]) follows its project file as another process writes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Follow {
+    /// Read on at each [Store::refresh] only.
+    OnRefresh,
+    /// A thread of the store reads on whenever the file changes: woken by the system where it tells (inotify), else
+    /// looking again every `poll`, which also bounds how long a close waits for the thread.
+    Watched { poll: Duration },
+}
+
+impl Default for Follow {
+    fn default() -> Self {
+        Self::Watched { poll: ww_tape_fs::follow::POLL_DEFAULT }
+    }
 }
 
 pub(crate) struct Inner {
@@ -143,11 +164,21 @@ pub(crate) struct Inner {
     backfills: Mutex<BTreeMap<RunId, RunId>>,
     /// What the run records learned say of each other: readers of each input, claims of each id; taken last
     index: Mutex<crate::claims::RecordIndex>,
+    /// The reader of the project file another process writes, in a store open to read; taken before the run map
+    follower: Option<Mutex<ProjectFollower>>,
+    /// The follower's thread is to stop
+    stop: std::sync::atomic::AtomicBool,
+    /// The newest failure of the follower's thread to read on
+    follow_failed: Mutex<Option<StoreError>>,
+    /// The follower's damage and the entries it passed over, as of its last refresh: read without waiting for it
+    follow_status: Mutex<(Vec<crate::read::Damage>, u64)>,
 }
 
 /// A store of runs, see the [module docs](self).
 pub struct Store {
     pub(crate) inner: Arc<Inner>,
+    /// The thread following the project file, in a store open to read with [Follow::Watched]
+    watcher: Option<std::thread::JoinHandle<()>>,
 }
 
 impl core::fmt::Debug for Store {
@@ -166,10 +197,91 @@ impl Store {
             ProjectFile::create(path, options.project.clone())?
         };
         let runs = project.state().runs.keys().map(|id| (*id, Entry::Closed)).collect();
-        let files = OpenFiles::new(options.open_files_max);
         let verdicts = VerdictTable::of_project(path);
+        let inner = Inner::new(path, project, runs, (None, verdicts), options);
+        Ok(Self { inner: Arc::new(inner), watcher: None })
+    }
+
+    /// Open the project file at `path` to read while another process may write it: no lock taken, nothing recovered,
+    /// every call that would write refused ([Refused::ReadOnly]). Its entries, runs and items are read before this
+    /// returns, then followed as the file grows, as `follow` says: the project's state follows the entries (runs
+    /// begun, closed or reopened, puts), a run being written shows in [Store::snapshot] as its sealed chunks and
+    /// the items its live log holds past them, and every change raises the store's subscriptions.
+    pub fn open_read(path: &Path, options: StoreOptions, follow: Follow) -> Result<Self, StoreError> {
+        let project = ProjectFile::reading(path, options.project.clone())?;
+        let verdicts = VerdictTable::of_project(path);
+        let poll = match follow {
+            Follow::Watched { poll } => poll,
+            Follow::OnRefresh => ww_tape_fs::follow::POLL_DEFAULT,
+        };
+        let mut follower = ProjectFollower::new(path, Arc::clone(project.inner()), Arc::clone(&verdicts), poll)?;
+        let first = follower.refresh()?;
+        let inner = Arc::new(Inner::new(path, project, BTreeMap::new(), (Some(follower), verdicts), options));
+        inner.take_followed(&first);
+        let watcher = match follow {
+            Follow::Watched { poll } => {
+                let weak = Arc::downgrade(&inner);
+                let thread = std::thread::Builder::new()
+                    .name("eventfull-follow".to_owned())
+                    .spawn(move || watch_loop(&weak, poll))
+                    .map_err(crate::error::io("starting the follower thread of", path))?;
+                Some(thread)
+            }
+            Follow::OnRefresh => None,
+        };
+        Ok(Self { inner, watcher })
+    }
+
+    /// Read on in a store open to read: what the writing process added since the last look is taken, and the
+    /// subscriptions raised when anything changed; whether anything did. A store opened to write reads nothing and
+    /// returns false. Waits while the follower's thread reads ([Follow::Watched]).
+    pub fn refresh(&self) -> Result<bool, StoreError> {
+        let Some(follower) = &self.inner.follower else { return Ok(false) };
+        let found = follower.held("a follower that panicked leaves its runs in no state to trust").refresh()?;
+        Ok(self.inner.take_followed(&found))
+    }
+
+    /// The newest failure of the follower's thread to read on since the last call ([Follow::Watched]); it goes on
+    /// after one, and reads the same bytes again at the next wake.
+    pub fn take_follow_failure(&self) -> Option<StoreError> {
+        self.inner.follow_failed.held("no panic holds the follower's failure").take()
+    }
+
+    /// Whether the store is open to read ([Store::open_read]).
+    pub fn is_read_only(&self) -> bool {
+        self.inner.project.inner().is_read_only()
+    }
+
+    /// In a store open to read, the entries and blocks the follower passed over so far: not whole, or a call the
+    /// project's model refused (one about a run whose start was lost).
+    pub fn follow_passed(&self) -> u64 {
+        self.inner.followed_status().1
+    }
+
+    /// In a store open to read, what the follower's walk of the file stopped at and the writer is not writing: the
+    /// rest of the file, every block after it unread until it reads. Empty while the walk reads to the end.
+    pub fn follow_damage(&self) -> Vec<crate::read::Damage> {
+        self.inner.followed_status().0
+    }
+
+    /// The project file.
+    pub fn path(&self) -> &Path {
+        &self.inner.path
+    }
+}
+
+impl Inner {
+    /// The store of `project` at `path`, its runs as `runs`, following the file with `follower` when open to read.
+    fn new(
+        path: &Path,
+        project: ProjectFile,
+        runs: BTreeMap<RunId, Entry>,
+        (follower, verdicts): (Option<ProjectFollower>, Arc<VerdictTable>),
+        options: StoreOptions,
+    ) -> Self {
+        let files = OpenFiles::new(options.open_files_max);
         verdicts.limit_group_sums(options.group_sums_bytes_max);
-        let inner = Arc::new(Inner {
+        Self {
             cache: ChunkCache::new(options.chunk_cache_bytes, Arc::clone(&files)),
             verdicts,
             files,
@@ -186,16 +298,16 @@ impl Store {
             records: Mutex::default(),
             backfills: Mutex::default(),
             index: Mutex::default(),
+            follower: follower.map(Mutex::new),
+            stop: std::sync::atomic::AtomicBool::new(false),
+            follow_failed: Mutex::new(None),
+            follow_status: Mutex::default(),
             options,
-        });
-        Ok(Self { inner })
+        }
     }
+}
 
-    /// The project file.
-    pub fn path(&self) -> &Path {
-        &self.inner.path
-    }
-
+impl Store {
     /// The open project file: its id, its state, its calls.
     pub fn project(&self) -> &ProjectFile {
         &self.inner.project
@@ -235,6 +347,9 @@ impl Store {
         options: RunOptions,
         note: Option<StoreNote>,
     ) -> Result<StoreWriter, StoreError> {
+        if self.is_read_only() {
+            return Err(StoreError::Refused(Refused::ReadOnly));
+        }
         if let Some(i) = run.inputs.iter().find(|i| self.inner.run_state(i.run).is_some_and(|r| r.hidden || r.removed)) {
             return Err(StoreError::Runs(crate::RunRefused::Deleted { run: i.run }));
         }
@@ -361,10 +476,15 @@ impl Store {
     /// [RunRefused::Writing](crate::RunRefused::Writing) while this store writes the run;
     /// [RunRefused::NotFound](crate::RunRefused::NotFound) for a run the project doesn't hold.
     pub fn reopen(&self, id: RunId, options: RunOptions) -> Result<StoreWriter, StoreError> {
+        if self.is_read_only() {
+            return Err(StoreError::Refused(Refused::ReadOnly));
+        }
         let record = {
             let mut runs = self.inner.lock_runs();
             match runs.get(&id) {
-                Some(Entry::Claimed | Entry::Live(_)) => return Err(StoreError::Runs(crate::RunRefused::Writing { run: id })),
+                Some(Entry::Claimed | Entry::Live(_) | Entry::Followed(..)) => {
+                    return Err(StoreError::Runs(crate::RunRefused::Writing { run: id }));
+                }
                 Some(Entry::Closed) => {}
                 None => return Err(StoreError::Runs(crate::RunRefused::NotFound { run: id })),
             }
@@ -430,6 +550,9 @@ impl Store {
                 Entry::Live(l) => {
                     snap.runs.insert(id, l.snapshot());
                 }
+                Entry::Followed(s, _) => {
+                    snap.runs.insert(id, RunSnapshot::clone(&s));
+                }
                 Entry::Closed => {
                     snap.closed.insert(id);
                 }
@@ -464,7 +587,7 @@ impl Store {
             ReadMode::Prefix,
             (&self.inner.files, &self.inner.cache),
             &self.inner.verdicts,
-            self.inner.project.inner().wrote(),
+            self.inner.project.inner().grows(),
         )?;
         Ok(HeldRun { reader, run: id })
     }
@@ -560,8 +683,43 @@ impl Store {
     /// Close the store and its project file ([ProjectFile::close]): every run still written ended, every unit sent
     /// placed, the file's lock let go. A run's writer, a timeline or a subscription still holding the store refuses
     /// what would write from then on ([Refused::ProjectClosed]) and reads what the file held.
-    pub fn close(self) -> Result<(), StoreError> {
+    pub fn close(mut self) -> Result<(), StoreError> {
+        self.stop_watcher();
         self.inner.project.inner().close()
+    }
+
+    /// Stop the follower's thread and wait for it: at most its poll interval.
+    fn stop_watcher(&mut self) {
+        self.inner.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(t) = self.watcher.take() {
+            // a thread that panicked has nothing left to stop
+            _ = t.join();
+        }
+    }
+}
+
+impl Drop for Store {
+    /// Stops the follower's thread.
+    fn drop(&mut self) {
+        self.stop_watcher();
+    }
+}
+
+/// The follower's thread of a store open to read: waits for the file to change, at most `poll`, reads on and takes
+/// what it found, until the store stops it or is gone.
+fn watch_loop(inner: &Weak<Inner>, poll: Duration) {
+    loop {
+        let Some(inner) = inner.upgrade() else { return };
+        if inner.stop.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+        let Some(follower) = &inner.follower else { return };
+        let found = follower.held("a follower that panicked leaves its runs in no state to trust").wait_refresh(poll);
+        match found {
+            Ok(found) => _ = inner.take_followed(&found),
+            // a read that failed is tried again at the next wake
+            Err(e) => *inner.follow_failed.held("no panic holds the follower's failure") = Some(e),
+        }
     }
 }
 
@@ -631,7 +789,7 @@ impl Inner {
     pub(crate) fn holds(&self, id: RunId) -> bool {
         let runs = self.lock_runs();
         match runs.get(&id) {
-            Some(Entry::Live(_) | Entry::Closed) => true,
+            Some(Entry::Live(_) | Entry::Closed | Entry::Followed(..)) => true,
             Some(Entry::Claimed) => live_backfill(&runs, id).is_some(),
             None => false,
         }
@@ -647,9 +805,25 @@ impl Inner {
         }
     }
 
-    /// The definitions of run `id` while this process writes it.
+    /// The definitions of run `id` while this process writes it, or as last read while it is followed.
     pub(crate) fn described_held(&self, id: RunId) -> Option<Result<Arc<Described>, StoreError>> {
+        if let Some(Entry::Followed(_, d)) = self.lock_runs().get(&id) {
+            return Some(Ok(Arc::clone(d)));
+        }
         self.live_of(id).map(|l| l.described())
+    }
+
+    /// The follower's damage and the entries it passed over, as of its last refresh.
+    fn followed_status(&self) -> (Vec<crate::read::Damage>, u64) {
+        self.follow_status.held("no panic holds the follower's status").clone()
+    }
+
+    /// Run `id` as last read while another process writes it, in a store open to read.
+    pub(crate) fn followed_of(&self, id: RunId) -> Option<Arc<RunSnapshot>> {
+        match self.lock_runs().get(&id) {
+            Some(Entry::Followed(s, _)) => Some(Arc::clone(s)),
+            _ => None,
+        }
     }
 
     /// The snapshot of run `id` while this process writes it.
@@ -776,14 +950,68 @@ impl Inner {
                     };
                     return tracks.get(&track).map_or(Located::NoSuchTrack, |c| Located::Closed(*c));
                 }
+                Some(Entry::Followed(s, _)) => {
+                    return s.tracks.get(&track).map_or(Located::NoSuchTrack, |t| {
+                        Located::Followed(ItemCounts {
+                            sealed: t.sealed_items(),
+                            stable: t.stable_items(),
+                            durable: t.durable_items(),
+                        })
+                    });
+                }
                 Some(Entry::Claimed) => match live_backfill(&runs, run) {
                     Some(b) => b,
                     None => return Located::NotYet,
                 },
+                // in a store open to read, a run not read yet may come
+                None if self.follower.is_some() => return Located::NotYet,
                 None => return Located::ReadFiles,
             }
         };
         live.track(track).map_or(Located::NoSuchTrack, Located::Live)
+    }
+
+    /// Take what a refresh of the follower found: a run being written shows as last read, one closed is read from
+    /// the file; subscriptions are raised and waits on followed runs looked at again. Whether anything changed.
+    fn take_followed(&self, found: &Refreshed) -> bool {
+        let Some(follower) = &self.follower else { return false };
+        let mut follower = follower.held("a follower that panicked leaves its runs in no state to trust");
+        *self.follow_status.held("no panic holds the follower's status") = (follower.damage().to_vec(), follower.passed());
+        if found.is_empty() {
+            return false;
+        }
+        let state = self.project.state();
+        let mut seen = Vec::new();
+        {
+            let runs = self.lock_runs();
+            for (id, r) in &state.runs {
+                let was = runs.get(id);
+                if r.is_closed() {
+                    if !matches!(was, Some(Entry::Closed)) {
+                        seen.push((*id, Entry::Closed));
+                    }
+                } else if (found.runs.contains(id) || !matches!(was, Some(Entry::Followed(..))))
+                    && let Some((snap, described)) = follower.snapshot(*id)
+                {
+                    seen.push((*id, Entry::Followed(snap, described)));
+                }
+            }
+        }
+        drop(follower);
+        {
+            let mut readers = self.lock_readers();
+            for (id, _) in &seen {
+                // a run read from the file before is read again: it was written on since
+                readers.remove(*id);
+            }
+        }
+        self.lock_runs().extend(seen);
+        self.hub.raise();
+        self.others.wake_if(
+            |w| found.runs.contains(&w.run) || !matches!(self.locate(w.run, w.track), Located::Followed(_) | Located::NotYet),
+            |_| None,
+        );
+        true
     }
 
     fn lock_closed(&self) -> MutexGuard<'_, BTreeMap<RunId, BTreeMap<TrackId, ItemCounts>>> {
@@ -1209,8 +1437,10 @@ enum Located {
     Live(Arc<LiveTrack>),
     /// Closed in this process: its counts at the close.
     Closed(ItemCounts),
-    /// Registered and not made yet: a backfill run that may come.
+    /// Registered and not made yet: a backfill run that may come; in a store open to read, a run not read yet.
     NotYet,
+    /// Written by another process, as last read: wait for the next read.
+    Followed(ItemCounts),
     NoSuchTrack,
     ReadFiles,
 }
@@ -1328,14 +1558,15 @@ impl Subscription {
                     }
                     return Poll::Pending;
                 }
-                Located::NotYet => {
+                Located::Followed(_) | Located::NotYet => {
                     self.move_wait(&inner, Waiting::Others, want);
-                    inner.others.set(FollowedWait { run, wait: wait() });
+                    inner.others.set(FollowedWait { run, track, wait: wait() });
                     #[cfg(test)]
                     tests::pause();
                     // read after the wait is set: a refresh after the read finds it
                     match inner.locate(run, track) {
-                        Located::NotYet => return Poll::Pending,
+                        Located::Followed(c) if c.get(count) >= at_least => break ItemsWait::Reached(c.get(count)),
+                        Located::Followed(_) | Located::NotYet => return Poll::Pending,
                         // made meanwhile: wait on its track
                         Located::Live(_) => {}
                         Located::Closed(c) => break WaitsEnded::Closed(c).answer(at_least, count),
@@ -1422,6 +1653,7 @@ impl Subscription {
                         entries.push((b.run, Entry::Live(b)));
                     }
                 }
+                Entry::Followed(s, _) => versions.extend(s.tracks.values().map(|t| (t.id, t.version))),
                 Entry::Closed | Entry::Claimed => {}
             }
             for (track, version) in &versions {

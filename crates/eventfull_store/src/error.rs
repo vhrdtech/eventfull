@@ -117,6 +117,8 @@ pub enum Refused {
     NotInProject { what: &'static str },
     /// The project is closed: it takes no more calls, runs or items.
     ProjectClosed,
+    /// The project is open to read ([Store::open_read](crate::Store::open_read)): it takes no calls, runs or items.
+    ReadOnly,
     /// A clock with this key was added before.
     ClockTaken { key: ClockKey },
     /// No clock with this key was added.

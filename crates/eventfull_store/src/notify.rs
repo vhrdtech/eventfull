@@ -409,6 +409,7 @@ impl TrackWaits {
 /// One subscription waiting for a count of a run not made yet: a backfill run that may come.
 pub(crate) struct FollowedWait {
     pub run: RunId,
+    pub track: eventfull_core::TrackId,
     pub wait: ItemWait,
 }
 

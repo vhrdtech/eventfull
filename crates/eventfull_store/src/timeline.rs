@@ -650,7 +650,14 @@ impl Timeline {
             if let Some(r) = &at.record {
                 self.inner.learn_record(run, r);
             }
-            Self::add_source(&mut at, run, track, &index);
+            match self.inner.followed_of(run).and_then(|f| f.tracks.get(&track).cloned()) {
+                // a run another process writes: its events tracks as last read, its series from the file
+                Some(t) => {
+                    at.clock = at.clock.or(t.clock);
+                    at.sources.push(Source::Snap { run, track: t, cache: Arc::clone(&self.inner.cache) });
+                }
+                None => Self::add_source(&mut at, run, track, &index),
+            }
             self.add_backfills(&mut at, track)?;
         }
         // a track the run's entries name and no block defines holds no data: present and empty
@@ -842,9 +849,10 @@ impl Inner {
         // a run's bytes change only while this process writes it: its closes count each session that did
         let stamp = Stamp(self.run_state(id).map_or(0, |r| r.closes));
         let kept = self.lock_readers().get(id);
+        let changing = self.writes(id) || self.followed_of(id).is_some();
         if let Some((index, was)) = kept
             && was == stamp
-            && !self.writes(id)
+            && !changing
         {
             return Ok(index);
         }
@@ -854,9 +862,9 @@ impl Inner {
             ReadMode::Prefix,
             (self.files(), &self.cache),
             &self.verdicts,
-            self.project.inner().wrote(),
+            self.project.inner().grows(),
         )?));
-        if !self.writes(id) {
+        if !changing {
             self.lock_readers().put(id, Arc::clone(&index), stamp);
         }
         Ok(index)

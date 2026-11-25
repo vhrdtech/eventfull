@@ -1,0 +1,323 @@
+//! A project file followed from a store open to read while it grows: what a reader in another process sees.
+
+use std::path::Path;
+
+use eventfull_core::RunId;
+use eventfull_store::{CloseAs, EventItem, Follow, ReadMode, Refused, RunReader, Store, StoreError, StoreOptions};
+use eventfull_time::Tick;
+
+use crate::common;
+use crate::live::{cache, options, track_id, writer};
+
+/// The project under `root` open to read, read on at each refresh.
+fn reading(root: &Path) -> Store {
+    Store::open_read(&common::project_path(root), StoreOptions::deterministic(), Follow::OnRefresh).expect("open to read")
+}
+
+/// The items of run `run`'s track as the store open to read shows them now: of its snapshot while another process
+/// writes it, else of the file; none before the store knows the run.
+fn followed(store: &Store, run: RunId) -> Vec<EventItem> {
+    let snap = store.snapshot().expect("snapshot");
+    if let Some(r) = snap.runs.get(&run) {
+        let Some(t) = r.tracks.get(&track_id()) else { return Vec::new() };
+        let read = t.items(None, &cache()).expect("items");
+        assert_eq!(read.stopped, None);
+        return read.items;
+    }
+    if !snap.closed.contains(&run) {
+        return Vec::new();
+    }
+    let held = store.read_run(run).expect("read the run");
+    held.events.items(track_id(), None).expect("items").items
+}
+
+/// Every item of run `run`'s track in the project file under `root`, read by a reader of the closed file.
+fn in_file(root: &Path, run: RunId) -> Vec<EventItem> {
+    RunReader::open(&common::project_path(root), run, ReadMode::Prefix)
+        .expect("open")
+        .events
+        .items(track_id(), None)
+        .expect("items")
+        .items
+}
+
+#[test]
+fn a_follower_sees_every_sealed_chunk_of_a_writer() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = options(16, 0);
+    o.cut.chunks = exact_units::Count::new(3);
+    let mut w = writer(root.path(), 11, o);
+    let run = w.id();
+    let live = w.live();
+    let r = reading(root.path());
+    assert!(r.is_read_only());
+    assert!(followed(&r, run).is_empty(), "nothing sealed yet");
+    for i in 0..1000i64 {
+        w.push(1, Tick(i), Tick(i), 0, &i.to_le_bytes()).expect("push");
+        if i % 50 == 49 {
+            w.w.project.flush().expect("flush");
+            r.refresh().expect("refresh");
+            let snap = live.snapshot();
+            let t = &snap.tracks[&track_id()];
+            let sealed = t.sealed.items() as usize;
+            let mine = t.items(None, &cache()).expect("items").items;
+            assert_eq!(followed(&r, run), mine[..sealed], "after item {i}");
+            assert!(r.snapshot().expect("snapshot").runs.contains_key(&run), "followed while written");
+        }
+    }
+    w.close(CloseAs::Closed).expect("close");
+    r.refresh().expect("refresh");
+    let snap = r.snapshot().expect("snapshot");
+    assert!(snap.closed.contains(&run) && !snap.runs.contains_key(&run), "read from the file once closed");
+    assert_eq!(followed(&r, run), in_file(root.path(), run));
+    assert!(r.follow_damage().is_empty(), "{:?}", r.follow_damage());
+    assert_eq!(r.follow_passed(), 0);
+}
+
+/// A store open to read writes nothing, takes no lock and refuses every call that would write.
+#[test]
+fn a_store_open_to_read_refuses_writes_and_takes_no_lock() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (closed, _) = common::write(root.path(), 50, 3, options(8, 0));
+    let path = common::project_path(root.path());
+    let before = std::fs::read(&path).expect("read");
+    let r = reading(root.path());
+    let refused = |e: StoreError| assert!(matches!(e, StoreError::Refused(Refused::ReadOnly)), "{e:?}");
+    refused(r.begin_run(&common::run_record(4), options(8, 0)).err().expect("refused"));
+    refused(r.reopen(closed.id, options(8, 0)).err().expect("refused"));
+    refused(r.delete_run(closed.id).expect_err("refused"));
+    refused(r.withdraw(eventfull_core::FactRef { run: closed.id, ordinal: 0 }, &[]).expect_err("refused"));
+    refused(r.cut().expect_err("refused"));
+    // a writer opens the file while it is open to read
+    let w = Store::open(&path, StoreOptions::deterministic()).expect("a writer opens it");
+    w.close().expect("close");
+    r.close().expect("close");
+    assert_eq!(std::fs::read(&path).expect("read"), before, "nothing written");
+}
+
+/// Copy the project file `from` into `to` the way a writer grows it, `step` bytes at a time; `each` runs after every
+/// step with the length copied.
+fn grow(from: &Path, to: &Path, step: usize, mut each: impl FnMut(usize)) {
+    let bytes = std::fs::read(from).expect("the project file");
+    let mut at = 0;
+    while at < bytes.len() {
+        at = at.saturating_add(step).min(bytes.len());
+        std::fs::write(to, &bytes[..at]).expect("write");
+        each(at);
+    }
+}
+
+/// A closed project under `root` with one run of 200 items, its pieces cut every `chunks_per_piece` chunks.
+fn written(root: &Path, seed: u64, chunks_per_piece: u64) -> RunId {
+    let mut o = options(8, 0);
+    o.cut.chunks = exact_units::Count::new(chunks_per_piece);
+    let mut w = writer(root, seed, o);
+    for i in 0..200i64 {
+        w.push(1, Tick(i * 3), Tick(i * 3), (i % 4) as u32, &[i as u8; 5]).expect("push");
+    }
+    w.close(CloseAs::Closed).expect("close").id
+}
+
+/// The store open to read on `path` once the file names its project, else None.
+fn open_when_there(path: &Path) -> Option<Store> {
+    match Store::open_read(path, StoreOptions::deterministic(), Follow::OnRefresh) {
+        Ok(s) => Some(s),
+        Err(StoreError::Refused(Refused::NotAProject)) => None,
+        Err(e) => panic!("open to read: {e:?}"),
+    }
+}
+
+#[test]
+fn a_follower_waits_at_a_block_cut_by_the_end_of_the_file() {
+    let root = tempfile::tempdir().expect("scratch");
+    let run = written(root.path(), 12, 4);
+    let want = in_file(root.path(), run);
+    let other = tempfile::tempdir().expect("scratch");
+    let to = common::project_path(other.path());
+    let mut r: Option<Store> = None;
+    let mut seen = 0;
+    // 37 bytes: most steps end inside a block
+    grow(&common::project_path(root.path()), &to, 37, |_| {
+        if r.is_none() {
+            r = open_when_there(&to);
+        }
+        let Some(r) = &r else { return };
+        r.refresh().expect("refresh");
+        let got = followed(r, run);
+        assert!(got.len() >= seen, "items are never taken back");
+        assert_eq!(got, want[..got.len()]);
+        seen = got.len();
+    });
+    let r = r.expect("opened");
+    assert_eq!(seen, want.len());
+    assert!(r.snapshot().expect("snapshot").closed.contains(&run));
+    assert!(r.follow_damage().is_empty(), "{:?}", r.follow_damage());
+    assert_eq!(r.follow_passed(), 0);
+}
+
+/// A bad byte in a chunk the writer finished: the walk passes over the block and reads on; the items after it are
+/// all there.
+#[test]
+#[ignore = "CORE-123: ww_tape_fs's ChainFollower stops for good at a block that doesn't check"]
+fn damage_in_a_finished_chunk_is_passed_and_the_rest_read() {
+    let root = tempfile::tempdir().expect("scratch");
+    let run = written(root.path(), 13, 4);
+    let want = in_file(root.path(), run);
+    let read = common::read_run(root.path(), run);
+    let first = read.chunks(track_id()).first().copied().expect("a chunk");
+    let at = (first.offset + u64::from(first.len) / 2) as usize;
+    let other = tempfile::tempdir().expect("scratch");
+    let to = common::project_path(other.path());
+    let mut r: Option<Store> = None;
+    let mut broke = false;
+    grow(&common::project_path(root.path()), &to, 64, |len| {
+        if len > at {
+            let mut bytes = std::fs::read(&to).expect("read");
+            bytes[at] ^= 0x55;
+            std::fs::write(&to, &bytes).expect("write");
+            broke = true;
+        }
+        if r.is_none() {
+            r = open_when_there(&to);
+        }
+        if let Some(r) = &r {
+            r.refresh().expect("refresh");
+        }
+    });
+    assert!(broke);
+    let r = r.expect("opened");
+    assert!(r.snapshot().expect("snapshot").closed.contains(&run));
+    // the file read once closed: its reader passes over the bad chunk as the follower did
+    let got = followed(&r, run);
+    assert!(got.len() < want.len(), "the damaged chunk is left out");
+    assert_eq!(got.last(), want.last(), "the chunks after the damage are read");
+}
+
+#[test]
+fn a_follower_sees_a_state_tracks_items() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = writer(root.path(), 32, options(4, 0));
+    let run = w.id();
+    w.add_events_track(&common::state_track()).expect("state track");
+    let r = reading(root.path());
+    let state = |r: &Store| {
+        let snap = r.snapshot().expect("snapshot");
+        let Some(t) = snap.runs.get(&run).and_then(|s| s.tracks.get(&common::state_id())) else {
+            return Vec::new();
+        };
+        common::starts_payloads(&t.items(None, &cache()).expect("items").items)
+    };
+    w.push(2, Tick(5), Tick(5), 0, b"a").expect("put");
+    // a sealed chunk puts what the piece holds before it
+    for i in 0..4i64 {
+        w.push(1, Tick(10 + i), Tick(10 + i), 0, b"x").expect("push");
+    }
+    w.w.project.flush().expect("flush");
+    assert!(r.refresh().expect("refresh"), "a change");
+    assert_eq!(state(&r), [(5, b"a".to_vec())], "while written");
+    w.push(2, Tick(20), Tick(20), 0, b"b").expect("put");
+    w.seal_all().expect("seal");
+    w.w.project.flush().expect("flush");
+    assert!(r.refresh().expect("refresh"), "a change");
+    assert_eq!(state(&r), [(5, b"a".to_vec()), (20, b"b".to_vec())], "both puts");
+    w.close(CloseAs::Closed).expect("close");
+}
+
+/// A run followed to its close, reopened and written on: the follower reads on past the close into what the new
+/// session wrote, as a reader of the file reads it, in both the first and the next session.
+#[test]
+fn a_follower_reads_on_past_a_close_into_a_reopened_session() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = writer(root.path(), 12, options(16, 0));
+    let run = w.id();
+    let r = reading(root.path());
+    let mut n = 0i64;
+    let mut push = |w: &mut common::W, count: i64| {
+        for _ in 0..count {
+            w.push(1, Tick(n), Tick(n), 0, &n.to_le_bytes()).expect("push");
+            n += 1;
+        }
+    };
+    push(&mut w, 100);
+    w.close(CloseAs::Closed).expect("close");
+    r.refresh().expect("refresh");
+    assert!(r.snapshot().expect("snapshot").closed.contains(&run));
+    assert_eq!(followed(&r, run), in_file(root.path(), run));
+
+    for session in 0..2 {
+        let mut w = common::W::new(common::InProject::reopen(root.path(), run, options(16, 0)).expect("reopen"));
+        let number = w.track_number(track_id()).expect("the track");
+        // the tests push to track 1 by the number the writer was given it under
+        let handle = w.events(number).expect("the track's handle");
+        w.events.insert(1, handle);
+        push(&mut w, 40);
+        w.seal_all().expect("seal");
+        for h in w.events.values_mut() {
+            h.seal().expect("seal");
+        }
+        w.w.project.flush().expect("flush");
+        r.refresh().expect("refresh");
+        assert!(r.snapshot().expect("snapshot").runs.contains_key(&run), "session {session}: a writer holds it");
+        assert_eq!(followed(&r, run).len(), 140 + 80 * session, "session {session}: the sealed items");
+        push(&mut w, 40);
+        w.close(CloseAs::Closed).expect("close");
+        r.refresh().expect("refresh");
+        assert!(r.snapshot().expect("snapshot").closed.contains(&run), "session {session}");
+        assert_eq!(followed(&r, run), in_file(root.path(), run), "session {session}");
+        assert!(r.follow_damage().is_empty(), "session {session}: {:?}", r.follow_damage());
+    }
+}
+
+/// A store open to read with its own thread raises its subscription at each change of the file: a wait on it ends
+/// once the items are there, never by a timer.
+#[test]
+fn a_watched_store_raises_its_subscription_as_the_file_grows() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = writer(root.path(), 21, options(8, 0));
+    let run = w.id();
+    let path = common::project_path(root.path());
+    let r = Store::open_read(&path, StoreOptions::deterministic(), Follow::default()).expect("open to read");
+    let mut sub = r.subscribe();
+    for i in 0..64i64 {
+        w.push(1, Tick(i), Tick(i), 0, &i.to_le_bytes()).expect("push");
+    }
+    w.w.project.flush().expect("flush");
+    while followed(&r, run).len() < 64 {
+        // an hour: only a change ends it
+        sub.wait(std::time::Duration::from_secs(3600));
+    }
+    w.close(CloseAs::Closed).expect("close");
+    while !r.snapshot().expect("snapshot").closed.contains(&run) {
+        sub.wait(std::time::Duration::from_secs(3600));
+    }
+    assert_eq!(followed(&r, run), in_file(root.path(), run));
+    r.close().expect("close");
+}
+
+/// A track's last chunk lost to the follower: the walk stops there and the rest of the file is damage no block is
+/// known to own. The count never says fewer items without saying so: it names that damage after the track's end, as
+/// a reader of the files does (CORE-89).
+#[test]
+fn a_followers_count_says_the_damage_after_a_lost_last_chunk() {
+    let root = tempfile::tempdir().expect("scratch");
+    let run = written(root.path(), 14, 4);
+    let read = common::read_run(root.path(), run);
+    let last = *read.chunks(track_id()).last().expect("chunks");
+    let path = common::project_path(root.path());
+    let mut bytes = std::fs::read(&path).expect("read");
+    bytes[(last.offset + 12) as usize] ^= 0x5a;
+    std::fs::write(&path, &bytes).expect("write");
+    let r = reading(root.path());
+    assert_eq!(r.follow_damage().len(), 1, "{:?}", r.follow_damage());
+    let snap = r.snapshot().expect("snapshot");
+    let reads = snap.runs[&run].tracks[&track_id()].reads(cache()).expect("reads");
+    let all = eventfull_time::TickSpan::new(Tick(0), Tick(600)).expect("a span");
+    let c = reads.count(all).expect("count");
+    assert!(c.items < 200, "the last chunk lost: {c:?}");
+    assert!(
+        c.tail_damage_places >= 1 && !c.tail_damage.is_empty(),
+        "the damage after the track's end is said: {c:?}"
+    );
+    let early = reads.count(eventfull_time::TickSpan::new(Tick(0), Tick(30)).expect("a span")).expect("count");
+    assert_eq!((early.items, early.tail_damage_places), (10, 0), "a range before the end says nothing of it");
+}

@@ -12,6 +12,7 @@ mod determinism;
 mod event_reads;
 mod explain;
 mod fixed_rate;
+mod follow;
 mod handles;
 mod input;
 mod live;
@@ -19,6 +20,8 @@ mod livelog;
 mod lone;
 mod memory;
 mod owners;
+#[cfg(unix)]
+mod procs;
 mod project;
 mod read_times;
 mod recover;

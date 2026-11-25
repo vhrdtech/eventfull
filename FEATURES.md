@@ -132,8 +132,22 @@ by IOWeaver" rather than "verified here".
   `RunWriter::reopen_in` writes a closed run on after a `Reopened` entry, its tracks retaken under their file
   numbers (`track_number`). `RunFile` holds a run alone in a project. Tested: the store's suites on the project
   file, a kill at every block boundary, reopen of events, series and backfill runs (`tests/it/recover.rs`,
-  `reopen.rs`). Open: a track with no data has no definition in the file until ww_tape's
-  `TapeMux::put_definitions` (3 tests, 2 ignored), read-only second opens, CORE-122 (tpm P2555 `project-file.md`).
+  `reopen.rs`). `Store::open_read` opens a project file another process writes, to read: no lock, every write
+  refused (`Refused::ReadOnly`); one ww_tape_fs `ChainFollower` walks the file as it grows and hands each block to
+  whose it is by owner (`follow.rs`): entries to the project's model (runs begun, closed, reopened; puts), a run's
+  chunks, live log and state records to its follow, shown as a `RunSnapshot` while the run is written and read from
+  the file once closed; a thread woken by inotify (`Follow::Watched`) or `Store::refresh` reads on and raises the
+  subscriptions. Tested: `tests/it/follow.rs` (sealed chunks, a block cut by the end of the file, state tracks, a
+  reopened run, writes refused, a watched store's subscription), `tests/it/procs.rs` (a reader in another process
+  follows each item; a writer killed with SIGKILL loses only what its log had not written). Open: a track with no
+  data has no definition in the file until ww_tape's `TapeMux::put_definitions` (3 tests, 2 ignored), CORE-122,
+  CORE-123 (tpm P2555 `project-file.md`).
+- 🐛 **CORE-123 follow-past-damage**: a store open to read stops following its project file at the first block
+  that doesn't check, also in bytes the writer finished: ww_tape_fs's `ChainFollower` waits there for good, so no
+  entry or chunk after it is read until the store is opened again, and `Store::follow_damage` names the rest of the
+  file. The folder store's follower passed such a block once its piece was finished. Needs a `ChainFollower` that
+  steps over a bad block a later good block follows. Tested: `tests/it/follow.rs`
+  `damage_in_a_finished_chunk_is_passed_and_the_rest_read` (ignored).
 - 📋 **CORE-122 recovery-relation-breaks**: a recovery at a project's open that meets a damaged chunk whose
   relation values the live log continues has no `Breaks::Accept`: the folder store refused it until a break was
   accepted (`recover_with`), the project file's open does not ask. Open: decide the refusal at `ProjectFile::open`
@@ -306,13 +320,12 @@ the note says so.
   open, then moved to the sealed list in one short critical section. `LiveRun::snapshot` copies each track's
   sealed list (shared segments) and open chunk (shared until it changes); a `RunSnapshot` is read without the
   writer's locks, sealed chunks through a `ChunkCache` of chunk bytes as read (`events.rs`, `write.rs`). Tested
-  against a naive model at every step (`tests/it/live.rs`). A `RunFollower` (`follow.rs`) follows a run
-  another process writes from its files: finished pieces by their index, the piece being written block by block,
-  waiting at a block the end of the file cuts (`tests/it/follow.rs`). A `Store` (`store.rs`) opens on two roots
+  against a naive model at every step (`tests/it/live.rs`). A store open to read follows the runs another process
+  writes in its project file (`follow.rs`, CORE-121), waiting at a block the end of the file cuts
+  (`tests/it/follow.rs`). A `Store` (`store.rs`) opens on two roots
   (runs, user), journals the start and finish of each run and backfill run per session
   (`<runs>/journal/<session>.wwt`), and registers its own runs and their backfill runs before their folders
-  are made. With `StoreOptions::follow` (off by default) it follows runs of other processes with a `Watcher`
-  (`follow.rs`), never one it registered, from a thread (50 ms) or at `Store::poll`; `Store::subscribe` gives
+  are made. `Store::subscribe` gives
   coalesced changes from a flag per subscriber (`notify.rs`), with a waker for repaints (`tests/it/store.rs`). The
   live log (`livelog.rs`, `RunOptions::live_log`) writes slow tracks' items to record blocks within the latency
   (50 ms by default, `RunWriter::tick`); followers show them open, and `ChainReader::unsealed` reads them from a
@@ -558,10 +571,9 @@ the note says so.
   `a_salvaged_chunk_of_another_track_is_never_damage_after_a_tracks_end`, `tail_damage_lists_the_first_places_and_counts_all`,
   `tests/it/recover.rs` `a_lost_last_chunk_before_the_live_log_costs_no_item`, `count_and_node_read_only_the_end_chunks`,
   `a_damaged_end_chunk_fails_count_and_node`.
-- ✅ **CORE-89 follower-lost-tail**: a `RunFollower` snapshot's count says the follower's damage after a track's last
+- ✅ **CORE-89 follower-lost-tail**: a followed run's snapshot count says the follower's damage after a track's last
   chunk as `tail_damage`, as a reader of the files does: the walk stops at a block that doesn't read and the rest of the
-  piece is damage no block is known to own; damage an index names (records) is not counted (`follow.rs`,
-  `TrackSnapshot::reads`). Tested: `tests/it/follow.rs` `a_followers_count_says_the_damage_after_a_lost_last_chunk`.
+  file is damage no block is known to own (`follow.rs`, `TrackSnapshot::reads`). Tested: `tests/it/follow.rs` `a_followers_count_says_the_damage_after_a_lost_last_chunk`.
 - 🐛 **CORE-75 live-hammer-append-slower**: on ww_tape format 1, `eventfull_benchmarks store-live` with one writer and
   a reader snapshotting without pause appends at 233 to 337 ns per item, against 167 to 170 ns on v0.12.1 (gpd-omarchy,
   load 5 to 6, 17 Nov 2026). Every other case, 4 and 16 writers included, is within noise. Suspected: ww_tape's

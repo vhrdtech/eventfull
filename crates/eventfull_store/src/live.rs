@@ -1221,6 +1221,42 @@ pub struct TrackSnapshot {
 }
 
 impl TrackSnapshot {
+    /// A track of a run another process writes, as a follower reads it ([crate::follow]): no item of it is stable
+    /// past the sealed ones, none came late here.
+    pub(crate) fn followed(
+        id: TrackId,
+        number: u32,
+        clock: Option<ClockKey>,
+        sealed: ChunkList,
+        open: Arc<OpenChunk>,
+        version: u64,
+        (tail_damage, tail_damage_places): (Vec<Damage>, u64),
+    ) -> Self {
+        Self {
+            id,
+            number,
+            clock,
+            sealed,
+            open,
+            final_open: 0,
+            durable_open: 0,
+            late: 0,
+            refused_late: 0,
+            version,
+            tail_damage,
+            tail_damage_places,
+        }
+    }
+
+    /// Where the track's last sealed chunk lies, as damage names a place: (piece number, offset).
+    pub(crate) fn last_place(sealed: &ChunkList) -> Option<(usize, u64)> {
+        sealed
+            .len()
+            .checked_sub(1)
+            .and_then(|i| sealed.get(i))
+            .map(|c| (usize::try_from(c.piece.seq).unwrap_or(usize::MAX), c.offset))
+    }
+
     /// Items in the track.
     pub fn len(&self) -> u64 {
         self.sealed.items() + self.open.len() as u64

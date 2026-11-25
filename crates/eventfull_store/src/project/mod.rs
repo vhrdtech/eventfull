@@ -129,10 +129,14 @@ pub(crate) struct ProjectInner {
     open: OpenId,
     /// None once the project is closed
     mux: std::sync::RwLock<Option<TapeMux<RunTapes>>>,
-    records: RecordsHandle<RunTapes>,
+    /// None in a project open to read
+    records: Option<RecordsHandle<RunTapes>>,
+    /// Open to read: another process writes the file, its entries come in through [Self::apply_followed]
+    read_only: bool,
     /// The writers of runs written into the project in this open, for its close
     writers: Mutex<Vec<std::sync::Weak<crate::write::Shared>>>,
-    tracks: EntryTracks,
+    /// None in a project open to read
+    tracks: Option<EntryTracks>,
     written: Mutex<Written>,
     /// Entries applied since the open, read without the model's lock
     version: std::sync::atomic::AtomicU64,
@@ -175,6 +179,13 @@ impl ProjectFile {
         }
         inner.holes.set(holes).expect("the holes of an open are set once, by the open");
         Ok(Self { inner })
+    }
+
+    /// The project at `path` open to read while another process may write it: no lock taken, nothing recovered or
+    /// written, every call refused ([Refused::ReadOnly]). Its model starts empty: the entries come in, in file order,
+    /// through [ProjectInner::apply_followed] as a follower reads them ([crate::follow]).
+    pub(crate) fn reading(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
+        Ok(Self { inner: Arc::new(ProjectInner::reading(path, options)?) })
     }
 
     /// What the open's recoveries could not take back, by run: a stream file that doesn't read, logged items that
@@ -232,6 +243,12 @@ impl ProjectFile {
     /// reads a closed file; before, the piece being written reads by its blocks alone.
     pub fn cut(&self) -> Result<(), StoreError> {
         self.inner.mux()?.cut().map_err(StoreError::Mux)
+    }
+
+    /// Wait until every unit sent so far is placed in the file: a reader in another process
+    /// ([Store::open_read](crate::Store::open_read)) can read it then. Refused once the project is closed.
+    pub fn flush(&self) -> Result<(), StoreError> {
+        self.inner.mux()?.flush().map_err(StoreError::Mux)
     }
 
     /// What the project's runs share with it.
@@ -311,6 +328,56 @@ impl ProjectInner {
         Ok(project)
     }
 
+    /// See [ProjectFile::reading].
+    fn reading(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
+        let id = file_project(path)?;
+        let open = OpenId(if options.deterministic { 0 } else { crate::write::unique_nonce() });
+        Ok(Self {
+            home: Home::File(path.to_path_buf()),
+            id,
+            open,
+            records: None,
+            read_only: true,
+            mux: std::sync::RwLock::new(None),
+            writers: Mutex::new(Vec::new()),
+            tracks: None,
+            options,
+            written: Mutex::new(Written {
+                model: ProjectModel::new(id),
+                opened: false,
+                wrote: false,
+                facts: BTreeMap::new(),
+            }),
+            version: std::sync::atomic::AtomicU64::new(0),
+            lost: EntriesLost::default(),
+            holes: std::sync::OnceLock::from(Vec::new()),
+        })
+    }
+
+    /// Apply `call`, an entry another process wrote at wall time `wall`, as read in file order: the model of a
+    /// project open to read follows the file. A call the model refuses changes nothing.
+    pub(crate) fn apply_followed(&self, wall: Tick, call: &CallOwned) -> Result<EntryRef, eventfull_core::Refusal> {
+        let mut w = self.lock();
+        let (at, _) = w.model.apply(wall, call)?;
+        self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
+        Ok(at)
+    }
+
+    /// The project's owner id in the file: of its pieces and of the tracks defined with no owner.
+    pub(crate) fn id_owner(&self) -> ww_tape::OwnerId {
+        self.id.to_tape()
+    }
+
+    /// Whether the project is open to read: another process writes it.
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// Whether the project file grows while it is open: this open wrote into it, or another process writes it.
+    pub(crate) fn grows(&self) -> bool {
+        self.read_only || self.wrote()
+    }
+
     /// The project written by `mux`, with its entry tracks defined (again, after a resume: same numbers).
     fn start(home: Home, id: ProjectId, options: ProjectOptions, mux: TapeMux<RunTapes>, model: ProjectModel) -> Result<Self, StoreError> {
         let clock = mux.define_clock(entry_clock()).map_err(StoreError::Mux)?;
@@ -320,10 +387,11 @@ impl ProjectInner {
             home,
             id,
             open,
-            records: mux.records(),
+            records: Some(mux.records()),
+            read_only: false,
             mux: std::sync::RwLock::new(Some(mux)),
             writers: Mutex::new(Vec::new()),
-            tracks: EntryTracks { clock, project },
+            tracks: Some(EntryTracks { clock, project }),
             options,
             written: Mutex::new(Written { model, opened: false, wrote: false, facts: BTreeMap::new() }),
             version: std::sync::atomic::AtomicU64::new(0),
@@ -434,16 +502,19 @@ impl ProjectInner {
 
     /// Apply `call` to the model and write its entry, under the model's lock.
     fn write(&self, mux: &TapeMux<RunTapes>, w: &mut Written, call: CallOwned) -> Result<EntryRef, StoreError> {
+        let (Some(tracks), Some(records)) = (self.tracks, &self.records) else {
+            return Err(StoreError::Refused(Refused::ReadOnly));
+        };
         let wall = self.options.wall();
         let mut after = w.model.clone();
         let (at, inverse) = after.apply(wall, &call).map_err(StoreError::Project)?;
         let track = match at {
-            EntryRef::Project(_) => self.tracks.project,
+            EntryRef::Project(_) => tracks.project,
             EntryRef::Fact(f) => {
                 if let Some(n) = w.facts.get(&f.run) {
                     *n
                 } else {
-                    let spec = entry_track(self.tracks.clock, FACTS_TRACK, f.run.to_tape().0);
+                    let spec = entry_track(tracks.clock, FACTS_TRACK, f.run.to_tape().0);
                     let n = mux.define_track(spec).map_err(StoreError::Mux)?;
                     w.facts.insert(f.run, n);
                     n
@@ -451,7 +522,7 @@ impl ProjectInner {
             }
         };
         let entry = EntryOwned { wall, actor: self.options.actor, open: self.open, call, inverse };
-        self.records.send(entry_block(self.tracks.clock, track, &entry)?).map_err(StoreError::Mux)?;
+        records.send(entry_block(tracks.clock, track, &entry)?).map_err(StoreError::Mux)?;
         mux.flush().map_err(StoreError::Mux)?;
         self.trim_memory()?;
         w.model = after;
@@ -470,7 +541,11 @@ impl ProjectInner {
     pub(crate) fn mux(&self) -> Result<MuxRef<'_>, StoreError> {
         let guard = self.mux.read().expect("no panic holds the project's writer");
         if guard.is_none() {
-            return Err(StoreError::Refused(Refused::ProjectClosed));
+            return Err(StoreError::Refused(if self.read_only {
+                Refused::ReadOnly
+            } else {
+                Refused::ProjectClosed
+            }));
         }
         Ok(MuxRef(guard))
     }
