@@ -453,10 +453,16 @@ impl ProjectInner {
         let entry = EntryOwned { wall, actor: self.options.actor, open: self.open, call, inverse };
         self.records.send(entry_block(self.tracks.clock, track, &entry)?).map_err(StoreError::Mux)?;
         mux.flush().map_err(StoreError::Mux)?;
+        self.trim_memory()?;
         w.model = after;
         w.wrote = true;
         self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
         Ok(at)
+    }
+
+    /// Something other than a chunk was sent: a memory project drops its oldest pieces past its bound.
+    pub(crate) fn trim_memory(&self) -> Result<(), StoreError> {
+        self.ring().map_or(Ok(()), |mut ring| ring.wrote())
     }
 
     /// The project's writer; refused once the project is closed ([Refused::ProjectClosed]). A close waits until no

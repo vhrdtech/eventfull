@@ -770,3 +770,22 @@ fn the_records_of_dropped_pieces_go_with_them() {
         drops += usize::from(w.memory_held().expect("in memory").expect("held").dropped_pieces != before);
     }
 }
+
+#[test]
+#[ignore = "CORE-121: waits for ww_tape's mux to cut before a put (session mux-defs)"]
+fn a_run_of_puts_alone_stays_within_its_bound() {
+    let mut o = RunOptions::deterministic();
+    o.sync = SyncPolicy::None;
+    let w = common::in_memory(&common::run_record(52), o, MemoryBound { bytes_max: BOUND }).expect("create");
+    let mut w = W::new(w);
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    w.add_events_track(&common::state_track()).expect("state track");
+    let payload = [7u8; 200];
+    for i in 0..300_000i64 {
+        let mut p = payload;
+        p[..8].copy_from_slice(&i.to_le_bytes());
+        w.push(2, Tick(i), Tick(i), 0, &p).expect("put");
+    }
+    let held = w.memory_held().expect("memory").expect("held");
+    assert!(held.bytes <= 2 * BOUND, "held {} past bound {}", held.bytes, BOUND);
+}

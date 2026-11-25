@@ -88,6 +88,8 @@ pub(crate) struct Ring {
     firsts: VecDeque<(u64, Firsts)>,
     /// What readers in the process see of each run: its tracks drop the chunks of the pieces dropped
     lives: Vec<Weak<LiveRun>>,
+    /// The newest piece seen: a newer one means a cut
+    newest: Option<u64>,
 }
 
 fn mem_err(what: &'static str) -> impl FnOnce(MemError) -> StoreError {
@@ -104,6 +106,7 @@ impl Ring {
             dropped_bytes: 0,
             firsts: VecDeque::new(),
             lives: Vec::new(),
+            newest: None,
         }
     }
 
@@ -124,7 +127,23 @@ impl Ring {
             let first = f.entry((run, track)).or_insert(first_tick);
             *first = (*first).min(first_tick);
         }
-        if cut { self.trim() } else { Ok(()) }
+        if cut || self.newest.is_none_or(|n| n < seq) {
+            self.newest = Some(seq);
+            self.trim()
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Something other than a chunk was sent (a put, records): a piece newer than any seen means a cut, after which
+    /// the oldest pieces past the bound are dropped. A run of puts alone is bounded as a run of chunks is.
+    pub(crate) fn wrote(&mut self) -> Result<(), StoreError> {
+        let newest = self.tapes.keys().map_err(mem_err("listing the pieces"))?.last().copied();
+        if newest.is_some_and(|n| self.newest.is_none_or(|seen| seen < n)) {
+            self.newest = newest;
+            return self.trim();
+        }
+        Ok(())
     }
 
     /// Drop the oldest finished pieces while the pieces hold more than the bound; the one being written stays.
@@ -184,5 +203,33 @@ impl Ring {
             Some(t) => f.get(&(run, t)).copied(),
             None => f.iter().filter(|((r, _), _)| *r == run).map(|(_, t)| *t).min(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ww_tape::TapeSink;
+
+    /// A piece `seq` of `len` bytes in `tapes`, closed: the piece before the one being written.
+    fn piece(tapes: &MemPieces, seq: u64, len: usize) {
+        let mut sink = tapes.create(&seq).expect("a new piece");
+        sink.write_all(&vec![0u8; len]).expect("written");
+        sink.close().expect("closed");
+    }
+
+    #[test]
+    fn pieces_cut_by_puts_alone_are_dropped_past_the_bound() {
+        let tapes = MemPieces::new();
+        let bound = MemoryBound { bytes_max: 1000 };
+        let mut ring = Ring::new(tapes.clone(), bound);
+        for seq in 0..5 {
+            piece(&tapes, seq, 400);
+            // no chunk is placed: puts and records alone filled the pieces
+            ring.wrote().expect("trimmed");
+        }
+        let held = ring.held().expect("held");
+        assert!(held.bytes <= bound.bytes_max + 400, "{held:?}");
+        assert_eq!((held.first_piece, held.dropped_pieces), (3, 3), "{held:?}");
     }
 }

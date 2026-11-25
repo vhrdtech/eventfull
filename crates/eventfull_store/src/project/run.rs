@@ -309,7 +309,8 @@ impl ProjectRun {
     /// they are in the file before any chunk sent after them.
     pub(crate) fn write_log(&mut self, log: &mut crate::livelog::LogWriter, now: std::time::Duration) -> Result<(), StoreError> {
         log.flush(self, now)?;
-        self.records.flush().map_err(StoreError::Mux)
+        self.records.flush().map_err(StoreError::Mux)?;
+        self.project.trim_memory()
     }
 
     /// End the run's session in the project: its `facts` (an abort or a recovery, then the close) on its facts track,
@@ -373,6 +374,7 @@ impl TrackOut {
         }
         handle.put(ticks, item).map_err(StoreError::Mux)?;
         *current = Some(item.to_vec());
+        self.project.trim_memory()?;
         Ok(true)
     }
 
