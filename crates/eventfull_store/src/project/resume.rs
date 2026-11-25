@@ -175,7 +175,8 @@ pub(crate) fn reopen(
                 };
                 shared.park(number, Parked::Series(SeriesTrack::reopened(&shared, def, last, place)?));
             }
-            TrackKindOwned::Unknown(_) => {}
+            // a kind a run writer doesn't write: nothing to write on
+            TrackKindOwned::Bytes | TrackKindOwned::Unknown(_) => {}
         }
     }
     Ok(shared)

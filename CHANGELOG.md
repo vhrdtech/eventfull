@@ -32,7 +32,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
-- ww_tape 0.12.0: track definitions name `defined_twice`; struct literals of `TrackDefOwned` add it (CORE-121).
+- ww_tape 0.14.0: track definitions name `defined_twice`; bytes tracks are neither listed nor reopened (CORE-121).
 - `Store::open(path, StoreOptions)` opens one project file; runs are owners in it, not folders (CORE-121).
 - `RunWriter::create`, `create_in_memory` give way to `RunWriter::begin_in` and `RunFile`; readers take a run by owner (CORE-121).
 - The core model accepts a put of an aborted run; the store's `Aborted::Refuse` still refuses it (CORE-119).

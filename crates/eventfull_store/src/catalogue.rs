@@ -234,8 +234,8 @@ fn facts_of(id: TrackId, run: RunId, live: bool, d: &Described, def: &TrackDefOw
     let kind = match &def.kind {
         TrackKindOwned::Events(e) => TrackShape::Events { spans: e.ends == Ends::Spans, flags: e.flags },
         TrackKindOwned::Series(s) => TrackShape::Series { channels: u16::try_from(s.channels.0).ok()? },
-        // a kind this reader doesn't know: no lane can draw it
-        TrackKindOwned::Unknown(_) => return None,
+        // bytes, or a kind this reader doesn't know: no lane can draw it
+        TrackKindOwned::Bytes | TrackKindOwned::Unknown(_) => return None,
     };
     Some(TrackFacts {
         id,
