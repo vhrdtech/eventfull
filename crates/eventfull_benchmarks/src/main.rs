@@ -42,6 +42,8 @@
 //!   bytes allocated per frame, warm and cold (`allocs.rs`; `gpu-lanes` counts every thread, the driver's too).
 //! - `media-read [FILE]`: every frame of a video read through `eventfull_ffmpeg` on the CPU and each GPU decoder
 //!   that opens, frames per second and the factor over real time; without FILE a synthetic 1080p60 H.264 recording.
+//! - `frame-index [FILE]`: a video's frame index by a packet scan, frames per second and the factor over real time;
+//!   without FILE a synthetic 4 h 720p variable-rate recording, a missing FILE written first and kept.
 //! - `capture-timer OUT SECS`, `import-journal IN OUT`: make the real captures.
 #![expect(clippy::indexing_slicing, reason = "bench loops index buffers whose bounds the code itself sets")]
 #![expect(clippy::print_stdout, reason = "a bench binary: each bench prints its own report as it runs")]
@@ -53,6 +55,7 @@ mod codec;
 mod data;
 mod event_lane;
 mod event_reads;
+mod frame_index;
 mod gpu_lanes;
 mod inputs;
 mod lineage;
@@ -466,6 +469,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             memory_run::run(!writer, mib, rate)?;
         }
         Some("media-read") => media_read::run(args.get(2).map(Path::new))?,
+        Some("frame-index") => frame_index::run(args.get(2).map(Path::new))?,
         Some("summary-kernel") => summary_kernel::run(),
         Some("blocking") => blocking::run(args.get(2).map_or(".", String::as_str))?,
         Some("store-live") => store_live::run(args.get(2).map_or(".", String::as_str))?,

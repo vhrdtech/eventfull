@@ -1318,7 +1318,7 @@ the note says so.
   `tests/it/index.rs` (a variable-rate recording in MP4 and MKV against its decoded frames' starts, spans and keyframe
   flags; a jump; MPEG-TS and MKV indexed while they grow, equal to the whole file's index), eventfull_player
   `tests/it/synth.rs` (a variable-rate recording frame-exact on its scanned index). Benchmark: eventfull_benchmarks
-  `frame-index` (a 4 h 720p variable-rate MP4: RESULT on gpd-omarchy). Not yet: the index as a store track (piece 15,
+  `frame-index` (a 4 h 720p variable-rate MP4, 648000 frames: 3.3 s on gpd-omarchy). Not yet: the index as a store track (piece 15,
   P2555#13nov-1920d), the gallery's media page scanning the files it opens (TL-107).
 
 From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawing.

@@ -16,6 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `eventfull_ffmpeg::scan` and `FrameScan`: a video's frame index by a packet scan, growing while the file is written (TL-109).
 - `eventfull_picture::FrameList` and `IndexedFrame`: a variable-rate frame index, the items of a frame index track (TL-109).
+- Benchmark `frame-index`: a 4 h variable-rate recording indexed by a packet scan (TL-109).
 
 ### Changed
 
