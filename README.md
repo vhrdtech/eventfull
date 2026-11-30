@@ -26,7 +26,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_timeline`](crates/eventfull_timeline) | ui | egui painters of the eventfull timeline: ruler, event and series rows, and the theme |
 | [`eventfull_datagen`](crates/eventfull_datagen) | fixtures | Seeded synthetic event workloads (bursty traffic, jittered and exact periods, sparse events, spans) for tests, demos and benches |
 | [`eventfull_headless`](crates/eventfull_headless) | fixtures | egui_kittest harnesses that render on a CPU rasteriser, so a picture is the same on every PC |
-| [`eventfull_sample_decoders`](crates/eventfull_sample_decoders) | fixtures | Decoders of eventfull_samples' tracks for eventfull_view: CAN frames as labels, colour categories and packets |
+| [`eventfull_sample_decoders`](crates/eventfull_sample_decoders) | fixtures | Decoders of eventfull_samples' tracks for eventfull_view: CAN frames as labels, colour categories and packets; generated video as a frame source |
 | [`eventfull_samples`](crates/eventfull_samples) | fixtures | Seeded sample runs of eventfull written to a store in a scratch folder, for the gallery, tests and benches |
 | [`eventfull_testalloc`](crates/eventfull_testalloc) | fixtures | Tests only: a counting global allocator over the system's, per thread, so a test sees only its own allocations |
 | [`eventfull_testfork`](crates/eventfull_testfork) | fixtures | Tests only: a child process forked and held at a chosen point, holding the parent's descriptors, to force races a fork opens (unix) |

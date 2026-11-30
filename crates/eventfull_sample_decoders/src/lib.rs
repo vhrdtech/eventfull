@@ -7,6 +7,10 @@
 //!
 //! `SampleStore::with_packets`' `can1.frames` names [can_type], so a timeline given [decoders] decodes it; a run of
 //! `can::run` names no type, and a host lays its lane out with [can] itself.
+//!
+//! [video::SampleVideo] is the host's side of video (TL-38): generated frames as a frame source.
+
+pub mod video;
 
 use std::fmt;
 use std::sync::Arc;

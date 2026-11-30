@@ -1038,6 +1038,7 @@ version = "0.20.0"
 dependencies = [
  "eventfull_datagen",
  "eventfull_samples",
+ "eventfull_time",
  "eventfull_view",
 ]
 

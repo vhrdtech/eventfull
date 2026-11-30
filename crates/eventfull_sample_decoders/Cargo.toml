@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_sample_decoders"
-description = "Decoders of eventfull_samples' tracks for eventfull_view: CAN frames as labels, colour categories and packets"
+description = "Decoders of eventfull_samples' tracks for eventfull_view: CAN frames as labels, colour categories and packets; generated video as a frame source"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true
@@ -12,6 +12,7 @@ publish = false
 [dependencies]
 eventfull_datagen = { workspace = true }
 eventfull_samples = { workspace = true }
+eventfull_time = { workspace = true }
 eventfull_view = { workspace = true }
 
 [lints]
