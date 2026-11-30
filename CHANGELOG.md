@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-11-30
+
 ### Changed
 
 - ww_tape 0.17.0: definitions and state puts get a first copy 4 KiB on (CORE-121).
