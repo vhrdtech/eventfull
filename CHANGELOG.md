@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-11-30
+
 ### Added
 
 - `eventfull_view::frames`: `FrameSource`, the host's video seam: a frame index and decoded YUV pictures (TL-38).

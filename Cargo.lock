@@ -895,7 +895,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_async"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "eventfull_core",
  "eventfull_store",
@@ -911,7 +911,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_benchmarks"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "egui",
  "eventfull_core",
@@ -937,7 +937,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_book_shots"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "egui",
  "eventfull_core",
@@ -956,7 +956,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_core"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "eventfull_time",
  "exact_units",
@@ -972,14 +972,14 @@ dependencies = [
 
 [[package]]
 name = "eventfull_datagen"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "eventfull_gallery"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "eframe",
  "egui",
@@ -1005,7 +1005,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_gpu"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "egui",
  "egui-wgpu",
@@ -1026,7 +1026,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_headless"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "egui-wgpu",
  "egui_kittest",
@@ -1034,7 +1034,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_sample_decoders"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "eventfull_datagen",
  "eventfull_samples",
@@ -1044,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_samples"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
@@ -1059,7 +1059,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_selfperf"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "eventfull_core",
  "eventfull_store",
@@ -1075,7 +1075,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_store"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
@@ -1101,18 +1101,18 @@ dependencies = [
 
 [[package]]
 name = "eventfull_testalloc"
-version = "0.20.0"
+version = "0.21.0"
 
 [[package]]
 name = "eventfull_testfork"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "eventfull_time"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "exact_units",
  "proptest",
@@ -1122,7 +1122,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_timeline"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "egui",
  "egui_kittest",
@@ -1140,7 +1140,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_view"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
