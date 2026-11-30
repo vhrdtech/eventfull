@@ -113,6 +113,34 @@ fn vaapi_reads_the_same_frames_as_software() {
     frame_exact(HwDecode::Vaapi, PixelFormat::Nv12);
 }
 
+/// A reader whose device fails before its first frame reads on, on the fallback, and says so once.
+///
+/// The decode that fails on the M1's VA-API driver: a fresh decoder from a keyframe after the first, with B-frames.
+/// Where the device decodes, or does not open, nothing falls back and the frames are the same.
+#[test]
+fn a_device_failing_before_its_first_frame_falls_back() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = write(dir.path(), &stamped());
+    let mut reader = VideoReader::open(&path, VideoOptions { device: HwDecode::Vaapi, fallback: HwDecode::Software }).expect("open");
+    let fails = reader.info().decode == HwDecode::Vaapi && !devices().contains(&HwDecode::Vaapi);
+    let opened = reader.info().decode;
+    let mut frames = reader.frames(TickSpan::instant(Tick(2 * SECOND)), FrameShape::Planes, Step::Every).expect("seek");
+    let frame = frames.next_frame().expect("read").expect("a frame on screen");
+    assert_eq!(index(&frame), index_at(2 * SECOND));
+    drop(frames);
+    let fallback = reader.take_fallback();
+    assert_eq!(fallback.map(|f| (f.from, f.to)), fails.then_some((HwDecode::Vaapi, HwDecode::Software)));
+    assert_eq!(reader.take_fallback(), None, "reported once");
+    assert_eq!(reader.info().decode, if fails { HwDecode::Software } else { opened });
+
+    let mut frames = reader.frames(span(SECOND, 2_500_000_000), FrameShape::Planes, Step::Every).expect("seek");
+    let mut got = Vec::new();
+    while let Some(frame) = frames.next_frame().expect("read") {
+        got.push(index(&frame));
+    }
+    assert_eq!(got, (30..75).collect::<Vec<_>>(), "every frame of [1 s, 2.5 s), in order");
+}
+
 #[test]
 fn frames_at_a_rate_repeat_or_skip_source_frames() {
     let dir = tempfile::tempdir().expect("scratch");

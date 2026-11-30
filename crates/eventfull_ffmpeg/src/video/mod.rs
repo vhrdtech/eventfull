@@ -1,6 +1,7 @@
 //! The video reader: a file's best video stream, its decoder on a GPU or the CPU, frames of any span.
 
 pub(crate) mod frames;
+pub(crate) mod probe;
 
 use std::path::{Path, PathBuf};
 
@@ -9,14 +10,14 @@ use eventfull_time::TickSpan;
 use ffmpeg_next::format::Pixel;
 use ffmpeg_next::{Rational, codec, decoder};
 
-use crate::error::{FfmpegError, ff};
+use crate::error::{FfmpegCause, FfmpegError, ff};
 use crate::hw;
 use crate::source::{Input, frame_rate};
 
 pub use self::frames::{Frame, FrameIter, Frames, PlaneRef};
 
-/// Where a video reader decodes: on `device`, else on `fallback` where that device does not open or has no decoder
-/// for the stream's codec.
+/// Where a video reader decodes: on `device`, else on `fallback` where that device does not open, has no decoder
+/// for the stream's codec, or fails as it starts ([`Fallback`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct VideoOptions {
     /// The device asked for.
@@ -30,6 +31,20 @@ impl VideoOptions {
     pub fn only(device: HwDecode) -> Self {
         Self { device, fallback: device }
     }
+}
+
+/// A device given up for the fallback: it failed as it started, a reader's before its first frame, a pump's within
+/// its first packets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fallback {
+    /// The device that failed.
+    pub from: HwDecode,
+    /// The device that decodes since.
+    pub to: HwDecode,
+    /// The step that failed: `decode the video`.
+    pub step: &'static str,
+    /// What FFmpeg said.
+    pub cause: FfmpegCause,
 }
 
 /// The GPU the video decoder runs on.
@@ -52,6 +67,13 @@ pub struct VideoReader {
     pub(crate) device: Option<Device>,
     pub(crate) rate: Rational,
     info: VideoInfo,
+    /// The stream's codec parameters, for the fallback's decoder.
+    params: codec::Parameters,
+    options: VideoOptions,
+    /// The decoder has given a frame: from then on its errors are errors, not a reason to fall back.
+    pub(crate) proven: bool,
+    /// The fallback taken and not reported yet.
+    fallback: Option<Fallback>,
 }
 
 impl VideoReader {
@@ -61,7 +83,8 @@ impl VideoReader {
         let index = input.video.ok_or_else(|| FfmpegError::NoVideo { path: PathBuf::from(path) })?;
         let stream = input.input.stream(index).ok_or_else(|| FfmpegError::NoVideo { path: PathBuf::from(path) })?;
         let (tb, rate) = (stream.time_base(), stream.avg_frame_rate());
-        let (decoder, device, decode) = open_video(&stream, options)?;
+        let params = stream.parameters();
+        let (decoder, device, decode) = open_video(&params, options)?;
         let info = VideoInfo {
             width: decoder.width(),
             height: decoder.height(),
@@ -69,12 +92,47 @@ impl VideoReader {
             length: input.length(),
             decode,
         };
-        Ok(Self { input, index, tb, decoder, device, rate, info })
+        Ok(Self {
+            input,
+            index,
+            tb,
+            decoder,
+            device,
+            rate,
+            info,
+            params,
+            options,
+            proven: false,
+            fallback: None,
+        })
     }
 
     /// The video stream.
     pub fn info(&self) -> &VideoInfo {
         &self.info
+    }
+
+    /// The fallback taken, once: `Some` the first time it is asked after the device failed, then `None`.
+    ///
+    /// A device that fails before it gives its first frame is given up for the fallback and the read starts again
+    /// there; [`info`](Self::info) names the fallback from then on.
+    pub fn take_fallback(&mut self) -> Option<Fallback> {
+        self.fallback.take()
+    }
+
+    /// Give up the device for the fallback after `error`, where the device has given no frame yet: whether it did.
+    pub(crate) fn fall_back(&mut self, error: &FfmpegError) -> Result<bool, FfmpegError> {
+        let FfmpegError::Ffmpeg { step, source } = *error else {
+            return Ok(false);
+        };
+        let (from, to) = (self.info.decode, self.options.fallback);
+        if self.proven || from == HwDecode::Software || from == to {
+            return Ok(false);
+        }
+        let (decoder, device, decode) = open_video(&self.params, VideoOptions::only(to))?;
+        (self.decoder, self.device, self.info.decode) = (decoder, device, decode);
+        self.fallback = Some(Fallback { from, to: decode, step, cause: source });
+        Ok(true)
     }
 
     /// The frames on screen during `span`, in `shape`, every frame or at a rate as `step` says, each borrowed until
@@ -99,9 +157,11 @@ impl VideoRead for VideoReader {
     }
 }
 
-/// The GPU decoders whose device opens on this PC, and the CPU, which always does.
+/// The GPU decoders that decode on this PC, and the CPU, which always does.
 ///
-/// FFmpeg's log is silent while it probes: a missing device is the answer, not an error.
+/// A device counts where it opens and decodes a short generated H.264 clip from its second keyframe, as a seek
+/// does, to the CPU's pictures; without libx264 in this FFmpeg build no clip is made and no GPU counts. FFmpeg's
+/// log is silent while it probes: a device that fails is the answer, not an error.
 pub fn devices() -> Vec<HwDecode> {
     if crate::source::init().is_err() {
         return vec![HwDecode::Software];
@@ -109,20 +169,20 @@ pub fn devices() -> Vec<HwDecode> {
     ffmpeg_next::log::set_level(ffmpeg_next::log::Level::Quiet);
     let found = [HwDecode::Software, HwDecode::Vaapi, HwDecode::Cuda, HwDecode::D3d11va]
         .into_iter()
-        .filter(|d| hw::opens(*d))
+        .filter(|d| probe::decodes(*d))
         .collect();
     ffmpeg_next::log::set_level(ffmpeg_next::log::Level::Error);
     found
 }
 
-/// The video decoder of `stream` on the device `options` name, else on its fallback, and where it decodes.
+/// The video decoder of a stream of `params` on the device `options` name, else on its fallback, and where it decodes.
 pub(crate) fn open_video(
-    stream: &ffmpeg_next::format::stream::Stream<'_>,
+    params: &codec::Parameters,
     options: VideoOptions,
 ) -> Result<(decoder::Video, Option<Device>, HwDecode), FfmpegError> {
-    let codec = decoder::find(stream.parameters().id());
+    let codec = decoder::find(params.id());
     for decode in [options.device, options.fallback] {
-        let mut context = codec::context::Context::from_parameters(stream.parameters()).map_err(ff("open the video decoder"))?;
+        let mut context = codec::context::Context::from_parameters(params.clone()).map_err(ff("open the video decoder"))?;
         let device = match (decode, codec) {
             (HwDecode::Software, _) => None,
             (_, Some(codec)) => match hw::attach(decode, &codec, &mut context) {

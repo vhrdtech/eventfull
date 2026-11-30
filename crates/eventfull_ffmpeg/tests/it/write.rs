@@ -1,6 +1,6 @@
 //! The pump over synthetic recordings: zyablik's five proxies written in one read (remux, raw sound or FLAC, H.264 at
 //! 2 fps, keyframes as JPEG, grey thumbnails), read back on the media clock; a jump, a cancel, a filter graph, and
-//! the same proxies from a VA-API decode as from the CPU's.
+//! the same proxies from a VA-API decode as from the CPU's, and the fallback where the device fails as it starts.
 
 use std::num::{NonZeroU16, NonZeroU32};
 use std::path::{Path, PathBuf};
@@ -8,8 +8,9 @@ use std::sync::atomic::AtomicBool;
 
 use eventfull_ffmpeg::synth::{self, Recording};
 use eventfull_ffmpeg::{
-    EncodeSize, FfmpegError, Filtered, FrameSink, ImageOptions, ImageWriter, Pick, Pump, PumpOptions, Pumped, RawFormat, RawSound,
-    RawVideo, Remux, SoundEncoder, SoundEncoderOptions, SoundReader, VideoEncoder, VideoEncoderOptions, VideoOptions, VideoReader, probe,
+    DecodedVideo, EncodeSize, FfmpegError, Filtered, FrameSink, ImageOptions, ImageWriter, PacketKind, PacketSink, Pick, Pump, PumpOptions,
+    Pumped, RawFormat, RawSound, RawVideo, Remux, SoundEncoder, SoundEncoderOptions, SoundReader, SourcePacket, VideoEncoder,
+    VideoEncoderOptions, VideoOptions, VideoReader, devices, probe,
 };
 use eventfull_picture::{FrameRate, FrameShape, HwDecode, PixelFormat, Step};
 use eventfull_sound::SoundShape;
@@ -433,5 +434,77 @@ fn vaapi_decode_writes_the_same_proxies_as_software() {
     assert_eq!(gpu.keys().collect::<Vec<_>>(), cpu.keys().collect::<Vec<_>>(), "the same proxy files");
     for (path, bytes) in &gpu {
         assert!(cpu.get(path) == Some(bytes), "{} differs between the GPU and the CPU", path.display());
+    }
+}
+
+/// A remux from the first video keyframe at or after `from`: a cut copied without a decode, starting mid-stream.
+struct Cut {
+    remux: Remux,
+    from: Tick,
+    started: bool,
+}
+
+impl PacketSink for Cut {
+    fn packet(&mut self, packet: &SourcePacket<'_>) -> Result<(), FfmpegError> {
+        let starts = packet.kind() == PacketKind::Video && packet.keyframe() && packet.start().is_some_and(|t| t >= self.from);
+        self.started |= starts;
+        if self.started { self.remux.packet(packet) } else { Ok(()) }
+    }
+
+    fn finish(&mut self) -> Result<(), FfmpegError> {
+        self.remux.finish()
+    }
+}
+
+/// The start of each video frame a pump gives.
+#[derive(Default)]
+struct Starts(Vec<Tick>);
+
+impl FrameSink for Starts {
+    fn video(&mut self, frame: &DecodedVideo<'_>) -> Result<(), FfmpegError> {
+        self.0.push(frame.start());
+        Ok(())
+    }
+
+    fn finish(&mut self, _pumped: &Pumped) -> Result<(), FfmpegError> {
+        Ok(())
+    }
+}
+
+/// The frame starts and the report of a pump of `path` decoding on `options`.
+fn pumped_starts(path: &Path, options: VideoOptions) -> (Vec<Tick>, Pumped, HwDecode) {
+    let pump = Pump::open(path, PumpOptions { video: Some(options), sound: false }).expect("open");
+    let opened = pump.info().video.expect("a video").decode;
+    let mut starts = Starts::default();
+    let pumped = pump.run(&mut [], &mut [&mut starts], &AtomicBool::new(false)).expect("pump");
+    (starts.0, pumped, opened)
+}
+
+/// A pump whose device fails within its first packets decodes the file on the fallback, each frame once, and says so.
+///
+/// The M1's VA-API driver fails on a file cut at a keyframe after the encoder's first, with B-frames. Where the
+/// device decodes, or does not open, nothing falls back and the frames are the same.
+#[test]
+fn a_device_failing_as_it_starts_falls_back_in_a_pump() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let rec = Recording { length: Millis::new(4_000), b_frames: 2, gop: 30, ..recording() };
+    let source = write(dir.path(), "recording.mp4", &rec);
+    let cut = dir.path().join("cut.mp4");
+    let pump = Pump::open(&source, PumpOptions { video: None, sound: false }).expect("open");
+    let mut sink = Cut {
+        remux: Remux::create(&cut, &pump).expect("a remux"),
+        from: Tick(2_000_000_000),
+        started: false,
+    };
+    pump.run(&mut [&mut sink], &mut [], &AtomicBool::new(false)).expect("cut");
+
+    let (cpu, ..) = pumped_starts(&cut, VideoOptions::only(HwDecode::Software));
+    let (gpu, pumped, opened) = pumped_starts(&cut, VideoOptions { device: HwDecode::Vaapi, fallback: HwDecode::Software });
+    assert_eq!(cpu.len(), 60, "two seconds from the cut");
+    assert_eq!(gpu, cpu, "the same frames");
+    let fails = opened == HwDecode::Vaapi && !devices().contains(&HwDecode::Vaapi);
+    assert_eq!(pumped.fallback.map(|f| (f.from, f.to)), fails.then_some((HwDecode::Vaapi, HwDecode::Software)));
+    if fails {
+        assert_eq!(pumped.decoded_on, Some(HwDecode::Software));
     }
 }

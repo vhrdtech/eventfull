@@ -89,6 +89,22 @@ struct Held {
     end: i64,
 }
 
+/// Why the next decoded frame did not come.
+enum Pulled {
+    /// The decoder failed: where it is a device that gave no frame yet, the fallback takes over.
+    Decode(FfmpegError),
+    /// The file could not be read.
+    Read(FfmpegError),
+}
+
+impl Pulled {
+    fn into_error(self) -> FfmpegError {
+        match self {
+            Self::Decode(e) | Self::Read(e) => e,
+        }
+    }
+}
+
 /// The frames of a span, read on from a seek; [`next_frame`](Self::next_frame) gives each.
 pub struct Frames<'r> {
     reader: &'r mut VideoReader,
@@ -150,33 +166,57 @@ impl<'r> Frames<'r> {
     /// Seek so the first frame read starts at or before the span's start, or is the file's first.
     fn seek(&mut self) -> Result<(), FfmpegError> {
         let start = self.span.start().0;
-        for tries in 0.. {
+        self.pending = None;
+        let mut tries = 0;
+        loop {
             let target = seek_target(start, 0, tries);
             self.reader.input.seek(target)?;
             self.reader.decoder.flush();
             self.drained = false;
             self.ended = false;
-            let first = self.pull()?;
+            let first = match self.decode_next() {
+                Err(Pulled::Decode(e)) if self.reader.fall_back(&e)? => {
+                    tries = 0;
+                    continue;
+                }
+                first => first.map_err(Pulled::into_error)?,
+            };
             if first.as_ref().is_some_and(|f| f.t > start) && target > 0 {
+                tries += 1;
                 continue;
             }
             self.pending = first;
-            break;
+            return Ok(());
         }
-        Ok(())
     }
 
-    /// The next decoded frame, in memory.
+    /// The next decoded frame, in memory; where the device fails before its first frame, the read starts again on
+    /// the fallback.
     fn pull(&mut self) -> Result<Option<Held>, FfmpegError> {
         if let Some(held) = self.pending.take() {
             return Ok(Some(held));
         }
+        match self.decode_next() {
+            Err(Pulled::Decode(e)) if self.reader.fall_back(&e)? => {
+                // nothing was given yet: the frames held came from the device given up
+                (self.cur, self.ahead, self.converted) = (None, None, None);
+                self.seek()?;
+                Ok(self.pending.take())
+            }
+            next => next.map_err(Pulled::into_error),
+        }
+    }
+
+    /// The next frame the decoder gives, in memory.
+    fn decode_next(&mut self) -> Result<Option<Held>, Pulled> {
         let r = &mut *self.reader;
         loop {
             if !self.ended && r.decoder.receive_frame(&mut self.scratch).is_ok() {
                 let mut frame = frame::Video::empty();
                 match r.device {
-                    Some(device) if self.scratch.format() == device.pixel => hw::download(&self.scratch, &mut frame)?,
+                    Some(device) if self.scratch.format() == device.pixel => {
+                        hw::download(&self.scratch, &mut frame).map_err(Pulled::Decode)?;
+                    }
                     _ => std::mem::swap(&mut frame, &mut self.scratch),
                 }
                 let Some(ts) = frame.timestamp().or_else(|| frame.pts()) else {
@@ -192,14 +232,14 @@ impl<'r> Frames<'r> {
             }
             match self.packet.read(&mut r.input.input) {
                 Ok(()) if self.packet.stream() == r.index => {
-                    r.decoder.send_packet(&self.packet).map_err(ff("decode the video"))?;
+                    r.decoder.send_packet(&self.packet).map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
                 }
                 Ok(()) => {}
                 Err(ffmpeg_next::Error::Eof) => {
-                    r.decoder.send_eof().map_err(ff("decode the video"))?;
+                    r.decoder.send_eof().map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
                     self.drained = true;
                 }
-                Err(e) => return Err(ff("read the file")(e)),
+                Err(e) => return Err(Pulled::Read(ff("read the file")(e))),
             }
         }
     }
@@ -213,6 +253,7 @@ impl<'r> Frames<'r> {
         let (Some(at), Some(held)) = (at, self.cur.as_mut()) else {
             return Ok(None);
         };
+        self.reader.proven = true;
         let matrix = set_matrix(&mut held.frame);
         let full_source = matches!(held.frame.color_range(), color::Range::JPEG)
             || matches!(held.frame.format(), Pixel::YUVJ420P | Pixel::YUVJ422P | Pixel::YUVJ444P);

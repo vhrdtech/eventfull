@@ -10,8 +10,9 @@
 //!   scaled and converted through FFmpeg's filter graph with each frame's colour matrix and range. An instant span
 //!   gives the frame on screen at a tick: the frame-exact seek. [`Frames::next_frame`] lends each frame without a
 //!   copy; [`Frames::pictures`] copies each into a `Picture`, as `VideoRead` gives them.
-//! - Hardware decode on VA-API or CUDA (NVDEC) where [`VideoOptions`] ask for it, else on a fallback; a frame the
-//!   GPU decodes is copied to memory, so frames are the same either way. [`devices`] says which open on this PC.
+//! - Hardware decode on VA-API or CUDA (NVDEC) where [`VideoOptions`] ask for it, else on a fallback, also where
+//!   the device fails before its first frame ([`Fallback`]); a frame the GPU decodes is copied to memory, so frames
+//!   are the same either way. [`devices`] says which decode on this PC.
 //! - [`SoundReader`]: the sound of any span resampled to a rate and channel count, sample `k` at
 //!   `start + k / rate`, with a pre-roll before the span and silence where the file has no sound.
 //! - [`probe`]: a file's streams and length without decoding; [`runtime`]: the FFmpeg libraries in use.
@@ -56,7 +57,7 @@ pub use crate::sinks::{
 };
 pub use crate::sound::{SoundReader, SoundSpan};
 pub use crate::source::{SourceInfo, probe};
-pub use crate::video::{Frame, FrameIter, Frames, PlaneRef, VideoOptions, VideoReader, devices};
+pub use crate::video::{Fallback, Frame, FrameIter, Frames, PlaneRef, VideoOptions, VideoReader, devices};
 
 /// The FFmpeg libraries this build runs on, as a run record names them: `libavcodec 62.11.100`.
 pub fn runtime() -> String {

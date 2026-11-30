@@ -6,9 +6,10 @@ use std::path::Path;
 use exact_units::Millis;
 use ffmpeg_next::format::Pixel;
 use ffmpeg_next::format::sample::Type as Layout;
-use ffmpeg_next::{ChannelLayout, Dictionary, Packet, Rational, codec, encoder, format, frame};
+use ffmpeg_next::{ChannelLayout, Packet, Rational, codec, encoder, format, frame};
 
 use crate::error::{FfmpegError, ff};
+use crate::video::probe::{H264Shape, h264_encoder};
 
 /// Width of the small files the tests use.
 pub const WIDTH: u32 = 320;
@@ -164,22 +165,14 @@ pub fn frame_spans(rec: &Recording) -> Vec<(i64, i64)> {
 }
 
 fn video_encoder(rec: &Recording, global: bool) -> Result<encoder::Video, FfmpegError> {
-    let codec = encoder::find_by_name("libx264").ok_or_else(|| FfmpegError::NoEncoder { name: "libx264".to_owned() })?;
-    let mut enc = codec::context::Context::new_with_codec(codec).encoder().video().map_err(ff("make an encoder"))?;
-    enc.set_width(rec.width);
-    enc.set_height(rec.height);
-    enc.set_format(Pixel::YUV420P);
-    enc.set_time_base(Rational::new(1, rec.fps));
-    enc.set_frame_rate(Some(Rational::new(rec.fps, 1)));
-    enc.set_gop(rec.gop);
-    enc.set_max_b_frames(rec.b_frames as usize);
-    if global {
-        enc.set_flags(codec::Flags::GLOBAL_HEADER);
-    }
-    let mut options = Dictionary::new();
-    options.set("preset", "ultrafast");
-    options.set("sc_threshold", "0");
-    enc.open_with(options).map_err(ff("open an encoder"))
+    let shape = H264Shape {
+        width: rec.width,
+        height: rec.height,
+        fps: rec.fps,
+        gop: rec.gop,
+        b_frames: rec.b_frames,
+    };
+    h264_encoder(shape, global)
 }
 
 fn audio_encoder(global: bool) -> Result<encoder::Audio, FfmpegError> {

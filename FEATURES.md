@@ -1244,7 +1244,8 @@ the note says so.
   span, stepping back further where the index points past it; every frame or one per slot of a rate; the decoder's
   I420 or NV12, or scaled to I420, NV12, gray, RGB or RGBA through the filter graph with each frame's matrix and
   range; frames lent without a copy (`Frames::next_frame`) or as pictures, one `Arc` per frame. Hardware decode on
-  VA-API or CUDA with a fallback, frames copied to memory; `devices()`. `SoundReader` implements `SoundRead`:
+  VA-API or CUDA with a fallback, also where the device fails as it starts (TL-110), frames copied to memory;
+  `devices()` lists a device only where it decodes a probe clip (TL-110). `SoundReader` implements `SoundRead`:
   resampled with a pre-roll, silence over gaps and outside the sound. `probe()`, `runtime()`, feature `synth`. No
   `ffmpeg-next` type in the API. Tested: eventfull_ffmpeg `tests/it/` (zyablik's read cases: frame-exact seek by
   stamped index, rates, scaling, the tone's phase over any span, a jump, VA-API against the CPU; the contracts).
@@ -1320,6 +1321,18 @@ the note says so.
   `tests/it/synth.rs` (a variable-rate recording frame-exact on its scanned index). Benchmark: eventfull_benchmarks
   `frame-index` (a 4 h 720p variable-rate MP4, 648000 frames: 3.3 s on gpd-omarchy). Not yet: the index as a store track (piece 15,
   P2555#13nov-1920d), the gallery's media page scanning the files it opens (TL-107).
+- ✅ **TL-110 vaapi-decode-probe**: a GPU decoder that opens but does not decode is not offered and not kept.
+  The case: VA-API's V4L2 request driver for Apple's AVD (Asahi Linux on an M1) opens and decodes a file from its
+  start, but fails ("cannot decode into the already-exported surface layout", `Input/output error`) at the first
+  picture of a fresh decode from a later keyframe of an H.264 stream with B-frames and container-held headers: every
+  seek, and a file cut at such a keyframe. `devices()` encodes a 16-frame clip with libx264 (B-frames, headers
+  apart) and counts a device only where its decode from the second keyframe gives the CPU's pictures
+  (`video/probe.rs`; without libx264 no GPU counts). A `VideoReader` whose device fails before its first frame
+  reopens on its fallback and starts the read again; a `Pump` whose device fails within its first 64 packets decodes
+  them again on the fallback, frames already given dropped. Either reports it once as a `Fallback`
+  (`VideoReader::take_fallback`, `Pumped::fallback`); a device that has given frames fails as before, no retry.
+  Tested: eventfull_ffmpeg `tests/it/read.rs` and `tests/it/write.rs` (a reader at a later keyframe, a pump of a
+  cut file: on the M1 both fall back with the CPU's frames; elsewhere nothing falls back).
 
 From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawing.
 

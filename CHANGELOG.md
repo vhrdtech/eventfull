@@ -12,6 +12,19 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_ffmpeg::Fallback`, `VideoReader::take_fallback` and `Pumped::fallback`: the device given up when it fails as it starts (TL-110).
+
+### Changed
+
+- `Pumped` gains `fallback`: struct literals add `fallback: None` (TL-110).
+
+### Fixed
+
+- `devices()` lists a GPU only where it decodes a probe clip, not where it merely opens (TL-110).
+- A reader or pump whose GPU fails as it starts decodes on its fallback instead of failing (TL-110).
+
 ## [0.31.0] - 2026-12-01
 
 ### Added

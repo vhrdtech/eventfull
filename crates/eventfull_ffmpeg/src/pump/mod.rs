@@ -7,15 +7,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use eventfull_picture::{FrameRate, HwDecode, PixelFormat, VideoInfo};
 use eventfull_time::Tick;
-use ffmpeg_next::{Packet, Rational, decoder, frame};
+use ffmpeg_next::{Packet, Rational, codec, decoder, frame};
 
 use crate::error::{FfmpegError, ff};
 use crate::source::{Clock, Input, frame_end, frame_rate, open_audio};
 use crate::video::frames::{passed, planes, set_matrix};
-use crate::video::{Device, VideoOptions, open_video};
+use crate::video::{Device, Fallback, VideoOptions, open_video};
 use crate::{PlaneRef, SourceInfo, hw};
 
 pub(crate) use self::cadence::Cadence;
+
+/// Video packets a pump keeps from the file's start, to decode them again on the fallback where the device fails
+/// within them: a device that fails later is not given up.
+const REPLAY_PACKETS_MAX: usize = 64;
 
 /// What a pump decodes: the video where `video` says where, the sound where `sound`. Packets of every stream reach
 /// the packet sinks either way.
@@ -173,6 +177,8 @@ pub struct Pumped {
     pub video_frames: u64,
     /// Where the video was decoded: the device when it decoded the frames, else the CPU; `None` without video.
     pub decoded_on: Option<HwDecode>,
+    /// The device given up for the fallback within its first packets; `None` where none was.
+    pub fallback: Option<Fallback>,
 }
 
 /// Where a pump's packets go: each packet read, in the file's order.
@@ -209,6 +215,13 @@ struct VideoDecoding {
     decoder: decoder::Video,
     device: Option<Device>,
     decode: HwDecode,
+    /// The stream's codec parameters, for the fallback's decoder.
+    params: codec::Parameters,
+    options: VideoOptions,
+    /// The packets sent to the device from the start; `None` past [`REPLAY_PACKETS_MAX`], after a fallback, or where
+    /// there is none.
+    replay: Option<Vec<Packet>>,
+    fallback: Option<Fallback>,
 }
 
 /// The audio decoder of a pump.
@@ -249,8 +262,10 @@ impl Pump {
         let input = Input::open(path)?;
         let video = match (options.video, input.video.and_then(|i| input.input.stream(i))) {
             (Some(opts), Some(stream)) => {
-                let (decoder, device, decode) = open_video(&stream, opts)?;
+                let params = stream.parameters();
+                let (decoder, device, decode) = open_video(&params, opts)?;
                 let rate = stream.avg_frame_rate();
+                let falls_back = decode != HwDecode::Software && decode != opts.fallback;
                 Some(VideoDecoding {
                     index: stream.index(),
                     tb: stream.time_base(),
@@ -259,6 +274,10 @@ impl Pump {
                     decoder,
                     device,
                     decode,
+                    params,
+                    options: opts,
+                    replay: falls_back.then(Vec::new),
+                    fallback: None,
                 })
             }
             _ => None,
@@ -327,8 +346,7 @@ impl Pump {
             }
             let stream = packet.stream();
             if let Some(v) = self.video.as_mut().filter(|v| v.index == stream) {
-                v.decoder.send_packet(&packet).map_err(ff("decode the video"))?;
-                drain_video(v, clock, &mut state, frames)?;
+                decode_video(v, Some(&packet), clock, &mut state, frames)?;
             } else if let Some(s) = self.sound.as_mut().filter(|s| s.index == stream) {
                 s.decoder.send_packet(&packet).map_err(ff("decode the audio"))?;
                 drain_sound(s, clock, &mut state, frames)?;
@@ -345,8 +363,7 @@ impl Pump {
             }
         }
         if let Some(v) = self.video.as_mut() {
-            v.decoder.send_eof().map_err(ff("decode the video"))?;
-            drain_video(v, clock, &mut state, frames)?;
+            decode_video(v, None, clock, &mut state, frames)?;
         }
         if let Some(s) = self.sound.as_mut() {
             s.decoder.send_eof().map_err(ff("decode the audio"))?;
@@ -357,6 +374,7 @@ impl Pump {
             sound_end: state.sound_end.map(Tick),
             video_frames: state.video_frames,
             decoded_on: self.video.as_ref().map(|v| if state.on_device > 0 { v.decode } else { HwDecode::Software }),
+            fallback: self.video.as_ref().and_then(|v| v.fallback),
         };
         for sink in packets.iter_mut() {
             sink.finish()?;
@@ -366,6 +384,58 @@ impl Pump {
         }
         Ok(pumped)
     }
+}
+
+/// Send `packet` to the video decoder, `None` for the file's end, and give on what it decodes.
+///
+/// Where the device fails within its first packets, the fallback takes over and decodes them again; the frames it
+/// gives again, at or before the last one given, are dropped.
+fn decode_video(
+    v: &mut VideoDecoding,
+    packet: Option<&Packet>,
+    clock: Clock,
+    state: &mut State,
+    sinks: &mut [&mut dyn FrameSink],
+) -> Result<(), FfmpegError> {
+    if let (Some(replay), Some(p)) = (v.replay.as_mut(), packet) {
+        if replay.len() < REPLAY_PACKETS_MAX {
+            replay.push(p.clone());
+        } else {
+            v.replay = None;
+        }
+    }
+    let Err(error) = feed_video(v, packet, clock, state, sinks) else {
+        return Ok(());
+    };
+    let (FfmpegError::Ffmpeg { step, source }, Some(replay)) = (&error, v.replay.take()) else {
+        return Err(error);
+    };
+    let (decoder, device, decode) = open_video(&v.params, VideoOptions::only(v.options.fallback))?;
+    v.fallback = Some(Fallback { from: v.decode, to: decode, step, cause: *source });
+    (v.decoder, v.device, v.decode) = (decoder, device, decode);
+    for p in &replay {
+        feed_video(v, Some(p), clock, state, sinks)?;
+    }
+    if packet.is_none() {
+        feed_video(v, None, clock, state, sinks)?;
+    }
+    Ok(())
+}
+
+/// Send `packet` to the video decoder, `None` for the file's end, then give on every frame it has ready.
+fn feed_video(
+    v: &mut VideoDecoding,
+    packet: Option<&Packet>,
+    clock: Clock,
+    state: &mut State,
+    sinks: &mut [&mut dyn FrameSink],
+) -> Result<(), FfmpegError> {
+    match packet {
+        Some(p) => v.decoder.send_packet(p),
+        None => v.decoder.send_eof(),
+    }
+    .map_err(ff("decode the video"))?;
+    drain_video(v, clock, state, sinks)
 }
 
 /// Give every frame the video decoder has ready to the sinks, copied to memory where the device decoded it.

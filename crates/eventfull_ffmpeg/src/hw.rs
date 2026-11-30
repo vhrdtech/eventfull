@@ -87,22 +87,3 @@ pub(crate) fn download(on_device: &frame::Video, into: &mut frame::Video) -> Res
     }
     Ok(())
 }
-
-/// Whether the first device of `decode` opens on this PC; the CPU always does.
-pub(crate) fn opens(decode: HwDecode) -> bool {
-    if decode == HwDecode::Software {
-        return true;
-    }
-    let Some(kind) = device_type(decode) else {
-        return false;
-    };
-    let mut device: *mut AVBufferRef = ptr::null_mut();
-    // SAFETY: as in `attach`: a valid place for the new reference, the type's first device, no options.
-    let opened = unsafe { av_hwdevice_ctx_create(&raw mut device, kind, ptr::null(), ptr::null_mut(), 0) };
-    if device.is_null() {
-        return false;
-    }
-    // SAFETY: `device` is the one reference made above; unref releases the device and nulls the pointer.
-    unsafe { av_buffer_unref(&raw mut device) };
-    opened >= 0
-}
