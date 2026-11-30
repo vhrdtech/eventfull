@@ -2035,7 +2035,7 @@ steps; the same steps run in a window or headless with a report. Plan: tpm P2555
 
 - ✅ **SCN-1 scenario-frame**: `eventfull_scenario`. A `Scenario` has steps, one call per step, and a stage;
   `ScenarioEntry` registers it with inventory. `Setup` gives a seed, a size (`test`, `bench`, `full`) and a scratch
-  folder per run. `StepCtx` records metrics and checks. `run` takes the steps in order and times each, wall and CPU;
+  directory per run. `StepCtx` records metrics and checks. `run` takes the steps in order and times each, wall and CPU;
   a failed step stops the run, a failed check does not. `Worker` runs the steps on a thread: commands in, events out,
   both bounded. A run gives the tables `<name>.steps`, `<name>.metrics` and `<name>.checks` of
   `ww_tape_bench_report`.
