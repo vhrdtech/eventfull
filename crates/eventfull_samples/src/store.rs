@@ -130,7 +130,16 @@ impl SampleStore {
     ///
     /// The scratch folder or the store refused.
     pub fn new(seed: u64) -> Result<Self, SampleError> {
-        Self::build(seed, Extras::default())
+        Self::build(seed, Extras::default(), None)
+    }
+
+    /// [Self::new] in a folder in `scratch`, deleted with the store.
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn new_in(scratch: &std::path::Path, seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, Extras::default(), Some(scratch))
     }
 
     /// [Self::new] with two more series in the run: `motor.torque`, i16 samples as the phase's, and `motor.speed`, i32.
@@ -139,7 +148,7 @@ impl SampleStore {
     ///
     /// The scratch folder or the store refused.
     pub fn with_more_series(seed: u64) -> Result<Self, SampleError> {
-        Self::build(seed, Extras { more_series: true, ..Extras::default() })
+        Self::build(seed, Extras { more_series: true, ..Extras::default() }, None)
     }
 
     /// [Self::new] with `can1.frames`: the first [PACKETS_SPAN_NS] of frame v02's CAN frames
@@ -150,7 +159,7 @@ impl SampleStore {
     ///
     /// The scratch folder or the store refused.
     pub fn with_packets(seed: u64) -> Result<Self, SampleError> {
-        Self::build(seed, Extras { packets: true, ..Extras::default() })
+        Self::build(seed, Extras { packets: true, ..Extras::default() }, None)
     }
 
     /// [Self::new] with `dev0.events`: [DEVICE_ITEMS] items [DEVICE_STEP_TICKS] apart from tick [DEVICE_FIRST_TICK] of
@@ -160,11 +169,14 @@ impl SampleStore {
     ///
     /// The scratch folder or the store refused.
     pub fn with_device_clock(seed: u64) -> Result<Self, SampleError> {
-        Self::build(seed, Extras { device_clock: true, ..Extras::default() })
+        Self::build(seed, Extras { device_clock: true, ..Extras::default() }, None)
     }
 
-    fn build(seed: u64, extras: Extras) -> Result<Self, SampleError> {
-        let dir = tempfile::tempdir()?;
+    fn build(seed: u64, extras: Extras, scratch: Option<&std::path::Path>) -> Result<Self, SampleError> {
+        let dir = match scratch {
+            Some(root) => tempfile::tempdir_in(root)?,
+            None => tempfile::tempdir()?,
+        };
         let store = Store::open(&dir.path().join(crate::cache::PROJECT_FILE), StoreOptions::deterministic())?;
         let clock = ns_clock()?;
         let mut w = store.begin_run(&record(), eventfull_store::RunOptions::deterministic())?;
@@ -336,6 +348,11 @@ impl LiveSample {
             self.next += 1_000_000;
         }
         Ok(())
+    }
+
+    /// The run's id.
+    pub fn run(&self) -> RunId {
+        self.writer.id()
     }
 
     /// Closes the run.

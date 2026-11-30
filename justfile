@@ -45,11 +45,15 @@ snapshots:
 book-shots:
     LIBGL_ALWAYS_SOFTWARE=1 cargo run -p eventfull_book_shots
 
-# The gallery: the new UI elements live in a native window, under theme, orientation and scale switches
-gallery:
-    cargo run -p eventfull_gallery --profile deploy
+# The window: the scenarios and the UI elements' pages; `just scenarios crash-recovery` opens it running that scenario
+scenarios *args:
+    cargo run -p eventfull_scenarios_app --profile deploy -- {{ args }}
 
-# The libraries are taken by apps through git; the binaries (eventfull-gallery, eventfull_benchmarks) are run with
+# The scenarios headless, without egui: `just scenarios-run --size bench --json report.json` for their report
+scenarios-run *args:
+    cargo run -p eventfull_scenarios_run --profile deploy -- {{ args }}
+
+# The libraries are taken by apps through git; the binaries (eventfull-scenarios, eventfull-scenarios-run, eventfull_benchmarks) are run with
 # cargo, not put on PATH: install is a build check in the deploy profile.
 install:
     cargo build --workspace --profile deploy

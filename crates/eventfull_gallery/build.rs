@@ -1,6 +1,6 @@
 //! Sets `GIT_SHA` (short, `-dirty` from the index) and `BUILD_TIME` (the commit's own time, not the clock) for
-//! `eventfull-gallery --version`, so any installed build can be traced back to its commit. Both fall back to `unknown`
-//! without git.
+//! the window's build badge and its self-performance run, so a build can be traced back to its commit. Both fall back
+//! to `unknown` without git.
 
 use std::process::Command;
 

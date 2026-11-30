@@ -1,0 +1,23 @@
+[package]
+name = "eventfull_scenario"
+description = "The frame of eventfull's scenarios: the Scenario trait, its steps, a headless and a threaded runner, the report tables"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_store = { workspace = true }
+eventfull_time = { workspace = true }
+inventory = { workspace = true }
+# The process's CPU time around each step
+rustix = { workspace = true, features = ["time"] }
+# The scratch folder of a run, deleted with it
+tempfile = { workspace = true }
+ww_tape_bench_report = { workspace = true }
+
+[lints]
+workspace = true

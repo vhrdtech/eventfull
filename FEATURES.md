@@ -48,7 +48,13 @@ by IOWeaver" rather than "verified here".
 | `eventfull_benchmarks` | Benchmarks of event time codecs, live append, SIMD bit layouts and lane rendering on generated and real workloads, the lane and store read benches also counting allocations and bytes allocated per frame, warm and cold (`allocs.rs`, a counting global allocator in this binary only; binary, not published). |
 | `eventfull_headless` | egui_kittest harnesses on a CPU rasteriser, so a rendered picture is the same on every PC. |
 | `eventfull_book_shots` | The ww_tape book's data figures: eventfull lanes over ww_tape's example_drive hour, rendered headless to PNG (binary `eventfull-book-shots`, not published). |
-| `eventfull_gallery` | A native gallery of the new UI elements, a page each, under switches for theme, orientation and UI scale, with a frame-time readout (binary `eventfull-gallery`, not published). |
+| `eventfull_gallery` | A native gallery of the new UI elements, a page each, under switches for theme, orientation and UI scale, with a frame-time readout (opened by `eventfull-scenarios`, not published). |
+| `eventfull_scenario` | The frame of the scenarios: the `Scenario` trait, steps, metrics and checks, a headless runner and a worker thread, report tables. No egui. |
+| `eventfull_scenarios` | The scenarios, a module each: `project-layers`, `crash-recovery`. |
+| `eventfull_scenarios_ui` | The Scenarios page in the gallery's frame: steps, controls, the stage's store in the timeline widget. |
+| `eventfull_scenarios_args` | The clap arguments both scenario binaries share: size, seed, scratch, scenario names. |
+| `eventfull_scenarios_run` | Binary `eventfull-scenarios-run`: the scenarios headless, Markdown tables and a JSON report, no egui (not published). |
+| `eventfull_scenarios_app` | Binary `eventfull-scenarios`: the scenarios in a window (not published). |
 | `eventfull_timeline` | egui painters of the timeline: ruler, event and series lanes, debug overlay, text cuts, theme. The assembled widget over the store comes with widget-on-store (P2555#14nov-2105d). |
 
 ## Core storage (`CORE`)
@@ -147,6 +153,9 @@ by IOWeaver" rather than "verified here".
   deleted only once closed (`Refusal::Open`). A track is put into
   the file when defined (`TapeMux::put_definitions`): one with no data reads back present and empty. A memory project
   of puts alone keeps its bound. Open: CORE-122, CORE-123 (tpm P2555 `project-file.md`).
+- ✅ **CORE-124 store-undo**: `Store::undo` and `Store::redo` make an undo or redo entry on the project track and
+  raise the store's subscribers, so a timeline follows an undone put (`store.rs`; test
+  `store::an_undone_put_goes_and_a_redo_brings_it_back`).
 - 🐛 **CORE-123 follow-past-damage**: a store open to read stops following its project file at the first block
   that doesn't check, also in bytes the writer finished: ww_tape_fs's `ChainFollower` waits there for good, so no
   entry or chunk after it is read until the store is opened again, and `Store::follow_damage` names the rest of the
@@ -1117,7 +1126,7 @@ the storage.
 - 📋 **TL-100 time-stretched-inspector**: S9's alternative card for a selected packet row: the time axis stretched
   open under the row so the card takes room in time instead of lying over the rows below.
 - ✅ **TL-63 ui-gallery**: a native window to look at the new UI elements live instead of at snapshots:
-  `eventfull_gallery` (binary `eventfull-gallery`, `just gallery`). A left list of pages, each registered by
+  `eventfull_gallery`, opened by `eventfull-scenarios` (`just scenarios`; its own binary went in SCN-2). A left list of pages, each registered by
   itself with `inventory` (`PageEntry`); a top bar of switches every page honours: light or dark, horizontal or
   vertical time, UI zoom (100, 125, 150, 200 % of the display's native scale, applied from the first frame; the
   pixels per point beside it), the build badge (version, SHA, debug or
@@ -2048,6 +2057,50 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   resized, with callbacks that can veto or adjust, snapping, and background ranges as a public primitive
   (vis-timeline). *differentiator* `EditIntent` (`eventfull_view/src/intent.rs`) turns an edit into an op; Move, Resize and Delete carry the
   `ItemVersion` (the op that last put the item) they were read at, and a stale or gone item is refused (P2555#18nov-0935c).
+
+## Scenarios (`SCN`)
+
+One app, `eventfull-scenarios`, is eventfull's demo, benchmark and end-to-end test runner. A scenario is a story in
+steps; the same steps run in a window or headless with a report. Plan: tpm P2555 `design/scenarios.md`.
+
+- ✅ **SCN-1 scenario-frame**: `eventfull_scenario`. A `Scenario` has steps, one call per step, and a stage;
+  `ScenarioEntry` registers it with inventory. `Setup` gives a seed, a size (`test`, `bench`, `full`) and a scratch
+  directory per run. `StepCtx` records metrics and checks. `run` takes the steps in order and times each, wall and CPU;
+  a failed step stops the run, a failed check does not. `Worker` runs the steps on a thread: commands in, events out,
+  both bounded. A run gives the tables `<name>.steps`, `<name>.metrics` and `<name>.checks` of
+  `ww_tape_bench_report`.
+- ✅ **SCN-2 scenarios-window**: `eventfull_scenarios_ui`, the Scenarios page in `eventfull_gallery`'s frame, whose
+  element pages share the window: `eventfull-gallery` and `just gallery` are gone. The page has
+  scenario, size and seed pickers, and Step, Run all and Reset, disabled with the reason. Each step shows its state,
+  time and failed checks, its metrics on hover. The stage's notes and its store in the timeline widget sit beside.
+- ✅ **SCN-3 scenarios-cli**: two binaries. `eventfull-scenarios-run` (`eventfull_scenarios_run`) runs headless and
+  links no egui, so a CI build skips the GUI stack: `list` and `[SCENARIO...] [--size] [--seed] [--scratch]
+  [--json FILE] [--color]`. It prints the machine, the build and each table as Markdown (ww_tape_bench's `Bench`) and
+  exits non-zero on a failed step or check. `eventfull-scenarios` (`eventfull_scenarios_app`) is the window:
+  `[SCENARIO] [--size] [--seed] [--scratch] [--color]` opens it running that scenario. Both take their arguments from
+  `eventfull_scenarios_args`; completion offers scenario names with their titles; `--version` names the commit.
+- ✅ **SCN-4 project-layers**: a project with a closed run; a rerun of part of the phase put over it as a result
+  layer, undone, redone, undone and redone many times (timed), and found again by a second open of the file to read.
+- ✅ **SCN-5 crash-recovery**: a project with a closed run and a run being written, flushed, its writer left open;
+  the file's bytes cut at seeded random points (half in the open run's bytes) and each opened: the closed run
+  whole in every cut past it, the open run's items a prefix of those written, more bytes never fewer items, open
+  time p50 and max. Reports the items lost with the whole file: the open chunk, which no live log carries at
+  1 kHz (848 of 50 000 at bench size).
+- 📋 **SCN-6 live-follow**: a capture up to 10 Gbit/s written live, a reader in another process at frame rate;
+  each side's rate, lag, drops (tpm P2555#15nov-1306b).
+- 📋 **SCN-7 motor-zoom**: an hour of three phase currents at 48 kHz zoomed in octaves from the hour to samples,
+  layout time per zoom, cold and warm (tpm P2555#30nov-1913).
+- 📋 **SCN-8 picture-grid**: a picture track beside events, scrubbed and zoomed to thumbnails (tpm
+  P2555#30nov-1913d, after TL-38).
+- 📋 **SCN-9 bus-scale**: 100 CAN tracks of up to 100M frames panned and zoomed at full zoom-out, from the
+  `widget` and `view-bins` benches (tpm P2555#30nov-1913b).
+- 📋 **SCN-10 report-upload**: the headless report sent to a results server (tpm P2555#30nov-1913f).
+- 📋 **SCN-11 headless-frames**: the scenario page drawn headless after each step, UI and worker time per frame
+  as metrics, by the window binary so `eventfull-scenarios-run` stays without egui (tpm P2555#30nov-1913c).
+- 📋 **SCN-12 store-read-benches**: `eventfull_benchmarks`' store and read benches moved into scenarios; codec and
+  SIMD microbenchmarks stay there (tpm P2555#30nov-2040).
+- 📋 **SCN-13 lane-render-benches**: `eventfull_benchmarks`' lane benches moved into scenarios, layout headless and
+  painting through SCN-11 (tpm P2555#30nov-2040b).
 
 ## Build and CI (`BUILD`)
 

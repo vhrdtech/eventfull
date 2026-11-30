@@ -1,0 +1,36 @@
+[package]
+name = "eventfull_scenarios_run"
+description = "eventfull-scenarios-run: eventfull's scenarios headless, timed, printed as tables and written as a JSON report"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+include.workspace = true
+publish = false
+
+[[bin]]
+name = "eventfull-scenarios-run"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+clap_complete = { workspace = true }
+eventfull_scenario = { workspace = true }
+eventfull_scenarios = { workspace = true }
+eventfull_scenarios_args = { workspace = true }
+vc_build = { workspace = true }
+vc_complete = { workspace = true }
+vc_ui = { workspace = true }
+ww_tape_bench = { workspace = true }
+
+[build-dependencies]
+vc_build = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+ww_tape_bench_report = { workspace = true }
+
+[lints]
+workspace = true

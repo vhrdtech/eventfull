@@ -73,8 +73,8 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
 - `crates/eventfull_selfperf/` — own performance as tracks of a run the app lends (TL-69): `lib.rs` (`SelfPerf::attach`, the grid fill, hitches), `tracks.rs`, `host.rs` (the host clock, the `Host` port: `SystemHost`, `ManualHost`), `memory.rs` (resident set). Off by default; warm frames allocate nothing.
 - `crates/eventfull_testfork/` — tests only (unix): `HeldChild`, a child forked and held at a chosen point holding the parent's descriptors. It forces the races a fork opens with `unsafe` (fork, pipe, `_exit`). `crates/eventfull_testalloc/`: tests only, the counting allocator of the test binaries.
 - `crates/eventfull_book_shots/` — the ww_tape book's data figures (TL-79): `drive.rs` (example_drive's hour), `rf.rs` (example_rf's RF capture), `shots.rs`, `board.rs` (the timeline's painters), `render.rs` (PNG). `just book-shots` writes `shots/`; its tests fail when a committed shot differs from a fresh render. `crates/eventfull_headless/`: `cpu_harness`, egui_kittest on a CPU rasteriser.
-- `crates/eventfull_benchmarks/` — benchmarks of time codecs and lane rendering (`cargo run --release -p eventfull_benchmarks -- run DATA_DIR`); a binary, not part of any consumer's build.
-- `crates/eventfull_gallery/` — binary `eventfull-gallery` (`just gallery`), the only crate with eframe:
+- `crates/eventfull_benchmarks/` — benchmarks of time codecs and lane rendering (`cargo run --release -p eventfull_benchmarks -- run DATA_DIR`); a binary, not part of any consumer's build. The scenarios (SCN): `eventfull_scenario` the frame (trait, runner, worker, report tables; no egui), `eventfull_scenarios` one module each, `eventfull_scenarios_ui` their gallery page; binaries `eventfull-scenarios-run` (headless, no egui; `just scenarios-run`) and `eventfull-scenarios` (the window; `just scenarios`), arguments in `eventfull_scenarios_args`.
+- `crates/eventfull_gallery/` — the window's frame and the UI elements' pages, opened by `eventfull-scenarios`:
   - `gallery.rs` (switches, page list), `registry.rs` (`Page`, `PageEntry` via inventory).
   - `pages/` (a module per page: theme, view model, ruler, event lane, series lane; `panel.rs` what the element pages share).
 - `crates/eventfull_timeline/` — the egui painters and the widget over a store (`widget/`); lane bodies go to a `SurfaceProvider` (`surface.rs`):
@@ -99,7 +99,7 @@ is a breaking change: say so in the CHANGELOG and, if practical, open the matchi
 just test        # cargo nextest run (unit tests + the kittest suite), then cargo test --doc
 just lint        # cargo fmt --check, cargo clippy -D warnings, spl check (spirit_level.toml); checks only, never edits
 cargo fmt --all  # fixes formatting, max_width 140 (rustfmt.toml)
-just gallery     # the gallery of the new UI elements in a native window
+just scenarios   # the window: the scenarios and the UI elements' pages; `just scenarios-run` the scenarios headless, with a report
 just snapshots   # refresh the kittest image snapshots after an intended visual change, then commit the PNG files
 just install     # nothing put on PATH: a build check with the deploy profile
 just deploy      # refuses on local changes, git pull --ff-only, build, test

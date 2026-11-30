@@ -354,7 +354,7 @@ fn start_self_perf(settings: &Settings, host: &Arc<dyn Host>) -> Result<Recordin
     );
     let record = RunRecordOwned {
         producer: ProducerOwned {
-            id: "eventfull-gallery".into(),
+            id: "eventfull-scenarios".into(),
             version: FullVersionOwned::new(b.name.into(), version),
             git_sha: b.git_sha.into(),
         },
