@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-11-30
+
 ### Added
 
 - `eventfull_ffmpeg::Pump`: one read of a file into packet and frame sinks, with a cancel flag (TL-105).
