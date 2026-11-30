@@ -12,6 +12,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- ww_tape 0.17.0: definitions and state puts get a first copy 4 KiB on (CORE-121).
+- **Breaking:** ww_tape 0.15: older project files with coded records, keyed puts or tile summaries no longer read (CORE-121).
+- ww_base at 3e783da, shrink_wrap at 4d37825, as ww_tape 0.17.0 needs.
+
 ## [0.19.0] - 2026-11-25
 
 ### Added
