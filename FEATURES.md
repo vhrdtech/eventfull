@@ -2068,7 +2068,11 @@ steps; the same steps run in a window or headless with a report. Plan: tpm P2555
   `widget` and `view-bins` benches (tpm P2555#30nov-1913b).
 - 📋 **SCN-10 report-upload**: the headless report sent to a results server (tpm P2555#30nov-1913f).
 - 📋 **SCN-11 headless-frames**: the scenario page drawn headless after each step, UI and worker time per frame
-  as metrics (tpm P2555#30nov-1913c).
+  as metrics, by the window binary so `eventfull-scenarios-run` stays without egui (tpm P2555#30nov-1913c).
+- 📋 **SCN-12 store-read-benches**: `eventfull_benchmarks`' store and read benches moved into scenarios; codec and
+  SIMD microbenchmarks stay there (tpm P2555#30nov-2040).
+- 📋 **SCN-13 lane-render-benches**: `eventfull_benchmarks`' lane benches moved into scenarios, layout headless and
+  painting through SCN-11 (tpm P2555#30nov-2040b).
 
 ## Build and CI (`BUILD`)
 
