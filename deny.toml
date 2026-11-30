@@ -17,6 +17,7 @@ allow = [
     "Ubuntu-font-1.0",                # egui's fonts
     "Unicode-3.0",
     "Unlicense",
+    "WTFPL",                          # ffmpeg-next and ffmpeg-sys-next, the FFmpeg bindings of eventfull_ffmpeg
     "Zlib",
 ]
 

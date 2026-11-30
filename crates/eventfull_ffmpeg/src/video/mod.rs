@@ -42,8 +42,8 @@ pub(crate) struct Device {
 
 /// A file's video, open for reading frames of any span on its media clock.
 ///
-/// Tick 0 is the earliest start of the file's video and audio stream, a tick a nanosecond: a [`SoundReader`]
-/// (crate::SoundReader) of the same file counts the same ticks. Each call to [`frames`](Self::frames) seeks to the
+/// Tick 0 is the earliest start of the file's video and audio stream, a tick a nanosecond: a
+/// [`SoundReader`](crate::SoundReader) of the same file counts the same ticks. Each call to [`frames`](Self::frames) seeks to the
 /// keyframe before the span and decodes on from there, so a read costs the span plus at most one group of pictures.
 pub struct VideoReader {
     pub(crate) input: Input,
