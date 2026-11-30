@@ -265,6 +265,12 @@ impl Timeline {
         self.bodies.iter().find(|(t, _)| *t == track).map(|(_, r)| *r)
     }
 
+    /// Where the bodies of the lanes on screen last frame were, all together: a host draws a strip of its own along the
+    /// same time between their ends (a picture lane, TL-38).
+    pub fn bodies_rect(&self) -> Option<Rect> {
+        self.bodies.iter().map(|(_, r)| *r).reduce(Rect::union)
+    }
+
     /// The items under the pointer as last read: the lane's track, the mark's items, and the first of them read.
     pub fn hovered(&self) -> Option<(TrackId, core::ops::Range<u64>, &[ItemTimes])> {
         let h = &self.shown.hovered;
