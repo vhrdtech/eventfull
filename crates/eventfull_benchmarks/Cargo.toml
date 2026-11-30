@@ -16,6 +16,9 @@ eventfull_timeline = { workspace = true }
 eventfull_core = { workspace = true, features = ["std"] }
 eventfull_gpu = { workspace = true }
 eventfull_datagen = { workspace = true }
+# media-read: the range reader and its synthetic recording
+eventfull_ffmpeg = { workspace = true, features = ["synth"] }
+eventfull_picture = { workspace = true }
 eventfull_sample_decoders = { workspace = true }
 eventfull_samples = { workspace = true }
 eventfull_selfperf = { workspace = true }

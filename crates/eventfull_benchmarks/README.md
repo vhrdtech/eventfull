@@ -8,6 +8,7 @@ Benchmarks of event time representations:
 - live append with a reorder window
 - bit layouts for SIMD decoding
 - per-pixel rendering of a timeline lane
+- video decode through `eventfull_ffmpeg`'s range reader, per device (`media-read`: 1080p60 H.264 against real time)
 - allocations and bytes allocated per frame, warm and cold, in the lane and store read benches (a counting global allocator in this binary only)
 
 Workloads come from `eventfull_datagen`; real captures are read from a data folder when present.
@@ -28,6 +29,7 @@ cargo run --release -p eventfull_benchmarks -- series-lane ~/data/eventfull-benc
 cargo run --release -p eventfull_benchmarks -- series-sweep ~/data/eventfull-bench [HOURS]
 cargo run --release -p eventfull_benchmarks -- gpu-lanes [FRAMES] [--save DIR]
 LIBGL_ALWAYS_SOFTWARE=1 cargo run --release -p eventfull_benchmarks -- gpu-lanes --software
+cargo run --release -p eventfull_benchmarks -- media-read [FILE]
 cargo run --release -p eventfull_benchmarks -- simd
 RUSTFLAGS="-C target-cpu=x86-64-v3" cargo run --release -p eventfull_benchmarks -- simd
 ```
