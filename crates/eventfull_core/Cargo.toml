@@ -33,15 +33,6 @@ ww_tape = { workspace = true }
 # spirit-level: allow(core-crate-deps) expires=2027-11-21 run records and API bundles name versions as ww_version types
 ww_version = { workspace = true }
 
-[build-dependencies]
-# build.rs: the crate's own bundle and ApiHash
-# spirit-level: allow(core-crate-deps) expires=2027-11-21 build.rs only: walks the source into the API bundle; nothing is linked (P2401#15nov-1233)
-wire_weaver_core = { workspace = true }
-# spirit-level: allow(core-crate-deps) expires=2027-11-21 build.rs only: encodes the bundle and its ApiHash; nothing is linked
-ww_self = { workspace = true }
-# spirit-level: allow(core-crate-deps) expires=2027-11-21 build.rs only: names the walked crates by version; nothing more is linked
-ww_version = { workspace = true, features = ["std"] }
-
 [dev-dependencies]
 # tests/it/model.rs: calls in any order against the model
 proptest = { workspace = true }

@@ -83,7 +83,7 @@ by IOWeaver" rather than "verified here".
   `UserItem`s with `Anchor`s on the pointed-at clock and an optional exact item, `Marker`, `Label` (`user.rs`); `MediaRef` and `Frame` (`media.rs`); the time types are `eventfull_time`'s, and `TypeRef`,
   `TypedItem`, `Dimension`, `track_id` and `track_key` are ww_tape's, all re-exported. Wire
   version `w0.0`, the design line, checked by the wire_weaver evolution test (`tests/it/evolution.rs`, `just
-  api-check`); `build.rs` embeds the crate's bundle, every definition in-line, and its ApiHash, which `type_ref` names.
+  api-check`) against `api_snapshots/`; `own_snapshot!()` embeds the saved bundle and its ApiHash, which `type_ref` names.
 - 🚧 **CORE-104 run-facts**: what is said about a run after its record lives in the run's own chain, as `Entry`
   records (CORE-117) on the store's facts track (`u32::MAX - 2`, `facts.rs`). Every close writes `Abort` or
   `Recovered` where they apply, then `Closed` (`write.rs` `Ending::facts_of`); `InputRead::last_close` names the close
@@ -2005,7 +2005,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   track id, heights, hidden and pinned lanes, a lane's channels (S5), group glyph and range rule, groups, depth
   limit, reference clock, zoom; round-trips in
   `tests/it/layout.rs`; `ViewState::to_layout` and `apply_layout` save and restore the exact window. The layout is versioned as
-  eventfull_core is: wire `w0.0` in the manifest, `VERSION`, `BUNDLE` and `API_HASH` made by `build.rs` from the source,
+  eventfull_core was before CORE-63's snapshot: wire `w0.0` in the manifest, `VERSION`, `BUNDLE` and `API_HASH` made by `build.rs` from the source,
   checked by `tests/it/evolution.rs` (`version_and_bundle_follow_the_source`); the move to `w1.0` waits until layouts
   reach users' disks (P2555#18nov-0935). Formats,
   colour rules, markers and picking a layout by content are not yet in it.

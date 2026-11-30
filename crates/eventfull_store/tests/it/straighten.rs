@@ -342,7 +342,11 @@ fn references_taken_before_a_straighten_resolve_to_the_same_items_after() {
     let r = at(root.path(), s.run).open(ReadMode::Prefix).expect("open");
     let stretches = r.events.items(s.origins[0], None).expect("origin items").items.len();
     assert!(
-        r.events.described().bundles.iter().any(|b| b.as_slice() == eventfull_core::API_HASH.as_slice()),
+        r.events
+            .described()
+            .bundles
+            .iter()
+            .any(|b| b.as_slice() == eventfull_core::SNAPSHOT_API_HASH.as_slice()),
         "the map's type"
     );
     assert!(stretches <= 2 * refs_of(root.path(), backfill).len() + 1, "{stretches} stretches");

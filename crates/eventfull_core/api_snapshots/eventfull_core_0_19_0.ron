@@ -1,6 +1,6 @@
 // eventfull_core 0.19.0 traits and types, saved by `ww api save`.
 // Do not edit, bump the crate version and save a new snapshot instead.
-// shrink_wrap sha256: 7bfa3539c2ef23b3e2898569524981a0b78da0b38881a4aaad6978eafb12b4af
+// shrink_wrap sha256: e82eb77ecd592976d97cbcf6fe10da1c4408630d259c7c2d4e574795e402a83b
 (magic: 2837124336, ww_self_version: (major: 0, minor: 7, patch: 0), root: (docs: [
     "The contract of eventfull: every type a store, a file, a widget and a tool share, as wire_weaver types.",
     "",
@@ -24,8 +24,8 @@
     "The crate does no I/O.",
     "",
     "The types are on wire_weaver\'s wire version [VERSION], `w0.0`: the design line, checked by the evolution test",
-    "but without a saved snapshot until the move to `w1.0`. [BUNDLE] is the crate\'s API bundle, made from its source",
-    "at build time, and [API_HASH] its hash, which [type_ref]s to this crate\'s types name.",
+    "against the snapshot saved in `api_snapshots/`. [SNAPSHOT_BUNDLE] is the crate\'s API bundle, taken from that",
+    "snapshot, and [SNAPSHOT_API_HASH] its hash, which [type_ref]s to this crate\'s types name.",
 ], crate_idx: 0, trait_name: "eventfull_core", items: [
     (id: 0, kind: Trait(trait_idx: 0, omitted: None), multiplicity: Flat, since: None, ident: "Project", docs: [], optional: None, meta: None, identity: None),
 ], compact_id: None, meta: None), types: [

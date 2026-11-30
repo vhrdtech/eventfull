@@ -174,7 +174,7 @@ fn each_call_takes_its_track() {
 /// and returning the entry or a refusal.
 #[test]
 fn the_trait_has_a_method_per_call() {
-    let bundle = ww_self::snapshot::decode(BUNDLE).expect("decodes");
+    let bundle = ww_self::snapshot::decode(SNAPSHOT_BUNDLE).expect("decodes");
     let project = bundle
         .traits
         .iter()

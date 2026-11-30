@@ -18,6 +18,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** ww_tape 0.15: older project files with coded records, keyed puts or tile summaries no longer read (CORE-121).
 - ww_base at 3e783da, shrink_wrap at 9958606, as ww_tape 0.17.0 and wire_weaver need.
 - wire_weaver at 25b3a8b: eventfull_core, eventfull_time and eventfull_view keep their w0 API snapshots in `api_snapshots/` (CORE-63).
+- **Breaking:** `BUNDLE`, `API_HASH` are `SNAPSHOT_BUNDLE`, `SNAPSHOT_API_HASH` from the saved snapshot; no build script (CORE-63).
+- eventfull_core's bundle names eventfull_time's types by crate and version instead of copying them in (CORE-63).
 
 ## [0.19.0] - 2026-11-25
 
