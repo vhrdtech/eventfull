@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-11-30
+
 ### Added
 
 - `eventfull_picture::VideoRead`: the video decoders' contract, with `VideoInfo`, `HwDecode`, `FrameShape`, `Step`, `FrameRate` (TL-101).
