@@ -147,6 +147,9 @@ by IOWeaver" rather than "verified here".
   deleted only once closed (`Refusal::Open`). A track is put into
   the file when defined (`TapeMux::put_definitions`): one with no data reads back present and empty. A memory project
   of puts alone keeps its bound. Open: CORE-122, CORE-123 (tpm P2555 `project-file.md`).
+- ✅ **CORE-124 store-undo**: `Store::undo` and `Store::redo` make an undo or redo entry on the project track and
+  raise the store's subscribers, so a timeline follows an undone put (`store.rs`; test
+  `store::an_undone_put_goes_and_a_redo_brings_it_back`).
 - 🐛 **CORE-123 follow-past-damage**: a store open to read stops following its project file at the first block
   that doesn't check, also in bytes the writer finished: ww_tape_fs's `ChainFollower` waits there for good, so no
   entry or chunk after it is read until the store is opened again, and `Store::follow_damage` names the rest of the

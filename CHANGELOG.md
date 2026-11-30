@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Store::undo`, `Store::redo`: undo and redo of an entry, heard by the store's subscribers (CORE-124).
+
 ## [0.19.0] - 2026-11-25
 
 ### Added
