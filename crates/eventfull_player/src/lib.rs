@@ -34,7 +34,6 @@ mod settings;
 mod shared;
 
 pub use audio::{AudioFault, AudioOut, SoundFeed};
-pub use eventfull_picture::FrameIndex;
 #[cfg(feature = "fake")]
 pub use fake::{FAKE_KEPT_VALUES_MAX, FakeAudioOut};
 pub use frames::PlayerFrames;

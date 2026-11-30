@@ -20,7 +20,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
-- `FrameIndex` moved from `eventfull_player` to `eventfull_picture`; `eventfull_player` still re-exports it (TL-109).
+- `FrameIndex` moved from `eventfull_player` to `eventfull_picture`: import it from `eventfull_picture` (TL-109).
 - The player's extent and readers follow a frame index that grows (TL-104).
 - `synth::Recording` gains `durations` for variable rates: struct literals add `durations: Vec::new()` (TL-109).
 
