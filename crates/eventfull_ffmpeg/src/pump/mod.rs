@@ -6,11 +6,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eventfull_picture::{FrameRate, HwDecode, PixelFormat, VideoInfo};
-use eventfull_time::Tick;
-use ffmpeg_next::{Packet, Rational, codec, decoder, frame};
+use eventfull_time::{Tick, TickSpan};
+use ffmpeg_next::{ChannelLayout, Packet, Rational, codec, decoder, frame};
 
 use crate::error::{FfmpegError, ff};
-use crate::source::{Clock, Input, frame_end, frame_rate, open_audio};
+use crate::source::{Clock, Input, NANOS, frame_end, frame_rate, open_audio, seek_target};
 use crate::video::frames::{passed, planes, set_matrix};
 use crate::video::{Device, Fallback, VideoOptions, open_video};
 use crate::{PlaneRef, SourceInfo, hw};
@@ -20,6 +20,13 @@ pub(crate) use self::cadence::Cadence;
 /// Video packets a pump keeps from the file's start, to decode them again on the fallback where the device fails
 /// within them: a device that fails later is not given up.
 const REPLAY_PACKETS_MAX: usize = 64;
+
+/// Sound a range's read starts at least this long before the range, ns: the audio decoder's priming.
+const PREROLL_NS: i64 = 200_000_000;
+
+/// Sound frames a range's read holds until its first video frame shows the seek landed at or before the range;
+/// past it the read gives up stepping back and goes on from where it is.
+const HELD_SOUND_MAX: usize = 1024;
 
 /// What a pump decodes: the video where `video` says where, the sound where `sound`. Packets of every stream reach
 /// the packet sinks either way.
@@ -138,7 +145,11 @@ pub struct DecodedSound<'a> {
     start: i64,
 }
 
-impl DecodedSound<'_> {
+impl<'a> DecodedSound<'a> {
+    pub(crate) fn new(frame: &'a frame::Audio, start: i64) -> Self {
+        Self { frame, start }
+    }
+
     /// Where its first sample is on the media clock.
     pub fn start(&self) -> Tick {
         Tick(self.start)
@@ -254,6 +265,65 @@ struct State {
     video_frames: u64,
     /// Video frames the device decoded.
     on_device: u64,
+    /// The range being read, for a read over ranges.
+    window: Option<Window>,
+}
+
+impl State {
+    fn new() -> Self {
+        Self {
+            decoded: frame::Video::empty(),
+            copied: frame::Video::empty(),
+            audio: frame::Audio::empty(),
+            last: None,
+            video_end: None,
+            sound_end: None,
+            video_frames: 0,
+            on_device: 0,
+            window: None,
+        }
+    }
+
+    fn pumped(&self, video: Option<&VideoDecoding>) -> Pumped {
+        Pumped {
+            video_end: self.video_end.map(Tick),
+            sound_end: self.sound_end.map(Tick),
+            video_frames: self.video_frames,
+            decoded_on: video.map(|v| if self.on_device > 0 { v.decode } else { HwDecode::Software }),
+            fallback: video.and_then(|v| v.fallback),
+        }
+    }
+}
+
+/// One range of a read over ranges: what it keeps and where it goes on the output clock.
+struct Window {
+    /// The range's start on the media clock.
+    start: i64,
+    /// The range's end on the media clock.
+    end: i64,
+    /// Where the range starts on the output clock.
+    offset: i64,
+    /// Where the read was sought to.
+    target: i64,
+    /// The first frame of the stream that decides the seek was at or before the range's start.
+    checked: bool,
+    /// The seek landed after the range's start: seek further back.
+    retry: bool,
+    /// No video is decoded: the first sound frame decides the seek.
+    sound_decides: bool,
+    /// The video reached the range's end.
+    video_done: bool,
+    /// The sound reached the range's end.
+    sound_done: bool,
+    /// Sound decoded before the check, with each frame's start.
+    held: Vec<(frame::Audio, i64)>,
+}
+
+impl Window {
+    /// Where `t` of the media clock is on the output clock.
+    fn out(&self, t: i64) -> i64 {
+        t - self.start + self.offset
+    }
 }
 
 impl Pump {
@@ -323,16 +393,7 @@ impl Pump {
         frames: &mut [&mut dyn FrameSink],
         cancel: &AtomicBool,
     ) -> Result<Pumped, FfmpegError> {
-        let mut state = State {
-            decoded: frame::Video::empty(),
-            copied: frame::Video::empty(),
-            audio: frame::Audio::empty(),
-            last: None,
-            video_end: None,
-            sound_end: None,
-            video_frames: 0,
-            on_device: 0,
-        };
+        let mut state = State::new();
         let clock = self.input.clock;
         let mut packet = Packet::empty();
         loop {
@@ -369,13 +430,7 @@ impl Pump {
             s.decoder.send_eof().map_err(ff("decode the audio"))?;
             drain_sound(s, clock, &mut state, frames)?;
         }
-        let pumped = Pumped {
-            video_end: state.video_end.map(Tick),
-            sound_end: state.sound_end.map(Tick),
-            video_frames: state.video_frames,
-            decoded_on: self.video.as_ref().map(|v| if state.on_device > 0 { v.decode } else { HwDecode::Software }),
-            fallback: self.video.as_ref().and_then(|v| v.fallback),
-        };
+        let pumped = state.pumped(self.video.as_ref());
         for sink in packets.iter_mut() {
             sink.finish()?;
         }
@@ -383,6 +438,114 @@ impl Pump {
             sink.finish(&pumped)?;
         }
         Ok(pumped)
+    }
+}
+
+impl Pump {
+    /// Read `ranges` of the file in their order, each from the frame on screen at its start to its end, and give the
+    /// frame sinks what they hold on an output clock: the ranges back to back from tick 0. Then finish every sink.
+    ///
+    /// Each range seeks to the keyframe before its start (and further back where the container's index points past
+    /// it) and decodes on. The first video frame given is the one on screen at the range's start, given from it;
+    /// a frame across the range's end is given to the end. Sound is cut to the sample: from the sample nearest the
+    /// start, given at the range's start on the output clock, to the sample nearest the end; each sound's start
+    /// on the range's grid of samples. [`Pumped`] counts the output clock. `cancel` stops the
+    /// read between two packets with [`FfmpegError::Cancelled`].
+    pub fn run_ranges(
+        mut self,
+        ranges: &[TickSpan],
+        frames: &mut [&mut dyn FrameSink],
+        cancel: &AtomicBool,
+    ) -> Result<Pumped, FfmpegError> {
+        let mut state = State::new();
+        let mut offset = 0_i64;
+        for span in ranges {
+            let (start, end) = (span.start().0, span.end().0);
+            for tries in 0.. {
+                let target = seek_target(start, PREROLL_NS, tries);
+                self.input.seek(target)?;
+                if let Some(v) = self.video.as_mut() {
+                    v.decoder.flush();
+                    if let Some(replay) = v.replay.as_mut() {
+                        replay.clear();
+                    }
+                }
+                if let Some(s) = self.sound.as_mut() {
+                    s.decoder.flush();
+                }
+                state.last = None;
+                state.window = Some(Window {
+                    start,
+                    end,
+                    offset,
+                    target,
+                    checked: false,
+                    retry: false,
+                    sound_decides: self.video.is_none(),
+                    video_done: self.video.is_none(),
+                    sound_done: self.sound.is_none(),
+                    held: Vec::new(),
+                });
+                if !self.read_window(&mut state, frames, cancel)? {
+                    break;
+                }
+            }
+            offset = offset.saturating_add(end - start);
+        }
+        state.window = None;
+        let pumped = state.pumped(self.video.as_ref());
+        for sink in frames.iter_mut() {
+            sink.finish(&pumped)?;
+        }
+        Ok(pumped)
+    }
+
+    /// Read the range of `state`'s window: true where the seek landed after its start and must step back.
+    fn read_window(&mut self, state: &mut State, frames: &mut [&mut dyn FrameSink], cancel: &AtomicBool) -> Result<bool, FfmpegError> {
+        let clock = self.input.clock;
+        let mut packet = Packet::empty();
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(FfmpegError::Cancelled);
+            }
+            match packet.read(&mut self.input.input) {
+                Ok(()) => {}
+                Err(ffmpeg_next::Error::Eof) => {
+                    if let Some(v) = self.video.as_mut() {
+                        decode_video(v, None, clock, state, frames)?;
+                    }
+                    if let Some(s) = self.sound.as_mut() {
+                        s.decoder.send_eof().map_err(ff("decode the audio"))?;
+                        drain_sound(s, clock, state, frames)?;
+                    }
+                    break;
+                }
+                Err(e) => return Err(ff("read the file")(e)),
+            }
+            let stream = packet.stream();
+            if let Some(v) = self.video.as_mut().filter(|v| v.index == stream) {
+                decode_video(v, Some(&packet), clock, state, frames)?;
+            } else if let Some(s) = self.sound.as_mut().filter(|s| s.index == stream) {
+                s.decoder.send_packet(&packet).map_err(ff("decode the audio"))?;
+                drain_sound(s, clock, state, frames)?;
+            }
+            let w = state.window.as_ref().expect("a read over ranges has its window");
+            if w.retry {
+                return Ok(true);
+            }
+            if w.video_done && w.sound_done {
+                break;
+            }
+        }
+        let w = state.window.as_mut().expect("a read over ranges has its window");
+        if w.retry {
+            return Ok(true);
+        }
+        if !w.checked {
+            w.checked = true;
+            give_held(state, frames)?;
+        }
+        Ok(false)
     }
 }
 
@@ -458,6 +621,31 @@ fn drain_video(v: &mut VideoDecoding, clock: Clock, state: &mut State, sinks: &m
         }
         let end = frame_end(frame, ts, v.tb, clock, v.rate).max(t.saturating_add(1));
         state.last = Some(t);
+        let (t, end) = match state.window.as_mut() {
+            None => (t, end),
+            Some(w) => {
+                if !w.checked {
+                    if t > w.start && w.target > 0 {
+                        w.retry = true;
+                        return Ok(());
+                    }
+                    w.checked = true;
+                    let held = std::mem::take(&mut w.held);
+                    for (sound, start) in &held {
+                        give_sound(state.window.as_mut().expect("in a window"), &mut state.sound_end, sound, *start, sinks)?;
+                    }
+                }
+                let w = state.window.as_mut().expect("in a window");
+                if end <= w.start {
+                    continue;
+                }
+                if t >= w.end {
+                    w.video_done = true;
+                    continue;
+                }
+                (w.out(t.max(w.start)), w.out(end.min(w.end)))
+            }
+        };
         state.video_end = Some(end);
         state.video_frames += 1;
         set_matrix(frame);
@@ -470,17 +658,122 @@ fn drain_video(v: &mut VideoDecoding, clock: Clock, state: &mut State, sinks: &m
     Ok(())
 }
 
-/// Give every frame the audio decoder has ready to the sinks.
+/// Give every frame the audio decoder has ready to the sinks; in a read over ranges, cut to the range.
 fn drain_sound(s: &mut SoundDecoding, clock: Clock, state: &mut State, sinks: &mut [&mut dyn FrameSink]) -> Result<(), FfmpegError> {
     while s.decoder.receive_frame(&mut state.audio).is_ok() {
         let Some(ts) = state.audio.timestamp().or_else(|| state.audio.pts()) else {
             continue;
         };
-        let sound = DecodedSound { frame: &state.audio, start: clock.at(ts, s.tb) };
-        state.sound_end = Some(state.sound_end.map_or(sound.end().0, |e| e.max(sound.end().0)));
-        for sink in sinks.iter_mut() {
-            sink.sound(&sound)?;
+        let start = clock.at(ts, s.tb);
+        let Some(w) = state.window.as_mut() else {
+            let sound = DecodedSound { frame: &state.audio, start };
+            state.sound_end = Some(state.sound_end.map_or(sound.end().0, |e| e.max(sound.end().0)));
+            for sink in sinks.iter_mut() {
+                sink.sound(&sound)?;
+            }
+            continue;
+        };
+        if !w.checked {
+            if w.sound_decides {
+                if start > w.start - PREROLL_NS && w.target > 0 {
+                    w.retry = true;
+                    return Ok(());
+                }
+                w.checked = true;
+            } else if w.held.len() < HELD_SOUND_MAX {
+                w.held.push((state.audio.clone(), start));
+                continue;
+            } else {
+                w.checked = true;
+                give_held(state, sinks)?;
+            }
         }
+        let w = state.window.as_mut().expect("in a window");
+        give_sound(w, &mut state.sound_end, &state.audio, start, sinks)?;
     }
     Ok(())
+}
+
+/// Give the sound a window held to the sinks.
+fn give_held(state: &mut State, sinks: &mut [&mut dyn FrameSink]) -> Result<(), FfmpegError> {
+    let Some(w) = state.window.as_mut() else {
+        return Ok(());
+    };
+    let held = std::mem::take(&mut w.held);
+    for (sound, start) in &held {
+        give_sound(w, &mut state.sound_end, sound, *start, sinks)?;
+    }
+    Ok(())
+}
+
+/// Give the samples of `frame`, starting at `start` of the media clock, that fall in the window `w` to the sinks,
+/// on the output clock.
+fn give_sound(
+    w: &mut Window,
+    sound_end: &mut Option<i64>,
+    frame: &frame::Audio,
+    start: i64,
+    sinks: &mut [&mut dyn FrameSink],
+) -> Result<(), FfmpegError> {
+    let rate = i128::from(frame.rate().max(1));
+    let n = frame.samples();
+    // the sample nearest `t`, counted from the frame's start: a frame's start is rounded to the ns
+    let sample_at = |t: i64| -> usize {
+        let k = (i128::from(t - start) * rate * 2 + NANOS).div_euclid(2 * NANOS).max(0);
+        usize::try_from(k).unwrap_or(usize::MAX).min(n)
+    };
+    if start >= w.end {
+        w.sound_done = true;
+        return Ok(());
+    }
+    let (skip, keep) = (sample_at(w.start), sample_at(w.end));
+    if skip >= keep {
+        return Ok(());
+    }
+    // on the range's sample grid: a frame cut at the range's start begins the range on the output clock
+    let k = if skip > 0 {
+        0
+    } else {
+        (i128::from(start - w.start) * rate * 2 + NANOS).div_euclid(2 * NANOS)
+    };
+    let out = w.offset + i64::try_from(k * NANOS / rate).unwrap_or(i64::MAX);
+    let cut;
+    let sound = if skip == 0 && keep == n {
+        DecodedSound { frame, start: out }
+    } else {
+        cut = trim(frame, skip, keep);
+        DecodedSound { frame: &cut, start: out }
+    };
+    let kept = i128::try_from(keep - skip).unwrap_or(i128::MAX);
+    let end = w.offset + i64::try_from((k + kept) * NANOS / rate).unwrap_or(i64::MAX);
+    *sound_end = Some(sound_end.map_or(end, |e| e.max(end)));
+    for sink in sinks.iter_mut() {
+        sink.sound(&sound)?;
+    }
+    Ok(())
+}
+
+/// Samples `from..to` of `frame`, a copy.
+fn trim(frame: &frame::Audio, from: usize, to: usize) -> frame::Audio {
+    let layout = if frame.channel_layout().channels() > 0 {
+        frame.channel_layout()
+    } else {
+        ChannelLayout::default(i32::from(frame.channels()))
+    };
+    let format = frame.format();
+    let mut out = frame::Audio::new(format, to - from, layout);
+    out.set_rate(frame.rate());
+    let width = format.bytes();
+    let (planes, per) = if format.is_planar() {
+        (usize::from(frame.channels()), width)
+    } else {
+        (1, width * usize::from(frame.channels()))
+    };
+    for i in 0..planes {
+        let src = frame.data(i).get(from * per..to * per).expect("a frame holds its samples");
+        if let Some(dst) = out.data_mut(i).get_mut(..src.len()) {
+            dst.copy_from_slice(src);
+        }
+    }
+    out
 }

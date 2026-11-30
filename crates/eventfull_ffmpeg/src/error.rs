@@ -72,6 +72,11 @@ pub enum FfmpegError {
         /// The tick, ns of the media clock.
         at: i64,
     },
+    /// A mux waited too long for its first video frame: its sound reached this tick, ns of the media clock.
+    VideoLate {
+        /// The start of the sound that went past the wait.
+        at: i64,
+    },
     /// A decoded frame does not make a picture: a side past the largest a picture holds.
     Picture(PictureError),
 }
@@ -88,6 +93,7 @@ impl core::fmt::Display for FfmpegError {
             Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
             Self::Cancelled => write!(f, "cancelled"),
             Self::Range { at } => write!(f, "tick {at} is out of the file's range"),
+            Self::VideoLate { at } => write!(f, "the sound reached tick {at} before the first video frame"),
             Self::Picture(e) => write!(f, "a decoded frame: {e}"),
         }
     }
@@ -105,7 +111,8 @@ impl core::error::Error for FfmpegError {
             | Self::NoAudio { .. }
             | Self::NoDevice { .. }
             | Self::NoEncoder { .. }
-            | Self::Range { .. } => None,
+            | Self::Range { .. }
+            | Self::VideoLate { .. } => None,
         }
     }
 }

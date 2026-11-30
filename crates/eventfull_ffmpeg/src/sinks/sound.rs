@@ -10,7 +10,7 @@ use ffmpeg_next::format::sample::Type as Layout;
 use ffmpeg_next::software::resampling;
 use ffmpeg_next::{ChannelLayout, Rational, codec, encoder, frame};
 
-use super::{Muxed, dictionary, encoder_named};
+use super::{Lane, Muxed, dictionary, encoder_named};
 use crate::error::{FfmpegError, ff, io};
 use crate::pump::{DecodedSound, FrameSink, Pumped};
 use crate::sound::resample;
@@ -199,8 +199,43 @@ pub struct SoundEncoderOptions {
 ///
 /// Its samples are the encoder's first sample format: 16-bit integers for FLAC.
 pub struct SoundEncoder {
-    placer: Placer,
     muxed: Muxed,
+    part: SoundPart,
+    finished: bool,
+}
+
+impl SoundEncoder {
+    /// An encoder into `path`; the file's header is written now.
+    pub fn create(path: &Path, options: &SoundEncoderOptions) -> Result<Self, FfmpegError> {
+        let (mut muxed, global) = Muxed::create(path)?;
+        let part = SoundPart::create(options, &mut muxed, global)?;
+        muxed.header()?;
+        Ok(Self { muxed, part, finished: false })
+    }
+
+    /// Samples per channel written.
+    pub fn samples(&self) -> u64 {
+        self.part.samples()
+    }
+}
+
+impl FrameSink for SoundEncoder {
+    fn sound(&mut self, sound: &DecodedSound<'_>) -> Result<(), FfmpegError> {
+        self.part.sound(sound, Some(&mut self.muxed))
+    }
+
+    fn finish(&mut self, _pumped: &Pumped) -> Result<(), FfmpegError> {
+        if std::mem::replace(&mut self.finished, true) {
+            return Ok(());
+        }
+        self.part.finish(&mut self.muxed)?;
+        self.muxed.trailer()
+    }
+}
+
+/// A sound encoder writing one stream of a file: a [`SoundEncoder`]'s, or a [`Mux`](super::Mux)'s.
+pub(super) struct SoundPart {
+    placer: Placer,
     encoder: encoder::Audio,
     /// From the placer's floats to the encoder's format, at the same rate.
     convert: resampling::Context,
@@ -210,14 +245,13 @@ pub struct SoundEncoder {
     pending: Vec<f32>,
     /// The next frame's first sample.
     pts: i64,
-    finished: bool,
+    lane: Lane,
 }
 
-impl SoundEncoder {
-    /// An encoder into `path`; the file's header is written now.
-    pub fn create(path: &Path, options: &SoundEncoderOptions) -> Result<Self, FfmpegError> {
+impl SoundPart {
+    /// Open the encoder and add its stream to `muxed`, whose header is not written yet.
+    pub(super) fn create(options: &SoundEncoderOptions, muxed: &mut Muxed, global: bool) -> Result<Self, FfmpegError> {
         let codec = encoder_named(&options.encoder)?;
-        let (mut output, global) = Muxed::create(path)?;
         let rate = i32::try_from(options.shape.rate.get()).map_err(|_too_large| FfmpegError::BadOption { what: "shape" })?;
         let layout = ChannelLayout::default(i32::from(options.shape.channels.get()));
         let format = codec
@@ -239,10 +273,10 @@ impl SoundEncoder {
             enc.set_flags(codec::Flags::GLOBAL_HEADER);
         }
         let encoder = enc.open_with(dictionary(&options.options)).map_err(ff("open the sound encoder"))?;
-        let mut stream = output.add_stream(codec).map_err(ff("add the sound stream"))?;
+        let mut stream = muxed.output.add_stream(codec).map_err(ff("add the sound stream"))?;
         stream.set_parameters(&encoder);
         stream.set_time_base(tb);
-        output.write_header().map_err(ff("write the sound's header"))?;
+        let lane = Lane { index: stream.index(), tb, length: 0 };
         let (r, f) = (options.shape.rate.get(), Sample::F32(Layout::Packed));
         let convert = resampling::Context::get(f, layout, r, format, layout, r).map_err(ff("make the sound conversion"))?;
         let frame_size = match encoder.frame_size() {
@@ -251,24 +285,64 @@ impl SoundEncoder {
         };
         Ok(Self {
             placer: Placer::new(options.shape),
-            muxed: Muxed { output, tb, length: 0 },
             encoder,
             convert,
             converted: frame::Audio::empty(),
             frame_size,
             pending: Vec::new(),
             pts: 0,
-            finished: false,
+            lane,
         })
     }
 
-    /// Samples per channel written.
-    pub fn samples(&self) -> u64 {
+    /// Samples per channel placed: written, or held for the file's header.
+    pub(super) fn samples(&self) -> u64 {
         self.placer.written
     }
 
+    /// Samples per channel held, not encoded yet.
+    pub(super) fn held(&self) -> u64 {
+        (self.pending.len() / self.placer.channels()) as u64
+    }
+
+    /// The rate it writes.
+    pub(super) fn rate(&self) -> u32 {
+        self.placer.shape.rate.get()
+    }
+
+    /// Take `sound`; with `muxed`, encode the whole frames pending into it, else hold them until the header is written.
+    pub(super) fn sound(&mut self, sound: &DecodedSound<'_>, muxed: Option<&mut Muxed>) -> Result<(), FfmpegError> {
+        let from = self.pending.len();
+        let silence = self.placer.sound(sound, &mut self.pending)?;
+        if let Some(muxed) = muxed {
+            if silence > 0 {
+                self.silence(from, silence, muxed)?;
+            }
+            return self.encode(false, muxed);
+        }
+        let after = self.pending.split_off(from);
+        let n = usize::try_from(silence).map_err(|_too_long| FfmpegError::BadOption { what: "sound" })?;
+        self.pending.resize(self.pending.len() + n * self.placer.channels(), 0.0);
+        self.pending.extend(after);
+        Ok(())
+    }
+
+    /// Encode the whole frames held.
+    pub(super) fn flush_held(&mut self, muxed: &mut Muxed) -> Result<(), FfmpegError> {
+        self.encode(false, muxed)
+    }
+
+    /// The sound ended: encode the rest and what the encoder holds.
+    pub(super) fn finish(&mut self, muxed: &mut Muxed) -> Result<(), FfmpegError> {
+        self.placer.flush(&mut self.pending)?;
+        self.encode(true, muxed)?;
+        self.encoder.send_eof().map_err(ff("encode the sound"))?;
+        let encoder = &mut self.encoder;
+        muxed.drain(self.lane, |p| encoder.receive_packet(p).is_ok())
+    }
+
     /// Add `silence` samples of silence before what `pending` holds past `from`, encoding whole frames as they fill.
-    fn silence(&mut self, from: usize, silence: u64) -> Result<(), FfmpegError> {
+    fn silence(&mut self, from: usize, silence: u64, muxed: &mut Muxed) -> Result<(), FfmpegError> {
         let after = self.pending.split_off(from);
         let channels = self.placer.channels();
         let mut left = silence;
@@ -276,7 +350,7 @@ impl SoundEncoder {
             let n = left.min(SILENCE_CHUNK);
             self.pending
                 .resize(self.pending.len() + usize::try_from(n).expect("a chunk fits usize") * channels, 0.0);
-            self.encode(false)?;
+            self.encode(false, muxed)?;
             left -= n;
         }
         self.pending.extend(after);
@@ -284,7 +358,7 @@ impl SoundEncoder {
     }
 
     /// Encode the whole frames pending, and the rest too at the `end`.
-    fn encode(&mut self, end: bool) -> Result<(), FfmpegError> {
+    fn encode(&mut self, end: bool, muxed: &mut Muxed) -> Result<(), FfmpegError> {
         let channels = self.placer.channels();
         let layout = self.placer.layout;
         let rate = self.placer.shape.rate.get();
@@ -302,34 +376,11 @@ impl SoundEncoder {
             self.converted.set_pts(Some(self.pts));
             self.encoder.send_frame(&self.converted).map_err(ff("encode the sound"))?;
             let encoder = &mut self.encoder;
-            self.muxed.drain(|p| encoder.receive_packet(p).is_ok())?;
+            muxed.drain(self.lane, |p| encoder.receive_packet(p).is_ok())?;
             self.pts += i64::try_from(n).unwrap_or(i64::MAX);
             from += n * channels;
         }
         self.pending.drain(..from);
         Ok(())
-    }
-}
-
-impl FrameSink for SoundEncoder {
-    fn sound(&mut self, sound: &DecodedSound<'_>) -> Result<(), FfmpegError> {
-        let from = self.pending.len();
-        let silence = self.placer.sound(sound, &mut self.pending)?;
-        if silence > 0 {
-            self.silence(from, silence)?;
-        }
-        self.encode(false)
-    }
-
-    fn finish(&mut self, _pumped: &Pumped) -> Result<(), FfmpegError> {
-        if std::mem::replace(&mut self.finished, true) {
-            return Ok(());
-        }
-        self.placer.flush(&mut self.pending)?;
-        self.encode(true)?;
-        self.encoder.send_eof().map_err(ff("encode the sound"))?;
-        let encoder = &mut self.encoder;
-        self.muxed.drain(|p| encoder.receive_packet(p).is_ok())?;
-        self.muxed.trailer()
     }
 }

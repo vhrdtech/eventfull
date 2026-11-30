@@ -12,6 +12,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Pump::run_ranges`: ranges back to back on an output clock, frame-exact, sound cut to the sample (TL-111).
+- `SoundGraph` and `Filtered::with_sound`: FFmpeg's sound filters from a spec on the media clock (TL-111).
+- `SoundEdit`: a closure changes the samples before the sink behind it gets them (TL-111).
+- `Mux` and `MuxOptions`: encoded video and sound in one file (TL-111).
+
+### Changed
+
+- `FfmpegError` gains `VideoLate`: exhaustive matches add an arm (TL-111).
+
 ## [0.31.1] - 2026-12-01
 
 ### Added

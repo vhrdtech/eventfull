@@ -1336,6 +1336,18 @@ the note says so.
 
 From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawing.
 
+- ✅ **TL-111 ffmpeg-render**: what a clip's render needs from one read of a file. `Pump::run_ranges` reads ranges
+  in their order, each sought to the keyframe before it (further back where the index points past it), and gives the
+  frame sinks the ranges back to back on an output clock from tick 0: the first frame is the one on screen at the
+  range's start, given from it; a frame across the end is given to the end; sound is cut to the sample, on the range's
+  grid of samples. `SoundGraph` runs FFmpeg's sound filters from an `-af` spec on the media clock;
+  `Filtered::with_sound` puts one before a sink. `SoundEdit` resamples the sound to a shape and lets a closure change
+  its samples (a mute, a tone) before the sink behind it. `Mux` writes encoded video and sound into one file, the
+  sound held until the first video frame (at most 10 s). `VideoEncoder` and `SoundEncoder` share the encoders with it.
+  Tested: eventfull_ffmpeg `tests/it/render.rs` (three ranges of a stamped recording with B-frames: stamps, times and
+  sample counts exact; sound only; a sound graph muting 1 s to 2 s; an edit's silence exact to the sample; a mux of
+  two ranges read back: stamps in order, the tone). Not yet: hardware encode through VA-API (frames uploaded to the
+  device).
 - 🚧 **TL-42 aggregation-glyphs**: one visual language for "this is several events, zoom in": a minimum width, a
   pattern, and the count printed in place of the name; a merged bubble lists the first values and the count. The
   representative is the longest or most severe (CORE-54); errors never merge into normal events; a lone event

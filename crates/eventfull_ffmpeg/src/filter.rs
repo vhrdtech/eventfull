@@ -1,11 +1,11 @@
-//! FFmpeg's filter graph over video frames, and the conversions the readers and sinks make with it.
+//! FFmpeg's filter graphs over video frames and over sound, and the conversions the readers and sinks make with them.
 
 use ffmpeg_next::format::Pixel;
 use ffmpeg_next::util::mathematics::Rescale;
 use ffmpeg_next::{Rational, filter, frame};
 
 use crate::error::{FfmpegError, ff};
-use crate::pump::DecodedVideo;
+use crate::pump::{DecodedSound, DecodedVideo};
 
 /// What a graph was made for: the input's format, size, colour matrix and range.
 type Key = (Pixel, u32, u32, i32, i32);
@@ -133,6 +133,103 @@ fn graph(key: Key, spec: &str) -> Result<filter::Graph, FfmpegError> {
         .and_then(|p| p.parse(spec))
         .map_err(ff("make a filter graph"))?;
     graph.validate().map_err(ff("make a filter graph"))?;
+    Ok(graph)
+}
+
+/// What a sound graph was made for: the input's sample format, rate and channel layout.
+type SoundKey = (ffmpeg_next::format::Sample, u32, u64, u16);
+
+/// A sound filter graph from a spec, as `ffmpeg -af` takes it: `volume=0.5,highpass=f=80`.
+///
+/// Sound goes in with [`push`](Self::push) and comes out with [`pull`](Self::pull). Times stay on the media clock:
+/// the filters' `t` is the time in seconds of the media clock. The graph is made at the first sound, and made again
+/// where the sound's format, rate or channels change; sound the old graph still held is dropped then.
+pub struct SoundGraph {
+    spec: String,
+    graph: Option<(SoundKey, filter::Graph)>,
+    out: frame::Audio,
+}
+
+impl SoundGraph {
+    /// A graph of the filters `spec`; it is checked at the first sound.
+    pub fn new(spec: &str) -> Self {
+        Self { spec: spec.to_owned(), graph: None, out: frame::Audio::empty() }
+    }
+
+    /// Put sound into the graph.
+    pub fn push(&mut self, sound: &DecodedSound<'_>) -> Result<(), FfmpegError> {
+        let f = sound.frame;
+        let layout = f.channel_layout();
+        let key = (f.format(), f.rate(), layout.bits(), f.channels());
+        let graph = match &mut self.graph {
+            Some((k, graph)) if *k == key => graph,
+            slot => &mut slot.insert((key, sound_graph(key, &self.spec)?)).1,
+        };
+        let mut frame = f.clone();
+        frame.set_pts(Some(sound.start().0));
+        add_sound(graph, Some(&frame))
+    }
+
+    /// Tell the graph no more sound comes: filters that hold sound give it out.
+    pub fn end(&mut self) -> Result<(), FfmpegError> {
+        match self.graph.as_mut() {
+            Some((_, graph)) => add_sound(graph, None),
+            None => Ok(()),
+        }
+    }
+
+    /// The next sound the graph has ready, borrowed until the next call; `None` until more sound goes in.
+    pub fn pull(&mut self) -> Result<Option<DecodedSound<'_>>, FfmpegError> {
+        let Some((_, graph)) = self.graph.as_mut() else {
+            return Ok(None);
+        };
+        let Some(tb) = pull_sound(graph, &mut self.out)? else {
+            return Ok(None);
+        };
+        let start = self.out.pts().map_or(0, |p| p.rescale(tb, NS));
+        Ok(Some(DecodedSound::new(&self.out, start)))
+    }
+}
+
+/// Put `frame` into the sound graph's source; `None` tells it no more sound comes.
+fn add_sound(graph: &mut filter::Graph, frame: Option<&frame::Audio>) -> Result<(), FfmpegError> {
+    let mut source = graph.get("in").expect("the graph has its source");
+    let mut source = source.source();
+    match frame {
+        Some(f) => source.add(f),
+        None => source.flush(),
+    }
+    .map_err(ff("filter the sound"))
+}
+
+/// Pull the sound sink's next frame into `out`: the sink's time base, `None` where none is ready or the graph ended.
+fn pull_sound(graph: &mut filter::Graph, out: &mut frame::Audio) -> Result<Option<Rational>, FfmpegError> {
+    let mut sink = graph.get("out").expect("the graph has its sink");
+    let mut sink = sink.sink();
+    match sink.samples(out, 0) {
+        Ok(()) => Ok(Some(sink.time_base())),
+        Err(ffmpeg_next::Error::Eof) => Ok(None),
+        Err(ffmpeg_next::Error::Other { errno }) if errno == ffmpeg_next::util::error::EAGAIN => Ok(None),
+        Err(e) => Err(ff("filter the sound")(e)),
+    }
+}
+
+/// A graph from a source of sound like `key` through the filters `spec` to a sink.
+fn sound_graph(key: SoundKey, spec: &str) -> Result<filter::Graph, FfmpegError> {
+    let (sample, rate, bits, channels) = key;
+    let layout = if bits == 0 { format!("{channels}c") } else { format!("0x{bits:x}") };
+    let args = format!("time_base=1/1000000000:sample_rate={rate}:sample_fmt={}:channel_layout={layout}", sample.name());
+    let mut graph = filter::Graph::new();
+    let buffer = filter::find("abuffer").expect("FFmpeg's filters include the sound source");
+    let sink = filter::find("abuffersink").expect("FFmpeg's filters include the sound sink");
+    graph.add(&buffer, "in", &args).map_err(ff("make a sound filter graph"))?;
+    graph.add(&sink, "out", "").map_err(ff("make a sound filter graph"))?;
+    graph
+        .output("in", 0)
+        .and_then(|p| p.input("out", 0))
+        .and_then(|p| p.parse(spec))
+        .map_err(ff("make a sound filter graph"))?;
+    graph.validate().map_err(ff("make a sound filter graph"))?;
     Ok(graph)
 }
 

@@ -23,16 +23,19 @@
 //!   [`FrameSink`]: one decode writes many outputs. Sinks: [`Remux`] (streams copied, never re-encoded),
 //!   [`VideoEncoder`] (an encoder by name with options, every frame or one per slot of a rate), [`ImageWriter`]
 //!   (JPEG files), [`RawVideo`] (frames of a shape), [`RawSound`] (f32 or s16), [`SoundEncoder`] (FLAC, or any
-//!   encoder by name). A slot `i` of a rate holds the frame on screen at `i / rate` from tick 0; sound is written
-//!   from tick 0, silent where the file has none.
-//! - [`FilterGraph`]: FFmpeg's filters from a spec over frames, times kept; [`Filtered`] puts a sink behind one.
+//!   encoder by name), [`Mux`] (encoded video and sound in one file), [`SoundEdit`] (a closure changes the samples
+//!   on the way). A slot `i` of a rate holds the frame on screen at `i / rate` from tick 0; sound is written from
+//!   tick 0, silent where the file has none. [`Pump::run_ranges`] reads ranges of the file back to back on an
+//!   output clock: frame-exact starts, sound cut to the sample.
+//! - [`FilterGraph`]: FFmpeg's filters from a spec over frames, times kept; [`SoundGraph`] the same over sound;
+//!   [`Filtered`] puts a sink behind them.
 //! - Feature `synth`: a synthetic recording (grey scenes with cuts, stamped frame indices, a tone, a jump) for tests
 //!   and benches.
 //!
 //! Ticks count the file's media clock: a nanosecond each, tick 0 the earliest start of its video and audio stream.
 //! Both readers of a file count the same ticks. Mapping them to a run's clock is the caller's.
 //!
-//! Its items in `FEATURES.md`: `TL-102`, `TL-103`, `TL-105`, `TL-109`.
+//! Its items in `FEATURES.md`: `TL-102`, `TL-103`, `TL-105`, `TL-109`, `TL-111`.
 
 mod error;
 mod filter;
@@ -48,12 +51,12 @@ pub mod synth;
 mod video;
 
 pub use crate::error::{FfmpegCause, FfmpegError};
-pub use crate::filter::FilterGraph;
+pub use crate::filter::{FilterGraph, SoundGraph};
 pub use crate::index::{FrameScan, REORDER_FRAMES_MAX, ScanCounts, ScanStep, ScannedIndex, scan};
 pub use crate::pump::{DecodedSound, DecodedVideo, FrameSink, PacketKind, PacketSink, Pump, PumpOptions, Pumped, SourcePacket};
 pub use crate::sinks::{
-    EncodeSize, Filtered, ImageOptions, ImageWriter, Pick, RawFormat, RawSound, RawVideo, Remux, SoundEncoder, SoundEncoderOptions,
-    VideoEncoder, VideoEncoderOptions,
+    EncodeSize, Filtered, ImageOptions, ImageWriter, Mux, MuxOptions, Pick, RawFormat, RawSound, RawVideo, Remux, SoundEdit, SoundEncoder,
+    SoundEncoderOptions, VideoEncoder, VideoEncoderOptions,
 };
 pub use crate::sound::{SoundReader, SoundSpan};
 pub use crate::source::{SourceInfo, probe};

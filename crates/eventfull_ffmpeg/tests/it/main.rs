@@ -3,4 +3,5 @@
 mod contracts;
 mod index;
 mod read;
+mod render;
 mod write;

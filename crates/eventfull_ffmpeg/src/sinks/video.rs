@@ -10,7 +10,7 @@ use eventfull_time::Tick;
 use ffmpeg_next::format::Pixel;
 use ffmpeg_next::{Rational, codec, encoder, frame};
 
-use super::{Muxed, dictionary, encoder_named};
+use super::{Lane, Muxed, dictionary, encoder_named};
 use crate::error::{FfmpegError, ff, io};
 use crate::pump::{Cadence, DecodedVideo, FrameSink, Pumped};
 use crate::video::frames::planes;
@@ -68,39 +68,70 @@ pub struct VideoEncoderOptions {
 pub struct VideoEncoder {
     path: PathBuf,
     options: VideoEncoderOptions,
-    open: Option<Open>,
+    open: Option<(Muxed, VideoPart)>,
     finished: bool,
-}
-
-/// An encoder open with its file.
-struct Open {
-    muxed: Muxed,
-    encoder: encoder::Video,
-    cadence: Cadence,
 }
 
 impl VideoEncoder {
     /// An encoder into `path`; the encoder is checked now.
     pub fn create(path: &Path, options: VideoEncoderOptions) -> Result<Self, FfmpegError> {
         crate::source::init()?;
-        encoder_named(&options.encoder)?;
-        if let Step::Rate(rate) = options.step {
-            i32::try_from(rate.num.get()).map_err(|_too_large| FfmpegError::BadOption { what: "step" })?;
-            i32::try_from(rate.den.get()).map_err(|_too_large| FfmpegError::BadOption { what: "step" })?;
-        }
+        VideoPart::check(&options)?;
         Ok(Self { path: path.to_owned(), options, open: None, finished: false })
     }
 
     /// Frames written: slots at a rate, frames at every frame.
     pub fn frames(&self) -> u64 {
-        self.open.as_ref().map_or(0, |o| o.cadence.count())
+        self.open.as_ref().map_or(0, |(_, v)| v.frames())
+    }
+}
+
+impl FrameSink for VideoEncoder {
+    fn video(&mut self, frame: &DecodedVideo<'_>) -> Result<(), FfmpegError> {
+        if self.open.is_none() {
+            let (mut muxed, global) = Muxed::create(&self.path)?;
+            let part = VideoPart::open(&self.options, frame, &mut muxed, global)?;
+            muxed.header()?;
+            self.open = Some((muxed, part));
+        }
+        let (muxed, part) = self.open.as_mut().expect("opened above when missing");
+        part.video(frame, muxed)
     }
 
-    /// Open the encoder for frames like `frame`.
-    fn open(&self, frame: &DecodedVideo<'_>) -> Result<Open, FfmpegError> {
-        let o = &self.options;
+    fn finish(&mut self, pumped: &Pumped) -> Result<(), FfmpegError> {
+        if std::mem::replace(&mut self.finished, true) {
+            return Ok(());
+        }
+        let Some((muxed, part)) = self.open.as_mut() else {
+            return Ok(());
+        };
+        part.finish(pumped.video_end, muxed)?;
+        muxed.trailer()
+    }
+}
+
+/// A video encoder writing one stream of a file: a [`VideoEncoder`]'s, or a [`Mux`](super::Mux)'s.
+pub(super) struct VideoPart {
+    encoder: encoder::Video,
+    cadence: Cadence,
+    lane: Lane,
+    every: bool,
+}
+
+impl VideoPart {
+    /// Check that this FFmpeg build has the encoder and that the options fit it.
+    pub(super) fn check(options: &VideoEncoderOptions) -> Result<(), FfmpegError> {
+        encoder_named(&options.encoder)?;
+        if let Step::Rate(rate) = options.step {
+            i32::try_from(rate.num.get()).map_err(|_too_large| FfmpegError::BadOption { what: "step" })?;
+            i32::try_from(rate.den.get()).map_err(|_too_large| FfmpegError::BadOption { what: "step" })?;
+        }
+        Ok(())
+    }
+
+    /// Open the encoder for frames like `frame` and add its stream to `muxed`, whose header is not written yet.
+    pub(super) fn open(o: &VideoEncoderOptions, frame: &DecodedVideo<'_>, muxed: &mut Muxed, global: bool) -> Result<Self, FfmpegError> {
         let codec = encoder_named(&o.encoder)?;
-        let (output, global) = Muxed::create(&self.path)?;
         let (width, height) = o.size.of(frame.width(), frame.height());
         let (tb, rate) = match o.step {
             Step::Rate(r) => {
@@ -134,63 +165,60 @@ impl VideoEncoder {
             (Step::Every, Some(r)) => i64::from(r.denominator()) * 1_000_000 / i64::from(r.numerator().max(1)),
             (Step::Every, None) => 0,
         };
-        let mut muxed = Muxed { output, tb, length };
         let mut stream = muxed.output.add_stream(codec).map_err(ff("add the video stream"))?;
         stream.set_parameters(&encoder);
         stream.set_time_base(tb);
-        muxed.output.write_header().map_err(ff("write the video's header"))?;
+        let lane = Lane { index: stream.index(), tb, length };
         let w = NonZeroU32::new(width).expect("at least 2");
         let h = NonZeroU32::new(height).expect("at least 2");
         let shape = FrameShape::Scaled { width: w, height: h, format: PixelFormat::I420 };
-        Ok(Open { muxed, encoder, cadence: Cadence::new(shape, o.step) })
-    }
-}
-
-impl Open {
-    /// Encode `out`, slot or frame `i` at `at`.
-    fn encode(
-        muxed: &mut Muxed,
-        encoder: &mut encoder::Video,
-        every: bool,
-        out: &mut frame::Video,
-        i: u64,
-        at: Tick,
-    ) -> Result<(), FfmpegError> {
-        let pts = if every {
-            at.0.div_euclid(1_000)
-        } else {
-            i64::try_from(i).unwrap_or(i64::MAX)
-        };
-        out.set_pts(Some(pts));
-        out.set_kind(ffmpeg_next::picture::Type::None);
-        encoder.send_frame(out).map_err(ff("encode the video"))?;
-        muxed.drain(|p| encoder.receive_packet(p).is_ok())
-    }
-}
-
-impl FrameSink for VideoEncoder {
-    fn video(&mut self, frame: &DecodedVideo<'_>) -> Result<(), FfmpegError> {
-        if self.open.is_none() {
-            self.open = Some(self.open(frame)?);
-        }
-        let every = self.options.step == Step::Every;
-        let Open { muxed, encoder, cadence } = self.open.as_mut().expect("opened above when missing");
-        cadence.frame(frame, |out, i, at| Open::encode(muxed, encoder, every, out, i, at))
+        Ok(Self {
+            encoder,
+            cadence: Cadence::new(shape, o.step),
+            lane,
+            every: o.step == Step::Every,
+        })
     }
 
-    fn finish(&mut self, pumped: &Pumped) -> Result<(), FfmpegError> {
-        if std::mem::replace(&mut self.finished, true) {
-            return Ok(());
-        }
-        let every = self.options.step == Step::Every;
-        let Some(Open { muxed, encoder, cadence }) = self.open.as_mut() else {
-            return Ok(());
-        };
-        cadence.finish(pumped.video_end, |out, i, at| Open::encode(muxed, encoder, every, out, i, at))?;
+    /// Frames written: slots at a rate, frames at every frame.
+    pub(super) fn frames(&self) -> u64 {
+        self.cadence.count()
+    }
+
+    /// Take `frame`, writing what is due into `muxed`.
+    pub(super) fn video(&mut self, frame: &DecodedVideo<'_>, muxed: &mut Muxed) -> Result<(), FfmpegError> {
+        let Self { encoder, cadence, lane, every } = self;
+        cadence.frame(frame, |out, i, at| encode(muxed, *lane, encoder, *every, out, i, at))
+    }
+
+    /// The video ended at `end`: write the slots due and what the encoder holds.
+    pub(super) fn finish(&mut self, end: Option<Tick>, muxed: &mut Muxed) -> Result<(), FfmpegError> {
+        let Self { encoder, cadence, lane, every } = self;
+        cadence.finish(end, |out, i, at| encode(muxed, *lane, encoder, *every, out, i, at))?;
         encoder.send_eof().map_err(ff("encode the video"))?;
-        muxed.drain(|p| encoder.receive_packet(p).is_ok())?;
-        muxed.trailer()
+        muxed.drain(*lane, |p| encoder.receive_packet(p).is_ok())
     }
+}
+
+/// Encode `out`, slot or frame `i` at `at`, into `lane` of `muxed`.
+fn encode(
+    muxed: &mut Muxed,
+    lane: Lane,
+    encoder: &mut encoder::Video,
+    every: bool,
+    out: &mut frame::Video,
+    i: u64,
+    at: Tick,
+) -> Result<(), FfmpegError> {
+    let pts = if every {
+        at.0.div_euclid(1_000)
+    } else {
+        i64::try_from(i).unwrap_or(i64::MAX)
+    };
+    out.set_pts(Some(pts));
+    out.set_kind(ffmpeg_next::picture::Type::None);
+    encoder.send_frame(out).map_err(ff("encode the video"))?;
+    muxed.drain(lane, |p| encoder.receive_packet(p).is_ok())
 }
 
 /// Raw frames into a file: each frame's planes in order, rows packed, frames after frames.
