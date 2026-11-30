@@ -1,0 +1,319 @@
+//! The player over generated sources, a fake sound device and a manual wall clock: the picture against the clock and
+//! the clock against the sound heard, through play, pause, seek, scrub, every speed of the ladder, mute, a lost
+//! device, the end; the frame source; driving a view; no thread left after the player.
+
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
+
+use eventfull_picture::{FixedRate, PixelFormat};
+use eventfull_player::{FakeAudioOut, OnScreen, Player, PlayerInput, PlayerSettings};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick};
+use eventfull_view::frames::{FrameSource, PictureSize};
+use eventfull_view::{ManualPlayClock, PlaySource, Speed, ViewState, Window};
+use exact_units::Magnitude;
+
+use crate::fakes::{self, GOP, Log, RATE, Sound, Video, ordinal_of, value_tick};
+
+const S: i64 = 1_000_000_000;
+/// Against a hang only: every wait ends on a condition long before.
+const WAIT: Duration = Duration::from_secs(60);
+const STEP_S: f64 = 1.0 / 120.0;
+const STEP_SAMPLES: usize = 400;
+const LATENCY: u64 = 960;
+const FRAMES: u64 = 300;
+
+struct Rig {
+    player: Player,
+    out: Arc<FakeAudioOut>,
+    wall: ManualPlayClock,
+    log: Log,
+    index: FixedRate,
+    repainted: Receiver<()>,
+}
+
+fn rig(thumbs: bool) -> Rig {
+    let log = Log::default();
+    let video = Video::new(FRAMES, &log);
+    let index = video.index;
+    let length = video.info.length.expect("a length");
+    let shape = eventfull_sound::SoundShape {
+        rate: std::num::NonZeroU32::new(RATE).expect("not 0"),
+        channels: std::num::NonZeroU16::new(1).expect("not 0"),
+    };
+    let out = Arc::new(FakeAudioOut::new(shape, LATENCY, WAIT));
+    let wall = ManualPlayClock::new();
+    let (tx, repainted) = channel();
+    let tx = std::sync::Mutex::new(tx);
+    let input = PlayerInput {
+        video,
+        thumbs: thumbs.then(|| Video::new(FRAMES, &log)),
+        sound: Some(Sound::new(length, &log)),
+        out: Some(Arc::clone(&out) as Arc<dyn eventfull_player::AudioOut>),
+        wall: Arc::new(wall.clone()),
+        clock: ClockKey(1),
+        index: Some(Arc::new(index)),
+        settings: PlayerSettings::default(),
+        repaint: Some(Arc::new(move || {
+            let _gone = tx.lock().expect("not poisoned").send(());
+        })),
+    };
+    let mut player = Player::new(input).expect("a player");
+    assert!(player.wait_ready(WAIT));
+    Rig { player, out, wall, log, index, repainted }
+}
+
+impl Rig {
+    /// A 120th of a second: the wall clock moves, the device takes its samples, the picture catches up.
+    fn step(&mut self) {
+        self.wall.step(STEP_S);
+        self.out.play(STEP_SAMPLES);
+        assert!(self.player.wait_ready(WAIT), "the picture reader caught up");
+    }
+
+    fn shown(&self) -> OnScreen {
+        self.player.on_screen().expect("a frame on screen").clone()
+    }
+
+    /// The frame on screen is the clock's, and on the sound clock the clock is the sample heard.
+    fn check(&mut self) {
+        let t = self.player.position();
+        let shown = self.shown();
+        assert_eq!(ordinal_of(&shown.picture), shown.ordinal, "the picture is its frame's");
+        let want = self.index.ordinal_at(t).expect("inside the video");
+        let times = self.player.speed().map_or(1, |s| s.times().unsigned_abs());
+        if times > PlayerSettings::default().keyframes_only_above {
+            assert!(shown.keyframe, "keyframes only at {times}x");
+            assert!(
+                shown.ordinal.abs_diff(want) <= GOP,
+                "frame {} within a group of the clock's {want} at {times}x",
+                shown.ordinal
+            );
+        } else {
+            assert!(shown.ordinal.abs_diff(want) <= 1, "frame {} within one frame of the clock's {want}", shown.ordinal);
+        }
+        if self.player.on_sound_clock() {
+            // the clock is the first sample taken but not heard: `LATENCY` back from the end of what was taken, once
+            // that many of this play's samples were taken (each sample holds its tick, so they run on evenly)
+            let played = self.out.played();
+            let tail = played.get(played.len().saturating_sub(LATENCY as usize)..).unwrap_or_default();
+            let (Some(first), Some(last)) = (tail.first(), tail.last()) else {
+                return;
+            };
+            let span = value_tick(*last).0 - value_tick(*first).0;
+            let even = (i64::try_from(LATENCY).expect("small") - 1) * S / i64::from(RATE);
+            if *first > 0.0 && tail.len() == LATENCY as usize && (span - even).abs() <= 2_000 {
+                let heard = value_tick(*first).0;
+                assert!((t.0 - heard).abs() <= 2_000, "the clock {} is the sound heard {heard}", t.0);
+            }
+        }
+    }
+
+    fn steps(&mut self, n: usize) {
+        for _ in 0..n {
+            self.step();
+            self.check();
+        }
+    }
+
+    fn decoded(&self) -> Vec<u64> {
+        self.log.decoded.lock().expect("not poisoned").clone()
+    }
+
+    fn clear_decoded(&self) {
+        self.log.decoded.lock().expect("not poisoned").clear();
+    }
+}
+
+fn at(o: u64) -> Tick {
+    fakes::index(FRAMES).frame(o).expect("inside").span.start()
+}
+
+#[test]
+fn play_pause_and_seek_follow_the_sound() {
+    let mut r = rig(false);
+    assert_eq!(r.shown().ordinal, 0, "paused at the first frame");
+    r.player.seek(Tick(S));
+    assert!(r.player.wait_ready(WAIT));
+    assert_eq!(r.shown().ordinal, 30, "a seek shows the frame at its tick");
+
+    r.player.play(Speed::FORWARD);
+    r.steps(60);
+    assert!(r.player.on_sound_clock(), "forward at 1 plays on the sound");
+    let heard = (60 * STEP_SAMPLES) as u64 - LATENCY;
+    let want = Tick(S + i64::try_from(heard).expect("small") * S / i64::from(RATE));
+    assert!((r.player.position().0 - want.0).abs() <= 1, "the clock is the samples heard");
+
+    r.player.pause();
+    let (t, o) = (r.player.position(), r.shown().ordinal);
+    r.steps(20);
+    assert_eq!((r.player.position(), r.shown().ordinal), (t, o), "paused, nothing moves");
+
+    r.player.seek(Tick(5 * S));
+    assert!(r.player.wait_ready(WAIT));
+    assert_eq!(r.shown().ordinal, 150);
+    r.player.play(Speed::FORWARD);
+    r.steps(60);
+    r.player.seek(Tick(2 * S));
+    r.steps(40);
+    assert!(r.player.position() > Tick(2 * S), "play goes on from a seek while playing");
+}
+
+#[test]
+fn a_scrub_shows_the_keyframe_first_and_the_latest_wins() {
+    let mut r = rig(false);
+    r.clear_decoded();
+    r.player.scrub(at(219));
+    assert!(r.player.wait_ready(WAIT));
+    assert_eq!(r.shown().ordinal, 219);
+    let d = r.decoded();
+    assert_eq!(d.first(), Some(&210), "the keyframe before decodes first: {d:?}");
+    assert_eq!(d.last(), Some(&219), "then the exact frame: {d:?}");
+
+    for o in [40, 77, 101, 126] {
+        r.player.scrub(at(o));
+    }
+    assert!(r.player.wait_ready(WAIT));
+    assert_eq!(r.shown().ordinal, 126, "the latest scrub wins");
+    r.steps(5);
+    assert_eq!(r.shown().ordinal, 126, "and stays");
+}
+
+#[test]
+fn each_speed_of_the_ladder_keeps_the_picture_on_the_clock() {
+    let mut r = rig(false);
+    for times in [1, 2, 4, 8, -1, -2, -4, -8] {
+        let speed = Speed::new(times).expect("a rung");
+        r.player.pause();
+        r.player.seek(Tick(5 * S));
+        assert!(r.player.wait_ready(WAIT));
+        r.clear_decoded();
+        r.player.play(speed);
+        let from = r.player.position();
+        r.steps(36);
+        let t = r.player.position();
+        assert_eq!(r.player.on_sound_clock(), times == 1, "muted at {times}x");
+        let moved = (t.0 - from.0) as f64 / S as f64;
+        let want = 36.0 * STEP_S * f64::from(times);
+        let lag = if times == 1 { LATENCY as f64 / f64::from(RATE) } else { 0.0 };
+        assert!((moved - want + lag).abs() < 1e-6, "{times}x moved {moved} s, want {want}");
+        if times.unsigned_abs() > PlayerSettings::default().keyframes_only_above {
+            let d = r.decoded();
+            assert!(d.iter().all(|o| o % GOP == 0), "keyframes only at {times}x: {d:?}");
+        }
+    }
+}
+
+#[test]
+fn mute_and_a_lost_device_hand_the_clock_to_the_wall() {
+    let mut r = rig(false);
+    r.player.play(Speed::FORWARD);
+    r.steps(10);
+    assert!(r.player.on_sound_clock());
+    r.player.set_muted(true);
+    assert!(!r.player.on_sound_clock(), "muted: the wall clock");
+    let t = r.player.position();
+    r.steps(12);
+    assert!((r.player.position().0 - t.0 - S / 10).abs() <= 1, "the wall moves the clock");
+    r.player.set_muted(false);
+    assert!(r.player.on_sound_clock());
+    r.steps(10);
+    r.out.fail("unplugged");
+    r.steps(10);
+    assert!(!r.player.on_sound_clock(), "a lost device: the wall clock");
+    assert_eq!(r.player.sound_fault().map(|f| f.message.as_str()), Some("unplugged"));
+    assert!(r.player.speed().is_some(), "play goes on");
+}
+
+#[test]
+fn play_stops_at_the_end_with_the_last_frame() {
+    let mut r = rig(false);
+    r.player.seek(at(FRAMES - 20));
+    r.player.play(Speed::FORWARD);
+    r.steps(120);
+    assert_eq!(r.player.speed(), None, "paused at the end");
+    assert_eq!(r.shown().ordinal, FRAMES - 1);
+    r.player.play(Speed::new(-8).expect("a rung"));
+    r.steps(160);
+    assert_eq!(r.player.speed(), None, "paused at the start");
+    assert_eq!(r.shown().ordinal, 0);
+}
+
+#[test]
+fn the_frame_source_gives_the_frame_on_screen_and_thumbnails() {
+    let mut r = rig(true);
+    let frames = r.player.frames();
+    r.player.seek(at(42));
+    assert!(r.player.wait_ready(WAIT));
+    let shown = r.shown();
+    let full = frames.picture(42, PictureSize::Full).expect("the frame on screen");
+    assert!(Arc::ptr_eq(&full, &shown.picture), "the same Arc, uploaded once");
+    assert_eq!(frames.frame_at(at(42)).map(|f| f.ordinal), Some(42));
+
+    let thumb = PictureSize::Thumb { height_px: 40 };
+    assert!(frames.picture(10, thumb).is_none(), "asked, not decoded yet");
+    let picture = loop {
+        if let Some(p) = frames.picture(10, thumb) {
+            break p;
+        }
+        r.repainted.recv_timeout(WAIT).expect("a repaint when a thumbnail arrives");
+    };
+    assert_eq!((picture.width(), picture.height(), picture.format()), (72, 40, PixelFormat::I420));
+    assert_eq!(picture.planes()[0].data[0], 10, "frame 10's thumbnail");
+}
+
+#[test]
+fn no_thread_outlives_the_player() {
+    let mut r = rig(true);
+    let frames = r.player.frames();
+    let _asked = frames.picture(3, PictureSize::Thumb { height_px: 30 });
+    r.player.play(Speed::FORWARD);
+    r.steps(5);
+    let Rig { player, log, out, .. } = r;
+    assert_eq!(*log.dropped.lock().expect("not poisoned"), 0);
+    drop(player);
+    assert_eq!(*log.dropped.lock().expect("not poisoned"), 3, "each reader's source dropped as its thread ended");
+    assert!(!out.is_started(), "the device let go of the feed");
+    assert_eq!(frames.len(), FRAMES, "the frame source outlives the player without a thread");
+    assert!(frames.picture(4, PictureSize::Thumb { height_px: 30 }).is_none(), "asked of no reader");
+}
+
+#[test]
+fn the_player_drives_a_view_as_its_host() {
+    let mut r = rig(false);
+    let clock =
+        Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, Rate::new(Magnitude::pow10(9)), "media".to_owned()).expect("valid");
+    let window = Window::new(AxisAnchor::new(ClockKey(1), Tick(0)), 0.0, 4.0).expect("valid");
+    let mut view = ViewState::new(clock, window).expect("same clock");
+    r.player.drive(&mut view).expect("driven");
+    assert_eq!(view.transport().source(), PlaySource::Host);
+    assert_eq!(view.cursor(), Some(Tick(0)));
+
+    view.transport_mut().play(Speed::FORWARD);
+    for _ in 0..30 {
+        r.step();
+        r.player.drive(&mut view).expect("driven");
+        r.check();
+        assert_eq!(view.cursor(), Some(r.player.position()), "the playhead is the player's");
+    }
+    assert_eq!(r.player.speed(), Some(Speed::FORWARD));
+
+    view.set_cursor(Some(Tick(3 * S)));
+    r.player.drive(&mut view).expect("driven");
+    assert!(r.player.wait_ready(WAIT));
+    assert_eq!(r.shown().ordinal, 90, "a click seeks");
+    view.transport_mut().forward();
+    r.player.drive(&mut view).expect("driven");
+    assert_eq!(r.player.speed().map(Speed::times), Some(2), "L climbs the ladder");
+    view.transport_mut().pause();
+    r.player.drive(&mut view).expect("driven");
+    assert_eq!(r.player.speed(), None, "K pauses");
+
+    view.set_cursor(Some(Tick(9 * S + S / 2)));
+    view.transport_mut().play(Speed::FORWARD);
+    for _ in 0..80 {
+        r.step();
+        r.player.drive(&mut view).expect("driven");
+    }
+    assert_eq!(view.transport().playing(), None, "the end pauses the view's transport");
+}

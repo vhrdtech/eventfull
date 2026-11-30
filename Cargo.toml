@@ -24,6 +24,7 @@ eventfull_gallery = { path = "crates/eventfull_gallery" }
 eventfull_gpu = { path = "crates/eventfull_gpu" }
 eventfull_headless = { path = "crates/eventfull_headless" }
 eventfull_picture = { path = "crates/eventfull_picture" }
+eventfull_player = { path = "crates/eventfull_player" }
 eventfull_sample_decoders = { path = "crates/eventfull_sample_decoders" }
 eventfull_scenario = { path = "crates/eventfull_scenario" }
 eventfull_scenarios = { path = "crates/eventfull_scenarios" }

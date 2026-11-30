@@ -169,6 +169,7 @@ eventfull_store = { layer = "store" }
 eventfull_async = { layer = "store" }
 eventfull_selfperf = { layer = "store" }
 eventfull_view = { layer = "view" }
+eventfull_player = { layer = "view" }
 eventfull_timeline = { layer = "ui" }
 eventfull_gpu = { layer = "ui" }
 eventfull_datagen = { layer = "fixtures", deterministic = true }

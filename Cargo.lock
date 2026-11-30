@@ -1209,6 +1209,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_player"
+version = "0.25.0"
+dependencies = [
+ "eventfull_ffmpeg",
+ "eventfull_picture",
+ "eventfull_player",
+ "eventfull_sound",
+ "eventfull_time",
+ "eventfull_view",
+ "exact_units",
+ "tempfile",
+]
+
+[[package]]
 name = "eventfull_sample_decoders"
 version = "0.25.0"
 dependencies = [

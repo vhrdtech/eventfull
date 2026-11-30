@@ -1,0 +1,224 @@
+//! The sound device seam: [AudioOut] plays what it takes from the player's [SoundFeed], and its position is the
+//! player's clock.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
+
+use eventfull_sound::SoundShape;
+
+/// Why a sound device stopped playing: it disappeared, changed or refused the stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioFault {
+    /// What the device said.
+    pub message: String,
+}
+
+impl core::fmt::Display for AudioFault {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "the sound device failed: {}", self.message)
+    }
+}
+
+impl std::error::Error for AudioFault {}
+
+/// A sound device: it takes samples from a [SoundFeed] as it plays them and says how many it took but has not
+/// played yet.
+///
+/// The player's clock while sound plays is the samples taken from the feed minus [AudioOut::latency]: the sample
+/// heard by now. A device that fails reports it by [AudioOut::fault]; the player then runs on the wall clock.
+pub trait AudioOut: Send + Sync {
+    /// The device's rate and channels: the sound is resampled to them once, by the reader.
+    fn shape(&self) -> SoundShape;
+
+    /// Starts taking samples from `feed`, in [AudioOut::shape], until [AudioOut::stop]. Where the feed has none, the
+    /// device plays silence.
+    ///
+    /// # Errors
+    ///
+    /// The device could not start.
+    fn start(&self, feed: SoundFeed) -> Result<(), AudioFault>;
+
+    /// Stops taking samples and lets go of the feed.
+    fn stop(&self);
+
+    /// Samples taken from the feed but not heard yet: the device's buffer and its output delay.
+    fn latency(&self) -> u64;
+
+    /// Why the device stopped, once it has.
+    fn fault(&self) -> Option<AudioFault>;
+}
+
+/// The sound waiting for the device, filled by the player's sound reader and taken by the device.
+///
+/// Each start of sound (play, seek, a change of speed) is a new generation: the waiting sound is dropped and the
+/// count of samples taken starts again from 0. Clones share the feed.
+#[derive(Debug, Clone)]
+pub struct SoundFeed {
+    inner: Arc<FeedInner>,
+}
+
+#[derive(Debug)]
+struct FeedInner {
+    shape: SoundShape,
+    /// Values the feed holds at most.
+    room_values: usize,
+    state: Mutex<FeedState>,
+    /// Room freed, a new generation or a stop: the reader waits on it.
+    room: Condvar,
+    /// Samples added or the sound ended: a waiting device waits on it.
+    filled: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct FeedState {
+    generation: u64,
+    /// Whether the current generation plays sound at all.
+    active: bool,
+    values: VecDeque<f32>,
+    /// Samples taken by the device in this generation.
+    taken: u64,
+    /// Samples added by the reader in this generation.
+    added: u64,
+    /// The reader reached the end of the sound in this generation.
+    ended: bool,
+    stopped: bool,
+}
+
+/// The feed's state for the player's clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FeedPosition {
+    pub(crate) generation: u64,
+    pub(crate) taken: u64,
+    pub(crate) added: u64,
+    pub(crate) ended: bool,
+}
+
+impl SoundFeed {
+    pub(crate) fn new(shape: SoundShape, room_samples: usize) -> Self {
+        let room_values = room_samples.max(1) * usize::from(shape.channels.get());
+        let inner = FeedInner {
+            shape,
+            room_values,
+            state: Mutex::new(FeedState::default()),
+            room: Condvar::new(),
+            filled: Condvar::new(),
+        };
+        Self { inner: Arc::new(inner) }
+    }
+
+    /// The rate and channels of its samples.
+    pub fn shape(&self) -> SoundShape {
+        self.inner.shape
+    }
+
+    fn lock(&self) -> MutexGuard<'_, FeedState> {
+        self.inner.state.lock().expect("the sound feed's lock is not poisoned")
+    }
+
+    /// Fills `out` with the next samples, channels interleaved, and silence after them: the samples of sound
+    /// written, the rest of `out` zero. A device calls it from its own thread as it plays.
+    pub fn fill(&self, out: &mut [f32]) -> usize {
+        let channels = usize::from(self.inner.shape.channels.get());
+        let mut s = self.lock();
+        let whole = out.len() / channels * channels;
+        let n = whole.min(s.values.len());
+        for (o, v) in out.iter_mut().zip(s.values.drain(..n)) {
+            *o = v;
+        }
+        out.iter_mut().skip(n).for_each(|o| *o = 0.0);
+        let samples = n / channels;
+        s.taken += samples as u64;
+        drop(s);
+        if n > 0 {
+            self.inner.room.notify_all();
+        }
+        samples
+    }
+
+    /// Samples the feed holds now, without waiting; a device that takes all of them still plays silence after.
+    pub fn available(&self) -> usize {
+        self.lock().values.len() / usize::from(self.inner.shape.channels.get())
+    }
+
+    /// Waits until the feed holds `samples` or holds all there is of this generation's sound, or until `timeout`:
+    /// whether it holds them. A device on a manual clock calls it before taking, so a test does not race the reader.
+    #[cfg_attr(not(feature = "fake"), expect(dead_code, reason = "only FakeAudioOut waits for the reader"))]
+    pub(crate) fn wait_for(&self, samples: usize, timeout: Duration) -> bool {
+        let channels = usize::from(self.inner.shape.channels.get());
+        let want = samples.saturating_mul(channels).min(self.inner.room_values);
+        let s = self.lock();
+        let (s, _) = self
+            .inner
+            .filled
+            .wait_timeout_while(s, timeout, |s| s.active && !s.ended && !s.stopped && s.values.len() < want)
+            .expect("the sound feed's lock is not poisoned");
+        !s.active || s.ended || s.stopped || s.values.len() >= want
+    }
+
+    /// Starts generation `generation`, dropping the waiting sound; `active` when it plays sound.
+    pub(crate) fn restart(&self, generation: u64, active: bool) {
+        let mut s = self.lock();
+        s.generation = generation;
+        s.active = active;
+        s.values.clear();
+        s.taken = 0;
+        s.added = 0;
+        s.ended = false;
+        drop(s);
+        self.inner.room.notify_all();
+        self.inner.filled.notify_all();
+    }
+
+    /// Adds `values` to generation `generation`, waiting for room: false when the generation changed or the feed
+    /// stopped, so the reader drops the rest.
+    pub(crate) fn push(&self, generation: u64, mut values: &[f32]) -> bool {
+        let channels = usize::from(self.inner.shape.channels.get());
+        let mut s = self.lock();
+        while !values.is_empty() {
+            s = self
+                .inner
+                .room
+                .wait_while(s, |s| !s.stopped && s.generation == generation && s.values.len() >= self.inner.room_values)
+                .expect("the sound feed's lock is not poisoned");
+            if s.stopped || s.generation != generation {
+                return false;
+            }
+            let room = (self.inner.room_values - s.values.len()) / channels * channels;
+            let n = room.max(channels).min(values.len());
+            let (now, rest) = values.split_at(n);
+            s.values.extend(now);
+            s.added += (n / channels) as u64;
+            values = rest;
+            self.inner.filled.notify_all();
+        }
+        true
+    }
+
+    /// Marks the end of generation `generation`'s sound.
+    pub(crate) fn end(&self, generation: u64) {
+        let mut s = self.lock();
+        if s.generation == generation {
+            s.ended = true;
+        }
+        drop(s);
+        self.inner.filled.notify_all();
+    }
+
+    /// Stops the feed for good: a waiting reader or device returns.
+    pub(crate) fn stop(&self) {
+        self.lock().stopped = true;
+        self.inner.room.notify_all();
+        self.inner.filled.notify_all();
+    }
+
+    pub(crate) fn position(&self) -> FeedPosition {
+        let s = self.lock();
+        FeedPosition {
+            generation: s.generation,
+            taken: s.taken,
+            added: s.added,
+            ended: s.ended,
+        }
+    }
+}

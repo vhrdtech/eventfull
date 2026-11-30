@@ -1254,6 +1254,18 @@ the note says so.
 - 📋 **TL-103 windows-decode**: hardware decode on Windows: D3D11VA in `eventfull_ffmpeg`'s `hw.rs` (NVDEC through
   CUDA as on Linux), a cross-build check with a pinned prebuilt FFmpeg, a run on a Windows PC (decoders plan piece
   9). `HwDecode::D3d11va` opens no device until then (`TODO(TL-103)`).
+- 🚧 **TL-104 media-player**: the player, piece 6 of the decoders plan (P2555#30nov-2130c): `eventfull_player`, pure
+  Rust, generic over `VideoRead` and `SoundRead`. A picture reader, a sound reader and a thumbnail reader on threads,
+  bounded queues ahead of the playhead (`PlayerSettings`, each limit a named constant). The clock: the sound device's
+  samples taken from the `SoundFeed` less its latency (`AudioOut`), else the wall clock times the speed (muted, no
+  sound, a lost device, a speed other than 1). Seek and scrub by generation; a scrub shows the keyframe first, the
+  latest wins. The J/K/L ladder: muted above 1, keyframes only above `KEYFRAMES_ONLY_ABOVE`, reverse by group of
+  pictures. `PlayerFrames` is the `FrameSource` (frame on screen, thumbnails); `Player::drive` puts the view's
+  playhead (`PlaySource::Host`). Tested: eventfull_player `tests/it/` (generated sources and `FakeAudioOut` on a
+  manual clock: the picture within one frame of the sound heard through play, pause, seek, scrub, every speed, mute,
+  a lost device, the end; no thread outlives the player; FFmpeg's synthetic recording frame-exact by stamp). Not yet:
+  `eventfull_audio_out` on cpal (piece 7), the gallery's media page (piece 8), a scanned index for variable-rate
+  sources (piece 5; `FrameIndex` takes it), reverse and fast play measured on a real recording.
 
 From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawing.
 

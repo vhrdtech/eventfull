@@ -1,0 +1,340 @@
+//! The reader threads: the picture reader decodes ahead of the playhead, the sound reader fills the device's feed,
+//! the thumbnail reader decodes the picture lane's tiles while the picture reader is not short of frames.
+
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
+use eventfull_picture::{FrameShape, PixelFormat, Step, VideoFrame, VideoRead};
+use eventfull_sound::{SoundRead, SoundShape, SoundStream};
+use eventfull_time::{Tick, TickSpan};
+
+use crate::index::{FrameIndex, keyframe_at_or_after, keyframe_at_or_before};
+use crate::settings::PlayerSettings;
+use crate::shared::{OnScreen, PictureOrder, ReaderFault, ReaderKind, Shared};
+
+type Cause = Arc<dyn std::error::Error + Send + Sync>;
+
+/// What the picture reader reads by.
+pub(crate) struct PictureJob {
+    pub(crate) shared: Arc<Shared>,
+    pub(crate) index: Arc<dyn FrameIndex>,
+    pub(crate) settings: PlayerSettings,
+    /// The tick after the last frame.
+    pub(crate) end: Tick,
+}
+
+/// Why a step of a reader ended early.
+enum Halt {
+    /// A newer order or a stop: drop the rest.
+    Stale,
+    /// The source failed.
+    Failed(Cause),
+}
+
+fn cause<E: std::error::Error + Send + Sync + 'static>(e: E) -> Halt {
+    Halt::Failed(Arc::new(e))
+}
+
+/// The picture reader: waits for an order, decodes it into the queue, waits again; returns on a stop.
+pub(crate) fn picture_thread<V: VideoRead>(mut video: V, job: &PictureJob) {
+    let mut done = None;
+    loop {
+        let (generation, order) = {
+            let p = job.shared.pictures();
+            let p = job
+                .shared
+                .picture_order
+                .wait_while(p, |p| !p.stopped && Some(p.generation) == done)
+                .expect("the picture queue's lock is not poisoned");
+            if p.stopped {
+                return;
+            }
+            (p.generation, p.order)
+        };
+        let ran = match order {
+            PictureOrder::Idle => Ok(()),
+            PictureOrder::Exact { at, preview } => job.exact(&mut video, generation, at, preview),
+            PictureOrder::Play { from, reverse: false, stride: None } => job.forward(&mut video, generation, from),
+            PictureOrder::Play { from, reverse, stride: Some(stride) } => job.keyframes(&mut video, generation, from, reverse, stride),
+            PictureOrder::Play { from, reverse: true, stride: None } => job.backward(&mut video, generation, from),
+        };
+        if let Err(Halt::Failed(cause)) = ran {
+            job.shared.fault(ReaderFault { reader: ReaderKind::Picture, cause });
+        }
+        let mut p = job.shared.pictures();
+        if p.generation == generation {
+            p.done = true;
+        }
+        drop(p);
+        job.shared.pushed.notify_all();
+        done = Some(generation);
+    }
+}
+
+impl PictureJob {
+    fn on_screen(&self, f: VideoFrame) -> Option<OnScreen> {
+        let ordinal = self.index.ordinal_at(f.start)?;
+        Some(OnScreen {
+            ordinal,
+            start: f.start,
+            keyframe: f.keyframe,
+            picture: f.picture,
+        })
+    }
+
+    /// Queues `frame` for `generation`, waiting for room.
+    fn push(&self, generation: u64, frame: OnScreen) -> Result<(), Halt> {
+        let ahead = self.settings.pictures_ahead;
+        let p = self.shared.pictures();
+        let mut p = self
+            .shared
+            .picture_order
+            .wait_while(p, |p| !p.stopped && p.generation == generation && p.queue.len() >= ahead)
+            .expect("the picture queue's lock is not poisoned");
+        if p.stopped || p.generation != generation {
+            return Err(Halt::Stale);
+        }
+        p.queue.push_back(frame);
+        drop(p);
+        self.shared.pushed.notify_all();
+        self.shared.repaint();
+        Ok(())
+    }
+
+    fn is_current(&self, generation: u64) -> bool {
+        let p = self.shared.pictures();
+        !p.stopped && p.generation == generation
+    }
+
+    fn decode_at<V: VideoRead>(&self, video: &mut V, ordinal: u64) -> Result<Option<OnScreen>, Halt> {
+        let Some(f) = self.index.frame(ordinal) else { return Ok(None) };
+        Ok(video.frame_at(f.span.start(), FrameShape::Planes).map_err(cause)?.and_then(|f| self.on_screen(f)))
+    }
+
+    /// The frame at `at`, the keyframe before it first with `preview`.
+    fn exact<V: VideoRead>(&self, video: &mut V, generation: u64, at: Tick, preview: bool) -> Result<(), Halt> {
+        let Some(o) = self.index.ordinal_at(at) else { return Ok(()) };
+        if preview {
+            let k = keyframe_at_or_before(&*self.index, o, self.settings.keyframe_search_frames_max);
+            if k != o
+                && let Some(f) = self.decode_at(video, k)?
+            {
+                self.push(generation, f)?;
+            }
+        }
+        if !self.is_current(generation) {
+            return Err(Halt::Stale);
+        }
+        match video.frame_at(at, FrameShape::Planes).map_err(cause)?.and_then(|f| self.on_screen(f)) {
+            Some(f) => self.push(generation, f),
+            None => Ok(()),
+        }
+    }
+
+    /// Every frame on from `from`.
+    fn forward<V: VideoRead>(&self, video: &mut V, generation: u64, from: Tick) -> Result<(), Halt> {
+        let Some(span) = TickSpan::new(from, self.end.max(from)) else {
+            return Ok(());
+        };
+        for f in video.frames(span, FrameShape::Planes, Step::Every).map_err(cause)? {
+            if let Some(f) = self.on_screen(f.map_err(cause)?) {
+                self.push(generation, f)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Where the playhead is in the index, for a reader that fell behind it.
+    fn playhead_ordinal(&self) -> Option<u64> {
+        self.index.ordinal_at(self.shared.playhead())
+    }
+
+    /// Keyframes only, about one per `stride` frames, never behind the playhead.
+    fn keyframes<V: VideoRead>(&self, video: &mut V, generation: u64, from: Tick, reverse: bool, stride: u64) -> Result<(), Halt> {
+        let search = self.settings.keyframe_search_frames_max;
+        let Some(first) = self.index.ordinal_at(from) else { return Ok(()) };
+        let mut last: Option<u64> = None;
+        loop {
+            let next = match last {
+                None => Some(keyframe_at_or_before(&*self.index, first, search)),
+                Some(l) if reverse => {
+                    let target = l.saturating_sub(stride);
+                    let target = self.playhead_ordinal().map_or(target, |p| target.min(p));
+                    let k = keyframe_at_or_before(&*self.index, target, search);
+                    if k < l {
+                        Some(k)
+                    } else if l == 0 {
+                        None
+                    } else {
+                        Some(keyframe_at_or_before(&*self.index, l - 1, search))
+                    }
+                }
+                Some(l) => {
+                    let target = l.saturating_add(stride);
+                    let target = self.playhead_ordinal().map_or(target, |p| target.max(p));
+                    let k = keyframe_at_or_before(&*self.index, target, search);
+                    if k > l {
+                        Some(k)
+                    } else {
+                        keyframe_at_or_after(&*self.index, l + 1, search)
+                    }
+                }
+            };
+            let Some(k) = next.filter(|k| Some(*k) != last) else {
+                return Ok(());
+            };
+            if let Some(f) = self.decode_at(video, k)? {
+                self.push(generation, f)?;
+            }
+            last = Some(k);
+        }
+    }
+
+    /// Every frame backward from `from`, a group of pictures at a time: each group decoded forward from its keyframe,
+    /// kept, and queued last frame first.
+    fn backward<V: VideoRead>(&self, video: &mut V, generation: u64, from: Tick) -> Result<(), Halt> {
+        let s = &self.settings;
+        let Some(mut o) = self.index.ordinal_at(from) else { return Ok(()) };
+        loop {
+            o = self.playhead_ordinal().map_or(o, |p| o.min(p));
+            let target = o.saturating_sub(s.reverse_group_frames_min.saturating_sub(1));
+            let mut g0 = keyframe_at_or_before(&*self.index, target, s.keyframe_search_frames_max);
+            if o - g0 >= s.reverse_group_frames_max {
+                g0 = o + 1 - s.reverse_group_frames_max;
+            }
+            let (Some(first), Some(last)) = (self.index.frame(g0), self.index.frame(o)) else {
+                return Ok(());
+            };
+            // to the tick before the next frame: the span holds frame `o`, never `o + 1`
+            let end = Tick(last.span.end().0.saturating_sub(1)).max(last.span.start());
+            let span = TickSpan::new(first.span.start(), end).unwrap_or(TickSpan::instant(first.span.start()));
+            let mut group = Vec::new();
+            for f in video.frames(span, FrameShape::Planes, Step::Every).map_err(cause)? {
+                if let Some(f) = self.on_screen(f.map_err(cause)?).filter(|f| (g0..=o).contains(&f.ordinal)) {
+                    group.push(f);
+                }
+                if group.len() as u64 >= s.reverse_group_frames_max {
+                    break;
+                }
+            }
+            for f in group.into_iter().rev() {
+                self.push(generation, f)?;
+            }
+            if g0 == 0 {
+                return Ok(());
+            }
+            o = g0 - 1;
+        }
+    }
+}
+
+/// The sound reader: fills the feed from each order's tick until the sound ends or a newer order comes.
+pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: SoundShape, end: Tick, chunk: usize) {
+    let Some(feed) = &shared.feed else { return };
+    let mut buf = vec![0.0; chunk.max(1) * usize::from(shape.channels.get())];
+    let mut done = None;
+    loop {
+        let (generation, from) = {
+            let s = shared.sound();
+            let s = shared
+                .sound_order
+                .wait_while(s, |s| !s.stopped && Some(s.generation) == done)
+                .expect("the sound order's lock is not poisoned");
+            if s.stopped {
+                return;
+            }
+            (s.generation, s.from)
+        };
+        done = Some(generation);
+        let Some(from) = from else { continue };
+        let ran = (|| {
+            let Some(span) = TickSpan::new(from, end.max(from)) else {
+                return Ok(());
+            };
+            let mut stream = sound.sound(span, shape).map_err(cause)?;
+            loop {
+                let n = stream.read(&mut buf).map_err(cause)?;
+                let Some(values) = buf.get(..n).filter(|v| !v.is_empty()) else {
+                    return Ok(());
+                };
+                if !feed.push(generation, values) {
+                    return Err(Halt::Stale);
+                }
+            }
+        })();
+        match ran {
+            Ok(()) => feed.end(generation),
+            Err(Halt::Stale) => {}
+            Err(Halt::Failed(cause)) => {
+                feed.end(generation);
+                shared.fault(ReaderFault { reader: ReaderKind::Sound, cause });
+            }
+        }
+    }
+}
+
+/// The thumbnail reader: decodes the newest request while the picture reader is not short of frames.
+pub(crate) fn thumbs_thread<V: VideoRead>(mut video: V, job: &PictureJob, size: [u32; 2]) {
+    loop {
+        let (ordinal, height) = {
+            let t = job.shared.thumbs();
+            let mut t = job
+                .shared
+                .thumb_asked
+                .wait_while(t, |t| !t.stopped && t.requests.is_empty())
+                .expect("the thumbnails' lock is not poisoned");
+            if t.stopped {
+                return;
+            }
+            let Some(r) = t.requests.pop_front() else { continue };
+            if t.kept.contains_key(&r) {
+                continue;
+            }
+            r
+        };
+        // low priority: wait while playing with the picture queue under half full
+        let p = job.shared.pictures();
+        let half = job.settings.pictures_ahead / 2;
+        let p = job
+            .shared
+            .pushed
+            .wait_while(p, |p| !p.stopped && !p.done && matches!(p.order, PictureOrder::Play { .. }) && p.queue.len() < half)
+            .expect("the picture queue's lock is not poisoned");
+        if p.stopped {
+            return;
+        }
+        drop(p);
+        let Some(frame) = job.index.frame(ordinal) else { continue };
+        let shape = thumb_shape(size, height);
+        match video.frame_at(frame.span.start(), shape) {
+            Ok(Some(f)) => {
+                keep_thumb(job, (ordinal, height), f.picture);
+                job.shared.repaint();
+            }
+            Ok(None) => {}
+            Err(e) => job.shared.fault(ReaderFault { reader: ReaderKind::Thumbs, cause: Arc::new(e) }),
+        }
+    }
+}
+
+fn keep_thumb(job: &PictureJob, key: (u64, u32), picture: Arc<eventfull_picture::Picture>) {
+    let mut t = job.shared.thumbs();
+    if t.kept.insert(key, picture).is_none() {
+        t.order.push_back(key);
+    }
+    while t.order.len() > job.settings.thumbs_kept_max {
+        if let Some(old) = t.order.pop_front() {
+            t.kept.remove(&old);
+        }
+    }
+}
+
+/// A thumbnail `height` pixels high (even, at most the frame's), its width by the frame's aspect, even: I420.
+pub(crate) fn thumb_shape(size: [u32; 2], height: u32) -> FrameShape {
+    let [w, h] = [size[0].max(2), size[1].max(2)];
+    let even = |v: u32| (v & !1).max(2);
+    let height = even(height.clamp(2, h));
+    let width = even(((u64::from(w) * u64::from(height)).div_ceil(u64::from(h))) as u32);
+    let nz = |v: u32| NonZeroU32::new(v).expect("at least 2");
+    FrameShape::Scaled { width: nz(width), height: nz(height), format: PixelFormat::I420 }
+}

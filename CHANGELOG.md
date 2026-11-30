@@ -12,6 +12,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_player`: plays a `VideoRead` and `SoundRead` on reader threads, the sound device as its clock (TL-104).
+- `eventfull_player`: seek, scrub, the J/K/L speeds, reverse, keyframes only when fast, `FrameSource`, `Player::drive` (TL-104).
+- `eventfull_player::AudioOut`: the sound device's contract, and `FakeAudioOut` behind feature `fake` (TL-104).
+
 ## [0.25.0] - 2026-11-30
 
 ### Added

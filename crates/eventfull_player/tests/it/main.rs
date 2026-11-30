@@ -1,0 +1,6 @@
+//! eventfull_player's tests: one binary, a module per part.
+#![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
+
+mod fakes;
+mod play;
+mod synth;
