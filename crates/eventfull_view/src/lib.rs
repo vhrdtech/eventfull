@@ -26,6 +26,8 @@
 //!   than a line merged into groups, errors on top, and the inspector card of a selected row.
 //! - [Transport]: replay (IX-15): play, pause, the J / K / L ladder and follow, the playhead moved by a [PlayClock] or
 //!   put by the host's player (IX-21).
+//! - [frames]: video frames from the host (TL-38): the [FrameSource](frames::FrameSource) seam, YUV pictures, the
+//!   picture lane of frames at zoom and the frame view at the cursor.
 //! - [EditIntent]: an edit a person makes in a view, turned into an `eventfull_core` [Entry](eventfull_core::Entry).
 //!
 //! The saved layout is on wire_weaver's wire version [VERSION] (`w0.0`), the design line, checked by the evolution test
@@ -43,6 +45,7 @@ mod digits;
 mod dropped;
 pub mod events;
 mod exact;
+pub mod frames;
 mod intent;
 pub mod lanes;
 mod layout;

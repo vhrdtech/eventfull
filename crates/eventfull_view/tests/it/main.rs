@@ -11,6 +11,7 @@ mod event_allocs;
 mod events;
 mod evolution;
 mod follow;
+mod frames;
 mod intents;
 mod lanes;
 mod layout;
