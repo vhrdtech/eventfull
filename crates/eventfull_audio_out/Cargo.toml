@@ -1,0 +1,26 @@
+[package]
+name = "eventfull_audio_out"
+description = "Sound out for eventfull's player through cpal: the device's play position as the player's clock, its rate and channels, a lost device"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+cpal = { workspace = true }
+eventfull_player = { workspace = true }
+eventfull_sound = { workspace = true }
+
+[dev-dependencies]
+eventfull_ffmpeg = { workspace = true, features = ["synth"] }
+eventfull_picture = { workspace = true }
+eventfull_time = { workspace = true }
+eventfull_view = { workspace = true }
+exact_units = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

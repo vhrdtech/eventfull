@@ -1263,8 +1263,8 @@ the note says so.
   pictures. `PlayerFrames` is the `FrameSource` (frame on screen, thumbnails); `Player::drive` puts the view's
   playhead (`PlaySource::Host`). Tested: eventfull_player `tests/it/` (generated sources and `FakeAudioOut` on a
   manual clock: the picture within one frame of the sound heard through play, pause, seek, scrub, every speed, mute,
-  a lost device, the end; no thread outlives the player; FFmpeg's synthetic recording frame-exact by stamp). Not yet:
-  `eventfull_audio_out` on cpal (piece 7), the gallery's media page (piece 8), a scanned index for variable-rate
+  a lost device, the end; no thread outlives the player; FFmpeg's synthetic recording frame-exact by stamp). The real
+  device is TL-106. Not yet: the gallery's media page (piece 8), a scanned index for variable-rate
   sources (piece 5; `FrameIndex` takes it), reverse and fast play measured on a real recording.
 - ✅ **TL-105 ffmpeg-write**: one read of a file into many outputs, piece 3 of the decoders plan
   (P2555#30nov-2130), generic forms of zyablik's proxy writer. `eventfull_ffmpeg::Pump` reads a file once: packets
@@ -1278,6 +1278,17 @@ the note says so.
   `tests/it/write.rs` (zyablik's five proxies of the synth recording in one pump, read back: counts, sizes, scene
   levels, the tone; a jump, each audio format, 96 kHz, cancel, a filter graph, VA-API against the CPU byte for
   byte).
+- 🚧 **TL-106 audio-out**: the player's sound device, piece 7 of the decoders plan (P2555#30nov-2130d):
+  `eventfull_audio_out::CpalOut` implements `AudioOut` on cpal (ALSA on Linux, PipeWire through its ALSA plugin;
+  WASAPI; CoreAudio). It opens the default device or one by id (`output_devices`) in the device's own rate and
+  channels, f32 where offered, else converted. The play position: each callback's buffer and its playback timestamp
+  on a line of frames heard over time, nudged by each callback, restarted on a jump, never back; silence the feed
+  did not fill is not counted. A lost or changed device, a stream error or no callback for `STALL_MAX_S` is an
+  `AudioFault`; starting waits at most `START_WAIT_MAX`. The stream lives on its own thread. Tested:
+  `src/position.rs` (latency, jitter, jumps, silence, stalls on a given clock); `tests/it/device.rs` (the synth tone
+  through the player into the default device: the device is the clock, it keeps the wall's pace within 30 ms;
+  skipped with a note on a PC without a device). Not yet: a check by ear with the gallery's media page (piece 8),
+  a run on Windows and a Mac (piece 9).
 
 From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawing.
 

@@ -12,6 +12,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_audio_out::CpalOut`: the player's sound device on cpal, its play position as the clock (TL-106).
+- `CpalOut` opens in the device's rate and channels; a lost, changed or stalled device is an `AudioFault` (TL-106).
+
 ## [0.27.0] - 2026-11-30
 
 ### Added

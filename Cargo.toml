@@ -69,6 +69,8 @@ anyhow = { version = "1", default-features = false, features = ["std"] }
 vc_build = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = false }
 vc_complete = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = false }
 vc_ui = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = false }
+# Sound devices, in eventfull_audio_out only: ALSA on Linux (alsa-sys), WASAPI on Windows, CoreAudio on a Mac
+cpal = { version = "0.18", default-features = false }
 # FFmpeg through the system libraries, in eventfull_ffmpeg only: demux, decode, scale and convert (filter graph),
 # resample, encode, mux. No bundled build
 ffmpeg-next = { version = "9.1", default-features = false, features = ["codec", "filter", "format", "software-resampling"] }
