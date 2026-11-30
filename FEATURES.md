@@ -41,6 +41,8 @@ by IOWeaver" rather than "verified here".
 |---|---|
 | `eventfull_core` | The contract: track identity and definitions, runs, run records, the store journal, user items and ops, anchors, markers, media refs, as wire_weaver types with a versioned schema snapshot. No I/O. |
 | `eventfull_time` | Clocks with exact rates and resolutions, ticks, spans, periods, clock maps with error bounds, epochs and axis anchors. no_std with alloc, builds for WASM. |
+| `eventfull_picture` | The picture contract of decoders: pictures in checked planes (I420, NV12, gray, RGB, RGBA), YUV colour, a frame index, `VideoRead`. no_std, builds for WASM. |
+| `eventfull_sound` | The sound contract of decoders: interleaved sound buffers, their shape, audio stream info, `SoundRead`. no_std, builds for WASM. |
 | `eventfull_store` | Runs on disk: a producer run as a folder of ww_tape piece chains, written deterministically, read back by range, recovered after a crash, salvaged after damage. |
 | `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, lanes, commands and edit intents. |
 | `eventfull_datagen` | Seeded synthetic workloads (bursty traffic, jittered and exact periods, frames, sparse events, spans) for tests, demos and benches. No dependencies. |
