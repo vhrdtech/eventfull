@@ -1222,7 +1222,9 @@ the note says so.
   planes or scaled; `frame_at`, the frame-exact seek), `VideoInfo`, `HwDecode`. Ticks count the source's media
   clock, 1 ns. no_std, pure Rust, builds for wasm32. `GpuPictures` draws BT.2020 and skips gray and RGB pictures
   (TL-38's image piece). Tested: eventfull_picture `tests/it/` (a `VideoRead` over generated frames), eventfull_gpu
-  `tests/it/pictures.rs`. Not yet: `eventfull_sound`.
+  `tests/it/pictures.rs`. `eventfull_sound`: `Sound` (interleaved f32, checked), `SoundShape`, `AudioInfo`;
+  `SoundRead` streams a span's sound resampled to a shape (`SoundStream`) and reads samples by index at the
+  stream's own rate, silent outside the sound. Tested: eventfull_sound `tests/it/` (a `SoundRead` over a ramp).
 
 From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawing.
 

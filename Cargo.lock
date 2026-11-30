@@ -1084,6 +1084,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_sound"
+version = "0.22.0"
+dependencies = [
+ "eventfull_time",
+]
+
+[[package]]
 name = "eventfull_store"
 version = "0.22.0"
 dependencies = [

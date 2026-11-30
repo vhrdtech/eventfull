@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `eventfull_picture::VideoRead`: the video decoders' contract, with `VideoInfo`, `HwDecode`, `FrameShape`, `Step`, `FrameRate` (TL-101).
+- `eventfull_sound`: `Sound`, `SoundShape`, `AudioInfo` and `SoundRead`, the sound decoders' contract (TL-101).
 - `PixelFormat::Gray`, `Rgb`, `Rgba` and `Matrix::Bt2020`; `GpuPictures` draws BT.2020, not yet gray or RGB (TL-101).
 
 ### Changed

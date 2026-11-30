@@ -151,6 +151,7 @@ allow = ["time", "media", "model", "store", "view", "ui", "fixtures", "apps"]
 [map.crates]
 eventfull_time = { layer = "time", no_std = true, wasm = true }
 eventfull_picture = { layer = "media", no_std = true, wasm = true }
+eventfull_sound = { layer = "media", no_std = true, wasm = true }
 eventfull_core = { layer = "model" }
 eventfull_store = { layer = "store" }
 eventfull_async = { layer = "store" }

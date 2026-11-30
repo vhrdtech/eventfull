@@ -1,0 +1,16 @@
+[package]
+name = "eventfull_sound"
+description = "Sound for eventfull: interleaved sound buffers, their shape, audio stream info and the SoundRead contract"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_time = { workspace = true }
+
+[lints]
+workspace = true
