@@ -48,7 +48,7 @@ by IOWeaver" rather than "verified here".
 | `eventfull_benchmarks` | Benchmarks of event time codecs, live append, SIMD bit layouts and lane rendering on generated and real workloads, the lane and store read benches also counting allocations and bytes allocated per frame, warm and cold (`allocs.rs`, a counting global allocator in this binary only; binary, not published). |
 | `eventfull_headless` | egui_kittest harnesses on a CPU rasteriser, so a rendered picture is the same on every PC. |
 | `eventfull_book_shots` | The ww_tape book's data figures: eventfull lanes over ww_tape's example_drive hour, rendered headless to PNG (binary `eventfull-book-shots`, not published). |
-| `eventfull_gallery` | A native gallery of the new UI elements, a page each, under switches for theme, orientation and UI scale, with a frame-time readout (binary `eventfull-gallery`, not published). |
+| `eventfull_gallery` | A native gallery of the new UI elements, a page each, under switches for theme, orientation and UI scale, with a frame-time readout (opened by `eventfull-scenarios`, not published). |
 | `eventfull_scenario` | The frame of the scenarios: the `Scenario` trait, steps, metrics and checks, a headless runner and a worker thread, report tables. No egui. |
 | `eventfull_scenarios` | The scenarios, a module each: `project-layers`, `crash-recovery`. |
 | `eventfull_scenarios_ui` | The Scenarios page in the gallery's frame: steps, controls, the stage's store in the timeline widget. |
@@ -1126,7 +1126,7 @@ the storage.
 - 📋 **TL-100 time-stretched-inspector**: S9's alternative card for a selected packet row: the time axis stretched
   open under the row so the card takes room in time instead of lying over the rows below.
 - ✅ **TL-63 ui-gallery**: a native window to look at the new UI elements live instead of at snapshots:
-  `eventfull_gallery` (binary `eventfull-gallery`, `just gallery`). A left list of pages, each registered by
+  `eventfull_gallery`, opened by `eventfull-scenarios` (`just scenarios`; its own binary went in SCN-2). A left list of pages, each registered by
   itself with `inventory` (`PageEntry`); a top bar of switches every page honours: light or dark, horizontal or
   vertical time, UI zoom (100, 125, 150, 200 % of the display's native scale, applied from the first frame; the
   pixels per point beside it), the build badge (version, SHA, debug or
@@ -2041,7 +2041,8 @@ steps; the same steps run in a window or headless with a report. Plan: tpm P2555
   a failed step stops the run, a failed check does not. `Worker` runs the steps on a thread: commands in, events out,
   both bounded. A run gives the tables `<name>.steps`, `<name>.metrics` and `<name>.checks` of
   `ww_tape_bench_report`.
-- ✅ **SCN-2 scenarios-window**: `eventfull_scenarios_ui`, the Scenarios page in `eventfull_gallery`'s frame. It has
+- ✅ **SCN-2 scenarios-window**: `eventfull_scenarios_ui`, the Scenarios page in `eventfull_gallery`'s frame, whose
+  element pages share the window: `eventfull-gallery` and `just gallery` are gone. The page has
   scenario, size and seed pickers, and Step, Run all and Reset, disabled with the reason. Each step shows its state,
   time and failed checks, its metrics on hover. The stage's notes and its store in the timeline widget sit beside.
 - ✅ **SCN-3 scenarios-cli**: two binaries. `eventfull-scenarios-run` (`eventfull_scenarios_run`) runs headless and

@@ -1,10 +1,10 @@
 # eventfull_gallery
 
-A native window to look at eventfull's new UI elements live, one page per element, at the display's real pixels.
+The frame of eventfull's window: its UI elements live, one page per element, at the display's real pixels. The
+binary `eventfull-scenarios` (crate `eventfull_scenarios_app`) opens it, with the scenarios' page beside the elements.
 
 ```sh
-just gallery                 # cargo run -p eventfull_gallery --profile deploy
-eventfull-gallery --version  # version, git SHA, commit time
+just scenarios               # cargo run -p eventfull_scenarios_app --profile deploy
 ```
 
 ## The window
@@ -20,7 +20,7 @@ eventfull-gallery --version  # version, git SHA, commit time
   (the app plus tessellation). Without continuous repaint, idle time between events counts as frame
   time.
 - The switches, the chosen page and the window's size and place are kept between runs (eframe storage, app id
-  `eventfull-gallery`).
+  `eventfull-scenarios`).
 
 ## Pages
 

@@ -34,7 +34,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_scenarios`](crates/eventfull_scenarios) | scenarios | eventfull's scenarios: project layers with undo, crash recovery and more, each a story in timed steps |
 | [`eventfull_benchmarks`](crates/eventfull_benchmarks) | apps | Benchmarks of event time representations, chunk codecs and lane rendering on generated and real workloads |
 | [`eventfull_book_shots`](crates/eventfull_book_shots) | apps | The ww_tape book's data figures: eventfull views rendered headless from the ww_tape examples' tapes |
-| [`eventfull_gallery`](crates/eventfull_gallery) | apps | A native gallery of eventfull's new UI elements, each live on its own page under global switches |
+| [`eventfull_gallery`](crates/eventfull_gallery) | apps | The gallery's frame: eventfull's UI elements live, a page each under global switches, in eventfull-scenarios' window |
 | [`eventfull_scenarios_app`](crates/eventfull_scenarios_app) | apps | eventfull-scenarios: eventfull's scenarios and UI elements in a window; eventfull-scenarios-run runs them headless |
 | [`eventfull_scenarios_args`](crates/eventfull_scenarios_args) | apps | The command-line arguments eventfull-scenarios and eventfull-scenarios-run share: scenario names, size, seed, scratch |
 | [`eventfull_scenarios_run`](crates/eventfull_scenarios_run) | apps | eventfull-scenarios-run: eventfull's scenarios headless, timed, printed as tables and written as a JSON report |

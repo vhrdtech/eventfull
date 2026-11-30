@@ -1,6 +1,6 @@
 # The snapshot tests, the gallery's, the scenarios window's and the book shots render on Mesa's llvmpipe, which GL lists only with
 # LIBGL_ALWAYS_SOFTWARE=1 (eventfull_headless, `cpu_harness` and `gpu_harness`). It is set for those tests alone: the
-# gallery binary, the benchmarks and their tests keep the GPU.
+# window binary, the benchmarks and their tests keep the GPU.
 experimental = ["setup-scripts"]
 
 [scripts.setup.software-gl]
