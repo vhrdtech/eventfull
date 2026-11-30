@@ -8,8 +8,8 @@ extends = ["big", "ai", "egui"]
 # expires = "2027-06-30"
 
 [lints.no-sys-crates]
-allow = ["cc", "pkg-config", "objc-sys", "rayon-core", "wasm-bindgen-shared"]
-reason = "native windowing (winit, wgpu) and wire_weaver_core's pest stack guard need them; each named with its reason in AGENTS.md"
+allow = ["bindgen", "cc", "clang-sys", "ffmpeg-sys-next", "pkg-config", "objc-sys", "rayon-core", "vcpkg", "wasm-bindgen-shared"]
+reason = "native windowing (winit, wgpu) and wire_weaver_core's pest stack guard need them; ffmpeg-sys-next links the system FFmpeg in eventfull_ffmpeg only, its bindings made by bindgen through clang-sys, the libraries found by pkg-config (vcpkg on Windows); each named with its reason in AGENTS.md"
 expires = "2027-03-31"
 
 [lints.workspace-inheritance]
@@ -124,6 +124,10 @@ allow = ["time"]
 desc = "Media contracts: pictures, sound, their stream info and read traits; no I/O, no native code"
 allow = ["time", "media"]
 
+[map.layers.decoders]
+desc = "Decoders of media files behind the media contracts: FFmpeg linked (native)"
+allow = ["time", "media", "decoders"]
+
 [map.layers.model]
 desc = "The contract: wire_weaver types every store, file, widget and tool share; no I/O"
 allow = ["time", "model"]
@@ -150,12 +154,13 @@ allow = ["time", "media", "model", "store", "view", "fixtures", "scenarios"]
 
 [map.layers.apps]
 desc = "Binaries run with cargo and their UI: the scenarios' window and headless runner, the benchmarks, the book shots"
-allow = ["time", "media", "model", "store", "view", "ui", "fixtures", "scenarios", "apps"]
+allow = ["time", "media", "decoders", "model", "store", "view", "ui", "fixtures", "scenarios", "apps"]
 
 [map.crates]
 eventfull_time = { layer = "time", no_std = true, wasm = true }
 eventfull_picture = { layer = "media", no_std = true, wasm = true }
 eventfull_sound = { layer = "media", no_std = true, wasm = true }
+eventfull_ffmpeg = { layer = "decoders", unsafe = true }
 eventfull_core = { layer = "model" }
 eventfull_store = { layer = "store" }
 eventfull_async = { layer = "store" }

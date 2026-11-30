@@ -1,0 +1,98 @@
+//! What can go wrong in a read.
+
+use std::path::PathBuf;
+
+use eventfull_picture::{HwDecode, PictureError};
+
+/// What FFmpeg answered when it refused a step: its error code and message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FfmpegCause(ffmpeg_next::Error);
+
+impl FfmpegCause {
+    /// FFmpeg's error code, `AVERROR(...)`: negative.
+    pub fn code(&self) -> i32 {
+        i32::from(self.0)
+    }
+}
+
+impl core::fmt::Display for FfmpegCause {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl core::error::Error for FfmpegCause {}
+
+/// Why a read failed.
+#[derive(Debug)]
+pub enum FfmpegError {
+    /// FFmpeg refused a step.
+    Ffmpeg {
+        /// The step: `open the file`, `decode the video`.
+        step: &'static str,
+        /// What FFmpeg said.
+        source: FfmpegCause,
+    },
+    /// The file has no video stream.
+    NoVideo {
+        /// The file.
+        path: PathBuf,
+    },
+    /// The file has no audio stream.
+    NoAudio {
+        /// The file.
+        path: PathBuf,
+    },
+    /// Neither the device asked for nor its fallback decodes the video.
+    NoDevice {
+        /// The fallback that could not decode it.
+        fallback: HwDecode,
+    },
+    /// This FFmpeg build lacks an encoder.
+    NoEncoder {
+        /// The encoder: `libx264`.
+        name: &'static str,
+    },
+    /// A tick is past what the file's clock can seek to.
+    Range {
+        /// The tick, ns of the media clock.
+        at: i64,
+    },
+    /// A decoded frame does not make a picture: a side past the largest a picture holds.
+    Picture(PictureError),
+}
+
+impl core::fmt::Display for FfmpegError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Ffmpeg { step, source } => write!(f, "FFmpeg could not {step}: {source}"),
+            Self::NoVideo { path } => write!(f, "{}: no video stream", path.display()),
+            Self::NoAudio { path } => write!(f, "{}: no audio stream", path.display()),
+            Self::NoDevice { fallback } => write!(f, "no device decodes this video, nor the fallback {fallback:?}"),
+            Self::NoEncoder { name } => write!(f, "this FFmpeg build has no `{name}` encoder"),
+            Self::Range { at } => write!(f, "tick {at} is out of the file's range"),
+            Self::Picture(e) => write!(f, "a decoded frame: {e}"),
+        }
+    }
+}
+
+impl core::error::Error for FfmpegError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Ffmpeg { source, .. } => Some(source),
+            Self::Picture(e) => Some(e),
+            Self::NoVideo { .. } | Self::NoAudio { .. } | Self::NoDevice { .. } | Self::NoEncoder { .. } | Self::Range { .. } => None,
+        }
+    }
+}
+
+impl From<PictureError> for FfmpegError {
+    fn from(e: PictureError) -> Self {
+        Self::Picture(e)
+    }
+}
+
+/// A closure that wraps an FFmpeg error of `step`.
+pub(crate) fn ff(step: &'static str) -> impl FnOnce(ffmpeg_next::Error) -> FfmpegError {
+    move |source| FfmpegError::Ffmpeg { step, source: FfmpegCause(source) }
+}

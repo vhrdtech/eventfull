@@ -1,0 +1,391 @@
+//! The video frames of a span: every frame, or the frame on screen at each slot of a rate.
+
+use std::sync::Arc;
+
+use eventfull_picture::{FrameRate, FrameShape, Matrix, Picture, PictureError, PixelFormat, Plane, Range, Step, VideoFrame, YuvColour};
+use eventfull_time::{Tick, TickSpan};
+use ffmpeg_next::format::Pixel;
+use ffmpeg_next::util::color;
+use ffmpeg_next::{Packet, frame};
+
+use super::VideoReader;
+use super::convert::Convert;
+use crate::error::{FfmpegError, ff};
+use crate::hw;
+use crate::source::{frame_end, seek_target};
+
+/// One plane of a borrowed frame.
+#[derive(Debug, Clone, Copy)]
+pub struct PlaneRef<'a> {
+    /// Its rows, each `stride` bytes apart.
+    pub data: &'a [u8],
+    /// Bytes from the start of one row to the next.
+    pub stride: usize,
+    /// Bytes of a row that hold samples.
+    pub row_bytes: usize,
+    /// Rows.
+    pub rows: usize,
+}
+
+impl<'a> PlaneRef<'a> {
+    /// Row `y`'s sample bytes.
+    pub fn row(&self, y: usize) -> Option<&'a [u8]> {
+        self.data.get(y.checked_mul(self.stride)?..)?.get(..self.row_bytes)
+    }
+}
+
+/// A frame read from a span, borrowed from the decoder until the next one is read.
+#[derive(Debug, Clone)]
+pub struct Frame<'a> {
+    /// Where the frame starts on the media clock: its presentation time.
+    pub start: Tick,
+    /// The tick it is read for: the slot of a rate, else its start or the span's start, whichever is later.
+    pub at: Tick,
+    /// Whether it is a keyframe.
+    pub keyframe: bool,
+    /// Width, pixels.
+    pub width: u32,
+    /// Height, pixels.
+    pub height: u32,
+    /// How its samples lie in its planes.
+    pub format: PixelFormat,
+    /// Its YUV colour; for gray and RGB frames, the colour of the frame they were converted from.
+    pub colour: YuvColour,
+    planes: Vec<PlaneRef<'a>>,
+}
+
+impl<'a> Frame<'a> {
+    /// Its planes, in the order of its format.
+    pub fn planes(&self) -> &[PlaneRef<'a>] {
+        &self.planes
+    }
+
+    /// Plane `i`.
+    pub fn plane(&self, i: usize) -> Option<&PlaneRef<'a>> {
+        self.planes.get(i)
+    }
+
+    /// The frame copied into a picture, its rows packed.
+    pub fn to_picture(&self) -> Result<Picture, PictureError> {
+        let planes = self
+            .planes
+            .iter()
+            .map(|p| {
+                let mut data = Vec::with_capacity(p.row_bytes * p.rows);
+                for y in 0..p.rows {
+                    data.extend_from_slice(p.row(y).unwrap_or_default());
+                }
+                Plane { data, stride: u32::try_from(p.row_bytes).unwrap_or(u32::MAX) }
+            })
+            .collect();
+        Picture::new(self.width, self.height, self.format, self.colour, planes)
+    }
+}
+
+/// A decoded frame in memory, with its start and end on the media clock.
+struct Held {
+    frame: frame::Video,
+    t: i64,
+    end: i64,
+}
+
+/// The frames of a span, read on from a seek; [`next_frame`](Self::next_frame) gives each.
+pub struct Frames<'r> {
+    reader: &'r mut VideoReader,
+    span: TickSpan,
+    step: Step,
+    /// The conversion of the frames, where they are not passed through as the decoder gives them.
+    convert: Convert,
+    /// The format frames are converted to.
+    out: PixelFormat,
+    /// Whether the frames are scaled, rather than the source's planes.
+    scaled: bool,
+    /// The frame the seek read first.
+    pending: Option<Held>,
+    /// The frame on screen.
+    cur: Option<Held>,
+    /// The next frame after it, read ahead.
+    ahead: Option<Held>,
+    /// The start of the frame `convert.out` holds.
+    converted: Option<i64>,
+    /// Frames delivered, or slots passed.
+    count: u64,
+    /// The decoder has been told the file ended.
+    drained: bool,
+    /// The decoder has no frames left.
+    ended: bool,
+    scratch: frame::Video,
+    packet: Packet,
+}
+
+impl<'r> Frames<'r> {
+    pub(super) fn new(reader: &'r mut VideoReader, span: TickSpan, shape: FrameShape, step: Step) -> Result<Self, FfmpegError> {
+        let (convert, out) = match shape {
+            FrameShape::Planes => (Convert::new(Pixel::YUV420P, None, false), PixelFormat::I420),
+            FrameShape::Scaled { width, height, format } => {
+                let (pixel, full) = match format {
+                    PixelFormat::Gray => (Pixel::GRAY8, true),
+                    PixelFormat::Rgb => (Pixel::RGB24, true),
+                    PixelFormat::Rgba => (Pixel::RGBA, true),
+                    PixelFormat::I420 => (Pixel::YUV420P, false),
+                    PixelFormat::Nv12 => (Pixel::NV12, false),
+                };
+                (Convert::new(pixel, Some((width.get(), height.get())), full), format)
+            }
+        };
+        let mut frames = Self {
+            reader,
+            span,
+            step,
+            convert,
+            out,
+            scaled: matches!(shape, FrameShape::Scaled { .. }),
+            pending: None,
+            cur: None,
+            ahead: None,
+            converted: None,
+            count: 0,
+            drained: false,
+            ended: false,
+            scratch: frame::Video::empty(),
+            packet: Packet::empty(),
+        };
+        frames.seek()?;
+        Ok(frames)
+    }
+
+    /// The frames as pictures, each its own copy: what [`VideoRead`](eventfull_picture::VideoRead) gives.
+    pub fn pictures(self) -> FrameIter<'r> {
+        FrameIter { frames: self, last: None }
+    }
+
+    /// Seek so the first frame read starts at or before the span's start, or is the file's first.
+    fn seek(&mut self) -> Result<(), FfmpegError> {
+        let start = self.span.start().0;
+        for tries in 0.. {
+            let target = seek_target(start, 0, tries);
+            self.reader.input.seek(target)?;
+            self.reader.decoder.flush();
+            self.drained = false;
+            self.ended = false;
+            let first = self.pull()?;
+            if first.as_ref().is_some_and(|f| f.t > start) && target > 0 {
+                continue;
+            }
+            self.pending = first;
+            break;
+        }
+        Ok(())
+    }
+
+    /// The next decoded frame, in memory.
+    fn pull(&mut self) -> Result<Option<Held>, FfmpegError> {
+        if let Some(held) = self.pending.take() {
+            return Ok(Some(held));
+        }
+        let r = &mut *self.reader;
+        loop {
+            if !self.ended && r.decoder.receive_frame(&mut self.scratch).is_ok() {
+                let mut frame = frame::Video::empty();
+                match r.device {
+                    Some(device) if self.scratch.format() == device.pixel => hw::download(&self.scratch, &mut frame)?,
+                    _ => std::mem::swap(&mut frame, &mut self.scratch),
+                }
+                let Some(ts) = frame.timestamp().or_else(|| frame.pts()) else {
+                    continue;
+                };
+                let t = r.input.clock.at(ts, r.tb);
+                let end = frame_end(&frame, ts, r.tb, r.input.clock, r.rate);
+                return Ok(Some(Held { frame, t, end }));
+            }
+            if self.drained {
+                self.ended = true;
+                return Ok(None);
+            }
+            match self.packet.read(&mut r.input.input) {
+                Ok(()) if self.packet.stream() == r.index => {
+                    r.decoder.send_packet(&self.packet).map_err(ff("decode the video"))?;
+                }
+                Ok(()) => {}
+                Err(ffmpeg_next::Error::Eof) => {
+                    r.decoder.send_eof().map_err(ff("decode the video"))?;
+                    self.drained = true;
+                }
+                Err(e) => return Err(ff("read the file")(e)),
+            }
+        }
+    }
+
+    /// The next frame, `None` past the span or the file's end.
+    pub fn next_frame(&mut self) -> Result<Option<Frame<'_>>, FfmpegError> {
+        let at = match self.step {
+            Step::Every => self.advance_every()?,
+            Step::Rate(rate) => self.advance_rate(rate)?,
+        };
+        let (Some(at), Some(held)) = (at, self.cur.as_mut()) else {
+            return Ok(None);
+        };
+        let matrix = matrix(&held.frame);
+        held.frame.set_color_space(match matrix {
+            Matrix::Bt601 => color::Space::BT470BG,
+            Matrix::Bt709 => color::Space::BT709,
+            Matrix::Bt2020 => color::Space::BT2020NCL,
+        });
+        let full_source = matches!(held.frame.color_range(), color::Range::JPEG)
+            || matches!(held.frame.format(), Pixel::YUVJ420P | Pixel::YUVJ422P | Pixel::YUVJ444P);
+        let source_range = if full_source { Range::Full } else { Range::Limited };
+        let passed = if self.scaled { None } else { passed(held.frame.format()) };
+        let (start, keyframe) = (held.t, held.frame.is_key());
+        let (frame, format, range) = if let Some(format) = passed {
+            (&held.frame, format, source_range)
+        } else {
+            if self.converted != Some(start) {
+                self.convert.run(&held.frame)?;
+                self.converted = Some(start);
+            }
+            // YUV comes out in the video range; gray and RGB keep the colour they were converted from
+            let range = if self.out.is_yuv() { Range::Limited } else { source_range };
+            (&self.convert.out, self.out, range)
+        };
+        Ok(Some(Frame {
+            start: Tick(start),
+            at: Tick(at),
+            keyframe,
+            width: frame.width(),
+            height: frame.height(),
+            format,
+            colour: YuvColour { matrix, range },
+            planes: planes(frame, format),
+        }))
+    }
+
+    /// Move to the next frame of [`Step::Every`]: the tick it is read for.
+    fn advance_every(&mut self) -> Result<Option<i64>, FfmpegError> {
+        let (start, end) = (self.span.start().0, self.span.end().0);
+        if self.count == 0 {
+            while let Some(held) = self.pull()? {
+                if held.t <= start {
+                    self.cur = Some(held);
+                } else {
+                    self.ahead = Some(held);
+                    break;
+                }
+            }
+            if self.cur.is_some() {
+                self.count += 1;
+                return Ok(Some(start));
+            }
+        }
+        let next = match self.ahead.take() {
+            Some(held) => Some(held),
+            None => self.pull()?,
+        };
+        match next {
+            Some(held) if held.t < end => {
+                let at = held.t.max(start);
+                self.cur = Some(held);
+                self.count += 1;
+                Ok(Some(at))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Move to the next slot of [`Step::Rate`] that has a frame on screen: the slot's tick.
+    fn advance_rate(&mut self, rate: FrameRate) -> Result<Option<i64>, FfmpegError> {
+        let (start, end) = (self.span.start(), self.span.end().0);
+        loop {
+            let Some(Tick(slot)) = rate.slot(start, self.count) else {
+                return Ok(None);
+            };
+            if slot >= end && !(self.count == 0 && start.0 == end) {
+                return Ok(None);
+            }
+            loop {
+                if self.ahead.is_none() && !self.ended {
+                    self.ahead = self.pull()?;
+                }
+                match &self.ahead {
+                    Some(a) if a.t <= slot => self.cur = self.ahead.take(),
+                    _ => break,
+                }
+            }
+            self.count += 1;
+            match &self.cur {
+                Some(cur) if self.ahead.is_some() || slot < cur.end => return Ok(Some(slot)),
+                Some(_) => return Ok(None),
+                None if self.ahead.is_none() => return Ok(None),
+                None => {}
+            }
+        }
+    }
+}
+
+/// The frames of a span as pictures: [`VideoRead::Frames`](eventfull_picture::VideoRead::Frames).
+///
+/// A frame repeated over slots of a rate is one picture: the same `Arc`, so the GPU uploads it once.
+pub struct FrameIter<'r> {
+    frames: Frames<'r>,
+    /// The last frame's start and its picture.
+    last: Option<(Tick, Arc<Picture>)>,
+}
+
+impl FrameIter<'_> {
+    fn next_picture(&mut self) -> Result<Option<VideoFrame>, FfmpegError> {
+        let Some(frame) = self.frames.next_frame()? else {
+            return Ok(None);
+        };
+        let picture = match &self.last {
+            Some((start, picture)) if *start == frame.start => Arc::clone(picture),
+            _ => Arc::new(frame.to_picture()?),
+        };
+        let (start, at, keyframe) = (frame.start, frame.at, frame.keyframe);
+        self.last = Some((start, Arc::clone(&picture)));
+        Ok(Some(VideoFrame { start, at, keyframe, picture }))
+    }
+}
+
+impl Iterator for FrameIter<'_> {
+    type Item = Result<VideoFrame, FfmpegError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.next_picture().transpose()
+    }
+}
+
+/// The format a decoder's frame of `pixel` passes through as, where it needs no conversion.
+fn passed(pixel: Pixel) -> Option<PixelFormat> {
+    match pixel {
+        Pixel::YUV420P | Pixel::YUVJ420P => Some(PixelFormat::I420),
+        Pixel::NV12 => Some(PixelFormat::Nv12),
+        _ => None,
+    }
+}
+
+/// The planes of `frame` laid out as `format`; a plane FFmpeg gives shorter than its rows is cut to whole rows.
+fn planes(frame: &frame::Video, format: PixelFormat) -> Vec<PlaneRef<'_>> {
+    (0..format.planes())
+        .map(|i| {
+            let stride = frame.stride(i);
+            let data = frame.data(i);
+            let rows = (frame.plane_height(i) as usize).min(data.len().checked_div(stride).unwrap_or(0));
+            PlaneRef {
+                data: data.get(..stride * rows).unwrap_or_default(),
+                stride,
+                row_bytes: frame.plane_width(i) as usize * format.texel_bytes(i) as usize,
+                rows,
+            }
+        })
+        .collect()
+}
+
+/// The frame's YUV matrix: as it says, else BT.709 at 720 rows and more and BT.601 below, as players assume.
+fn matrix(frame: &frame::Video) -> Matrix {
+    match frame.color_space() {
+        color::Space::BT709 => Matrix::Bt709,
+        color::Space::BT2020NCL | color::Space::BT2020CL => Matrix::Bt2020,
+        color::Space::BT470BG | color::Space::SMPTE170M | color::Space::FCC | color::Space::SMPTE240M => Matrix::Bt601,
+        _ if frame.height() >= 720 => Matrix::Bt709,
+        _ => Matrix::Bt601,
+    }
+}

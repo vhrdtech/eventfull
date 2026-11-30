@@ -1,0 +1,44 @@
+//! FFmpeg for eventfull's media contracts: a file's video and sound read by range, hardware decode (native).
+//!
+//! The one eventfull crate that links FFmpeg, through `ffmpeg-next` against the system libraries. It implements
+//! [`VideoRead`](eventfull_picture::VideoRead) and [`SoundRead`](eventfull_sound::SoundRead) over any file FFmpeg
+//! opens; no `ffmpeg-next` type is part of its interface, so a consumer never matches its version.
+//!
+//! - [`VideoReader`]: the frames on screen during any span, every frame or one per slot of a rate. It seeks to the
+//!   keyframe before the span, stepping back further where the container's index points past it, and decodes on:
+//!   a read costs the span plus at most one group of pictures. Frames come in the decoder's own I420 or NV12, or
+//!   scaled and converted through FFmpeg's filter graph with each frame's colour matrix and range. An instant span
+//!   gives the frame on screen at a tick: the frame-exact seek. [`Frames::next_frame`] lends each frame without a
+//!   copy; [`Frames::pictures`] copies each into a `Picture`, as `VideoRead` gives them.
+//! - Hardware decode on VA-API or CUDA (NVDEC) where [`VideoOptions`] ask for it, else on a fallback; a frame the
+//!   GPU decodes is copied to memory, so frames are the same either way. [`devices`] says which open on this PC.
+//! - [`SoundReader`]: the sound of any span resampled to a rate and channel count, sample `k` at
+//!   `start + k / rate`, with a pre-roll before the span and silence where the file has no sound.
+//! - [`probe`]: a file's streams and length without decoding; [`runtime`]: the FFmpeg libraries in use.
+//! - Feature `synth`: a synthetic recording (grey scenes with cuts, stamped frame indices, a tone, a jump) for tests
+//!   and benches.
+//!
+//! Ticks count the file's media clock: a nanosecond each, tick 0 the earliest start of its video and audio stream.
+//! Both readers of a file count the same ticks. Mapping them to a run's clock is the caller's.
+//!
+//! Its items in `FEATURES.md`: `TL-102`, `TL-103`.
+
+mod error;
+#[expect(unsafe_code, reason = "ffmpeg-next has no safe interface for hardware devices")]
+mod hw;
+mod sound;
+mod source;
+#[cfg(feature = "synth")]
+pub mod synth;
+mod video;
+
+pub use crate::error::{FfmpegCause, FfmpegError};
+pub use crate::sound::{SoundReader, SoundSpan};
+pub use crate::source::{SourceInfo, probe};
+pub use crate::video::{Frame, FrameIter, Frames, PlaneRef, VideoOptions, VideoReader, devices};
+
+/// The FFmpeg libraries this build runs on, as a run record names them: `libavcodec 62.11.100`.
+pub fn runtime() -> String {
+    let v = ffmpeg_next::codec::version();
+    format!("libavcodec {}.{}.{}", v >> 16, (v >> 8) & 0xff, v & 0xff)
+}

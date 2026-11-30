@@ -43,6 +43,7 @@ by IOWeaver" rather than "verified here".
 | `eventfull_time` | Clocks with exact rates and resolutions, ticks, spans, periods, clock maps with error bounds, epochs and axis anchors. no_std with alloc, builds for WASM. |
 | `eventfull_picture` | The picture contract of decoders: pictures in checked planes (I420, NV12, gray, RGB, RGBA), YUV colour, a frame index, `VideoRead`. no_std, builds for WASM. |
 | `eventfull_sound` | The sound contract of decoders: interleaved sound buffers, their shape, audio stream info, `SoundRead`. no_std, builds for WASM. |
+| `eventfull_ffmpeg` | FFmpeg behind the media contracts (native, the one crate linking it): `VideoRead` and `SoundRead` over any file, frames and sound of any range, hardware decode on VA-API and CUDA, a probe. |
 | `eventfull_store` | Runs on disk: a producer run as a folder of ww_tape piece chains, written deterministically, read back by range, recovered after a crash, salvaged after damage. |
 | `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, lanes, commands and edit intents. |
 | `eventfull_datagen` | Seeded synthetic workloads (bursty traffic, jittered and exact periods, frames, sparse events, spans) for tests, demos and benches. No dependencies. |
@@ -1236,6 +1237,21 @@ the note says so.
   `tests/it/pictures.rs`. `eventfull_sound`: `Sound` (interleaved f32, checked), `SoundShape`, `AudioInfo`;
   `SoundRead` streams a span's sound resampled to a shape (`SoundStream`) and reads samples by index at the
   stream's own rate, silent outside the sound. Tested: eventfull_sound `tests/it/` (a `SoundRead` over a ramp).
+- 🚧 **TL-102 ffmpeg-reader**: FFmpeg behind the media contracts, piece 2 of the decoders plan (P2555#30nov-2129b):
+  `eventfull_ffmpeg`, the one crate linking FFmpeg (`ffmpeg-next`, system libraries), its range reader moved from
+  zyablik's `zyablik_media` and made generic. `VideoReader` implements `VideoRead`: seek to the keyframe before a
+  span, stepping back further where the index points past it; every frame or one per slot of a rate; the decoder's
+  I420 or NV12, or scaled to I420, NV12, gray, RGB or RGBA through the filter graph with each frame's matrix and
+  range; frames lent without a copy (`Frames::next_frame`) or as pictures, one `Arc` per frame. Hardware decode on
+  VA-API or CUDA with a fallback, frames copied to memory; `devices()`. `SoundReader` implements `SoundRead`:
+  resampled with a pre-roll, silence over gaps and outside the sound. `probe()`, `runtime()`, feature `synth`. No
+  `ffmpeg-next` type in the API. Tested: eventfull_ffmpeg `tests/it/` (zyablik's read cases: frame-exact seek by
+  stamped index, rates, scaling, the tone's phase over any span, a jump, VA-API against the CPU; the contracts).
+  Benchmark: eventfull_benchmarks `media-read` (1080p60 H.264, per device). Not yet: the writers (`Pump`, encoders,
+  remux, filter graph; piece 3), the frame index (piece 5).
+- 📋 **TL-103 windows-decode**: hardware decode on Windows: D3D11VA in `eventfull_ffmpeg`'s `hw.rs` (NVDEC through
+  CUDA as on Linux), a cross-build check with a pinned prebuilt FFmpeg, a run on a Windows PC (decoders plan piece
+  9). `HwDecode::D3d11va` opens no device until then (`TODO(TL-103)`).
 
 From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawing.
 

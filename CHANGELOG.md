@@ -12,6 +12,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_ffmpeg`: `VideoReader` and `SoundReader` read any range of a file through FFmpeg, on VA-API, CUDA or the CPU (TL-102).
+- `eventfull_ffmpeg::probe`, `devices`, `runtime` and the `synth` feature's synthetic recording (TL-102).
+- `eventfull_benchmarks media-read`: decode speed per device against real time (TL-102).
+
+### Changed
+
+- **Build:** a full workspace build now needs clang and FFmpeg's development files, for `eventfull_ffmpeg` (TL-102).
+
 ## [0.24.0] - 2026-11-30
 
 ### Added

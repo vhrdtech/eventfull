@@ -19,6 +19,7 @@ members = ["crates/*"]
 [workspace.dependencies]
 eventfull_core = { path = "crates/eventfull_core" }
 eventfull_datagen = { path = "crates/eventfull_datagen" }
+eventfull_ffmpeg = { path = "crates/eventfull_ffmpeg" }
 eventfull_gallery = { path = "crates/eventfull_gallery" }
 eventfull_gpu = { path = "crates/eventfull_gpu" }
 eventfull_headless = { path = "crates/eventfull_headless" }
@@ -30,6 +31,7 @@ eventfull_scenarios_args = { path = "crates/eventfull_scenarios_args" }
 eventfull_scenarios_ui = { path = "crates/eventfull_scenarios_ui" }
 eventfull_samples = { path = "crates/eventfull_samples" }
 eventfull_selfperf = { path = "crates/eventfull_selfperf" }
+eventfull_sound = { path = "crates/eventfull_sound" }
 eventfull_store = { path = "crates/eventfull_store" }
 eventfull_testalloc = { path = "crates/eventfull_testalloc" }
 eventfull_testfork = { path = "crates/eventfull_testfork" }
@@ -66,6 +68,14 @@ anyhow = { version = "1", default-features = false, features = ["std"] }
 vc_build = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = false }
 vc_complete = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = false }
 vc_ui = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = false }
+# FFmpeg through the system libraries, in eventfull_ffmpeg only: demux, decode, scale and convert (filter graph),
+# resample; encode for the synthetic recording of tests and benches. No bundled build
+ffmpeg-next = { version = "9.1", default-features = false, features = [
+    "codec",
+    "filter",
+    "format",
+    "software-resampling",
+] }
 # no_std: the time and counting unit groups only (Second, Tick, Sample), no wire format yet
 exact_units = { git = "https://github.com/romixlab/exact_units", default-features = false, features = ["time", "counting"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
