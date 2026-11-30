@@ -159,6 +159,16 @@ commands! {
     UndoLayout => "layout.undo", "Undo layout change", "Takes back the last change a layout command made: pinned, hidden and folded lanes and the overlay.", Some("Ctrl+Z");
     /// Does again a layout command that was undone.
     RedoLayout => "layout.redo", "Redo layout change", "Does again the layout change that was taken back.", Some("Ctrl+Shift+Z");
+    /// Pauses while playing, else plays forward in real time (IX-15).
+    PlayPause => "transport.play_pause", "Play or pause", "Pauses while playing, else plays forward in real time from the cursor.", Some("Space");
+    /// Pauses (IX-15).
+    Pause => "transport.pause", "Pause", "Stops the playhead where it is.", Some("K");
+    /// Plays forward, one rung faster when already playing forward (IX-15).
+    PlayForward => "transport.forward", "Play forward", "Plays forward in real time, or one rung faster (2, 4, 8 times) when already playing forward.", Some("L");
+    /// Plays backward, one rung faster when already playing backward (IX-15).
+    PlayReverse => "transport.reverse", "Play backward", "Plays backward in real time, or one rung faster (2, 4, 8 times) when already playing backward.", Some("J");
+    /// Turns follow on, taking the view again, or off (IX-15).
+    FollowPlayhead(Bool: bool, "on") => "transport.follow", "Follow playhead", "Keeps the playhead in view while playing, or leaves the window where it is.", None;
     /// Draws the debug overlay over the lanes, or stops (TL-68): its parts as the layout keeps them.
     DebugOverlay(Bool: bool, "on") => "view.debug_overlay", "Debug overlay", "Draws the debug overlay over the lanes, or stops.", None;
     /// Sets the debug overlay's style (TL-76): facts, layout or memory; its parts as the layout keeps them.
@@ -352,6 +362,11 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         Command::ShowLane(t) => layout.lane_mut(*t).hidden = false,
         Command::DebugOverlay(on) => layout.overlay.on = *on,
         Command::DebugOverlayStyle(s) => layout.overlay.style = *s,
+        Command::PlayPause => view.transport_mut().play_pause(),
+        Command::Pause => view.transport_mut().pause(),
+        Command::PlayForward => view.transport_mut().forward(),
+        Command::PlayReverse => view.transport_mut().reverse(),
+        Command::FollowPlayhead(on) => view.transport_mut().set_following(*on),
         Command::Fold(g) => {
             layout.set_collapsed(g, true);
         }

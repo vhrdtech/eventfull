@@ -1,0 +1,291 @@
+//! The replay transport (IX-15) and the host's playhead (IX-21): the ladder, the own clock, stops, follow, detach.
+
+use eventfull_time::Tick;
+use eventfull_view::{
+    COMMANDS, Command, CommandHistory, Follow, LayoutOwned, ManualPlayClock, PlaySource, Speed, ViewContext, Viewport, apply,
+};
+
+use crate::{close, span, view};
+
+const S: i64 = 1_000_000_000;
+
+fn speed(v: &eventfull_view::ViewState) -> Option<i8> {
+    v.transport().playing().map(Speed::times)
+}
+
+#[test]
+fn the_ladder_climbs_each_way_and_k_pauses() {
+    let mut v = view(0.0, 10.0);
+    let t = v.transport_mut();
+    t.forward();
+    assert_eq!(t.playing(), Some(Speed::FORWARD));
+    for want in [2, 4, 8, 8] {
+        t.forward();
+        assert_eq!(t.playing().map(Speed::times), Some(want), "L climbs to 8 and stays");
+    }
+    t.reverse();
+    assert_eq!(t.playing(), Some(Speed::REVERSE), "J while forward plays back in real time");
+    t.reverse();
+    assert_eq!(t.playing().map(Speed::times), Some(-2));
+    t.forward();
+    assert_eq!(t.playing(), Some(Speed::FORWARD), "L while backward plays forward in real time");
+    t.pause();
+    assert_eq!(t.playing(), None);
+    t.play_pause();
+    assert_eq!(t.playing(), Some(Speed::FORWARD), "Space plays forward");
+    t.play_pause();
+    assert_eq!(t.playing(), None, "Space pauses");
+    assert_eq!(Speed::new(4).map(Speed::times), Some(4));
+    assert!(Speed::new(3).is_none() && Speed::new(16).is_none() && Speed::new(0).is_none(), "rungs only");
+    assert_eq!(Speed::new(-8).map(Speed::times), Some(-8));
+}
+
+#[test]
+fn the_own_clock_moves_the_playhead_by_its_seconds_times_the_speed() {
+    let mut v = view(0.0, 10.0);
+    let clock = ManualPlayClock::new();
+    v.set_cursor(Some(Tick(S)));
+    assert!(!v.advance(&clock, None).expect("advance"), "paused: nothing moves");
+    v.transport_mut().forward();
+    clock.step(5.0);
+    assert!(
+        !v.advance(&clock, None).expect("advance"),
+        "the first advance takes its origin: time before play does not count"
+    );
+    clock.step(0.5);
+    assert!(v.advance(&clock, None).expect("advance"));
+    assert_eq!(v.cursor(), Some(Tick(S + S / 2)));
+    v.transport_mut().forward();
+    v.advance(&clock, None).expect("advance");
+    clock.step(0.25);
+    v.advance(&clock, None).expect("advance");
+    assert_eq!(v.cursor(), Some(Tick(2 * S)), "twice real time from where the speed changed");
+    v.transport_mut().reverse();
+    v.advance(&clock, None).expect("advance");
+    clock.step(1.0);
+    v.advance(&clock, None).expect("advance");
+    assert_eq!(v.cursor(), Some(Tick(S)), "back in real time");
+}
+
+#[test]
+fn a_seek_while_playing_goes_on_from_there() {
+    let mut v = view(0.0, 10.0);
+    let clock = ManualPlayClock::new();
+    v.set_cursor(Some(Tick(0)));
+    v.transport_mut().play(Speed::FORWARD);
+    v.advance(&clock, None).expect("advance");
+    clock.step(1.0);
+    v.advance(&clock, None).expect("advance");
+    v.set_cursor(Some(Tick(5 * S)));
+    v.advance(&clock, None).expect("advance");
+    clock.step(1.0);
+    v.advance(&clock, None).expect("advance");
+    assert_eq!(v.cursor(), Some(Tick(6 * S)), "a click plays on from the click");
+    v.drive(Tick(2 * S)).expect("drive");
+    v.advance(&clock, None).expect("advance");
+    clock.step(0.5);
+    v.advance(&clock, None).expect("advance");
+    assert_eq!(v.cursor(), Some(Tick(2 * S + S / 2)), "a drive on the own clock is a seek");
+}
+
+#[test]
+fn play_stops_at_the_runs_end_and_starts_again_from_its_start() {
+    let mut v = view(0.0, 10.0);
+    let clock = ManualPlayClock::new();
+    let run = span(0, 2 * S);
+    v.set_cursor(Some(Tick(S)));
+    v.transport_mut().play(Speed::new(2).expect("rung"));
+    v.advance(&clock, Some(run)).expect("advance");
+    clock.step(1.0);
+    v.advance(&clock, Some(run)).expect("advance");
+    assert_eq!(v.cursor(), Some(Tick(2 * S)), "held at the end");
+    assert_eq!(speed(&v), None, "and paused");
+    v.transport_mut().play_pause();
+    v.advance(&clock, Some(run)).expect("advance");
+    assert_eq!(v.cursor(), Some(Tick(0)), "a play from the end starts at the start");
+    v.transport_mut().reverse();
+    v.advance(&clock, Some(run)).expect("advance");
+    assert_eq!(v.cursor(), Some(Tick(2 * S)), "a play back from the start starts at the end");
+    clock.step(0.5);
+    v.advance(&clock, Some(run)).expect("advance");
+    assert_eq!(v.cursor(), Some(Tick(2 * S - S / 2)));
+    clock.step(2.0);
+    v.advance(&clock, Some(run)).expect("advance");
+    assert_eq!((v.cursor(), speed(&v)), (Some(Tick(0)), None), "a play back stops at the start");
+}
+
+#[test]
+fn without_a_cursor_play_starts_at_the_windows_edge() {
+    let mut v = view(3.0, 2.0);
+    let clock = ManualPlayClock::new();
+    v.transport_mut().forward();
+    assert!(v.advance(&clock, None).expect("advance"));
+    assert_eq!(v.cursor(), Some(Tick(3 * S)));
+    let mut v = view(3.0, 2.0);
+    v.transport_mut().reverse();
+    v.advance(&clock, None).expect("advance");
+    assert_eq!(v.cursor(), Some(Tick(5 * S)));
+}
+
+#[test]
+fn follow_turns_pages_or_holds_the_playhead_in_the_middle() {
+    let mut v = view(0.0, 2.0);
+    let clock = ManualPlayClock::new();
+    v.set_cursor(Some(Tick(1_900_000_000)));
+    v.transport_mut().forward();
+    v.advance(&clock, None).expect("advance");
+    assert!(close(v.window().start_s(), 0.0), "in view: the page stays");
+    clock.step(0.2);
+    v.advance(&clock, None).expect("advance");
+    let lead = eventfull_view::FOLLOW_PAGE_LEAD * 2.0;
+    assert!(
+        close(v.window().start_s(), 2.1 - lead),
+        "a page turn puts the playhead near the start edge: {:?}",
+        v.window()
+    );
+    assert!(close(v.window().span_s(), 2.0), "the zoom stays");
+    v.transport_mut().reverse();
+    v.advance(&clock, None).expect("advance");
+    clock.step(0.3);
+    v.advance(&clock, None).expect("advance");
+    assert!(close(v.window().end_s(), 1.8 + lead), "playing back, near the end edge: {:?}", v.window());
+    v.transport_mut().set_follow(Follow::Centre);
+    clock.step(0.1);
+    v.advance(&clock, None).expect("advance");
+    assert!(close(v.window().center_s(), 1.7), "centred: {:?}", v.window());
+}
+
+#[test]
+fn a_pan_leaves_follow_until_play_starts_again() {
+    let mut v = view(0.0, 2.0);
+    let clock = ManualPlayClock::new();
+    let vp = Viewport::new(1000.0).expect("viewport");
+    v.set_cursor(Some(Tick(0)));
+    v.transport_mut().set_follow(Follow::Centre);
+    v.transport_mut().forward();
+    v.advance(&clock, None).expect("advance");
+    v.pan_px(500.0, vp).expect("pan");
+    assert!(v.transport().is_detached());
+    let w = v.window();
+    clock.step(0.5);
+    v.advance(&clock, None).expect("advance");
+    assert_eq!(v.window(), w, "detached: the window stays where the person put it");
+    v.zoom(2.0).expect("zoom");
+    assert!(v.transport().is_detached(), "a zoom is no pan");
+    v.transport_mut().play(Speed::FORWARD);
+    assert!(!v.transport().is_detached(), "play takes the view again");
+    v.advance(&clock, None).expect("advance");
+    clock.step(0.5);
+    v.advance(&clock, None).expect("advance");
+    assert!(close(v.window().center_s(), 1.0), "following again: {:?}", v.window());
+    v.transport_mut().pause();
+    v.pan_px(100.0, vp).expect("pan");
+    assert!(!v.transport().is_detached(), "paused, follow does not steer, so a pan leaves nothing");
+}
+
+#[test]
+fn the_host_drives_the_playhead_and_follow_keeps_it_in_view() {
+    let mut v = view(0.0, 2.0);
+    let clock = ManualPlayClock::new();
+    v.transport_mut().set_source(PlaySource::Host);
+    v.transport_mut().forward();
+    v.drive(Tick(S)).expect("drive");
+    clock.step(1.0);
+    assert!(!v.advance(&clock, None).expect("advance"), "the host owns time");
+    assert_eq!(v.cursor(), Some(Tick(S)));
+    v.drive(Tick(3 * S)).expect("drive");
+    assert!(
+        close(v.window().start_s(), 3.0 - eventfull_view::FOLLOW_PAGE_LEAD * 2.0),
+        "a page turn: {:?}",
+        v.window()
+    );
+    v.transport_mut().pause();
+    v.drive(Tick(9 * S)).expect("drive");
+    assert_eq!(v.cursor(), Some(Tick(9 * S)), "paused, the host still seeks");
+    assert!(v.window().end_s() < 9.0, "paused, follow leaves the window");
+    v.transport_mut().play(Speed::FORWARD);
+    v.transport_mut().set_following(false);
+    v.drive(Tick(20 * S)).expect("drive");
+    assert!(v.window().end_s() < 20.0, "follow off");
+}
+
+#[test]
+fn a_linked_view_sees_the_playhead() {
+    let mut a = view(0.0, 2.0);
+    let mut b = view(0.0, 2.0);
+    let ctx = ViewContext::new(a.clock().key());
+    a.link(&ctx).expect("link");
+    b.link(&ctx).expect("link");
+    let clock = ManualPlayClock::new();
+    a.set_cursor(Some(Tick(0)));
+    a.transport_mut().forward();
+    a.advance(&clock, None).expect("advance");
+    clock.step(0.5);
+    a.advance(&clock, None).expect("advance");
+    assert!(b.sync());
+    assert_eq!(b.cursor(), Some(Tick(S / 2)), "tables and gauges of other views animate");
+    b.set_cursor(Some(Tick(S)));
+    assert!(a.sync());
+    clock.step(0.5);
+    a.advance(&clock, None).expect("advance");
+    clock.step(0.5);
+    a.advance(&clock, None).expect("advance");
+    assert_eq!(a.cursor(), Some(Tick(S + S / 2)), "a seek in another view plays on from there");
+}
+
+#[test]
+fn transport_commands_run_on_the_view() {
+    struct NoData;
+    impl eventfull_view::CommandEnv for NoData {
+        fn extent(&self) -> Option<eventfull_time::TickSpan> {
+            None
+        }
+        fn span_of(&self, _: &eventfull_core::ItemRef) -> Option<eventfull_time::TickSpan> {
+            None
+        }
+        fn step(
+            &self,
+            _: Tick,
+            _: eventfull_view::Direction,
+            _: Option<&eventfull_core::ItemRef>,
+        ) -> Option<(eventfull_core::ItemRef, eventfull_time::TickSpan)> {
+            None
+        }
+        fn step_error(
+            &self,
+            _: Tick,
+            _: eventfull_view::Direction,
+            _: Option<&eventfull_core::ItemRef>,
+        ) -> Option<(eventfull_core::ItemRef, eventfull_time::TickSpan)> {
+            None
+        }
+        fn tracks(&self) -> &[eventfull_view::lanes::TrackInfo] {
+            &[]
+        }
+    }
+    let mut v = view(0.0, 2.0);
+    let mut layout = LayoutOwned::new("t");
+    let mut history = CommandHistory::new();
+    let mut run = |c: Command, v: &mut eventfull_view::ViewState| apply(&c, v, &mut layout, &mut history, &NoData).expect("runs");
+    run(Command::PlayForward, &mut v);
+    run(Command::PlayForward, &mut v);
+    assert_eq!(speed(&v), Some(2));
+    run(Command::PlayReverse, &mut v);
+    assert_eq!(speed(&v), Some(-1));
+    run(Command::Pause, &mut v);
+    assert_eq!(speed(&v), None);
+    run(Command::PlayPause, &mut v);
+    assert_eq!(speed(&v), Some(1));
+    run(Command::FollowPlayhead(false), &mut v);
+    assert!(!v.transport().is_following());
+    let key = |id| COMMANDS.iter().find(|c| c.id == id).and_then(|c| c.key);
+    assert_eq!(
+        [
+            key("transport.reverse"),
+            key("transport.pause"),
+            key("transport.forward"),
+            key("transport.play_pause")
+        ],
+        [Some("J"), Some("K"), Some("L"), Some("Space")]
+    );
+}

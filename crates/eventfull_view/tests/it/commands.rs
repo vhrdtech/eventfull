@@ -96,6 +96,11 @@ fn ids_are_unique_and_parse_back() {
         Command::Unfold(GroupKeyOwned::Path { segments: vec!["a".into()] }),
         Command::DebugOverlay(true),
         Command::DebugOverlayStyle(eventfull_view::overlay::OverlayStyle::Layout),
+        Command::PlayPause,
+        Command::Pause,
+        Command::PlayForward,
+        Command::PlayReverse,
+        Command::FollowPlayhead(false),
     ];
     assert_eq!(samples.iter().map(Command::id).collect::<BTreeSet<_>>(), ids, "every listed command has a variant");
     for c in samples {

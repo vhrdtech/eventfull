@@ -24,6 +24,7 @@ mod series;
 mod series_allocs;
 mod series_layers;
 mod series_runs;
+mod transport;
 mod window;
 
 use eventfull_core::{ItemRef, RunId, TrackId};

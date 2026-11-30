@@ -1670,6 +1670,11 @@ Three independent reports of the survey said the same thing first: the list cove
 nothing of how the user works with it. There was no cursor, no selection and no view navigation. This area is
 that model; the new viewer starts here.
 
+- ✅ **IX-21 host-playhead**: the host's player owns time and drives the playhead (an app's audio position), for
+  replay with sound and video. `PlaySource::Host`: the host calls `ViewState::drive` each frame and plays, pauses or
+  changes speed by `ViewState::transport` when `TimelineResponse::transport_changed` says a key changed it; it seeks on
+  `cursor_moved` by `CursorBy::Pointer`. Follow works as on the own clock. Tested: `tests/ui/transport.rs`
+  `the_host_drives_the_playhead_and_hears_of_clicks`, `tests/it/transport.rs`.
 - 📋 **IX-1 cursor-and-skimmer**: two cursors. A parked cursor stays where the user clicked and is the reference
   instant for every side view (table, register viewer, gauges). A skimmer is a thin full-height line that follows
   the pointer with no click and shows its time and the live delta to the parked cursor: a measurement for free.
@@ -1747,11 +1752,18 @@ that model; the new viewer starts here.
 - 💡 **IX-13 ruler-as-control**: dragging on the ruler scrolls horizontally and zooms vertically in one gesture,
   anchored where it was pressed; double-click fits the selection, or everything; the cursor shape says so. One
   band of the ruler navigates, another holds markers and range selection (Ableton, Bitwig). *differentiator*
-- 💡 **IX-15 replay-transport**: the cursor plays through recorded time so tables, gauges and the register viewer
+- 🚧 **IX-15 replay-transport**: the cursor plays through recorded time so tables, gauges and the register viewer
   animate: play, pause, J / K / L speed ladder forward and back, step by event or by time, loop the selection,
   stop when a condition is met, and an event-paced mode (constant events per second), since real-time replay
   of a ten-minute idle gap is useless; a hands-free auto-pan (every video editor, Foxglove, rerun, SavvyCAN,
-  Tektronix Wave Inspector). Needs CORE-55. Different from TL-29, which hides data. *differentiator*
+  Tektronix Wave Inspector). Needs CORE-55. Different from TL-29, which hides data. *differentiator* Built:
+  `eventfull_view::Transport` in `ViewState` (`transport.rs`, `state.rs` `advance`): the playhead is the cursor, moved
+  by a `PlayClock` times the speed and stopped at the run's ends; Space, J, K and L (ladder 1, 2, 4, 8 times, each
+  way) as commands `transport.*` and as keys of `Timeline`; follow turns pages (`Follow::Page`) or holds the playhead
+  in the middle (`Follow::Centre`), keeps following through a zoom and lets go on a pan until play starts again.
+  Linked views see the playhead through the context. Tested: eventfull_view `tests/it/transport.rs`, eventfull_timeline
+  `tests/ui/transport.rs`; gallery page Transport. Not yet: stepping, looping the selection, stop conditions,
+  event-paced play, a "Live" pill for a detached follow.
 - 💡 **IX-16 focus-on-kind**: click a CAN id or a log module to lock focus: its events go to full contrast on all
   tracks, in the overview and in the table, everything else fades, and the jump keys walk only those; Esc
   clears. Hovering any event outlines all of its kind at once (League of Legends Pro View, Tracy, Unreal
@@ -1991,11 +2003,16 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   and selection; tested by `tests/it/context.rs`. The widget takes it up in widget-on-store (P2555#14nov-2105d).
   After the store drops items from memory the host calls `ViewContext::retain_items` (or `ViewState::retain_items`),
   which drops selected and hovered `ItemRef`s it refuses (`Selection::retain`) (P2555#18nov-0935b).
-- 📋 **API-3 navigation-and-events**: calls the host can make: set the window, fit, focus an event, move to a
+  `Timeline::show` takes up the cursor: each frame the view syncs with its context first, so a cursor another view or the
+  host set shows, and a cursor the widget moves (a click, the playhead) reaches every linked view.
+- 🚧 **API-3 navigation-and-events**: calls the host can make: set the window, fit, focus an event, move to a
   time (animated), limits for panning and for the visible span (which closes TL-7 by design), the visible
   items, what is under the pointer. Events the host receives: window changing and changed, selection, hover in
-  and out, click, double-click, context menu, cursor moved, marker changed (vis-timeline, uPlot). Today the
-  host gets three function pointers. *expected*
+  and out, click, double-click, context menu, cursor moved, marker changed (vis-timeline, uPlot). *expected*
+  Built: the calls `ViewState::set_cursor`, `set_window`, `fit`, `focus`, `go_to`, `drive`; the events in
+  `TimelineResponse`: `click` (tick and track), `cursor_moved` (where to, by `CursorBy` pointer, playhead or linked)
+  and `transport_changed`. Tested: eventfull_timeline `tests/ui/transport.rs`. Not yet: animated moves, the window
+  and selection events, hover in and out, double-click and context menu events, marker changes.
 - 🚧 **API-2 view-state**: one serialisable value holds the layout: lanes and their order, heights, groups,
   pinned and hidden lanes, formats, colour rules, time mode, markers, selections, zoom. The apps save it beside
   a capture (loaded when the capture opens) or inside it, keep several named layouts, and can pick one

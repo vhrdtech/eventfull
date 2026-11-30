@@ -12,6 +12,18 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Transport` in `ViewState`: play, pause, J / K / L ladder, follow by pages or centred; `advance` on a `PlayClock` (IX-15).
+- Commands `transport.play_pause`, `pause`, `forward`, `reverse`, `follow`, bound to Space, K, L and J (IX-15).
+- `ViewState::drive`, `PlaySource::Host`: the host's player, such as its audio position, drives the playhead (IX-21).
+- `Timeline` plays: Space, J, K and L keys, `set_play_clock`, `set_transport_keys`, a repaint each frame while playing (IX-15).
+- `TimelineResponse::click`, `cursor_moved`, `transport_changed`: what a frame tells the host (API-3).
+
+### Changed
+
+- `Timeline::show` syncs the view with its context before drawing, so linked cursors show (API-1).
+
 ## [0.19.0] - 2026-11-25
 
 ### Added
