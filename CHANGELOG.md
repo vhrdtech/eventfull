@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-11-30
+
 ### Added
 
 - `Transport` in `ViewState`: play, pause, J / K / L ladder, follow by pages or centred; `advance` on a `PlayClock` (IX-15).
