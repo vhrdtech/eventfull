@@ -49,11 +49,15 @@ book-shots:
 gallery:
     cargo run -p eventfull_gallery --profile deploy
 
-# The scenarios: the window, or `just scenarios run --headless --size bench` for their report
+# The scenarios in a window: `just scenarios crash-recovery` opens it running that scenario
 scenarios *args:
     cargo run -p eventfull_scenarios_app --profile deploy -- {{ args }}
 
-# The libraries are taken by apps through git; the binaries (eventfull-gallery, eventfull-scenarios, eventfull_benchmarks) are run with
+# The scenarios headless, without egui: `just scenarios-run --size bench --json report.json` for their report
+scenarios-run *args:
+    cargo run -p eventfull_scenarios_run --profile deploy -- {{ args }}
+
+# The libraries are taken by apps through git; the binaries (eventfull-gallery, eventfull-scenarios, eventfull-scenarios-run, eventfull_benchmarks) are run with
 # cargo, not put on PATH: install is a build check in the deploy profile.
 install:
     cargo build --workspace --profile deploy

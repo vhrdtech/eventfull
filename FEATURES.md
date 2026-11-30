@@ -52,7 +52,9 @@ by IOWeaver" rather than "verified here".
 | `eventfull_scenario` | The frame of the scenarios: the `Scenario` trait, steps, metrics and checks, a headless runner and a worker thread, report tables. No egui. |
 | `eventfull_scenarios` | The scenarios, a module each: `project-layers`, `crash-recovery`. |
 | `eventfull_scenarios_ui` | The Scenarios page in the gallery's frame: steps, controls, the stage's store in the timeline widget. |
-| `eventfull_scenarios_app` | Binary `eventfull-scenarios`: the window, or `run --headless` with Markdown tables and a JSON report (not published). |
+| `eventfull_scenarios_args` | The clap arguments both scenario binaries share: size, seed, scratch, scenario names. |
+| `eventfull_scenarios_run` | Binary `eventfull-scenarios-run`: the scenarios headless, Markdown tables and a JSON report, no egui (not published). |
+| `eventfull_scenarios_app` | Binary `eventfull-scenarios`: the scenarios in a window (not published). |
 | `eventfull_timeline` | egui painters of the timeline: ruler, event and series lanes, debug overlay, text cuts, theme. The assembled widget over the store comes with widget-on-store (P2555#14nov-2105d). |
 
 ## Core storage (`CORE`)
@@ -2042,10 +2044,12 @@ steps; the same steps run in a window or headless with a report. Plan: tpm P2555
 - ✅ **SCN-2 scenarios-window**: `eventfull_scenarios_ui`, the Scenarios page in `eventfull_gallery`'s frame. It has
   scenario, size and seed pickers, and Step, Run all and Reset, disabled with the reason. Each step shows its state,
   time and failed checks, its metrics on hover. The stage's notes and its store in the timeline widget sit beside.
-- ✅ **SCN-3 scenarios-cli**: binary `eventfull-scenarios` (`eventfull_scenarios_app`): `list` and `run [SCENARIO...]
-  [--headless] [--size] [--seed] [--scratch] [--json FILE]`, `--color` on all. Headless prints the machine, the build
-  and each table as Markdown (ww_tape_bench's `Bench`). It exits non-zero on a failed step or check. Completion
-  offers scenario names with their titles; `--version` names the commit.
+- ✅ **SCN-3 scenarios-cli**: two binaries. `eventfull-scenarios-run` (`eventfull_scenarios_run`) runs headless and
+  links no egui, so a CI build skips the GUI stack: `list` and `[SCENARIO...] [--size] [--seed] [--scratch]
+  [--json FILE] [--color]`. It prints the machine, the build and each table as Markdown (ww_tape_bench's `Bench`) and
+  exits non-zero on a failed step or check. `eventfull-scenarios` (`eventfull_scenarios_app`) is the window:
+  `[SCENARIO] [--size] [--seed] [--scratch] [--color]` opens it running that scenario. Both take their arguments from
+  `eventfull_scenarios_args`; completion offers scenario names with their titles; `--version` names the commit.
 - ✅ **SCN-4 project-layers**: a project with a closed run; a rerun of part of the phase put over it as a result
   layer, undone, redone, undone and redone many times (timed), and found again by a second open of the file to read.
 - ✅ **SCN-5 crash-recovery**: a project with a closed run and a run being written, flushed, its writer left open;

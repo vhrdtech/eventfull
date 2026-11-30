@@ -145,7 +145,7 @@ desc = "The scenarios without a UI: their frame, runner and report, and the scen
 allow = ["time", "model", "store", "view", "fixtures", "scenarios"]
 
 [map.layers.apps]
-desc = "Binaries run with cargo and their UI: the gallery, the scenarios' window, the benchmarks, the book shots"
+desc = "Binaries run with cargo and their UI: the scenarios' window and headless runner, the benchmarks, the book shots"
 allow = ["time", "model", "store", "view", "ui", "fixtures", "scenarios", "apps"]
 
 [map.crates]
@@ -166,6 +166,8 @@ eventfull_testfork = { layer = "fixtures", unsafe = true }
 eventfull_gallery = { layer = "apps" }
 eventfull_scenario = { layer = "scenarios" }
 eventfull_scenarios = { layer = "scenarios" }
+eventfull_scenarios_args = { layer = "apps" }
+eventfull_scenarios_run = { layer = "apps" }
 eventfull_scenarios_ui = { layer = "apps" }
 eventfull_scenarios_app = { layer = "apps" }
 eventfull_benchmarks = { layer = "apps", unsafe = true }

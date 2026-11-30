@@ -23,6 +23,7 @@ eventfull_headless = { path = "crates/eventfull_headless" }
 eventfull_sample_decoders = { path = "crates/eventfull_sample_decoders" }
 eventfull_scenario = { path = "crates/eventfull_scenario" }
 eventfull_scenarios = { path = "crates/eventfull_scenarios" }
+eventfull_scenarios_args = { path = "crates/eventfull_scenarios_args" }
 eventfull_scenarios_ui = { path = "crates/eventfull_scenarios_ui" }
 eventfull_samples = { path = "crates/eventfull_samples" }
 eventfull_selfperf = { path = "crates/eventfull_selfperf" }

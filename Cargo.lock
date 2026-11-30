@@ -1199,8 +1199,33 @@ dependencies = [
  "eframe",
  "egui",
  "eventfull_gallery",
- "eventfull_scenario",
+ "eventfull_scenarios_args",
  "eventfull_scenarios_ui",
+ "vc_build",
+ "vc_complete",
+ "vc_ui",
+]
+
+[[package]]
+name = "eventfull_scenarios_args"
+version = "0.19.0"
+dependencies = [
+ "clap",
+ "clap_complete",
+ "eventfull_scenario",
+ "vc_complete",
+]
+
+[[package]]
+name = "eventfull_scenarios_run"
+version = "0.19.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "clap_complete",
+ "eventfull_scenario",
+ "eventfull_scenarios",
+ "eventfull_scenarios_args",
  "tempfile",
  "vc_build",
  "vc_complete",

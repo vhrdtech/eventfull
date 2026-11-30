@@ -15,7 +15,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `eventfull_scenario`: the `Scenario` trait, a headless runner, a worker thread and report tables (SCN-1).
-- `eventfull-scenarios`: scenarios in a window over the timeline widget, or headless with a JSON report (SCN-2, SCN-3).
+- `eventfull-scenarios`: the scenarios in a window over the timeline widget (SCN-2, SCN-3).
+- `eventfull-scenarios-run`: the scenarios headless with a JSON report; it links no egui (SCN-3).
 - Scenarios `project-layers` and `crash-recovery`: result layers with undo, recovery from a cut file (SCN-4, SCN-5).
 - `Store::undo`, `Store::redo`: undo and redo of an entry, heard by the store's subscribers (CORE-124).
 - `SampleStore::new_in`, `LiveSample::run`: a sample store in a chosen directory; the live run's id (SCN-4, SCN-5).

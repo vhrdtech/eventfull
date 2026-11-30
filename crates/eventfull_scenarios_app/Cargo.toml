@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_scenarios_app"
-description = "eventfull-scenarios: eventfull's demo, benchmark and end-to-end tests, in a window or headless with a JSON report"
+description = "eventfull-scenarios: eventfull's scenarios and UI elements in a window; eventfull-scenarios-run runs them headless"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true
@@ -20,20 +20,14 @@ clap_complete = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }
 eventfull_gallery = { workspace = true }
-eventfull_scenario = { workspace = true }
+eventfull_scenarios_args = { workspace = true }
 eventfull_scenarios_ui = { workspace = true }
 vc_build = { workspace = true }
 vc_complete = { workspace = true }
 vc_ui = { workspace = true }
-ww_tape_bench = { workspace = true }
 
 [build-dependencies]
 vc_build = { workspace = true }
-
-
-[dev-dependencies]
-tempfile = { workspace = true }
-ww_tape_bench_report = { workspace = true }
 
 [lints]
 workspace = true
