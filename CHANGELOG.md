@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-11-30
+
 ### Added
 
 - `eventfull_player`: plays a `VideoRead` and `SoundRead` on reader threads, the sound device as its clock (TL-104).
