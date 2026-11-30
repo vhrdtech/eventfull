@@ -38,6 +38,7 @@ fn recording(path: &Path, seconds: i64) {
         audio: true,
         b_frames: 0,
         stamp: true,
+        durations: Vec::new(),
     };
     synth::write(path, &rec).expect("a synthetic recording");
 }

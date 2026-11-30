@@ -1,5 +1,6 @@
 //! A synthetic recording for tests and benches: flat grey scenes with hard cuts, stamped frame indices, a tone, a jump.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use exact_units::Millis;
@@ -25,8 +26,10 @@ pub struct Recording {
     pub height: u32,
     /// How long it is.
     pub length: Millis<i64>,
-    /// Frames per second.
+    /// Frames per second: the time base's ticks a second, and a frame's length where `durations` is empty.
     pub fps: i32,
+    /// A variable rate: frame `i` lasts `durations[i % len]` ticks of 1/`fps` s; empty for a constant rate.
+    pub durations: Vec<u32>,
     /// A keyframe every this many frames.
     pub gop: u32,
     /// The hard cuts: each starts a scene of another grey level.
@@ -109,26 +112,55 @@ pub fn write(path: &Path, rec: &Recording) -> Result<(), FfmpegError> {
 /// The frames of the file, outside its jump.
 fn scenes(rec: &Recording, video: &mut encoder::Video, output: &mut format::context::Output) -> Result<(), FfmpegError> {
     let vtb = Rational::new(1, rec.fps);
-    let frames = rec.length.get() * i64::from(rec.fps) / 1000;
+    let end = rec.length.get() * i64::from(rec.fps) / 1000;
     let mut picture = frame::Video::new(Pixel::YUV420P, rec.width, rec.height);
-    for i in 0..frames {
-        let t = i * 1000 / i64::from(rec.fps);
-        if skipped(rec, t) {
-            continue;
+    let mut durations = HashMap::new();
+    let (mut i, mut pts) = (0i64, 0i64);
+    while pts < end {
+        let duration = frame_duration(rec, i);
+        let t = pts * 1000 / i64::from(rec.fps);
+        if !skipped(rec, t) {
+            picture.data_mut(0).fill(level(rec, Millis::new(t)));
+            if rec.stamp {
+                let stride = picture.stride(0);
+                put_stamp(picture.data_mut(0), stride, i);
+            }
+            picture.data_mut(1).fill(128);
+            picture.data_mut(2).fill(128);
+            picture.set_pts(Some(pts));
+            durations.insert(pts, duration);
+            video.send_frame(&picture).map_err(ff("encode video"))?;
+            drain(video, output, &mut durations, vtb)?;
         }
-        picture.data_mut(0).fill(level(rec, Millis::new(t)));
-        if rec.stamp {
-            let stride = picture.stride(0);
-            put_stamp(picture.data_mut(0), stride, i);
-        }
-        picture.data_mut(1).fill(128);
-        picture.data_mut(2).fill(128);
-        picture.set_pts(Some(i));
-        video.send_frame(&picture).map_err(ff("encode video"))?;
-        drain(video, output, 0, vtb)?;
+        (i, pts) = (i + 1, pts + duration);
     }
     video.send_eof().map_err(ff("encode video"))?;
-    drain(video, output, 0, vtb)
+    drain(video, output, &mut durations, vtb)
+}
+
+/// Frame `i`'s length in ticks of 1/`fps` s.
+fn frame_duration(rec: &Recording, i: i64) -> i64 {
+    let n = u64::try_from(rec.durations.len()).unwrap_or(u64::MAX).max(1);
+    let k = u64::try_from(i).ok().map(|i| i % n).and_then(|k| usize::try_from(k).ok());
+    match k.and_then(|k| rec.durations.get(k)) {
+        Some(d) => i64::from(*d).max(1),
+        None => 1,
+    }
+}
+
+/// Each frame of `rec` outside its jump as written: from its start to its own end, ns from tick 0.
+pub fn frame_spans(rec: &Recording) -> Vec<(i64, i64)> {
+    let end = rec.length.get() * i64::from(rec.fps) / 1000;
+    let ns = |pts: i64| pts * 1_000_000_000 / i64::from(rec.fps);
+    let (mut i, mut pts, mut spans) = (0i64, 0i64, Vec::new());
+    while pts < end {
+        let duration = frame_duration(rec, i);
+        if !skipped(rec, pts * 1000 / i64::from(rec.fps)) {
+            spans.push((ns(pts), ns(pts + duration)));
+        }
+        (i, pts) = (i + 1, pts + duration);
+    }
+    spans
 }
 
 fn video_encoder(rec: &Recording, global: bool) -> Result<encoder::Video, FfmpegError> {
@@ -190,13 +222,19 @@ fn tone(rec: &Recording, enc: &mut encoder::Audio, output: &mut format::context:
     drain_audio(enc, output, tb)
 }
 
-fn drain(enc: &mut encoder::Video, output: &mut format::context::Output, index: usize, tb: Rational) -> Result<(), FfmpegError> {
-    let otb = output.stream(index).map_or(tb, |s| s.time_base());
+fn drain(
+    enc: &mut encoder::Video,
+    output: &mut format::context::Output,
+    durations: &mut HashMap<i64, i64>,
+    tb: Rational,
+) -> Result<(), FfmpegError> {
+    let otb = output.stream(0).map_or(tb, |s| s.time_base());
     let mut packet = Packet::empty();
     while enc.receive_packet(&mut packet).is_ok() {
-        // one frame each; without a duration the muxer's edit list ends at the last frame's start and drops it
-        packet.set_duration(1);
-        packet.set_stream(index);
+        // the frame's own length; without one the muxer's edit list ends at the last frame's start and drops it
+        let duration = packet.pts().and_then(|pts| durations.remove(&pts)).unwrap_or(1);
+        packet.set_duration(duration);
+        packet.set_stream(0);
         packet.rescale_ts(tb, otb);
         packet.write_interleaved(output).map_err(ff("write"))?;
     }

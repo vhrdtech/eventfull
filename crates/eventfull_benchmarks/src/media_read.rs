@@ -35,6 +35,7 @@ fn busy() -> Recording {
         audio: false,
         b_frames: 2,
         stamp: true,
+        durations: Vec::new(),
     }
 }
 

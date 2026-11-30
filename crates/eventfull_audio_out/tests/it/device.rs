@@ -46,6 +46,7 @@ fn the_synth_tone_plays_on_the_default_device_as_the_clock() {
         audio: true,
         b_frames: 0,
         stamp: false,
+        durations: Vec::new(),
     };
     synth::write(&path, &rec).expect("a synthetic recording");
     let mut player = Player::new(PlayerInput {

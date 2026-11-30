@@ -14,12 +14,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull_ffmpeg::scan` and `FrameScan`: a video's frame index by a packet scan, growing while the file is written (TL-109).
 - `eventfull_picture::FrameList` and `IndexedFrame`: a variable-rate frame index, the items of a frame index track (TL-109).
 
 ### Changed
 
 - `FrameIndex` moved from `eventfull_player` to `eventfull_picture`; `eventfull_player` still re-exports it (TL-109).
 - The player's extent and readers follow a frame index that grows (TL-104).
+- `synth::Recording` gains `durations` for variable rates: struct literals add `durations: Vec::new()` (TL-109).
 
 ## [0.30.0] - 2026-12-01
 

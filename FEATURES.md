@@ -1248,8 +1248,8 @@ the note says so.
   resampled with a pre-roll, silence over gaps and outside the sound. `probe()`, `runtime()`, feature `synth`. No
   `ffmpeg-next` type in the API. Tested: eventfull_ffmpeg `tests/it/` (zyablik's read cases: frame-exact seek by
   stamped index, rates, scaling, the tone's phase over any span, a jump, VA-API against the CPU; the contracts).
-  Benchmark: eventfull_benchmarks `media-read` (1080p60 H.264, per device). The writers are TL-105. Not yet: the
-  frame index (piece 5).
+  Benchmark: eventfull_benchmarks `media-read` (1080p60 H.264, per device). The writers are TL-105, the frame index
+  TL-109.
 - 📋 **TL-103 windows-decode**: hardware decode on Windows: D3D11VA in `eventfull_ffmpeg`'s `hw.rs` (NVDEC through
   CUDA as on Linux), a cross-build check with a pinned prebuilt FFmpeg, a run on a Windows PC (decoders plan piece
   9). `HwDecode::D3d11va` opens no device until then (`TODO(TL-103)`).
@@ -1263,8 +1263,9 @@ the note says so.
   playhead (`PlaySource::Host`). Tested: eventfull_player `tests/it/` (generated sources and `FakeAudioOut` on a
   manual clock: the picture within one frame of the sound heard through play, pause, seek, scrub, every speed, mute,
   a lost device, the end; no thread outlives the player; FFmpeg's synthetic recording frame-exact by stamp). The real
-  device is TL-106, the gallery's media page TL-107. Not yet: a scanned index for variable-rate
-  sources (piece 5; `FrameIndex` takes it), reverse and fast play measured on a real recording.
+  device is TL-106, the gallery's media page TL-107. A variable-rate source plays on TL-109's scanned index; the
+  extent and the readers follow an index that grows (`play.rs`, `synth.rs`). Not yet: reverse and fast play measured
+  on a real recording.
 - ✅ **TL-105 ffmpeg-write**: one read of a file into many outputs, piece 3 of the decoders plan
   (P2555#30nov-2130), generic forms of zyablik's proxy writer. `eventfull_ffmpeg::Pump` reads a file once: packets
   to `PacketSink`s, frames decoded on a device or the CPU (in memory either way) to `FrameSink`s, a cancel flag;
@@ -1297,7 +1298,7 @@ the note says so.
   and the frame on screen move only as the sound is taken, a click on the strip seeks, a file that is no media says so);
   by hand on gpd-omarchy (`--run-ignored only plays_a_long`): a 1 h 720p25 H.264 file played on PipeWire with the
   tone heard on the sink's monitor, VA-API, picture and playhead in step, a click seeking. Not yet: the frame view and the thumbnails looked at by eye (no screenshot reached the session), variable-rate
-  files (no scanned index, TL-104), a lane of the file's own tracks beside the strip.
+  files (the page plays them on the stream's average rate: it does not scan them into TL-109's index yet), a lane of the file's own tracks beside the strip.
 - ✅ **TL-108 still-images**: stills without FFmpeg, piece 10 of the decoders plan (P2555#30nov-2130g):
   `eventfull_image`, pure Rust (`image` with `png` and `jpeg` only: zune-jpeg decodes), builds for wasm32.
   `decode_picture` (PNG or JPEG bytes as gray, RGB or RGBA; JPEG colour BT.601 full); `Stills` (`VideoRead` for a file
@@ -1306,6 +1307,19 @@ the note says so.
   (alpha dropped), what zyablik's face crops need. `GpuPictures` draws gray, RGB (uploaded as RGBA) and RGBA with alpha.
   Tested: eventfull_image `tests/it/` (PNG and JPEG decode, JPEG round trip within 12 per channel, a folder read by
   span, rate and shape), eventfull_gpu `tests/it/pictures.rs` (colours read back; a PNG and a JPEG in the frame view).
+- ✅ **TL-109 frame-index**: a video's frame index by a packet scan, piece 5 of the decoders plan
+  (P2555#30nov-2130b). `eventfull_ffmpeg::FrameScan` reads the video stream's packets without decoding: each frame's
+  start, keyframe flag and byte offset, put in presentation order. A frame is final once a packet decoded later has a
+  decode time past its start (else after `REORDER_FRAMES_MAX` frames). `ScannedIndex` answers `FrameIndex` while the
+  scan fills it. A file still being written grows the index: `read_on` meets the end, opens the file again, seeks back
+  to the last packet read and goes on; `finish` completes it. `scan(path)` indexes a closed file. `FrameIndex` moved to
+  `eventfull_picture` beside `FrameList` and `IndexedFrame`, the item of piece 15's frame index track
+  (`eventfull_core::media::Frame` plus its tick); the player takes any `FrameIndex`. Tested: eventfull_ffmpeg
+  `tests/it/index.rs` (a variable-rate recording in MP4 and MKV against its decoded frames' starts, spans and keyframe
+  flags; a jump; MPEG-TS and MKV indexed while they grow, equal to the whole file's index), eventfull_player
+  `tests/it/synth.rs` (a variable-rate recording frame-exact on its scanned index). Benchmark: eventfull_benchmarks
+  `frame-index` (a 4 h 720p variable-rate MP4: RESULT on gpd-omarchy). Not yet: the index as a store track (piece 15,
+  P2555#13nov-1920d), the gallery's media page scanning the files it opens (TL-107).
 
 From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawing.
 

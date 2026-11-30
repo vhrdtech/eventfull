@@ -15,6 +15,9 @@
 //! - [`SoundReader`]: the sound of any span resampled to a rate and channel count, sample `k` at
 //!   `start + k / rate`, with a pre-roll before the span and silence where the file has no sound.
 //! - [`probe`]: a file's streams and length without decoding; [`runtime`]: the FFmpeg libraries in use.
+//! - [`scan`] and [`FrameScan`]: the frame index of a variable-rate video by a packet scan, no frame decoded: each
+//!   frame's start, keyframe flag and byte offset in presentation order, in a [`ScannedIndex`] that answers
+//!   `FrameIndex` and grows while the file is still being written.
 //! - [`Pump`]: one read of a file. Each packet goes to every [`PacketSink`], each frame decoded from it to every
 //!   [`FrameSink`]: one decode writes many outputs. Sinks: [`Remux`] (streams copied, never re-encoded),
 //!   [`VideoEncoder`] (an encoder by name with options, every frame or one per slot of a rate), [`ImageWriter`]
@@ -28,12 +31,13 @@
 //! Ticks count the file's media clock: a nanosecond each, tick 0 the earliest start of its video and audio stream.
 //! Both readers of a file count the same ticks. Mapping them to a run's clock is the caller's.
 //!
-//! Its items in `FEATURES.md`: `TL-102`, `TL-103`, `TL-105`.
+//! Its items in `FEATURES.md`: `TL-102`, `TL-103`, `TL-105`, `TL-109`.
 
 mod error;
 mod filter;
 #[expect(unsafe_code, reason = "ffmpeg-next has no safe interface for hardware devices")]
 mod hw;
+mod index;
 mod pump;
 mod sinks;
 mod sound;
@@ -44,6 +48,7 @@ mod video;
 
 pub use crate::error::{FfmpegCause, FfmpegError};
 pub use crate::filter::FilterGraph;
+pub use crate::index::{FrameScan, REORDER_FRAMES_MAX, ScanCounts, ScanStep, ScannedIndex, scan};
 pub use crate::pump::{DecodedSound, DecodedVideo, FrameSink, PacketKind, PacketSink, Pump, PumpOptions, Pumped, SourcePacket};
 pub use crate::sinks::{
     EncodeSize, Filtered, ImageOptions, ImageWriter, Pick, RawFormat, RawSound, RawVideo, Remux, SoundEncoder, SoundEncoderOptions,

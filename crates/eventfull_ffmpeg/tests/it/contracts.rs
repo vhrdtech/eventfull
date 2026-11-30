@@ -24,6 +24,7 @@ fn recording(audio: bool) -> Recording {
         audio,
         b_frames: 2,
         stamp: true,
+        durations: Vec::new(),
     }
 }
 

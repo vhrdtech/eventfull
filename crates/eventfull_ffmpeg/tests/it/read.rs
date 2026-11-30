@@ -29,6 +29,7 @@ fn stamped() -> Recording {
         audio: true,
         b_frames: 2,
         stamp: true,
+        durations: Vec::new(),
     }
 }
 
