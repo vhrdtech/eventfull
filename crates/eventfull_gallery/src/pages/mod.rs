@@ -9,5 +9,6 @@ mod ruler;
 mod series;
 mod store;
 mod theme;
+mod transport;
 mod view_model;
 mod window;

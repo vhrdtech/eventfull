@@ -19,6 +19,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ViewState::drive`, `PlaySource::Host`: the host's player, such as its audio position, drives the playhead (IX-21).
 - `Timeline` plays: Space, J, K and L keys, `set_play_clock`, `set_transport_keys`, a repaint each frame while playing (IX-15).
 - `TimelineResponse::click`, `cursor_moved`, `transport_changed`: what a frame tells the host (API-3).
+- Gallery page Transport: the timeline's playhead on its own clock or a stand-in host player (IX-15).
 
 ### Changed
 
