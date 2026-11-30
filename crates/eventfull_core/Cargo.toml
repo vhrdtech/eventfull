@@ -10,7 +10,7 @@ include.workspace = true
 publish = false
 
 # Wire version of the types (docs/evolution/versions.md in wire_weaver): w0, the design line, until the store rework
-# settles; `just api-check` passes on it and keeps no snapshot
+# settles; `just api-save` replaces api_snapshots/ on it without a bump
 [package.metadata.wire_weaver]
 wire = "w0.0"
 

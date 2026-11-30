@@ -1,5 +1,5 @@
-//! The wire_weaver evolution check (docs/evolution/checker_tool.md in wire_weaver): on w0, the design line, it passes
-//! and keeps no snapshot; from w1.0 on it fails on a change the crate and wire versions are not bumped for.
+//! The wire_weaver evolution check (docs/evolution/checker_tool.md in wire_weaver): on w0, the design line, it fails
+//! when the source changed since the last save; from w1.0 on, on a change the crate and wire versions are not bumped for.
 //! `just api-save` saves the snapshot of the current version first (`WW_API_SAVE=1`).
 
 #[test]
