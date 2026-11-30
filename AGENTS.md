@@ -76,7 +76,7 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
 - `crates/eventfull_benchmarks/` — benchmarks of time codecs and lane rendering (`cargo run --release -p eventfull_benchmarks -- run DATA_DIR`); a binary, not part of any consumer's build. The scenarios (SCN): `eventfull_scenario` the frame (trait, runner, worker, report tables; no egui), `eventfull_scenarios` one module each, `eventfull_scenarios_ui` their gallery page; binaries `eventfull-scenarios-run` (headless, no egui; `just scenarios-run`) and `eventfull-scenarios` (the window; `just scenarios`), arguments in `eventfull_scenarios_args`.
 - `crates/eventfull_gallery/` — the window's frame and the UI elements' pages, opened by `eventfull-scenarios`:
   - `gallery.rs` (switches, page list), `registry.rs` (`Page`, `PageEntry` via inventory).
-  - `pages/` (a module per page: theme, view model, ruler, event lane, series lane; `panel.rs` what the element pages share).
+  - `pages/` (a module per page: theme, view model, ruler, event lane, series lane; `panel.rs` what the element pages share; `media.rs` the Media page: a file played by `eventfull_player` on `eventfull_ffmpeg` and `CpalOut`, so the gallery needs FFmpeg's and ALSA's headers).
 - `crates/eventfull_timeline/` — the egui painters and the widget over a store (`widget/`); lane bodies go to a `SurfaceProvider` (`surface.rs`):
   - `ruler.rs` (the time ruler's painter, both orientations), `events.rs`, `series.rs` and `packets.rs` (the lanes' texts; the packet card), `frame.rs` (along and across to screen points), `overlay.rs` (the debug overlay), `cut.rs` (texts drawn shorter).
   - `theme/` (the new UI's colour tokens, sizes and fonts; the fonts and their OFL licences in `fonts/`).

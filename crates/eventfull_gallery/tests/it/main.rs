@@ -3,6 +3,7 @@
 mod cut;
 mod events;
 mod live;
+mod media;
 mod overlay;
 mod packets;
 mod pages;

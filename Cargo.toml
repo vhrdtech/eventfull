@@ -17,6 +17,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.dependencies]
+eventfull_audio_out = { path = "crates/eventfull_audio_out" }
 eventfull_core = { path = "crates/eventfull_core" }
 eventfull_datagen = { path = "crates/eventfull_datagen" }
 eventfull_ffmpeg = { path = "crates/eventfull_ffmpeg" }

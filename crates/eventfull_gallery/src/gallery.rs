@@ -393,6 +393,18 @@ impl Gallery {
         }
     }
 
+    /// Replaces the page named `name` with `page`, made by the caller: a test puts a page that opens its own file and
+    /// device in a slot. Whether a page of that name is registered.
+    pub fn set_page(&mut self, name: &str, page: Box<dyn Page>) -> bool {
+        match self.slots.iter_mut().find(|s| s.entry.name == name) {
+            Some(slot) => {
+                slot.page = Some(page);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The switches and the chosen page.
     pub fn settings(&self) -> &Settings {
         &self.settings

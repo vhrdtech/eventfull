@@ -2,6 +2,7 @@
 
 mod events;
 mod live;
+pub mod media;
 mod overlay;
 mod packets;
 mod panel;

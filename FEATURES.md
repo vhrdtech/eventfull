@@ -1264,7 +1264,7 @@ the note says so.
   playhead (`PlaySource::Host`). Tested: eventfull_player `tests/it/` (generated sources and `FakeAudioOut` on a
   manual clock: the picture within one frame of the sound heard through play, pause, seek, scrub, every speed, mute,
   a lost device, the end; no thread outlives the player; FFmpeg's synthetic recording frame-exact by stamp). The real
-  device is TL-106. Not yet: the gallery's media page (piece 8), a scanned index for variable-rate
+  device is TL-106, the gallery's media page TL-107. Not yet: a scanned index for variable-rate
   sources (piece 5; `FrameIndex` takes it), reverse and fast play measured on a real recording.
 - ✅ **TL-105 ffmpeg-write**: one read of a file into many outputs, piece 3 of the decoders plan
   (P2555#30nov-2130), generic forms of zyablik's proxy writer. `eventfull_ffmpeg::Pump` reads a file once: packets
@@ -1287,8 +1287,18 @@ the note says so.
   `AudioFault`; starting waits at most `START_WAIT_MAX`. The stream lives on its own thread. Tested:
   `src/position.rs` (latency, jitter, jumps, silence, stalls on a given clock); `tests/it/device.rs` (the synth tone
   through the player into the default device: the device is the clock, it keeps the wall's pace within 30 ms;
-  skipped with a note on a PC without a device). Not yet: a check by ear with the gallery's media page (piece 8),
-  a run on Windows and a Mac (piece 9).
+  skipped with a note on a PC without a device); played from the gallery's media page (TL-107). Not yet: a run on Windows and a Mac (piece 9).
+- 🚧 **TL-107 gallery-media-page**: the gallery's Media page, piece 8 of the decoders plan (P2555#30nov-2130e):
+  `eventfull_gallery::pages::media`. A path field and Open (or drop a file on the window; `EVENTFULL_GALLERY_MEDIA`
+  opens one at start; no file picker: eframe has none without a new native dependency) opens a file through
+  `eventfull_ffmpeg` (VA-API, else the CPU) and `eventfull_player` on `eventfull_audio_out::CpalOut`, falling back to
+  no sound with a note. The frame view and the picture lane's thumbnails come from `PlayerFrames`; the timeline shows
+  the playhead `Player::drive` puts there (Space, J, K, L, follow by pages or centre, mute). A click or drag on the
+  picture strip seeks or scrubs. Tested: `tests/it/media.rs` (the synthetic recording with `FakeAudioOut`: the playhead
+  and the frame on screen move only as the sound is taken, a click on the strip seeks, a file that is no media says so);
+  by hand on gpd-omarchy (`--run-ignored only plays_a_long`): a 1 h 720p25 H.264 file played on PipeWire with the
+  tone heard on the sink's monitor, VA-API, picture and playhead in step, a click seeking. Not yet: the frame view and the thumbnails looked at by eye (no screenshot reached the session), variable-rate
+  files (no scanned index, TL-104), a lane of the file's own tracks beside the strip.
 
 From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawing.
 
