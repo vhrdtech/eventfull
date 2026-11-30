@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-11-30
+
 ### Added
 
 - `eventfull_ffmpeg`: `VideoReader` and `SoundReader` read any range of a file through FFmpeg, on VA-API, CUDA or the CPU (TL-102).
