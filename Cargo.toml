@@ -17,9 +17,13 @@ members = ["crates/*"]
 [workspace.dependencies]
 eventfull_core = { path = "crates/eventfull_core" }
 eventfull_datagen = { path = "crates/eventfull_datagen" }
+eventfull_gallery = { path = "crates/eventfull_gallery" }
 eventfull_gpu = { path = "crates/eventfull_gpu" }
 eventfull_headless = { path = "crates/eventfull_headless" }
 eventfull_sample_decoders = { path = "crates/eventfull_sample_decoders" }
+eventfull_scenario = { path = "crates/eventfull_scenario" }
+eventfull_scenarios = { path = "crates/eventfull_scenarios" }
+eventfull_scenarios_ui = { path = "crates/eventfull_scenarios_ui" }
 eventfull_samples = { path = "crates/eventfull_samples" }
 eventfull_selfperf = { path = "crates/eventfull_selfperf" }
 eventfull_store = { path = "crates/eventfull_store" }
@@ -47,6 +51,17 @@ ww_tape_summary = { git = "https://github.com/vhrdtech/ww_tape", default-feature
 example_capture = { git = "https://github.com/vhrdtech/ww_tape", default-features = false }
 example_drive = { git = "https://github.com/vhrdtech/ww_tape", default-features = false }
 example_rf = { git = "https://github.com/vhrdtech/ww_tape", default-features = false }
+# A bench report as its JSON holds it (eventfull_scenario's tables), and the bench runs' machine, build, load and
+# Markdown printing (eventfull-scenarios): one report format for ww_tape's benches and eventfull's scenarios
+ww_tape_bench = { git = "https://github.com/vhrdtech/ww_tape", default-features = false }
+ww_tape_bench_report = { git = "https://github.com/vhrdtech/ww_tape", default-features = false }
+# eventfull-scenarios' command line: clap with dynamic completion, vhrd_cli's --version, colour and completion
+clap = { version = "4.5", default-features = false, features = ["std", "color", "help", "usage", "error-context", "suggestions", "derive"] }
+clap_complete = { version = "4.5", default-features = false, features = ["unstable-dynamic"] }
+anyhow = { version = "1", default-features = false, features = ["std"] }
+vc_build = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = false }
+vc_complete = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = false }
+vc_ui = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = false }
 # no_std: the time and counting unit groups only (Second, Tick, Sample), no wire format yet
 exact_units = { git = "https://github.com/romixlab/exact_units", default-features = false, features = ["time", "counting"] }
 proptest = { version = "1", default-features = false, features = ["std"] }

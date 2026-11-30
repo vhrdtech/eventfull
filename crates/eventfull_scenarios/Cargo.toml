@@ -1,0 +1,23 @@
+[package]
+name = "eventfull_scenarios"
+description = "eventfull's scenarios: project layers with undo, crash recovery and more, each a story in timed steps"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_core = { workspace = true }
+# The seeded random numbers of the crash points
+eventfull_datagen = { workspace = true }
+eventfull_samples = { workspace = true }
+eventfull_scenario = { workspace = true }
+eventfull_store = { workspace = true }
+eventfull_time = { workspace = true }
+inventory = { workspace = true }
+
+[lints]
+workspace = true

@@ -140,9 +140,13 @@ allow = ["time", "model", "store", "view", "ui"]
 desc = "Seeded workloads, sample runs and their decoders, test harnesses: for tests, the gallery and benches"
 allow = ["time", "model", "store", "view", "fixtures"]
 
+[map.layers.scenarios]
+desc = "The scenarios without a UI: their frame, runner and report, and the scenarios themselves"
+allow = ["time", "model", "store", "view", "fixtures", "scenarios"]
+
 [map.layers.apps]
-desc = "Binaries run with cargo: the gallery, the benchmarks, the book shots"
-allow = ["time", "model", "store", "view", "ui", "fixtures", "apps"]
+desc = "Binaries run with cargo and their UI: the gallery, the scenarios' window, the benchmarks, the book shots"
+allow = ["time", "model", "store", "view", "ui", "fixtures", "scenarios", "apps"]
 
 [map.crates]
 eventfull_time = { layer = "time", no_std = true, wasm = true }
@@ -160,6 +164,10 @@ eventfull_headless = { layer = "fixtures" }
 eventfull_testalloc = { layer = "fixtures", unsafe = true }
 eventfull_testfork = { layer = "fixtures", unsafe = true }
 eventfull_gallery = { layer = "apps" }
+eventfull_scenario = { layer = "scenarios" }
+eventfull_scenarios = { layer = "scenarios" }
+eventfull_scenarios_ui = { layer = "apps" }
+eventfull_scenarios_app = { layer = "apps" }
 eventfull_benchmarks = { layer = "apps", unsafe = true }
 eventfull_book_shots = { layer = "apps" }
 
@@ -183,6 +191,11 @@ example_rf = { git = "https://github.com/vhrdtech/ww_tape", role = "store" }
 ve_alloc_count = { git = "https://github.com/vhrdtech/vhrd_egui", role = "store" }
 ve_gpu = { git = "https://github.com/vhrdtech/vhrd_egui", role = "ui" }
 ve_basics = { git = "https://github.com/vhrdtech/vhrd_egui", role = "apps" }
+ww_tape_bench_report = { git = "https://github.com/vhrdtech/ww_tape", role = "scenarios" }
+ww_tape_bench = { git = "https://github.com/vhrdtech/ww_tape", role = "apps" }
+vc_build = { git = "https://github.com/vhrdtech/vhrd_cli", role = "apps" }
+vc_complete = { git = "https://github.com/vhrdtech/vhrd_cli", role = "apps" }
+vc_ui = { git = "https://github.com/vhrdtech/vhrd_cli", role = "apps" }
 
 [lints.hakari-generate]
 level = "allow"

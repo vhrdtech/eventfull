@@ -49,6 +49,10 @@ by IOWeaver" rather than "verified here".
 | `eventfull_headless` | egui_kittest harnesses on a CPU rasteriser, so a rendered picture is the same on every PC. |
 | `eventfull_book_shots` | The ww_tape book's data figures: eventfull lanes over ww_tape's example_drive hour, rendered headless to PNG (binary `eventfull-book-shots`, not published). |
 | `eventfull_gallery` | A native gallery of the new UI elements, a page each, under switches for theme, orientation and UI scale, with a frame-time readout (binary `eventfull-gallery`, not published). |
+| `eventfull_scenario` | The frame of the scenarios: the `Scenario` trait, steps, metrics and checks, a headless runner and a worker thread, report tables. No egui. |
+| `eventfull_scenarios` | The scenarios, a module each: `project-layers`, `crash-recovery`. |
+| `eventfull_scenarios_ui` | The Scenarios page in the gallery's frame: steps, controls, the stage's store in the timeline widget. |
+| `eventfull_scenarios_app` | Binary `eventfull-scenarios`: the window, or `run --headless` with Markdown tables and a JSON report (not published). |
 | `eventfull_timeline` | egui painters of the timeline: ruler, event and series lanes, debug overlay, text cuts, theme. The assembled widget over the store comes with widget-on-store (P2555#14nov-2105d). |
 
 ## Core storage (`CORE`)
@@ -2023,6 +2027,43 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   resized, with callbacks that can veto or adjust, snapping, and background ranges as a public primitive
   (vis-timeline). *differentiator* `EditIntent` (`eventfull_view/src/intent.rs`) turns an edit into an op; Move, Resize and Delete carry the
   `ItemVersion` (the op that last put the item) they were read at, and a stale or gone item is refused (P2555#18nov-0935c).
+
+## Scenarios (`SCN`)
+
+One app, `eventfull-scenarios`, is eventfull's demo, benchmark and end-to-end test runner. A scenario is a story in
+steps; the same steps run in a window or headless with a report. Plan: tpm P2555 `design/scenarios.md`.
+
+- ✅ **SCN-1 scenario-frame**: `eventfull_scenario`. A `Scenario` has steps, one call per step, and a stage;
+  `ScenarioEntry` registers it with inventory. `Setup` gives a seed, a size (`test`, `bench`, `full`) and a scratch
+  folder per run. `StepCtx` records metrics and checks. `run` takes the steps in order and times each, wall and CPU;
+  a failed step stops the run, a failed check does not. `Worker` runs the steps on a thread: commands in, events out,
+  both bounded. A run gives the tables `<name>.steps`, `<name>.metrics` and `<name>.checks` of
+  `ww_tape_bench_report`.
+- ✅ **SCN-2 scenarios-window**: `eventfull_scenarios_ui`, the Scenarios page in `eventfull_gallery`'s frame. It has
+  scenario, size and seed pickers, and Step, Run all and Reset, disabled with the reason. Each step shows its state,
+  time and failed checks, its metrics on hover. The stage's notes and its store in the timeline widget sit beside.
+- ✅ **SCN-3 scenarios-cli**: binary `eventfull-scenarios` (`eventfull_scenarios_app`): `list` and `run [SCENARIO...]
+  [--headless] [--size] [--seed] [--scratch] [--json FILE]`, `--color` on all. Headless prints the machine, the build
+  and each table as Markdown (ww_tape_bench's `Bench`). It exits non-zero on a failed step or check. Completion
+  offers scenario names with their titles; `--version` names the commit.
+- ✅ **SCN-4 project-layers**: a project with a closed run; a rerun of part of the phase put over it as a result
+  layer, undone, redone, undone and redone many times (timed), and found again by a second open of the file to read.
+- ✅ **SCN-5 crash-recovery**: a project with a closed run and a run being written, flushed, its writer left open;
+  the file's bytes cut at seeded random points (half in the open run's bytes) and each opened: the closed run
+  whole in every cut past it, the open run's items a prefix of those written, more bytes never fewer items, open
+  time p50 and max. Reports the items lost with the whole file: the open chunk, which no live log carries at
+  1 kHz (848 of 50 000 at bench size).
+- 📋 **SCN-6 live-follow**: a capture up to 10 Gbit/s written live, a reader in another process at frame rate;
+  each side's rate, lag, drops (tpm P2555#15nov-1306b).
+- 📋 **SCN-7 motor-zoom**: an hour of three phase currents at 48 kHz zoomed in octaves from the hour to samples,
+  layout time per zoom, cold and warm (tpm P2555#30nov-1913).
+- 📋 **SCN-8 picture-grid**: a picture track beside events, scrubbed and zoomed to thumbnails (tpm
+  P2555#30nov-1913d, after TL-38).
+- 📋 **SCN-9 bus-scale**: 100 CAN tracks of up to 100M frames panned and zoomed at full zoom-out, from the
+  `widget` and `view-bins` benches (tpm P2555#30nov-1913b).
+- 📋 **SCN-10 report-upload**: the headless report sent to a results server (tpm P2555#30nov-1913f).
+- 📋 **SCN-11 headless-frames**: the scenario page drawn headless after each step, UI and worker time per frame
+  as metrics (tpm P2555#30nov-1913c).
 
 ## Build and CI (`BUILD`)
 

@@ -1,0 +1,30 @@
+[package]
+name = "eventfull_scenarios_ui"
+description = "The window of eventfull's scenarios: a gallery page that runs a scenario step by step over the timeline widget"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+egui = { workspace = true }
+eventfull_gallery = { workspace = true }
+eventfull_samples = { workspace = true }
+eventfull_scenario = { workspace = true }
+# Linked so its scenarios register
+eventfull_scenarios = { workspace = true }
+eventfull_store = { workspace = true }
+eventfull_time = { workspace = true }
+eventfull_timeline = { workspace = true }
+eventfull_view = { workspace = true }
+inventory = { workspace = true }
+
+[dev-dependencies]
+egui_kittest = { workspace = true }
+eventfull_headless = { workspace = true }
+
+[lints]
+workspace = true

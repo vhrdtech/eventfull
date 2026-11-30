@@ -1,4 +1,4 @@
-# The snapshot tests, the gallery's and the book shots render on Mesa's llvmpipe, which GL lists only with
+# The snapshot tests, the gallery's, the scenarios window's and the book shots render on Mesa's llvmpipe, which GL lists only with
 # LIBGL_ALWAYS_SOFTWARE=1 (eventfull_headless, `cpu_harness` and `gpu_harness`). It is set for those tests alone: the
 # gallery binary, the benchmarks and their tests keep the GPU.
 experimental = ["setup-scripts"]
@@ -7,5 +7,5 @@ experimental = ["setup-scripts"]
 command = ["sh", "-c", "echo LIBGL_ALWAYS_SOFTWARE=1 >> \"$NEXTEST_ENV\""]
 
 [[profile.default.scripts]]
-filter = "package(eventfull_timeline) | package(eventfull_gpu) | package(eventfull_gallery) | package(eventfull_book_shots)"
+filter = "package(eventfull_timeline) | package(eventfull_gpu) | package(eventfull_gallery) | package(eventfull_book_shots) | package(eventfull_scenarios_ui)"
 setup = "software-gl"

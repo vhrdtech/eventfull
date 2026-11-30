@@ -1,0 +1,39 @@
+[package]
+name = "eventfull_scenarios_app"
+description = "eventfull-scenarios: eventfull's demo, benchmark and end-to-end tests, in a window or headless with a JSON report"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+include.workspace = true
+publish = false
+
+[[bin]]
+name = "eventfull-scenarios"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+clap_complete = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true }
+eventfull_gallery = { workspace = true }
+eventfull_scenario = { workspace = true }
+eventfull_scenarios_ui = { workspace = true }
+vc_build = { workspace = true }
+vc_complete = { workspace = true }
+vc_ui = { workspace = true }
+ww_tape_bench = { workspace = true }
+
+[build-dependencies]
+vc_build = { workspace = true }
+
+
+[dev-dependencies]
+tempfile = { workspace = true }
+ww_tape_bench_report = { workspace = true }
+
+[lints]
+workspace = true

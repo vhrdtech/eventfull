@@ -30,9 +30,13 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_samples`](crates/eventfull_samples) | fixtures | Seeded sample runs of eventfull written to a store in a scratch folder, for the gallery, tests and benches |
 | [`eventfull_testalloc`](crates/eventfull_testalloc) | fixtures | Tests only: a counting global allocator over the system's, per thread, so a test sees only its own allocations |
 | [`eventfull_testfork`](crates/eventfull_testfork) | fixtures | Tests only: a child process forked and held at a chosen point, holding the parent's descriptors, to force races a fork opens (unix) |
+| [`eventfull_scenario`](crates/eventfull_scenario) | scenarios | The frame of eventfull's scenarios: the Scenario trait, its steps, a headless and a threaded runner, the report tables |
+| [`eventfull_scenarios`](crates/eventfull_scenarios) | scenarios | eventfull's scenarios: project layers with undo, crash recovery and more, each a story in timed steps |
 | [`eventfull_benchmarks`](crates/eventfull_benchmarks) | apps | Benchmarks of event time representations, chunk codecs and lane rendering on generated and real workloads |
 | [`eventfull_book_shots`](crates/eventfull_book_shots) | apps | The ww_tape book's data figures: eventfull views rendered headless from the ww_tape examples' tapes |
 | [`eventfull_gallery`](crates/eventfull_gallery) | apps | A native gallery of eventfull's new UI elements, each live on its own page under global switches |
+| [`eventfull_scenarios_app`](crates/eventfull_scenarios_app) | apps | eventfull-scenarios: eventfull's demo, benchmark and end-to-end tests, in a window or headless with a JSON report |
+| [`eventfull_scenarios_ui`](crates/eventfull_scenarios_ui) | apps | The window of eventfull's scenarios: a gallery page that runs a scenario step by step over the timeline widget |
 <!-- /spirit-level:crates -->
 
 ## How it works
