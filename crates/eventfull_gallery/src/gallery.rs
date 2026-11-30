@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use egui_wgpu::RenderState;
 use eventfull_core::{ProducerOwned, RunRecordOwned, TrackId};
-use eventfull_gpu::{GpuLanes, NoWgpu};
+use eventfull_gpu::{GpuLanes, GpuPictures, NoWgpu};
 use eventfull_selfperf::host::{Host, SystemHost};
 use eventfull_selfperf::{LaneCost, SelfPerf};
 use eventfull_store::{CloseAs, MemoryBound, RunFile, RunOptions};
@@ -204,6 +204,8 @@ pub struct Globals {
     pub host: Arc<dyn Host>,
     /// What draws the lane bodies; none without wgpu, where a lane shows its texts alone.
     pub lanes: Option<Rc<RefCell<GpuLanes>>>,
+    /// What draws video frames (TL-38); none without wgpu.
+    pub pictures: Option<Rc<RefCell<GpuPictures>>>,
 }
 
 impl Globals {
@@ -258,6 +260,8 @@ pub struct Gallery {
     render_state: Option<RenderState>,
     /// The lane bodies' renderer, made on the first frame, or why there is none.
     lanes: Option<Result<Rc<RefCell<GpuLanes>>, NoWgpu>>,
+    /// The video frames' renderer, made on the first frame, or why there is none.
+    pictures: Option<Result<Rc<RefCell<GpuPictures>>, NoWgpu>>,
 }
 
 /// The self-performance run the gallery keeps in memory and the recorder it lends it to.
@@ -385,6 +389,7 @@ impl Gallery {
             host,
             render_state,
             lanes: None,
+            pictures: None,
         }
     }
 
@@ -483,12 +488,16 @@ impl Gallery {
         let lanes = self
             .lanes
             .get_or_insert_with(|| GpuLanes::new(&ctx, render_state).map(|l| Rc::new(RefCell::new(l))));
+        let pictures = self
+            .pictures
+            .get_or_insert_with(|| GpuPictures::new(&ctx, render_state).map(|p| Rc::new(RefCell::new(p))));
         let g = Globals {
             theme: Theme::of(self.settings.theme.mode()),
             orientation: self.settings.orientation,
             now,
             host: Arc::clone(&self.host),
             lanes: lanes.as_ref().ok().map(Rc::clone),
+            pictures: pictures.as_ref().ok().map(Rc::clone),
         };
 
         Panel::top("gallery-switches").show(ui, |ui| self.switches(ui));

@@ -246,3 +246,37 @@ fn picture_lane_v_light() {
     let (_, h) = lane(&Theme::LIGHT, Orientation::Vertical, [96.0, 400.0], (2.0, 2.0), Tick(3 * S));
     snapshot(h, "picture_lane_v_light");
 }
+
+/// The frame number the frame view shows in `img` (400 × 260), read from the counter along the picture's bottom.
+fn counter(img: &egui::ColorImage) -> u64 {
+    let bits = eventfull_datagen::video::COUNTER_BITS;
+    (0..bits).fold(0, |n, i| {
+        let x = ((f64::from(i) + 0.5) * 400.0 / f64::from(bits)) as usize;
+        let on = img[(x, 230)].to_array()[0] > 128;
+        (n << 1) | u64::from(on)
+    })
+}
+
+/// Playing on the transport's own clock moves the cursor, and the frame view shows the frame under it: half a second
+/// at a time is 15 frames at 30 a second, and at 2× 30.
+#[test]
+fn the_frame_view_plays_with_the_transport() {
+    let play = eventfull_view::ManualPlayClock::new();
+    let w = Window::new(AxisAnchor::new(clock().key(), Tick(0)), 0.0, 4.0).expect("a window");
+    let mut view = eventfull_view::ViewState::new(clock(), w).expect("a view");
+    view.set_cursor(Some(Tick(0)));
+    view.transport_mut().forward();
+    view.advance(&play, None).expect("play starts");
+    let mut shown = Vec::new();
+    for k in 0..4 {
+        if k == 2 {
+            view.transport_mut().forward();
+            view.advance(&play, None).expect("2x from here");
+        }
+        play.step(0.5);
+        view.advance(&play, None).expect("played");
+        let (img, _) = frame_view(&Theme::DARK, [400.0, 260.0], view.cursor());
+        shown.push(counter(&img));
+    }
+    assert_eq!(shown, [15, 30, 60, 90]);
+}

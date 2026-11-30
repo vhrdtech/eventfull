@@ -10,5 +10,6 @@ mod series;
 mod store;
 mod theme;
 mod transport;
+mod video;
 mod view_model;
 mod window;
