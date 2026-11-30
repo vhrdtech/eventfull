@@ -1,6 +1,6 @@
 //! Video frames on the GPU (TL-38).
 //!
-//! [GpuPictures] uploads a picture's YUV planes as textures and turns them into RGB in the shader; [paint_frame_view]
+//! [GpuPictures] uploads a picture's planes as textures (YUV turned into RGB in the shader; gray, RGB and RGBA, the formats of stills, as they are); [paint_frame_view]
 //! draws the frame at the cursor, [paint_picture_lane] a picture lane's tiles.
 //!
 //! A picture is uploaded once and kept by its `Arc` while it is drawn; pictures not drawn go when more than
@@ -27,7 +27,7 @@ use gpu::{Draw, PicturesRenderer, Slot, SlotCallback};
 /// The cursor tile's outline across a picture lane, points.
 const CURSOR_STROKE_PX: f32 = 2.0;
 
-/// Draws pictures on the GPU from their YUV planes: one paint callback for each [GpuPictures::begin] to
+/// Draws pictures on the GPU from their planes: one paint callback for each [GpuPictures::begin] to
 /// [GpuPictures::finish].
 ///
 /// Keep one with the view and hand it every frame. Each begin to finish in a frame fills a slot of its own, so a frame

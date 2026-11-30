@@ -12,6 +12,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_image`: PNG and JPEG as pictures, `Stills` (a file or a folder as a `VideoRead`), `encode_jpeg`; pure Rust (TL-108).
+- `GpuPictures` draws gray, RGB and RGBA pictures (TL-108).
+
 ## [0.29.0] - 2026-12-01
 
 ### Added

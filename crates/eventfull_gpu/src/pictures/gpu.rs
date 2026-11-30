@@ -173,7 +173,7 @@ impl PicturesRenderer {
         }
     }
 
-    /// The key of `picture`, uploaded if it is not yet; none when it is larger than the device takes or not YUV.
+    /// The key of `picture`, uploaded if it is not yet; none when it is larger than the device takes.
     fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, picture: &Arc<Picture>, pass: u64) -> Option<usize> {
         let key = Arc::as_ptr(picture) as usize;
         if let Some(u) = self.pictures.get_mut(&key) {
@@ -181,8 +181,7 @@ impl PicturesRenderer {
             return Some(key);
         }
         let side_max = device.limits().max_texture_dimension_2d;
-        // TODO(TL-38): gray and RGB pictures, with the image piece
-        if picture.width() > side_max || picture.height() > side_max || !picture.format().is_yuv() {
+        if picture.width() > side_max || picture.height() > side_max {
             return None;
         }
         let format = picture.format();
@@ -191,6 +190,7 @@ impl PicturesRenderer {
         for (i, plane) in picture.planes().iter().enumerate() {
             let [w, h] = picture.plane_size(i);
             let texel = format.texel_bytes(i);
+            let rgb = format == PixelFormat::Rgb;
             let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("eventfull picture plane"),
@@ -198,27 +198,38 @@ impl PicturesRenderer {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: if texel == 2 {
-                    wgpu::TextureFormat::Rg8Unorm
-                } else {
-                    wgpu::TextureFormat::R8Unorm
+                format: match (format, texel) {
+                    // RGB has no texture format of its own: it is uploaded as RGBA
+                    (PixelFormat::Rgb | PixelFormat::Rgba, _) => wgpu::TextureFormat::Rgba8Unorm,
+                    (_, 2) => wgpu::TextureFormat::Rg8Unorm,
+                    _ => wgpu::TextureFormat::R8Unorm,
                 },
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
-            let layout = wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(plane.stride),
-                rows_per_image: Some(h),
-            };
             // Picture::new checked that the plane holds its rows
             let used = (u64::from(plane.stride) * u64::from(h - 1) + u64::from(w * texel)) as usize;
-            queue.write_texture(texture.as_image_copy(), plane.data.get(..used)?, layout, size);
+            let rows = plane.data.get(..used)?;
+            let expanded;
+            let (data, stride, texel) = if rgb {
+                expanded = rgb_to_rgba(rows, plane.stride as usize, w as usize, h as usize)?;
+                (expanded.as_slice(), w * 4, 4)
+            } else {
+                (rows, plane.stride, texel)
+            };
+            let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: Some(h) };
+            queue.write_texture(texture.as_image_copy(), data, layout, size);
             views.push(texture.create_view(&wgpu::TextureViewDescriptor::default()));
             bytes += u64::from(w) * u64::from(h) * u64::from(texel);
         }
-        if format == PixelFormat::Nv12 {
-            views.push(views.get(1)?.clone());
+        // the shader reads three views: NV12's chroma plane serves U and V, gray and RGBA's texture all three
+        match format {
+            PixelFormat::Nv12 => views.push(views.get(1)?.clone()),
+            PixelFormat::Gray | PixelFormat::Rgb | PixelFormat::Rgba => {
+                let one = views.first()?.clone();
+                views.extend([one.clone(), one]);
+            }
+            PixelFormat::I420 => {}
         }
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("eventfull picture conversion"),
@@ -274,6 +285,16 @@ impl PicturesRenderer {
     }
 }
 
+/// RGB rows `stride` bytes apart as tight RGBA rows with alpha 255.
+fn rgb_to_rgba(rows: &[u8], stride: usize, w: usize, h: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        let row = rows.get(y * stride..y * stride + w * 3)?;
+        out.extend(row.as_chunks::<3>().0.iter().flat_map(|&[r, g, b]| [r, g, b, 255]));
+    }
+    Some(out)
+}
+
 /// The conversion uniform of `picture`: the matrix rows with the chroma's zero, then the form.
 fn conversion(picture: &Picture) -> Vec<u8> {
     let c = picture.colour();
@@ -292,11 +313,16 @@ fn conversion(picture: &Picture) -> Vec<u8> {
         Range::Limited => (16.0 / 255.0, 255.0 / 219.0, 255.0 / 224.0),
         Range::Full => (0.0, 1.0, 1.0),
     };
-    let nv12 = if picture.format() == PixelFormat::Nv12 { 1.0 } else { 0.0 };
+    let layout = match picture.format() {
+        PixelFormat::I420 => 0.0,
+        PixelFormat::Nv12 => 1.0,
+        PixelFormat::Gray => 2.0,
+        PixelFormat::Rgb | PixelFormat::Rgba => 3.0,
+    };
     let zero = 128.0 / 255.0;
     let [r, g, b] = rows;
     let values = [
-        r[0], r[1], r[2], zero, g[0], g[1], g[2], 0.0, b[0], b[1], b[2], 0.0, nv12, y_offset, y_scale, c_scale,
+        r[0], r[1], r[2], zero, g[0], g[1], g[2], 0.0, b[0], b[1], b[2], 0.0, layout, y_offset, y_scale, c_scale,
     ];
     values.iter().flat_map(|v: &f32| v.to_le_bytes()).collect()
 }

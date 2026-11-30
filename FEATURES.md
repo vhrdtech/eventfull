@@ -1234,8 +1234,7 @@ the note says so.
   its types moved from `eventfull_view::frames`, `PixelFormat` with `Gray`, `Rgb`, `Rgba`, `Matrix::Bt2020`,
   `FrameRef`, `FixedRate`; `VideoRead` (frames of a span every frame or per slot of a `FrameRate`, in the source's
   planes or scaled; `frame_at`, the frame-exact seek), `VideoInfo`, `HwDecode`. Ticks count the source's media
-  clock, 1 ns. no_std, pure Rust, builds for wasm32. `GpuPictures` draws BT.2020 and skips gray and RGB pictures
-  (TL-38's image piece). Tested: eventfull_picture `tests/it/` (a `VideoRead` over generated frames), eventfull_gpu
+  clock, 1 ns. no_std, pure Rust, builds for wasm32. `GpuPictures` draws BT.2020 (gray, RGB and RGBA: TL-108). Tested: eventfull_picture `tests/it/` (a `VideoRead` over generated frames), eventfull_gpu
   `tests/it/pictures.rs`. `eventfull_sound`: `Sound` (interleaved f32, checked), `SoundShape`, `AudioInfo`;
   `SoundRead` streams a span's sound resampled to a shape (`SoundStream`) and reads samples by index at the
   stream's own rate, silent outside the sound. Tested: eventfull_sound `tests/it/` (a `SoundRead` over a ramp).
@@ -1299,6 +1298,14 @@ the note says so.
   by hand on gpd-omarchy (`--run-ignored only plays_a_long`): a 1 h 720p25 H.264 file played on PipeWire with the
   tone heard on the sink's monitor, VA-API, picture and playhead in step, a click seeking. Not yet: the frame view and the thumbnails looked at by eye (no screenshot reached the session), variable-rate
   files (no scanned index, TL-104), a lane of the file's own tracks beside the strip.
+- ✅ **TL-108 still-images**: stills without FFmpeg, piece 10 of the decoders plan (P2555#30nov-2130g):
+  `eventfull_image`, pure Rust (`image` with `png` and `jpeg` only: zune-jpeg decodes), builds for wasm32.
+  `decode_picture` (PNG or JPEG bytes as gray, RGB or RGBA; JPEG colour BT.601 full); `Stills` (`VideoRead` for a file
+  or a folder's PNG and JPEG in name order, each shown for a `hold`, decoded on demand and kept, `Scaled` shapes
+  scale and convert to every `PixelFormat`); `encode_jpeg(picture, quality)` in memory for gray, RGB and RGBA
+  (alpha dropped), what zyablik's face crops need. `GpuPictures` draws gray, RGB (uploaded as RGBA) and RGBA with alpha.
+  Tested: eventfull_image `tests/it/` (PNG and JPEG decode, JPEG round trip within 12 per channel, a folder read by
+  span, rate and shape), eventfull_gpu `tests/it/pictures.rs` (colours read back; a PNG and a JPEG in the frame view).
 
 From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawing.
 

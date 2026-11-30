@@ -141,7 +141,7 @@ desc = "Media contracts: pictures, sound, their stream info and read traits; no 
 allow = ["time", "media"]
 
 [map.layers.decoders]
-desc = "Decoders of media files behind the media contracts: FFmpeg linked (native)"
+desc = "Decoders of media files behind the media contracts: FFmpeg linked (native), stills in pure Rust"
 allow = ["time", "media", "decoders"]
 
 [map.layers.devices]
@@ -181,6 +181,7 @@ eventfull_time = { layer = "time", no_std = true, wasm = true }
 eventfull_picture = { layer = "media", no_std = true, wasm = true }
 eventfull_sound = { layer = "media", no_std = true, wasm = true }
 eventfull_ffmpeg = { layer = "decoders", unsafe = true }
+eventfull_image = { layer = "decoders", wasm = true }
 eventfull_core = { layer = "model" }
 eventfull_store = { layer = "store" }
 eventfull_async = { layer = "store" }

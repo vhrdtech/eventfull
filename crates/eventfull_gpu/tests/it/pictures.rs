@@ -149,18 +149,72 @@ fn a_picture_is_uploaded_once_and_kept_by_its_arc() {
     assert_eq!(last.1, 16 * 8 + 2 * 8 * 4, "its three planes' bytes");
 }
 
+/// A 16 × 8 picture of `format` filled with `texel`, its rows `pad` bytes apart beyond their width.
+fn filled(format: PixelFormat, texel: &[u8], pad: u32) -> Arc<Picture> {
+    let stride = 16 * texel.len() as u32 + pad;
+    let row: Vec<u8> = texel.repeat(16).into_iter().chain(std::iter::repeat_n(0, pad as usize)).collect();
+    let plane = Plane { data: row.repeat(8), stride };
+    Arc::new(Picture::new(16, 8, format, YuvColour::default(), vec![plane]).expect("valid"))
+}
+
+/// Draws `pictures` in 40-point cells from the left; the image.
+fn draw_row(pictures: Vec<Arc<Picture>>) -> egui::ColorImage {
+    let n = pictures.len();
+    let (img, _) = render([40.0 * n as f32, 40.0], &Theme::LIGHT, move |p, gpu| {
+        gpu.begin();
+        for (i, pic) in pictures.iter().enumerate() {
+            let r = Rect::from_min_size(pos2(40.0 * i as f32, 0.0), vec2(40.0, 40.0));
+            gpu.picture(r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), pic);
+        }
+        if let Some(s) = gpu.finish() {
+            p.add(s);
+        }
+    });
+    img
+}
+
+fn close(px: [u8; 4], want: [u8; 3]) -> bool {
+    px.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 3)
+}
+
 #[test]
-fn a_gray_or_rgb_picture_is_not_uploaded_yet() {
-    let gray = Plane { data: vec![128; 16 * 8], stride: 16 };
-    let pic = Arc::new(Picture::new(16, 8, PixelFormat::Gray, YuvColour::default(), vec![gray]).expect("valid"));
+fn gray_rgb_and_rgba_pictures_show_their_colours() {
+    let img = draw_row(vec![
+        filled(PixelFormat::Gray, &[128], 0),
+        // rows padded: the stride is read, not the width
+        filled(PixelFormat::Rgb, &[200, 100, 50], 5),
+        filled(PixelFormat::Rgba, &[10, 200, 30, 255], 0),
+        filled(PixelFormat::Rgba, &[255, 0, 0, 0], 0),
+    ]);
+    let at = |i: usize| img[(40 * i + 20, 20)].to_array();
+    assert!(close(at(0), [128; 3]), "gray: {:?}", at(0));
+    assert!(close(at(1), [200, 100, 50]), "rgb: {:?}", at(1));
+    assert!(close(at(2), [10, 200, 30]), "rgba: {:?}", at(2));
+    let bg = Theme::LIGHT.colors.bg.to_array();
+    assert!(
+        close(at(3), [bg[0], bg[1], bg[2]]),
+        "fully transparent shows the background: {:?} for {bg:?}",
+        at(3)
+    );
+}
+
+#[test]
+fn gray_and_rgb_pictures_are_kept_by_their_arc_with_their_texture_bytes() {
+    let pics = [
+        filled(PixelFormat::Gray, &[1], 0),
+        filled(PixelFormat::Rgb, &[1, 2, 3], 0),
+        filled(PixelFormat::Rgba, &[1, 2, 3, 4], 0),
+    ];
     let kept = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&kept);
-    let (_, mut h) = render([40.0, 40.0], &Theme::LIGHT, move |p, pictures| {
-        seen.lock().expect("one thread").push(pictures.kept());
-        pictures.begin();
-        let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(40.0, 40.0));
-        pictures.picture(r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), &pic);
-        if let Some(s) = pictures.finish() {
+    let (_, mut h) = render([120.0, 40.0], &Theme::LIGHT, move |p, gpu| {
+        seen.lock().expect("one thread").push(gpu.kept());
+        gpu.begin();
+        for (i, pic) in pics.iter().enumerate() {
+            let r = Rect::from_min_size(pos2(40.0 * i as f32, 0.0), vec2(40.0, 40.0));
+            gpu.picture(r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), pic);
+        }
+        if let Some(s) = gpu.finish() {
             p.add(s);
         }
     });
@@ -169,7 +223,80 @@ fn a_gray_or_rgb_picture_is_not_uploaded_yet() {
         h.render().expect("render");
     }
     let kept = kept.lock().expect("one thread");
-    assert_eq!(*kept.last().expect("frames ran"), (0, 0), "nothing uploaded: {kept:?}");
+    // gray one byte a texel; RGB is uploaded as RGBA, four
+    assert_eq!(*kept.last().expect("frames ran"), (3, 128 + 128 * 4 + 128 * 4), "{kept:?}");
+}
+
+/// Stills as a host's frame source: one frame a second, the pictures decoded by `eventfull_image`.
+struct StillsSource {
+    clock: eventfull_time::ClockKey,
+    index: eventfull_picture::FixedRate,
+    stills: Mutex<eventfull_image::Stills>,
+}
+
+impl eventfull_view::frames::FrameSource for StillsSource {
+    fn clock(&self) -> eventfull_time::ClockKey {
+        self.clock
+    }
+    fn len(&self) -> u64 {
+        self.index.len
+    }
+    fn frame(&self, ordinal: u64) -> Option<eventfull_picture::FrameRef> {
+        self.index.frame(ordinal)
+    }
+    fn ordinal_at(&self, t: Tick) -> Option<u64> {
+        self.index.ordinal_at(t)
+    }
+    fn size(&self) -> [u32; 2] {
+        [16, 8]
+    }
+    fn picture(&self, ordinal: u64, _: eventfull_view::frames::PictureSize) -> Option<Arc<Picture>> {
+        use eventfull_picture::{FrameShape, VideoRead};
+        let t = self.index.frame(ordinal)?.span.start();
+        let f = self.stills.lock().expect("one thread").frame_at(t, FrameShape::Planes).ok()??;
+        Some(f.picture)
+    }
+}
+
+/// A PNG and a JPEG on disk, read as stills by `eventfull_image`, show in the frame view with their colours: the
+/// PNG's red, the JPEG's green.
+#[test]
+fn a_png_and_a_jpeg_show_in_the_frame_view_with_their_colours() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let solid = |c: [u8; 3]| filled(PixelFormat::Rgb, &c, 0);
+    let mut png = Vec::new();
+    let red = solid([255, 0, 0]);
+    image::ImageEncoder::write_image(
+        image::codecs::png::PngEncoder::new(&mut png),
+        &red.planes()[0].data,
+        16,
+        8,
+        image::ExtendedColorType::Rgb8,
+    )
+    .expect("png");
+    std::fs::write(dir.path().join("1.png"), png).expect("write");
+    std::fs::write(dir.path().join("2.jpg"), eventfull_image::encode_jpeg(&solid([0, 255, 0]), 100).expect("jpeg")).expect("write");
+    let c = clock();
+    let period = eventfull_time::Period::of_rate(&c, SampleRate::new(Magnitude::ratio(1, 1))).expect("an exact period");
+    let source = Arc::new(StillsSource {
+        clock: c.key(),
+        index: eventfull_picture::FixedRate {
+            timing: eventfull_time::SeriesTiming { start: Tick(0), period },
+            len: 2,
+            keyframe_every: 1,
+        },
+        stills: Mutex::new(eventfull_image::Stills::open(dir.path(), eventfull_time::Ticks(S)).expect("opens")),
+    });
+    for (t, want) in [(Tick(S / 2), [255, 0, 0]), (Tick(S + S / 2), [0, 255, 0])] {
+        let theme = Theme::DARK;
+        let source = Arc::clone(&source);
+        let mut fv = FrameView::new();
+        let (img, _) = render([160.0, 80.0], &theme, move |p, pictures| {
+            fv.update(&*source, Some(t));
+            paint_frame_view(p, Rect::from_min_size(pos2(0.0, 0.0), vec2(160.0, 80.0)), &theme, pictures, &fv);
+        });
+        assert!(close(img[(80, 40)].to_array(), want), "at {t:?}: {:?} for {want:?}", img[(80, 40)]);
+    }
 }
 
 /// The frame view at `cursor` over the sample video, in `size`.

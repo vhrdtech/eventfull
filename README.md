@@ -20,6 +20,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_picture`](crates/eventfull_picture) | media | Pictures for eventfull: pixel formats, YUV colour, checked planes and a video's frame index |
 | [`eventfull_sound`](crates/eventfull_sound) | media | Sound for eventfull: interleaved sound buffers, their shape, audio stream info and the SoundRead contract |
 | [`eventfull_ffmpeg`](crates/eventfull_ffmpeg) | decoders | FFmpeg for eventfull's media contracts: read by range, hardware decode, one read into encoders and files (native) |
+| [`eventfull_image`](crates/eventfull_image) | decoders | Still pictures for eventfull: PNG and JPEG decoded to pictures, a still or a folder of stills as a VideoRead, JPEG encoding |
 | [`eventfull_audio_out`](crates/eventfull_audio_out) | devices | Sound out for eventfull's player through cpal: the device's play position as the player's clock, its rate and channels, a lost device |
 | [`eventfull_core`](crates/eventfull_core) | model | The contract of eventfull: track identity and definitions, runs, run records, user items and ops as wire_weaver types |
 | [`eventfull_async`](crates/eventfull_async) | store | Runtime-neutral futures and streams over an eventfull store: wait for changes and for items without blocking a thread |
