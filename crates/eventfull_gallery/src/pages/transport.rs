@@ -66,60 +66,6 @@ impl TransportPage {
         }
     }
 
-    fn controls(ui: &mut Ui, theme: &Theme, view: &mut ViewState, heard: Option<&str>) {
-        ui.label(
-            RichText::new("Space: play or pause · L: forward, faster · J: back, faster · K: pause · click: seek · drag: leaves follow")
-                .font(theme.ui_font())
-                .color(theme.colors.ink2),
-        );
-        ui.horizontal(|ui| {
-            let t = view.transport_mut();
-            if ui.button("J ◀").on_hover_text("Play back, one rung faster when playing back").clicked() {
-                t.reverse();
-            }
-            if ui.button("K ⏸").on_hover_text("Pause").clicked() {
-                t.pause();
-            }
-            if ui.button("L ▶").on_hover_text("Play forward, one rung faster when playing forward").clicked() {
-                t.forward();
-            }
-            ui.separator();
-            let mut following = t.is_following();
-            if ui.checkbox(&mut following, "follow").changed() {
-                t.set_following(following);
-            }
-            let mut follow = t.follow();
-            ui.radio_value(&mut follow, Follow::Page, "pages");
-            ui.radio_value(&mut follow, Follow::Centre, "centre");
-            t.set_follow(follow);
-            let detached = t.is_detached();
-            let back = ui.add_enabled(detached, egui::Button::new("take the view back"));
-            let back = if detached {
-                back.on_hover_text("A drag left follow; this, or play, makes it steer the window again")
-            } else {
-                back.on_disabled_hover_text("Follow has the view: a drag while playing leaves it")
-            };
-            if back.clicked() {
-                t.set_following(true);
-            }
-            ui.separator();
-            let mut source = t.source();
-            ui.radio_value(&mut source, PlaySource::Own, "own clock");
-            ui.radio_value(&mut source, PlaySource::Host, "host player");
-            if source != t.source() {
-                t.set_source(source);
-            }
-        });
-        let t = view.transport();
-        let state = t.playing().map_or_else(|| "paused".to_owned(), |s| format!("playing {}×", s.times()));
-        let cursor = view.cursor().map_or_else(|| "none".to_owned(), |c| format!("{:.6} s", tick_s(c)));
-        ui.label(
-            RichText::new(format!("{state} · cursor {cursor} · host heard: {}", heard.unwrap_or("nothing yet")))
-                .font(theme.ui_font())
-                .color(theme.colors.ink2),
-        );
-    }
-
     /// The stand-in player: plays at the transport's speed by egui's time and drives the playhead.
     fn play_host(&mut self, now_s: f64) {
         let Some(view) = self.view.as_mut() else { return };
@@ -177,6 +123,61 @@ impl TransportPage {
     }
 }
 
+/// The transport's buttons, follow and the source of time, and a line of what plays and where the cursor is.
+pub(super) fn controls(ui: &mut Ui, theme: &Theme, view: &mut ViewState, heard: Option<&str>) {
+    ui.label(
+        RichText::new("Space: play or pause · L: forward, faster · J: back, faster · K: pause · click: seek · drag: leaves follow")
+            .font(theme.ui_font())
+            .color(theme.colors.ink2),
+    );
+    ui.horizontal(|ui| {
+        let t = view.transport_mut();
+        if ui.button("J ◀").on_hover_text("Play back, one rung faster when playing back").clicked() {
+            t.reverse();
+        }
+        if ui.button("K ⏸").on_hover_text("Pause").clicked() {
+            t.pause();
+        }
+        if ui.button("L ▶").on_hover_text("Play forward, one rung faster when playing forward").clicked() {
+            t.forward();
+        }
+        ui.separator();
+        let mut following = t.is_following();
+        if ui.checkbox(&mut following, "follow").changed() {
+            t.set_following(following);
+        }
+        let mut follow = t.follow();
+        ui.radio_value(&mut follow, Follow::Page, "pages");
+        ui.radio_value(&mut follow, Follow::Centre, "centre");
+        t.set_follow(follow);
+        let detached = t.is_detached();
+        let back = ui.add_enabled(detached, egui::Button::new("take the view back"));
+        let back = if detached {
+            back.on_hover_text("A drag left follow; this, or play, makes it steer the window again")
+        } else {
+            back.on_disabled_hover_text("Follow has the view: a drag while playing leaves it")
+        };
+        if back.clicked() {
+            t.set_following(true);
+        }
+        ui.separator();
+        let mut source = t.source();
+        ui.radio_value(&mut source, PlaySource::Own, "own clock");
+        ui.radio_value(&mut source, PlaySource::Host, "host player");
+        if source != t.source() {
+            t.set_source(source);
+        }
+    });
+    let t = view.transport();
+    let state = t.playing().map_or_else(|| "paused".to_owned(), |s| format!("playing {}×", s.times()));
+    let cursor = view.cursor().map_or_else(|| "none".to_owned(), |c| format!("{:.6} s", tick_s(c)));
+    ui.label(
+        RichText::new(format!("{state} · cursor {cursor} · host heard: {}", heard.unwrap_or("nothing yet")))
+            .font(theme.ui_font())
+            .color(theme.colors.ink2),
+    );
+}
+
 #[expect(clippy::cast_precision_loss, reason = "shown to six places")]
 fn tick_s(t: Tick) -> f64 {
     t.0 as f64 / 1e9
@@ -194,7 +195,7 @@ impl Page for TransportPage {
             ui.label("No sample store.");
             return;
         };
-        Self::controls(ui, &g.theme, view, self.heard.as_deref());
+        controls(ui, &g.theme, view, self.heard.as_deref());
         if let Some(e) = &self.error {
             ui.label(RichText::new(e).color(g.theme.colors.error));
         }
