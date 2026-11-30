@@ -78,6 +78,9 @@ known = [
     "AVX2",   # Advanced Vector Extensions 2
     "BW",     # AVX-512 Byte and Word instructions
     "VBMI",   # AVX-512 Vector Byte Manipulation Instructions
+    "PC",     # personal computer
+    "CUDA",   # NVIDIA's Compute Unified Device Architecture
+    "NVDEC",  # NVIDIA's hardware video decoder
     "VBMI2",  # AVX-512 Vector Byte Manipulation Instructions 2
 ]
 reason = "the defaults, then units, bus terms and product names, each with its long form; prose keeps the short form (owner, 21 Nov 2026)"
