@@ -1,6 +1,6 @@
 //! The wire_weaver evolution check (docs/evolution/checker_tool.md in wire_weaver): on w0, the design line, it fails
 //! when the source changed since the last save; from w1.0 on, on a change the crate and wire versions are not bumped for.
-//! `just api-save` saves the snapshot of the current version first (`WW_API_SAVE=1`).
+//! `just api-save` saves the snapshot, through eventfull_api_save: this test cannot compile without it.
 
 #[test]
 fn evolution() {

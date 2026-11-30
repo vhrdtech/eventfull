@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- `just api-save` saves the snapshots right after a version bump, through the new `eventfull_api_save` (CORE-63).
+
 ## [0.24.0] - 2026-11-30
 
 ### Added

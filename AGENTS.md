@@ -48,7 +48,7 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   - `Project` trait in `lib.rs`, one call per change; `entry.rs` (`Entry`, `Call`), `project.rs` (refusals), `model.rs` (each call's effect and inverse), `user.rs` (user items, actors).
   - Time types are `eventfull_time`'s own; type refs, typed items, dimensions and track kinds are ww_tape's, both re-exported.
   - No I/O. Versioned as a wire_weaver API: wire `w0.0` (the design line) in `[package.metadata.wire_weaver]`, checked by
-    `tests/it/evolution.rs` (`just api-check`) against `api_snapshots/`, which `just api-save` writes.
+    `tests/it/evolution.rs` (`just api-check`) against `api_snapshots/`, which `just api-save` writes (`crates/eventfull_api_save/`: no eventfull dependency, so it runs after a version bump).
   - `own_snapshot!()` embeds the saved snapshot's bundle and its ApiHash (`SNAPSHOT_BUNDLE`, `SNAPSHOT_API_HASH`).
 - `crates/eventfull_time/` — the time types (CORE-62): `clock.rs`, `tick.rs`, `period.rs`, `map/` (clock maps, composition, inverse), `epoch.rs` (epoch chains, wide ticks), `axis.rs` (view anchor, f64 affines).
   - no_std with alloc on exact_units; keep it building for `wasm32-unknown-unknown`. Exact or refused: every rounding is named.

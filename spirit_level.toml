@@ -178,6 +178,7 @@ eventfull_scenarios_ui = { layer = "apps" }
 eventfull_scenarios_app = { layer = "apps" }
 eventfull_benchmarks = { layer = "apps", unsafe = true }
 eventfull_book_shots = { layer = "apps" }
+eventfull_api_save = { layer = "apps" }
 
 # Sibling repos by git, no pin (Cargo.lock fixes the commit); role: the lowest layer that may use the crate
 [map.external]

@@ -1002,6 +1002,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_api_save"
+version = "0.24.0"
+dependencies = [
+ "wire_weaver_evolution",
+]
+
+[[package]]
 name = "eventfull_async"
 version = "0.24.0"
 dependencies = [
