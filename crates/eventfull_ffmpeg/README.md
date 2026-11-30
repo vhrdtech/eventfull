@@ -6,6 +6,9 @@ FFmpeg for eventfull's media contracts, the one crate that links it (native):
 - Hardware decode on VA-API or CUDA (NVDEC), else a fallback (`VideoOptions`); frames copied to memory. `devices()` lists the decoders that open on this PC.
 - `SoundReader`: implements `SoundRead`. The sound of any span resampled to a rate and channel count, silence where the file has none.
 - `probe()`: a file's streams and length without decoding; `runtime()`: the libavcodec version.
+- `Pump`: one read of a file. Packets go to packet sinks, decoded frames and sound to frame sinks; a cancel flag stops it.
+- Sinks: `Remux` (streams copied), `VideoEncoder` (an encoder by name with options, every frame or at a rate), `ImageWriter` (JPEG files), `RawVideo` (frames of a shape), `RawSound` (f32 or s16), `SoundEncoder` (FLAC or another encoder by name).
+- `FilterGraph`: FFmpeg's filters from a spec over frames; `Filtered` puts a sink behind one.
 - Feature `synth`: a synthetic recording for tests and benches.
 
 No `ffmpeg-next` type is part of the interface. Ticks count the file's media clock, a nanosecond each, tick 0 the earliest start of its video and audio stream.

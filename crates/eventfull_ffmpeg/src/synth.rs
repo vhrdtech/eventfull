@@ -132,7 +132,7 @@ fn scenes(rec: &Recording, video: &mut encoder::Video, output: &mut format::cont
 }
 
 fn video_encoder(rec: &Recording, global: bool) -> Result<encoder::Video, FfmpegError> {
-    let codec = encoder::find_by_name("libx264").ok_or(FfmpegError::NoEncoder { name: "libx264" })?;
+    let codec = encoder::find_by_name("libx264").ok_or_else(|| FfmpegError::NoEncoder { name: "libx264".to_owned() })?;
     let mut enc = codec::context::Context::new_with_codec(codec).encoder().video().map_err(ff("make an encoder"))?;
     enc.set_width(rec.width);
     enc.set_height(rec.height);
@@ -151,7 +151,7 @@ fn video_encoder(rec: &Recording, global: bool) -> Result<encoder::Video, Ffmpeg
 }
 
 fn audio_encoder(global: bool) -> Result<encoder::Audio, FfmpegError> {
-    let codec = encoder::find(codec::Id::AAC).ok_or(FfmpegError::NoEncoder { name: "aac" })?;
+    let codec = encoder::find(codec::Id::AAC).ok_or_else(|| FfmpegError::NoEncoder { name: "aac".to_owned() })?;
     let mut enc = codec::context::Context::new_with_codec(codec).encoder().audio().map_err(ff("make an encoder"))?;
     enc.set_rate(AUDIO_RATE);
     enc.set_format(format::Sample::F32(Layout::Planar));

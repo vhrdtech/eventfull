@@ -1,6 +1,6 @@
 //! The sound reader: a file's best audio stream, the sound of any span resampled to a shape.
 
-mod resample;
+pub(crate) mod resample;
 mod stream;
 
 use std::path::{Path, PathBuf};

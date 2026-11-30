@@ -18,6 +18,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_player`: seek, scrub, the J/K/L speeds, reverse, keyframes only when fast, `FrameSource`, `Player::drive` (TL-104).
 - `eventfull_player::AudioOut`: the sound device's contract, and `FakeAudioOut` behind feature `fake` (TL-104).
 
+## [0.26.0] - 2026-11-30
+
+### Added
+
+- `eventfull_ffmpeg::Pump`: one read of a file into packet and frame sinks, with a cancel flag (TL-105).
+- Sinks `Remux`, `VideoEncoder`, `ImageWriter`, `RawVideo`, `RawSound`, `SoundEncoder`; `FilterGraph` and `Filtered` (TL-105).
+
+### Changed
+
+- `FfmpegError::NoEncoder` names the encoder as a `String`; new variants `BadOption`, `Io`, `Cancelled` (TL-105).
+
 ## [0.25.0] - 2026-11-30
 
 ### Added

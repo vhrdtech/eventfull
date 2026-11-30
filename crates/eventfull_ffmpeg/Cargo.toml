@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_ffmpeg"
-description = "FFmpeg for eventfull's media contracts: a file's video and sound read by range, hardware decode (native)"
+description = "FFmpeg for eventfull's media contracts: read by range, hardware decode, one read into encoders and files (native)"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true

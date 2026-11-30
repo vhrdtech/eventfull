@@ -1,7 +1,7 @@
 [workspace.package]
 authors = ["Roman Isaikin <roman@vhrd.tech>"]
 edition = "2024"
-version = "0.25.0"
+version = "0.26.0"
 rust-version = "1.99"
 repository = "https://github.com/vhrdtech/eventfull"
 include = [
@@ -70,7 +70,7 @@ vc_build = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = fa
 vc_complete = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = false }
 vc_ui = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = false }
 # FFmpeg through the system libraries, in eventfull_ffmpeg only: demux, decode, scale and convert (filter graph),
-# resample; encode for the synthetic recording of tests and benches. No bundled build
+# resample, encode, mux. No bundled build
 ffmpeg-next = { version = "9.1", default-features = false, features = ["codec", "filter", "format", "software-resampling"] }
 # no_std: the time and counting unit groups only (Second, Tick, Sample), no wire format yet
 exact_units = { git = "https://github.com/romixlab/exact_units", default-features = false, features = ["time", "counting"] }

@@ -1,7 +1,6 @@
 //! The video reader: a file's best video stream, its decoder on a GPU or the CPU, frames of any span.
 
-mod convert;
-mod frames;
+pub(crate) mod frames;
 
 use std::path::{Path, PathBuf};
 
@@ -117,7 +116,7 @@ pub fn devices() -> Vec<HwDecode> {
 }
 
 /// The video decoder of `stream` on the device `options` name, else on its fallback, and where it decodes.
-fn open_video(
+pub(crate) fn open_video(
     stream: &ffmpeg_next::format::stream::Stream<'_>,
     options: VideoOptions,
 ) -> Result<(decoder::Video, Option<Device>, HwDecode), FfmpegError> {

@@ -6,7 +6,7 @@ use eventfull_picture::{HwDecode, PictureError};
 
 /// What FFmpeg answered when it refused a step: its error code and message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FfmpegCause(ffmpeg_next::Error);
+pub struct FfmpegCause(pub(crate) ffmpeg_next::Error);
 
 impl FfmpegCause {
     /// FFmpeg's error code, `AVERROR(...)`: negative.
@@ -51,8 +51,22 @@ pub enum FfmpegError {
     /// This FFmpeg build lacks an encoder.
     NoEncoder {
         /// The encoder: `libx264`.
-        name: &'static str,
+        name: String,
     },
+    /// A sink's option is out of its range: a zero size, a JPEG quality past 31.
+    BadOption {
+        /// The option: `quality`.
+        what: &'static str,
+    },
+    /// A sink could not write its file.
+    Io {
+        /// The file.
+        path: PathBuf,
+        /// What the system said.
+        source: std::io::Error,
+    },
+    /// The pump stopped: its cancel flag was set.
+    Cancelled,
     /// A tick is past what the file's clock can seek to.
     Range {
         /// The tick, ns of the media clock.
@@ -70,6 +84,9 @@ impl core::fmt::Display for FfmpegError {
             Self::NoAudio { path } => write!(f, "{}: no audio stream", path.display()),
             Self::NoDevice { fallback } => write!(f, "no device decodes this video, nor the fallback {fallback:?}"),
             Self::NoEncoder { name } => write!(f, "this FFmpeg build has no `{name}` encoder"),
+            Self::BadOption { what } => write!(f, "the option `{what}` is out of its range"),
+            Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
+            Self::Cancelled => write!(f, "cancelled"),
             Self::Range { at } => write!(f, "tick {at} is out of the file's range"),
             Self::Picture(e) => write!(f, "a decoded frame: {e}"),
         }
@@ -81,7 +98,14 @@ impl core::error::Error for FfmpegError {
         match self {
             Self::Ffmpeg { source, .. } => Some(source),
             Self::Picture(e) => Some(e),
-            Self::NoVideo { .. } | Self::NoAudio { .. } | Self::NoDevice { .. } | Self::NoEncoder { .. } | Self::Range { .. } => None,
+            Self::Io { source, .. } => Some(source),
+            Self::BadOption { .. }
+            | Self::Cancelled
+            | Self::NoVideo { .. }
+            | Self::NoAudio { .. }
+            | Self::NoDevice { .. }
+            | Self::NoEncoder { .. }
+            | Self::Range { .. } => None,
         }
     }
 }
@@ -95,4 +119,9 @@ impl From<PictureError> for FfmpegError {
 /// A closure that wraps an FFmpeg error of `step`.
 pub(crate) fn ff(step: &'static str) -> impl FnOnce(ffmpeg_next::Error) -> FfmpegError {
     move |source| FfmpegError::Ffmpeg { step, source: FfmpegCause(source) }
+}
+
+/// A closure that wraps an I/O error on `path`.
+pub(crate) fn io(path: &std::path::Path) -> impl FnOnce(std::io::Error) -> FfmpegError + '_ {
+    move |source| FfmpegError::Io { path: path.to_owned(), source }
 }
