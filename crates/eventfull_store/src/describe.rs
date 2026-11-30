@@ -129,7 +129,7 @@ pub(crate) fn store_track(number: u32, clock: u32, name: &str, item: &str) -> Tr
         clock: ClockNum::new(clock),
         dimensions: Vec::new(),
         items: ItemsOwned::ShrinkWrap(TypeRefOwned {
-            bundle: eventfull_core::API_HASH.to_vec(),
+            bundle: eventfull_core::SNAPSHOT_API_HASH.to_vec(),
             krate: eventfull_core::crate_version().make_owned(),
             path: item.to_owned(),
         }),
@@ -298,8 +298,8 @@ impl DescribeState {
         let mut s = Self::empty(run, Some(record.clone()));
         if let Some(bundles) = bundles {
             s.push_def(&DescribeOwned::Bundle {
-                hash: eventfull_core::API_HASH.to_vec(),
-                bytes: eventfull_core::BUNDLE.to_vec(),
+                hash: eventfull_core::SNAPSHOT_API_HASH.to_vec(),
+                bytes: eventfull_core::SNAPSHOT_BUNDLE.to_vec(),
             })?;
             for (hash, bytes) in bundles {
                 s.push_def(&DescribeOwned::Bundle { hash: hash.clone(), bytes: bytes.clone() })?;
@@ -680,7 +680,7 @@ const MANIFEST_TRACKS_MAX: usize = 64;
 /// A typed item of `eventfull_core`'s type at `path`.
 fn eventfull_item(path: &str, value: Vec<u8>) -> TypedItemOwned {
     let ty = TypeRefOwned {
-        bundle: eventfull_core::API_HASH.to_vec(),
+        bundle: eventfull_core::SNAPSHOT_API_HASH.to_vec(),
         krate: eventfull_core::crate_version().make_owned(),
         path: path.to_owned(),
     };

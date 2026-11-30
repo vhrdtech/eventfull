@@ -29,7 +29,7 @@ pub(crate) fn version() -> FullVersionOwned {
 
 fn type_ref(path: &str) -> TypeRefOwned {
     TypeRefOwned {
-        bundle: API_HASH.to_vec(),
+        bundle: SNAPSHOT_API_HASH.to_vec(),
         krate: crate_version().make_owned(),
         path: path.into(),
     }
@@ -359,7 +359,7 @@ fn type_ref_names_this_schema() {
     assert_eq!(lib.path, r.path);
     assert_eq!(lib.krate.crate_id, "eventfull_core");
     assert_eq!(lib.krate, crate_version());
-    assert_eq!(lib.bundle.as_slice(), API_HASH.as_slice());
+    assert_eq!(lib.bundle.as_slice(), SNAPSHOT_API_HASH.as_slice());
 }
 
 #[test]

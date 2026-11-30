@@ -34,7 +34,7 @@ fn the_description_reads_back() {
     for w in &written {
         common::assert_def(d, &w.def);
     }
-    assert!(d.bundles.contains(&eventfull_core::API_HASH.to_vec()));
+    assert!(d.bundles.contains(&eventfull_core::SNAPSHOT_API_HASH.to_vec()));
 }
 
 #[test]

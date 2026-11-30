@@ -8,6 +8,8 @@ include = [
     # "../../Cargo.lock", # So that users can pass `--locked` to `cargo install x`
     "**/*.rs",
     "Cargo.toml",
+    # own_snapshot!() in eventfull_core reads its saved snapshot when it compiles
+    "**/api_snapshots/*.ron",
 ]
 
 [workspace]

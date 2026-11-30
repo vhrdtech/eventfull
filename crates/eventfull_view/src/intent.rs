@@ -6,8 +6,8 @@
 use core::fmt;
 
 use eventfull_core::{
-    API_HASH, Actor, AnchorOwned, CallOwned, DeleteItem, EntryOwned, EntryRef, LabelOwned, MarkerOwned, OpenId, Place, Tick, TickSpan,
-    TypeRefOwned, TypedItemOwned, UserItemOwned, crate_version,
+    Actor, AnchorOwned, CallOwned, DeleteItem, EntryOwned, EntryRef, LabelOwned, MarkerOwned, OpenId, Place, SNAPSHOT_API_HASH, Tick,
+    TickSpan, TypeRefOwned, TypedItemOwned, UserItemOwned, crate_version,
 };
 use shrink_wrap::prelude::{SerializeShrinkWrapOwned, ShrinkWrapError};
 
@@ -206,7 +206,7 @@ fn replaced(old: &UserItemOwned, new: UserItemOwned) -> (CallOwned, Vec<CallOwne
 fn typed(path: &str, value: &impl SerializeShrinkWrapOwned) -> Result<TypedItemOwned, IntentError> {
     let value = value.to_ww_bytes_owned().map_err(IntentError::Encode)?;
     let ty = TypeRefOwned {
-        bundle: API_HASH.to_vec(),
+        bundle: SNAPSHOT_API_HASH.to_vec(),
         krate: crate_version().make_owned(),
         path: path.to_owned(),
     };

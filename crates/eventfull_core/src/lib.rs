@@ -20,8 +20,8 @@
 //! The crate does no I/O.
 //!
 //! The types are on wire_weaver's wire version [VERSION], `w0.0`: the design line, checked by the evolution test
-//! but without a saved snapshot until the move to `w1.0`. [BUNDLE] is the crate's API bundle, made from its source
-//! at build time, and [API_HASH] its hash, which [type_ref]s to this crate's types name.
+//! against the snapshot saved in `api_snapshots/`. [SNAPSHOT_BUNDLE] is the crate's API bundle, taken from that
+//! snapshot, and [SNAPSHOT_API_HASH] its hash, which [type_ref]s to this crate's types name.
 #![cfg_attr(not(feature = "std"), no_std)]
 
 mod entry;
@@ -93,12 +93,10 @@ pub use ww_version::{FullVersion, Version, WireVersion};
 /// Wire version of this crate's types, as `[package.metadata.wire_weaver]` declares it.
 pub const VERSION: WireVersion = WireVersion::new(0, 0);
 
-/// This crate's API bundle (`ww_self` `ApiBundle`) in shrink_wrap, made from its source when it is built: what a
-/// file's describe carries so a reader knows eventfull's types without this crate.
-pub const BUNDLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bundle.bin"));
-
-/// ApiHash of [BUNDLE] (`ww_self::signature::api_hash`), as `ww_tape`'s `Describe::Bundle` and `TypeRef` name it.
-pub const API_HASH: [u8; 8] = include!(concat!(env!("OUT_DIR"), "/api_hash.rs"));
+// SNAPSHOT_BUNDLE, this crate's API bundle from its saved snapshot (what a file's describe carries so a reader knows
+// eventfull's types without this crate), and SNAPSHOT_API_HASH, its ApiHash, as `ww_tape`'s `Describe::Bundle` and
+// `TypeRef` name it
+ww_api::own_snapshot!();
 
 /// This crate and its version, as [TypeRef]s to its types name it.
 pub fn crate_version() -> FullVersion<'static> {
@@ -122,7 +120,7 @@ const fn parse(s: &str) -> u32 {
 /// A [TypeRef] to the type at `path` in this crate (`RunRecord`, `Marker`).
 pub fn type_ref(path: &str) -> TypeRef<'_> {
     TypeRef {
-        bundle: RefVec::new_bytes(&API_HASH),
+        bundle: RefVec::new_bytes(&SNAPSHOT_API_HASH),
         krate: crate_version(),
         path,
     }
