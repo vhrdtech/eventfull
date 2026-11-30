@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-01
+
 ### Added
 
 - `eventfull_ffmpeg::scan` and `FrameScan`: a video's frame index by a packet scan, growing while the file is written (TL-109).
