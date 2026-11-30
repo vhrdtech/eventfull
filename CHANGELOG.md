@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-11-30
+
 ### Added
 
 - `eventfull_scenario`: the `Scenario` trait, a headless runner, a worker thread and report tables (SCN-1).
