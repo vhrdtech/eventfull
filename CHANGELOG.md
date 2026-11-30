@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-01
+
 ### Added
 
 - `eventfull_audio_out::CpalOut`: the player's sound device on cpal, its play position as the clock (TL-106).
