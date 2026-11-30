@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `Store::undo`, `Store::redo`: undo and redo of an entry, heard by the store's subscribers (CORE-124).
+- `SampleStore::new_in`, `LiveSample::run`: a sample store in a chosen folder; the live run's id (SCN-4, SCN-5).
 
 ## [0.19.0] - 2026-11-25
 
