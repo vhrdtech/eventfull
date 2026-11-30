@@ -12,6 +12,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_view::frames`: `FrameSource`, the host's video seam: a frame index and decoded YUV pictures (TL-38).
+- `PictureLane`: frames at zoom along the window, a tile per power of two of frames (TL-38).
+- `FrameView`: the cursor's frame, holding the last picture while the next one decodes (TL-38).
+- `FixedRate`: a fixed-rate frame index with exact periods, such as 60000/1001 fps (TL-38).
+- `eventfull_gpu::GpuPictures`: I420 and NV12 planes to RGB on the GPU, BT.601 or BT.709, limited or full (TL-38).
+- `paint_frame_view`, `paint_picture_lane`: the frame view and a picture lane drawn through `GpuPictures` (TL-38).
+- `Timeline::bodies_rect`: where the lanes' bodies are, for a host's strip along the same time (TL-38).
+- Gallery page Video: generated frames played against the transport's cursor (TL-38).
+
 ## [0.20.0] - 2026-11-30
 
 ### Added

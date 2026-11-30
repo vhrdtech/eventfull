@@ -1202,8 +1202,19 @@ the note says so.
 - 💡 **TL-41 hdr-charts**: HDR output for charts and FFTs (N#143).
 - 💡 **TL-37 phosphor-glow**: float tracks drawn like an oscilloscope's phosphor (IOWeaver TL-16, N#163; EF
   sub-tracker).
-- 💡 **TL-38 media-tracks**: pictures, video frames, a 3D orientation view (a rotating model) and stack traces
-  as track content (N#36).
+- 🚧 **TL-38 media-tracks**: pictures, video frames, a 3D orientation view (a rotating model) and stack traces
+  as track content (N#36). Built, the video part's first piece (P2555#30nov-1937): the host implements
+  `eventfull_view::frames::FrameSource` (a frame index by ordinal with presentation spans and keyframe flags, and
+  decoded YUV pictures, full size or thumbnails); eventfull decodes nothing. `FixedRate` answers the index for a
+  constant rate, exactly (60000/1001 fps on a 1 ns clock). `PictureLane` lays frames out at zoom, a tile per power
+  of two of frames so a pan keeps them; `FrameView` shows the cursor's frame and holds the last picture while the
+  next decodes. `eventfull_gpu::GpuPictures` uploads I420 or NV12 planes once per picture `Arc`, converts BT.601 or
+  BT.709, limited or full range, in WGSL, and refuses without wgpu (`NoWgpu`); `paint_frame_view`,
+  `paint_picture_lane`. The source's clock must be the view's: a single asset's media clock is the run's clock.
+  Tested: eventfull_view `tests/it/frames.rs`; eventfull_gpu `tests/it/pictures.rs` (colours read back, snapshots on
+  llvmpipe, play on a manual clock read back from the frame's counter); gallery page Video. Not yet (P2555#13nov-1920d):
+  the frame index and video as store tracks, the picture lane as a lane of the timeline over such a track, the media
+  clock and its map, thumbnails as results, jumping from a frame to the source file.
 
 From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawing.
 
