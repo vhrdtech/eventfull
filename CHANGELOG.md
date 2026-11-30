@@ -22,6 +22,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - **Build:** a full workspace build now needs clang and FFmpeg's development files, for `eventfull_ffmpeg` (TL-102).
 
+### Fixed
+
+- `just api-save` saves the snapshots right after a version bump, through the new `eventfull_api_save` (CORE-63).
+
 ## [0.24.0] - 2026-11-30
 
 ### Added

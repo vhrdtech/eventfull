@@ -47,14 +47,15 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   - `ids.rs` (track identity, run and item ids), `run.rs` (run record, `RunDescribe`, store notes), `media.rs`, `hints.rs` (a producer's hints for a track's lane).
   - `Project` trait in `lib.rs`, one call per change; `entry.rs` (`Entry`, `Call`), `project.rs` (refusals), `model.rs` (each call's effect and inverse), `user.rs` (user items, actors).
   - Time types are `eventfull_time`'s own; type refs, typed items, dimensions and track kinds are ww_tape's, both re-exported.
-  - No I/O. Versioned as a wire_weaver API: wire `w0.0` (the design line) in `[package.metadata.wire_weaver]`, checked by `tests/it/evolution.rs` (`just api-check`) against `api_snapshots/`, which `just api-save` writes.
+  - No I/O. Versioned as a wire_weaver API: wire `w0.0` (the design line) in `[package.metadata.wire_weaver]`, checked by
+    `tests/it/evolution.rs` (`just api-check`) against `api_snapshots/`, which `just api-save` writes (`crates/eventfull_api_save/`: no eventfull dependency, so it runs after a version bump).
   - `own_snapshot!()` embeds the saved snapshot's bundle and its ApiHash (`SNAPSHOT_BUNDLE`, `SNAPSHOT_API_HASH`).
 - `crates/eventfull_time/` — the time types (CORE-62): `clock.rs`, `tick.rs`, `period.rs`, `map/` (clock maps, composition, inverse), `epoch.rs` (epoch chains, wide ticks), `axis.rs` (view anchor, f64 affines).
   - no_std with alloc on exact_units; keep it building for `wasm32-unknown-unknown`. Exact or refused: every rounding is named.
-  - Feature `shrink_wrap` derives the wire forms on the types themselves (validate hooks keep the constructors' rules). It adds `ClockDef` and `ClockMapDef` for `Clock` and `ClockMap` (`wire.rs`): one time model, no copies.
+  - Feature `shrink_wrap` derives the wire forms on the types themselves (validate hooks keep the constructors' rules).
+    It adds `ClockDef` and `ClockMapDef` for `Clock` and `ClockMap` (`wire.rs`): one time model, no copies.
   - Wire `w0.0`, checked by `tests/it/evolution.rs`.
-- `crates/eventfull_picture/`, `crates/eventfull_sound/` — the decoders' contracts (TL-101), no_std, pure Rust, wasm32: `picture.rs` (`Picture`, formats, colour), `index.rs` (`FrameRef`, `FixedRate`), `read.rs` (`VideoRead`); `sound.rs` (`Sound`), `read.rs` (`SoundRead`). Ticks are 1 ns of the source's media clock.
-- `crates/eventfull_ffmpeg/` — FFmpeg behind those contracts (TL-102), the one native media crate. `source.rs` (open, media clock, seek, `probe`), `video/` (`VideoReader`, frames, filter-graph conversion), `sound/` (`SoundReader`, resampling), `hw.rs` (VA-API, CUDA; the crate's only `unsafe`), `synth.rs` (feature `synth`: a synthetic recording). No `ffmpeg-next` type in its API.
+- `crates/eventfull_picture/`, `crates/eventfull_sound/` — the decoders' contracts (TL-101), no_std, pure Rust, wasm32: `picture.rs` (`Picture`, formats, colour), `index.rs` (`FrameRef`, `FixedRate`), `read.rs` (`VideoRead`); `sound.rs` (`Sound`), `read.rs` (`SoundRead`). Ticks are 1 ns of the source's media clock. `crates/eventfull_ffmpeg/` implements both over FFmpeg (TL-102), the one native media crate: `source.rs` (open, media clock, seek, `probe`), `video/` (`VideoReader`, filter-graph conversion), `sound/` (`SoundReader`, resampling), `hw.rs` (VA-API, CUDA; its only `unsafe`), `synth.rs` (feature `synth`). No `ffmpeg-next` type in its API.
 - `crates/eventfull_store/` — runs in one project file (CORE-19, CORE-121):
   - `project/` (`ProjectFile`: one `TapeMux`, entries, the model; `run.rs` a run's tracks through the mux, `resume.rs` recovery and reopen, `memory.rs` memory projects, `run_file.rs`). `layout.rs` (stream files, piece files), `describe.rs` (the run's clocks, maps, tracks and typed items, taken by each chain as definitions and puts). `write.rs` (`RunWriter`: a run in a project, handles parked, close), `series.rs` (a series track's open chunk and summaries over its element's type).
   - `series_writer.rs` (`SeriesWriter`: the project file or a stream file), `read/mod.rs` (`ChainReader`, `RunReader`: pieces, chain check, chunk directory, items, samples, salvage). `read/series_summaries.rs`: zoomed-out series reads, decoded summary blocks kept; `read/series_columns.rs`: series columns for drawing; `read/events/mod.rs`: event reads on packed chunks.
@@ -123,8 +124,7 @@ Keep the justfile recipes a superset of what the workflow does.
   regardless of track length. Don't reintroduce an O(track length) pass per frame.
 - Native build steps allowed (spl `no-sys-crates`):
   - `cc` for blake3 through ww_tape (set `pure` so it compiles nothing) and for winit's android-activity and wayland-backend.
-  - `pkg-config` (khronos-egl, wayland-sys, x11-dl: native windows and GL), `objc-sys` (winit on macOS), and `rayon-core` and `wasm-bindgen-shared` (a `links` key only, pure Rust).
-  - `ffmpeg-sys-next` in `eventfull_ffmpeg` only: the system FFmpeg, linked (no pure-Rust H.264 or HEVC decoder exists). Bindings by `bindgen` through `clang-sys`, libraries found by `pkg-config` (`vcpkg` on Windows), `cc` for its version checks. Building it needs clang and FFmpeg's development files; `hw.rs` is the crate's one `unsafe` (no safe hardware-device interface).
+  - `pkg-config` (khronos-egl, wayland-sys, x11-dl: native windows and GL), `objc-sys` (winit on macOS), and `rayon-core` and `wasm-bindgen-shared` (a `links` key only, pure Rust). `ffmpeg-sys-next` in `eventfull_ffmpeg` only: the system FFmpeg, linked (no pure-Rust H.264 or HEVC decoder exists), bindings by `bindgen` through `clang-sys`; a build needs clang and FFmpeg's development files.
 
 ## Tests
 

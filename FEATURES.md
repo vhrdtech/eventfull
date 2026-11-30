@@ -93,6 +93,8 @@ by IOWeaver" rather than "verified here".
   `TypedItem`, `Dimension`, `track_id` and `track_key` are ww_tape's, all re-exported. Wire
   version `w0.0`, the design line, checked by the wire_weaver evolution test (`tests/it/evolution.rs`, `just
   api-check`) against `api_snapshots/`; `own_snapshot!()` embeds the saved bundle and its ApiHash, which `type_ref` names.
+  `just api-save` writes the snapshots through `eventfull_api_save`, which depends on no eventfull crate and so builds
+  when a version bump leaves `eventfull_core` without its snapshot (`crates/eventfull_api_save/src/main.rs`).
 - 🚧 **CORE-104 run-facts**: what is said about a run after its record lives in the run's own chain, as `Entry`
   records (CORE-117) on the store's facts track (`u32::MAX - 2`, `facts.rs`). Every close writes `Abort` or
   `Recovered` where they apply, then `Closed` (`write.rs` `Ending::facts_of`); `InputRead::last_close` names the close
