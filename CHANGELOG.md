@@ -22,6 +22,21 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - **Breaking:** `Picture`, `PixelFormat`, `YuvColour`, `Matrix`, `Range`, `Plane`, `PictureError`, `FrameRef`, `FixedRate` moved from `eventfull_view::frames` to the new `eventfull_picture` (TL-101).
 
+## [0.23.0] - 2026-11-30
+
+### Added
+
+- `eventfull_scenario`: the `Scenario` trait, a headless runner, a worker thread and report tables (SCN-1).
+- `eventfull-scenarios`: the scenarios in a window over the timeline widget (SCN-2, SCN-3).
+- `eventfull-scenarios-run`: the scenarios headless with a JSON report; it links no egui (SCN-3).
+- Scenarios `project-layers` and `crash-recovery`: result layers with undo, recovery from a cut file (SCN-4, SCN-5).
+- `Store::undo`, `Store::redo`: undo and redo of an entry, heard by the store's subscribers (CORE-124).
+- `SampleStore::new_in`, `LiveSample::run`: a sample store in a chosen directory; the live run's id (SCN-4, SCN-5).
+
+### Removed
+
+- `eventfull-gallery` and `just gallery`: the element pages open in `eventfull-scenarios`, `just scenarios` (SCN-2).
+
 ## [0.22.0] - 2026-11-30
 
 ### Changed

@@ -1,0 +1,19 @@
+[package]
+name = "eventfull_scenarios_args"
+description = "The command-line arguments eventfull-scenarios and eventfull-scenarios-run share: scenario names, size, seed, scratch"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+clap = { workspace = true }
+clap_complete = { workspace = true }
+eventfull_scenario = { workspace = true }
+vc_complete = { workspace = true }
+
+[lints]
+workspace = true

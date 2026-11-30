@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_gallery"
-description = "A native gallery of eventfull's new UI elements, each live on its own page under global switches"
+description = "The gallery's frame: eventfull's UI elements live, a page each under global switches, in eventfull-scenarios' window"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true
@@ -8,10 +8,6 @@ rust-version.workspace = true
 repository.workspace = true
 include.workspace = true
 publish = false
-
-[[bin]]
-name = "eventfull-gallery"
-path = "src/main.rs"
 
 [dependencies]
 eframe = { workspace = true }
