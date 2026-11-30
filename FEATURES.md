@@ -1215,6 +1215,14 @@ the note says so.
   llvmpipe, play on a manual clock read back from the frame's counter); gallery page Video. Not yet (P2555#13nov-1920d):
   the frame index and video as store tracks, the picture lane as a lane of the timeline over such a track, the media
   clock and its map, thumbnails as results, jumping from a frame to the source file.
+- 🚧 **TL-101 media-contracts**: the decoders' contracts, piece 1 of the decoders plan (P2555#30nov-2129), so a
+  crate that decodes or shows pictures needs neither the store nor the view. `eventfull_picture`: `Picture` and
+  its types moved from `eventfull_view::frames`, `PixelFormat` with `Gray`, `Rgb`, `Rgba`, `Matrix::Bt2020`,
+  `FrameRef`, `FixedRate`; `VideoRead` (frames of a span every frame or per slot of a `FrameRate`, in the source's
+  planes or scaled; `frame_at`, the frame-exact seek), `VideoInfo`, `HwDecode`. Ticks count the source's media
+  clock, 1 ns. no_std, pure Rust, builds for wasm32. `GpuPictures` draws BT.2020 and skips gray and RGB pictures
+  (TL-38's image piece). Tested: eventfull_picture `tests/it/` (a `VideoRead` over generated frames), eventfull_gpu
+  `tests/it/pictures.rs`. Not yet: `eventfull_sound`.
 
 From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawing.
 

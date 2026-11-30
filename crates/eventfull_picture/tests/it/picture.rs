@@ -31,3 +31,18 @@ fn a_picture_is_refused_unless_its_planes_hold_its_rows() {
     let padded = Plane { data: vec![0; 2 * 8 - 4], stride: 8 };
     assert!(ok(4, 2, vec![padded, plane(2, 1), plane(2, 1)]).is_ok(), "the last row needs no padding");
 }
+
+#[test]
+fn single_plane_formats_take_their_bytes_a_pixel() {
+    let rgb = |stride, len| Picture::new(3, 2, PixelFormat::Rgb, YuvColour::default(), vec![Plane { data: vec![0; len], stride }]);
+    assert!(rgb(9, 18).is_ok());
+    assert_eq!(rgb(8, 18).err(), Some(PictureError::Stride { plane: 0, stride: 8, row_bytes: 9 }));
+    assert_eq!(rgb(9, 17).err(), Some(PictureError::Short { plane: 0, len: 17, need: 18 }));
+    let rgba = Picture::new(3, 2, PixelFormat::Rgba, YuvColour::default(), vec![Plane { data: vec![0; 24], stride: 12 }]);
+    assert!(rgba.is_ok());
+    let gray = Picture::new(3, 2, PixelFormat::Gray, YuvColour::default(), vec![plane(3, 2), plane(2, 1)]);
+    assert_eq!(gray.err(), Some(PictureError::Planes { want: 1, got: 2 }));
+    assert!(!PixelFormat::Gray.is_yuv(), "gray is not YUV");
+    assert!(!PixelFormat::Rgba.is_yuv(), "RGBA is not YUV");
+    assert!(PixelFormat::Nv12.is_yuv(), "NV12 is");
+}

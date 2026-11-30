@@ -173,7 +173,7 @@ impl PicturesRenderer {
         }
     }
 
-    /// The key of `picture`, uploaded if it is not yet; none when it is larger than the device takes.
+    /// The key of `picture`, uploaded if it is not yet; none when it is larger than the device takes or not YUV.
     fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, picture: &Arc<Picture>, pass: u64) -> Option<usize> {
         let key = Arc::as_ptr(picture) as usize;
         if let Some(u) = self.pictures.get_mut(&key) {
@@ -181,7 +181,8 @@ impl PicturesRenderer {
             return Some(key);
         }
         let side_max = device.limits().max_texture_dimension_2d;
-        if picture.width() > side_max || picture.height() > side_max {
+        // TODO(TL-38): gray and RGB pictures, with the image piece
+        if picture.width() > side_max || picture.height() > side_max || !picture.format().is_yuv() {
             return None;
         }
         let format = picture.format();
@@ -279,6 +280,7 @@ fn conversion(picture: &Picture) -> Vec<u8> {
     let (kr, kb) = match c.matrix {
         Matrix::Bt601 => (0.299_f32, 0.114_f32),
         Matrix::Bt709 => (0.2126, 0.0722),
+        Matrix::Bt2020 => (0.2627, 0.0593),
     };
     let kg = 1.0 - kr - kb;
     let rows = [

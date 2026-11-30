@@ -13,6 +13,12 @@ pub enum PixelFormat {
     /// Two planes, Y then U and V interleaved, the chroma plane half the width and half the height, rounded up (4:2:0):
     /// what hardware decoders hand out.
     Nv12,
+    /// One plane of luma, a byte a pixel, from 0 to 255.
+    Gray,
+    /// One plane, red, green and blue, three bytes a pixel, from 0 to 255.
+    Rgb,
+    /// One plane, red, green, blue and alpha, four bytes a pixel, from 0 to 255.
+    Rgba,
 }
 
 impl PixelFormat {
@@ -21,6 +27,7 @@ impl PixelFormat {
         match self {
             Self::I420 => 3,
             Self::Nv12 => 2,
+            Self::Gray | Self::Rgb | Self::Rgba => 1,
         }
     }
 
@@ -28,8 +35,15 @@ impl PixelFormat {
     pub fn texel_bytes(self, plane: usize) -> u32 {
         match (self, plane) {
             (Self::Nv12, 1) => 2,
+            (Self::Rgb, _) => 3,
+            (Self::Rgba, _) => 4,
             _ => 1,
         }
+    }
+
+    /// Whether its samples are YUV, so a [YuvColour] turns them into RGB.
+    pub fn is_yuv(self) -> bool {
+        matches!(self, Self::I420 | Self::Nv12)
     }
 }
 
@@ -41,6 +55,8 @@ pub enum Matrix {
     /// ITU-R BT.709: high definition, the usual one.
     #[default]
     Bt709,
+    /// ITU-R BT.2020, non-constant luminance: ultra high definition.
+    Bt2020,
 }
 
 /// Which values a picture's samples span.
@@ -53,7 +69,7 @@ pub enum Range {
     Full,
 }
 
-/// How a picture's YUV samples turn into RGB.
+/// How a picture's YUV samples turn into RGB; for a gray or RGB picture, the colour it was converted from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct YuvColour {
     /// The matrix.
@@ -121,7 +137,7 @@ impl core::fmt::Display for PictureError {
 
 impl core::error::Error for PictureError {}
 
-/// A decoded frame as YUV planes, checked: every plane holds its rows.
+/// A decoded picture in planes, checked: every plane holds its rows.
 ///
 /// Hand the same `Arc` for the same picture: the GPU keeps a picture's textures by it and uploads a new `Arc` again.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,7 +202,8 @@ impl Picture {
         &self.planes
     }
 
-    /// Texels across and down of plane `plane`: the picture's size for luma, half of it rounded up for chroma.
+    /// Texels across and down of plane `plane`: the picture's size for luma and single-plane formats, half of it
+    /// rounded up for chroma.
     pub fn plane_size(&self, plane: usize) -> [u32; 2] {
         if plane == 0 {
             [self.width, self.height]

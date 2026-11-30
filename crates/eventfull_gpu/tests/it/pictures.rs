@@ -59,6 +59,7 @@ fn encode(rgb: [f64; 3], colour: YuvColour) -> [u8; 3] {
     let (kr, kb) = match colour.matrix {
         Matrix::Bt601 => (0.299, 0.114),
         Matrix::Bt709 => (0.2126, 0.0722),
+        Matrix::Bt2020 => (0.2627, 0.0593),
     };
     let [r, g, b] = rgb;
     let y = kr * r + (1.0 - kr - kb) * g + kb * b;
@@ -81,6 +82,7 @@ fn solid(rgb: [f64; 3], colour: YuvColour, format: PixelFormat) -> Arc<Picture> 
     let planes = match format {
         PixelFormat::I420 => vec![plane(16, 8, &[y]), plane(8, 4, &[u]), plane(8, 4, &[v])],
         PixelFormat::Nv12 => vec![plane(16, 8, &[y]), plane(8, 4, &[u, v])],
+        other => panic!("{other:?} is not YUV"),
     };
     Arc::new(Picture::new(16, 8, format, colour, planes).expect("valid"))
 }
@@ -89,7 +91,7 @@ fn solid(rgb: [f64; 3], colour: YuvColour, format: PixelFormat) -> Arc<Picture> 
 fn each_matrix_range_and_layout_turns_into_the_colour_encoded() {
     let rgb = [0.75, 0.25, 0.5];
     let mut cases = Vec::new();
-    for matrix in [Matrix::Bt601, Matrix::Bt709] {
+    for matrix in [Matrix::Bt601, Matrix::Bt709, Matrix::Bt2020] {
         for range in [Range::Limited, Range::Full] {
             for format in [PixelFormat::I420, PixelFormat::Nv12] {
                 cases.push(solid(rgb, YuvColour { matrix, range }, format));
@@ -145,6 +147,29 @@ fn a_picture_is_uploaded_once_and_kept_by_its_arc() {
     let last = *kept.last().expect("frames ran");
     assert_eq!(last.0, 1, "one picture, uploaded once: {kept:?}");
     assert_eq!(last.1, 16 * 8 + 2 * 8 * 4, "its three planes' bytes");
+}
+
+#[test]
+fn a_gray_or_rgb_picture_is_not_uploaded_yet() {
+    let gray = Plane { data: vec![128; 16 * 8], stride: 16 };
+    let pic = Arc::new(Picture::new(16, 8, PixelFormat::Gray, YuvColour::default(), vec![gray]).expect("valid"));
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&kept);
+    let (_, mut h) = render([40.0, 40.0], &Theme::LIGHT, move |p, pictures| {
+        seen.lock().expect("one thread").push(pictures.kept());
+        pictures.begin();
+        let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(40.0, 40.0));
+        pictures.picture(r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), &pic);
+        if let Some(s) = pictures.finish() {
+            p.add(s);
+        }
+    });
+    for _ in 0..3 {
+        h.run();
+        h.render().expect("render");
+    }
+    let kept = kept.lock().expect("one thread");
+    assert_eq!(*kept.last().expect("frames ran"), (0, 0), "nothing uploaded: {kept:?}");
 }
 
 /// The frame view at `cursor` over the sample video, in `size`.
