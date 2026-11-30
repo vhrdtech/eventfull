@@ -13,7 +13,9 @@ use eventfull_view::{PlayClock, PlaySource, Speed, ViewState, WindowError};
 use crate::TICKS_PER_SECOND;
 use crate::audio::{AudioFault, AudioOut, SoundFeed};
 use crate::frames::PlayerFrames;
-use crate::index::{FrameIndex, fixed_rate_of};
+use eventfull_picture::FrameIndex;
+
+use crate::index::{extent_of, fixed_rate_of};
 use crate::readers::{PictureJob, picture_thread, sound_thread, thumbs_thread};
 use crate::settings::PlayerSettings;
 use crate::shared::{OnScreen, PictureOrder, Pictures, ReaderFault, Repaint, Shared};
@@ -103,7 +105,8 @@ pub struct Player {
     out: Option<Arc<dyn AudioOut>>,
     wall: Arc<dyn PlayClock>,
     index: Arc<dyn FrameIndex>,
-    extent: TickSpan,
+    /// The extent when the player was made: the extent while an index answers none.
+    opened: TickSpan,
     settings: PlayerSettings,
     clock: ClockKey,
     size: [u32; 2],
@@ -149,7 +152,7 @@ impl Player {
             out: out.filter(|_| has_sound),
             wall,
             index: Arc::clone(&index),
-            extent,
+            opened: extent,
             settings,
             clock,
             size: [info.width, info.height],
@@ -162,12 +165,7 @@ impl Player {
             fault: None,
             driven: None,
         };
-        let job = || PictureJob {
-            shared: Arc::clone(&shared),
-            index: Arc::clone(&index),
-            settings,
-            end: extent.end(),
-        };
+        let job = || PictureJob { shared: Arc::clone(&shared), index: Arc::clone(&index), settings };
         let picture = job();
         player.spawn("eventfull-player-picture", move || picture_thread(video, &picture))?;
         if let Some(thumbs) = thumbs {
@@ -175,8 +173,8 @@ impl Player {
             player.spawn("eventfull-player-thumbs", move || thumbs_thread(thumbs, &job, size))?;
         }
         if let (Some(sound), Some(shape)) = (sound.filter(|_| has_sound), shape) {
-            let (sh, end, chunk) = (Arc::clone(&shared), extent.end(), settings.sound_chunk_samples);
-            player.spawn("eventfull-player-sound", move || sound_thread(sound, &sh, shape, end, chunk))?;
+            let (sh, index, chunk) = (Arc::clone(&shared), Arc::clone(&index), settings.sound_chunk_samples);
+            player.spawn("eventfull-player-sound", move || sound_thread(sound, &sh, shape, &*index, chunk))?;
         }
         if let (Some(out), Some(feed)) = (&player.out, feed)
             && let Err(fault) = out.start(feed)
@@ -193,9 +191,11 @@ impl Player {
         Ok(())
     }
 
-    /// The ticks the video covers: from its first frame's start to its last frame's end.
+    /// The ticks the video covers: from its first frame's start to its last frame's end, as the index holds now.
+    ///
+    /// A scanned index of a file still being written grows: the extent grows with it.
     pub fn extent(&self) -> TickSpan {
-        self.extent
+        extent_of(&*self.index).unwrap_or(self.opened)
     }
 
     /// The speed while playing; none while paused.
@@ -289,7 +289,7 @@ impl Player {
     }
 
     fn jump(&mut self, t: Tick, preview: bool) {
-        let t = t.clamp(self.extent.start(), self.last_tick());
+        let t = t.clamp(self.extent().start(), self.last_tick());
         self.shared.playhead.store(t.0, Ordering::Release);
         if let Some(speed) = self.speed {
             self.order_play(t, self.mode_of(speed));
@@ -334,7 +334,8 @@ impl Player {
 
     /// The last tick inside the video.
     fn last_tick(&self) -> Tick {
-        Tick(self.extent.end().0.saturating_sub(1)).max(self.extent.start())
+        let extent = self.extent();
+        Tick(extent.end().0.saturating_sub(1)).max(extent.start())
     }
 
     /// The playhead now, by the clock: it pauses at either end of the video.
@@ -347,7 +348,7 @@ impl Player {
                 Tick(from.0.saturating_add((ds * TICKS_PER_SECOND as f64).round() as i64))
             }
         };
-        let (start, last) = (self.extent.start(), self.last_tick());
+        let (start, last) = (self.extent().start(), self.last_tick());
         let reverse = self.speed.is_some_and(|s| s.is_reverse());
         if self.speed.is_some() && ((!reverse && t >= last) || (reverse && t <= start)) {
             let t = t.clamp(start, last);
@@ -524,13 +525,6 @@ fn check(s: &PlayerSettings) -> Result<(), PlayerError> {
         Some((_, name)) => Err(PlayerError::Setting(name)),
         None => Ok(()),
     }
-}
-
-/// From the first frame's start to the last frame's end.
-fn extent_of(index: &dyn FrameIndex) -> Option<TickSpan> {
-    let first = index.frame(0)?;
-    let last = index.frame(index.len().checked_sub(1)?)?;
-    TickSpan::new(first.span.start(), last.span.end())
 }
 
 /// Samples of `ms` milliseconds at `shape`'s rate, at least one.

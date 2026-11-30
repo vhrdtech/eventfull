@@ -8,7 +8,9 @@ use eventfull_picture::{FrameShape, PixelFormat, Step, VideoFrame, VideoRead};
 use eventfull_sound::{SoundRead, SoundShape, SoundStream};
 use eventfull_time::{Tick, TickSpan};
 
-use crate::index::{FrameIndex, keyframe_at_or_after, keyframe_at_or_before};
+use eventfull_picture::FrameIndex;
+
+use crate::index::{extent_of, keyframe_at_or_after, keyframe_at_or_before};
 use crate::settings::PlayerSettings;
 use crate::shared::{OnScreen, PictureOrder, ReaderFault, ReaderKind, Shared};
 
@@ -19,8 +21,6 @@ pub(crate) struct PictureJob {
     pub(crate) shared: Arc<Shared>,
     pub(crate) index: Arc<dyn FrameIndex>,
     pub(crate) settings: PlayerSettings,
-    /// The tick after the last frame.
-    pub(crate) end: Tick,
 }
 
 /// Why a step of a reader ended early.
@@ -133,7 +133,7 @@ impl PictureJob {
 
     /// Every frame on from `from`.
     fn forward<V: VideoRead>(&self, video: &mut V, generation: u64, from: Tick) -> Result<(), Halt> {
-        let Some(span) = TickSpan::new(from, self.end.max(from)) else {
+        let Some(span) = TickSpan::new(from, end_of(&*self.index).max(from)) else {
             return Ok(());
         };
         for f in video.frames(span, FrameShape::Planes, Step::Every).map_err(cause)? {
@@ -229,7 +229,7 @@ impl PictureJob {
 }
 
 /// The sound reader: fills the feed from each order's tick until the sound ends or a newer order comes.
-pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: SoundShape, end: Tick, chunk: usize) {
+pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: SoundShape, index: &dyn FrameIndex, chunk: usize) {
     let Some(feed) = &shared.feed else { return };
     let mut buf = vec![0.0; chunk.max(1) * usize::from(shape.channels.get())];
     let mut done = None;
@@ -248,7 +248,7 @@ pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: S
         done = Some(generation);
         let Some(from) = from else { continue };
         let ran = (|| {
-            let Some(span) = TickSpan::new(from, end.max(from)) else {
+            let Some(span) = TickSpan::new(from, end_of(index).max(from)) else {
                 return Ok(());
             };
             let mut stream = sound.sound(span, shape).map_err(cause)?;
@@ -337,4 +337,9 @@ pub(crate) fn thumb_shape(size: [u32; 2], height: u32) -> FrameShape {
     let width = even(((u64::from(w) * u64::from(height)).div_ceil(u64::from(h))) as u32);
     let nz = |v: u32| NonZeroU32::new(v).expect("at least 2");
     FrameShape::Scaled { width: nz(width), height: nz(height), format: PixelFormat::I420 }
+}
+
+/// The tick after the last frame the index holds now; an index that grows moves it on.
+fn end_of(index: &dyn FrameIndex) -> Tick {
+    extent_of(index).map_or(Tick(i64::MIN), |e| e.end())
 }

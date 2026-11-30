@@ -7,10 +7,10 @@ use eventfull_picture::{FrameRef, Picture};
 use eventfull_time::{ClockKey, Tick};
 use eventfull_view::frames::{FrameSource, PictureSize};
 
-use crate::index::FrameIndex;
 use crate::readers::thumb_shape;
 use crate::settings::PlayerSettings;
 use crate::shared::Shared;
+use eventfull_picture::FrameIndex;
 
 /// A player's frames for the frame view and the picture lane; clones share the player's queues.
 ///

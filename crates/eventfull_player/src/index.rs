@@ -1,37 +1,9 @@
-//! The frame index the player reads by: a frame's span and keyframe flag by ordinal, the ordinal at a tick.
+//! The frame index the player reads by: the fixed rate a stream's info gives, keyframes near a frame.
 
-use eventfull_picture::{FixedRate, FrameRef, VideoInfo};
-use eventfull_time::{Period, Ratio64, SeriesTiming, Tick};
+use eventfull_picture::{FixedRate, FrameIndex, VideoInfo};
+use eventfull_time::{Period, Ratio64, SeriesTiming, Tick, TickSpan};
 
 use crate::TICKS_PER_SECOND;
-
-/// A video's frame index: [FixedRate] for a constant rate, the scanned index for a variable one.
-pub trait FrameIndex: Send + Sync {
-    /// Frames indexed; it may grow while a file is still being written.
-    fn len(&self) -> u64;
-    /// Whether no frame is indexed.
-    fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-    /// Frame `ordinal`; none past the index.
-    fn frame(&self, ordinal: u64) -> Option<FrameRef>;
-    /// The last frame starting at or before `t`; none before the first frame.
-    fn ordinal_at(&self, t: Tick) -> Option<u64>;
-}
-
-impl FrameIndex for FixedRate {
-    fn len(&self) -> u64 {
-        self.len
-    }
-
-    fn frame(&self, ordinal: u64) -> Option<FrameRef> {
-        Self::frame(self, ordinal)
-    }
-
-    fn ordinal_at(&self, t: Tick) -> Option<u64> {
-        Self::ordinal_at(self, t)
-    }
-}
 
 /// The fixed-rate index a stream's info gives: its rate and length, frame 0 at tick 0, every frame a keyframe
 /// (the info does not say which are). None where the stream gives no rate or no length.
@@ -66,4 +38,11 @@ pub(crate) fn keyframe_at_or_after(index: &dyn FrameIndex, ordinal: u64, search_
     let highest = ordinal.saturating_add(search_max);
     let found = (ordinal..=highest.min(last)).find(|&o| index.frame(o).is_some_and(|f| f.keyframe));
     found.or((highest <= last).then_some(highest))
+}
+
+/// From the first frame's start to the last frame's end.
+pub(crate) fn extent_of(index: &dyn FrameIndex) -> Option<TickSpan> {
+    let first = index.frame(0)?;
+    let last = index.frame(index.len().checked_sub(1)?)?;
+    TickSpan::new(first.span.start(), last.span.end())
 }

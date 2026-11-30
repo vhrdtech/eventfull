@@ -34,10 +34,11 @@ mod settings;
 mod shared;
 
 pub use audio::{AudioFault, AudioOut, SoundFeed};
+pub use eventfull_picture::FrameIndex;
 #[cfg(feature = "fake")]
 pub use fake::{FAKE_KEPT_VALUES_MAX, FakeAudioOut};
 pub use frames::PlayerFrames;
-pub use index::{FrameIndex, fixed_rate_of};
+pub use index::fixed_rate_of;
 pub use player::{Player, PlayerError, PlayerInput};
 pub use settings::{
     KEYFRAME_SEARCH_FRAMES_MAX, KEYFRAMES_ONLY_ABOVE, PICTURES_AHEAD, PlayerSettings, REVERSE_GROUP_FRAMES_MAX, REVERSE_GROUP_FRAMES_MIN,

@@ -12,6 +12,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_picture::FrameList` and `IndexedFrame`: a variable-rate frame index, the items of a frame index track (TL-109).
+
+### Changed
+
+- `FrameIndex` moved from `eventfull_player` to `eventfull_picture`; `eventfull_player` still re-exports it (TL-109).
+- The player's extent and readers follow a frame index that grows (TL-104).
+
 ## [0.30.0] - 2026-12-01
 
 ### Added

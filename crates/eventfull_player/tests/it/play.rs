@@ -317,3 +317,60 @@ fn the_player_drives_a_view_as_its_host() {
     }
     assert_eq!(view.transport().playing(), None, "the end pauses the view's transport");
 }
+
+/// A fixed-rate index whose length grows, as a scan of a file being written does.
+struct Growing {
+    rate: FixedRate,
+    len: std::sync::atomic::AtomicU64,
+}
+
+impl eventfull_picture::FrameIndex for Growing {
+    fn len(&self) -> u64 {
+        self.len.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn frame(&self, ordinal: u64) -> Option<eventfull_picture::FrameRef> {
+        (ordinal < self.len()).then(|| self.rate.frame(ordinal)).flatten()
+    }
+
+    fn ordinal_at(&self, t: Tick) -> Option<u64> {
+        self.rate.ordinal_at(t).map(|o| o.min(self.len().saturating_sub(1)))
+    }
+}
+
+#[test]
+fn the_player_follows_an_index_that_grows() {
+    let log = Log::default();
+    let index = Arc::new(Growing { rate: fakes::index(FRAMES), len: 100.into() });
+    let wall = ManualPlayClock::new();
+    let mut player = Player::new(PlayerInput::<_, Sound> {
+        video: Video::new(FRAMES, &log),
+        thumbs: None,
+        sound: None,
+        out: None,
+        wall: Arc::new(wall.clone()),
+        clock: ClockKey(1),
+        index: Some(Arc::clone(&index) as Arc<dyn eventfull_picture::FrameIndex>),
+        settings: PlayerSettings::default(),
+        repaint: None,
+    })
+    .expect("a player");
+    let end_of = |len: u64| index.rate.frame(len - 1).expect("inside").span.end();
+    assert_eq!(player.extent().end(), end_of(100), "the extent of the frames indexed");
+    player.seek(Tick(9 * S));
+    assert!(player.wait_ready(WAIT));
+    assert_eq!(player.on_screen().map(|f| f.ordinal), Some(99), "a seek past the index shows its last frame");
+
+    index.len.store(FRAMES, std::sync::atomic::Ordering::Release);
+    assert_eq!(player.extent().end(), end_of(FRAMES), "the extent grows with the index");
+    player.seek(Tick(9 * S));
+    assert!(player.wait_ready(WAIT));
+    assert_eq!(player.on_screen().map(|f| f.ordinal), Some(270), "a seek into the grown part");
+    player.play(Speed::FORWARD);
+    for _ in 0..30 {
+        wall.step(STEP_S);
+        assert!(player.wait_ready(WAIT));
+    }
+    let shown = player.on_screen().expect("a frame on screen").ordinal;
+    assert!(shown > 270, "playing goes on into the grown part: {shown}");
+}
