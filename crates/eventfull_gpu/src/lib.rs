@@ -8,11 +8,16 @@
 //! colours past the layers under them, event tracks over a series as bands. Antialiasing is the shader's. The texts over the bodies (labels,
 //! pills, counts, cuts) stay with `eventfull_timeline`'s egui painters, drawn after the bodies.
 //!
-//! Drawing needs eframe's wgpu renderer: [GpuLanes::new] refuses without its render state, as under glow.
+//! Video frames (TL-38) are [pictures]: a frame's YUV planes uploaded as textures and turned into RGB in the shader
+//! by [GpuPictures], for the frame view at the cursor and a picture lane's tiles.
+//!
+//! Drawing needs eframe's wgpu renderer: [GpuLanes::new] and [GpuPictures::new] refuse without its render state, as
+//! under glow.
 
 mod draw;
 mod events;
 mod packets;
+pub mod pictures;
 mod series;
 
 use std::fmt;
@@ -23,6 +28,8 @@ use eventfull_timeline::frame::Frame;
 use eventfull_timeline::surface::{Body, Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
 use ve_gpu::Batch;
+
+pub use pictures::GpuPictures;
 
 /// Why there are no lane bodies: the app runs without wgpu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
