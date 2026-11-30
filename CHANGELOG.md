@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `Picture`, `PixelFormat`, `YuvColour`, `Matrix`, `Range`, `Plane`, `PictureError`, `FrameRef`, `FixedRate` moved from `eventfull_view::frames` to the new `eventfull_picture` (TL-101).
+
 ## [0.22.0] - 2026-11-30
 
 ### Changed

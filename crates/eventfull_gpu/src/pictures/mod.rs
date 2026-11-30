@@ -14,10 +14,11 @@ use std::sync::Arc;
 
 use egui::{Align2, Color32, Painter, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
 use egui_wgpu::RenderState;
+use eventfull_picture::Picture;
 use eventfull_timeline::frame::Frame;
 use eventfull_timeline::theme::Theme;
 use eventfull_view::Orientation;
-use eventfull_view::frames::{FrameView, Picture, PictureLane};
+use eventfull_view::frames::{FrameView, PictureLane};
 use ve_gpu::RetainedCallback;
 
 use crate::NoWgpu;

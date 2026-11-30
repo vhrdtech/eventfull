@@ -8,10 +8,11 @@ use egui::{Painter, Rect, Ui, pos2, vec2};
 use egui_kittest::SnapshotOptions;
 use eventfull_gpu::GpuPictures;
 use eventfull_gpu::pictures::{fit, paint_frame_view, paint_picture_lane};
+use eventfull_picture::{Matrix, Picture, PixelFormat, Plane, Range, YuvColour};
 use eventfull_sample_decoders::video::SampleVideo;
 use eventfull_time::{AxisAnchor, Clock, SampleRate, Tick};
 use eventfull_timeline::theme::Theme;
-use eventfull_view::frames::{FrameView, Matrix, Picture, PictureLane, PictureLaneInput, PixelFormat, Plane, Range, YuvColour};
+use eventfull_view::frames::{FrameView, PictureLane, PictureLaneInput};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
 

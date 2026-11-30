@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use egui::mutex::Mutex;
 use egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor, wgpu};
-use eventfull_view::frames::{Matrix, Picture, PixelFormat, Range};
+use eventfull_picture::{Matrix, Picture, PixelFormat, Range};
 use ve_gpu::{COMMON_WGSL, GrowBuffer, ScreenUniform, Target};
 
 const PICTURES_WGSL: &str = include_str!("pictures.wgsl");

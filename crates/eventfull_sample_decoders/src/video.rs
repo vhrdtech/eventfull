@@ -5,8 +5,9 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use eventfull_datagen::video::frame;
+use eventfull_picture::{FixedRate, FrameRef, Picture, PictureError, PixelFormat, Plane, YuvColour};
 use eventfull_time::{Clock, ClockKey, Period, SampleRate, SeriesTiming, Tick};
-use eventfull_view::frames::{FixedRate, FrameRef, FrameSource, Picture, PictureError, PictureSize, PixelFormat, Plane, YuvColour};
+use eventfull_view::frames::{FrameSource, PictureSize};
 
 /// Pictures a [SampleVideo] keeps, so the same frame at the same size is the same `Arc`.
 pub const PICTURES_KEPT_MAX: usize = 256;

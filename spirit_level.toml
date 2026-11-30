@@ -120,6 +120,10 @@ reference = ["crates/eventfull_benchmarks/README.md"]
 desc = "Time types: clocks, ticks, maps, epochs; no_std, no workspace dependency"
 allow = ["time"]
 
+[map.layers.media]
+desc = "Media contracts: pictures, sound, their stream info and read traits; no I/O, no native code"
+allow = ["time", "media"]
+
 [map.layers.model]
 desc = "The contract: wire_weaver types every store, file, widget and tool share; no I/O"
 allow = ["time", "model"]
@@ -130,22 +134,23 @@ allow = ["time", "model", "store"]
 
 [map.layers.view]
 desc = "The view model without egui"
-allow = ["time", "model", "store", "view"]
+allow = ["time", "media", "model", "store", "view"]
 
 [map.layers.ui]
 desc = "egui painters, the widget and the GPU lane bodies"
-allow = ["time", "model", "store", "view", "ui"]
+allow = ["time", "media", "model", "store", "view", "ui"]
 
 [map.layers.fixtures]
 desc = "Seeded workloads, sample runs and their decoders, test harnesses: for tests, the gallery and benches"
-allow = ["time", "model", "store", "view", "fixtures"]
+allow = ["time", "media", "model", "store", "view", "fixtures"]
 
 [map.layers.apps]
 desc = "Binaries run with cargo: the gallery, the benchmarks, the book shots"
-allow = ["time", "model", "store", "view", "ui", "fixtures", "apps"]
+allow = ["time", "media", "model", "store", "view", "ui", "fixtures", "apps"]
 
 [map.crates]
 eventfull_time = { layer = "time", no_std = true, wasm = true }
+eventfull_picture = { layer = "media", no_std = true, wasm = true }
 eventfull_core = { layer = "model" }
 eventfull_store = { layer = "store" }
 eventfull_async = { layer = "store" }

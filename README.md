@@ -17,6 +17,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | Crate | Layer | Description |
 |---|---|---|
 | [`eventfull_time`](crates/eventfull_time) | time | Clocks with exact rates and resolutions, ticks, spans, periods, clock maps, epochs and axis anchors for eventfull |
+| [`eventfull_picture`](crates/eventfull_picture) | media | Pictures for eventfull: pixel formats, YUV colour, checked planes and a video's frame index |
 | [`eventfull_core`](crates/eventfull_core) | model | The contract of eventfull: track identity and definitions, runs, run records, user items and ops as wire_weaver types |
 | [`eventfull_async`](crates/eventfull_async) | store | Runtime-neutral futures and streams over an eventfull store: wait for changes and for items without blocking a thread |
 | [`eventfull_selfperf`](crates/eventfull_selfperf) | store | eventfull's own frame times, store read times, memory and ingest rate recorded as ordinary tracks of a run |

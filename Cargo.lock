@@ -1013,6 +1013,7 @@ dependencies = [
  "eventfull_core",
  "eventfull_datagen",
  "eventfull_headless",
+ "eventfull_picture",
  "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_store",
@@ -1033,10 +1034,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_picture"
+version = "0.22.0"
+dependencies = [
+ "eventfull_time",
+ "exact_units",
+]
+
+[[package]]
 name = "eventfull_sample_decoders"
 version = "0.22.0"
 dependencies = [
  "eventfull_datagen",
+ "eventfull_picture",
  "eventfull_samples",
  "eventfull_time",
  "eventfull_view",
@@ -1144,6 +1154,7 @@ version = "0.22.0"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
+ "eventfull_picture",
  "eventfull_samples",
  "eventfull_store",
  "eventfull_testalloc",

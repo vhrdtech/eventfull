@@ -13,6 +13,7 @@ publish = false
 egui = { workspace = true }
 # The render state eframe and egui_kittest hand out: no wgpu means no lane bodies (glow is refused)
 egui-wgpu = { workspace = true }
+eventfull_picture = { workspace = true }
 eventfull_timeline = { workspace = true }
 eventfull_view = { workspace = true }
 ve_gpu = { workspace = true }

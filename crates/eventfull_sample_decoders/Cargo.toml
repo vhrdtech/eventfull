@@ -11,6 +11,7 @@ publish = false
 
 [dependencies]
 eventfull_datagen = { workspace = true }
+eventfull_picture = { workspace = true }
 eventfull_samples = { workspace = true }
 eventfull_time = { workspace = true }
 eventfull_view = { workspace = true }
