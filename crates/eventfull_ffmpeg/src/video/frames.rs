@@ -9,8 +9,8 @@ use ffmpeg_next::util::color;
 use ffmpeg_next::{Packet, frame};
 
 use super::VideoReader;
-use super::convert::Convert;
 use crate::error::{FfmpegError, ff};
+use crate::filter::Convert;
 use crate::hw;
 use crate::source::{frame_end, seek_target};
 
@@ -120,19 +120,7 @@ pub struct Frames<'r> {
 
 impl<'r> Frames<'r> {
     pub(super) fn new(reader: &'r mut VideoReader, span: TickSpan, shape: FrameShape, step: Step) -> Result<Self, FfmpegError> {
-        let (convert, out) = match shape {
-            FrameShape::Planes => (Convert::new(Pixel::YUV420P, None, false), PixelFormat::I420),
-            FrameShape::Scaled { width, height, format } => {
-                let (pixel, full) = match format {
-                    PixelFormat::Gray => (Pixel::GRAY8, true),
-                    PixelFormat::Rgb => (Pixel::RGB24, true),
-                    PixelFormat::Rgba => (Pixel::RGBA, true),
-                    PixelFormat::I420 => (Pixel::YUV420P, false),
-                    PixelFormat::Nv12 => (Pixel::NV12, false),
-                };
-                (Convert::new(pixel, Some((width.get(), height.get())), full), format)
-            }
-        };
+        let (convert, out) = convert_to(shape);
         let mut frames = Self {
             reader,
             span,
@@ -225,12 +213,7 @@ impl<'r> Frames<'r> {
         let (Some(at), Some(held)) = (at, self.cur.as_mut()) else {
             return Ok(None);
         };
-        let matrix = matrix(&held.frame);
-        held.frame.set_color_space(match matrix {
-            Matrix::Bt601 => color::Space::BT470BG,
-            Matrix::Bt709 => color::Space::BT709,
-            Matrix::Bt2020 => color::Space::BT2020NCL,
-        });
+        let matrix = set_matrix(&mut held.frame);
         let full_source = matches!(held.frame.color_range(), color::Range::JPEG)
             || matches!(held.frame.format(), Pixel::YUVJ420P | Pixel::YUVJ422P | Pixel::YUVJ444P);
         let source_range = if full_source { Range::Full } else { Range::Limited };
@@ -245,7 +228,7 @@ impl<'r> Frames<'r> {
             }
             // YUV comes out in the video range; gray and RGB keep the colour they were converted from
             let range = if self.out.is_yuv() { Range::Limited } else { source_range };
-            (&self.convert.out, self.out, range)
+            (self.convert.out(), self.out, range)
         };
         Ok(Some(Frame {
             start: Tick(start),
@@ -353,8 +336,25 @@ impl Iterator for FrameIter<'_> {
     }
 }
 
+/// The conversion frames read in `shape` go through, and the format they come out in.
+pub(crate) fn convert_to(shape: FrameShape) -> (Convert, PixelFormat) {
+    match shape {
+        FrameShape::Planes => (Convert::new(Pixel::YUV420P, None, false), PixelFormat::I420),
+        FrameShape::Scaled { width, height, format } => {
+            let (pixel, full) = match format {
+                PixelFormat::Gray => (Pixel::GRAY8, true),
+                PixelFormat::Rgb => (Pixel::RGB24, true),
+                PixelFormat::Rgba => (Pixel::RGBA, true),
+                PixelFormat::I420 => (Pixel::YUV420P, false),
+                PixelFormat::Nv12 => (Pixel::NV12, false),
+            };
+            (Convert::new(pixel, Some((width.get(), height.get())), full), format)
+        }
+    }
+}
+
 /// The format a decoder's frame of `pixel` passes through as, where it needs no conversion.
-fn passed(pixel: Pixel) -> Option<PixelFormat> {
+pub(crate) fn passed(pixel: Pixel) -> Option<PixelFormat> {
     match pixel {
         Pixel::YUV420P | Pixel::YUVJ420P => Some(PixelFormat::I420),
         Pixel::NV12 => Some(PixelFormat::Nv12),
@@ -363,7 +363,7 @@ fn passed(pixel: Pixel) -> Option<PixelFormat> {
 }
 
 /// The planes of `frame` laid out as `format`; a plane FFmpeg gives shorter than its rows is cut to whole rows.
-fn planes(frame: &frame::Video, format: PixelFormat) -> Vec<PlaneRef<'_>> {
+pub(crate) fn planes(frame: &frame::Video, format: PixelFormat) -> Vec<PlaneRef<'_>> {
     (0..format.planes())
         .map(|i| {
             let stride = frame.stride(i);
@@ -377,6 +377,17 @@ fn planes(frame: &frame::Video, format: PixelFormat) -> Vec<PlaneRef<'_>> {
             }
         })
         .collect()
+}
+
+/// Name the frame's YUV matrix in it, as [`matrix`] finds it, so a conversion uses it: the matrix.
+pub(crate) fn set_matrix(frame: &mut frame::Video) -> Matrix {
+    let matrix = matrix(frame);
+    frame.set_color_space(match matrix {
+        Matrix::Bt601 => color::Space::BT470BG,
+        Matrix::Bt709 => color::Space::BT709,
+        Matrix::Bt2020 => color::Space::BT2020NCL,
+    });
+    matrix
 }
 
 /// The frame's YUV matrix: as it says, else BT.709 at 720 rows and more and BT.601 below, as players assume.

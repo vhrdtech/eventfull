@@ -1249,11 +1249,23 @@ the note says so.
   resampled with a pre-roll, silence over gaps and outside the sound. `probe()`, `runtime()`, feature `synth`. No
   `ffmpeg-next` type in the API. Tested: eventfull_ffmpeg `tests/it/` (zyablik's read cases: frame-exact seek by
   stamped index, rates, scaling, the tone's phase over any span, a jump, VA-API against the CPU; the contracts).
-  Benchmark: eventfull_benchmarks `media-read` (1080p60 H.264, per device). Not yet: the writers (`Pump`, encoders,
-  remux, filter graph; piece 3), the frame index (piece 5).
+  Benchmark: eventfull_benchmarks `media-read` (1080p60 H.264, per device). The writers are TL-105. Not yet: the
+  frame index (piece 5).
 - 📋 **TL-103 windows-decode**: hardware decode on Windows: D3D11VA in `eventfull_ffmpeg`'s `hw.rs` (NVDEC through
   CUDA as on Linux), a cross-build check with a pinned prebuilt FFmpeg, a run on a Windows PC (decoders plan piece
   9). `HwDecode::D3d11va` opens no device until then (`TODO(TL-103)`).
+- ✅ **TL-105 ffmpeg-write**: one read of a file into many outputs, piece 3 of the decoders plan
+  (P2555#30nov-2130), generic forms of zyablik's proxy writer. `eventfull_ffmpeg::Pump` reads a file once: packets
+  to `PacketSink`s, frames decoded on a device or the CPU (in memory either way) to `FrameSink`s, a cancel flag;
+  `Pumped` says where the video and sound end and where the video was decoded. Sinks: `Remux` (streams copied),
+  `VideoEncoder` (an encoder by name with options, a size, every frame or a rate, a GOP), `ImageWriter` (JPEG of
+  keyframes or every frame, named by ms), `RawVideo` (frames of a shape at a step), `RawSound` (f32 or s16),
+  `SoundEncoder` (FLAC or any encoder by name). At a rate, slot `i` holds the frame on screen at `i / rate` from
+  tick 0; sound starts at tick 0, silence over gaps. `FilterGraph` (a `-vf` spec over frames, times kept) and
+  `Filtered` (a sink behind a graph). No `ffmpeg-next` type in the API. Tested: eventfull_ffmpeg
+  `tests/it/write.rs` (zyablik's five proxies of the synth recording in one pump, read back: counts, sizes, scene
+  levels, the tone; a jump, each audio format, 96 kHz, cancel, a filter graph, VA-API against the CPU byte for
+  byte).
 
 From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawing.
 

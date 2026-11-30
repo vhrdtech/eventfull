@@ -1,4 +1,4 @@
-//! FFmpeg for eventfull's media contracts: a file's video and sound read by range, hardware decode (native).
+//! FFmpeg for eventfull's media contracts: read by range, hardware decode, one read into encoders and files (native).
 //!
 //! The one eventfull crate that links FFmpeg, through `ffmpeg-next` against the system libraries. It implements
 //! [`VideoRead`](eventfull_picture::VideoRead) and [`SoundRead`](eventfull_sound::SoundRead) over any file FFmpeg
@@ -15,17 +15,27 @@
 //! - [`SoundReader`]: the sound of any span resampled to a rate and channel count, sample `k` at
 //!   `start + k / rate`, with a pre-roll before the span and silence where the file has no sound.
 //! - [`probe`]: a file's streams and length without decoding; [`runtime`]: the FFmpeg libraries in use.
+//! - [`Pump`]: one read of a file. Each packet goes to every [`PacketSink`], each frame decoded from it to every
+//!   [`FrameSink`]: one decode writes many outputs. Sinks: [`Remux`] (streams copied, never re-encoded),
+//!   [`VideoEncoder`] (an encoder by name with options, every frame or one per slot of a rate), [`ImageWriter`]
+//!   (JPEG files), [`RawVideo`] (frames of a shape), [`RawSound`] (f32 or s16), [`SoundEncoder`] (FLAC, or any
+//!   encoder by name). A slot `i` of a rate holds the frame on screen at `i / rate` from tick 0; sound is written
+//!   from tick 0, silent where the file has none.
+//! - [`FilterGraph`]: FFmpeg's filters from a spec over frames, times kept; [`Filtered`] puts a sink behind one.
 //! - Feature `synth`: a synthetic recording (grey scenes with cuts, stamped frame indices, a tone, a jump) for tests
 //!   and benches.
 //!
 //! Ticks count the file's media clock: a nanosecond each, tick 0 the earliest start of its video and audio stream.
 //! Both readers of a file count the same ticks. Mapping them to a run's clock is the caller's.
 //!
-//! Its items in `FEATURES.md`: `TL-102`, `TL-103`.
+//! Its items in `FEATURES.md`: `TL-102`, `TL-103`, `TL-105`.
 
 mod error;
+mod filter;
 #[expect(unsafe_code, reason = "ffmpeg-next has no safe interface for hardware devices")]
 mod hw;
+mod pump;
+mod sinks;
 mod sound;
 mod source;
 #[cfg(feature = "synth")]
@@ -33,6 +43,12 @@ pub mod synth;
 mod video;
 
 pub use crate::error::{FfmpegCause, FfmpegError};
+pub use crate::filter::FilterGraph;
+pub use crate::pump::{DecodedSound, DecodedVideo, FrameSink, PacketKind, PacketSink, Pump, PumpOptions, Pumped, SourcePacket};
+pub use crate::sinks::{
+    EncodeSize, Filtered, ImageOptions, ImageWriter, Pick, RawFormat, RawSound, RawVideo, Remux, SoundEncoder, SoundEncoderOptions,
+    VideoEncoder, VideoEncoderOptions,
+};
 pub use crate::sound::{SoundReader, SoundSpan};
 pub use crate::source::{SourceInfo, probe};
 pub use crate::video::{Frame, FrameIter, Frames, PlaneRef, VideoOptions, VideoReader, devices};
