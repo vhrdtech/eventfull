@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.46.1] - 2026-12-02
+
 ### Fixed
 
 - `PacketWriter::gap` says no 1 ns gap when the next packet goes on from the last one (CORE-136).
