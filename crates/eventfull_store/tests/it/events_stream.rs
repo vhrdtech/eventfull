@@ -488,3 +488,80 @@ fn damage_in_a_followed_stream_file_ends_its_track_alone() {
         .expect("count");
     assert_eq!((notes.items, notes.tail_damage_places), (40, 0), "{notes:?}");
 }
+
+#[test]
+fn a_run_stopped_before_its_own_tracks_first_chunk_resumes_the_track() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = begin(root.path(), options(16, 4));
+    let mut h = w.add_events_track_with(&packets(), OWN).expect("track");
+    // fewer than a chunk: none sealed
+    push(&mut h, 0, 10, 0);
+    let run = w.id();
+    drop(h);
+    drop(w);
+    ProjectFile::open(&common::project_path(root.path()), ProjectOptions::deterministic())
+        .expect("open and recover")
+        .close()
+        .expect("close");
+    let w = InProject::reopen(root.path(), run, options(16, 4)).expect("reopen");
+    let number = w.track_number(id(&packets())).expect("the track kept by the run");
+    let mut h = w.events(number).expect("its handle");
+    // the open items were never logged: the track starts again at its first ordinal
+    let written = push(&mut h, 0, 20, 0);
+    drop(h);
+    w.close(CloseAs::Closed).expect("close");
+    assert_eq!(items(&common::run_reader(root.path(), run), id(&packets())), written);
+}
+
+#[test]
+fn a_track_added_again_is_refused_and_keeps_its_stream_file() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = options(16, 4);
+    o.own_chains_max = 2;
+    let mut w = begin(root.path(), o);
+    let mut h = w.add_events_track_with(&packets(), OWN).expect("track");
+    let written = push(&mut h, 0, 40, 0);
+    let again = w.add_events_track_with(&packets(), OWN).expect_err("added before");
+    assert!(matches!(again, StoreError::Refused(Refused::TrackNumberTaken { .. })), "{again:?}");
+    let n = w.add_events_track_with(&notes(), OWN).expect("the count given back by the refusal");
+    drop((h, n));
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("close");
+    assert_eq!(items(&common::run_reader(root.path(), run), id(&packets())), written);
+}
+
+#[test]
+fn a_stream_file_cut_before_its_tracks_definition_is_written_anew_by_a_reopen() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = begin(root.path(), options(16, 4));
+    let mut h = w.add_events_track_with(&packets(), OWN).expect("track");
+    // a track in the project file keeps the run's clock through the reopen
+    let mut n = w.add_events_track(&notes()).expect("track");
+    n.push(Tick(0), Tick(0), 0, b"n").expect("push");
+    push(&mut h, 0, 40, 0);
+    let run = w.id();
+    drop((h, n));
+    drop(w);
+    let stream = common::stream_path(root.path(), run, id(&packets()));
+    // its piece head alone
+    let (head_end, _) = blocks(&stream)[0];
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&stream)
+        .expect("open")
+        .set_len(head_end as u64)
+        .expect("cut");
+    ProjectFile::open(&common::project_path(root.path()), ProjectOptions::deterministic())
+        .expect("open and recover")
+        .close()
+        .expect("close");
+    let mut o = options(16, 4);
+    o.own_chains_max = 1;
+    let mut w = InProject::reopen(root.path(), run, o).expect("reopen");
+    assert_eq!(w.track_number(id(&packets())), None, "the track's definition lost with the cut");
+    let mut h = w.add_events_track_with(&packets(), OWN).expect("the track again, in a stream file made anew");
+    let written = push(&mut h, 0, 30, 0);
+    drop(h);
+    w.close(CloseAs::Closed).expect("close");
+    assert_eq!(items(&common::run_reader(root.path(), run), id(&packets())), written);
+}

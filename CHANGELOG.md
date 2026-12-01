@@ -15,6 +15,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - An events track in its own stream file stores payloads raw, so mapped reads take them in place (CORE-131).
+- Adding an own-file track a second time no longer deletes its stream file (CORE-131).
+- A reopen adds again a track whose stream file was cut before its definition (CORE-131).
 
 ## [0.42.0] - 2026-12-01
 

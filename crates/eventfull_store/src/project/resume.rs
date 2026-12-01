@@ -253,7 +253,14 @@ fn take(
     }
     let unordered = d.notes.iter().any(|n| matches!(n, StoreNote::Backfill { .. }));
     let ids = resumed.tracks.iter().map(|t| (track_def_id(t).0, t.number.get())).collect();
-    let own_chains = u32::try_from(d.manifest.keys().filter(|c| matches!(c, ChainRef::Stream(_))).count()).expect("stream files fit u32");
+    // the stream files of the tracks taken again: one whose track's definition was lost holds no item and is made
+    // anew when the track is added again
+    let streams = resumed
+        .tracks
+        .iter()
+        .filter(|t| d.manifest.contains_key(&ChainRef::Stream(track_def_id(t))))
+        .count();
+    let own_chains = u32::try_from(streams).expect("stream files fit u32");
     let core = Core {
         describe: resumed.describe,
         clocks: resumed.clocks.clone(),

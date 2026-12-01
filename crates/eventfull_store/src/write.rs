@@ -265,6 +265,15 @@ fn check_window(window: u32) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Remove the stream file at `path` of a track its run does not have, where one is left: see
+/// [Shared::add_stream_track].
+fn remove_unread(path: &std::path::Path) -> Result<(), StoreError> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(crate::error::io("removing a stream file holding no track", path)(e)),
+        _ => Ok(()),
+    }
+}
+
 /// Refused for a reorder window above [REORDER_WINDOW_MAX] or summary blocks above [SUMMARY_BLOCK_BYTES_MAX].
 fn check_options(options: &RunOptions) -> Result<(), StoreError> {
     check_window(options.window)?;
@@ -787,14 +796,25 @@ impl Shared {
     /// [Self::reserve_stream] before: the file made, the track added, its definition put in the file at once (a
     /// reader knows the track before its first chunk), the run's manifest naming the file put in the project file, a
     /// [TracksAdded](eventfull_core::Call::TracksAdded) entry. The chain and its file. Refused before the track is
-    /// added, the count goes back and the file is removed; refused after, the run keeps the track as dead, the file as
-    /// written so far.
+    /// added, the count goes back and the file made is removed; refused after, the run keeps the track as dead, the
+    /// file as written so far. A track the run has is refused before its file is touched.
+    ///
+    /// A file already at the track's path, in a run taken again without the track, is one its recovery found cut
+    /// before the track's definition: no item of it reads, and it is made anew.
     pub(crate) fn add_stream_track(&self, def: &TrackDefOwned, note: Option<StoreNote>) -> Result<(Chain, std::path::PathBuf), StoreError> {
         let number = def.number.get();
         let id = crate::describe::track_def_id(def);
+        if let Err(e) = self.check_track(def) {
+            self.core().own_chains -= 1;
+            return Err(e);
+        }
         // a memory project reserves no stream file
         let files = self.core().project.project().files_dir().expect("a stream file is reserved in a project file only");
         let path = crate::layout::stream_file(&files, self.id, id);
+        if let Err(e) = remove_unread(&path) {
+            self.core().own_chains -= 1;
+            return Err(e);
+        }
         let made = Chain::create_stream(&path, (Scope::Stream(number), self.producer()), self.id, id.0, &self.options);
         let added = made.and_then(|chain| {
             let mut core = self.core();

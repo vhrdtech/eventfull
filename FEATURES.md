@@ -192,7 +192,11 @@ by IOWeaver" rather than "verified here".
   and damage in it ends that track alone. Tested: `tests/it/events_stream.rs` (followed while written and after a
   reopen, damage in the stream file).
   Its payloads are stored raw, never lz4, so a `MappedTape` reads each item in place (`events.rs` `payload_codec`).
-  Tested: `tests/it/events_stream.rs` (payloads raw though they compress).
+  A track added again is refused before its stream file is touched. A reopened run that lost a track's definition (its
+  stream file cut before it) makes the file anew when the producer adds the track again (`write.rs`
+  `add_stream_track`); `own_chains` counts the stream files of the tracks taken again. Tested: `tests/it/events_stream.rs`
+  (payloads raw though they compress, a track added again, a stream file cut to its piece head, a stop before the
+  first chunk).
 - 🐛 **CORE-132 follow-series**: a store open to read shows no series track of a run another process writes, in the
   project file or a stream file: the follower's `RunSnapshot` holds events tracks only (`follow.rs`
   `RunFollow::snapshot`). The run's series read once it is closed.
