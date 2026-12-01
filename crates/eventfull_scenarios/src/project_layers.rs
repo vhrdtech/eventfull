@@ -158,7 +158,7 @@ impl ProjectLayers {
     fn read_back(&mut self, ctx: &mut StepCtx) -> Result<(), StepError> {
         let sample = self.sample()?;
         sample.store.project().flush()?;
-        let path = sample.store.path().to_path_buf();
+        let path = sample.project_path().to_path_buf();
         ctx.count("project file", std::fs::metadata(&path)?.len(), "B");
         let t0 = std::time::Instant::now();
         let other = Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh)?;

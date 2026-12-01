@@ -26,7 +26,7 @@ use crate::error::{Refused, StoreError};
 use crate::merge::Owned;
 use crate::parts::RunIndex;
 use crate::read::{ChainReader, SamplesRead, SeriesColumns, SummaryRead};
-use crate::sources::PieceFiles;
+use crate::sources::ProjectPieces;
 use crate::timeline::{Hole, HoleWhy, TimelineTrack, TrackState};
 
 /// A layer's run's series track: its chain, kept open, and its stretches when the track was built.
@@ -212,7 +212,7 @@ impl TimelineTrack {
     }
 
     /// The chain of `run`'s series of this track, as the track opened it; None for a run giving none.
-    pub fn series_chain(&self, run: RunId) -> Option<&ChainReader<PieceFiles>> {
+    pub fn series_chain(&self, run: RunId) -> Option<&ChainReader<ProjectPieces>> {
         let s = self.run_at(run)?.series.as_ref()?;
         Some(s.index.reader.chain_of(self.id))
     }
@@ -262,7 +262,7 @@ impl MergedColumns {
 pub struct TimelineSeries<'t> {
     track: TrackId,
     merge: SeriesMerge,
-    chains: Vec<&'t ChainReader<PieceFiles>>,
+    chains: Vec<&'t ChainReader<ProjectPieces>>,
 }
 
 impl core::fmt::Debug for TimelineSeries<'_> {
@@ -281,12 +281,12 @@ impl<'t> TimelineSeries<'t> {
     }
 
     /// The chain of source `source`.
-    pub fn chain(&self, source: usize) -> Option<&'t ChainReader<PieceFiles>> {
+    pub fn chain(&self, source: usize) -> Option<&'t ChainReader<ProjectPieces>> {
         self.chains.get(source).copied()
     }
 
     /// The chain and samples in `ticks` of each stretch reaching into them, with its place.
-    fn parts(&self, ticks: TickSpan) -> impl Iterator<Item = (usize, &'t ChainReader<PieceFiles>, Range<u64>)> + '_ {
+    fn parts(&self, ticks: TickSpan) -> impl Iterator<Item = (usize, &'t ChainReader<ProjectPieces>, Range<u64>)> + '_ {
         self.merge.places_in(ticks).filter_map(move |k| {
             let s = self.merge.stretches.get(k)?;
             let r = s.samples_in(ticks);

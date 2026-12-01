@@ -171,8 +171,6 @@ pub enum Refused {
     /// [SeriesWriter::restart]: crate::SeriesWriter::restart
     /// [SeriesWriter::continue_grid]: crate::SeriesWriter::continue_grid
     NeedsTime { track: u32 },
-    /// A late item in a run kept in memory, which has no backfill run.
-    LateInMemory,
     /// A run kept in memory bounded below [MEMORY_BYTES_MIN](crate::MEMORY_BYTES_MIN).
     MemoryBoundTooSmall { bytes_max: u64 },
     /// A clock origin this reader doesn't know.

@@ -205,7 +205,8 @@ impl ProjectFile {
     /// [ProjectOptions::cut] bytes or [MemoryBound]'s piece size, whichever is less, and its oldest pieces dropped once
     /// they hold more than the bound ([RunWriter::memory_held](crate::RunWriter::memory_held)). A run in it keeps no
     /// live log and places no checkpoint index blocks: what they recover after a crash goes with the process. A late
-    /// item is refused ([Refused::LateInMemory]), and a series goes to the project's pieces whatever its rate. A reader
+    /// item goes to the run's backfill run in the project, as in a file, and a series goes to the project's pieces
+    /// whatever its rate. A reader
     /// in the process reads a run through [RunWriter::memory_chain](crate::RunWriter::memory_chain).
     pub fn memory(options: ProjectOptions, bound: MemoryBound) -> Result<Self, StoreError> {
         Ok(Self { inner: Arc::new(ProjectInner::memory(options, bound)?) })
@@ -551,11 +552,6 @@ impl ProjectInner {
             Home::File(_) => None,
             Home::Memory { bound, .. } => Some(*bound),
         }
-    }
-
-    /// Whether the project is kept in memory.
-    pub(crate) fn is_memory(&self) -> bool {
-        matches!(self.home, Home::Memory { .. })
     }
 
     /// The pieces of a memory project and what its bound dropped; None for a file.

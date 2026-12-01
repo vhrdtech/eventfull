@@ -2,7 +2,7 @@
 //! warm frame allocates nothing.
 
 use eventfull_samples::store::{PHASE_SAMPLES, RERUN_OFFSET, SampleStore};
-use eventfull_store::{ChainReader, PieceFiles, SeriesMerge, TimelineTrack};
+use eventfull_store::{ChainReader, ProjectPieces, SeriesMerge, TimelineTrack};
 use eventfull_time::Clock;
 use eventfull_view::Orientation;
 use eventfull_view::series::{self, Channels, RangeRule, SeriesLane, SeriesLaneInput, SeriesTrack, ValueAxisState};
@@ -20,7 +20,7 @@ fn layered() -> (SampleStore, std::sync::Arc<TimelineTrack>) {
     (s, t)
 }
 
-fn chains<'t>(t: &'t TimelineTrack, merge: &SeriesMerge) -> Vec<&'t ChainReader<PieceFiles>> {
+fn chains<'t>(t: &'t TimelineTrack, merge: &SeriesMerge) -> Vec<&'t ChainReader<ProjectPieces>> {
     merge.sources.iter().map(|s| t.series_chain(s.run).expect("a chain")).collect()
 }
 

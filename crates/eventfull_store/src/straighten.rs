@@ -160,8 +160,16 @@ impl Store {
         let mut w = self.begin_noted(&record, options, Some(note))?;
         debug_assert_eq!(w.id(), id, "the writer derives the same id");
         // this straighten's own: a folder a stopped one left goes first
-        let scratch = crate::layout::files_dir(&self.inner.path).join(SCRATCH_DIR).join(crate::layout::run_name(&id));
-        remove_scratch(&scratch)?;
+        // a memory project has no folder: its straighten sorts in memory
+        let scratch = self
+            .inner
+            .project
+            .inner()
+            .files_dir()
+            .map(|f| f.join(SCRATCH_DIR).join(crate::layout::run_name(&id)));
+        if let Some(s) = &scratch {
+            remove_scratch(s)?;
+        }
         let copied = (|| {
             // a run's files define only the clocks its data counts: the new run numbers them anew, by key
             let mut numbers = std::collections::BTreeMap::new();
@@ -180,11 +188,18 @@ impl Store {
                     map: renumbered(&origins.map)?,
                     by_source: renumbered(&origins.by_source)?,
                 };
-                copy_track(&mut w, &renumbered(def)?, &origins, track, *id, &scratch.join(id.0.to_string()))?;
+                copy_track(
+                    &mut w,
+                    &renumbered(def)?,
+                    &origins,
+                    track,
+                    *id,
+                    scratch.as_ref().map(|s| s.join(id.0.to_string())).as_deref(),
+                )?;
             }
             Ok(())
         })();
-        let removed = remove_scratch(&scratch);
+        let removed = scratch.as_deref().map_or(Ok(()), remove_scratch);
         match copied {
             Ok(()) => {
                 w.end_as(end.ending())?;

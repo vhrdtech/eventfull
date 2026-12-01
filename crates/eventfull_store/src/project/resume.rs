@@ -118,9 +118,6 @@ pub(crate) fn reopen(
     options: RunOptions,
     verdicts: Arc<VerdictTable>,
 ) -> Result<Arc<Shared>, StoreError> {
-    if project.is_memory() {
-        return Err(StoreError::Refused(Refused::NotInProject { what: "reopen in memory" }));
-    }
     match project.run(id) {
         None => return Err(StoreError::Runs(RunRefused::NotFound { run: id })),
         Some(r) if !r.is_closed() => return Err(StoreError::Runs(RunRefused::Writing { run: id })),
@@ -130,14 +127,14 @@ pub(crate) fn reopen(
     let taken = take(project, id, options, verdicts, Retake::Reopen)?;
     let Taken { shared, reader, tracks } = taken.ok_or(StoreError::Runs(RunRefused::Unreadable { run: id }))?;
     let files = project.files_dir();
-    let path = project.path().ok_or(StoreError::Runs(RunRefused::NotFound { run: id }))?.to_path_buf();
+    let home = shared.core().project.home().clone();
     for def in &tracks {
         let track = track_def_id(def);
         let number = def.number.get();
         match def.kind {
             TrackKindOwned::Events(kind) => {
                 let state = def.repeat.state().is_some();
-                let sealed = sealed_list(&shared, &reader, track, &path);
+                let sealed = sealed_list(&shared, &reader, track, &home);
                 let rules = TrackRules {
                     window: shared.options.window,
                     ordered: !shared.unordered && !state,
@@ -191,9 +188,18 @@ fn take(
     verdicts: Arc<VerdictTable>,
     how: Retake,
 ) -> Result<Option<Taken>, StoreError> {
-    let path = project.path().ok_or(StoreError::Runs(RunRefused::NotFound { run: id }))?.to_path_buf();
-    let open = (&crate::sources::default_open_files(), &crate::live::ChunkCache::process());
-    let reader = RunReader::open_project(&path, id, ReadMode::Prefix, open, &verdicts, true)?;
+    let cache = crate::live::ChunkCache::process();
+    let reader = match (project.path(), project.ring()) {
+        (Some(path), _) => {
+            RunReader::open_project(path, id, ReadMode::Prefix, (&crate::sources::default_open_files(), &cache), &verdicts, true)?
+        }
+        (None, Some(ring)) => {
+            let tapes = ring.tapes.clone();
+            drop(ring);
+            RunReader::open_memory(tapes, id, ReadMode::Prefix, &cache, &verdicts)?
+        }
+        (None, None) => return Err(StoreError::Runs(RunRefused::NotFound { run: id })),
+    };
     // a recovery leaves a stream file that doesn't read as a hole; a reopen would write on past it
     if how == Retake::Reopen && !reader.failed.is_empty() {
         return Err(StoreError::Runs(RunRefused::Unreadable { run: id }));
@@ -211,7 +217,8 @@ fn take(
     let log = options.live_log.is_some().then(|| resumed.describe.add_live_log()).transpose()?;
     let items = resumed.describe.whole_items(Scope::Events)?;
     let reopened = (how == Retake::Reopen).then_some(CallOwned::Reopened(RunOnly { run: id }));
-    let mut p = ProjectRun::resume(Arc::clone(project), id, (reopened, resumed.describe.bundle_defs()), &items)?;
+    let live = LiveRun::new(id, verdicts);
+    let mut p = ProjectRun::resume(Arc::clone(project), (id, &live), (reopened, resumed.describe.bundle_defs()), &items)?;
     for (i, clock) in resumed.clocks.iter().enumerate() {
         let number = u32::try_from(i + 1).expect("clock numbers fit u32");
         p.add_clock(&crate::describe::clock_to_tape(number, clock))?;
@@ -238,7 +245,6 @@ fn take(
         targets: Vec::new(),
         project: p,
     };
-    let live = LiveRun::new(id, verdicts);
     let shared = Shared::into_arc(Shared::new(id, options, record, unordered, core, live));
     Ok(Some(Taken { shared, reader, tracks: resumed.tracks }))
 }
@@ -293,9 +299,8 @@ fn events_track(
 }
 
 /// The chunks of events track `track` the file holds of the run `reader` reads, as the run's live reads list them.
-fn sealed_list(shared: &Shared, reader: &RunReader, track: TrackId, path: &std::path::Path) -> ChunkList {
+fn sealed_list(shared: &Shared, reader: &RunReader, track: TrackId, home: &PieceHome) -> ChunkList {
     let mut list = ChunkList::new(shared.live.verdicts().track(shared.id, track));
-    let home = PieceHome::File(path.to_path_buf());
     let mut piece: Option<(usize, Arc<PieceLoc>)> = None;
     for c in reader.events.chunks(track) {
         let loc = match &piece {

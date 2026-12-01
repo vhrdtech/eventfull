@@ -102,7 +102,7 @@ impl CrashRecovery {
     fn write(&mut self, ctx: &mut StepCtx) -> Result<(), StepError> {
         let sample = SampleStore::new_in(&self.scratch, self.seed)?;
         sample.store.project().flush()?;
-        self.closed_bytes = std::fs::metadata(sample.store.path())?.len();
+        self.closed_bytes = std::fs::metadata(sample.project_path())?.len();
         let items = self.size.pick(5_000usize, 50_000, 500_000);
         let mut live = sample.live(LIVE_LABEL)?;
         let mut left = items;
@@ -116,14 +116,14 @@ impl CrashRecovery {
         // The writer stays open to the end: what is in the file then is what a crash leaves.
         self.writer = Some(live);
         ctx.count("closed run", self.closed_bytes, "B");
-        ctx.count("file", std::fs::metadata(sample.store.path())?.len(), "B");
+        ctx.count("file", std::fs::metadata(sample.project_path())?.len(), "B");
         ctx.count("items written", items as u64, "items");
         self.sample = Some(sample);
         Ok(())
     }
 
     fn crash(&mut self, ctx: &mut StepCtx) -> Result<(), StepError> {
-        let path = self.sample()?.store.path().to_path_buf();
+        let path = self.sample()?.project_path().to_path_buf();
         let bytes = std::fs::read(&path)?;
         let len = bytes.len() as u64;
         let n = self.size.pick(3usize, 50, 500);

@@ -76,7 +76,25 @@ enum To {
     },
 }
 
+/// Where the pieces of a run of `project` are, readers in the process reading it through `live`: a run in memory is
+/// told of the pieces its project's bound drops.
+fn home_of(project: &ProjectInner, live: &Arc<LiveRun>) -> PieceHome {
+    match &project.home {
+        Home::File(path) => PieceHome::File(path.clone()),
+        Home::Memory { ring, .. } => {
+            let mut ring = ring.held("no panic holds the memory project's pieces");
+            ring.add_run(live);
+            PieceHome::Memory(MemoryHome { tapes: ring.tapes.clone(), first_piece: live.first_piece() })
+        }
+    }
+}
+
 impl ProjectRun {
+    /// The home of the run's pieces.
+    pub(crate) fn home(&self) -> &PieceHome {
+        &self.home
+    }
+
     /// Start run `run` in `project`: its describe items (`items`, encoded [Describe] records: run record, notes,
     /// manifest) put for every piece that holds its tracks, and its [Began](eventfull_core::Call::Began) entry.
     /// Readers in the process see it through `live`.
@@ -86,14 +104,7 @@ impl ProjectRun {
         (bundles, items): (impl Iterator<Item = &'b [u8]>, &[Vec<u8>]),
         live: &Arc<LiveRun>,
     ) -> Result<Self, StoreError> {
-        let home = match &project.home {
-            Home::File(path) => PieceHome::File(path.clone()),
-            Home::Memory { ring, .. } => {
-                let mut ring = ring.held("no panic holds the memory project's pieces");
-                ring.add_run(live);
-                PieceHome::Memory(MemoryHome { tapes: ring.tapes.clone(), first_piece: live.first_piece() })
-            }
-        };
+        let home = home_of(&project, live);
         let records = project.mux()?.records();
         let mut r = Self {
             home,
@@ -115,20 +126,17 @@ impl ProjectRun {
         Ok(r)
     }
 
-    /// Take run `run` of the project file `project` again to write on: no entry is written, its describe items
-    /// (`items`) are put again as at [Self::begin]. Only a run in a file: a memory project's runs end with it.
+    /// Take run `run` of `project` again to write on, readers in the process reading it through `live`: `entry`
+    /// written first when given, its describe items (`items`) put again as at [Self::begin].
     pub(crate) fn resume<'b>(
         project: Arc<ProjectInner>,
-        run: RunId,
+        (run, live): (RunId, &Arc<LiveRun>),
         (entry, bundles): (Option<CallOwned>, impl Iterator<Item = &'b [u8]>),
         items: &[Vec<u8>],
     ) -> Result<Self, StoreError> {
-        let Home::File(path) = &project.home else {
-            return Err(StoreError::Refused(Refused::NotInProject { what: "resume in memory" }));
-        };
         let records = project.mux()?.records();
         let mut r = Self {
-            home: PieceHome::File(path.clone()),
+            home: home_of(&project, live),
             owner: run.to_tape(),
             records,
             project,

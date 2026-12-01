@@ -58,7 +58,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
         let cols = warm.columns(range.clone(), COLUMNS)?;
         if cols.level.is_none() {
             // no level holds a column: the lane reads the samples
-            let read = |reads: &eventfull_store::SeriesReads<'_, eventfull_store::PieceFiles>| -> Res<usize> {
+            let read = |reads: &eventfull_store::SeriesReads<'_, eventfull_store::ProjectPieces>| -> Res<usize> {
                 Ok(reads.samples::<i16>(Some(range.clone()))?.runs.iter().map(|r| r.values.len()).sum())
             };
             read(&warm)?;
@@ -97,7 +97,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
             std::hint::black_box(warm.columns(range.clone(), COLUMNS).map(|c| c.stats.len()).unwrap_or_default());
         });
         // the visit alone, no fold: what reading the nodes costs, warm and cold
-        let visit = |reads: &eventfull_store::SeriesReads<'_, eventfull_store::PieceFiles>| {
+        let visit = |reads: &eventfull_store::SeriesReads<'_, eventfull_store::ProjectPieces>| {
             if let Some(level) = cols.level {
                 std::hint::black_box(reads.visit(level, cols.range.clone(), |n| {
                     std::hint::black_box(n.items);

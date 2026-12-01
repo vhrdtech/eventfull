@@ -124,6 +124,15 @@ pub struct LiveSample {
 }
 
 impl SampleStore {
+    /// The project file: a sample store is a file in its scratch folder.
+    ///
+    /// # Panics
+    ///
+    /// Never: a sample store is opened from a file.
+    pub fn project_path(&self) -> &std::path::Path {
+        self.store.path().expect("a sample store is a project file")
+    }
+
     /// The store with its closed run made current, written from `seed`.
     ///
     /// # Errors

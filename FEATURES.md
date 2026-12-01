@@ -158,6 +158,14 @@ by IOWeaver" rather than "verified here".
   deleted only once closed (`Refusal::Open`). A track is put into
   the file when defined (`TapeMux::put_definitions`): one with no data reads back present and empty. A memory project
   of puts alone keeps its bound. Open: CORE-122, CORE-123 (tpm P2555 `project-file.md`).
+- ✅ **CORE-126 store-memory**: `Store::memory(options, MemoryBound)`: a store over a memory project
+  (`ProjectFile::memory`), the store's runs, puts, timelines, snapshots, run reads, reopens, backfill runs and
+  straightens as in a file (`store.rs`). `RunReader` reads `ProjectPieces`, a project file or a memory project's
+  pieces (`sources.rs`, `RunReader::open_memory`); `Store::path` is None in memory. A straighten in memory sorts its
+  origin stretches in memory (`origin.rs`). The bound counts a backfill run's pieces with its run's. No other
+  process opens a memory store, and nothing recovers it. Tested: the store's integration tests in `store.rs`,
+  `runs.rs`, `timeline.rs`, `timeline_series.rs`, `straighten.rs` and `reopen.rs` run one body on both backings
+  (`on_both!`, `common::At`); `memory::the_bound_counts_the_pieces_of_a_backfill_run`.
 - ✅ **CORE-125 user-layer**: markers, labels, pins and manual map segments as `Project` calls on the project track.
   Undo, redo and revert are one stack in file order across the project track and every facts track (tpm P2555
   `project-file.md`, piece E).
@@ -799,8 +807,8 @@ the note says so.
   `MEMORY_BYTES_DEFAULT`, at least `MEMORY_BYTES_MIN`, 1 MiB, else `Refused::MemoryBoundTooSmall`). No folder
   (`RunWriter::dir()` and `RunFinished::dir` are None, `RunWriter::id()` names the run), no writer lock, no verdict
   files, no live log and no checkpoint index blocks (what they recover after a crash goes with the process). Its one
-  chain holds every track: `SeriesChain::Own` is refused, `Auto` goes to it; a late item is refused and counted
-  (`Refused::LateInMemory`, `refused_late_items`), as the run has no backfill run. Its pieces are ww_tape `MemPieces`
+  chain holds every track: every `SeriesChain` goes to the project's pieces; a late item goes to the run's backfill
+  run in the same memory project, and a closed run reopens there (CORE-126). Its pieces are ww_tape `MemPieces`
   (`sink.rs`: `RunTapes`, `RunSink`, `RunSource`, `SinkError`; a piece reserves its cut and a quarter), cut at
   `RunOptions::cut` bytes, an eighth of the bound or `MEMORY_PIECE_BYTES_MAX` (1 MiB), whichever is least. At each
   cut the oldest whole pieces are dropped while the pieces hold more than the bound (`chain.rs`, `Ring`), so held

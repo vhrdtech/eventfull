@@ -138,8 +138,6 @@ impl Default for Follow {
 
 pub(crate) struct Inner {
     pub(crate) options: StoreOptions,
-    /// The project file
-    pub(crate) path: std::path::PathBuf,
     pub(crate) project: ProjectFile,
     files: Arc<OpenFiles>,
     pub(crate) cache: Arc<ChunkCache>,
@@ -185,7 +183,7 @@ pub struct Store {
 
 impl core::fmt::Debug for Store {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Store").field("path", &self.inner.path).finish_non_exhaustive()
+        f.debug_struct("Store").field("path", &self.path()).finish_non_exhaustive()
     }
 }
 
@@ -200,7 +198,18 @@ impl Store {
         };
         let runs = project.state().runs.keys().map(|id| (*id, Entry::Closed)).collect();
         let verdicts = VerdictTable::of_project(path);
-        let inner = Inner::new(path, project, runs, (None, verdicts), options);
+        let inner = Inner::new(project, runs, (None, verdicts), options);
+        Ok(Self { inner: Arc::new(inner), watcher: None })
+    }
+
+    /// A store kept in memory, bounded by `bound`: a [ProjectFile::memory] with no file, no lock and no stream files.
+    /// Runs begin, close, reopen, are put, withdrawn, straightened and read as in a store of a file, late items go to
+    /// backfill runs, and readers in the process read them through the same timelines, snapshots and run reads. Past
+    /// the bound its oldest pieces are dropped: a read of a run gives what the pieces held still hold. No other process
+    /// can open it ([Store::open_read] takes a file).
+    pub fn memory(options: StoreOptions, bound: crate::MemoryBound) -> Result<Self, StoreError> {
+        let project = ProjectFile::memory(options.project.clone(), bound)?;
+        let inner = Inner::new(project, BTreeMap::new(), (None, VerdictTable::new()), options);
         Ok(Self { inner: Arc::new(inner), watcher: None })
     }
 
@@ -218,7 +227,7 @@ impl Store {
         };
         let mut follower = ProjectFollower::new(path, Arc::clone(project.inner()), Arc::clone(&verdicts), poll)?;
         let first = follower.refresh()?;
-        let inner = Arc::new(Inner::new(path, project, BTreeMap::new(), (Some(follower), verdicts), options));
+        let inner = Arc::new(Inner::new(project, BTreeMap::new(), (Some(follower), verdicts), options));
         inner.take_followed(&first);
         let watcher = match follow {
             Follow::Watched { poll } => {
@@ -266,16 +275,15 @@ impl Store {
         self.inner.followed_status().0
     }
 
-    /// The project file.
-    pub fn path(&self) -> &Path {
-        &self.inner.path
+    /// The project file; None for a store kept in memory ([Store::memory]).
+    pub fn path(&self) -> Option<&Path> {
+        self.inner.project.path()
     }
 }
 
 impl Inner {
-    /// The store of `project` at `path`, its runs as `runs`, following the file with `follower` when open to read.
+    /// The store of `project`, its runs as `runs`, following the file with `follower` when open to read.
     fn new(
-        path: &Path,
         project: ProjectFile,
         runs: BTreeMap<RunId, Entry>,
         (follower, verdicts): (Option<ProjectFollower>, Arc<VerdictTable>),
@@ -287,7 +295,6 @@ impl Inner {
             cache: ChunkCache::new(options.chunk_cache_bytes, Arc::clone(&files)),
             verdicts,
             files,
-            path: path.to_path_buf(),
             project,
             hub: Arc::default(),
             others: FollowedWaits::default(),
@@ -306,6 +313,18 @@ impl Inner {
             follow_status: Mutex::default(),
             options,
         }
+    }
+}
+
+impl Inner {
+    /// Run `id` read from the project: its file, or the pieces of a memory project.
+    pub(crate) fn open_run(&self, id: RunId) -> Result<RunReader, StoreError> {
+        let project = self.project.inner();
+        if let Some(path) = project.path() {
+            return RunReader::open_project(path, id, ReadMode::Prefix, (&self.files, &self.cache), &self.verdicts, project.grows());
+        }
+        let tapes = project.ring().expect("a project without a file is kept in memory").tapes.clone();
+        RunReader::open_memory(tapes, id, ReadMode::Prefix, &self.cache, &self.verdicts)
     }
 }
 
@@ -653,14 +672,7 @@ impl Store {
         if !self.inner.lock_runs().contains_key(&id) {
             return Err(StoreError::Runs(crate::RunRefused::NotFound { run: id }));
         }
-        let reader = RunReader::open_project(
-            &self.inner.path,
-            id,
-            ReadMode::Prefix,
-            (&self.inner.files, &self.inner.cache),
-            &self.inner.verdicts,
-            self.inner.project.inner().grows(),
-        )?;
+        let reader = self.inner.open_run(id)?;
         Ok(HeldRun { reader, run: id })
     }
 
@@ -685,7 +697,7 @@ impl Store {
     /// Check run `id`'s lineage against its sources in the project, as `checks` says ([check_lineage]).
     pub fn verify_lineage(&self, id: RunId, checks: ChunkChecks) -> Result<LineageCheck, StoreError> {
         let run = self.read_run(id)?;
-        let mut sources: BTreeMap<RunId, (HeldRun, SourceProofs<crate::sources::PieceFile>)> = BTreeMap::new();
+        let mut sources: BTreeMap<RunId, (HeldRun, SourceProofs<crate::sources::ProjectPiece>)> = BTreeMap::new();
         let mut claims: BTreeMap<RunId, Claim> = BTreeMap::new();
         check_lineage(&run.events, checks, |c, hash, checks| {
             let claim = if let Some(claim) = claims.get(&c.run) {
@@ -993,10 +1005,6 @@ impl Inner {
 
     pub(crate) fn raise(&self) {
         self.hub.raise();
-    }
-
-    pub(crate) fn files(&self) -> &Arc<OpenFiles> {
-        &self.files
     }
 
     /// Write a put of `run` over `tracks` and `range`, over their tops now, without checks.

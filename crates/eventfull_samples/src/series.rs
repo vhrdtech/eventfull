@@ -8,7 +8,7 @@ use eventfull_datagen::series::{
     AUTORANGE_RATE_HZ, MIC_RATE_HZ, PHASE_CHANNELS, PHASE_RATE_HZ, Stretch, autorange_current, frame4_mic, frame4_phase, phase_currents,
 };
 use eventfull_store::{
-    ChainReader, CloseAs, PieceFiles, PieceSources, ProjectOptions, ReadMode, RunFile, RunOptions, RunReader, SeriesChain,
+    ChainReader, CloseAs, PieceFiles, PieceSources, ProjectOptions, ProjectPieces, ReadMode, RunFile, RunOptions, RunReader, SeriesChain,
 };
 use eventfull_time::{Clock, Tick};
 use exact_units::{Magnitude, Ratio64};
@@ -39,7 +39,7 @@ pub struct SeriesRun {
 
 impl SeriesRun {
     /// The chain holding the track: its timeline, levels, summaries and samples.
-    pub fn chain(&self) -> &ChainReader<PieceFiles> {
+    pub fn chain(&self) -> &ChainReader<ProjectPieces> {
         self.reader.chain_of(self.track)
     }
 
@@ -432,7 +432,7 @@ impl LiveSeries {
     }
 
     /// A reader of the run in its project file, which a refresh follows; None for a run kept in memory.
-    pub fn reader(&self) -> Option<Result<ChainReader<PieceFiles>, SampleError>> {
+    pub fn reader(&self) -> Option<Result<ChainReader<ProjectPieces>, SampleError>> {
         let path = self.project_path()?;
         Some(RunReader::open(path, self.run.id(), ReadMode::Prefix).map(|r| r.events).map_err(SampleError::from))
     }

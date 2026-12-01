@@ -223,6 +223,157 @@ impl PieceSources for MemoryChain {
     }
 }
 
+/// The pieces of one run's chain in a project, wherever the project keeps them: its file, or memory.
+///
+/// A [RunReader](crate::RunReader) reads a run of either through this one type, so the store reads a project in memory
+/// ([Store::memory](crate::Store::memory)) as it reads a file.
+#[derive(Debug, Clone)]
+pub enum ProjectPieces {
+    /// A project file or a stream file, opened through a shared [OpenFiles].
+    File(PieceFiles),
+    /// The pieces of a memory project.
+    Memory(MemoryChain),
+}
+
+impl ProjectPieces {
+    /// The files' paths, by source; none for pieces in memory.
+    pub fn paths(&self) -> &[PathBuf] {
+        match self {
+            Self::File(f) => f.paths(),
+            Self::Memory(_) => &[],
+        }
+    }
+}
+
+/// One piece of [ProjectPieces].
+#[derive(Debug)]
+pub enum ProjectPiece {
+    /// An open piece file.
+    File(Arc<PieceFile>),
+    /// A memory tape.
+    Memory(MemPiece),
+}
+
+/// Why a piece of [ProjectPieces] doesn't read.
+#[derive(Debug)]
+pub enum PieceError {
+    /// The file layer's error.
+    File(FsError),
+    /// The memory tape's error.
+    Memory(MemError),
+}
+
+impl core::fmt::Display for PieceError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::File(e) => write!(f, "{e}"),
+            Self::Memory(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl core::error::Error for PieceError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::File(e) => Some(e),
+            Self::Memory(e) => Some(e),
+        }
+    }
+}
+
+impl ByteSource for ProjectPiece {
+    type Error = PieceError;
+
+    fn size(&self) -> Result<u64, PieceError> {
+        match self {
+            Self::File(f) => f.size().map_err(PieceError::File),
+            Self::Memory(m) => m.size().map_err(PieceError::Memory),
+        }
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), PieceError> {
+        match self {
+            Self::File(f) => f.read_at(offset, buf).map_err(PieceError::File),
+            Self::Memory(m) => m.read_at(offset, buf).map_err(PieceError::Memory),
+        }
+    }
+
+    fn start(&self) -> Result<u64, PieceError> {
+        match self {
+            Self::File(f) => f.start().map_err(PieceError::File),
+            Self::Memory(m) => m.start().map_err(PieceError::Memory),
+        }
+    }
+
+    fn trusted(&self) -> bool {
+        match self {
+            Self::File(f) => f.trusted(),
+            Self::Memory(m) => m.trusted(),
+        }
+    }
+}
+
+impl PieceSources for ProjectPieces {
+    type Error = PieceError;
+    type Source = ProjectPiece;
+
+    fn count(&self) -> usize {
+        match self {
+            Self::File(f) => f.count(),
+            Self::Memory(m) => m.count(),
+        }
+    }
+
+    fn first(&self) -> usize {
+        match self {
+            Self::File(f) => f.first(),
+            Self::Memory(m) => m.first(),
+        }
+    }
+
+    fn open(&self, i: usize) -> Result<Arc<ProjectPiece>, StoreError> {
+        Ok(Arc::new(match self {
+            Self::File(f) => ProjectPiece::File(f.open(i)?),
+            Self::Memory(m) => ProjectPiece::Memory(Arc::unwrap_or_clone(m.open(i)?)),
+        }))
+    }
+
+    fn in_place(&self, i: usize) -> Option<Arc<[u8]>> {
+        match self {
+            Self::File(f) => f.in_place(i),
+            Self::Memory(m) => m.in_place(i),
+        }
+    }
+
+    fn seq(&self, i: usize) -> u64 {
+        match self {
+            Self::File(f) => f.seq(i),
+            Self::Memory(m) => m.seq(i),
+        }
+    }
+
+    fn place(&self) -> Option<ChainPlace> {
+        match self {
+            Self::File(f) => f.place(),
+            Self::Memory(m) => m.place(),
+        }
+    }
+
+    fn in_memory(&self) -> bool {
+        match self {
+            Self::File(f) => f.in_memory(),
+            Self::Memory(m) => m.in_memory(),
+        }
+    }
+
+    fn rescan(&mut self) -> Result<Rescanned, StoreError> {
+        match self {
+            Self::File(f) => f.rescan(),
+            Self::Memory(m) => m.rescan(),
+        }
+    }
+}
+
 /// One open piece file, counted in its [OpenFiles] while it lives.
 #[derive(Debug)]
 pub struct PieceFile {

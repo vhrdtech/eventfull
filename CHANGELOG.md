@@ -12,6 +12,22 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Store::memory`: a store in memory, runs read, reopened and straightened as in a file (CORE-126).
+- `ProjectPieces`: a run's pieces in a project file or in memory, what `RunReader` reads (CORE-126).
+
+### Changed
+
+- A memory project sends late items to a backfill run and puts every series in its pieces (CORE-98, CORE-126).
+- A closed run of a memory project reopens (CORE-126).
+- **Breaking:** `Store::path` returns `Option<&Path>`: None for a memory store (CORE-126).
+- **Breaking:** `RunReader`'s chains are `ChainReader<ProjectPieces>`, not `ChainReader<PieceFiles>` (CORE-126).
+
+### Removed
+
+- **Breaking:** `Refused::LateInMemory`, `refused_late_items` and `RunClosed::refused_late_items`: memory runs keep late items (CORE-126).
+
 ## [0.36.0] - 2026-12-01
 
 - `VideoReader::codec`: the stream's codec as FFmpeg names it (TL-114).

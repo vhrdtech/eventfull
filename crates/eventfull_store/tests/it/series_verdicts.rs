@@ -51,7 +51,7 @@ fn open(root: &Path, done: &RunClosed, mode: ReadMode) -> RunReader {
     RunReader::open(&common::project_path(root), done.id, mode).expect("open")
 }
 
-fn chain(r: &RunReader) -> &ChainReader<eventfull_store::PieceFiles> {
+fn chain(r: &RunReader) -> &ChainReader<eventfull_store::ProjectPieces> {
     &r.series[&id(&volts())]
 }
 
@@ -709,7 +709,7 @@ fn a_multi_channel_chunk_gone_bad_is_found_by_every_read() {
         w.push_samples(10, part).expect("samples");
     }
     let done = w.close(CloseAs::Closed).expect("close");
-    fn chain<'r>(r: &'r RunReader, def: &ww_tape::TrackDefOwned) -> &'r ChainReader<eventfull_store::PieceFiles> {
+    fn chain<'r>(r: &'r RunReader, def: &ww_tape::TrackDefOwned) -> &'r ChainReader<eventfull_store::ProjectPieces> {
         &r.series[&id(def)]
     }
     let r = open(root.path(), &done, ReadMode::Prefix);

@@ -10,7 +10,8 @@
 //!
 //! A straighten sorts the stretches by source in batches of at most [ORIGIN_SORT_BYTES_MAX] bytes, spilled to a
 //! scratch folder beside the project file (`<name>.files/`[SCRATCH_DIR]) and merged from there, at most [ORIGIN_SORT_FILES_MAX] files at
-//! once: its memory does not grow with the track.
+//! once: its memory does not grow with the track. A store kept in memory has no folder: it sorts every stretch in
+//! memory, as many as the items its bound holds.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
@@ -96,7 +97,8 @@ pub(crate) fn origin_defs(def: &TrackDefOwned, number: u32) -> OriginDefs {
 }
 
 /// Copy events track `id` (`def`), read through `track`, to `w` in order of start, and where each item came from to
-/// its origin tracks `origins`; the stretches are sorted by source in `scratch`, a folder of this copy's own. A state
+/// its origin tracks `origins`; the stretches are sorted by source in `scratch`, a folder of this copy's own, or all in
+/// memory for None. A state
 /// track's items are put again, its origin tracks left empty: a put has no reference.
 pub(crate) fn copy_track(
     w: &mut StoreWriter,
@@ -104,7 +106,7 @@ pub(crate) fn copy_track(
     origins: &OriginDefs,
     track: &Arc<TimelineTrack>,
     id: TrackId,
-    scratch: &Path,
+    scratch: Option<&Path>,
 ) -> Result<(), StoreError> {
     let mut h = w.add_events_track(def)?;
     let map_id = crate::describe::track_def_id(&origins.map);
@@ -125,7 +127,10 @@ pub(crate) fn copy_track(
         }
         return Ok(());
     }
-    let mut sorter = Sorter::new(scratch.to_path_buf(), ORIGIN_SORT_BYTES_MAX / core::mem::size_of::<Stretch>());
+    let mut sorter = match scratch {
+        Some(dir) => Sorter::new(dir.to_path_buf(), ORIGIN_SORT_BYTES_MAX / core::mem::size_of::<Stretch>()),
+        None => Sorter::in_memory(),
+    };
     let mut stretch: Option<(OriginStretch, i64, i64)> = None;
     let mut first_start = None;
     let mut next = 0u64;
@@ -222,7 +227,8 @@ impl Stretch {
 
 /// Stretches sorted by source run, then source ordinal, in memory up to `cap` of them and in spilled batches past it.
 struct Sorter {
-    dir: PathBuf,
+    /// Where batches spill; None keeps them all in memory
+    dir: Option<PathBuf>,
     cap: usize,
     /// The source runs, in order of first sight; a stretch names its source by place here
     sources: Vec<RunId>,
@@ -235,9 +241,14 @@ struct Sorter {
 
 impl Sorter {
     fn new(dir: PathBuf, cap: usize) -> Self {
+        Self { dir: Some(dir), cap: cap.max(1), ..Self::in_memory() }
+    }
+
+    /// A sorter that never spills: every stretch stays in memory.
+    fn in_memory() -> Self {
         Self {
-            dir,
-            cap: cap.max(1),
+            dir: None,
+            cap: usize::MAX,
             sources: Vec::new(),
             rank: Vec::new(),
             buf: Vec::new(),
@@ -291,9 +302,10 @@ impl Sorter {
     }
 
     fn next_path(&mut self) -> Result<PathBuf, StoreError> {
-        std::fs::create_dir_all(&self.dir).map_err(io("making the sort folder", &self.dir))?;
+        let dir = self.dir.as_ref().expect("only a sorter with a folder spills: its cap is reached");
+        std::fs::create_dir_all(dir).map_err(io("making the sort folder", dir))?;
         self.made += 1;
-        Ok(self.dir.join(format!("{}.bin", self.made)))
+        Ok(dir.join(format!("{}.bin", self.made)))
     }
 
     /// Hand every stretch to `f`, sorted.

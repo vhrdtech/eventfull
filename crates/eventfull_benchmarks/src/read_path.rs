@@ -512,7 +512,7 @@ fn zoom(scratch: &str) -> Res<()> {
 }
 
 /// The frames of [zoom] with `checks`.
-fn zoom_frames(r: &ChainReader<eventfull_store::PieceFiles>, id: eventfull_core::TrackId, n: i64, checks: ChunkChecks) -> Res<()> {
+fn zoom_frames(r: &ChainReader<eventfull_store::ProjectPieces>, id: eventfull_core::TrackId, n: i64, checks: ChunkChecks) -> Res<()> {
     let kept = r.event_reads(id)?.with_checks(checks);
     let (first, last) = kept.extent().ok_or("an empty track")?;
     println!(

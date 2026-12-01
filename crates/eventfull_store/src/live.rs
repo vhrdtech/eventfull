@@ -663,8 +663,6 @@ struct TrackState {
     front_bytes: usize,
     /// Items that came late and went to the backfill run, over the run's life
     late: u64,
-    /// Items that came late to a run kept in memory, which has no backfill run: refused ([Refused::LateInMemory])
-    refused_late: u64,
     /// The newest sealed item's value of each relation whose items carry values: what a push before every open item
     /// is checked against; empty before the first seal
     sealed_last: Vec<u64>,
@@ -694,7 +692,6 @@ impl TrackState {
             durable_cap: None,
             front_bytes: 0,
             late: 0,
-            refused_late: 0,
             sealed_last: Vec::new(),
         }
     }
@@ -922,18 +919,6 @@ impl LiveTrack {
         self.lock().late
     }
 
-    /// Items that came late to a run kept in memory and were refused ([Refused::LateInMemory]), over the run's life.
-    pub fn refused_late_items(&self) -> u64 {
-        self.lock().refused_late
-    }
-
-    /// Count an item that came late to a run kept in memory, refused.
-    pub(crate) fn count_refused_late(&self) {
-        let mut s = self.lock();
-        s.refused_late = s.refused_late.saturating_add(1);
-        s.version += 1;
-    }
-
     /// Count an item that came late and went to the backfill run.
     pub(crate) fn count_late(&self) {
         let mut s = self.lock();
@@ -1121,7 +1106,6 @@ impl LiveTrack {
             final_open,
             durable_open,
             late: s.late,
-            refused_late: s.refused_late,
             open,
             version: s.version,
             tail_damage: Vec::new(),
@@ -1210,8 +1194,6 @@ pub struct TrackSnapshot {
     durable_open: usize,
     /// Items that came late ([Self::late_items])
     late: u64,
-    /// Items that came late and were refused ([Self::refused_late_items])
-    refused_late: u64,
     /// Changes of the track up to this snapshot.
     pub version: u64,
     /// A follower's damage after the track's last chunk that no block is known to own: the first places, and how
@@ -1241,7 +1223,6 @@ impl TrackSnapshot {
             final_open: 0,
             durable_open: 0,
             late: 0,
-            refused_late: 0,
             version,
             tail_damage,
             tail_damage_places,
@@ -1309,12 +1290,6 @@ impl TrackSnapshot {
     /// a run, kept in memory only (a follower's and a recovered run's count is 0).
     pub fn late_items(&self) -> u64 {
         self.late
-    }
-
-    /// Items of this track that came late to a run kept in memory and were refused ([Refused::LateInMemory]), since
-    /// the writer started; kept in memory only.
-    pub fn refused_late_items(&self) -> u64 {
-        self.refused_late
     }
 
     /// Reads on the packed chunks ([EventReads]): the sealed chunks through `cache`, then the open items. Refuses a

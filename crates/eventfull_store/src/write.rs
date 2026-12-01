@@ -35,7 +35,7 @@
 //! or a change of scale. Each chunk's head carries its grid, so a chunk reads alone.
 //!
 //! A memory project ([ProjectFile::memory](crate::ProjectFile::memory)) keeps its pieces in memory, its oldest dropped
-//! past its [MemoryBound](crate::MemoryBound). Late items are refused there: such a run has no backfill run, and no
+//! past its [MemoryBound](crate::MemoryBound). Late items go to a backfill run in the same project, as in a file; no
 //! series gets a stream file.
 //!
 //! In deterministic mode ([RunOptions::deterministic]) the same calls in the same order give the same bytes: the
@@ -388,9 +388,6 @@ pub struct RunClosed {
     /// Items that came late, by track id: tracks with any, over the writer's life (kept in memory only, so a recovered
     /// run has none).
     pub late_items: BTreeMap<TrackId, u64>,
-    /// Items that came late to a run of a memory project and were refused ([Refused::LateInMemory]), by track id: tracks
-    /// with any.
-    pub refused_late_items: BTreeMap<TrackId, u64>,
 }
 
 /// The shared lock held. Let go, it wakes the item waits a write of the live log under it reached: no task is woken
@@ -634,9 +631,6 @@ impl Shared {
             return Ok(Arc::clone(b));
         }
         let project = Arc::clone(self.core().project.project());
-        if project.is_memory() {
-            return Err(StoreError::Refused(Refused::LateInMemory));
-        }
         let run = backfill_run(&self.run, self.id);
         let note = Some(StoreNote::Backfill { of: self.id });
         // the nonce of the run, also when reopened by a session with options of its own
@@ -901,15 +895,7 @@ impl Shared {
         drop(core);
         let tracks = self.live.tracks();
         let late_items = tracks.iter().map(|t| (t.id, t.late_items())).filter(|(_, n)| *n > 0).collect();
-        let refused_late_items = tracks.iter().map(|t| (t.id, t.refused_late_items())).filter(|(_, n)| *n > 0).collect();
-        Ok(RunClosed {
-            id: self.id,
-            close,
-            series,
-            backfill,
-            late_items,
-            refused_late_items,
-        })
+        Ok(RunClosed { id: self.id, close, series, backfill, late_items })
     }
 }
 
@@ -961,7 +947,6 @@ impl RunWriter {
         let mut options = options;
         if let Some(bound) = project.memory_bound() {
             // what a live log and checkpoint index blocks recover after a crash goes with the process
-            options.own_chains_max = 0;
             options.live_log = None;
             options.index = IndexPolicy::NONE;
             options.summary_block_bytes = options.summary_block_bytes.min(bound.summary_block_bytes_max());
@@ -1187,7 +1172,8 @@ impl RunWriter {
     /// then every track of the run parked under the number it has in the project file ([Self::track_number] finds it
     /// by id). An events track goes on at its next ordinal. A series takes no sample until told when the next one is
     /// ([SeriesWriter::gap], [SeriesWriter::continue_grid]). A late item goes to the backfill run the run had, taken
-    /// again. Refused while a writer writes the run ([RunRefused::Writing](crate::RunRefused::Writing)), and in a memory project.
+    /// again. Refused while a writer writes the run ([RunRefused::Writing](crate::RunRefused::Writing)). In a
+    /// memory project the run goes on after what its bound still holds of it.
     pub fn reopen_in(project: &crate::ProjectFile, id: RunId, options: RunOptions) -> Result<Self, StoreError> {
         let verdicts = project.inner().path().map_or_else(VerdictTable::new, VerdictTable::of_project);
         Self::reopen_noted_in(project, id, options, verdicts)

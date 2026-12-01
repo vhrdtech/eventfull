@@ -1,7 +1,7 @@
 //! Fixed-rate series as a recorder writes them: two rates in one run read back exactly, summaries equal a naive
 //! model at every level, a zoomed-out read costs the same at 1 min and at 10 h, and the codec follows the chain.
 
-use eventfull_store::{ChainReader, CloseAs, PieceFiles, ReadMode, RunOptions, SampleRun, SeriesChain, SummaryNode};
+use eventfull_store::{ChainReader, CloseAs, ReadMode, RunOptions, SampleRun, SeriesChain, SummaryNode};
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::{Codec, Element, GridDefOwned, SampleShape, SeriesGrid, TrackDefOwned, TrackKindOwned};
@@ -198,7 +198,7 @@ fn naive(w: &Written, complex: bool, ch: usize, from: u64, items: u64) -> ww_tap
 }
 
 /// Every node of every level of `track` equals the naive statistics of its samples.
-fn check_levels(r: &ChainReader<PieceFiles>, def: &TrackDefOwned, w: &Written, complex: bool) -> usize {
+fn check_levels<P: eventfull_store::PieceSources + Sync>(r: &ChainReader<P>, def: &TrackDefOwned, w: &Written, complex: bool) -> usize {
     let frames = (w.values.len() / w.lanes) as u64;
     let levels = r.series_levels(id(def)).expect("levels");
     assert!(levels.len() >= 3, "{levels:?}");
@@ -313,7 +313,7 @@ fn the_codec_follows_the_chain_when_none_is_given() {
     drop((own, shared));
     let done = w.close(CloseAs::Closed).expect("close");
     let r = common::RunAt::new(root.path(), done.id).open(ReadMode::Prefix).expect("open");
-    let number = |c: &eventfull_store::ChainReader<eventfull_store::PieceFiles>, t: &TrackDefOwned| {
+    let number = |c: &eventfull_store::ChainReader<eventfull_store::ProjectPieces>, t: &TrackDefOwned| {
         c.described().track_by_id(id(t)).expect("the track").number.get()
     };
     let own = (common::stream_path(root.path(), done.id, id(&audio())), number(r.chain_of(id(&audio())), &audio()));

@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{
-    ChainReader, Change, Described, EventReads, HeldRun, PieceFiles, SeriesMerge, Store, StoreError, StoreSnapshot, Timeline,
+    ChainReader, Change, Described, EventReads, HeldRun, ProjectPieces, SeriesMerge, Store, StoreError, StoreSnapshot, Timeline,
     TimelineTrack, TrackFacts, TrackShape, Tracks,
 };
 use eventfull_view::decode::{Decoders, TrackDecoder};
@@ -283,7 +283,7 @@ impl<'r> Readers<'r> {
     }
 
     /// The chain of `facts`' series track in its run alone: followed while written, else as the epoch opened it.
-    fn alone(&self, facts: &TrackFacts) -> Option<&ChainReader<PieceFiles>> {
+    fn alone(&self, facts: &TrackFacts) -> Option<&ChainReader<ProjectPieces>> {
         match self.followed.get(&facts.run) {
             Some(held) => held.series.get(&facts.id),
             None => self.runs.open.get(&facts.run)?.series.get(&facts.id),
@@ -377,8 +377,8 @@ struct LayerChains<'a> {
     followed: &'a BTreeMap<RunId, HeldRun>,
 }
 
-impl SeriesChains<PieceFiles> for LayerChains<'_> {
-    fn chain(&self, source: usize) -> Option<&ChainReader<PieceFiles>> {
+impl SeriesChains<ProjectPieces> for LayerChains<'_> {
+    fn chain(&self, source: usize) -> Option<&ChainReader<ProjectPieces>> {
         let run = self.merge.sources.get(source)?.run;
         match self.followed.get(&run) {
             Some(held) => held.series.get(&self.track),

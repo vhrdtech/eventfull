@@ -512,7 +512,8 @@ impl SeriesWriter {
 
     /// Whether the series gets a chain of its own, the chain counted when it does: [SeriesChain::Own] is refused
     /// past [RunOptions::own_chains_max](crate::RunOptions::own_chains_max), [SeriesChain::Auto] goes to the
-    /// shared chain then, and when its rate is below the threshold or not known.
+    /// shared chain then, and when its rate is below the threshold or not known. A memory project keeps no stream
+    /// file: every series goes to its pieces, whatever `chain` asks.
     fn reserve_own(
         shared: &Shared,
         def: &TrackDefOwned,
@@ -521,6 +522,9 @@ impl SeriesWriter {
         chain: SeriesChain,
     ) -> Result<bool, StoreError> {
         let mut core = shared.core();
+        if core.project.project().memory_bound().is_some() {
+            return Ok(false);
+        }
         let room = core.own_chains < shared.options.own_chains_max;
         let own = match chain {
             SeriesChain::Own if !room => return Err(StoreError::Refused(Refused::OwnChainsMax { max: shared.options.own_chains_max })),

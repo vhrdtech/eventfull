@@ -42,14 +42,14 @@ fn write_step(store: &Store, seed: u64, step: i64) -> RunId {
 /// The project file of `to` replaced from outside by that of `from`, as a restore or rsync does it: copied beside
 /// its target and renamed over it, so the new file is another file than the one replaced.
 fn replace_project(from: &Store, to: &Store) {
-    let aside = to.path().with_extension("tmp");
-    std::fs::copy(from.path(), &aside).expect("copy");
-    std::fs::rename(&aside, to.path()).expect("rename");
+    let aside = to.path().expect("a project file").with_extension("tmp");
+    std::fs::copy(from.path().expect("a project file"), &aside).expect("copy");
+    std::fs::rename(&aside, to.path().expect("a project file")).expect("rename");
 }
 
 /// Where run `id` of `store` is.
 fn at(store: &Store, id: RunId) -> common::RunAt {
-    common::RunAt::new(store.path().parent().expect("a root"), id)
+    common::RunAt::new(store.path().expect("a project file").parent().expect("a root"), id)
 }
 
 /// Where chunk `c` of reader `r` ends in the file.
@@ -61,7 +61,7 @@ fn chunk_end(_r: &RunReader, c: &eventfull_store::ChunkRef) -> usize {
 fn flip(store: &Store, id: RunId, k: usize) -> (std::path::PathBuf, Vec<u8>, u64) {
     let r = store.read_run(id).expect("read");
     let c = r.events.chunks(track_id())[k];
-    let piece = store.path().to_path_buf();
+    let piece = store.path().expect("a project file").to_path_buf();
     let whole = std::fs::read(&piece).expect("piece");
     let mut bad = whole.clone();
     bad[chunk_end(&r, &c) - 8] ^= 0x20;
@@ -325,7 +325,7 @@ fn a_run_replaced_by_another_recording_is_read_anew() {
     assert_eq!(write_step(&o, 8, 7), id, "another recording, the same id");
     replace_project(&o, &s);
     let (again, fresh) = (s.read_run(id).expect("read"), store(root.path(), 3).read_run(id).expect("read"));
-    let alone = RunReader::open(s.path(), id, ReadMode::Prefix).expect("open");
+    let alone = RunReader::open(s.path().expect("a project file"), id, ReadMode::Prefix).expect("open");
     for (who, r) in [("the store", &*again), ("a new store", &*fresh), ("a reader alone", &alone)] {
         assert_eq!(node(r, ChunkChecks::Strict), Ok(0), "{who}");
         let items = r.events.items(track_id(), None).expect("items");
@@ -375,7 +375,7 @@ fn a_piece_put_back_in_place_after_a_cut_is_read_anew() {
     let end = chunk_end(&r, &c);
     drop(r);
     let dir = at(&s, id);
-    let piece = s.path().to_path_buf();
+    let piece = s.path().expect("a project file").to_path_buf();
     let whole = std::fs::read(&piece).expect("piece");
     let mut bad = whole.clone();
     bad[end - 8] ^= 0x20;
@@ -407,7 +407,7 @@ fn segments_from_kept_sums_count_unchecked_chunks_unread() {
     s.close().expect("close");
     let s = store(root.path(), 2);
     assert!(s.group_sums().chunks >= 100, "sums kept at seal: {:?}", s.group_sums());
-    let piece = s.path().to_path_buf();
+    let piece = s.path().expect("a project file").to_path_buf();
     let was = std::fs::metadata(&piece).expect("meta").modified().expect("mtime");
     let (_, _, first) = flip(&s, id, 50);
     std::fs::File::options().write(true).open(&piece).expect("open").set_modified(was).expect("mtime");

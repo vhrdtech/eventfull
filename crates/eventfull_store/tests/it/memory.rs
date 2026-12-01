@@ -327,33 +327,42 @@ fn the_live_chunk_cache_reads_a_memory_run() {
     assert!(cache.bytes() > 0, "the chunks are in the cache");
 }
 
-/// A run in memory has no backfill run and no chain of its own: a late item and an own chain are refused.
+/// A memory project keeps no stream file: a series asking for a chain of its own goes to the project's pieces. A late
+/// item goes to the run's backfill run in the same memory project, as in a file, and reads back from its pieces.
 #[test]
-fn a_memory_run_refuses_late_items_and_chains_of_their_own() {
+fn a_memory_run_keeps_every_series_and_late_item_in_its_pieces() {
     let mut w = memory_run();
     w.chain = SeriesChain::Own;
-    assert!(matches!(
-        w.add_series_track(&ms_series(9), Tick(0), default_codec(ww_tape::ElementDesc::of(Element::I32))),
-        Err(StoreError::Refused(Refused::OwnChainsMax { max: 0 }))
-    ));
+    w.add_series_track(&ms_series(9), Tick(0), default_codec(ww_tape::ElementDesc::of(Element::I32)))
+        .expect("an own chain goes to the project's pieces");
+    w.push_samples(29, &[1i32, 2, 3]).expect("samples");
+    let series = id(&ms_series(9));
+    let chain_now = chain(&w);
+    let done = w.close(CloseAs::Closed).expect("close");
+    assert!(done.series.is_empty(), "no stream file: {:?}", done.series);
+    let r = ChainReader::open_as(chain_now, ReadMode::Prefix, eventfull_store::TrackOwner::Of(done.id.to_tape())).expect("open");
+    let runs = r.samples::<i32>(series, None).expect("samples").runs;
+    assert_eq!(runs.iter().flat_map(|s| s.values.iter().copied()).collect::<Vec<_>>(), [1, 2, 3]);
     let mut o = RunOptions::deterministic();
     o.window = 0;
     let mut w = W::new(common::in_memory(&common::run_record(52), o, MemoryBound::default()).expect("create"));
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     w.add_events_track(&events_track()).expect("events");
     w.push(1, Tick(10), Tick(10), 0, b"a").expect("push");
-    assert!(matches!(w.push(1, Tick(5), Tick(5), 0, b"late"), Err(StoreError::Refused(Refused::LateInMemory))));
+    w.push(1, Tick(5), Tick(5), 0, b"late").expect("a late item goes to the backfill run");
     w.push(1, Tick(10), Tick(10), 0, b"b").expect("an equal start is not late");
     let ev = eventfull_store::describe::track_def_id(&events_track());
-    let t = &w.live().snapshot().tracks[&ev];
-    assert_eq!(
-        (t.late_items(), t.refused_late_items()),
-        (0, 1),
-        "a refused item is not one that went to a backfill run"
-    );
+    assert_eq!(w.live().snapshot().tracks[&ev].late_items(), 1);
+    let chain = chain(&w);
     let done = w.close(CloseAs::Closed).expect("close");
-    assert!(done.late_items.is_empty() && done.backfill.is_none());
-    assert_eq!(done.refused_late_items.get(&ev), Some(&1));
+    assert_eq!(done.late_items.get(&ev), Some(&1));
+    let backfill = done.backfill.expect("a backfill run");
+    let r = ChainReader::open_as(chain, ReadMode::Prefix, eventfull_store::TrackOwner::Of(backfill.id.to_tape())).expect("open");
+    let items = r.items(ev, None).expect("items");
+    assert_eq!(
+        items.items.iter().map(|i| (i.start, i.payload.clone())).collect::<Vec<_>>(),
+        [(5, b"late".to_vec())]
+    );
 }
 
 /// Once the bound drops pieces, the writer's live lists name no chunk of them: a snapshot taken after reads every
@@ -790,4 +799,44 @@ fn a_run_of_puts_alone_stays_within_its_bound() {
     }
     let held = w.memory_held().expect("memory").expect("held");
     assert!(held.bytes <= 2 * BOUND, "held {} past bound {}", held.bytes, BOUND);
+}
+
+/// A backfill run's pieces are the project's: the bound counts them with its run's, drops the oldest of either, and a
+/// reader of the backfill run reads on from what the bound left of it.
+#[test]
+fn the_bound_counts_the_pieces_of_a_backfill_run() {
+    let mut o = RunOptions::deterministic();
+    o.window = 0;
+    o.sync = SyncPolicy::None;
+    let mut w = W::new(common::in_memory(&common::run_record(53), o, MemoryBound { bytes_max: BOUND }).expect("create"));
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    w.add_events_track(&events_track()).expect("events");
+    w.push(1, Tick(i64::MAX / 2), Tick(i64::MAX / 2), 0, b"newest").expect("push");
+    // payloads lz4 does not shrink, so pieces fill by item count
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    let mut payload = [0u8; 256];
+    let mut late = 0i64;
+    while w.memory_held().expect("in memory").expect("held").dropped_pieces < 8 {
+        assert!(late < 200_000, "{late} late items and fewer than 8 pieces dropped");
+        for b in &mut payload {
+            x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            *b = (x >> 56) as u8;
+        }
+        w.push(1, Tick(late), Tick(late), 0, &payload).expect("a late item goes to the backfill run");
+        late += 1;
+        let held = w.memory_held().expect("in memory").expect("held");
+        assert!(held.bytes <= BOUND + BOUND / 8 + (64 << 10), "late item {late}: {held:?}");
+    }
+    let ev = eventfull_store::describe::track_def_id(&events_track());
+    let chain = chain(&w);
+    let done = w.close(CloseAs::Closed).expect("close");
+    let backfill = done.backfill.expect("a backfill run");
+    let held = chain.seqs().count();
+    assert!(held > 0, "pieces held");
+    let r = ChainReader::open_as(chain, ReadMode::Prefix, eventfull_store::TrackOwner::Of(backfill.id.to_tape())).expect("open");
+    let items = r.items(ev, None).expect("items").items;
+    let n = i64::try_from(items.len()).expect("few");
+    assert!(n > 0 && n < late, "the bound left {n} of {late} late items");
+    let starts: Vec<i64> = items.iter().map(|i| i.start).collect();
+    assert_eq!(starts, (late - n..late).collect::<Vec<_>>(), "the newest late items, in order");
 }

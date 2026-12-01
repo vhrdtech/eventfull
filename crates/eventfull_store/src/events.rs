@@ -158,17 +158,9 @@ impl EventTrack {
     }
 
     /// Append a late item to the backfill run's handle of this track, taken with the first one, and count it.
-    /// A run kept in memory has no backfill run: the item is refused, and counted apart.
     fn push_late(&mut self, shared: &Shared, item: (Tick, Tick, u32, &[u8]), values: &[u64]) -> Result<(), StoreError> {
         if self.backfill.is_none() {
-            let b = match shared.backfill() {
-                Ok(b) => b,
-                Err(e @ StoreError::Refused(Refused::LateInMemory)) => {
-                    self.live.count_refused_late();
-                    return Err(e);
-                }
-                Err(e) => return Err(e),
-            };
+            let b = shared.backfill()?;
             let id = crate::describe::track_def_id(&self.def);
             // a reopened backfill run has the track already, under the number the project file gives it
             let h = if let Some(number) = b.track_number(id) {

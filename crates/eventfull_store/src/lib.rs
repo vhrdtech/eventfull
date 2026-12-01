@@ -89,7 +89,10 @@ pub use repeating::{
 };
 pub use series::default_codec;
 pub use series_writer::SeriesWriter;
-pub use sources::{ChainPlace, MemoryChain, OPEN_FILES_MAX, OpenFiles, PieceBytes, PieceFiles, PieceSources, Rescanned};
+pub use sources::{
+    ChainPlace, MemoryChain, OPEN_FILES_MAX, OpenFiles, PieceBytes, PieceError, PieceFiles, PieceSources, ProjectPiece, ProjectPieces,
+    Rescanned,
+};
 pub use store::{Aborted, Change, Follow, HeldRelations, HeldRun, Store, StoreOptions, StoreSnapshot, StoreWriter, Subscription};
 pub use straighten::Straightened;
 pub use timeline::{

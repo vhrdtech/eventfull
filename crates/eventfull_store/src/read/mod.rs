@@ -58,7 +58,7 @@ mod segments;
 mod series_columns;
 mod series_reads;
 mod series_summaries;
-use crate::sources::{ChainPlace, OpenFiles, PieceBytes, PieceFiles, PieceSources};
+use crate::sources::{ChainPlace, OpenFiles, PieceBytes, PieceFiles, PieceSources, ProjectPieces};
 pub(crate) use check::{Copy, Fetched, Keep};
 pub(crate) use chunk::{ItemColumns, ParsedChunk, decode_items, read_items};
 pub(crate) use directory::{Directory, Entry};
@@ -1948,9 +1948,9 @@ impl ChainReader<PieceBytes> {
 /// that can't be opened is [failed](Self::failed). The chains share one bounded set of open files.
 pub struct RunReader {
     /// The run's tracks in the project file.
-    pub events: ChainReader<PieceFiles>,
+    pub events: ChainReader<ProjectPieces>,
     /// The chain of each series track, by track id.
-    pub series: BTreeMap<TrackId, ChainReader<PieceFiles>>,
+    pub series: BTreeMap<TrackId, ChainReader<ProjectPieces>>,
     /// The run's chains and their tracks, the union of every chain's manifest.
     pub manifest: BTreeMap<ChainRef, BTreeSet<TrackId>>,
     /// Stream files the manifest names that are not there.
@@ -1988,7 +1988,7 @@ impl RunReader {
             let pieces = open.look(file, growing).into_iter().collect();
             let name = file.file_name().unwrap_or_default();
             let generation = verdicts.generation(run, name, pieces);
-            let files = PieceFiles::new(vec![file.to_path_buf()], Arc::clone(open));
+            let files = ProjectPieces::File(PieceFiles::new(vec![file.to_path_buf()], Arc::clone(open)));
             ChainReader::open_as(files, mode, TrackOwner::Of(run.to_tape()))
                 .map(|r| r.with_verdicts(Arc::clone(verdicts), run, generation).with_cache(cache, (run, number)))
         };
@@ -2016,8 +2016,38 @@ impl RunReader {
         Ok(Self { events, series, manifest, missing, failed })
     }
 
+    /// Read run `run` of a memory project whose pieces are `tapes`: every track of it is in the project's pieces, a
+    /// memory project keeping no stream files. Pieces its bound dropped read as a head cut of the
+    /// chain. Its chunks' verdicts are kept in `verdicts`, its chunks in `cache`.
+    pub(crate) fn open_memory(
+        tapes: ww_tape::sink::MemPieces,
+        run: RunId,
+        mode: ReadMode,
+        cache: &Arc<ChunkCache>,
+        verdicts: &Arc<VerdictTable>,
+    ) -> Result<Self, StoreError> {
+        let place = ChainPlace { run, chain: crate::write::EVENTS_CHAIN, files: verdicts.id() };
+        let pieces = ProjectPieces::Memory(crate::sources::MemoryChain::new(tapes, place));
+        let events = ChainReader::open_as(pieces, mode, TrackOwner::Of(run.to_tape()))?
+            .with_verdicts(Arc::clone(verdicts), run, 0)
+            .with_cache(cache, (run, crate::write::EVENTS_CHAIN));
+        let mut manifest: BTreeMap<ChainRef, BTreeSet<TrackId>> = BTreeMap::new();
+        for (c, tracks) in &events.described().manifest {
+            manifest.entry(*c).or_default().extend(tracks.iter().copied());
+        }
+        // a memory project writes no stream file: a manifest naming one names what is not there
+        let missing = manifest.keys().filter(|c| matches!(c, ChainRef::Stream(_))).copied().collect();
+        Ok(Self {
+            events,
+            series: BTreeMap::new(),
+            manifest,
+            missing,
+            failed: Vec::new(),
+        })
+    }
+
     /// The chain holding track `track`: a series' own chain, else the shared one (events and slow series).
-    pub fn chain_of(&self, track: TrackId) -> &ChainReader<PieceFiles> {
+    pub fn chain_of(&self, track: TrackId) -> &ChainReader<ProjectPieces> {
         self.series.get(&track).unwrap_or(&self.events)
     }
 }

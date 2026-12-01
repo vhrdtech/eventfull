@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use eventfull_core::{RunId, RunRecordOwned};
-use eventfull_store::{ChainReader, PieceFiles, ProjectOptions, ReadMode, RunFile, RunOptions, RunReader, StoreError};
+use eventfull_store::{ChainReader, ProjectOptions, ProjectPieces, ReadMode, RunFile, RunOptions, RunReader, StoreError};
 
 /// The project file a bench writes into in folder `dir`.
 pub(crate) fn project_path(dir: &Path) -> PathBuf {
@@ -21,7 +21,7 @@ pub(crate) fn open(dir: &Path, run: RunId) -> Result<RunReader, StoreError> {
 }
 
 /// The tracks of run `run` in the project file in folder `dir`.
-pub(crate) fn events(dir: &Path, run: RunId) -> Result<ChainReader<PieceFiles>, StoreError> {
+pub(crate) fn events(dir: &Path, run: RunId) -> Result<ChainReader<ProjectPieces>, StoreError> {
     open(dir, run).map(|r| r.events)
 }
 

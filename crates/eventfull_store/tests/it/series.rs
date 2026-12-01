@@ -126,7 +126,7 @@ pub fn id(def: &TrackDefOwned) -> eventfull_core::TrackId {
 
 /// The voltage track's timeline in `v`: three stretches (the gap, then the rescale), ticks of 48 kHz on 1 ns, and
 /// every chunk inside one stretch.
-fn voltage_timeline(v: &ChainReader<eventfull_store::PieceFiles>) {
+fn voltage_timeline<P: eventfull_store::PieceSources + Sync>(v: &ChainReader<P>) {
     let (timeline, errors) = v.series_timeline(id(&voltage())).expect("timeline");
     assert!(errors.is_empty(), "{errors:?}");
     let first = SeriesGrid::start(0, V_START, Magnitude::pow10(-3));

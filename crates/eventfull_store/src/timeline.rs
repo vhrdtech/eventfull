@@ -48,7 +48,7 @@ use crate::error::{Refused, StoreError};
 use crate::item_name::{ItemName, ProvisionalItem};
 use crate::merge::{Engine, Out, Owned, PartStream, ReadStats, owners};
 use crate::parts::{RunIndex, Source, Stamp};
-use crate::read::{Damage, EventItem, ReadMode, RunReader};
+use crate::read::{Damage, EventItem};
 use crate::store::Inner;
 use crate::store::{backfill_of, run_of};
 use crate::sync::Guarded;
@@ -856,14 +856,7 @@ impl Inner {
         {
             return Ok(index);
         }
-        let index = Arc::new(RunIndex::new(RunReader::open_project(
-            &self.path,
-            id,
-            ReadMode::Prefix,
-            (self.files(), &self.cache),
-            &self.verdicts,
-            self.project.inner().grows(),
-        )?));
+        let index = Arc::new(RunIndex::new(self.open_run(id)?));
         if !changing {
             self.lock_readers().put(id, Arc::clone(&index), stamp);
         }

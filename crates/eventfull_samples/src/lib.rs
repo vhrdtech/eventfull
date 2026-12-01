@@ -11,7 +11,7 @@
 use eventfull_core::RunId;
 use eventfull_core::{Ends, EventsDef, ProducerOwned, RunRecordOwned, TrackId};
 use eventfull_store::{
-    ChainReader, ChunkCache, CloseAs, EventReads, OPEN_FILES_MAX, OpenFiles, PieceFiles, ProjectOptions, ReadMode, RunFile, RunOptions,
+    ChainReader, ChunkCache, CloseAs, EventReads, OPEN_FILES_MAX, OpenFiles, ProjectOptions, ProjectPieces, ReadMode, RunFile, RunOptions,
     RunReader, StoreError, VerdictTable,
 };
 use eventfull_time::{Clock, ClockError, ClockKey, ClockOrigin, Rate, Tick};
@@ -110,7 +110,7 @@ pub struct Item {
 
 /// A finished run of one events track, opened read-only from the [cache], or from a scratch folder deleted with it.
 pub struct EventsRun {
-    reader: ChainReader<PieceFiles>,
+    reader: ChainReader<ProjectPieces>,
     track: TrackId,
     clock: Clock,
     items: u64,
@@ -138,7 +138,7 @@ impl EventsRun {
 
     /// A new reader of the run, nothing read yet: what a frame after opening the run reads through, cold.
     /// It keeps its chunks in a cache of its own: what another reader read is not in it.
-    pub fn reopen(&self) -> Result<ChainReader<PieceFiles>, StoreError> {
+    pub fn reopen(&self) -> Result<ChainReader<ProjectPieces>, StoreError> {
         let files = OpenFiles::new(OPEN_FILES_MAX);
         let cache = ChunkCache::new(REOPEN_CACHE_BYTES, std::sync::Arc::clone(&files));
         let verdicts = VerdictTable::of_project(&self.project);

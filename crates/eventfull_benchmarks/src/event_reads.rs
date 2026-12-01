@@ -14,7 +14,7 @@ use eventfull_core::TrackId;
 use eventfull_core::{Ends, EventsDef, ProducerOwned, RunRecordOwned};
 use eventfull_datagen::Workload;
 use eventfull_store::EventSummary;
-use eventfull_store::{ChainReader, CloseAs, EventReads, PieceFiles, RunOptions, tree_node_items};
+use eventfull_store::{ChainReader, CloseAs, EventReads, ProjectPieces, RunOptions, tree_node_items};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::UNib32;
@@ -212,7 +212,7 @@ fn check_walks(c: &Case<'_>, reads: &EventReads<'_>) -> Result<(), Box<dyn std::
 }
 
 /// Every tree level of track `id` in `r` against the items it was written from.
-fn check_tree(c: &Case<'_>, r: &ChainReader<PieceFiles>, id: TrackId) -> Result<(), Box<dyn std::error::Error>> {
+fn check_tree(c: &Case<'_>, r: &ChainReader<ProjectPieces>, id: TrackId) -> Result<(), Box<dyn std::error::Error>> {
     let (label, starts, ends, n) = (c.label, c.starts, c.ends, c.starts.len());
     let levels = r.event_tree_levels(id)?;
     for (level, per) in &levels {
@@ -236,7 +236,7 @@ fn check_tree(c: &Case<'_>, r: &ChainReader<PieceFiles>, id: TrackId) -> Result<
 /// Times the reads of `c` and prints them beside the run's bytes on disk and write time, `(bytes, write_ns)`.
 fn time(
     c: &Case<'_>,
-    r: &ChainReader<PieceFiles>,
+    r: &ChainReader<ProjectPieces>,
     reads: &EventReads<'_>,
     id: TrackId,
     (bytes, write_ns): (u64, f64),
