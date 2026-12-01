@@ -119,6 +119,14 @@ impl MapSegment {
         }
     }
 
+    /// The part of this segment over `[a0, a1)`, a range inside it: its line at `a0` rounded down, the error bound one
+    /// tick wider where that rounds. `None` where the image leaves `i64` or the bound `u64`.
+    fn cut(&self, a0: Tick, a1: Option<Tick>) -> Option<Self> {
+        let (w, rem) = self.line(i128::from(a0.0))?;
+        let error = if rem == 0 { self.error } else { self.error.checked_add(1)? };
+        Self::new(a0, a1, Tick(i64::try_from(w).ok()?), self.slope, error)
+    }
+
     /// The inverse segment, from the target clock back: exact, with the error bound in source ticks rounded up.
     /// `None` where its range or error leaves `i64` or `u64`.
     pub fn inverse(&self) -> Option<Self> {
@@ -319,6 +327,26 @@ impl ClockMap {
     /// The segments, ascending.
     pub fn segments(&self) -> &[MapSegment] {
         &self.segments
+    }
+
+    /// This map with the `manual` segments in force over their ranges: each replaces the estimated segments where it
+    /// lies, and an estimated segment is cut at its ends. A cut piece whose first tick maps to no whole tick starts
+    /// at that image rounded down, its error bound one tick wider. Refused as [ClockMap::new] refuses a map, where
+    /// the manual segments overlap or the result would not increase.
+    pub fn with_manual(&self, manual: &[MapSegment]) -> Result<Self, MapError> {
+        let mut segments = Vec::with_capacity(self.segments.len() + manual.len());
+        for (index, s) in self.segments.iter().enumerate() {
+            let mut pieces = alloc::vec![(s.a0, s.a1)];
+            for m in manual {
+                pieces = pieces.into_iter().flat_map(|p| outside(p, (m.a0, m.a1))).collect();
+            }
+            for (a0, a1) in pieces {
+                segments.push(s.cut(a0, a1).ok_or(MapError::Overflow { index })?);
+            }
+        }
+        segments.extend_from_slice(manual);
+        segments.sort_by_key(|s| s.a0);
+        Self::new(self.from, self.to, segments)
     }
 
     /// The segment holding `a`.
@@ -588,6 +616,24 @@ fn push_increasing(segments: &mut Vec<MapSegment>, mut c: MapSegment) -> Option<
     }
     segments.push(c);
     Some(())
+}
+
+/// The parts of `[a0, a1)` outside `[m0, m1)`, ends none running to the end: none, one or two ranges.
+fn outside((a0, a1): (Tick, Option<Tick>), (m0, m1): (Tick, Option<Tick>)) -> Vec<(Tick, Option<Tick>)> {
+    let overlaps = a1.is_none_or(|a1| m0 < a1) && m1.is_none_or(|m1| a0 < m1);
+    if !overlaps {
+        return alloc::vec![(a0, a1)];
+    }
+    let mut out = Vec::new();
+    if a0 < m0 {
+        out.push((a0, Some(m0)));
+    }
+    if let Some(m1) = m1
+        && a1.is_none_or(|a1| m1 < a1)
+    {
+        out.push((m1.max(a0), a1));
+    }
+    out
 }
 
 #[cfg(test)]

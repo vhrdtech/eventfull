@@ -154,3 +154,33 @@ fn a_path_names_its_clocks() {
         Ok(Mapped { at: At::new(C, Tick(11_000)), error: 1 })
     );
 }
+
+#[test]
+fn manual_segments_replace_the_estimated_map_where_they_lie() {
+    let estimated = ClockMap::new(A, B, vec![seg(0, Some(100), 1_000, 3, 2, 0), seg(100, None, 1_200, 1, 1, 2)]).expect("increasing");
+    let manual = [seg(10, Some(20), 1_014, 1, 1, 0), seg(150, Some(160), 1_250, 1, 1, 0)];
+    let map = estimated.with_manual(&manual).expect("increasing");
+    let ranges: Vec<(i64, Option<i64>, i64, u64)> =
+        map.segments().iter().map(|s| (s.a0().0, s.a1().map(|t| t.0), s.b0().0, s.error())).collect();
+    assert_eq!(
+        ranges,
+        vec![
+            (0, Some(10), 1_000, 0),
+            (10, Some(20), 1_014, 0),
+            // 1000 + 20 * 3/2: exact
+            (20, Some(100), 1_030, 0),
+            (100, Some(150), 1_200, 2),
+            (150, Some(160), 1_250, 0),
+            (160, None, 1_260, 2),
+        ]
+    );
+    let odd = estimated.with_manual(&[seg(0, Some(11), 1_000, 3, 2, 0)]).expect("increasing");
+    let after = odd.segment_at(Tick(11)).expect("mapped");
+    assert_eq!((after.b0(), after.error()), (Tick(1_016), 1), "1016.5 rounded down, the bound one tick wider");
+    assert_eq!(
+        estimated.with_manual(&[seg(10, Some(20), 0, 1, 1, 0)]),
+        Err(MapError::NotIncreasing { index: 1 }),
+        "a manual segment that goes back"
+    );
+    assert_eq!(estimated.with_manual(&[]), Ok(estimated.clone()));
+}
