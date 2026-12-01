@@ -1331,7 +1331,8 @@ the note says so.
   `eventfull_ffmpeg`, the one crate linking FFmpeg (`ffmpeg-next`, system libraries), its range reader moved from
   zyablik's `zyablik_media` and made generic. `VideoReader` implements `VideoRead`: seek to the keyframe before a
   span, stepping back further where the index points past it, and to the first byte of an MPEG-TS or MPEG-PS file for
-  a read from its start (a seek there by time lands after its first IDR picture); every frame or one per slot of a rate; the decoder's
+  a read from its start (a seek there by time lands after its first IDR picture), and back again where a seek lands
+  past the last keyframe and decodes nothing; every frame or one per slot of a rate; the decoder's
   I420 or NV12, or scaled to I420, NV12, gray, RGB or RGBA through the filter graph with each frame's matrix and
   range; frames lent without a copy (`Frames::next_frame`) or as pictures, one `Arc` per frame. Hardware decode on
   VA-API or CUDA with a fallback, also where the device fails as it starts (TL-110), frames copied to memory;

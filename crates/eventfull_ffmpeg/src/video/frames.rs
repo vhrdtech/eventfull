@@ -181,7 +181,12 @@ impl<'r> Frames<'r> {
                 }
                 first => first.map_err(Pulled::into_error)?,
             };
-            if first.as_ref().is_some_and(|f| f.t > start) && target > 0 {
+            // a try that lands past the last keyframe decodes nothing: inside the file, the frame on screen lies back
+            let short = match &first {
+                Some(f) => f.t > start,
+                None => self.reader.input.length().is_none_or(|l| start < l.0),
+            };
+            if short && target > 0 {
                 tries += 1;
                 continue;
             }

@@ -127,6 +127,20 @@ fn an_mpeg_ts_file_reads_from_its_first_frame() {
 }
 
 #[test]
+fn an_mpeg_ts_file_reads_its_last_frames() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = dir.path().join("recording.ts");
+    synth::write(&path, &stamped()).expect("a synthetic recording");
+    let mut reader = VideoReader::open(&path, on(HwDecode::Software)).expect("open");
+    // a seek after the last keyframe whose first try lands past it steps back to it
+    for (t, want) in [(5_900_000_000, 176), (5_990_000_000, 179)] {
+        let mut frames = reader.frames(TickSpan::instant(Tick(t)), FrameShape::Planes, Step::Every).expect("seek");
+        let frame = frames.next_frame().expect("read").map(|f| index(&f));
+        assert_eq!(frame, Some(want), "the frame on screen at {t} ns");
+    }
+}
+
+#[test]
 fn the_reader_names_the_codec() {
     let dir = tempfile::tempdir().unwrap();
     let path = write(dir.path(), &stamped());
