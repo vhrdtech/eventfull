@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-01
+
 ### Added
 
 - A drag on the lanes, ruler or cursor line scrubs the cursor; the player seeks with it (TL-119).
