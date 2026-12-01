@@ -4,11 +4,12 @@ use eventfull_core::{ClockSpan, EventsDef, InputReadOwned, RunId, RunRecordOwned
 use eventfull_store::{Aborted, CloseAs, RunOptions, RunRefused, Store, StoreError, StoreOptions};
 use eventfull_time::{Tick, TickSpan};
 
+use crate::common::on_both;
 use crate::common::{self, HOST};
 use crate::live::{options, track_id};
 
-fn open(root: &std::path::Path) -> Store {
-    Store::open(&common::project_path(root), StoreOptions::deterministic()).expect("open")
+fn open(at: &common::At) -> common::Opened {
+    at.store(StoreOptions::deterministic())
 }
 
 /// The runs the layers of `track` show, oldest first.
@@ -54,10 +55,10 @@ fn reading(seed: u64, input: RunId) -> RunRecordOwned {
     run
 }
 
-#[test]
-fn a_rerun_adds_a_run_and_puts_it_over() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path());
+on_both! {
+fn a_rerun_adds_a_run_and_puts_it_over(b) {
+    let root = common::At::new(b);
+    let store = open(&root);
     let run = common::run_record(1);
     let first = write(&store, &run, RunOptions { nonce: 1, ..options(4, 0) });
     assert_eq!(store.set_current(first).expect("current"), [track_id()]);
@@ -70,16 +71,17 @@ fn a_rerun_adds_a_run_and_puts_it_over() {
     assert!(store.read_run(first).is_ok(), "the first run is still there");
     // the next open reads the same puts from the project file
     store.close().expect("close");
-    let store = open(root.path());
+    let store = open(&root);
     assert_eq!(shown(&store, track_id()).last(), Some(&rerun));
     store.set_current(first).expect("current");
     assert_eq!(shown(&store, track_id()).last(), Some(&first), "the newest put on top");
 }
+}
 
-#[test]
-fn a_live_run_is_put_over_an_older_one() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path());
+on_both! {
+fn a_live_run_is_put_over_an_older_one(b) {
+    let root = common::At::new(b);
+    let store = open(&root);
     let old = write(&store, &common::run_record(1), options(4, 0));
     let mut w = common::W::new(store.begin_run(&common::run_record(2), options(4, 0)).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
@@ -92,11 +94,12 @@ fn a_live_run_is_put_over_an_older_one() {
     assert!(store.delete_run(live).is_err(), "a put shows it");
     w.close(CloseAs::Closed).expect("close");
 }
+}
 
-#[test]
-fn a_put_shows_only_runs_that_read() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path());
+on_both! {
+fn a_put_shows_only_runs_that_read(b) {
+    let root = common::At::new(b);
+    let store = open(&root);
     let nowhere = RunId { record: [9; 16], nonce: 9 };
     assert_eq!(
         refused(store.put(nowhere, &[track_id()], None, Aborted::Refuse).expect_err("none")),
@@ -117,11 +120,12 @@ fn a_put_shows_only_runs_that_read() {
     store.put(a, &[track_id()], None, Aborted::Refuse).expect("shown again");
     assert_eq!(shown(&store, track_id()), [a], "no refused call put anything");
 }
+}
 
-#[test]
-fn ids_differ_between_machines_unless_deterministic() {
-    let roots = [tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch")];
-    let stores: Vec<Store> = roots.iter().map(|r| open(r.path())).collect();
+on_both! {
+fn ids_differ_between_machines_unless_deterministic(b) {
+    let roots = [common::At::new(b), common::At::new(b)];
+    let stores: Vec<common::Opened> = roots.iter().map(open).collect();
     let run = common::run_record(5);
     let live: Vec<RunId> = stores.iter().map(|s| write(s, &run, RunOptions { chunk_items: 4, ..RunOptions::live() })).collect();
     assert_ne!(live[0], live[1], "two machines, two ids");
@@ -130,11 +134,12 @@ fn ids_differ_between_machines_unless_deterministic() {
     assert_eq!(det[0], det[1], "seeded runs share their id");
     assert_eq!(det[0].nonce, 0);
 }
+}
 
-#[test]
-fn the_run_record_lists_each_track_read_with_its_range() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path());
+on_both! {
+fn the_run_record_lists_each_track_read_with_its_range(b) {
+    let root = common::At::new(b);
+    let store = open(&root);
     let input = write(&store, &common::run_record(1), options(4, 0));
     let run = reading(2, input);
     let id = write(&store, &run, options(4, 0));
@@ -144,11 +149,12 @@ fn the_run_record_lists_each_track_read_with_its_range() {
     assert_eq!(read.identity.dimensions[0].value, "a");
     assert_eq!(read.range.map(|r| r.span), TickSpan::new(Tick(0), Tick(10)));
 }
+}
 
 #[test]
 fn a_put_shows_no_aborted_or_partial_run_unless_allowed() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path());
+    let root = common::At::file();
+    let store = open(&root);
     let mut w = common::W::new(store.begin_run(&common::run_record(1), options(4, 0)).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     w.add_events_track(&common::track(1, 1, "rx", "a", EventsDef::INSTANTS)).expect("track");
@@ -176,10 +182,10 @@ fn a_put_shows_no_aborted_or_partial_run_unless_allowed() {
     assert_eq!(refused(store.set_current(partial).expect_err("not whole")), RunRefused::Unreadable { run: partial });
 }
 
-#[test]
-fn a_snapshot_holds_a_run_written_in_this_process() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path());
+on_both! {
+fn a_snapshot_holds_a_run_written_in_this_process(b) {
+    let root = common::At::new(b);
+    let store = open(&root);
     let mut w = common::W::new(store.begin_run(&common::run_record(1), options(4, 0)).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     w.add_events_track(&common::track(1, 1, "rx", "a", EventsDef::INSTANTS)).expect("track");
@@ -190,11 +196,12 @@ fn a_snapshot_holds_a_run_written_in_this_process() {
     w.close(CloseAs::Closed).expect("close");
     assert!(snap.runs.contains_key(&id), "a snapshot keeps what it holds");
 }
+}
 
-#[test]
-fn a_deleted_input_is_refused_at_begin() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path());
+on_both! {
+fn a_deleted_input_is_refused_at_begin(b) {
+    let root = common::At::new(b);
+    let store = open(&root);
     let a = write(&store, &common::run_record(1), options(4, 0));
     store.delete_run(a).expect("delete");
     let Err(e) = store.begin_run(&reading(3, a), options(4, 0)) else {
@@ -204,4 +211,5 @@ fn a_deleted_input_is_refused_at_begin() {
     // one this project never held is lineage only
     let elsewhere = RunId { record: [3; 16], nonce: 3 };
     write(&store, &reading(4, elsewhere), options(4, 0));
+}
 }

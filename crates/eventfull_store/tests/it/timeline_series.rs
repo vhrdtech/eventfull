@@ -7,6 +7,7 @@ use eventfull_time::{Tick, TickSpan};
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::{Element, SampleShape, TrackDefOwned};
 
+use crate::common::on_both;
 use crate::common::{self, DEV, HOST, Layer};
 use crate::series::{series_track, wave_i32};
 
@@ -28,8 +29,8 @@ fn id() -> TrackId {
     eventfull_store::describe::track_def_id(&def(Element::I32))
 }
 
-fn open(root: &std::path::Path) -> Store {
-    Store::open(&common::project_path(root), StoreOptions::deterministic()).expect("open")
+fn open(at: &common::At) -> common::Opened {
+    at.store(StoreOptions::deterministic())
 }
 
 fn span(a: i64, b: i64) -> TickSpan {
@@ -68,10 +69,10 @@ fn rerun(store: &Store) -> (RunId, RunId, Vec<i32>, Vec<i32>) {
     (old, new, a, b)
 }
 
-#[test]
-fn a_rerun_replaces_the_samples_of_its_ticks_only() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path());
+on_both! {
+fn a_rerun_replaces_the_samples_of_its_ticks_only(b) {
+    let root = common::At::new(b);
+    let store = open(&root);
     let (old, new, a, b) = rerun(&store);
     let t = store.timeline().expect("timeline").track(id()).expect("track");
     let m = t.series_merge().expect("a series");
@@ -106,11 +107,12 @@ fn a_rerun_replaces_the_samples_of_its_ticks_only() {
     assert_eq!(inside.len(), 1);
     assert_eq!(inside[0].read.runs[0].values, b[50..60], "a small range reads the rerun alone");
 }
+}
 
-#[test]
-fn columns_hold_no_sample_of_another_layer() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path());
+on_both! {
+fn columns_hold_no_sample_of_another_layer(b) {
+    let root = common::At::new(b);
+    let store = open(&root);
     let (_, _, a, b) = rerun(&store);
     let t = store.timeline().expect("timeline").track(id()).expect("track");
     let reads = t.series().expect("reads");
@@ -151,12 +153,13 @@ fn columns_hold_no_sample_of_another_layer() {
     reads.columns_into(span(0, 1000 * PERIOD), 8, &mut out).expect("columns");
     assert_eq!(crate::alloc::counts().0 - before, 0, "a warm read allocates nothing");
 }
+}
 
 /// A layer whose stream file is gone is a hole: the older layer's samples never show through it.
 #[test]
 fn a_missing_layer_is_a_hole_never_older_samples() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path());
+    let root = common::At::file();
+    let store = open(&root);
     let old = write(&store, 1, 0, &wave_i32(1000, 1));
     let gone = {
         let mut w = common::W::new(store.begin_run(&common::run_record(2), RunOptions::deterministic()).expect("begin"));
@@ -173,7 +176,7 @@ fn a_missing_layer_is_a_hole_never_older_samples() {
     layers(&store, &[whole(old), Layer { run: gone, range: Some(range) }]);
     store.close().expect("closed");
     std::fs::remove_file(common::stream_path(root.path(), gone, id())).expect("lost by hand");
-    let store = open(root.path());
+    let store = open(&root);
     let t = store.timeline().expect("timeline").track(id()).expect("track");
     let m = t.series_merge().expect("a series");
     assert_eq!(m.holes.len(), 1, "{:?}", m.holes);
@@ -182,10 +185,10 @@ fn a_missing_layer_is_a_hole_never_older_samples() {
     assert_eq!(got, [(0, 100), (200, 1000)].map(|(a, b)| (a, b, b == 1000)), "after the hole a seam");
 }
 
-#[test]
-fn a_layer_of_another_element_gives_nothing() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path());
+on_both! {
+fn a_layer_of_another_element_gives_nothing(b) {
+    let root = common::At::new(b);
+    let store = open(&root);
     let old = write(&store, 1, 0, &wave_i32(100, 1));
     let mut w = common::W::new(store.begin_run(&common::run_record(2), RunOptions::deterministic()).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
@@ -203,11 +206,12 @@ fn a_layer_of_another_element_gives_nothing() {
         "the older layer of another element gives nothing"
     );
 }
+}
 
-#[test]
-fn an_events_track_is_refused() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path());
+on_both! {
+fn an_events_track_is_refused(b) {
+    let root = common::At::new(b);
+    let store = open(&root);
     let mut w = common::W::new(store.begin_run(&common::run_record(1), RunOptions::deterministic()).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let ev = common::track(1, 1, "rx", "a", eventfull_core::EventsDef::INSTANTS);
@@ -219,4 +223,5 @@ fn an_events_track_is_refused() {
     store.put(run, &[track], None, Aborted::Refuse).expect("put");
     let t = store.timeline().expect("timeline").track(track).expect("track");
     assert!(t.series_merge().is_err());
+}
 }

@@ -12,14 +12,15 @@ use eventfull_store::{
 use eventfull_time::{Tick, TickSpan, Ticks};
 use proptest::prelude::*;
 
+use crate::common::on_both;
 use crate::common::{self, DEV, HOST, Layer};
 use crate::live::{options, track_id};
 
 const ROLE: &str = "EVENTFULL_TEST_TIMELINE_ROOT";
 const SPANS: EventsDef = EventsDef { ends: Ends::Spans, flags: false };
 
-fn open(root: &std::path::Path, _n: u64) -> Store {
-    Store::open(&common::project_path(root), StoreOptions::deterministic()).expect("open")
+fn open(at: &common::At, _n: u64) -> common::Opened {
+    at.store(StoreOptions::deterministic())
 }
 
 fn span(a: i64, b: i64) -> TickSpan {
@@ -138,7 +139,7 @@ fn reader_child() {
         .split(' ')
         .map(|s| s.parse().expect("a tick"))
         .collect();
-    let store = open(std::path::Path::new(&root), 99);
+    let store = Store::open(&common::project_path(std::path::Path::new(&root)), StoreOptions::deterministic()).expect("open");
     let t = store.timeline().expect("timeline");
     // libtest starts the line this one ends
     println!();
@@ -182,8 +183,8 @@ fn ranged(run: RunId, a: i64, b: i64) -> Layer {
 
 #[test]
 fn a_range_rerun_layers_over_the_old_run() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+    let root = common::At::file();
+    let store = open(&root, 1);
     let old = write(&store, &record(1, None), &(0..20).collect::<Vec<_>>());
     let rerun = write(&store, &record(2, None), &[8, 9, 10, 11, 30]);
     layers(&store, &[whole(old), ranged(rerun, 5, 15)]);
@@ -208,16 +209,13 @@ fn a_range_rerun_layers_over_the_old_run() {
     drop(t);
     store.close().expect("close");
     let query = span(0, 40);
-    assert_eq!(
-        read_elsewhere(root.path(), query),
-        as_read(&open(root.path(), 2).timeline().expect("timeline"), query)
-    );
+    assert_eq!(read_elsewhere(root.path(), query), as_read(&open(&root, 2).timeline().expect("timeline"), query));
 }
 
 #[test]
 fn a_live_run_over_older_data_shows_both() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+    let root = common::At::file();
+    let store = open(&root, 1);
     let old = write(&store, &record(1, None), &(0..10).collect::<Vec<_>>());
     let w = begin(&store, &record(2, None), options(4, 0), &(6..16).collect::<Vec<_>>());
     let live = w.id();
@@ -246,8 +244,8 @@ fn a_live_run_over_older_data_shows_both() {
 
 #[test]
 fn late_items_read_in_place_from_the_backfill_run() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+    let root = common::At::file();
+    let store = open(&root, 1);
     let w = begin(&store, &record(1, None), options(2, 0), &[0, 10, 20, 30, 40, 50, 5, 15, 25, 60]);
     let main = w.id();
     store.set_current(main).expect("current");
@@ -269,7 +267,7 @@ fn late_items_read_in_place_from_the_backfill_run() {
     w.close(CloseAs::Closed).expect("close");
     store.close().expect("close");
     assert_eq!(
-        get(&open(root.path(), 2).timeline().expect("timeline")),
+        get(&open(&root, 2).timeline().expect("timeline")),
         want,
         "from the files, the backfill run found by its id"
     );
@@ -277,25 +275,26 @@ fn late_items_read_in_place_from_the_backfill_run() {
     assert_eq!(items.iter().map(|(s, _)| *s).collect::<Vec<_>>(), want.iter().map(|(s, _)| *s).collect::<Vec<_>>());
 }
 
-#[test]
-fn equal_starts_in_a_run_and_its_backfill_come_run_first() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+on_both! {
+fn equal_starts_in_a_run_and_its_backfill_come_run_first(b) {
+    let root = common::At::new(b);
+    let store = open(&root, 1);
     let w = begin(&store, &record(1, None), options(2, 0), &[0, 10, 20, 30, 10]);
     let main = w.id();
     w.close(CloseAs::Closed).expect("close");
     store.set_current(main).expect("current");
     drop(store);
-    let items = read(&open(root.path(), 2).timeline().expect("timeline"), None).items;
+    let items = read(&open(&root, 2).timeline().expect("timeline"), None).items;
     assert_eq!(starts(&items), [0, 10, 10, 20, 30]);
     assert_eq!(items[1].run(), main);
     assert_ne!(items[2].run(), main, "the late one, from the backfill run");
 }
+}
 
-#[test]
-fn spans_across_a_layer_edge_stay_whole_with_the_run_owning_their_start() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+on_both! {
+fn spans_across_a_layer_edge_stay_whole_with_the_run_owning_their_start(b) {
+    let root = common::At::new(b);
+    let store = open(&root, 1);
     let old = write_spans(&store, &record(1, None), &[(0, 4), (8, 14), (12, 18), (20, 25)]);
     let new = write_spans(&store, &record(2, None), &[(9, 11), (11, 22)]);
     layers(&store, &[whole(old), ranged(new, 10, 20)]);
@@ -309,11 +308,12 @@ fn spans_across_a_layer_edge_stay_whole_with_the_run_owning_their_start() {
     let at_13: Vec<i64> = starts(&read(&t, Some(span(13, 13))).items);
     assert_eq!(at_13, [8, 11], "both spans that hold tick 13 show");
 }
+}
 
 #[test]
 fn an_instant_query_gives_the_items_that_contain_its_tick() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+    let root = common::At::file();
+    let store = open(&root, 1);
     let run = write_spans(&store, &record(1, None), &[(3, 8), (5, 5), (8, 8), (8, 9)]);
     store.set_current(run).expect("current");
     let t = store.timeline().expect("timeline");
@@ -332,10 +332,10 @@ fn shaped_like_a_backfill(record: &RunRecordOwned, of: RunId) -> RunRecordOwned 
     r
 }
 
-#[test]
-fn a_derived_run_whose_input_names_no_track_is_not_a_backfill_run() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+on_both! {
+fn a_derived_run_whose_input_names_no_track_is_not_a_backfill_run(b) {
+    let root = common::At::new(b);
+    let store = open(&root, 1);
     let base = record(1, None);
     let r = write(&store, &base, &[0, 1, 2]);
     // the very record and nonce a backfill run of `r` would have: its id is the backfill run's
@@ -345,16 +345,17 @@ fn a_derived_run_whose_input_names_no_track_is_not_a_backfill_run() {
     assert_eq!(starts_and_runs(&t), [(0, r), (1, r), (2, r)], "d's items are not read as late items of r");
     drop(t);
     store.close().expect("close");
-    let store = open(root.path(), 2);
+    let store = open(&root, 2);
     store.delete_run(d).expect("d goes alone, it is no backfill run");
     assert!(!store.project().state().runs[&r].hidden, "r stays");
     assert_eq!(starts(&read(&store.timeline().expect("timeline"), None).items), [0, 1, 2]);
 }
+}
 
 #[test]
 fn damage_in_an_older_layer_leaves_a_hole_and_the_rest_reads() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+    let root = common::At::file();
+    let store = open(&root, 1);
     let old = write(&store, &record(1, None), &(0..16).collect::<Vec<_>>());
     let new = write(&store, &record(2, None), &[5, 6]);
     layers(&store, &[whole(old), ranged(new, 5, 7)]);
@@ -366,7 +367,7 @@ fn damage_in_an_older_layer_leaves_a_hole_and_the_rest_reads() {
     let mut bytes = std::fs::read(&piece).expect("piece");
     bytes[(c.offset + u64::from(c.len) / 2) as usize] ^= 0xff;
     std::fs::write(&piece, bytes).expect("damaged");
-    let t = open(root.path(), 2).timeline().expect("timeline");
+    let t = open(&root, 2).timeline().expect("timeline");
     let r = read(&t, None);
     assert_eq!(
         starts(&r.items),
@@ -382,12 +383,12 @@ fn damage_in_an_older_layer_leaves_a_hole_and_the_rest_reads() {
 
 #[test]
 fn a_read_that_fails_gives_what_it_found_then_the_error_then_goes_on() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+    let root = common::At::file();
+    let store = open(&root, 1);
     let run = write(&store, &record(1, None), &(0..16).collect::<Vec<_>>());
     store.set_current(run).expect("current");
     store.close().expect("close");
-    let store = open(root.path(), 2);
+    let store = open(&root, 2);
     let track = store.timeline().expect("timeline").track(track_id()).expect("track");
     let piece = common::project_path(root.path());
     let bytes = std::fs::read(&piece).expect("piece");
@@ -412,10 +413,10 @@ fn a_read_that_fails_gives_what_it_found_then_the_error_then_goes_on() {
     assert_eq!(cursor.next_batch(step).expect("done"), None);
 }
 
-#[test]
-fn a_put_on_another_clock_is_refused() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+on_both! {
+fn a_put_on_another_clock_is_refused(b) {
+    let root = common::At::new(b);
+    let store = open(&root, 1);
     let host = write(&store, &record(1, None), &[0, 1, 2]);
     let (w, _) = begin_on(&store, &record(2, None), options(4, 0), &[(5, 5)], 2);
     let dev = w.id();
@@ -439,21 +440,23 @@ fn a_put_on_another_clock_is_refused() {
     ));
     assert_eq!(store.layers(track_id()).len(), 1, "no refused put went in");
 }
+}
 
-#[test]
-fn what_a_run_covers_hides_older_items_it_found_nothing_in() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+on_both! {
+fn what_a_run_covers_hides_older_items_it_found_nothing_in(b) {
+    let root = common::At::new(b);
+    let store = open(&root, 1);
     let old = write(&store, &record(1, None), &(0..10).collect::<Vec<_>>());
     let rerun = write(&store, &record(2, Some(on_host(0, 100))), &[2]);
     layers(&store, &[whole(old), whole(rerun)]);
     assert_eq!(starts_and_runs(&store.timeline().expect("timeline")), [(2, rerun)]);
 }
+}
 
-#[test]
-fn a_track_holds_its_runs_after_the_timeline_is_dropped() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+on_both! {
+fn a_track_holds_its_runs_after_the_timeline_is_dropped(b) {
+    let root = common::At::new(b);
+    let store = open(&root, 1);
     let a = write(&store, &record(1, None), &(0..8).collect::<Vec<_>>());
     let b = write(&store, &record(2, None), &[1]);
     store.set_current(a).expect("current");
@@ -463,11 +466,12 @@ fn a_track_holds_its_runs_after_the_timeline_is_dropped() {
     store.delete_run(a).expect("delete");
     assert_eq!(starts(&track.items(None).expect("items").items), (0..8).collect::<Vec<_>>(), "the track holds it");
 }
+}
 
-#[test]
-fn a_read_in_progress_keeps_its_pointers() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+on_both! {
+fn a_read_in_progress_keeps_its_pointers(b) {
+    let root = common::At::new(b);
+    let store = open(&root, 1);
     let a = write(&store, &record(1, None), &(0..40).collect::<Vec<_>>());
     let b = write(&store, &record(2, None), &[5]);
     store.set_current(a).expect("current");
@@ -483,11 +487,12 @@ fn a_read_in_progress_keeps_its_pointers() {
     assert_eq!(starts(&got), (0..40).collect::<Vec<_>>());
     assert!(got.iter().all(|i| i.run() == a), "the cursor holds its layers");
 }
+}
 
-#[test]
-fn a_read_holds_about_one_chunk_per_source() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+on_both! {
+fn a_read_holds_about_one_chunk_per_source(b) {
+    let root = common::At::new(b);
+    let store = open(&root, 1);
     // every 100th tick, an item 50 ticks late: the backfill run's chunks of 64 each span about 100 of the run's
     let mut starts = Vec::new();
     for s in 0..20_000i64 {
@@ -502,7 +507,7 @@ fn a_read_holds_about_one_chunk_per_source() {
     let b = write(&store, &record(2, None), &(10_000..10_100).collect::<Vec<_>>());
     layers(&store, &[whole(a), ranged(b, 10_000, 10_100)]);
     store.close().expect("close");
-    let store = open(root.path(), 2);
+    let store = open(&root, 2);
     let track = store.timeline().expect("timeline").track(track_id()).expect("track");
     assert_eq!(track.layers[0].state, TrackState::Present);
     let mut cursor = track.cursor(None).expect("cursor");
@@ -520,6 +525,7 @@ fn a_read_holds_about_one_chunk_per_source() {
     assert!(late > 128, "more than two backfill chunks, each over many of the run's: {late}");
     let held = cursor.stats().parts_held_max;
     assert!(held <= 3, "held {held} chunks at once");
+}
 }
 
 /// A run of track `det` that read track `rx` of `input` over each of `ranges`, None for all of it.
@@ -548,10 +554,10 @@ fn id_of(label: &str) -> eventfull_core::TrackId {
     eventfull_store::describe::track_def_id(&common::track(2, 1, label, "a", EventsDef::INSTANTS))
 }
 
-#[test]
-fn an_input_is_stale_only_over_the_range_a_rerun_replaced() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+on_both! {
+fn an_input_is_stale_only_over_the_range_a_rerun_replaced(b) {
+    let root = common::At::new(b);
+    let store = open(&root, 1);
     let capture = write(&store, &record(1, None), &(0..20).collect::<Vec<_>>());
     store.set_current(capture).expect("current");
     let det = derived(&store, 2, capture, &[Some((0, 4)), Some((6, 9))], "det", "rx");
@@ -567,7 +573,7 @@ fn an_input_is_stale_only_over_the_range_a_rerun_replaced() {
     let rerun = write(&store, &record(4, None), &[7]);
     layers(&store, &[whole(capture), ranged(rerun, 7, 12)]);
     store.close().expect("close");
-    let fresh = open(root.path(), 2);
+    let fresh = open(&root, 2);
     let replaced = eventfull_store::Stale::Replaced(vec![Covered { span: span(7, 9), owner: present(rerun) }]);
     let t = fresh.timeline().expect("timeline");
     assert_eq!(
@@ -582,11 +588,12 @@ fn an_input_is_stale_only_over_the_range_a_rerun_replaced() {
         eventfull_store::Stale::Replaced(vec![Covered { span: span(7, 12), owner: present(rerun) }])
     );
 }
+}
 
-#[test]
-fn an_unranged_input_is_still_known_in_the_next_open() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+on_both! {
+fn an_unranged_input_is_still_known_in_the_next_open(b) {
+    let root = common::At::new(b);
+    let store = open(&root, 1);
     let capture = write(&store, &record(1, None), &(0..20).collect::<Vec<_>>());
     store.set_current(capture).expect("current");
     let all = derived(&store, 3, capture, &[None], "all", "rx");
@@ -594,7 +601,7 @@ fn an_unranged_input_is_still_known_in_the_next_open() {
     let rerun = write(&store, &record(4, None), &[7]);
     layers(&store, &[whole(capture), ranged(rerun, 7, 12)]);
     store.close().expect("close");
-    let t = open(root.path(), 3).timeline().expect("timeline");
+    let t = open(&root, 3).timeline().expect("timeline");
     let stale = t.stale(id_of("all")).expect("stale");
     assert_eq!(stale.len(), 1);
     assert_eq!(
@@ -603,11 +610,12 @@ fn an_unranged_input_is_still_known_in_the_next_open() {
         "the start and finish read back: not RangeUnknown"
     );
 }
+}
 
-#[test]
-fn an_input_track_with_no_pointer_is_its_own_answer() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+on_both! {
+fn an_input_track_with_no_pointer_is_its_own_answer(b) {
+    let root = common::At::new(b);
+    let store = open(&root, 1);
     let a = write(&store, &record(1, None), &[0, 1]);
     let b = derived(&store, 2, a, &[Some((0, 2))], "mid", "rx");
     let c = derived(&store, 3, b, &[Some((0, 2))], "top", "mid");
@@ -623,15 +631,16 @@ fn an_input_track_with_no_pointer_is_its_own_answer() {
         }]
     );
 }
+}
 
-#[test]
-fn a_join_matches_items_of_two_runs_by_overlap() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+on_both! {
+fn a_join_matches_items_of_two_runs_by_overlap(b) {
+    let root = common::At::new(b);
+    let store = open(&root, 1);
     let a = write(&store, &record(1, None), &[0, 10, 20]);
     let b = write(&store, &record(2, None), &[10, 21, 30]);
     store.close().expect("close");
-    let fresh = open(root.path(), 2);
+    let fresh = open(&root, 2);
     let join = fresh.timeline().expect("timeline").join(track_id(), a, b, None, Ticks(1)).expect("join");
     assert_eq!(join.states, (TrackState::Present, TrackState::Present));
     let join = join.collect().expect("results");
@@ -641,11 +650,12 @@ fn a_join_matches_items_of_two_runs_by_overlap() {
     assert_eq!(join.added.iter().map(at).collect::<Vec<_>>(), [2]);
     assert!(join.matched.iter().all(|(x, y)| x.run() == a && y.run() == b));
 }
+}
 
-#[test]
-fn a_run_read_then_written_on_then_finished_reads_anew() {
-    let root = tempfile::tempdir().expect("scratch");
-    let writer = open(root.path(), 1);
+on_both! {
+fn a_run_read_then_written_on_then_finished_reads_anew(b) {
+    let root = common::At::new(b);
+    let writer = open(&root, 1);
     let far = write(&writer, &record(9, None), &[1000]);
     let mut w = begin(&writer, &record(1, None), options(4, 0), &(0..8).collect::<Vec<_>>());
     let run = w.id();
@@ -677,17 +687,19 @@ fn a_run_read_then_written_on_then_finished_reads_anew() {
     assert_eq!(starts(&read(&reader.timeline().expect("timeline"), None).items), (0..17).collect::<Vec<_>>());
     drop(t);
 }
+}
 
-#[test]
-fn a_join_with_a_missing_run_is_refused() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+on_both! {
+fn a_join_with_a_missing_run_is_refused(b) {
+    let root = common::At::new(b);
+    let store = open(&root, 1);
     let a = write(&store, &record(1, None), &[0]);
     let gone = RunId { record: [9; 16], nonce: 9 };
     let Err(e) = store.timeline().expect("timeline").join(track_id(), a, gone, None, Ticks(0)) else {
         panic!("a run that is not here")
     };
     assert_eq!(refused(e), RunRefused::NotFound { run: gone });
+}
 }
 
 /// One item of the ground truth: the run folder holding it, the run of the layer it shows in, its depth below that
@@ -759,8 +771,8 @@ proptest! {
         query in (0i64..70, 0i64..70),
         slack in 0i64..3,
     ) {
-        let root = tempfile::tempdir().expect("scratch");
-        let store = open(root.path(), 1);
+        let root = common::At::file();
+        let store = open(&root, 1);
         let mut ids = Vec::new();
         for (i, items) in runs.iter().enumerate() {
             let items: Vec<(i64, i64)> = items.iter().map(|(s, len)| (*s, s + len)).collect();
@@ -778,7 +790,7 @@ proptest! {
         let layers = layers[layers.iter().rposition(|l| l.range.is_none()).unwrap_or(0)..].to_vec();
         store.close().expect("close");
         let truth = ground_truth(root.path());
-        let store = open(root.path(), 2);
+        let store = open(&root, 2);
         let q = span(query.0.min(query.1), query.0.max(query.1));
         let t = store.timeline().expect("timeline");
         let got = read(&t, Some(q));
@@ -856,7 +868,7 @@ proptest! {
         ranges in prop::collection::vec((-1100i64..1100, 0i64..300), 0..4),
         budget in prop_oneof![Just(0usize), Just(600), Just(eventfull_store::READ_ALLOC_BYTES_MAX_DEFAULT)],
     ) {
-        let root = tempfile::tempdir().expect("scratch");
+        let root = common::At::file();
         let store = open_with_read_bytes(root.path(), 1, budget);
         let mut o = options(chunk, window);
         o.cut.chunks = exact_units::Count::new(cut_chunks);
@@ -958,7 +970,7 @@ fn read_starts(store: &Store, range: Option<TickSpan>) -> (Vec<i64>, eventfull_s
 #[test]
 fn a_read_of_heavily_overlapping_chunks_holds_a_bounded_number_of_bytes() {
     const BUDGET: usize = 4096;
-    let root = tempfile::tempdir().expect("scratch");
+    let root = common::At::file();
     let store = open_with_read_bytes(root.path(), 1, BUDGET);
     let (w, want) = deeply_overlapping(&store, SPANS, 4000);
     let main = w.id();
@@ -985,7 +997,7 @@ fn a_read_of_heavily_overlapping_chunks_holds_a_bounded_number_of_bytes() {
 #[test]
 fn a_read_counts_the_lz4_column_and_the_payloads_it_holds() {
     const PAYLOAD: usize = 1024;
-    let root = tempfile::tempdir().expect("scratch");
+    let root = common::At::file();
     let store = open_with_read_bytes(root.path(), 1, eventfull_store::READ_ALLOC_BYTES_MAX_DEFAULT);
     let mut w = common::W::new(store.begin_run(&record(1, None), options(8, 0)).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
@@ -1009,8 +1021,8 @@ fn a_read_counts_the_lz4_column_and_the_payloads_it_holds() {
 /// the items it gives; a small range decodes the items in it, not the chunks' others.
 #[test]
 fn a_read_of_1000_overlapping_chunks_decodes_each_item_once() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+    let root = common::At::file();
+    let store = open(&root, 1);
     let (w, want) = deeply_overlapping(&store, EventsDef::INSTANTS, 8000);
     let main = w.id();
     let done = w.close(CloseAs::Closed).expect("close");
@@ -1071,7 +1083,7 @@ fn rising_with_late(from: i64, to: i64, step: i64) -> Vec<i64> {
 
 #[test]
 fn backfill_items_show_under_several_layers_where_their_layer_owns_them() {
-    let root = tempfile::tempdir().expect("scratch");
+    let root = common::At::file();
     let store = open_with_read_bytes(root.path(), 1, 0);
     let old_starts: Vec<i64> = (0..1000).step_by(10).collect();
     let mid_starts = rising_with_late(300, 700, 7);
@@ -1116,10 +1128,10 @@ fn name_at(t: &Timeline, start: i64) -> ItemName {
     items.iter().find(|i| i.start == start).map(|i| i.name).expect("an item starting there")
 }
 
-#[test]
-fn an_open_item_is_provisional_until_sealed_and_resolves_after_a_reorder() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+on_both! {
+fn an_open_item_is_provisional_until_sealed_and_resolves_after_a_reorder(b) {
+    let root = common::At::new(b);
+    let store = open(&root, 1);
     let mut w = begin(&store, &record(1, None), options(4, 4), &[0, 10, 20, 30, 40, 50]);
     let main = w.id();
     store.set_current(main).expect("current");
@@ -1157,11 +1169,12 @@ fn an_open_item_is_provisional_until_sealed_and_resolves_after_a_reorder() {
     assert_eq!(r, ItemRef { run: main, track: track_id(), ordinal: 5 }, "after 0, 10, 20, 30 and 35");
     assert_eq!(name_at(&store.timeline().expect("timeline"), 40), ItemName::Sealed(r));
 }
+}
 
-#[test]
-fn a_late_item_open_in_the_backfill_run_is_provisional_and_seals_naming_that_run() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+on_both! {
+fn a_late_item_open_in_the_backfill_run_is_provisional_and_seals_naming_that_run(b) {
+    let root = common::At::new(b);
+    let store = open(&root, 1);
     let mut w = begin(&store, &record(1, None), options(2, 0), &[0, 10, 20, 30, 40, 50, 5]);
     let main = w.id();
     store.set_current(main).expect("current");
@@ -1183,12 +1196,13 @@ fn a_late_item_open_in_the_backfill_run_is_provisional_and_seals_naming_that_run
     w.close(CloseAs::Closed).expect("close");
     assert_eq!(name_at(&store.timeline().expect("timeline"), 5), ItemName::Sealed(r), "stable after the finish");
 }
+}
 
 #[test]
 fn an_open_item_a_stopped_writer_never_sealed_is_gone_after_recovery() {
-    // the project's next open recovers the run
-    let root = tempfile::tempdir().expect("scratch");
-    let first = open(root.path(), 1);
+    // the project's next open recovers the run: a project file's
+    let root = common::At::file();
+    let first = open(&root, 1);
     let w = begin(&first, &record(1, None), options(8, 0), &(0..20).collect::<Vec<_>>());
     let id = w.id();
     first.set_current(id).expect("current");
@@ -1197,15 +1211,15 @@ fn an_open_item_a_stopped_writer_never_sealed_is_gone_after_recovery() {
     };
     drop(w);
     drop(first);
-    let second = open(root.path(), 2);
+    let second = open(&root, 2);
     assert!(second.project().state().runs[&id].recovered, "recovered at the open");
     assert_eq!(second.resolve(&p).expect("resolve"), Resolved::Gone);
 }
 
-#[test]
-fn a_run_whose_track_holds_no_data_is_present_and_empty() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+on_both! {
+fn a_run_whose_track_holds_no_data_is_present_and_empty(b) {
+    let root = common::At::new(b);
+    let store = open(&root, 1);
     let old = write(&store, &record(1, None), &[0, 10, 20]);
     // the track is added and given nothing: no piece of the run defines it, its manifest lists it
     let empty = write(&store, &record(2, None), &[]);
@@ -1217,6 +1231,7 @@ fn a_run_whose_track_holds_no_data_is_present_and_empty() {
     let items = read(&store.timeline().expect("timeline"), None);
     assert_eq!(items.holes, [], "an empty track is present and empty");
     assert_eq!(starts(&items.items), [0, 20], "the empty run owns its range");
+}
 }
 
 /// (start, payload) of every item of the state track the timeline gives, through a cursor; no holes.
@@ -1230,10 +1245,10 @@ fn state_items(t: &Timeline) -> Vec<(i64, Vec<u8>, bool)> {
     out
 }
 
-#[test]
-fn a_state_track_reads_in_the_timeline_live_and_finished() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+on_both! {
+fn a_state_track_reads_in_the_timeline_live_and_finished(b) {
+    let root = common::At::new(b);
+    let store = open(&root, 1);
     let mut w = begin(&store, &record(1, None), options(4, 0), &[1, 2]);
     w.add_events_track(&common::state_track()).expect("state track");
     for (t, p) in [(5, b"a"), (8, b"b"), (12, b"a")] {
@@ -1245,13 +1260,14 @@ fn a_state_track_reads_in_the_timeline_live_and_finished() {
     assert_eq!(state_items(&store.timeline().expect("timeline")), want, "live, from the writer");
     w.close(CloseAs::Closed).expect("close");
     store.close().expect("close");
-    assert_eq!(state_items(&open(root.path(), 2).timeline().expect("timeline")), want, "finished, from the files");
+    assert_eq!(state_items(&open(&root, 2).timeline().expect("timeline")), want, "finished, from the files");
+}
 }
 
 #[test]
 fn a_state_whose_newer_put_was_lost_is_suspect_in_the_timeline() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+    let root = common::At::file();
+    let store = open(&root, 1);
     let mut w = begin(&store, &record(1, None), options(1, 0), &[]);
     w.add_events_track(&common::state_track()).expect("state track");
     w.push(2, Tick(10), Tick(10), 0, b"a").expect("put");
@@ -1289,15 +1305,15 @@ fn a_state_whose_newer_put_was_lost_is_suspect_in_the_timeline() {
     };
     bytes[usize::try_from(at).expect("small")] ^= 0x10;
     std::fs::write(&piece, bytes).expect("damaged");
-    let t = open(root.path(), 2).timeline().expect("timeline");
+    let t = open(&root, 2).timeline().expect("timeline");
     assert_eq!(state_items(&t), [(10, b"a".to_vec(), true)], "the older state reads, and may have ended at 30");
 }
 
+on_both! {
 /// A pin shows its run above every put of the track over its range; undone, the puts show again.
-#[test]
-fn a_pin_shows_its_run_over_the_puts() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+fn a_pin_shows_its_run_over_the_puts(b) {
+    let root = common::At::new(b);
+    let store = open(&root, 1);
     let old = write(&store, &record(1, None), &(0..20).collect::<Vec<_>>());
     let rerun = write(&store, &record(2, None), &(0..20).collect::<Vec<_>>());
     layers(&store, &[whole(old), whole(rerun)]);
@@ -1316,7 +1332,8 @@ fn a_pin_shows_its_run_over_the_puts() {
     drop(t);
     store.redo().expect("the pin again");
     store.close().expect("close");
-    let store = open(root.path(), 2);
+    let store = open(&root, 2);
     assert_eq!(store.layers(track_id()).last().map(|l| (l.run, l.put())), Some((old, None)), "the pin read back");
     store.close().expect("close");
+}
 }

@@ -235,12 +235,12 @@ fn a_reopened_series_with_no_sample_is_told_its_first_tick() {
     }
 }
 
+crate::common::on_both! {
 /// A store's run with a backfill run, reopened in the store: a late item goes to the backfill run it had, taken
 /// again, the timeline gives every item of both sessions in order, and a straighten reads them all.
-#[test]
-fn a_store_reopens_a_run_and_its_backfill_run() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = crate::straighten::open(root.path(), 1);
+fn a_store_reopens_a_run_and_its_backfill_run(b) {
+    let root = common::At::new(b);
+    let store = root.store(eventfull_store::StoreOptions::deterministic());
     // rising items, and every fifth one far back
     let items: Vec<(i64, i64)> = (0..200i64).map(|i| if i % 5 == 4 { (1000 - i, 1003 - i) } else { (i * 10, i * 10 + 2) }).collect();
     let w = crate::straighten::begin(&store, &common::run_record(1), &items);
@@ -276,6 +276,7 @@ fn a_store_reopens_a_run_and_its_backfill_run() {
     assert_eq!(got, want, "every item of both sessions");
     let s = store.straighten(main).expect("straighten").expect("a backfill run");
     assert!(s.written);
+}
 }
 
 /// Sessions that write nothing add no piece: every item reads as before and each session's close is an entry. A

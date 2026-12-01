@@ -8,6 +8,7 @@ use eventfull_core::EventsDef;
 use eventfull_store::{Change, CloseAs, Store, StoreError, StoreOptions, StoreWriter};
 use eventfull_time::Tick;
 
+use crate::common::on_both;
 use crate::common::{self, HOST};
 use crate::live::{options, track_id};
 
@@ -19,16 +20,16 @@ fn begin(store: &Store, seed: u64, chunk: u32) -> common::W<StoreWriter> {
     w
 }
 
-fn open(root: &std::path::Path) -> Store {
-    Store::open(&common::project_path(root), StoreOptions::deterministic()).expect("open")
+fn open(at: &common::At) -> common::Opened {
+    at.store(StoreOptions::deterministic())
 }
 
+on_both! {
 /// A series of a run written in this process moves its version at each chunk sealed into the files: a subscriber is
 /// raised for it as for an events track's items (TL-92).
-#[test]
-fn a_subscriber_sees_a_series_seal() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path());
+fn a_subscriber_sees_a_series_seal(b) {
+    let root = common::At::new(b);
+    let store = open(&root);
     let mut sub = store.subscribe();
     let mut w = begin(&store, 1, 4);
     let id = w.id();
@@ -55,11 +56,12 @@ fn a_subscriber_sees_a_series_seal() {
     );
     w.close(CloseAs::Closed).expect("close");
 }
+}
 
-#[test]
-fn a_subscriber_sees_each_change_once() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path());
+on_both! {
+fn a_subscriber_sees_each_change_once(b) {
+    let root = common::At::new(b);
+    let store = open(&root);
     let mut sub = store.subscribe();
     assert_eq!(sub.take(), []);
     let woken = Arc::new(AtomicUsize::new(0));
@@ -89,11 +91,12 @@ fn a_subscriber_sees_each_change_once() {
     );
     assert!(store.snapshot().expect("snapshot").closed.contains(&id));
 }
+}
 
-#[test]
-fn a_backfill_run_is_shown_inside_its_run_and_closed_with_it() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path());
+on_both! {
+fn a_backfill_run_is_shown_inside_its_run_and_closed_with_it(b) {
+    let root = common::At::new(b);
+    let store = open(&root);
     let mut w = begin(&store, 1, 4);
     let id = w.id();
     for i in 0..8i64 {
@@ -117,6 +120,7 @@ fn a_backfill_run_is_shown_inside_its_run_and_closed_with_it() {
         "the backfill runs that never came are let go"
     );
 }
+}
 
 /// The store's verdicts outlive each reader: damage a snapshot's read found while the run was written shows in the
 /// reads of its files after it is done, in each reader opened again and in one opened on the file alone, and
@@ -124,8 +128,8 @@ fn a_backfill_run_is_shown_inside_its_run_and_closed_with_it() {
 /// A late item after the project closed is refused the same way each time and begins no backfill run.
 #[test]
 fn a_backfill_run_that_fails_to_start_leaves_nothing_behind() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path());
+    let root = common::At::file();
+    let store = open(&root);
     let mut w = begin(&store, 1, 4);
     for i in 0..8i64 {
         w.push(1, Tick(i * 10), Tick(i * 10), 0, b"x").expect("push");
@@ -147,8 +151,8 @@ fn a_backfill_run_that_fails_to_start_leaves_nothing_behind() {
 
 #[test]
 fn damage_found_while_written_stays_after_the_run_is_done() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path());
+    let root = common::At::file();
+    let store = open(&root);
     let mut w = begin(&store, 11, 50);
     for i in 0..200i64 {
         w.push(1, Tick(i), Tick(i), 0, &[i as u8; 32]).expect("push");
@@ -189,11 +193,11 @@ fn damage_found_while_written_stays_after_the_run_is_done() {
     assert!(!damaged(&salvage), "a salvaging reader, with a table of its own, reads the bytes as they are");
 }
 
+on_both! {
 /// An undone put leaves the track's layers and a redo brings it back; a subscriber hears of each (CORE-124).
-#[test]
-fn an_undone_put_goes_and_a_redo_brings_it_back() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path());
+fn an_undone_put_goes_and_a_redo_brings_it_back(b) {
+    let root = common::At::new(b);
+    let store = open(&root);
     let mut w = begin(&store, 1, 4);
     let id = w.id();
     w.push(1, Tick(0), Tick(0), 0, b"x").expect("push");
@@ -212,4 +216,5 @@ fn an_undone_put_goes_and_a_redo_brings_it_back() {
     let layers = store.layers(track_id());
     assert_eq!(layers.iter().filter_map(|l| l.put()).collect::<Vec<_>>(), [put], "the put holds again");
     assert!(sub.take().iter().any(|c| matches!(c, Change::Project { .. })), "the redo is heard");
+}
 }

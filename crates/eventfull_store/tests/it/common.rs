@@ -587,3 +587,110 @@ pub fn withdraw_run(store: &eventfull_store::Store, run: RunId) {
         store.withdraw(at, &put.tracks.into_iter().collect::<Vec<_>>()).expect("withdraw");
     }
 }
+
+/// Where a test's store keeps its project: the store's integration tests run one body on each ([on_both]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backing {
+    /// A project file in a scratch folder.
+    File,
+    /// A store kept in memory ([eventfull_store::Store::memory]).
+    Memory,
+}
+
+/// The bound of a memory store in these tests: large enough that no test's store drops a piece.
+pub const TEST_BOUND: u64 = 1 << 30;
+
+/// A test's place for its store: a scratch folder, and the one memory store of a [Backing::Memory] test.
+///
+/// A file store is opened anew at each [At::store], as a new session of the same project file. A memory store lives
+/// for the whole test: each [At::store] gives the same store, a session that never ends, and its [Opened::close] closes
+/// nothing.
+pub struct At {
+    pub backing: Backing,
+    dir: tempfile::TempDir,
+    memory: std::sync::OnceLock<std::sync::Arc<eventfull_store::Store>>,
+}
+
+impl At {
+    pub fn new(backing: Backing) -> Self {
+        Self {
+            backing,
+            dir: tempfile::tempdir().expect("scratch"),
+            memory: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// A test on files only.
+    pub fn file() -> Self {
+        Self::new(Backing::File)
+    }
+
+    /// The scratch folder.
+    pub fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// The store, with `options` (a memory store takes those of its first open).
+    pub fn store(&self, options: eventfull_store::StoreOptions) -> Opened {
+        match self.backing {
+            Backing::File => Opened::Own(eventfull_store::Store::open(&project_path(self.path()), options).expect("open")),
+            Backing::Memory => {
+                let s = self.memory.get_or_init(|| {
+                    let bound = eventfull_store::MemoryBound { bytes_max: TEST_BOUND };
+                    std::sync::Arc::new(eventfull_store::Store::memory(options, bound).expect("a memory store"))
+                });
+                Opened::Shared(std::sync::Arc::clone(s))
+            }
+        }
+    }
+}
+
+/// A store as [At::store] gives it.
+pub enum Opened {
+    Own(eventfull_store::Store),
+    Shared(std::sync::Arc<eventfull_store::Store>),
+}
+
+impl Opened {
+    /// End the session: a file store is closed; a memory store goes on, the test's next open gives it again.
+    pub fn close(self) -> Result<(), eventfull_store::StoreError> {
+        match self {
+            Self::Own(s) => s.close(),
+            Self::Shared(_) => Ok(()),
+        }
+    }
+}
+
+impl std::ops::Deref for Opened {
+    type Target = eventfull_store::Store;
+
+    fn deref(&self) -> &eventfull_store::Store {
+        match self {
+            Self::Own(s) => s,
+            Self::Shared(s) => s,
+        }
+    }
+}
+
+/// A test whose one body runs on both backings, as `NAME::file` and `NAME::memory`; the body takes the [Backing] as `b`.
+macro_rules! on_both {
+    ($(#[$attr:meta])* fn $name:ident($b:ident) $body:block) => {
+        $(#[$attr])*
+        mod $name {
+            use super::*;
+
+            fn body($b: $crate::common::Backing) $body
+
+            #[test]
+            fn file() {
+                body($crate::common::Backing::File);
+            }
+
+            #[test]
+            fn memory() {
+                body($crate::common::Backing::Memory);
+            }
+        }
+    };
+}
+pub(crate) use on_both;
