@@ -793,6 +793,9 @@ pub(crate) struct TrackRules {
     pub ordered: bool,
     /// A state track: its items are put in the files before they are open
     pub puts: bool,
+    /// Its open items may go to the live log when it is slow: false for a track of a stream file of its own, whose
+    /// items are in the files once sealed only
+    pub logs: bool,
 }
 
 impl TrackRules {
@@ -933,7 +936,7 @@ impl LiveTrack {
     }
 
     fn slow_locked(&self, s: &mut TrackState, log: &LogAt<'_>) -> Result<(), StoreError> {
-        if s.logged || s.open_since.is_none_or(|since| log.now.saturating_sub(since) < log.latency) {
+        if !self.rules.logs || s.logged || s.open_since.is_none_or(|since| log.now.saturating_sub(since) < log.latency) {
             return Ok(());
         }
         s.logged = true;
@@ -970,6 +973,9 @@ impl LiveTrack {
 
     /// Start the track's live log switched on (a new track is slow until a chunk of it fills within the latency).
     pub(crate) fn log_from_start(&self, log: &LogAt<'_>) -> Result<(), StoreError> {
+        if !self.rules.logs {
+            return Ok(());
+        }
         let mut s = self.lock();
         s.logged = true;
         let mark = LiveLogMark { track: self.def.number.get(), on: true, first_ordinal: 0 };
@@ -1995,7 +2001,13 @@ mod tests {
             defined_twice: false,
         };
         let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 }, VerdictTable::new());
-        let t = run.add_track(def, EventsDef::INSTANTS, TrackId(1), None, TrackRules { window: 0, ordered: false, puts: false });
+        let t = run.add_track(
+            def,
+            EventsDef::INSTANTS,
+            TrackId(1),
+            None,
+            TrackRules { window: 0, ordered: false, puts: false, logs: true },
+        );
         (run, t)
     }
 
@@ -2111,7 +2123,13 @@ mod tests {
         use shrink_wrap::prelude::*;
         let def = stream_def();
         let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 }, VerdictTable::new());
-        let t = run.add_track(def, EventsDef::INSTANTS, TrackId(1), None, TrackRules { window: 0, ordered: false, puts: false });
+        let t = run.add_track(
+            def,
+            EventsDef::INSTANTS,
+            TrackId(1),
+            None,
+            TrackRules { window: 0, ordered: false, puts: false, logs: true },
+        );
         let log = Mutex::new(LogWriter::default());
         let at = |ms| LogAt {
             log: &log,
@@ -2145,7 +2163,7 @@ mod tests {
             EventsDef::INSTANTS,
             TrackId(1),
             None,
-            TrackRules { window: 0, ordered: true, puts: false },
+            TrackRules { window: 0, ordered: true, puts: false, logs: true },
         );
         let log = Mutex::new(LogWriter::default());
         let at = |ms| LogAt {

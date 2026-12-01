@@ -61,40 +61,48 @@ impl RunIndex {
     }
 }
 
-/// What `run`'s definitions and typed items say: its events chain's, and the definitions of each series in a chain
-/// of its own, which may be there alone, with its clock: a run of series only has no events chain to define them.
+/// What `run`'s definitions and typed items say: its shared chain's, and the definitions of each track in a stream
+/// file of its own, which may be there alone, with its clock: a run of such tracks only has no shared chain to define
+/// them.
 fn described_of(run: &RunReader) -> Result<Described, StoreError> {
     let mut d = run.events.described().clone();
-    for (track, chain) in &run.series {
-        if d.track_by_id(*track).is_none()
-            && let Some(def) = chain.described().track_by_id(*track)
-        {
-            let mut def = def.clone();
-            // clock numbers are each file's own: the clock under the shared chain's number for it, else a free one
-            if let Some(c) = chain.described().clocks.get(&def.clock.get()) {
-                let number = if let Some((n, _)) = d.clocks.iter().find(|(_, k)| k.key() == c.key()) {
-                    *n
-                } else {
-                    let free = (1..=u32::MAX).find(|n| !d.clocks.contains_key(n)).expect("fewer clocks than numbers");
-                    let clock = DescribeOwned::Clock(crate::describe::clock_to_tape(free, c));
-                    d.take(&clock.to_ww_bytes_owned().map_err(StoreError::Encode)?)?;
-                    free
-                };
-                def.clock = ww_tape::ClockNum::try_new(number).expect("clock numbers start at 1");
-            }
-            // track numbers are each file's own too: the stream file's number may be another track's in the shared chain
-            if d.tracks.contains_key(&def.number.get()) {
-                let free = (1..=u32::MAX).find(|n| !d.tracks.contains_key(n)).expect("fewer tracks than numbers");
-                def.number = ww_tape::TrackNum::try_new(free).expect("track numbers start at 1");
-            }
-            // a stream file's definitions name no owner: the piece's, the run's, which the shared chain names
-            if let crate::describe::TrackOwner::Of(o) = d.owner() {
-                def.owner = o.0;
-            }
-            d.take(&DescribeOwned::Track(def).to_ww_bytes_owned().map_err(StoreError::Encode)?)?;
-        }
+    for (track, chain) in &run.streams {
+        take_stream_def(&mut d, *track, chain.described())?;
     }
     Ok(d)
+}
+
+/// Take into `d` the definition of track `track` that the definitions of its stream file `stream` hold, with its
+/// clock, unless `d` defines the track already or `stream` does not yet.
+pub(crate) fn take_stream_def(d: &mut Described, track: TrackId, stream: &Described) -> Result<(), StoreError> {
+    if d.track_by_id(track).is_some() {
+        return Ok(());
+    }
+    let Some(def) = stream.track_by_id(track) else { return Ok(()) };
+    let mut def = def.clone();
+    // clock numbers are each file's own: the clock under the shared chain's number for it, else a free one
+    if let Some(c) = stream.clocks.get(&def.clock.get()) {
+        let number = if let Some((n, _)) = d.clocks.iter().find(|(_, k)| k.key() == c.key()) {
+            *n
+        } else {
+            let free = (1..=u32::MAX).find(|n| !d.clocks.contains_key(n)).expect("fewer clocks than numbers");
+            let clock = DescribeOwned::Clock(crate::describe::clock_to_tape(free, c));
+            d.take(&clock.to_ww_bytes_owned().map_err(StoreError::Encode)?)?;
+            free
+        };
+        def.clock = ww_tape::ClockNum::try_new(number).expect("clock numbers start at 1");
+    }
+    // track numbers are each file's own too: the stream file's number may be another track's in the shared chain
+    if d.tracks.contains_key(&def.number.get()) {
+        let free = (1..=u32::MAX).find(|n| !d.tracks.contains_key(n)).expect("fewer tracks than numbers");
+        def.number = ww_tape::TrackNum::try_new(free).expect("track numbers start at 1");
+    }
+    // a stream file's definitions name no owner: the piece's, the run's, which the shared chain names
+    if let crate::describe::TrackOwner::Of(o) = d.owner() {
+        def.owner = o.0;
+    }
+    d.take(&DescribeOwned::Track(def).to_ww_bytes_owned().map_err(StoreError::Encode)?)?;
+    Ok(())
 }
 
 /// What a [ChunkOrder] needs of a chunk.

@@ -10,6 +10,13 @@
 //! - a run's chunk blocks, live log records and state records go to that run's [RunFollow]: its sealed chunks by
 //!   place, its logged items past them, its definitions ([Described]).
 //!
+//! A track in a stream file of its own (an events track's [EventsChain::Own](crate::EventsChain::Own)) is followed
+//! in that file ([StreamFollow]), from when the run's manifest names the file until the run is closed: its chunks
+//! join the track's sealed chunks, the file's own definitions tell its tracks apart, and damage in it ends that track
+//! alone. A refresh reads the project file first, so a stream file is read once the run that names it is known. A
+//! wait wakes on the project file; a stream file's chunks are read at the next refresh, at most a wait's timeout
+//! later. A run reopened follows its stream files again from their first block, its chunks held passed over.
+//!
 //! [ProjectFollower::snapshot] gives a run the same [RunSnapshot] a reader in the writer's process gets, without the
 //! open chunk's items the live log has not written yet. A run's follow is kept from its first entry on, closed or
 //! not, so a run reopened by the writer is followed on from where it was: about 100 bytes per sealed chunk.
@@ -24,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use eventfull_core::{EntryOwned, RunId, TrackId};
+use eventfull_core::{CallOwned, ChainRef, EntryOwned, RunId, TrackId};
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 use ww_tape::index::IndexEntry;
@@ -67,12 +74,177 @@ struct FollowedTrack {
     version: u64,
 }
 
+/// Take chunk `e` at byte `offset` of the piece `loc` names into track `e.track_id` of `tracks`, of run `run`;
+/// whether it was taken. A chunk the writer placed again after a resume, or one read again, holds items the track
+/// holds: it is passed over.
+fn take_chunk(
+    tracks: &mut BTreeMap<TrackId, FollowedTrack>,
+    (verdicts, run): (&VerdictTable, RunId),
+    loc: Arc<PieceLoc>,
+    offset: u64,
+    e: &IndexEntry,
+) -> bool {
+    let id = TrackId(e.track_id.get());
+    let t = tracks
+        .entry(id)
+        .or_insert_with(|| FollowedTrack { sealed: ChunkList::new(verdicts.track(run, id)), version: 0 });
+    if e.first_item.get() < t.sealed.items() && !t.sealed.is_empty() {
+        return false;
+    }
+    t.sealed.push(
+        ChunkLoc {
+            piece: loc,
+            offset,
+            unit: e.unit,
+            len: e.len,
+            first_item: e.first_item.get(),
+            count: e.count,
+            first_tick: e.first_tick,
+            last_tick: e.last_tick,
+            latest_end: e.latest_end,
+            range: e.range,
+            relation_break: e.relation_break,
+            values: None,
+        },
+        None,
+    );
+    t.version += 1;
+    true
+}
+
+/// The piece `seq` of run `run`'s chain numbered `chain` in the file at `path`: `last` when it names that piece, else
+/// a new one kept there.
+fn piece_loc(last: &mut Option<Arc<PieceLoc>>, (run, chain): (RunId, u64), path: &Path, seq: u64) -> Arc<PieceLoc> {
+    match last {
+        Some(l) if l.seq == seq => Arc::clone(l),
+        _ => {
+            let l = Arc::new(PieceLoc { run, chain, home: PieceHome::File(path.to_path_buf()), seq });
+            *last = Some(Arc::clone(&l));
+            l
+        }
+    }
+}
+
+/// Where `chain`, reading piece `piece` of the file at `path`, stopped: at damage, the rest of the file from `end`,
+/// the end of the last block handed out; at a block being written or the end, nothing.
+fn stopped_at(chain: &ChainFollower, path: &Path, piece: u64, end: u64) -> Result<Vec<Damage>, StoreError> {
+    Ok(match chain.stopped() {
+        None | Some(Cut::Truncated { .. }) => Vec::new(),
+        Some(_) => {
+            let len = std::fs::metadata(path).map_err(crate::error::io("reading the length of", path))?.len();
+            let piece = usize::try_from(piece).unwrap_or(usize::MAX);
+            vec![Damage::new(piece, end, len.saturating_sub(end))]
+        }
+    })
+}
+
+/// A stream file of a run, followed while the run is not closed; see the [module docs](self).
+struct StreamFollow {
+    path: PathBuf,
+    chain: ChainFollower,
+    /// The file's own definitions: which tracks its chunks are of
+    described: Described,
+    /// The sequence number of the piece read now, as its head names it
+    piece: u64,
+    /// The piece its chunks are in now
+    loc: Option<Arc<PieceLoc>>,
+    /// Where the last block handed out ends
+    end: u64,
+    /// What lies after a block the walk stopped at that the writer is not writing
+    damage: Vec<Damage>,
+}
+
+impl StreamFollow {
+    /// Follow the stream file at `path` of run `run` from its first block; a wait looks again at least every `poll`.
+    /// The file need not be there yet.
+    fn new(path: PathBuf, run: RunId, poll: Duration) -> Result<Self, StoreError> {
+        let options = FollowOptions { start: FollowStart::First, poll, tapes: PieceTapes::One };
+        let chain = ChainFollower::new(&path, options).map_err(follow_error)?;
+        Ok(Self {
+            path,
+            chain,
+            described: Described::of(TrackOwner::Of(run.to_tape())),
+            piece: 0,
+            loc: None,
+            end: 0,
+            damage: Vec::new(),
+        })
+    }
+
+    /// Read every block written since the last refresh, its chunks into `tracks` of run `run`, chain `number`, their
+    /// verdicts kept in `verdicts`, a block passed over counted in `passed`; whether a chunk was taken or the damage
+    /// changed.
+    fn refresh(
+        &mut self,
+        (run, number): (RunId, u64),
+        tracks: &mut BTreeMap<TrackId, FollowedTrack>,
+        verdicts: &VerdictTable,
+        passed: &mut u64,
+    ) -> Result<bool, StoreError> {
+        let mut changed = false;
+        loop {
+            let f = match self.chain.try_next() {
+                Ok(Some(f)) => f,
+                Ok(None) => break,
+                Err(FollowError::Io(e)) => return Err(StoreError::Read(Box::new(e))),
+                Err(_) => {
+                    *passed += 1;
+                    continue;
+                }
+            };
+            let b = f.block.block();
+            self.end = f.offset + b.bytes().len() as u64;
+            match b.kind {
+                BlockKind::PieceHead => {
+                    if let Ok(h) = PieceHeadBlock::read(&b) {
+                        self.piece = h.head().ident.seq;
+                        self.described.at_piece(Some(h.head().ident.owner));
+                    }
+                }
+                BlockKind::Records => self.definitions(&b, passed),
+                BlockKind::Events => {
+                    let Some(e) = IndexEntry::of_block(0, &b) else { continue };
+                    if !self.described.reads(e.number) {
+                        continue;
+                    }
+                    let loc = piece_loc(&mut self.loc, (run, number), &self.path, self.piece);
+                    changed |= take_chunk(tracks, (verdicts, run), loc, f.offset, &e);
+                }
+                _ => {}
+            }
+        }
+        let damage = stopped_at(&self.chain, &self.path, self.piece, self.end)?;
+        if damage != self.damage {
+            self.damage = damage;
+            changed = true;
+        }
+        Ok(changed)
+    }
+
+    /// Take the definitions of a block of records, a record that doesn't read counted in `passed`.
+    fn definitions(&mut self, b: &Block<'_>, passed: &mut u64) {
+        let mut buf = Vec::new();
+        let Ok(block) = b.decode(&mut buf) else {
+            *passed += 1;
+            return;
+        };
+        for r in block.records() {
+            match r {
+                Ok(r) if matches!(r.track, RecordTrack::Definitions) => _ = self.described.take(r.item),
+                Ok(_) => {}
+                Err(_) => *passed += 1,
+            }
+        }
+    }
+}
+
 /// One run of the project file as the follower reads it.
 struct RunFollow {
     run: RunId,
     described: Described,
-    /// [Self::described] as last shared, and its count of changes then
-    shared: (u64, Arc<Described>),
+    /// [Self::described] with its stream files' tracks as last shared, and the counts of changes then: of
+    /// [Self::described], of [Self::stream_defs]
+    shared: ((u64, u64), Arc<Described>),
     records: TrackRecords,
     /// Items of the live log not in a chunk
     log: LogReader,
@@ -82,6 +254,12 @@ struct RunFollow {
     /// State records that didn't read: none, a follower hands out only blocks that check
     lost_states: LostStates,
     empty: Arc<OpenChunk>,
+    /// Its tracks' stream files followed, by track: while the run is not closed
+    streams: BTreeMap<TrackId, StreamFollow>,
+    /// Changes of its stream files' definitions, and of which files are followed
+    stream_defs: u64,
+    /// A [Closed](CallOwned::Closed) entry of it was read, and no [Reopened](CallOwned::Reopened) after
+    closed: bool,
 }
 
 impl RunFollow {
@@ -91,14 +269,42 @@ impl RunFollow {
         Self {
             run,
             described,
-            shared: (0, Arc::default()),
+            shared: ((0, 0), Arc::default()),
             records: TrackRecords::new(),
             log: LogReader::default(),
             tracks: BTreeMap::new(),
             loc: None,
             lost_states: LostStates::default(),
             empty: Arc::default(),
+            streams: BTreeMap::new(),
+            stream_defs: 0,
+            closed: false,
         }
+    }
+
+    /// Follow each stream file of `files` its manifest names that is not followed yet, unless the run is closed;
+    /// then read what each was written since, a wait of one looking again at least every `poll`; whether anything
+    /// changed.
+    fn refresh_streams(&mut self, files: &Path, poll: Duration, verdicts: &VerdictTable, passed: &mut u64) -> Result<bool, StoreError> {
+        if self.closed {
+            return Ok(false);
+        }
+        for c in self.described.manifest.keys() {
+            let ChainRef::Stream(id) = *c else { continue };
+            if !self.streams.contains_key(&id) {
+                let path = crate::layout::stream_file(files, self.run, id);
+                self.streams.insert(id, StreamFollow::new(path, self.run, poll)?);
+                self.stream_defs += 1;
+            }
+        }
+        let mut changed = false;
+        for (id, s) in &mut self.streams {
+            let before = s.described.changes();
+            changed |= s.refresh((self.run, id.0), &mut self.tracks, verdicts, passed)?;
+            // the counts only grow while the file is followed: their sum changes with any of them
+            self.stream_defs += s.described.changes() - before;
+        }
+        Ok(changed)
     }
 
     /// One data record of track `number` at tick `at`, of a block of state records or not: as a reader takes it.
@@ -124,47 +330,9 @@ impl RunFollow {
             return false;
         }
         self.log.chunk(e.number, e.first_item.get(), e.count);
-        let loc = match &self.loc {
-            Some(l) if l.seq == seq => Arc::clone(l),
-            _ => {
-                let l = Arc::new(PieceLoc {
-                    run: self.run,
-                    chain: crate::write::EVENTS_CHAIN,
-                    home: PieceHome::File(path.to_path_buf()),
-                    seq,
-                });
-                self.loc = Some(Arc::clone(&l));
-                l
-            }
-        };
-        let id = TrackId(e.track_id.get());
-        let run = self.run;
-        let t = self
-            .tracks
-            .entry(id)
-            .or_insert_with(|| FollowedTrack { sealed: ChunkList::new(verdicts.track(run, id)), version: 0 });
-        // a chunk the writer placed again after a resume: its items are held
-        if e.first_item.get() < t.sealed.items() && !t.sealed.is_empty() {
-            return true;
-        }
-        t.sealed.push(
-            ChunkLoc {
-                piece: loc,
-                offset,
-                unit: e.unit,
-                len: e.len,
-                first_item: e.first_item.get(),
-                count: e.count,
-                first_tick: e.first_tick,
-                last_tick: e.last_tick,
-                latest_end: e.latest_end,
-                range: e.range,
-                relation_break: e.relation_break,
-                values: None,
-            },
-            None,
-        );
-        t.version += 1;
+        let loc = piece_loc(&mut self.loc, (self.run, crate::write::EVENTS_CHAIN), path, seq);
+        // a chunk passed over is taken still: its items are held
+        take_chunk(&mut self.tracks, (verdicts, self.run), loc, offset, e);
         true
     }
 
@@ -178,27 +346,35 @@ impl RunFollow {
         }
     }
 
-    /// [Self::described] behind an [Arc], copied only when it changed since the last call.
+    /// [Self::described] with the tracks its stream files define behind an [Arc], made again only when either
+    /// changed since the last call. A stream file's definition that doesn't take is left out, as a closed run's
+    /// reader leaves it.
     fn described_shared(&mut self) -> Arc<Described> {
-        let now = self.described.changes();
+        let now = (self.described.changes(), self.stream_defs);
         if now != self.shared.0 {
-            self.shared = (now, Arc::new(self.described.clone()));
+            let mut d = self.described.clone();
+            for (id, s) in &self.streams {
+                _ = crate::parts::take_stream_def(&mut d, *id, &s.described);
+            }
+            self.shared = (now, Arc::new(d));
         }
         Arc::clone(&self.shared.1)
     }
 
-    /// The run as read so far: every events track's sealed chunks, and its items the live log holds past them.
-    fn snapshot(&self, verdicts: &VerdictTable, damage: &[Damage]) -> RunSnapshot {
+    /// The run as read so far: every events track's sealed chunks, and its items the live log holds past them; with
+    /// its definitions, its stream files' tracks among them.
+    fn snapshot(&mut self, verdicts: &VerdictTable, damage: &[Damage]) -> (RunSnapshot, Arc<Described>) {
+        let described = self.described_shared();
         let none = BTreeSet::new();
         let mut tracks = BTreeMap::new();
-        for def in self.described.tracks.values() {
+        for def in described.tracks.values() {
             let TrackKindOwned::Events(kind) = def.kind else { continue };
             let id = track_def_id(def);
             let number = def.number.get();
             let followed = self.tracks.get(&id);
             // a state track's items are puts, in no chunk: they show as open, read by tick and never stable; a logged
             // item's ordinal is provisional, as the follower knows no window
-            let open = match state_items(&self.described, &self.records, &self.lost_states, id) {
+            let open = match state_items(&described, &self.records, &self.lost_states, id) {
                 Some(items) => Arc::new(state_part(items).0),
                 None => self
                     .log
@@ -206,11 +382,17 @@ impl RunFollow {
                     .map_or_else(|| Arc::clone(&self.empty), |(_, o)| Arc::new(o)),
             };
             let sealed = followed.map_or_else(|| ChunkList::new(verdicts.track(self.run, id)), |t| t.sealed.clone());
+            // a track in a stream file of its own is lost to that file's damage alone
+            let damage = if described.manifest.contains_key(&ChainRef::Stream(id)) {
+                self.streams.get(&id).map_or(&[][..], |s| &s.damage[..])
+            } else {
+                damage
+            };
             let tail = unowned_after(damage, &none, TrackSnapshot::last_place(&sealed));
             let snap = TrackSnapshot::followed(
                 id,
                 number,
-                self.described.clocks.get(&def.clock.get()).map(eventfull_time::Clock::key),
+                described.clocks.get(&def.clock.get()).map(eventfull_time::Clock::key),
                 sealed,
                 open,
                 followed.map_or(0, |t| t.version) + self.log.changes(number) + self.state_changes(number),
@@ -218,13 +400,17 @@ impl RunFollow {
             );
             tracks.insert(id, snap);
         }
-        RunSnapshot { run: self.run, tracks, series: BTreeMap::new(), backfill: None }
+        (RunSnapshot { run: self.run, tracks, series: BTreeMap::new(), backfill: None }, described)
     }
 }
 
 /// The project file another process writes, followed; see the [module docs](self).
 pub(crate) struct ProjectFollower {
     path: PathBuf,
+    /// The project's folder, of its stream files
+    files: PathBuf,
+    /// How often a wait looks again at least
+    poll: Duration,
     chain: ChainFollower,
     project: Arc<ProjectInner>,
     /// The project's owner: of its pieces, and of the tracks defined with no owner
@@ -258,6 +444,8 @@ impl ProjectFollower {
         let owner = project.id_owner();
         Ok(Self {
             path: path.to_path_buf(),
+            files: crate::layout::files_dir(path),
+            poll,
             chain,
             project,
             owner,
@@ -285,6 +473,11 @@ impl ProjectFollower {
             }
         }
         self.note_damage(&mut out)?;
+        for run in self.runs.values_mut() {
+            if run.refresh_streams(&self.files, self.poll, &self.verdicts, &mut self.passed)? {
+                out.runs.insert(run.run);
+            }
+        }
         Ok(out)
     }
 
@@ -317,8 +510,8 @@ impl ProjectFollower {
     /// Run `run` as read so far; None for a run no entry named yet.
     pub(crate) fn snapshot(&mut self, run: RunId) -> Option<(Arc<RunSnapshot>, Arc<Described>)> {
         let f = self.runs.get_mut(&run.to_tape())?;
-        let snap = f.snapshot(&self.verdicts, &self.damage);
-        Some((Arc::new(snap), f.described_shared()))
+        let (snap, described) = f.snapshot(&self.verdicts, &self.damage);
+        Some((Arc::new(snap), described))
     }
 
     /// An error of the walk: a read that failed fails the refresh, the next one tries again; any other is a block
@@ -430,7 +623,17 @@ impl ProjectFollower {
         // a run's first entry is its began: every track and chunk of it comes after
         let eventfull_core::EntryRef::Fact(fact) = at else { return };
         let owner = fact.run.to_tape();
-        if self.runs.contains_key(&owner) {
+        if let Some(f) = self.runs.get_mut(&owner) {
+            match entry.call {
+                // a closed run is read from its files: its stream files are followed again when it is reopened
+                CallOwned::Closed(_) => {
+                    f.closed = true;
+                    f.streams.clear();
+                    f.stream_defs += 1;
+                }
+                CallOwned::Reopened(_) => f.closed = false,
+                _ => {}
+            }
             return;
         }
         let mut f = RunFollow::new(fact.run, self.owner);
@@ -443,14 +646,7 @@ impl ProjectFollower {
 
     /// Where the walk stopped now: at damage, the rest of the file; at a block being written or the end, nothing.
     fn note_damage(&mut self, out: &mut Refreshed) -> Result<(), StoreError> {
-        let damage = match self.chain.stopped() {
-            None | Some(Cut::Truncated { .. }) => Vec::new(),
-            Some(_) => {
-                let len = std::fs::metadata(&self.path).map_err(crate::error::io("reading the length of", &self.path))?.len();
-                let piece = usize::try_from(self.piece).unwrap_or(usize::MAX);
-                vec![Damage::new(piece, self.end, len.saturating_sub(self.end))]
-            }
-        };
+        let damage = stopped_at(&self.chain, &self.path, self.piece, self.end)?;
         if damage != self.damage {
             self.damage = damage;
             out.damage = true;

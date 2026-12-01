@@ -6,12 +6,13 @@
 //! hints and typed items ([DescribeState::resumed]), its tracks taken again from the mux under the numbers they have
 //! in the file ([ProjectRun::retake_track]).
 //!
-//! A recovery seals the items the live log holds past each events track's last chunk, then ends the run with
-//! [Recovered](eventfull_core::Call::Recovered) and [Closed](eventfull_core::Call::Closed) entries: the open chunks of
-//! tracks the log did not hold are lost. A reopen writes a [Reopened](eventfull_core::Call::Reopened) entry and parks
-//! every track: an events track at its next ordinal, its chunks in the file listed for live reads; a series needing a
-//! time ([SeriesWriter::gap](crate::SeriesWriter::gap), [SeriesWriter::continue_grid](crate::SeriesWriter::continue_grid)),
-//! its stream file taken again.
+//! A recovery seals the items the live log holds past each events track's last chunk, closes each stream file after
+//! its last whole block, then ends the run with [Recovered](eventfull_core::Call::Recovered) and
+//! [Closed](eventfull_core::Call::Closed) entries: the open chunks of tracks the log did not hold are lost, every
+//! sealed one stays. A reopen writes a [Reopened](eventfull_core::Call::Reopened) entry and parks every track: an
+//! events track at its next ordinal, its chunks in the files listed for live reads, its stream file taken again; a
+//! series needing a time ([SeriesWriter::gap](crate::SeriesWriter::gap),
+//! [SeriesWriter::continue_grid](crate::SeriesWriter::continue_grid)), its stream file taken again.
 //!
 //! [TapeMux::resume]: ww_tape_mux::TapeMux::resume
 
@@ -27,7 +28,7 @@ use super::run::{ProjectRun, Sends};
 use crate::chain::Chain;
 use crate::describe::{DescribeState, Described, Scope, store_key, track_def_id};
 use crate::error::{Refused, RunRefused, StoreError};
-use crate::events::EventTrack;
+use crate::events::{EventTrack, EventsOut, OwnEvents};
 use crate::live::{ChunkList, ChunkLoc, LiveRun, PieceHome, PieceLoc, TrackRules};
 use crate::read::{ReadMode, RunReader};
 use crate::relations::StoredValues;
@@ -65,20 +66,21 @@ pub(crate) fn recover(project: &Arc<ProjectInner>, id: RunId) -> Result<Vec<Stor
     let Taken { shared, mut reader, tracks } = taken;
     let mut holes: Vec<StoreError> = std::mem::take(&mut reader.failed).into_iter().map(|(_, why)| why).collect();
     // a stream file gone, or one in which no piece reads: its samples are lost
-    let unread = reader.series.values().filter(|c| c.pieces().is_empty() || !c.unread().is_empty()).count() + reader.missing.len();
+    let unread = reader.streams.values().filter(|c| c.pieces().is_empty() || !c.unread().is_empty()).count() + reader.missing.len();
     holes.extend((0..unread).map(|_| StoreError::Runs(RunRefused::Unreadable { run: id })));
     for def in &tracks {
         let TrackKindOwned::Events(kind) = def.kind else { continue };
         let track = track_def_id(def);
-        // a state track's puts are in the file as they were made: nothing of it is open
-        if def.repeat.state().is_some() {
+        // a state track's puts are in the file as they were made: nothing of it is open; a stream file's track is never
+        // logged: its stream file is closed below
+        if def.repeat.state().is_some() || reader.streams.contains_key(&track) {
             continue;
         }
         let Some((first, items)) = reader.events.unsealed(track) else {
             continue;
         };
         // the window is the writer's, never recorded: a recovered run's open items are sealed by its end alone
-        let rules = TrackRules { window: 0, ordered: false, puts: false };
+        let rules = TrackRules { window: 0, ordered: false, puts: false, logs: true };
         let live = shared.live.add_track(def.clone(), kind, track, clock_key(&shared, def), rules);
         let logged = items.payloads().enumerate().try_for_each(|(i, payload)| {
             let (Some(&start), Some(&end), Some(&flags)) = (items.starts.get(i), items.ends.get(i), items.flags.get(i)) else {
@@ -93,7 +95,7 @@ pub(crate) fn recover(project: &Arc<ProjectInner>, id: RunId) -> Result<Vec<Stor
             continue;
         }
         let out = shared.core().project.retake_track(def, events_sends(&shared, def), first)?;
-        let mut t = events_track(&shared, def, live, out, first);
+        let mut t = events_track(&shared, def, live, EventsOut::Shared(Box::new(out)), first);
         t.window = 0;
         shared.park(def.number.get(), Parked::Events(Box::new(t)));
     }
@@ -134,16 +136,36 @@ pub(crate) fn reopen(
         match def.kind {
             TrackKindOwned::Events(kind) => {
                 let state = def.repeat.state().is_some();
-                let sealed = sealed_list(&shared, &reader, track, &home);
+                // a stream file of its own: its chunks there, its chain taken again
+                let stream = reader.streams.get(&track).zip(files.as_ref()).map(|(chain, files)| {
+                    let path = crate::layout::stream_file(files, id, track);
+                    (chain, path)
+                });
+                let sealed = match &stream {
+                    Some((chain, path)) => sealed_list(&shared, (chain, track), (&PieceHome::File(path.clone()), track.0)),
+                    None => sealed_list(&shared, (&reader.events, track), (&home, crate::write::EVENTS_CHAIN)),
+                };
                 let rules = TrackRules {
                     window: shared.options.window,
                     ordered: !shared.unordered && !state,
                     puts: state,
+                    logs: stream.is_none(),
                 };
                 let (next_item, final_last) = (sealed.items(), sealed.last_tick());
                 let live = shared.live.add_track_sealed(def.clone(), kind, track, clock_key(&shared, def), rules, sealed);
-                let sends = if state { Sends::State } else { events_sends(&shared, def) };
-                let out = shared.core().project.retake_track(def, sends, next_item)?;
+                let out = if let Some((_, path)) = stream {
+                    let scope = (Scope::Stream(number), shared.producer());
+                    let mut chain = Chain::resume_stream(&path, scope, id, track.0, &shared.options)?;
+                    chain.sync(&shared.core().describe)?;
+                    let fields = match events_sends(&shared, def) {
+                        Sends::Events(fields) => Some(fields),
+                        _ => None,
+                    };
+                    EventsOut::Own(Box::new(OwnEvents::new(chain, fields, path)))
+                } else {
+                    let sends = if state { Sends::State } else { events_sends(&shared, def) };
+                    EventsOut::Shared(Box::new(shared.core().project.retake_track(def, sends, next_item)?))
+                };
                 let mut t = events_track(&shared, def, live, out, next_item);
                 t.final_last = final_last;
                 if let Some(log) = shared.log_at()
@@ -154,14 +176,14 @@ pub(crate) fn reopen(
                 shared.park(number, Parked::Events(Box::new(t)));
             }
             TrackKindOwned::Series(_) => {
-                let stream = reader.series.get(&track);
+                let stream = reader.streams.get(&track);
                 let last = match stream {
                     Some(chain) => series_last(chain, track)?,
                     None => series_last(&reader.events, track)?,
                 };
                 let place = if let (Some(_), Some(files)) = (stream, &files) {
                     let path = crate::layout::stream_file(files, id, track);
-                    let scope = (Scope::Series(number), shared.producer());
+                    let scope = (Scope::Stream(number), shared.producer());
                     let mut chain = Chain::resume_stream(&path, scope, id, track.0, &shared.options)?;
                     chain.sync(&shared.core().describe)?;
                     Retaken::Own(Box::new(chain))
@@ -209,13 +231,13 @@ fn take(
         return Ok(None);
     };
     let mut producer = producer_tracks(d);
-    for chain in reader.series.values() {
+    for chain in reader.streams.values() {
         producer.extend(producer_tracks(chain.described()));
     }
     let bundles = (how == Retake::Reopen && options.embed_bundles).then_some(options.bundles.as_slice());
     let mut resumed = DescribeState::resumed(&record, id, d, &producer, bundles)?;
     let log = options.live_log.is_some().then(|| resumed.describe.add_live_log()).transpose()?;
-    let items = resumed.describe.whole_items(Scope::Events)?;
+    let items = resumed.describe.whole_items(Scope::Shared)?;
     let reopened = (how == Retake::Reopen).then_some(CallOwned::Reopened(RunOnly { run: id }));
     let live = LiveRun::new(id, verdicts);
     let mut p = ProjectRun::resume(Arc::clone(project), (id, &live), (reopened, resumed.describe.bundle_defs()), &items)?;
@@ -271,13 +293,7 @@ fn clock_key(shared: &Shared, def: &TrackDefOwned) -> Option<eventfull_core::Clo
 
 /// The writer of events track `def` taken again, its next item `next_item`, readers in this process reading it
 /// through `live`, its chunks sent through `out`.
-fn events_track(
-    shared: &Shared,
-    def: &TrackDefOwned,
-    live: Arc<crate::live::LiveTrack>,
-    out: crate::project::run::TrackOut,
-    next_item: u64,
-) -> EventTrack {
+fn events_track(shared: &Shared, def: &TrackDefOwned, live: Arc<crate::live::LiveTrack>, out: EventsOut, next_item: u64) -> EventTrack {
     let TrackKindOwned::Events(kind) = def.kind else {
         unreachable!("called for events tracks only")
     };
@@ -298,16 +314,21 @@ fn events_track(
     }
 }
 
-/// The chunks of events track `track` the file holds of the run `reader` reads, as the run's live reads list them.
-fn sealed_list(shared: &Shared, reader: &RunReader, track: TrackId, home: &PieceHome) -> ChunkList {
+/// The chunks of events track `track` that chain `reader` holds, as the run's live reads list them: in pieces kept at
+/// `home`, of the chain numbered `number` (the shared chain's, or the stream file's track id).
+fn sealed_list<P: crate::PieceSources>(
+    shared: &Shared,
+    (reader, track): (&crate::ChainReader<P>, TrackId),
+    (home, number): (&PieceHome, u64),
+) -> ChunkList {
     let mut list = ChunkList::new(shared.live.verdicts().track(shared.id, track));
     let mut piece: Option<(usize, Arc<PieceLoc>)> = None;
-    for c in reader.events.chunks(track) {
+    for c in reader.chunks(track) {
         let loc = match &piece {
             Some((i, loc)) if *i == c.piece => Arc::clone(loc),
             _ => {
-                let seq = reader.events.piece_info(c.piece).and_then(|p| p.head.as_ref()).map_or(0, |(h, _)| h.ident.seq);
-                let loc = Arc::new(PieceLoc { run: shared.id, chain: 0, home: home.clone(), seq });
+                let seq = reader.piece_info(c.piece).and_then(|p| p.head.as_ref()).map_or(0, |(h, _)| h.ident.seq);
+                let loc = Arc::new(PieceLoc { run: shared.id, chain: number, home: home.clone(), seq });
                 piece = Some((c.piece, Arc::clone(&loc)));
                 loc
             }
@@ -347,13 +368,13 @@ fn series_last<P: crate::PieceSources>(
 }
 
 /// Close each stream file of the run `reader` reads that its writer left open: its sealed chunks stay, its open
-/// samples are lost.
+/// samples or items are lost.
 fn close_streams(project: &ProjectInner, reader: &RunReader, shared: &Shared) -> Vec<StoreError> {
     let Some(files) = project.files_dir() else {
         return Vec::new();
     };
     let mut holes = Vec::new();
-    for (track, chain) in &reader.series {
+    for (track, chain) in &reader.streams {
         if matches!(chain.end(), ChainEnd::Closed { .. }) {
             continue;
         }
@@ -361,7 +382,7 @@ fn close_streams(project: &ProjectInner, reader: &RunReader, shared: &Shared) ->
             continue;
         };
         let path = crate::layout::stream_file(&files, shared.id, *track);
-        let scope = Scope::Series(def.number.get());
+        let scope = Scope::Stream(def.number.get());
         let closed = Chain::resume_stream(&path, (scope, shared.producer()), shared.id, track.0, &shared.options)
             .and_then(|resumed| resumed.close(CloseReason::Closed).map(drop));
         if let Err(why) = closed {
@@ -372,7 +393,7 @@ fn close_streams(project: &ProjectInner, reader: &RunReader, shared: &Shared) ->
 }
 
 /// The tracks of the producer among those `d` holds: the store's own (live log, lineage) left out.
-fn producer_tracks(d: &Described) -> Vec<TrackDefOwned> {
+pub(crate) fn producer_tracks(d: &Described) -> Vec<TrackDefOwned> {
     let log = store_key(crate::livelog::LIVE_LOG_NAME);
     d.tracks
         .values()

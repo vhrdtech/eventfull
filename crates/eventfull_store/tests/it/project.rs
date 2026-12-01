@@ -175,7 +175,9 @@ fn late_items_go_to_a_backfill_run_in_the_same_project() {
     let mut w = RunWriter::begin_in(&project, &run_record(1), options).expect("begun");
     w.add_clock(&clock(HOST, "host")).expect("clock");
     let def = crate::common::track(3, 1, "rx", "r", ww_tape::EventsDef::INSTANTS);
-    let mut h = w.add_events_track_with(&def, eventfull_store::EventsOptions { window: Some(0) }).expect("track");
+    let mut h = w
+        .add_events_track_with(&def, eventfull_store::EventsOptions { window: Some(0), ..Default::default() })
+        .expect("track");
     for t in [10, 20, 5, 30, 7] {
         h.push(Tick(t), Tick(t), 0, &[t as u8]).expect("push");
     }
@@ -221,7 +223,9 @@ fn a_project_runs_slow_items_are_in_the_file_before_their_chunk() {
     w.add_clock(&clock(HOST, "host")).expect("clock");
     let def = crate::common::track(1, 1, "rx", "r", ww_tape::EventsDef::INSTANTS);
     let id = eventfull_store::describe::track_def_id(&def);
-    let mut h = w.add_events_track_with(&def, eventfull_store::EventsOptions { window: Some(0) }).expect("track");
+    let mut h = w
+        .add_events_track_with(&def, eventfull_store::EventsOptions { window: Some(0), ..Default::default() })
+        .expect("track");
     for i in 0..40i64 {
         h.push(Tick(i), Tick(i), 0, &[i as u8]).expect("push");
         clock_ns.fetch_add(u64::try_from(latency.as_nanos()).expect("short"), Ordering::Release);
@@ -259,7 +263,9 @@ fn a_project_run_keeps_the_lineage_of_another_runs_track() {
     src.add_clock(&clock(HOST, "host")).expect("clock");
     let def = crate::common::track(1, 1, "rx", "r", ww_tape::EventsDef::INSTANTS);
     let id = eventfull_store::describe::track_def_id(&def);
-    let mut h = src.add_events_track_with(&def, eventfull_store::EventsOptions { window: Some(0) }).expect("track");
+    let mut h = src
+        .add_events_track_with(&def, eventfull_store::EventsOptions { window: Some(0), ..Default::default() })
+        .expect("track");
     let lineage = LineageOptions {
         checkpoint_chunks: 1,
         checkpoint_interval: None,
@@ -321,7 +327,9 @@ fn a_piece_read_alone_carries_the_current_lineage() {
     src.add_clock(&clock(HOST, "host")).expect("clock");
     let def = crate::common::track(1, 1, "rx", "r", ww_tape::EventsDef::INSTANTS);
     let id = eventfull_store::describe::track_def_id(&def);
-    let mut h = src.add_events_track_with(&def, eventfull_store::EventsOptions { window: Some(0) }).expect("track");
+    let mut h = src
+        .add_events_track_with(&def, eventfull_store::EventsOptions { window: Some(0), ..Default::default() })
+        .expect("track");
     let lineage = LineageOptions {
         checkpoint_chunks: 1,
         checkpoint_interval: None,

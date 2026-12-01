@@ -55,6 +55,7 @@ mod pyramid;
 mod refresh;
 mod relations;
 mod residency;
+mod sealed;
 mod segments;
 mod series_columns;
 mod series_reads;
@@ -82,6 +83,7 @@ pub use relations::{
     target_run,
 };
 pub use residency::{Residency, ResidencyColumn, ResidencyRead, ResidencyVersion};
+pub use sealed::SealedEnd;
 pub use segments::{Segment, Segments};
 pub use series_columns::{ColumnStats, SeriesColumns};
 pub use series_reads::SeriesReads;
@@ -1997,8 +1999,8 @@ impl ChainReader<PieceBytes> {
     }
 }
 
-/// Every chain of one run: its tracks in the project file (events tracks and slow series) and each high-rate series'
-/// stream file.
+/// Every chain of one run: its tracks in the project file (events tracks and slow series) and each stream file (a
+/// high-rate series, an events track of its own).
 ///
 /// The run's manifest names its chains and their tracks by id. A stream file the manifest names that is not there is
 /// [missing](Self::missing). Damage in one chain stops only that chain's reads ([ChainReader::damage]); a stream file
@@ -2006,8 +2008,8 @@ impl ChainReader<PieceBytes> {
 pub struct RunReader {
     /// The run's tracks in the project file.
     pub events: ChainReader<ProjectPieces>,
-    /// The chain of each series track, by track id.
-    pub series: BTreeMap<TrackId, ChainReader<ProjectPieces>>,
+    /// Each stream file, by the id of its track.
+    pub streams: BTreeMap<TrackId, ChainReader<ProjectPieces>>,
     /// The run's chains and their tracks, the union of every chain's manifest.
     pub manifest: BTreeMap<ChainRef, BTreeSet<TrackId>>,
     /// Stream files the manifest names that are not there.
@@ -2028,7 +2030,7 @@ impl RunReader {
         Self::open_project(path, run, mode, (&crate::sources::default_open_files(), &ChunkCache::process()), &verdicts, false)
     }
 
-    /// Read run `run` of the project file at `path`: its tracks in the file, read by owner, and each of its series in
+    /// Read run `run` of the project file at `path`: its tracks in the file, read by owner, and each of its tracks in
     /// a stream file of its own, their chunks' verdicts kept in `verdicts`, their files opened through `open`. A
     /// stream file the run's manifest names that is not there is [missing](Self::missing); one that can't be read is
     /// [failed](Self::failed). `growing` says this process writes the project file: a reader of its grown bytes
@@ -2055,7 +2057,7 @@ impl RunReader {
             manifest.entry(*c).or_default().extend(tracks.iter().copied());
         }
         let files = crate::layout::files_dir(path);
-        let (mut series, mut missing, mut failed) = (BTreeMap::new(), Vec::new(), Vec::new());
+        let (mut streams, mut missing, mut failed) = (BTreeMap::new(), Vec::new(), Vec::new());
         for c in manifest.keys() {
             let ChainRef::Stream(id) = *c else { continue };
             let file = crate::layout::stream_file(&files, run, id);
@@ -2065,12 +2067,12 @@ impl RunReader {
             }
             match chain(&file, id.0) {
                 Ok(r) => {
-                    series.insert(id, r);
+                    streams.insert(id, r);
                 }
                 Err(e) => failed.push((*c, e)),
             }
         }
-        Ok(Self { events, series, manifest, missing, failed })
+        Ok(Self { events, streams, manifest, missing, failed })
     }
 
     /// Read run `run` of a memory project whose pieces are `tapes`: every track of it is in the project's pieces, a
@@ -2096,23 +2098,23 @@ impl RunReader {
         let missing = manifest.keys().filter(|c| matches!(c, ChainRef::Stream(_))).copied().collect();
         Ok(Self {
             events,
-            series: BTreeMap::new(),
+            streams: BTreeMap::new(),
             manifest,
             missing,
             failed: Vec::new(),
         })
     }
 
-    /// The chain holding track `track`: a series' own chain, else the shared one (events and slow series).
+    /// The chain holding track `track`: its stream file, else the shared one.
     pub fn chain_of(&self, track: TrackId) -> &ChainReader<ProjectPieces> {
-        self.series.get(&track).unwrap_or(&self.events)
+        self.streams.get(&track).unwrap_or(&self.events)
     }
 
     /// Give each series track of `open` its open frames, in the chain that holds the track
     /// ([ChainReader::set_open_series]).
     pub fn set_open_series(&mut self, open: BTreeMap<TrackId, OpenSeries>) {
         for (track, o) in open {
-            let chain = match self.series.get_mut(&track) {
+            let chain = match self.streams.get_mut(&track) {
                 Some(c) => c,
                 None => &mut self.events,
             };

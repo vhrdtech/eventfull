@@ -339,7 +339,7 @@ fn a_memory_run_keeps_every_series_and_late_item_in_its_pieces() {
     let series = id(&ms_series(9));
     let chain_now = chain(&w);
     let done = w.close(CloseAs::Closed).expect("close");
-    assert!(done.series.is_empty(), "no stream file: {:?}", done.series);
+    assert!(done.streams.is_empty(), "no stream file: {:?}", done.streams);
     let r = ChainReader::open_as(chain_now, ReadMode::Prefix, eventfull_store::TrackOwner::Of(done.id.to_tape())).expect("open");
     let runs = r.samples::<i32>(series, None).expect("samples").runs;
     assert_eq!(runs.iter().flat_map(|s| s.values.iter().copied()).collect::<Vec<_>>(), [1, 2, 3]);

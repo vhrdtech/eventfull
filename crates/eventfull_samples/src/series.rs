@@ -161,7 +161,7 @@ fn write_series<T: Sample + Send + Sync + 'static>(
 fn open_series(dir: &Path, clock: Clock, channels: usize, keep: Option<tempfile::TempDir>) -> Result<SeriesRun, SampleError> {
     let (project, run) = crate::cache::project_run(dir)?;
     let reader = RunReader::open(&project, run, ReadMode::Prefix)?;
-    let track = reader.series.keys().next().copied().ok_or(SampleError::Empty)?;
+    let track = reader.streams.keys().next().copied().ok_or(SampleError::Empty)?;
     Ok(SeriesRun { reader, track, clock, channels, project, run, _dir: keep })
 }
 

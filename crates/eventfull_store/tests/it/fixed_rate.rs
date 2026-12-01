@@ -122,8 +122,8 @@ fn a_48k_and_a_100k_series_in_one_run_read_back_exactly() {
     let (dir, aw, rw) = write(root.path(), RunOptions::deterministic(), [SeriesChain::Auto, SeriesChain::Own]);
     let r = dir.open(ReadMode::Prefix).expect("open");
     // 48 kHz of i32 is 192 kB/s, below the rate of a chain of its own
-    assert!(!r.series.contains_key(&id(&audio())));
-    assert!(r.series.contains_key(&id(&radio())));
+    assert!(!r.streams.contains_key(&id(&audio())));
+    assert!(r.streams.contains_key(&id(&radio())));
     let a = r.chain_of(id(&audio()));
     let samples = a.samples::<i32>(id(&audio()), None).expect("audio").runs;
     let values: Vec<i64> = samples.iter().flat_map(|s| s.values.iter().map(|&v| i64::from(v))).collect();

@@ -141,7 +141,8 @@ pub enum Refused {
     /// No track of the kind the call is for has this number.
     UnknownTrack { number: u32 },
     /// A track definition whose kind the call isn't for: a series given as events, or the other way; or a state
-    /// events track of spans or with flags, which a state record can't hold.
+    /// events track of spans or with flags, which a state record can't hold, or one asking for a chain of its own:
+    /// its items are puts, in no chunk.
     WrongKind { number: u32 },
     /// The run holds no track with this id.
     UnknownTrackId { id: eventfull_core::TrackId },
@@ -153,7 +154,7 @@ pub enum Refused {
     BadItem { track: u32, why: ItemRule },
     /// More clocks, tracks or items than the format numbers.
     TooMany,
-    /// The run has [RunOptions::own_chains_max](crate::RunOptions::own_chains_max) series with a chain of
+    /// The run has [RunOptions::own_chains_max](crate::RunOptions::own_chains_max) tracks with a chain of
     /// their own already: each holds a file open.
     OwnChainsMax { max: u32 },
     /// A handle of this track is still out: a run finishes once every handle is dropped.

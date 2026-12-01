@@ -453,7 +453,7 @@ pub(crate) fn open(
         Some(l) if shared.core().lineage.is_none() => {
             let clock = shared.add_clock(&lineage_clock())?;
             shared.core().adding_lineage = true;
-            let added = EventsWriter::add(shared, &lineage_def(clock), None, 0);
+            let added = EventsWriter::add(shared, &lineage_def(clock), None, (0, crate::EventsChain::Shared));
             shared.core().adding_lineage = false;
             let track = added?.into_track();
             let mut core = shared.core();

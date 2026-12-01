@@ -103,7 +103,9 @@ impl Live {
             relations: Vec::new(),
             defined_twice: false,
         };
-        let track = writer.add_events_track_with(&def, EventsOptions { window: Some(0) }).expect("track");
+        let track = writer
+            .add_events_track_with(&def, EventsOptions { window: Some(0), ..Default::default() })
+            .expect("track");
         Self { _dir: dir, store, writer, track }
     }
 

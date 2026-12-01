@@ -174,6 +174,26 @@ by IOWeaver" rather than "verified here".
   takes the frames before it opens the chain, so no frame is missed or read twice. A push raises subscribers. A
   stream file puts its series' definition at once, so a reader knows the series before its first chunk. Tested:
   `tests/it/live_series.rs` on both backings (a reader thread beside the writer), `store::a_subscriber_sees_a_series_seal`.
+- ✅ **CORE-131 events-own-file**: an events track in a stream file of its own, `<name>.files/<run>-<track>.wwt`, as a
+  high-rate series has (`EventsOptions::chain`, `EventsChain::Own`; `events.rs` `OwnEvents`): its chunk payloads
+  aligned to 4 KiB, written from its handle's thread, its item tree built there, one per piece, as the project file's
+  mux builds one. What bulk items take, such as media packets: the project file stays small and the track's file goes
+  alone. Counted in `RunOptions::own_chains_max` with the series; a state track is refused one; a memory project keeps
+  the track in its pieces. Its open items never go to the live log: a crash keeps its sealed chunks. Late items go to
+  the backfill run's own stream file of the track, with no tree. A recovery closes the file after its last whole
+  block; `reopen_in` takes it again at the track's next ordinal. `RunReader::sealed_ends` (`read/sealed.rs`) gives
+  each producer track's `SealedEnd`: items sealed, the newest start and the latest end, for a step that resumes from
+  them. `RunReader::streams` and `RunClosed::streams` hold every stream file, series and events. Items up to 16 MiB
+  round-trip. Tested: `tests/it/events_stream.rs` (aligned payloads and tree blocks over several pieces, 16 MiB items,
+  live reads in the process, a cut at every block boundary of the stream file keeping every sealed item and its sealed
+  end, reopen after a close and after a stop, the backfill run's stream file, refusals, memory). A store open to read
+  follows each stream file the run's manifest names while the run is not closed (`follow.rs` `StreamFollow`): its
+  chunks join the track's sealed chunks, its definitions merge into the run's as a closed run's reader merges them,
+  and damage in it ends that track alone. Tested: `tests/it/events_stream.rs` (followed while written and after a
+  reopen, damage in the stream file).
+- 🐛 **CORE-132 follow-series**: a store open to read shows no series track of a run another process writes, in the
+  project file or a stream file: the follower's `RunSnapshot` holds events tracks only (`follow.rs`
+  `RunFollow::snapshot`). The run's series read once it is closed.
 - ✅ **CORE-129 store-model-test**: operations on a store as data (`eventfull_store_ops`: runs begun, events tracks
   added, items pushed at any start, seals, closes, reopens, cuts, snapshots, reads), a naive model of the items they
   leave, and `check`, which applies them to a memory store and a file store in step and compares each snapshot and

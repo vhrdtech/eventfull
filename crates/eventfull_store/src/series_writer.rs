@@ -201,16 +201,6 @@ impl SeriesTrack {
         }
     }
 
-    /// Take what the run added to its describe state into the own chain `chain`, under the shared lock when there is
-    /// anything to take.
-    fn sync_own(chain: &mut Chain, shared: &Shared) -> Result<(), StoreError> {
-        if chain.describe_due(shared.describe_len.load(Ordering::Acquire)) {
-            let core = shared.core();
-            chain.sync(&core.describe)?;
-        }
-        Ok(())
-    }
-
     /// Before a chunk or a new grid of the own chain: a cut when due (summaries ended in the old piece, started in the
     /// new), then what the run added since the chain last took it. Every cut of an own chain is made here.
     fn before_own_chunk(&mut self, shared: &Shared) -> Result<(), StoreError> {
@@ -220,10 +210,10 @@ impl SeriesTrack {
         if own.chain.cut_due(Some(number), shared.describe_len.load(Ordering::Acquire)) {
             own.summaries.restart(&mut own.chain.out()?, None)?;
             own.chain.cut()?;
-            Self::sync_own(&mut own.chain, shared)?;
+            shared.sync_stream(&mut own.chain)?;
             own.summaries.restart(&mut own.chain.out()?, Some(next))?;
         }
-        Self::sync_own(&mut own.chain, shared)
+        shared.sync_stream(&mut own.chain)
     }
 
     /// Append whole frames handed with `flags`; see [SeriesWriter::push_flagged].
@@ -462,46 +452,13 @@ impl SeriesWriter {
         own: bool,
     ) -> Result<Self, StoreError> {
         let (id, number, shape) = (t.id, t.number, t.shape);
-        let scope = if own { Scope::Series(number) } else { Scope::Events };
         let note = shape.element.scalar().is_float().then_some(StoreNote::FloatSeries { track: TrackId(id) });
         let own_chain = if own {
-            let files = shared.core().project.project().files_dir();
-            // a memory project has no stream files: its runs reserve none
-            let files = files.expect("a series of a project file gets a stream file");
-            let path = crate::layout::stream_file(&files, shared.id, TrackId(id));
-            let made = Chain::create_stream(&path, (scope, shared.producer()), shared.id, id, &shared.options);
-            let added = made.and_then(|chain| {
-                let mut core = shared.core();
-                shared.add_track(&mut core, def, scope, note).map(|_| (chain, core))
-            });
-            match added {
-                Ok((mut chain, mut core)) => {
-                    // the project file's pieces carry the run's manifest, which names the stream file
-                    // its definition put at once, as the project file puts a track's: a reader knows the series
-                    // before its first chunk, its open frames with it
-                    let synced = chain
-                        .sync(&core.describe)
-                        .and_then(|()| chain.put_definitions(&[ww_tape::TrackNum::new(number)]))
-                        .and_then(|()| core.flush_describe())
-                        .and_then(|()| core.project.add_stream(id));
-                    drop(core);
-                    if let Err(e) = synced {
-                        // added: the run keeps the track as dead, its stream file as written so far
-                        shared.park(number, Parked::Dead);
-                        return Err(e);
-                    }
-                    Some(chain)
-                }
-                Err(e) => {
-                    shared.core().own_chains -= 1;
-                    // nothing names the file: a later try makes it again
-                    std::fs::remove_file(&path).ok();
-                    return Err(e);
-                }
-            }
+            // its definition put at once: a reader knows the series before its first chunk, its open frames with it
+            Some(shared.add_stream_track(def, note)?.0)
         } else {
             let mut core = shared.core();
-            shared.add_track(&mut core, def, scope, note)?;
+            shared.add_track(&mut core, def, Scope::Shared, note)?;
             let sends = Sends::Series { summaries: def_summaries(def) };
             match core.add_to_project(def, id, sends) {
                 Ok(out) => t.out = Some(out),
@@ -521,10 +478,10 @@ impl SeriesWriter {
         Ok(Self::new(Arc::clone(shared), Box::new(t)))
     }
 
-    /// Whether the series gets a chain of its own, the chain counted when it does: [SeriesChain::Own] is refused
-    /// past [RunOptions::own_chains_max](crate::RunOptions::own_chains_max), [SeriesChain::Auto] goes to the
-    /// shared chain then, and when its rate is below the threshold or not known. A memory project keeps no stream
-    /// file: every series goes to its pieces, whatever `chain` asks.
+    /// Whether the series gets a chain of its own, the chain counted when it does ([Shared::reserve_stream]):
+    /// [SeriesChain::Own] is refused past [RunOptions::own_chains_max](crate::RunOptions::own_chains_max),
+    /// [SeriesChain::Auto] goes to the shared chain then, and when its rate is below the threshold or not known. A
+    /// memory project keeps no stream file: every series goes to its pieces, whatever `chain` asks.
     fn reserve_own(
         shared: &Shared,
         def: &TrackDefOwned,
@@ -532,25 +489,22 @@ impl SeriesWriter {
         period: Ratio64,
         chain: SeriesChain,
     ) -> Result<bool, StoreError> {
-        let mut core = shared.core();
-        if core.project.project().memory_bound().is_some() {
-            return Ok(false);
-        }
-        let room = core.own_chains < shared.options.own_chains_max;
-        let own = match chain {
-            SeriesChain::Own if !room => return Err(StoreError::Refused(Refused::OwnChainsMax { max: shared.options.own_chains_max })),
-            SeriesChain::Own => true,
-            SeriesChain::Shared => false,
+        match chain {
+            SeriesChain::Own => shared.reserve_stream(),
+            SeriesChain::Shared => Ok(false),
             SeriesChain::Auto => {
-                let clock = (def.clock.get() as usize).checked_sub(1).and_then(|i| core.clocks.get(i));
-                let clock = clock.ok_or(StoreError::Refused(Refused::UnknownClockNumber { number: def.clock.get() }))?;
-                room && declared_bytes_per_s(clock, shape, period).is_some_and(|b| b >= u128::from(shared.options.own_chain_bytes_per_s))
+                let fast = {
+                    let core = shared.core();
+                    let clock = (def.clock.get() as usize).checked_sub(1).and_then(|i| core.clocks.get(i));
+                    let clock = clock.ok_or(StoreError::Refused(Refused::UnknownClockNumber { number: def.clock.get() }))?;
+                    declared_bytes_per_s(clock, shape, period).is_some_and(|b| b >= u128::from(shared.options.own_chain_bytes_per_s))
+                };
+                match fast.then(|| shared.reserve_stream()) {
+                    None | Some(Err(StoreError::Refused(Refused::OwnChainsMax { .. }))) => Ok(false),
+                    Some(r) => r,
+                }
             }
-        };
-        if own {
-            core.own_chains += 1;
         }
-        Ok(own)
     }
 
     fn t(&mut self) -> &mut SeriesTrack {

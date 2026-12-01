@@ -35,7 +35,7 @@ fn track_writer(
     let mut w = common::W::create(root, &common::run_record(seed), o).expect("create");
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     let def = common::track(1, 1, "rx", "a", EventsDef { ends: eventfull_core::Ends::Instants, flags: true });
-    let h = w.add_events_track_with(&def, EventsOptions { window: own }).expect("track");
+    let h = w.add_events_track_with(&def, EventsOptions { window: own, ..Default::default() }).expect("track");
     (w, h)
 }
 
@@ -158,11 +158,11 @@ fn a_window_above_the_max_is_refused_for_a_track_and_for_a_run() {
     let mut w = common::W::create(root.path(), &common::run_record(14), options(4, 64)).expect("create");
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     let def = common::track(1, 1, "rx", "a", EventsDef::INSTANTS);
-    let refused = w.add_events_track_with(&def, EventsOptions { window: Some(REORDER_WINDOW_MAX + 1) });
+    let refused = w.add_events_track_with(&def, EventsOptions { window: Some(REORDER_WINDOW_MAX + 1), ..Default::default() });
     assert!(
         matches!(refused, Err(StoreError::Refused(Refused::WindowAboveMax { window, max })) if window == REORDER_WINDOW_MAX + 1 && max == REORDER_WINDOW_MAX)
     );
-    w.add_events_track_with(&def, EventsOptions { window: Some(REORDER_WINDOW_MAX) })
+    w.add_events_track_with(&def, EventsOptions { window: Some(REORDER_WINDOW_MAX), ..Default::default() })
         .expect("the max is taken");
     // one writer holds the project file at a time
     w.close(CloseAs::Closed).expect("close");

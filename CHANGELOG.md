@@ -12,6 +12,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `EventsOptions::chain` with `EventsChain::Own`: an events track in an aligned stream file of its own (CORE-131).
+- `RunReader::sealed_ends` and `ChainReader::sealed_end`: where each track's sealed items or samples end (CORE-131).
+- A store open to read follows an events track's own stream file while the run is written (CORE-131).
+
+### Changed
+
+- Breaking: `RunReader::series` and `RunClosed::series` are renamed `streams`; they hold events tracks' stream files too (CORE-131).
+- Breaking: `EventsOptions` has a `chain` field; struct literals add `..Default::default()` (CORE-131).
+
 ## [0.38.0] - 2026-12-01
 
 ### Added
