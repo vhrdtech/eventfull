@@ -18,7 +18,7 @@ use eventfull_time::{ClockKey, ClockMap, ClockSpan, MapError, MapSegment, Tick};
 
 use crate::entry::Actor;
 use crate::entry::{
-    AttachOwned, CallOwned, CutOwned, DeleteItem, DropMapSegment, EndMirrorOwned, EntryRef, EntryTrack, FactRef, FileId, HeadRef,
+    AttachOwned, CallOwned, CutOwned, DeleteItem, DropMapSegment, EndMirrorOwned, EntryRef, EntryTrack, FactRef, FileId, Frontier, HeadRef,
     KeepOwned, Pin, ProjectId, ProjectRef, PruneTrack, PutMapSegment, PutOwned, Reach, Redo, RelinkOwned, RunOnly, SetMirrorOwned, Stretch,
     Undo, Unpin, WithdrawOwned,
 };
@@ -116,6 +116,19 @@ impl ProjectState {
     /// The cut that removes the item numbered `ordinal` starting at `tick` of `track` of `run`, the first in order;
     /// none when it is kept.
     pub fn removed(&self, run: RunId, track: TrackId, tick: Tick, ordinal: u64) -> Option<FactRef> {
+        self.removed_by(run, track, tick, |f| ordinal < f.next)
+    }
+
+    /// The cut of run `run` that removes the item numbered `ordinal` starting at `tick` of `track` of run `run`'s
+    /// backfill run, by the count of the backfill run's items its frontier recorded; none when it is kept. A frontier
+    /// recorded before the backfill run had items removes none of them.
+    pub fn removed_late(&self, run: RunId, track: TrackId, tick: Tick, ordinal: u64) -> Option<FactRef> {
+        self.removed_by(run, track, tick, |f| f.backfill.is_some_and(|b| ordinal < b))
+    }
+
+    /// The first cut of `run` whose stretch of `track` reaches `tick`, not kept there, whose frontier is open or
+    /// `below` says the item lies below.
+    fn removed_by(&self, run: RunId, track: TrackId, tick: Tick, below: impl Fn(Frontier) -> bool) -> Option<FactRef> {
         let reaches = |r: &Reach| r.start <= tick && r.end.is_none_or(|e| tick <= e);
         self.cuts.iter().filter(|(c, _)| c.run == run).find_map(|(c, cut)| {
             let s = cut.stretches.iter().find(|s| s.track == track && reaches(&s.reach))?;
@@ -124,7 +137,7 @@ impl ProjectState {
             for k in kept.clone() {
                 frontier = frontier.or(k.frontier);
             }
-            let below = frontier.is_none_or(|f| ordinal < f.next);
+            let below = frontier.is_none_or(&below);
             (below && !kept.clone().any(|k| reaches(&k.reach))).then_some(*c)
         })
     }

@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `eventfull_core`: `Packet`, `StreamSetup`, `StreamParams`, `FrameType` and `Key` items, `PACKET_PATH`, `KEY_PATH` (TL-124).
+- `ProjectState::removed_late`: whether a cut removes an item of the run's backfill run (TL-124).
 
 ### Fixed
 

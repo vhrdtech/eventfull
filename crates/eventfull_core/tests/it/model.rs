@@ -292,6 +292,22 @@ fn a_cut_removes_up_to_its_frontier() {
     assert_eq!(m.state.removed(r, TrackId(6), Tick(15), 50), None, "recorded again");
     assert_eq!(m.state.removed(r, TrackId(6), Tick(21), 0), None, "past its reach");
     assert_eq!(m.state.removed(r, TrackId(5), Tick(15), 0), None, "another track");
+    assert_eq!(m.state.removed_late(r, TrackId(6), Tick(15), 0), None, "no backfill run when cut");
+    let s = Stretch { frontier: Some(Frontier { next: 50, backfill: Some(3) }), ..s };
+    let (EntryRef::Fact(late), _) = m
+        .apply(Tick(0), ACTOR, &CallOwned::Cut(CutOwned { run: r, stretches: vec![s], why: None }))
+        .expect("cut")
+    else {
+        panic!("on the facts track")
+    };
+    assert_eq!(m.state.removed_late(r, TrackId(6), Tick(15), 2), Some(late), "below the backfill run's count");
+    assert_eq!(m.state.removed_late(r, TrackId(6), Tick(15), 3), None, "recorded late again");
+    m.apply(
+        Tick(0),
+        ACTOR,
+        &CallOwned::Keep(KeepOwned { of: late, stretches: vec![Stretch { frontier: None, ..s }] }),
+    )
+    .expect("keep of the whole");
     let keep = Stretch {
         reach: Reach { start: Tick(12), end: Some(Tick(13)) },
         frontier: None,
