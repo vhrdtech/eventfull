@@ -46,6 +46,9 @@ pub trait AudioOut: Send + Sync {
     /// It comes from one record of the device, which holds both what it took ([SoundFeed::fill]'s [Taken]) and when
     /// it plays it: a buffer taken but not yet booked there is not heard. The feed's own count of samples taken runs
     /// ahead of that record while a callback runs, so it is no part of the clock.
+    ///
+    /// A device's clock may step back (its timestamps jump) or stall: the samples heard then go back or stand still,
+    /// and the player holds its playhead until they pass it again.
     fn heard(&self) -> Heard;
 
     /// Why the device stopped, once it has.

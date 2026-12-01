@@ -249,6 +249,39 @@ fn a_buffer_the_device_took_but_did_not_book_moves_no_clock() {
 }
 
 #[test]
+fn a_device_clock_that_steps_back_or_stalls_holds_the_playhead() {
+    let mut r = rig(false);
+    r.player.play(Speed::FORWARD);
+    r.steps(10);
+    let before = r.player.position();
+    // the device's clock steps back by two buffers
+    let back = LATENCY + 2 * STEP_SAMPLES as u64;
+    r.out.set_latency(back);
+    assert_eq!(r.player.position(), before, "the playhead holds");
+    for k in 1..=2 {
+        r.step();
+        assert_eq!(r.player.position(), before, "held until the device's clock passes it again: buffer {k}");
+    }
+    r.step();
+    let moved = r.player.position().0 - before.0;
+    assert!((moved - ticks_of(STEP_SAMPLES)).abs() <= 1, "then it follows the device: moved {moved}");
+
+    // a stall: the wall moves on, the device takes nothing
+    let held = r.player.position();
+    for _ in 0..5 {
+        r.wall.step(STEP_S);
+        r.player.update();
+        assert_eq!(r.player.position(), held, "a stalled device holds the playhead");
+    }
+    assert!(r.player.on_sound_clock(), "a stall is not a fault until the device says so");
+
+    // the device's clock jumps ahead by a buffer: the playhead follows it
+    r.out.set_latency(back - STEP_SAMPLES as u64);
+    let moved = r.player.position().0 - held.0;
+    assert!((moved - ticks_of(STEP_SAMPLES)).abs() <= 1, "a jump ahead is followed: moved {moved}");
+}
+
+#[test]
 fn play_stops_at_the_end_with_the_last_frame() {
     let mut r = rig(false);
     r.player.seek(at(FRAMES - 20));

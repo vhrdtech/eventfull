@@ -80,8 +80,8 @@ impl std::error::Error for PlayerError {
 enum TimeBase {
     /// Stopped at a tick: paused.
     Still(Tick),
-    /// The sound heard since `from`, of the feed's generation `generation`.
-    Sound { from: Tick, generation: u64 },
+    /// The sound heard since `from`, of the feed's generation `generation`: `heard` samples at the furthest.
+    Sound { from: Tick, generation: u64, heard: u64 },
     /// The wall clock times `times` since `from_s`.
     Wall { from: Tick, from_s: f64, times: i8 },
 }
@@ -318,7 +318,7 @@ impl Player {
         let Some(speed) = self.speed else { return };
         if self.sound_plays(speed) {
             let generation = self.shared.order_sound(Some(t));
-            self.base = TimeBase::Sound { from: t, generation };
+            self.base = TimeBase::Sound { from: t, generation, heard: 0 };
         } else {
             self.quiet();
             self.base = TimeBase::Wall { from: t, from_s: self.wall.now_s(), times: speed.times() };
@@ -342,7 +342,7 @@ impl Player {
     pub fn position(&mut self) -> Tick {
         let t = match self.base {
             TimeBase::Still(t) => t,
-            TimeBase::Sound { from, generation } => self.sound_position(from, generation),
+            TimeBase::Sound { from, generation, heard } => self.sound_position(from, generation, heard),
             TimeBase::Wall { from, from_s, times } => {
                 let ds = (self.wall.now_s() - from_s).max(0.0) * f64::from(times);
                 Tick(from.0.saturating_add((ds * TICKS_PER_SECOND as f64).round() as i64))
@@ -361,14 +361,19 @@ impl Player {
     }
 
     /// The tick heard by now; a failed device or the sound's end hands the clock to the wall.
-    fn sound_position(&mut self, from: Tick, generation: u64) -> Tick {
+    ///
+    /// The playhead is the furthest sample of this generation the device has said it heard, `held` until now: it
+    /// never goes back by design. A device whose clock steps back holds the playhead until its clock passes it
+    /// again, a stalled one holds it until it plays on or reports a fault, one that jumps ahead moves it ahead.
+    fn sound_position(&mut self, from: Tick, generation: u64, held: u64) -> Tick {
         let (Some(out), Some(feed)) = (&self.out, &self.shared.feed) else {
             return from;
         };
         let shape = feed.shape();
         let h = out.heard();
         // a device still playing an older generation's sound has heard none of this one
-        let heard = if h.generation == generation { h.samples } else { 0 };
+        let heard = if h.generation == generation { h.samples.max(held) } else { held };
+        self.base = TimeBase::Sound { from, generation, heard };
         let p = feed.position();
         let t = tick_of(shape, from, heard);
         let fault = out.fault();

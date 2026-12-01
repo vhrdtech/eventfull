@@ -23,6 +23,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - The player's clock on a sound device no longer steps back while a device callback runs (TL-118).
+- A sound device whose clock steps back holds the player's playhead until it passes it again (TL-118).
 
 ## [0.37.0] - 2026-12-01
 

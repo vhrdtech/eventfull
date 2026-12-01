@@ -1373,8 +1373,11 @@ the note says so.
   own record (`AudioOut::heard`, `Heard`), counted per feed generation from the `Taken` that `SoundFeed::fill`
   returns. It was the feed's samples taken less the device's latency, two records a callback changes one after the
   other: a read in between put the clock one period ahead, the next one back by the period less the time passed
-  (0.625 ms on a 512-frame period read every 10 ms). Tested: eventfull_player `tests/it/play.rs`
-  `a_buffer_the_device_took_but_did_not_book_moves_no_clock` (`FakeAudioOut::take`, `book`, `set_latency`);
+  (0.625 ms on a 512-frame period read every 10 ms). The playhead is the furthest sample of the generation heard:
+  a device clock that steps back holds it until it passes it again, a stalled one holds it, a jump ahead moves it.
+  Tested: eventfull_player `tests/it/play.rs`
+  `a_buffer_the_device_took_but_did_not_book_moves_no_clock`, `a_device_clock_that_steps_back_or_stalls_holds_the_playhead`
+  (`FakeAudioOut::take`, `book`, `set_latency`);
   eventfull_audio_out `src/position.rs` (generations); `tests/it/device.rs` 20 runs in a row under a build.
 - ✅ **TL-108 still-images**: stills without FFmpeg, piece 10 of the decoders plan (P2555#30nov-2130g):
   `eventfull_image`, pure Rust (`image` with `png` and `jpeg` only: zune-jpeg decodes), builds for wasm32.
