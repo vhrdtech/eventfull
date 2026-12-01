@@ -11,7 +11,7 @@ use ffmpeg_next::{ChannelLayout, Packet, frame};
 
 use super::{SoundReader, resample};
 use crate::error::{FfmpegError, ff};
-use crate::source::{NANOS, seek_target};
+use crate::source::{NANOS, read_packet, seek_target};
 
 /// The sound decoded before a span's start and dropped: a decoder's first frames after a seek lack the overlap
 /// of the frame before them (AAC needs one frame, Opus 80 ms), and the resampler's filter fills from them.
@@ -140,7 +140,7 @@ impl<'r> SoundSpan<'r> {
             if self.drained {
                 return Ok(None);
             }
-            match self.packet.read(&mut r.input.input) {
+            match read_packet(&mut r.input.input, &mut self.packet) {
                 Ok(()) if self.packet.stream() == r.index => {
                     r.decoder.send_packet(&self.packet).map_err(ff("decode the audio"))?;
                 }

@@ -12,7 +12,7 @@ use super::VideoReader;
 use crate::error::{FfmpegError, ff};
 use crate::filter::Convert;
 use crate::hw;
-use crate::source::{frame_end, seek_target};
+use crate::source::{frame_end, read_packet, seek_target};
 
 /// One plane of a borrowed frame.
 #[derive(Debug, Clone, Copy)]
@@ -230,7 +230,7 @@ impl<'r> Frames<'r> {
                 self.ended = true;
                 return Ok(None);
             }
-            match self.packet.read(&mut r.input.input) {
+            match read_packet(&mut r.input.input, &mut self.packet) {
                 Ok(()) if self.packet.stream() == r.index => {
                     r.decoder.send_packet(&self.packet).map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
                 }

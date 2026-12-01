@@ -10,7 +10,7 @@ use eventfull_time::{Tick, TickSpan};
 use ffmpeg_next::{ChannelLayout, Packet, Rational, codec, decoder, frame};
 
 use crate::error::{FfmpegError, ff};
-use crate::source::{Clock, Input, NANOS, frame_end, frame_rate, open_audio, seek_target};
+use crate::source::{Clock, Input, NANOS, frame_end, frame_rate, open_audio, read_packet, seek_target};
 use crate::video::frames::{passed, planes, set_matrix};
 use crate::video::{Device, Fallback, VideoOptions, open_video};
 use crate::{PlaneRef, SourceInfo, hw};
@@ -400,7 +400,7 @@ impl Pump {
             if cancel.load(Ordering::Relaxed) {
                 return Err(FfmpegError::Cancelled);
             }
-            match packet.read(&mut self.input.input) {
+            match read_packet(&mut self.input.input, &mut packet) {
                 Ok(()) => {}
                 Err(ffmpeg_next::Error::Eof) => break,
                 Err(e) => return Err(ff("read the file")(e)),
@@ -508,7 +508,7 @@ impl Pump {
             if cancel.load(Ordering::Relaxed) {
                 return Err(FfmpegError::Cancelled);
             }
-            match packet.read(&mut self.input.input) {
+            match read_packet(&mut self.input.input, &mut packet) {
                 Ok(()) => {}
                 Err(ffmpeg_next::Error::Eof) => {
                     if let Some(v) = self.video.as_mut() {

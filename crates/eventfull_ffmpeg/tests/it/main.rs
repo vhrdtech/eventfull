@@ -2,6 +2,7 @@
 
 mod contracts;
 mod index;
+mod memory;
 mod read;
 mod render;
 mod write;

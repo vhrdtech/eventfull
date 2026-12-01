@@ -6,7 +6,7 @@ use std::path::Path;
 use eventfull_picture::{FrameRate, HwDecode, VideoInfo};
 use eventfull_sound::AudioInfo;
 use eventfull_time::Ticks;
-use ffmpeg_next::{Rational, codec, decoder, format, frame, media};
+use ffmpeg_next::{Packet, Rational, codec, decoder, format, frame, media};
 
 use crate::error::{FfmpegError, ff};
 
@@ -85,6 +85,15 @@ impl Input {
         };
         sought.map_err(ff("seek the file"))
     }
+}
+
+/// Reads the next packet of `input` into `packet`, letting go of the packet it held first.
+///
+/// FFmpeg's `av_read_frame` takes a blank packet: it overwrites a packet that still holds a payload and never frees
+/// it. A reader that reuses one packet across reads leaks the payload of every packet read, the file's size in all.
+pub(crate) fn read_packet(input: &mut format::context::Input, packet: &mut Packet) -> Result<(), ffmpeg_next::Error> {
+    *packet = Packet::empty();
+    packet.read(input)
 }
 
 /// Where to seek for a read from `t` ns on the given try: `first_back` before it, then [`SEEK_BACK_NS`] doubled

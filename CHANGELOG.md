@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- Reading a file no longer holds every packet read: playback, scans and pumps stay at flat memory (TL-102).
+
 ## [0.34.0] - 2026-12-01
 
 ### Added

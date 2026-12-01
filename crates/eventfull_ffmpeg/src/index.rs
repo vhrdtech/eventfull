@@ -10,7 +10,7 @@ use eventfull_time::{Tick, Ticks};
 use ffmpeg_next::{Packet, Rational};
 
 use crate::error::{FfmpegError, ff};
-use crate::source::{Clock, Input, NANOS, seek_target};
+use crate::source::{Clock, Input, NANOS, read_packet, seek_target};
 
 /// Frames held back for their presentation order where packets carry no decode time: past this many, the earliest
 /// is taken as final. H.264 and HEVC reorder at most 16 frames.
@@ -180,7 +180,7 @@ impl FrameScan {
             None => self.reopen()?,
         };
         for _ in 0..packets_max {
-            match self.packet.read(&mut input.input) {
+            match read_packet(&mut input.input, &mut self.packet) {
                 Ok(()) if self.packet.stream() == self.stream => self.take(),
                 Ok(()) => {}
                 Err(ffmpeg_next::Error::Eof) => return Ok(true),
@@ -207,7 +207,7 @@ impl FrameScan {
                 return Ok(input);
             }
             let first = loop {
-                match self.packet.read(&mut input.input) {
+                match read_packet(&mut input.input, &mut self.packet) {
                     Ok(()) if self.packet.stream() == self.stream => break true,
                     Ok(()) => {}
                     Err(ffmpeg_next::Error::Eof) => break false,
