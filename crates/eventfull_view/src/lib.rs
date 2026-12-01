@@ -30,9 +30,10 @@
 //!   picture lane of frames at zoom and the frame view at the cursor.
 //! - [EditIntent]: an edit a person makes in a view, turned into an `eventfull_core` [Entry](eventfull_core::Entry).
 //!
-//! The saved layout is on wire_weaver's wire version [VERSION] (`w0.0`), the design line, checked by the evolution test
-//! without a saved snapshot. [BUNDLE] is the layout types' API bundle, made from the source at build time, and
-//! [API_HASH] its hash: a layout file can carry both, so a reader knows which layout it holds.
+//! The saved layout is on wire_weaver's wire version [VERSION] (`w1.0`): it changes only as wire_weaver's evolution
+//! rules allow, which `just lint` checks against the snapshots saved in `api_snapshots/`. [BUNDLE] is the layout
+//! types' API bundle, made from the source at build time, and [API_HASH] its hash: a layout file can carry both, so a
+//! reader knows which layout it holds.
 
 #![warn(missing_docs)]
 
@@ -61,7 +62,7 @@ mod transport;
 mod window;
 
 /// Wire version of the saved layout's types, as `[package.metadata.wire_weaver]` declares it.
-pub const VERSION: eventfull_core::WireVersion = eventfull_core::WireVersion::new(0, 0);
+pub const VERSION: eventfull_core::WireVersion = eventfull_core::WireVersion::new(1, 0);
 
 /// The saved layout's API bundle (`ww_self` `ApiBundle`) in shrink_wrap, made from this crate's source when it is built,
 /// with every definition in-line.

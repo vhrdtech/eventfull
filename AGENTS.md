@@ -17,27 +17,19 @@ Design of the store, file format and time rework (P2555): tpm `prj/P2555-eventfu
 stable IDs per area (`CORE-1`, `TL-1`, ...).
 
 - **Read the relevant area before starting.** A "new" bug or idea is often already recorded.
-- **Name IDs with a short slug when talking to the user** (answers, plans, summaries, tables), never a bare `CORE-3`:
-  write `CORE-3 channel-sink` instead. The slug is 2-4 kebab-case words from the item's title; commit messages, CHANGELOG and
-  code `TODO`s keep the bare ID.
-- **Update it in the same commit** as the code: mark items ✅/🚧/🐛 with a pointer to the code. Add bugs you find
-  but don't fix (next free ID of the area), move obsolete items to *Dropped and superseded*, never renumber or reuse IDs.
-- Don't track status anywhere else (README checklists, TODO files, Notion). Code `TODO`s that matter reference
-  an ID: `// TODO(CORE-3): ...`.
+- **Name IDs with a short slug when talking to the user** (answers, plans, summaries, tables), never a bare `CORE-3`: write `CORE-3 channel-sink` instead. The slug is 2-4 kebab-case words from the item's title; commit messages, CHANGELOG and code `TODO`s keep the bare ID.
+- **Update it in the same commit** as the code: mark items ✅/🚧/🐛 with a pointer to the code. Add bugs you find but don't fix (next free ID of the area), move obsolete items to *Dropped and superseded*, never renumber or reuse IDs.
+- Don't track status anywhere else (README checklists, TODO files, Notion). Code `TODO`s that matter reference an ID: `// TODO(CORE-3): ...`.
 
 ## CHANGELOG.md records every change
 
 [CHANGELOG.md](CHANGELOG.md) is the history, FEATURES.md the current state; keep both.
 
-- Every change a consumer would notice gets an entry under `## [Unreleased]` in the same commit: `### Added`,
-  `### Changed`, `### Fixed`, `### Removed`. Short, with the feature ID in parentheses.
-- Also record: breaking API changes (what IOWeaver/RockFace callers must update), changes to types crossing the egui
-  boundary (`eventfull_timeline`), and dependency bumps that matter (egui).
+- Every change a consumer would notice gets an entry under `## [Unreleased]` in the same commit: `### Added`, `### Changed`, `### Fixed`, `### Removed`. Short, with the feature ID in parentheses.
+- Also record: breaking API changes (what IOWeaver/RockFace callers must update), changes to types crossing the egui boundary (`eventfull_timeline`), and dependency bumps that matter (egui).
 - Pure refactors and typo fixes don't need an entry.
-- A commit that bumps the version (see *Versions*) moves the `[Unreleased]` entries under a new
-  `## [x.y.z] - YYYY-MM-DD` heading and leaves `[Unreleased]` empty, so every version has its own section.
-- Questions like "what's new" or "what changed since X" are answered from CHANGELOG.md, newest sections first,
-  with FEATURES.md for current status.
+- A commit that bumps the version (see *Versions*) moves the `[Unreleased]` entries under a new `## [x.y.z] - YYYY-MM-DD` heading and leaves `[Unreleased]` empty, so every version has its own section.
+- "What's new" or "what changed since X" is answered from CHANGELOG.md, newest sections first, FEATURES.md for status.
 
 ## Layout
 
@@ -47,14 +39,11 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   - `ids.rs` (track identity, run and item ids), `run.rs` (run record, `RunDescribe`, store notes), `media.rs`, `hints.rs` (a producer's hints for a track's lane).
   - `Project` trait in `lib.rs`, one call per change; `entry.rs` (`Entry`, `Call`), `project.rs` (refusals), `model.rs` (each call's effect and inverse), `user.rs` (user items, actors).
   - Time types are `eventfull_time`'s own; type refs, typed items, dimensions and track kinds are ww_tape's, both re-exported.
-  - No I/O. Versioned as a wire_weaver API: wire `w0.0` (the design line) in `[package.metadata.wire_weaver]`, checked by
-    `tests/it/evolution.rs` (`just api-check`) against `api_snapshots/`, which `just api-save` writes (`crates/eventfull_api_save/`: no eventfull dependency, so it runs after a version bump).
-  - `own_snapshot!()` embeds the saved snapshot's bundle and its ApiHash (`SNAPSHOT_BUNDLE`, `SNAPSHOT_API_HASH`).
+  - No I/O. Saved data on wire `w1.0` (*Saved formats*); `own_snapshot!()` embeds the saved snapshot's bundle and its ApiHash.
 - `crates/eventfull_time/` — the time types (CORE-62): `clock.rs`, `tick.rs`, `period.rs`, `map/` (clock maps, composition, inverse), `epoch.rs` (epoch chains, wide ticks), `axis.rs` (view anchor, f64 affines).
   - no_std with alloc on exact_units; keep it building for `wasm32-unknown-unknown`. Exact or refused: every rounding is named.
   - Feature `shrink_wrap` derives the wire forms on the types themselves (validate hooks keep the constructors' rules).
-    It adds `ClockDef` and `ClockMapDef` for `Clock` and `ClockMap` (`wire.rs`): one time model, no copies.
-  - Wire `w0.0`, checked by `tests/it/evolution.rs`.
+    It adds `ClockDef` and `ClockMapDef` for `Clock` and `ClockMap` (`wire.rs`): one time model, no copies. Wire `w1.0`.
 - `crates/eventfull_picture/`, `crates/eventfull_sound/` — the decoders' contracts (TL-101), no_std, pure Rust, wasm32: `picture.rs` (`Picture`, formats, colour), `index.rs` (`FrameRef`, `FrameIndex`: `FixedRate`, `FrameList`), `read.rs` (`VideoRead`); `sound.rs` (`Sound`), `read.rs` (`SoundRead`). `crates/eventfull_image/`: stills, pure Rust, wasm32 (TL-108): `decode_picture`, `Stills` (a file or folder as a `VideoRead`), `shape.rs`, `encode_jpeg`; `image` with `png` and `jpeg` only. Ticks are 1 ns of the source's media clock. `crates/eventfull_ffmpeg/` implements both over FFmpeg (TL-102), the one native media crate: `source.rs` (open, media clock, seek, `probe`), `feed.rs` (`MediaSource`: a file, a pipe or fed segments), `video/` (`VideoReader`), `sound/` (`SoundReader`, resampling), `hw.rs` (VA-API, CUDA), `share.rs` (a frame shared by reference), `params.rs` (`StreamParams`), `params_in.rs` (them back into FFmpeg's), `held.rs` (`PacketBytes`: a packet's bytes in place), `parse.rs` (FFmpeg's parsers), `source.rs`'s byte rewind and `packet_mux.rs`'s codec tags: its only `unsafe`; `packet_source.rs` (`PacketSource`: a caller's packets, TL-121), `memory.rs` (`MemoryPackets`), `nal.rs` (IDR pictures), `filter.rs` (`FilterGraph`, `SoundGraph`), `pump/` (`Pump`, ranges, the sink traits, `Cadence`: frames at a rate, `packets.rs`: frame types, parameter changes, `from.rs`: a read from a keyframe), `sinks/` (remux, encoders, mux, sound edit, JPEG, raw video and sound, `Threaded`, `PacketMux`: a file from packets; TL-105, TL-111, TL-113, TL-123), `index.rs` (`FrameScan`: the frame index by a packet scan, growing with the file; TL-109), `synth.rs` (feature `synth`). No `ffmpeg-next` type in its API. `crates/eventfull_player/` plays them (TL-104), pure Rust, threads, no runtime: `player.rs` (the clock, seek, scrub, speeds, `drive`), `readers.rs` (picture, sound and thumbnail threads), `audio.rs` (`AudioOut`, `SoundFeed`), `frames.rs` (`FrameSource`), `fake.rs` (feature `fake`). `crates/eventfull_audio_out/`: `CpalOut`, the player's sound device on cpal (TL-106): `device.rs` (the stream on its own thread, faults), `position.rs` (the smoothed play position, the stall watch). `crates/eventfull_packets/`: the packet track over the store and FFmpeg (TL-124): `defs.rs`, `write.rs` (`PacketWriter`, `PacketTape`, `EncodedTape`), `read.rs` (`TrackFile`: a stream file mapped), `keys.rs`, `source.rs` (`TapePackets`: a `PacketSource`, no copy), `recover.rs`.
 - `crates/eventfull_store/` — runs in one project file (CORE-19, CORE-121):
   - `project/` (`ProjectFile`: one `TapeMux`, entries, the model, undo and redo; `hook.rs` the host's veto; `run.rs` a run's tracks through the mux, `resume.rs` recovery and reopen, `memory.rs` memory projects, `run_file.rs`). `layout.rs` (stream files, piece files), `describe.rs` (the run's clocks, maps, tracks and typed items, taken by each chain as definitions and puts). `write.rs` (`RunWriter`: a run in a project, handles parked, close), `series.rs` (a series track's open chunk and summaries over its element's type).
@@ -67,7 +56,7 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   - `origin.rs` (origin tracks), `lineage.rs` (stale inputs, overlap join), `repeating.rs` (repeating sequences in a track's items), `verdicts.rs` (chunk verdicts, one table per project file), `head.rs` (a pruned track's head: its stream file without payloads). Uses ww_tape's API, never its byte layouts.
 - `crates/eventfull_async/` — futures and a stream over the store's `poll_*` methods, on any executor; no runtime (tokio only in tests).
 - `crates/eventfull_view/` — the view model, no egui:
-  - `state.rs`, `window.rs`, `context.rs` (API-1), `layout.rs` (API-2, wire `w0.0`), `lanes.rs`, `command.rs` (IX-12), `intent.rs` (edits into ops). `axis.rs` (the time axis: pieces, folds), `exact.rs` (exact time: grids, instants, the calendar), `spans.rs` (sorted stretches).
+  - `state.rs`, `window.rs`, `context.rs` (API-1), `layout.rs` (API-2, wire `w1.0`), `lanes.rs`, `command.rs` (IX-12), `intent.rs` (edits into ops). `axis.rs` (the time axis: pieces, folds), `exact.rs` (exact time: grids, instants, the calendar), `spans.rs` (sorted stretches).
   - `ruler/` (the ruler's layout: ladder, texts, the second clock's comb), `events/` (an event lane's layout: cells, store reads, merge rule, labels). `series/` (a series lane's layout: envelopes, lines, cuts, value ranges). `packets/` (packet rows with time down, groups, the inspector card; TL-99). `decode/` (decoders by item type, fallbacks by field name, text, hex; tooltips; packets; `media.rs` packet tracks' items, registered by default). `frames/` (video from the host, TL-38: `FrameSource` over `eventfull_picture`'s pictures, the picture lane, the frame view).
 - `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans, CAN, video frames), libm only. `crates/eventfull_samples/` writes them to a closed store run for the gallery, tests and benches, once each into a cache every process shares (`cache.rs`). `crates/eventfull_sample_decoders/`: the samples' CAN decoders and generated video as a `FrameSource`, for tests, the gallery and benches.
 - `crates/eventfull_selfperf/` — own performance as tracks of a run the app lends (TL-69): `lib.rs` (`SelfPerf::attach`, the grid fill, hitches), `tracks.rs`, `host.rs` (the host clock, the `Host` port: `SystemHost`, `ManualHost`), `memory.rs` (resident set). Off by default; warm frames allocate nothing.
@@ -93,11 +82,20 @@ in the app that knows the protocol and reaches lanes through hooks (an event lan
 Both take this repo as a `git` dependency (see each repo's `Cargo.toml` file). A change that breaks a consumer's build
 is a breaking change: say so in the CHANGELOG and, if practical, open the matching fix there too.
 
+## Saved formats
+
+- The types of `eventfull_time`, `eventfull_core` and `eventfull_view` are saved data (project and stream files, layouts),
+  on wire_weaver's w1 line: `[package.metadata.wire_weaver]` and each crate's `VERSION`.
+- They change only by wire_weaver's evolution rules (`docs/evolution/rules.md`): fields appended with `#[default]`, variants
+  appended, nothing renamed, retyped, reordered or removed without a new wire line (`w2.0`). Bump the wire revision and mark
+  what is new `#[since = "w1.N"]`. Never write a reader of an older shape: a file of another line is refused, not converted.
+- `just lint` checks each change against `api_snapshots/` (`eventfull_evolution`) and keeps main's snapshots as they are.
+
 ## Commands
 
 ```sh
 just test        # cargo nextest run (unit tests + the kittest suite), then cargo test --doc
-just lint        # cargo fmt --check, cargo clippy -D warnings, spl check (spirit_level.toml); checks only, never edits
+just lint        # fmt --check, clippy -D warnings, spl check, the evolution check of saved data; checks only, never edits
 cargo fmt --all  # fixes formatting, max_width 140 (rustfmt.toml)
 just scenarios   # the window: the scenarios and the UI elements' pages; `just scenarios-run` the scenarios headless, with a report
 just snapshots   # refresh the kittest image snapshots after an intended visual change, then commit the PNG files
@@ -110,9 +108,8 @@ Before declaring a change done: `just lint` and `just test` are green.
 Build defaults (tpm area/ops/build-speed.md): `split-debuginfo = "unpacked"` in `[profile.dev]` (test inherits it),
 and `[profile.deploy]` (release plus incremental) for `install`/`deploy`.
 
-CI: `.github/workflows/ci.yml` runs the same `just lint` and `just test`, but is **manual-only**
-(`workflow_dispatch`): there is no paid GitHub plan for Actions on this private repo, so the checks run locally.
-Keep the justfile recipes a superset of what the workflow does.
+CI: `.github/workflows/ci.yml` runs the same `just lint` and `just test`, but is **manual-only** (`workflow_dispatch`): no
+paid GitHub plan for Actions on this private repo, so the checks run locally. Keep the recipes a superset of the workflow.
 
 ## Code conventions
 
@@ -144,7 +141,7 @@ Conventional Commits with a scope: `feat(core): ...`, `fix(timeline): ...`, `bui
 
 ## Versions
 
-- Session commits add CHANGELOG entries under `[Unreleased]` without bumping.
+- Session commits add CHANGELOG entries under `[Unreleased]` without bumping; a change of saved data bumps its wire version only.
 - Landing turns them into the next version's section with the manifest bump in one `release: x.y.z` commit. The bump is
-  minor for Added/Changed/Removed, else patch; major only when the owner says so.
+  minor for Added/Changed/Removed, else patch; major only when the owner says so. `just api-save` then saves the snapshots.
 - Docs-only and no-behaviour-change refactors land without a bump.

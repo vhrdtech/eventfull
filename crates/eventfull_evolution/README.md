@@ -1,11 +1,14 @@
-# eventfull_api_save
+# eventfull_evolution
 
-The binary `eventfull-api-save`: saves the API snapshots of eventfull's wire_weaver crates without compiling them.
+The binary `eventfull-evolution`: the wire_weaver evolution check of eventfull's saved data, and the save of its snapshots at a release.
 
 ```sh
-just api-save   # saves eventfull_time, eventfull_core and eventfull_view into their api_snapshots/, then checks them
+just lint       # runs `eventfull-evolution check` over eventfull_time, eventfull_core and eventfull_view
+just api-save   # after the release's version bump: `eventfull-evolution save` over the same crates
 ```
 
-eventfull_core embeds the saved snapshot of its current version (`own_snapshot!()`), so right after a version bump it does not compile until that snapshot exists. A test inside it cannot write the file for the same reason. This binary depends only on wire_weaver_evolution, at the commit the workspace's `Cargo.lock` pins, so it builds in either state.
+The types of the three crates outlive the build that wrote them: project and stream files, saved layouts. They are on wire_weaver's w1 line and change only as its evolution rules allow (`docs/evolution/rules.md` in wire_weaver): fields appended with defaults, variants appended, nothing renamed, retyped or removed without a new wire line.
 
-It takes crate directories and runs wire_weaver_evolution's check on each, requiring the current version's snapshot. With `WW_API_SAVE=1`, which the recipe sets, it saves that snapshot first. The first crate that fails ends the run with a non-zero status. The evolution tests of the three crates (`just api-check`) check the same snapshots.
+`check` compares each crate's source with the newest snapshot in its `api_snapshots/` that is not newer than its version. It fails on a change the crate's wire version is not bumped for, and on a crate on the design line (w0). The crate version is the release's: a session bumps only the wire version.
+
+`save` writes the snapshot of each crate's current version and refuses a version not bumped enough for what changed, then checks. eventfull_core embeds the saved snapshot of its version (`own_snapshot!()`), so right after a version bump it does not compile until that snapshot exists. This binary depends on no eventfull crate, so it builds in either state.

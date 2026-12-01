@@ -9,9 +9,10 @@ repository.workspace = true
 include.workspace = true
 publish = false
 
-# Wire version of the saved layout: w0, the design line, as eventfull_core's; tests/it/evolution.rs checks it
+# Wire version of the saved layout: w1, saved data. A change follows wire_weaver's evolution rules and bumps it
+# (AGENTS.md); `just lint` checks it against api_snapshots/
 [package.metadata.wire_weaver]
-wire = "w0.0"
+wire = "w1.0"
 
 [dependencies]
 eventfull_core = { workspace = true }
@@ -41,7 +42,6 @@ ww_version = { workspace = true, features = ["std"] }
 eventfull_datagen = { workspace = true }
 eventfull_samples = { workspace = true }
 tempfile = { workspace = true }
-wire_weaver_evolution = { workspace = true }
 example_capture = { workspace = true }
 example_rf = { workspace = true }
 

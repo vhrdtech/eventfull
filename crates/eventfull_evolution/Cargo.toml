@@ -1,6 +1,6 @@
 [package]
-name = "eventfull_api_save"
-description = "Saves the API snapshots of eventfull's wire_weaver crates without compiling them"
+name = "eventfull_evolution"
+description = "The wire_weaver evolution check of eventfull's saved data, and the save of its snapshots at a release"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true
@@ -10,10 +10,11 @@ include.workspace = true
 publish = false
 
 [[bin]]
-name = "eventfull-api-save"
+name = "eventfull-evolution"
 path = "src/main.rs"
 
-# No eventfull crate here: this binary has to build when eventfull_core does not, right after a version bump
+# No eventfull crate here: the check reads the crates' sources and never compiles them, so it builds right after a
+# version bump leaves eventfull_core without its snapshot
 [dependencies]
 wire_weaver_evolution = { workspace = true }
 

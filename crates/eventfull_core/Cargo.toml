@@ -9,10 +9,11 @@ repository.workspace = true
 include.workspace = true
 publish = false
 
-# Wire version of the types (docs/evolution/versions.md in wire_weaver): w0, the design line, until the store rework
-# settles; `just api-save` replaces api_snapshots/ on it without a bump
+# Wire version of the types (docs/evolution/versions.md in wire_weaver): w1, saved data and the format version of
+# eventfull's files. A change follows wire_weaver's evolution rules and bumps it (AGENTS.md); `just lint` checks it
+# against api_snapshots/
 [package.metadata.wire_weaver]
-wire = "w0.0"
+wire = "w1.0"
 
 [features]
 default = ["std"]
@@ -36,9 +37,8 @@ ww_version = { workspace = true }
 [dev-dependencies]
 # tests/it/model.rs: calls in any order against the model
 proptest = { workspace = true }
-# tests/it/evolution.rs: the wire_weaver evolution check
+# tests/it/evolution.rs: the wire version and the saved bundle
 wire_weaver_core = { workspace = true }
-wire_weaver_evolution = { workspace = true }
 ww_self = { workspace = true }
 ww_version = { workspace = true, features = ["std"] }
 

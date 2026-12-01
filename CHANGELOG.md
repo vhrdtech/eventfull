@@ -12,6 +12,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- `eventfull_time`, `eventfull_core` and `eventfull_view` are on wire_weaver's stable line, wire `w1.0`; `VERSION` says so (CORE-135).
+- `just lint` checks each change of saved data against its evolution rules; `just api-check` is gone (CORE-135).
+- `eventfull_api_save` is now `eventfull_evolution`: `check` in `just lint`, `save` in `just api-save` after a release (CORE-135).
+
 ## [0.44.0] - 2026-12-02
 
 ### Added

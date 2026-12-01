@@ -1,10 +1,5 @@
-//! The wire_weaver evolution check of the saved layout: on w0, the design line, it fails when the source changed since the
-//! last save (`just api-save`).
-
-#[test]
-fn evolution() {
-    wire_weaver_evolution::Check::new(env!("CARGO_MANIFEST_DIR")).require_current(true).assert();
-}
+//! The saved layout's wire version and bundle. `just lint` checks its evolution against `api_snapshots/`
+//! (`eventfull_evolution`).
 
 /// [eventfull_view::VERSION] is the wire version the manifest declares; [eventfull_view::BUNDLE] is the source's
 /// bundle with every definition in-line, and [eventfull_view::API_HASH] its hash.
