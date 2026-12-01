@@ -511,7 +511,7 @@ impl Timeline {
             }
             click = view.cursor().map(|tick| Click { tick, track });
         }
-        let by = if click.is_some() {
+        let by = if click.is_some() || w.scrubbed {
             Some(CursorBy::Pointer)
         } else if played {
             Some(CursorBy::Playhead)

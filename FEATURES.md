@@ -1700,8 +1700,8 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   - Painter: `eventfull_timeline::window::show` paints the chrome over an arrangement (toolbar with the orientation
     switch, ruler and its A B C head, marker column, group and lane heads, cursor and selection across the lanes,
     overview strip with the window's box, readout bar, the "+N cols" hint, the scroll bar) and takes the frame's
-    input: the switch, the ruler style, a group head's click to fold, the wheel, a drag along time, a click for the
-    cursor. Lanes come from the host through `LaneContent` (head, body, overview content), so packet lanes (E14) and
+    input: the switch, the ruler style, a group head's click to fold, the wheel, drags, a click for the cursor
+    (TL-119). Lanes come from the host through `LaneContent` (head, body, overview content), so packet lanes (E14) and
     list mode (E16) fill the same slots. Sizes from the theme (`window::sizes`; vertical ones new in `Sizes`).
   - Gallery: page Window (group Assembly) shows frame v01's window over the CAN and phase samples, turned by its
     toolbar's switch or the gallery's, with switches for S3, S11 and S12.
@@ -1714,9 +1714,16 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   - Wheel: over the lanes, the ruler, the marker column or the heads it scrolls the lanes across; the wheel sideways
     or Shift+wheel scrolls time; Ctrl+wheel and pinch zoom about the pointer (`arrange::wheel`). A delta both ways
     goes the larger way only.
+  - Cursor: a primary drag on the lanes, the ruler or the marker column moves the cursor continuously (a scrub), as
+    does a click on the ruler; a drag from within 4 points of the cursor's line keeps its distance, and the pointer
+    turns to a resize arrow over the line. Each move is `CursorBy::Pointer`, so a host's player seeks with it.
+    `ViewState::scrub` lets follow go of the window, as a pan does (IX-14).
+  - Pan: a middle-drag on the lanes or the ruler, the wheel sideways, Shift+wheel. Right-drag zooms and a
+    double-click fits the run, as before. A plain drag's meaning as a setting is IX-11.
   - Fixed: the widget's lane anchor undid every scroll the window asked for, so Shift+wheel never moved the lanes in
     an app.
-  - Tested: `eventfull_timeline` `tests/ui/window.rs`; `eventfull_view` `tests/it/arrange.rs` (the wheel table).
+  - Tested: `eventfull_timeline` `tests/ui/window.rs` (wheel, scrub, line grab, middle-drag through the widget);
+    `eventfull_view` `tests/it/arrange.rs` (the wheel table).
 - 📋 **TL-86 vertical-inner-group-heads**: with time down, an open group inside another has no head of its own: its
   columns sit under the outer group's tier. Nested group heads, as stacked tiers or a prefix in the track tier, come
   with nested lanes and path groups (E8).

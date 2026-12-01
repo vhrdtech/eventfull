@@ -12,9 +12,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- A drag on the lanes, ruler or cursor line scrubs the cursor; the player seeks with it (TL-119).
+- A middle-drag pans time (TL-119).
+- `ViewState::scrub` and `WindowResponse::scrubbed` (TL-119).
+
 ### Changed
 
 - **Breaking:** the wheel scrolls the lanes, also over their heads; the wheel sideways or Shift+wheel scrolls time (TL-119).
+- **Breaking:** a primary drag on the lanes scrubs the cursor instead of panning; pan with middle-drag (TL-119).
 
 ### Fixed
 
