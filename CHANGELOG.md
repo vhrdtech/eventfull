@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.37.1] - 2026-12-01
+
 ### Added
 
 - `FakeAudioOut::take`, `book` and `set_latency`: a callback cut in two and a device clock that steps (TL-118).
