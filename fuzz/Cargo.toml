@@ -1,0 +1,24 @@
+[package]
+name = "eventfull_fuzz_targets"
+version = "0.0.0"
+edition = "2024"
+description = "cargo-fuzz targets of eventfull's store"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Built by cargo-fuzz on a nightly toolchain with its own flags: not a member of the root workspace.
+# The target bodies live in eventfull_store_ops, where seed replay runs them in `just test`.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+eventfull_store_ops = { path = "../crates/eventfull_store_ops" }
+
+[[bin]]
+name = "store-ops"
+path = "src/store_ops.rs"
+test = false
+doc = false
+bench = false

@@ -197,6 +197,7 @@ eventfull_sample_decoders = { layer = "fixtures" }
 eventfull_headless = { layer = "fixtures" }
 eventfull_testalloc = { layer = "fixtures", unsafe = true }
 eventfull_testfork = { layer = "fixtures", unsafe = true }
+eventfull_store_ops = { layer = "fixtures" }
 eventfull_gallery = { layer = "apps" }
 eventfull_scenario = { layer = "scenarios" }
 eventfull_scenarios = { layer = "scenarios" }

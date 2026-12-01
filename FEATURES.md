@@ -166,6 +166,12 @@ by IOWeaver" rather than "verified here".
   process opens a memory store, and nothing recovers it. Tested: the store's integration tests in `store.rs`,
   `runs.rs`, `timeline.rs`, `timeline_series.rs`, `straighten.rs` and `reopen.rs` run one body on both backings
   (`on_both!`, `common::At`); `memory::the_bound_counts_the_pieces_of_a_backfill_run`.
+- ✅ **CORE-129 store-model-test**: operations on a store as data (`eventfull_store_ops`: runs begun, events tracks
+  added, items pushed at any start, seals, closes, reopens, cuts, snapshots, reads), a naive model of the items they
+  leave, and `check`, which applies them to a memory store and a file store in step and compares each snapshot and
+  timeline read with the model. A proptest makes random sequences (`tests/it/model.rs`); the cargo-fuzz target
+  `store-ops` (`fuzz/`, `just fuzz-store-ops`) makes them from bytes, its seeds replayed in `tests/it/seeds.rs` and a
+  short run in `just test` (`just fuzz-smoke`). Found CORE-127 and CORE-128.
 - ✅ **CORE-125 user-layer**: markers, labels, pins and manual map segments as `Project` calls on the project track.
   Undo, redo and revert are one stack in file order across the project track and every facts track (tpm P2555
   `project-file.md`, piece E).

@@ -1,0 +1,5 @@
+//! eventfull_store_ops' tests: random operations and the fuzz corpus, each checked on a memory store and a file store
+//! against the model.
+
+mod model;
+mod seeds;

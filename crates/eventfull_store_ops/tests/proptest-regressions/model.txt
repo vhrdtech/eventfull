@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 3091d9f90bc8b69a1049fce1001896ddeacb554aee5dcd61a9e54b70a22193f8 # shrinks to ops = [Begin, Track { run: 0, spans: false }, Push { run: 0, track: 0, start: 49, len: 0, flags: 0, payload: [] }, Push { run: 0, track: 0, start: 49, len: 0, flags: 0, payload: [] }, Begin, Begin, Push { run: 234, track: 0, start: 0, len: 0, flags: 0, payload: [] }, Close { run: 93 }, Reopen { run: 96 }, Reopen { run: 0 }]
+cc 99bc9199d5b0a0749d65585cfeaa07d79ad2f1a6af694a19f7b49db098725ed3 # shrinks to ops = [Begin, Track { run: 0, spans: false }, Track { run: 0, spans: false }, Close { run: 0 }, Reopen { run: 0 }, Track { run: 0, spans: false }]
+cc 2aea764ece1e0c2f7a81e5e89f1b66774c24febb25ad08d78c6372bce4ca6a71 # shrinks to ops = [Begin, Close { run: 0 }, Reopen { run: 0 }, Track { run: 0, spans: false }]
+cc a7a08e0dedcdf36995624ea474cf95ef90f1ce950cc00a3f0cd44b9059a6ee25 # shrinks to ops = [Begin, Track { run: 0, spans: false }, Push { run: 0, track: 0, start: 147, len: 0, flags: 0, payload: [] }, Push { run: 0, track: 0, start: 147, len: 0, flags: 0, payload: [] }, Push { run: 0, track: 0, start: 0, len: 0, flags: 0, payload: [] }, Track { run: 0, spans: false }, Push { run: 0, track: 103, start: 2, len: 0, flags: 0, payload: [] }, Push { run: 0, track: 71, start: 2, len: 0, flags: 0, payload: [] }, Push { run: 0, track: 65, start: 0, len: 0, flags: 0, payload: [] }, Close { run: 0 }, Reopen { run: 0 }, Track { run: 0, spans: false }, Push { run: 0, track: 77, start: 27, len: 0, flags: 0, payload: [] }, Push { run: 0, track: 137, start: 27, len: 0, flags: 0, payload: [] }, Push { run: 0, track: 83, start: 0, len: 0, flags: 0, payload: [] }]

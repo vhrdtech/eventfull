@@ -17,10 +17,30 @@ default:
 test *flags:
     {{ if flags == "--changed" { "changedtests run" } else { just_executable() + " test-all " + flags } }}
 
-# Unit tests, the egui_kittest UI tests, then the doctests (nextest does not run those)
+# Unit tests, the egui_kittest UI tests and the fuzz corpus replayed, then the doctests (nextest does not run those),
+# then a short run of every fuzz target
 test-all:
     cargo nextest run --workspace --all-targets
     cargo test --workspace --doc
+    just fuzz-smoke
+
+# The pinned nightly of the fuzz recipes
+nightly := "nightly-2026-11-19"
+# cargo-fuzz builds for the host's own triple, not the one its binary was built for
+fuzz_host_triple := `rustc -vV | sed -n 's/^host: //p'`
+# libFuzzer's limits: 1 GiB of memory, no allocation over 128 MiB, 10 s an input; past one is a crash
+fuzz_limits := "-rss_limit_mb=1024 -malloc_limit_mb=128 -timeout=10"
+
+# Every fuzz target for 300 runs, the seeds read and new inputs kept in fuzz/corpus: a smoke run, part of `just test` (eventfull_store_ops replays every seed)
+[working-directory('fuzz')]
+fuzz-smoke:
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} store-ops corpus ../crates/eventfull_store_ops/seeds -- -runs=300 -max_len=1024 {{ fuzz_limits }}
+
+# Fuzz the store: a memory store and a file store against the model, operations from bytes (CORE-129). The corpus
+# grows in fuzz/corpus, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
+[working-directory('fuzz')]
+fuzz-store-ops *args:
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} store-ops corpus ../crates/eventfull_store_ops/seeds {{ args }} -- -max_len=1024 {{ fuzz_limits }}
 
 # Checks only, never edits (`cargo fmt --all` fixes formatting, `spl check --fix` the exact spirit_level fixes)
 lint:
