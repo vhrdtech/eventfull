@@ -732,11 +732,11 @@ impl ProjectInner {
         if w.unwritten {
             return Err(StoreError::Refused(Refused::EntryUnwritten));
         }
-        put_format(mux, w)?;
         let wall = self.options.wall();
         // applied in place: a refused call changes nothing, and an accepted one that fails to be written stops the open
         let (at, inverse) = w.model.apply(wall, actor, &call).map_err(StoreError::Project)?;
-        let written = self.write_entry(mux, w, at, &EntryOwned { wall, actor, open: self.open, call, inverse });
+        let entry = EntryOwned { wall, actor, open: self.open, call, inverse };
+        let written = put_format(mux, w).and_then(|()| self.write_entry(mux, w, at, &entry));
         w.unwritten = written.is_err();
         written?;
         self.trim_memory()?;
