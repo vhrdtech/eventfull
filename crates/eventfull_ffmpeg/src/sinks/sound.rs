@@ -27,7 +27,6 @@ const FRAME_DEFAULT: usize = 4096;
 /// the sound's start and over a jump in its timestamps.
 struct Placer {
     shape: SoundShape,
-    layout: ChannelLayout,
     resampler: Option<resampling::Context>,
     resampled: frame::Audio,
     /// Samples per channel given out.
@@ -38,7 +37,6 @@ impl Placer {
     fn new(shape: SoundShape) -> Self {
         Self {
             shape,
-            layout: ChannelLayout::default(i32::from(shape.channels.get())),
             resampler: None,
             resampled: frame::Audio::empty(),
             written: 0,
@@ -47,6 +45,12 @@ impl Placer {
 
     fn channels(&self) -> usize {
         usize::from(self.shape.channels.get())
+    }
+
+    /// The default layout of the shape's channels; built where used, as FFmpeg's layout holds a pointer and is not
+    /// `Send`.
+    fn layout(&self) -> ChannelLayout {
+        ChannelLayout::default(i32::from(self.shape.channels.get()))
     }
 
     /// Take `sound`: the samples of silence due before it, per channel; its samples, interleaved, into `out`.
@@ -66,7 +70,7 @@ impl Placer {
             } else {
                 ChannelLayout::default(i32::from(frame.channels()))
             };
-            let context = resampling::Context::get(frame.format(), layout, frame.rate(), Sample::F32(Layout::Packed), self.layout, rate)
+            let context = resampling::Context::get(frame.format(), layout, frame.rate(), Sample::F32(Layout::Packed), self.layout(), rate)
                 .map_err(ff("make the audio resampler"))?;
             self.resampler = Some(context);
         }
@@ -360,7 +364,7 @@ impl SoundPart {
     /// Encode the whole frames pending, and the rest too at the `end`.
     fn encode(&mut self, end: bool, muxed: &mut Muxed) -> Result<(), FfmpegError> {
         let channels = self.placer.channels();
-        let layout = self.placer.layout;
+        let layout = self.placer.layout();
         let rate = self.placer.shape.rate.get();
         let mut from = 0;
         while self.pending.len() - from >= self.frame_size * channels || (end && from < self.pending.len()) {
