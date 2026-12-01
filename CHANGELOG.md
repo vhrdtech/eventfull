@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-01
+
 ### Added
 
 - `Store::prune_track`: remove a closed run's track's stream file, keeping its summaries and item tree (CORE-133).
