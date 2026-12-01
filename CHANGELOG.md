@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-01
+
 ### Added
 
 - `Grade`, `Drawing` (strokes and shapes on a row or a picture) and `MarkerKind::Flag` user item payloads (MRK-1).
