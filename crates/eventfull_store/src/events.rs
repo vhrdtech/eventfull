@@ -14,7 +14,7 @@ use eventfull_core::{StoreNote, TrackId};
 use eventfull_time::Tick;
 use ww_tape::chunk::chunk_len;
 use ww_tape::lz4::lz4_max_len;
-use ww_tape::payloads::EncodedPayloads;
+use ww_tape::payloads::{EncodedPayloads, PayloadCodec};
 use ww_tape::times::{EncodedRelation, EncodedTimes};
 use ww_tape::{
     ALIGNMENT, BlockKind, ChunkHead, CloseReason, ColumnSpec, EndMode, Ends, EventFields, EventsDef, MAX_BLOCK_LEN, TrackDefOwned,
@@ -257,7 +257,12 @@ impl EventTrack {
         }
         // an item that may not fit a block with others must at least fit one alone; the window holds it like any other
         if lz4_max_len(payload.len()) >= MAX_BLOCK_LEN / 2
-            && !item_fits(self.kind, (start.0, end.0, flags, payload), (&self.stored, values), self.pad())?
+            && !item_fits(
+                self.kind,
+                (start.0, end.0, flags, payload),
+                (&self.stored, values),
+                (self.pad(), self.payload_codec()),
+            )?
         {
             return Err(bad(ItemRule::TooLarge { len: payload.len() }));
         }
@@ -369,6 +374,15 @@ impl EventTrack {
         }
     }
 
+    /// How its payloads are encoded: raw in a stream file, so a reader maps them and reads each in place; in the
+    /// shared chain lz4 where that is smaller.
+    fn payload_codec(&self) -> PayloadCodec {
+        match self.out {
+            EventsOut::Shared(_) => PayloadCodec::Auto,
+            EventsOut::Own(_) => PayloadCodec::Raw,
+        }
+    }
+
     /// Write `batch`, items that never were open, as chunks now: the store's own track, in the project file, written
     /// at a checkpoint under the run's lock.
     pub(crate) fn write_now(&mut self, batch: &OpenChunk) -> Result<(), StoreError> {
@@ -403,7 +417,7 @@ impl EventTrack {
         let flags = batch.flags.get(from..to).expect("a range of the batch");
         let times = EncodedTimes::encode(starts, (self.kind.ends == Ends::Spans).then_some(ends), self.kind.flags.then_some(flags))
             .map_err(|e| StoreError::Codec(CodecError::Times(e)))?;
-        let payloads = match EncodedPayloads::encode(batch.payloads().skip(from).take(to - from)) {
+        let payloads = match EncodedPayloads::encode_with(self.payload_codec(), batch.payloads().skip(from).take(to - from)) {
             Ok(p) => Some(p),
             Err(ww_tape::payloads::EncodeError::TooLong { .. }) => None,
             Err(e) => return Err(StoreError::Codec(CodecError::Payloads(e))),
@@ -737,16 +751,16 @@ fn encode_relations(stored: &StoredValues, batch: &OpenChunk, range: core::ops::
 }
 
 /// Whether a chunk of this one item, with its relation `values`, fits a block whose payload may take `pad` bytes of
-/// alignment.
+/// alignment, its payload encoded by `codec`.
 pub(crate) fn item_fits(
     kind: EventsDef,
     (start, end, flags, payload): (i64, i64, u32, &[u8]),
     (stored, values): (&StoredValues, &[u64]),
-    pad: usize,
+    (pad, codec): (usize, PayloadCodec),
 ) -> Result<bool, StoreError> {
     let times = EncodedTimes::encode(&[start], (kind.ends == Ends::Spans).then_some(&[end][..]), kind.flags.then_some(&[flags][..]))
         .map_err(|e| StoreError::Codec(CodecError::Times(e)))?;
-    let payloads = match EncodedPayloads::encode([payload]) {
+    let payloads = match EncodedPayloads::encode_with(codec, [payload]) {
         Ok(p) => p,
         Err(ww_tape::payloads::EncodeError::TooLong { .. }) => return Ok(false),
         Err(e) => return Err(StoreError::Codec(CodecError::Payloads(e))),

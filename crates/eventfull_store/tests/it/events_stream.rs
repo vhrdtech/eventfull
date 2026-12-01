@@ -80,8 +80,8 @@ fn items(r: &RunReader, track: TrackId) -> Vec<EventItem> {
     }
 }
 
-/// Each chunk block of the stream file's `pieces` has its first column on an [ww_tape::ALIGNMENT] boundary, and the
-/// pieces hold the track's item tree.
+/// Each chunk block of the stream file's `pieces` has its first column on an [ww_tape::ALIGNMENT] boundary and its
+/// payloads raw, so they are read in place, and the pieces hold the track's item tree.
 fn assert_aligned_with_tree(pieces: &[eventfull_store::ClosedPiece]) {
     let mut chunks = 0;
     for f in pieces {
@@ -100,6 +100,8 @@ fn assert_aligned_with_tree(pieces: &[eventfull_store::ClosedPiece]) {
             let col = c.columns().next().expect("a column");
             let at = e.offset + c.payload_offset() as u64 + col.offset as u64;
             assert_eq!((t.pieces()[0].start + at) % u64::from(ww_tape::ALIGNMENT), 0, "payload aligned");
+            let payloads = c.find(ww_tape::ColumnKind::Payloads, 0).expect("a payloads column");
+            assert_eq!(payloads.codec, ww_tape::Codec::RAW, "payloads raw, though they compress");
             chunks += 1;
         }
     }

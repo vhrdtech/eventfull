@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- An events track in its own stream file stores payloads raw, so mapped reads take them in place (CORE-131).
+
 ## [0.42.0] - 2026-12-01
 
 ### Added

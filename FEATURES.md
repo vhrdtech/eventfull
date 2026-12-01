@@ -191,6 +191,8 @@ by IOWeaver" rather than "verified here".
   chunks join the track's sealed chunks, its definitions merge into the run's as a closed run's reader merges them,
   and damage in it ends that track alone. Tested: `tests/it/events_stream.rs` (followed while written and after a
   reopen, damage in the stream file).
+  Its payloads are stored raw, never lz4, so a `MappedTape` reads each item in place (`events.rs` `payload_codec`).
+  Tested: `tests/it/events_stream.rs` (payloads raw though they compress).
 - 🐛 **CORE-132 follow-series**: a store open to read shows no series track of a run another process writes, in the
   project file or a stream file: the follower's `RunSnapshot` holds events tracks only (`follow.rs`
   `RunFollow::snapshot`). The run's series read once it is closed.
