@@ -236,6 +236,15 @@ impl ProjectModel {
         Ok((at, inverse))
     }
 
+    /// The entry the next call on `track` becomes: the id of a user item that call creates.
+    pub fn next_ref(&self, track: EntryTrack) -> EntryRef {
+        let ordinal = self.next.get(&track).copied().unwrap_or(0);
+        match track {
+            EntryTrack::Facts(run) => EntryRef::Fact(FactRef { run, ordinal }),
+            EntryTrack::Project => EntryRef::Project(ProjectRef { project: self.project, ordinal }),
+        }
+    }
+
     /// The call entry `at` made; none for an entry not applied.
     pub fn call_of(&self, at: EntryRef) -> Option<&CallOwned> {
         self.entries.get(&at).map(|a| &a.call)

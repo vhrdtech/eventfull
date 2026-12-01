@@ -284,7 +284,7 @@ fn an_item_gone_names_the_entry_that_took_it_and_a_revert_brings_it_back() {
     let undo_move = apply(&mut m, ACTOR, CallOwned::Undo(Undo { of: moved }));
     let deleted_again = step(&mut m, ACTOR, false);
     assert_ne!(deleted_again, undo_move);
-    assert!(m.state.items.get(&id).is_none(), "the revert undone takes the item away");
+    assert!(!m.state.items.contains_key(&id), "the revert undone takes the item away");
     assert_eq!(m.item_gone_by(id), Some(deleted_again), "the newest undo, not the one of the move");
     apply(&mut m, OTHER, CallOwned::Revert(Revert { of: deleted_again }));
     assert_eq!(m.state.items.get(&id), Some(&marker(100, 4)), "back");

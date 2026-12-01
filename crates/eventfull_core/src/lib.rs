@@ -55,7 +55,9 @@ pub use run::{
     ChainEntry, ChainRef, ChunkVerdictKind, ChunkVerdictRecord, Declared, InputCheckpoint, InputRead, LineageOff, LiveLogMark, OpenRead,
     OriginStretch, Producer, RangeHashed, RepeatedSequence, RunDescribe, RunRecord, StoreNote, TrackRead, Unfolded,
 };
-pub use user::{ActorDef, ActorId, ActorKind, Anchor, Colour, DrawOn, Drawing, Grade, Label, Marker, MarkerKind, Place, Point, Shape, UserItem};
+pub use user::{
+    ActorDef, ActorId, ActorKind, Anchor, Colour, DrawOn, Drawing, Grade, Label, Marker, MarkerKind, Place, Point, Shape, UserItem,
+};
 
 #[cfg(feature = "std")]
 pub use entry::{
