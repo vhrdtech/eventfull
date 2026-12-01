@@ -173,8 +173,8 @@ impl Player {
             player.spawn("eventfull-player-thumbs", move || thumbs_thread(thumbs, &job, size))?;
         }
         if let (Some(sound), Some(shape)) = (sound.filter(|_| has_sound), shape) {
-            let (sh, index, chunk) = (Arc::clone(&shared), Arc::clone(&index), settings.sound_chunk_samples);
-            player.spawn("eventfull-player-sound", move || sound_thread(sound, &sh, shape, &*index, chunk))?;
+            let (sh, chunk) = (Arc::clone(&shared), settings.sound_chunk_samples);
+            player.spawn("eventfull-player-sound", move || sound_thread(sound, &sh, shape, chunk))?;
         }
         if let (Some(out), Some(feed)) = (&player.out, feed)
             && let Err(fault) = out.start(feed)
@@ -392,7 +392,9 @@ impl Player {
     pub fn update(&mut self) -> Option<&OnScreen> {
         let t = self.position();
         self.shared.playhead.store(t.0, Ordering::Release);
+        let len = self.index.len();
         let mut p = self.shared.pictures();
+        p.index_len = len;
         let mut took = false;
         match self.mode {
             Mode::Exact => {
@@ -420,8 +422,9 @@ impl Player {
             }
         }
         p.on_screen.clone_from(&self.shown);
+        let grown = p.awaits_index.is_some_and(|awaited| len > awaited);
         drop(p);
-        if took {
+        if took || grown {
             self.shared.picture_order.notify_all();
         }
         self.shown.as_ref()

@@ -374,3 +374,38 @@ fn the_player_follows_an_index_that_grows() {
     let shown = player.on_screen().expect("a frame on screen").ordinal;
     assert!(shown > 270, "playing goes on into the grown part: {shown}");
 }
+
+#[test]
+fn playing_on_follows_the_index_as_it_grows() {
+    let log = Log::default();
+    let index = Arc::new(Growing { rate: fakes::index(FRAMES), len: 100.into() });
+    let wall = ManualPlayClock::new();
+    let mut player = Player::new(PlayerInput::<_, Sound> {
+        video: Video::new(FRAMES, &log),
+        thumbs: None,
+        sound: None,
+        out: None,
+        wall: Arc::new(wall.clone()),
+        clock: ClockKey(1),
+        index: Some(Arc::clone(&index) as Arc<dyn eventfull_picture::FrameIndex>),
+        settings: PlayerSettings::default(),
+        repaint: None,
+    })
+    .expect("a player");
+    player.play(Speed::FORWARD);
+    // two seconds: frame 60 of the 100 indexed, the reader ahead of it
+    for _ in 0..240 {
+        wall.step(STEP_S);
+        assert!(player.wait_ready(WAIT));
+    }
+    // the scan reads on while the picture plays, past the index's end when the play began
+    index.len.store(FRAMES, std::sync::atomic::Ordering::Release);
+    for _ in 0..480 {
+        wall.step(STEP_S);
+        assert!(player.wait_ready(WAIT));
+        let want = index.rate.ordinal_at(player.position()).expect("inside the video");
+        let shown = player.on_screen().expect("a frame on screen").ordinal;
+        assert!(shown.abs_diff(want) <= 1, "frame {shown} within one frame of the clock's {want}");
+    }
+    assert_eq!(player.speed(), Some(Speed::FORWARD), "play goes on into the grown part");
+}

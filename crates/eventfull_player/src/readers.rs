@@ -131,17 +131,64 @@ impl PictureJob {
         }
     }
 
-    /// Every frame on from `from`.
+    /// Every frame on from `from` to the file's end, each once the index holds it: an index that grows while this
+    /// plays is followed. A file that is still written reads on from the frame after its end once the index has it.
     fn forward<V: VideoRead>(&self, video: &mut V, generation: u64, from: Tick) -> Result<(), Halt> {
-        let Some(span) = TickSpan::new(from, end_of(&*self.index).max(from)) else {
-            return Ok(());
-        };
-        for f in video.frames(span, FrameShape::Planes, Step::Every).map_err(cause)? {
-            if let Some(f) = self.on_screen(f.map_err(cause)?) {
-                self.push(generation, f)?;
+        let mut from = from;
+        loop {
+            let Some(span) = TickSpan::new(from, OPEN_END.max(from)) else {
+                return Ok(());
+            };
+            let mut last = None;
+            for f in video.frames(span, FrameShape::Planes, Step::Every).map_err(cause)? {
+                let f = f.map_err(cause)?;
+                let start = f.start;
+                self.await_index(generation, |index| end_of(index) > start)?;
+                last = Some(start);
+                if let Some(f) = self.on_screen(f) {
+                    self.push(generation, f)?;
+                }
+            }
+            // the file's end as read: the frame after it, once the index holds one
+            let next = match last {
+                Some(t) => self.index.ordinal_at(t).map_or(0, |o| o + 1),
+                None => self.index.len(),
+            };
+            self.await_index(generation, |index| index.len() > next)?;
+            match self.index.frame(next) {
+                Some(f) if f.span.start() > from => from = f.span.start(),
+                _ => return Ok(()),
             }
         }
-        Ok(())
+    }
+
+    /// Waits until `covered` holds of the index, the order counted done meanwhile: the reader caught up with it.
+    ///
+    /// [Player::update](crate::Player::update) reads the index's length and wakes the wait when it has grown.
+    fn await_index(&self, generation: u64, covered: impl Fn(&dyn FrameIndex) -> bool) -> Result<(), Halt> {
+        loop {
+            let len = self.index.len();
+            if covered(&*self.index) {
+                return Ok(());
+            }
+            let mut p = self.shared.pictures();
+            if p.stopped || p.generation != generation {
+                return Err(Halt::Stale);
+            }
+            p.done = true;
+            p.awaits_index = Some(len);
+            self.shared.pushed.notify_all();
+            let mut p = self
+                .shared
+                .picture_order
+                .wait_while(p, |p| !p.stopped && p.generation == generation && p.index_len <= len)
+                .expect("the picture queue's lock is not poisoned");
+            if p.stopped || p.generation != generation {
+                return Err(Halt::Stale);
+            }
+            p.done = false;
+            p.awaits_index = None;
+        }
     }
 
     /// Where the playhead is in the index, for a reader that fell behind it.
@@ -229,7 +276,7 @@ impl PictureJob {
 }
 
 /// The sound reader: fills the feed from each order's tick until the sound ends or a newer order comes.
-pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: SoundShape, index: &dyn FrameIndex, chunk: usize) {
+pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: SoundShape, chunk: usize) {
     let Some(feed) = &shared.feed else { return };
     let mut buf = vec![0.0; chunk.max(1) * usize::from(shape.channels.get())];
     let mut done = None;
@@ -248,7 +295,8 @@ pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: S
         done = Some(generation);
         let Some(from) = from else { continue };
         let ran = (|| {
-            let Some(span) = TickSpan::new(from, end_of(index).max(from)) else {
+            // to the sound's end: the clock stops at the extent, which grows with the index
+            let Some(span) = TickSpan::new(from, OPEN_END.max(from)) else {
                 return Ok(());
             };
             let mut stream = sound.sound(span, shape).map_err(cause)?;
@@ -338,6 +386,9 @@ pub(crate) fn thumb_shape(size: [u32; 2], height: u32) -> FrameShape {
     let nz = |v: u32| NonZeroU32::new(v).expect("at least 2");
     FrameShape::Scaled { width: nz(width), height: nz(height), format: PixelFormat::I420 }
 }
+
+/// The end of a read that runs to the end of the file.
+const OPEN_END: Tick = Tick(i64::MAX / 2);
 
 /// The tick after the last frame the index holds now; an index that grows moves it on.
 fn end_of(index: &dyn FrameIndex) -> Tick {

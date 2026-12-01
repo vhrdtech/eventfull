@@ -70,8 +70,12 @@ pub(crate) struct Pictures {
     pub(crate) order: PictureOrder,
     /// Decoded frames of this generation in the order they show.
     pub(crate) queue: VecDeque<OnScreen>,
-    /// The reader finished this generation's order.
+    /// The reader finished this generation's order, or caught up with the index and waits for it to grow.
     pub(crate) done: bool,
+    /// The index's length the reader waits to grow past, for frames it has not indexed yet.
+    pub(crate) awaits_index: Option<u64>,
+    /// The index's length as the player last read it.
+    pub(crate) index_len: u64,
     pub(crate) on_screen: Option<OnScreen>,
     pub(crate) fault: Option<ReaderFault>,
     pub(crate) stopped: bool,
@@ -121,6 +125,8 @@ impl Shared {
                 order: PictureOrder::Idle,
                 queue: VecDeque::new(),
                 done: true,
+                awaits_index: None,
+                index_len: 0,
                 on_screen: None,
                 fault: None,
                 stopped: false,
@@ -171,6 +177,7 @@ impl Shared {
         p.order = order;
         p.queue.clear();
         p.done = order == PictureOrder::Idle;
+        p.awaits_index = None;
         let generation = p.generation;
         drop(p);
         self.picture_order.notify_all();
