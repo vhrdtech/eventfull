@@ -1,0 +1,322 @@
+//! The window's pointer input through the timeline (TL-118), as a person gives it: the wheel scrolls the lanes and the
+//! wheel sideways scrolls time, a drag moves the cursor, a middle-drag pans, the "+N rows" chip and the scroll bar
+//! bring the rows past the edge in.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use egui::{Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPhase, Vec2, pos2, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable as _;
+use eventfull_core::TrackId;
+use eventfull_samples::store::SampleStore;
+use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_timeline::theme::Theme;
+use eventfull_timeline::widget::{Frame, Timeline, TimelineResponse};
+use eventfull_view::arrange::{Hit, NarrowRuler};
+use eventfull_view::{CursorBy, LayoutOwned, Orientation, ViewState, Window};
+
+use crate::cpu_harness;
+
+const SETTLE: Duration = Duration::from_secs(30);
+/// Short, so the five lanes overflow the window.
+const SIZE: [f32; 2] = [1000.0, 340.0];
+const RUN_NS: i64 = 10_000_000_000;
+
+struct State {
+    sample: SampleStore,
+    timeline: Option<Timeline>,
+    view: ViewState,
+    layout: LayoutOwned,
+    responses: Vec<TimelineResponse>,
+}
+
+fn harness(o: Orientation, size: [f32; 2]) -> Harness<'static, State> {
+    let clock = eventfull_samples::ns_clock().expect("clock");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, 4.0).expect("window");
+    let mut layout = LayoutOwned::new("window");
+    layout.arrangement.orientation = o;
+    let state = State {
+        sample: SampleStore::with_more_series(5).expect("sample store"),
+        timeline: None,
+        view: ViewState::new(clock, window).expect("view"),
+        layout,
+        responses: Vec::new(),
+    };
+    let theme = Theme::of(eventfull_timeline::theme::Mode::Light);
+    let mut h = cpu_harness().with_size(vec2(size[0], size[1])).with_step_dt(1.0 / 60.0).build_ui_state(
+        move |ui, s: &mut State| {
+            if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
+                return;
+            }
+            let timeline = s
+                .timeline
+                .get_or_insert_with(|| Timeline::new(Arc::clone(&s.sample.store), ui.ctx(), &s.view).expect("timeline"));
+            let rect = Rect::from_min_size(ui.min_rect().min, vec2(size[0], size[1]));
+            let frame = Frame {
+                title: "window",
+                clock_name: "host · 1 ns",
+                markers: &[],
+                run: TickSpan::new(Tick(0), Tick(RUN_NS)),
+                narrow_ruler: NarrowRuler::AsSet,
+            };
+            let r = timeline.show(ui, rect, &theme, &mut s.view, &mut s.layout, &frame, None).expect("a frame");
+            s.responses.push(r);
+        },
+        state,
+    );
+    for _ in 0..8 {
+        h.step();
+        if h.state_mut().timeline.as_mut().is_some_and(|t| t.settle(SETTLE)) {
+            h.step();
+            h.state_mut().responses.clear();
+            return h;
+        }
+    }
+    panic!("the timeline did not settle");
+}
+
+fn tracks(h: &Harness<'_, State>) -> Vec<TrackId> {
+    let s = &h.state().sample;
+    s.tracks.iter().chain(&s.more).copied().collect()
+}
+
+/// The track lanes on screen, in order across.
+fn shown(h: &Harness<'_, State>) -> Vec<(TrackId, Rect)> {
+    let t = h.state().timeline.as_ref().expect("a timeline");
+    let mut v: Vec<_> = tracks(h).into_iter().filter_map(|id| t.lane_rect(id).map(|r| (id, r))).collect();
+    v.sort_by(|a, b| (a.1.top(), a.1.left()).partial_cmp(&(b.1.top(), b.1.left())).expect("finite rects"));
+    v
+}
+
+fn start_s(h: &Harness<'_, State>) -> f64 {
+    h.state().view.window().start_s()
+}
+
+fn cursor_ns(h: &Harness<'_, State>) -> Option<i64> {
+    h.state().view.cursor().map(|t| t.0)
+}
+
+/// Steps enough frames for egui's smoothed wheel to arrive whole.
+fn settle_wheel(h: &mut Harness<'_, State>) {
+    for _ in 0..40 {
+        h.step();
+    }
+}
+
+fn wheel(h: &mut Harness<'_, State>, at: Pos2, delta: Vec2, modifiers: Modifiers) {
+    h.event(Event::PointerMoved(at));
+    h.event(Event::ModifiersChanged(modifiers));
+    h.event(Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta,
+        phase: TouchPhase::Move,
+        modifiers,
+    });
+    settle_wheel(h);
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.step();
+}
+
+/// Presses `button` at `from`, moves to each of `to` a frame apiece, releases at the last; each frame's response.
+fn drag(h: &mut Harness<'_, State>, button: PointerButton, from: Pos2, to: &[Pos2]) -> Vec<TimelineResponse> {
+    let press = |pos, pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+    h.state_mut().responses.clear();
+    h.event(Event::PointerMoved(from));
+    h.event(press(from, true));
+    h.step();
+    let mut last = from;
+    for &p in to {
+        h.event(Event::PointerMoved(p));
+        h.step();
+        last = p;
+    }
+    h.event(press(last, false));
+    h.step();
+    core::mem::take(&mut h.state_mut().responses)
+}
+
+/// Where the ruler is, along the middle of the lanes: the first point up from the lanes the window calls the ruler.
+fn ruler_at(h: &mut Harness<'_, State>, lane: Rect) -> Pos2 {
+    for dy in 1..200 {
+        let p = pos2(lane.center().x, lane.top() - dy as f32);
+        h.event(Event::PointerMoved(p));
+        h.step();
+        let hover = h.state().responses.last().and_then(|r| r.window.hover);
+        if matches!(hover, Some(Hit::Ruler(_))) {
+            return pos2(p.x, p.y - 4.0);
+        }
+    }
+    panic!("no ruler above the lanes");
+}
+
+/// The cursor's tick under `x` of a lane, by a click there.
+fn tick_at_x(h: &mut Harness<'_, State>, lane: Rect, x: f32) -> i64 {
+    drag(h, PointerButton::Primary, pos2(x, lane.center().y), &[]);
+    cursor_ns(h).expect("a click puts the cursor")
+}
+
+#[test]
+fn the_wheel_scrolls_the_lanes_and_sideways_or_with_shift_scrolls_time() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    let before = shown(&h);
+    let first = before.first().copied().expect("lanes on screen");
+    let t0 = start_s(&h);
+    wheel(&mut h, first.1.center(), vec2(0.0, -60.0), Modifiers::NONE);
+    let after = shown(&h);
+    assert_ne!(after.first(), before.first(), "the wheel turned down scrolls the lanes up: {before:?} → {after:?}");
+    assert_eq!(start_s(&h), t0, "the wheel alone leaves time");
+    let lane = after.first().map(|x| x.1).expect("lanes on screen");
+    wheel(&mut h, lane.center(), vec2(-60.0, 0.0), Modifiers::NONE);
+    let t1 = start_s(&h);
+    assert!(t1 > t0, "the wheel sideways scrolls time: {t1} after {t0}");
+    assert_eq!(shown(&h).first(), after.first(), "and leaves the lanes");
+    wheel(&mut h, lane.center(), vec2(0.0, -60.0), Modifiers::SHIFT);
+    assert!(start_s(&h) > t1, "Shift+wheel down is later: {} after {t1}", start_s(&h));
+    assert_eq!(shown(&h).first(), after.first(), "and leaves the lanes");
+    wheel(&mut h, lane.center(), vec2(0.0, 60.0), Modifiers::NONE);
+    assert_eq!(shown(&h).first(), before.first(), "the wheel turned up brings the first lane back");
+    let head = pos2(lane.left() - 40.0, lane.center().y);
+    wheel(&mut h, head, vec2(0.0, -60.0), Modifiers::NONE);
+    assert!(matches!(h.state().responses.last().and_then(|r| r.window.hover), Some(Hit::Head(_))), "over a head");
+    assert_ne!(shown(&h).first(), before.first(), "the wheel over the heads scrolls the lanes too");
+}
+
+#[test]
+fn a_drag_on_the_ruler_or_the_lanes_moves_the_cursor_and_the_player_hears() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    let lane = shown(&h).first().map(|x| x.1).expect("lanes on screen");
+    let x = |f: f32| lane.left() + lane.width() * f;
+    let at_quarter = tick_at_x(&mut h, lane, x(0.25));
+    let at_half = tick_at_x(&mut h, lane, x(0.5));
+    let at_three = tick_at_x(&mut h, lane, x(0.75));
+    h.state_mut().view.set_cursor(None);
+    let ruler = ruler_at(&mut h, lane);
+    let t0 = start_s(&h);
+    let frames = drag(
+        &mut h,
+        PointerButton::Primary,
+        pos2(x(0.2), ruler.y),
+        &[pos2(x(0.5), ruler.y), pos2(x(0.75), ruler.y)],
+    );
+    assert_eq!(cursor_ns(&h), Some(at_three), "the cursor ends under the pointer");
+    assert_eq!(start_s(&h), t0, "a drag on the ruler leaves the window");
+    let moves: Vec<_> = frames.iter().filter_map(|r| r.cursor_moved).collect();
+    assert!(moves.iter().any(|m| m.to == Some(Tick(at_half))), "the cursor passed the middle: {moves:?}");
+    assert!(
+        moves.iter().all(|m| m.by == CursorBy::Pointer),
+        "each move is the pointer's, for the player to seek: {moves:?}"
+    );
+    drag(
+        &mut h,
+        PointerButton::Primary,
+        pos2(x(0.6), lane.center().y),
+        &[pos2(x(0.4), lane.center().y), pos2(x(0.25), lane.center().y)],
+    );
+    assert_eq!(cursor_ns(&h), Some(at_quarter), "a drag over the lanes scrubs too");
+    assert_eq!(start_s(&h), t0, "and leaves the window");
+    drag(&mut h, PointerButton::Primary, pos2(x(0.9), ruler.y), &[]);
+    assert!(cursor_ns(&h) > Some(at_three), "a click on the ruler puts the cursor");
+}
+
+#[test]
+fn the_cursor_line_grabs_with_a_resize_pointer_and_does_not_jump() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    let lane = shown(&h).first().map(|x| x.1).expect("lanes on screen");
+    let x = |f: f32| lane.left() + lane.width() * f;
+    let at_three = tick_at_x(&mut h, lane, x(0.75));
+    let at_half = tick_at_x(&mut h, lane, x(0.5));
+    let line = pos2(x(0.5) + 3.0, lane.center().y);
+    h.event(Event::PointerMoved(line));
+    h.step();
+    h.step();
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::ResizeHorizontal, "the line's grab margin");
+    h.event(Event::PointerMoved(pos2(x(0.3), lane.center().y)));
+    h.step();
+    h.step();
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Default, "away from the line");
+    let frames = drag(&mut h, PointerButton::Primary, line, &[]);
+    assert!(frames.iter().any(|r| r.click.is_some()), "a click on the line still reaches the lane");
+    h.state_mut().view.set_cursor(Some(Tick(at_half)));
+    h.step();
+    drag(&mut h, PointerButton::Primary, line, &[pos2(x(0.6), line.y), pos2(x(0.75) + 3.0, line.y)]);
+    assert_eq!(cursor_ns(&h), Some(at_three), "grabbed 3 points off, the line keeps that distance");
+}
+
+#[test]
+fn a_middle_drag_pans_and_a_right_drag_still_zooms() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    let lane = shown(&h).first().map(|x| x.1).expect("lanes on screen");
+    let (t0, span) = (start_s(&h), h.state().view.window().span_s());
+    drag(&mut h, PointerButton::Middle, lane.center(), &[lane.center() - vec2(100.0, 0.0)]);
+    assert!(start_s(&h) > t0, "dragged towards earlier, the window shows later time: {} after {t0}", start_s(&h));
+    assert_eq!(cursor_ns(&h), None, "a pan leaves the cursor");
+    drag(&mut h, PointerButton::Secondary, lane.center(), &[lane.center() + vec2(100.0, 0.0)]);
+    assert!(h.state().view.window().span_s() < span * 0.9, "a right-drag towards later time zooms in");
+}
+
+#[test]
+fn the_rows_chip_scrolls_a_page_and_says_so_on_hover() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    let all = tracks(&h);
+    let last = *all.last().expect("tracks");
+    assert!(shown(&h).iter().all(|(t, _)| *t != last), "the last lane starts past the bottom edge");
+    let chip = h.get_by_label_contains(" rows ⌄").rect();
+    h.hover_at(chip.center());
+    h.step();
+    h.step();
+    assert_eq!(
+        h.output().platform_output.cursor_icon,
+        egui::CursorIcon::PointingHand,
+        "the chip shows it is a button"
+    );
+    for _ in 0..40 {
+        h.step();
+    }
+    assert!(
+        h.query_by_label_contains("rows past the bottom edge come in").is_some(),
+        "its tooltip says what it does"
+    );
+    let before = shown(&h);
+    h.get_by_label_contains(" rows ⌄").click();
+    h.step();
+    h.step();
+    let after = shown(&h);
+    assert_ne!(after.first().map(|x| x.0), before.first().map(|x| x.0), "a page on: {before:?} → {after:?}");
+    let cut = before.iter().find(|(_, r)| r.bottom() > chip.bottom() + 4.0).map(|x| x.0);
+    if let Some(cut) = cut {
+        assert_eq!(after.first().map(|x| x.0), Some(cut), "the lane the edge cut comes first");
+    }
+    for _ in 0..all.len() {
+        if let Some(c) = h.query_by_label_contains(" rows ⌄") {
+            c.click();
+            h.step();
+            h.step();
+        }
+    }
+    assert!(h.query_by_label_contains(" rows ⌄").is_none(), "at the end no chip");
+    assert!(shown(&h).iter().any(|(t, _)| *t == last), "the last lane is in");
+}
+
+#[test]
+fn the_cols_chip_scrolls_columns_in_with_time_down() {
+    let mut h = harness(Orientation::Vertical, [520.0, 600.0]);
+    let before = shown(&h);
+    h.get_by_label_contains(" cols ›").click();
+    h.step();
+    h.step();
+    assert_ne!(shown(&h).first().map(|x| x.0), before.first().map(|x| x.0), "columns came in: {before:?}");
+}
+
+#[test]
+fn the_scroll_bar_takes_a_drag() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    let before = shown(&h);
+    let bar = h.get_by_label("lanes scroll bar").rect();
+    let from = pos2(bar.center().x, bar.top() + 6.0);
+    drag(&mut h, PointerButton::Primary, from, &[from + vec2(0.0, 40.0), from + vec2(0.0, bar.height())]);
+    let after = shown(&h);
+    let last = *tracks(&h).last().expect("tracks");
+    assert_ne!(after.first(), before.first(), "the lanes moved up");
+    assert!(after.iter().any(|(t, _)| *t == last), "dragged to the end, the last lane is in: {after:?}");
+}

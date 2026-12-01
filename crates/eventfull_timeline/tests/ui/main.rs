@@ -10,6 +10,7 @@ mod ruler;
 mod theme;
 mod transport;
 mod widget;
+mod window;
 
 pub use eventfull_headless::cpu_harness;
 

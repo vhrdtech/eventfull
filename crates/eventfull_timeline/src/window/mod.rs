@@ -1,11 +1,27 @@
 //! The window's chrome over an [Arrangement], with time running across or down.
 //!
 //! Toolbar with the orientation switch, ruler, marker column, lane and group heads, cursor and selection across the
-//! lanes, overview strip, readout bar, the "+N cols" hint and the scroll bar.
+//! lanes, overview strip, readout bar, the "+N cols" chip and the scroll bar.
 //!
 //! The lanes themselves come from the host through [LaneContent]: an event, series or packet lane paints its head and
 //! body into the rects the arrangement gives it, in the window's orientation. [show] paints and takes the input of one
-//! frame: the switch, the ruler style, folding a group, the wheel, a drag along time, a click for the cursor.
+//! frame: the switch, the ruler style, folding a group, the wheel, drags, a click for the cursor, the chip and the
+//! scroll bar.
+//!
+//! The pointer, the same in both orientations:
+//!
+//! | Input | Does |
+//! |---|---|
+//! | Wheel | scrolls the lanes across |
+//! | Wheel sideways, Shift+wheel | scrolls time |
+//! | Ctrl+wheel, pinch | zooms time about the pointer |
+//! | Click on a lane | puts the cursor there |
+//! | Drag on the lanes or the ruler, or from the cursor's line | drags the cursor (a scrub) |
+//! | Middle-drag | pans time |
+//! | Right-drag | zooms about where it started, towards later time in |
+//! | Double-click on a lane | fits the run |
+//! | The "+N rows" chip | scrolls the lanes a page on |
+//! | Drag on the scroll bar | scrolls the lanes across |
 
 mod chrome;
 
@@ -84,6 +100,8 @@ pub struct WindowResponse {
     pub hover: Option<Hit>,
     /// What a click on the lanes hit this frame; the cursor moved there too.
     pub clicked: Option<Hit>,
+    /// A drag on the lanes, the ruler or the cursor's line, or a click on the ruler, moved the cursor this frame.
+    pub scrubbed: bool,
 }
 
 /// An [Area] of the arrangement as a screen rect from `origin`.
@@ -119,8 +137,10 @@ pub fn sizes(theme: &Theme, o: Orientation) -> arrange::Sizes {
     }
 }
 
-/// Paints the window at `origin` and takes this frame's input: the wheel and a drag move `view`'s time, Shift+wheel
-/// moves `scroll` across, a click on a lane puts the cursor there.
+/// Paints the window at `origin` and takes this frame's input.
+///
+/// The input is the table in the module's docs: the wheel, the chip and the scroll bar move `scroll` across; the wheel
+/// sideways and a middle-drag move `view`'s time; a click or a drag puts its cursor.
 ///
 /// # Errors
 ///
@@ -149,9 +169,11 @@ pub fn show(
     chrome::overview(&painter, origin, theme, input, view, content);
     let orientation = chrome::toolbar(ui, &painter, origin, theme, a, input.title);
     chrome::readout(&painter, origin, theme, view, input);
-    chrome::hint(&painter, origin, theme, a);
     let hover = ui.input(|i| i.pointer.hover_pos()).and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
-    let clicked = navigate(ui, origin, view, input, scroll)?.and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
+    let nav = navigate(ui, origin, view, input, scroll)?;
+    // over the lanes' own response, so the chip and the bar take the pointer
+    chrome::overflow(ui, &painter, origin, theme, a, scroll);
+    let clicked = nav.clicked.and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
     Ok(WindowResponse {
         ruler: ruler_layout,
         orientation,
@@ -159,6 +181,7 @@ pub fn show(
         toggled,
         hover,
         clicked,
+        scrubbed: nav.scrubbed,
     })
 }
 
@@ -183,17 +206,53 @@ fn lay_out_ruler(painter: &Painter, theme: &Theme, view: &ViewState, input: &Win
 
 /// Points of a right-drag along time that zoom by a factor of e.
 const DRAG_ZOOM_PX: f64 = 200.0;
+/// Points either side of the cursor's line that grab it.
+const CURSOR_GRAB_PX: f32 = 4.0;
 
-/// The wheel, a drag along time and a click over the lanes, the ruler and the marker column; where a click on the lanes
-/// was.
-fn navigate(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowInput, scroll: &mut f32) -> Result<Option<Pos2>, WindowError> {
+/// What a frame's pointer did over the lanes, the ruler and the marker column.
+#[derive(Default)]
+struct Nav {
+    /// Where a click on the lanes was.
+    clicked: Option<Pos2>,
+    /// The cursor was dragged.
+    scrubbed: bool,
+}
+
+/// The wheel, drags and clicks over the lanes, the ruler and the marker column.
+fn navigate(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowInput, scroll: &mut f32) -> Result<Nav, WindowError> {
     let a = input.arrangement;
     let Some(vp) = Viewport::new(f64::from(a.along_len())) else {
-        return Ok(None);
+        return Ok(Nav::default());
     };
     let r = |x: Area| rect(origin, x);
     let timed = r(a.body).union(r(a.ruler)).union(r(a.markers));
     let lanes = ui.interact(r(a.body), ui.id().with("eventfull-window-lanes"), Sense::click_and_drag());
+    let ruler = ui.interact(r(a.ruler), ui.id().with("eventfull-window-ruler"), Sense::click_and_drag());
+    let marks = ui.interact(r(a.markers), ui.id().with("eventfull-window-markers"), Sense::drag());
+    let clicked = lane_buttons(ui, origin, view, input, &lanes)?;
+    for resp in [&lanes, &ruler] {
+        let d = along_of(a.orientation, resp.drag_delta());
+        if resp.dragged_by(PointerButton::Middle) && d != 0.0 {
+            view.pan_px(-f64::from(d), vp)?;
+        }
+    }
+    let scrubbed = drag_cursor(ui, (origin, timed), view, input, [&lanes, &ruler, &marks])?;
+    wheel(ui, (origin, timed), view, a, scroll)?;
+    Ok(Nav { clicked, scrubbed })
+}
+
+/// A click on the lanes puts the cursor, a double-click fits the run, a right-drag zooms; where a click was.
+fn lane_buttons(
+    ui: &Ui,
+    origin: Pos2,
+    view: &mut ViewState,
+    input: &WindowInput,
+    lanes: &egui::Response,
+) -> Result<Option<Pos2>, WindowError> {
+    let a = input.arrangement;
+    let Some(vp) = Viewport::new(f64::from(a.along_len())) else {
+        return Ok(None);
+    };
     let along = |p: Pos2| f64::from(a.along_at(p.x - origin.x, p.y - origin.y));
     let mut clicked = None;
     if lanes.clicked()
@@ -213,37 +272,105 @@ fn navigate(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowInput, sc
         && let Some(p) = lanes.interact_pointer_pos()
     {
         // right-drag zooms about where it started: towards later time zooms in
-        let d = lanes.drag_delta();
-        let d = match a.orientation {
-            Orientation::Horizontal => d.x,
-            Orientation::Vertical => d.y,
-        };
+        let d = along_of(a.orientation, lanes.drag_delta());
         let at = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
         if d != 0.0 {
             view.zoom_about_px(along(at), (f64::from(d) / DRAG_ZOOM_PX).exp(), vp)?;
         }
     }
-    if lanes.dragged_by(PointerButton::Primary) {
-        let d = lanes.drag_delta();
-        let d = match a.orientation {
-            Orientation::Horizontal => d.x,
-            Orientation::Vertical => d.y,
-        };
-        if d != 0.0 {
-            view.pan_px(-f64::from(d), vp)?;
-        }
-    }
-    let Some(p) = ui.input(|i| i.pointer.hover_pos()).filter(|p| timed.contains(*p)) else {
-        return Ok(clicked);
+    Ok(clicked)
+}
+
+/// The wheel and pinch over the lanes, the ruler, the marker column (`timed`) and the heads: the lanes across, time,
+/// or a zoom about the pointer.
+fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arrangement, scroll: &mut f32) -> Result<(), WindowError> {
+    let Some(vp) = Viewport::new(f64::from(a.along_len())) else {
+        return Ok(());
+    };
+    // the heads take the wheel too, for the lanes across; zoom needs a point along time
+    let Some(p) = ui.input(|i| i.pointer.hover_pos()).filter(|p| timed.union(rect(origin, a.heads)).contains(*p)) else {
+        return Ok(());
     };
     let (delta, mods, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers, i.zoom_delta()));
-    if zoom != 1.0 {
-        view.zoom_about_px(along(p), f64::from(zoom), vp)?;
+    if zoom != 1.0 && timed.contains(p) {
+        view.zoom_about_px(f64::from(a.along_at(p.x - origin.x, p.y - origin.y)), f64::from(zoom), vp)?;
     }
     match arrange::wheel(Wheel { dx: delta.x, dy: delta.y, shift: mods.shift, zoom: mods.command }) {
         Some(WheelAction::Time(d)) => view.pan_px(f64::from(d), vp)?,
         Some(WheelAction::Across(d)) => *scroll = a.clamp_scroll(*scroll + d),
         None => {}
     }
-    Ok(clicked)
+    Ok(())
+}
+
+/// Drags the cursor (a scrub); whether it moved.
+///
+/// A primary drag on the lanes, the ruler or the marker column (`over`, in that order), or a click on the ruler, puts
+/// the cursor under the pointer; a drag from the cursor's line keeps its distance. The resize pointer shows over the
+/// line and while dragging.
+fn drag_cursor(
+    ui: &Ui,
+    (origin, timed): (Pos2, Rect),
+    view: &mut ViewState,
+    input: &WindowInput,
+    over: [&egui::Response; 3],
+) -> Result<bool, WindowError> {
+    let a = input.arrangement;
+    let len = f64::from(a.along_len());
+    let along = |p: Pos2| f64::from(a.along_at(p.x - origin.x, p.y - origin.y));
+    let cursor = along_cursor(view, input);
+    let near_line = |p: Pos2| cursor.is_some_and(|c| (c - along(p)).abs() <= f64::from(CURSOR_GRAB_PX));
+    let [_, ruler, _] = over;
+    let ruler_click = ruler.clicked().then(|| ruler.interact_pointer_pos()).flatten();
+    let at = match over.into_iter().find(|x| x.dragged_by(PointerButton::Primary)) {
+        Some(x) => x.interact_pointer_pos().map(|p| along(p) + grab_offset(ui, x, cursor, near_line, along)),
+        None => ruler_click.map(along),
+    };
+    let over_line = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| timed.contains(p) && near_line(p));
+    if at.is_some() || (over_line && !ui.input(|i| i.pointer.any_down())) {
+        ui.ctx().set_cursor_icon(match a.orientation {
+            Orientation::Horizontal => egui::CursorIcon::ResizeHorizontal,
+            Orientation::Vertical => egui::CursorIcon::ResizeVertical,
+        });
+    }
+    let Some(at) = at else { return Ok(false) };
+    let s = input.axis.seconds_at(at.clamp(0.0, len));
+    let t = view.window().tick_at(view.clock(), s, Rounding::NearestEven)?;
+    if view.cursor() == Some(t) {
+        return Ok(false);
+    }
+    view.scrub(t);
+    Ok(true)
+}
+
+/// The component of `v` along time.
+fn along_of(o: Orientation, v: egui::Vec2) -> f32 {
+    match o {
+        Orientation::Horizontal => v.x,
+        Orientation::Vertical => v.y,
+    }
+}
+
+/// Points along the lanes of the view's cursor, when it lies on the axis.
+fn along_cursor(view: &ViewState, input: &WindowInput) -> Option<f64> {
+    view.cursor()
+        .and_then(|t| input.axis.seconds_of(view.clock(), t))
+        .and_then(|s| input.axis.along_at(s))
+}
+
+/// How far the cursor stays from the pointer for the drag `resp`.
+///
+/// A drag that began on the cursor's line keeps the distance it began at, so the line does not jump; any other puts the
+/// cursor under the pointer.
+fn grab_offset(ui: &Ui, resp: &egui::Response, cursor: Option<f64>, near_line: impl Fn(Pos2) -> bool, along: impl Fn(Pos2) -> f64) -> f64 {
+    let key = ui.id().with("eventfull-window-grab");
+    if resp.drag_started() {
+        let offset = ui
+            .input(|i| i.pointer.press_origin())
+            .filter(|p| near_line(*p))
+            .zip(cursor)
+            .map_or(0.0, |(p, c)| c - along(p));
+        ui.data_mut(|d| d.insert_temp(key, offset));
+    }
+    ui.data(|d| d.get_temp::<f64>(key)).unwrap_or(0.0)
 }

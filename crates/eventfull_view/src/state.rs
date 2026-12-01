@@ -383,6 +383,13 @@ impl ViewState {
         self.put_cursor(cursor);
     }
 
+    /// Puts the cursor at `t` as the person drags it (a scrub): as [Self::set_cursor], and follow lets go of the window as
+    /// for a pan (IX-14), so a window that keeps the playhead centred does not move off under the pointer.
+    pub fn scrub(&mut self, t: Tick) {
+        self.transport.panned();
+        self.set_cursor(Some(t));
+    }
+
     fn put_cursor(&mut self, cursor: Option<Tick>) {
         self.cursor = cursor;
         self.push(|s| s.cursor = cursor);

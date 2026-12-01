@@ -286,6 +286,26 @@ fn scrolling_across_is_held_to_the_content_and_moves_heads_with_bodies() {
 }
 
 #[test]
+fn a_page_on_starts_at_the_first_lane_the_edge_cuts_and_stops_at_the_end() {
+    let o = Orientation::Vertical;
+    let a = v01([720.0, 1200.0]);
+    let edge = a.scroll.view;
+    let cut = a.slots.iter().find(|s| s.across1 > edge).expect("a column past the edge");
+    let page = a.page_on();
+    assert_eq!(page, cut.across0.min(a.scroll.max), "the cut column comes in whole");
+    assert!(page > 0.0);
+    let b = arranged(o, [720.0, 1200.0], page, WindowSettings::default());
+    assert!(b.after < a.after, "{} past the edge after a page, {} before", b.after, a.after);
+    let mut at = b;
+    for _ in 0..a.slots.len() {
+        at = arranged(o, [720.0, 1200.0], at.page_on(), WindowSettings::default());
+    }
+    assert_eq!(at.scroll.offset, at.scroll.max, "pages reach the end");
+    assert_eq!(at.page_on(), at.scroll.max, "and stay there");
+    assert_eq!(at.after, 0);
+}
+
+#[test]
 fn hit_testing_finds_every_part() {
     let a = v01([1600.0, 1000.0]);
     assert_eq!(a.hit(10.0, 10.0), Some(Hit::Toolbar));
@@ -311,11 +331,15 @@ fn hit_testing_turns_with_the_window() {
 }
 
 #[test]
-fn the_wheel_scrolls_time_shift_scrolls_across_and_ctrl_is_left_to_zoom() {
+fn the_wheel_scrolls_lanes_and_sideways_or_shift_wheel_scrolls_time() {
     let w = |dx, dy, shift, zoom| wheel(Wheel { dx, dy, shift, zoom });
-    assert_eq!(w(0.0, -40.0, false, false), Some(WheelAction::Time(40.0)), "down is later");
-    assert_eq!(w(0.0, -40.0, true, false), Some(WheelAction::Across(40.0)));
-    assert_eq!(w(-40.0, 0.0, true, false), Some(WheelAction::Across(40.0)), "Shift that turns the wheel into dx");
+    assert_eq!(w(0.0, -40.0, false, false), Some(WheelAction::Across(40.0)), "down shows lanes further on");
+    assert_eq!(w(0.0, 40.0, false, false), Some(WheelAction::Across(-40.0)));
+    assert_eq!(w(-40.0, 0.0, false, false), Some(WheelAction::Time(40.0)), "a touchpad swiped left: later");
+    assert_eq!(w(0.0, -40.0, true, false), Some(WheelAction::Time(40.0)), "Shift: down is later");
+    assert_eq!(w(-40.0, 0.0, true, false), Some(WheelAction::Time(40.0)), "Shift that turns the wheel into dx");
+    assert_eq!(w(-10.0, -40.0, false, false), Some(WheelAction::Across(40.0)), "the larger way only");
+    assert_eq!(w(-40.0, -10.0, false, false), Some(WheelAction::Time(40.0)));
     assert_eq!(w(0.0, -40.0, false, true), None);
     assert_eq!(w(0.0, 0.0, false, false), None);
 }

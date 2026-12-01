@@ -23,6 +23,10 @@ const READOUT_GAP_PX: f32 = 24.0;
 const LABEL_GAP_PX: f32 = 6.0;
 /// The scroll bar's thickness.
 const SCROLL_BAR_PX: f32 = 4.0;
+/// The shortest the scroll bar's thumb gets.
+const SCROLL_THUMB_MIN_PX: f32 = 16.0;
+/// The strip along the lanes' edge that takes a drag of the scroll bar, wider than the bar to be easy to hit.
+const SCROLL_GRAB_PX: f32 = 12.0;
 /// The dashes of the selection's edges.
 const DASH_PX: (f32, f32) = (4.0, 3.0);
 
@@ -348,35 +352,82 @@ pub(super) fn readout(painter: &Painter, origin: Pos2, theme: &Theme, view: &Vie
     }
 }
 
-/// The "+N cols ›" hint over the head band where columns continue past its edge, and a scroll bar when the lanes
-/// overflow.
-pub(super) fn hint(painter: &Painter, origin: Pos2, theme: &Theme, a: &Arrangement) {
-    let c = &theme.colors;
-    let heads = rect(origin, a.heads);
-    let body = rect(origin, a.body);
-    if a.after > 0 {
-        let (text, anchor, at) = match a.orientation {
-            Orientation::Vertical => (format!("+{} cols ›", a.after), Align2::RIGHT_TOP, heads.right_top() + vec2(-4.0, 4.0)),
-            Orientation::Horizontal => (format!("+{} rows ⌄", a.after), Align2::RIGHT_BOTTOM, heads.right_bottom() + vec2(-6.0, -3.0)),
-        };
-        let galley = painter.layout_no_wrap(text, theme.ui_font(), c.ink2);
-        let r = anchor.anchor_size(at, galley.size()).expand2(vec2(5.0, 2.0));
-        painter.rect(r, 3.0, c.raised, Stroke::new(theme.sizes.hairline_px, c.line), egui::StrokeKind::Inside);
-        painter.galley(r.min + vec2(5.0, 2.0), galley, c.ink2);
+/// The chip and the scroll bar of lanes that overflow; both move `scroll` for the next frame.
+///
+/// The "+N rows ⌄" or "+N cols ›" chip sits over the heads where lanes continue past the far edge and scrolls a page
+/// on when clicked. The scroll bar takes a drag.
+pub(super) fn overflow(ui: &Ui, painter: &Painter, origin: Pos2, theme: &Theme, a: &Arrangement, scroll: &mut f32) {
+    if a.after > 0 && more_chip(ui, painter, origin, theme, a) {
+        *scroll = a.page_on();
     }
     let s = a.scroll;
-    if s.max <= 0.0 || s.content <= 0.0 {
-        return;
+    if s.max > 0.0 && s.content > 0.0 {
+        scroll_bar(ui, painter, origin, theme, a, scroll);
     }
+}
+
+/// The "+N rows ⌄" or "+N cols ›" chip at the heads' far corner; whether it was clicked.
+fn more_chip(ui: &Ui, painter: &Painter, origin: Pos2, theme: &Theme, a: &Arrangement) -> bool {
+    let c = &theme.colors;
+    let heads = rect(origin, a.heads);
+    let (text, anchor, at, what) = match a.orientation {
+        Orientation::Vertical => (
+            format!("+{} cols ›", a.after),
+            Align2::RIGHT_TOP,
+            heads.right_top() + vec2(-4.0, 4.0),
+            "Scroll right a page: the columns past the right edge come in",
+        ),
+        Orientation::Horizontal => (
+            format!("+{} rows ⌄", a.after),
+            Align2::RIGHT_BOTTOM,
+            heads.right_bottom() + vec2(-6.0, -3.0),
+            "Scroll down a page: the rows past the bottom edge come in",
+        ),
+    };
+    let galley = painter.layout_no_wrap(text.clone(), theme.ui_font(), c.ink2);
+    let r = anchor.anchor_size(at, galley.size()).expand2(vec2(5.0, 2.0));
+    let resp = ui.interact(r, ui.id().with("eventfull-window-more"), Sense::click()).on_hover_text(what);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &text));
+    let (edge, ink) = if resp.hovered() { (c.accent, c.ink) } else { (c.line, c.ink2) };
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    painter.rect(r, 3.0, c.raised, Stroke::new(theme.sizes.hairline_px, edge), egui::StrokeKind::Inside);
+    painter.galley(r.min + vec2(5.0, 2.0), galley, ink);
+    resp.clicked()
+}
+
+/// The scroll bar along the lanes' far edge, thicker while hovered or dragged; a drag moves `scroll` so the thumb
+/// follows the pointer.
+fn scroll_bar(ui: &Ui, painter: &Painter, origin: Pos2, theme: &Theme, a: &Arrangement, scroll: &mut f32) {
+    let c = &theme.colors;
+    let body = rect(origin, a.body);
+    let s = a.scroll;
     let (len, start) = match a.orientation {
         Orientation::Vertical => (body.width(), body.left()),
         Orientation::Horizontal => (body.height(), body.top()),
     };
-    let thumb = (s.view / s.content * len).max(16.0).min(len);
+    let thumb = (s.view / s.content * len).max(SCROLL_THUMB_MIN_PX).min(len);
     let at = start + s.offset / s.max * (len - thumb);
-    let bar = match a.orientation {
-        Orientation::Vertical => Rect::from_min_size(pos2(at, body.bottom() - SCROLL_BAR_PX - 2.0), vec2(thumb, SCROLL_BAR_PX)),
-        Orientation::Horizontal => Rect::from_min_size(pos2(body.right() - SCROLL_BAR_PX - 2.0, at), vec2(SCROLL_BAR_PX, thumb)),
+    let track = match a.orientation {
+        Orientation::Vertical => Rect::from_x_y_ranges(body.x_range(), body.bottom() - SCROLL_GRAB_PX..=body.bottom()),
+        Orientation::Horizontal => Rect::from_x_y_ranges(body.right() - SCROLL_GRAB_PX..=body.right(), body.y_range()),
     };
-    painter.rect_filled(bar, SCROLL_BAR_PX / 2.0, c.ink4);
+    let resp = ui.interact(track, ui.id().with("eventfull-window-scroll"), Sense::drag());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "lanes scroll bar"));
+    let active = resp.hovered() || resp.dragged();
+    let (thick, ink) = if active {
+        (SCROLL_BAR_PX * 1.5, c.ink3)
+    } else {
+        (SCROLL_BAR_PX, c.ink4)
+    };
+    let (bar, d) = match a.orientation {
+        Orientation::Vertical => (Rect::from_min_size(pos2(at, body.bottom() - thick - 2.0), vec2(thumb, thick)), resp.drag_delta().x),
+        Orientation::Horizontal => (Rect::from_min_size(pos2(body.right() - thick - 2.0, at), vec2(thick, thumb)), resp.drag_delta().y),
+    };
+    painter.rect_filled(bar, thick / 2.0, ink);
+    if resp.dragged_by(egui::PointerButton::Primary) && d != 0.0 && len > thumb {
+        // the thumb's travel spans the whole scroll
+        *scroll = a.clamp_scroll(*scroll + d * s.max / (len - thumb));
+    }
 }

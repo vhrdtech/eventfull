@@ -447,7 +447,7 @@ impl Timeline {
         }
         self.layers = overlays;
         self.scroll = a.scroll.offset;
-        self.anchor = a.visible_slots().find_map(|(_, s)| s.track().map(|t| (t, a.scroll.offset - s.across0)));
+        self.anchor = anchor_at(&a, a.scroll.offset);
         let Some(vp) = Viewport::new(f64::from(a.along_len())) else {
             return Err(WindowError::NotPositive);
         };
@@ -486,6 +486,10 @@ impl Timeline {
         };
         let w = window::show(ui, rect.min, theme, view, &input, &mut content, &mut self.scroll)?;
         content.finish(ui.painter());
+        if (self.scroll - a.scroll.offset).abs() > f32::EPSILON {
+            // the window scrolled the lanes: the next frame keeps the lane now at the near edge there
+            self.anchor = anchor_at(&a, self.scroll);
+        }
         if let Some(e) = &mut self.editing {
             let scene = edit::Scene {
                 store: &self.store,
@@ -507,7 +511,7 @@ impl Timeline {
             }
             click = view.cursor().map(|tick| Click { tick, track });
         }
-        let by = if click.is_some() {
+        let by = if click.is_some() || w.scrubbed {
             Some(CursorBy::Pointer)
         } else if played {
             Some(CursorBy::Playhead)
@@ -743,6 +747,15 @@ fn tooltip(ui: &mut Ui, theme: &Theme, clock: &eventfull_time::Clock, h: &worker
                 .color(theme.colors.ink3),
         );
     }
+}
+
+/// The first track's lane at or past `offset` across, and how far into it `offset` lies: what keeps the lanes in place
+/// while the list changes.
+fn anchor_at(a: &Arrangement, offset: f32) -> Option<(TrackId, f32)> {
+    a.slots
+        .iter()
+        .filter(|s| s.across1 > offset)
+        .find_map(|s| s.track().map(|t| (t, offset - s.across0)))
 }
 
 /// A lane's size: the layout's, else by its kind: a lane drawing a series is large, a packet column wide.
