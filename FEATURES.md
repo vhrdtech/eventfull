@@ -242,6 +242,20 @@ by IOWeaver" rather than "verified here".
   `put_format`, `chain.rs`, a compact's copy). An open, a reader, a refresh and a follower refuse a file of a newer
   revision or another line, or one of the store's that names none, with `Refused::FileFormat` and a message, before
   they take anything; the file stays as it was (`describe.rs` `format_refused`). Tested: `tests/it/format.rs`.
+- ✅ **CORE-136 track-gaps**: a track of a run says it recorded nothing over a stretch, its source lost there (a
+  capture stopped while the stream went on, a stream that dropped): a `Gap` entry in the project file
+  (`Call::Gap`, `Project::gap`, wire `w1.1`), durable at the call, kept by recovery and a reopen, never undone; the
+  model joins a track's gaps in order (`RunState::gaps`, `Store::gaps`). `EventsWriter::gap(to)` seals the open items
+  and says the gap from their end to `to`; `gap_over(span)` says a given span, refused before the sealed end
+  (`Refused::GapOverItems`); an item starting in the latest gap is refused (`ItemRule::InGap`). The timeline takes a
+  run's gaps out of its layer's reach (`timeline.rs` `push_reach`), so a put of the run covers none of it: a layer
+  below shows through, else a hole `HoleWhy::Gap` (`gap_holes`). `PacketWriter::gap()` (`eventfull_packets`
+  `write.rs`) marks the stream lost: its next packet ends a gap from the sealed packets' end on the packet track and
+  its keys track; `PacketTape::gap()` does it for every stream. `TapePackets` seeks into a gap land after it and
+  never before a gap at or before the target (`source.rs`); `TapePackets::gaps()` lists them. A series' gap
+  (`SeriesWriter::gap`) still starts a new grid only, with no hole. Tested: `eventfull_store` `tests/it/gaps.rs`
+  (holes, a layer below, a reopen, a follower while written), `eventfull_packets` `tests/it/gap.rs` (seeks, a child
+  killed by SIGKILL at 10 seeded points around a gap: after recovery and a resume every sealed packet and the gap kept).
 - ✅ **CORE-129 store-model-test**: operations on a store as data (`eventfull_store_ops`: runs begun, events tracks
   added, items pushed at any start, seals, closes, reopens, cuts, snapshots, reads), a naive model of the items they
   leave, and `check`, which applies them to a memory store and a file store in step and compares each snapshot and

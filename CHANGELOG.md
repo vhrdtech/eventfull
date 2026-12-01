@@ -12,6 +12,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Call::Gap` and `Project::gap`: a track recorded nothing over a stretch; core and view wire `w1.1` (CORE-136).
+- `EventsWriter::gap` and `gap_over`, `Store::gaps`: a gap is a hole, `HoleWhy::Gap`, and no layer owns it (CORE-136).
+- `PacketWriter::gap`, `PacketTape::gap`: the next packet ends a gap on the packet and keys tracks (CORE-136).
+- `TapePackets` seeks into a gap land after it; `TapePackets::gaps` lists them (CORE-136).
+
+### Changed
+
+- New variants `HoleWhy::Gap`, `Refused::GapOverItems`, `ItemRule::InGap`, `Call::Gap`: exhaustive matches add an arm (CORE-136).
+
 ## [0.45.0] - 2026-12-02
 
 ### Added
