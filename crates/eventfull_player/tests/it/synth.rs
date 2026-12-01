@@ -1,12 +1,13 @@
 //! The player over FFmpeg's readers of the synthetic recording: each frame on screen carries the stamped index of the
-//! clock's frame, forward on the sound clock, backward and fast on the wall.
+//! clock's frame, forward on the sound clock, backward and fast on the wall; a long play on an index that grows, at flat
+//! memory.
 
 use std::num::{NonZeroU16, NonZeroU32};
 use std::sync::Arc;
 use std::time::Duration;
 
 use eventfull_ffmpeg::synth::{self, Recording};
-use eventfull_ffmpeg::{SoundReader, VideoOptions, VideoReader};
+use eventfull_ffmpeg::{FrameScan, SoundReader, VideoOptions, VideoReader};
 use eventfull_picture::{FixedRate, FrameIndex, HwDecode};
 use eventfull_player::{AudioOut, FakeAudioOut, Player, PlayerInput, PlayerSettings, fixed_rate_of};
 use eventfull_sound::SoundShape;
@@ -162,4 +163,96 @@ fn a_variable_rate_recording_plays_frame_exact_on_its_scanned_index() {
         check(&mut player);
         assert_eq!(player.on_screen().map(|f| f.ordinal), Some(ordinal), "the frame on screen at its span's last tick");
     }
+}
+
+/// The process's anonymous resident memory in bytes, from `/proc/self/status`.
+fn anon_bytes() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").expect("the process's status");
+    let line = status.lines().find(|l| l.starts_with("RssAnon:")).expect("an RssAnon line");
+    let kb: u64 = line.split_whitespace().nth(1).and_then(|v| v.parse().ok()).expect("a size in kB");
+    kb * 1024
+}
+
+#[test]
+fn a_long_play_on_a_growing_scan_shows_every_frame_at_flat_memory() {
+    /// Seconds played, of the recording's minute.
+    const PLAY_S: usize = 50;
+    /// Steps of the clock a second.
+    const STEPS: usize = 120;
+    /// Packets the scan reads every tenth of a second: about 30 frames, three times what plays meanwhile.
+    const SCAN_PACKETS: usize = 64;
+    /// Growth of anonymous memory from the first second of the play to its end, in bytes.
+    const GROWTH_BYTES_MAX: u64 = 4 << 20;
+    /// Stamps a frame can carry: ten bits, so the stamp counts frames modulo this.
+    const STAMPS: u64 = 1 << 10;
+
+    let dir = tempfile::tempdir().expect("a scratch folder");
+    let path = dir.path().join("recording.mp4");
+    let rec = Recording {
+        width: synth::WIDTH,
+        height: synth::HEIGHT,
+        length: Millis::new(60_000),
+        fps: 30,
+        gop: 30,
+        cuts: vec![Millis::new(20_000)],
+        jump: None,
+        audio: true,
+        b_frames: 2,
+        stamp: true,
+        durations: Vec::new(),
+    };
+    synth::write(&path, &rec).expect("a synthetic recording");
+    // the scan the player starts on: its first packets, then on in steps while the picture plays
+    let mut scan = FrameScan::open(&path).expect("a scan");
+    let index = scan.index();
+    while index.len() == 0 {
+        assert!(!scan.read_on(SCAN_PACKETS).expect("a step").at_end, "frames before the file's end");
+    }
+    let shape = SoundShape {
+        rate: NonZeroU32::new(48_000).expect("not 0"),
+        channels: NonZeroU16::new(2).expect("not 0"),
+    };
+    let out = Arc::new(FakeAudioOut::new(shape, 480, WAIT));
+    let wall = ManualPlayClock::new();
+    let mut player = Player::new(PlayerInput {
+        video: VideoReader::open(&path, VideoOptions::only(HwDecode::Software)).expect("its video"),
+        thumbs: None,
+        sound: Some(SoundReader::open(&path).expect("its sound")),
+        out: Some(Arc::clone(&out) as Arc<dyn AudioOut>),
+        wall: Arc::new(wall.clone()),
+        clock: ClockKey(1),
+        index: Some(Arc::clone(&index) as Arc<dyn FrameIndex>),
+        settings: PlayerSettings::default(),
+        repaint: None,
+    })
+    .expect("a player");
+
+    player.play(Speed::FORWARD);
+    let mut before = None;
+    for step in 0..PLAY_S * STEPS {
+        if step % (STEPS / 10) == 0 {
+            scan.read_on(SCAN_PACKETS).expect("a step");
+        }
+        wall.step(1.0 / STEPS as f64);
+        out.play(48_000 / STEPS);
+        out.clear_played();
+        assert!(player.wait_ready(WAIT), "the reader caught up");
+        let t = player.position();
+        let shown = player.on_screen().expect("a frame on screen").clone();
+        let luma = &shown.picture.planes()[0];
+        let stamp = u64::from(synth::stamp(&luma.data, luma.stride as usize));
+        assert_eq!(stamp, shown.ordinal % STAMPS, "the picture is the frame its ordinal names");
+        let want = index.ordinal_at(t).expect("inside");
+        assert!(shown.ordinal.abs_diff(want) <= 1, "frame {} at the clock's {want}, {step} steps in", shown.ordinal);
+        if step == STEPS {
+            before = Some(anon_bytes());
+        }
+    }
+    assert_eq!(player.speed(), Some(Speed::FORWARD), "still playing");
+    assert!(
+        player.position() > Tick(i64::try_from(PLAY_S - 1).expect("small") * S),
+        "the clock ran the whole play"
+    );
+    let grown = anon_bytes().saturating_sub(before.expect("a second played"));
+    assert!(grown < GROWTH_BYTES_MAX, "anonymous memory grew {grown} bytes over the play");
 }
