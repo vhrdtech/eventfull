@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- Shift+wheel scrolls the lanes in the timeline widget; its lane anchor undid every scroll (TL-119).
+
 ## [0.37.0] - 2026-12-01
 
 ### Added
