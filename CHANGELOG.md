@@ -14,7 +14,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- Gallery: a page per element variant, each opened by its story; the page list nests group, element, pages (TL-115).
+- Gallery: a Text switch beside Zoom, 1.15x by default, scaling egui's and the theme's text sizes (TL-115).
 - `Theme::text_scaled`: the theme with its four text sizes times a factor (TL-115).
+
+### Changed
+
+- `PageEntry` takes `element`, `order` and a `Story`; a page without its story fails the gallery's tests (TL-115).
 
 ## [0.36.0] - 2026-12-01
 

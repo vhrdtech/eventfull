@@ -37,8 +37,30 @@ fn holding(h: &H, part: &str, shown: &str) -> Vec<String> {
         .collect()
 }
 
-/// The pages with rulers.
-const PAGES: [&str; 4] = ["Ruler", "Event lane", "Series lane", "Debug overlay"];
+/// Ruler pages whose heads hold the most: the wall clock, a cursor and selection, a second clock's comb, the drift's
+/// strip and comb.
+const RULER_PAGES: [&str; 4] = [
+    "Wall time alone",
+    "A selection",
+    "A second clock through its map",
+    "Drifting clocks",
+];
+
+/// The pages with rulers: those ruler pages, then a page of each lane.
+const PAGES: [&str; 7] = [
+    "Wall time alone",
+    "A selection",
+    "A second clock through its map",
+    "Drifting clocks",
+    "Bursts as groups",
+    "Envelope from summaries",
+    "Overlay on the whole run",
+];
+
+/// Whether `name` is a ruler page, with its own style and size switches.
+fn ruler_page(name: &str) -> bool {
+    RULER_PAGES.contains(&name)
+}
 
 /// The ruler sizes the ruler page offers, by their switch labels.
 const SIZES: [&str; 4] = ["85", "100", "125", "150"];
@@ -70,7 +92,7 @@ fn page_at(name: &str, o: Orientation, size: egui::Vec2, scale: Scale) -> H {
 
 /// Sets ruler style `letter`: the page's switch on the ruler page, a head's switch on a lane page.
 fn pick_style(h: &mut H, name: &str, letter: &str) {
-    if name == "Ruler" {
+    if ruler_page(name) {
         h.get_by_label(letter).click();
         h.run_steps(3);
     } else {
@@ -85,7 +107,7 @@ fn pick_style(h: &mut H, name: &str, letter: &str) {
 
 /// The sizes to check on page `name`: the ruler page's switch, or the one size a lane page has.
 fn sizes(name: &str) -> &'static [&'static str] {
-    if name == "Ruler" { &SIZES } else { &SIZES[1..2] }
+    if ruler_page(name) { &SIZES } else { &SIZES[1..2] }
 }
 
 /// Each text cut in a ruler head fills its cell: its natural width is wider than the cell's inner width, so the cut
@@ -147,7 +169,7 @@ fn no_ruler_head_cuts_a_text_that_fits() {
                     for letter in ["A", "B", "C"] {
                         pick_style(&mut h, name, letter);
                         for s in sizes(name) {
-                            if name == "Ruler" {
+                            if ruler_page(name) {
                                 h.get_by_label(s).click();
                                 h.run_steps(3);
                             }
@@ -160,7 +182,7 @@ fn no_ruler_head_cuts_a_text_that_fits() {
     }
 }
 
-/// The ruler ladder and the event lane, series lane and debug overlay lane pages, each style, ruler size and
+/// The ruler pages and the event lane, series lane and debug overlay lane pages, each style, ruler size and
 /// orientation, in the owner's window: each text cut with an ellipsis (a clock's name, the prefix the labels leave
 /// out, a lane's name) answers the pointer with its full form.
 #[test]
@@ -171,7 +193,7 @@ fn every_cut_text_on_the_rulers_shows_its_full_form() {
             for letter in ["A", "B", "C"] {
                 pick_style(&mut h, name, letter);
                 for s in sizes(name) {
-                    if name == "Ruler" {
+                    if ruler_page(name) {
                         h.get_by_label(s).click();
                         h.run_steps(3);
                     }
@@ -192,9 +214,9 @@ fn ruler_of(readout: &str) -> String {
 #[test]
 fn a_lane_page_switch_picks_the_ruler_style() {
     for (name, readout) in [
-        ("Event lane", "event lane · glyph"),
-        ("Series lane", "series lane · channels"),
-        ("Debug overlay", "debug overlay · "),
+        ("Bursts as groups", "event lane · glyph"),
+        ("Envelope from summaries", "series lane · channels"),
+        ("Overlay on the whole run", "debug overlay · "),
     ] {
         for o in Orientation::ALL {
             let mut h = page(name, o);

@@ -1,6 +1,6 @@
-//! The packet rows page (E14, frame v02): frame v02's CAN run as packet columns with time down, at four zooms and over
-//! a pair of frames on one tick and a 64-byte frame, each a compact ruler beside a packet column read from a real store
-//! run. The page's switches: where rows merge (S8) and the column's width, which drops a row's parts. A click on a row
+//! The packet rows pages (E14, frame v02): frame v02's CAN run as a packet column with time down, a page per zoom: four
+//! zooms and one over a pair of frames on one tick and a 64-byte frame, each a compact ruler beside a packet column
+//! read from a real store run. The page's switches: where rows merge (S8) and the column's width, which drops a row's parts. A click on a row
 //! selects it and grows its card; a second click lets go. Packet rows need time down: the page shows them so whatever
 //! the gallery's switch says.
 
@@ -19,9 +19,106 @@ use eventfull_view::{ViewState, Window, WindowError};
 
 use super::events::can;
 use super::panel::{Bands, HeadFit, caption_ui, head_limits, ruler_band, scroll, secs};
-use crate::{Globals, Orientation, Page, PageEntry};
+use crate::{Globals, Orientation, Page, PageEntry, Story};
 
-inventory::submit! { PageEntry { name: "Packet rows", group: "Elements", make: || Box::new(PacketsPage::new()) } }
+/// The group and element every packet rows page is listed under.
+const GROUP: &str = "Elements";
+const ELEMENT: &str = "Packet rows";
+
+inventory::submit! {
+    PageEntry {
+        name: "Every frame a row",
+        group: GROUP,
+        element: ELEMENT,
+        order: 400,
+        story: Story {
+            problem: "A protocol engineer reads CAN traffic like a log: one frame per line, its id, fields and bytes, \
+                      newest at the bottom. A timeline of boxes is good for timing but bad for reading contents.",
+            setup: "Frame v02's CAN run as a packet column with time running down, beside a compact ruler, zoomed to \
+                    1.5 ms: every frame is a row of its own.",
+            try_it: "Click a row: it is selected and its card grows, with the decoded fields and the raw bytes. Click \
+                     it again to let go. Change Column to a narrower width and watch parts drop from each row.",
+            solution: "Packet rows are an event lane turned to read like a table: rows sit at their time, and the \
+                       row's parts (length, Δ, fields, raw bytes) are dropped by priority as the column narrows.",
+        },
+        make: || Box::new(PacketsPage::new("z4")),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "One tick and a long frame",
+        group: GROUP,
+        element: ELEMENT,
+        order: 401,
+        story: Story {
+            problem: "Two frames carry the same timestamp, and a CAN FD frame carries 64 bytes. A time-placed row would \
+                      draw the pair on top of each other, and the long frame's bytes would not fit one line.",
+            setup: "The same column over 5.5 ms holding a pair of frames on one tick and a 64-byte frame.",
+            try_it: "Find the pair: both rows are shown, one under the other. Click the 64-byte frame to open its card \
+                     with all its bytes.",
+            solution: "Rows keep their time order and are pushed apart when they share a tick, never drawn over each \
+                       other. The card shows a frame's whole payload, however long.",
+        },
+        make: || Box::new(PacketsPage::new("z5")),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "Rows a line apart",
+        group: GROUP,
+        element: ELEMENT,
+        order: 402,
+        story: Story {
+            problem: "At 100 ms per column some frames are a few pixels apart in time. Giving each its own text line \
+                      would push rows far from their time; overlapping them makes them unreadable.",
+            setup: "The same column at 100 ms: rows a line apart stay rows, nearer ones form groups.",
+            try_it: "Switch Rows group at between one line and the 3 pt rule, and compare how many rows stay apart.",
+            solution: "Rows that start closer than a rule merge into a group with its count (S8). Each row stays at its \
+                       own time, so the ruler beside it reads true.",
+        },
+        make: || Box::new(PacketsPage::new("z3")),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "Bursts as row groups",
+        group: GROUP,
+        element: ELEMENT,
+        order: 403,
+        story: Story {
+            problem: "Over 2 s the bus has bursts and lone heartbeats, and one burst holds errors. As a log, the bursts \
+                      would bury the heartbeats and the errors.",
+            setup: "The same column at 2 s: bursts group, heartbeats stand alone.",
+            try_it: "Find the groups and the single heartbeat rows between them; the errors show on top. Zoom in on a \
+                     group with Ctrl and the wheel to see it split into rows.",
+            solution: "A group carries its items' flags, so errors stay visible on the group row. Lone frames keep \
+                       their own rows.",
+        },
+        make: || Box::new(PacketsPage::new("z2")),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "The whole run as density",
+        group: GROUP,
+        element: ELEMENT,
+        order: 404,
+        story: Story {
+            problem: "Two minutes of traffic in one column: no text fits, but you still want to see where the bus was \
+                      busy.",
+            setup: "The same column zoomed out to 2 min: everything groups.",
+            try_it: "Read the density bars, one per 2 points. Zoom in with Ctrl and the wheel on a busy stretch to get \
+                     back to rows.",
+            solution: "Zoomed out, groups become a density bar per 2 points, read from the store's summaries, so the \
+                       column costs the same at any length.",
+        },
+        make: || Box::new(PacketsPage::new("z1")),
+    }
+}
 
 /// The seed of frame v02's run.
 const SEED: u64 = 2;
@@ -89,7 +186,8 @@ struct PacketsPage {
 }
 
 impl PacketsPage {
-    fn new() -> Self {
+    /// The page of the panel named `name`, "z1" to "z5".
+    fn new(name: &str) -> Self {
         let panels = run().as_ref().map_err(Clone::clone).map(|r| {
             let te = frame2_error_s(SEED);
             vec![
@@ -99,6 +197,9 @@ impl PacketsPage {
                 Panel::new("z4", "1.5 ms: every frame a row; click one for its card", (te - 0.0009, 0.0015), r),
                 Panel::new("z5", "one tick, and a 64-byte frame", (te - 0.0035, 0.0055), r),
             ]
+            .into_iter()
+            .filter(|p| p.name == name)
+            .collect()
         });
         Self {
             panels,

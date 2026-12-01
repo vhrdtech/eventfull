@@ -1,5 +1,5 @@
-//! The packet rows page (frame v02): its panels lay out rows and groups with time down, whatever the gallery's switch,
-//! and a click on a row grows its card.
+//! The packet rows pages (frame v02, a page per zoom): each lays out rows and groups with time down, whatever the
+//! gallery's switch, and a click on a row grows its card.
 
 use egui::pos2;
 use egui_kittest::kittest::Queryable;
@@ -8,12 +8,17 @@ use eventfull_gallery::{Orientation, Settings};
 use crate::panel::{H, click, label};
 use crate::{WINDOW, gallery};
 
-fn page(o: Orientation) -> H {
-    let mut h = gallery(Settings {
-        page: "Packet rows".to_owned(),
-        orientation: o,
-        ..Settings::default()
-    });
+/// The pages, and the panel's name in its status line.
+const PAGES: [(&str, &str); 5] = [
+    ("Every frame a row", "z4"),
+    ("One tick and a long frame", "z5"),
+    ("Rows a line apart", "z3"),
+    ("Bursts as row groups", "z2"),
+    ("The whole run as density", "z1"),
+];
+
+fn page(name: &str, o: Orientation) -> H {
+    let mut h = gallery(Settings { page: name.to_owned(), orientation: o, ..Settings::default() });
     h.run_steps(3);
     h
 }
@@ -24,19 +29,23 @@ fn status(h: &H, name: &str) -> Option<String> {
 }
 
 #[test]
-fn panels_lay_out_rows_with_time_down() {
-    for o in [Orientation::Horizontal, Orientation::Vertical] {
-        let h = page(o);
-        let s = status(&h, "z3").expect("z3's status");
-        assert!(s.contains(" rows · ") && s.contains(" groups"), "{s}");
-        assert!(!s.contains(" 0 rows"), "rows at 100 ms: {s}");
+fn every_page_lays_out_rows_with_time_down() {
+    for (name, panel) in PAGES {
+        for o in [Orientation::Horizontal, Orientation::Vertical] {
+            let h = page(name, o);
+            let s = status(&h, panel).unwrap_or_else(|| panic!("{name}: {panel}'s status"));
+            assert!(s.contains(" rows · ") && s.contains(" groups"), "{name}: {s}");
+        }
     }
+    let h = page("Rows a line apart", Orientation::Horizontal);
+    let s = status(&h, "z3").expect("z3's status");
+    assert!(!s.contains(" 0 rows"), "rows at 100 ms: {s}");
 }
 
 /// A click down z3's column hits a row: it grows its card, named in the status; a second click lets go of it.
 #[test]
 fn a_click_on_a_row_grows_its_card() {
-    let mut h = page(Orientation::Vertical);
+    let mut h = page("Rows a line apart", Orientation::Vertical);
     let caption = h
         .query_all_by_label_contains("100 ms: rows a line apart")
         .next()

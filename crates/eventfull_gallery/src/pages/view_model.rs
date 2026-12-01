@@ -8,9 +8,30 @@ use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Rounding, T
 use eventfull_view::{Selection, ViewContext, ViewState, Viewport, Window, WindowError};
 use exact_units::Magnitude;
 
-use crate::{Globals, Orientation, Page, PageEntry};
+use crate::{Globals, Orientation, Page, PageEntry, Story};
 
-inventory::submit! { PageEntry { name: "View model", group: "Foundations", make: || Box::new(ViewModelPage::new()) } }
+inventory::submit! {
+    PageEntry {
+        name: "View model",
+        group: "Foundations",
+        element: "View model",
+        order: 20,
+        story: Story {
+            problem: "An engineer zooms into a CAN burst in one lane and expects the motor current below to show the same \
+                      millisecond, with the cursor on the same instant. If each widget keeps its own floating-point window, \
+                      the two drift apart by a few ticks after some zooming, and a cursor read at 1 ns no longer matches.",
+            setup: "Two strips, A and B, over the same synthetic tracks (bursty spans and a jittery periodic signal), each a \
+                    ViewState of eventfull_view, linked through one ViewContext. Each strip prints its window, cursor, \
+                    selection and hover in exact ticks.",
+            try_it: "Drag strip A to pan and use the wheel to zoom: B follows tick for tick. Untick linked on B and pan \
+                     again, or tick pinned: a pinned view keeps its own window but still shares the cursor and selection.",
+            solution: "The view model holds time as a clock, an anchor tick and an exact window, not as screen floats. \
+                       Views linked through a context share window, cursor and selection exactly, and every egui widget \
+                       is drawn from that state.",
+        },
+        make: || Box::new(ViewModelPage::new()),
+    }
+}
 
 /// Thickness of a horizontal strip.
 const STRIP_ACROSS_PT: f32 = 120.0;

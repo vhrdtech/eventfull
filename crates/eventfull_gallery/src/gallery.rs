@@ -1,6 +1,6 @@
 //! The gallery's frame: the switches, the page list, and the chosen page.
 
-use egui::{CentralPanel, Context, Frame, Panel, RichText, Ui};
+use egui::{CentralPanel, Context, Frame, Panel, RichText, ScrollArea, Ui};
 use eventfull_timeline::theme::{self, Mode, Theme};
 use serde::{Deserialize, Serialize};
 use ve_basics::{build_info, build_info_label};
@@ -142,6 +142,80 @@ impl<'de> Deserialize<'de> for Scale {
     }
 }
 
+/// The text size: a factor on the theme's text sizes ([eventfull_timeline::theme::Sizes]) and egui's own text styles,
+/// apart from the zoom.
+///
+/// Kept between runs as its percentage; a saved value not in [TextSize::ALL] reads back as the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextSize {
+    /// The design's sizes.
+    T100,
+    /// 1.15 times the design's: about 1.5 pt more on its 10 to 13 pt texts.
+    #[default]
+    T115,
+    /// 1.3 times.
+    T130,
+    /// 1.5 times.
+    T150,
+}
+
+impl TextSize {
+    /// Every value, in the switch's order.
+    pub const ALL: [Self; 4] = [Self::T100, Self::T115, Self::T130, Self::T150];
+
+    /// The size in percent of the design's.
+    pub fn percent(self) -> u16 {
+        match self {
+            Self::T100 => 100,
+            Self::T115 => 115,
+            Self::T130 => 130,
+            Self::T150 => 150,
+        }
+    }
+
+    /// The factor on every text size.
+    pub fn factor(self) -> f32 {
+        f32::from(self.percent()) / 100.0
+    }
+
+    /// The value of `percent`; none when the switch does not offer it.
+    pub fn from_percent(percent: u16) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.percent() == percent)
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::T100 => "1×",
+            Self::T115 => "1.15×",
+            Self::T130 => "1.3×",
+            Self::T150 => "1.5×",
+        }
+        .to_owned()
+    }
+}
+
+impl Serialize for TextSize {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_u16(self.percent())
+    }
+}
+
+impl<'de> Deserialize<'de> for TextSize {
+    /// A percentage of [TextSize::ALL]; anything else is the default.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Saved {
+            Percent(u16),
+            Other(serde::de::IgnoredAny),
+        }
+        Ok(match Saved::deserialize(d)? {
+            Saved::Percent(p) => Self::from_percent(p).unwrap_or_default(),
+            Saved::Other(_) => Self::default(),
+        })
+    }
+}
+
 /// The gallery's switches and the chosen page: what the binary keeps between runs.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -154,6 +228,8 @@ pub struct Settings {
     pub orientation: Orientation,
     /// The UI zoom, relative to the display's native scale.
     pub scale: Scale,
+    /// The text size, relative to the design's.
+    pub text: TextSize,
     /// Repaint every frame, so the frame-time readout shows the full frame rate.
     pub continuous: bool,
     /// Record the gallery's own performance as tracks, shown under the Live page's stream; off by default.
@@ -184,12 +260,20 @@ impl Settings {
     }
 }
 
+/// The element whose pages write while shown, so frames count as continuous.
+const LIVE_ELEMENT: &str = "Live";
+/// The page list's width at first, in points.
+const PAGE_LIST_PT: f32 = 220.0;
 /// The margin around the chosen page, in points.
 const PAGE_MARGIN_PX: f32 = 12.0;
 /// The space before a group of the page list and between a page's parts, in points.
 pub(crate) const GAP_PX: f32 = 6.0;
 /// The space between a page's blocks, in points.
 pub(crate) const GAP_WIDE_PX: f32 = 10.0;
+/// The widest a story's lines run, in points, so they stay easy to read.
+const STORY_W_MAX_PT: f32 = 900.0;
+/// A story's title over the theme's caption size.
+const STORY_TITLE_SCALE: f32 = 1.4;
 
 /// The switches as a page sees them, and the host it reads the time from.
 #[derive(Debug, Clone)]
@@ -262,6 +346,8 @@ pub struct Gallery {
     lanes: Option<Result<Rc<RefCell<GpuLanes>>, NoWgpu>>,
     /// The video frames' renderer, made on the first frame, or why there is none.
     pictures: Option<Result<Rc<RefCell<GpuPictures>>, NoWgpu>>,
+    /// The text size egui's text styles were last scaled to; none before the first frame.
+    text_applied: Option<TextSize>,
 }
 
 /// The self-performance run the gallery keeps in memory and the recorder it lends it to.
@@ -390,6 +476,7 @@ impl Gallery {
             render_state,
             lanes: None,
             pictures: None,
+            text_applied: None,
         }
     }
 
@@ -420,6 +507,18 @@ impl Gallery {
         self.chosen().and_then(|i| self.slots.get(i)).map(|s| s.entry.name)
     }
 
+    /// Whether the page shown has all its background work done, after waiting up to `timeout` for the work in flight;
+    /// true before the page is made.
+    pub fn settle(&self, timeout: std::time::Duration) -> bool {
+        let slot = self.chosen().and_then(|i| self.slots.get(i));
+        slot.and_then(|s| s.page.as_ref()).is_none_or(|p| p.settle(timeout))
+    }
+
+    /// The element of the page shown.
+    fn shown_element(&self) -> Option<&'static str> {
+        self.chosen().and_then(|i| self.slots.get(i)).map(|s| s.entry.element)
+    }
+
     fn chosen(&self) -> Option<usize> {
         let named = self.slots.iter().position(|s| s.entry.name == self.settings.page);
         named.or(if self.slots.is_empty() { None } else { Some(0) })
@@ -434,7 +533,7 @@ impl Gallery {
         let f = eventfull_selfperf::Frame {
             start,
             end: self.host.now(),
-            continuous: self.settings.continuous || self.shown() == Some("Live"),
+            continuous: self.settings.continuous || self.shown_element() == Some(LIVE_ELEMENT),
             layout_ns: report.layout_ns,
             caches_bytes: report.caches_bytes,
             group_sums_bytes: report.group_sums_bytes,
@@ -483,6 +582,7 @@ impl Gallery {
     fn pages(&mut self, ui: &mut Ui, cpu_s: Option<f32>, now: Tick) -> FrameReport {
         let ctx = ui.ctx().clone();
         self.apply_scale(&ctx);
+        self.apply_text_size(&ctx);
         let egui_theme = match self.settings.theme {
             ThemeChoice::Light => egui::Theme::Light,
             ThemeChoice::Dark => egui::Theme::Dark,
@@ -504,7 +604,7 @@ impl Gallery {
             .pictures
             .get_or_insert_with(|| GpuPictures::new(&ctx, render_state).map(|p| Rc::new(RefCell::new(p))));
         let g = Globals {
-            theme: Theme::of(self.settings.theme.mode()),
+            theme: Theme::of(self.settings.theme.mode()).text_scaled(self.settings.text.factor()),
             orientation: self.settings.orientation,
             now,
             host: Arc::clone(&self.host),
@@ -513,7 +613,7 @@ impl Gallery {
         };
 
         Panel::top("gallery-switches").show(ui, |ui| self.switches(ui));
-        Panel::left("gallery-pages").resizable(true).default_size(170.0).show(ui, |ui| self.list(ui));
+        Panel::left("gallery-pages").resizable(true).default_size(PAGE_LIST_PT).show(ui, |ui| self.list(ui));
         let chosen = self.chosen();
         let run = self.perf.run();
         let mut report = FrameReport::default();
@@ -529,6 +629,7 @@ impl Gallery {
                     ui.label("No page is registered.");
                     return;
                 };
+                story_ui(ui, &g.theme, slot.entry);
                 let page = slot.page.get_or_insert_with(slot.entry.make);
                 page.self_perf(run.as_ref());
                 page.ui(ui, &g);
@@ -551,6 +652,22 @@ impl Gallery {
             ctx.set_zoom_factor(zoom);
             ctx.request_discard("the gallery's zoom changed");
         }
+    }
+
+    /// Keeps egui's text styles at the switch's size over egui's defaults; the theme's sizes take it in [Globals].
+    fn apply_text_size(&mut self, ctx: &Context) {
+        let text = self.settings.text;
+        if self.text_applied == Some(text) {
+            return;
+        }
+        let defaults = egui::Style::default().text_styles;
+        ctx.all_styles_mut(|style| {
+            for (name, font) in &defaults {
+                let size = font.size * text.factor();
+                style.text_styles.insert(name.clone(), egui::FontId::new(size, font.family.clone()));
+            }
+        });
+        self.text_applied = Some(text);
     }
 
     fn switches(&mut self, ui: &mut Ui) {
@@ -577,6 +694,12 @@ impl Gallery {
             ui.label(RichText::new(format!("{ppp:.2} px/pt")).monospace())
                 .on_hover_text(format!("Pixels per point now; the display's native scale is {native:.2}"));
             ui.separator();
+            ui.label("Text");
+            for t in TextSize::ALL {
+                ui.selectable_value(&mut s.text, t, t.label())
+                    .on_hover_text(format!("Every text at {} % of the design's size, apart from the zoom", t.percent()));
+            }
+            ui.separator();
             ui.checkbox(&mut s.continuous, "Repaint continuously")
                 .on_hover_text("Repaint every frame, so the frame times show the full frame rate");
             ui.checkbox(&mut s.self_perf, "Self-performance").on_hover_text(
@@ -596,18 +719,62 @@ impl Gallery {
         });
     }
 
+    /// The page list: groups, then elements, an element with several pages folding them under its name.
     fn list(&mut self, ui: &mut Ui) {
         let chosen = self.chosen();
-        let mut group = None;
-        for (i, slot) in self.slots.iter().enumerate() {
-            if group != Some(slot.entry.group) {
-                group = Some(slot.entry.group);
-                ui.add_space(GAP_PX);
-                ui.label(RichText::new(slot.entry.group).strong());
+        let chosen_element = chosen.and_then(|i| self.slots.get(i)).map(|s| (s.entry.group, s.entry.element));
+        let entries: Vec<&'static PageEntry> = self.slots.iter().map(|s| s.entry).collect();
+        let mut picked = None;
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let mut i = 0;
+            while let Some(first) = entries.get(i) {
+                let key = (first.group, first.element);
+                if i == 0 || entries.get(i - 1).is_some_and(|e| e.group != first.group) {
+                    ui.add_space(GAP_PX);
+                    ui.label(RichText::new(first.group).strong());
+                }
+                let n = entries.iter().skip(i).take_while(|e| (e.group, e.element) == key).count();
+                let mut item = |ui: &mut Ui, k: usize| {
+                    if let Some(e) = entries.get(k)
+                        && ui.selectable_label(chosen == Some(k), e.name).clicked()
+                    {
+                        picked = Some(e.name);
+                    }
+                };
+                if n == 1 {
+                    item(ui, i);
+                } else {
+                    egui::CollapsingHeader::new(first.element)
+                        .id_salt(("gallery-element", first.group, first.element))
+                        .default_open(chosen_element == Some(key))
+                        .show(ui, |ui| (i..i + n).for_each(|k| item(ui, k)));
+                }
+                i += n;
             }
-            if ui.selectable_label(chosen == Some(i), slot.entry.name).clicked() {
-                slot.entry.name.clone_into(&mut self.settings.page);
-            }
+        });
+        if let Some(name) = picked {
+            name.clone_into(&mut self.settings.page);
         }
     }
+}
+
+/// The chosen page's title and story above it, its lines kept to a readable width.
+fn story_ui(ui: &mut Ui, theme: &Theme, entry: &PageEntry) {
+    let c = &theme.colors;
+    let title = egui::FontId::new(theme.sizes.text_caption_px * STORY_TITLE_SCALE, theme.caption_font().family);
+    ui.scope(|ui| {
+        ui.set_max_width(ui.available_width().min(STORY_W_MAX_PT));
+        ui.label(RichText::new(entry.name).font(title).color(c.ink));
+        ui.label(RichText::new(entry.element).font(theme.ui_font()).color(c.ink3));
+        ui.add_space(GAP_PX);
+        for (lead, text) in entry.story.paragraphs() {
+            let mut job = egui::text::LayoutJob::default();
+            let format = |font, color| egui::TextFormat { font_id: font, color, ..Default::default() };
+            job.append(lead, 0.0, format(theme.caption_font(), c.ink));
+            job.append(text, theme.sizes.text_ui_px * 0.5, format(theme.ui_font(), c.ink2));
+            ui.add(egui::Label::new(job).wrap());
+            ui.add_space(GAP_PX * 0.5);
+        }
+    });
+    ui.separator();
 }

@@ -1,7 +1,6 @@
-//! The event lane page (E3, frame 2): frame 2's seeded CAN run at its five zooms, and the group glyph board in the
-//! three glyphs, each a compact ruler over an event lane read from a real store run. The page's switches: the group
-//! glyph (OQ1), labels, and the lane's thickness. Each panel pans and zooms alone; only the panels in view are laid
-//! out.
+//! The event lane pages (E3, frame 2): frame 2's seeded CAN run at each of its five zooms, and the group glyph board,
+//! a page each, a compact ruler over an event lane read from a real store run. The page's switches: the group glyph
+//! (OQ1), labels, and the lane's thickness. The panel pans and zooms alone.
 
 use std::sync::OnceLock;
 
@@ -20,10 +19,128 @@ use eventfull_view::{ViewState, Window, WindowError};
 
 use super::panel::{Band, Bands, HeadFit, caption_ui, head_limits, ruler_band, scroll, secs};
 use super::ruler::view_orientation;
-use crate::{Globals, Orientation, Page, PageEntry};
+use crate::{Globals, Orientation, Page, PageEntry, Story};
 use eventfull_timeline::surface::Body;
 
-inventory::submit! { PageEntry { name: "Event lane", group: "Elements", make: || Box::new(EventsPage::new()) } }
+/// The group and element every event lane page is listed under.
+const GROUP: &str = "Elements";
+const ELEMENT: &str = "Event lane";
+
+inventory::submit! {
+    PageEntry {
+        name: "Single frames with full labels",
+        group: GROUP,
+        element: ELEMENT,
+        order: 200,
+        story: Story {
+            problem: "A CAN bus carries thousands of frames a second. Zoomed in on 1.4 ms around an error frame, you want \
+                      each frame as a box you can read: its id, its data, and whether it is the error.",
+            setup: "A compact ruler over an event lane of frame 2's seeded CAN run, read from a real store run, zoomed to \
+                    1.4 ms around the error.",
+            try_it: "Read the labels inside each frame; the error has its own colour and label. Drag the lane to pan, or \
+                     turn labels off to see the bare boxes.",
+            solution: "The event lane reads the items in the window from the store and lays out one box per item with a \
+                       label cut to fit the box. The texts come from the item's decoder.",
+        },
+        make: || Box::new(EventsPage::new(Show::Zoom(5))),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "Single frames with short labels",
+        group: GROUP,
+        element: ELEMENT,
+        order: 201,
+        story: Story {
+            problem: "Zoom out a little and the boxes get narrower than their text. Labels that overflow overlap their \
+                      neighbours, and the lane turns into unreadable smudge.",
+            setup: "The same run at 6 ms: frames are still single boxes, but too narrow for their full labels.",
+            try_it: "Read the shortened labels: the id alone, or CRC for the error. Zoom in with Ctrl and the wheel until \
+                     the full ones come back.",
+            solution: "Each label has several lengths, longest first, and the lane picks the longest that fits the box. \
+                       No label draws past its item.",
+        },
+        make: || Box::new(EventsPage::new(Show::Zoom(4))),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "Frames merging into groups",
+        group: GROUP,
+        element: ELEMENT,
+        order: 202,
+        story: Story {
+            problem: "At 100 ms across, frames are 3 to 4 px wide and some gaps are under 3 px. Drawn one by one, they \
+                      blur into a grey bar where you cannot tell one frame from ten.",
+            setup: "The same run at 100 ms: the transition between single frames and groups.",
+            try_it: "Look for frames standing alone and frames merged into a group. Zoom in slowly with Ctrl and the wheel \
+                     and watch groups split into frames as the gaps grow past 3 px.",
+            solution: "The lane merges neighbours whose gap is under a few pixels into one group with its count. What is \
+                       drawn depends on pixels, not on how many items the window holds.",
+        },
+        make: || Box::new(EventsPage::new(Show::Zoom(3))),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "Bursts as groups",
+        group: GROUP,
+        element: ELEMENT,
+        order: 203,
+        story: Story {
+            problem: "Over 2 s the bus shows bursts of 5 to 12 frames, and one burst holds an error frame. In a grey blob \
+                      that error is invisible.",
+            setup: "The same run at 2 s: each burst is a group.",
+            try_it: "Find the group with the error: a red mark stays on it. Switch the Group glyph between A, B and C to \
+                     compare how groups draw.",
+            solution: "A group carries the flags of its items ORed together, so an error or a warning inside it shows on \
+                       the group itself. The glyph shows the count.",
+        },
+        make: || Box::new(EventsPage::new(Show::Zoom(2))),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "The whole run",
+        group: GROUP,
+        element: ELEMENT,
+        order: 204,
+        story: Story {
+            problem: "A two-minute capture holds two busy stretches and sparse heartbeats between them. You want the \
+                      overall shape at a glance, without the lane reading every frame of the run each frame.",
+            setup: "The same run zoomed out to the whole 120 s.",
+            try_it: "See the two busy stretches as groups and the idle heartbeats as single marks. Set Full height at to \
+                     10^4, 10^6 or 10^9: the count a group draws at full height.",
+            solution: "The lane reads from the store's segments and summaries, a bounded amount of data however long the \
+                       track. The status line counts the segments read.",
+        },
+        make: || Box::new(EventsPage::new(Show::Zoom(1))),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "Group glyph board",
+        group: GROUP,
+        element: ELEMENT,
+        order: 205,
+        story: Story {
+            problem: "A group may stand for 10 frames or 10 000, and it may hide a warning or two errors. One glyph has to \
+                      show the count and the flags in a few pixels.",
+            setup: "The glyph board: a frame alone, groups of growing size, a group with a warning, two errors beside the \
+                    big group that merge with each other, and an error alone.",
+            try_it: "Switch the Group glyph between A (density histogram), B (block shaded by log count) and C (hatched \
+                     block), and Full height at between its three counts.",
+            solution: "The three glyphs share one layout and differ only in drawing. The count scale maps a group's count \
+                       to its height on a log scale.",
+        },
+        make: || Box::new(EventsPage::new(Show::Board)),
+    }
+}
 
 /// The seed of frame 2's run.
 const SEED: u64 = 2;
@@ -100,8 +217,8 @@ fn samples() -> &'static Result<Samples, String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Data {
     Frame2,
-    /// The glyph board, always in its own glyph.
-    Board(GroupGlyph),
+    /// The glyph board.
+    Board,
 }
 
 /// One panel: a caption, its view, and what it read last.
@@ -119,7 +236,7 @@ impl Panel {
     fn new(name: String, caption: String, data: Data, start_s: f64, span_s: f64, samples: &Samples) -> Self {
         let clock = match data {
             Data::Frame2 => samples.frame2.clock(),
-            Data::Board(_) => samples.board.clock(),
+            Data::Board => samples.board.clock(),
         };
         let view = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).and_then(|w| ViewState::new(clock.clone(), w));
         Self { name, caption, data, view, lane: None }
@@ -172,17 +289,30 @@ struct EventsPage {
     error: Option<WindowError>,
 }
 
+/// What a page shows: one of frame 2's zooms, numbered from 1, or the glyph board.
+#[derive(Debug, Clone, Copy)]
+enum Show {
+    Zoom(usize),
+    Board,
+}
+
 impl EventsPage {
-    fn new() -> Self {
-        let panels = samples().as_ref().map_err(Clone::clone).map(|s| {
-            let zooms = frame2_zooms(SEED).into_iter().enumerate().map(|(k, z)| {
-                Panel::new(format!("z{}", k + 1), format!("Zoom {} · {}", k + 1, z.what), Data::Frame2, z.start_s, z.span_s, s)
-            });
-            let boards = GLYPHS.into_iter().map(|(g, text)| {
-                let name = format!("board {}", glyph_letter(g));
-                Panel::new(name, format!("Group glyph board · {text}"), Data::Board(g), 0.0, BOARD_SPAN_S, s)
-            });
-            zooms.chain(boards).collect()
+    fn new(show: Show) -> Self {
+        let panels = samples().as_ref().map_err(Clone::clone).map(|s| match show {
+            Show::Zoom(k) => frame2_zooms(SEED)
+                .into_iter()
+                .zip(1..)
+                .filter(|(_, n)| *n == k)
+                .map(|(z, n)| Panel::new(format!("z{n}"), format!("Zoom {n} · {}", z.what), Data::Frame2, z.start_s, z.span_s, s))
+                .collect(),
+            Show::Board => vec![Panel::new(
+                "board".to_owned(),
+                "Group glyph board".to_owned(),
+                Data::Board,
+                0.0,
+                BOARD_SPAN_S,
+                s,
+            )],
         });
         Self {
             panels,
@@ -205,8 +335,7 @@ impl EventsPage {
                 .color(t.colors.ink2),
         );
         ui.horizontal_wrapped(|ui| {
-            ui.label("Group glyph")
-                .on_hover_text("How merged items are drawn (OQ1); the board below shows all three");
+            ui.label("Group glyph").on_hover_text("How merged items are drawn (OQ1)");
             for (glyph, text) in GLYPHS {
                 ui.selectable_value(&mut self.glyph, glyph, glyph_letter(glyph)).on_hover_text(text);
             }
@@ -274,9 +403,9 @@ impl EventsPage {
                 panel.lane = None;
                 return;
             };
-            let (run, glyph) = match panel.data {
-                Data::Frame2 => (&samples.frame2, glyph),
-                Data::Board(b) => (&samples.board, b),
+            let run = match panel.data {
+                Data::Frame2 => &samples.frame2,
+                Data::Board => &samples.board,
             };
             let child = ui.new_child(UiBuilder::new().id_salt(("event-panel", k)).max_rect(ui.max_rect()));
             if let Err(e) = show_panel(&child, g, slot.origin, (&bands, &mut style), panel, run, (glyph, scale, labels)) {

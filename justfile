@@ -42,6 +42,7 @@ api-save:
 snapshots:
     UPDATE_SNAPSHOTS=1 cargo nextest run -p eventfull_timeline --test ui
     UPDATE_SNAPSHOTS=1 cargo nextest run -p eventfull_gpu --test it
+    UPDATE_SNAPSHOTS=1 cargo nextest run -p eventfull_gallery --test it snapshots::
 
 # Render the ww_tape book's data figures into crates/eventfull_book_shots/shots on llvmpipe (then commit them)
 book-shots:

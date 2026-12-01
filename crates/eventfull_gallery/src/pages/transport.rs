@@ -4,6 +4,7 @@
 //! time and drives it, seeking where a click puts the cursor.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use egui::{RichText, Sense, Ui};
 use eventfull_samples::store::SampleStore;
@@ -14,9 +15,28 @@ use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::{CursorBy, Follow, LayoutOwned, PlaySource, ViewState, Window};
 
 use super::ruler::view_orientation;
-use crate::{Globals, Page, PageEntry};
+use crate::{Globals, Page, PageEntry, Story};
 
-inventory::submit! { PageEntry { name: "Transport", group: "Assembly", make: || Box::new(TransportPage::new()) } }
+inventory::submit! {
+    PageEntry {
+        name: "Transport",
+        group: "Assembly",
+        element: "Transport",
+        order: 800,
+        story: Story {
+            problem: "Reviewing a recording means playing it back: at real speed, faster, backwards, and stopping on \
+                      the frame where it went wrong. A playhead that jumps or leaves the screen while playing makes \
+                      that frustrating.",
+            setup: "The timeline over the sample store with its playhead and the transport's buttons. The playhead \
+                    moves on the view's own clock, or a stand-in for an app's audio player owns time and drives it.",
+            try_it: "Press Space to play and pause, L and J to play forward or back one rung faster, K to pause. Turn \
+                     follow on with pages or centre, then drag while playing: follow lets go until play starts again.",
+            solution: "Play is part of the view model: a speed ladder, a source of time and a follow mode. With the host \
+                       player as source, the player owns time and a click on the timeline seeks it.",
+        },
+        make: || Box::new(TransportPage::new()),
+    }
+}
 
 /// The seed of the sample store.
 const SEED: u64 = 7;
@@ -184,6 +204,10 @@ fn tick_s(t: Tick) -> f64 {
 }
 
 impl Page for TransportPage {
+    fn settle(&self, timeout: Duration) -> bool {
+        super::store::settled(self.timeline.as_ref(), timeout)
+    }
+
     fn ui(&mut self, ui: &mut Ui, g: &Globals) {
         let global = view_orientation(g.orientation);
         if self.global != Some(global) {

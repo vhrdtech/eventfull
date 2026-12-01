@@ -23,9 +23,27 @@ use eventfull_view::frames::{FrameView, PictureLane, PictureLaneInput};
 use eventfull_view::{Follow, IdleMode, LayoutOwned, NO_SPANS, Orientation, SystemPlayClock, TimeAxis, ViewState, Viewport, Window};
 
 use super::ruler::view_orientation;
-use crate::{Globals, Page, PageEntry};
+use crate::{Globals, Page, PageEntry, Story};
 
-inventory::submit! { PageEntry { name: "Media", group: "Assembly", make: || Box::new(MediaPage::new()) } }
+inventory::submit! {
+    PageEntry {
+        name: "Media",
+        group: "Assembly",
+        element: "Media",
+        order: 1000,
+        story: Story {
+            problem: "A recording comes with a real video file with sound, in whatever codec the camera used. The \
+                      timeline has to decode it, play its sound in sync, and seek to any instant.",
+            setup: "A file played with sound: eventfull_player over eventfull_ffmpeg and the sound device. The frame \
+                    view shows the frame, the picture lane its thumbnails, and the timeline drives it.",
+            try_it: "Type a file's path and press Open, or drop a file on the window. Press Space to play with sound, \
+                     J, K and L for speed; click on the timeline to seek.",
+            solution: "The player owns time while playing (the host player as source), and the timeline only shows it. \
+                       Decoding runs on the player's threads, so the window keeps its frame rate.",
+        },
+        make: || Box::new(MediaPage::new()),
+    }
+}
 
 /// The environment variable naming a file to open when the page is first shown.
 pub const OPEN_ENV: &str = "EVENTFULL_GALLERY_MEDIA";

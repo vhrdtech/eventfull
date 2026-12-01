@@ -1,9 +1,8 @@
-//! The debug overlay page (TL-68): frame 2's event lane at three zooms and frame 4's phase currents zoomed out and in,
-//! each with the overlay over it: chunk and piece lines, the levels that answered, the stretches, and the lane's facts
+//! The debug overlay pages (TL-68), a page per panel: frame 2's event lane at three zooms and frame 4's phase currents
+//! zoomed out and in, each with the overlay over it: chunk and piece lines, the levels that answered, the stretches, and the lane's facts
 //! with its time measured around the layout. The page's switches: the overlay, its style (facts, layout, memory:
 //! TL-76) and each of its parts. In the layout and memory styles the bands lie under each lane on its time axis, and
-//! hovering a box gives its numbers. Each panel pans and zooms alone, and keeps its reads, so its first frame reads
-//! cold and the next warm.
+//! hovering a box gives its numbers. The panel keeps its reads, so its first frame reads cold and the next warm.
 
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -24,13 +23,111 @@ use eventfull_view::{LayoutOwned, ViewState, Window, WindowError};
 
 use super::panel::{Band, Bands, HeadFit, caption_ui, head_limits, ruler_band, scroll, secs};
 use super::ruler::view_orientation;
-use crate::{Globals, Orientation, Page, PageEntry};
+use crate::{Globals, Orientation, Page, PageEntry, Story};
 use eventfull_timeline::surface::Body;
 
 /// Why the overlay's parts are greyed out, and what turns them on.
 const OVERLAY_OFF: &str = "The overlay is off: tick overlay first";
 
-inventory::submit! { PageEntry { name: "Debug overlay", group: "Elements", make: || Box::new(OverlayPage::new()) } }
+/// The group and element every debug overlay page is listed under.
+const GROUP: &str = "Elements";
+const ELEMENT: &str = "Debug overlay";
+
+inventory::submit! {
+    PageEntry {
+        name: "Overlay on single frames",
+        group: GROUP,
+        element: ELEMENT,
+        order: 500,
+        story: Story {
+            problem: "A lane draws fine but a frame takes 12 ms instead of 1. Was it a cold read from disk, a chunk that \
+                      decompressed slowly, or a level of the summary pyramid that did not answer? From the picture alone \
+                      you cannot tell.",
+            setup: "Frame 2's event lane zoomed in on single frames, with the debug overlay on: chunk and piece lines, \
+                    the levels that answered, the stretches, and the lane's facts with its layout time.",
+            try_it: "Read the facts line: the first frame read cold, the next warm. Switch the style to layout and hover \
+                     a box in the bands under the lane for its numbers.",
+            solution: "The lane's reads report what they touched (chunks, pieces, levels, bytes, parse time), and the \
+                       overlay draws it on the lane's own time axis. What a frame cost shows where it was spent.",
+        },
+        make: || Box::new(OverlayPage::new("events z5")),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "Overlay where frames merge",
+        group: GROUP,
+        element: ELEMENT,
+        order: 501,
+        story: Story {
+            problem: "At 100 ms the lane starts merging frames into groups. Did the groups come from a summary level, or \
+                      from reading every item of the chunks in view?",
+            setup: "Frame 2's event lane at 100 ms, the overlay on.",
+            try_it: "Tick levels alone to see which level answered each cell. Pan with a drag: chunks that come into view \
+                     read cold, the rest stay warm.",
+            solution: "The overlay marks the answering level per cell, so the choice between items and summaries is \
+                       visible as you zoom.",
+        },
+        make: || Box::new(OverlayPage::new("events z3")),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "Overlay on the whole run",
+        group: GROUP,
+        element: ELEMENT,
+        order: 502,
+        story: Story {
+            problem: "Zoomed out to two minutes, a lane must not read every chunk of the run. You want proof that it reads \
+                      a bounded amount, and from where.",
+            setup: "Frame 2's event lane over the whole run, the overlay on.",
+            try_it: "Switch the style to memory: the bands show the bytes held in memory along the lane and each chunk's \
+                     state. Read the bytes read in the facts line.",
+            solution: "Zoomed out, the lane answers from summaries, and the overlay shows that only a few blocks were \
+                       read. The memory style shows what the cache holds.",
+        },
+        make: || Box::new(OverlayPage::new("events z1")),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "Overlay on series samples",
+        group: GROUP,
+        element: ELEMENT,
+        order: 503,
+        story: Story {
+            problem: "A series lane zoomed in reads raw samples; you want to know which chunk they came from and what \
+                      the read cost.",
+            setup: "Frame 4's phase currents zoomed in on 3 ms, the overlay on.",
+            try_it: "Turn boundaries off and on to see the chunk lines over the samples. Tick timings off to drop the \
+                     time readout.",
+            solution: "Series reads report the same facts as event reads, so one overlay serves both lanes.",
+        },
+        make: || Box::new(OverlayPage::new("series in")),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "Overlay on series summaries",
+        group: GROUP,
+        element: ELEMENT,
+        order: 504,
+        story: Story {
+            problem: "The envelope of 20 s of phase current is drawn from summary nodes. Which level answered, and is \
+                      the pyramid deep enough for this zoom?",
+            setup: "Frame 4's phase currents zoomed out to the whole run, the overlay on.",
+            try_it: "Switch the style to layout: the pyramid band has a lane per summary level, the level that answered \
+                     drawn wider. Hover a block for its numbers.",
+            solution: "The overlay draws the summary pyramid under the lane on its time axis, so the level chosen for \
+                       each zoom is visible.",
+        },
+        make: || Box::new(OverlayPage::new("series out")),
+    }
+}
 
 /// The seeds of frame 2's run and frame 4's phase currents.
 const SEED2: u64 = 2;
@@ -145,7 +242,8 @@ struct OverlayPage {
 }
 
 impl OverlayPage {
-    fn new() -> Self {
+    /// The page of the panel named `name`: "events z1", "events z3", "events z5", "series out" or "series in".
+    fn new(name: &str) -> Self {
         let panels = samples().as_ref().map_err(Clone::clone).map(|s| {
             let z = frame2_zooms(SEED2);
             let mut out: Vec<Panel> = [0usize, 2, 4]
@@ -168,6 +266,7 @@ impl OverlayPage {
                 (Data::Series, 14.45, 0.003),
                 s,
             ));
+            out.retain(|p| p.name == name);
             out
         });
         Self {
@@ -186,7 +285,7 @@ impl OverlayPage {
     fn controls(&mut self, ui: &mut Ui, g: &Globals) {
         let t = &g.theme;
         ui.label(
-            RichText::new("Drag: pan · Ctrl+wheel: zoom about the pointer · wheel: scroll the panels · each panel moves alone")
+            RichText::new("Drag: pan · Ctrl+wheel: zoom about the pointer")
                 .font(t.ui_font())
                 .color(t.colors.ink2),
         );

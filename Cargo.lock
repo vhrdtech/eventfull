@@ -1256,6 +1256,7 @@ dependencies = [
  "eventfull_timeline",
  "eventfull_view",
  "exact_units",
+ "image",
  "inventory",
  "serde",
  "tempfile",

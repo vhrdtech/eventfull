@@ -11,6 +11,7 @@ mod panel;
 mod ruler;
 mod scale;
 mod series;
+mod snapshots;
 mod view_model;
 mod window;
 

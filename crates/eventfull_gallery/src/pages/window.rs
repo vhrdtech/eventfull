@@ -22,10 +22,32 @@ use eventfull_view::{IdleMode, LayoutOwned, NO_SPANS, Orientation, Selection, Ti
 
 use super::events::can;
 use super::ruler::view_orientation;
-use crate::{Globals, Page, PageEntry};
+use crate::{Globals, Page, PageEntry, Story};
 use eventfull_timeline::surface::Body;
 
-inventory::submit! { PageEntry { name: "Window", group: "Assembly", make: || Box::new(WindowPage::new()) } }
+inventory::submit! {
+    PageEntry {
+        name: "Window",
+        group: "Assembly",
+        element: "Window",
+        order: 600,
+        story: Story {
+            problem: "A protocol analyser shows ten tracks at once: CAN frames, motor phase currents, power events, a log. \
+                      On a wide monitor time should run across; on a tall one, or beside code, time running down fits \
+                      better. Rebuilding the layout by hand for each case loses the toolbar, overview and markers.",
+            setup: "The whole window over frame 2's CAN run and frame 4's phase currents: toolbar, overview, ruler, \
+                    marker column and ten real lanes in groups, 150 ms around a CRC error burst, with a cursor and a \
+                    23.5 ms selection.",
+            try_it: "Turn the window with its toolbar's switch or the gallery's orientation switch: every part moves to \
+                     its place. Use the wheel for time, Shift and the wheel for the lanes, Ctrl and the wheel to zoom; \
+                     click a group's head to fold it.",
+            solution: "The window's arrangement is computed from one layout (eventfull_view) for either orientation, \
+                       with switches for the overview's place, the marker column and the narrow ruler. The same lanes \
+                       and painters serve both.",
+        },
+        make: || Box::new(WindowPage::new()),
+    }
+}
 
 /// The seeds of frame 2's CAN run and frame 4's phase run.
 const SEEDS: (u64, u64) = (2, 4);

@@ -72,8 +72,10 @@ pub struct Row {
 
 /// One rung: a caption and its rulers.
 pub struct Rung {
+    /// Its number on the ladder, 1 to 12.
+    pub number: u8,
     /// One line: what this rung adds.
-    pub caption: &'static str,
+    pub caption: String,
     /// Its rulers, stacked (side by side in vertical).
     pub rows: Vec<Row>,
 }
@@ -186,55 +188,73 @@ fn extreme(c: &Clock, at: i64, span_s: f64, name: &'static str) -> Row {
 
 /// The twelve rungs, simplest first.
 pub fn ladder(w: &World) -> Vec<Rung> {
-    let one = |caption, kind, name| Rung { caption, rows: vec![host_row(w, kind, name)] };
+    let one = |number, caption: &str, kind, name| Rung {
+        number,
+        caption: caption.to_owned(),
+        rows: vec![host_row(w, kind, name)],
+    };
     let year_s = 365.2425 * 86_400.0;
     vec![
         one(
+            1,
             "1 · Wall time alone: one comb, labels past the prefix the head shows once",
             Kind::Host(1),
             "host · wall UTC",
         ),
         one(
+            2,
             "2 · Plus the offset scale under the spine, counting from the window start",
             Kind::Host(2),
             "host · wall UTC",
         ),
         one(
+            3,
             "3 · Plus a cursor: its flag reads the tick in full, offsets count from it",
             Kind::Host(3),
             "host · wall UTC",
         ),
-        one("4 · Plus a selection: its exact Δ and rate, its edges' offsets", Kind::Host(4), "host · wall UTC"),
-        one("5 · Plus numbered markers and the data on the spine", Kind::Host(5), "host · wall UTC"),
+        one(
+            4,
+            "4 · Plus a selection: its exact Δ and rate, its edges' offsets",
+            Kind::Host(4),
+            "host · wall UTC",
+        ),
+        one(5, "5 · Plus numbered markers and the data on the spine", Kind::Host(5), "host · wall UTC"),
         Rung {
-            caption: "6 · The same in the two other styles",
+            number: 6,
+            caption: "6 · The same in the two other styles".to_owned(),
             rows: vec![
                 host_row(w, Kind::Other(0), "host · wall UTC"),
                 host_row(w, Kind::Other(1), "host · wall UTC"),
             ],
         },
         one(
+            7,
             "7 · A second clock through its map: dev0's comb under the host ruler, its +1.8 ms jump at 50 s",
             Kind::Mapped,
             "host · wall UTC",
         ),
         one(
+            8,
             "8 · A clock with its own origin and no map: rf0's own comb on its own time",
             Kind::Own,
             "host · wall UTC",
         ),
         one(
+            9,
             "9 · Idle folded: a long gap without data becomes a band with its length",
             Kind::Idle(IdleMode::Folded),
             "host · wall UTC",
         ),
         one(
+            10,
             "10 · Idle in true time: the gap keeps its length, a pill offers to skip it",
             Kind::Idle(IdleMode::TrueTime),
             "host · wall UTC",
         ),
         Rung {
-            caption: "11 · Extremes: 20 ns, inside one 1 ms tick, 30 years, 32 768 Hz, 1/3 Hz",
+            number: 11,
+            caption: "11 · Extremes: 20 ns, inside one 1 ms tick, 30 years, 32 768 Hz, 1/3 Hz".to_owned(),
             rows: vec![
                 extreme(&w.host, BASE + CURSOR_NS, 20e-9, "host · 20 ns"),
                 extreme(
@@ -254,6 +274,7 @@ pub fn ladder(w: &World) -> Vec<Rung> {
             ],
         },
         one(
+            12,
             "12 · Drifting clocks: dev1 through a map whose rate wanders; the strip shows the rate in ppm",
             Kind::Drift,
             "host · wall UTC",
@@ -279,6 +300,7 @@ mod tests {
         let rungs = ladder(&World::new());
         let numbers: Vec<String> = rungs.iter().map(|r| r.caption.split(" · ").next().unwrap_or_default().to_owned()).collect();
         assert_eq!(numbers, (1..=12).map(|n| n.to_string()).collect::<Vec<_>>());
+        assert!(rungs.iter().zip(1..).all(|(r, n)| r.number == n), "numbers match the captions");
         assert!(rungs.iter().all(|r| !r.rows.is_empty()));
     }
 }

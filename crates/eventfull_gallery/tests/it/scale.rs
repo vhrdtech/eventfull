@@ -1,10 +1,11 @@
-//! The zoom switch: relative to the display's native scale, right from the first frame, fresh or restored.
+//! The zoom switch: relative to the display's native scale, right from the first frame, fresh or restored. The text
+//! size switch, kept as its percentage.
 
 use std::collections::HashMap;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use eventfull_gallery::{Gallery, Scale, Settings};
+use eventfull_gallery::{Gallery, Scale, Settings, TextSize};
 
 use crate::WINDOW;
 
@@ -89,7 +90,7 @@ fn a_fresh_start_paints_at_native_scale_from_the_first_frame() {
 fn a_restored_zoom_paints_from_the_first_frame() {
     for native in NATIVES {
         for scale in Scale::ALL {
-            let settings = Settings { page: "Theme".to_owned(), scale, ..Settings::default() };
+            let settings = Settings { page: "Pixel grid".to_owned(), scale, ..Settings::default() };
             let h = start(native, Some(&saved(&settings)));
             assert_eq!(h.state().gallery.settings().scale, scale);
             let want = native * scale.zoom_factor();
@@ -145,7 +146,7 @@ fn clicking_a_zoom_scales_the_native_pixels_per_point() {
 #[test]
 fn the_zoom_follows_a_native_scale_that_changes() {
     let settings = Settings {
-        page: "Theme".to_owned(),
+        page: "Pixel grid".to_owned(),
         scale: Scale::Z150,
         ..Settings::default()
     };
@@ -155,4 +156,17 @@ fn the_zoom_follows_a_native_scale_that_changes() {
     h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(2.0);
     h.run_steps(2);
     assert_eq!(h.ctx.pixels_per_point(), 3.0);
+}
+
+#[test]
+fn the_text_size_is_kept_as_a_percentage() {
+    let kept = start(1.0, Some(&saved(&Settings { text: TextSize::T130, ..Settings::default() })));
+    assert_eq!(kept.state().gallery.settings().text, TextSize::T130);
+    for (text, want) in [("150", TextSize::T150), ("117", TextSize::default()), ("Big", TextSize::default())] {
+        let ron = format!("(page: \"View model\", text: {text})");
+        let h = start(1.0, Some(&saved_text(&ron)));
+        let s = h.state().gallery.settings();
+        assert_eq!((s.text, s.page.as_str()), (want, "View model"), "{ron}");
+    }
+    assert_eq!(Settings::default().text, TextSize::T115, "a little bigger than the design by default");
 }

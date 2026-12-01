@@ -3,6 +3,7 @@
 //! surface provider the gallery does not install yet, so lanes show their texts over their backgrounds.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use egui::{RichText, Sense, Ui};
 use eventfull_samples::store::{LiveSample, SampleStore};
@@ -13,9 +14,29 @@ use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::{LayoutOwned, ViewState, Window};
 
 use super::ruler::view_orientation;
-use crate::{Globals, Page, PageEntry};
+use crate::{Globals, Page, PageEntry, Story};
 
-inventory::submit! { PageEntry { name: "Store", group: "Assembly", make: || Box::new(StorePage::new()) } }
+inventory::submit! {
+    PageEntry {
+        name: "Timeline over a store",
+        group: "Assembly",
+        element: "Store",
+        order: 700,
+        story: Story {
+            problem: "An app opens a project file holding several runs, each with dozens of tracks, and one run is still \
+                      being recorded. Laying out every lane on the UI thread would stall the window whenever a track \
+                      grows.",
+            setup: "The timeline widget over a store of sample runs: lanes come from the store's track catalogue and are \
+                    laid out on the widget's worker thread. Lane bodies are not drawn here yet, so lanes show their \
+                    texts over their backgrounds.",
+            try_it: "Tick a run being written grows: a new run starts and grows every frame, and the catalogue version \
+                     and track count update. Pan and zoom while it grows.",
+            solution: "The widget subscribes to the store's changes, and its worker lays out lanes from the store's reads \
+                       off the UI thread. A frame only paints the last finished layout.",
+        },
+        make: || Box::new(StorePage::new()),
+    }
+}
 
 /// The seed of the sample store.
 const SEED: u64 = 7;
@@ -85,7 +106,19 @@ impl StorePage {
     }
 }
 
+/// Whether a page's widget draws its newest layout, after waiting up to `timeout` for the worker; true without one.
+pub(super) fn settled(timeline: Option<&Result<Timeline, String>>, timeout: Duration) -> bool {
+    match timeline {
+        Some(Ok(t)) => t.settled() || (t.wait(timeout) && t.settled()),
+        _ => true,
+    }
+}
+
 impl Page for StorePage {
+    fn settle(&self, timeout: Duration) -> bool {
+        super::store::settled(self.timeline.as_ref(), timeout)
+    }
+
     fn ui(&mut self, ui: &mut Ui, g: &Globals) {
         let global = view_orientation(g.orientation);
         if self.global != Some(global) {
