@@ -289,6 +289,20 @@ fn user_log() {
     rt(&LabelOwned { text: "speech".into(), colour: None });
     rt(&item());
     rt(&Place::At(Tick(3)));
+    rt(&GradeOwned { score: -2, note: "late".into() });
+    let stroke = ShapeOwned::Stroke(vec![Point::at(0.0, 0.5), Point::at(0.25, 1.0), Point::at(1.0, 0.0)]);
+    rt(&DrawingOwned { on: DrawOn::Row, shape: stroke, colour: None, width: 2 });
+    let blur = ShapeOwned::Rect { a: Point::at(0.1, 0.1), b: Point::at(0.4, 0.3) };
+    rt(&DrawingOwned { on: DrawOn::Picture, shape: blur, colour: Some(Colour { r: 0, g: 0, b: 0, a: 255 }), width: 0 });
+}
+
+/// A point holds fractions of its surface to 0..=1 and gives them back within one step of 1/65535.
+#[test]
+fn points_are_fractions_of_their_surface() {
+    assert_eq!(Point::at(-1.0, 2.0), Point { x: 0, y: Point::ONE });
+    assert_eq!(Point::at(f64::NAN, 1.0).x, 0, "NaN is the near edge");
+    let (x, y) = Point::at(0.3, 0.7).fractions();
+    assert!((x - 0.3).abs() < 1.0 / 65535.0 && (y - 0.7).abs() < 1.0 / 65535.0, "{x} {y}");
 }
 
 #[test]

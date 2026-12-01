@@ -11,7 +11,7 @@
 //!   ([Call::track]): a [Put] shows a run over tracks above the puts it names by [FactRef], a [Withdraw] takes one
 //!   back, a [Cut] removes stretches, [Call::Closed] ends a writer's session.
 //! - User items: [UserItem]s placed by an [Anchor] on the clock of what they point at, with an optional exact
-//!   [ItemRef] (R3); [Marker] and [Label] payloads.
+//!   [ItemRef] (R3); [Marker], [Label], [Grade] and [Drawing] payloads.
 //! - Hints: [TrackHints] a producer gives one of its tracks (place, shown, size class), a [HintedTrack] in its run.
 //! - Time: `eventfull_time`'s own types, which carry their wire form (re-exported here).
 //! - Media: [MediaRef] and the [Frame] item of a frame index.
@@ -55,7 +55,7 @@ pub use run::{
     ChainEntry, ChainRef, ChunkVerdictKind, ChunkVerdictRecord, Declared, InputCheckpoint, InputRead, LineageOff, LiveLogMark, OpenRead,
     OriginStretch, Producer, RangeHashed, RepeatedSequence, RunDescribe, RunRecord, StoreNote, TrackRead, Unfolded,
 };
-pub use user::{ActorDef, ActorId, ActorKind, Anchor, Colour, Label, Marker, MarkerKind, Place, UserItem};
+pub use user::{ActorDef, ActorId, ActorKind, Anchor, Colour, DrawOn, Drawing, Grade, Label, Marker, MarkerKind, Place, Point, Shape, UserItem};
 
 #[cfg(feature = "std")]
 pub use entry::{
@@ -78,7 +78,7 @@ pub use run::{
     ChainEntryOwned, DeclaredOwned, InputReadOwned, ProducerOwned, RepeatedSequenceOwned, RunDescribeOwned, RunRecordOwned, TrackReadOwned,
 };
 #[cfg(feature = "std")]
-pub use user::{ActorDefOwned, AnchorOwned, LabelOwned, MarkerOwned, UserItemOwned};
+pub use user::{ActorDefOwned, AnchorOwned, DrawingOwned, GradeOwned, LabelOwned, MarkerOwned, ShapeOwned, UserItemOwned};
 
 /// Track kinds as ww_tape defines them: events with ends and flags, or a fixed-rate series.
 pub use ww_tape::summary::SeriesSummarySpec;

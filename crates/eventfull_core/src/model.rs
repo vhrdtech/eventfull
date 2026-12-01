@@ -284,6 +284,28 @@ impl ProjectModel {
         self.writer(&Subject::Item(id))
     }
 
+    /// The actor who made entry `at`; none for an entry not applied.
+    pub fn actor_of(&self, at: EntryRef) -> Option<ActorId> {
+        self.entries.get(&at).map(|a| a.actor)
+    }
+
+    /// The entry in force that took user item `id` away: its delete, or the undo or revert of the put that made it.
+    /// A [Revert](crate::Revert) of it brings the item back. None while the item is there, or for an id never put.
+    pub fn item_gone_by(&self, id: EntryRef) -> Option<EntryRef> {
+        if self.state.items.contains_key(&id) {
+            return None;
+        }
+        let subject = Subject::Item(id);
+        // the newest entry in force whose change, or that of the edit it takes back, is on the item
+        self.order.iter().rev().copied().filter(|at| self.in_force(*at)).find(|at| {
+            let mut x = *at;
+            while let Some(of) = self.entries.get(&x).and_then(|a| a.call.of()) {
+                x = of;
+            }
+            self.entries.get(&x).is_some_and(|e| subjects(x, &e.call).contains(&subject))
+        })
+    }
+
     /// The layers of pins of `track`, oldest pin first: each above every put, a newer one above an older.
     pub(crate) fn pin_layers(&self, track: TrackId) -> Vec<(EntryRef, RunId, Option<ClockSpan>)> {
         let mut pins: Vec<(u64, EntryRef, RunId, Option<ClockSpan>)> = self

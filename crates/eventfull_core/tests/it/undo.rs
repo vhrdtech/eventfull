@@ -264,3 +264,28 @@ fn items_on_a_track() {
     assert_eq!(ids(Some(T)), vec![on(None, 1).id, on(None, 4).id]);
     assert_eq!(ids(None), vec![on(None, 3).id]);
 }
+
+/// The entry that took an item away is its delete, or the undo of the put that made it, past moves undone before;
+/// a revert of it brings the item back, and its actor is the one a conflict names.
+#[test]
+fn an_item_gone_names_the_entry_that_took_it_and_a_revert_brings_it_back() {
+    let mut m = begun();
+    apply(&mut m, ACTOR, CallOwned::PutItem(marker(100, 4)));
+    let id = marker(100, 4).id;
+    assert_eq!(m.item_gone_by(id), None, "there");
+    let deleted = apply(&mut m, OTHER, CallOwned::DeleteItem(DeleteItem { id }));
+    assert_eq!(m.item_gone_by(id), Some(deleted), "the delete");
+    assert_eq!(m.actor_of(deleted), Some(OTHER.id));
+    apply(&mut m, ACTOR, CallOwned::Revert(Revert { of: deleted }));
+    assert_eq!(m.item_gone_by(id), None, "reverted");
+    assert_eq!(m.state.items.get(&id), Some(&marker(100, 4)));
+
+    let moved = apply(&mut m, ACTOR, CallOwned::PutItem(marker(100, 9)));
+    let undo_move = apply(&mut m, ACTOR, CallOwned::Undo(Undo { of: moved }));
+    let deleted_again = step(&mut m, ACTOR, false);
+    assert_ne!(deleted_again, undo_move);
+    assert!(m.state.items.get(&id).is_none(), "the revert undone takes the item away");
+    assert_eq!(m.item_gone_by(id), Some(deleted_again), "the newest undo, not the one of the move");
+    apply(&mut m, OTHER, CallOwned::Revert(Revert { of: deleted_again }));
+    assert_eq!(m.state.items.get(&id), Some(&marker(100, 4)), "back");
+}

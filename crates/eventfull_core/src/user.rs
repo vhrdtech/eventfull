@@ -87,6 +87,76 @@ pub enum MarkerKind {
     Bookmark,
     /// Something wrong here.
     Issue,
+    /// A flag at a point: drawn as a pennant, found by a jump.
+    Flag,
+}
+
+/// A grade a person or an agent gives an item or a span: positive is right, negative wrong, 0 unsure.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Grade<'i> {
+    pub score: i8,
+    /// Why, in a few words; empty for none.
+    pub note: &'i str,
+}
+
+/// A drawing on a row or a picture: one stroke or shape, in the unit square of its surface.
+///
+/// On a [row](DrawOn::Row), x runs across the anchor's span and y down the row, so a move or a resize of the anchor
+/// moves or stretches the drawing with it. On a [picture](DrawOn::Picture), x and y are the frame's own, from its top
+/// left corner, and the anchor says when the frame shows.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Drawing<'i> {
+    pub on: DrawOn,
+    pub shape: Shape<'i>,
+    pub colour: Option<Colour>,
+    /// Line width in points; 0 fills a closed shape.
+    pub width: u8,
+}
+
+/// What a drawing's points are fractions of.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum DrawOn {
+    /// The anchor's span along, the row's height across.
+    Row,
+    /// The frame of the anchor's picture track: a blur box is a rectangle on one.
+    Picture,
+}
+
+/// A stroke or a shape.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq), ww_repr = u4)]
+pub enum Shape<'i> {
+    /// A free line through its points.
+    Stroke(RefVec<'i, Point>),
+    /// A rectangle between two corners.
+    Rect { a: Point, b: Point },
+    /// An ellipse in the rectangle between two corners.
+    Ellipse { a: Point, b: Point },
+    /// An arrow from a point to a point.
+    Arrow { from: Point, to: Point },
+}
+
+/// A point of a drawing: fractions of its surface, 0 at the start or top, [Point::ONE] at the end or bottom.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct Point {
+    pub x: u16,
+    pub y: u16,
+}
+
+impl Point {
+    /// The far edge of a surface.
+    pub const ONE: u16 = u16::MAX;
+
+    /// The point at fractions `x` and `y` of a surface, each held to 0..=1.
+    pub fn at(x: f64, y: f64) -> Self {
+        // held to 0..=1 first, so the cast neither wraps nor saturates
+        let unit = |v: f64| (v.clamp(0.0, 1.0) * f64::from(Self::ONE) + 0.5) as u16;
+        Self { x: unit(x), y: unit(y) }
+    }
+
+    /// The point's fractions of its surface.
+    pub fn fractions(&self) -> (f64, f64) {
+        (f64::from(self.x) / f64::from(Self::ONE), f64::from(self.y) / f64::from(Self::ONE))
+    }
 }
 
 /// A label on an item or a span: a class name, a tag.

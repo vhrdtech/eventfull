@@ -12,6 +12,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Grade`, `Drawing` (strokes and shapes on a row or a picture) and `MarkerKind::Flag` user item payloads (MRK-1).
+- `ProjectModel::actor_of` and `item_gone_by`: who made an entry, and which entry took an item away (API-5).
+
 ## [0.33.0] - 2026-12-01
 
 ### Added
