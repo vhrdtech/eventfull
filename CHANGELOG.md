@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-01
+
 ### Added
 
 - `MediaSource::Packets`: the pump and readers decode a caller's `PacketSource` without copying packet bytes (TL-121).
