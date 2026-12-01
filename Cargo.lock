@@ -1111,13 +1111,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "eventfull_api_save"
-version = "0.44.0"
-dependencies = [
- "wire_weaver_evolution",
-]
-
-[[package]]
 name = "eventfull_async"
 version = "0.44.0"
 dependencies = [
@@ -1204,7 +1197,6 @@ dependencies = [
  "proptest",
  "shrink_wrap",
  "wire_weaver_core",
- "wire_weaver_evolution",
  "ww_api",
  "ww_self",
  "ww_tape",
@@ -1216,6 +1208,13 @@ name = "eventfull_datagen"
 version = "0.44.0"
 dependencies = [
  "libm",
+]
+
+[[package]]
+name = "eventfull_evolution"
+version = "0.44.0"
+dependencies = [
+ "wire_weaver_evolution",
 ]
 
 [[package]]
@@ -1545,7 +1544,6 @@ dependencies = [
  "exact_units",
  "proptest",
  "shrink_wrap",
- "wire_weaver_evolution",
 ]
 
 [[package]]
@@ -1583,7 +1581,6 @@ dependencies = [
  "shrink_wrap",
  "tempfile",
  "wire_weaver_core",
- "wire_weaver_evolution",
  "ww_self",
  "ww_tape",
  "ww_version",

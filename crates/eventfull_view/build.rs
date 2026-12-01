@@ -1,6 +1,6 @@
 //! The saved layout's wire_weaver bundle, made from the source as `ww api save` reads it, embedded with its ApiHash:
-//! a layout file can carry both, and a test checks them against the source. Not saved anywhere:
-//! on the design line (w0) there is no snapshot to take it from. P2401#15nov-1233 makes this one wire_weaver call.
+//! a layout file can carry both, and a test checks them against the source. Taken from the source, not from the saved
+//! snapshot, so a build between two releases names the layout it writes. P2401#15nov-1233 makes this one wire_weaver call.
 
 use std::path::PathBuf;
 use std::{env, fs};

@@ -12,6 +12,19 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- Every piece of a project or stream file names its format, `FileFormat` of `eventfull_core::VERSION` (CORE-135).
+- `Refused::FileFormat`: a file of a newer revision or another wire line is refused with a message (CORE-135).
+- `Described::format`: the newest file format a reader met (CORE-135).
+
+### Changed
+
+- `eventfull_time`, `eventfull_core` and `eventfull_view` are on wire_weaver's stable line, wire `w1.0`; `VERSION` says so (CORE-135).
+- `just lint` checks each change of saved data against its evolution rules; `just api-check` is gone (CORE-135).
+- `eventfull_api_save` is now `eventfull_evolution`: `check` in `just lint`, `save` in `just api-save` after a release (CORE-135).
+- Files written before this change name no format and are refused; write them again from their source (CORE-135).
+
 ## [0.44.0] - 2026-12-02
 
 ### Added

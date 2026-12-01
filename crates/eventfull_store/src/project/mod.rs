@@ -14,6 +14,10 @@
 //!
 //! An open writes nothing by itself. Its first call writes an [Opened](eventfull_core::Call::Opened) entry first,
 //! naming the machine and eventfull's version; an open that makes no call leaves the file's bytes as they were.
+//!
+//! Before its first record the writer puts this build's [FileFormat](eventfull_core::FileFormat) item, carried into
+//! every piece it starts: an open, a reader and a follower refuse a file of a format this build doesn't read
+//! ([Refused::FileFormat]), and one of the store's that names none, before they take anything of it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -126,6 +130,8 @@ struct Written {
     facts: BTreeMap<RunId, TrackNum>,
     /// An entry applied to the model failed to be written ([Refused::EntryUnwritten])
     unwritten: bool,
+    /// The writer holds this build's [FileFormat](eventfull_core::FileFormat) item, put in every piece it starts
+    format: bool,
 }
 
 /// An open project file, written by this process; see the [module docs](self). Its runs' writers share it.
@@ -489,6 +495,7 @@ impl ProjectInner {
                 wrote: false,
                 facts: BTreeMap::new(),
                 unwritten: false,
+                format: false,
             }),
             version: std::sync::atomic::AtomicU64::new(0),
             compacts: std::sync::atomic::AtomicU64::new(0),
@@ -541,6 +548,7 @@ impl ProjectInner {
                 wrote: false,
                 facts: BTreeMap::new(),
                 unwritten: false,
+                format: false,
             }),
             version: std::sync::atomic::AtomicU64::new(0),
             compacts: std::sync::atomic::AtomicU64::new(0),
@@ -709,6 +717,7 @@ impl ProjectInner {
             hook::HookVerdict::Adjust(_) => return Err(StoreError::Refused(Refused::Vetoed { why: PRUNE_ADJUSTED })),
             hook::HookVerdict::Veto(why) => return Err(StoreError::Refused(Refused::Vetoed { why })),
         }
+        put_format(&mux, &mut w)?;
         pending.write(&mux, self.options.wall().0)?;
         let at = self.call_locked(&mux, &mut w, self.options.actor, call)?;
         mux.sync().map_err(StoreError::Mux)?;
@@ -726,7 +735,8 @@ impl ProjectInner {
         let wall = self.options.wall();
         // applied in place: a refused call changes nothing, and an accepted one that fails to be written stops the open
         let (at, inverse) = w.model.apply(wall, actor, &call).map_err(StoreError::Project)?;
-        let written = self.write_entry(mux, w, at, &EntryOwned { wall, actor, open: self.open, call, inverse });
+        let entry = EntryOwned { wall, actor, open: self.open, call, inverse };
+        let written = put_format(mux, w).and_then(|()| self.write_entry(mux, w, at, &entry));
         w.unwritten = written.is_err();
         written?;
         self.trim_memory()?;
@@ -841,6 +851,18 @@ fn chain_options(tapes: PieceTapes, cut: ww_tape::CutPolicy, index: ww_tape::Ind
         ..ww_tape::WriterOptions::default()
     };
     ChainOptions { writer, tapes, cut }
+}
+
+/// Put this build's [FileFormat](eventfull_core::FileFormat) item before the first record of `mux`, which carries it
+/// into every piece it starts: a reader refuses a file it can't read before it reads an entry.
+fn put_format(mux: &TapeMux<RunTapes>, w: &mut Written) -> Result<(), StoreError> {
+    if !w.format {
+        let value = crate::describe::format_value()?;
+        mux.put_item(&crate::describe::format_item(&value), ww_tape_mux::ItemCarry::Every)
+            .map_err(StoreError::Mux)?;
+        w.format = true;
+    }
+    Ok(())
 }
 
 /// The clock of the entry tracks: wall nanoseconds since the Unix epoch.

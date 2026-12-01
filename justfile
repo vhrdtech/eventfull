@@ -7,6 +7,12 @@ jobs := ""
 export CARGO_BUILD_JOBS := if jobs != "" { jobs } else { env_var_or_default('CARGO_BUILD_JOBS', num_cpus()) }
 export NEXTEST_TEST_THREADS := if jobs != "" { jobs } else { env_var_or_default('NEXTEST_TEST_THREADS', 'num-cpus') }
 
+# The crates of saved data, on wire_weaver's w1 line, each after the crates whose types it names
+saved_crates := "eventfull_time eventfull_core eventfull_view"
+saved_dirs := prepend("crates/", saved_crates)
+# Their snapshots as git pathspecs, quoted so that git, not the shell, matches a snapshot gone from the tree
+saved_snapshots := append("/api_snapshots/*.ron'", prepend("'", saved_dirs))
+
 # Bare `just` only lists the recipes
 default:
     @just --list
@@ -43,21 +49,20 @@ fuzz-smoke:
 fuzz-store-ops *args:
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} store-ops corpus ../crates/eventfull_store_ops/seeds {{ args }} -- -max_len=1024 {{ fuzz_limits }}
 
-# Checks only, never edits (`cargo fmt --all` fixes formatting, `spl check --fix` the exact spirit_level fixes)
+# Checks only, never edits (`cargo fmt --all` fixes formatting, `spl check --fix` the exact spirit_level fixes): fmt,
+# clippy, spirit_level, then the evolution check of saved data, with the snapshots on main left as they are
 lint:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
     spl check
+    cargo run -q -p eventfull_evolution -- check {{ saved_dirs }}
+    git diff --exit-code --stat --diff-filter=MD "$(git merge-base origin/main HEAD)" -- {{ saved_snapshots }}
 
-# wire_weaver evolution check of eventfull_time's, eventfull_core's and eventfull_view's types (also in `just test`)
-api-check:
-    cargo nextest run -p eventfull_core -p eventfull_time -p eventfull_view --features eventfull_time/shrink_wrap --test it --no-capture evolution::
-
-# Save their API snapshots of the current version (on w0 the save replaces the file of the version), then check.
-# eventfull_api_save compiles none of them, so this works right after a version bump. eventfull_time goes first:
-# eventfull_core's bundle names its types.
+# After the release's version bump: save the snapshot of each crate of saved data at its new version, then check it;
+# commit api_snapshots/ with the release. eventfull_evolution compiles none of them, so this runs while eventfull_core
+# lacks the snapshot it embeds
 api-save:
-    WW_API_SAVE=1 cargo run -p eventfull_api_save -- crates/eventfull_time crates/eventfull_core crates/eventfull_view
+    cargo run -q -p eventfull_evolution -- save {{ saved_dirs }}
 
 # Refresh the kittest image snapshots after an intended visual change (then commit tests/snapshots/*.png)
 snapshots:

@@ -213,6 +213,11 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             }
             return reopened;
         }
+        // a writer of a newer format took the file on: what it added is not read
+        if let Some(refused) = self.described.format_refused() {
+            self.restore(saved);
+            return Err(StoreError::Refused(refused));
+        }
         out.described = self.described != saved.described;
         self.forget_redefined(&saved.described);
         self.merge(added, &mut out.tracks);

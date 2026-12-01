@@ -40,7 +40,7 @@ use ww_tape::{Block, BlockKind, Cut, DescribeOwned, OwnerId, PieceTapes, RecordT
 use ww_tape_fs::follow::{ChainFollower, FollowError, FollowOptions, FollowStart, FollowWake, Followed};
 
 use crate::describe::{Described, TrackOwner, track_def_id};
-use crate::error::StoreError;
+use crate::error::{Refused, StoreError};
 use crate::live::{ChunkList, ChunkLoc, OpenChunk, PieceHome, PieceLoc, RunSnapshot, TrackSnapshot};
 use crate::livelog::{LIVE_LOG_TRACK, LogReader};
 use crate::project::ProjectInner;
@@ -215,6 +215,10 @@ impl StreamFollow {
                 }
                 _ => {}
             }
+        }
+        // a stream file of a format this build doesn't read: its chunks are not read
+        if let Some(refused) = self.described.format_refused() {
+            return Err(StoreError::Refused(refused));
         }
         let damage = stopped_at(&self.chain, &self.path, self.piece, self.end)?;
         if damage != self.damage {
@@ -438,6 +442,8 @@ pub(crate) struct ProjectFollower {
     passed: u64,
     /// The project file's identity when the follow began: another one at its path is a compact's copy
     identity: Option<FileIdentity>,
+    /// Why the file is not read on: of a format this build doesn't read, met before the entry it holds back
+    refused: Option<Refused>,
 }
 
 /// A file's device and inode; on a system without them, none.
@@ -485,6 +491,7 @@ impl ProjectFollower {
             damage: Vec::new(),
             passed: 0,
             identity,
+            refused: None,
         })
     }
 
@@ -500,11 +507,19 @@ impl ProjectFollower {
             out.replaced = true;
         }
         loop {
+            if let Some(refused) = self.refused {
+                return Err(StoreError::Refused(refused));
+            }
             match self.chain.try_next() {
                 Ok(Some(f)) => self.take(&f, &mut out),
                 Ok(None) => break,
                 Err(e) => self.failed(e)?,
             }
+        }
+        // a format met after the entries before it: what follows is not read
+        self.refused = self.refused.or_else(|| self.entries.format_refused());
+        if let Some(refused) = self.refused {
+            return Err(StoreError::Refused(refused));
         }
         self.note_damage(&mut out)?;
         for run in self.runs.values_mut() {
@@ -635,6 +650,11 @@ impl ProjectFollower {
 
     /// Apply one entry, written at wall time `wall`; a run it names first is followed from here on.
     fn entry(&mut self, wall: i64, item: &[u8], out: &mut Refreshed) {
+        // the file's format comes before its entries: an entry of one this build doesn't read is not applied
+        if let Some(refused) = self.entries.format_refused() {
+            self.refused = Some(refused);
+            return;
+        }
         let Ok(entry) = EntryOwned::from_ww_bytes_owned(item) else {
             self.passed += 1;
             return;

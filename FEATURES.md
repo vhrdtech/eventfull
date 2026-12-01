@@ -91,10 +91,10 @@ by IOWeaver" rather than "verified here".
   nonce and its place in ww_tape's result id; the `Project` trait and its entries (CORE-117, `entry.rs`);
   `UserItem`s with `Anchor`s on the pointed-at clock and an optional exact item, `Marker`, `Label` (`user.rs`); `MediaRef` and `Frame` (`media.rs`); the time types are `eventfull_time`'s, and `TypeRef`,
   `TypedItem`, `Dimension`, `track_id` and `track_key` are ww_tape's, all re-exported. Wire
-  version `w0.0`, the design line, checked by the wire_weaver evolution test (`tests/it/evolution.rs`, `just
-  api-check`) against `api_snapshots/`; `own_snapshot!()` embeds the saved bundle and its ApiHash, which `type_ref` names.
-  `just api-save` writes the snapshots through `eventfull_api_save`, which depends on no eventfull crate and so builds
-  when a version bump leaves `eventfull_core` without its snapshot (`crates/eventfull_api_save/src/main.rs`).
+  version `w1.0`, saved data (CORE-135), checked by `just lint` against `api_snapshots/`; `own_snapshot!()` embeds
+  the saved bundle of the crate's version and its ApiHash, which `type_ref` names. `just api-save` writes the snapshots
+  through `eventfull_evolution`, which depends on no eventfull crate and so builds when a version bump leaves
+  `eventfull_core` without its snapshot (`crates/eventfull_evolution/src/main.rs`).
 - 🚧 **CORE-104 run-facts**: what is said about a run after its record lives in the run's own chain, as `Entry`
   records (CORE-117) on the store's facts track (`u32::MAX - 2`, `facts.rs`). Every close writes `Abort` or
   `Recovered` where they apply, then `Closed` (`write.rs` `Ending::facts_of`); `InputRead::last_close` names the close
@@ -232,6 +232,16 @@ by IOWeaver" rather than "verified here".
   asked first (`COMPACT_ADJUSTED`). Tested: `tests/it/compact.rs` (the bytes gone and the kept runs read the same,
   before and after a reopen; readers through the compact; the refusals; a kill at every block boundary of the copy
   and with every subset of the stream files deleted; a follower in this process and in another).
+- ✅ **CORE-135 saved-format-w1**: the types of `eventfull_time`, `eventfull_core` and `eventfull_view` are saved data
+  on wire_weaver's stable line, wire `w1.0` (each crate's `[package.metadata.wire_weaver]` and `VERSION`), changed
+  only by its evolution rules (AGENTS.md *Saved formats*). `just lint` runs `eventfull-evolution check`
+  (`crates/eventfull_evolution/`), which fails on a change the wire version is not bumped for or a crate back on w0,
+  and keeps the snapshots on main as they are; the crate version stays the release's, and `just api-save` saves the
+  new version's snapshots after the release's bump. Every piece of a project file and of a stream file names its
+  format, a `FileFormat` item of `eventfull_core::VERSION`, put before the store's records (`project/mod.rs`
+  `put_format`, `chain.rs`, a compact's copy). An open, a reader, a refresh and a follower refuse a file of a newer
+  revision or another line, or one of the store's that names none, with `Refused::FileFormat` and a message, before
+  they take anything; the file stays as it was (`describe.rs` `format_refused`). Tested: `tests/it/format.rs`.
 - ✅ **CORE-129 store-model-test**: operations on a store as data (`eventfull_store_ops`: runs begun, events tracks
   added, items pushed at any start, seals, closes, reopens, cuts, snapshots, reads), a naive model of the items they
   leave, and `check`, which applies them to a memory store and a file store in step and compares each snapshot and
@@ -2411,10 +2421,9 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   *expected* Built so far: `eventfull_view::Layout` and named `Layouts` as wire_weaver types (`layout.rs`): lanes by
   track id, heights, hidden and pinned lanes, a lane's channels (S5), group glyph and range rule, groups, depth
   limit, reference clock, zoom; round-trips in
-  `tests/it/layout.rs`; `ViewState::to_layout` and `apply_layout` save and restore the exact window. The layout is versioned as
-  eventfull_core was before CORE-63's snapshot: wire `w0.0` in the manifest, `VERSION`, `BUNDLE` and `API_HASH` made by `build.rs` from the source,
-  checked by `tests/it/evolution.rs` (`version_and_bundle_follow_the_source`); the move to `w1.0` waits until layouts
-  reach users' disks (P2555#18nov-0935). Formats,
+  `tests/it/layout.rs`; `ViewState::to_layout` and `apply_layout` save and restore the exact window. The layout is saved data on
+  wire `w1.0` (CORE-135): `VERSION` in the manifest, `BUNDLE` and `API_HASH` made by `build.rs` from the source, checked
+  by `tests/it/evolution.rs` (`version_and_bundle_follow_the_source`) and its evolution by `just lint`. Formats,
   colour rules, markers and picking a layout by content are not yet in it.
   The reference clock is saved as `ClockRef` (key, origin, label): a restarted boot clock still matches by origin and label
   and its saved window, ticks of the old boot, is not shown; a user group across clocks has a header per lane group, keyed
