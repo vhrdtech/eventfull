@@ -485,6 +485,17 @@ impl Store {
         Ok(at)
     }
 
+    /// [ProjectFile::call_made_as]: the call `make` makes from the model as it is, by `actor`. Subscribers hear of it.
+    pub fn call_made_as<E>(
+        &self,
+        actor: eventfull_core::Actor,
+        make: impl FnOnce(&eventfull_core::ProjectModel, eventfull_core::EntryRef) -> Result<CallOwned, E>,
+    ) -> Result<eventfull_core::EntryRef, crate::CallMadeError<E>> {
+        let at = self.inner.project.call_made_as(actor, make)?;
+        self.inner.raise();
+        Ok(at)
+    }
+
     /// Undo `actor`'s newest edit in force ([ProjectFile::undo_as]). Subscribers hear of it.
     pub fn undo_as(&self, actor: eventfull_core::Actor) -> Result<eventfull_core::EntryRef, StoreError> {
         let at = self.inner.project.undo_as(actor)?;

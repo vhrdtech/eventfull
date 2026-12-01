@@ -223,7 +223,9 @@ fn two_actors_edit_through_one_writer_with_their_own_stacks() {
     let agent = Actor { id: ActorId(8), session: 2 };
     let m = marker(&project, 1, 5);
     let made = project.call_as(widget, CallOwned::PutItem(m.clone())).expect("the widget's marker");
-    let deleted = project.call_as(agent, CallOwned::DeleteItem(eventfull_core::DeleteItem { id: m.id })).expect("the agent's delete");
+    let deleted = project
+        .call_as(agent, CallOwned::DeleteItem(eventfull_core::DeleteItem { id: m.id }))
+        .expect("the agent's delete");
     assert_eq!(project.actor_of(made), Some(widget.id));
     assert_eq!(project.actor_of(deleted), Some(agent.id));
     assert_eq!(*seen.0.lock().expect("not poisoned"), vec![widget.id, agent.id], "the hook sees each actor");
@@ -234,7 +236,9 @@ fn two_actors_edit_through_one_writer_with_their_own_stacks() {
     let project = reopen(project, &path, 1);
     assert_eq!(project.item_gone_by(m.id), Some(deleted), "kept over a reopen");
     assert_eq!(project.actor_of(deleted), Some(agent.id));
-    project.call_as(widget, CallOwned::Revert(eventfull_core::Revert { of: deleted })).expect("reverted");
+    project
+        .call_as(widget, CallOwned::Revert(eventfull_core::Revert { of: deleted }))
+        .expect("reverted");
     assert_eq!(project.state().items.get(&m.id), Some(&m), "back");
     project.undo_as(widget).expect("the revert undone");
     assert!(!project.state().items.contains_key(&m.id), "gone again");

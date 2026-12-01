@@ -251,6 +251,18 @@ impl ProjectFile {
         self.inner.call_checked(actor, |_| Ok(call))
     }
 
+    /// The call `make` makes from the project's model as it is, made by `actor` as [ProjectFile::call_as] makes it,
+    /// with no other call between: an edit checked against the version of the item it changes, or one whose new item
+    /// takes the id of its own entry. `make` is given the entry the call becomes on the project track, after the
+    /// open's [Opened](eventfull_core::Call::Opened) entry when that is still to be written.
+    pub fn call_made_as<E>(
+        &self,
+        actor: Actor,
+        make: impl FnOnce(&ProjectModel, EntryRef) -> Result<CallOwned, E>,
+    ) -> Result<EntryRef, CallMadeError<E>> {
+        self.inner.call_picked(actor, make).map_err(CallMadeError::Store)?.map_err(CallMadeError::Maker)
+    }
+
     /// Undo this open's actor's newest edit in force, on whichever track it is ([ProjectModel::undo_next]), through
     /// the hook as [ProjectFile::call]. Refused when it has none ([Refused::NothingToUndo]), or where a later entry
     /// in force changed what the edit changed ([Refusal::ChangedSince](eventfull_core::Refusal::ChangedSince)).
@@ -313,6 +325,18 @@ impl ProjectFile {
     /// read at another version is stale.
     pub fn item_version(&self, id: EntryRef) -> Option<EntryRef> {
         self.inner.lock().model.item_version(id)
+    }
+
+    /// Every user item with its version ([ProjectFile::item_version]), by id.
+    pub fn user_items(&self) -> Vec<(eventfull_core::UserItemOwned, EntryRef)> {
+        let w = self.inner.lock();
+        let items = w.model.state.items.values();
+        items.filter_map(|i| Some((i.clone(), w.model.item_version(i.id)?))).collect()
+    }
+
+    /// How many entries this open applied: it changes with every call, so a view reads the items again only then.
+    pub fn version(&self) -> u64 {
+        self.inner.version()
     }
 
     /// Set the host's check of the calls made through the project, or take it away with none.
@@ -593,16 +617,36 @@ impl ProjectInner {
 
     /// Make the call `pick` takes from the model, or its refusal, passed through the hook, under the model's lock.
     fn call_checked(&self, actor: Actor, pick: impl FnOnce(&ProjectModel) -> Result<CallOwned, Refused>) -> Result<EntryRef, StoreError> {
+        self.call_picked(actor, |m, _| pick(m))?.map_err(StoreError::Refused)
+    }
+
+    /// [ProjectInner::call_checked] with the picker's own error, given back as it is: the outer result is the
+    /// project's, the inner one the picker's.
+    fn call_picked<E>(
+        &self,
+        actor: Actor,
+        pick: impl FnOnce(&ProjectModel, EntryRef) -> Result<CallOwned, E>,
+    ) -> Result<Result<EntryRef, E>, StoreError> {
         let hook = self.hook.held("no panic holds the project's hook").clone();
         let mux = self.mux()?;
         let mut w = self.lock();
-        let call = pick(&w.model).map_err(StoreError::Refused)?;
+        let mut next = w.model.next_ref(eventfull_core::EntryTrack::Project);
+        if !w.opened
+            && let EntryRef::Project(p) = &mut next
+        {
+            // the open's Opened entry goes first
+            p.ordinal += 1;
+        }
+        let call = match pick(&w.model, next) {
+            Ok(call) => call,
+            Err(e) => return Ok(Err(e)),
+        };
         let call = match hook.map_or(hook::HookVerdict::Accept, |h| h.check(&call, actor, &w.model.state)) {
             hook::HookVerdict::Accept => call,
             hook::HookVerdict::Adjust(c) => *c,
             hook::HookVerdict::Veto(why) => return Err(StoreError::Refused(Refused::Vetoed { why })),
         };
-        self.call_locked(&mux, &mut w, actor, call)
+        self.call_locked(&mux, &mut w, actor, call).map(Ok)
     }
 
     /// Apply `call` to the model and write its entry, under the model's lock.
@@ -835,6 +879,33 @@ fn file_project(path: &Path) -> Result<ProjectId, StoreError> {
         .and_then(|block| ww_tape::piece::PieceHeadBlock::read(&block).ok().map(|h| h.head()));
     head.and_then(|h| ProjectId::from_tape(&h.ident.owner))
         .ok_or(StoreError::Refused(Refused::NotAProject))
+}
+
+/// Why [ProjectFile::call_made_as] made no call.
+#[derive(Debug)]
+pub enum CallMadeError<E> {
+    /// The maker made none, and why.
+    Maker(E),
+    /// The project refused or vetoed the call made.
+    Store(StoreError),
+}
+
+impl<E: core::fmt::Display> core::fmt::Display for CallMadeError<E> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Maker(e) => write!(f, "making the call: {e}"),
+            Self::Store(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl<E: std::error::Error + 'static> std::error::Error for CallMadeError<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Maker(e) => Some(e),
+            Self::Store(e) => Some(e),
+        }
+    }
 }
 
 /// What an open of a project file passed over ([ProjectFile::lost]).

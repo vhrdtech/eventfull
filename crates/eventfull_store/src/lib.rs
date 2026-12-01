@@ -68,8 +68,8 @@ pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};
 pub use parts::RUN_READERS_MAX;
 pub use project::hook::{CallHook, HookVerdict};
 pub use project::{
-    EntriesLost, LostEntry, MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld, PUT_TRACKS_MAX,
-    ProjectFile, ProjectOptions, RunFile, RunHole,
+    CallMadeError, EntriesLost, LostEntry, MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld,
+    PUT_TRACKS_MAX, ProjectFile, ProjectOptions, RunFile, RunHole,
 };
 pub use read::{
     Answered, BlockFacts, ChunkCodec, ChunkFacts, ChunkGroup, ChunksExplain, EXPLAIN_COLUMNS_MAX, EXPLAIN_STRETCHES_MAX, LevelBlocks,
