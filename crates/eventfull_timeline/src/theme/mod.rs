@@ -404,6 +404,18 @@ impl Theme {
         out
     }
 
+    /// The theme with its four text sizes times `factor`: an app's text size setting over the design's sizes. Lines,
+    /// lanes and colours stay.
+    pub fn text_scaled(&self, factor: f32) -> Self {
+        let mut out = *self;
+        let s = &mut out.sizes;
+        s.text_label_px = self.sizes.text_label_px * factor;
+        s.text_tick_px = self.sizes.text_tick_px * factor;
+        s.text_ui_px = self.sizes.text_ui_px * factor;
+        s.text_caption_px = self.sizes.text_caption_px * factor;
+        out
+    }
+
     /// Tick labels: 10 px mono.
     pub fn tick_font(&self) -> FontId {
         FontId::new(self.sizes.text_tick_px, FontFamily::Name(FAMILY_MONO.into()))

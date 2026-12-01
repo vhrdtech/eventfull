@@ -1195,6 +1195,23 @@ the storage.
   drifting through a map of 480 segments (its rate in ppm on a strip, magnified 1x, 100x or 10 000x); style, dates,
   the ruler's size, the fade and the fold knobs apply to all, pan and zoom linked or each alone, only rungs in view laid out.
   Switches, page and window size are kept between runs.
+  Since TL-115 the pages are one per element variant, each with its story.
+- ✅ **TL-115 gallery-stories**: every gallery page shows one element variant alone, under a story for an engineer new
+  to eventfull: the problem, what the page sets up, what to try, how the element solves it (`Story` on `PageEntry`,
+  drawn by `gallery.rs`; `tests/it/pages.rs` fails a page without one). The list nests group, element, then its pages
+  simplest first (one `order` per page). Ruler: a page per rung, rung 11 a page per extreme (`pages/ruler/pages.rs`);
+  event lane, series lane, packet rows and debug overlay: a page per panel; theme: swatches, fonts, pixel grid. A page
+  shows only the knobs its element takes. Text switch (1x, 1.15x default, 1.3x, 1.5x, kept as a percentage) scales
+  egui's text styles and the theme's four text sizes (`Theme::text_scaled`). Every page but Live is a kittest snapshot
+  below the switches (`tests/it/snapshots.rs`).
+- ✅ **TL-117 comb-pans-as-one**: a pan by part of a pixel moves a ruler's comb by the same whole device pixels:
+  ruler lines round relative to a point fixed to time (`TimeAxis::pan_anchor`) on the device pixel grid
+  (`eventfull_timeline::frame::PixelGrid`), not each to its own nearest point. Tested by
+  `tests/ui/ruler.rs` `a_sub_pixel_pan_moves_the_comb_as_one` at 1x and 1.25x. Ruler hairlines are whole device
+  pixels wide, 1 px up to 1.99x (`PixelGrid::width`; `ticks_are_whole_pixels_at_every_zoom`).
+- 🐛 **TL-116 fixed-card-line-pitch**: the packet card's field and hex lines are 17 and 18 points apart
+  (`eventfull_view::packets::card` `FIELD_LINE_PX`, `HEX_LINE_PX`), whatever the theme's label size; at the gallery's
+  1.3x and 1.5x text the lines overlap. The pitch should come from the theme's label size.
 
 Collected on 13 Oct 2026 from the consumers' trackers (see
 [Where the collected items come from](#where-the-collected-items-come-from)); none of it is started here unless

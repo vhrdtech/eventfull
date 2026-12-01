@@ -3,6 +3,7 @@
 //! sample store plays the cursor: Space, J, K and L as on the transport page.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use egui::{RichText, Sense, Ui, UiBuilder, vec2};
 use eventfull_gpu::pictures::{paint_frame_view, paint_picture_lane};
@@ -18,9 +19,27 @@ use exact_units::Magnitude;
 
 use super::ruler::view_orientation;
 use super::transport::controls;
-use crate::{Globals, Page, PageEntry};
+use crate::{Globals, Page, PageEntry, Story};
 
-inventory::submit! { PageEntry { name: "Video", group: "Assembly", make: || Box::new(VideoPage::new()) } }
+inventory::submit! {
+    PageEntry {
+        name: "Video",
+        group: "Assembly",
+        element: "Video",
+        order: 900,
+        story: Story {
+            problem: "A test bench records a camera next to the bus traffic. To see what the motor did when an error \
+                      frame arrived, the video frame and the event must line up on one time axis.",
+            setup: "Generated video frames played against the transport's cursor: a frame view of the cursor's frame, a \
+                    picture lane of frames at zoom along the same window, and the timeline over the sample store.",
+            try_it: "Click on the timeline to move the cursor: the frame view shows that instant's frame. Press Space to \
+                     play, and zoom with Ctrl and the wheel to see the picture lane show more or fewer frames.",
+            solution: "The video is a frame source on the same clock as the tracks. The frame view and the picture lane \
+                       read frames by tick, so they follow the cursor and the window like any lane.",
+        },
+        make: || Box::new(VideoPage::new()),
+    }
+}
 
 /// The seed of the sample store.
 const SEED: u64 = 7;
@@ -110,6 +129,10 @@ impl VideoPage {
 }
 
 impl Page for VideoPage {
+    fn settle(&self, timeout: Duration) -> bool {
+        super::store::settled(self.timeline.as_ref(), timeout)
+    }
+
     fn ui(&mut self, ui: &mut Ui, g: &Globals) {
         let global = view_orientation(g.orientation);
         if self.global != Some(global) {

@@ -88,6 +88,10 @@ pub enum IdleMode {
     TrueTime,
 }
 
+/// Points a pan may move the view before [TimeAxis::pan_anchor] picks the next time: long enough never to
+/// change within a drag, short enough to keep its distance from the window exact in an `f64`.
+const PAN_ANCHOR_SPAN_PX: f64 = 1_048_576.0;
+
 /// A stretch of true time drawn at one scale: `t0_s` to `t1_s` seconds from the anchor over `along0` to `along1`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Piece {
@@ -370,6 +374,21 @@ impl TimeAxis {
     /// Seconds per point of true time, the same on every piece.
     pub fn s_per_px(&self) -> f64 {
         self.s_per_px
+    }
+
+    /// Points along the axis of a time near the window that stays put while the view pans: a pan moves it with the
+    /// ticks. Painters round lines relative to it, so a comb moves as one, by whole pixels.
+    ///
+    /// The time is the window's start rounded to the nearest power of two seconds spanning at least
+    /// 2^20 points: a window starting on a round time sits half that span from the next change, and
+    /// the anchor's distance from the window stays exact.
+    pub fn pan_anchor(&self) -> f64 {
+        let Some(p) = self.pieces.first() else { return 0.0 };
+        let step_s = (self.s_per_px * PAN_ANCHOR_SPAN_PX).log2().ceil().exp2();
+        if !step_s.is_finite() || step_s <= 0.0 {
+            return 0.0;
+        }
+        p.along((self.start_s() / step_s).round() * step_s)
     }
 
     /// Points along the axis at `s` seconds from the anchor; `None` outside the axis or inside a fold.

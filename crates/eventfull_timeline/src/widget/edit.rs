@@ -17,7 +17,7 @@ use eventfull_view::edit::{
 use eventfull_view::{Orientation, TimeAxis, ViewState};
 
 use super::worker::LaneBody;
-use crate::frame::Frame;
+use crate::frame::{Frame, PixelGrid};
 use crate::theme::Theme;
 
 /// Points either side of a tick item that take a press, and the width of a span's end handles.
@@ -136,7 +136,7 @@ impl Editing {
             let Some((row, a, b)) = place_on(s, &shown.item.anchor.place, shown.item.anchor.track, shown.item.anchor.clock) else {
                 continue;
             };
-            let frame = Frame { rect: row, o: s.o, k: 1.0 };
+            let frame = Frame { rect: row, o: s.o, k: 1.0, pixels: PixelGrid::POINTS };
             let selected = self.editor.selected() == Some(shown.item.id);
             let warn = conflicted.contains(&shown.item.id);
             paint_item(&painter, s.theme, &frame, (a, b), shown, (selected, warn));
@@ -319,7 +319,7 @@ impl Editing {
         let Some((a, b)) = g.place().and_then(|p| along_range(s, &p)) else {
             return;
         };
-        let frame = Frame { rect: row, o: s.o, k: 1.0 };
+        let frame = Frame { rect: row, o: s.o, k: 1.0, pixels: PixelGrid::POINTS };
         let c = s.theme.colors.accent;
         painter.rect_stroke(
             frame.rect(a, b.max(a + 1.0), 0.0, frame.thick()),

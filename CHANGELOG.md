@@ -18,6 +18,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ProjectPieces`: a run's pieces in a project file or in memory, what `RunReader` reads (CORE-126).
 - A series' open frames are read before their seal: `RunSnapshot::series`, `OpenSeries`, the timeline's series reads (CORE-130).
 - `ChainReader::set_open_series` and `RunReader::set_open_series`: a series' open frames after its chunks (CORE-130).
+- Gallery: a page per element variant, each opened by its story; the page list nests group, element, pages (TL-115).
+- Gallery: a Text switch beside Zoom, 1.15x by default, scaling egui's and the theme's text sizes (TL-115).
+- `Theme::text_scaled`: the theme with its four text sizes times a factor (TL-115).
 
 ### Changed
 
@@ -28,11 +31,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A push of samples raises subscribers, as a seal does (CORE-130).
 - A series' stream file holds its definition before its first chunk (CORE-130).
 - **Breaking:** `SeriesWriter::push_samples` and `push_flagged` take samples that are `Sync` too (CORE-130).
+- `Frame` takes a `PixelGrid` (`width`, `line_px`); `PixelGrid::POINTS` keeps a lane's lines as before (TL-117).
+- `RulerLayout` and `ClockComb` carry `pan_anchor`, the point their ticks round from (TL-117).
+- `PageEntry` takes `element`, `order` and a `Story`; a page without its story fails the gallery's tests (TL-115).
 
 ### Fixed
 
 - A reopened run's timeline shows its backfill run's items before its next late item (CORE-127).
 - A late item of a reopened run no longer fails with `TrackNumberTaken` in its backfill run (CORE-128).
+- A sub-pixel pan moves every ruler tick by the same whole device pixels; ticks no longer jitter apart (TL-117).
+- Ruler ticks are whole device pixels wide at every zoom: 1 px up to 1.99x, crisp at 1.25x and 1.5x (TL-117).
 
 ### Removed
 

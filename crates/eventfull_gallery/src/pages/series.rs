@@ -1,11 +1,10 @@
-//! The series lane page (E4, frame 4): the phase currents zoomed out and zoomed in, the microphone's change of scale
-//! after a restart, and the phase currents in lanes, each a compact ruler over a series lane read from a real store
-//! run; then panels past frame 4: samples that are not finite numbers, a track that grew past its range, and an
-//! autoranging current meter that switches from milliamperes to microamperes while its device sleeps.
-//! The page's switches: how channels are drawn (S5), each panel as frame 4 draws it by default, and how a growing
-//! track's range follows its samples. Each panel pans and zooms alone; only the panels in view are laid out. Each
-//! lane's head is its value axis' control: double-click fits it to the window, right-click opens its menu, L toggles
-//! linear and log.
+//! The series lane pages (E4, frame 4), a page per panel, each a compact ruler over a series lane read from a real
+//! store run: the phase currents zoomed out and zoomed in, the microphone's change of scale after a restart, and the
+//! phase currents in lanes; then panels past frame 4: samples that are not finite numbers, a track that grew past its
+//! range, and an autoranging current meter that switches from milliamperes to microamperes while its device sleeps.
+//! The page's switches: how channels are drawn (S5), each panel as frame 4 draws it by default, and, on the growing
+//! track's page, how its range follows its samples. The lane's head is its value axis' control: double-click fits it
+//! to the window, right-click opens its menu, L toggles linear and log.
 
 use std::sync::OnceLock;
 
@@ -20,10 +19,147 @@ use eventfull_view::{ViewState, Window, WindowError};
 
 use super::panel::{Bands, HeadFit, caption_ui, head_limits, ruler_band, scroll, secs};
 use super::ruler::view_orientation;
-use crate::{Globals, Orientation, Page, PageEntry};
+use crate::{Globals, Orientation, Page, PageEntry, Story};
 use eventfull_timeline::surface::Body;
 
-inventory::submit! { PageEntry { name: "Series lane", group: "Elements", make: || Box::new(SeriesPage::new()) } }
+/// The group and element every series lane page is listed under.
+const GROUP: &str = "Elements";
+const ELEMENT: &str = "Series lane";
+
+inventory::submit! {
+    PageEntry {
+        name: "Samples up close",
+        group: GROUP,
+        element: ELEMENT,
+        order: 300,
+        story: Story {
+            problem: "A motor's three phase currents are sampled at a high rate. Zoomed in on 3 ms you want each sample \
+                      where it was taken and its exact value, not a smoothed curve.",
+            setup: "A compact ruler over a series lane of frame 4's phase currents, read from a real store run, zoomed \
+                    in on 3 ms: the three channels overlaid on one scale.",
+            try_it: "Click in the lane: the cursor reads each channel's value at that instant in the status line. \
+                     Double-click the lane's head to fit the value axis to the window.",
+            solution: "Zoomed in, the lane reads the raw samples in the window and draws each one as a dot. The cursor \
+                       value comes from the samples, not from pixels.",
+        },
+        make: || Box::new(SeriesPage::new("in")),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "Envelope from summaries",
+        group: GROUP,
+        element: ELEMENT,
+        order: 301,
+        story: Story {
+            problem: "Zoomed out to the whole 20 s, the phase currents hold millions of samples. Reading and drawing \
+                      them all every frame is too slow, and decimating them hides the peaks you are looking for.",
+            setup: "The same phase currents zoomed out to the whole run.",
+            try_it: "Read the status line: a summary level and its nodes read, no samples. Zoom in with Ctrl and the \
+                     wheel until it switches to samples.",
+            solution: "The store keeps summaries (minimum and maximum per block) at several levels. The lane picks a \
+                       level fine enough for the zoom and draws the envelope, so peaks are never lost.",
+        },
+        make: || Box::new(SeriesPage::new("out")),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "One lane per channel",
+        group: GROUP,
+        element: ELEMENT,
+        order: 302,
+        story: Story {
+            problem: "Three phase currents overlaid on one scale tangle where they cross, and a small one is flattened \
+                      by a large one.",
+            setup: "The phase currents with one lane per channel, each with its own value axis.",
+            try_it: "Switch Channels between auto, overlay and lanes and compare. In auto, three channels get lanes; \
+                     more would be overlaid.",
+            solution: "Channels is a per-lane choice (S5). The lane splits its band among channels, each scaled on its \
+                       own, and reads every channel from the same summaries.",
+        },
+        make: || Box::new(SeriesPage::new("lanes")),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "A change of scale",
+        group: GROUP,
+        element: ELEMENT,
+        order: 303,
+        story: Story {
+            problem: "A microphone sends raw counts. The device restarts with another gain, so after the restart one count \
+                      means a different level. Plotted as counts, the restart looks like a real change in loudness.",
+            setup: "The microphone's level over 90 ms, across the restart.",
+            try_it: "Find the gap marked no data, where the device restarted, and the rescaled mark after it naming the \
+                     old and new scale. The wave keeps its level across them. Click on both sides to read the values.",
+            solution: "Samples are stored as raw counts with a scale per stretch. The lane converts each stretch with its \
+                       own scale and marks where it changes, so the line stays in one unit.",
+        },
+        make: || Box::new(SeriesPage::new("scale")),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "NaN and infinities",
+        group: GROUP,
+        element: ELEMENT,
+        order: 304,
+        story: Story {
+            problem: "A sensor driver writes NaN when a reading fails and infinity when it saturates. A plot that ignores \
+                      them hides the failures; one that draws them breaks its scale.",
+            setup: "A voltage track over 20 s with NaN and infinite samples among the finite ones.",
+            try_it: "Find the marks at the lane's edge, and read their count in the status line (marked ... NaN, over). \
+                     Zoom in on one with Ctrl and the wheel.",
+            solution: "Summaries count samples that are not finite numbers instead of folding them into minimum and \
+                       maximum. The lane marks them at its edge and keeps the scale for the real values.",
+        },
+        make: || Box::new(SeriesPage::new("nan")),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "Grown past its range",
+        group: GROUP,
+        element: ELEMENT,
+        order: 305,
+        story: Story {
+            problem: "A track was opened while its values stayed under 5 V; then the run went on and some samples went \
+                      far above. Either the scale follows them, or the lane keeps its scale and must say what it clipped.",
+            setup: "A voltage track opened on its first half and refreshed on the whole run.",
+            try_it: "Switch Range between widen and fixed. With widen, the range takes the new samples and marks where \
+                     it widened; with fixed, samples past it are clipped and marked at the lane's edge.",
+            solution: "A range rule decides how a growing track's value range follows its samples. Both rules leave a \
+                       visible mark, so the reader knows the scale changed or values were cut.",
+        },
+        make: || Box::new(SeriesPage::new("grown")),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "Autoranging meter",
+        group: GROUP,
+        element: ELEMENT,
+        order: 306,
+        story: Story {
+            problem: "A current meter on a battery device switches from milliamperes while awake to microamperes while it \
+                      sleeps. On a linear axis the sleep current is a flat line at zero, and that is the number you care \
+                      about.",
+            setup: "An autoranging meter's supply current over 20 s, awake and asleep, on one value axis.",
+            try_it: "Hover the lane's head and press L to switch between linear and log. Right-click the head for the \
+                     value axis menu.",
+            solution: "The value axis is the lane's control: linear or log, fitted to the window or to the track. A log \
+                       axis shows mA and µA on one scale with their units.",
+        },
+        make: || Box::new(SeriesPage::new("autorange")),
+    }
+}
 
 /// The seed of frame 4's phase currents.
 const SEED: u64 = 4;
@@ -243,10 +379,12 @@ struct SeriesPage {
 }
 
 impl SeriesPage {
-    fn new() -> Self {
+    /// The page of the panel of [PANELS] named `name`.
+    fn new(name: &str) -> Self {
         let panels = samples().as_ref().map_err(Clone::clone).map(|s| {
             PANELS
                 .into_iter()
+                .filter(|p| p.0 == name)
                 .map(|(name, caption, data, (start_s, span_s), channels)| {
                     let clock = data.track(s, RangeRule::default()).0.clock();
                     let view =
@@ -277,7 +415,7 @@ impl SeriesPage {
     fn controls(&mut self, ui: &mut Ui, g: &Globals) {
         let t = &g.theme;
         ui.label(
-            RichText::new("Drag: pan · Ctrl+wheel: zoom about the pointer · click: the cursor and its value · wheel: scroll the panels · each panel moves alone")
+            RichText::new("Drag: pan · Ctrl+wheel: zoom about the pointer · click: the cursor and its value")
                 .font(t.ui_font())
                 .color(t.colors.ink2),
         );
@@ -287,13 +425,15 @@ impl SeriesPage {
                 ui.selectable_value(&mut self.channels, c, name).on_hover_text(text);
             }
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Range")
-                .on_hover_text("How a growing track's range follows samples past it: the last panel");
-            for (r, name, text) in RANGES {
-                ui.selectable_value(&mut self.range, r, name).on_hover_text(text);
-            }
-        });
+        let grown = self.panels.as_ref().is_ok_and(|p| p.iter().any(|x| x.data == Data::Grown));
+        if grown {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Range").on_hover_text("How the growing track's range follows samples past it");
+                for (r, name, text) in RANGES {
+                    ui.selectable_value(&mut self.range, r, name).on_hover_text(text);
+                }
+            });
+        }
         ui.label(RichText::new(self.readout()).font(t.ui_font()).color(t.colors.ink3));
         let err = self.error.map_or_else(String::new, |e| format!("refused: {e}"));
         ui.label(RichText::new(err).font(t.ui_font()).color(t.colors.ink3));

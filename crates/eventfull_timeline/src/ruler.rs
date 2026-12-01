@@ -12,7 +12,7 @@ use eventfull_view::ruler::{
 };
 
 use crate::cut::{self, Cut};
-use crate::frame::Frame;
+use crate::frame::{Frame, PixelGrid};
 use crate::theme::Theme;
 
 /// The spine's thickness across the ruler, in points.
@@ -150,7 +150,8 @@ pub fn tick_width<'a>(painter: &'a Painter, theme: &'a Theme) -> impl Fn(&str, b
 pub fn paint(painter: &Painter, body: Rect, theme: &Theme, ruler: &RulerLayout) {
     let theme = &theme.ruler_sized(ruler.scale);
     let c = &theme.colors;
-    let f = Frame { rect: body, o: ruler.orientation, k: ruler.scale as f32 };
+    let pixels = PixelGrid { ppp: painter.pixels_per_point(), anchor: ruler.pan_anchor };
+    let f = Frame { rect: body, o: ruler.orientation, k: ruler.scale as f32, pixels };
     let g = geometry(ruler.style, f.o, f.thick(), f.k);
     let hair = Stroke::new(theme.sizes.hairline_px, c.line);
     painter.rect_filled(body, 0.0, c.surface);
@@ -172,7 +173,7 @@ pub fn paint(painter: &Painter, body: Rect, theme: &Theme, ruler: &RulerLayout) 
     if let Some(s) = ruler.selection {
         for along in [s.along0, s.along1] {
             let line = [f.sharp(along, 0.0), f.sharp(along, f.thick())];
-            painter.extend(Shape::dashed_line(&line, Stroke::new(theme.sizes.hairline_px, c.accent), 4.0, 2.0));
+            painter.extend(Shape::dashed_line(&line, Stroke::new(f.pixels.width(theme.sizes.hairline_px), c.accent), 4.0, 2.0));
         }
     }
     for fold in &ruler.folds {
@@ -236,7 +237,10 @@ fn paint_ticks(painter: &Painter, f: &Frame, theme: &Theme, ruler: &RulerLayout,
         let Some(at) = at else { continue };
         let colour = if t.major { c.ink3 } else { c.ink4 }.gamma_multiply(t.alpha as f32);
         let end = at.base + at.dir * (t.len as f32 * f.k);
-        painter.line_segment([f.sharp(t.along, at.base), f.sharp(t.along, end)], Stroke::new(theme.sizes.hairline_px, colour));
+        painter.line_segment(
+            [f.sharp(t.along, at.base), f.sharp(t.along, end)],
+            Stroke::new(f.pixels.width(theme.sizes.hairline_px), colour),
+        );
     }
 }
 
@@ -363,7 +367,7 @@ fn paint_cursor(painter: &Painter, f: &Frame, theme: &Theme, ruler: &RulerLayout
     };
     painter.line_segment(
         [f.sharp(flag.along, line_from), f.sharp(flag.along, g.cursor_end)],
-        Stroke::new(theme.sizes.hairline_px, c.accent),
+        Stroke::new(f.pixels.width(theme.sizes.hairline_px), c.accent),
     );
     painter.rect_filled(rect, 2.0, c.accent);
     painter.galley(rect.center() - galley.size() / 2.0, galley, c.on_accent);
@@ -704,13 +708,14 @@ pub fn layout_and_paint(
 pub fn paint_clock_comb(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, comb: &ClockComb) {
     let theme = &theme.ruler_sized(comb.scale);
     let c = &theme.colors;
-    let f = Frame { rect: body, o, k: comb.scale as f32 };
+    let pixels = PixelGrid { ppp: painter.pixels_per_point(), anchor: comb.pan_anchor };
+    let f = Frame { rect: body, o, k: comb.scale as f32, pixels };
     painter.rect_filled(body, 0.0, c.surface);
     for t in &comb.ticks {
         let colour = if t.major { c.ink3 } else { c.ink4 }.gamma_multiply(t.alpha as f32);
         painter.line_segment(
             [f.sharp(t.along, 1.0), f.sharp(t.along, 1.0 + t.len as f32 * f.k)],
-            Stroke::new(theme.sizes.hairline_px, colour),
+            Stroke::new(f.pixels.width(theme.sizes.hairline_px), colour),
         );
     }
     let label_at = match o {
@@ -723,7 +728,7 @@ pub fn paint_clock_comb(painter: &Painter, body: Rect, o: Orientation, theme: &T
     }
     for j in &comb.jumps {
         let line = [f.sharp(j.along, 0.0), f.sharp(j.along, f.thick())];
-        painter.extend(Shape::dashed_line(&line, Stroke::new(theme.sizes.hairline_px, c.ink2), 2.0, 2.0));
+        painter.extend(Shape::dashed_line(&line, Stroke::new(f.pixels.width(theme.sizes.hairline_px), c.ink2), 2.0, 2.0));
         let galley = painter.layout_no_wrap(j.text.clone(), theme.tick_bold_font(), c.ink2);
         let w = galley.size().x + 8.0;
         let at = match o {

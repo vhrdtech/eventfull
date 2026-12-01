@@ -1,5 +1,5 @@
-//! The debug overlay page (TL-68): on, every lane in view has its overlay; its parts switch alone; off, no lane has one.
-//! Its styles (TL-76) switch on the page, and the bands under a lane follow its pans and zooms.
+//! The debug overlay pages (TL-68, a page per lane and zoom): on, the lane has its overlay; its parts switch alone; off,
+//! it has none. Its styles (TL-76) switch on the page, and the bands under a lane follow its pans and zooms.
 
 use egui::{Pos2, pos2};
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -8,12 +8,17 @@ use eventfull_gallery::{Orientation, Settings};
 use crate::panel::{H, drag_back, label};
 use crate::{WINDOW, gallery};
 
-fn page(o: Orientation) -> H {
-    let mut h = gallery(Settings {
-        page: "Debug overlay".to_owned(),
-        orientation: o,
-        ..Settings::default()
-    });
+/// The pages, and the panel's name in its status line.
+const PAGES: [(&str, &str); 5] = [
+    ("Overlay on single frames", "events z5"),
+    ("Overlay where frames merge", "events z3"),
+    ("Overlay on the whole run", "events z1"),
+    ("Overlay on series samples", "series in"),
+    ("Overlay on series summaries", "series out"),
+];
+
+fn page(name: &str, o: Orientation) -> H {
+    let mut h = gallery(Settings { page: name.to_owned(), orientation: o, ..Settings::default() });
     h.run_steps(3);
     h
 }
@@ -27,9 +32,9 @@ fn status(h: &H, name: &str) -> Option<String> {
 }
 
 #[test]
-fn every_lane_in_view_has_its_overlay_until_switched_off() {
+fn the_lane_has_its_overlay_until_switched_off() {
     for o in Orientation::ALL {
-        let mut h = page(o);
+        let mut h = page("Overlay on the whole run", o);
         let all = readout(&h);
         let switches = all.split(" · ruler ").next().unwrap_or_default();
         assert_eq!(
@@ -75,12 +80,21 @@ fn starts(h: &H, name: &str) -> Vec<f64> {
     list.split(' ').map(|x| x.parse().expect("a point")).collect()
 }
 
-/// The style switches on the page; in the layout and memory styles every lane in view has its chunk boxes, and they
+/// The style switches on the page; in the layout and memory styles every page's lane has its chunk boxes, and they
 /// follow a pan by the points dragged and widen with a zoom in.
 #[test]
 fn the_styles_switch_and_the_bands_follow_pans_and_zooms() {
+    for (name, panel) in PAGES {
+        let mut h = page(name, Orientation::Horizontal);
+        for st in ["layout", "memory"] {
+            h.get_by_label(st).click();
+            h.run_steps(3);
+            let s = status(&h, panel).unwrap_or_else(|| panic!("{name}: {panel}'s status"));
+            assert!(s.contains(" chunk boxes at "), "{name} {st}: {s}");
+        }
+    }
     for o in Orientation::ALL {
-        let mut h = page(o);
+        let mut h = page("Overlay on the whole run", o);
         let z1 = status(&h, "events z1").expect("the first panel");
         assert!(!z1.contains("chunk boxes"), "{o:?}: facts style: {z1}");
         h.get_by_label("memory total").click();
@@ -92,13 +106,6 @@ fn the_styles_switch_and_the_bands_follow_pans_and_zooms() {
             h.get_by_label(st).click();
             h.run_steps(3);
             assert!(readout(&h).contains(&format!("style {st}")), "{o:?}: {}", readout(&h));
-            let shown: Vec<String> = ["events z1", "events z3", "events z5", "series out", "series in"]
-                .into_iter()
-                .filter_map(|n| status(&h, n))
-                .filter(|s| !s.ends_with("not laid out"))
-                .collect();
-            assert!(!shown.is_empty(), "{o:?} {st}: a panel in view");
-            assert!(shown.iter().all(|s| s.contains(" chunk boxes at ")), "{o:?} {st}: {shown:?}");
         }
         h.get_by_label("layout").click();
         h.run_steps(3);

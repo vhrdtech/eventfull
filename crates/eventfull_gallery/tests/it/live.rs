@@ -27,7 +27,7 @@ fn page(self_perf: bool, orientation: Orientation) -> (H, Arc<ManualHost>) {
 /// The Live page of `settings` on a host clock at 1 s that each frame moves on by 10 ms.
 fn page_of(settings: &Settings) -> (H, Arc<ManualHost>) {
     let host = Arc::new(ManualHost::new(Tick(1000 * MS)));
-    let settings = Settings { page: "Live".to_owned(), ..settings.clone() };
+    let settings = Settings { page: "Live stream".to_owned(), ..settings.clone() };
     let (builder, render_state) = eventfull_headless::gpu_harness();
     let gallery = Gallery::with_host(settings, host.clone(), Some(render_state));
     let clock = Arc::clone(&host);

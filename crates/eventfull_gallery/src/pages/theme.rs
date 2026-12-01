@@ -1,34 +1,91 @@
-//! The theme page (E1): the swatch board live, every font at its sizes, and a pixel grid to judge crispness.
+//! The theme pages (E1), one per part: the swatch board live, every font at its sizes, and a pixel grid to judge
+//! crispness.
 
 use egui::epaint::PathStroke;
 use egui::{Align2, Color32, FontFamily, FontId, Mesh, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
 use eventfull_timeline::theme::board::{self, BOARD_PX, COLUMN_PX};
 use eventfull_timeline::theme::{FAMILY_MONO, FAMILY_MONO_BOLD, FAMILY_SANS, FAMILY_SANS_SEMIBOLD, Theme};
 
-use crate::{Globals, Orientation, Page, PageEntry};
+use crate::{Globals, Orientation, Page, PageEntry, Story};
 
-inventory::submit! { PageEntry { name: "Theme", group: "Foundations", make: || Box::new(ThemePage) } }
-
-/// The theme page; it holds no state.
-struct ThemePage;
-
-impl Page for ThemePage {
-    fn ui(&mut self, ui: &mut Ui, g: &Globals) {
-        ScrollArea::both().auto_shrink(false).show(ui, |ui| {
-            heading(ui, g, "Swatch board, both themes");
-            swatch_board(ui, g);
-            ui.add_space(16.0);
-            heading(ui, g, "Fonts at their sizes");
-            fonts(ui, g);
-            ui.add_space(16.0);
-            heading(ui, g, "Pixel grid");
-            pixel_grid(ui, g);
-        });
+inventory::submit! {
+    PageEntry {
+        name: "Colour tokens",
+        group: "Foundations",
+        element: "Theme",
+        order: 10,
+        story: Story {
+            problem: "A timeline draws hundreds of small marks: items, groups, errors, a cursor, a selection. If each painter \
+                      picks its own colours, the error red in the event lane differs from the one in the ruler, and dark mode \
+                      is a second set of guesses.",
+            setup: "The swatch board of both themes side by side: every colour token with its name and hex value, then a \
+                    few samples painted with them.",
+            try_it: "Switch Light and Dark on top: the page's own background follows, while the board keeps showing both \
+                     themes so they can be compared. Switch the orientation to stack the two columns.",
+            solution: "Every painter reads its colours from one Theme value (eventfull_timeline::theme). A token names a role, \
+                       such as ink2 or error, never a colour, so both modes share one set of painters.",
+        },
+        make: || Box::new(ThemePage::Swatches),
     }
 }
 
-fn heading(ui: &mut Ui, g: &Globals, text: &str) {
-    ui.label(RichText::new(text).font(g.theme.caption_font()).color(g.theme.colors.ink));
+inventory::submit! {
+    PageEntry {
+        name: "Fonts and text sizes",
+        group: "Foundations",
+        element: "Theme",
+        order: 11,
+        story: Story {
+            problem: "Tick labels, item labels and UI text sit centimetres apart on one screen. In mismatched fonts and \
+                      sizes the timeline looks noisy, and a digit that changes width makes a running clock jitter.",
+            setup: "Each text role (label, tick, ui, caption) at its size in the theme, with a sample line. Below, each \
+                    bundled family from 9 to 24 px.",
+            try_it: "Change Text on top: every role grows by the same factor, and the px column shows the new size. The \
+                     families below stay at fixed sizes for reference.",
+            solution: "The theme's Sizes hold the design's four text sizes, and the theme bundles its own fonts: a mono \
+                       with even digits for times and values, a sans for UI text. An app scales the sizes for its text \
+                       size setting; painters only ask the theme for a role's font.",
+        },
+        make: || Box::new(ThemePage::Fonts),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "Pixel grid",
+        group: "Foundations",
+        element: "Theme",
+        order: 12,
+        story: Story {
+            problem: "At 125 % or 150 % scale a 1 px line can land between two physical pixels and blur into two grey \
+                      lines. Hairlines of a ruler or a lane border then look soft or uneven.",
+            setup: "1 px lines drawn five ways (segments and paths at pixel centres and at pixel edges, 1 pt paths, 1 px \
+                    rects), then a checkerboard of 1 px cells.",
+            try_it: "Change Zoom on top and look closely: crisp lines are one pixel of full ink, blurred ones two of half \
+                     ink. The checkerboard stays sharp at every zoom.",
+            solution: "The painters put thin lines at pixel centres and fill rects on whole pixels, as the crisp samples \
+                       do here. This page checks that at the display's real scale.",
+        },
+        make: || Box::new(ThemePage::Grid),
+    }
+}
+
+/// The theme page, one of its three parts; it holds no state.
+#[derive(Clone, Copy)]
+enum ThemePage {
+    Swatches,
+    Fonts,
+    Grid,
+}
+
+impl Page for ThemePage {
+    fn ui(&mut self, ui: &mut Ui, g: &Globals) {
+        ScrollArea::both().auto_shrink(false).show(ui, |ui| match self {
+            Self::Swatches => swatch_board(ui, g),
+            Self::Fonts => fonts(ui, g),
+            Self::Grid => pixel_grid(ui, g),
+        });
+    }
 }
 
 /// The board of the theme's kittest, the columns side by side or one above the other.
@@ -62,7 +119,7 @@ fn fonts(ui: &mut Ui, g: &Globals) {
     egui::Grid::new("theme-font-roles").num_columns(3).spacing(vec2(16.0, 4.0)).show(ui, |ui| {
         for (name, font) in roles {
             ui.label(RichText::new(name).font(t.ui_font()).color(c.ink2));
-            ui.label(RichText::new(format!("{} px", font.size)).font(t.tick_font()).color(c.ink3));
+            ui.label(RichText::new(format!("{:.1} px", font.size)).font(t.tick_font()).color(c.ink3));
             ui.label(RichText::new("12:03:14.452 820 can0.frames -> Skip 34.7 s idle").font(font).color(c.ink));
             ui.end_row();
         }
@@ -71,10 +128,10 @@ fn fonts(ui: &mut Ui, g: &Globals) {
     let families = [FAMILY_MONO, FAMILY_MONO_BOLD, FAMILY_SANS, FAMILY_SANS_SEMIBOLD];
     let one = |ui: &mut Ui, family: &str| {
         ui.vertical(|ui| {
-            ui.label(RichText::new(family).font(t.ui_font()).color(c.ink2));
+            ui.add(egui::Label::new(RichText::new(family).font(t.ui_font()).color(c.ink2)).extend());
             for size in SIZES_PX {
                 let font = FontId::new(size, FontFamily::Name(family.into()));
-                ui.label(RichText::new(format!("{size:>2} 0123456789 Hamburgefonts")).font(font).color(c.ink));
+                ui.add(egui::Label::new(RichText::new(format!("{size:>2} 0123456789 Hamburgefonts")).font(font).color(c.ink)).extend());
             }
         });
     };

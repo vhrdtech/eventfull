@@ -3,7 +3,7 @@
 use std::sync::{Arc, OnceLock};
 
 use egui::{Color32, RichText, Sense, Ui, UiBuilder};
-use eventfull_gallery::{Globals, Page, PageEntry};
+use eventfull_gallery::{Globals, Page, PageEntry, Story};
 use eventfull_scenario::{Command, Event, Options, ScenarioEntry, Size, Stage, StepInfo, StepRun, Worker, entries, find};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::Theme;
@@ -17,7 +17,26 @@ use eventfull_scenarios as _;
 /// The page's name in the gallery's list.
 pub const PAGE: &str = "Scenarios";
 
-inventory::submit! { PageEntry { name: PAGE, group: "Scenarios", make: || Box::new(ScenariosPage::new(start())) } }
+inventory::submit! {
+    PageEntry {
+        name: PAGE,
+        group: "Scenarios",
+        element: "Scenarios",
+        order: 1200,
+        story: Story {
+            problem: "Unit tests show that each part works alone. Whether a crash in the middle of a write, an undo of a \
+                      rerun, or a reopen of the file leaves the project as a user expects is a question about the whole \
+                      store, step by step.",
+            setup: "A scenario chosen from the list, its steps on the left and its stage, the store it builds, in the \
+                    timeline widget on the right. The same scenarios run headless with a report (just scenarios-run).",
+            try_it: "Pick a scenario and press Step to run its next step: the stage shows what the store holds after it. \
+                     Run all runs every step; Reset makes the scenario again.",
+            solution: "A scenario is a seeded sequence of steps over a real project file, shared by this window and the \
+                       headless runner, so what you watch here is what the report measures.",
+        },
+        make: || Box::new(ScenariosPage::new(start())),
+    }
+}
 
 /// Width of the steps column, in points.
 const STEPS_W_PT: f32 = 320.0;

@@ -1,8 +1,10 @@
-//! The uler page (E2, frame 12): a ladder of rulers from the wall scale alone to drifting clocks, one caption
-//! each, under the page's switches: style, dates, the ruler's size (S30), pan and zoom linked or each alone, the
-//! fade, the fold knobs (rungs 9 and 10) and the drift's (rung 12). Only the rungs in view are laid out.
+//! The ruler pages (E2, frame 12): a ladder of rulers from the wall scale alone to drifting clocks, a page per rung
+//! (rung 11 a page per extreme), each under the page's switches: style, dates, the ruler's size (S30), the fade, pan
+//! and zoom linked or each alone where a rung has several rulers, the fold knobs (rungs 9 and 10) and the drift's
+//! (rung 12). Only the rungs in view are laid out.
 
 mod drift;
+mod pages;
 mod rungs;
 
 use egui::{Label, Rect, RichText, Sense, Slider, Ui, UiBuilder, pos2, vec2};
@@ -14,11 +16,9 @@ use eventfull_view::ruler::{ClockComb, DateStyle, LabelFit, OffsetReference, Rul
 use eventfull_view::{FOLD_ALONG_PX, FoldOptions, IdleMode, NO_SPANS, Selection, TimeAxis, ViewState, Viewport, WindowError};
 
 use super::panel::{HEAD_H_MAX_PT, HEAD_V_MAX_PT, HeadFit, cells};
-use crate::{Globals, Orientation, Page, PageEntry};
+use crate::{Globals, Orientation, Page};
 use drift::{Drift, DriftKnobs, Exaggeration};
 use rungs::{Kind, Row, Rung, World};
-
-inventory::submit! { PageEntry { name: "Ruler", group: "Elements", make: || Box::new(RulerPage::new()) } }
 
 /// 18 Nov 2026 12:03:14 UTC in ns since the Unix epoch: the data's start.
 const BASE: i64 = 1_795_003_394_000_000_000;
@@ -119,9 +119,21 @@ fn head_limits(o: Orientation) -> (f32, f32) {
 }
 
 impl RulerPage {
-    fn new() -> Self {
+    /// The page of rung `number` of the ladder; of its ruler `row` alone when given.
+    fn new(number: u8, row: Option<usize>) -> Self {
         let world = World::new();
-        let rungs = rungs::ladder(&world);
+        let rungs = rungs::ladder(&world)
+            .into_iter()
+            .filter(|r| r.number == number)
+            .map(|mut r| {
+                if let Some(k) = row {
+                    r.rows = r.rows.into_iter().skip(k).take(1).collect();
+                    let name = r.rows.first().map_or("", |x| x.name);
+                    r.caption = format!("{} · Extreme: {name}", r.number);
+                }
+                r
+            })
+            .collect();
         let drift_knobs = DriftKnobs::default();
         Self {
             drift: Drift::new(world.host.key(), &drift_knobs).map_err(|e| e.to_string()),
@@ -148,10 +160,9 @@ impl RulerPage {
     fn controls(&mut self, ui: &mut Ui, g: &Globals) {
         let t = &g.theme;
         let note = |ui: &mut Ui, text: &str| ui.label(RichText::new(text).font(t.ui_font()).color(t.colors.ink2));
-        note(
-            ui,
-            "Drag: pan · Ctrl+wheel: zoom about the pointer · click: cursor · Shift+drag: selection · wheel: scroll the ladder",
-        );
+        note(ui, "Drag: pan · Ctrl+wheel: zoom about the pointer · click: cursor · Shift+drag: selection");
+        let rows = self.rungs.iter().map(|r| r.rows.len()).sum::<usize>();
+        let idle = self.has(|k| matches!(k, Kind::Idle(_)));
         let l = &mut self.look;
         ui.horizontal_wrapped(|ui| {
             ui.label("Style");
@@ -167,48 +178,71 @@ impl RulerPage {
             for s in RulerSize::ALL {
                 ui.selectable_value(&mut l.size, s, s.percent().to_string());
             }
-            ui.separator();
+        });
+        ui.horizontal_wrapped(|ui| {
             ui.label("Offsets from");
             ui.selectable_value(&mut l.reference, OffsetReference::CursorElseStart, "cursor, else start");
             ui.selectable_value(&mut l.reference, OffsetReference::WindowStart, "window start");
             ui.separator();
-            ui.label("Pan and zoom");
-            ui.selectable_value(&mut self.linked, true, "linked");
-            ui.selectable_value(&mut self.linked, false, "each alone");
-            ui.separator();
+            if rows > 1 {
+                ui.label("Pan and zoom");
+                ui.selectable_value(&mut self.linked, true, "linked");
+                ui.selectable_value(&mut self.linked, false, "each alone");
+                ui.separator();
+            }
             ui.add(Slider::new(&mut l.fade_px, 0.0..=80.0).text("pt fade"))
                 .on_hover_text("Labels fade over this distance near an end or taken room");
         });
+        if !idle {
+            self.drift_controls(ui, g);
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
-            ui.label("Folds (9, 10)");
+            ui.label("Folds");
             ui.checkbox(&mut l.folding, "folding");
-            ui.add_enabled_ui(l.folding, |ui| {
+            ui.checkbox(&mut l.bounds, "fold boundaries");
+        });
+        ui.add_enabled_ui(l.folding, |ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.add(Slider::new(&mut l.folds.min_px, FOLD_ALONG_PX..=300.0).text("pt to fold"));
                 ui.add(Slider::new(&mut l.folds.ramp_px, 0.0..=300.0).text("pt ramp"));
                 ui.add(Slider::new(&mut l.folds.stretch_max, 1.0..=20.0).text("x stretch"));
                 ui.add(Slider::new(&mut l.folds.share_max, 0.05..=0.95).text("share"));
-            })
-            .response
-            .on_disabled_hover_text("Turn folding on to change how folds close");
-            ui.checkbox(&mut l.bounds, "fold boundaries");
-        });
+            });
+        })
+        .response
+        .on_disabled_hover_text("Turn folding on to change how folds close");
         note(
             ui,
             "A fold squeezes an idle stretch, where no track has data, into a 22 pt band with its length, so the time around it \
              gets more room. As the stretch slides into view the fold closes with it and the scale widens; nothing moves while \
              the view is still.",
         );
+        self.drift_controls(ui, g);
+    }
+
+    /// Whether a ruler of the page is of a kind that `of` takes.
+    fn has(&self, of: impl Fn(Kind) -> bool) -> bool {
+        self.rungs.iter().flat_map(|r| &r.rows).any(|row| of(row.kind))
+    }
+
+    /// The drift's knobs where the page shows rung 12, then the readout and the last refusal.
+    fn drift_controls(&mut self, ui: &mut Ui, g: &Globals) {
+        let t = &g.theme;
         let before = self.drift_knobs;
+        let drift = self.has(|k| k == Kind::Drift);
         let k = &mut self.drift_knobs;
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Drift (12)");
-            ui.add(Slider::new(&mut k.amplitude_ppm, 10.0..=500.0).text("ppm"));
-            ui.add(Slider::new(&mut k.period_s, 2.0..=60.0).text("s period"));
-            for x in Exaggeration::ALL {
-                ui.selectable_value(&mut k.exaggeration, x, x.label());
-            }
-            ui.checkbox(&mut k.jump, "jump");
-        });
+        if drift {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Drift");
+                ui.add(Slider::new(&mut k.amplitude_ppm, 10.0..=500.0).text("ppm"));
+                ui.add(Slider::new(&mut k.period_s, 2.0..=60.0).text("s period"));
+                for x in Exaggeration::ALL {
+                    ui.selectable_value(&mut k.exaggeration, x, x.label());
+                }
+                ui.checkbox(&mut k.jump, "jump");
+            });
+        }
         if self.drift_knobs != before {
             self.drift = Drift::new(self.world.host.key(), &self.drift_knobs).map_err(|e| e.to_string());
         }
@@ -222,7 +256,7 @@ impl RulerPage {
         (self.look.style, self.look.size, self.look.date, o)
     }
 
-    /// The page's state in one line: "ruler · style A · dates day month year · size 100 % · linked · laid out 1–4 of 12".
+    /// The page's state in one line: "ruler · style A · dates day month year · size 100 % · linked · laid out 1 of 1".
     fn readout(&self) -> String {
         let l = &self.look;
         let date = match l.date {
@@ -233,10 +267,7 @@ impl RulerPage {
             OffsetReference::CursorElseStart => "cursor",
             _ => "start",
         };
-        let laid = match (self.shown.first(), self.shown.last()) {
-            (Some(a), Some(b)) => format!("{}–{}", a + 1, b + 1),
-            _ => "none".to_owned(),
-        };
+        let laid = self.shown.len();
         format!(
             "ruler · style {} · dates {date} · size {} % · offsets from {reference} · {} · fade {:.0} pt · folds {} · laid out {laid} of {}",
             l.style.letter(),
@@ -486,9 +517,12 @@ fn show_row(ui: &Ui, origin: egui::Pos2, row: &mut Row, cx: &Ctx) -> Painted {
     out
 }
 
-/// Rung 1: the wall scale alone, the offsets' comb, labels and reference left out.
+/// Rung 1: the wall scale alone, the offsets' labels and reference left out, and their comb where the style has a
+/// wall comb of its own. Style C's one comb counts offsets, so it stays.
 fn wall_alone(layout: &mut RulerLayout) {
-    layout.ticks.retain(|t| t.scale == Scale::Wall);
+    if layout.style != RulerStyle::Compact {
+        layout.ticks.retain(|t| t.scale == Scale::Wall);
+    }
     layout.labels.retain(|l| l.scale == Scale::Wall);
     layout.reference_along = None;
 }
@@ -520,7 +554,7 @@ fn paint_bounds(painter: &egui::Painter, body: Rect, o: Orientation, theme: &The
 
 /// A rung's status: its first ruler's window, cursor and selection in seconds from where it starts; rung 12 adds the
 /// drift at the cursor and the selection on both clocks.
-fn status(n: usize, row: &Row, drift: Option<&Drift>) -> String {
+fn status(number: u8, row: &Row, drift: Option<&Drift>) -> String {
     let v = &row.view;
     let w = v.window();
     let base = w.seconds_of(v.clock(), row.base).unwrap_or_default();
@@ -532,12 +566,7 @@ fn status(n: usize, row: &Row, drift: Option<&Drift>) -> String {
         Some((Ok(a), Ok(b))) => format!("{:.9} s", b - a),
         Some(_) => "?".to_owned(),
     };
-    let mut out = format!(
-        "r{} · window {} s + {} s · cursor {cursor} · selection {len}",
-        n + 1,
-        w.start_s() - base,
-        w.span_s()
-    );
+    let mut out = format!("r{number} · window {} s + {} s · cursor {cursor} · selection {len}", w.start_s() - base, w.span_s());
     if let Some(d) = drift.filter(|_| row.kind == Kind::Drift) {
         if let Some(off) = v.cursor().and_then(|c| d.offset_at(c)) {
             push_fmt!(out, " · dev1 − host at cursor {off}");
@@ -658,8 +687,8 @@ impl RulerPage {
                     Orientation::Vertical => vec2(step, 0.0),
                 };
             }
-            let status = rung.rows.first().map(|r| status(n, r, cx.drift)).unwrap_or_default() + &note;
-            caption_ui(ui, caption, &g.theme, rung.caption, &status, o);
+            let status = rung.rows.first().map(|r| status(rung.number, r, cx.drift)).unwrap_or_default() + &note;
+            caption_ui(ui, caption, &g.theme, &rung.caption, &status, o);
         }
         self.head.settle(ui, self.head_look(o), head_need, head_limits(o));
         if let Some(s) = style {

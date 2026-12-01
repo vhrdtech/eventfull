@@ -46,6 +46,8 @@ eventfull_headless = { workspace = true }
 eventfull_ffmpeg = { workspace = true, features = ["synth"] }
 eventfull_player = { workspace = true, features = ["fake"] }
 eventfull_sound = { workspace = true }
+# The page snapshots, cut below the switches (tests/it/snapshots.rs)
+image = { workspace = true }
 
 [lints]
 workspace = true

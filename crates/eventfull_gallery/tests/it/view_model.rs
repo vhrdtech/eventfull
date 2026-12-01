@@ -28,7 +28,8 @@ fn a_drag_in_view_a_moves_both_views() {
     assert_eq!(before.first(), before.last(), "linked views show one window");
 
     // strip A spans the page's width under the help line; drag left from its middle
-    let from = pos2(WINDOW.x * 0.6, 120.0);
+    let help = h.query_all_by_label_contains("Drag: pan · wheel").next().map(|n| n.rect()).expect("the help line");
+    let from = pos2(WINDOW.x * 0.6, help.bottom() + 60.0);
     h.hover_at(from);
     h.run();
     h.drag_at(from);

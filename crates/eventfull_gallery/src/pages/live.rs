@@ -20,10 +20,30 @@ use eventfull_view::{TimeAxis, ViewState, Viewport, Window};
 
 use super::panel::{Band, Bands, HEAD_H_PT, HEAD_V_PT, cells, pan_and_zoom, ruler_band};
 use super::ruler::view_orientation;
-use crate::{FrameReport, Globals, Orientation, Page, PageEntry, PerfRun};
+use crate::{FrameReport, Globals, Orientation, Page, PageEntry, PerfRun, Story};
 use eventfull_timeline::surface::Body;
 
-inventory::submit! { PageEntry { name: "Live", group: "Live", make: || Box::new(LivePage::new()) } }
+inventory::submit! {
+    PageEntry {
+        name: "Live stream",
+        group: "Live",
+        element: "Live",
+        order: 1100,
+        story: Story {
+            problem: "During a test run, data arrives at 2 000 items a second while you watch. The view should follow \
+                      the newest data without stutter, and a hitch in the UI should be traceable to what caused it.",
+            setup: "A stream written while the page is shown, on the host clock, its newest seconds in an event lane \
+                    that follows now. With Self-performance on top, the gallery's own frame times, store time, memory \
+                    and ingest rate follow as lanes under it on the same axis.",
+            try_it: "Turn on Self-performance, then press Burst to write many items in one frame: a hitch shows in the \
+                     frame-time lane at the same instant as the burst. Drag to pan away from now; the lanes stop \
+                     following.",
+            solution: "The store lets a reader follow a chain still being written, and the lane reads only its window. \
+                       The gallery records its own performance as tracks of a run in memory, so they draw like any data.",
+        },
+        make: || Box::new(LivePage::new()),
+    }
+}
 
 /// Items a second the stream writes.
 const RATE_HZ: i64 = 2000;
