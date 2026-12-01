@@ -15,7 +15,7 @@
 //!   [ItemRef] (R3); [Marker], [Label], [Grade] and [Drawing] payloads.
 //! - Hints: [TrackHints] a producer gives one of its tracks (place, shown, size class), a [HintedTrack] in its run.
 //! - Time: `eventfull_time`'s own types, which carry their wire form (re-exported here).
-//! - Media: [MediaRef] and the [Frame] item of a frame index.
+//! - Media: [MediaRef], the [Frame] item of a frame index, and a packet track's [Packet] and [Key] items.
 //!
 //! Item types come from wire_weaver bundles, named by a [TypeRef]; there is no value type model of eventfull's own.
 //! The crate does no I/O.
@@ -53,7 +53,10 @@ pub use eventfull_time::{
 pub use head::{ByteSpan, HeadBytes, TrackHead};
 pub use hints::{HintedTrack, PlaceHint, ShownHint, SizeClass, TrackHints};
 pub use ids::{BlobRef, ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
-pub use media::{Frame, MediaRef, MediaStream};
+pub use media::{
+    Frame, FrameType, KEY_PATH, Key, MediaRef, MediaStream, PACKET_PADDING, PACKET_PATH, Packet, Ratio32, SideData, SoundParams,
+    StreamKind, StreamMedia, StreamParams, StreamSetup, VideoParams,
+};
 pub use project::{Missing, Refusal};
 pub use run::{
     ChainEntry, ChainRef, ChunkVerdictKind, ChunkVerdictRecord, Declared, InputCheckpoint, InputRead, LineageOff, LiveLogMark, OpenRead,
@@ -78,7 +81,10 @@ pub use ids::TrackIdentityOwned;
 #[cfg(feature = "std")]
 pub use layers::{Layer, Shows};
 #[cfg(feature = "std")]
-pub use media::{MediaRefOwned, MediaStreamOwned};
+pub use media::{
+    MediaRefOwned, MediaStreamOwned, PacketOwned, SideDataOwned, SoundParamsOwned, StreamMediaOwned, StreamParamsOwned, StreamSetupOwned,
+    VideoParamsOwned,
+};
 #[cfg(feature = "std")]
 pub use model::{CutState, ProjectModel, ProjectState, PutState, RunState};
 #[cfg(feature = "std")]

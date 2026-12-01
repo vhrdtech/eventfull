@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_core`: `Packet`, `StreamSetup`, `StreamParams`, `FrameType` and `Key` items, `PACKET_PATH`, `KEY_PATH` (TL-124).
+
 ### Fixed
 
 - An events track in its own stream file stores payloads raw, so mapped reads take them in place (CORE-131).

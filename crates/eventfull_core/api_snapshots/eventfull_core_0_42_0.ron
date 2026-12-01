@@ -1,6 +1,6 @@
 // eventfull_core 0.42.0 traits and types, saved by `ww api save`.
 // Do not edit, bump the crate version and save a new snapshot instead.
-// shrink_wrap sha256: 3bed5d7141dc6a3525d54e927bf40f1decfc656f4f6cd47ebfa32ee235d22d6a
+// shrink_wrap sha256: 259a671b23d2b95cd6587d283d98dd2d971fa151f677d5cf4528e6539e83369b
 (magic: 2837124336, ww_self_version: (major: 0, minor: 7, patch: 0), root: (docs: [
     "The contract of eventfull: every type a store, a file, a widget and a tool share, as wire_weaver types.",
     "",
@@ -19,7 +19,7 @@
     "  [ItemRef] (R3); [Marker], [Label], [Grade] and [Drawing] payloads.",
     "- Hints: [TrackHints] a producer gives one of its tracks (place, shown, size class), a [HintedTrack] in its run.",
     "- Time: `eventfull_time`\'s own types, which carry their wire form (re-exported here).",
-    "- Media: [MediaRef] and the [Frame] item of a frame index.",
+    "- Media: [MediaRef], the [Frame] item of a frame index, and a packet track\'s [Packet] and [Key] items.",
     "",
     "Item types come from wire_weaver bundles, named by a [TypeRef]; there is no value type model of eventfull\'s own.",
     "The crate does no I/O.",
@@ -496,22 +496,22 @@
         ], slot: None, series_opaque: false),
     ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
     SkippedFullVersion(crate_idx: 3, type_name: "TypedItem", signature: [
-        169,
-        86,
-        250,
-        106,
-        103,
-        123,
-        181,
-        149,
-        208,
-        209,
+        117,
+        25,
+        218,
+        56,
+        61,
         28,
-        94,
-        49,
-        54,
-        245,
-        180,
+        83,
+        69,
+        236,
+        229,
+        47,
+        29,
+        115,
+        132,
+        237,
+        193,
     ]),
     InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
         "One item of a stored track: its run, track and ordinal (0 is the first item). Stable while the run exists:",
@@ -980,6 +980,29 @@
             "Byte offset of the frame\'s packet in the file, when the demuxer gives it.",
         ], slot: None, series_opaque: false),
     ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "What a packet holds, as the codec\'s parser and its headers tell.",
+    ], ident: "FrameType", generics: [], variants: [
+        (docs: [
+            "A picture a decode can start at and give every frame on from there.",
+        ], ident: "Idr", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "A picture coded alone that is not an IDR: a recovery point, or an I-picture inside a group.",
+        ], ident: "I", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "A picture predicted from earlier ones.",
+        ], ident: "P", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "A picture predicted from earlier and later ones.",
+        ], ident: "B", fields: Unit, discriminant: 3, since: None),
+        (docs: [
+            "A picture whose type the parser does not tell.",
+        ], ident: "Picture", fields: Unit, discriminant: 4, since: None),
+        (docs: [], ident: "Sound", fields: Unit, discriminant: 5, since: None),
+        (docs: [
+            "Neither a picture nor sound.",
+        ], ident: "Other", fields: Unit, discriminant: 6, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
     InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
         "A grade a person or an agent gives an item or a span: positive is right, negative wrong, 0 unsure.",
     ], ident: "Grade", generics: [], fields: Named([
@@ -1001,14 +1024,14 @@
             "The run the track is of: one file holds many runs.",
         ], slot: None, series_opaque: false),
         (ident: Some("track"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
-        (ident: Some("hints"), default: None, since: None, ty: OutOfLine(type_idx: 78), docs: [], slot: None, series_opaque: false),
+        (ident: Some("hints"), default: None, since: None, ty: OutOfLine(type_idx: 79), docs: [], slot: None, series_opaque: false),
     ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
     InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
         "How a producer would have one track placed and shown; the default says nothing.",
     ], ident: "TrackHints", generics: [], fields: Named([
-        (ident: Some("place"), default: None, since: None, ty: OutOfLine(type_idx: 79), docs: [], slot: None, series_opaque: false),
-        (ident: Some("shown"), default: None, since: None, ty: OutOfLine(type_idx: 80), docs: [], slot: None, series_opaque: false),
-        (ident: Some("size"), default: None, since: None, ty: OutOfLine(type_idx: 81), docs: [], slot: None, series_opaque: false),
+        (ident: Some("place"), default: None, since: None, ty: OutOfLine(type_idx: 80), docs: [], slot: None, series_opaque: false),
+        (ident: Some("shown"), default: None, since: None, ty: OutOfLine(type_idx: 81), docs: [], slot: None, series_opaque: false),
+        (ident: Some("size"), default: None, since: None, ty: OutOfLine(type_idx: 82), docs: [], slot: None, series_opaque: false),
     ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
     InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
         "Where the track\'s lane goes.",
@@ -1074,10 +1097,10 @@
         (ident: Some("end"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
             "The end of the items read whole: the end of the last whole chunk read; [Self::first] when none was.",
         ], slot: None, series_opaque: false),
-        (ident: Some("hash"), default: None, since: None, ty: OutOfLine(type_idx: 83), docs: [
+        (ident: Some("hash"), default: None, since: None, ty: OutOfLine(type_idx: 84), docs: [
             "The hash of the chunks of `first..end`, or why there is none.",
         ], slot: None, series_opaque: false),
-        (ident: Some("tail"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 84)), docs: [
+        (ident: Some("tail"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 85)), docs: [
             "Items read past `end`: final items whose chunks were not hashed yet, or, for a reader past the final items,",
             "open items; None when none was.",
         ], slot: None, series_opaque: false),
@@ -1124,7 +1147,7 @@
         "A run named here is kept by gc while the run naming it is not deleted.",
     ], ident: "InputRead", generics: [], fields: Named([
         (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 33), docs: [], slot: None, series_opaque: false),
-        (ident: Some("tracks"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 86)), docs: [
+        (ident: Some("tracks"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 87)), docs: [
             "The tracks read; empty when the run read none of its items (a backfill run names the run it is the",
             "backfill of).",
         ], slot: None, series_opaque: false),
@@ -1137,7 +1160,7 @@
     InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
         "One track a run read: its identity and the range read.",
     ], ident: "TrackRead", generics: [], fields: Named([
-        (ident: Some("identity"), default: None, since: None, ty: OutOfLine(type_idx: 87), docs: [], slot: None, series_opaque: false),
+        (ident: Some("identity"), default: None, since: None, ty: OutOfLine(type_idx: 88), docs: [], slot: None, series_opaque: false),
         (ident: Some("range"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 39)), docs: [
             "The range read, on a named clock; none for all of the track.",
         ], slot: None, series_opaque: false),
@@ -1151,28 +1174,42 @@
         "stored track, and the current pointers pick the run a reader sees.",
     ], ident: "TrackIdentity", generics: [], fields: Named([
         (ident: Some("key"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
-        (ident: Some("dimensions"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 88)), docs: [
+        (ident: Some("dimensions"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 89)), docs: [
             "In ascending order of name, names unique ([is_canonical](Self::is_canonical)).",
         ], slot: None, series_opaque: false),
     ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
     SkippedFullVersion(crate_idx: 3, type_name: "Dimension", signature: [
-        24,
-        56,
-        7,
-        134,
-        21,
-        126,
-        16,
-        187,
-        51,
-        86,
-        30,
-        43,
-        36,
-        201,
-        118,
+        15,
+        195,
+        221,
+        77,
+        55,
+        124,
+        0,
+        138,
+        135,
+        242,
+        38,
+        14,
+        12,
+        248,
         90,
+        18,
     ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A keyframe of a packet track: the item of its keys track, whose start is the keyframe\'s presentation tick (its",
+        "[Packet::frame], else its decode tick).",
+        "",
+        "A seek finds the IDR picture at or before a tick here, and a frame id the group it lies in.",
+    ], ident: "Key", generics: [], fields: Named([
+        (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 33), docs: [
+            "The run whose packet track holds the keyframe.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("item"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "The keyframe\'s item number in the packet track.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("frame_type"), default: None, since: None, ty: OutOfLine(type_idx: 75), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
     InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
         "A label on an item or a span: a class name, a tag.",
     ], ident: "Label", generics: [], fields: Named([
@@ -1210,7 +1247,7 @@
         (ident: Some("name"), default: None, since: None, ty: String, docs: [], slot: None, series_opaque: false),
         (ident: Some("colour"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 66)), docs: [], slot: None, series_opaque: false),
         (ident: Some("note"), default: None, since: None, ty: String, docs: [], slot: None, series_opaque: false),
-        (ident: Some("kind"), default: None, since: None, ty: OutOfLine(type_idx: 93), docs: [], slot: None, series_opaque: false),
+        (ident: Some("kind"), default: None, since: None, ty: OutOfLine(type_idx: 95), docs: [], slot: None, series_opaque: false),
     ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
     InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
         "What a marker is for.",
@@ -1243,7 +1280,7 @@
         (ident: Some("container"), default: None, since: None, ty: String, docs: [
             "Container format (`mp4`, `mkv`, `wav`).",
         ], slot: None, series_opaque: false),
-        (ident: Some("streams"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 95)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("streams"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 97)), docs: [], slot: None, series_opaque: false),
     ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
     InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
         "One stream of a media file.",
@@ -1254,7 +1291,7 @@
         (ident: Some("codec"), default: None, since: None, ty: String, docs: [
             "Codec name (`h264`, `pcm_s16le`, `opus`).",
         ], slot: None, series_opaque: false),
-        (ident: Some("time_base"), default: None, since: None, ty: OutOfLine(type_idx: 96), docs: [
+        (ident: Some("time_base"), default: None, since: None, ty: OutOfLine(type_idx: 98), docs: [
             "Seconds per tick of the stream\'s time base (`1/60000`, `1/48000`).",
         ], slot: None, series_opaque: false),
         (ident: Some("clock"), default: None, since: None, ty: OutOfLine(type_idx: 48), docs: [
@@ -1297,6 +1334,188 @@
         ], slot: None, series_opaque: false),
     ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
     InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A compressed packet of one stream, a video or a sound frame: the item of a packet track (TL-124).",
+        "",
+        "A packet track holds one stream\'s packets in decode order. An item\'s start is the packet\'s decode tick on the media",
+        "clock (its dts, else its pts, else the tick of the packet before it), its end the start plus its duration. Its",
+        "presentation tick, [frame](Self::frame), is with its stream the frame\'s id.",
+        "",
+        "The bytes are kept as the source had them, followed by FFmpeg\'s 64 zero bytes of input padding, so a decoder reads",
+        "them where they lie.",
+    ], ident: "Packet", generics: [], fields: Named([
+        (ident: Some("pts"), default: None, since: None, ty: Option(some_ty: NumericAny(Base(I64))), docs: [
+            "Its presentation timestamp in the stream\'s time base, as the source has it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("dts"), default: None, since: None, ty: Option(some_ty: NumericAny(Base(I64))), docs: [
+            "Its decode timestamp in the stream\'s time base, as the source has it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("duration"), default: None, since: None, ty: NumericAny(Base(I64)), docs: [
+            "How long it lasts in the stream\'s time base; 0 where the source does not say.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("frame"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 38)), docs: [
+            "Its presentation tick on the media clock: with its stream, the frame\'s id. None where it has no pts.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("frame_type"), default: None, since: None, ty: OutOfLine(type_idx: 75), docs: [], slot: None, series_opaque: false),
+        (ident: Some("keyframe"), default: None, since: None, ty: Bool, docs: [
+            "Whether the container marks it as a keyframe: an IDR picture, or a recovery point.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("group"), default: None, since: None, ty: Option(some_ty: NumericAny(Base(U64))), docs: [
+            "The item number of the IDR picture its group starts at, its own for an IDR; None before the track\'s first IDR",
+            "and for a stream that is not video.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("setup_item"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "The item number of the packet that carries the stream\'s setup in force for this one: its own where it carries",
+            "[setup](Self::setup).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("setup"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 101)), docs: [
+            "The stream\'s setup: on the first packet a writer puts in a run\'s track, and where the stream\'s parameters",
+            "change.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("side_data"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 102)), docs: [
+            "Its side data, each with FFmpeg\'s `AVPacketSideDataType` number of its kind.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("padded"), default: None, since: None, ty: Vec(NumericAny(Base(U8))), docs: [
+            "Its bytes, then [PACKET_PADDING] zero bytes.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "What a decoder needs before a stream\'s packets: its parameters, and where its timestamps put tick 0.",
+    ], ident: "StreamSetup", generics: [], fields: Named([
+        (ident: Some("origin_ns"), default: None, since: None, ty: NumericAny(Base(I64)), docs: [
+            "Nanoseconds of the stream\'s timestamps (pts × time base) at tick 0 of the media clock.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("params"), default: None, since: None, ty: OutOfLine(type_idx: 103), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Side data of a packet or a stream: FFmpeg\'s `AVPacketSideDataType` number of its kind, and its bytes.",
+    ], ident: "SideData", generics: [], fields: Named([
+        (ident: Some("kind"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("bytes"), default: None, since: None, ty: Vec(NumericAny(Base(U8))), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A stream\'s parameters: its codec, the codec\'s setup bytes and what its packets decode to.",
+        "",
+        "Numbers that name a codec property (colour, field order) are FFmpeg\'s, which follow ITU-T H.273 where it has one;",
+        "codecs and formats go by FFmpeg\'s names.",
+    ], ident: "StreamParams", generics: [], fields: Named([
+        (ident: Some("index"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "The stream\'s index in its source.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("kind"), default: None, since: None, ty: OutOfLine(type_idx: 104), docs: [], slot: None, series_opaque: false),
+        (ident: Some("codec"), default: None, since: None, ty: String, docs: [
+            "The codec by FFmpeg\'s name: `h264`, `aac`, `mjpeg`.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("codec_tag"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "The container\'s tag of the codec, 0 where none.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("time_base"), default: None, since: None, ty: OutOfLine(type_idx: 105), docs: [
+            "The time base of the packets\' timestamps and durations.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("extradata"), default: None, since: None, ty: Vec(NumericAny(Base(U8))), docs: [
+            "The codec\'s setup bytes: H.264\'s SPS and PPS, AAC\'s AudioSpecificConfig; empty where none.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("bit_rate"), default: None, since: None, ty: NumericAny(Base(I64)), docs: [
+            "Bits a second, 0 where unknown.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("bits_per_coded_sample"), default: None, since: None, ty: NumericAny(Base(I32)), docs: [
+            "Bits a coded sample, 0 where unknown.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("bits_per_raw_sample"), default: None, since: None, ty: NumericAny(Base(I32)), docs: [
+            "Bits a sample before coding, 0 where unknown.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("profile"), default: None, since: None, ty: NumericAny(Base(I32)), docs: [
+            "The codec\'s profile, FFmpeg\'s number; negative where unknown.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("level"), default: None, since: None, ty: NumericAny(Base(I32)), docs: [
+            "The codec\'s level; negative where unknown.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("side_data"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 102)), docs: [
+            "The stream\'s own side data (a display matrix).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("media"), default: None, since: None, ty: OutOfLine(type_idx: 106), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Which kind of stream it is.",
+    ], ident: "StreamKind", generics: [], variants: [
+        (docs: [], ident: "Video", fields: Unit, discriminant: 0, since: None),
+        (docs: [], ident: "Sound", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "Timed metadata, subtitles.",
+        ], ident: "Other", fields: Unit, discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A ratio of two 32-bit integers, as FFmpeg gives time bases and aspect ratios.",
+    ], ident: "Ratio32", generics: [], fields: Named([
+        (ident: Some("num"), default: None, since: None, ty: NumericAny(Base(I32)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("den"), default: None, since: None, ty: NumericAny(Base(I32)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "What a stream\'s packets decode to.",
+    ], ident: "StreamMedia", generics: [], variants: [
+        (docs: [], ident: "Video", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 107), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [], ident: "Sound", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 108), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [], ident: "Other", fields: Unit, discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A video stream\'s pictures.",
+    ], ident: "VideoParams", generics: [], fields: Named([
+        (ident: Some("width"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("height"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("format"), default: None, since: None, ty: Option(some_ty: String), docs: [
+            "The pixel format by FFmpeg\'s name, `yuv420p`.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("sample_aspect"), default: None, since: None, ty: OutOfLine(type_idx: 105), docs: [
+            "The pixels\' aspect ratio; 0/1 where unknown.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("frame_rate"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 105)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("field_order"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Field order: 0 unknown, 1 progressive, then FFmpeg\'s interlaced orders.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("color_range"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Colour range: 0 unknown, 1 video range, 2 full range.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("color_primaries"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("color_trc"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("color_space"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("chroma_location"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Chroma sample location, FFmpeg\'s number.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("video_delay"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Frames a decoder holds before its first output.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A sound stream\'s samples.",
+    ], ident: "SoundParams", generics: [], fields: Named([
+        (ident: Some("rate"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Samples a second.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("channels"), default: None, since: None, ty: NumericAny(Base(U16)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("layout_mask"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "Which speakers the channels are, FFmpeg\'s native mask; 0 where the layout names none.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("format"), default: None, since: None, ty: Option(some_ty: String), docs: [
+            "The sample format by FFmpeg\'s name, `fltp`.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("frame_size"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Samples a channel in each packet, 0 where it varies.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("block_align"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("initial_padding"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Samples the encoder put before the sound.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("trailing_padding"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Samples the encoder put after the sound.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("seek_preroll"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Samples to decode before a seek\'s target to get it right.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
         "Who wrote a run.",
     ], ident: "Producer", generics: [], fields: Named([
         (ident: Some("id"), default: None, since: None, ty: String, docs: [
@@ -1328,8 +1547,8 @@
         "writer writes only what is new. Only the record is part of the [RunId].",
     ], ident: "RunDescribe", generics: [], fields: Named([
         (ident: Some("id"), default: None, since: None, ty: OutOfLine(type_idx: 33), docs: [], slot: None, series_opaque: false),
-        (ident: Some("record"), default: None, since: None, ty: OutOfLine(type_idx: 101), docs: [], slot: None, series_opaque: false),
-        (ident: Some("notes"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 102)), docs: [
+        (ident: Some("record"), default: None, since: None, ty: OutOfLine(type_idx: 112), docs: [], slot: None, series_opaque: false),
+        (ident: Some("notes"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 113)), docs: [
             "Each once.",
         ], slot: None, series_opaque: false),
         (ident: Some("manifest"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 62)), docs: [
@@ -1343,11 +1562,11 @@
         "it holds nothing that differs between two runs of the same inputs: no wall time (that is the",
         "[began](crate::Call::Began) entry\'s), no machine name.",
     ], ident: "RunRecord", generics: [], fields: Named([
-        (ident: Some("producer"), default: None, since: None, ty: OutOfLine(type_idx: 98), docs: [], slot: None, series_opaque: false),
+        (ident: Some("producer"), default: None, since: None, ty: OutOfLine(type_idx: 109), docs: [], slot: None, series_opaque: false),
         (ident: Some("settings"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 46)), docs: [
             "The settings the producer declared, typed by its bundle.",
         ], slot: None, series_opaque: false),
-        (ident: Some("inputs"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 85)), docs: [
+        (ident: Some("inputs"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 86)), docs: [
             "The runs read, with the tracks read of each and their ranges (lineage).",
         ], slot: None, series_opaque: false),
         (ident: Some("covers"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 39)), docs: [
@@ -1409,7 +1628,7 @@
         (ident: Some("len"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
             "The file\'s length in bytes.",
         ], slot: None, series_opaque: false),
-        (ident: Some("kept"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 76)), docs: [
+        (ident: Some("kept"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 77)), docs: [
             "The bytes kept, in order of offset, none overlapping another or a pruned span.",
         ], slot: None, series_opaque: false),
         (ident: Some("pruned"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 60)), docs: [
@@ -1627,7 +1846,7 @@
     (crate_id: "eventfull_core", version: (major: 0, minor: 42, patch: 0, pre: None, build: None)),
     (crate_id: "eventfull_time", version: (major: 0, minor: 42, patch: 0, pre: None, build: None)),
     (crate_id: "ww_version", version: (major: 0, minor: 2, patch: 0, pre: None, build: None)),
-    (crate_id: "ww_tape", version: (major: 0, minor: 17, patch: 0, pre: None, build: None)),
+    (crate_id: "ww_tape", version: (major: 0, minor: 17, patch: 1, pre: None, build: None)),
     (crate_id: "exact_units", version: (major: 0, minor: 1, patch: 0, pre: None, build: None)),
 ], root_omitted: None, wire: Some((line: 0, revision: 0)), ext_wire: Some([
     Some((line: 0, revision: 0)),
