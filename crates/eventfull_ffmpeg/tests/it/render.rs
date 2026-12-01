@@ -196,6 +196,7 @@ fn a_mux_writes_video_and_sound_into_one_file() {
             size: EncodeSize::Source,
             step: Step::Rate(FrameRate { num: NonZeroU32::new(30).expect("30"), den: NonZeroU32::MIN }),
             gop: None,
+            restart: None,
         },
         sound: Some(SoundEncoderOptions { encoder: "aac".to_owned(), options: Vec::new(), shape: stereo() }),
     };

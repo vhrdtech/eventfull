@@ -165,6 +165,7 @@ fn proxies_on(
             size: EncodeSize::Width(NonZeroU32::new(640).expect("a width")),
             step: Step::Rate(rate(2)),
             gop: NonZeroU32::new(20),
+            restart: None,
         },
     )?;
     let keyframes = ImageWriter::create(&p.keyframes, ImageOptions { pick: Pick::Keyframes, quality: 3 })?;
@@ -410,6 +411,7 @@ fn a_cancel_stops_the_pump() {
             size: EncodeSize::Source,
             step: Step::Every,
             gop: None,
+            restart: None,
         },
     );
     assert!(matches!(missing, Err(FfmpegError::NoEncoder { .. })));

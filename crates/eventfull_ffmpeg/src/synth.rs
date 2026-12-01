@@ -90,29 +90,59 @@ fn skipped(rec: &Recording, t: i64) -> bool {
     rec.jump.is_some_and(|(a, b)| a.get() <= t && t < b.get())
 }
 
+/// How [`write_with`] writes a recording: its sound's rate and where its timestamps start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WriteOptions {
+    /// The tone's sample rate.
+    pub audio_rate: i32,
+    /// The first frame's and the first sample's timestamp: a later part of a longer recording.
+    pub start: Millis<i64>,
+}
+
+impl Default for WriteOptions {
+    fn default() -> Self {
+        Self { audio_rate: AUDIO_RATE, start: Millis::new(0) }
+    }
+}
+
 /// Write `rec` to `path`, H.264 and AAC in the container its extension names.
 pub fn write(path: &Path, rec: &Recording) -> Result<(), FfmpegError> {
+    write_with(path, rec, WriteOptions::default())
+}
+
+/// Write `rec` to `path` as `options` say, H.264 and AAC in the container its extension names.
+pub fn write_with(path: &Path, rec: &Recording, options: WriteOptions) -> Result<(), FfmpegError> {
     ffmpeg_next::init().map_err(ff("start"))?;
     ffmpeg_next::log::set_level(ffmpeg_next::log::Level::Error);
     let mut output = format::output(path).map_err(ff("create the file"))?;
     let global = output.format().flags().contains(format::Flags::GLOBAL_HEADER);
     let mut video = video_encoder(rec, global)?;
     output.add_stream(video.codec()).map_err(ff("add a stream"))?.set_parameters(&video);
-    let mut audio = if rec.audio { Some(audio_encoder(global)?) } else { None };
+    let mut audio = if rec.audio {
+        Some(audio_encoder(global, options.audio_rate)?)
+    } else {
+        None
+    };
     if let Some(a) = &audio {
         output.add_stream(a.codec()).map_err(ff("add a stream"))?.set_parameters(a);
     }
     output.write_header().map_err(ff("write the header"))?;
-    scenes(rec, &mut video, &mut output)?;
+    scenes(rec, options.start, &mut video, &mut output)?;
     if let Some(a) = audio.as_mut() {
-        tone(rec, a, &mut output)?;
+        tone(rec, options, a, &mut output)?;
     }
     output.write_trailer().map_err(ff("write the trailer"))
 }
 
 /// The frames of the file, outside its jump.
-fn scenes(rec: &Recording, video: &mut encoder::Video, output: &mut format::context::Output) -> Result<(), FfmpegError> {
+fn scenes(
+    rec: &Recording,
+    start: Millis<i64>,
+    video: &mut encoder::Video,
+    output: &mut format::context::Output,
+) -> Result<(), FfmpegError> {
     let vtb = Rational::new(1, rec.fps);
+    let first = start.get() * i64::from(rec.fps) / 1000;
     let end = rec.length.get() * i64::from(rec.fps) / 1000;
     let mut picture = frame::Video::new(Pixel::YUV420P, rec.width, rec.height);
     let mut durations = HashMap::new();
@@ -128,8 +158,8 @@ fn scenes(rec: &Recording, video: &mut encoder::Video, output: &mut format::cont
             }
             picture.data_mut(1).fill(128);
             picture.data_mut(2).fill(128);
-            picture.set_pts(Some(pts));
-            durations.insert(pts, duration);
+            picture.set_pts(Some(first + pts));
+            durations.insert(first + pts, duration);
             video.send_frame(&picture).map_err(ff("encode video"))?;
             drain(video, output, &mut durations, vtb)?;
         }
@@ -175,13 +205,13 @@ fn video_encoder(rec: &Recording, global: bool) -> Result<encoder::Video, Ffmpeg
     h264_encoder(shape, global)
 }
 
-fn audio_encoder(global: bool) -> Result<encoder::Audio, FfmpegError> {
+fn audio_encoder(global: bool, rate: i32) -> Result<encoder::Audio, FfmpegError> {
     let codec = encoder::find(codec::Id::AAC).ok_or_else(|| FfmpegError::NoEncoder { name: "aac".to_owned() })?;
     let mut enc = codec::context::Context::new_with_codec(codec).encoder().audio().map_err(ff("make an encoder"))?;
-    enc.set_rate(AUDIO_RATE);
+    enc.set_rate(rate);
     enc.set_format(format::Sample::F32(Layout::Planar));
     enc.set_channel_layout(ChannelLayout::STEREO);
-    enc.set_time_base(Rational::new(1, AUDIO_RATE));
+    enc.set_time_base(Rational::new(1, rate));
     if global {
         enc.set_flags(codec::Flags::GLOBAL_HEADER);
     }
@@ -189,20 +219,22 @@ fn audio_encoder(global: bool) -> Result<encoder::Audio, FfmpegError> {
 }
 
 /// A 440 Hz tone over the file, outside its jump, in the encoder's frames.
-fn tone(rec: &Recording, enc: &mut encoder::Audio, output: &mut format::context::Output) -> Result<(), FfmpegError> {
-    let tb = Rational::new(1, AUDIO_RATE);
+fn tone(rec: &Recording, options: WriteOptions, enc: &mut encoder::Audio, output: &mut format::context::Output) -> Result<(), FfmpegError> {
+    let rate = options.audio_rate;
+    let tb = Rational::new(1, rate);
     let size = enc.frame_size().max(1) as usize;
-    let total = rec.length.get() * i64::from(AUDIO_RATE) / 1000;
+    let total = rec.length.get() * i64::from(rate) / 1000;
+    let first = options.start.get() * i64::from(rate) / 1000;
     let mut at = 0i64;
     while at < total {
-        let t = at * 1000 / i64::from(AUDIO_RATE);
+        let t = at * 1000 / i64::from(rate);
         if !skipped(rec, t) {
             let mut f = frame::Audio::new(format::Sample::F32(Layout::Planar), size, ChannelLayout::STEREO);
-            f.set_rate(AUDIO_RATE.cast_unsigned());
-            f.set_pts(Some(at));
+            f.set_rate(rate.cast_unsigned());
+            f.set_pts(Some(first + at));
             for ch in 0..2 {
                 for (k, v) in f.plane_mut::<f32>(ch).iter_mut().enumerate() {
-                    let n = (at + i64::try_from(k).expect("a frame is short")) as f64 / f64::from(AUDIO_RATE);
+                    let n = (at + i64::try_from(k).expect("a frame is short")) as f64 / f64::from(rate);
                     *v = (0.2 * (2.0 * std::f64::consts::PI * 440.0 * n).sin()) as f32;
                 }
             }

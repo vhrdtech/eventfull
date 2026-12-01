@@ -15,6 +15,9 @@ use crate::video::frames::convert_to;
 /// [`FrameRate::slot`](eventfull_picture::FrameRate::slot)`(0, i)`, and slots before the first frame show the first
 /// frame. A frame no slot falls in is not converted; over a jump in the timestamps the slots show the last frame
 /// converted.
+///
+/// In a span only the frames and slots from its start to its end are given out; slots keep their numbers from
+/// tick 0, frames are counted from the first given.
 pub(crate) struct Cadence {
     step: Step,
     convert: Convert,
@@ -23,12 +26,33 @@ pub(crate) struct Cadence {
     next: u64,
     /// The conversion holds the frame on screen.
     have: bool,
+    /// The span given out, ns of the media clock: from its start to before its end.
+    window: (i64, i64),
 }
 
 impl Cadence {
     pub(crate) fn new(shape: FrameShape, step: Step) -> Self {
         let (convert, format) = convert_to(shape);
-        Self { step, convert, format, next: 0, have: false }
+        Self {
+            step,
+            convert,
+            format,
+            next: 0,
+            have: false,
+            window: (i64::MIN, i64::MAX),
+        }
+    }
+
+    /// Give out only the frames and slots from `from` to before `end`: called before the first frame, and again
+    /// where the end moves.
+    pub(crate) fn span(&mut self, from: Tick, end: Tick) {
+        if let (Step::Rate(rate), false) = (self.step, self.have) {
+            // the first slot at or after `from`: slot `i` is at `i * den / num` s, rounded down to a tick
+            let num = i128::from(from.0.max(0)) * i128::from(rate.num.get());
+            let den = i128::from(rate.den.get()) * crate::source::NANOS;
+            self.next = u64::try_from(num.div_euclid(den) + i128::from(num.rem_euclid(den) != 0)).unwrap_or(u64::MAX);
+        }
+        self.window = (from.0, end.0);
     }
 
     /// The format frames come out in.
@@ -42,15 +66,20 @@ impl Cadence {
         frame: &DecodedVideo<'_>,
         mut emit: impl FnMut(&mut frame::Video, u64, Tick) -> Result<(), FfmpegError>,
     ) -> Result<(), FfmpegError> {
+        let (from, end) = self.window;
         match self.step {
             Step::Every => {
+                if frame.start().0 < from || frame.start().0 >= end {
+                    return Ok(());
+                }
                 let out = self.convert.run(frame.frame)?;
                 emit(out, self.next, frame.start())?;
                 self.next += 1;
             }
             Step::Rate(_) => {
-                self.fill(frame.start().0, &mut emit)?;
-                if !self.have || self.slot(self.next).is_some_and(|s| s < frame.end().0) {
+                self.fill(frame.start().0.min(end), &mut emit)?;
+                let due = self.slot(self.next).is_some_and(|s| s < frame.end().0 && s < end);
+                if (!self.have && frame.start().0 < end) || due {
                     self.convert.run(frame.frame)?;
                     self.have = true;
                 }
@@ -66,7 +95,7 @@ impl Cadence {
         mut emit: impl FnMut(&mut frame::Video, u64, Tick) -> Result<(), FfmpegError>,
     ) -> Result<(), FfmpegError> {
         match (self.step, end) {
-            (Step::Rate(_), Some(end)) => self.fill(end.0, &mut emit),
+            (Step::Rate(_), Some(end)) => self.fill(end.0.min(self.window.1), &mut emit),
             _ => Ok(()),
         }
     }

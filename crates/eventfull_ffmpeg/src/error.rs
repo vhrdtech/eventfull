@@ -74,7 +74,7 @@ pub enum FfmpegError {
     },
     /// A sink on its own thread stopped before the pump finished it, without an error of its own.
     SinkStopped,
-    /// A tick is past what the file's clock can seek to.
+    /// A tick is past what the file's clock can seek to, or a read from it finds no start within its bounds.
     Range {
         /// The tick, ns of the media clock.
         at: i64,

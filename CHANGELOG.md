@@ -17,11 +17,22 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `EventsOptions::chain` with `EventsChain::Own`: an events track in an aligned stream file of its own (CORE-131).
 - `RunReader::sealed_ends` and `ChainReader::sealed_end`: where each track's sealed items or samples end (CORE-131).
 - A store open to read follows an events track's own stream file while the run is written (CORE-131).
+- `Pump::open_source`: demux a pipe or a byte stream fed segments (`MediaSource`, `SegmentFeed`) as well as a file (TL-120).
+- `SourcePacket` gives dts, duration, frame type, side data and its stream's `StreamParams`; `PacketSink::stream` reports changes (TL-120).
+- Caller sinks: `VideoEncoder`, `SoundEncoder`, `ImageWriter`, `RawVideo` and `RawSound` take a `PacketOut`, `FrameOut` or `SampleOut` (TL-120).
+- `VideoEncoderOptions::restart`: a fresh encoder at every multiple of a length, each stretch encoded alone (TL-120).
+- `Pump::run_from`: decode a span from its IDR picture to a movable `SpanEnd`; joined spans equal one read (TL-120).
+- `FrameSink::span` gives sinks the span, asks how far they need video; `Pumped::until` tells where reads stopped (TL-120).
 
 ### Changed
 
 - Breaking: `RunReader::series` and `RunClosed::series` are renamed `streams`; they hold events tracks' stream files too (CORE-131).
 - Breaking: `EventsOptions` has a `chain` field; struct literals add `..Default::default()` (CORE-131).
+- `VideoEncoderOptions` has a `restart` field: callers add `restart: None` to keep one encoder (TL-120).
+- `ImageWriter::path_of` moved to `JpegFiles::path_of`; the file sinks are the default outs of the generic sinks (TL-120).
+- `Pumped` has an `until` field: callers that build one add `until: None` (TL-120).
+- Sound sinks place samples on a grid from tick 0; after a jump the resampler restarts on its period (TL-120).
+- `SoundEdit` numbers samples from tick 0 as `RawSound` does, and hands on no silence (TL-120).
 
 ## [0.38.0] - 2026-12-01
 

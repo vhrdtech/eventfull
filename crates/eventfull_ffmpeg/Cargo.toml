@@ -25,7 +25,7 @@ exact_units = { workspace = true }
 eventfull_ffmpeg = { workspace = true, features = ["synth"] }
 tempfile = { workspace = true }
 
-# The workspace lints with unsafe code allowed to deny level (hardware decode calls FFmpeg directly, in hw.rs only: ffmpeg-next has no safe hardware-device interface); keep in step with [workspace.lints]
+# The workspace lints with unsafe code allowed to deny level (hw.rs, share.rs, params.rs and parse.rs call FFmpeg directly where ffmpeg-next has no safe interface: hardware devices, frame references, codec parameters, parsers); keep in step with [workspace.lints]
 [lints.rust]
 unsafe_code = "deny"
 

@@ -27,7 +27,11 @@
 //!   encoder by name), [`Mux`] (encoded video and sound in one file), [`SoundEdit`] (a closure changes the samples
 //!   on the way). A slot `i` of a rate holds the frame on screen at `i / rate` from tick 0; sound is written from
 //!   tick 0, silent where the file has none. [`Pump::run_ranges`] reads ranges of the file back to back on an
-//!   output clock: frame-exact starts, sound cut to the sample.
+//!   output clock: frame-exact starts, sound cut to the sample. [`Pump::run_from`] reads a span from the IDR picture
+//!   at or before its start to a [`SpanEnd`] that may move while it runs; each sink takes the span
+//!   ([`FrameSink::span`]) and writes what falls in it, so spans joined anywhere write what one read writes.
+//! - Caller sinks: the encoders and [`ImageWriter`] hand their packets to a [`PacketOut`], [`RawVideo`] its frames to
+//!   a [`FrameOut`], [`RawSound`] its samples to a [`SampleOut`]; the file sinks are their default outs.
 //! - [`Threaded`]: a frame sink on a thread of its own behind a bounded queue; frames are shared, not copied, so the
 //!   pump decodes on while the sink converts and encodes.
 //! - [`FilterGraph`]: FFmpeg's filters from a spec over frames, times kept; [`SoundGraph`] the same over sound;
@@ -38,13 +42,22 @@
 //! Ticks count the file's media clock: a nanosecond each, tick 0 the earliest start of its video and audio stream.
 //! Both readers of a file count the same ticks. Mapping them to a run's clock is the caller's.
 //!
-//! Its items in `FEATURES.md`: `TL-102`, `TL-103`, `TL-105`, `TL-109`, `TL-111`, `TL-113`.
+//! Its items in `FEATURES.md`: `TL-102`, `TL-103`, `TL-105`, `TL-109`, `TL-111`, `TL-113`, `TL-120`.
 
 mod error;
+mod feed;
 mod filter;
 #[expect(unsafe_code, reason = "ffmpeg-next has no safe interface for hardware devices")]
 mod hw;
 mod index;
+mod nal;
+#[expect(
+    unsafe_code,
+    reason = "ffmpeg-next reads few fields of a stream's codec parameters, and none of its extradata"
+)]
+mod params;
+#[expect(unsafe_code, reason = "ffmpeg-next has no interface to FFmpeg's codec parsers")]
+mod parse;
 mod pump;
 #[expect(unsafe_code, reason = "ffmpeg-next has no safe interface for a new reference to a frame's buffers")]
 mod share;
@@ -56,12 +69,17 @@ pub mod synth;
 mod video;
 
 pub use crate::error::{FfmpegCause, FfmpegError};
+pub use crate::feed::{MediaSource, SegmentFeed};
 pub use crate::filter::{FilterGraph, SoundGraph};
 pub use crate::index::{FrameScan, REORDER_FRAMES_MAX, ScanCounts, ScanStep, ScannedIndex, scan};
-pub use crate::pump::{DecodedSound, DecodedVideo, FrameSink, PacketKind, PacketSink, Pump, PumpOptions, Pumped, SourcePacket};
+pub use crate::params::{MediaParams, Ratio, SoundParams, StreamParams, VideoParams};
+pub use crate::pump::{
+    DecodedSound, DecodedVideo, FrameSink, FrameType, PacketKind, PacketSink, Pump, PumpOptions, Pumped, SourcePacket, SpanEnd,
+};
 pub use crate::sinks::{
-    EncodeSize, Filtered, ImageOptions, ImageWriter, Mux, MuxOptions, Pick, RawFormat, RawSound, RawVideo, Remux, SoundEdit, SoundEncoder,
-    SoundEncoderOptions, Threaded, VideoEncoder, VideoEncoderOptions,
+    EncodeSize, EncodedFile, EncodedPacket, EncodedStream, Filtered, FrameOut, ImageOptions, ImageWriter, JpegFiles, Mux, MuxOptions,
+    PacketOut, Pick, RawFormat, RawFrame, RawSound, RawSoundFile, RawVideo, RawVideoFile, Remux, SampleOut, Setup, SoundEdit, SoundEncoder,
+    SoundEncoderOptions, Threaded, VideoEncoder, VideoEncoderOptions, to_s16,
 };
 pub use crate::sound::{SoundReader, SoundSpan};
 pub use crate::source::{SourceInfo, probe};

@@ -6,6 +6,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use eventfull_picture::FrameRate;
+use eventfull_time::Tick;
 use ffmpeg_next::frame;
 
 use crate::error::FfmpegError;
@@ -23,6 +24,12 @@ enum Message {
     Sound {
         frame: frame::Audio,
         start: i64,
+    },
+    /// A span, the sink's answer to `reply`.
+    Span {
+        from: Tick,
+        end: Tick,
+        reply: SyncSender<Result<Tick, FfmpegError>>,
     },
     Finish(Pumped),
 }
@@ -138,6 +145,16 @@ impl<S> FrameSink for Threaded<S> {
         self.send(message)
     }
 
+    /// Hands the span on and waits for the sink's answer: after the frames queued before it.
+    fn span(&mut self, from: Tick, end: Tick) -> Result<Tick, FfmpegError> {
+        let (reply, answer) = sync_channel(1);
+        self.send(Message::Span { from, end, reply })?;
+        match answer.recv() {
+            Ok(result) => result,
+            Err(_stopped) => Err(self.ended_with()),
+        }
+    }
+
     fn finish(&mut self, pumped: &Pumped) -> Result<(), FfmpegError> {
         if self.thread.is_none() {
             return match self.ended.as_mut().map(|e| std::mem::replace(&mut e.result, Ok(()))) {
@@ -173,6 +190,11 @@ fn run<S: FrameSink>(mut sink: S, queue: &Receiver<Message>) -> Ended<S> {
         let (step, last) = match message {
             Message::Video { frame, start, end, frame_rate } => (sink.video(&DecodedVideo::new(&frame, start, end, frame_rate)), false),
             Message::Sound { frame, start } => (sink.sound(&DecodedSound::new(&frame, start)), false),
+            Message::Span { from, end, reply } => {
+                // an error goes back to the pump, which stops; a pump gone takes no answer
+                drop(reply.send(sink.span(from, end)));
+                (Ok(()), false)
+            }
             Message::Finish(pumped) => (sink.finish(&pumped), true),
         };
         busy += started.elapsed();

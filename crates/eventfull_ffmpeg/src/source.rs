@@ -8,6 +8,7 @@ use eventfull_sound::AudioInfo;
 use eventfull_time::Ticks;
 use ffmpeg_next::{Packet, Rational, codec, decoder, format, frame, media};
 
+use crate::MediaSource;
 use crate::error::{FfmpegError, ff};
 
 /// Nanoseconds in a second: the media clock's ticks.
@@ -53,8 +54,19 @@ pub(crate) struct Input {
 impl Input {
     /// Open the file at `path`.
     pub(crate) fn open(path: &Path) -> Result<Self, FfmpegError> {
+        Self::open_source(MediaSource::File(path.to_owned()))
+    }
+
+    /// Open `source`: a file, or a byte stream read until FFmpeg knows its streams.
+    pub(crate) fn open_source(source: MediaSource) -> Result<Self, FfmpegError> {
         init()?;
-        let input = format::input(path).map_err(ff("open the file"))?;
+        let input = match source {
+            MediaSource::File(path) => format::input(&path),
+            MediaSource::Stream(read) => {
+                format::context::StreamIo::from_read(read).and_then(|io| format::input_from_stream(io, None, None))
+            }
+        }
+        .map_err(ff("open the file"))?;
         let video = input.streams().best(media::Type::Video).map(|s| s.index());
         let audio = input.streams().best(media::Type::Audio).map(|s| s.index());
         let clock = Clock { start: start(&input, video, audio) };
