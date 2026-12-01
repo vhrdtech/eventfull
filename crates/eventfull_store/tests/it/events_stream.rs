@@ -5,8 +5,8 @@ use std::path::Path;
 
 use eventfull_core::{Ends, EventsDef, RunId, TrackId};
 use eventfull_store::{
-    CloseAs, EventItem, EventsChain, EventsOptions, MemoryBound, ProjectFile, ProjectOptions, ReadMode, Refused, RunOptions, RunReader,
-    SealedEnd, StoreError,
+    ChunkCache, CloseAs, EventItem, EventsChain, EventsOptions, Follow, MemoryBound, ProjectFile, ProjectOptions, ReadMode, Refused,
+    RunOptions, RunReader, SealedEnd, Store, StoreError, StoreOptions,
 };
 use eventfull_time::Tick;
 use ww_tape::TrackDefOwned;
@@ -385,4 +385,104 @@ fn late_items_of_an_own_track_go_to_a_stream_file_of_the_backfill_run() {
     let mut got = starts.clone();
     got.sort_unstable();
     assert_eq!(got, want, "every late item, in any order of chunks");
+}
+
+/// The items of run `run`'s track `track` a store open to read shows after a refresh: of its snapshot while the run
+/// is written, else of the file.
+fn followed(r: &Store, run: RunId, track: TrackId) -> Vec<EventItem> {
+    r.refresh().expect("refresh");
+    let snap = r.snapshot().expect("snapshot");
+    if let Some(f) = snap.runs.get(&run) {
+        let Some(t) = f.tracks.get(&track) else { return Vec::new() };
+        let read = t.items(None, &ChunkCache::process()).expect("items");
+        assert_eq!(read.stopped, None);
+        return read.items;
+    }
+    assert!(snap.closed.contains(&run), "a run the store knows");
+    items(&r.read_run(run).expect("read the run"), track)
+}
+
+#[test]
+fn a_store_open_to_read_follows_an_own_track_while_it_is_written_and_reopened() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = begin(root.path(), options(16, 4));
+    let mut h = w.add_events_track_with(&packets(), OWN).expect("track");
+    let mut n = w.add_events_track(&notes()).expect("track");
+    let run = w.id();
+    w.project.flush().expect("flush");
+    let r = Store::open_read(&common::project_path(root.path()), StoreOptions::deterministic(), Follow::OnRefresh).expect("open to read");
+    assert!(followed(&r, run, id(&packets())).is_empty(), "nothing sealed yet");
+    let mut written = Vec::new();
+    for batch in 0..10 {
+        written.extend(push(&mut h, batch * 40, (batch + 1) * 40, 0));
+        n.push(Tick(batch.cast_signed()), Tick(batch.cast_signed()), 0, b"n").expect("push");
+        w.project.flush().expect("flush");
+        let sealed = usize::try_from(w.live().snapshot().tracks[&id(&packets())].sealed_items()).expect("small");
+        assert!(sealed > 0, "sealed chunks after batch {batch}");
+        let got = followed(&r, run, id(&packets()));
+        assert_eq!(got.len(), sealed, "after batch {batch}");
+        assert_eq!(got, written[..sealed], "after batch {batch}");
+    }
+    drop((h, n));
+    w.close(CloseAs::Closed).expect("close");
+    assert_eq!(followed(&r, run, id(&packets())), written, "read from the files once closed");
+
+    // reopened: followed again from the stream file's first block, its chunks held passed over
+    let w = InProject::reopen(root.path(), run, options(16, 4)).expect("reopen");
+    let mut h = w.events(w.track_number(id(&packets())).expect("the track")).expect("its handle");
+    written.extend(push(&mut h, 400, 480, 0));
+    w.project.flush().expect("flush");
+    let sealed = usize::try_from(w.live().snapshot().tracks[&id(&packets())].sealed_items()).expect("small");
+    assert!(sealed > 400, "sealed chunks after the reopen: {sealed}");
+    assert_eq!(followed(&r, run, id(&packets())), written[..sealed]);
+    drop(h);
+    w.close(CloseAs::Closed).expect("close");
+    assert_eq!(followed(&r, run, id(&packets())), written);
+    assert!(r.follow_damage().is_empty(), "{:?}", r.follow_damage());
+    assert_eq!(r.follow_passed(), 0);
+}
+
+#[test]
+fn damage_in_a_followed_stream_file_ends_its_track_alone() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = begin(root.path(), options(16, 4));
+    let mut h = w.add_events_track_with(&packets(), OWN).expect("track");
+    let mut n = w.add_events_track(&notes()).expect("track");
+    let run = w.id();
+    push(&mut h, 0, 200, 0);
+    for i in 0..40 {
+        n.push(Tick(i), Tick(i), 0, b"n").expect("push");
+    }
+    n.seal().expect("seal");
+    w.project.flush().expect("flush");
+    // the writer stops with the run open: a store open to read follows it
+    drop((h, n));
+    drop(w);
+    let path =
+        eventfull_store::layout::stream_file(&eventfull_store::layout::files_dir(&common::project_path(root.path())), run, id(&packets()));
+    let ends = blocks(&path);
+    // the chunk that ends at item 96: the chunks before it are whole
+    let at = ends.iter().position(|(_, e)| *e == Some(96)).expect("a chunk ending at item 96");
+    let start = ends[at - 1].0;
+    let mut bytes = std::fs::read(&path).expect("read");
+    bytes[start + 12] ^= 0x5a;
+    std::fs::write(&path, &bytes).expect("write");
+
+    let r = Store::open_read(&common::project_path(root.path()), StoreOptions::deterministic(), Follow::OnRefresh).expect("open to read");
+    assert!(r.follow_damage().is_empty(), "the project file is whole: {:?}", r.follow_damage());
+    let snap = r.snapshot().expect("snapshot");
+    let all = eventfull_time::TickSpan::new(Tick(0), Tick(1_000_000)).expect("a span");
+    let packets = snap.runs[&run].tracks[&id(&packets())]
+        .reads(ChunkCache::process())
+        .expect("reads")
+        .count(all)
+        .expect("count");
+    assert_eq!(packets.items, 80, "the chunks before the damage: {packets:?}");
+    assert!(packets.tail_damage_places >= 1, "the damage after the track's end is said: {packets:?}");
+    let notes = snap.runs[&run].tracks[&id(&notes())]
+        .reads(ChunkCache::process())
+        .expect("reads")
+        .count(all)
+        .expect("count");
+    assert_eq!((notes.items, notes.tail_damage_places), (40, 0), "{notes:?}");
 }
