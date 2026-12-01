@@ -1672,12 +1672,9 @@ impl<'a> EventReads<'a> {
         Ok(checked)
     }
 
-    /// The first chunk of `chunks` whose verdict answers damage to these reads, as a summary over it takes it. None on
-    /// a pruned track: its chunk entries and leaf nodes hold, only its items are gone, which [Self::chunk] refuses.
+    /// The first chunk of `chunks` whose verdict answers damage to these reads, as a summary over it takes it: a
+    /// pruned chunk's entry and leaf nodes hold, only its items are gone, which [Self::chunk] refuses.
     fn first_unreadable(&self, chunks: Range<usize>) -> Option<usize> {
-        if self.pruned {
-            return None;
-        }
         self.dir.first_unreadable(chunks, self.salvage)
     }
 

@@ -80,7 +80,7 @@ fn a_finished_run_shows_what_reads_found_and_keep() {
     );
     // a column over three chunks gives the worst and the mix
     let wide = next.residency(span(6000, 9000), 1);
-    assert_eq!(wide.columns[0], ResidencyColumn { ram: 0, disk: 0, unread: 2, damaged: 1 });
+    assert_eq!(wide.columns[0], ResidencyColumn { ram: 0, disk: 0, unread: 2, pruned: 0, damaged: 1 });
     assert_eq!(wide.columns[0].state(), Damaged);
     // past the chunks: no data
     assert_eq!(states(&next.residency(span(20_000, 30_000), 3).columns), vec![NoData; 3]);
@@ -270,6 +270,7 @@ mod model {
                         ram: count(&|k| !found.contains(&k) && held.contains(&k)),
                         disk: count(&|k| !found.contains(&k) && !held.contains(&k) && good.contains(&k)),
                         unread: count(&|k| !found.contains(&k) && !held.contains(&k) && !good.contains(&k)),
+                        pruned: 0,
                     };
                     prop_assert_eq!(*col, want, "column {} of {}", c, columns);
                 }

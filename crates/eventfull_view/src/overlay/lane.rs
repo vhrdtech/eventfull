@@ -110,7 +110,10 @@ impl ChunkBox {
             },
             format!("{} items \u{b7} {} stored \u{b7} \u{d7}{ratio:.1}", group_digits(self.items), bytes(self.bytes)),
             format!("{} in memory, of it {} sums kept apart", bytes(self.held_bytes), bytes(self.sums_bytes)),
-            format!("RAM {} \u{b7} disk {} \u{b7} unread {} \u{b7} damaged {}", s.ram, s.disk, s.unread, s.damaged),
+            format!(
+                "RAM {} \u{b7} disk {} \u{b7} unread {} \u{b7} pruned {} \u{b7} damaged {}",
+                s.ram, s.disk, s.unread, s.pruned, s.damaged
+            ),
         ];
         if let Some(k) = self.codec {
             out.push(format!(
@@ -400,6 +403,7 @@ fn chunk_band(e: &ChunksExplain, shown: &[&ChunkGroup], at: &Along<'_>) -> Chunk
                 m.states.ram += g.states.ram;
                 m.states.disk += g.states.disk;
                 m.states.unread += g.states.unread;
+                m.states.pruned += g.states.pruned;
                 m.states.damaged += g.states.damaged;
                 m.chunks += g.chunks;
                 m.items += g.items;
@@ -601,8 +605,45 @@ fn memory(e: &ChunksExplain, at: &Along<'_>) -> MemoryArea {
 }
 
 #[cfg(test)]
+#[expect(clippy::indexing_slicing, reason = "tests index what they built")]
 mod tests {
     use super::*;
+
+    fn group(column: usize, at: i64, states: ResidencyColumn) -> ChunkGroup {
+        ChunkGroup {
+            column,
+            chunks: states.chunks() as usize,
+            ordinals: (0, 1),
+            ticks: (at, at + 1),
+            items: 1,
+            bytes: 100,
+            sources: (0, 0),
+            states,
+            held_bytes: 0,
+            sums_bytes: 0,
+            one: None,
+        }
+    }
+
+    /// A pruned chunk's box is pruned, never damaged; merged with a damaged one it is damaged, the worst.
+    #[test]
+    fn a_pruned_chunk_is_drawn_pruned() {
+        let pruned = ResidencyColumn { pruned: 2, ..ResidencyColumn::default() };
+        let damaged = ResidencyColumn { damaged: 1, ..ResidencyColumn::default() };
+        let e = ChunksExplain::default();
+        let tick = |t: i64| t as f64;
+        let at = Along { tick: &tick, sample: None, span: &|_| None, len: 100.0 };
+        let (a, b, c) = (group(0, 10, pruned), group(1, 50, pruned), group(2, 50, damaged));
+        let band = chunk_band(&e, &[&a, &b, &c], &at);
+        assert_eq!(band.boxes.len(), 2, "{band:?}");
+        assert_eq!(band.boxes[0].state(), Residency::Pruned);
+        assert!(
+            band.boxes[0].readout().iter().any(|l| l.contains("pruned 2 \u{b7} damaged 0")),
+            "{:?}",
+            band.boxes[0].readout()
+        );
+        assert_eq!(band.boxes[1].state(), Residency::Damaged, "the worst of a merged box");
+    }
 
     #[test]
     fn scales_round_up_to_one_two_five() {

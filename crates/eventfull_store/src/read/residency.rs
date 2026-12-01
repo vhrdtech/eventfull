@@ -1,5 +1,5 @@
 //! What of a track is where, for a view's thin strip along it (P2555#18nov-2042): per column of a range, its chunks
-//! held in RAM, on disk and checked, on disk and not yet read, and found bad. A residency read reads nothing: it
+//! held in RAM, on disk and checked, on disk and not yet read, pruned, and found bad. A residency read reads nothing: it
 //! answers from the chunk directory, the verdict table every read records in, and what a cache, the reads or a
 //! memory backing hold, so it agrees with what reads report and moves as they and evictions happen.
 //!
@@ -22,6 +22,8 @@ pub enum Residency {
     Disk,
     /// On disk, no read checked it yet
     Unread,
+    /// Pruned ([Store::prune_track](crate::Store::prune_track)): gone on purpose, its summaries kept; nothing broke
+    Pruned,
     /// A read found its bytes bad: failed, salvaged or damaged
     Damaged,
 }
@@ -33,6 +35,7 @@ pub struct ResidencyColumn {
     pub ram: u32,
     pub disk: u32,
     pub unread: u32,
+    pub pruned: u32,
     pub damaged: u32,
 }
 
@@ -41,6 +44,8 @@ impl ResidencyColumn {
     pub fn state(&self) -> Residency {
         if self.damaged > 0 {
             Residency::Damaged
+        } else if self.pruned > 0 {
+            Residency::Pruned
         } else if self.unread > 0 {
             Residency::Unread
         } else if self.disk > 0 {
@@ -54,7 +59,7 @@ impl ResidencyColumn {
 
     /// Chunks in the column.
     pub fn chunks(&self) -> u32 {
-        self.ram + self.disk + self.unread + self.damaged
+        self.ram + self.disk + self.unread + self.pruned + self.damaged
     }
 }
 
@@ -91,6 +96,7 @@ pub(crate) fn column_all(dir: &Directory, chunks: Range<usize>) -> ResidencyColu
     let n = |x: usize| u32::try_from(x).unwrap_or(u32::MAX);
     ResidencyColumn {
         ram: n(t.unverified + t.intact),
+        pruned: n(t.pruned),
         damaged: n(t.bad),
         ..ResidencyColumn::default()
     }
@@ -115,6 +121,7 @@ pub(crate) fn column(dir: &Directory, chunks: Range<usize>, held: impl Iterator<
         ram: n(unverified + intact),
         disk: n(t.intact - intact),
         unread: n(t.unverified - unverified),
+        pruned: n(t.pruned),
         damaged: n(t.bad),
     }
 }

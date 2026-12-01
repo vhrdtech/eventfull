@@ -236,6 +236,8 @@ pub struct ChunksExplain {
     pub lost: u64,
     /// Stretches of them.
     pub lost_stretches: usize,
+    /// Chunks of the range pruned: gone on purpose, not bad.
+    pub pruned: usize,
     /// Chunks of the range a read found bad.
     pub damaged: usize,
     /// The first [EXPLAIN_STRETCHES_MAX] stretches of each kind, then the rest of that kind joined in one, in order
@@ -464,12 +466,13 @@ pub(crate) fn chunks(dir: &Directory, cols: &Columns, holding: &Holding<'_>) -> 
             out.states.ram += group.states.ram;
             out.states.disk += group.states.disk;
             out.states.unread += group.states.unread;
+            out.states.pruned += group.states.pruned;
             out.states.damaged += group.states.damaged;
             out.groups.push(group);
         }
     }
     let tally = dir.tally(chunks.clone());
-    (out.unread, out.damaged) = (tally.unverified, tally.bad);
+    (out.unread, out.pruned, out.damaged) = (tally.unverified, tally.pruned, tally.bad);
     out.unread_stretches = stretches(dir, chunks, &gaps, &mut out.stretches);
     out
 }
@@ -550,6 +553,7 @@ pub(crate) fn count_memory(out: &mut ChunksExplain) {
 /// What a chunk's verdict and holding say of it.
 fn state(v: Verdict, ram: bool) -> Residency {
     match v {
+        Verdict::Pruned => Residency::Pruned,
         _ if v.is_bad() => Residency::Damaged,
         _ if ram => Residency::Ram,
         Verdict::Unverified => Residency::Unread,

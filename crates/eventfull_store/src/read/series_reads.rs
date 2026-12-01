@@ -197,8 +197,9 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
             }
         }
         self.chain.series_read_to(self.track, range.end)?;
+        // a pruned chunk is not damage: its payload is gone on purpose, its summaries hold
         let mut damaged: Vec<Damage> = chunks
-            .filter(|ci| self.dir.answer(*ci, self.salvage) == Answer::Damage)
+            .filter(|ci| self.dir.answer(*ci, self.salvage) == Answer::Damage && self.dir.verdict(*ci) != Verdict::Pruned)
             .map(|ci| self.dir.entry(ci).expect("ci names a chunk").damage())
             .collect();
         // the summary blocks over the range are data too: read again and checked now, what was found shared

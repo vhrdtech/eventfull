@@ -366,3 +366,34 @@ fn a_prune_killed_at_any_step_leaves_the_track_whole_or_pruned() {
     assert!(saw_whole > 0, "a cut before the entry: whole");
     assert!(saw_pruned > 0, "a cut after the entry: pruned");
 }
+
+/// Residency, explain and verify of a pruned track say pruned, never damaged: nothing broke.
+#[test]
+fn a_pruned_track_shows_as_pruned_never_damaged() {
+    use eventfull_store::{Residency, ResidencyColumn};
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("open");
+    let a = write(&store, 1);
+    store.prune_track(a, id(&volts())).expect("prune series");
+    store.prune_track(a, id(&packets())).expect("prune events");
+    let r = store.read_run(a).expect("read");
+    let pruned_only = |c: &ResidencyColumn| c.pruned > 0 && c.chunks() == c.pruned;
+
+    let events = r.chain_of(id(&packets())).event_reads(id(&packets())).expect("reads");
+    let all = span(0, 3_000_000);
+    let res = events.residency(all, 30);
+    assert!(res.columns.iter().all(|c| pruned_only(c) && c.state() == Residency::Pruned), "{res:?}");
+    let e = events.explain(all, 30);
+    assert_eq!((e.pruned, e.damaged, e.states.damaged), (e.total, 0, 0), "{e:?}");
+    assert!(e.total > 0);
+    assert!(e.stretches.is_empty(), "no damaged or unread stretch: {:?}", e.stretches);
+    assert!(events.verify(0..3_000).expect("verify").damaged.is_empty(), "no damage found");
+
+    let series = r.chain_of(id(&volts())).series_reads(id(&volts())).expect("reads");
+    let samples = 0..SAMPLES as u64;
+    let res = series.residency(samples.clone(), 30);
+    assert!(res.columns.iter().all(|c| pruned_only(c) && c.state() == Residency::Pruned), "{res:?}");
+    let e = series.explain(samples.clone(), 30);
+    assert_eq!((e.pruned, e.damaged), (e.total, 0), "{e:?}");
+    assert!(series.verify(samples).expect("verify").damaged.is_empty(), "no damage found");
+}

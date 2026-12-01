@@ -202,7 +202,9 @@ by IOWeaver" rather than "verified here".
   columns, the item tree and event segments read as before, each leaf block or chunk whole; items and samples are a
   named hole (`TrackState::Pruned`, `HoleWhy::Pruned`), never a failure. Refused while the run is written, for a track
   of the project file, twice, and on a store open to read; a pruned run is not reopened. A follower sees it at its
-  next refresh. Tested: `tests/it/prune.rs` (every other stream file and track byte-equal, the project file appended
+  next refresh. A pruned chunk is not bad: residency and explain count it apart (`Residency::Pruned`,
+  `ResidencyColumn::pruned`, `ChunksExplain::pruned`), verify finds no damage, and the debug overlay draws it faint,
+  never in the error colour. Tested: `tests/it/prune.rs` (every other stream file and track byte-equal, the project file appended
   to, a cut at every block boundary of the prune with and without the file: whole or pruned, never lost summaries).
 - ✅ **CORE-129 store-model-test**: operations on a store as data (`eventfull_store_ops`: runs begun, events tracks
   added, items pushed at any start, seals, closes, reopens, cuts, snapshots, reads), a naive model of the items they

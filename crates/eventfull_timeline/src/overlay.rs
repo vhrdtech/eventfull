@@ -143,6 +143,7 @@ fn legend(painter: &Painter, at: Pos2, theme: &Theme) -> f32 {
         ("RAM", Residency::Ram),
         ("disk", Residency::Disk),
         ("unread", Residency::Unread),
+        ("pruned", Residency::Pruned),
         ("bad", Residency::Damaged),
     ] {
         let s = swatch(x);
@@ -241,11 +242,13 @@ const MERGE_DOT_PX: f64 = 3.0;
 /// Boxes this long or longer leave a point between them and the next, so neighbours read apart.
 const BOX_GAP_FROM_PX: f64 = 3.0;
 
-/// The colour of a chunk's state; unread chunks are drawn as an outline in it, apart from those on disk.
+/// The colour of a chunk's state; unread chunks are drawn as an outline in it, apart from those on disk. Pruned ones are
+/// faint, never the error colour: nothing broke.
 fn state_colour(c: &Colors, r: Residency) -> Color32 {
     match r {
         Residency::Ram => c.held,
         Residency::Disk | Residency::Unread => c.ink3,
+        Residency::Pruned => c.ink4,
         Residency::Damaged => c.error,
         Residency::NoData => c.grid,
     }
@@ -501,4 +504,21 @@ pub fn lane_hover(under: Rect, o: Orientation, theme: &Theme, settings: OverlayS
         return bands.memory.as_ref().map(|m| m.readout(along)).unwrap_or_default();
     }
     Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pruned chunk is drawn faint, apart from every other state and never in the error colour: nothing broke.
+    #[test]
+    fn a_pruned_chunk_is_never_drawn_as_damage() {
+        for c in [&Colors::LIGHT, &Colors::DARK] {
+            let pruned = state_colour(c, Residency::Pruned);
+            assert_ne!(pruned, c.error, "not the colour of damage");
+            for other in [Residency::Ram, Residency::Disk, Residency::Damaged, Residency::NoData] {
+                assert_ne!(pruned, state_colour(c, other), "apart from {other:?}");
+            }
+        }
+    }
 }
