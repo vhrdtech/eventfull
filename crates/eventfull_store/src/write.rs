@@ -1278,8 +1278,10 @@ impl RunWriter {
         self.shared.tick()
     }
 
-    /// Seal the open chunk of every track no handle holds (and the backfill run's), so their items and samples are
-    /// in the files: a live writer's flush. A handle seals its own track ([EventsWriter::seal], [SeriesWriter::seal]).
+    /// Seal the open chunk of every track no handle holds (and the backfill run's), so their items and samples go to
+    /// the files: a live writer's flush. A handle seals its own track ([EventsWriter::seal], [SeriesWriter::seal]).
+    /// The project's mux places chunks of the project file on its own thread: a reader of the pieces reads them once
+    /// [ProjectFile::flush](crate::ProjectFile::flush) returns.
     pub fn seal_all(&self) -> Result<(), StoreError> {
         self.shared.seal_parked()
     }

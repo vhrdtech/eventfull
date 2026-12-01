@@ -348,7 +348,8 @@ pub(crate) fn ms_series(n: u32) -> ww_tape::TrackDefOwned {
     crate::series::series_track(20 + n, 1, &format!("s{n}"), scalar, ms, exact_units::Magnitude::ONE)
 }
 
-/// One second of the run of [second_seals], sealed.
+/// One second of the run of [second_seals], sealed and placed in the pieces: a reader refreshed or opened after it
+/// reads all of it, so two readers compared read the same bytes.
 pub(crate) fn second(w: &mut W, s: usize) {
     for n in 0..4 {
         w.push_samples(20 + n, &wave_i32(1000, i32::try_from(s).expect("small") * 4 + n.cast_signed()))
@@ -359,6 +360,8 @@ pub(crate) fn second(w: &mut W, s: usize) {
         w.push(1, Tick(t), Tick(t), 0, b"tick").expect("push");
     }
     w.seal_all().expect("seal");
+    // the project's mux places the sealed chunks on its own thread
+    w.w.project.flush().expect("flush");
 }
 
 /// The median over 14 refreshes, each after one more second, of what a refresh allocates (allocations, bytes) and
