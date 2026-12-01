@@ -88,6 +88,8 @@ pub enum FfmpegError {
     Picture(PictureError),
     /// A packet source failed, or gave what no decoder takes.
     Packets(PacketsError),
+    /// A caller's sink or out failed: its own error, kept as the cause.
+    Sink(crate::SourceError),
 }
 
 /// Why a read of a [`PacketSource`](crate::PacketSource) failed, or a [`PacketMux`](crate::PacketMux) refused a
@@ -195,6 +197,7 @@ impl core::fmt::Display for FfmpegError {
             Self::VideoLate { at } => write!(f, "the sound reached tick {at} before the first video frame"),
             Self::Picture(e) => write!(f, "a decoded frame: {e}"),
             Self::Packets(e) => write!(f, "{e}"),
+            Self::Sink(e) => write!(f, "a sink failed: {e}"),
         }
     }
 }
@@ -205,6 +208,7 @@ impl core::error::Error for FfmpegError {
             Self::Ffmpeg { source, .. } => Some(source),
             Self::Picture(e) => Some(e),
             Self::Packets(e) => Some(e),
+            Self::Sink(e) => Some(&**e),
             Self::Io { source, .. } | Self::Thread { source } => Some(source),
             Self::BadOption { .. }
             | Self::Cancelled
