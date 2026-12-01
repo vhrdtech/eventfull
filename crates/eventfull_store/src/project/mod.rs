@@ -36,7 +36,7 @@ use crate::error::{Refused, StoreError, push_error};
 use crate::read::{ChainReader, ReadMode};
 use crate::sink::RunTapes;
 use crate::sources::{OpenFiles, PieceFiles};
-use crate::sync::Guarded;
+use crate::sync::{Guarded, Shared};
 pub use memory::{MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld};
 
 /// Path of an entry in `eventfull_core`'s bundle: the item of the project track and of every facts track.
@@ -765,7 +765,7 @@ impl ProjectInner {
     /// The project's writer; refused once the project is closed ([Refused::ProjectClosed]). A close waits until no
     /// [MuxRef] is held.
     pub(crate) fn mux(&self) -> Result<MuxRef<'_>, StoreError> {
-        let guard = self.mux.read().expect("no panic holds the project's writer");
+        let guard = self.mux.reading("no panic holds the project's writer");
         if guard.is_none() {
             return Err(StoreError::Refused(if self.read_only {
                 Refused::ReadOnly
@@ -792,7 +792,7 @@ impl ProjectInner {
                 first_error.get_or_insert(e);
             }
         }
-        let mux = self.mux.write().expect("no panic holds the project's writer").take();
+        let mux = self.mux.writing("no panic holds the project's writer").take();
         let wrote = self.lock().wrote;
         match mux {
             Some(mux) if wrote => mux.close().map(drop).map_err(StoreError::Mux)?,
