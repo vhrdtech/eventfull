@@ -22,11 +22,10 @@ impl core::fmt::Display for AudioFault {
 
 impl std::error::Error for AudioFault {}
 
-/// A sound device: it takes samples from a [SoundFeed] as it plays them and says how many it took but has not
-/// played yet.
+/// A sound device: it takes samples from a [SoundFeed] as it plays them and says how many of them were heard.
 ///
-/// The player's clock while sound plays is the samples taken from the feed minus [AudioOut::latency]: the sample
-/// heard by now. A device that fails reports it by [AudioOut::fault]; the player then runs on the wall clock.
+/// The player's clock while sound plays is [AudioOut::heard]: the sample heard by now. A device that fails reports it
+/// by [AudioOut::fault]; the player then runs on the wall clock.
 pub trait AudioOut: Send + Sync {
     /// The device's rate and channels: the sound is resampled to them once, by the reader.
     fn shape(&self) -> SoundShape;
@@ -42,11 +41,33 @@ pub trait AudioOut: Send + Sync {
     /// Stops taking samples and lets go of the feed.
     fn stop(&self);
 
-    /// Samples taken from the feed but not heard yet: the device's buffer and its output delay.
-    fn latency(&self) -> u64;
+    /// The feed's sound heard by now, of the generation the device plays now.
+    ///
+    /// It comes from one record of the device, which holds both what it took ([SoundFeed::fill]'s [Taken]) and when
+    /// it plays it: a buffer taken but not yet booked there is not heard. The feed's own count of samples taken runs
+    /// ahead of that record while a callback runs, so it is no part of the clock.
+    fn heard(&self) -> Heard;
 
     /// Why the device stopped, once it has.
     fn fault(&self) -> Option<AudioFault>;
+}
+
+/// A buffer a device took by [SoundFeed::fill]: the feed's generation and the samples of sound in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Taken {
+    /// The feed's generation the sound is of; a buffer of silence carries the generation it was taken in.
+    pub generation: u64,
+    /// Samples of sound at the buffer's start; silence after them.
+    pub samples: usize,
+}
+
+/// The sound a device heard: samples of one generation of its feed, counted from that generation's start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Heard {
+    /// The feed's generation of the sound heard last.
+    pub generation: u64,
+    /// Samples of that generation heard.
+    pub samples: u64,
 }
 
 /// The sound waiting for the device, filled by the player's sound reader and taken by the device.
@@ -117,8 +138,9 @@ impl SoundFeed {
     }
 
     /// Fills `out` with the next samples, channels interleaved, and silence after them: the samples of sound
-    /// written, the rest of `out` zero. A device calls it from its own thread as it plays.
-    pub fn fill(&self, out: &mut [f32]) -> usize {
+    /// written and their generation, the rest of `out` zero. A device calls it from its own thread as it plays and
+    /// books the [Taken] with the time it plays it: [AudioOut::heard] counts from there.
+    pub fn fill(&self, out: &mut [f32]) -> Taken {
         let channels = usize::from(self.inner.shape.channels.get());
         let mut s = self.lock();
         let whole = out.len() / channels * channels;
@@ -129,11 +151,12 @@ impl SoundFeed {
         out.iter_mut().skip(n).for_each(|o| *o = 0.0);
         let samples = n / channels;
         s.taken += samples as u64;
+        let generation = s.generation;
         drop(s);
         if n > 0 {
             self.inner.room.notify_all();
         }
-        samples
+        Taken { generation, samples }
     }
 
     /// Samples the feed holds now, without waiting; a device that takes all of them still plays silence after.

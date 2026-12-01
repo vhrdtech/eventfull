@@ -12,6 +12,18 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `FakeAudioOut::take`, `book` and `set_latency`: a callback cut in two and a device clock that steps (TL-118).
+
+### Changed
+
+- `AudioOut::heard` replaces `AudioOut::latency`; `SoundFeed::fill` returns `Taken`, a device books it (TL-118).
+
+### Fixed
+
+- The player's clock on a sound device no longer steps back while a device callback runs (TL-118).
+
 ## [0.37.0] - 2026-12-01
 
 ### Added

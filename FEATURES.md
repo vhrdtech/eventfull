@@ -1325,8 +1325,8 @@ the note says so.
   9). `HwDecode::D3d11va` opens no device until then (`TODO(TL-103)`).
 - 🚧 **TL-104 media-player**: the player, piece 6 of the decoders plan (P2555#30nov-2130c): `eventfull_player`, pure
   Rust, generic over `VideoRead` and `SoundRead`. A picture reader, a sound reader and a thumbnail reader on threads,
-  bounded queues ahead of the playhead (`PlayerSettings`, each limit a named constant). The clock: the sound device's
-  samples taken from the `SoundFeed` less its latency (`AudioOut`), else the wall clock times the speed (muted, no
+  bounded queues ahead of the playhead (`PlayerSettings`, each limit a named constant). The clock: the sound the device
+  heard, from its own record (`AudioOut::heard`, TL-118), else the wall clock times the speed (muted, no
   sound, a lost device, a speed other than 1). Seek and scrub by generation; a scrub shows the keyframe first, the
   latest wins. The J/K/L ladder: muted above 1, keyframes only above `KEYFRAMES_ONLY_ABOVE`, reverse by group of
   pictures. `PlayerFrames` is the `FrameSource` (frame on screen, thumbnails); `Player::drive` puts the view's
@@ -1355,7 +1355,7 @@ the note says so.
   on a line of frames heard over time, nudged by each callback, restarted on a jump, never back; silence the feed
   did not fill is not counted. A lost or changed device, a stream error or no callback for `STALL_MAX_S` is an
   `AudioFault`; starting waits at most `START_WAIT_MAX`. The stream lives on its own thread. Tested:
-  `src/position.rs` (latency, jitter, jumps, silence, stalls on a given clock); `tests/it/device.rs` (the synth tone
+  `src/position.rs` (sound heard per generation, latency, jitter, jumps, silence, stalls on a given clock); `tests/it/device.rs` (the synth tone
   through the player into the default device: the device is the clock, it keeps the wall's pace within 30 ms;
   skipped with a note on a PC without a device); played from the gallery's media page (TL-107). Not yet: a run on Windows and a Mac (piece 9).
 - 🚧 **TL-107 gallery-media-page**: the gallery's Media page, piece 8 of the decoders plan (P2555#30nov-2130e):
@@ -1369,6 +1369,13 @@ the note says so.
   by hand on gpd-omarchy (`--run-ignored only plays_a_long`): a 1 h 720p25 H.264 file played on PipeWire with the
   tone heard on the sink's monitor, VA-API, picture and playhead in step, a click seeking. Not yet: the frame view and the thumbnails looked at by eye (no screenshot reached the session), variable-rate
   files (the page plays them on the stream's average rate: it does not scan them into TL-109's index yet), a lane of the file's own tracks beside the strip.
+- ✅ **TL-118 one-sound-clock-record**: the player's clock on a sound device is the sound heard from the device's
+  own record (`AudioOut::heard`, `Heard`), counted per feed generation from the `Taken` that `SoundFeed::fill`
+  returns. It was the feed's samples taken less the device's latency, two records a callback changes one after the
+  other: a read in between put the clock one period ahead, the next one back by the period less the time passed
+  (0.625 ms on a 512-frame period read every 10 ms). Tested: eventfull_player `tests/it/play.rs`
+  `a_buffer_the_device_took_but_did_not_book_moves_no_clock` (`FakeAudioOut::take`, `book`, `set_latency`);
+  eventfull_audio_out `src/position.rs` (generations); `tests/it/device.rs` 20 runs in a row under a build.
 - ✅ **TL-108 still-images**: stills without FFmpeg, piece 10 of the decoders plan (P2555#30nov-2130g):
   `eventfull_image`, pure Rust (`image` with `png` and `jpeg` only: zune-jpeg decodes), builds for wasm32.
   `decode_picture` (PNG or JPEG bytes as gray, RGB or RGBA; JPEG colour BT.601 full); `Stills` (`VideoRead` for a file

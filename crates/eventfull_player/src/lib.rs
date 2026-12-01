@@ -33,7 +33,7 @@ mod readers;
 mod settings;
 mod shared;
 
-pub use audio::{AudioFault, AudioOut, SoundFeed};
+pub use audio::{AudioFault, AudioOut, Heard, SoundFeed, Taken};
 #[cfg(feature = "fake")]
 pub use fake::{FAKE_KEPT_VALUES_MAX, FakeAudioOut};
 pub use frames::PlayerFrames;

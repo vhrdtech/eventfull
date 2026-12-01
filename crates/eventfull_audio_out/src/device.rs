@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, ErrorKind, FromSample, OutputCallbackInfo, SampleFormat, SizedSample, Stream, StreamConfig};
-use eventfull_player::{AudioFault, AudioOut, SoundFeed};
+use eventfull_player::{AudioFault, AudioOut, Heard, SoundFeed};
 use eventfull_sound::SoundShape;
 
 use crate::position::{Position, STALL_MAX_S};
@@ -121,7 +121,7 @@ enum Command {
 /// CoreAudio on a Mac.
 ///
 /// Its shape is the device's own rate and channels, so the player resamples once, to them. The play position is
-/// the sound its callbacks wrote minus what the device's timestamps say is not heard yet, smoothed. A device that
+/// the sound its callbacks wrote and booked, as far as the device's timestamps say it is heard, smoothed. A device that
 /// disappears, changes or stops asking for samples for [STALL_MAX_S] seconds reports an [AudioFault]; the stream
 /// ends when the player stops it. Dropping it stops the stream and joins its thread.
 pub struct CpalOut {
@@ -210,9 +210,9 @@ impl AudioOut for CpalOut {
         }
     }
 
-    fn latency(&self) -> u64 {
+    fn heard(&self) -> Heard {
         let now = self.shared.now_s();
-        self.shared.position().latency(now)
+        self.shared.position().heard(now)
     }
 
     fn fault(&self) -> Option<AudioFault> {
@@ -367,14 +367,14 @@ where
         let mut values: Vec<f32> = Vec::new();
         move |data: &mut [T], info: &OutputCallbackInfo| {
             values.resize(data.len(), 0.0);
-            let sound = feed.fill(&mut values);
+            let taken = feed.fill(&mut values);
             for (d, v) in data.iter_mut().zip(&values) {
                 *d = T::from_sample(*v);
             }
             let t = info.timestamp();
             let delay_s = t.playback.checked_duration_since(t.callback).unwrap_or_default().as_secs_f64();
             let now = shared.now_s();
-            shared.position().wrote(now, delay_s, (data.len() / channels) as u64, sound as u64);
+            shared.position().wrote(now, delay_s, (data.len() / channels) as u64, taken);
         }
     };
     let on_error = {

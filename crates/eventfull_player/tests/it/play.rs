@@ -225,6 +225,29 @@ fn mute_and_a_lost_device_hand_the_clock_to_the_wall() {
     assert!(r.player.speed().is_some(), "play goes on");
 }
 
+/// Ticks of `samples` samples of sound.
+fn ticks_of(samples: usize) -> i64 {
+    i64::try_from(samples).expect("small") * S / i64::from(RATE)
+}
+
+#[test]
+fn a_buffer_the_device_took_but_did_not_book_moves_no_clock() {
+    let mut r = rig(false);
+    r.player.play(Speed::FORWARD);
+    r.steps(10);
+    let before = r.player.position();
+    // a callback halfway: the feed gave the device a buffer it has not booked yet
+    assert_eq!(r.out.take(STEP_SAMPLES), STEP_SAMPLES);
+    assert_eq!(r.player.position(), before, "a buffer taken but not booked is not heard");
+    // the callback ends: the device books the buffer while its clock stands still
+    r.out.book();
+    r.out.set_latency(LATENCY + STEP_SAMPLES as u64);
+    assert_eq!(r.player.position(), before, "a buffer booked is heard only once the device plays it");
+    r.out.set_latency(LATENCY);
+    let moved = r.player.position().0 - before.0;
+    assert!((moved - ticks_of(STEP_SAMPLES)).abs() <= 1, "the device played the buffer: moved {moved}");
+}
+
 #[test]
 fn play_stops_at_the_end_with_the_last_frame() {
     let mut r = rig(false);

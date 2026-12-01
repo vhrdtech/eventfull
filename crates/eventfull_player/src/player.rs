@@ -366,12 +366,10 @@ impl Player {
             return from;
         };
         let shape = feed.shape();
+        let h = out.heard();
+        // a device still playing an older generation's sound has heard none of this one
+        let heard = if h.generation == generation { h.samples } else { 0 };
         let p = feed.position();
-        let heard = if p.generation == generation {
-            p.taken.saturating_sub(out.latency())
-        } else {
-            0
-        };
         let t = tick_of(shape, from, heard);
         let fault = out.fault();
         // all the sound taken: the wall plays the device's latency out, so the clock runs on without a stall

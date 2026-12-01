@@ -73,6 +73,8 @@ fn the_synth_tone_plays_on_the_default_device_as_the_clock() {
     while started.elapsed() < Duration::from_millis(1_500) {
         player.update();
         let t = player.position();
+        // read while the device's callbacks run on their own thread, some reads land inside one: the clock is the
+        // device's record of the sound heard, which a callback changes at once, so no read sees half a callback
         assert!(t >= last, "the clock never goes back: {} after {}", t.0, last.0);
         last = t;
         if let Some(f) = player.sound_fault() {
