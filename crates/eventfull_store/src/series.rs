@@ -7,6 +7,7 @@
 //! that chain's lock, so a cut of the chain ends them in the piece they belong to.
 
 use std::any::Any;
+use std::sync::{Arc, Mutex};
 
 use ww_tape::chunk::{ColumnKind, ColumnSpec};
 use ww_tape::samples::Scalar as SampleScalar;
@@ -19,6 +20,8 @@ use crate::project::run::TrackOut;
 use crate::sink::Out;
 
 use crate::error::{CodecError, StoreError};
+use crate::open_series::{AnyFrames, Frames};
+use crate::sync::Guarded;
 
 /// A summary builder of one stretch of a series.
 trait Summarizer<T>: Send {
@@ -117,7 +120,10 @@ pub(crate) trait AnyOpen: Send {
     fn column(&self) -> &[u8];
     /// Runs of frames of different flags in the open chunk.
     fn flag_runs(&self) -> usize;
-    fn clear(&mut self);
+    /// No open frames, the next from sample `first_item` on `grid`: after a seal wrote them, or a new grid.
+    fn restart(&mut self, first_item: u64, grid: SeriesGrid);
+    /// The open frames as the run shares them with its readers.
+    fn frames(&self) -> Arc<dyn AnyFrames>;
     /// The summary leaves of the open frames as one chunk from sample `first_item` on `grid`, for `out`'s tree;
     /// None when its track keeps no summaries.
     fn leaves(&self, out: &TrackOut, first_item: u64, grid: SeriesGrid) -> Result<Option<Leaves>, StoreError>;
@@ -126,7 +132,7 @@ pub(crate) trait AnyOpen: Send {
 /// Makes the summary leaves of a chunk of open frames of type `T`, see [AnyOpen::leaves].
 type MakeLeaves<T> = fn(&SeriesOpen<T>, &TrackOut, u64, SeriesGrid) -> Result<Option<Leaves>, StoreError>;
 
-fn leaves_of<T: Scalar + Sample>(
+fn leaves_of<T: Scalar + Sample + Send + Sync + 'static>(
     open: &SeriesOpen<T>,
     out: &TrackOut,
     first_item: u64,
@@ -171,7 +177,10 @@ pub(crate) struct SeriesOpen<T: Sample> {
     pub shape: SampleShape,
     /// Scalars per frame: channels times the element's parts
     pub lanes: usize,
-    pub open: Vec<T>,
+    /// The open scalars, shared with readers in the process
+    open: Arc<Mutex<Frames<T>>>,
+    /// The open scalars in one list while a seal encodes them and feeds the summaries; empty otherwise
+    sealing: Vec<T>,
     /// The flags of the open scalars as runs (scalars up to, flags), the last run's end the open length; empty while
     /// every open frame has flags 0
     flags: Vec<(usize, u32)>,
@@ -180,12 +189,15 @@ pub(crate) struct SeriesOpen<T: Sample> {
     leaves: MakeLeaves<T>,
 }
 
-impl<T: Sample> SeriesOpen<T> {
+impl<T: Sample + Send + Sync + 'static> SeriesOpen<T> {
     /// Append `values`, whole frames, handed with `flags`.
     pub fn extend(&mut self, values: &[T], flags: u32) {
-        let before = self.open.len();
-        self.open.extend_from_slice(values);
-        let end = self.open.len();
+        let (before, end) = {
+            let mut open = self.open.held("no panic holds a series' open frames");
+            let before = open.len();
+            open.extend(values);
+            (before, open.len())
+        };
         match self.flags.last_mut() {
             Some((last, f)) if *f == flags => *last = end,
             // frames with flags 0 so far need no run
@@ -200,12 +212,12 @@ impl<T: Sample> SeriesOpen<T> {
         }
     }
 
-    /// The open scalars as runs of the same flags, in order.
+    /// The open scalars as runs of the same flags, in order: of a seal, which gathered them.
     fn runs(&self) -> impl Iterator<Item = (&[T], u32)> {
-        let all = (self.flags.is_empty()).then_some((self.open.as_slice(), 0));
+        let all = (self.flags.is_empty()).then_some((self.sealing.as_slice(), 0));
         let mut from = 0;
         let runs = self.flags.iter().map(move |&(end, f)| {
-            let run = self.open.get(from..end).expect("flag runs end inside the open scalars, ascending");
+            let run = self.sealing.get(from..end).expect("flag runs end inside the open scalars, ascending");
             from = end;
             (run, f)
         });
@@ -213,7 +225,7 @@ impl<T: Sample> SeriesOpen<T> {
     }
 }
 
-impl<T: Sample + Send + 'static> AnyOpen for SeriesOpen<T> {
+impl<T: Sample + Send + Sync + 'static> AnyOpen for SeriesOpen<T> {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
@@ -223,7 +235,7 @@ impl<T: Sample + Send + 'static> AnyOpen for SeriesOpen<T> {
     }
 
     fn open_frames(&self) -> u64 {
-        (self.open.len() / self.lanes) as u64
+        (self.open.held("no panic holds a series' open frames").len() / self.lanes) as u64
     }
 
     fn encode(&mut self, at: &SealAt) -> Result<EncodedChunk, StoreError> {
@@ -233,7 +245,8 @@ impl<T: Sample + Send + 'static> AnyOpen for SeriesOpen<T> {
         let max = ww_tape::samples::max_encoded_len(at.codec, self.shape, frames as usize).map_err(codec_err)?;
         // the codec writes every byte it reports; what is left from the last chunk past that is cut off below
         self.column.resize(max, 0);
-        let len = ww_tape::samples::encode(at.codec, self.shape, &self.open, &mut self.column).map_err(codec_err)?;
+        self.sealing = self.open.held("no panic holds a series' open frames").gathered();
+        let len = ww_tape::samples::encode(at.codec, self.shape, &self.sealing, &mut self.column).map_err(codec_err)?;
         self.column.truncate(len);
         let head = ChunkHead {
             kind: BlockKind::Series,
@@ -262,9 +275,14 @@ impl<T: Sample + Send + 'static> AnyOpen for SeriesOpen<T> {
         self.flags.len()
     }
 
-    fn clear(&mut self) {
-        self.open.clear();
+    fn restart(&mut self, first_item: u64, grid: SeriesGrid) {
+        self.open.held("no panic holds a series' open frames").restart(first_item, grid);
+        self.sealing = Vec::new();
         self.flags.clear();
+    }
+
+    fn frames(&self) -> Arc<dyn AnyFrames> {
+        Arc::clone(&self.open) as Arc<dyn AnyFrames>
     }
 
     fn leaves(&self, out: &TrackOut, first_item: u64, grid: SeriesGrid) -> Result<Option<Leaves>, StoreError> {
@@ -294,7 +312,7 @@ impl<T> SeriesSums<T> {
     }
 }
 
-impl<T: Sample + Send + 'static> AnySummaries for SeriesSums<T> {
+impl<T: Sample + Send + Sync + 'static> AnySummaries for SeriesSums<T> {
     fn push(&mut self, out: &mut Out<'_>, open: &dyn AnyOpen) -> Result<(), StoreError> {
         let Some(s) = self.summaries.as_mut() else { return Ok(()) };
         let open = open
@@ -349,7 +367,7 @@ pub(crate) fn series_buf(
     spec: Option<SeriesSummarySpec>,
     block_bytes: u32,
 ) -> Option<(Box<dyn AnyOpen>, Box<dyn AnySummaries>)> {
-    fn of<T: Sample + Send + 'static>(
+    fn of<T: Sample + Send + Sync + 'static>(
         shape: SampleShape,
         (spec, block_bytes): (Option<SeriesSummarySpec>, u32),
         (make, leaves): (MakeSummaries<T>, MakeLeaves<T>),
@@ -359,7 +377,8 @@ pub(crate) fn series_buf(
             Box::new(SeriesOpen::<T> {
                 shape,
                 lanes,
-                open: Vec::new(),
+                open: Arc::new(Mutex::new(Frames::new(shape, lanes))),
+                sealing: Vec::new(),
                 flags: Vec::new(),
                 column: Vec::new(),
                 leaves,
@@ -431,7 +450,7 @@ mod tests {
 
     /// The columns of `values` encoded by `codec` into a fresh buffer and into one left full of 0xFF bytes by a
     /// larger chunk; None when the codec doesn't take the element.
-    fn both<T: Sample + Send + 'static>(shape: SampleShape, codec: Codec, values: &[T]) -> Option<(Vec<u8>, Vec<u8>)> {
+    fn both<T: Sample + Send + Sync + 'static>(shape: SampleShape, codec: Codec, values: &[T]) -> Option<(Vec<u8>, Vec<u8>)> {
         let lanes = usize::try_from(shape.lanes()?).ok()?;
         let at = SealAt {
             track_id: 1,
@@ -447,7 +466,8 @@ mod tests {
             let mut open = SeriesOpen::<T> {
                 shape,
                 lanes,
-                open: Vec::new(),
+                open: Arc::new(Mutex::new(Frames::new(shape, lanes))),
+                sealing: Vec::new(),
                 flags: Vec::new(),
                 column: vec![fill; 1 << 20],
                 leaves: no_leaves::<T>,

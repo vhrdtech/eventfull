@@ -98,7 +98,7 @@ fn random_bytes(n: usize) -> Vec<u8> {
 
 /// MB/s of sample bytes for `total` values of `batch` pushed batch by batch into one series of `shape`, the run's files
 /// written with `options`, with the seconds of the pushes and of the finish (the last seal, syncs and renames).
-fn one<T: ww_tape::Sample + Send + 'static>(
+fn one<T: ww_tape::Sample + Send + Sync + 'static>(
     scratch: &str,
     options: RunOptions,
     shape: SampleShape,

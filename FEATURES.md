@@ -166,6 +166,14 @@ by IOWeaver" rather than "verified here".
   process opens a memory store, and nothing recovers it. Tested: the store's integration tests in `store.rs`,
   `runs.rs`, `timeline.rs`, `timeline_series.rs`, `straighten.rs` and `reopen.rs` run one body on both backings
   (`on_both!`, `common::At`); `memory::the_bound_counts_the_pieces_of_a_backfill_run`.
+- ✅ **CORE-130 live-series**: a series' open frames, those its writer holds until a seal, are read in the writer's
+  process: in `RunSnapshot::series` (`OpenSeries`), and through the timeline, whose series merge, samples, summaries
+  and columns read them after the chain's chunks (`open_series.rs`, `ChainReader::set_open_series`). Summaries and
+  columns leave them uncovered, for the caller to read samples. The writer keeps them in shared blocks of 4096
+  scalars, so a reader copies at most one block; a seal writes its chunk before it lets the frames go, and a timeline
+  takes the frames before it opens the chain, so no frame is missed or read twice. A push raises subscribers. A
+  stream file puts its series' definition at once, so a reader knows the series before its first chunk. Tested:
+  `tests/it/live_series.rs` on both backings (a reader thread beside the writer), `store::a_subscriber_sees_a_series_seal`.
 - ✅ **CORE-129 store-model-test**: operations on a store as data (`eventfull_store_ops`: runs begun, events tracks
   added, items pushed at any start, seals, closes, reopens, cuts, snapshots, reads), a naive model of the items they
   leave, and `check`, which applies them to a memory store and a file store in step and compares each snapshot and

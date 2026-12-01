@@ -25,8 +25,8 @@ fn open(at: &common::At) -> common::Opened {
 }
 
 on_both! {
-/// A series of a run written in this process moves its version at each chunk sealed into the files: a subscriber is
-/// raised for it as for an events track's items (TL-92).
+/// A series of a run written in this process moves its version at each push and each chunk sealed into the files: a
+/// subscriber is raised for it as for an events track's items (TL-92, CORE-130).
 fn a_subscriber_sees_a_series_seal(b) {
     let root = common::At::new(b);
     let store = open(&root);
@@ -46,12 +46,16 @@ fn a_subscriber_sees_a_series_seal(b) {
         .expect("track");
     sub.take();
     w.push_samples(10, &[1i32, 2, 3]).expect("samples");
-    assert_eq!(sub.take(), [], "nothing sealed yet");
-    w.seal_all().expect("seal");
-    let changes = sub.take();
     let series = eventfull_store::describe::track_def_id(&def);
+    let changes = sub.take();
     assert!(
         matches!(changes[..], [Change::Track { run, track, version: 1 }] if run == id && track == series),
+        "the open frames are read: {changes:?}"
+    );
+    w.seal_all().expect("seal");
+    let changes = sub.take();
+    assert!(
+        matches!(changes[..], [Change::Track { run, track, version: 2 }] if run == id && track == series),
         "{changes:?}"
     );
     w.close(CloseAs::Closed).expect("close");

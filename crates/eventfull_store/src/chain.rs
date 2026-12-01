@@ -168,6 +168,14 @@ impl Chain {
         Ok(())
     }
 
+    /// Put the definitions of `tracks`, which hold no data yet: a reader of the chain knows them before their first
+    /// chunk.
+    pub(crate) fn put_definitions(&mut self, tracks: &[ww_tape::TrackNum]) -> Result<(), StoreError> {
+        let pieces = self.pieces.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
+        pieces.put_definitions(&self.defs, tracks)?;
+        Ok(())
+    }
+
     /// Whether [Self::sync] has anything to do.
     pub(crate) fn describe_due(&self, describe_len: usize) -> bool {
         self.seen != describe_len || !self.items.is_empty() || self.items_in != Some(self.seq())

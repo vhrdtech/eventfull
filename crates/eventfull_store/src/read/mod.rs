@@ -37,6 +37,7 @@ use crate::describe::{Described, TrackOwner};
 use crate::error::{CodecError, Refused, StoreError};
 use crate::live::{ChunkCache, ChunkKey, Dropped, OpenChunk};
 use crate::livelog::{LIVE_LOG_TRACK, LogReader};
+use crate::open_series::OpenSeries;
 use crate::relations::StoredValues;
 use crate::sync::Guarded;
 use crate::verdicts::VerdictTable;
@@ -274,6 +275,8 @@ pub struct ChainReader<P: PieceSources> {
     walk: Option<refresh::Walk>,
     /// Tracks a drop changed that no refresh reported yet
     unreported: BTreeSet<TrackId>,
+    /// Series tracks' open frames past their chunks, from the writer in this process ([Self::set_open_series])
+    open: BTreeMap<TrackId, OpenSeries>,
 }
 
 /// A series track's timeline as a reader built it so far, see [ChainReader::series_timeline]: of its first chunks by
@@ -287,6 +290,8 @@ struct SeriesRead {
     refused: BTreeSet<(usize, u64)>,
     /// Chunks pushed, of the track's by first sample
     built: usize,
+    /// The open frames were pushed after every chunk
+    open: bool,
 }
 
 /// State records a read didn't get, for [ChainReader::state_at].
@@ -408,6 +413,7 @@ impl<P: PieceSources> ChainReader<P> {
             cache: None,
             relation_bounds: Mutex::default(),
             walk: None,
+            open: BTreeMap::new(),
             unreported: BTreeSet::new(),
         };
         // pass one, in source order: the pieces of every source, each source open only while it is read
@@ -1200,8 +1206,10 @@ impl<P: PieceSources> ChainReader<P> {
         // a track's chunks are kept by first item
         let order = self.chunks(track);
         let upto = order.partition_point(|c| c.first_item < end);
+        // the open frames follow every chunk: a read reaching them takes them after the last
+        let open = self.open.get(&track).filter(|o| upto == order.len() && end > o.samples().start);
         let had = lock().get(&track).cloned();
-        if let Some(read) = had.as_ref().filter(|r| r.built >= upto) {
+        if let Some(read) = had.as_ref().filter(|r| r.built >= upto && (r.open || open.is_none())) {
             return Ok(Arc::clone(read));
         }
         // built on without the lock: two threads may build at once, the one built furthest kept
@@ -1214,6 +1222,7 @@ impl<P: PieceSources> ChainReader<P> {
                 damage: Vec::new(),
                 refused: BTreeSet::new(),
                 built: 0,
+                open: false,
             }
         };
         let mut buf = Vec::new();
@@ -1249,10 +1258,17 @@ impl<P: PieceSources> ChainReader<P> {
             }
         }
         read.built = upto;
+        if let Some(o) = open.filter(|_| !read.open) {
+            let (number, _, period) = self.series_def(track)?;
+            // frames the timeline refuses (a grid too close after the last chunk) stay out, as a refused chunk does
+            if let Some(h) = o.head(track.0, number, period) {
+                read.open = read.timeline.push_chunk(&h).is_ok();
+            }
+        }
         let read = Arc::new(read);
         let mut held = lock();
         let kept = held.entry(track).or_insert_with(|| Arc::clone(&read));
-        if kept.built < read.built {
+        if kept.built < read.built || (kept.built == read.built && read.open && !kept.open) {
             *kept = Arc::clone(&read);
         }
         Ok(Arc::clone(kept))
@@ -1369,7 +1385,48 @@ impl<P: PieceSources> ChainReader<P> {
             f(from, buf, suspect);
             next = to;
         }
+        if let Some(o) = self.open.get(&track).filter(|_| series.open) {
+            let from = o.read((range.start.max(next))..range.end, buf)?;
+            if !buf.is_empty() {
+                f(from, buf, false);
+            }
+        }
         Ok(SamplesVisited { stopped: None, chunks_visited: visited })
+    }
+
+    /// Give series track `track` the open frames `open` its writer in this process holds past its chunks: its
+    /// timeline and samples reads take them after its last chunk, its summary and column reads leave them uncovered
+    /// (no summary covers them yet). Frames the chain holds already are left out. Take `open` before the chain is
+    /// opened or refreshed: a seal writes its chunk before it lets the frames go, so no frame falls between the two.
+    /// A [Self::refresh] lets them go: give the ones taken since again.
+    ///
+    /// # Panics
+    ///
+    /// When another thread panicked while holding the reader's timelines (a poisoned lock).
+    pub fn set_open_series(&mut self, track: TrackId, open: OpenSeries) {
+        let sealed = self.chunks(track).last().map_or(0, |c| c.end_item());
+        let timelines = self.timelines.get_mut().expect("no panic holds the timelines");
+        if timelines.get(&track).is_some_and(|r| r.open) {
+            timelines.remove(&track);
+        }
+        match open.after(sealed) {
+            Some(o) => self.open.insert(track, o),
+            None => self.open.remove(&track),
+        };
+    }
+
+    /// The open frames of series track `track` this reader was given ([Self::set_open_series]).
+    pub fn open_series(&self, track: TrackId) -> Option<&OpenSeries> {
+        self.open.get(&track)
+    }
+
+    /// Let every open frame given go, with the timelines that took them.
+    pub(crate) fn drop_open(&mut self) {
+        if self.open.is_empty() {
+            return;
+        }
+        self.open.clear();
+        self.timelines.get_mut().expect("no panic holds the timelines").retain(|_, r| !r.open);
     }
 
     /// The bytes of chunk `c`'s block, read into `buf`: where a chain's chunk bytes are fetched.
@@ -2049,5 +2106,17 @@ impl RunReader {
     /// The chain holding track `track`: a series' own chain, else the shared one (events and slow series).
     pub fn chain_of(&self, track: TrackId) -> &ChainReader<ProjectPieces> {
         self.series.get(&track).unwrap_or(&self.events)
+    }
+
+    /// Give each series track of `open` its open frames, in the chain that holds the track
+    /// ([ChainReader::set_open_series]).
+    pub fn set_open_series(&mut self, open: BTreeMap<TrackId, OpenSeries>) {
+        for (track, o) in open {
+            let chain = match self.series.get_mut(&track) {
+                Some(c) => c,
+                None => &mut self.events,
+            };
+            chain.set_open_series(track, o);
+        }
     }
 }

@@ -27,6 +27,7 @@ use crate::error::{ItemRule, Neighbour, Refused, StoreError, fs_err, io};
 use crate::layout::open_piece;
 use crate::livelog::{LogWriter, Pending};
 use crate::notify::{Attached, Notify, TrackWaits, WaitsEnded};
+use crate::open_series::{AnyFrames, OpenSeries};
 use crate::parts::ChunkOrder;
 use crate::read::BoundsKept;
 use crate::read::check::read_checked;
@@ -1395,6 +1396,8 @@ pub struct RunSnapshot {
     pub run: RunId,
     /// Events tracks by id.
     pub tracks: BTreeMap<TrackId, TrackSnapshot>,
+    /// Series tracks' open frames by id: samples no seal wrote yet. Those sealed are in the run's chains.
+    pub series: BTreeMap<TrackId, OpenSeries>,
     /// The run late items of this one went to, while it is written.
     pub backfill: Option<Box<Self>>,
 }
@@ -1406,8 +1409,10 @@ pub struct LiveRun {
     /// Where its chunks' verdicts are kept
     verdicts: Arc<VerdictTable>,
     tracks: Mutex<BTreeMap<TrackId, Arc<LiveTrack>>>,
-    /// Each series track's count of chunks sealed into the files: its version for subscribers
+    /// Each series track's count of changes, pushes and seals: its version for subscribers
     series: Mutex<BTreeMap<TrackId, u64>>,
+    /// Each series track's open frames, shared with its writer
+    series_open: Mutex<BTreeMap<TrackId, Arc<dyn AnyFrames>>>,
     backfill: Mutex<Option<Arc<Self>>>,
     notify: Arc<Notify>,
     /// The run's live log is written up to this sequence number of its records
@@ -1430,6 +1435,7 @@ impl LiveRun {
             verdicts,
             tracks: Mutex::default(),
             series: Mutex::default(),
+            series_open: Mutex::default(),
             backfill: Mutex::default(),
             notify: Arc::default(),
             log_written: Arc::default(),
@@ -1608,10 +1614,26 @@ impl LiveRun {
         out.extend(self.series.held("no panic holds the series versions").iter().map(|(t, v)| (*t, *v)));
     }
 
-    /// Series track `id` sealed a chunk into the files: its version moves and subscribers are raised.
-    pub(crate) fn series_sealed(&self, id: TrackId) {
+    /// Series track `id` took frames or sealed them into the files: its version moves and subscribers are raised.
+    pub(crate) fn series_changed(&self, id: TrackId) {
         *self.series.held("no panic holds the series versions").entry(id).or_default() += 1;
         self.notify.raise();
+    }
+
+    /// Series track `id`'s open frames are `frames`, from now on.
+    pub(crate) fn add_series(&self, id: TrackId, frames: Arc<dyn AnyFrames>) {
+        self.series_open.held("no panic holds the series' open frames").insert(id, frames);
+    }
+
+    /// Each series track's open frames now, those holding none left out.
+    pub fn series_snapshot(&self) -> BTreeMap<TrackId, OpenSeries> {
+        let open: Vec<(TrackId, Arc<dyn AnyFrames>)> = self
+            .series_open
+            .held("no panic holds the series' open frames")
+            .iter()
+            .map(|(t, f)| (*t, Arc::clone(f)))
+            .collect();
+        open.into_iter().map(|(t, f)| (t, f.open_series())).filter(|(_, o)| !o.is_empty()).collect()
     }
 
     /// Events track `id` of this run, None when it has none.
@@ -1667,6 +1689,7 @@ impl LiveRun {
         let snap = RunSnapshot {
             run: self.run,
             tracks,
+            series: self.series_snapshot(),
             backfill: backfill.map(|b| Box::new(b.snapshot())),
         };
         (snap, busy)

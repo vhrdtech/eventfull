@@ -115,7 +115,7 @@ fn tick_of(clock: &Clock, s: f64) -> Tick {
 /// Writes a finished run of the series track `label` on `clock` into folder `dir`, `channels` per sample at `rate_hz`,
 /// from the blocks `fill` gives in order: a block starting a new stretch gives its scale and, after a restart, its start in
 /// seconds; without a start it is a rescale on the same time grid.
-fn write_series<T: Sample + Send + 'static>(
+fn write_series<T: Sample + Send + Sync + 'static>(
     dir: &Path,
     clock: &Clock,
     label: &str,
@@ -167,7 +167,7 @@ fn open_series(dir: &Path, clock: Clock, channels: usize, keep: Option<tempfile:
 
 /// The series run of `key` from the [cache](crate::cache), written by [write_series] from what `fill` gives when it
 /// is not there yet.
-fn series_cached<T: Sample + Send + 'static>(
+fn series_cached<T: Sample + Send + Sync + 'static>(
     key: &Key,
     clock: Clock,
     label: &str,

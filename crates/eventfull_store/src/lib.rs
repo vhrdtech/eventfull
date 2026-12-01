@@ -28,6 +28,7 @@ pub mod live;
 pub mod livelog;
 pub(crate) mod merge;
 pub mod notify;
+mod open_series;
 pub mod origin;
 pub(crate) mod parts;
 pub mod project;
@@ -65,6 +66,7 @@ pub use live::{
 };
 pub use livelog::{LiveClock, LiveLog, LogReader};
 pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};
+pub use open_series::OpenSeries;
 pub use parts::RUN_READERS_MAX;
 pub use project::hook::{CallHook, HookVerdict};
 pub use project::{

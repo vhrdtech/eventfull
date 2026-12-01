@@ -186,6 +186,8 @@ impl<P: PieceSources + Clone> ChainReader<P> {
     /// but for the pieces it dropped, and the next refresh reads the same bytes again. The tracks of a drop are
     /// reported by the next refresh that returns.
     pub fn refresh(&mut self) -> Result<Refreshed, StoreError> {
+        // the open frames were of the chain as it was: newer chunks hold them now
+        self.drop_open();
         if self.mode == ReadMode::Salvage {
             return self.reopen();
         }

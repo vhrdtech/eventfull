@@ -1,0 +1,235 @@
+//! A series' open frames: those its writer holds until a seal writes them as a chunk, shared with its readers in the
+//! process.
+//!
+//! The writer appends to [Frames] under a short lock. A reader takes an [OpenSeries]: the full blocks of frames are
+//! shared, the tail is copied, at most [BLOCK_SCALARS] scalars. A seal writes the frames as a chunk first and clears
+//! them after: a reader that takes the open frames before it opens the chain sees every frame at least once, and
+//! [OpenSeries::after] leaves out those the chain holds.
+
+use std::ops::Range;
+use std::sync::{Arc, Mutex};
+
+use ww_tape::{BlockKind, ChunkHead, EndMode, Ratio64, Sample, SampleError, SampleShape, SeriesGrid};
+
+use ww_tape_codecs::samples::SampleError as SampleColumnError;
+
+use crate::error::{CodecError, StoreError};
+use crate::sync::Guarded;
+
+/// Scalars of a block of open frames frozen for sharing: a reader copies at most this many.
+pub(crate) const BLOCK_SCALARS: usize = 4096;
+
+/// The open frames of a series of scalar type `T`, from sample `first_item` on `grid`.
+#[derive(Clone)]
+pub(crate) struct Frames<T> {
+    first_item: u64,
+    grid: SeriesGrid,
+    shape: SampleShape,
+    /// Scalars per frame
+    lanes: usize,
+    /// Full blocks of [BLOCK_SCALARS] scalars each, shared with readers
+    blocks: Vec<Arc<[T]>>,
+    /// The scalars after the blocks, fewer than [BLOCK_SCALARS]
+    tail: Vec<T>,
+}
+
+impl<T: Sample + Send + Sync + 'static> Frames<T> {
+    /// No frames yet, of `shape` with `lanes` scalars per frame.
+    pub fn new(shape: SampleShape, lanes: usize) -> Self {
+        Self {
+            first_item: 0,
+            grid: SeriesGrid::start(0, 0, ww_tape::Magnitude::ONE),
+            shape,
+            lanes,
+            blocks: Vec::new(),
+            tail: Vec::new(),
+        }
+    }
+
+    /// Scalars held.
+    pub fn len(&self) -> usize {
+        self.blocks.len() * BLOCK_SCALARS + self.tail.len()
+    }
+
+    /// Append `values`, whole frames.
+    pub fn extend(&mut self, mut values: &[T]) {
+        while !values.is_empty() {
+            let take = (BLOCK_SCALARS - self.tail.len()).min(values.len());
+            let (now, later) = values.split_at(take);
+            self.tail.extend_from_slice(now);
+            values = later;
+            if self.tail.len() == BLOCK_SCALARS {
+                self.blocks.push(Arc::from(self.tail.as_slice()));
+                self.tail.clear();
+            }
+        }
+    }
+
+    /// The scalars `range` (of those held), a slice at a time to `f`.
+    fn visit(&self, range: Range<usize>, mut f: impl FnMut(&[T])) {
+        let mut at = range.start;
+        while at < range.end {
+            let (part, offset) = match self.blocks.get(at / BLOCK_SCALARS) {
+                Some(b) => (&b[..], at % BLOCK_SCALARS),
+                None => (&self.tail[..], at - self.blocks.len() * BLOCK_SCALARS),
+            };
+            let n = (part.len() - offset).min(range.end - at);
+            f(part.get(offset..offset + n).expect("a range inside the scalars held"));
+            at += n;
+        }
+    }
+
+    /// Every scalar held, in one list: what a seal encodes.
+    pub fn gathered(&self) -> Vec<T> {
+        let mut out = Vec::with_capacity(self.len());
+        self.visit(0..self.len(), |part| out.extend_from_slice(part));
+        out
+    }
+
+    /// No frames, the next from sample `first_item` on `grid`.
+    pub fn restart(&mut self, first_item: u64, grid: SeriesGrid) {
+        self.blocks.clear();
+        self.tail.clear();
+        self.first_item = first_item;
+        self.grid = grid;
+    }
+}
+
+impl<T> core::fmt::Debug for Frames<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let scalars = self.blocks.len() * BLOCK_SCALARS + self.tail.len();
+        f.debug_struct("Frames")
+            .field("first_item", &self.first_item)
+            .field("scalars", &scalars)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Frames taken for a reader, whatever their sample type: their scalars as bits.
+trait FrameBits: Send + Sync {
+    /// The bits of the scalars `range` (of those held), after what `out` holds.
+    fn copy_bits(&self, range: Range<usize>, out: &mut Vec<u64>);
+}
+
+impl<T: Sample + Send + Sync + 'static> FrameBits for Frames<T> {
+    fn copy_bits(&self, range: Range<usize>, out: &mut Vec<u64>) {
+        self.visit(range, |part| out.extend(part.iter().map(|v| v.to_bits())));
+    }
+}
+
+/// The open frames of a series whatever its sample type, as its run keeps them for readers.
+pub(crate) trait AnyFrames: Send + Sync + core::fmt::Debug {
+    /// The open frames now.
+    fn open_series(&self) -> OpenSeries;
+}
+
+impl<T: Sample + Send + Sync + 'static> AnyFrames for Mutex<Frames<T>> {
+    fn open_series(&self) -> OpenSeries {
+        let f = self.held("no panic holds a series' open frames");
+        let frames = (f.len() / f.lanes.max(1)) as u64;
+        OpenSeries {
+            first_item: f.first_item,
+            frames,
+            skip: 0,
+            grid: f.grid,
+            shape: f.shape,
+            lanes: f.lanes,
+            scalar: T::SCALAR,
+            values: Arc::new(f.clone()),
+        }
+    }
+}
+
+/// A series' open frames as a reader took them: samples a seal has not written yet, on the series' current grid.
+#[derive(Clone)]
+pub struct OpenSeries {
+    first_item: u64,
+    frames: u64,
+    /// Frames left out at the front: the chain holds them
+    skip: u64,
+    grid: SeriesGrid,
+    shape: SampleShape,
+    lanes: usize,
+    scalar: ww_tape::samples::Scalar,
+    values: Arc<dyn FrameBits>,
+}
+
+impl core::fmt::Debug for OpenSeries {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("OpenSeries")
+            .field("samples", &self.samples())
+            .field("grid", &self.grid)
+            .finish_non_exhaustive()
+    }
+}
+
+impl OpenSeries {
+    /// The samples held, by index: from the first open one to one past the last.
+    pub fn samples(&self) -> Range<u64> {
+        self.first_item + self.skip..self.first_item + self.frames
+    }
+
+    /// Whether it holds no sample.
+    pub fn is_empty(&self) -> bool {
+        self.skip >= self.frames
+    }
+
+    /// The grid and scale of its samples.
+    pub fn grid(&self) -> SeriesGrid {
+        self.grid
+    }
+
+    /// The samples from `start` on: those before it are in the chain. None when none is left.
+    pub(crate) fn after(mut self, start: u64) -> Option<Self> {
+        self.skip = self.skip.max(start.saturating_sub(self.first_item)).min(self.frames);
+        (!self.is_empty()).then_some(self)
+    }
+
+    /// The samples of `range` it holds, every channel of each (a complex value as its two parts), into `out`, cleared
+    /// first; returns the index of the first. `T` is the scalar of the track's element.
+    ///
+    /// # Panics
+    ///
+    /// When the open frames held don't fit in memory's address range: they are in memory.
+    pub fn read<T: Sample>(&self, range: Range<u64>, out: &mut Vec<T>) -> Result<u64, StoreError> {
+        out.clear();
+        if T::SCALAR != self.scalar {
+            return Err(StoreError::Codec(CodecError::Samples(SampleError::Column {
+                shape: self.shape,
+                error: SampleColumnError::WrongType { column: self.scalar, asked: T::SCALAR },
+            })));
+        }
+        let held = self.samples();
+        let (a, b) = (range.start.max(held.start), range.end.min(held.end));
+        if a < b {
+            let at = |i: u64| usize::try_from(i - self.first_item).expect("open frames fit in memory") * self.lanes;
+            let mut bits = Vec::with_capacity(at(b) - at(a));
+            self.values.copy_bits(at(a)..at(b), &mut bits);
+            out.extend(bits.into_iter().map(T::from_bits));
+        }
+        Ok(a)
+    }
+
+    /// A chunk head for its samples, as a seal would write it now: what a series timeline takes them by. None for no
+    /// sample, or one whose ticks don't fit.
+    pub(crate) fn head(&self, track_id: u64, number: u32, period: Ratio64) -> Option<ChunkHead> {
+        let held = self.samples();
+        let count = u32::try_from(held.end - held.start).ok().filter(|c| *c > 0)?;
+        let (first_tick, last_tick) = self.grid.chunk_ticks(period, ww_tape::ItemNum::new(held.start), count).ok()?;
+        Some(ChunkHead {
+            kind: BlockKind::Series,
+            track_id: ww_tape::TrackId::new(track_id),
+            track_number: ww_tape::TrackNum::new(number),
+            first_item: ww_tape::ItemNum::new(held.start),
+            count,
+            first_tick,
+            last_tick,
+            latest_end: last_tick,
+            time_mode: 0,
+            end_mode: EndMode::Absent,
+            grid: Some(self.grid),
+            tile: ww_tape::TileCoords::NONE,
+            level: 0,
+        })
+    }
+}

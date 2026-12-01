@@ -392,7 +392,7 @@ impl<R: Closes> W<R> {
         self.ev(track)?.push(start, end, flags, payload)
     }
 
-    pub fn push_samples<T: ww_tape::Sample + Send + 'static>(
+    pub fn push_samples<T: ww_tape::Sample + Send + Sync + 'static>(
         &mut self,
         track: u32,
         values: &[T],

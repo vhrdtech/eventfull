@@ -175,6 +175,8 @@ impl SeriesTrack {
             out: None,
             needs_time: true,
         };
+        t.open.restart(next_index, grid);
+        shared.live.add_series(eventfull_core::TrackId(t.id), t.open.frames());
         match place {
             Retaken::Own(chain) => {
                 summaries.begin(t.start_at(next_index))?;
@@ -225,7 +227,7 @@ impl SeriesTrack {
     }
 
     /// Append whole frames handed with `flags`; see [SeriesWriter::push_flagged].
-    fn push_samples<T: Sample + Send + 'static>(&mut self, shared: &Shared, values: &[T], flags: u32) -> Result<(), StoreError> {
+    fn push_samples<T: Sample + Send + Sync + 'static>(&mut self, shared: &Shared, values: &[T], flags: u32) -> Result<(), StoreError> {
         let track = self.number;
         if self.needs_time {
             return Err(StoreError::Refused(Refused::NeedsTime { track }));
@@ -246,6 +248,7 @@ impl SeriesTrack {
             let (now, later) = rest.split_at(take);
             let buf = self.open.as_any_mut().downcast_mut::<SeriesOpen<T>>().expect("the type was checked above");
             buf.extend(now, flags);
+            shared.live.series_changed(eventfull_core::TrackId(self.id));
             rest = later;
             if self.open.open_frames() >= self.chunk_frames {
                 self.seal(shared)?;
@@ -284,9 +287,10 @@ impl SeriesTrack {
             chunk.write(&mut out, self.open.as_ref())?;
             own.summaries.push(&mut out, self.open.as_ref())?;
         }
-        self.open.clear();
         self.next_index += frames;
-        shared.live.series_sealed(eventfull_core::TrackId(self.id));
+        // written first: a reader that took the frames open finds them in the chain, one that comes later too
+        self.open.restart(self.next_index, self.grid);
+        shared.live.series_changed(eventfull_core::TrackId(self.id));
         Ok(())
     }
 
@@ -310,6 +314,7 @@ impl SeriesTrack {
             // no sample yet: nothing names the first grid, the new one takes its place
             g.chunk_ticks(self.period, ww_tape::ItemNum::ZERO, 1).map_err(series_err)?;
             self.grid = g;
+            self.open.restart(0, g);
             let start = self.start_at(0);
             // the project's mux takes the grid from each chunk's head
             if let Some(own) = self.own.as_mut() {
@@ -333,6 +338,7 @@ impl SeriesTrack {
         }
         self.grid = g;
         self.grid_from = first_item;
+        self.open.restart(first_item, g);
         let start = self.start_at(first_item);
         // the project's mux takes the grid from each chunk's head
         if self.own.is_some() {
@@ -427,7 +433,7 @@ impl SeriesWriter {
         let chunk_frames =
             series_chunk_frames(codec, shape, wanted).ok_or(series_err(ww_tape::SeriesError::Def("a sample too large for a block")))?;
         let id = shared.check_track(def)?;
-        let t = SeriesTrack {
+        let mut t = SeriesTrack {
             id,
             number: def.number.get(),
             codec,
@@ -442,6 +448,7 @@ impl SeriesWriter {
             out: None,
             needs_time: false,
         };
+        t.open.restart(0, grid);
         summaries.begin(t.start_at(0))?;
         Ok((t, summaries))
     }
@@ -470,8 +477,11 @@ impl SeriesWriter {
             match added {
                 Ok((mut chain, mut core)) => {
                     // the project file's pieces carry the run's manifest, which names the stream file
+                    // its definition put at once, as the project file puts a track's: a reader knows the series
+                    // before its first chunk, its open frames with it
                     let synced = chain
                         .sync(&core.describe)
+                        .and_then(|()| chain.put_definitions(&[ww_tape::TrackNum::new(number)]))
                         .and_then(|()| core.flush_describe())
                         .and_then(|()| core.project.add_stream(id));
                     drop(core);
@@ -507,6 +517,7 @@ impl SeriesWriter {
         if let Some(chain) = own_chain {
             t.own = Some(Own { chain, summaries });
         }
+        shared.live.add_series(TrackId(id), t.open.frames());
         Ok(Self::new(Arc::clone(shared), Box::new(t)))
     }
 
@@ -567,13 +578,13 @@ impl SeriesWriter {
 
     /// Append samples: whole frames (every channel of a sample, a complex value as its two parts), interleaved, as
     /// numbers of the track's element at the current scale.
-    pub fn push_samples<T: Sample + Send + 'static>(&mut self, values: &[T]) -> Result<(), StoreError> {
+    pub fn push_samples<T: Sample + Send + Sync + 'static>(&mut self, values: &[T]) -> Result<(), StoreError> {
         self.push_flagged(values, 0)
     }
 
     /// Append samples as [Self::push_samples] does, handed with `flags`: the summaries' flags statistic is the OR of
     /// the flags of a node's samples (a driver's overrun or a lost lock).
-    pub fn push_flagged<T: Sample + Send + 'static>(&mut self, values: &[T], flags: u32) -> Result<(), StoreError> {
+    pub fn push_flagged<T: Sample + Send + Sync + 'static>(&mut self, values: &[T], flags: u32) -> Result<(), StoreError> {
         self.shared.check_open()?;
         let shared = Arc::clone(&self.shared);
         self.t().push_samples(&shared, values, flags)

@@ -16,6 +16,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `Store::memory`: a store in memory, runs read, reopened and straightened as in a file (CORE-126).
 - `ProjectPieces`: a run's pieces in a project file or in memory, what `RunReader` reads (CORE-126).
+- A series' open frames are read before their seal: `RunSnapshot::series`, `OpenSeries`, the timeline's series reads (CORE-130).
+- `ChainReader::set_open_series` and `RunReader::set_open_series`: a series' open frames after its chunks (CORE-130).
 
 ### Changed
 
@@ -23,6 +25,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A closed run of a memory project reopens (CORE-126).
 - **Breaking:** `Store::path` returns `Option<&Path>`: None for a memory store (CORE-126).
 - **Breaking:** `RunReader`'s chains are `ChainReader<ProjectPieces>`, not `ChainReader<PieceFiles>` (CORE-126).
+- A push of samples raises subscribers, as a seal does (CORE-130).
+- A series' stream file holds its definition before its first chunk (CORE-130).
+- **Breaking:** `SeriesWriter::push_samples` and `push_flagged` take samples that are `Sync` too (CORE-130).
 
 ### Fixed
 

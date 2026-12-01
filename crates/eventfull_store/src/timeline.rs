@@ -646,7 +646,7 @@ impl Timeline {
             if at.sources.is_empty()
                 && let Ok(index) = self.run_index(run)
             {
-                // a series track: a writer's snapshot holds events tracks only
+                // a series track: from its chain, its open frames after its chunks (Inner::run_index)
                 Self::add_source(&mut at, run, track, &index);
             }
         } else {
@@ -875,7 +875,13 @@ impl Inner {
         {
             return Ok(index);
         }
-        let index = Arc::new(RunIndex::new(self.open_run(id)?));
+        // a run written here: its series' open frames, taken before its chain, so a seal between leaves no frame out
+        let open = self.live_of(id).map(|l| l.series_snapshot());
+        let mut reader = self.open_run(id)?;
+        if let Some(open) = open {
+            reader.set_open_series(open);
+        }
+        let index = Arc::new(RunIndex::new(reader));
         if !changing {
             self.lock_readers().put(id, Arc::clone(&index), stamp);
         }

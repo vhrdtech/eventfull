@@ -16,6 +16,7 @@ mod follow;
 mod handles;
 mod input;
 mod live;
+mod live_series;
 mod livelog;
 mod lone;
 mod memory;

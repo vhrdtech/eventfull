@@ -218,7 +218,7 @@ impl RunFollow {
             );
             tracks.insert(id, snap);
         }
-        RunSnapshot { run: self.run, tracks, backfill: None }
+        RunSnapshot { run: self.run, tracks, series: BTreeMap::new(), backfill: None }
     }
 }
 

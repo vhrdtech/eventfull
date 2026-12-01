@@ -392,7 +392,7 @@ struct Series<T> {
     buf: Vec<T>,
 }
 
-impl<T: Sample + Send + Copy + 'static> Series<T> {
+impl<T: Sample + Send + Sync + Copy + 'static> Series<T> {
     fn new(w: SeriesWriter, channels: usize, zero: T) -> Self {
         Self { w, channels, buf: vec![zero; FILL_SAMPLES * channels] }
     }
