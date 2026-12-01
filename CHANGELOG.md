@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-02
+
 ### Added
 
 - `Call::Gap` and `Project::gap`: a track recorded nothing over a stretch; core and view wire `w1.1` (CORE-136).
