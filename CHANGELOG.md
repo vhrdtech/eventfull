@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-01
+
 - `VideoReader::codec`: the stream's codec as FFmpeg names it (TL-114).
 
 ## [0.35.0] - 2026-12-01
