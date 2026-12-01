@@ -1,0 +1,30 @@
+[package]
+name = "eventfull_packets"
+description = "Media packets on tape: the packet track, its keyframe index, and FFmpeg's packet source over its mapped file"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_core = { workspace = true }
+eventfull_ffmpeg = { workspace = true }
+eventfull_store = { workspace = true }
+eventfull_time = { workspace = true }
+shrink_wrap = { workspace = true }
+ww_tape = { workspace = true }
+ww_tape_fs = { workspace = true }
+
+[dev-dependencies]
+eventfull_ffmpeg = { workspace = true, features = ["synth"] }
+eventfull_picture = { workspace = true }
+eventfull_sound = { workspace = true }
+exact_units = { workspace = true }
+tempfile = { workspace = true }
+ww_version = { workspace = true }
+
+[lints]
+workspace = true

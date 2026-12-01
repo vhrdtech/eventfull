@@ -1458,7 +1458,7 @@ the note says so.
   again on the way to a 4-thread decoder; a seek from the keyframe the index names; a source waited for while written;
   a size change between two parts), `src/held.rs` unit tests (padding, in place, owner dropped once); eventfull_player
   `tests/it/synth.rs` (held packets play frame-exact against their sound). Not yet: VA-API not checked (no device on
-  alma-1b); the packet track and its `PacketSource` over `MappedTape` are piece E6.
+  alma-1b). The packet track and its `PacketSource` over `MappedTape`: TL-124.
 - ✅ **TL-123 mux-from-packets**: a container written from stream parameters and packets, stream copy: piece E5 of
   zyablik's media on tape (P2555#1dec-0821b), for `zyablik export source`. `PacketMux::create` writes the header from
   `StreamParams` (codec tags a container does not take reset, as FFmpeg's stream copy does); `packet` takes a
@@ -1473,6 +1473,23 @@ the note says so.
   frames; a span plays frame-exact in MP4 and from its keyframe in MPEG-TS; a source written in batches followed to its
   end; timestamps going back refused by packet; a size change into MPEG-TS and refused by MP4; no Rust-side copy of
   packet bytes, FFmpeg holding several by reference).
+- ✅ **TL-124 packet-track**: a stream's packets on tape, decoded in place: piece E6 of zyablik's media on tape
+  (P2555#1dec-0821c), crate `eventfull_packets` (the store never links FFmpeg). A packet track is an events track in a
+  stream file of its own, window 0, an `eventfull_core::Packet` an item: its start the decode tick, its frame id the
+  stream and its presentation tick (`Packet::frame`), its bytes padded for FFmpeg. The stream's setup (`StreamSetup`:
+  parameters and origin) rides on a writer's first packet and where parameters change; each packet names the item
+  carrying its setup and the IDR picture its group starts at. A video stream's keys track, in the project file, holds
+  a `Key` per keyframe at its presentation tick; `PacketWriter` pushes a key only once its packet's chunk is sealed.
+  `PacketTape` writes a pump's streams, `EncodedTape` an encoder's packets. `TapePackets` is a run's packet tracks as
+  a `PacketSource` in decode order across them: each packet a `PacketBytes` over the mapped stream file, a seek to the
+  IDR picture at or before a tick through the keys, a run followed while written (in the process or by a store open to
+  read). `Keys` merges the run's and its backfill run's keys minus cuts; `find_frame` resolves a frame id. `Recovered`
+  makes the two files agree after a stop: keys past the packets kept are cut (`Call::Cut`, frontier the keys recorded
+  then, `ProjectState::removed_late` for the backfill run's), and a resumed writer pushes the keys of kept keyframes
+  the keys track lost. Tested: eventfull_packets `tests/it/` (the demuxer's packets back from MPEG-TS and MP4, the
+  file's frames and sound decoded from the tape, keys resolving every frame id, seeks at IDR pictures, packets in the
+  mapped file, followed in the process and from a store open to read, resumed after a close and a stop equal to one
+  write, keys agreeing with the packets kept for a cut at every block boundary of both files, an encoder's packets).
 - 🐛 **TL-122 player-before-first-frame**: the player shows no frame at tick 0 of an MPEG-TS file, whose sound starts
   21 ms before its first picture: `on_screen` is `None` until the clock reaches that picture. Seen with
   eventfull_player `tests/it/synth.rs` on a `.ts` recording.

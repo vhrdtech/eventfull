@@ -1309,6 +1309,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_packets"
+version = "0.42.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_ffmpeg",
+ "eventfull_picture",
+ "eventfull_sound",
+ "eventfull_store",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "tempfile",
+ "ww_tape",
+ "ww_tape_fs",
+ "ww_version",
+]
+
+[[package]]
 name = "eventfull_picture"
 version = "0.42.0"
 dependencies = [

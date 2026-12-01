@@ -156,6 +156,10 @@ allow = ["time", "model"]
 desc = "Runs on disk and what reads them without a UI: the store, its async adapter, self-performance tracks"
 allow = ["time", "model", "store"]
 
+[map.layers.tape]
+desc = "Media on tape: packet tracks over the store, read by the decoders in place"
+allow = ["time", "media", "decoders", "model", "store", "tape"]
+
 [map.layers.view]
 desc = "The view model without egui"
 allow = ["time", "media", "model", "store", "view"]
@@ -174,7 +178,7 @@ allow = ["time", "media", "model", "store", "view", "fixtures", "scenarios"]
 
 [map.layers.apps]
 desc = "Binaries run with cargo and their UI: the scenarios' window and headless runner, the benchmarks, the book shots"
-allow = ["time", "media", "decoders", "devices", "model", "store", "view", "ui", "fixtures", "scenarios", "apps"]
+allow = ["time", "media", "decoders", "devices", "model", "store", "tape", "view", "ui", "fixtures", "scenarios", "apps"]
 
 [map.crates]
 eventfull_time = { layer = "time", no_std = true, wasm = true }
@@ -185,6 +189,7 @@ eventfull_image = { layer = "decoders", wasm = true }
 eventfull_core = { layer = "model" }
 eventfull_store = { layer = "store" }
 eventfull_async = { layer = "store" }
+eventfull_packets = { layer = "tape" }
 eventfull_selfperf = { layer = "store" }
 eventfull_view = { layer = "view" }
 eventfull_player = { layer = "view" }
