@@ -143,6 +143,8 @@ pub enum Call<'i> {
     DeleteRun(RunOnly),
     /// A hidden run is shown again; refused once its bytes are gone.
     RestoreRun(RunOnly),
+    /// A track of a closed run lost its data: its stream file removed, its head kept.
+    PruneTrack(PruneTrack),
 
     // Calls about the project, on the project track
     /// The project is made: its first entry.
@@ -275,6 +277,24 @@ pub struct Cut<'i> {
 pub struct Keep<'i> {
     pub of: FactRef,
     pub stretches: RefVec<'i, Stretch>,
+}
+
+/// Track `track` of closed run `run` pruned: its stream file is removed, and what stays of it is its head
+/// ([TrackHead](crate::TrackHead)) in the project file, which `head` names. Nothing undoes it.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct PruneTrack {
+    pub run: RunId,
+    pub track: TrackId,
+    pub head: HeadRef,
+}
+
+/// Where a track's head is in the project file: a value of the run's head track of that track, a ww_tape bytes track,
+/// by its id (its first part's number), its length and its BLAKE3 hash.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct HeadRef {
+    pub value: u64,
+    pub len: u64,
+    pub hash: [u8; 32],
 }
 
 /// The producer stopped run `run` early, and why.
@@ -471,6 +491,7 @@ macro_rules! call_targets {
                     Self::Keep(k) => Some(k.of.run),
                     Self::Abort(a) => Some(a.run),
                     Self::Closed(r) | Self::Recovered(r) | Self::Reopened(r) | Self::DeleteRun(r) | Self::RestoreRun(r) => Some(r.run),
+                    Self::PruneTrack(p) => Some(p.run),
                     _ => None,
                 }
             }

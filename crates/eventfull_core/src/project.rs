@@ -38,6 +38,8 @@ pub enum Refusal {
     OtherActor { of: EntryRef },
     /// A manual map segment overlaps another of the same two clocks, which starts at `a0`.
     MapOverlap { a0: Tick },
+    /// Track `track` of the run is pruned: its data is gone.
+    Pruned { run: RunId, track: TrackId },
 }
 
 /// What a refused call names that the project doesn't hold.

@@ -429,3 +429,24 @@ fn a_manifest_costs_a_few_bytes_per_track() {
         assert!(s <= base + 64 + 16 * n, "{n} stream tracks: {s} B");
     }
 }
+
+/// A track head round-trips with its kept bytes and pruned spans, and its bytes borrow back.
+#[test]
+fn track_head() {
+    let head = TrackHeadOwned {
+        run: run(2),
+        track: TrackId(5),
+        len: 3 * 4096,
+        kept: vec![
+            HeadBytesOwned { offset: 0, bytes: vec![1; 200] },
+            HeadBytesOwned { offset: 4000, bytes: vec![2; 96] },
+        ],
+        pruned: vec![ByteSpan { offset: 4096, len: 8000 }],
+    };
+    let bytes = rt(&head);
+    let borrowed = TrackHead::from_ww_bytes(&bytes).expect("borrowed");
+    assert_eq!(
+        borrowed.kept.iter().map(|k| k.map(|k| k.offset)).collect::<Result<Vec<_>, _>>().expect("kept"),
+        vec![0, 4000]
+    );
+}
