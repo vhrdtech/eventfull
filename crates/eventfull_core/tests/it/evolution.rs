@@ -37,3 +37,19 @@ fn bundle_is_reproducible() {
         assert!(!text.contains(leak), "the bundle names {leak}");
     }
 }
+
+/// A file of format `w L.R` is read by a build of line `L` from revision `R` on, never by another line: no reader of an
+/// older shape is written. This build writes [eventfull_core::VERSION].
+#[test]
+fn a_file_format_is_read_by_its_line_from_its_revision_on() {
+    use eventfull_core::{FileFormat, WireVersion};
+    let file = |line, revision| FileFormat { wire: WireVersion::new(line, revision) };
+    let reader = WireVersion::new;
+    assert!(file(1, 0).read_by(reader(1, 0)));
+    assert!(file(1, 0).read_by(reader(1, 2)), "an older revision");
+    assert!(!file(1, 3).read_by(reader(1, 2)), "a newer revision");
+    assert!(!file(2, 0).read_by(reader(1, 2)), "a newer line");
+    assert!(!file(1, 0).read_by(reader(2, 0)), "an older line");
+    assert!(!file(0, 0).read_by(reader(1, 0)), "the design line");
+    assert_eq!(FileFormat::CURRENT.wire, eventfull_core::VERSION);
+}

@@ -702,6 +702,20 @@ pub(crate) fn item_of(item: &TypedItemOwned) -> ItemOf {
     run.map_or(ItemOf::Other, ItemOf::Run)
 }
 
+/// The value of the [FileFormat](eventfull_core::FileFormat) this build writes, for [format_item].
+pub(crate) fn format_value() -> Result<Vec<u8>, StoreError> {
+    eventfull_core::FileFormat::CURRENT.to_ww_bytes_owned().map_err(StoreError::Encode)
+}
+
+/// The typed item of the file format `value` ([format_value]): in every piece of a project file and of a stream file,
+/// before the records of `eventfull_core`'s types put there.
+pub(crate) fn format_item(value: &[u8]) -> ww_tape::TypedItem<'_> {
+    ww_tape::TypedItem {
+        ty: eventfull_core::type_ref(eventfull_core::FILE_FORMAT_PATH),
+        value: RefVec::new_bytes(value),
+    }
+}
+
 /// The encoded typed item of `eventfull_core`'s type at `path` with `value`.
 fn item_record(path: &str, value: Vec<u8>) -> Result<Vec<u8>, StoreError> {
     DescribeOwned::Item(eventfull_item(path, value)).to_ww_bytes_owned().map_err(StoreError::Encode)
@@ -763,6 +777,14 @@ pub struct Described {
     owner: TrackOwner,
     /// The owner of the piece whose records it takes; none when not known (a piece whose head is lost)
     piece: Option<ww_tape::OwnerId>,
+    /// The newest file format its records named ([FileFormat](eventfull_core::FileFormat))
+    format: Option<eventfull_core::WireVersion>,
+    /// The first file format its records named that this build doesn't read
+    format_other: Option<eventfull_core::WireVersion>,
+    /// A file format item that doesn't read was taken
+    format_unread: bool,
+    /// A record only the store writes was taken (a run's describe, an entry track): the file is the store's
+    store_file: bool,
 }
 
 /// Whose tracks a reader takes from a chain: one chain may hold the tracks of many owners, a ww_tape track definition
@@ -803,6 +825,11 @@ impl Described {
     /// Take one definition or typed item; variants this reader doesn't know are skipped.
     pub fn take(&mut self, record: &[u8]) -> Result<(), StoreError> {
         let d = DescribeOwned::from_ww_bytes_owned(record).map_err(StoreError::Encode)?;
+        match &d {
+            DescribeOwned::Track(t) if is_entry_key(&t.key) => self.store_file = true,
+            DescribeOwned::Item(item) if is_eventfull(item, RUN_DESCRIBE_PATH) => self.store_file = true,
+            _ => {}
+        }
         let changed = match d {
             DescribeOwned::Producer(p) => {
                 let changed = self.producer.as_ref() != Some(&p.name);
@@ -937,8 +964,40 @@ impl Described {
         self.changes.0
     }
 
+    /// The newest file format its records name ([FileFormat](eventfull_core::FileFormat)); None in a tape of another
+    /// writer.
+    pub fn format(&self) -> Option<eventfull_core::WireVersion> {
+        self.format
+    }
+
+    /// Why a reader refuses the file whose records it took, by its format ([FileFormat](eventfull_core::FileFormat)):
+    /// one of a newer revision or another line, or a file of the store that names none it reads. None for a file it
+    /// reads, and for a tape of another writer.
+    pub(crate) fn format_refused(&self) -> Option<Refused> {
+        let reads = eventfull_core::FileFormat::CURRENT.wire;
+        match (self.format_unread, self.format_other, self.format) {
+            (true, ..) => Some(Refused::FileFormat { file: None, reads }),
+            (false, Some(file), _) => Some(Refused::FileFormat { file: Some(file), reads }),
+            (false, None, None) if self.store_file => Some(Refused::FileFormat { file: None, reads }),
+            (false, None, _) => None,
+        }
+    }
+
     /// Take a typed item; whether that changed anything but what the definitions it declares changed.
     fn take_item(&mut self, item: TypedItemOwned) -> Result<bool, StoreError> {
+        if is_eventfull(&item, eventfull_core::FILE_FORMAT_PATH) {
+            match eventfull_core::FileFormat::from_ww_bytes_owned(&item.value) {
+                Ok(f) => {
+                    self.format = self.format.max(Some(f.wire));
+                    if !f.read_by(eventfull_core::FileFormat::CURRENT.wire) {
+                        self.format_other = self.format_other.or(Some(f.wire));
+                    }
+                }
+                // its field is first on every line: a format item that doesn't decode is not one this build reads
+                Err(_) => self.format_unread = true,
+            }
+            return Ok(false);
+        }
         if let Some(definitions) = declared_of(&item) {
             // a definition read stands; a later one replaces what this takes
             for d in definitions {

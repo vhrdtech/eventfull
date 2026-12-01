@@ -479,6 +479,10 @@ impl<P: PieceSources> ChainReader<P> {
             ReadMode::Prefix => r.index_by_entries(entries)?,
             ReadMode::Salvage => r.index_by_walk()?,
         }
+        // nor a file of a format this build doesn't read: nothing of it is taken
+        if let Some(refused) = r.described.format_refused() {
+            return Err(StoreError::Refused(refused));
+        }
         for list in r.chunks.values_mut() {
             let mut v = std::mem::take(list).into_vec();
             v.sort_by_key(|c| c.first_item);

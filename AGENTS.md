@@ -89,6 +89,7 @@ is a breaking change: say so in the CHANGELOG and, if practical, open the matchi
 - They change only by wire_weaver's evolution rules (`docs/evolution/rules.md`): fields appended with `#[default]`, variants
   appended, nothing renamed, retyped, reordered or removed without a new wire line (`w2.0`). Bump the wire revision and mark
   what is new `#[since = "w1.N"]`. Never write a reader of an older shape: a file of another line is refused, not converted.
+- Each piece of a project or stream file names its format, `eventfull_core::VERSION` (`FileFormat`); a reader refuses a newer revision.
 - `just lint` checks each change against `api_snapshots/` (`eventfull_evolution`) and keeps main's snapshots as they are.
 
 ## Commands

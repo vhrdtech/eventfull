@@ -15,6 +15,7 @@ mod events_stream;
 mod explain;
 mod fixed_rate;
 mod follow;
+mod format;
 mod handles;
 mod input;
 mod live;

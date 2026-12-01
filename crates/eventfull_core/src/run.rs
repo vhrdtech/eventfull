@@ -1,9 +1,9 @@
 //! Runs: one producer run's output: its run record, its chains, and what the store notes about it.
 
 use shrink_wrap::prelude::*;
-use ww_version::FullVersion;
 #[cfg(feature = "std")]
 use ww_version::FullVersionOwned;
+use ww_version::{FullVersion, WireVersion};
 
 #[cfg(feature = "std")]
 use ww_tape::TypedItemOwned;
@@ -154,6 +154,30 @@ pub struct LineageOff {
     /// The first input opened: its run and track.
     pub run: RunId,
     pub track: TrackId,
+}
+
+/// The format of a file the store writes: the wire version of this crate's types that its records are of. A typed
+/// item at [FILE_FORMAT_PATH] in every piece of a project file and of a stream file, before any other record of this
+/// crate, so that a reader refuses a file it can't read before it reads anything else of it.
+///
+/// Its field stays first on every wire line, so a build of any version reads it.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct FileFormat {
+    pub wire: WireVersion,
+}
+
+/// Path of [FileFormat] in this crate's bundle.
+pub const FILE_FORMAT_PATH: &str = "FileFormat";
+
+impl FileFormat {
+    /// The format this build writes: [crate::VERSION].
+    pub const CURRENT: Self = Self { wire: crate::VERSION };
+
+    /// Whether a reader of format `reader` reads a file of this format: one of its line and not of a newer revision.
+    /// A file of another line, older or newer, is not read: no reader of an older shape is written.
+    pub fn read_by(&self, reader: WireVersion) -> bool {
+        self.wire.same_line(&reader) && self.wire <= reader
+    }
 }
 
 /// A run as its files describe it: its whole id, its record, what the store noted about it and its chains. A typed

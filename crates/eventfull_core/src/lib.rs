@@ -23,7 +23,8 @@
 //! The types are saved data, on wire_weaver's wire version [VERSION] (`w1.0`): they change only as wire_weaver's
 //! evolution rules allow, which `just lint` checks against the snapshots saved in `api_snapshots/`. [SNAPSHOT_BUNDLE]
 //! is the crate's API bundle, taken from the snapshot of the crate's version, and [SNAPSHOT_API_HASH] its hash, which
-//! [type_ref]s to this crate's types name.
+//! [type_ref]s to this crate's types name. Every piece of a file the store writes names [VERSION] in a [FileFormat]
+//! item; a build refuses a file of a newer revision or of another wire line ([FileFormat::read_by]).
 #![cfg_attr(not(feature = "std"), no_std)]
 
 mod entry;
@@ -60,8 +61,9 @@ pub use media::{
 };
 pub use project::{Missing, Refusal};
 pub use run::{
-    ChainEntry, ChainRef, ChunkVerdictKind, ChunkVerdictRecord, Declared, InputCheckpoint, InputRead, LineageOff, LiveLogMark, OpenRead,
-    OriginStretch, Producer, RangeHashed, RepeatedSequence, RunDescribe, RunRecord, StoreNote, TrackRead, Unfolded,
+    ChainEntry, ChainRef, ChunkVerdictKind, ChunkVerdictRecord, Declared, FILE_FORMAT_PATH, FileFormat, InputCheckpoint, InputRead,
+    LineageOff, LiveLogMark, OpenRead, OriginStretch, Producer, RangeHashed, RepeatedSequence, RunDescribe, RunRecord, StoreNote,
+    TrackRead, Unfolded,
 };
 pub use user::{
     ActorDef, ActorId, ActorKind, Anchor, Colour, DrawOn, Drawing, Grade, Label, Marker, MarkerKind, Place, Point, Shape, UserItem,

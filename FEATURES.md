@@ -232,13 +232,16 @@ by IOWeaver" rather than "verified here".
   asked first (`COMPACT_ADJUSTED`). Tested: `tests/it/compact.rs` (the bytes gone and the kept runs read the same,
   before and after a reopen; readers through the compact; the refusals; a kill at every block boundary of the copy
   and with every subset of the stream files deleted; a follower in this process and in another).
-- 🚧 **CORE-135 saved-format-w1**: the types of `eventfull_time`, `eventfull_core` and `eventfull_view` are saved data
+- ✅ **CORE-135 saved-format-w1**: the types of `eventfull_time`, `eventfull_core` and `eventfull_view` are saved data
   on wire_weaver's stable line, wire `w1.0` (each crate's `[package.metadata.wire_weaver]` and `VERSION`), changed
   only by its evolution rules (AGENTS.md *Saved formats*). `just lint` runs `eventfull-evolution check`
   (`crates/eventfull_evolution/`), which fails on a change the wire version is not bumped for or a crate back on w0,
   and keeps the snapshots on main as they are; the crate version stays the release's, and `just api-save` saves the
-  new version's snapshots after the release's bump. Not yet: the format version in each piece of a project or stream
-  file, refused by an older reader.
+  new version's snapshots after the release's bump. Every piece of a project file and of a stream file names its
+  format, a `FileFormat` item of `eventfull_core::VERSION`, put before the store's records (`project/mod.rs`
+  `put_format`, `chain.rs`, a compact's copy). An open, a reader, a refresh and a follower refuse a file of a newer
+  revision or another line, or one of the store's that names none, with `Refused::FileFormat` and a message, before
+  they take anything; the file stays as it was (`describe.rs` `format_refused`). Tested: `tests/it/format.rs`.
 - ✅ **CORE-129 store-model-test**: operations on a store as data (`eventfull_store_ops`: runs begun, events tracks
   added, items pushed at any start, seals, closes, reopens, cuts, snapshots, reads), a naive model of the items they
   leave, and `check`, which applies them to a memory store and a file store in step and compares each snapshot and

@@ -2,8 +2,8 @@
 //! [PieceChain] with the [Definitions] it needs.
 //!
 //! The definitions sit beside the writer in the series' handle. A chain takes what the run added to its [DescribeState] before it writes
-//! ([Chain::sync]), holds the definitions, and puts the run's typed items (run record, manifest, notes) in
-//! each of its pieces, so each piece reads alone. At its close it puts a [Declared](eventfull_core::Declared) item for each
+//! ([Chain::sync]), holds the definitions, and puts the file format and the run's typed items (run record, manifest,
+//! notes) in each of its pieces, so each piece reads alone. At its close it puts a [Declared](eventfull_core::Declared) item for each
 //! track no block of it names, so a track with no data keeps its definition ([Chain::declare]).
 
 use std::collections::BTreeSet;
@@ -39,6 +39,8 @@ pub(crate) struct Chain {
     items_in: Option<u64>,
     /// Typed items taken since, to put in that piece
     items: Vec<Vec<u8>>,
+    /// Sequence number of the piece the file format was put in
+    format_in: Option<u64>,
     /// Most state entries a piece lists ([ww_tape::IndexPolicy::state_entries_max])
     state_entries_max: usize,
     /// Tracks a block of the chain names, so their definitions are in its files: those written this session and
@@ -87,6 +89,7 @@ impl Chain {
             seen: 0,
             items_in: None,
             items: Vec::new(),
+            format_in: None,
             state_entries_max: usize::try_from(options.index.state_entries_max.get()).unwrap_or(usize::MAX),
             named: BTreeSet::new(),
         }
@@ -141,11 +144,11 @@ impl Chain {
     /// left to cut a piece inside a call.
     pub(crate) fn cut_due(&mut self, track: Option<u32>, describe_len: usize) -> bool {
         // each addition not taken yet makes at most one typed item; a piece without the run's items gets them all,
-        // at most one per addition and the manifest
+        // at most one per addition and the manifest, after the file format
         let items = if self.items_in == Some(self.seq()) {
             self.items.len().saturating_add(describe_len.saturating_sub(self.seen))
         } else {
-            describe_len.saturating_add(1)
+            describe_len.saturating_add(2)
         };
         let needs = track.and_then(TrackNum::try_new).map_or(0, |t| self.defs.needs(t).len());
         let puts = items.saturating_add(needs).saturating_add(PUTS_MARGIN);
@@ -197,6 +200,7 @@ impl Chain {
             self.items.clear();
             describe.whole_items(self.scope)?
         };
+        self.put_format()?;
         // the piece's own writer, which never cuts: the caller made room ([Self::cut_due])
         let w = self.pieces.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?.writer()?;
         for bytes in &items {
@@ -206,6 +210,20 @@ impl Chain {
             w.put_item(&self.defs, &item)?;
         }
         self.items_in = Some(seq);
+        Ok(())
+    }
+
+    /// Put this build's [FileFormat](eventfull_core::FileFormat) item in the piece being written, once, before the
+    /// records of `eventfull_core`'s types put there: each piece reads alone.
+    fn put_format(&mut self) -> Result<(), StoreError> {
+        let seq = self.seq();
+        if self.format_in == Some(seq) {
+            return Ok(());
+        }
+        let value = crate::describe::format_value()?;
+        let w = self.pieces.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?.writer()?;
+        w.put_item(&self.defs, &crate::describe::format_item(&value))?;
+        self.format_in = Some(seq);
         Ok(())
     }
 
@@ -261,7 +279,11 @@ impl Chain {
     /// the caller ([Self::close_cut_due]). A damaged block that holds a track's item loses that track: its reader
     /// reports the damage and lists no such track.
     pub(crate) fn declare(&mut self) -> Result<(), StoreError> {
-        for track in self.unnamed() {
+        let unnamed = self.unnamed();
+        if !unnamed.is_empty() {
+            self.put_format()?;
+        }
+        for track in unnamed {
             let definitions = self
                 .defs
                 .needs(TrackNum::new(track))
