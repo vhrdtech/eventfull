@@ -321,7 +321,14 @@ impl Inner {
     pub(crate) fn open_run(&self, id: RunId) -> Result<RunReader, StoreError> {
         let project = self.project.inner();
         if let Some(path) = project.path() {
-            return RunReader::open_project(path, id, ReadMode::Prefix, (&self.files, &self.cache), &self.verdicts, project.grows());
+            let heads = project.run(id).map(|r| r.pruned).unwrap_or_default();
+            // a file pruned by another process may still be kept open here: let go, its space is freed
+            let files = crate::layout::files_dir(path);
+            for track in heads.keys() {
+                self.files.forget(&crate::layout::stream_file(&files, id, *track));
+            }
+            return RunReader::open_project(path, id, ReadMode::Prefix, (&self.files, &self.cache), &self.verdicts, project.grows())
+                .map(|r| r.with_heads(&heads));
         }
         let tapes = project.ring().expect("a project without a file is kept in memory").tapes.clone();
         RunReader::open_memory(tapes, id, ReadMode::Prefix, &self.cache, &self.verdicts)
@@ -487,6 +494,60 @@ impl Store {
         self.inner.project.call(CallOwned::RestoreRun(RunOnly { run }))?;
         self.inner.raise();
         Ok(())
+    }
+
+    /// Prune track `track` of run `run` (CORE-133): its stream file is removed, and the project file keeps its head
+    /// ([crate::head]): the run, its record, its puts and the track's definition, chunk directory and summaries stay.
+    /// Reads of the track give its summaries and, where its items were, a [Pruned](crate::HoleWhy::Pruned) hole. No
+    /// other track or run is touched. The head and the [PruneTrack](eventfull_core::PruneTrack) entry naming it are
+    /// synced before the file goes: a crash leaves the track whole or pruned, and the next open removes a file whose
+    /// prune was written.
+    ///
+    /// # Errors
+    ///
+    /// The model's refusals ([StoreError::Project]): a run not closed, removed, or with the track pruned already;
+    /// [RunRefused::Writing](crate::RunRefused::Writing) while a writer holds the run,
+    /// [RunRefused::NotFound](crate::RunRefused::NotFound) for a run this store doesn't know, and
+    /// [RunRefused::NoStreamFile](crate::RunRefused::NoStreamFile) for a track in the project file or a memory
+    /// project. [Refused::ReadOnly] in a store open to read.
+    pub fn prune_track(&self, run: RunId, track: TrackId) -> Result<EntryRef, StoreError> {
+        if self.is_read_only() {
+            return Err(StoreError::Refused(Refused::ReadOnly));
+        }
+        {
+            let mut runs = self.inner.lock_runs();
+            match runs.get(&run) {
+                Some(Entry::Claimed | Entry::Live(_) | Entry::Followed(..)) => {
+                    return Err(StoreError::Runs(crate::RunRefused::Writing { run }));
+                }
+                Some(Entry::Closed) => {}
+                None => return Err(StoreError::Runs(crate::RunRefused::NotFound { run })),
+            }
+            runs.insert(run, Entry::Claimed);
+        }
+        let pruned = self.prune_claimed(run, track);
+        self.inner.lock_runs().insert(run, Entry::Closed);
+        if pruned.is_ok() {
+            self.inner.raise();
+        }
+        pruned
+    }
+
+    /// [Store::prune_track] with the run claimed.
+    fn prune_claimed(&self, run: RunId, track: TrackId) -> Result<EntryRef, StoreError> {
+        let project = self.inner.project.inner();
+        let file = project.files_dir().map(|files| crate::layout::stream_file(&files, run, track));
+        let at = project.prune(run, track, || match &file {
+            Some(file) if file.try_exists().map_err(crate::error::io("looking for a stream file", file))? => {
+                crate::head::make(run, track, file)
+            }
+            _ => Err(StoreError::Runs(crate::RunRefused::NoStreamFile { run, track })),
+        })?;
+        self.inner.lock_readers().remove(run);
+        let file = file.expect("a prune is written only for a stream file");
+        self.inner.files.forget(&file);
+        crate::head::remove_file(&file)?;
+        Ok(at)
     }
 
     /// Make `call` on the project ([ProjectFile::call]): a user item, a pin, a map segment, any edit. Subscribers

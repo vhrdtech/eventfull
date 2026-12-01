@@ -277,6 +277,15 @@ pub enum RunRefused {
     /// a piece head or finish whose CRC holds doesn't read (`error`, [Refused::OtherLayout]). It is not read at all;
     /// such data is written again, not converted.
     OtherLayout { run: RunId, error: ww_tape::IndexError },
+    /// The track has no stream file of its own (a track in the project file, or a memory project): only a stream
+    /// file's track is pruned ([Store::prune_track](crate::Store::prune_track)).
+    NoStreamFile { run: RunId, track: TrackId },
+    /// The track's stream file without its payloads would take `bytes`, above [HEAD_BYTES_MAX](crate::head::HEAD_BYTES_MAX):
+    /// its head is not kept, and the track is not pruned.
+    HeadAboveMax { run: RunId, track: TrackId, bytes: u64, max: u64 },
+    /// The run's track was pruned ([Store::prune_track](crate::Store::prune_track)): its items are gone, so a read
+    /// that needs them (a join, a resolve, a straighten) is refused.
+    Pruned { run: RunId, track: TrackId },
 }
 
 impl RunRefused {

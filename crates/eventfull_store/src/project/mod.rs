@@ -184,6 +184,16 @@ impl ProjectFile {
                 }
             }
         }
+        // a prune whose entry is written but whose stream file is still there: the crash came before its removal
+        if let Some(files) = inner.files_dir() {
+            for (run, state) in &inner.state().runs {
+                for track in state.pruned.keys() {
+                    if let Err(why) = crate::head::remove_file(&crate::layout::stream_file(&files, *run, *track)) {
+                        holes.push(RunHole { run: *run, why });
+                    }
+                }
+            }
+        }
         inner.holes.set(holes).expect("the holes of an open are set once, by the open");
         Ok(Self { inner })
     }
@@ -643,6 +653,36 @@ impl ProjectInner {
             hook::HookVerdict::Veto(why) => return Err(StoreError::Refused(Refused::Vetoed { why })),
         };
         self.call_locked(&mux, &mut w, actor, call).map(Ok)
+    }
+
+    /// Prune track `track` of run `run` (CORE-133): check the call as the model would, write the head `head` makes as
+    /// a value of the heads track and sync it, then pass the hook and write the
+    /// [PruneTrack](eventfull_core::PruneTrack) entry naming it, synced. A crash before the entry leaves a head no
+    /// entry names, never read; the track's stream file is the caller's to remove once this returns.
+    pub(crate) fn prune(
+        &self,
+        run: RunId,
+        track: eventfull_core::TrackId,
+        head: impl FnOnce() -> Result<eventfull_core::TrackHeadOwned, StoreError>,
+    ) -> Result<EntryRef, StoreError> {
+        let hook = self.hook.held("no panic holds the project's hook").clone();
+        let mux = self.mux()?;
+        let mut w = self.lock();
+        let Some(tracks) = self.tracks else {
+            return Err(StoreError::Refused(Refused::ReadOnly));
+        };
+        w.model.prune_refusal(run, track).map_err(StoreError::Project)?;
+        let heads = mux.define_track(crate::head::heads_track(tracks.clock)).map_err(StoreError::Mux)?;
+        let head = crate::head::write(&mux, heads, self.options.wall().0, &head()?)?;
+        let call = CallOwned::PruneTrack(eventfull_core::PruneTrack { run, track, head });
+        let call = match hook.map_or(hook::HookVerdict::Accept, |h| h.check(&call, self.options.actor, &w.model.state)) {
+            hook::HookVerdict::Accept => call,
+            hook::HookVerdict::Adjust(c) => *c,
+            hook::HookVerdict::Veto(why) => return Err(StoreError::Refused(Refused::Vetoed { why })),
+        };
+        let at = self.call_locked(&mux, &mut w, self.options.actor, call)?;
+        mux.sync().map_err(StoreError::Mux)?;
+        Ok(at)
     }
 
     /// Apply `call` to the model and write its entry, under the model's lock.

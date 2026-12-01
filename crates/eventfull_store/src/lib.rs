@@ -20,6 +20,7 @@ pub mod describe;
 mod error;
 mod events;
 mod follow;
+pub mod head;
 pub mod input;
 pub mod item_name;
 pub mod layout;

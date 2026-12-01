@@ -347,6 +347,8 @@ pub struct EventReads<'a> {
     /// Summary pieces taken, see [Self::pieces_taken]
     pieces: AtomicUsize,
     checks: ChunkChecks,
+    /// The track was pruned: its chunks' payloads are gone, its directory and leaf nodes read
+    pruned: bool,
     /// Items after the sealed ones, sorted by start
     open: Arc<OpenChunk>,
     /// Ordinal of the first open item; past the last chunk when there is none
@@ -439,6 +441,7 @@ impl<'a> EventReads<'a> {
             bytes_read: AtomicU64::new(0),
             pieces: AtomicUsize::new(0),
             checks: ChunkChecks::default(),
+            pruned: false,
             open,
             open_first,
             open_end,
@@ -555,9 +558,22 @@ impl<'a> EventReads<'a> {
         self
     }
 
-    /// What [Self::node] checks before taking chunks from the directory.
+    /// What [Self::node] checks before taking chunks from the directory: an overview for a pruned track, whose chunks
+    /// are not there to check.
     pub fn checks(&self) -> ChunkChecks {
-        self.checks
+        if self.pruned { ChunkChecks::Overview } else { self.checks }
+    }
+
+    /// These reads of a pruned track ([Store::prune_track](crate::Store::prune_track)): segments come from its leaf
+    /// nodes and chunk entries, each leaf block or chunk whole, as its summary says; no chunk is read.
+    pub(crate) fn with_pruned(mut self, pruned: bool) -> Self {
+        self.pruned = pruned;
+        self
+    }
+
+    /// Whether the track was pruned: its items are gone, its summaries read.
+    pub fn is_pruned(&self) -> bool {
+        self.pruned
     }
 
     pub fn track(&self) -> TrackId {
@@ -985,7 +1001,7 @@ impl<'a> EventReads<'a> {
     /// Chunks `chunks` as a summary over them takes them: in [ChunkChecks::Strict] those unchecked checked first, then
     /// the first whose verdict answers damage gives it.
     fn judge(&self, chunks: Range<usize>) -> Result<(), StoreError> {
-        if self.checks == ChunkChecks::Strict {
+        if self.checks() == ChunkChecks::Strict {
             self.check_unverified(chunks.clone())?;
         }
         match self.first_unreadable(chunks) {
@@ -1603,7 +1619,7 @@ impl<'a> EventReads<'a> {
     /// a read found it bad, as its body would give. Strict checks read a chunk no read checked yet first, as they do
     /// under leaf nodes: None for one. None for the open items.
     fn kept_sums(&self, ci: usize) -> Result<Option<Arc<ChunkSums>>, StoreError> {
-        if ci >= self.dir.len() || (self.checks == ChunkChecks::Strict && self.dir.verdict(ci) == Verdict::Unverified) {
+        if ci >= self.dir.len() || (self.checks() == ChunkChecks::Strict && self.dir.verdict(ci) == Verdict::Unverified) {
             return Ok(None);
         }
         let slot = self.sums.slot(ci);
@@ -1656,8 +1672,12 @@ impl<'a> EventReads<'a> {
         Ok(checked)
     }
 
-    /// The first chunk of `chunks` whose verdict answers damage to these reads.
+    /// The first chunk of `chunks` whose verdict answers damage to these reads, as a summary over it takes it. None on
+    /// a pruned track: its chunk entries and leaf nodes hold, only its items are gone, which [Self::chunk] refuses.
     fn first_unreadable(&self, chunks: Range<usize>) -> Option<usize> {
+        if self.pruned {
+            return None;
+        }
         self.dir.first_unreadable(chunks, self.salvage)
     }
 

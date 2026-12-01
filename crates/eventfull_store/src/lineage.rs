@@ -166,9 +166,7 @@ impl Timeline {
         let tb = self.run_track(b, track)?;
         for (run, t) in [(a, &ta), (b, &tb)] {
             let state = t.layers.first().map_or(TrackState::Missing(Missing::Gone), |l| l.state);
-            if let TrackState::Missing(m) = state {
-                return Err(StoreError::Runs(refusal(run, track, m)));
-            }
+            gives_items(run, track, state).map_err(StoreError::Runs)?;
         }
         if let (Some(ca), Some(cb)) = (ta.clock, tb.clock)
             && ca != cb
@@ -204,6 +202,16 @@ pub(crate) fn refusal(run: RunId, track: TrackId, m: Missing) -> RunRefused {
         Missing::Unreadable | Missing::OtherShape => RunRefused::Unreadable { run },
         Missing::OtherClock { clock } => RunRefused::OtherClock { run, track, clock },
         Missing::UnknownClock => RunRefused::UnknownClock { run, track },
+        Missing::Pruned => RunRefused::Pruned { run, track },
+    }
+}
+
+/// Whether run `run`, read in `state`, gives items of `track`: its refusal when it gives nothing or was pruned.
+pub(crate) fn gives_items(run: RunId, track: TrackId, state: TrackState) -> Result<(), RunRefused> {
+    match state {
+        TrackState::Missing(m) => Err(refusal(run, track, m)),
+        TrackState::Pruned => Err(RunRefused::Pruned { run, track }),
+        TrackState::Present | TrackState::Partial { .. } => Ok(()),
     }
 }
 

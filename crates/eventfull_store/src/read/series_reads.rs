@@ -124,16 +124,19 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
             self.chain.series_read_to(self.track, range.end)?;
         }
         let answer = |ci: usize| self.dir.answer(ci, self.salvage);
+        // a pruned track's nodes are all there is of its samples: they hold, their chunks are gone, not bad
+        let pruned = self.chain.is_pruned();
         let mut end = range.end;
         let mut damage_stop = None;
         if !self.salvage
+            && !pruned
             && let Some(ci) = chunks.clone().find(|ci| answer(*ci) == Answer::Damage)
         {
             let e = self.dir.entry(ci).expect("ci names a chunk");
             end = e.first_item.max(range.start);
             damage_stop = Some(e.damage());
         }
-        let any_bad = self.dir.verdicts().any_bad();
+        let any_bad = !pruned && self.dir.verdicts().any_bad();
         // a node holds when every chunk under it is: none found bad, and a salvaging read, which finds
         // chunks by their blocks, found the chunks of all its samples
         let holds = |span: &Range<u64>| {

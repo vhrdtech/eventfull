@@ -74,7 +74,7 @@ fn read_all(at: &RunAt) -> Vec<EventItem> {
 }
 
 /// Offsets of the block boundaries of the unaligned piece `bytes`.
-fn boundaries(bytes: &[u8]) -> Vec<usize> {
+pub(crate) fn boundaries(bytes: &[u8]) -> Vec<usize> {
     let mut at = 0;
     let mut out = vec![0];
     while let Some(rest) = bytes.get(at..) {

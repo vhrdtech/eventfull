@@ -197,10 +197,11 @@ impl<C: ChunkTicks> ChunkOrder<C> {
     }
 }
 
-/// What a kept reader of a run was opened at: the number of sessions closed on the run then. A run's bytes in the
-/// project file change only while a writer writes it, and each such session ends with a close.
+/// What a kept reader of a run was opened at: the number of sessions closed on the run then, and of its tracks pruned.
+/// A run's bytes in the project file change only while a writer writes it, and each such session ends with a close; a
+/// prune replaces a stream file by its head.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Stamp(pub u64);
+pub(crate) struct Stamp(pub u64, pub usize);
 
 /// The opened runs a store keeps, see the [module docs](self).
 #[derive(Default)]
@@ -646,7 +647,7 @@ mod tests {
         let mut r = Readers::default();
         let id = |n: usize| RunId { record: [0; 16], nonce: n as u64 + 1 };
         let i = index(root.path());
-        let stamp = Stamp(0);
+        let stamp = Stamp(0, 0);
         for n in 0..RUN_READERS_MAX {
             r.put(id(n), Arc::clone(&i), stamp);
         }

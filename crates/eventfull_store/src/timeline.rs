@@ -70,12 +70,20 @@ pub enum TrackState {
     },
     /// The run is named but gives nothing: it still owns its layer's reach.
     Missing(Missing),
+    /// The run's track was pruned ([Store::prune_track](crate::Store::prune_track)): its summaries and its reach read
+    /// from its head, its items are gone. It owns its layer's reach, a [HoleWhy::Pruned] hole for item reads.
+    Pruned,
 }
 
 impl TrackState {
     /// Whether the run gives items: present or partial.
     pub fn gives(self) -> bool {
-        !matches!(self, Self::Missing(_))
+        matches!(self, Self::Present | Self::Partial { .. })
+    }
+
+    /// Whether the run's chain is read for the track: it gives items, or summaries alone once pruned.
+    pub fn reads(self) -> bool {
+        self.gives() || self == Self::Pruned
     }
 }
 
@@ -94,6 +102,8 @@ pub enum Missing {
     UnknownClock,
     /// Its series track holds samples of another element or channel count than the newest layer's.
     OtherShape,
+    /// Its track was pruned ([Store::prune_track](crate::Store::prune_track)): a backfill run's items are gone.
+    Pruned,
 }
 
 /// One layer of a track as the timeline takes it.
@@ -171,6 +181,9 @@ pub enum HoleWhy {
     Backfill(Missing),
     /// A chunk doesn't read.
     Damaged(Damage),
+    /// The layer's run's track was pruned ([Store::prune_track](crate::Store::prune_track)): its items are gone, its
+    /// summaries read.
+    Pruned,
 }
 
 /// Items and holes of one step of a [Cursor], each in order of start.
@@ -302,7 +315,7 @@ impl TimelineTrack {
     /// start, then run, then ordinal; an instant `range` at `t` gives the items that contain `t`. Refused for a
     /// series track.
     pub fn cursor(self: &Arc<Self>, range: Option<TickSpan>) -> Result<Cursor, StoreError> {
-        if let Some(number) = self.runs.iter().filter(|r| r.state.gives()).find_map(|r| r.series.as_ref().map(|s| s.number)) {
+        if let Some(number) = self.runs.iter().filter(|r| r.state.reads()).find_map(|r| r.series.as_ref().map(|s| s.number)) {
             return Err(StoreError::Refused(Refused::WrongKind { number }));
         }
         let mut streams: Vec<Box<dyn PartStream>> = Vec::new();
@@ -313,6 +326,7 @@ impl TimelineTrack {
                 TrackState::Present => None,
                 TrackState::Partial { backfill, why } => Some((backfill, HoleWhy::Backfill(why))),
                 TrackState::Missing(m) => Some((r.run, HoleWhy::Missing(m))),
+                TrackState::Pruned => Some((r.run, HoleWhy::Pruned)),
             };
             if let Some((run, why)) = why {
                 for o in self.owned.iter().filter(|o| o.run == slot) {
@@ -727,8 +741,25 @@ impl Timeline {
         Ok(())
     }
 
-    /// Add run `id`'s source of `track` to `at`: its snapshot while it is followed, else its files.
+    /// Add run `id`'s source of `track` to `at`: its snapshot while it is followed, else its files. A track pruned in
+    /// the layer's run makes the layer [TrackState::Pruned], its chain read for its reach and summaries; one pruned
+    /// in a backfill run makes it partial.
     fn add_source(at: &mut RunAt, id: RunId, track: TrackId, index: &Arc<RunIndex>) {
+        if !index.reader.pruned.contains(&track) {
+            return Self::add_chain(at, id, track, index);
+        }
+        if id != at.run {
+            at.state = TrackState::Partial { backfill: id, why: Missing::Pruned };
+            return;
+        }
+        Self::add_chain(at, id, track, index);
+        if at.state == TrackState::Present {
+            at.state = TrackState::Pruned;
+        }
+    }
+
+    /// [Self::add_source] of a chain as it reads.
+    fn add_chain(at: &mut RunAt, id: RunId, track: TrackId, index: &Arc<RunIndex>) {
         // the stream file the run's description names for the track: gone, or there and not read
         let stream = eventfull_core::ChainRef::Stream(track);
         if index.reader.missing.contains(&stream) {
@@ -865,8 +896,9 @@ impl Inner {
     /// Run `id`'s files opened, kept for later timelines ([Readers](crate::parts::Readers)), and opened again once its
     /// files changed: any run may be written on after its close. Files are read outside the lock of the kept set.
     pub(crate) fn run_index(&self, id: RunId) -> Result<Arc<RunIndex>, StoreError> {
-        // a run's bytes change only while this process writes it: its closes count each session that did
-        let stamp = Stamp(self.run_state(id).map_or(0, |r| r.closes));
+        // a run's bytes change only while this process writes it: its closes count each session that did, its prunes
+        // each stream file replaced by its head
+        let stamp = self.run_state(id).map_or(Stamp(0, 0), |r| Stamp(r.closes, r.pruned.len()));
         let kept = self.lock_readers().get(id);
         let changing = self.writes(id) || self.followed_of(id).is_some();
         if let Some((index, was)) = kept

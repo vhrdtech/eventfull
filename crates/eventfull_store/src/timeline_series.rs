@@ -52,6 +52,9 @@ pub struct SeriesSource {
     pub run: RunId,
     /// Ticks per sample of its series.
     pub period: Ratio64,
+    /// Its track was pruned ([Store::prune_track](crate::Store::prune_track)): its summaries read, its samples are
+    /// gone, a [HoleWhy::Pruned] hole over its owned ticks.
+    pub pruned: bool,
 }
 
 /// Samples of one source's stretch whose ticks its layer owns, see the module docs of `timeline_series.rs`.
@@ -147,9 +150,13 @@ fn merge<'t>(track: &TimelineTrack, owned: &[Owned], timeline_of: impl Fn(usize)
     let mut out = SeriesMerge::default();
     let mut source_of = Vec::with_capacity(runs.len());
     for (slot, r) in runs.iter().enumerate() {
-        let source = match (r.state.gives(), timeline_of(slot)) {
+        let source = match (r.state.reads(), timeline_of(slot)) {
             (true, Some(t)) => {
-                out.sources.push(SeriesSource { run: r.run, period: t.period() });
+                out.sources.push(SeriesSource {
+                    run: r.run,
+                    period: t.period(),
+                    pruned: r.state == TrackState::Pruned,
+                });
                 Some(out.sources.len() - 1)
             }
             _ => None,
@@ -163,6 +170,9 @@ fn merge<'t>(track: &TimelineTrack, owned: &[Owned], timeline_of: impl Fn(usize)
             out.holes.push(Hole { layer: r.run, run: r.run, span: o.span, why: HoleWhy::Missing(m) });
             last_owner = Some(o.span);
             continue;
+        }
+        if r.state == TrackState::Pruned {
+            out.holes.push(Hole { layer: r.run, run: r.run, span: o.span, why: HoleWhy::Pruned });
         }
         let (Some(source), Some(t)) = (source_of.get(o.run).copied().flatten(), timeline_of(o.run)) else {
             continue;
@@ -228,7 +238,7 @@ impl TimelineTrack {
 
     /// Refused when a layer's run gives an events track.
     fn refuse_events(&self) -> Result<(), StoreError> {
-        let events = self.runs().iter().any(|r| r.state.gives() && r.series.is_none() && r.has_sources());
+        let events = self.runs().iter().any(|r| r.state.reads() && r.series.is_none() && r.has_sources());
         if events {
             return Err(StoreError::Refused(Refused::UnknownTrackId { id: self.id }));
         }
@@ -296,9 +306,11 @@ impl<'t> TimelineSeries<'t> {
     }
 
     /// The samples whose ticks lie in `ticks`, a part per stretch, each from its layer's run, as
-    /// [ChainReader::samples] reads them.
+    /// [ChainReader::samples] reads them; none of a pruned source's stretches, whose ticks are a hole of the merge.
     pub fn samples<T: Sample>(&self, ticks: TickSpan) -> Result<Vec<SeriesPart<SamplesRead<T>>>, StoreError> {
+        let pruned = |k: usize| self.merge.stretches.get(k).and_then(|s| self.merge.sources.get(s.source)).is_some_and(|s| s.pruned);
         self.parts(ticks)
+            .filter(|(k, _, _)| !pruned(*k))
             .map(|(stretch, chain, r)| Ok(SeriesPart { stretch, read: chain.samples(self.track, Some(r))? }))
             .collect()
     }
