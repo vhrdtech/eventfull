@@ -184,6 +184,9 @@ pub enum HoleWhy {
     /// The layer's run's track was pruned ([Store::prune_track](crate::Store::prune_track)): its items are gone, its
     /// summaries read.
     Pruned,
+    /// The layer's run recorded nothing here ([EventsWriter::gap](crate::EventsWriter::gap)), and no layer below it
+    /// owns these ticks.
+    Gap,
 }
 
 /// Items and holes of one step of a [Cursor], each in order of start.
@@ -211,6 +214,8 @@ pub(crate) struct RunAt {
     pub clock: Option<ClockKey>,
     /// The run record, as its files hold it
     pub record: Option<RunRecordOwned>,
+    /// The stretches the run recorded nothing over on the track, as its entries say: in order, apart
+    gaps: Vec<TickSpan>,
 }
 
 impl RunAt {
@@ -222,6 +227,7 @@ impl RunAt {
             series: None,
             clock: None,
             record: None,
+            gaps: Vec::new(),
         }
     }
 
@@ -246,6 +252,8 @@ pub struct TimelineTrack {
     pub layers: Vec<LayerView>,
     runs: Vec<RunAt>,
     owned: Arc<[Owned]>,
+    /// The ticks of a layer's reach its run's gaps leave to no owner, each with its run: sorted, apart
+    gap_holes: Arc<[(TickSpan, RunId)]>,
     /// [StoreOptions::read_alloc_bytes_max](crate::StoreOptions::read_alloc_bytes_max)
     read_alloc_bytes_max: usize,
 }
@@ -350,6 +358,16 @@ impl TimelineTrack {
                 sources.push((s.run(), r.run));
             }
         }
+        for &(gap, run) in self.gap_holes.iter() {
+            let span = match range {
+                Some(q) => match gap.intersect(q) {
+                    Some(s) if !q.is_instant() || gap.contains(q.start()) => s,
+                    _ => continue,
+                },
+                None => gap,
+            };
+            holes.push(Hole { layer: run, run, span, why: HoleWhy::Gap });
+        }
         holes.sort_by_key(|h| h.span.start());
         Ok(Cursor {
             track: Arc::clone(self),
@@ -404,16 +422,15 @@ impl TimelineTrack {
     /// The owner of every tick with the extent of each run in `extents` taken instead of the one it had when the
     /// track was built: for a layer reaching its run's extent, of a run read on since.
     pub(crate) fn owned_with(&self, extents: &[(RunId, Option<TickSpan>)]) -> Vec<Owned> {
-        let reaches: Vec<(Option<TickSpan>, usize)> = self
-            .layers
-            .iter()
-            .filter_map(|l| {
-                let slot = self.runs.iter().position(|r| r.run == l.run)?;
-                let r = self.runs.get(slot)?;
-                let extent = extents.iter().find(|(run, _)| *run == r.run).map_or_else(|| r.extent(), |(_, e)| *e);
-                Some((layer_reach(l.range, r, self.clock, extent).1, slot))
-            })
-            .collect();
+        let mut reaches = Vec::with_capacity(self.layers.len());
+        for l in &self.layers {
+            let Some(slot) = self.runs.iter().position(|r| r.run == l.run) else {
+                continue;
+            };
+            let Some(r) = self.runs.get(slot) else { continue };
+            let extent = extents.iter().find(|(run, _)| *run == r.run).map_or_else(|| r.extent(), |(_, e)| *e);
+            push_reach(&mut reaches, layer_reach(l.range, r, self.clock, extent).1, slot, &r.gaps);
+        }
         owners(&reaches)
     }
 }
@@ -575,6 +592,7 @@ impl Timeline {
         check_shapes(&mut runs, &slots);
         let mut views = Vec::with_capacity(layers.len());
         let mut reaches = Vec::with_capacity(layers.len());
+        let mut gapped = Vec::new();
         for (l, slot) in layers.iter().zip(&slots) {
             let r = runs.get(*slot).expect("slots name runs");
             let (state, reach) = layer_reach(l.range, r, clock, r.extent());
@@ -586,13 +604,22 @@ impl Timeline {
                 state,
                 reach,
             });
-            reaches.push((reach, *slot));
+            push_reach(&mut reaches, reach, *slot, &r.gaps);
+            if let Some(reach) = reach {
+                gapped.extend(r.gaps.iter().filter_map(|g| g.intersect(reach)).map(|span| Owned { span, run: *slot }));
+            }
         }
+        let owned: Arc<[Owned]> = owners(&reaches).into();
+        let gap_holes = unowned(gapped, &owned)
+            .into_iter()
+            .map(|o| (o.span, runs.get(o.run).expect("slots name runs").run))
+            .collect();
         Ok(TimelineTrack {
             id: track,
             clock,
             layers: views,
-            owned: owners(&reaches).into(),
+            gap_holes,
+            owned,
             runs,
             read_alloc_bytes_max: self.inner.options.read_alloc_bytes_max,
         })
@@ -618,6 +645,7 @@ impl Timeline {
             clock,
             layers,
             owned,
+            gap_holes: Arc::from([]),
             runs,
             read_alloc_bytes_max: self.inner.options.read_alloc_bytes_max,
         }))
@@ -635,6 +663,7 @@ impl Timeline {
             series: None,
             clock: None,
             record: None,
+            gaps: self.inner.run_state(run).and_then(|mut r| r.gaps.remove(&track)).unwrap_or_default(),
         };
         if let Some(live) = self.inner.live_of(run) {
             // a run written here: its backfill runs ride inside it, snapshotted now, this track only
@@ -879,6 +908,61 @@ fn layer_reach(range: Option<ClockSpan>, r: &RunAt, clock: Option<ClockKey>, ext
         TrackState::Missing(_) => (r.state, Some(every_tick())),
         _ => (r.state, extent),
     }
+}
+
+/// Push the pieces of `reach` outside `gaps` (in order, apart) as layers of run slot `slot`: a run owns no tick it
+/// recorded nothing over.
+fn push_reach(reaches: &mut Vec<(Option<TickSpan>, usize)>, reach: Option<TickSpan>, slot: usize, gaps: &[TickSpan]) {
+    let Some(mut rest) = reach.filter(|_| !gaps.is_empty()) else {
+        reaches.push((reach, slot));
+        return;
+    };
+    for g in gaps {
+        if g.end() <= rest.start() {
+            continue;
+        }
+        if g.start() >= rest.end() {
+            break;
+        }
+        if g.start() > rest.start() {
+            reaches.push((TickSpan::new(rest.start(), g.start()), slot));
+        }
+        match TickSpan::new(g.end(), rest.end()) {
+            Some(r) if g.end() < rest.end() => rest = r,
+            _ => return,
+        }
+    }
+    reaches.push((Some(rest), slot));
+}
+
+/// The ticks of `spans` that `owned` (sorted, apart) leaves to no owner, sorted by start.
+fn unowned(spans: Vec<Owned>, owned: &[Owned]) -> Vec<Owned> {
+    let mut out = Vec::new();
+    for s in spans {
+        let mut at = s.span.start();
+        let from = owned.partition_point(|o| o.span.end() <= at);
+        for o in owned.get(from..).unwrap_or_default() {
+            if o.span.start() >= s.span.end() {
+                break;
+            }
+            if o.span.start() > at {
+                out.push(Owned {
+                    span: TickSpan::new(at, o.span.start()).expect("ordered"),
+                    run: s.run,
+                });
+            }
+            at = at.max(o.span.end());
+        }
+        if at < s.span.end() {
+            out.push(Owned {
+                span: TickSpan::new(at, s.span.end()).expect("ordered"),
+                run: s.run,
+            });
+        }
+    }
+    out.sort_by_key(|o| (o.span.start(), o.run));
+    out.dedup();
+    out
 }
 
 impl Inner {

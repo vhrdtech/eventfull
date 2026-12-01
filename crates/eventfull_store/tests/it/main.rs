@@ -16,6 +16,7 @@ mod explain;
 mod fixed_rate;
 mod follow;
 mod format;
+mod gaps;
 mod handles;
 mod input;
 mod live;

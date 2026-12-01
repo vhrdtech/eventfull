@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use eventfull_core::{StoreNote, TrackId};
-use eventfull_time::Tick;
+use eventfull_time::{Tick, TickSpan};
 use ww_tape::chunk::chunk_len;
 use ww_tape::lz4::lz4_max_len;
 use ww_tape::payloads::{EncodedPayloads, PayloadCodec};
@@ -181,6 +181,8 @@ pub(crate) struct EventTrack {
     pub window: u32,
     /// Start of the newest final item, sealed or open: an item starting before it is late
     pub final_last: Option<i64>,
+    /// The latest gap this writer said, from and to: an item starting in it is refused
+    pub gap: Option<(i64, i64)>,
     /// The open chunk and the sealed chunks, shared with readers
     pub live: Arc<LiveTrack>,
     /// The backfill run's handle of this track, taken with the first late item
@@ -234,6 +236,11 @@ impl EventTrack {
         }
         if u32::try_from(payload.len()).is_err() {
             return Err(bad(ItemRule::TooLarge { len: payload.len() }));
+        }
+        if let Some((from, to)) = self.gap
+            && (from..to).contains(&start.0)
+        {
+            return Err(bad(ItemRule::InGap { from, to }));
         }
         if self.state {
             let EventsOut::Shared(out) = &mut self.out else {
@@ -315,6 +322,24 @@ impl EventTrack {
         self.live.count_late();
         let (start, end, flags, payload) = item;
         self.backfill.as_mut().expect("taken above").push_related(start, end, flags, payload, values)
+    }
+
+    /// Seal the open items, then say the track recorded nothing from the end of its items to `to`; see
+    /// [EventsWriter::gap].
+    fn gap(&mut self, shared: &Shared, to: Tick) -> Result<Option<TickSpan>, StoreError> {
+        if self.state || self.unordered {
+            return Err(StoreError::Refused(Refused::WrongKind { number: self.number }));
+        }
+        self.seal_all(shared)?;
+        let Some(from) = self.live.snapshot().sealed.end() else {
+            return Ok(None);
+        };
+        let Some(span) = TickSpan::new(Tick(from), to).filter(|s| !s.is_instant()) else {
+            return Ok(None);
+        };
+        shared.core().project.gap(self.id, span)?;
+        self.gap = Some((from, to.0));
+        Ok(Some(span))
     }
 
     /// Close the track's stream file for `close`, see [OwnEvents::finish]; None for a track in the project file, which
@@ -623,6 +648,7 @@ impl EventsWriter {
             next_item: 0,
             window,
             final_last: None,
+            gap: None,
             live,
             backfill: None,
             out,
@@ -716,6 +742,23 @@ impl EventsWriter {
         self.shared.check_open()?;
         let shared = Arc::clone(&self.shared);
         self.t().seal_all(&shared)
+    }
+
+    /// Say the track recorded nothing from the end of its items to `to`: its source was lost there (a capture stopped
+    /// while the stream went on, a stream that dropped). The open items are sealed first, so the gap starts where the
+    /// sealed items end: past the latest end and the last start of every item, of this session and the ones before a
+    /// reopen. A [Gap](eventfull_core::Call::Gap) entry in the project file keeps it; nothing undoes it.
+    ///
+    /// Reads see it as a hole ([HoleWhy::Gap](crate::HoleWhy::Gap)) and a layer of the run does not own its ticks, so a
+    /// layer below shows through. Items starting in it are refused from then on ([ItemRule::InGap]); one starting
+    /// before it is late, as any item before the newest final one.
+    ///
+    /// Gives the span said; None where there is none: a track without items, or `to` not past their end. Refused for a
+    /// state track and a backfill run's ([Refused::WrongKind]).
+    pub fn gap(&mut self, to: Tick) -> Result<Option<TickSpan>, StoreError> {
+        self.shared.check_open()?;
+        let shared = Arc::clone(&self.shared);
+        self.t().gap(&shared, to)
     }
 }
 

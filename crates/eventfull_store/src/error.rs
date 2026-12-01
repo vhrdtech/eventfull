@@ -327,6 +327,9 @@ pub enum ItemRule {
     NotWholeFrames,
     /// A new grid or scale before any sample on the current one.
     EmptySegment,
+    /// An item starting in the track's latest gap, from `from` to `to` ([EventsWriter::gap](crate::EventsWriter::gap)):
+    /// the track recorded nothing there.
+    InGap { from: i64, to: i64 },
     /// Not one value per relation the track stores values of ([EventsWriter::push_related](crate::EventsWriter::push_related)):
     /// `want` of them, `given` given. A plain push gives none, so a track that stores relation values refuses it.
     RelationValues { want: usize, given: usize },

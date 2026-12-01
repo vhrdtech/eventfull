@@ -313,6 +313,7 @@ fn events_track(shared: &Shared, def: &TrackDefOwned, live: Arc<crate::live::Liv
         next_item,
         window: shared.options.window,
         final_last: None,
+        gap: None,
         live,
         backfill: None,
         unordered: shared.unordered,
