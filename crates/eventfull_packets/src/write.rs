@@ -199,20 +199,31 @@ impl PacketWriter {
     /// on the packet track and on its keys track ([EventsWriter::gap](eventfull_store::EventsWriter::gap)): reads give
     /// it as a hole, a layer of the run does not own it, a [TapePackets](crate::TapePackets) seek into it lands after
     /// it. Packets a resumed writer drops as sealed leave it waiting; a writer that writes no packet after it says
-    /// nothing.
+    /// nothing, and neither does a next packet within one unit of its time base of the sealed end: no packet was lost.
     pub fn gap(&mut self) {
         self.gap = true;
     }
 
-    /// Say the gap from the sealed packets' end to `at`, on both tracks: the packets sealed first, then their keys.
-    fn put_gap(&mut self, at: Tick) -> Result<(), PacketTrackError> {
-        let Some(span) = self.packets.gap(at)? else { return Ok(()) };
+    /// Say the gap from the sealed packets' end to `at`, on both tracks: the packets sealed first, then their keys. A
+    /// stretch no longer than one unit of time base `tb` says nothing: an item's end and the next item's tick round
+    /// to nanoseconds apart, so a packet that goes on from the last one can start up to a nanosecond past its end.
+    fn put_gap(&mut self, at: Tick, tb: ff::Ratio) -> Result<(), PacketTrackError> {
+        let unit = span_ns(1, tb).ok_or(PacketTrackError::Range)?.max(1);
+        let lost = |s: &TickSpan| s.end().0 - s.start().0 > unit;
+        self.packets.seal()?;
+        let Some(end) = self.packets.live().snapshot().sealed.end() else {
+            return Ok(());
+        };
+        let Some(span) = TickSpan::new(Tick(end), at).filter(lost) else {
+            return Ok(());
+        };
+        self.packets.gap_over(span)?;
         self.push_sealed_keys()?;
         if let Some(keys) = self.keys.as_mut() {
             keys.seal()?;
             // a key shows at its frame's tick, which may lie past the packets' decode ticks
             let end = keys.live().snapshot().sealed.end().map_or(span.start(), Tick);
-            if let Some(over) = TickSpan::new(end.max(span.start()), span.end()) {
+            if let Some(over) = TickSpan::new(end.max(span.start()), span.end()).filter(lost) {
                 keys.gap_over(over)?;
             }
         }
@@ -230,7 +241,7 @@ impl PacketWriter {
             return Err(PacketTrackError::DecodeOrder { at, after });
         }
         if self.gap {
-            self.put_gap(at)?;
+            self.put_gap(at, p.params.time_base)?;
             self.gap = false;
         }
         let item = self.next;

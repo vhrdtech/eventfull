@@ -220,6 +220,66 @@ fn a_gap_in_a_capture_is_a_hole_and_a_seek_into_it_lands_after_it() {
     assert!(!frames.is_empty() && !sound.is_empty(), "the tape decodes across the gap");
 }
 
+/// A capture's sink that tells each writer of an outage before each of its packets from `at`, in every phase of the
+/// rounding of its ticks to nanoseconds, and drops no packet: a stream that went on without a loss.
+struct NoLoss<F> {
+    tape: PacketTape<F>,
+    at: Tick,
+    told: BTreeMap<usize, u64>,
+}
+
+impl<F> PacketSink for NoLoss<F>
+where
+    F: FnMut(&StreamParams) -> Result<Option<PacketWriter>, PacketTrackError>,
+{
+    fn stream(&mut self, params: &StreamParams) -> Result<(), FfmpegError> {
+        self.tape.stream(params)
+    }
+
+    fn packet(&mut self, p: &SourcePacket<'_>) -> Result<(), FfmpegError> {
+        let stream = p.params().index;
+        if p.decode_at().or(p.start()).expect("a tick") >= self.at {
+            *self.told.entry(stream).or_default() += 1;
+            let w = self.tape.writers().find(|(i, _)| *i == stream).map(|(_, w)| w).expect("a writer per stream");
+            w.gap();
+        }
+        self.tape.packet(p)
+    }
+
+    fn finish(&mut self) -> Result<(), FfmpegError> {
+        self.tape.finish()
+    }
+}
+
+/// A gap said before a packet that goes on from the last one says nothing: the rounding of its ticks to nanoseconds
+/// is no loss.
+#[test]
+fn a_gap_before_the_next_packet_of_the_stream_is_none() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = common::write(dir.path(), "rec.ts", &recording());
+    let store = common::store(&dir.path().join("project"));
+    let mut w = common::begin(&store, common::options(16, 4));
+    let run = w.id();
+    let told = {
+        let tape = PacketTape::new(|p: &StreamParams| Ok(common::writer_for(&mut w, p)));
+        let mut sink = NoLoss { tape, at: LOST, told: BTreeMap::new() };
+        Pump::open(&path, PumpOptions::default())
+            .expect("open")
+            .run(&mut [&mut sink], &mut [], &AtomicBool::new(false))
+            .expect("onto the tape");
+        sink.told
+    };
+    w.close(CloseAs::Closed).expect("close");
+    assert!(told.len() == 2 && told.values().all(|n| *n > 30), "video and sound told often: {told:?}");
+    for video in [true, false] {
+        let defs = defs_of(video);
+        assert_eq!(store.gaps(run, defs.packets_id()), [], "video {video}: no packet lost, no gap");
+        if let Some(keys) = defs.keys_id() {
+            assert_eq!(store.gaps(run, keys), [], "keys: no gap");
+        }
+    }
+}
+
 const CHILD: &str = "EVENTFULL_TEST_CAPTURE_CHILD";
 
 /// The child of the kill test: captures `rec` onto the project at `project` through the outage and, after `stop`
