@@ -670,6 +670,13 @@ fn a_head_time_breaks_between_its_parts() {
 
 /// The device-pixel x of every vertical line `layout` paints over a body at `left`, at `ppp` pixels per point.
 fn tick_xs(ppp: f32, left: f32, layout: &RulerLayout) -> Vec<f32> {
+    let mut xs: Vec<f32> = tick_lines(ppp, left, layout).into_iter().map(|(x, _)| x).collect();
+    xs.sort_by(f32::total_cmp);
+    xs
+}
+
+/// The device-pixel x and width of every vertical line `layout` paints over a body at `left`, at `ppp`.
+fn tick_lines(ppp: f32, left: f32, layout: &RulerLayout) -> Vec<(f32, f32)> {
     let ctx = egui::Context::default();
     ctx.set_pixels_per_point(ppp);
     let body = Rect::from_min_size(pos2(left, 10.0), vec2(800.0, 48.0));
@@ -682,16 +689,13 @@ fn tick_xs(ppp: f32, left: f32, layout: &RulerLayout) -> Vec<f32> {
     ctx.run_ui(egui::RawInput::default(), paint).textures_delta.clear();
     let mut out = ctx.run_ui(egui::RawInput::default(), paint);
     out.textures_delta.clear();
-    let mut xs: Vec<f32> = out
-        .shapes
+    out.shapes
         .iter()
         .filter_map(|s| match &s.shape {
-            egui::Shape::LineSegment { points: [a, b], .. } if a.x == b.x => Some(a.x * ppp),
+            egui::Shape::LineSegment { points: [a, b], stroke } if a.x == b.x => Some((a.x * ppp, stroke.width * ppp)),
             _ => None,
         })
-        .collect();
-    xs.sort_by(f32::total_cmp);
-    xs
+        .collect()
 }
 
 /// How far a line may step on a pan under a point, device pixels: a 0.9 pt pan at 1.25x steps 1 or 2.
@@ -759,6 +763,38 @@ fn a_sub_pixel_pan_moves_the_comb_as_one() {
                 assert_eq!(s.len(), 1, "{ppp}x, body at {left}, pan {pan_pt:.1} pt: steps in 1/1000 px {s:?}");
                 assert_eq!(s[0] % 1000, 0, "{ppp}x, pan {pan_pt:.1} pt: a whole pixel step {s:?}");
             }
+        }
+    }
+}
+
+/// Every tick is a whole number of device pixels wide, the same at 1x, 1.25x and 1.5x, and covers whole pixels: no
+/// zoom smears a hairline over a pixel and a part.
+#[test]
+fn ticks_are_whole_pixels_at_every_zoom() {
+    let clock = utc();
+    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), 0.0, 7.3).expect("valid");
+    let axis = TimeAxis::new(&clock, w, Viewport::new(800.0).expect("positive"), NO_SPANS, IdleMode::TrueTime).expect("axis");
+    let input = RulerInput {
+        style: RulerStyle::Instrument,
+        clock: &clock,
+        cursor: None,
+        selection: None,
+        markers: &[],
+        data: NO_SPANS,
+        idle: NO_SPANS,
+        reference: OffsetReference::WindowStart,
+        date: DateStyle::default(),
+    };
+    let width = |t: &str, _: bool| 7.0 * t.len() as f64;
+    let mut layout = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(Orientation::Horizontal, &width));
+    layout.reference_along = None;
+    for (ppp, px) in [(1.0, 1.0), (1.25, 1.0), (1.5, 1.0), (2.0, 2.0)] {
+        let lines = tick_lines(ppp, 100.3, &layout);
+        assert!(lines.len() > 50, "{ppp}x: {} ticks", lines.len());
+        for (x, w) in lines {
+            assert!((w - px).abs() < 1e-3, "{ppp}x: a tick {w} px wide, not {px}");
+            let edge = x - w / 2.0;
+            assert!((edge - edge.round()).abs() < 1e-3, "{ppp}x: a tick from {edge} px, off the pixel grid");
         }
     }
 }

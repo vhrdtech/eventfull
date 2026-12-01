@@ -1177,7 +1177,8 @@ the storage.
 - ✅ **TL-117 comb-pans-as-one**: a pan by part of a pixel moves a ruler's comb by the same whole device pixels:
   ruler lines round relative to a point fixed to time (`TimeAxis::pan_anchor`) on the device pixel grid
   (`eventfull_timeline::frame::PixelGrid`), not each to its own nearest point. Tested by
-  `tests/ui/ruler.rs` `a_sub_pixel_pan_moves_the_comb_as_one` at 1x and 1.25x.
+  `tests/ui/ruler.rs` `a_sub_pixel_pan_moves_the_comb_as_one` at 1x and 1.25x. Ruler hairlines are whole device
+  pixels wide, 1 px up to 1.99x (`PixelGrid::width`; `ticks_are_whole_pixels_at_every_zoom`).
 - 🐛 **TL-116 fixed-card-line-pitch**: the packet card's field and hex lines are 17 and 18 points apart
   (`eventfull_view::packets::card` `FIELD_LINE_PX`, `HEX_LINE_PX`), whatever the theme's label size; at the gallery's
   1.3x and 1.5x text the lines overlap. The pitch should come from the theme's label size.
