@@ -7,7 +7,7 @@ use std::num::{NonZeroU16, NonZeroU32};
 use std::path::Path;
 
 use eventfull_ffmpeg::synth::{self, Recording};
-use eventfull_ffmpeg::{FfmpegError, Frame, SoundReader, VideoOptions, VideoReader, devices};
+use eventfull_ffmpeg::{DecodeThreads, FfmpegError, Frame, SoundReader, VideoOptions, VideoReader, devices};
 use eventfull_picture::{FrameRate, FrameShape, HwDecode, PixelFormat, Range, Step};
 use eventfull_sound::{SoundShape, SoundStream};
 use eventfull_time::{Tick, TickSpan};
@@ -121,7 +121,15 @@ fn vaapi_reads_the_same_frames_as_software() {
 fn a_device_failing_before_its_first_frame_falls_back() {
     let dir = tempfile::tempdir().expect("scratch");
     let path = write(dir.path(), &stamped());
-    let mut reader = VideoReader::open(&path, VideoOptions { device: HwDecode::Vaapi, fallback: HwDecode::Software }).expect("open");
+    let mut reader = VideoReader::open(
+        &path,
+        VideoOptions {
+            device: HwDecode::Vaapi,
+            fallback: HwDecode::Software,
+            threads: DecodeThreads::ONE,
+        },
+    )
+    .expect("open");
     let fails = reader.info().decode == HwDecode::Vaapi && !devices().contains(&HwDecode::Vaapi);
     let opened = reader.info().decode;
     let mut frames = reader.frames(TickSpan::instant(Tick(2 * SECOND)), FrameShape::Planes, Step::Every).expect("seek");

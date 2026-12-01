@@ -6,6 +6,7 @@ mod image;
 mod mux;
 mod remux;
 mod sound;
+mod threaded;
 mod video;
 
 use std::path::Path;
@@ -20,6 +21,7 @@ pub use self::image::{ImageOptions, ImageWriter, Pick};
 pub use self::mux::{Mux, MuxOptions};
 pub use self::remux::Remux;
 pub use self::sound::{RawFormat, RawSound, SoundEncoder, SoundEncoderOptions};
+pub use self::threaded::Threaded;
 pub use self::video::{EncodeSize, RawVideo, VideoEncoder, VideoEncoderOptions};
 
 /// An encoder of this FFmpeg build by its name: `libx264`, `h264_nvenc`, `flac`.

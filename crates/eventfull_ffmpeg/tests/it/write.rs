@@ -2,15 +2,15 @@
 //! 2 fps, keyframes as JPEG, grey thumbnails), read back on the media clock; a jump, a cancel, a filter graph, and
 //! the same proxies from a VA-API decode as from the CPU's, and the fallback where the device fails as it starts.
 
-use std::num::{NonZeroU16, NonZeroU32};
+use std::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use eventfull_ffmpeg::synth::{self, Recording};
 use eventfull_ffmpeg::{
-    DecodedVideo, EncodeSize, FfmpegError, Filtered, FrameSink, ImageOptions, ImageWriter, PacketKind, PacketSink, Pick, Pump, PumpOptions,
-    Pumped, RawFormat, RawSound, RawVideo, Remux, SoundEncoder, SoundEncoderOptions, SoundReader, SourcePacket, VideoEncoder,
-    VideoEncoderOptions, VideoOptions, VideoReader, devices, probe,
+    DecodeThreads, DecodedSound, DecodedVideo, EncodeSize, FfmpegError, Filtered, FrameSink, ImageOptions, ImageWriter, PacketKind,
+    PacketSink, Pick, Pump, PumpOptions, Pumped, RawFormat, RawSound, RawVideo, Remux, SoundEncoder, SoundEncoderOptions, SoundReader,
+    SourcePacket, ThreadKind, Threaded, VideoEncoder, VideoEncoderOptions, VideoOptions, VideoReader, devices, probe,
 };
 use eventfull_picture::{FrameRate, FrameShape, HwDecode, PixelFormat, Step};
 use eventfull_sound::SoundShape;
@@ -113,8 +113,40 @@ fn paths(dir: &Path, audio: Audio) -> Paths {
     }
 }
 
+impl FrameSink for AudioSink {
+    fn sound(&mut self, sound: &DecodedSound<'_>) -> Result<(), FfmpegError> {
+        self.sink().sound(sound)
+    }
+
+    fn finish(&mut self, pumped: &Pumped) -> Result<(), FfmpegError> {
+        self.sink().finish(pumped)
+    }
+}
+
+/// Where the pump runs its frame sinks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sinks {
+    /// On the pump's thread.
+    Inline,
+    /// Each on a thread of its own behind a queue of this many frames.
+    Threaded(usize),
+}
+
 /// zyablik's one decode with its default settings: the five proxies from one pump.
 fn proxies(source: &Path, dir: &Path, decode: VideoOptions, audio: Audio, audio_rate: u32, cancel: bool) -> Result<Written, FfmpegError> {
+    proxies_on(source, dir, decode, audio, audio_rate, cancel, Sinks::Inline)
+}
+
+/// The five proxies of [`proxies`], with the frame sinks run where `sinks` says.
+fn proxies_on(
+    source: &Path,
+    dir: &Path,
+    decode: VideoOptions,
+    audio: Audio,
+    audio_rate: u32,
+    cancel: bool,
+    sinks: Sinks,
+) -> Result<Written, FfmpegError> {
     std::fs::create_dir_all(dir).expect("a broadcast directory");
     let p = paths(dir, audio);
     let pump = Pump::open(source, PumpOptions { video: Some(decode), sound: true })?;
@@ -124,8 +156,8 @@ fn proxies(source: &Path, dir: &Path, decode: VideoOptions, audio: Audio, audio_
         height: NonZeroU32::new(THUMB_H).expect("a height"),
         format: PixelFormat::Gray,
     };
-    let mut thumbs = RawVideo::create(&p.thumbs, thumbs_shape, Step::Rate(rate(10)))?;
-    let mut video = VideoEncoder::create(
+    let thumbs = RawVideo::create(&p.thumbs, thumbs_shape, Step::Rate(rate(10)))?;
+    let video = VideoEncoder::create(
         &p.video,
         VideoEncoderOptions {
             encoder: "libx264".to_owned(),
@@ -135,27 +167,45 @@ fn proxies(source: &Path, dir: &Path, decode: VideoOptions, audio: Audio, audio_
             gop: NonZeroU32::new(20),
         },
     )?;
-    let mut keyframes = ImageWriter::create(&p.keyframes, ImageOptions { pick: Pick::Keyframes, quality: 3 })?;
+    let keyframes = ImageWriter::create(&p.keyframes, ImageOptions { pick: Pick::Keyframes, quality: 3 })?;
     let shape = stereo(audio_rate);
-    let mut sound = match audio {
+    let sound = match audio {
         Audio::Raw(format) => AudioSink::Raw(RawSound::create(&p.audio, shape, format)?),
         Audio::Flac => AudioSink::Flac(SoundEncoder::create(
             &p.audio,
             &SoundEncoderOptions { encoder: "flac".to_owned(), options: Vec::new(), shape },
         )?),
     };
-    let pumped = pump.run(
-        &mut [&mut remux],
-        &mut [&mut thumbs, &mut video, &mut keyframes, sound.sink()],
-        &AtomicBool::new(cancel),
-    )?;
-    Ok(Written {
-        pumped,
-        thumbs: thumbs.frames(),
-        video_frames: video.frames(),
-        audio_samples: sound.samples(),
-        keyframes: keyframes.times().iter().map(|t| t.0 / 1_000_000).collect(),
-    })
+    let cancel = AtomicBool::new(cancel);
+    match sinks {
+        Sinks::Inline => {
+            let (mut thumbs, mut video, mut keyframes, mut sound) = (thumbs, video, keyframes, sound);
+            let pumped = pump.run(&mut [&mut remux], &mut [&mut thumbs, &mut video, &mut keyframes, &mut sound], &cancel)?;
+            Ok(Written {
+                pumped,
+                thumbs: thumbs.frames(),
+                video_frames: video.frames(),
+                audio_samples: sound.samples(),
+                keyframes: keyframes.times().iter().map(|t| t.0 / 1_000_000).collect(),
+            })
+        }
+        Sinks::Threaded(queue) => {
+            let queue = NonZeroUsize::new(queue).expect("a queue");
+            let mut thumbs = Threaded::spawn("thumbs", thumbs, queue)?;
+            let mut video = Threaded::spawn("video", video, queue)?;
+            let mut keyframes = Threaded::spawn("keyframes", keyframes, queue)?;
+            let mut sound = Threaded::spawn("sound", sound, queue)?;
+            let pumped = pump.run(&mut [&mut remux], &mut [&mut thumbs, &mut video, &mut keyframes, &mut sound], &cancel)?;
+            let finished = "finished";
+            Ok(Written {
+                pumped,
+                thumbs: thumbs.sink().expect(finished).frames(),
+                video_frames: video.sink().expect(finished).frames(),
+                audio_samples: sound.sink().expect(finished).samples(),
+                keyframes: keyframes.sink().expect(finished).times().iter().map(|t| t.0 / 1_000_000).collect(),
+            })
+        }
+    }
 }
 
 fn cpu() -> VideoOptions {
@@ -437,6 +487,106 @@ fn vaapi_decode_writes_the_same_proxies_as_software() {
     }
 }
 
+/// The proxies of `source` decoded with `threads` and sinks run where `sinks` says, byte for byte as those of one
+/// thread with every sink on the pump's thread.
+fn same_proxies(source: &Path, dir: &Path, threads: DecodeThreads, sinks: Sinks) {
+    let audio = Audio::Raw(RawFormat::F32);
+    let one = proxies(source, &dir.join("one"), cpu(), audio, AUDIO_RATE, false).expect("one thread");
+    let many = proxies_on(source, &dir.join("many"), cpu().with_threads(threads), audio, AUDIO_RATE, false, sinks).expect("threads");
+    assert_eq!(one.pumped.decode_threads, Some(1), "one thread by default");
+    let ran = many.pumped.decode_threads.expect("video");
+    if threads.count > 0 {
+        assert_eq!(ran, threads.count, "the decoder runs the threads asked for");
+    }
+    assert!(ran >= 1, "FFmpeg counts the threads it runs: {ran}");
+    let many = Written {
+        pumped: Pumped { decode_threads: Some(1), ..many.pumped },
+        ..many
+    };
+    assert_eq!(one, many, "the same counts and keyframes");
+    let (one, many) = (files(&dir.join("one")), files(&dir.join("many")));
+    assert_eq!(one.keys().collect::<Vec<_>>(), many.keys().collect::<Vec<_>>(), "the same proxy files");
+    for (path, bytes) in &one {
+        assert!(many.get(path) == Some(bytes), "{} differs with {threads:?} and {sinks:?}", path.display());
+    }
+}
+
+/// A recording with B-frames, so frame threads reorder and delay as they do on a broadcast.
+fn b_frames() -> Recording {
+    Recording { length: Millis::new(6_000), b_frames: 2, ..recording() }
+}
+
+#[test]
+fn decoder_threads_write_the_same_proxies() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let source = write(dir.path(), "recording.mp4", &b_frames());
+    for (i, threads) in [
+        DecodeThreads::count(4),
+        DecodeThreads::count(0),
+        DecodeThreads { count: 3, kind: ThreadKind::Frame },
+        DecodeThreads { count: 3, kind: ThreadKind::Slice },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        same_proxies(&source, &dir.path().join(i.to_string()), threads, Sinks::Inline);
+    }
+}
+
+#[test]
+fn sinks_on_their_own_threads_write_the_same_proxies() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let source = write(dir.path(), "recording.mp4", &b_frames());
+    same_proxies(&source, &dir.path().join("queue1"), DecodeThreads::ONE, Sinks::Threaded(1));
+    same_proxies(&source, &dir.path().join("queue8"), DecodeThreads::count(4), Sinks::Threaded(8));
+}
+
+/// A sink that fails at its `fail`th frame, or panics there.
+struct Failing {
+    fail: usize,
+    panics: bool,
+    seen: usize,
+}
+
+impl FrameSink for Failing {
+    fn video(&mut self, _frame: &DecodedVideo<'_>) -> Result<(), FfmpegError> {
+        self.seen += 1;
+        if self.seen < self.fail {
+            return Ok(());
+        }
+        assert!(!self.panics, "the sink panics at frame {}", self.seen);
+        Err(FfmpegError::BadOption { what: "failing" })
+    }
+
+    fn finish(&mut self, _pumped: &Pumped) -> Result<(), FfmpegError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_threaded_sinks_error_stops_the_pump() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let source = write(dir.path(), "recording.mp4", &Recording { length: Millis::new(2_000), ..recording() });
+    let pump = Pump::open(&source, PumpOptions { video: Some(cpu()), sound: false }).expect("open");
+    let failing = Failing { fail: 5, panics: false, seen: 0 };
+    let mut sink = Threaded::spawn("failing", failing, NonZeroUsize::MIN).expect("a thread");
+    let got = pump.run(&mut [], &mut [&mut sink], &AtomicBool::new(false));
+    assert!(matches!(got, Err(FfmpegError::BadOption { what: "failing" })), "the sink's own error: {got:?}");
+}
+
+#[test]
+fn a_threaded_sinks_panic_reaches_the_pump() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let source = write(dir.path(), "recording.mp4", &Recording { length: Millis::new(2_000), ..recording() });
+    let pump = Pump::open(&source, PumpOptions { video: Some(cpu()), sound: false }).expect("open");
+    let failing = Failing { fail: 5, panics: true, seen: 0 };
+    let mut sink = Threaded::spawn("panics", failing, NonZeroUsize::MIN).expect("a thread");
+    let run = std::panic::AssertUnwindSafe(|| pump.run(&mut [], &mut [&mut sink], &AtomicBool::new(false)));
+    let panic = std::panic::catch_unwind(run).expect_err("the panic goes on in the pump's thread");
+    let message = panic.downcast_ref::<String>().map_or("", String::as_str);
+    assert!(message.contains("the sink panics at frame 5"), "the sink's panic: {message}");
+}
+
 /// A remux from the first video keyframe at or after `from`: a cut copied without a decode, starting mid-stream.
 struct Cut {
     remux: Remux,
@@ -499,7 +649,14 @@ fn a_device_failing_as_it_starts_falls_back_in_a_pump() {
     pump.run(&mut [&mut sink], &mut [], &AtomicBool::new(false)).expect("cut");
 
     let (cpu, ..) = pumped_starts(&cut, VideoOptions::only(HwDecode::Software));
-    let (gpu, pumped, opened) = pumped_starts(&cut, VideoOptions { device: HwDecode::Vaapi, fallback: HwDecode::Software });
+    let (gpu, pumped, opened) = pumped_starts(
+        &cut,
+        VideoOptions {
+            device: HwDecode::Vaapi,
+            fallback: HwDecode::Software,
+            threads: DecodeThreads::ONE,
+        },
+    );
     assert_eq!(cpu.len(), 60, "two seconds from the cut");
     assert_eq!(gpu, cpu, "the same frames");
     let fails = opened == HwDecode::Vaapi && !devices().contains(&HwDecode::Vaapi);

@@ -1356,6 +1356,16 @@ the note says so.
   Tested: eventfull_ffmpeg `tests/it/read.rs` and `tests/it/write.rs` (a reader at a later keyframe, a pump of a
   cut file: on the M1 both fall back with the CPU's frames; elsewhere nothing falls back).
 
+- ✅ **TL-113 ffmpeg-threads**: a decode on every core. `VideoOptions::threads` (`DecodeThreads`) sets the CPU
+  decoder's threads: frame threads, slice threads or both, a count or one a core; one by default; a GPU's decoder
+  takes none, and the fallback keeps the setting. `Threaded` runs a frame sink on a thread of its own behind a
+  bounded queue; a frame goes to it by a new reference to the decoder's buffers (`share.rs`), never copied, and the
+  sink's error or panic comes back to the pump. `Pumped::decode_threads` reports what the decoder ran. Tested:
+  eventfull_ffmpeg `tests/it/write.rs` (zyablik's five proxies of a recording with B-frames byte for byte the same on
+  4, 3 frame, 3 slice and one-a-core threads, and with every sink threaded behind queues of 1 and 8; a threaded
+  sink's error and panic reach the pump). Benchmark: eventfull_benchmarks `media-read` on a 180 s 1080p60 H.264
+  file, 14 cores: 464 fps on one thread, 1822 fps on one a core (3.9x).
+
 From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawing.
 
 - 📋 **TL-112 user-items-other-clocks**: user items anchored on a clock other than the view's reference clock are

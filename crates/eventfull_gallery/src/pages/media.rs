@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use egui::{RichText, Sense, Ui, UiBuilder, vec2};
 use eventfull_audio_out::CpalOut;
-use eventfull_ffmpeg::{SoundReader, VideoOptions, VideoReader, probe};
+use eventfull_ffmpeg::{DecodeThreads, SoundReader, VideoOptions, VideoReader, probe};
 use eventfull_gpu::pictures::{paint_frame_view, paint_picture_lane};
 use eventfull_picture::HwDecode;
 use eventfull_player::{AudioOut, Player, PlayerFrames, PlayerInput, PlayerSettings};
@@ -205,7 +205,11 @@ impl Session {
     fn open(path: &Path, out: Option<Arc<dyn AudioOut>>, ctx: &egui::Context) -> Result<Self, String> {
         let mut notes = Vec::new();
         let info = probe(path).map_err(|e| e.to_string())?;
-        let options = VideoOptions { device: HwDecode::Vaapi, fallback: HwDecode::Software };
+        let options = VideoOptions {
+            device: HwDecode::Vaapi,
+            fallback: HwDecode::Software,
+            threads: DecodeThreads::ONE,
+        };
         let video = VideoReader::open(path, options).map_err(|e| e.to_string())?;
         let decode = video.info().decode;
         notes.push(format!("decoding on {decode:?}"));

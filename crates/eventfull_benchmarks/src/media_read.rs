@@ -1,5 +1,5 @@
-//! `media-read [FILE]`: how fast `eventfull_ffmpeg`'s range reader decodes every frame of a video, on the CPU and on
-//! each GPU decoder that opens on this PC.
+//! `media-read [FILE]`: how fast `eventfull_ffmpeg`'s range reader decodes every frame of a video, on the CPU (one
+//! thread, then one a core) and on each GPU decoder that opens on this PC.
 //!
 //! Without FILE it writes a synthetic 1080p60 H.264 recording: twenty seconds, a cut each second, two B-frames, each
 //! frame stamped. It prints frames per second and the factor over real time: above 1 a player keeps up.
@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use eventfull_ffmpeg::synth::{self, Recording};
-use eventfull_ffmpeg::{FfmpegError, VideoOptions, VideoReader, devices};
+use eventfull_ffmpeg::{DecodeThreads, FfmpegError, VideoOptions, VideoReader, devices};
 use eventfull_picture::{FrameShape, HwDecode, Step};
 use eventfull_time::{Tick, TickSpan};
 use exact_units::Millis;
@@ -16,6 +16,7 @@ use exact_units::Millis;
 /// How one read of a whole video went.
 struct Measured {
     decode: HwDecode,
+    threads: DecodeThreads,
     frames: u64,
     size: (u32, u32),
     length: Duration,
@@ -39,10 +40,11 @@ fn busy() -> Recording {
     }
 }
 
-/// Read every frame of the video at `path` at its own size, lent without a copy, decoded on `decode` only.
-fn read_all(path: &Path, decode: HwDecode) -> Result<Measured, FfmpegError> {
+/// Read every frame of the video at `path` at its own size, lent without a copy, decoded on `decode` only, with
+/// `threads` on the CPU.
+fn read_all(path: &Path, decode: HwDecode, threads: DecodeThreads) -> Result<Measured, FfmpegError> {
     let started = Instant::now();
-    let mut reader = VideoReader::open(path, VideoOptions::only(decode))?;
+    let mut reader = VideoReader::open(path, VideoOptions::only(decode).with_threads(threads))?;
     let info = *reader.info();
     let length = info.length.map_or(i64::MAX, |l| l.0.max(0));
     let span = TickSpan::new(Tick(0), Tick(length)).expect("a length is not negative");
@@ -53,6 +55,7 @@ fn read_all(path: &Path, decode: HwDecode) -> Result<Measured, FfmpegError> {
     }
     Ok(Measured {
         decode: info.decode,
+        threads,
         frames: count,
         size: (info.width, info.height),
         length: Duration::from_nanos(u64::try_from(length).unwrap_or(0)),
@@ -72,11 +75,22 @@ pub fn run(file: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
         path
     };
     println!("{}", eventfull_ffmpeg::runtime());
-    for decode in devices() {
-        let m = read_all(&path, decode)?;
+    let cpu = [
+        (HwDecode::Software, DecodeThreads::ONE),
+        (HwDecode::Software, DecodeThreads::count(0)),
+    ];
+    let gpus = devices().into_iter().filter(|d| *d != HwDecode::Software).map(|d| (d, DecodeThreads::ONE));
+    for (decode, threads) in cpu.into_iter().chain(gpus) {
+        let m = read_all(&path, decode, threads)?;
         let secs = m.took.as_secs_f64().max(1e-9);
+        let threads = match (m.decode, m.threads.count) {
+            (HwDecode::Software, 0) => ", a thread a core".to_owned(),
+            (HwDecode::Software, 1) => ", one thread".to_owned(),
+            (HwDecode::Software, n) => format!(", {n} threads"),
+            _ => String::new(),
+        };
         println!(
-            "{:?}: {} frames of {}x{} in {:.2} s: {:.0} fps, {:.1}x real time",
+            "{:?}{threads}: {} frames of {}x{} in {:.2} s: {:.0} fps, {:.1}x real time",
             m.decode,
             m.frames,
             m.size.0,

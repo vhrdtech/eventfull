@@ -67,6 +67,13 @@ pub enum FfmpegError {
     },
     /// The pump stopped: its cancel flag was set.
     Cancelled,
+    /// A sink's thread could not start.
+    Thread {
+        /// What the system said.
+        source: std::io::Error,
+    },
+    /// A sink on its own thread stopped before the pump finished it, without an error of its own.
+    SinkStopped,
     /// A tick is past what the file's clock can seek to.
     Range {
         /// The tick, ns of the media clock.
@@ -92,6 +99,8 @@ impl core::fmt::Display for FfmpegError {
             Self::BadOption { what } => write!(f, "the option `{what}` is out of its range"),
             Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
             Self::Cancelled => write!(f, "cancelled"),
+            Self::Thread { source } => write!(f, "a sink's thread could not start: {source}"),
+            Self::SinkStopped => write!(f, "a sink's thread stopped before the end"),
             Self::Range { at } => write!(f, "tick {at} is out of the file's range"),
             Self::VideoLate { at } => write!(f, "the sound reached tick {at} before the first video frame"),
             Self::Picture(e) => write!(f, "a decoded frame: {e}"),
@@ -104,9 +113,10 @@ impl core::error::Error for FfmpegError {
         match self {
             Self::Ffmpeg { source, .. } => Some(source),
             Self::Picture(e) => Some(e),
-            Self::Io { source, .. } => Some(source),
+            Self::Io { source, .. } | Self::Thread { source } => Some(source),
             Self::BadOption { .. }
             | Self::Cancelled
+            | Self::SinkStopped
             | Self::NoVideo { .. }
             | Self::NoAudio { .. }
             | Self::NoDevice { .. }

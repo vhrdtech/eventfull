@@ -12,7 +12,8 @@
 //!   copy; [`Frames::pictures`] copies each into a `Picture`, as `VideoRead` gives them.
 //! - Hardware decode on VA-API or CUDA (NVDEC) where [`VideoOptions`] ask for it, else on a fallback, also where
 //!   the device fails before its first frame ([`Fallback`]); a frame the GPU decodes is copied to memory, so frames
-//!   are the same either way. [`devices`] says which decode on this PC.
+//!   are the same either way. [`devices`] says which decode on this PC. On the CPU the decoder runs the
+//!   [`DecodeThreads`] the options give: one by default, or frame and slice threads up to one a core, the same frames.
 //! - [`SoundReader`]: the sound of any span resampled to a rate and channel count, sample `k` at
 //!   `start + k / rate`, with a pre-roll before the span and silence where the file has no sound.
 //! - [`probe`]: a file's streams and length without decoding; [`runtime`]: the FFmpeg libraries in use.
@@ -27,6 +28,8 @@
 //!   on the way). A slot `i` of a rate holds the frame on screen at `i / rate` from tick 0; sound is written from
 //!   tick 0, silent where the file has none. [`Pump::run_ranges`] reads ranges of the file back to back on an
 //!   output clock: frame-exact starts, sound cut to the sample.
+//! - [`Threaded`]: a frame sink on a thread of its own behind a bounded queue; frames are shared, not copied, so the
+//!   pump decodes on while the sink converts and encodes.
 //! - [`FilterGraph`]: FFmpeg's filters from a spec over frames, times kept; [`SoundGraph`] the same over sound;
 //!   [`Filtered`] puts a sink behind them.
 //! - Feature `synth`: a synthetic recording (grey scenes with cuts, stamped frame indices, a tone, a jump) for tests
@@ -35,7 +38,7 @@
 //! Ticks count the file's media clock: a nanosecond each, tick 0 the earliest start of its video and audio stream.
 //! Both readers of a file count the same ticks. Mapping them to a run's clock is the caller's.
 //!
-//! Its items in `FEATURES.md`: `TL-102`, `TL-103`, `TL-105`, `TL-109`, `TL-111`.
+//! Its items in `FEATURES.md`: `TL-102`, `TL-103`, `TL-105`, `TL-109`, `TL-111`, `TL-113`.
 
 mod error;
 mod filter;
@@ -43,6 +46,8 @@ mod filter;
 mod hw;
 mod index;
 mod pump;
+#[expect(unsafe_code, reason = "ffmpeg-next has no safe interface for a new reference to a frame's buffers")]
+mod share;
 mod sinks;
 mod sound;
 mod source;
@@ -56,11 +61,11 @@ pub use crate::index::{FrameScan, REORDER_FRAMES_MAX, ScanCounts, ScanStep, Scan
 pub use crate::pump::{DecodedSound, DecodedVideo, FrameSink, PacketKind, PacketSink, Pump, PumpOptions, Pumped, SourcePacket};
 pub use crate::sinks::{
     EncodeSize, Filtered, ImageOptions, ImageWriter, Mux, MuxOptions, Pick, RawFormat, RawSound, RawVideo, Remux, SoundEdit, SoundEncoder,
-    SoundEncoderOptions, VideoEncoder, VideoEncoderOptions,
+    SoundEncoderOptions, Threaded, VideoEncoder, VideoEncoderOptions,
 };
 pub use crate::sound::{SoundReader, SoundSpan};
 pub use crate::source::{SourceInfo, probe};
-pub use crate::video::{Fallback, Frame, FrameIter, Frames, PlaneRef, VideoOptions, VideoReader, devices};
+pub use crate::video::{DecodeThreads, Fallback, Frame, FrameIter, Frames, PlaneRef, ThreadKind, VideoOptions, VideoReader, devices};
 
 /// The FFmpeg libraries this build runs on, as a run record names them: `libavcodec 62.11.100`.
 pub fn runtime() -> String {

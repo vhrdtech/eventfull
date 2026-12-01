@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use eventfull_picture::{FrameShape, HwDecode, Step, VideoInfo, VideoRead};
 use eventfull_time::TickSpan;
 use ffmpeg_next::format::Pixel;
-use ffmpeg_next::{Rational, codec, decoder};
+use ffmpeg_next::{Dictionary, Rational, codec, decoder};
 
 use crate::error::{FfmpegCause, FfmpegError, ff};
 use crate::hw;
@@ -24,12 +24,75 @@ pub struct VideoOptions {
     pub device: HwDecode,
     /// The device used where `device` does not decode the stream.
     pub fallback: HwDecode,
+    /// The threads of FFmpeg's decoder on the CPU; a GPU's decoder takes none.
+    pub threads: DecodeThreads,
 }
 
 impl VideoOptions {
-    /// Decode on `device` only: no fallback.
+    /// Decode on `device` only, on one thread where that is the CPU: no fallback.
     pub fn only(device: HwDecode) -> Self {
-        Self { device, fallback: device }
+        Self { device, fallback: device, threads: DecodeThreads::default() }
+    }
+
+    /// These options with the decoder's threads on the CPU set to `threads`.
+    pub fn with_threads(self, threads: DecodeThreads) -> Self {
+        Self { threads, ..self }
+    }
+}
+
+/// The threads of FFmpeg's video decoder on the CPU.
+///
+/// Frame threads decode several frames at once, each on its own thread, and give them out in order a few frames
+/// late: the most speed, for a read of every frame. Slice threads split one frame across threads where the encoder
+/// cut it into slices: no delay. The frames are the same either way. The default is one thread, no delay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DecodeThreads {
+    /// Threads; 0 takes one a core, as FFmpeg counts them.
+    pub count: u16,
+    /// Which kind.
+    pub kind: ThreadKind,
+}
+
+impl DecodeThreads {
+    /// One thread: the decode as it runs without threads.
+    pub const ONE: Self = Self { count: 1, kind: ThreadKind::Both };
+
+    /// `count` threads of both kinds: frame threads where the codec has them, else slice threads; 0 takes one a core.
+    pub fn count(count: u16) -> Self {
+        Self { count, kind: ThreadKind::Both }
+    }
+}
+
+impl Default for DecodeThreads {
+    fn default() -> Self {
+        Self::ONE
+    }
+}
+
+/// Which threads a decoder runs: frame threads, slice threads, or frame threads where the codec has them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ThreadKind {
+    /// Several frames at once.
+    Frame,
+    /// The slices of one frame at once.
+    Slice,
+    /// Frame threads where the codec has them, else slice threads.
+    #[default]
+    Both,
+}
+
+impl DecodeThreads {
+    /// The decoder's options that set these threads, as FFmpeg names them.
+    fn dictionary(self) -> Dictionary<'static> {
+        let mut options = Dictionary::new();
+        let kind = match self.kind {
+            ThreadKind::Frame => "frame",
+            ThreadKind::Slice => "slice",
+            ThreadKind::Both => "frame+slice",
+        };
+        options.set("threads", &self.count.to_string());
+        options.set("thread_type", kind);
+        options
     }
 }
 
@@ -129,7 +192,7 @@ impl VideoReader {
         if self.proven || from == HwDecode::Software || from == to {
             return Ok(false);
         }
-        let (decoder, device, decode) = open_video(&self.params, VideoOptions::only(to))?;
+        let (decoder, device, decode) = open_video(&self.params, VideoOptions::only(to).with_threads(self.options.threads))?;
         (self.decoder, self.device, self.info.decode) = (decoder, device, decode);
         self.fallback = Some(Fallback { from, to: decode, step, cause: source });
         Ok(true)
@@ -176,6 +239,8 @@ pub fn devices() -> Vec<HwDecode> {
 }
 
 /// The video decoder of a stream of `params` on the device `options` name, else on its fallback, and where it decodes.
+///
+/// On the CPU the decoder runs the threads `options` give; on a GPU one thread feeds the device.
 pub(crate) fn open_video(
     params: &codec::Parameters,
     options: VideoOptions,
@@ -191,7 +256,13 @@ pub(crate) fn open_video(
             },
             (_, None) => continue,
         };
-        let decoder = context.decoder().video().map_err(ff("open the video decoder"))?;
+        let threads = if device.is_some() { DecodeThreads::ONE } else { options.threads };
+        let codec = codec.ok_or(ffmpeg_next::Error::DecoderNotFound).map_err(ff("open the video decoder"))?;
+        let decoder = context
+            .decoder()
+            .open_as_with(codec, threads.dictionary())
+            .and_then(|opened| opened.video())
+            .map_err(ff("open the video decoder"))?;
         return Ok((decoder, device, decode));
     }
     Err(FfmpegError::NoDevice { fallback: options.fallback })

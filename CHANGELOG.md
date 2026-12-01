@@ -12,6 +12,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+- `VideoOptions::threads`: CPU decode on frame and slice threads, up to one a core, the same frames (TL-113).
+- `Threaded`: a frame sink on its own thread behind a bounded queue, frames shared without a copy (TL-113).
+- `Pumped::decode_threads`: the threads the pump's video decoder ran (TL-113).
+- `media-read` benchmark: the CPU decode on one thread and on one a core (TL-113).
+
 ## [0.34.1] - 2026-12-01
 
 ### Fixed

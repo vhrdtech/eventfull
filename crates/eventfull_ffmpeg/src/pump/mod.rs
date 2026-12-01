@@ -190,6 +190,8 @@ pub struct Pumped {
     pub decoded_on: Option<HwDecode>,
     /// The device given up for the fallback within its first packets; `None` where none was.
     pub fallback: Option<Fallback>,
+    /// The threads of the decoder that decoded the video, as FFmpeg counts them once open; `None` without video.
+    pub decode_threads: Option<u16>,
 }
 
 /// Where a pump's packets go: each packet read, in the file's order.
@@ -291,6 +293,7 @@ impl State {
             video_frames: self.video_frames,
             decoded_on: video.map(|v| if self.on_device > 0 { v.decode } else { HwDecode::Software }),
             fallback: video.and_then(|v| v.fallback),
+            decode_threads: video.map(|v| u16::try_from(v.decoder.threading().count).unwrap_or(u16::MAX)),
         }
     }
 }
@@ -573,7 +576,7 @@ fn decode_video(
     let (FfmpegError::Ffmpeg { step, source }, Some(replay)) = (&error, v.replay.take()) else {
         return Err(error);
     };
-    let (decoder, device, decode) = open_video(&v.params, VideoOptions::only(v.options.fallback))?;
+    let (decoder, device, decode) = open_video(&v.params, VideoOptions::only(v.options.fallback).with_threads(v.options.threads))?;
     v.fallback = Some(Fallback { from: v.decode, to: decode, step, cause: *source });
     (v.decoder, v.device, v.decode) = (decoder, device, decode);
     for p in &replay {
