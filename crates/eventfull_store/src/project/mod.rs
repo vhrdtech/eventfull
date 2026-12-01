@@ -242,32 +242,66 @@ impl ProjectFile {
     /// entry of its track. A refused or vetoed call changes and writes nothing. The first call of an open writes the
     /// open's [Opened](eventfull_core::Call::Opened) entry before it.
     pub fn call(&self, call: CallOwned) -> Result<EntryRef, StoreError> {
-        self.inner.call_checked(|_| Ok(call))
+        self.call_as(self.inner.options.actor, call)
+    }
+
+    /// [ProjectFile::call] made by `actor` instead of the open's: a widget's edits under its own actor, an agent's
+    /// through the host that writes the project. Its entry names `actor`, and so do the hook and the undo stack.
+    pub fn call_as(&self, actor: Actor, call: CallOwned) -> Result<EntryRef, StoreError> {
+        self.inner.call_checked(actor, |_| Ok(call))
     }
 
     /// Undo this open's actor's newest edit in force, on whichever track it is ([ProjectModel::undo_next]), through
     /// the hook as [ProjectFile::call]. Refused when it has none ([Refused::NothingToUndo]), or where a later entry
     /// in force changed what the edit changed ([Refusal::ChangedSince](eventfull_core::Refusal::ChangedSince)).
     pub fn undo(&self) -> Result<EntryRef, StoreError> {
-        let actor = self.inner.options.actor.id;
-        self.inner.call_checked(|m| m.undo_next(actor).ok_or(Refused::NothingToUndo))
+        self.undo_as(self.inner.options.actor)
+    }
+
+    /// [ProjectFile::undo] of `actor`'s newest edit, made by `actor`.
+    pub fn undo_as(&self, actor: Actor) -> Result<EntryRef, StoreError> {
+        self.inner.call_checked(actor, |m| m.undo_next(actor.id).ok_or(Refused::NothingToUndo))
     }
 
     /// Redo this open's actor's newest undo in force since its last edit ([ProjectModel::redo_next]), through the
     /// hook as [ProjectFile::call]. Refused when it has none ([Refused::NothingToRedo]).
     pub fn redo(&self) -> Result<EntryRef, StoreError> {
-        let actor = self.inner.options.actor.id;
-        self.inner.call_checked(|m| m.redo_next(actor).ok_or(Refused::NothingToRedo))
+        self.redo_as(self.inner.options.actor)
+    }
+
+    /// [ProjectFile::redo] of `actor`'s newest undo, made by `actor`.
+    pub fn redo_as(&self, actor: Actor) -> Result<EntryRef, StoreError> {
+        self.inner.call_checked(actor, |m| m.redo_next(actor.id).ok_or(Refused::NothingToRedo))
     }
 
     /// The undo [ProjectFile::undo] would make now, naming the edit it takes back; none when there is none.
     pub fn undo_next(&self) -> Option<CallOwned> {
-        self.inner.lock().model.undo_next(self.inner.options.actor.id)
+        self.undo_next_of(self.inner.options.actor)
+    }
+
+    /// The undo [ProjectFile::undo_as] would make now for `actor`.
+    pub fn undo_next_of(&self, actor: Actor) -> Option<CallOwned> {
+        self.inner.lock().model.undo_next(actor.id)
     }
 
     /// The redo [ProjectFile::redo] would make now, naming the undo it takes back; none when there is none.
     pub fn redo_next(&self) -> Option<CallOwned> {
-        self.inner.lock().model.redo_next(self.inner.options.actor.id)
+        self.redo_next_of(self.inner.options.actor)
+    }
+
+    /// The redo [ProjectFile::redo_as] would make now for `actor`.
+    pub fn redo_next_of(&self, actor: Actor) -> Option<CallOwned> {
+        self.inner.lock().model.redo_next(actor.id)
+    }
+
+    /// The actor who made entry `at` ([ProjectModel::actor_of]).
+    pub fn actor_of(&self, at: EntryRef) -> Option<eventfull_core::ActorId> {
+        self.inner.lock().model.actor_of(at)
+    }
+
+    /// The entry in force that took user item `id` away, which a revert takes back ([ProjectModel::item_gone_by]).
+    pub fn item_gone_by(&self, id: EntryRef) -> Option<EntryRef> {
+        self.inner.lock().model.item_gone_by(id)
     }
 
     /// The call entry `at` made; none for an entry the project doesn't hold.
@@ -541,38 +575,38 @@ impl ProjectInner {
         // held until the entry is placed: a close waits for it
         let mux = self.mux()?;
         let mut w = self.lock();
-        self.call_locked(&mux, &mut w, call)
+        self.call_locked(&mux, &mut w, self.options.actor, call)
     }
 
     /// [ProjectInner::call] with the writer and the model's lock held.
-    fn call_locked(&self, mux: &TapeMux<RunTapes>, w: &mut Written, call: CallOwned) -> Result<EntryRef, StoreError> {
+    fn call_locked(&self, mux: &TapeMux<RunTapes>, w: &mut Written, actor: Actor, call: CallOwned) -> Result<EntryRef, StoreError> {
         if !w.opened && !matches!(call, CallOwned::Create(_)) {
             let opened = OpenedOwned {
                 machine: self.options.machine.clone(),
                 version: eventfull_core::crate_version().make_owned(),
             };
-            self.write(mux, w, CallOwned::Opened(opened))?;
+            self.write(mux, w, self.options.actor, CallOwned::Opened(opened))?;
             w.opened = true;
         }
-        self.write(mux, w, call)
+        self.write(mux, w, actor, call)
     }
 
     /// Make the call `pick` takes from the model, or its refusal, passed through the hook, under the model's lock.
-    fn call_checked(&self, pick: impl FnOnce(&ProjectModel) -> Result<CallOwned, Refused>) -> Result<EntryRef, StoreError> {
+    fn call_checked(&self, actor: Actor, pick: impl FnOnce(&ProjectModel) -> Result<CallOwned, Refused>) -> Result<EntryRef, StoreError> {
         let hook = self.hook.held("no panic holds the project's hook").clone();
         let mux = self.mux()?;
         let mut w = self.lock();
         let call = pick(&w.model).map_err(StoreError::Refused)?;
-        let call = match hook.map_or(hook::HookVerdict::Accept, |h| h.check(&call, self.options.actor, &w.model.state)) {
+        let call = match hook.map_or(hook::HookVerdict::Accept, |h| h.check(&call, actor, &w.model.state)) {
             hook::HookVerdict::Accept => call,
             hook::HookVerdict::Adjust(c) => *c,
             hook::HookVerdict::Veto(why) => return Err(StoreError::Refused(Refused::Vetoed { why })),
         };
-        self.call_locked(&mux, &mut w, call)
+        self.call_locked(&mux, &mut w, actor, call)
     }
 
     /// Apply `call` to the model and write its entry, under the model's lock.
-    fn write(&self, mux: &TapeMux<RunTapes>, w: &mut Written, call: CallOwned) -> Result<EntryRef, StoreError> {
+    fn write(&self, mux: &TapeMux<RunTapes>, w: &mut Written, actor: Actor, call: CallOwned) -> Result<EntryRef, StoreError> {
         if self.tracks.is_none() || self.records.is_none() {
             return Err(StoreError::Refused(Refused::ReadOnly));
         }
@@ -581,8 +615,8 @@ impl ProjectInner {
         }
         let wall = self.options.wall();
         // applied in place: a refused call changes nothing, and an accepted one that fails to be written stops the open
-        let (at, inverse) = w.model.apply(wall, self.options.actor, &call).map_err(StoreError::Project)?;
-        let written = self.write_entry(mux, w, at, &EntryOwned { wall, actor: self.options.actor, open: self.open, call, inverse });
+        let (at, inverse) = w.model.apply(wall, actor, &call).map_err(StoreError::Project)?;
+        let written = self.write_entry(mux, w, at, &EntryOwned { wall, actor, open: self.open, call, inverse });
         w.unwritten = written.is_err();
         written?;
         self.trim_memory()?;

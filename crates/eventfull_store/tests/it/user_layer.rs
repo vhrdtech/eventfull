@@ -202,3 +202,42 @@ fn a_hook_adjusts_and_vetoes_edits() {
     );
     project.close().expect("closed");
 }
+
+/// Two actors edit through one writer: each entry names its actor, the hook sees it, each undo stack is the actor's
+/// own, and a delete by one is named as such until the other reverts it; it stays so over a reopen.
+#[test]
+fn two_actors_edit_through_one_writer_with_their_own_stacks() {
+    struct Seen(Mutex<Vec<ActorId>>);
+    impl CallHook for Seen {
+        fn check(&self, _: &CallOwned, actor: Actor, _: &ProjectState) -> HookVerdict {
+            self.0.lock().expect("not poisoned").push(actor.id);
+            HookVerdict::Accept
+        }
+    }
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("p.wwt");
+    let project = ProjectFile::create(&path, options(1)).expect("created");
+    let seen = Arc::new(Seen(Mutex::new(Vec::new())));
+    project.set_hook(Some(seen.clone()));
+    let widget = Actor { id: ActorId(7), session: 1 };
+    let agent = Actor { id: ActorId(8), session: 2 };
+    let m = marker(&project, 1, 5);
+    let made = project.call_as(widget, CallOwned::PutItem(m.clone())).expect("the widget's marker");
+    let deleted = project.call_as(agent, CallOwned::DeleteItem(eventfull_core::DeleteItem { id: m.id })).expect("the agent's delete");
+    assert_eq!(project.actor_of(made), Some(widget.id));
+    assert_eq!(project.actor_of(deleted), Some(agent.id));
+    assert_eq!(*seen.0.lock().expect("not poisoned"), vec![widget.id, agent.id], "the hook sees each actor");
+    assert_eq!(project.undo_next(), None, "the open's actor made no edit");
+    assert_eq!(project.undo_next_of(widget), Some(CallOwned::Undo(eventfull_core::Undo { of: made })));
+    assert_eq!(refusal(project.undo_as(widget)), Refusal::ChangedSince { of: made, by: deleted });
+    assert_eq!(project.item_gone_by(m.id), Some(deleted));
+    let project = reopen(project, &path, 1);
+    assert_eq!(project.item_gone_by(m.id), Some(deleted), "kept over a reopen");
+    assert_eq!(project.actor_of(deleted), Some(agent.id));
+    project.call_as(widget, CallOwned::Revert(eventfull_core::Revert { of: deleted })).expect("reverted");
+    assert_eq!(project.state().items.get(&m.id), Some(&m), "back");
+    project.undo_as(widget).expect("the revert undone");
+    assert!(!project.state().items.contains_key(&m.id), "gone again");
+    project.redo_as(widget).expect("redone");
+    assert_eq!(project.state().items.get(&m.id), Some(&m));
+}

@@ -478,6 +478,27 @@ impl Store {
         Ok(at)
     }
 
+    /// [Store::call] made by `actor` ([ProjectFile::call_as]): a widget's edit, an agent's op. Subscribers hear of it.
+    pub fn call_as(&self, actor: eventfull_core::Actor, call: CallOwned) -> Result<eventfull_core::EntryRef, StoreError> {
+        let at = self.inner.project.call_as(actor, call)?;
+        self.inner.raise();
+        Ok(at)
+    }
+
+    /// Undo `actor`'s newest edit in force ([ProjectFile::undo_as]). Subscribers hear of it.
+    pub fn undo_as(&self, actor: eventfull_core::Actor) -> Result<eventfull_core::EntryRef, StoreError> {
+        let at = self.inner.project.undo_as(actor)?;
+        self.inner.raise();
+        Ok(at)
+    }
+
+    /// Redo `actor`'s newest undo since its last edit ([ProjectFile::redo_as]). Subscribers hear of it.
+    pub fn redo_as(&self, actor: eventfull_core::Actor) -> Result<eventfull_core::EntryRef, StoreError> {
+        let at = self.inner.project.redo_as(actor)?;
+        self.inner.raise();
+        Ok(at)
+    }
+
     /// Undo the open's actor's newest edit in force, on whichever track it is ([ProjectFile::undo]). Subscribers hear
     /// of it.
     pub fn undo(&self) -> Result<eventfull_core::EntryRef, StoreError> {
