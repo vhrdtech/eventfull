@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-01
+
 ### Added
 
 - `eventfull_packets`: a stream's packets on a packet track, its keys track, and `TapePackets`, a `PacketSource` decoding in place (TL-124).
