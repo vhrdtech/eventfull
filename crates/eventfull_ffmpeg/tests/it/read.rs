@@ -105,6 +105,14 @@ fn the_frame_at_any_tick_is_the_one_on_screen() {
 }
 
 #[test]
+fn the_reader_names_the_codec() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), &stamped());
+    let reader = VideoReader::open(&path, on(HwDecode::Software)).unwrap();
+    assert_eq!(reader.codec(), "h264");
+}
+
+#[test]
 fn vaapi_reads_the_same_frames_as_software() {
     if !devices().contains(&HwDecode::Vaapi) {
         eprintln!("skipped: no Vaapi device on this PC");

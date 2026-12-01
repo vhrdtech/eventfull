@@ -175,6 +175,11 @@ impl VideoReader {
         &self.info
     }
 
+    /// The stream's codec as FFmpeg names it: `h264`, `hevc`, `av1`.
+    pub fn codec(&self) -> &'static str {
+        self.params.id().name()
+    }
+
     /// The fallback taken, once: `Some` the first time it is asked after the device failed, then `None`.
     ///
     /// A device that fails before it gives its first frame is given up for the fallback and the read starts again

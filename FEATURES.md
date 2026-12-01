@@ -1356,6 +1356,9 @@ the note says so.
   Tested: eventfull_ffmpeg `tests/it/read.rs` and `tests/it/write.rs` (a reader at a later keyframe, a pump of a
   cut file: on the M1 both fall back with the CPU's frames; elsewhere nothing falls back).
 
+- ✅ **TL-114 ffmpeg-codec-name**: `VideoReader::codec` names the stream's codec as FFmpeg does (`h264`, `hevc`,
+  `av1`), so a caller can key what it learns about a decoder by codec. Tested: eventfull_ffmpeg `tests/it/read.rs`.
+
 - ✅ **TL-113 ffmpeg-threads**: a decode on every core. `VideoOptions::threads` (`DecodeThreads`) sets the CPU
   decoder's threads: frame threads, slice threads or both, a count or one a core; one by default; a GPU's decoder
   takes none, and the fallback keeps the setting. `Threaded` runs a frame sink on a thread of its own behind a
