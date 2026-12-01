@@ -10,7 +10,7 @@
 //!   [Actor] at a wall time with its inverse, on the facts track of the run it is about or on the project track
 //!   ([Call::track]): a [Put] shows a run over tracks above the puts it names by [FactRef], a [Withdraw] takes one
 //!   back, a [Cut] removes stretches, [Call::Closed] ends a writer's session, a [PruneTrack] drops a track's data and
-//!   keeps its [TrackHead].
+//!   keeps its [TrackHead], a [Gap] says a track recorded nothing over a stretch.
 //! - User items: [UserItem]s placed by an [Anchor] on the clock of what they point at, with an optional exact
 //!   [ItemRef] (R3); [Marker], [Label], [Grade] and [Drawing] payloads.
 //! - Hints: [TrackHints] a producer gives one of its tracks (place, shown, size class), a [HintedTrack] in its run.
@@ -42,7 +42,7 @@ mod user;
 
 pub use entry::{
     Abort, Actor, Attach, Call, Combine, Compact, Create, Cut, DeleteItem, Detach, DropMapSegment, EndMirror, Entry, EntryRef, EntryTrack,
-    FactRef, FileId, Frontier, HeadRef, Keep, MirrorFailed, OpenId, Opened, Pin, ProjectId, ProjectRef, Prune, PruneTrack, Put,
+    FactRef, FileId, Frontier, Gap, HeadRef, Keep, MirrorFailed, OpenId, Opened, Pin, ProjectId, ProjectRef, Prune, PruneTrack, Put,
     PutMapSegment, Reach, Redo, Relink, RestorePoint, Revert, RunOnly, SavedAs, SetMirror, StoreTransaction, Stretch, Tracks, Undo, Unpin,
     Withdraw,
 };
@@ -109,7 +109,7 @@ pub use ww_tape::{GridDefOwned, ItemsOwned, TrackKindOwned};
 pub use ww_version::{FullVersion, Version, WireVersion};
 
 /// Wire version of this crate's types, as `[package.metadata.wire_weaver]` declares it.
-pub const VERSION: WireVersion = WireVersion::new(1, 0);
+pub const VERSION: WireVersion = WireVersion::new(1, 1);
 
 // SNAPSHOT_BUNDLE, this crate's API bundle from its saved snapshot (what a file's describe carries so a reader knows
 // eventfull's types without this crate), and SNAPSHOT_API_HASH, its ApiHash, as `ww_tape`'s `Describe::Bundle` and
@@ -228,4 +228,8 @@ pub trait Project {
     fn redo(redo: Redo) -> Result<EntryRef, Refusal>;
     /// Another actor's entry undone.
     fn revert(revert: Revert) -> Result<EntryRef, Refusal>;
+    /// A track of a run recorded nothing over a stretch. Refused for a track the run lacks, or a run whose bytes are
+    /// removed.
+    #[since = "w1.1"]
+    fn gap(gap: Gap) -> Result<EntryRef, Refusal>;
 }

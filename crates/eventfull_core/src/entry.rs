@@ -15,7 +15,7 @@ use crate::ids::{RunId, TrackId};
 #[cfg(feature = "std")]
 use crate::user::UserItemOwned;
 use crate::user::{ActorId, UserItem};
-use eventfull_time::{ClockKey, ClockSpan, MapSegment, Tick};
+use eventfull_time::{ClockKey, ClockSpan, MapSegment, Tick, TickSpan};
 
 /// One project: 16 random bytes given when it is created, new for a project saved under another name.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
@@ -195,6 +195,11 @@ pub enum Call<'i> {
     Redo(Redo),
     /// Another actor's entry undone, as an edit of this actor.
     Revert(Revert),
+
+    // A call about one run, on its facts track
+    /// A track of a run recorded nothing over a stretch: its writer lost the source there.
+    #[since = "w1.1"]
+    Gap(Gap),
 }
 
 /// A run and tracks of it: those it began with, or those added.
@@ -286,6 +291,16 @@ pub struct PruneTrack {
     pub run: RunId,
     pub track: TrackId,
     pub head: HeadRef,
+}
+
+/// Track `track` of run `run` recorded nothing over `span`: its writer lost its source there (a capture stopped while
+/// the stream went on, a stream that dropped). The run holds no item starting there and does not cover it: a read
+/// shows a hole, a layer of the run leaves those ticks to the layers below. Nothing undoes it.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct Gap {
+    pub run: RunId,
+    pub track: TrackId,
+    pub span: TickSpan,
 }
 
 /// Where a track's head is in the project file: a value of the run's head track of that track, a ww_tape bytes track,
@@ -492,6 +507,7 @@ macro_rules! call_targets {
                     Self::Abort(a) => Some(a.run),
                     Self::Closed(r) | Self::Recovered(r) | Self::Reopened(r) | Self::DeleteRun(r) | Self::RestoreRun(r) => Some(r.run),
                     Self::PruneTrack(p) => Some(p.run),
+                    Self::Gap(g) => Some(g.run),
                     _ => None,
                 }
             }

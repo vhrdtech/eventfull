@@ -117,11 +117,15 @@ fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOwned {
             path: format!("m{}", b % 2),
             tracks: (c % 2 == 0).then_some(tracks),
         }),
-        _ => match y % 5 {
+        _ => match y % 6 {
             0 => CallOwned::Undo(Undo { of: entry }),
             1 => CallOwned::Redo(Redo { of: entry }),
             2 => CallOwned::Compact(CompactOwned { runs: vec![r] }),
             3 => CallOwned::PruneTrack(PruneTrack { run: r, track, head: head(c) }),
+            4 => {
+                let start = i64::from(x.rem_euclid(12));
+                CallOwned::Gap(Gap { run: r, track, span: span(start, start + i64::from(c % 4)) })
+            }
             _ => CallOwned::EndMirror(EndMirrorOwned { path: format!("m{}", b % 2) }),
         },
     }
@@ -270,6 +274,27 @@ fn a_track_is_pruned_once_of_a_closed_run() {
     );
     m.apply(Tick(0), ACTOR, &CallOwned::Reopened(RunOnly { run: run(2) }))
         .expect("a run without a pruned track reopens");
+}
+
+/// Gaps of a track join where they touch or overlap and stay in order; an instant adds nothing, nothing undoes one,
+/// and a track the run lacks is refused.
+#[test]
+fn gaps_join_in_order() {
+    let mut m = begun();
+    let gap = |t, a, b| CallOwned::Gap(Gap { run: run(3), track: TrackId(t), span: span(a, b) });
+    for (a, b) in [(30, 40), (10, 20), (20, 25), (35, 50), (60, 60), (70, 80)] {
+        let (at, inverse) = m.apply(Tick(0), ACTOR, &gap(5, a, b)).expect("a gap");
+        assert!(inverse.is_empty(), "nothing undoes a gap");
+        assert_eq!(m.apply(Tick(0), ACTOR, &CallOwned::Undo(Undo { of: at })), Err(Refusal::NotUndoable { of: at }));
+    }
+    m.apply(Tick(0), ACTOR, &gap(6, 0, 5)).expect("a gap of a closed run's track");
+    let gaps = m.state.runs.get(&run(3)).map(|r| r.gaps.clone()).expect("run 3");
+    assert_eq!(gaps.get(&TrackId(5)), Some(&vec![span(10, 25), span(30, 50), span(70, 80)]));
+    assert_eq!(gaps.get(&TrackId(6)), Some(&vec![span(0, 5)]));
+    assert_eq!(
+        m.apply(Tick(0), ACTOR, &gap(9, 0, 5)),
+        Err(Refusal::Missing(Missing::Track { run: run(3), track: TrackId(9) }))
+    );
 }
 
 /// A cut removes what was recorded before it in its reach; a keep carves out of it; recorded again is kept.

@@ -14,13 +14,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::string::String;
 use std::vec::Vec;
 
-use eventfull_time::{ClockKey, ClockMap, ClockSpan, MapError, MapSegment, Tick};
+use eventfull_time::{ClockKey, ClockMap, ClockSpan, MapError, MapSegment, Tick, TickSpan};
 
 use crate::entry::Actor;
 use crate::entry::{
-    AttachOwned, CallOwned, CutOwned, DeleteItem, DropMapSegment, EndMirrorOwned, EntryRef, EntryTrack, FactRef, FileId, Frontier, HeadRef,
-    KeepOwned, Pin, ProjectId, ProjectRef, PruneTrack, PutMapSegment, PutOwned, Reach, Redo, RelinkOwned, RunOnly, SetMirrorOwned, Stretch,
-    Undo, Unpin, WithdrawOwned,
+    AttachOwned, CallOwned, CutOwned, DeleteItem, DropMapSegment, EndMirrorOwned, EntryRef, EntryTrack, FactRef, FileId, Frontier, Gap,
+    HeadRef, KeepOwned, Pin, ProjectId, ProjectRef, PruneTrack, PutMapSegment, PutOwned, Reach, Redo, RelinkOwned, RunOnly, SetMirrorOwned,
+    Stretch, Undo, Unpin, WithdrawOwned,
 };
 use crate::ids::{RunId, TrackId};
 use crate::layers::Made;
@@ -62,6 +62,8 @@ pub struct RunState {
     pub removed: bool,
     /// Its tracks pruned, each with where its head is.
     pub pruned: BTreeMap<TrackId, HeadRef>,
+    /// The stretches each track recorded nothing over ([Gap]): in order, apart, none an instant.
+    pub gaps: BTreeMap<TrackId, Vec<TickSpan>>,
     /// The place of its [Began](crate::Call::Began) entry among all the project's entries, from 0.
     pub began: u64,
     /// The place of its last [Began](crate::Call::Began) or [Reopened](crate::Call::Reopened) entry among all the
@@ -440,6 +442,7 @@ impl ProjectModel {
             CallOwned::DeleteRun(RunOnly { run }) => self.delete_run(*run),
             CallOwned::RestoreRun(RunOnly { run }) => self.restore_run(*run),
             CallOwned::PruneTrack(p) => self.prune_track(p),
+            CallOwned::Gap(g) => self.gap(g),
             _ => return None,
         })
     }
@@ -574,6 +577,18 @@ impl ProjectModel {
         let PruneTrack { run, track, head } = *p;
         self.prune_refusal(run, track)?;
         self.run(run)?.pruned.insert(track, head);
+        Ok(Vec::new())
+    }
+
+    fn gap(&mut self, g: &Gap) -> Applied {
+        self.has_tracks(g.run, [&g.track])?;
+        let r = self.run(g.run)?;
+        if r.removed {
+            return Err(Refusal::Removed { run: g.run });
+        }
+        if !g.span.is_instant() {
+            add_gap(r.gaps.entry(g.track).or_default(), g.span);
+        }
         Ok(Vec::new())
     }
 
@@ -815,6 +830,14 @@ fn subjects(at: EntryRef, call: &CallOwned) -> Vec<Subject> {
         CallOwned::Unpin(u) => vec![Subject::Pin(u.track, u.run)],
         _ => Vec::new(),
     }
+}
+
+/// Add `span` to `gaps`, kept in order and apart: the spans it touches or overlaps join it.
+fn add_gap(gaps: &mut Vec<TickSpan>, span: TickSpan) {
+    let from = gaps.partition_point(|g| g.end() < span.start());
+    let to = gaps.partition_point(|g| g.start() <= span.end());
+    let joined = gaps.get(from..to).unwrap_or_default().iter().fold(span, |a, g| a.hull(*g));
+    gaps.splice(from..to, [joined]);
 }
 
 /// The ticks of `a` that are not in `b`: none, one or two reaches.
