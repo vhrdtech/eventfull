@@ -1,0 +1,184 @@
+//! A packet track's lane (TL-124): the default decoders label packets by frame type and size, colour them by frame
+//! type, and give their timestamps, group and setup in a tooltip; a keys track's items name their keyframe.
+
+use eventfull_core::{
+    FrameType, Key, PACKET_PATH, PacketOwned, Ratio32, RunId, StreamKind, StreamMediaOwned, StreamParamsOwned, StreamSetupOwned, Tick,
+    VideoParamsOwned,
+};
+use eventfull_samples::{Item, events_run, ns_clock};
+use eventfull_view::decode::{DecoderKind, Decoders, LaneDecoder, Tooltip, key_type, packet_type};
+use eventfull_view::events::{self, CountScale, EventLane, EventLaneInput, FlagTable, GroupGlyph, LabelKind};
+use eventfull_view::{Orientation, Texts};
+use shrink_wrap::prelude::*;
+
+use crate::events::{LANE_PX, LINE_PX, PANEL_PX, axis, width};
+
+/// A frame every 1/30 s, in ns.
+const FRAME_NS: i64 = 33_333_333;
+
+/// Frames from one IDR picture to the next.
+const GOP: u64 = 10;
+
+/// The stream's parameters, on its first packet.
+fn setup() -> StreamSetupOwned {
+    StreamSetupOwned {
+        origin_ns: 0,
+        params: StreamParamsOwned {
+            index: 0,
+            kind: StreamKind::Video,
+            codec: "h264".into(),
+            codec_tag: 0,
+            time_base: Ratio32 { num: 1, den: 90_000 },
+            extradata: vec![1, 2, 3],
+            bit_rate: 0,
+            bits_per_coded_sample: 0,
+            bits_per_raw_sample: 8,
+            profile: 100,
+            level: 40,
+            side_data: Vec::new(),
+            media: StreamMediaOwned::Video(VideoParamsOwned {
+                width: 1920,
+                height: 1080,
+                format: Some("yuv420p".into()),
+                sample_aspect: Ratio32 { num: 1, den: 1 },
+                frame_rate: Some(Ratio32 { num: 30, den: 1 }),
+                field_order: 1,
+                color_range: 1,
+                color_primaries: 1,
+                color_trc: 1,
+                color_space: 1,
+                chroma_location: 1,
+                video_delay: 0,
+            }),
+        },
+    }
+}
+
+/// Packet `i`: an IDR picture every [GOP] packets of 12 345 bytes, P pictures of 2 000 to 2 999 bytes between.
+fn packet(i: u64) -> PacketOwned {
+    let idr = i.is_multiple_of(GOP);
+    let len = if idr {
+        12_345
+    } else {
+        2_000 + usize::try_from(i * 37 % 1_000).expect("small")
+    };
+    let mut padded = vec![0x5a; len];
+    padded.resize(len + eventfull_core::PACKET_PADDING, 0);
+    let tick = i.cast_signed() * FRAME_NS;
+    PacketOwned {
+        pts: Some(i.cast_signed() * 3_000),
+        dts: Some(i.cast_signed() * 3_000),
+        duration: 3_000,
+        frame: Some(Tick(tick)),
+        frame_type: if idr { FrameType::Idr } else { FrameType::P },
+        keyframe: idr,
+        group: Some(i / GOP * GOP),
+        setup_item: 0,
+        setup: (i == 0).then(setup),
+        side_data: Vec::new(),
+        padded,
+    }
+}
+
+fn items() -> Vec<Item> {
+    (0..60u64)
+        .map(|i| {
+            let start = Tick(i.cast_signed() * FRAME_NS);
+            let payload = packet(i).to_ww_bytes_owned().expect("a packet's bytes");
+            Item { start, end: Tick(start.0 + FRAME_NS), flags: 0, payload }
+        })
+        .collect()
+}
+
+#[test]
+fn a_packet_track_reads_as_frame_types_and_sizes() {
+    let decoders = Decoders::default();
+    let ty = eventfull_core::TypeRefOwned {
+        bundle: eventfull_core::SNAPSHOT_API_HASH.to_vec(),
+        krate: eventfull_core::crate_version().make_owned(),
+        path: PACKET_PATH.to_owned(),
+    };
+    let track = decoders.for_track(&eventfull_core::ItemsOwned::ShrinkWrap(ty));
+    assert_eq!(track.kind(), DecoderKind::Registered, "eventfull's own packet type has a decoder by default");
+    let run = events_run(ns_clock().expect("a clock"), "src.video", items()).expect("a run");
+    let reads = run.reads().expect("reads");
+    let lane = LaneDecoder::new(&track, &reads);
+    // 0.4 s across the panel: 12 packets, room for the long labels
+    let a = axis(run.clock(), 0.0, 0.4, PANEL_PX);
+    let flags = FlagTable::default();
+    let look = |ordinal: u64, flags: u32, texts: &mut Texts| lane.look(ordinal, flags, texts);
+    let input = EventLaneInput {
+        axis: &a,
+        clock: run.clock(),
+        orientation: Orientation::Horizontal,
+        across_px: LANE_PX,
+        flags: &flags,
+        glyph: GroupGlyph::Histogram,
+        scale: CountScale::default(),
+        labels: true,
+        width: &width,
+        line_px: LINE_PX,
+        look: &look,
+        explain: false,
+    };
+    let mut out = EventLane::default();
+    events::layout_into(&reads, &input, None, &mut out).expect("a lane");
+    let labels: Vec<&str> = out.labels.iter().filter(|l| l.kind == LabelKind::Item).map(|l| out.text(l)).collect();
+    assert!(labels.len() >= 10, "packets alone are labelled: {labels:?}");
+    assert_eq!(labels.first(), Some(&"IDR 12.3 kB"), "{labels:?}");
+    assert!(labels.iter().skip(1).take(9).all(|l| l.starts_with("P 2.") && l.ends_with(" kB")), "{labels:?}");
+    assert_eq!(lane.category(0).expect("a read"), Some(0), "an IDR picture's colour");
+    assert_eq!(lane.category(1).expect("a read"), Some(2), "a P picture's colour");
+
+    let mut tip = Tooltip::default();
+    lane.tooltip(0..1, &mut tip).expect("reads");
+    let item = tip.items().next().expect("the packet");
+    let lines: Vec<(&str, &str)> = item.lines().collect();
+    for want in [
+        ("frame type", "IDR"),
+        ("size", "12345 bytes"),
+        ("pts", "0"),
+        ("keyframe", "yes"),
+        ("group", "item 0"),
+        ("setup", "here: h264 1920x1080"),
+        ("time base", "1/90000"),
+    ] {
+        assert!(lines.contains(&want), "{want:?} in {lines:?}");
+    }
+    lane.tooltip(13..14, &mut tip).expect("reads");
+    let lines: Vec<(&str, &str)> = tip.items().next().expect("the packet").lines().collect();
+    assert!(lines.contains(&("group", "item 10")) && lines.contains(&("setup", "item 0")), "{lines:?}");
+}
+
+#[test]
+fn a_key_names_its_keyframe() {
+    let decoders = Decoders::default();
+    let track = decoders.for_type(Some(&key_type()));
+    assert_eq!(track.kind(), DecoderKind::Registered);
+    let key = Key {
+        run: RunId { record: [7; 16], nonce: 0 },
+        item: 120,
+        frame_type: FrameType::Idr,
+    };
+    let mut buf = [0u8; 64];
+    let bytes = key.to_ww_bytes(&mut buf).expect("a key's bytes");
+    let mut texts = Texts::default();
+    track.labels(bytes, 0, &mut texts);
+    let labels: Vec<&str> = texts.list(texts.list_since(0)).collect();
+    assert_eq!(labels, ["IDR item 120", "IDR"]);
+    assert_eq!(track.category(bytes, 0), Some(0));
+    assert_eq!(decoders.for_type(Some(&packet_type())).kind(), DecoderKind::Registered);
+}
+
+#[test]
+fn a_payload_that_is_no_packet_gets_no_label_and_says_so() {
+    let decoders = Decoders::default();
+    let track = decoders.for_type(Some(&packet_type()));
+    let mut texts = Texts::default();
+    track.labels(&[0xFF; 3], 0, &mut texts);
+    assert_eq!(texts.list(texts.list_since(0)).count(), 0);
+    let mut tip = Tooltip::default();
+    track.tooltip(&[0xFF; 3], 0, &mut tip);
+    let lines: Vec<(&str, &str)> = tip.items().next().expect("a line").lines().collect();
+    assert!(lines.first().is_some_and(|(n, v)| *n == "packet" && v.starts_with("does not decode")), "{lines:?}");
+}

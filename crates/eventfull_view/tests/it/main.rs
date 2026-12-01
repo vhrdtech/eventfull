@@ -16,6 +16,7 @@ mod frames;
 mod intents;
 mod lanes;
 mod layout;
+mod media;
 mod overlay;
 mod overlay_styles;
 mod overlays;

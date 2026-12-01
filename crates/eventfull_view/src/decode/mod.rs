@@ -63,6 +63,7 @@
 mod fallback;
 mod fields;
 mod lane;
+mod media;
 mod packet;
 mod tooltip;
 
@@ -77,6 +78,8 @@ use ww_tape::{ItemsOwned, TypeRefOwned};
 use crate::texts::Texts;
 
 pub use lane::{LaneDecoder, TOOLTIP_ITEMS_MAX};
+use media::{KeyDecoder, PacketDecoder};
+pub use media::{key_type, packet_type};
 pub use packet::{Direction, FieldMut, PACKET_FIELDS_MAX, Packet, PacketField};
 pub use tooltip::{Tooltip, TooltipItem};
 
@@ -166,7 +169,10 @@ impl Error for DecodeError {
 }
 
 /// The decoders an app registered, by item type, and the API bundles the fields fallback reads types from.
-#[derive(Default, Clone)]
+///
+/// Its default holds the decoders of `eventfull_core`'s own media items: a packet track's packets ([packet_type])
+/// and a keys track's keys ([key_type]).
+#[derive(Clone)]
 pub struct Decoders {
     by_type: BTreeMap<ItemType, Arc<dyn Decoder>>,
     bundles: BTreeMap<Vec<u8>, Arc<ApiBundleOwned>>,
@@ -178,6 +184,15 @@ impl fmt::Debug for Decoders {
             .field("types", &self.by_type.keys().collect::<Vec<_>>())
             .field("bundles", &self.bundles.len())
             .finish()
+    }
+}
+
+impl Default for Decoders {
+    fn default() -> Self {
+        let mut d = Self { by_type: BTreeMap::new(), bundles: BTreeMap::new() };
+        d.register(packet_type(), Arc::new(PacketDecoder));
+        d.register(key_type(), Arc::new(KeyDecoder));
+        d
     }
 }
 
