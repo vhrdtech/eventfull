@@ -17,6 +17,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A drag on the lanes, ruler or cursor line scrubs the cursor; the player seeks with it (TL-119).
 - A middle-drag pans time (TL-119).
 - `ViewState::scrub` and `WindowResponse::scrubbed` (TL-119).
+- The "+N rows" and "+N cols" chip scrolls a page on when clicked; the scroll bar takes a drag (TL-119).
+- `Arrangement::page_on`: the scroll a page on, no lane skipped (TL-119).
 
 ### Changed
 

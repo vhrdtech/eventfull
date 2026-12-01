@@ -286,6 +286,26 @@ fn scrolling_across_is_held_to_the_content_and_moves_heads_with_bodies() {
 }
 
 #[test]
+fn a_page_on_starts_at_the_first_lane_the_edge_cuts_and_stops_at_the_end() {
+    let o = Orientation::Vertical;
+    let a = v01([720.0, 1200.0]);
+    let edge = a.scroll.view;
+    let cut = a.slots.iter().find(|s| s.across1 > edge).expect("a column past the edge");
+    let page = a.page_on();
+    assert_eq!(page, cut.across0.min(a.scroll.max), "the cut column comes in whole");
+    assert!(page > 0.0);
+    let b = arranged(o, [720.0, 1200.0], page, WindowSettings::default());
+    assert!(b.after < a.after, "{} past the edge after a page, {} before", b.after, a.after);
+    let mut at = b;
+    for _ in 0..a.slots.len() {
+        at = arranged(o, [720.0, 1200.0], at.page_on(), WindowSettings::default());
+    }
+    assert_eq!(at.scroll.offset, at.scroll.max, "pages reach the end");
+    assert_eq!(at.page_on(), at.scroll.max, "and stay there");
+    assert_eq!(at.after, 0);
+}
+
+#[test]
 fn hit_testing_finds_every_part() {
     let a = v01([1600.0, 1000.0]);
     assert_eq!(a.hit(10.0, 10.0), Some(Hit::Toolbar));

@@ -1,11 +1,13 @@
 //! The window's pointer input through the timeline (TL-118), as a person gives it: the wheel scrolls the lanes and the
-//! wheel sideways scrolls time, a drag moves the cursor, a middle-drag pans.
+//! wheel sideways scrolls time, a drag moves the cursor, a middle-drag pans, the "+N rows" chip and the scroll bar
+//! bring the rows past the edge in.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use egui::{Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPhase, Vec2, pos2, vec2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable as _;
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
@@ -251,4 +253,70 @@ fn a_middle_drag_pans_and_a_right_drag_still_zooms() {
     assert_eq!(cursor_ns(&h), None, "a pan leaves the cursor");
     drag(&mut h, PointerButton::Secondary, lane.center(), &[lane.center() + vec2(100.0, 0.0)]);
     assert!(h.state().view.window().span_s() < span * 0.9, "a right-drag towards later time zooms in");
+}
+
+#[test]
+fn the_rows_chip_scrolls_a_page_and_says_so_on_hover() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    let all = tracks(&h);
+    let last = *all.last().expect("tracks");
+    assert!(shown(&h).iter().all(|(t, _)| *t != last), "the last lane starts past the bottom edge");
+    let chip = h.get_by_label_contains(" rows ⌄").rect();
+    h.hover_at(chip.center());
+    h.step();
+    h.step();
+    assert_eq!(
+        h.output().platform_output.cursor_icon,
+        egui::CursorIcon::PointingHand,
+        "the chip shows it is a button"
+    );
+    for _ in 0..40 {
+        h.step();
+    }
+    assert!(
+        h.query_by_label_contains("rows past the bottom edge come in").is_some(),
+        "its tooltip says what it does"
+    );
+    let before = shown(&h);
+    h.get_by_label_contains(" rows ⌄").click();
+    h.step();
+    h.step();
+    let after = shown(&h);
+    assert_ne!(after.first().map(|x| x.0), before.first().map(|x| x.0), "a page on: {before:?} → {after:?}");
+    let cut = before.iter().find(|(_, r)| r.bottom() > chip.bottom() + 4.0).map(|x| x.0);
+    if let Some(cut) = cut {
+        assert_eq!(after.first().map(|x| x.0), Some(cut), "the lane the edge cut comes first");
+    }
+    for _ in 0..all.len() {
+        if let Some(c) = h.query_by_label_contains(" rows ⌄") {
+            c.click();
+            h.step();
+            h.step();
+        }
+    }
+    assert!(h.query_by_label_contains(" rows ⌄").is_none(), "at the end no chip");
+    assert!(shown(&h).iter().any(|(t, _)| *t == last), "the last lane is in");
+}
+
+#[test]
+fn the_cols_chip_scrolls_columns_in_with_time_down() {
+    let mut h = harness(Orientation::Vertical, [520.0, 600.0]);
+    let before = shown(&h);
+    h.get_by_label_contains(" cols ›").click();
+    h.step();
+    h.step();
+    assert_ne!(shown(&h).first().map(|x| x.0), before.first().map(|x| x.0), "columns came in: {before:?}");
+}
+
+#[test]
+fn the_scroll_bar_takes_a_drag() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    let before = shown(&h);
+    let bar = h.get_by_label("lanes scroll bar").rect();
+    let from = pos2(bar.center().x, bar.top() + 6.0);
+    drag(&mut h, PointerButton::Primary, from, &[from + vec2(0.0, 40.0), from + vec2(0.0, bar.height())]);
+    let after = shown(&h);
+    let last = *tracks(&h).last().expect("tracks");
+    assert_ne!(after.first(), before.first(), "the lanes moved up");
+    assert!(after.iter().any(|(t, _)| *t == last), "dragged to the end, the last lane is in: {after:?}");
 }

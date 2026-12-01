@@ -370,6 +370,15 @@ impl Arrangement {
         offset.clamp(0.0, self.scroll.max)
     }
 
+    /// The scroll a page further on: the first lane the far edge cuts or hides starts at the near edge, so no lane is
+    /// skipped; a lane longer than the view moves by the view instead. Held to what the lanes scroll.
+    pub fn page_on(&self) -> f32 {
+        let s = self.scroll;
+        let edge = s.offset + s.view;
+        let next = self.slots.iter().find(|x| x.across1 > edge).map_or(s.max, |x| x.across0);
+        self.clamp_scroll(if next > s.offset { next } else { s.offset + s.view })
+    }
+
     /// What `(x, y)` is over; none outside every part, or over a part with nothing in it.
     pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
         let along = self.along_at(x, y);

@@ -1,11 +1,12 @@
 //! The window's chrome over an [Arrangement], with time running across or down.
 //!
 //! Toolbar with the orientation switch, ruler, marker column, lane and group heads, cursor and selection across the
-//! lanes, overview strip, readout bar, the "+N cols" hint and the scroll bar.
+//! lanes, overview strip, readout bar, the "+N cols" chip and the scroll bar.
 //!
 //! The lanes themselves come from the host through [LaneContent]: an event, series or packet lane paints its head and
 //! body into the rects the arrangement gives it, in the window's orientation. [show] paints and takes the input of one
-//! frame: the switch, the ruler style, folding a group, the wheel, drags, a click for the cursor.
+//! frame: the switch, the ruler style, folding a group, the wheel, drags, a click for the cursor, the chip and the
+//! scroll bar.
 //!
 //! The pointer, the same in both orientations:
 //!
@@ -19,6 +20,8 @@
 //! | Middle-drag | pans time |
 //! | Right-drag | zooms about where it started, towards later time in |
 //! | Double-click on a lane | fits the run |
+//! | The "+N rows" chip | scrolls the lanes a page on |
+//! | Drag on the scroll bar | scrolls the lanes across |
 
 mod chrome;
 
@@ -136,7 +139,7 @@ pub fn sizes(theme: &Theme, o: Orientation) -> arrange::Sizes {
 
 /// Paints the window at `origin` and takes this frame's input.
 ///
-/// The input is the table in the module's docs: the wheel moves `scroll` across; the wheel
+/// The input is the table in the module's docs: the wheel, the chip and the scroll bar move `scroll` across; the wheel
 /// sideways and a middle-drag move `view`'s time; a click or a drag puts its cursor.
 ///
 /// # Errors
@@ -166,9 +169,10 @@ pub fn show(
     chrome::overview(&painter, origin, theme, input, view, content);
     let orientation = chrome::toolbar(ui, &painter, origin, theme, a, input.title);
     chrome::readout(&painter, origin, theme, view, input);
-    chrome::hint(&painter, origin, theme, a);
     let hover = ui.input(|i| i.pointer.hover_pos()).and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
     let nav = navigate(ui, origin, view, input, scroll)?;
+    // over the lanes' own response, so the chip and the bar take the pointer
+    chrome::overflow(ui, &painter, origin, theme, a, scroll);
     let clicked = nav.clicked.and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
     Ok(WindowResponse {
         ruler: ruler_layout,

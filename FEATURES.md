@@ -1699,7 +1699,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
     (cursor, selection, its extent and rate, the view's span, the host's own), dropped by need to the bar's length.
   - Painter: `eventfull_timeline::window::show` paints the chrome over an arrangement (toolbar with the orientation
     switch, ruler and its A B C head, marker column, group and lane heads, cursor and selection across the lanes,
-    overview strip with the window's box, readout bar, the "+N cols" hint, the scroll bar) and takes the frame's
+    overview strip with the window's box, readout bar, the "+N cols" chip, the scroll bar) and takes the frame's
     input: the switch, the ruler style, a group head's click to fold, the wheel, drags, a click for the cursor
     (TL-119). Lanes come from the host through `LaneContent` (head, body, overview content), so packet lanes (E14) and
     list mode (E16) fill the same slots. Sizes from the theme (`window::sizes`; vertical ones new in `Sizes`).
@@ -1709,8 +1709,8 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
     `v01_window_{wide,narrow}_{light,dark}` and `frame1_window_wide_{light,dark}` with event and series lanes.
   - E7 still owes: the readout's item counts and selected item, the marker lane's content, the overview's
     content (TL-51).
-- 🚧 **TL-119 window-pointer-input**: the window's pointer as in a video editor, one table for both orientations
-  (frame v10's table in tpm P2555 `design/ui-prototype.md`).
+- ✅ **TL-119 window-pointer-input**: the window's pointer as in a video editor, one table for both orientations
+  (`eventfull_timeline::window`'s module docs; frame v10's table in tpm P2555 `design/ui-prototype.md`).
   - Wheel: over the lanes, the ruler, the marker column or the heads it scrolls the lanes across; the wheel sideways
     or Shift+wheel scrolls time; Ctrl+wheel and pinch zoom about the pointer (`arrange::wheel`). A delta both ways
     goes the larger way only.
@@ -1720,10 +1720,13 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
     `ViewState::scrub` lets follow go of the window, as a pan does (IX-14).
   - Pan: a middle-drag on the lanes or the ruler, the wheel sideways, Shift+wheel. Right-drag zooms and a
     double-click fits the run, as before. A plain drag's meaning as a setting is IX-11.
+  - The "+N rows ⌄" ("+N cols ›" with time down) chip is a button: a click scrolls a page on, the first lane the far
+    edge cuts at the near edge (`Arrangement::page_on`); hover outlines it and its tooltip says what it does. The
+    scroll bar takes a drag on a 12 point strip along the lanes' edge and thickens while hovered.
   - Fixed: the widget's lane anchor undid every scroll the window asked for, so Shift+wheel never moved the lanes in
     an app.
-  - Tested: `eventfull_timeline` `tests/ui/window.rs` (wheel, scrub, line grab, middle-drag through the widget);
-    `eventfull_view` `tests/it/arrange.rs` (the wheel table).
+  - Tested: `eventfull_timeline` `tests/ui/window.rs` (wheel, scrub, line grab, middle-drag, chip, scroll bar through
+    the widget); `eventfull_view` `tests/it/arrange.rs` (the wheel table, a page on).
 - 📋 **TL-86 vertical-inner-group-heads**: with time down, an open group inside another has no head of its own: its
   columns sit under the outer group's tier. Nested group heads, as stacked tiers or a prefix in the track tier, come
   with nested lanes and path groups (E8).
