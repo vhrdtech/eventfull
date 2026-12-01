@@ -172,6 +172,9 @@ pub enum Refused {
     /// [SeriesWriter::restart]: crate::SeriesWriter::restart
     /// [SeriesWriter::continue_grid]: crate::SeriesWriter::continue_grid
     NeedsTime { track: u32 },
+    /// A gap starting before `end`, where the sealed items of track `track` end
+    /// ([EventsWriter::gap_over](crate::EventsWriter::gap_over)).
+    GapOverItems { track: u32, end: i64 },
     /// A run kept in memory bounded below [MEMORY_BYTES_MIN](crate::MEMORY_BYTES_MIN).
     MemoryBoundTooSmall { bytes_max: u64 },
     /// A project kept in memory doesn't take `what`: its ring frees its oldest bytes by its bound.

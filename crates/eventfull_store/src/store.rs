@@ -21,7 +21,7 @@ use std::time::Duration;
 use eventfull_core::{
     CallOwned, ClockSpan, EntryRef, FactRef, Layer, PutOwned, Redo, RunId, RunOnly, RunRecordOwned, StoreNote, TrackId, Undo, WithdrawOwned,
 };
-use eventfull_time::{Clock, ClockKey, Tick};
+use eventfull_time::{Clock, ClockKey, Tick, TickSpan};
 use ww_tape::piece::ChainEnd;
 use ww_tape_fs::follow::FollowWake;
 
@@ -350,6 +350,12 @@ impl Store {
     /// The open project file: its id, its state, its calls.
     pub fn project(&self) -> &ProjectFile {
         &self.inner.project
+    }
+
+    /// The stretches track `track` of run `run` recorded nothing over ([EventsWriter::gap](crate::EventsWriter::gap)),
+    /// as the project's entries read so far say: in order, apart.
+    pub fn gaps(&self, run: RunId, track: TrackId) -> Vec<TickSpan> {
+        self.inner.run_state(run).and_then(|mut r| r.gaps.remove(&track)).unwrap_or_default()
     }
 
     /// The chunk cache readers of this store share.

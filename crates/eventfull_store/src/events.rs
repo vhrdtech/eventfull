@@ -324,22 +324,23 @@ impl EventTrack {
         self.backfill.as_mut().expect("taken above").push_related(start, end, flags, payload, values)
     }
 
-    /// Seal the open items, then say the track recorded nothing from the end of its items to `to`; see
-    /// [EventsWriter::gap].
-    fn gap(&mut self, shared: &Shared, to: Tick) -> Result<Option<TickSpan>, StoreError> {
+    /// Seal the open items; where the sealed items end then, None with none.
+    fn seal_for_gap(&mut self, shared: &Shared) -> Result<Option<i64>, StoreError> {
         if self.state || self.unordered {
             return Err(StoreError::Refused(Refused::WrongKind { number: self.number }));
         }
         self.seal_all(shared)?;
-        let Some(from) = self.live.snapshot().sealed.end() else {
-            return Ok(None);
-        };
-        let Some(span) = TickSpan::new(Tick(from), to).filter(|s| !s.is_instant()) else {
-            return Ok(None);
-        };
+        Ok(self.live.snapshot().sealed.end())
+    }
+
+    /// Say the track recorded nothing over `span`, which starts at or past the sealed items' end `end`.
+    fn put_gap(&mut self, shared: &Shared, span: TickSpan, end: Option<i64>) -> Result<(), StoreError> {
+        if let Some(end) = end.filter(|e| span.start().0 < *e) {
+            return Err(StoreError::Refused(Refused::GapOverItems { track: self.number, end }));
+        }
         shared.core().project.gap(self.id, span)?;
-        self.gap = Some((from, to.0));
-        Ok(Some(span))
+        self.gap = Some((span.start().0, span.end().0));
+        Ok(())
     }
 
     /// Close the track's stream file for `close`, see [OwnEvents::finish]; None for a track in the project file, which
@@ -758,7 +759,27 @@ impl EventsWriter {
     pub fn gap(&mut self, to: Tick) -> Result<Option<TickSpan>, StoreError> {
         self.shared.check_open()?;
         let shared = Arc::clone(&self.shared);
-        self.t().gap(&shared, to)
+        let t = self.t();
+        let end = t.seal_for_gap(&shared)?;
+        let Some(span) = end.and_then(|from| TickSpan::new(Tick(from), to)).filter(|s| !s.is_instant()) else {
+            return Ok(None);
+        };
+        t.put_gap(&shared, span, end)?;
+        Ok(Some(span))
+    }
+
+    /// [Self::gap] over `span`, said by the caller: the same span on two tracks of one source (a packet track and its
+    /// keys). The open items are sealed first; refused when `span` starts before the sealed items end
+    /// ([Refused::GapOverItems]). An instant says nothing.
+    pub fn gap_over(&mut self, span: TickSpan) -> Result<(), StoreError> {
+        self.shared.check_open()?;
+        let shared = Arc::clone(&self.shared);
+        let t = self.t();
+        let end = t.seal_for_gap(&shared)?;
+        if span.is_instant() {
+            return Ok(());
+        }
+        t.put_gap(&shared, span, end)
     }
 }
 

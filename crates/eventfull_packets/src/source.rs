@@ -9,7 +9,7 @@ use std::time::Duration;
 use eventfull_core::{RunId, StreamKind, TrackId};
 use eventfull_ffmpeg as ff;
 use eventfull_store::{Store, Subscription};
-use eventfull_time::{Tick, Ticks};
+use eventfull_time::{Tick, TickSpan, Ticks};
 use ww_tape_fs::mapped::MappedBytes;
 
 use crate::error::PacketTrackError;
@@ -35,6 +35,16 @@ struct Lane {
     next: u64,
     /// Its stream's parameters as last given
     given: ff::StreamParams,
+    /// The stretches the track recorded nothing over, as the store last said: in order, apart
+    gaps: Vec<TickSpan>,
+}
+
+impl Lane {
+    /// Where a read from `at` may start: the end of the last gap starting at or before it; None before every gap.
+    fn floor(&self, at: Tick) -> Option<Tick> {
+        let n = self.gaps.partition_point(|g| g.start() <= at);
+        n.checked_sub(1).and_then(|i| self.gaps.get(i)).map(|g| g.end())
+    }
 }
 
 /// A packet's bytes: a slice of the mapped item that holds it, padding included.
@@ -56,8 +66,10 @@ impl core::ops::Deref for Slice {
 ///
 /// Each packet goes to the decoder as a [`PacketBytes`](ff::PacketBytes) over the slice of the mapping that holds
 /// it, with the mapping's hold. A seek starts a video track at the IDR picture at or before the tick, through its
-/// keys track, and every other track at its packet at or before it. While the run is written, a track at its last
-/// sealed packet is [Pending](ff::Next::Pending), and the others wait for it so the order holds.
+/// keys track, and every other track at its packet at or before it. A track's gap ([PacketWriter::gap](crate::PacketWriter::gap))
+/// bounds it: a seek into a gap starts the track after it, and a seek after one never starts it before. While the run
+/// is written, a track at its last sealed packet is [Pending](ff::Next::Pending), and the others wait for it so the
+/// order holds.
 pub struct TapePackets {
     store: Arc<Store>,
     run: RunId,
@@ -100,6 +112,7 @@ impl TapePackets {
                 kind: setup.params.kind,
                 next: first,
                 given,
+                gaps: store.gaps(run, ids.packets),
             });
         }
         let streams = lanes.iter().map(|l| l.given.clone()).collect();
@@ -114,9 +127,38 @@ impl TapePackets {
         })
     }
 
-    /// Where lane `i` starts a read from `at`: its IDR picture at or before it (its first packet where none), else
-    /// its packet at or before it.
+    /// The stretches each track recorded nothing over, by stream index, as the store said at the last refresh.
+    pub fn gaps(&self) -> Vec<(usize, TickSpan)> {
+        self.lanes.iter().flat_map(|l| l.gaps.iter().map(|g| (l.stream, *g))).collect()
+    }
+
+    /// Where lane `i` starts a read from `at`: as [Self::start_before_gaps] gives it, but not before the end of the
+    /// lane's gap at or before `at`: from there, its first IDR picture (by its keys) for video, else its first packet.
     fn start_for(&mut self, i: usize, at: Tick) -> Result<u64, PacketTrackError> {
+        let lane = self.lanes.get(i).expect("a lane of the source");
+        let Some(floor) = lane.floor(at) else {
+            return self.start_before_gaps(i, at);
+        };
+        let n = self.start_before_gaps(i, at.max(floor))?;
+        let (store, run) = (&self.store, self.run);
+        let lane = self.lanes.get_mut(i).expect("a lane of the source");
+        if lane.file.item(n)?.is_some_and(|p| p.start >= floor.0) {
+            return Ok(n);
+        }
+        let after = lane.file.at_or_before(floor.0.saturating_sub(1))?.map_or_else(|| lane.file.first_item(), |n| n + 1);
+        if lane.kind != StreamKind::Video {
+            return Ok(after);
+        }
+        let keyed = match lane.keys {
+            Some(keys) => Keys::read(store, run, keys)?.idr_after(Tick(floor.0.saturating_sub(1))).map(|k| k.key.item),
+            None => None,
+        };
+        Ok(keyed.filter(|k| *k >= after).unwrap_or(after))
+    }
+
+    /// Where lane `i` starts a read from `at`, its gaps aside: its IDR picture at or before it (its first packet where
+    /// none), else its packet at or before it.
+    fn start_before_gaps(&mut self, i: usize, at: Tick) -> Result<u64, PacketTrackError> {
         let (store, run) = (&self.store, self.run);
         let lane = self.lanes.get_mut(i).expect("a lane of the source");
         let first = lane.file.first_item();
@@ -185,6 +227,8 @@ impl TapePackets {
         let mut grew = false;
         for lane in &mut self.lanes {
             grew |= lane.file.refresh(&self.store)?;
+            let (run, track) = lane.file.place();
+            lane.gaps = self.store.gaps(run, track);
         }
         Ok(grew)
     }

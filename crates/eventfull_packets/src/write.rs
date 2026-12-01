@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, VecDeque};
 use eventfull_core::{FrameType, Key, PACKET_PADDING, PacketOwned, RunId, SideDataOwned, StreamSetupOwned};
 use eventfull_ffmpeg as ff;
 use eventfull_store::EventsWriter;
-use eventfull_time::Tick;
+use eventfull_time::{Tick, TickSpan};
 use shrink_wrap::prelude::*;
 
 use crate::defs::{FLAG_IDR, FLAG_KEYFRAME, FLAG_SETUP};
@@ -133,6 +133,8 @@ pub struct PacketWriter {
     /// Packets decoded at or before this tick are in the track already: a resumed writer drops them
     sealed_until: Option<Tick>,
     pending: VecDeque<PendingKey>,
+    /// A gap ends at the next packet written
+    gap: bool,
     /// The packet's bytes and padding, kept between pushes
     padded: Vec<u8>,
 }
@@ -161,6 +163,7 @@ impl PacketWriter {
             last: None,
             sealed_until: None,
             pending: VecDeque::new(),
+            gap: false,
             padded: Vec::new(),
         }
     }
@@ -186,6 +189,36 @@ impl PacketWriter {
         self.next
     }
 
+    /// Packets sealed into the stream file: what a stop of the writer keeps.
+    pub fn sealed_items(&self) -> u64 {
+        self.packets.live().snapshot().sealed_items()
+    }
+
+    /// The stream was lost after the packets written: a capture stopped while the stream went on, a stream that
+    /// dropped and came back. The next packet [Self::push] writes ends a gap that starts where the sealed packets end,
+    /// on the packet track and on its keys track ([EventsWriter::gap](eventfull_store::EventsWriter::gap)): reads give
+    /// it as a hole, a layer of the run does not own it, a [TapePackets](crate::TapePackets) seek into it lands after
+    /// it. Packets a resumed writer drops as sealed leave it waiting; a writer that writes no packet after it says
+    /// nothing.
+    pub fn gap(&mut self) {
+        self.gap = true;
+    }
+
+    /// Say the gap from the sealed packets' end to `at`, on both tracks: the packets sealed first, then their keys.
+    fn put_gap(&mut self, at: Tick) -> Result<(), PacketTrackError> {
+        let Some(span) = self.packets.gap(at)? else { return Ok(()) };
+        self.push_sealed_keys()?;
+        if let Some(keys) = self.keys.as_mut() {
+            keys.seal()?;
+            // a key shows at its frame's tick, which may lie past the packets' decode ticks
+            let end = keys.live().snapshot().sealed.end().map_or(span.start(), Tick);
+            if let Some(over) = TickSpan::new(end.max(span.start()), span.end()) {
+                keys.gap_over(over)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Write `p` as the track's next item, or drop it where a resumed writer's track holds it already.
     pub fn push(&mut self, p: &PacketIn<'_>) -> Result<Pushed, PacketTrackError> {
         let at = p.decode_at.or(p.frame).or(self.last).ok_or(PacketTrackError::NoTick)?;
@@ -195,6 +228,10 @@ impl PacketWriter {
         self.sealed_until = None;
         if let Some(after) = self.last.filter(|l| at < *l) {
             return Err(PacketTrackError::DecodeOrder { at, after });
+        }
+        if self.gap {
+            self.put_gap(at)?;
+            self.gap = false;
         }
         let item = self.next;
         let setup = StreamSetupOwned {
@@ -300,6 +337,13 @@ where
     /// The writers, by stream index.
     pub fn writers(&mut self) -> impl Iterator<Item = (usize, &mut PacketWriter)> {
         self.writers.iter_mut().filter_map(|(i, w)| Some((*i, w.as_mut()?)))
+    }
+
+    /// Every writer's stream was lost after its packets written ([PacketWriter::gap]): each one's next packet ends a gap.
+    pub fn gap(&mut self) {
+        for (_, w) in self.writers() {
+            w.gap();
+        }
     }
 
     /// The writers, by stream index, for a caller that goes on with them.
