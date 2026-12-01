@@ -559,8 +559,16 @@ impl ProjectModel {
     /// A track's data pruned, its head kept; nothing undoes it.
     fn prune_track(&mut self, p: &PruneTrack) -> Applied {
         let PruneTrack { run, track, head } = *p;
+        self.prune_refusal(run, track)?;
+        self.run(run)?.pruned.insert(track, head);
+        Ok(Vec::new())
+    }
+
+    /// Why a prune of track `track` of run `run` would be refused now, as [Call::PruneTrack](crate::Call::PruneTrack)
+    /// checks it: what a writer asks before it writes the head the prune names.
+    pub fn prune_refusal(&self, run: RunId, track: TrackId) -> Result<(), Refusal> {
         self.has_tracks(run, [&track])?;
-        let r = self.run(run)?;
+        let r = self.state.runs.get(&run).ok_or(Refusal::Missing(Missing::Run(run)))?;
         if !r.is_closed() {
             return Err(Refusal::Open { run });
         }
@@ -570,8 +578,7 @@ impl ProjectModel {
         if r.pruned.contains_key(&track) {
             return Err(Refusal::Pruned { run, track });
         }
-        r.pruned.insert(track, head);
-        Ok(Vec::new())
+        Ok(())
     }
 
     /// The calls about files of the project: attached files, mirrors, compact and prune; none for another call.
