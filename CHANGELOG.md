@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Theme::text_scaled`: the theme with its four text sizes times a factor (TL-115).
+
 ## [0.36.0] - 2026-12-01
 
 - `VideoReader::codec`: the stream's codec as FFmpeg names it (TL-114).
