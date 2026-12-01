@@ -1545,6 +1545,7 @@ dependencies = [
  "example_capture",
  "example_rf",
  "shrink_wrap",
+ "tempfile",
  "wire_weaver_core",
  "wire_weaver_evolution",
  "ww_self",

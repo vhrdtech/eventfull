@@ -40,6 +40,7 @@ wire_weaver_core = { workspace = true }
 ww_version = { workspace = true, features = ["std"] }
 eventfull_datagen = { workspace = true }
 eventfull_samples = { workspace = true }
+tempfile = { workspace = true }
 wire_weaver_evolution = { workspace = true }
 example_capture = { workspace = true }
 example_rf = { workspace = true }

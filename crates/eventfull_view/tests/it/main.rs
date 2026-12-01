@@ -7,6 +7,7 @@ mod complex;
 mod context;
 mod decode;
 mod dropped;
+mod edit;
 mod event_allocs;
 mod events;
 mod evolution;

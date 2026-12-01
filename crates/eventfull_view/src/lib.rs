@@ -43,6 +43,7 @@ mod context;
 pub mod decode;
 mod digits;
 mod dropped;
+pub mod edit;
 pub mod events;
 mod exact;
 pub mod frames;
@@ -77,7 +78,7 @@ pub use command::{
 };
 pub use context::{Hover, Shared, ViewContext, ViewId};
 pub use dropped::DroppedMark;
-pub use intent::{EditIntent, EntryStamp, IntentError, ItemVersion};
+pub use intent::{EditIntent, EntryStamp, IntentError, ItemVersion, typed};
 pub use layout::{
     ClockMatch, ClockRef, ClockRefOwned, DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, LaneDef, LayerRef, Layout,
     LayoutOwned, Layouts, LayoutsOwned, NEST_DEFAULT, OverlayDef, OverlayDefOwned, SavedWindow,

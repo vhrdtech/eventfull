@@ -1,0 +1,199 @@
+//! A drag in progress, in ticks of the anchor's clock: a move, a resize, a new span or a drawing.
+
+use eventfull_core::{AnchorOwned, DrawOn, DrawingOwned, MarkerKind, MarkerOwned, Place, Point, ShapeOwned, UserItemOwned};
+use eventfull_time::{Tick, TickSpan};
+
+use crate::{EditIntent, ItemVersion};
+
+/// Points a stroke keeps at most; a longer drag keeps its first ones.
+pub const STROKE_POINTS_MAX: usize = 4096;
+
+/// What part of an item a drag took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Handle {
+    /// The whole item: a move.
+    Body,
+    /// A span's start: a resize.
+    Start,
+    /// A span's end: a resize.
+    End,
+}
+
+/// What a drag on an empty row draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    /// A free line.
+    Stroke,
+    /// A rectangle.
+    Rect,
+}
+
+/// A drag in progress. The widget gives it ticks already snapped; its [Gesture::finish] is the intent the drag makes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Gesture {
+    /// An item moved by its body.
+    Move {
+        /// The item as read.
+        item: UserItemOwned,
+        /// Its version then.
+        read_at: ItemVersion,
+        /// Ticks from the item's start to where it was taken.
+        grab: i64,
+        /// Where it goes.
+        to: Place,
+    },
+    /// A span given a new start or end.
+    Resize {
+        /// The item as read.
+        item: UserItemOwned,
+        /// Its version then.
+        read_at: ItemVersion,
+        /// The end that moves.
+        handle: Handle,
+        /// Its span now.
+        span: TickSpan,
+    },
+    /// A new marker span dragged out on time.
+    Span {
+        /// Its clock and track; the place is the drag's.
+        anchor: AnchorOwned,
+        /// Where the drag began.
+        from: Tick,
+        /// Where it is now.
+        to: Tick,
+    },
+    /// A drawing on a row: ticks along, fractions of the row's height across.
+    Draw {
+        /// Its clock and track; the place is the drawing's span.
+        anchor: AnchorOwned,
+        /// What is drawn.
+        tool: Tool,
+        /// The points so far.
+        points: Vec<(Tick, f64)>,
+    },
+}
+
+impl Gesture {
+    /// A drag of `item`, read at `read_at`, taken by `handle` at tick `at`. A tick item moves by any handle.
+    pub fn grab(item: UserItemOwned, read_at: ItemVersion, handle: Handle, at: Tick) -> Self {
+        match (item.anchor.place, handle) {
+            (Place::Span(span), Handle::Start | Handle::End) => Self::Resize { item, read_at, handle, span },
+            (place, _) => {
+                let grab = start_of(place).map_or(0, |start| at.0.saturating_sub(start.0));
+                Self::Move { grab, to: place, item, read_at }
+            }
+        }
+    }
+
+    /// A drag out of a new marker span on `anchor`'s clock and track, from `at`.
+    pub fn span(anchor: AnchorOwned, at: Tick) -> Self {
+        Self::Span { anchor, from: at, to: at }
+    }
+
+    /// A drawing by `tool` on `anchor`'s row, from tick `at` and fraction `y` of the row.
+    pub fn draw(anchor: AnchorOwned, tool: Tool, at: Tick, y: f64) -> Self {
+        Self::Draw { anchor, tool, points: vec![(at, y)] }
+    }
+
+    /// The drag is at tick `at` and fraction `y` across the row.
+    pub fn drag(&mut self, at: Tick, y: f64) {
+        match self {
+            Self::Move { item, grab, to, .. } => {
+                let start = Tick(at.0.saturating_sub(*grab));
+                *to = match item.anchor.place {
+                    Place::At(_) => Place::At(start),
+                    Place::Span(s) => {
+                        let len = s.end().0.saturating_sub(s.start().0);
+                        Place::Span(TickSpan::new(start, Tick(start.0.saturating_add(len))).unwrap_or(s))
+                    }
+                    // a place of a newer version is not moved
+                    other @ Place::Unknown(_) => other,
+                };
+            }
+            Self::Resize { handle, span, .. } => {
+                let (a, b) = (span.start(), span.end());
+                let new = match handle {
+                    Handle::Start => TickSpan::new(Tick(at.0.min(b.0.saturating_sub(1))), b),
+                    Handle::End | Handle::Body => TickSpan::new(a, Tick(at.0.max(a.0.saturating_add(1)))),
+                };
+                if let Some(new) = new {
+                    *span = new;
+                }
+            }
+            Self::Span { to, .. } => *to = at,
+            Self::Draw { tool, points, .. } => match tool {
+                Tool::Stroke => {
+                    if points.len() < STROKE_POINTS_MAX && points.last() != Some(&(at, y)) {
+                        points.push((at, y));
+                    }
+                }
+                Tool::Rect => {
+                    points.truncate(1);
+                    points.push((at, y));
+                }
+            },
+        }
+    }
+
+    /// Where the item or the new span is now, for drawing the drag; a drawing gives its span.
+    pub fn place(&self) -> Option<Place> {
+        match self {
+            Self::Move { to, .. } => Some(*to),
+            Self::Resize { span, .. } => Some(Place::Span(*span)),
+            Self::Span { from, to, .. } => TickSpan::new(*from.min(to), *from.max(to)).map(Place::Span),
+            Self::Draw { points, .. } => extent(points).map(Place::Span),
+        }
+    }
+
+    /// The edit the drag makes when let go; none when it changed nothing or drew nothing.
+    pub fn finish(self) -> Option<EditIntent> {
+        match self {
+            Self::Move { item, read_at, to, .. } => (to != item.anchor.place).then_some(EditIntent::Move { read_at, item, to }),
+            Self::Resize { item, read_at, span, .. } => {
+                (Place::Span(span) != item.anchor.place).then_some(EditIntent::Resize { read_at, item, span })
+            }
+            Self::Span { mut anchor, from, to } => {
+                let span = TickSpan::new(from.min(to), from.max(to)).filter(|s| !s.is_instant())?;
+                anchor.place = Place::Span(span);
+                let marker = MarkerOwned {
+                    name: String::new(),
+                    colour: None,
+                    note: String::new(),
+                    kind: MarkerKind::Note,
+                };
+                Some(EditIntent::CreateMarker { anchor, marker })
+            }
+            Self::Draw { mut anchor, tool, points } => {
+                let span = extent(&points).filter(|s| !s.is_instant())?;
+                let x = |t: Tick| t.0.saturating_sub(span.start().0) as f64 / span.end().0.saturating_sub(span.start().0) as f64;
+                let p = |(t, y): (Tick, f64)| Point::at(x(t), y);
+                let shape = match tool {
+                    Tool::Stroke => ShapeOwned::Stroke(points.iter().copied().map(p).collect()),
+                    Tool::Rect => {
+                        let (first, last) = (*points.first()?, *points.last()?);
+                        ShapeOwned::Rect { a: p(first), b: p(last) }
+                    }
+                };
+                anchor.place = Place::Span(span);
+                let drawing = DrawingOwned { on: DrawOn::Row, shape, colour: None, width: 2 };
+                Some(EditIntent::Draw { anchor, drawing })
+            }
+        }
+    }
+}
+
+/// The first tick of `place`; none for a place of a newer version.
+pub fn start_of(place: Place) -> Option<Tick> {
+    match place {
+        Place::At(t) => Some(t),
+        Place::Span(s) => Some(s.start()),
+        Place::Unknown(_) => None,
+    }
+}
+
+/// The span from the first to the last tick of `points`.
+fn extent(points: &[(Tick, f64)]) -> Option<TickSpan> {
+    let lo = points.iter().map(|(t, _)| *t).min()?;
+    let hi = points.iter().map(|(t, _)| *t).max()?;
+    TickSpan::new(lo, hi)
+}

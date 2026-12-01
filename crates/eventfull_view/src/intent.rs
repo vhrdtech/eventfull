@@ -6,8 +6,8 @@
 use core::fmt;
 
 use eventfull_core::{
-    Actor, AnchorOwned, CallOwned, DeleteItem, EntryOwned, EntryRef, LabelOwned, MarkerOwned, OpenId, Place, SNAPSHOT_API_HASH, Tick,
-    TickSpan, TypeRefOwned, TypedItemOwned, UserItemOwned, crate_version,
+    Actor, AnchorOwned, CallOwned, DeleteItem, DrawOn, DrawingOwned, EntryOwned, EntryRef, GradeOwned, ItemRef, LabelOwned, MarkerOwned,
+    OpenId, Place, SNAPSHOT_API_HASH, Tick, TickSpan, TypeRefOwned, TypedItemOwned, UserItemOwned, crate_version,
 };
 use shrink_wrap::prelude::{SerializeShrinkWrapOwned, ShrinkWrapError};
 
@@ -28,6 +28,7 @@ impl ItemVersion {
 /// An edit of an item carries the version the item was read at, and is refused when the item has moved on since
 /// ([IntentError::Stale]) or is gone ([IntentError::Gone]): what a person saw is what the edit changes.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(clippy::large_enum_variant, reason = "one is made per edit a person or an agent makes")]
 pub enum EditIntent {
     /// A new marker at the anchor's place.
     CreateMarker {
@@ -42,6 +43,39 @@ pub enum EditIntent {
         anchor: AnchorOwned,
         /// Its text.
         label: LabelOwned,
+    },
+    /// A new grade of the anchor's place or item.
+    Grade {
+        /// What it grades.
+        anchor: AnchorOwned,
+        /// Its score and note.
+        grade: GradeOwned,
+    },
+    /// A new drawing: on a row, the anchor is a span the drawing's x runs across.
+    Draw {
+        /// Where it sits.
+        anchor: AnchorOwned,
+        /// Its shape.
+        drawing: DrawingOwned,
+    },
+    /// A derived item copied into a user item to edit (Q5): the derived track stays as its producer wrote it.
+    CopyDerived {
+        /// Where the copy sits: the derived item's track and place, or where a drag took it.
+        anchor: AnchorOwned,
+        /// The copy's payload: the derived item's, or a marker or label standing for it.
+        payload: TypedItemOwned,
+        /// The derived item.
+        based_on: ItemRef,
+    },
+    /// `item` put again as `with`, the same item edited: a new name, note, colour, grade or shape, or another
+    /// actor's version a person picks in a conflict.
+    Replace {
+        /// The version the item was read at.
+        read_at: ItemVersion,
+        /// The item as it is now.
+        item: UserItemOwned,
+        /// The item as it is to be; its id is `item`'s.
+        with: UserItemOwned,
     },
     /// `item` moved to `to`, a place of the same kind and, for a span, the same length, on its anchor's clock.
     /// It no longer sits on an exact derived item, so the anchor's `item` and `field` are dropped; its track stays.
@@ -109,6 +143,10 @@ pub enum IntentError {
         /// The item's id.
         item: EntryRef,
     },
+    /// A replace whose new item has another id.
+    OtherItem,
+    /// A drawing on a row anchored at a tick: its x runs across a span.
+    RowNeedsSpan,
     /// The payload did not encode.
     Encode(ShrinkWrapError),
 }
@@ -122,6 +160,8 @@ impl fmt::Display for IntentError {
             Self::Instant => write!(f, "a span item resizes to a span longer than an instant"),
             Self::Stale { .. } => write!(f, "the item was edited since it was read"),
             Self::Gone { .. } => write!(f, "the item is gone"),
+            Self::OtherItem => write!(f, "a replace keeps the item's id"),
+            Self::RowNeedsSpan => write!(f, "a drawing on a row is anchored to a span"),
             Self::Encode(e) => write!(f, "encoding the payload: {e}"),
         }
     }
@@ -140,7 +180,11 @@ impl EditIntent {
     /// The call this intent makes and the calls that undo it; a new item takes the id `id`. `now` tells the version
     /// an item has in the project now, none when it is gone; an edit of an item at another version is refused.
     pub fn call(&self, id: EntryRef, now: &dyn Fn(EntryRef) -> Option<ItemVersion>) -> Result<(CallOwned, Vec<CallOwned>), IntentError> {
-        if let Self::Move { item, read_at, .. } | Self::Resize { item, read_at, .. } | Self::Delete { item, read_at } = self {
+        if let Self::Move { item, read_at, .. }
+        | Self::Resize { item, read_at, .. }
+        | Self::Delete { item, read_at }
+        | Self::Replace { item, read_at, .. } = self
+        {
             match now(item.id) {
                 None => return Err(IntentError::Gone { item: item.id }),
                 Some(v) if v != *read_at => return Err(IntentError::Stale { item: item.id, read_at: *read_at, now: v }),
@@ -154,6 +198,28 @@ impl EditIntent {
         Ok(match self {
             Self::CreateMarker { anchor, marker } => created(anchor, typed("Marker", marker)?),
             Self::Label { anchor, label } => created(anchor, typed("Label", label)?),
+            Self::Grade { anchor, grade } => created(anchor, typed("Grade", grade)?),
+            Self::Draw { anchor, drawing } => {
+                if drawing.on == DrawOn::Row && !matches!(anchor.place, Place::Span(s) if !s.is_instant()) {
+                    return Err(IntentError::RowNeedsSpan);
+                }
+                created(anchor, typed("Drawing", drawing)?)
+            }
+            Self::CopyDerived { anchor, payload, based_on } => {
+                let item = UserItemOwned {
+                    id,
+                    anchor: anchor.clone(),
+                    payload: payload.clone(),
+                    based_on: Some(*based_on),
+                };
+                (CallOwned::PutItem(item), vec![CallOwned::DeleteItem(DeleteItem { id })])
+            }
+            Self::Replace { item, with, .. } => {
+                if with.id != item.id {
+                    return Err(IntentError::OtherItem);
+                }
+                replaced(item, with.clone())
+            }
             Self::Move { item, to, .. } => {
                 let same_kind = matches!((item.anchor.place, to), (Place::At(_), Place::At(_)) | (Place::Span(_), Place::Span(_)));
                 if !same_kind {
@@ -202,8 +268,12 @@ fn replaced(old: &UserItemOwned, new: UserItemOwned) -> (CallOwned, Vec<CallOwne
     (CallOwned::PutItem(new), vec![CallOwned::PutItem(old.clone())])
 }
 
-/// `value`, a type of eventfull_core at `path`, as a typed item.
-fn typed(path: &str, value: &impl SerializeShrinkWrapOwned) -> Result<TypedItemOwned, IntentError> {
+/// `value`, a type of eventfull_core at `path` (`Marker`, `Label`, `Grade`, `Drawing`), as a typed item.
+///
+/// # Errors
+///
+/// The value did not encode.
+pub fn typed(path: &str, value: &impl SerializeShrinkWrapOwned) -> Result<TypedItemOwned, IntentError> {
     let value = value.to_ww_bytes_owned().map_err(IntentError::Encode)?;
     let ty = TypeRefOwned {
         bundle: SNAPSHOT_API_HASH.to_vec(),
