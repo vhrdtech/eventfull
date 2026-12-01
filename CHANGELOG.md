@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-01
+
 ### Added
 
 - `Store::memory`: a store in memory, runs read, reopened and straightened as in a file (CORE-126).
