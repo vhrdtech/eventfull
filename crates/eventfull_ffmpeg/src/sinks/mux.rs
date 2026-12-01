@@ -2,9 +2,10 @@
 
 use std::path::Path;
 
-use super::Muxed;
+use super::out::{FileStream, Setup};
 use super::sound::SoundPart;
 use super::video::VideoPart;
+use super::{Encoded, Muxed};
 use crate::error::FfmpegError;
 use crate::pump::{DecodedSound, DecodedVideo, FrameSink, Pumped};
 use crate::{SoundEncoderOptions, VideoEncoderOptions};
@@ -30,11 +31,28 @@ pub struct MuxOptions {
 /// ten seconds of it. Without video frames the file holds the sound alone.
 pub struct Mux {
     muxed: Muxed,
-    global: bool,
+    setup: Setup,
     video: VideoEncoderOptions,
-    open: Option<VideoPart>,
-    sound: Option<SoundPart>,
+    open: Option<(VideoPart, FileStream)>,
+    sound: Option<(SoundPart, FileStream)>,
     finished: bool,
+}
+
+/// Where a part's packets go: `stream`'s lane of `muxed`; a stream's first parameters are added as `added`.
+fn into_file(
+    muxed: &mut Muxed,
+    stream: Option<&FileStream>,
+    added: &mut Option<FileStream>,
+    encoded: Encoded<'_>,
+) -> Result<(), FfmpegError> {
+    match (stream, encoded) {
+        (Some(s), e) => s.take(muxed, &e),
+        (None, Encoded::Stream(s)) => {
+            *added = Some(FileStream::add(muxed, &s)?);
+            Ok(())
+        }
+        (None, Encoded::Packet(_)) => Err(FfmpegError::BadOption { what: "stream" }),
+    }
 }
 
 impl Mux {
@@ -43,13 +61,18 @@ impl Mux {
         crate::source::init()?;
         VideoPart::check(&options.video)?;
         let (mut muxed, global) = Muxed::create(path)?;
+        let setup = if global { Setup::Apart } else { Setup::InKeyframes };
         let sound = match &options.sound {
-            Some(o) => Some(SoundPart::create(o, &mut muxed, global)?),
+            Some(o) => {
+                let mut added = None;
+                let part = SoundPart::create(o, setup, &mut |e| into_file(&mut muxed, None, &mut added, e))?;
+                Some((part, added.ok_or(FfmpegError::BadOption { what: "sound" })?))
+            }
             None => None,
         };
         Ok(Self {
             muxed,
-            global,
+            setup,
             video: options.video,
             open: None,
             sound,
@@ -59,35 +82,38 @@ impl Mux {
 
     /// Video frames written: slots at a rate, frames at every frame.
     pub fn frames(&self) -> u64 {
-        self.open.as_ref().map_or(0, VideoPart::frames)
+        self.open.as_ref().map_or(0, |(v, _)| v.frames())
     }
 
     /// Samples per channel of sound placed.
     pub fn samples(&self) -> u64 {
-        self.sound.as_ref().map_or(0, SoundPart::samples)
+        self.sound.as_ref().map_or(0, |(s, _)| s.samples())
     }
 }
 
 impl FrameSink for Mux {
     fn video(&mut self, frame: &DecodedVideo<'_>) -> Result<(), FfmpegError> {
-        if self.open.is_none() {
-            let part = VideoPart::open(&self.video, frame, &mut self.muxed, self.global)?;
-            self.muxed.header()?;
-            self.open = Some(part);
-            if let Some(sound) = self.sound.as_mut() {
-                sound.flush_held(&mut self.muxed)?;
+        let Self { muxed, setup, video, open, sound, .. } = self;
+        if open.is_none() {
+            let mut added = None;
+            let part = VideoPart::open(video, frame, *setup, &mut |e| into_file(muxed, None, &mut added, e))?;
+            muxed.header()?;
+            *open = Some((part, added.ok_or(FfmpegError::BadOption { what: "video" })?));
+            if let Some((part, stream)) = sound.as_mut() {
+                part.flush_held(&mut |e| stream.take(muxed, &e))?;
             }
         }
-        let part = self.open.as_mut().expect("opened above when missing");
-        part.video(frame, &mut self.muxed)
+        let (part, stream) = open.as_mut().expect("opened above when missing");
+        part.video(frame, &mut |e| stream.take(muxed, &e))
     }
 
     fn sound(&mut self, sound: &DecodedSound<'_>) -> Result<(), FfmpegError> {
-        let Some(part) = self.sound.as_mut() else {
+        let Self { muxed, open, sound: part, .. } = self;
+        let Some((part, stream)) = part.as_mut() else {
             return Ok(());
         };
-        if self.open.is_some() {
-            return part.sound(sound, Some(&mut self.muxed));
+        if open.is_some() {
+            return part.sound(sound, Some(&mut |e| stream.take(muxed, &e)));
         }
         part.sound(sound, None)?;
         if part.held() > SOUND_AHEAD_MAX_S * u64::from(part.rate()) {
@@ -100,13 +126,14 @@ impl FrameSink for Mux {
         if std::mem::replace(&mut self.finished, true) {
             return Ok(());
         }
-        match self.open.as_mut() {
-            Some(part) => part.finish(pumped.video_end, &mut self.muxed)?,
-            None => self.muxed.header()?,
+        let Self { muxed, open, sound, .. } = self;
+        match open.as_mut() {
+            Some((part, stream)) => part.finish(pumped.video_end, &mut |e| stream.take(muxed, &e))?,
+            None => muxed.header()?,
         }
-        if let Some(sound) = self.sound.as_mut() {
-            sound.finish(&mut self.muxed)?;
+        if let Some((part, stream)) = sound.as_mut() {
+            part.finish(&mut |e| stream.take(muxed, &e))?;
         }
-        self.muxed.trailer()
+        muxed.trailer()
     }
 }

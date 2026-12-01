@@ -1387,8 +1387,13 @@ the note says so.
   or sound, colour, as plain data). `PacketSink::stream` gets each stream's parameters before its first packet and
   again where they change: in the container's parameters, or a picture size the parser reads from a new SPS. Tested:
   eventfull_ffmpeg `tests/it/packets.rs` (the same packets and parameters from a file, a pipe and segments; IDR and
-  recovery-point keyframes in MPEG-TS and MP4; a size change between two parts fed as segments). Not yet: caller
-  sinks, `VideoEncoder` restarts, `Pump::run_from`.
+  recovery-point keyframes in MPEG-TS and MP4; a size change between two parts fed as segments). Caller sinks:
+  `VideoEncoder`, `SoundEncoder` and `ImageWriter` hand `EncodedStream` parameters and `EncodedPacket`s (each with
+  its frame's start on the media clock) to a `PacketOut`, `RawVideo` hands `RawFrame`s to a `FrameOut`, `RawSound`
+  numbered samples and silence to a `SampleOut`; the file sinks are their default outs (`EncodedFile`, `JpegFiles`,
+  `RawVideoFile`, `RawSoundFile`). A `PacketOut` chooses where the codec's setup goes (`Setup`).
+  `VideoEncoderOptions::restart` opens a fresh encoder at every multiple of a length on the media clock. Tested:
+  `tests/it/outs.rs` (one pump into file and caller sinks, the same bytes). Not yet: `Pump::run_from`.
 - ✅ **TL-108 still-images**: stills without FFmpeg, piece 10 of the decoders plan (P2555#30nov-2130g):
   `eventfull_image`, pure Rust (`image` with `png` and `jpeg` only: zune-jpeg decodes), builds for wasm32.
   `decode_picture` (PNG or JPEG bytes as gray, RGB or RGBA; JPEG colour BT.601 full); `Stills` (`VideoRead` for a file

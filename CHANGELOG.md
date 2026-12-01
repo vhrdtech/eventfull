@@ -16,6 +16,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `Pump::open_source`: demux a pipe or a byte stream fed segments (`MediaSource`, `SegmentFeed`) as well as a file (TL-120).
 - `SourcePacket` gives dts, duration, frame type, side data and its stream's `StreamParams`; `PacketSink::stream` reports changes (TL-120).
+- Caller sinks: `VideoEncoder`, `SoundEncoder`, `ImageWriter`, `RawVideo` and `RawSound` take a `PacketOut`, `FrameOut` or `SampleOut` (TL-120).
+- `VideoEncoderOptions::restart`: a fresh encoder at every multiple of a length, each stretch encoded alone (TL-120).
+
+### Changed
+
+- `VideoEncoderOptions` has a `restart` field: callers add `restart: None` to keep one encoder (TL-120).
+- `ImageWriter::path_of` moved to `JpegFiles::path_of`; the file sinks are the default outs of the generic sinks (TL-120).
 
 ## [0.37.1] - 2026-12-01
 

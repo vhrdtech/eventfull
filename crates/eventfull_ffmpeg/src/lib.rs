@@ -71,8 +71,9 @@ pub use crate::index::{FrameScan, REORDER_FRAMES_MAX, ScanCounts, ScanStep, Scan
 pub use crate::params::{MediaParams, Ratio, SoundParams, StreamParams, VideoParams};
 pub use crate::pump::{DecodedSound, DecodedVideo, FrameSink, FrameType, PacketKind, PacketSink, Pump, PumpOptions, Pumped, SourcePacket};
 pub use crate::sinks::{
-    EncodeSize, Filtered, ImageOptions, ImageWriter, Mux, MuxOptions, Pick, RawFormat, RawSound, RawVideo, Remux, SoundEdit, SoundEncoder,
-    SoundEncoderOptions, Threaded, VideoEncoder, VideoEncoderOptions,
+    EncodeSize, EncodedFile, EncodedPacket, EncodedStream, Filtered, FrameOut, ImageOptions, ImageWriter, JpegFiles, Mux, MuxOptions,
+    PacketOut, Pick, RawFormat, RawFrame, RawSound, RawSoundFile, RawVideo, RawVideoFile, Remux, SampleOut, Setup, SoundEdit, SoundEncoder,
+    SoundEncoderOptions, Threaded, VideoEncoder, VideoEncoderOptions, to_s16,
 };
 pub use crate::sound::{SoundReader, SoundSpan};
 pub use crate::source::{SourceInfo, probe};
