@@ -319,6 +319,8 @@ pub struct RulerLayout {
     pub reference: Reference,
     /// Points along the axis of the reference, when it is on the axis.
     pub reference_along: Option<f64>,
+    /// [TimeAxis::pan_anchor]: the painter rounds ticks relative to it, so a pan moves the combs as one.
+    pub pan_anchor: f64,
 }
 
 /// What the ruler shows besides its scales, on the axis' clock.
@@ -928,6 +930,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         skips: Vec::new(),
         reference,
         reference_along,
+        pan_anchor: axis.pan_anchor(),
     };
 
     let mut wall_slots = Slots::default();

@@ -12,7 +12,7 @@ use eventfull_view::decode::Direction;
 use eventfull_view::events::Severity;
 use eventfull_view::packets::{Card, DELTA_PX, GROUP_TEXT_FROM_PX, Group, PacketLane, Placed, Row, TEXT_FROM_PX};
 
-use crate::frame::Frame;
+use crate::frame::{Frame, PixelGrid};
 use crate::theme::{CATEGORIES, Colors, Theme};
 
 /// The card's outline, in points.
@@ -31,7 +31,7 @@ fn category(c: &Colors, k: u8) -> (Color32, Color32) {
 /// Paints `lane`'s texts over `body`, then the selected row's card over them.
 pub fn paint_texts(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, lane: &PacketLane) {
     let painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
-    let f = Frame { rect: body, o, k: 1.0 };
+    let f = Frame { rect: body, o, k: 1.0, pixels: PixelGrid::POINTS };
     if let Some(d) = &lane.events().dropped {
         crate::events::dropped_text(&painter, &f, theme, d, (0.0, f.thick()));
     }

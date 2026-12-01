@@ -12,6 +12,26 @@ pub struct Frame {
     pub o: Orientation,
     /// The ruler's size, [RulerLayout::scale](eventfull_view::ruler::RulerLayout::scale).
     pub k: f32,
+    /// The pixel grid [Frame::sharp] puts lines on.
+    pub pixels: PixelGrid,
+}
+
+/// The pixel grid sharp lines sit on: whole pixels at `ppp` pixels per point, counted from `anchor` points along.
+///
+/// Every line is rounded relative to the anchor, and the anchor alone to the screen. With an anchor that moves with
+/// a pan ([TimeAxis::pan_anchor](eventfull_view::TimeAxis::pan_anchor)), a pan moves all lines by the same whole
+/// pixels: none lags behind its neighbours.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PixelGrid {
+    /// Pixels per point.
+    pub ppp: f32,
+    /// Points along the axis the lines are counted from.
+    pub anchor: f64,
+}
+
+impl PixelGrid {
+    /// Whole points from the axis' start: lines that do not move together.
+    pub const POINTS: Self = Self { ppp: 1.0, anchor: 0.0 };
 }
 
 impl Frame {
@@ -29,9 +49,15 @@ impl Frame {
         }
     }
 
-    /// A pixel-sharp point for a 1 point line at `along`.
+    /// A pixel-sharp point for a 1 pixel line at `along`: the middle of the pixel [PixelGrid] puts it on.
     pub fn sharp(&self, along: f64, across: f32) -> Pos2 {
-        self.pt(along.round() + 0.5, across)
+        let start = f64::from(match self.o {
+            Orientation::Horizontal => self.rect.left(),
+            Orientation::Vertical => self.rect.top(),
+        });
+        let (ppp, anchor) = (f64::from(self.pixels.ppp), self.pixels.anchor);
+        let px = ((start + anchor) * ppp).round() + ((along - anchor) * ppp).round() + 0.5;
+        self.pt(px / ppp - start, across)
     }
 
     /// The screen rect from `along0` to `along1` and from `across0` to `across1`.

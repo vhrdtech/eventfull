@@ -1174,6 +1174,10 @@ the storage.
   shows only the knobs its element takes. Text switch (1x, 1.15x default, 1.3x, 1.5x, kept as a percentage) scales
   egui's text styles and the theme's four text sizes (`Theme::text_scaled`). Every page but Live is a kittest snapshot
   below the switches (`tests/it/snapshots.rs`).
+- ✅ **TL-117 comb-pans-as-one**: a pan by part of a pixel moves a ruler's comb by the same whole device pixels:
+  ruler lines round relative to a point fixed to time (`TimeAxis::pan_anchor`) on the device pixel grid
+  (`eventfull_timeline::frame::PixelGrid`), not each to its own nearest point. Tested by
+  `tests/ui/ruler.rs` `a_sub_pixel_pan_moves_the_comb_as_one` at 1x and 1.25x.
 - 🐛 **TL-116 fixed-card-line-pitch**: the packet card's field and hex lines are 17 and 18 points apart
   (`eventfull_view::packets::card` `FIELD_LINE_PX`, `HEX_LINE_PX`), whatever the theme's label size; at the gallery's
   1.3x and 1.5x text the lines overlap. The pitch should come from the theme's label size.

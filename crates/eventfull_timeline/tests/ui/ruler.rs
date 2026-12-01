@@ -667,3 +667,98 @@ fn a_head_time_breaks_between_its_parts() {
     assert_eq!(ruler::time_lines("18 Nov 2026 12:03:14.4", &fits(9)), "18 Nov \n2026 \n12:03:14\n.4");
     assert_eq!(ruler::time_lines("00:01:40", &fits(3)), "00:01:40", "a part longer than a line keeps whole");
 }
+
+/// The device-pixel x of every vertical line `layout` paints over a body at `left`, at `ppp` pixels per point.
+fn tick_xs(ppp: f32, left: f32, layout: &RulerLayout) -> Vec<f32> {
+    let ctx = egui::Context::default();
+    ctx.set_pixels_per_point(ppp);
+    let body = Rect::from_min_size(pos2(left, 10.0), vec2(800.0, 48.0));
+    let paint = |ui: &mut Ui| {
+        if theme::install_fonts(ui.ctx()) {
+            let p = ui.ctx().layer_painter(LayerId::background());
+            ruler::paint(&p, body, &Theme::of(theme::Mode::Light), layout);
+        }
+    };
+    ctx.run_ui(egui::RawInput::default(), paint).textures_delta.clear();
+    let mut out = ctx.run_ui(egui::RawInput::default(), paint);
+    out.textures_delta.clear();
+    let mut xs: Vec<f32> = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::LineSegment { points: [a, b], .. } if a.x == b.x => Some(a.x * ppp),
+            _ => None,
+        })
+        .collect();
+    xs.sort_by(f32::total_cmp);
+    xs
+}
+
+/// How far a line may step on a pan under a point, device pixels: a 0.9 pt pan at 1.25x steps 1 or 2.
+const MATCH_PX: f32 = 2.5;
+
+/// The whole-pixel steps the lines of `before` took to reach `after`, lines near either end left out.
+fn steps(before: &[f32], after: &[f32], ppp: f32) -> Vec<i64> {
+    let (lo, hi) = (
+        before.first().copied().unwrap_or(0.0) + 4.0 * ppp,
+        before.last().copied().unwrap_or(0.0) - 4.0 * ppp,
+    );
+    let mut out: Vec<i64> = before
+        .iter()
+        .filter(|x| **x > lo && **x < hi)
+        .filter_map(|x| {
+            after
+                .iter()
+                .map(|a| a - x)
+                .filter(|d| d.abs() <= MATCH_PX)
+                .min_by(|a, b| a.abs().total_cmp(&b.abs()))
+        })
+        .map(|d| (d * 1000.0).round() as i64)
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// A pan by a fraction of a point moves every tick of a comb by the same whole number of device pixels: the comb
+/// moves as one, none of its lines left behind, at 1x and 1.25x and from a body starting off the pixel grid.
+#[test]
+fn a_sub_pixel_pan_moves_the_comb_as_one() {
+    let clock = utc();
+    let vp = Viewport::new(800.0).expect("positive");
+    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), 0.0, 7.3).expect("valid");
+    let lay = |w: Window| {
+        let axis = TimeAxis::new(&clock, w, vp, NO_SPANS, IdleMode::TrueTime).expect("axis");
+        let input = RulerInput {
+            style: RulerStyle::Instrument,
+            clock: &clock,
+            cursor: None,
+            selection: None,
+            markers: &[],
+            data: NO_SPANS,
+            idle: NO_SPANS,
+            reference: OffsetReference::WindowStart,
+            date: DateStyle::default(),
+        };
+        let width = |t: &str, _: bool| 7.0 * t.len() as f64;
+        let mut l = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(Orientation::Horizontal, &width));
+        // the offsets count from the window's start and stay put on a pan: the wall comb is the one that moves
+        l.ticks.retain(|t| t.scale == Scale::Wall);
+        l.reference_along = None;
+        l
+    };
+    let before = lay(w);
+    assert!(before.ticks.len() > 50, "a dense comb: {}", before.ticks.len());
+    for ppp in [1.0, 1.25] {
+        for left in [100.0, 100.3] {
+            let xs = tick_xs(ppp, left, &before);
+            for k in 1..10 {
+                let pan_pt = 0.1 * f64::from(k);
+                let after = lay(w.panned(-pan_pt * w.span_s() / 800.0).expect("panned"));
+                let s = steps(&xs, &tick_xs(ppp, left, &after), ppp);
+                assert_eq!(s.len(), 1, "{ppp}x, body at {left}, pan {pan_pt:.1} pt: steps in 1/1000 px {s:?}");
+                assert_eq!(s[0] % 1000, 0, "{ppp}x, pan {pan_pt:.1} pt: a whole pixel step {s:?}");
+            }
+        }
+    }
+}

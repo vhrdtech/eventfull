@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A sub-pixel pan moves every ruler tick by the same whole device pixels; ticks no longer jitter apart (TL-117).
+
 ### Added
 
 - Gallery: a page per element variant, each opened by its story; the page list nests group, element, pages (TL-115).
@@ -20,6 +24,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- `Frame` takes a `PixelGrid`; `PixelGrid::POINTS` keeps a lane's lines as before (TL-117).
+- `RulerLayout` and `ClockComb` carry `pan_anchor`, the point their ticks round from (TL-117).
 - `PageEntry` takes `element`, `order` and a `Story`; a page without its story fails the gallery's tests (TL-115).
 
 ## [0.36.0] - 2026-12-01

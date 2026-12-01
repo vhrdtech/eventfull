@@ -52,6 +52,8 @@ pub struct ClockComb {
     pub rates: Vec<MapRate>,
     /// The ruler size it was fitted at, [LabelFit::scale]; the painter draws across at it.
     pub scale: f64,
+    /// [TimeAxis::pan_anchor] of the axis it was laid out on: the painter rounds ticks relative to it.
+    pub pan_anchor: f64,
 }
 
 /// Lays out the comb of `g` over `runs`, its labels clear of `slots`.
@@ -101,7 +103,11 @@ fn in_view<'a>(axis: &TimeAxis, host: &Clock, segs: &'a [MapSegment]) -> &'a [Ma
 /// [APPEAR_PX](super::APPEAR_PX) apart and labels fit everywhere. The map is strictly increasing, so no device time
 /// repeats. Cost: a bisection of the map, then the segments and ticks in view.
 pub fn mapped_comb(axis: &TimeAxis, host: &Clock, device: &Clock, map: &ClockMap, fit: &LabelFit) -> ClockComb {
-    let mut out = ClockComb { scale: fit.scale, ..ClockComb::default() };
+    let mut out = ClockComb {
+        scale: fit.scale,
+        pan_anchor: axis.pan_anchor(),
+        ..ClockComb::default()
+    };
     let Some(gd) = Grid::of(device) else { return out };
     if map.to() != host.key() || map.from() != device.key() {
         return out;
@@ -197,7 +203,11 @@ fn jumps(axis: &TimeAxis, host: &Clock, segs: &[MapSegment], gd: &Grid) -> Vec<J
 
 /// The comb of a clock without a map on its own axis: `axis` counts `clock` itself.
 pub fn own_comb(axis: &TimeAxis, clock: &Clock, fit: &LabelFit) -> ClockComb {
-    let mut out = ClockComb { scale: fit.scale, ..ClockComb::default() };
+    let mut out = ClockComb {
+        scale: fit.scale,
+        pan_anchor: axis.pan_anchor(),
+        ..ClockComb::default()
+    };
     if Grid::of(clock).as_ref() != Some(axis.grid()) {
         return out;
     }

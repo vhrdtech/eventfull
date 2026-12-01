@@ -12,7 +12,7 @@ use eventfull_view::ruler::{
 };
 
 use crate::cut::{self, Cut};
-use crate::frame::Frame;
+use crate::frame::{Frame, PixelGrid};
 use crate::theme::Theme;
 
 /// The spine's thickness across the ruler, in points.
@@ -150,7 +150,8 @@ pub fn tick_width<'a>(painter: &'a Painter, theme: &'a Theme) -> impl Fn(&str, b
 pub fn paint(painter: &Painter, body: Rect, theme: &Theme, ruler: &RulerLayout) {
     let theme = &theme.ruler_sized(ruler.scale);
     let c = &theme.colors;
-    let f = Frame { rect: body, o: ruler.orientation, k: ruler.scale as f32 };
+    let pixels = PixelGrid { ppp: painter.pixels_per_point(), anchor: ruler.pan_anchor };
+    let f = Frame { rect: body, o: ruler.orientation, k: ruler.scale as f32, pixels };
     let g = geometry(ruler.style, f.o, f.thick(), f.k);
     let hair = Stroke::new(theme.sizes.hairline_px, c.line);
     painter.rect_filled(body, 0.0, c.surface);
@@ -704,7 +705,8 @@ pub fn layout_and_paint(
 pub fn paint_clock_comb(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, comb: &ClockComb) {
     let theme = &theme.ruler_sized(comb.scale);
     let c = &theme.colors;
-    let f = Frame { rect: body, o, k: comb.scale as f32 };
+    let pixels = PixelGrid { ppp: painter.pixels_per_point(), anchor: comb.pan_anchor };
+    let f = Frame { rect: body, o, k: comb.scale as f32, pixels };
     painter.rect_filled(body, 0.0, c.surface);
     for t in &comb.ticks {
         let colour = if t.major { c.ink3 } else { c.ink4 }.gamma_multiply(t.alpha as f32);

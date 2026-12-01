@@ -12,7 +12,7 @@ use eventfull_view::events::{EventLane, Label, LabelKind, Mark, Severity};
 use eventfull_view::{DroppedMark, Orientation};
 
 use crate::cut::Cut;
-use crate::frame::Frame;
+use crate::frame::{Frame, PixelGrid};
 use crate::theme::Theme;
 
 /// Between a label line's text and the next line, in points.
@@ -44,7 +44,7 @@ pub fn paint_texts(
     focus: Option<(u64, u64)>,
 ) -> Vec<Cut> {
     let painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
-    let f = Frame { rect: body, o, k: 1.0 };
+    let f = Frame { rect: body, o, k: 1.0, pixels: PixelGrid::POINTS };
     if let Some(d) = &lane.dropped {
         dropped_text(&painter, &f, theme, d, (0.0, f.thick()));
     }
