@@ -26,7 +26,7 @@ fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
 /// An item type of `eventfull_core`'s bundle at `path`.
 fn core_type(path: &str) -> TypeRefOwned {
     TypeRefOwned {
-        bundle: eventfull_core::API_HASH.to_vec(),
+        bundle: eventfull_core::SNAPSHOT_API_HASH.to_vec(),
         krate: eventfull_core::crate_version().make_owned(),
         path: path.to_owned(),
     }
@@ -34,8 +34,8 @@ fn core_type(path: &str) -> TypeRefOwned {
 
 fn with_core_bundle() -> Decoders {
     let mut d = Decoders::default();
-    let hash = d.add_bundle(eventfull_core::BUNDLE).expect("eventfull_core's bundle");
-    assert_eq!(hash, eventfull_core::API_HASH, "the hash a track names it by");
+    let hash = d.add_bundle(eventfull_core::SNAPSHOT_BUNDLE).expect("eventfull_core's bundle");
+    assert_eq!(hash, eventfull_core::SNAPSHOT_API_HASH, "the hash a track names it by");
     d
 }
 

@@ -59,6 +59,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
+name = "alsa"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "812947049edcd670a82cd5c73c3661d2e58468577ba8489de58e1a73c04cbd5d"
+dependencies = [
+ "alsa-sys",
+ "bitflags 2.13.2",
+ "cfg-if",
+ "libc",
+]
+
+[[package]]
+name = "alsa-sys"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ad7569085a265dd3f607ebecce7458eaab2132a84393534c95b18dcbc3f31e04"
+dependencies = [
+ "libc",
+ "pkg-config",
+]
+
+[[package]]
 name = "android-activity"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -90,6 +112,56 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae221649c9976a6f6c56ae1facf410f3ddb33cc661c4b7b61020a912d4237fbc"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "anstream"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "824a212faf96e9acacdbd09febd34438f8f711fb84e09a8916013cd7815ca28d"
+dependencies = [
+ "anstyle",
+ "anstyle-parse",
+ "anstyle-query",
+ "anstyle-wincon",
+ "colorchoice",
+ "is_terminal_polyfill",
+ "utf8parse",
+]
+
+[[package]]
+name = "anstyle"
+version = "1.0.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000"
+
+[[package]]
+name = "anstyle-parse"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "52ce7f38b242319f7cabaa6813055467063ecdc9d355bbb4ce0c68908cd8130e"
+dependencies = [
+ "utf8parse",
+]
+
+[[package]]
+name = "anstyle-query"
+version = "1.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "anstyle-wincon"
+version = "3.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
+dependencies = [
+ "anstyle",
+ "once_cell_polyfill",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -150,6 +222,23 @@ name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
+
+[[package]]
+name = "bindgen"
+version = "0.73.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "787ef8ef523575546b106a58213d6e6b06198a05c2f757258c68a74273670cfa"
+dependencies = [
+ "bitflags 2.13.2",
+ "cexpr",
+ "clang-sys",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "rustc-hash 2.1.3",
+ "shlex",
+ "syn 3.0.6",
+]
 
 [[package]]
 name = "bit-set"
@@ -322,14 +411,23 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.8.0"
+version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6651c9ed80effdc7db0ff72512157f901af5e3549e341e24b1dd4887d836d838"
+checksum = "95e45cf2980b2d467be49a9ed942c9179b701063a7ca3d037de7ee9bd67f8d66"
 dependencies = [
  "find-msvc-tools",
  "jobserver",
  "libc",
  "shlex",
+]
+
+[[package]]
+name = "cexpr"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6fac387a98bb7c37292057cffc56d62ecb629900026402633ae9160df93a8766"
+dependencies = [
+ "nom",
 ]
 
 [[package]]
@@ -352,6 +450,69 @@ checksum = "0ced0551234e87afee12411d535648dd89d2e7f34c78b753395567aff3d447ff"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "clang-sys"
+version = "1.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "157a8ba7b480713b56f4c09fd13fc3e0a22a5dfab8097ba61cbc5feef950788a"
+dependencies = [
+ "glob",
+ "libc",
+ "libloading",
+]
+
+[[package]]
+name = "clap"
+version = "4.6.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa8876b300ab35ba921adea3dfd70157a46249b33f95c9084ae5709785478946"
+dependencies = [
+ "clap_builder",
+ "clap_derive",
+]
+
+[[package]]
+name = "clap_builder"
+version = "4.6.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ec0797fb7aeb1406c84efac526901f7ec3ead2124f946b494e72879d4b54704d"
+dependencies = [
+ "anstream",
+ "anstyle",
+ "clap_lex",
+ "strsim",
+]
+
+[[package]]
+name = "clap_complete"
+version = "4.6.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a35200383f20018d41c14d1ab19c1727c697f544492143f7d93aa39f0187848"
+dependencies = [
+ "clap",
+ "clap_lex",
+ "is_executable",
+ "shlex",
+]
+
+[[package]]
+name = "clap_derive"
+version = "4.6.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f9c751b79415d4e559e3d1fcf128e09e720eb673a06d26cf6f392d37d75b66e0"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.6",
+]
+
+[[package]]
+name = "clap_lex"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "clipboard-win"
@@ -381,6 +542,12 @@ checksum = "2ec7c5eb7a16992b1904d76c517d170ab353b0e0b3d5a0c81a8a0cd1037893cf"
 dependencies = [
  "bytemuck",
 ]
+
+[[package]]
+name = "colorchoice"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 
 [[package]]
 name = "colored"
@@ -464,6 +631,50 @@ dependencies = [
  "bitflags 1.3.2",
  "core-foundation",
  "libc",
+]
+
+[[package]]
+name = "coreaudio-rs"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d5d7dca3ebcf65a035582c9ad4385371a9d9ee6537474d2a278f4e1e475bb58"
+dependencies = [
+ "bitflags 2.13.2",
+ "libc",
+ "objc2-audio-toolbox",
+ "objc2-core-audio",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+]
+
+[[package]]
+name = "cpal"
+version = "0.18.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f02e8d0327b42d3e2e4ab2119af397344eb9fc54a34bf0ddeaa1277af8681f1"
+dependencies = [
+ "alsa",
+ "block2 0.6.2",
+ "coreaudio-rs",
+ "dasp_sample",
+ "jni",
+ "js-sys",
+ "libc",
+ "mach2",
+ "ndk",
+ "ndk-context",
+ "num-derive",
+ "num-traits",
+ "objc2 0.6.5",
+ "objc2-audio-toolbox",
+ "objc2-avf-audio",
+ "objc2-core-audio",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "web-sys",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]
@@ -578,6 +789,12 @@ dependencies = [
  "quote",
  "syn 3.0.6",
 ]
+
+[[package]]
+name = "dasp_sample"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
 
 [[package]]
 name = "dify"
@@ -875,7 +1092,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -894,8 +1111,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_api_save"
+version = "0.32.0"
+dependencies = [
+ "wire_weaver_evolution",
+]
+
+[[package]]
 name = "eventfull_async"
-version = "0.19.0"
+version = "0.32.0"
 dependencies = [
  "eventfull_core",
  "eventfull_store",
@@ -910,13 +1134,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_audio_out"
+version = "0.32.0"
+dependencies = [
+ "cpal",
+ "eventfull_ffmpeg",
+ "eventfull_picture",
+ "eventfull_player",
+ "eventfull_sound",
+ "eventfull_time",
+ "eventfull_view",
+ "exact_units",
+ "tempfile",
+]
+
+[[package]]
 name = "eventfull_benchmarks"
-version = "0.19.0"
+version = "0.32.0"
 dependencies = [
  "egui",
  "eventfull_core",
  "eventfull_datagen",
+ "eventfull_ffmpeg",
  "eventfull_gpu",
+ "eventfull_picture",
  "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_selfperf",
@@ -937,7 +1178,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_book_shots"
-version = "0.19.0"
+version = "0.32.0"
 dependencies = [
  "egui",
  "eventfull_core",
@@ -956,7 +1197,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_core"
-version = "0.19.0"
+version = "0.32.0"
 dependencies = [
  "eventfull_time",
  "exact_units",
@@ -972,26 +1213,44 @@ dependencies = [
 
 [[package]]
 name = "eventfull_datagen"
-version = "0.19.0"
+version = "0.32.0"
 dependencies = [
  "libm",
 ]
 
 [[package]]
+name = "eventfull_ffmpeg"
+version = "0.32.0"
+dependencies = [
+ "eventfull_ffmpeg",
+ "eventfull_picture",
+ "eventfull_sound",
+ "eventfull_time",
+ "exact_units",
+ "ffmpeg-next",
+ "tempfile",
+]
+
+[[package]]
 name = "eventfull_gallery"
-version = "0.19.0"
+version = "0.32.0"
 dependencies = [
  "eframe",
  "egui",
  "egui-wgpu",
  "egui_kittest",
+ "eventfull_audio_out",
  "eventfull_core",
  "eventfull_datagen",
+ "eventfull_ffmpeg",
  "eventfull_gpu",
  "eventfull_headless",
+ "eventfull_picture",
+ "eventfull_player",
  "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_selfperf",
+ "eventfull_sound",
  "eventfull_store",
  "eventfull_time",
  "eventfull_timeline",
@@ -999,13 +1258,14 @@ dependencies = [
  "exact_units",
  "inventory",
  "serde",
+ "tempfile",
  "ve_basics",
  "ww_version",
 ]
 
 [[package]]
 name = "eventfull_gpu"
-version = "0.19.0"
+version = "0.32.0"
 dependencies = [
  "egui",
  "egui-wgpu",
@@ -1013,6 +1273,8 @@ dependencies = [
  "eventfull_core",
  "eventfull_datagen",
  "eventfull_headless",
+ "eventfull_image",
+ "eventfull_picture",
  "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_store",
@@ -1020,30 +1282,66 @@ dependencies = [
  "eventfull_timeline",
  "eventfull_view",
  "exact_units",
+ "image",
+ "tempfile",
  "ve_alloc_count",
  "ve_gpu",
 ]
 
 [[package]]
 name = "eventfull_headless"
-version = "0.19.0"
+version = "0.32.0"
 dependencies = [
  "egui-wgpu",
  "egui_kittest",
 ]
 
 [[package]]
+name = "eventfull_image"
+version = "0.32.0"
+dependencies = [
+ "eventfull_picture",
+ "eventfull_time",
+ "image",
+ "tempfile",
+]
+
+[[package]]
+name = "eventfull_picture"
+version = "0.32.0"
+dependencies = [
+ "eventfull_time",
+ "exact_units",
+]
+
+[[package]]
+name = "eventfull_player"
+version = "0.32.0"
+dependencies = [
+ "eventfull_ffmpeg",
+ "eventfull_picture",
+ "eventfull_player",
+ "eventfull_sound",
+ "eventfull_time",
+ "eventfull_view",
+ "exact_units",
+ "tempfile",
+]
+
+[[package]]
 name = "eventfull_sample_decoders"
-version = "0.19.0"
+version = "0.32.0"
 dependencies = [
  "eventfull_datagen",
+ "eventfull_picture",
  "eventfull_samples",
+ "eventfull_time",
  "eventfull_view",
 ]
 
 [[package]]
 name = "eventfull_samples"
-version = "0.19.0"
+version = "0.32.0"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
@@ -1057,8 +1355,96 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_scenario"
+version = "0.32.0"
+dependencies = [
+ "eventfull_store",
+ "eventfull_time",
+ "inventory",
+ "rustix 1.1.6",
+ "tempfile",
+ "ww_tape_bench_report",
+]
+
+[[package]]
+name = "eventfull_scenarios"
+version = "0.32.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_datagen",
+ "eventfull_samples",
+ "eventfull_scenario",
+ "eventfull_store",
+ "eventfull_time",
+ "inventory",
+]
+
+[[package]]
+name = "eventfull_scenarios_app"
+version = "0.32.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "clap_complete",
+ "eframe",
+ "egui",
+ "eventfull_gallery",
+ "eventfull_scenarios_args",
+ "eventfull_scenarios_ui",
+ "vc_build",
+ "vc_complete",
+ "vc_ui",
+]
+
+[[package]]
+name = "eventfull_scenarios_args"
+version = "0.32.0"
+dependencies = [
+ "clap",
+ "clap_complete",
+ "eventfull_scenario",
+ "vc_complete",
+]
+
+[[package]]
+name = "eventfull_scenarios_run"
+version = "0.32.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "clap_complete",
+ "eventfull_scenario",
+ "eventfull_scenarios",
+ "eventfull_scenarios_args",
+ "tempfile",
+ "vc_build",
+ "vc_complete",
+ "vc_ui",
+ "ww_tape_bench",
+ "ww_tape_bench_report",
+]
+
+[[package]]
+name = "eventfull_scenarios_ui"
+version = "0.32.0"
+dependencies = [
+ "egui",
+ "egui_kittest",
+ "eventfull_gallery",
+ "eventfull_headless",
+ "eventfull_samples",
+ "eventfull_scenario",
+ "eventfull_scenarios",
+ "eventfull_store",
+ "eventfull_time",
+ "eventfull_timeline",
+ "eventfull_view",
+ "inventory",
+]
+
+[[package]]
 name = "eventfull_selfperf"
-version = "0.19.0"
+version = "0.32.0"
 dependencies = [
  "eventfull_core",
  "eventfull_store",
@@ -1073,8 +1459,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_sound"
+version = "0.32.0"
+dependencies = [
+ "eventfull_time",
+]
+
+[[package]]
 name = "eventfull_store"
-version = "0.19.0"
+version = "0.32.0"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
@@ -1100,18 +1493,18 @@ dependencies = [
 
 [[package]]
 name = "eventfull_testalloc"
-version = "0.19.0"
+version = "0.32.0"
 
 [[package]]
 name = "eventfull_testfork"
-version = "0.19.0"
+version = "0.32.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "eventfull_time"
-version = "0.19.0"
+version = "0.32.0"
 dependencies = [
  "exact_units",
  "proptest",
@@ -1121,7 +1514,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_timeline"
-version = "0.19.0"
+version = "0.32.0"
 dependencies = [
  "egui",
  "egui_kittest",
@@ -1139,10 +1532,11 @@ dependencies = [
 
 [[package]]
 name = "eventfull_view"
-version = "0.19.0"
+version = "0.32.0"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
+ "eventfull_picture",
  "eventfull_samples",
  "eventfull_store",
  "eventfull_testalloc",
@@ -1170,8 +1564,8 @@ dependencies = [
 
 [[package]]
 name = "example_capture"
-version = "0.14.0"
-source = "git+https://github.com/vhrdtech/ww_tape#126fc7fc2e684ec7b69a0e710f48087e63f9f58b"
+version = "0.17.0"
+source = "git+https://github.com/vhrdtech/ww_tape#363bc94550537b1286f13c982a1f74a9c62ac7d7"
 dependencies = [
  "libm",
  "shrink_wrap",
@@ -1183,8 +1577,8 @@ dependencies = [
 
 [[package]]
 name = "example_drive"
-version = "0.14.0"
-source = "git+https://github.com/vhrdtech/ww_tape#126fc7fc2e684ec7b69a0e710f48087e63f9f58b"
+version = "0.17.0"
+source = "git+https://github.com/vhrdtech/ww_tape#363bc94550537b1286f13c982a1f74a9c62ac7d7"
 dependencies = [
  "exact_units",
  "example_capture",
@@ -1198,8 +1592,8 @@ dependencies = [
 
 [[package]]
 name = "example_rf"
-version = "0.14.0"
-source = "git+https://github.com/vhrdtech/ww_tape#126fc7fc2e684ec7b69a0e710f48087e63f9f58b"
+version = "0.17.0"
+source = "git+https://github.com/vhrdtech/ww_tape#363bc94550537b1286f13c982a1f74a9c62ac7d7"
 dependencies = [
  "exact_units",
  "example_capture",
@@ -1237,10 +1631,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
 
 [[package]]
-name = "find-msvc-tools"
-version = "0.1.14"
+name = "ffmpeg-next"
+version = "9.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aedcfb3409746eddb02b9e19ebda1c3394f759a152e48ee875a0844d1b955484"
+checksum = "041fc1d1e9e6f62e03f52d8a2b1cc138d799defbaf7a9d69ddde78c97fb06e97"
+dependencies = [
+ "bitflags 2.13.2",
+ "ffmpeg-sys-next",
+ "libc",
+]
+
+[[package]]
+name = "ffmpeg-sys-next"
+version = "9.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "226c264da7fce6bd034bfc0b20f87ce4ecc97b3294c407503557910c05e43588"
+dependencies = [
+ "bindgen",
+ "cc",
+ "libc",
+ "num_cpus",
+ "pkg-config",
+ "vcpkg",
+]
+
+[[package]]
+name = "find-msvc-tools"
+version = "0.1.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3e44f110d1777dc6559a51e7d45083945ded4f1bf3305494350f693b6d20b9c8"
 
 [[package]]
 name = "flate2"
@@ -1389,6 +1808,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "glob"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
+
+[[package]]
 name = "glow"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1534,6 +1959,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "heck"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
+
+[[package]]
 name = "hermit-abi"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1572,6 +2003,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core 0.5.4",
+ "zune-jpeg 0.5.15",
 ]
 
 [[package]]
@@ -1611,6 +2044,21 @@ dependencies = [
  "is-docker",
  "once_cell",
 ]
+
+[[package]]
+name = "is_executable"
+version = "1.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82cb6a9f675da968c63b6208c641b9dca58fc0133ae53375736b1767b0cab8bd"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "is_terminal_polyfill"
+version = "1.70.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
 name = "itertools"
@@ -1831,6 +2279,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ecbdfe44b1bd960b68170b417450a628c43f7cf56bb3c5317e61cb230ee7f226"
 
 [[package]]
+name = "mach2"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1844,6 +2298,12 @@ checksum = "d1219ed1b7f229ee7104d281dd01d6802fe28bb6e95d292942c4daacdeb798c0"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "minimal-lexical"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
 name = "miniz_oxide"
@@ -1940,6 +2400,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2bf50223579dc7cdcfb3bfcacf7069ff68243f8c363f62ffa99cf000a6b9c451"
 
 [[package]]
+name = "nom"
+version = "7.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
+dependencies = [
+ "memchr",
+ "minimal-lexical",
+]
+
+[[package]]
+name = "num-derive"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed3955f1a9c7c0c15e092f9c887db08b1fc683305fdf6eb6684f22555355e202"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1947,6 +2428,16 @@ checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
  "libm",
+]
+
+[[package]]
+name = "num_cpus"
+version = "1.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "91df4bbde75afed763b708b7eee1e8e7651e02d97f6d5dd763e89367e957b23b"
+dependencies = [
+ "hermit-abi",
+ "libc",
 ]
 
 [[package]]
@@ -2026,6 +2517,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-audio-toolbox"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6948501a91121d6399b79abaa33a8aa4ea7857fe019f341b8c23ad6e81b79b08"
+dependencies = [
+ "bitflags 2.13.2",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-core-audio",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "objc2-avf-audio"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13a380031deed8e99db00065c45937da434ca987c034e13b87e4441f9e4090be"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "objc2-cloud-kit"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2050,6 +2567,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-core-audio"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1eebcea8b0dbff5f7c8504f3107c68fc061a3eb44932051c8cf8a68d969c3b2"
+dependencies = [
+ "dispatch2",
+ "objc2 0.6.5",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "objc2-core-audio-types"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a89f2ec274a0cf4a32642b2991e8b351a404d290da87bb6a9a9d8632490bd1c"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2 0.6.5",
+]
+
+[[package]]
 name = "objc2-core-data"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2068,7 +2608,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536"
 dependencies = [
  "bitflags 2.13.2",
+ "block2 0.6.2",
  "dispatch2",
+ "libc",
  "objc2 0.6.5",
 ]
 
@@ -2136,6 +2678,7 @@ checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
 ]
@@ -2286,6 +2829,12 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "once_cell_polyfill"
+version = "1.70.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "open"
@@ -2783,7 +3332,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2901,7 +3450,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 [[package]]
 name = "shrink_wrap"
 version = "0.2.0"
-source = "git+https://github.com/romixlab/shrink_wrap#336726ce6662854ea1a4b4036c9df4ffa61bad5b"
+source = "git+https://github.com/romixlab/shrink_wrap#b29e83bf65c29ef067f848db18734a89ad9e4fd6"
 dependencies = [
  "either",
  "pastey",
@@ -2912,7 +3461,7 @@ dependencies = [
 [[package]]
 name = "shrink_wrap_derive"
 version = "0.2.0"
-source = "git+https://github.com/romixlab/shrink_wrap#336726ce6662854ea1a4b4036c9df4ffa61bad5b"
+source = "git+https://github.com/romixlab/shrink_wrap#b29e83bf65c29ef067f848db18734a89ad9e4fd6"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -3125,10 +3674,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3191,7 +3740,7 @@ dependencies = [
  "half",
  "quick-error",
  "weezl",
- "zune-jpeg",
+ "zune-jpeg 0.4.21",
 ]
 
 [[package]]
@@ -3326,6 +3875,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4ac048d71ede7ee76d585517add45da530660ef4390e49b098733c6e897f254"
 
 [[package]]
+name = "utf8parse"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
+
+[[package]]
 name = "uuid"
 version = "1.26.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3333,6 +3888,37 @@ checksum = "2ef6dac1e96601b4fb3acccccff2139741fcb757cb9a36089bf5be91cfb285ce"
 dependencies = [
  "serde_core",
 ]
+
+[[package]]
+name = "vc_build"
+version = "0.1.0"
+source = "git+https://github.com/vhrdtech/vhrd_cli#012d7f68abc49738f8cc55ec66792a2f69550b65"
+
+[[package]]
+name = "vc_complete"
+version = "0.1.0"
+source = "git+https://github.com/vhrdtech/vhrd_cli#012d7f68abc49738f8cc55ec66792a2f69550b65"
+dependencies = [
+ "clap",
+ "clap_complete",
+]
+
+[[package]]
+name = "vc_ui"
+version = "0.1.0"
+source = "git+https://github.com/vhrdtech/vhrd_cli#012d7f68abc49738f8cc55ec66792a2f69550b65"
+dependencies = [
+ "anstyle",
+ "clap",
+ "libc",
+ "unicode-width",
+]
+
+[[package]]
+name = "vcpkg"
+version = "0.2.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "ve_alloc_count"
@@ -3820,7 +4406,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4078,7 +4664,7 @@ dependencies = [
 [[package]]
 name = "wire_weaver_core"
 version = "0.6.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#a3bf43656877ca5259a4495f8e186418879140ff"
+source = "git+https://github.com/vhrdtech/wire_weaver#25b3a8b57ce835b7b9ea892c0b51134ca1a0a8e7"
 dependencies = [
  "anyhow",
  "cargo_toml",
@@ -4102,7 +4688,7 @@ dependencies = [
 [[package]]
 name = "wire_weaver_derive"
 version = "0.6.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#a3bf43656877ca5259a4495f8e186418879140ff"
+source = "git+https://github.com/vhrdtech/wire_weaver#25b3a8b57ce835b7b9ea892c0b51134ca1a0a8e7"
 dependencies = [
  "anyhow",
  "convert_case",
@@ -4115,12 +4701,13 @@ dependencies = [
  "syn 3.0.6",
  "wire_weaver_core",
  "ww_global",
+ "ww_snapshots",
 ]
 
 [[package]]
 name = "wire_weaver_evolution"
 version = "0.6.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#a3bf43656877ca5259a4495f8e186418879140ff"
+source = "git+https://github.com/vhrdtech/wire_weaver#25b3a8b57ce835b7b9ea892c0b51134ca1a0a8e7"
 dependencies = [
  "exact_units",
  "ron",
@@ -4142,7 +4729,7 @@ checksum = "f17a85883d4e6d00e8a97c586de764dabcc06133f7f1d55dce5cdc070ad7fe59"
 [[package]]
 name = "ww_api"
 version = "0.6.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#a3bf43656877ca5259a4495f8e186418879140ff"
+source = "git+https://github.com/vhrdtech/wire_weaver#25b3a8b57ce835b7b9ea892c0b51134ca1a0a8e7"
 dependencies = [
  "exact_units",
  "shrink_wrap",
@@ -4154,7 +4741,7 @@ dependencies = [
 [[package]]
 name = "ww_error"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/ww_base#ce6476e90b55cd4bd35a43b7923dcb7d4ed2fb49"
+source = "git+https://github.com/vhrdtech/ww_base#8d6e8180cdc455a73620e9106436e5882c454b6b"
 dependencies = [
  "shrink_wrap",
  "ww_si",
@@ -4163,7 +4750,7 @@ dependencies = [
 [[package]]
 name = "ww_global"
 version = "0.2.0"
-source = "git+https://github.com/vhrdtech/ww_base#ce6476e90b55cd4bd35a43b7923dcb7d4ed2fb49"
+source = "git+https://github.com/vhrdtech/ww_base#8d6e8180cdc455a73620e9106436e5882c454b6b"
 dependencies = [
  "convert_case",
  "serde_json",
@@ -4173,7 +4760,7 @@ dependencies = [
 [[package]]
 name = "ww_lz4"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#a3bf43656877ca5259a4495f8e186418879140ff"
+source = "git+https://github.com/vhrdtech/wire_weaver#25b3a8b57ce835b7b9ea892c0b51134ca1a0a8e7"
 dependencies = [
  "lz4_flex",
 ]
@@ -4181,7 +4768,7 @@ dependencies = [
 [[package]]
 name = "ww_numeric"
 version = "0.3.0"
-source = "git+https://github.com/vhrdtech/ww_base#ce6476e90b55cd4bd35a43b7923dcb7d4ed2fb49"
+source = "git+https://github.com/vhrdtech/ww_base#8d6e8180cdc455a73620e9106436e5882c454b6b"
 dependencies = [
  "serde",
  "shrink_wrap",
@@ -4190,7 +4777,7 @@ dependencies = [
 [[package]]
 name = "ww_self"
 version = "0.3.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#a3bf43656877ca5259a4495f8e186418879140ff"
+source = "git+https://github.com/vhrdtech/wire_weaver#25b3a8b57ce835b7b9ea892c0b51134ca1a0a8e7"
 dependencies = [
  "anyhow",
  "exact_units",
@@ -4206,7 +4793,7 @@ dependencies = [
 [[package]]
 name = "ww_si"
 version = "0.5.0"
-source = "git+https://github.com/vhrdtech/ww_base#ce6476e90b55cd4bd35a43b7923dcb7d4ed2fb49"
+source = "git+https://github.com/vhrdtech/ww_base#8d6e8180cdc455a73620e9106436e5882c454b6b"
 dependencies = [
  "exact_units",
  "shrink_wrap",
@@ -4216,7 +4803,7 @@ dependencies = [
 [[package]]
 name = "ww_snapshots"
 version = "0.6.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#a3bf43656877ca5259a4495f8e186418879140ff"
+source = "git+https://github.com/vhrdtech/wire_weaver#25b3a8b57ce835b7b9ea892c0b51134ca1a0a8e7"
 dependencies = [
  "anyhow",
  "elsa",
@@ -4232,8 +4819,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape"
-version = "0.14.0"
-source = "git+https://github.com/vhrdtech/ww_tape#126fc7fc2e684ec7b69a0e710f48087e63f9f58b"
+version = "0.17.0"
+source = "git+https://github.com/vhrdtech/ww_tape#363bc94550537b1286f13c982a1f74a9c62ac7d7"
 dependencies = [
  "blake3",
  "exact_units",
@@ -4244,9 +4831,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "ww_tape_bench"
+version = "0.17.0"
+source = "git+https://github.com/vhrdtech/ww_tape#363bc94550537b1286f13c982a1f74a9c62ac7d7"
+dependencies = [
+ "anyhow",
+ "clap",
+ "vc_build",
+ "vc_complete",
+ "vc_ui",
+ "ww_tape",
+ "ww_tape_bench_report",
+]
+
+[[package]]
+name = "ww_tape_bench_report"
+version = "0.17.0"
+source = "git+https://github.com/vhrdtech/ww_tape#363bc94550537b1286f13c982a1f74a9c62ac7d7"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ww_tape_codecs"
-version = "0.14.0"
-source = "git+https://github.com/vhrdtech/ww_tape#126fc7fc2e684ec7b69a0e710f48087e63f9f58b"
+version = "0.17.0"
+source = "git+https://github.com/vhrdtech/ww_tape#363bc94550537b1286f13c982a1f74a9c62ac7d7"
 dependencies = [
  "crc",
  "lz4_flex",
@@ -4254,8 +4865,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_fs"
-version = "0.14.0"
-source = "git+https://github.com/vhrdtech/ww_tape#126fc7fc2e684ec7b69a0e710f48087e63f9f58b"
+version = "0.17.0"
+source = "git+https://github.com/vhrdtech/ww_tape#363bc94550537b1286f13c982a1f74a9c62ac7d7"
 dependencies = [
  "libc",
  "rustix 1.1.6",
@@ -4266,8 +4877,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_mux"
-version = "0.14.0"
-source = "git+https://github.com/vhrdtech/ww_tape#126fc7fc2e684ec7b69a0e710f48087e63f9f58b"
+version = "0.17.0"
+source = "git+https://github.com/vhrdtech/ww_tape#363bc94550537b1286f13c982a1f74a9c62ac7d7"
 dependencies = [
  "exact_units",
  "shrink_wrap",
@@ -4277,8 +4888,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_summary"
-version = "0.14.0"
-source = "git+https://github.com/vhrdtech/ww_tape#126fc7fc2e684ec7b69a0e710f48087e63f9f58b"
+version = "0.17.0"
+source = "git+https://github.com/vhrdtech/ww_tape#363bc94550537b1286f13c982a1f74a9c62ac7d7"
 dependencies = [
  "exact_units",
  "ww_tape",
@@ -4288,7 +4899,7 @@ dependencies = [
 [[package]]
 name = "ww_version"
 version = "0.2.0"
-source = "git+https://github.com/vhrdtech/ww_base#ce6476e90b55cd4bd35a43b7923dcb7d4ed2fb49"
+source = "git+https://github.com/vhrdtech/ww_base#8d6e8180cdc455a73620e9106436e5882c454b6b"
 dependencies = [
  "hex",
  "semver",
@@ -4436,10 +5047,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f423a2c17029964870cfaabb1f13dfab7d092a62a29a89264f4d36990ca414a"
 
 [[package]]
+name = "zune-core"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c1a65ee146f41cb456b005bc898af3ab1495ded4ee61ac3637103f40ccacac18"
+
+[[package]]
 name = "zune-jpeg"
 version = "0.4.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29ce2c8a9384ad323cf564b67da86e21d3cfdff87908bc1223ed5c99bc792713"
 dependencies = [
- "zune-core",
+ "zune-core 0.4.12",
+]
+
+[[package]]
+name = "zune-jpeg"
+version = "0.5.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
+dependencies = [
+ "zune-core 0.5.4",
 ]

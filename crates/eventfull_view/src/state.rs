@@ -11,6 +11,7 @@ use crate::axis::IdleMode;
 use crate::context::{Hover, Shared, ViewContext, ViewId};
 use crate::layout::{ClockMatch, ClockRefOwned, LayoutOwned, SavedWindow};
 use crate::ruler::OffsetReference;
+use crate::transport::{FOLLOW_PAGE_LEAD, Follow, PlayClock, PlaySource, Transport};
 use crate::window::{ViewSettings, Viewport, Window, WindowError};
 
 /// Selected items and a selected range on the reference clock.
@@ -108,6 +109,7 @@ pub struct ViewState {
     pinned: bool,
     idle: IdleMode,
     offsets: OffsetReference,
+    transport: Transport,
     link: Option<Link>,
 }
 
@@ -147,6 +149,7 @@ impl ViewState {
             pinned: false,
             idle: IdleMode::Folded,
             offsets: OffsetReference::CursorElseStart,
+            transport: Transport::new(),
             link: None,
         };
         v.set_window(window)?;
@@ -246,7 +249,10 @@ impl ViewState {
 
     /// Moves the window by `d_along_px` points along the axis, stopping at the clock's ends: a positive move shows
     /// later time.
+    ///
+    /// A pan is the person's: while follow steers the window it lets go (IX-14).
     pub fn pan_px(&mut self, d_along_px: f64, vp: Viewport) -> Result<(), WindowError> {
+        self.transport.panned();
         self.set_window(self.window.panned(d_along_px / vp.len_px() * self.window.span_s())?)
     }
 
@@ -371,10 +377,103 @@ impl ViewState {
         self.window.visible(&self.clock)
     }
 
-    /// Sets the cursor.
+    /// Sets the cursor; while playing on the view's own clock, play goes on from there.
     pub fn set_cursor(&mut self, cursor: Option<Tick>) {
+        self.transport.origin = None;
+        self.put_cursor(cursor);
+    }
+
+    fn put_cursor(&mut self, cursor: Option<Tick>) {
         self.cursor = cursor;
         self.push(|s| s.cursor = cursor);
+    }
+
+    /// The replay transport (IX-15): playing or paused, the speed, the source of time and follow.
+    pub fn transport(&self) -> &Transport {
+        &self.transport
+    }
+
+    /// Changes the replay transport: play, pause, the J / K / L ladder, follow.
+    pub fn transport_mut(&mut self) -> &mut Transport {
+        &mut self.transport
+    }
+
+    /// Moves the playhead by `clock` while playing on the view's own clock ([PlaySource::Own]), stopping at the ends of
+    /// `stop` (a run's extent) or of the reference clock, and keeps it in view by follow. True when the playhead moved.
+    ///
+    /// The first call after play starts or changes takes the clock's time and the playhead as its origin, so time
+    /// before it does not count. A play forward from the end of `stop` starts at its start, a play back at its end.
+    /// Without a cursor, a play forward starts at the window's start and a play back at its end.
+    pub fn advance(&mut self, clock: &dyn PlayClock, stop: Option<TickSpan>) -> Result<bool, WindowError> {
+        let Some(speed) = self.transport.playing() else { return Ok(false) };
+        if self.transport.source() != PlaySource::Own {
+            return Ok(false);
+        }
+        let now_s = clock.now_s();
+        let Some((t0, s0)) = self.transport.origin else {
+            let t = self.play_start(speed.is_reverse(), stop)?;
+            let moved = self.cursor != Some(t);
+            self.transport.origin = Some((t, now_s));
+            self.place_playhead(t)?;
+            return Ok(moved);
+        };
+        let ds = (now_s - s0).max(0.0) * f64::from(speed.times());
+        let at = AxisAnchor::new(self.clock.key(), t0).tick_at(&self.clock, ds, Rounding::NearestEven);
+        let edge = if speed.is_reverse() { Tick(i64::MIN) } else { Tick(i64::MAX) };
+        let mut t = at.unwrap_or(edge);
+        let mut ended = at.is_none();
+        if let Some(stop) = stop {
+            if !speed.is_reverse() && t >= stop.end() {
+                (t, ended) = (stop.end(), true);
+            } else if speed.is_reverse() && t <= stop.start() {
+                (t, ended) = (stop.start(), true);
+            }
+        }
+        let moved = self.cursor != Some(t);
+        self.place_playhead(t)?;
+        if ended {
+            self.transport.pause();
+        }
+        Ok(moved)
+    }
+
+    /// Where a play starts: the cursor, else the window's edge it plays from; from an end of `stop` it plays away from,
+    /// the other end.
+    fn play_start(&self, reverse: bool, stop: Option<TickSpan>) -> Result<Tick, WindowError> {
+        let visible = self.visible()?;
+        let t = self.cursor.unwrap_or(if reverse { visible.end() } else { visible.start() });
+        Ok(match stop {
+            Some(s) if !reverse && t >= s.end() => s.start(),
+            Some(s) if reverse && t <= s.start() => s.end(),
+            _ => t,
+        })
+    }
+
+    /// Puts the playhead (the cursor) at `t` from the host's player ([PlaySource::Host]), such as the app's audio
+    /// position, and keeps it in view by follow while the transport plays. On the view's own clock it is a seek: play
+    /// goes on from `t`.
+    pub fn drive(&mut self, t: Tick) -> Result<(), WindowError> {
+        self.transport.origin = None;
+        self.place_playhead(t)
+    }
+
+    /// The cursor at `t` as the playhead, and the window following it.
+    fn place_playhead(&mut self, t: Tick) -> Result<(), WindowError> {
+        self.put_cursor(Some(t));
+        if !self.transport.steers() {
+            return Ok(());
+        }
+        let reverse = self.transport.playing().is_some_and(|s| s.is_reverse());
+        let w = self.window;
+        let s = w.seconds_of(&self.clock, t)?;
+        let span = w.span_s();
+        let next = match self.transport.follow() {
+            Follow::Centre => w.centred(s)?,
+            Follow::Page if s >= w.start_s() && s <= w.end_s() => return Ok(()),
+            Follow::Page if reverse => Window::new(w.anchor(), s + FOLLOW_PAGE_LEAD * span - span, span)?,
+            Follow::Page => Window::new(w.anchor(), s - FOLLOW_PAGE_LEAD * span, span)?,
+        };
+        self.set_window(next)
     }
 
     /// Sets the hovered item.
@@ -481,6 +580,9 @@ impl ViewState {
     }
 
     fn adopt(&mut self, s: Shared) {
+        if self.cursor != s.cursor {
+            self.transport.origin = None;
+        }
         self.cursor = s.cursor;
         self.hover = s.hover.map(|h| h.item);
         self.selection = s.selection;

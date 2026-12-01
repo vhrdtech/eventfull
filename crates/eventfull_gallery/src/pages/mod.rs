@@ -2,6 +2,7 @@
 
 mod events;
 mod live;
+pub mod media;
 mod overlay;
 mod packets;
 mod panel;
@@ -9,5 +10,7 @@ mod ruler;
 mod series;
 mod store;
 mod theme;
+mod transport;
+mod video;
 mod view_model;
 mod window;

@@ -1,0 +1,69 @@
+//! FFmpeg for eventfull's media contracts: read by range, hardware decode, one read into encoders and files (native).
+//!
+//! The one eventfull crate that links FFmpeg, through `ffmpeg-next` against the system libraries. It implements
+//! [`VideoRead`](eventfull_picture::VideoRead) and [`SoundRead`](eventfull_sound::SoundRead) over any file FFmpeg
+//! opens; no `ffmpeg-next` type is part of its interface, so a consumer never matches its version.
+//!
+//! - [`VideoReader`]: the frames on screen during any span, every frame or one per slot of a rate. It seeks to the
+//!   keyframe before the span, stepping back further where the container's index points past it, and decodes on:
+//!   a read costs the span plus at most one group of pictures. Frames come in the decoder's own I420 or NV12, or
+//!   scaled and converted through FFmpeg's filter graph with each frame's colour matrix and range. An instant span
+//!   gives the frame on screen at a tick: the frame-exact seek. [`Frames::next_frame`] lends each frame without a
+//!   copy; [`Frames::pictures`] copies each into a `Picture`, as `VideoRead` gives them.
+//! - Hardware decode on VA-API or CUDA (NVDEC) where [`VideoOptions`] ask for it, else on a fallback, also where
+//!   the device fails before its first frame ([`Fallback`]); a frame the GPU decodes is copied to memory, so frames
+//!   are the same either way. [`devices`] says which decode on this PC.
+//! - [`SoundReader`]: the sound of any span resampled to a rate and channel count, sample `k` at
+//!   `start + k / rate`, with a pre-roll before the span and silence where the file has no sound.
+//! - [`probe`]: a file's streams and length without decoding; [`runtime`]: the FFmpeg libraries in use.
+//! - [`scan`] and [`FrameScan`]: the frame index of a variable-rate video by a packet scan, no frame decoded: each
+//!   frame's start, keyframe flag and byte offset in presentation order, in a [`ScannedIndex`] that answers
+//!   `FrameIndex` and grows while the file is still being written.
+//! - [`Pump`]: one read of a file. Each packet goes to every [`PacketSink`], each frame decoded from it to every
+//!   [`FrameSink`]: one decode writes many outputs. Sinks: [`Remux`] (streams copied, never re-encoded),
+//!   [`VideoEncoder`] (an encoder by name with options, every frame or one per slot of a rate), [`ImageWriter`]
+//!   (JPEG files), [`RawVideo`] (frames of a shape), [`RawSound`] (f32 or s16), [`SoundEncoder`] (FLAC, or any
+//!   encoder by name), [`Mux`] (encoded video and sound in one file), [`SoundEdit`] (a closure changes the samples
+//!   on the way). A slot `i` of a rate holds the frame on screen at `i / rate` from tick 0; sound is written from
+//!   tick 0, silent where the file has none. [`Pump::run_ranges`] reads ranges of the file back to back on an
+//!   output clock: frame-exact starts, sound cut to the sample.
+//! - [`FilterGraph`]: FFmpeg's filters from a spec over frames, times kept; [`SoundGraph`] the same over sound;
+//!   [`Filtered`] puts a sink behind them.
+//! - Feature `synth`: a synthetic recording (grey scenes with cuts, stamped frame indices, a tone, a jump) for tests
+//!   and benches.
+//!
+//! Ticks count the file's media clock: a nanosecond each, tick 0 the earliest start of its video and audio stream.
+//! Both readers of a file count the same ticks. Mapping them to a run's clock is the caller's.
+//!
+//! Its items in `FEATURES.md`: `TL-102`, `TL-103`, `TL-105`, `TL-109`, `TL-111`.
+
+mod error;
+mod filter;
+#[expect(unsafe_code, reason = "ffmpeg-next has no safe interface for hardware devices")]
+mod hw;
+mod index;
+mod pump;
+mod sinks;
+mod sound;
+mod source;
+#[cfg(feature = "synth")]
+pub mod synth;
+mod video;
+
+pub use crate::error::{FfmpegCause, FfmpegError};
+pub use crate::filter::{FilterGraph, SoundGraph};
+pub use crate::index::{FrameScan, REORDER_FRAMES_MAX, ScanCounts, ScanStep, ScannedIndex, scan};
+pub use crate::pump::{DecodedSound, DecodedVideo, FrameSink, PacketKind, PacketSink, Pump, PumpOptions, Pumped, SourcePacket};
+pub use crate::sinks::{
+    EncodeSize, Filtered, ImageOptions, ImageWriter, Mux, MuxOptions, Pick, RawFormat, RawSound, RawVideo, Remux, SoundEdit, SoundEncoder,
+    SoundEncoderOptions, VideoEncoder, VideoEncoderOptions,
+};
+pub use crate::sound::{SoundReader, SoundSpan};
+pub use crate::source::{SourceInfo, probe};
+pub use crate::video::{Fallback, Frame, FrameIter, Frames, PlaneRef, VideoOptions, VideoReader, devices};
+
+/// The FFmpeg libraries this build runs on, as a run record names them: `libavcodec 62.11.100`.
+pub fn runtime() -> String {
+    let v = ffmpeg_next::codec::version();
+    format!("libavcodec {}.{}.{}", v >> 16, (v >> 8) & 0xff, v & 0xff)
+}

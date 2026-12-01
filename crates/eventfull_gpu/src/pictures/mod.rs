@@ -1,0 +1,226 @@
+//! Video frames on the GPU (TL-38).
+//!
+//! [GpuPictures] uploads a picture's planes as textures (YUV turned into RGB in the shader; gray, RGB and RGBA, the formats of stills, as they are); [paint_frame_view]
+//! draws the frame at the cursor, [paint_picture_lane] a picture lane's tiles.
+//!
+//! A picture is uploaded once and kept by its `Arc` while it is drawn; pictures not drawn go when more than
+//! 256 MiB or 512 of them are kept. The planes are sampled bilinearly, so a tile draws a full-size picture as well
+//! as a thumbnail; a host decoding thumbnails at the lane's height saves the upload.
+
+mod gpu;
+
+use std::fmt;
+use std::sync::Arc;
+
+use egui::{Align2, Color32, Painter, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
+use egui_wgpu::RenderState;
+use eventfull_picture::Picture;
+use eventfull_timeline::frame::Frame;
+use eventfull_timeline::theme::Theme;
+use eventfull_view::Orientation;
+use eventfull_view::frames::{FrameView, PictureLane};
+use ve_gpu::RetainedCallback;
+
+use crate::NoWgpu;
+use gpu::{Draw, PicturesRenderer, Slot, SlotCallback};
+
+/// The cursor tile's outline across a picture lane, points.
+const CURSOR_STROKE_PX: f32 = 2.0;
+
+/// Draws pictures on the GPU from their planes: one paint callback for each [GpuPictures::begin] to
+/// [GpuPictures::finish].
+///
+/// Keep one with the view and hand it every frame. Each begin to finish in a frame fills a slot of its own, so a frame
+/// view and a picture lane drawn in the same frame each get theirs.
+pub struct GpuPictures {
+    ctx: egui::Context,
+    render_state: RenderState,
+    slots: Vec<(Arc<Slot>, RetainedCallback)>,
+    /// Slots taken in the current pass.
+    used: usize,
+    pass: u64,
+    /// What the pictures taken since [Self::begin] cover.
+    bounds: Rect,
+}
+
+impl fmt::Debug for GpuPictures {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GpuPictures")
+            .field("slots", &self.slots.len())
+            .field("used", &self.used)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GpuPictures {
+    /// Pictures drawn in `ctx` through the wgpu `render_state` (eframe: `CreationContext::wgpu_render_state`). Without
+    /// one (the glow renderer) it refuses, as [GpuLanes](crate::GpuLanes) does.
+    pub fn new(ctx: &egui::Context, render_state: Option<&RenderState>) -> Result<Self, NoWgpu> {
+        let render_state = render_state.ok_or(NoWgpu)?;
+        PicturesRenderer::install(render_state);
+        Ok(Self {
+            ctx: ctx.clone(),
+            render_state: render_state.clone(),
+            slots: Vec::new(),
+            used: 0,
+            pass: u64::MAX,
+            bounds: Rect::NOTHING,
+        })
+    }
+
+    /// The slot [Self::begin] took; none outside a begin to finish.
+    fn current(&self) -> Option<&(Arc<Slot>, RetainedCallback)> {
+        self.slots.get(self.used)
+    }
+
+    /// Starts a callback's pictures.
+    pub fn begin(&mut self) {
+        let pass = self.ctx.cumulative_pass_nr();
+        if pass != self.pass {
+            (self.pass, self.used) = (pass, 0);
+        }
+        if self.used == self.slots.len() {
+            let slot = Arc::new(Slot::default());
+            let callback = RetainedCallback::new(SlotCallback(Arc::clone(&slot)));
+            self.slots.push((slot, callback));
+        }
+        self.bounds = Rect::NOTHING;
+        if let Some((slot, _)) = self.current() {
+            let mut d = slot.draws.lock();
+            d.draws.clear();
+            d.pass = pass;
+        }
+    }
+
+    /// Draws the part `uv` (0 to 1 both ways) of `picture` over `rect`, points; nothing outside a begin to finish.
+    pub fn picture(&mut self, rect: Rect, uv: Rect, picture: &Arc<Picture>) {
+        let Some((slot, _)) = self.current().filter(|_| rect.is_positive()) else {
+            return;
+        };
+        slot.draws.lock().draws.push(Draw {
+            picture: Arc::clone(picture),
+            rect: [rect.min.x, rect.min.y, rect.max.x, rect.max.y],
+            uv: [uv.min.x, uv.min.y, uv.max.x, uv.max.y],
+        });
+        self.bounds = self.bounds.union(rect);
+    }
+
+    /// Ends the callback: the shape that draws its pictures; none when it took none or nothing began.
+    pub fn finish(&mut self) -> Option<Shape> {
+        let (slot, callback) = self.current()?;
+        let shape = (!slot.draws.lock().draws.is_empty()).then(|| callback.shape(self.bounds));
+        self.used += 1;
+        shape
+    }
+
+    /// Pictures kept on the GPU and their texture bytes, as the last frame left them.
+    pub fn kept(&self) -> (usize, u64) {
+        self.render_state
+            .renderer
+            .read()
+            .callback_resources
+            .get::<PicturesRenderer>()
+            .map_or((0, 0), PicturesRenderer::kept)
+    }
+}
+
+/// `size` (pixels, width then height) fitted inside `rect`, its aspect kept, centred.
+pub fn fit(rect: Rect, size: [u32; 2]) -> Rect {
+    let [w, h] = size.map(|s| s.max(1) as f32);
+    let k = (rect.width() / w).min(rect.height() / h);
+    Rect::from_center_size(rect.center(), vec2(w * k, h * k))
+}
+
+/// Draws a picture over `full` cut to `shown`: the part of it inside.
+fn cut(pictures: &mut GpuPictures, full: Rect, shown: Rect, picture: &Arc<Picture>) {
+    let r = full.intersect(shown);
+    if !r.is_positive() {
+        return;
+    }
+    let uv = |p: egui::Pos2| pos2((p.x - full.min.x) / full.width(), (p.y - full.min.y) / full.height());
+    pictures.picture(r, Rect::from_min_max(uv(r.min), uv(r.max)), picture);
+}
+
+/// Draws the frame view in `rect`: the shown picture fitted, its frame number under it, and a note while the cursor's
+/// frame decodes or when there is no frame at the cursor.
+pub fn paint_frame_view(painter: &Painter, rect: Rect, theme: &Theme, pictures: &mut GpuPictures, view: &FrameView) {
+    let c = &theme.colors;
+    // a picture's letterbox is black in every theme, as a video player's
+    painter.rect_filled(rect, 0.0, Color32::BLACK); // spirit-level: allow(ui-colour-literal) video's letterbox
+    let note = |text: &str, at: Align2| {
+        let pos = at.pos_in_rect(&rect.shrink(6.0));
+        painter.text(pos, at, text, theme.ui_font(), c.ink3);
+    };
+    let Some(shown) = view.shown() else {
+        let text = match view.waiting() {
+            Some(f) => format!("decoding frame {}", f.ordinal),
+            None => "no frame at the cursor".to_owned(),
+        };
+        note(&text, Align2::CENTER_CENTER);
+        return;
+    };
+    let p = &shown.picture;
+    let full = fit(rect, [p.width(), p.height()]);
+    pictures.begin();
+    cut(pictures, full, painter.clip_rect().intersect(rect), p);
+    if let Some(shape) = pictures.finish() {
+        painter.add(shape);
+    }
+    let key = if shown.frame.keyframe { " · key" } else { "" };
+    note(&format!("frame {}{key}", shown.frame.ordinal), Align2::LEFT_BOTTOM);
+    if let Some(f) = view.waiting() {
+        note(&format!("decoding frame {}", f.ordinal), Align2::RIGHT_BOTTOM);
+    }
+}
+
+/// Draws a picture lane over `body` with time along `o`: each tile's picture from its cell's start, a stripe where a
+/// picture is still decoding, and an outline round the cursor's tile.
+pub fn paint_picture_lane(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, pictures: &mut GpuPictures, lane: &PictureLane) {
+    let c = &theme.colors;
+    let f = Frame { rect: body, o, k: 1.0 };
+    let thick = f.thick();
+    let shown = painter.clip_rect().intersect(body);
+    painter.rect_filled(body, 0.0, c.surface);
+    pictures.begin();
+    for t in &lane.tiles {
+        let cell = f.rect(t.along0, t.picture_end(lane.tile_along), 0.0, thick).intersect(shown);
+        match &t.picture {
+            Some(p) => cut(pictures, f.rect(t.along0, t.along0 + lane.tile_along, 0.0, thick), cell, p),
+            None if cell.is_positive() => {
+                painter.rect_filled(cell, 0.0, c.stripe);
+            }
+            None => {}
+        }
+    }
+    if let Some(shape) = pictures.finish() {
+        painter.add(shape);
+    }
+    for t in lane.tiles.iter().filter(|t| t.at_cursor) {
+        let cell = f.rect(t.along0, t.picture_end(lane.tile_along), 0.0, thick);
+        painter.with_clip_rect(shown).rect_stroke(
+            cell.shrink(CURSOR_STROKE_PX / 2.0),
+            0.0,
+            Stroke::new(CURSOR_STROKE_PX, c.accent),
+            StrokeKind::Middle,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{Rect, pos2};
+
+    use super::{GpuPictures, NoWgpu, fit};
+
+    /// Without a wgpu render state, as under eframe's glow renderer, there are no pictures, as there are no lanes.
+    #[test]
+    fn glow_is_refused() {
+        assert_eq!(GpuPictures::new(&egui::Context::default(), None).err(), Some(NoWgpu));
+    }
+
+    #[test]
+    fn a_tall_picture_fits_a_wide_rect_by_its_height() {
+        let r = fit(Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 100.0)), [90, 160]);
+        assert_eq!((r.width(), r.height(), r.center().x), (56.25, 100.0, 200.0));
+    }
+}

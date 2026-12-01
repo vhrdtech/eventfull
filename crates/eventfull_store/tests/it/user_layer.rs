@@ -48,7 +48,7 @@ fn marker(project: &ProjectFile, n: u64, at: i64) -> UserItemOwned {
         },
         payload: TypedItemOwned {
             ty: eventfull_core::TypeRefOwned {
-                bundle: eventfull_core::API_HASH.to_vec(),
+                bundle: eventfull_core::SNAPSHOT_API_HASH.to_vec(),
                 krate: eventfull_core::crate_version().make_owned(),
                 path: "Marker".into(),
             },

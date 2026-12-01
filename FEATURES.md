@@ -41,6 +41,9 @@ by IOWeaver" rather than "verified here".
 |---|---|
 | `eventfull_core` | The contract: track identity and definitions, runs, run records, the store journal, user items and ops, anchors, markers, media refs, as wire_weaver types with a versioned schema snapshot. No I/O. |
 | `eventfull_time` | Clocks with exact rates and resolutions, ticks, spans, periods, clock maps with error bounds, epochs and axis anchors. no_std with alloc, builds for WASM. |
+| `eventfull_picture` | The picture contract of decoders: pictures in checked planes (I420, NV12, gray, RGB, RGBA), YUV colour, a frame index, `VideoRead`. no_std, builds for WASM. |
+| `eventfull_sound` | The sound contract of decoders: interleaved sound buffers, their shape, audio stream info, `SoundRead`. no_std, builds for WASM. |
+| `eventfull_ffmpeg` | FFmpeg behind the media contracts (native, the one crate linking it): `VideoRead` and `SoundRead` over any file, frames and sound of any range, hardware decode on VA-API and CUDA, a probe. |
 | `eventfull_store` | Runs on disk: a producer run as a folder of ww_tape piece chains, written deterministically, read back by range, recovered after a crash, salvaged after damage. |
 | `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, lanes, commands and edit intents. |
 | `eventfull_datagen` | Seeded synthetic workloads (bursty traffic, jittered and exact periods, frames, sparse events, spans) for tests, demos and benches. No dependencies. |
@@ -48,7 +51,13 @@ by IOWeaver" rather than "verified here".
 | `eventfull_benchmarks` | Benchmarks of event time codecs, live append, SIMD bit layouts and lane rendering on generated and real workloads, the lane and store read benches also counting allocations and bytes allocated per frame, warm and cold (`allocs.rs`, a counting global allocator in this binary only; binary, not published). |
 | `eventfull_headless` | egui_kittest harnesses on a CPU rasteriser, so a rendered picture is the same on every PC. |
 | `eventfull_book_shots` | The ww_tape book's data figures: eventfull lanes over ww_tape's example_drive hour, rendered headless to PNG (binary `eventfull-book-shots`, not published). |
-| `eventfull_gallery` | A native gallery of the new UI elements, a page each, under switches for theme, orientation and UI scale, with a frame-time readout (binary `eventfull-gallery`, not published). |
+| `eventfull_gallery` | A native gallery of the new UI elements, a page each, under switches for theme, orientation and UI scale, with a frame-time readout (opened by `eventfull-scenarios`, not published). |
+| `eventfull_scenario` | The frame of the scenarios: the `Scenario` trait, steps, metrics and checks, a headless runner and a worker thread, report tables. No egui. |
+| `eventfull_scenarios` | The scenarios, a module each: `project-layers`, `crash-recovery`. |
+| `eventfull_scenarios_ui` | The Scenarios page in the gallery's frame: steps, controls, the stage's store in the timeline widget. |
+| `eventfull_scenarios_args` | The clap arguments both scenario binaries share: size, seed, scratch, scenario names. |
+| `eventfull_scenarios_run` | Binary `eventfull-scenarios-run`: the scenarios headless, Markdown tables and a JSON report, no egui (not published). |
+| `eventfull_scenarios_app` | Binary `eventfull-scenarios`: the scenarios in a window (not published). |
 | `eventfull_timeline` | egui painters of the timeline: ruler, event and series lanes, debug overlay, text cuts, theme. The assembled widget over the store comes with widget-on-store (P2555#14nov-2105d). |
 
 ## Core storage (`CORE`)
@@ -83,7 +92,9 @@ by IOWeaver" rather than "verified here".
   `UserItem`s with `Anchor`s on the pointed-at clock and an optional exact item, `Marker`, `Label` (`user.rs`); `MediaRef` and `Frame` (`media.rs`); the time types are `eventfull_time`'s, and `TypeRef`,
   `TypedItem`, `Dimension`, `track_id` and `track_key` are ww_tape's, all re-exported. Wire
   version `w0.0`, the design line, checked by the wire_weaver evolution test (`tests/it/evolution.rs`, `just
-  api-check`); `build.rs` embeds the crate's bundle, every definition in-line, and its ApiHash, which `type_ref` names.
+  api-check`) against `api_snapshots/`; `own_snapshot!()` embeds the saved bundle and its ApiHash, which `type_ref` names.
+  `just api-save` writes the snapshots through `eventfull_api_save`, which depends on no eventfull crate and so builds
+  when a version bump leaves `eventfull_core` without its snapshot (`crates/eventfull_api_save/src/main.rs`).
 - 🚧 **CORE-104 run-facts**: what is said about a run after its record lives in the run's own chain, as `Entry`
   records (CORE-117) on the store's facts track (`u32::MAX - 2`, `facts.rs`). Every close writes `Abort` or
   `Recovered` where they apply, then `Closed` (`write.rs` `Ending::facts_of`); `InputRead::last_close` names the close
@@ -168,6 +179,9 @@ by IOWeaver" rather than "verified here".
     (`tests/it/undo.rs`). Undo and redo across reopens, a revert under another actor's change, a hook's snap and
     veto (`eventfull_store` `tests/it/user_layer.rs`); a pin on the timeline (`timeline.rs`).
   - Open: the widget's edits (API-5), drawings, conflict display, `based_on` copies of derived items.
+- ✅ **CORE-124 store-undo**: `Store::undo_entry` and `Store::redo_entry` make an undo or redo of a named entry on the
+  project track and raise the store's subscribers, so a timeline follows an undone put (`store.rs`; test
+  `store::an_undone_put_goes_and_a_redo_brings_it_back`). The actor's stack is `Store::undo` and `redo` (CORE-125).
 - 🐛 **CORE-123 follow-past-damage**: a store open to read stops following its project file at the first block
   that doesn't check, also in bytes the writer finished: ww_tape_fs's `ChainFollower` waits there for good, so no
   entry or chunk after it is read until the store is opened again, and `Store::follow_damage` names the rest of the
@@ -1138,7 +1152,7 @@ the storage.
 - 📋 **TL-100 time-stretched-inspector**: S9's alternative card for a selected packet row: the time axis stretched
   open under the row so the card takes room in time instead of lying over the rows below.
 - ✅ **TL-63 ui-gallery**: a native window to look at the new UI elements live instead of at snapshots:
-  `eventfull_gallery` (binary `eventfull-gallery`, `just gallery`). A left list of pages, each registered by
+  `eventfull_gallery`, opened by `eventfull-scenarios` (`just scenarios`; its own binary went in SCN-2). A left list of pages, each registered by
   itself with `inventory` (`PageEntry`); a top bar of switches every page honours: light or dark, horizontal or
   vertical time, UI zoom (100, 125, 150, 200 % of the display's native scale, applied from the first frame; the
   pixels per point beside it), the build badge (version, SHA, debug or
@@ -1223,11 +1237,138 @@ the note says so.
 - 💡 **TL-41 hdr-charts**: HDR output for charts and FFTs (N#143).
 - 💡 **TL-37 phosphor-glow**: float tracks drawn like an oscilloscope's phosphor (IOWeaver TL-16, N#163; EF
   sub-tracker).
-- 💡 **TL-38 media-tracks**: pictures, video frames, a 3D orientation view (a rotating model) and stack traces
-  as track content (N#36).
+- 🚧 **TL-38 media-tracks**: pictures, video frames, a 3D orientation view (a rotating model) and stack traces
+  as track content (N#36). Built, the video part's first piece (P2555#30nov-1937): the host implements
+  `eventfull_view::frames::FrameSource` (a frame index by ordinal with presentation spans and keyframe flags, and
+  decoded YUV pictures, full size or thumbnails); eventfull decodes nothing. `FixedRate` answers the index for a
+  constant rate, exactly (60000/1001 fps on a 1 ns clock). `PictureLane` lays frames out at zoom, a tile per power
+  of two of frames so a pan keeps them; `FrameView` shows the cursor's frame and holds the last picture while the
+  next decodes. `eventfull_gpu::GpuPictures` uploads I420 or NV12 planes once per picture `Arc`, converts BT.601 or
+  BT.709, limited or full range, in WGSL, and refuses without wgpu (`NoWgpu`); `paint_frame_view`,
+  `paint_picture_lane`. The source's clock must be the view's: a single asset's media clock is the run's clock.
+  Tested: eventfull_view `tests/it/frames.rs`; eventfull_gpu `tests/it/pictures.rs` (colours read back, snapshots on
+  llvmpipe, play on a manual clock read back from the frame's counter); gallery page Video. Not yet (P2555#13nov-1920d):
+  the frame index and video as store tracks, the picture lane as a lane of the timeline over such a track, the media
+  clock and its map, thumbnails as results, jumping from a frame to the source file.
+- 🚧 **TL-101 media-contracts**: the decoders' contracts, piece 1 of the decoders plan (P2555#30nov-2129), so a
+  crate that decodes or shows pictures needs neither the store nor the view. `eventfull_picture`: `Picture` and
+  its types moved from `eventfull_view::frames`, `PixelFormat` with `Gray`, `Rgb`, `Rgba`, `Matrix::Bt2020`,
+  `FrameRef`, `FixedRate`; `VideoRead` (frames of a span every frame or per slot of a `FrameRate`, in the source's
+  planes or scaled; `frame_at`, the frame-exact seek), `VideoInfo`, `HwDecode`. Ticks count the source's media
+  clock, 1 ns. no_std, pure Rust, builds for wasm32. `GpuPictures` draws BT.2020 (gray, RGB and RGBA: TL-108). Tested: eventfull_picture `tests/it/` (a `VideoRead` over generated frames), eventfull_gpu
+  `tests/it/pictures.rs`. `eventfull_sound`: `Sound` (interleaved f32, checked), `SoundShape`, `AudioInfo`;
+  `SoundRead` streams a span's sound resampled to a shape (`SoundStream`) and reads samples by index at the
+  stream's own rate, silent outside the sound. Tested: eventfull_sound `tests/it/` (a `SoundRead` over a ramp).
+- 🚧 **TL-102 ffmpeg-reader**: FFmpeg behind the media contracts, piece 2 of the decoders plan (P2555#30nov-2129b):
+  `eventfull_ffmpeg`, the one crate linking FFmpeg (`ffmpeg-next`, system libraries), its range reader moved from
+  zyablik's `zyablik_media` and made generic. `VideoReader` implements `VideoRead`: seek to the keyframe before a
+  span, stepping back further where the index points past it; every frame or one per slot of a rate; the decoder's
+  I420 or NV12, or scaled to I420, NV12, gray, RGB or RGBA through the filter graph with each frame's matrix and
+  range; frames lent without a copy (`Frames::next_frame`) or as pictures, one `Arc` per frame. Hardware decode on
+  VA-API or CUDA with a fallback, also where the device fails as it starts (TL-110), frames copied to memory;
+  `devices()` lists a device only where it decodes a probe clip (TL-110). `SoundReader` implements `SoundRead`:
+  resampled with a pre-roll, silence over gaps and outside the sound. `probe()`, `runtime()`, feature `synth`. No
+  `ffmpeg-next` type in the API. Tested: eventfull_ffmpeg `tests/it/` (zyablik's read cases: frame-exact seek by
+  stamped index, rates, scaling, the tone's phase over any span, a jump, VA-API against the CPU; the contracts).
+  Benchmark: eventfull_benchmarks `media-read` (1080p60 H.264, per device). The writers are TL-105, the frame index
+  TL-109.
+- 📋 **TL-103 windows-decode**: hardware decode on Windows: D3D11VA in `eventfull_ffmpeg`'s `hw.rs` (NVDEC through
+  CUDA as on Linux), a cross-build check with a pinned prebuilt FFmpeg, a run on a Windows PC (decoders plan piece
+  9). `HwDecode::D3d11va` opens no device until then (`TODO(TL-103)`).
+- 🚧 **TL-104 media-player**: the player, piece 6 of the decoders plan (P2555#30nov-2130c): `eventfull_player`, pure
+  Rust, generic over `VideoRead` and `SoundRead`. A picture reader, a sound reader and a thumbnail reader on threads,
+  bounded queues ahead of the playhead (`PlayerSettings`, each limit a named constant). The clock: the sound device's
+  samples taken from the `SoundFeed` less its latency (`AudioOut`), else the wall clock times the speed (muted, no
+  sound, a lost device, a speed other than 1). Seek and scrub by generation; a scrub shows the keyframe first, the
+  latest wins. The J/K/L ladder: muted above 1, keyframes only above `KEYFRAMES_ONLY_ABOVE`, reverse by group of
+  pictures. `PlayerFrames` is the `FrameSource` (frame on screen, thumbnails); `Player::drive` puts the view's
+  playhead (`PlaySource::Host`). Tested: eventfull_player `tests/it/` (generated sources and `FakeAudioOut` on a
+  manual clock: the picture within one frame of the sound heard through play, pause, seek, scrub, every speed, mute,
+  a lost device, the end; no thread outlives the player; FFmpeg's synthetic recording frame-exact by stamp). The real
+  device is TL-106, the gallery's media page TL-107. A variable-rate source plays on TL-109's scanned index; the
+  extent and the readers follow an index that grows (`play.rs`, `synth.rs`). Not yet: reverse and fast play measured
+  on a real recording.
+- ✅ **TL-105 ffmpeg-write**: one read of a file into many outputs, piece 3 of the decoders plan
+  (P2555#30nov-2130), generic forms of zyablik's proxy writer. `eventfull_ffmpeg::Pump` reads a file once: packets
+  to `PacketSink`s, frames decoded on a device or the CPU (in memory either way) to `FrameSink`s, a cancel flag;
+  `Pumped` says where the video and sound end and where the video was decoded. Sinks: `Remux` (streams copied),
+  `VideoEncoder` (an encoder by name with options, a size, every frame or a rate, a GOP), `ImageWriter` (JPEG of
+  keyframes or every frame, named by ms), `RawVideo` (frames of a shape at a step), `RawSound` (f32 or s16),
+  `SoundEncoder` (FLAC or any encoder by name). At a rate, slot `i` holds the frame on screen at `i / rate` from
+  tick 0; sound starts at tick 0, silence over gaps. `FilterGraph` (a `-vf` spec over frames, times kept) and
+  `Filtered` (a sink behind a graph). No `ffmpeg-next` type in the API. Tested: eventfull_ffmpeg
+  `tests/it/write.rs` (zyablik's five proxies of the synth recording in one pump, read back: counts, sizes, scene
+  levels, the tone; a jump, each audio format, 96 kHz, cancel, a filter graph, VA-API against the CPU byte for
+  byte).
+- 🚧 **TL-106 audio-out**: the player's sound device, piece 7 of the decoders plan (P2555#30nov-2130d):
+  `eventfull_audio_out::CpalOut` implements `AudioOut` on cpal (ALSA on Linux, PipeWire through its ALSA plugin;
+  WASAPI; CoreAudio). It opens the default device or one by id (`output_devices`) in the device's own rate and
+  channels, f32 where offered, else converted. The play position: each callback's buffer and its playback timestamp
+  on a line of frames heard over time, nudged by each callback, restarted on a jump, never back; silence the feed
+  did not fill is not counted. A lost or changed device, a stream error or no callback for `STALL_MAX_S` is an
+  `AudioFault`; starting waits at most `START_WAIT_MAX`. The stream lives on its own thread. Tested:
+  `src/position.rs` (latency, jitter, jumps, silence, stalls on a given clock); `tests/it/device.rs` (the synth tone
+  through the player into the default device: the device is the clock, it keeps the wall's pace within 30 ms;
+  skipped with a note on a PC without a device); played from the gallery's media page (TL-107). Not yet: a run on Windows and a Mac (piece 9).
+- 🚧 **TL-107 gallery-media-page**: the gallery's Media page, piece 8 of the decoders plan (P2555#30nov-2130e):
+  `eventfull_gallery::pages::media`. A path field and Open (or drop a file on the window; `EVENTFULL_GALLERY_MEDIA`
+  opens one at start; no file picker: eframe has none without a new native dependency) opens a file through
+  `eventfull_ffmpeg` (VA-API, else the CPU) and `eventfull_player` on `eventfull_audio_out::CpalOut`, falling back to
+  no sound with a note. The frame view and the picture lane's thumbnails come from `PlayerFrames`; the timeline shows
+  the playhead `Player::drive` puts there (Space, J, K, L, follow by pages or centre, mute). A click or drag on the
+  picture strip seeks or scrubs. Tested: `tests/it/media.rs` (the synthetic recording with `FakeAudioOut`: the playhead
+  and the frame on screen move only as the sound is taken, a click on the strip seeks, a file that is no media says so);
+  by hand on gpd-omarchy (`--run-ignored only plays_a_long`): a 1 h 720p25 H.264 file played on PipeWire with the
+  tone heard on the sink's monitor, VA-API, picture and playhead in step, a click seeking. Not yet: the frame view and the thumbnails looked at by eye (no screenshot reached the session), variable-rate
+  files (the page plays them on the stream's average rate: it does not scan them into TL-109's index yet), a lane of the file's own tracks beside the strip.
+- ✅ **TL-108 still-images**: stills without FFmpeg, piece 10 of the decoders plan (P2555#30nov-2130g):
+  `eventfull_image`, pure Rust (`image` with `png` and `jpeg` only: zune-jpeg decodes), builds for wasm32.
+  `decode_picture` (PNG or JPEG bytes as gray, RGB or RGBA; JPEG colour BT.601 full); `Stills` (`VideoRead` for a file
+  or a folder's PNG and JPEG in name order, each shown for a `hold`, decoded on demand and kept, `Scaled` shapes
+  scale and convert to every `PixelFormat`); `encode_jpeg(picture, quality)` in memory for gray, RGB and RGBA
+  (alpha dropped), what zyablik's face crops need. `GpuPictures` draws gray, RGB (uploaded as RGBA) and RGBA with alpha.
+  Tested: eventfull_image `tests/it/` (PNG and JPEG decode, JPEG round trip within 12 per channel, a folder read by
+  span, rate and shape), eventfull_gpu `tests/it/pictures.rs` (colours read back; a PNG and a JPEG in the frame view).
+- ✅ **TL-109 frame-index**: a video's frame index by a packet scan, piece 5 of the decoders plan
+  (P2555#30nov-2130b). `eventfull_ffmpeg::FrameScan` reads the video stream's packets without decoding: each frame's
+  start, keyframe flag and byte offset, put in presentation order. A frame is final once a packet decoded later has a
+  decode time past its start (else after `REORDER_FRAMES_MAX` frames). `ScannedIndex` answers `FrameIndex` while the
+  scan fills it. A file still being written grows the index: `read_on` meets the end, opens the file again, seeks back
+  to the last packet read and goes on; `finish` completes it. `scan(path)` indexes a closed file. `FrameIndex` moved to
+  `eventfull_picture` beside `FrameList` and `IndexedFrame`, the item of piece 15's frame index track
+  (`eventfull_core::media::Frame` plus its tick); the player takes any `FrameIndex`. Tested: eventfull_ffmpeg
+  `tests/it/index.rs` (a variable-rate recording in MP4 and MKV against its decoded frames' starts, spans and keyframe
+  flags; a jump; MPEG-TS and MKV indexed while they grow, equal to the whole file's index), eventfull_player
+  `tests/it/synth.rs` (a variable-rate recording frame-exact on its scanned index). Benchmark: eventfull_benchmarks
+  `frame-index` (a 4 h 720p variable-rate MP4, 648000 frames: 3.3 s on gpd-omarchy). Not yet: the index as a store track (piece 15,
+  P2555#13nov-1920d), the gallery's media page scanning the files it opens (TL-107).
+- ✅ **TL-110 vaapi-decode-probe**: a GPU decoder that opens but does not decode is not offered and not kept.
+  The case: VA-API's V4L2 request driver for Apple's AVD (Asahi Linux on an M1) opens and decodes a file from its
+  start, but fails ("cannot decode into the already-exported surface layout", `Input/output error`) at the first
+  picture of a fresh decode from a later keyframe of an H.264 stream with B-frames and container-held headers: every
+  seek, and a file cut at such a keyframe. `devices()` encodes a 16-frame clip with libx264 (B-frames, headers
+  apart) and counts a device only where its decode from the second keyframe gives the CPU's pictures
+  (`video/probe.rs`; without libx264 no GPU counts). A `VideoReader` whose device fails before its first frame
+  reopens on its fallback and starts the read again; a `Pump` whose device fails within its first 64 packets decodes
+  them again on the fallback, frames already given dropped. Either reports it once as a `Fallback`
+  (`VideoReader::take_fallback`, `Pumped::fallback`); a device that has given frames fails as before, no retry.
+  Tested: eventfull_ffmpeg `tests/it/read.rs` and `tests/it/write.rs` (a reader at a later keyframe, a pump of a
+  cut file: on the M1 both fall back with the CPU's frames; elsewhere nothing falls back).
 
 From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawing.
 
+- ✅ **TL-111 ffmpeg-render**: what a clip's render needs from one read of a file. `Pump::run_ranges` reads ranges
+  in their order, each sought to the keyframe before it (further back where the index points past it), and gives the
+  frame sinks the ranges back to back on an output clock from tick 0: the first frame is the one on screen at the
+  range's start, given from it; a frame across the end is given to the end; sound is cut to the sample, on the range's
+  grid of samples. `SoundGraph` runs FFmpeg's sound filters from an `-af` spec on the media clock;
+  `Filtered::with_sound` puts one before a sink. `SoundEdit` resamples the sound to a shape and lets a closure change
+  its samples (a mute, a tone) before the sink behind it. `Mux` writes encoded video and sound into one file, the
+  sound held until the first video frame (at most 10 s). `VideoEncoder` and `SoundEncoder` share the encoders with it.
+  Tested: eventfull_ffmpeg `tests/it/render.rs` (three ranges of a stamped recording with B-frames: stamps, times and
+  sample counts exact; sound only; a sound graph muting 1 s to 2 s; an edit's silence exact to the sample; a mux of
+  two ranges read back: stamps in order, the tone). Not yet: hardware encode through VA-API (frames uploaded to the
+  device).
 - 🚧 **TL-42 aggregation-glyphs**: one visual language for "this is several events, zoom in": a minimum width, a
   pattern, and the count printed in place of the name; a merged bubble lists the first values and the count. The
   representative is the longest or most severe (CORE-54); errors never merge into normal events; a lone event
@@ -1691,6 +1832,11 @@ Three independent reports of the survey said the same thing first: the list cove
 nothing of how the user works with it. There was no cursor, no selection and no view navigation. This area is
 that model; the new viewer starts here.
 
+- ✅ **IX-21 host-playhead**: the host's player owns time and drives the playhead (an app's audio position), for
+  replay with sound and video. `PlaySource::Host`: the host calls `ViewState::drive` each frame and plays, pauses or
+  changes speed by `ViewState::transport` when `TimelineResponse::transport_changed` says a key changed it; it seeks on
+  `cursor_moved` by `CursorBy::Pointer`. Follow works as on the own clock. Tested: `tests/ui/transport.rs`
+  `the_host_drives_the_playhead_and_hears_of_clicks`, `tests/it/transport.rs`.
 - 📋 **IX-1 cursor-and-skimmer**: two cursors. A parked cursor stays where the user clicked and is the reference
   instant for every side view (table, register viewer, gauges). A skimmer is a thin full-height line that follows
   the pointer with no click and shows its time and the live delta to the parked cursor: a measurement for free.
@@ -1768,11 +1914,18 @@ that model; the new viewer starts here.
 - 💡 **IX-13 ruler-as-control**: dragging on the ruler scrolls horizontally and zooms vertically in one gesture,
   anchored where it was pressed; double-click fits the selection, or everything; the cursor shape says so. One
   band of the ruler navigates, another holds markers and range selection (Ableton, Bitwig). *differentiator*
-- 💡 **IX-15 replay-transport**: the cursor plays through recorded time so tables, gauges and the register viewer
+- 🚧 **IX-15 replay-transport**: the cursor plays through recorded time so tables, gauges and the register viewer
   animate: play, pause, J / K / L speed ladder forward and back, step by event or by time, loop the selection,
   stop when a condition is met, and an event-paced mode (constant events per second), since real-time replay
   of a ten-minute idle gap is useless; a hands-free auto-pan (every video editor, Foxglove, rerun, SavvyCAN,
-  Tektronix Wave Inspector). Needs CORE-55. Different from TL-29, which hides data. *differentiator*
+  Tektronix Wave Inspector). Needs CORE-55. Different from TL-29, which hides data. *differentiator* Built:
+  `eventfull_view::Transport` in `ViewState` (`transport.rs`, `state.rs` `advance`): the playhead is the cursor, moved
+  by a `PlayClock` times the speed and stopped at the run's ends; Space, J, K and L (ladder 1, 2, 4, 8 times, each
+  way) as commands `transport.*` and as keys of `Timeline`; follow turns pages (`Follow::Page`) or holds the playhead
+  in the middle (`Follow::Centre`), keeps following through a zoom and lets go on a pan until play starts again.
+  Linked views see the playhead through the context. Tested: eventfull_view `tests/it/transport.rs`, eventfull_timeline
+  `tests/ui/transport.rs`; gallery page Transport. Not yet: stepping, looping the selection, stop conditions,
+  event-paced play, a "Live" pill for a detached follow.
 - 💡 **IX-16 focus-on-kind**: click a CAN id or a log module to lock focus: its events go to full contrast on all
   tracks, in the overview and in the table, everything else fades, and the jump keys walk only those; Esc
   clears. Hovering any event outlines all of its kind at once (League of Legends Pro View, Tracy, Unreal
@@ -2012,11 +2165,16 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   and selection; tested by `tests/it/context.rs`. The widget takes it up in widget-on-store (P2555#14nov-2105d).
   After the store drops items from memory the host calls `ViewContext::retain_items` (or `ViewState::retain_items`),
   which drops selected and hovered `ItemRef`s it refuses (`Selection::retain`) (P2555#18nov-0935b).
-- 📋 **API-3 navigation-and-events**: calls the host can make: set the window, fit, focus an event, move to a
+  `Timeline::show` takes up the cursor: each frame the view syncs with its context first, so a cursor another view or the
+  host set shows, and a cursor the widget moves (a click, the playhead) reaches every linked view.
+- 🚧 **API-3 navigation-and-events**: calls the host can make: set the window, fit, focus an event, move to a
   time (animated), limits for panning and for the visible span (which closes TL-7 by design), the visible
   items, what is under the pointer. Events the host receives: window changing and changed, selection, hover in
-  and out, click, double-click, context menu, cursor moved, marker changed (vis-timeline, uPlot). Today the
-  host gets three function pointers. *expected*
+  and out, click, double-click, context menu, cursor moved, marker changed (vis-timeline, uPlot). *expected*
+  Built: the calls `ViewState::set_cursor`, `set_window`, `fit`, `focus`, `go_to`, `drive`; the events in
+  `TimelineResponse`: `click` (tick and track), `cursor_moved` (where to, by `CursorBy` pointer, playhead or linked)
+  and `transport_changed`. Tested: eventfull_timeline `tests/ui/transport.rs`. Not yet: animated moves, the window
+  and selection events, hover in and out, double-click and context menu events, marker changes.
 - 🚧 **API-2 view-state**: one serialisable value holds the layout: lanes and their order, heights, groups,
   pinned and hidden lanes, formats, colour rules, time mode, markers, selections, zoom. The apps save it beside
   a capture (loaded when the capture opens) or inside it, keep several named layouts, and can pick one
@@ -2026,7 +2184,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   track id, heights, hidden and pinned lanes, a lane's channels (S5), group glyph and range rule, groups, depth
   limit, reference clock, zoom; round-trips in
   `tests/it/layout.rs`; `ViewState::to_layout` and `apply_layout` save and restore the exact window. The layout is versioned as
-  eventfull_core is: wire `w0.0` in the manifest, `VERSION`, `BUNDLE` and `API_HASH` made by `build.rs` from the source,
+  eventfull_core was before CORE-63's snapshot: wire `w0.0` in the manifest, `VERSION`, `BUNDLE` and `API_HASH` made by `build.rs` from the source,
   checked by `tests/it/evolution.rs` (`version_and_bundle_follow_the_source`); the move to `w1.0` waits until layouts
   reach users' disks (P2555#18nov-0935). Formats,
   colour rules, markers and picking a layout by content are not yet in it.
@@ -2042,6 +2200,50 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   (vis-timeline). *differentiator* `EditIntent` (`eventfull_view/src/intent.rs`) turns an edit into an op; Move, Resize and Delete carry the
   `ItemVersion` (the op that last put the item) they were read at, and a stale or gone item is refused (P2555#18nov-0935c).
   The project side is CORE-125: `ProjectFile::item_version`, the undo stack and the `CallHook` that vetoes or adjusts.
+
+## Scenarios (`SCN`)
+
+One app, `eventfull-scenarios`, is eventfull's demo, benchmark and end-to-end test runner. A scenario is a story in
+steps; the same steps run in a window or headless with a report. Plan: tpm P2555 `design/scenarios.md`.
+
+- ✅ **SCN-1 scenario-frame**: `eventfull_scenario`. A `Scenario` has steps, one call per step, and a stage;
+  `ScenarioEntry` registers it with inventory. `Setup` gives a seed, a size (`test`, `bench`, `full`) and a scratch
+  directory per run. `StepCtx` records metrics and checks. `run` takes the steps in order and times each, wall and CPU;
+  a failed step stops the run, a failed check does not. `Worker` runs the steps on a thread: commands in, events out,
+  both bounded. A run gives the tables `<name>.steps`, `<name>.metrics` and `<name>.checks` of
+  `ww_tape_bench_report`.
+- ✅ **SCN-2 scenarios-window**: `eventfull_scenarios_ui`, the Scenarios page in `eventfull_gallery`'s frame, whose
+  element pages share the window: `eventfull-gallery` and `just gallery` are gone. The page has
+  scenario, size and seed pickers, and Step, Run all and Reset, disabled with the reason. Each step shows its state,
+  time and failed checks, its metrics on hover. The stage's notes and its store in the timeline widget sit beside.
+- ✅ **SCN-3 scenarios-cli**: two binaries. `eventfull-scenarios-run` (`eventfull_scenarios_run`) runs headless and
+  links no egui, so a CI build skips the GUI stack: `list` and `[SCENARIO...] [--size] [--seed] [--scratch]
+  [--json FILE] [--color]`. It prints the machine, the build and each table as Markdown (ww_tape_bench's `Bench`) and
+  exits non-zero on a failed step or check. `eventfull-scenarios` (`eventfull_scenarios_app`) is the window:
+  `[SCENARIO] [--size] [--seed] [--scratch] [--color]` opens it running that scenario. Both take their arguments from
+  `eventfull_scenarios_args`; completion offers scenario names with their titles; `--version` names the commit.
+- ✅ **SCN-4 project-layers**: a project with a closed run; a rerun of part of the phase put over it as a result
+  layer, undone, redone, undone and redone many times (timed), and found again by a second open of the file to read.
+- ✅ **SCN-5 crash-recovery**: a project with a closed run and a run being written, flushed, its writer left open;
+  the file's bytes cut at seeded random points (half in the open run's bytes) and each opened: the closed run
+  whole in every cut past it, the open run's items a prefix of those written, more bytes never fewer items, open
+  time p50 and max. Reports the items lost with the whole file: the open chunk, which no live log carries at
+  1 kHz (848 of 50 000 at bench size).
+- 📋 **SCN-6 live-follow**: a capture up to 10 Gbit/s written live, a reader in another process at frame rate;
+  each side's rate, lag, drops (tpm P2555#15nov-1306b).
+- 📋 **SCN-7 motor-zoom**: an hour of three phase currents at 48 kHz zoomed in octaves from the hour to samples,
+  layout time per zoom, cold and warm (tpm P2555#30nov-1913).
+- 📋 **SCN-8 picture-grid**: a picture track beside events, scrubbed and zoomed to thumbnails (tpm
+  P2555#30nov-1913d, after TL-38).
+- 📋 **SCN-9 bus-scale**: 100 CAN tracks of up to 100M frames panned and zoomed at full zoom-out, from the
+  `widget` and `view-bins` benches (tpm P2555#30nov-1913b).
+- 📋 **SCN-10 report-upload**: the headless report sent to a results server (tpm P2555#30nov-1913f).
+- 📋 **SCN-11 headless-frames**: the scenario page drawn headless after each step, UI and worker time per frame
+  as metrics, by the window binary so `eventfull-scenarios-run` stays without egui (tpm P2555#30nov-1913c).
+- 📋 **SCN-12 store-read-benches**: `eventfull_benchmarks`' store and read benches moved into scenarios; codec and
+  SIMD microbenchmarks stay there (tpm P2555#30nov-2040).
+- 📋 **SCN-13 lane-render-benches**: `eventfull_benchmarks`' lane benches moved into scenarios, layout headless and
+  painting through SCN-11 (tpm P2555#30nov-2040b).
 
 ## Build and CI (`BUILD`)
 

@@ -717,7 +717,7 @@ fn entry_track(clock: ClockNum, name: &'static str, owner: [u8; 32]) -> TrackSpe
         clock,
         dimensions: RefVec::Slice { slice: &[] },
         items: Items::ShrinkWrap(TypeRef {
-            bundle: RefVec::Slice { slice: &eventfull_core::API_HASH },
+            bundle: RefVec::Slice { slice: &eventfull_core::SNAPSHOT_API_HASH },
             krate: eventfull_core::crate_version(),
             path: ENTRY_PATH,
         }),

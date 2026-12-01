@@ -17,6 +17,7 @@ allow = [
     "Ubuntu-font-1.0",                # egui's fonts
     "Unicode-3.0",
     "Unlicense",
+    "WTFPL",                          # ffmpeg-next and ffmpeg-sys-next, the FFmpeg bindings of eventfull_ffmpeg
     "Zlib",
 ]
 
@@ -60,5 +61,9 @@ skip = [
     # takes 0.17.
     { crate = "hashbrown@0.16.1", reason = "accesskit_consumer 0.35 and gpu-allocator 0.28 require it; goes with their next releases" },
     # naga and wgpu-core 30 take rustc-hash 1; egui-wgpu 0.36 requires type-map 0.5.1, which takes rustc-hash 2.
+    # tiff 0.10, which egui_kittest's image takes by default, requires zune-jpeg 0.4; image's jpeg feature (eventfull_image)
+    # takes 0.5.
+    { crate = "zune-jpeg@0.4.21", reason = "tiff 0.10 (egui_kittest's image) requires it; goes with tiff's move to zune-jpeg 0.5" },
+    { crate = "zune-core@0.4.12", reason = "zune-jpeg 0.4 requires it; goes with zune-jpeg 0.4" },
     { crate = "rustc-hash@1.1.0", reason = "naga and wgpu-core 30 require it; goes with wgpu's move to rustc-hash 2" },
 ]

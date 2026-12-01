@@ -1,0 +1,198 @@
+//! The video reader: a file's best video stream, its decoder on a GPU or the CPU, frames of any span.
+
+pub(crate) mod frames;
+pub(crate) mod probe;
+
+use std::path::{Path, PathBuf};
+
+use eventfull_picture::{FrameShape, HwDecode, Step, VideoInfo, VideoRead};
+use eventfull_time::TickSpan;
+use ffmpeg_next::format::Pixel;
+use ffmpeg_next::{Rational, codec, decoder};
+
+use crate::error::{FfmpegCause, FfmpegError, ff};
+use crate::hw;
+use crate::source::{Input, frame_rate};
+
+pub use self::frames::{Frame, FrameIter, Frames, PlaneRef};
+
+/// Where a video reader decodes: on `device`, else on `fallback` where that device does not open, has no decoder
+/// for the stream's codec, or fails as it starts ([`Fallback`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct VideoOptions {
+    /// The device asked for.
+    pub device: HwDecode,
+    /// The device used where `device` does not decode the stream.
+    pub fallback: HwDecode,
+}
+
+impl VideoOptions {
+    /// Decode on `device` only: no fallback.
+    pub fn only(device: HwDecode) -> Self {
+        Self { device, fallback: device }
+    }
+}
+
+/// A device given up for the fallback: it failed as it started, a reader's before its first frame, a pump's within
+/// its first packets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fallback {
+    /// The device that failed.
+    pub from: HwDecode,
+    /// The device that decodes since.
+    pub to: HwDecode,
+    /// The step that failed: `decode the video`.
+    pub step: &'static str,
+    /// What FFmpeg said.
+    pub cause: FfmpegCause,
+}
+
+/// The GPU the video decoder runs on.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Device {
+    /// The pixel format of the frames it decodes, in its own memory.
+    pub(crate) pixel: Pixel,
+}
+
+/// A file's video, open for reading frames of any span on its media clock.
+///
+/// Tick 0 is the earliest start of the file's video and audio stream, a tick a nanosecond: a
+/// [`SoundReader`](crate::SoundReader) of the same file counts the same ticks. Each call to [`frames`](Self::frames) seeks to the
+/// keyframe before the span and decodes on from there, so a read costs the span plus at most one group of pictures.
+pub struct VideoReader {
+    pub(crate) input: Input,
+    pub(crate) index: usize,
+    pub(crate) tb: Rational,
+    pub(crate) decoder: decoder::Video,
+    pub(crate) device: Option<Device>,
+    pub(crate) rate: Rational,
+    info: VideoInfo,
+    /// The stream's codec parameters, for the fallback's decoder.
+    params: codec::Parameters,
+    options: VideoOptions,
+    /// The decoder has given a frame: from then on its errors are errors, not a reason to fall back.
+    pub(crate) proven: bool,
+    /// The fallback taken and not reported yet.
+    fallback: Option<Fallback>,
+}
+
+impl VideoReader {
+    /// Open the video of the file at `path`, decoded where `options` say.
+    pub fn open(path: &Path, options: VideoOptions) -> Result<Self, FfmpegError> {
+        let input = Input::open(path)?;
+        let index = input.video.ok_or_else(|| FfmpegError::NoVideo { path: PathBuf::from(path) })?;
+        let stream = input.input.stream(index).ok_or_else(|| FfmpegError::NoVideo { path: PathBuf::from(path) })?;
+        let (tb, rate) = (stream.time_base(), stream.avg_frame_rate());
+        let params = stream.parameters();
+        let (decoder, device, decode) = open_video(&params, options)?;
+        let info = VideoInfo {
+            width: decoder.width(),
+            height: decoder.height(),
+            frame_rate: frame_rate(rate),
+            length: input.length(),
+            decode,
+        };
+        Ok(Self {
+            input,
+            index,
+            tb,
+            decoder,
+            device,
+            rate,
+            info,
+            params,
+            options,
+            proven: false,
+            fallback: None,
+        })
+    }
+
+    /// The video stream.
+    pub fn info(&self) -> &VideoInfo {
+        &self.info
+    }
+
+    /// The fallback taken, once: `Some` the first time it is asked after the device failed, then `None`.
+    ///
+    /// A device that fails before it gives its first frame is given up for the fallback and the read starts again
+    /// there; [`info`](Self::info) names the fallback from then on.
+    pub fn take_fallback(&mut self) -> Option<Fallback> {
+        self.fallback.take()
+    }
+
+    /// Give up the device for the fallback after `error`, where the device has given no frame yet: whether it did.
+    pub(crate) fn fall_back(&mut self, error: &FfmpegError) -> Result<bool, FfmpegError> {
+        let FfmpegError::Ffmpeg { step, source } = *error else {
+            return Ok(false);
+        };
+        let (from, to) = (self.info.decode, self.options.fallback);
+        if self.proven || from == HwDecode::Software || from == to {
+            return Ok(false);
+        }
+        let (decoder, device, decode) = open_video(&self.params, VideoOptions::only(to))?;
+        (self.decoder, self.device, self.info.decode) = (decoder, device, decode);
+        self.fallback = Some(Fallback { from, to: decode, step, cause: source });
+        Ok(true)
+    }
+
+    /// The frames on screen during `span`, in `shape`, every frame or at a rate as `step` says, each borrowed until
+    /// the next ([`Frames::next_frame`]) or as pictures ([`Frames::pictures`]).
+    ///
+    /// An instant span gives the one frame on screen at that tick: that is the frame-exact seek.
+    pub fn frames(&mut self, span: TickSpan, shape: FrameShape, step: Step) -> Result<Frames<'_>, FfmpegError> {
+        Frames::new(self, span, shape, step)
+    }
+}
+
+impl VideoRead for VideoReader {
+    type Error = FfmpegError;
+    type Frames<'r> = FrameIter<'r>;
+
+    fn info(&self) -> &VideoInfo {
+        &self.info
+    }
+
+    fn frames(&mut self, span: TickSpan, shape: FrameShape, step: Step) -> Result<FrameIter<'_>, FfmpegError> {
+        Ok(Frames::new(self, span, shape, step)?.pictures())
+    }
+}
+
+/// The GPU decoders that decode on this PC, and the CPU, which always does.
+///
+/// A device counts where it opens and decodes a short generated H.264 clip from its second keyframe, as a seek
+/// does, to the CPU's pictures; without libx264 in this FFmpeg build no clip is made and no GPU counts. FFmpeg's
+/// log is silent while it probes: a device that fails is the answer, not an error.
+pub fn devices() -> Vec<HwDecode> {
+    if crate::source::init().is_err() {
+        return vec![HwDecode::Software];
+    }
+    ffmpeg_next::log::set_level(ffmpeg_next::log::Level::Quiet);
+    let found = [HwDecode::Software, HwDecode::Vaapi, HwDecode::Cuda, HwDecode::D3d11va]
+        .into_iter()
+        .filter(|d| probe::decodes(*d))
+        .collect();
+    ffmpeg_next::log::set_level(ffmpeg_next::log::Level::Error);
+    found
+}
+
+/// The video decoder of a stream of `params` on the device `options` name, else on its fallback, and where it decodes.
+pub(crate) fn open_video(
+    params: &codec::Parameters,
+    options: VideoOptions,
+) -> Result<(decoder::Video, Option<Device>, HwDecode), FfmpegError> {
+    let codec = decoder::find(params.id());
+    for decode in [options.device, options.fallback] {
+        let mut context = codec::context::Context::from_parameters(params.clone()).map_err(ff("open the video decoder"))?;
+        let device = match (decode, codec) {
+            (HwDecode::Software, _) => None,
+            (_, Some(codec)) => match hw::attach(decode, &codec, &mut context) {
+                Some(pixel) => Some(Device { pixel }),
+                None => continue,
+            },
+            (_, None) => continue,
+        };
+        let decoder = context.decoder().video().map_err(ff("open the video decoder"))?;
+        return Ok((decoder, device, decode));
+    }
+    Err(FfmpegError::NoDevice { fallback: options.fallback })
+}

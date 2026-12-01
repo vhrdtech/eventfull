@@ -81,7 +81,10 @@ fn a_memory_run_holds_its_bound_and_counts_what_it_drops() {
     let held = w.memory_held().expect("in memory").expect("held");
     assert!(held.dropped_pieces > 20, "{held:?}");
     assert!(held.dropped_bytes > 20 * BOUND / 16, "{held:?}");
-    assert!(largest <= BOUND / 8 + (64 << 10), "a piece is cut at an eighth of the bound: {largest}");
+    // ww_tape's early first copies (TRACK-12) write the definitions twice per piece, eventfull_core's bundle the
+    // largest of them: the carried copy at the piece's head and the first copy 4 KiB on, past the cut's budget
+    let copies = 2 * eventfull_core::SNAPSHOT_BUNDLE.len() as u64;
+    assert!(largest <= BOUND / 8 + (64 << 10) + copies, "a piece is cut at an eighth of the bound: {largest}");
     w.close(CloseAs::Closed).expect("close");
 }
 

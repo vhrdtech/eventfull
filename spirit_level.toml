@@ -8,8 +8,19 @@ extends = ["big", "ai", "egui"]
 # expires = "2027-06-30"
 
 [lints.no-sys-crates]
-allow = ["cc", "pkg-config", "objc-sys", "rayon-core", "wasm-bindgen-shared"]
-reason = "native windowing (winit, wgpu) and wire_weaver_core's pest stack guard need them; each named with its reason in AGENTS.md"
+allow = [
+    "alsa-sys",
+    "bindgen",
+    "cc",
+    "clang-sys",
+    "ffmpeg-sys-next",
+    "pkg-config",
+    "objc-sys",
+    "rayon-core",
+    "vcpkg",
+    "wasm-bindgen-shared",
+]
+reason = "native windowing (winit, wgpu) and wire_weaver_core's pest stack guard need them; ffmpeg-sys-next links the system FFmpeg in eventfull_ffmpeg only, its bindings made by bindgen through clang-sys, the libraries found by pkg-config (vcpkg on Windows); alsa-sys links the system ALSA library in eventfull_audio_out only, through cpal, on Linux (owner, 30 Nov 2026: cpal approved); each named with its reason in AGENTS.md"
 expires = "2027-03-31"
 
 [lints.workspace-inheritance]
@@ -24,6 +35,7 @@ expires = "2027-03-31"
 
 [lints.abbreviation-first-use]
 known = [
+    "ALSA",
     "API",
     "ASCII",
     "CI",
@@ -60,6 +72,7 @@ known = [
     "URL",
     "USB",
     "UTF",
+    "WASAPI",
     "XML",
     "YAML",
     "KB",     # kilobyte
@@ -78,6 +91,9 @@ known = [
     "AVX2",   # Advanced Vector Extensions 2
     "BW",     # AVX-512 Byte and Word instructions
     "VBMI",   # AVX-512 Vector Byte Manipulation Instructions
+    "PC",     # personal computer
+    "CUDA",   # NVIDIA's Compute Unified Device Architecture
+    "NVDEC",  # NVIDIA's hardware video decoder
     "VBMI2",  # AVX-512 Vector Byte Manipulation Instructions 2
 ]
 reason = "the defaults, then units, bus terms and product names, each with its long form; prose keeps the short form (owner, 21 Nov 2026)"
@@ -120,6 +136,18 @@ reference = ["crates/eventfull_benchmarks/README.md"]
 desc = "Time types: clocks, ticks, maps, epochs; no_std, no workspace dependency"
 allow = ["time"]
 
+[map.layers.media]
+desc = "Media contracts: pictures, sound, their stream info and read traits; no I/O, no native code"
+allow = ["time", "media"]
+
+[map.layers.decoders]
+desc = "Decoders of media files behind the media contracts: FFmpeg linked (native), stills in pure Rust"
+allow = ["time", "media", "decoders"]
+
+[map.layers.devices]
+desc = "Sound devices behind the player's AudioOut: cpal (native ALSA on Linux)"
+allow = ["time", "media", "model", "store", "view", "devices"]
+
 [map.layers.model]
 desc = "The contract: wire_weaver types every store, file, widget and tool share; no I/O"
 allow = ["time", "model"]
@@ -130,27 +158,37 @@ allow = ["time", "model", "store"]
 
 [map.layers.view]
 desc = "The view model without egui"
-allow = ["time", "model", "store", "view"]
+allow = ["time", "media", "model", "store", "view"]
 
 [map.layers.ui]
 desc = "egui painters, the widget and the GPU lane bodies"
-allow = ["time", "model", "store", "view", "ui"]
+allow = ["time", "media", "model", "store", "view", "ui"]
 
 [map.layers.fixtures]
 desc = "Seeded workloads, sample runs and their decoders, test harnesses: for tests, the gallery and benches"
-allow = ["time", "model", "store", "view", "fixtures"]
+allow = ["time", "media", "model", "store", "view", "fixtures"]
+
+[map.layers.scenarios]
+desc = "The scenarios without a UI: their frame, runner and report, and the scenarios themselves"
+allow = ["time", "media", "model", "store", "view", "fixtures", "scenarios"]
 
 [map.layers.apps]
-desc = "Binaries run with cargo: the gallery, the benchmarks, the book shots"
-allow = ["time", "model", "store", "view", "ui", "fixtures", "apps"]
+desc = "Binaries run with cargo and their UI: the scenarios' window and headless runner, the benchmarks, the book shots"
+allow = ["time", "media", "decoders", "devices", "model", "store", "view", "ui", "fixtures", "scenarios", "apps"]
 
 [map.crates]
 eventfull_time = { layer = "time", no_std = true, wasm = true }
+eventfull_picture = { layer = "media", no_std = true, wasm = true }
+eventfull_sound = { layer = "media", no_std = true, wasm = true }
+eventfull_ffmpeg = { layer = "decoders", unsafe = true }
+eventfull_image = { layer = "decoders", wasm = true }
 eventfull_core = { layer = "model" }
 eventfull_store = { layer = "store" }
 eventfull_async = { layer = "store" }
 eventfull_selfperf = { layer = "store" }
 eventfull_view = { layer = "view" }
+eventfull_player = { layer = "view" }
+eventfull_audio_out = { layer = "devices" }
 eventfull_timeline = { layer = "ui" }
 eventfull_gpu = { layer = "ui" }
 eventfull_datagen = { layer = "fixtures", deterministic = true }
@@ -160,8 +198,15 @@ eventfull_headless = { layer = "fixtures" }
 eventfull_testalloc = { layer = "fixtures", unsafe = true }
 eventfull_testfork = { layer = "fixtures", unsafe = true }
 eventfull_gallery = { layer = "apps" }
+eventfull_scenario = { layer = "scenarios" }
+eventfull_scenarios = { layer = "scenarios" }
+eventfull_scenarios_args = { layer = "apps" }
+eventfull_scenarios_run = { layer = "apps" }
+eventfull_scenarios_ui = { layer = "apps" }
+eventfull_scenarios_app = { layer = "apps" }
 eventfull_benchmarks = { layer = "apps", unsafe = true }
 eventfull_book_shots = { layer = "apps" }
+eventfull_api_save = { layer = "apps" }
 
 # Sibling repos by git, no pin (Cargo.lock fixes the commit); role: the lowest layer that may use the crate
 [map.external]
@@ -183,6 +228,11 @@ example_rf = { git = "https://github.com/vhrdtech/ww_tape", role = "store" }
 ve_alloc_count = { git = "https://github.com/vhrdtech/vhrd_egui", role = "store" }
 ve_gpu = { git = "https://github.com/vhrdtech/vhrd_egui", role = "ui" }
 ve_basics = { git = "https://github.com/vhrdtech/vhrd_egui", role = "apps" }
+ww_tape_bench_report = { git = "https://github.com/vhrdtech/ww_tape", role = "scenarios" }
+ww_tape_bench = { git = "https://github.com/vhrdtech/ww_tape", role = "apps" }
+vc_build = { git = "https://github.com/vhrdtech/vhrd_cli", role = "apps" }
+vc_complete = { git = "https://github.com/vhrdtech/vhrd_cli", role = "apps" }
+vc_ui = { git = "https://github.com/vhrdtech/vhrd_cli", role = "apps" }
 
 [lints.hakari-generate]
 level = "allow"

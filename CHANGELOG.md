@@ -26,6 +26,170 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ProjectModel::apply` takes the entry's actor; an undo or redo names only the actor's own entries (CORE-125).
 - `Pin` carries a `ClockSpan` range; a pin is a layer above every put, and blocks a delete (CORE-125).
 - `Layer` names its `run` and what `Shows` it, a put or a pin; `Layer::put()` replaces the field (CORE-125).
+- `Store::undo` and `redo` step the actor's stack; an undo of a named entry is `Store::undo_entry`, `redo_entry` (CORE-125).
+
+## [0.32.0] - 2026-12-01
+
+### Added
+
+- `Pump::run_ranges`: ranges back to back on an output clock, frame-exact, sound cut to the sample (TL-111).
+- `SoundGraph` and `Filtered::with_sound`: FFmpeg's sound filters from a spec on the media clock (TL-111).
+- `SoundEdit`: a closure changes the samples before the sink behind it gets them (TL-111).
+- `Mux` and `MuxOptions`: encoded video and sound in one file (TL-111).
+
+### Changed
+
+- `FfmpegError` gains `VideoLate`: exhaustive matches add an arm (TL-111).
+
+## [0.31.1] - 2026-12-01
+
+### Added
+
+- `eventfull_ffmpeg::Fallback`, `VideoReader::take_fallback` and `Pumped::fallback`: the device given up when it fails as it starts (TL-110).
+
+### Changed
+
+- `Pumped` gains `fallback`: struct literals add `fallback: None` (TL-110).
+
+### Fixed
+
+- `devices()` lists a GPU only where it decodes a probe clip, not where it merely opens (TL-110).
+- A reader or pump whose GPU fails as it starts decodes on its fallback instead of failing (TL-110).
+
+## [0.31.0] - 2026-12-01
+
+### Added
+
+- `eventfull_ffmpeg::scan` and `FrameScan`: a video's frame index by a packet scan, growing while the file is written (TL-109).
+- `eventfull_picture::FrameList` and `IndexedFrame`: a variable-rate frame index, the items of a frame index track (TL-109).
+- Benchmark `frame-index`: a 4 h variable-rate recording indexed by a packet scan (TL-109).
+
+### Changed
+
+- `FrameIndex` moved from `eventfull_player` to `eventfull_picture`: import it from `eventfull_picture` (TL-109).
+- The player's extent and readers follow a frame index that grows (TL-104).
+- `synth::Recording` gains `durations` for variable rates: struct literals add `durations: Vec::new()` (TL-109).
+
+## [0.30.0] - 2026-12-01
+
+### Added
+
+- `eventfull_image`: PNG and JPEG as pictures, `Stills` (a file or a folder as a `VideoRead`), `encode_jpeg`; pure Rust (TL-108).
+- `GpuPictures` draws gray, RGB and RGBA pictures (TL-108).
+
+## [0.29.0] - 2026-12-01
+
+### Added
+
+- The gallery's Media page: opens a file, plays it with sound, shows frames and thumbnails, seeks by click (TL-107).
+
+## [0.28.0] - 2026-12-01
+
+### Added
+
+- `eventfull_audio_out::CpalOut`: the player's sound device on cpal, its play position as the clock (TL-106).
+- `CpalOut` opens in the device's rate and channels; a lost, changed or stalled device is an `AudioFault` (TL-106).
+
+## [0.27.0] - 2026-11-30
+
+### Added
+
+- `eventfull_player`: plays a `VideoRead` and `SoundRead` on reader threads, the sound device as its clock (TL-104).
+- `eventfull_player`: seek, scrub, the J/K/L speeds, reverse, keyframes only when fast, `FrameSource`, `Player::drive` (TL-104).
+- `eventfull_player::AudioOut`: the sound device's contract, and `FakeAudioOut` behind feature `fake` (TL-104).
+
+## [0.26.0] - 2026-11-30
+
+### Added
+
+- `eventfull_ffmpeg::Pump`: one read of a file into packet and frame sinks, with a cancel flag (TL-105).
+- Sinks `Remux`, `VideoEncoder`, `ImageWriter`, `RawVideo`, `RawSound`, `SoundEncoder`; `FilterGraph` and `Filtered` (TL-105).
+
+### Changed
+
+- `FfmpegError::NoEncoder` names the encoder as a `String`; new variants `BadOption`, `Io`, `Cancelled` (TL-105).
+
+## [0.25.0] - 2026-11-30
+
+### Added
+
+- `eventfull_ffmpeg`: `VideoReader` and `SoundReader` read any range of a file through FFmpeg, on VA-API, CUDA or the CPU (TL-102).
+- `eventfull_ffmpeg::probe`, `devices`, `runtime` and the `synth` feature's synthetic recording (TL-102).
+- `eventfull_benchmarks media-read`: decode speed per device against real time (TL-102).
+
+### Changed
+
+- **Build:** a full workspace build now needs clang and FFmpeg's development files, for `eventfull_ffmpeg` (TL-102).
+
+### Fixed
+
+- `just api-save` saves the snapshots right after a version bump, through the new `eventfull_api_save` (CORE-63).
+
+## [0.24.0] - 2026-11-30
+
+### Added
+
+- `eventfull_picture::VideoRead`: the video decoders' contract, with `VideoInfo`, `HwDecode`, `FrameShape`, `Step`, `FrameRate` (TL-101).
+- `eventfull_sound`: `Sound`, `SoundShape`, `AudioInfo` and `SoundRead`, the sound decoders' contract (TL-101).
+- `PixelFormat::Gray`, `Rgb`, `Rgba` and `Matrix::Bt2020`; `GpuPictures` draws BT.2020, not yet gray or RGB (TL-101).
+
+### Changed
+
+- **Breaking:** `Picture`, `PixelFormat`, `YuvColour`, `Matrix`, `Range`, `Plane`, `PictureError`, `FrameRef`, `FixedRate` moved from `eventfull_view::frames` to the new `eventfull_picture` (TL-101).
+
+## [0.23.0] - 2026-11-30
+
+### Added
+
+- `eventfull_scenario`: the `Scenario` trait, a headless runner, a worker thread and report tables (SCN-1).
+- `eventfull-scenarios`: the scenarios in a window over the timeline widget (SCN-2, SCN-3).
+- `eventfull-scenarios-run`: the scenarios headless with a JSON report; it links no egui (SCN-3).
+- Scenarios `project-layers` and `crash-recovery`: result layers with undo, recovery from a cut file (SCN-4, SCN-5).
+- `Store::undo`, `Store::redo`: undo and redo of an entry, heard by the store's subscribers (CORE-124).
+- `SampleStore::new_in`, `LiveSample::run`: a sample store in a chosen directory; the live run's id (SCN-4, SCN-5).
+
+### Removed
+
+- `eventfull-gallery` and `just gallery`: the element pages open in `eventfull-scenarios`, `just scenarios` (SCN-2).
+
+## [0.22.0] - 2026-11-30
+
+### Changed
+
+- ww_tape 0.17.0: definitions and state puts get a first copy 4 KiB on (CORE-121).
+- **Breaking:** ww_tape 0.15: older project files with coded records, keyed puts or tile summaries no longer read (CORE-121).
+- ww_base at 3e783da, shrink_wrap at 9958606, as ww_tape 0.17.0 and wire_weaver need.
+- wire_weaver at 25b3a8b: eventfull_core, eventfull_time and eventfull_view keep their w0 API snapshots in `api_snapshots/` (CORE-63).
+- **Breaking:** `BUNDLE`, `API_HASH` are `SNAPSHOT_BUNDLE`, `SNAPSHOT_API_HASH` from the saved snapshot; no build script (CORE-63).
+- eventfull_core's bundle names eventfull_time's types by crate and version instead of copying them in (CORE-63).
+
+## [0.21.0] - 2026-11-30
+
+### Added
+
+- `eventfull_view::frames`: `FrameSource`, the host's video seam: a frame index and decoded YUV pictures (TL-38).
+- `PictureLane`: frames at zoom along the window, a tile per power of two of frames (TL-38).
+- `FrameView`: the cursor's frame, holding the last picture while the next one decodes (TL-38).
+- `FixedRate`: a fixed-rate frame index with exact periods, such as 60000/1001 fps (TL-38).
+- `eventfull_gpu::GpuPictures`: I420 and NV12 planes to RGB on the GPU, BT.601 or BT.709, limited or full (TL-38).
+- `paint_frame_view`, `paint_picture_lane`: the frame view and a picture lane drawn through `GpuPictures` (TL-38).
+- `Timeline::bodies_rect`: where the lanes' bodies are, for a host's strip along the same time (TL-38).
+- Gallery page Video: generated frames played against the transport's cursor (TL-38).
+
+## [0.20.0] - 2026-11-30
+
+### Added
+
+- `Transport` in `ViewState`: play, pause, J / K / L ladder, follow by pages or centred; `advance` on a `PlayClock` (IX-15).
+- Commands `transport.play_pause`, `pause`, `forward`, `reverse`, `follow`, bound to Space, K, L and J (IX-15).
+- `ViewState::drive`, `PlaySource::Host`: the host's player, such as its audio position, drives the playhead (IX-21).
+- `Timeline` plays: Space, J, K and L keys, `set_play_clock`, `set_transport_keys`, a repaint each frame while playing (IX-15).
+- `TimelineResponse::click`, `cursor_moved`, `transport_changed`: what a frame tells the host (API-3).
+- Gallery page Transport: the timeline's playhead on its own clock or a stand-in host player (IX-15).
+
+### Changed
+
+- `Timeline::show` syncs the view with its context before drawing, so linked cursors show (API-1).
 
 ## [0.19.0] - 2026-11-25
 

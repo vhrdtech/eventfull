@@ -28,13 +28,15 @@ lint:
     cargo clippy --workspace --all-targets -- -D warnings
     spl check
 
-# wire_weaver evolution check of eventfull_core's and eventfull_time's types (also part of `just test`); passes on w0
+# wire_weaver evolution check of eventfull_time's, eventfull_core's and eventfull_view's types (also in `just test`)
 api-check:
-    cargo nextest run -p eventfull_core -p eventfull_time --features eventfull_time/shrink_wrap --test it --no-capture evolution::
+    cargo nextest run -p eventfull_core -p eventfull_time -p eventfull_view --features eventfull_time/shrink_wrap --test it --no-capture evolution::
 
-# Save their API snapshots of the current version (from w1.0 on; w0 keeps none), then check
+# Save their API snapshots of the current version (on w0 the save replaces the file of the version), then check.
+# eventfull_api_save compiles none of them, so this works right after a version bump. eventfull_time goes first:
+# eventfull_core's bundle names its types.
 api-save:
-    WW_API_SAVE=1 cargo nextest run -p eventfull_core -p eventfull_time --features eventfull_time/shrink_wrap --test it --no-capture evolution::
+    WW_API_SAVE=1 cargo run -p eventfull_api_save -- crates/eventfull_time crates/eventfull_core crates/eventfull_view
 
 # Refresh the kittest image snapshots after an intended visual change (then commit tests/snapshots/*.png)
 snapshots:
@@ -45,11 +47,15 @@ snapshots:
 book-shots:
     LIBGL_ALWAYS_SOFTWARE=1 cargo run -p eventfull_book_shots
 
-# The gallery: the new UI elements live in a native window, under theme, orientation and scale switches
-gallery:
-    cargo run -p eventfull_gallery --profile deploy
+# The window: the scenarios and the UI elements' pages; `just scenarios crash-recovery` opens it running that scenario
+scenarios *args:
+    cargo run -p eventfull_scenarios_app --profile deploy -- {{ args }}
 
-# The libraries are taken by apps through git; the binaries (eventfull-gallery, eventfull_benchmarks) are run with
+# The scenarios headless, without egui: `just scenarios-run --size bench --json report.json` for their report
+scenarios-run *args:
+    cargo run -p eventfull_scenarios_run --profile deploy -- {{ args }}
+
+# The libraries are taken by apps through git; the binaries (eventfull-scenarios, eventfull-scenarios-run, eventfull_benchmarks) are run with
 # cargo, not put on PATH: install is a build check in the deploy profile.
 install:
     cargo build --workspace --profile deploy

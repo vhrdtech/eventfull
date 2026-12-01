@@ -18,7 +18,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
-use eventfull_core::{CallOwned, ClockSpan, FactRef, Layer, PutOwned, RunId, RunOnly, RunRecordOwned, StoreNote, TrackId, WithdrawOwned};
+use eventfull_core::{
+    CallOwned, ClockSpan, EntryRef, FactRef, Layer, PutOwned, Redo, RunId, RunOnly, RunRecordOwned, StoreNote, TrackId, Undo, WithdrawOwned,
+};
 use eventfull_time::{Clock, ClockKey, Tick};
 use ww_tape::piece::ChainEnd;
 
@@ -436,6 +438,21 @@ impl Store {
         self.inner.project.call(CallOwned::Withdraw(WithdrawOwned { put, tracks: tracks.to_vec() }))?;
         self.inner.raise();
         Ok(())
+    }
+
+    /// Undo entry `of` (a put, a withdrawal, a delete): its inverse is applied, and the subscribers hear of it. Returns
+    /// the undo's own entry, which [Store::redo_entry] takes. Refused for an entry with no inverse or undone already.
+    pub fn undo_entry(&self, of: EntryRef) -> Result<EntryRef, StoreError> {
+        let undo = self.inner.project.call(CallOwned::Undo(Undo { of }))?;
+        self.inner.raise();
+        Ok(undo)
+    }
+
+    /// Undo undo `of`, an entry [Store::undo_entry] returned: what it undid holds again, and the subscribers hear of it.
+    pub fn redo_entry(&self, of: EntryRef) -> Result<EntryRef, StoreError> {
+        let redo = self.inner.project.call(CallOwned::Redo(Redo { of }))?;
+        self.inner.raise();
+        Ok(redo)
     }
 
     /// Hide run `run`: its puts no longer show, and a put of it is refused until [Store::restore_run]. Its bytes stay

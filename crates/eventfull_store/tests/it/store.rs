@@ -188,3 +188,28 @@ fn damage_found_while_written_stays_after_the_run_is_done() {
         eventfull_store::RunReader::open(&common::project_path(root.path()), done.id, eventfull_store::ReadMode::Salvage).expect("open");
     assert!(!damaged(&salvage), "a salvaging reader, with a table of its own, reads the bytes as they are");
 }
+
+/// An undone put leaves the track's layers and a redo brings it back; a subscriber hears of each (CORE-124).
+#[test]
+fn an_undone_put_goes_and_a_redo_brings_it_back() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path());
+    let mut w = begin(&store, 1, 4);
+    let id = w.id();
+    w.push(1, Tick(0), Tick(0), 0, b"x").expect("push");
+    w.close(CloseAs::Closed).expect("close");
+    let put = store.put(id, &[track_id()], None, eventfull_store::Aborted::Refuse).expect("put");
+    assert_eq!(store.layers(track_id()).len(), 1);
+    let mut sub = store.subscribe();
+    sub.take();
+
+    let undo = store.undo_entry(eventfull_core::EntryRef::Fact(put)).expect("undo");
+    assert_eq!(store.layers(track_id()), [], "the put is undone");
+    assert!(sub.take().iter().any(|c| matches!(c, Change::Project { .. })), "the undo is heard");
+    assert!(store.undo_entry(eventfull_core::EntryRef::Fact(put)).is_err(), "undone already");
+
+    store.redo_entry(undo).expect("redo");
+    let layers = store.layers(track_id());
+    assert_eq!(layers.iter().filter_map(|l| l.put()).collect::<Vec<_>>(), [put], "the put holds again");
+    assert!(sub.take().iter().any(|c| matches!(c, Change::Project { .. })), "the redo is heard");
+}

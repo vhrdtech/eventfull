@@ -77,7 +77,7 @@ pub(crate) fn origin_defs(def: &TrackDefOwned, number: u32) -> OriginDefs {
             clock: def.clock,
             dimensions,
             items: ww_tape::ItemsOwned::ShrinkWrap(TypeRefOwned {
-                bundle: eventfull_core::API_HASH.to_vec(),
+                bundle: eventfull_core::SNAPSHOT_API_HASH.to_vec(),
                 krate,
                 path: ORIGIN_PATH.to_owned(),
             }),

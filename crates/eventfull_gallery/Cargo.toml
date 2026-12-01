@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_gallery"
-description = "A native gallery of eventfull's new UI elements, each live on its own page under global switches"
+description = "The gallery's frame: eventfull's UI elements live, a page each under global switches, in eventfull-scenarios' window"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true
@@ -9,19 +9,20 @@ repository.workspace = true
 include.workspace = true
 publish = false
 
-[[bin]]
-name = "eventfull-gallery"
-path = "src/main.rs"
-
 [dependencies]
 eframe = { workspace = true }
 egui = { workspace = true }
 # The render state the gallery's lane bodies draw through (eframe's wgpu renderer)
 egui-wgpu = { workspace = true }
 eventfull_core = { workspace = true }
+eventfull_audio_out = { workspace = true }
 eventfull_datagen = { workspace = true }
+# The Media page's decoders (the one native media crate), its player and the picture contract
+eventfull_ffmpeg = { workspace = true }
 # The lane bodies, drawn on the GPU through eframe's wgpu renderer
 eventfull_gpu = { workspace = true }
+eventfull_picture = { workspace = true }
+eventfull_player = { workspace = true }
 eventfull_sample_decoders = { workspace = true }
 eventfull_samples = { workspace = true }
 eventfull_selfperf = { workspace = true }
@@ -32,6 +33,7 @@ eventfull_view = { workspace = true }
 exact_units = { workspace = true }
 inventory = { workspace = true }
 serde = { workspace = true }
+tempfile = { workspace = true }
 ve_basics = { workspace = true }
 ww_version = { workspace = true, features = ["std"] }
 
@@ -40,6 +42,10 @@ ww_version = { workspace = true, features = ["std"] }
 egui_kittest = { workspace = true }
 # The harness with its wgpu render state, for the lane bodies (tests/it)
 eventfull_headless = { workspace = true }
+# The synthetic recording and the sound device on a manual clock, for the Media page's kittest
+eventfull_ffmpeg = { workspace = true, features = ["synth"] }
+eventfull_player = { workspace = true, features = ["fake"] }
+eventfull_sound = { workspace = true }
 
 [lints]
 workspace = true

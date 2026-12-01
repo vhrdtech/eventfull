@@ -17,22 +17,35 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | Crate | Layer | Description |
 |---|---|---|
 | [`eventfull_time`](crates/eventfull_time) | time | Clocks with exact rates and resolutions, ticks, spans, periods, clock maps, epochs and axis anchors for eventfull |
+| [`eventfull_picture`](crates/eventfull_picture) | media | Pictures for eventfull: pixel formats, YUV colour, checked planes and a video's frame index |
+| [`eventfull_sound`](crates/eventfull_sound) | media | Sound for eventfull: interleaved sound buffers, their shape, audio stream info and the SoundRead contract |
+| [`eventfull_ffmpeg`](crates/eventfull_ffmpeg) | decoders | FFmpeg for eventfull's media contracts: read by range, hardware decode, one read into encoders and files (native) |
+| [`eventfull_image`](crates/eventfull_image) | decoders | Still pictures for eventfull: PNG and JPEG decoded to pictures, a still or a folder of stills as a VideoRead, JPEG encoding |
+| [`eventfull_audio_out`](crates/eventfull_audio_out) | devices | Sound out for eventfull's player through cpal: the device's play position as the player's clock, its rate and channels, a lost device |
 | [`eventfull_core`](crates/eventfull_core) | model | The contract of eventfull: track identity and definitions, runs, run records, user items and ops as wire_weaver types |
 | [`eventfull_async`](crates/eventfull_async) | store | Runtime-neutral futures and streams over an eventfull store: wait for changes and for items without blocking a thread |
 | [`eventfull_selfperf`](crates/eventfull_selfperf) | store | eventfull's own frame times, store read times, memory and ingest rate recorded as ordinary tracks of a run |
 | [`eventfull_store`](crates/eventfull_store) | store | eventfull runs on disk: folders of ww_tape piece chains, written, read back and recovered |
+| [`eventfull_player`](crates/eventfull_player) | view | A media player for eventfull: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse |
 | [`eventfull_view`](crates/eventfull_view) | view | The view model of eventfull without egui: view state, a shared view context, the saved layout, rows, commands and edit intents |
 | [`eventfull_gpu`](crates/eventfull_gpu) | ui | The timeline's lane bodies drawn on the GPU: a surface provider on ve_gpu's wgpu batch |
 | [`eventfull_timeline`](crates/eventfull_timeline) | ui | egui painters of the eventfull timeline: ruler, event and series rows, and the theme |
 | [`eventfull_datagen`](crates/eventfull_datagen) | fixtures | Seeded synthetic event workloads (bursty traffic, jittered and exact periods, sparse events, spans) for tests, demos and benches |
 | [`eventfull_headless`](crates/eventfull_headless) | fixtures | egui_kittest harnesses that render on a CPU rasteriser, so a picture is the same on every PC |
-| [`eventfull_sample_decoders`](crates/eventfull_sample_decoders) | fixtures | Decoders of eventfull_samples' tracks for eventfull_view: CAN frames as labels, colour categories and packets |
+| [`eventfull_sample_decoders`](crates/eventfull_sample_decoders) | fixtures | Decoders of eventfull_samples' tracks for eventfull_view: CAN frames as labels, colour categories and packets; generated video as a frame source |
 | [`eventfull_samples`](crates/eventfull_samples) | fixtures | Seeded sample runs of eventfull written to a store in a scratch folder, for the gallery, tests and benches |
 | [`eventfull_testalloc`](crates/eventfull_testalloc) | fixtures | Tests only: a counting global allocator over the system's, per thread, so a test sees only its own allocations |
 | [`eventfull_testfork`](crates/eventfull_testfork) | fixtures | Tests only: a child process forked and held at a chosen point, holding the parent's descriptors, to force races a fork opens (unix) |
+| [`eventfull_scenario`](crates/eventfull_scenario) | scenarios | The frame of eventfull's scenarios: the Scenario trait, its steps, a headless and a threaded runner, the report tables |
+| [`eventfull_scenarios`](crates/eventfull_scenarios) | scenarios | eventfull's scenarios: project layers with undo, crash recovery and more, each a story in timed steps |
+| [`eventfull_api_save`](crates/eventfull_api_save) | apps | Saves the API snapshots of eventfull's wire_weaver crates without compiling them |
 | [`eventfull_benchmarks`](crates/eventfull_benchmarks) | apps | Benchmarks of event time representations, chunk codecs and lane rendering on generated and real workloads |
 | [`eventfull_book_shots`](crates/eventfull_book_shots) | apps | The ww_tape book's data figures: eventfull views rendered headless from the ww_tape examples' tapes |
-| [`eventfull_gallery`](crates/eventfull_gallery) | apps | A native gallery of eventfull's new UI elements, each live on its own page under global switches |
+| [`eventfull_gallery`](crates/eventfull_gallery) | apps | The gallery's frame: eventfull's UI elements live, a page each under global switches, in eventfull-scenarios' window |
+| [`eventfull_scenarios_app`](crates/eventfull_scenarios_app) | apps | eventfull-scenarios: eventfull's scenarios and UI elements in a window; eventfull-scenarios-run runs them headless |
+| [`eventfull_scenarios_args`](crates/eventfull_scenarios_args) | apps | The command-line arguments eventfull-scenarios and eventfull-scenarios-run share: scenario names, size, seed, scratch |
+| [`eventfull_scenarios_run`](crates/eventfull_scenarios_run) | apps | eventfull-scenarios-run: eventfull's scenarios headless, timed, printed as tables and written as a JSON report |
+| [`eventfull_scenarios_ui`](crates/eventfull_scenarios_ui) | apps | The window of eventfull's scenarios: a gallery page that runs a scenario step by step over the timeline widget |
 <!-- /spirit-level:crates -->
 
 ## How it works

@@ -11,6 +11,7 @@ mod dropped;
 mod events;
 mod overlay;
 mod packets;
+mod pictures;
 mod series;
 mod window;
 

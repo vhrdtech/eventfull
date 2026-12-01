@@ -1,0 +1,258 @@
+//! The cursor and the replay transport in the timeline (API-1, API-3, IX-15, IX-21): a playhead on a manual clock,
+//! follow, the J / K / L keys, a playhead the host drives, and what a frame tells the host.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use egui::{Key, Rect, vec2};
+use egui_kittest::Harness;
+use eventfull_samples::store::SampleStore;
+use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_timeline::theme::Theme;
+use eventfull_timeline::widget::{Frame, Timeline, TimelineResponse};
+use eventfull_view::arrange::NarrowRuler;
+use eventfull_view::{CursorBy, Follow, LayoutOwned, ManualPlayClock, PlaySource, Speed, ViewState, Window};
+
+use crate::cpu_harness;
+
+const SETTLE: Duration = Duration::from_secs(30);
+const SIZE: [f32; 2] = [1000.0, 500.0];
+const S: i64 = 1_000_000_000;
+/// The run play stops at.
+const RUN_NS: i64 = 10 * S;
+/// What the manual clock moves each frame.
+const FRAME_S: f64 = 0.25;
+
+struct State {
+    sample: SampleStore,
+    timeline: Option<Timeline>,
+    view: ViewState,
+    layout: LayoutOwned,
+    clock: ManualPlayClock,
+    /// The host's player in [PlaySource::Host]: where it puts the playhead before each frame.
+    host: Option<Tick>,
+    responses: Vec<TimelineResponse>,
+}
+
+fn harness(window_s: (f64, f64)) -> Harness<'static, State> {
+    let clock = eventfull_samples::ns_clock().expect("clock");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), window_s.0, window_s.1).expect("window");
+    let state = State {
+        sample: SampleStore::new(11).expect("sample store"),
+        timeline: None,
+        view: ViewState::new(clock, window).expect("view"),
+        layout: LayoutOwned::new("transport"),
+        clock: ManualPlayClock::new(),
+        host: None,
+        responses: Vec::new(),
+    };
+    let theme = Theme::of(eventfull_timeline::theme::Mode::Light);
+    cpu_harness().with_size(vec2(SIZE[0], SIZE[1])).with_step_dt(1.0 / 60.0).build_ui_state(
+        move |ui, s: &mut State| {
+            if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
+                return;
+            }
+            let timeline = s.timeline.get_or_insert_with(|| {
+                let mut t = Timeline::new(Arc::clone(&s.sample.store), ui.ctx(), &s.view).expect("timeline");
+                t.set_play_clock(Arc::new(s.clock.clone()));
+                t
+            });
+            if let Some(t) = s.host {
+                s.view.drive(t).expect("drive");
+            }
+            let rect = Rect::from_min_size(ui.min_rect().min, vec2(SIZE[0], SIZE[1]));
+            let frame = Frame {
+                title: "transport",
+                clock_name: "host · 1 ns",
+                markers: &[],
+                run: TickSpan::new(Tick(0), Tick(RUN_NS)),
+                narrow_ruler: NarrowRuler::AsSet,
+            };
+            let r = timeline.show(ui, rect, &theme, &mut s.view, &mut s.layout, &frame, None).expect("a frame");
+            s.responses.push(r);
+        },
+        state,
+    )
+}
+
+fn settle(h: &mut Harness<'_, State>) {
+    for _ in 0..8 {
+        h.step();
+        if h.state_mut().timeline.as_mut().is_some_and(|t| t.settle(SETTLE)) {
+            h.step();
+            h.state_mut().responses.clear();
+            return;
+        }
+    }
+    panic!("the timeline did not settle");
+}
+
+/// Moves the manual clock on and steps, a frame for each queued event; the last frame's response with what any of
+/// them told the host.
+fn tick(h: &mut Harness<'_, State>) -> TimelineResponse {
+    h.state().clock.step(FRAME_S);
+    h.step();
+    let frames = core::mem::take(&mut h.state_mut().responses);
+    let changed = frames.iter().any(|r| r.transport_changed);
+    let click = frames.iter().rev().find_map(|r| r.click);
+    let moved = frames.iter().rev().find_map(|r| r.cursor_moved);
+    let mut last = frames.into_iter().last().expect("a frame ran");
+    last.transport_changed = changed;
+    last.click = click;
+    last.cursor_moved = moved;
+    last
+}
+
+fn cursor_s(h: &Harness<'_, State>) -> f64 {
+    #[expect(clippy::cast_precision_loss, reason = "test ticks are small")]
+    h.state().view.cursor().map_or(f64::NAN, |t| t.0 as f64 / 1e9)
+}
+
+#[test]
+fn a_manual_clock_plays_the_playhead_and_follow_turns_the_page() {
+    let mut h = harness((0.0, 2.0));
+    settle(&mut h);
+    h.state_mut().view.set_cursor(Some(Tick(S)));
+    h.key_press(Key::L);
+    let r = tick(&mut h);
+    assert!(r.transport_changed, "L plays");
+    assert_eq!(h.state().view.transport().playing(), Some(Speed::FORWARD));
+    let r = tick(&mut h);
+    assert_eq!(r.cursor_moved.map(|m| m.by), Some(CursorBy::Playhead), "the playhead moves the cursor");
+    assert!((cursor_s(&h) - 1.25).abs() < 1e-9, "a quarter second a frame: {}", cursor_s(&h));
+    assert!(r.window.ruler.cursor.is_some(), "the ruler flags the playhead");
+    for _ in 0..3 {
+        tick(&mut h);
+    }
+    assert!((cursor_s(&h) - 2.0).abs() < 1e-9);
+    assert_eq!(h.state().view.window().start_s(), 0.0, "in view: the page stays");
+    tick(&mut h);
+    let w = h.state().view.window();
+    assert!((w.start_s() - (2.25 - eventfull_view::FOLLOW_PAGE_LEAD * 2.0)).abs() < 1e-9, "a page turn: {w:?}");
+    assert!((w.span_s() - 2.0).abs() < 1e-9, "the zoom stays");
+    h.state_mut().view.transport_mut().set_follow(Follow::Centre);
+    tick(&mut h);
+    let w = h.state().view.window();
+    assert!((w.center_s() - 2.5).abs() < 1e-9, "centred: {w:?}");
+    for _ in 0..40 {
+        tick(&mut h);
+    }
+    assert!((cursor_s(&h) - 10.0).abs() < 1e-9, "play stops at the run's end: {}", cursor_s(&h));
+    assert_eq!(h.state().view.transport().playing(), None);
+}
+
+#[test]
+fn keys_run_the_ladder_and_a_drag_leaves_follow() {
+    let mut h = harness((0.0, 4.0));
+    settle(&mut h);
+    let speed = |h: &Harness<'_, State>| h.state().view.transport().playing().map(Speed::times);
+    h.key_press(Key::L);
+    tick(&mut h);
+    assert_eq!(speed(&h), Some(1), "L plays forward; without a cursor from the window's start");
+    h.key_press(Key::L);
+    tick(&mut h);
+    assert_eq!(speed(&h), Some(2), "L again doubles");
+    let before = cursor_s(&h);
+    tick(&mut h);
+    assert!((cursor_s(&h) - before - 2.0 * FRAME_S).abs() < 1e-9, "twice real time");
+    h.key_press(Key::J);
+    tick(&mut h);
+    assert_eq!(speed(&h), Some(-1), "J plays back");
+    h.key_press(Key::K);
+    let r = tick(&mut h);
+    assert!(r.transport_changed);
+    assert_eq!(speed(&h), None, "K pauses");
+    let at = cursor_s(&h);
+    tick(&mut h);
+    assert_eq!(cursor_s(&h), at, "paused: the playhead stays");
+    h.key_press(Key::Space);
+    tick(&mut h);
+    assert_eq!(speed(&h), Some(1), "Space plays");
+    h.state_mut().view.transport_mut().set_follow(Follow::Centre);
+    tick(&mut h);
+    let lane = h
+        .state()
+        .timeline
+        .as_ref()
+        .and_then(|t| t.lane_rect(h.state().sample.tracks[0]))
+        .expect("a lane on screen");
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(lane.center()));
+    h.event(press(lane.center(), true));
+    tick(&mut h);
+    h.event(egui::Event::PointerMoved(lane.center() + vec2(-200.0, 0.0)));
+    tick(&mut h);
+    h.event(press(lane.center() + vec2(-200.0, 0.0), false));
+    tick(&mut h);
+    assert!(h.state().view.transport().is_detached(), "a drag leaves follow");
+    let w = h.state().view.window();
+    tick(&mut h);
+    assert_eq!(h.state().view.window(), w, "detached: the window stays while the playhead moves");
+    h.key_press(Key::Space);
+    tick(&mut h);
+    h.key_press(Key::Space);
+    tick(&mut h);
+    assert!(!h.state().view.transport().is_detached(), "play takes the view again");
+    assert!((h.state().view.window().center_s() - cursor_s(&h)).abs() < 1e-6, "following again");
+}
+
+#[test]
+fn the_host_drives_the_playhead_and_hears_of_clicks() {
+    let mut h = harness((0.0, 2.0));
+    settle(&mut h);
+    h.state_mut().view.transport_mut().set_source(PlaySource::Host);
+    h.key_press(Key::Space);
+    let r = tick(&mut h);
+    assert!(r.transport_changed, "the host hears it should play");
+    assert_eq!(h.state().view.transport().playing(), Some(Speed::FORWARD));
+    for i in 1..=5 {
+        h.state_mut().host = Some(Tick(i * S / 2));
+        let r = tick(&mut h);
+        assert_eq!(r.cursor_moved, None, "a drive is the host's own: no event");
+    }
+    assert!((cursor_s(&h) - 2.5).abs() < 1e-9, "the host's position, not the manual clock's");
+    let w = h.state().view.window();
+    assert!(
+        (w.start_s() - (2.5 - eventfull_view::FOLLOW_PAGE_LEAD * 2.0)).abs() < 1e-9,
+        "follow turns the page: {w:?}"
+    );
+    h.state_mut().host = None;
+    h.key_press(Key::K);
+    tick(&mut h);
+    let lane = h
+        .state()
+        .timeline
+        .as_ref()
+        .and_then(|t| t.lane_rect(h.state().sample.tracks[0]))
+        .expect("a lane on screen");
+    h.event(egui::Event::PointerMoved(lane.center()));
+    h.event(egui::Event::PointerButton {
+        pos: lane.center(),
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    h.event(egui::Event::PointerButton {
+        pos: lane.center(),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let r = tick(&mut h);
+    let click = r.click.expect("a click on a lane");
+    assert_eq!(Some(click.tick), h.state().view.cursor(), "the click put the cursor");
+    assert_eq!(click.track, Some(h.state().sample.tracks[0]));
+    assert_eq!(
+        r.cursor_moved.map(|m| (m.to, m.by)),
+        Some((Some(click.tick), CursorBy::Pointer)),
+        "the host seeks its player"
+    );
+    let centre_s = w.center_s();
+    assert!((cursor_s(&h) - centre_s).abs() < 0.01, "the lane's middle: {} {centre_s}", cursor_s(&h));
+}

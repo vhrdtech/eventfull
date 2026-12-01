@@ -1,0 +1,98 @@
+//! Video frames from the host (TL-38): the [FrameSource] seam, a frame's [Picture] as YUV planes, the
+//! [PictureLane] of frames at zoom and the [FrameView] at the cursor.
+//!
+//! eventfull decodes nothing. The host indexes its video (one [FrameRef] per frame: ordinal, presentation span,
+//! keyframe flag) and hands decoded pictures when asked, at full size for the frame view and at a lane's height for
+//! the picture lane. A picture not decoded yet answers `None`; the host decodes it on its own thread and asks egui
+//! for a repaint, and the next frame finds it. The index is the shape of the frame index track TL-38 stores later
+//! (an event track on the stream's clock), so a store-backed source answers the same calls.
+//!
+//! The frames' ticks count the view's reference clock: a single asset's media clock is the run's clock. A source on
+//! another clock is refused until clock maps compose (TL-38's rest).
+
+mod lane;
+mod view;
+
+use std::sync::Arc;
+
+use eventfull_picture::{FrameRef, Picture};
+use eventfull_time::{ClockKey, Tick};
+
+pub use lane::{PictureLane, PictureLaneInput, PictureTile, TILE_ALONG_MIN, TILES_MAX};
+pub use view::{FrameView, Shown};
+
+/// How large a picture is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PictureSize {
+    /// The frame's own size: the frame view.
+    Full,
+    /// About this many pixels high, the width by the frame's aspect: a picture lane's tiles.
+    Thumb {
+        /// Pixels high.
+        height_px: u32,
+    },
+}
+
+/// A video as the host has it: its frame index and its pictures (TL-38). The host implements it; eventfull decodes
+/// nothing.
+///
+/// Frames are in presentation order, their spans not overlapping, ticks on [FrameSource::clock].
+pub trait FrameSource: Send + Sync {
+    /// The clock the frames' ticks count.
+    fn clock(&self) -> ClockKey;
+    /// Frames indexed; it may grow while a video is still being read.
+    fn len(&self) -> u64;
+    /// Whether no frame is indexed yet.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// Frame `ordinal`; none past the index.
+    fn frame(&self, ordinal: u64) -> Option<FrameRef>;
+    /// The last frame starting at or before `t`; none before the first frame.
+    fn ordinal_at(&self, t: Tick) -> Option<u64>;
+    /// The frames' size in pixels, width then height: it gives tiles their aspect.
+    fn size(&self) -> [u32; 2];
+    /// Frame `ordinal`'s picture at `size`; none while it is not decoded (the host repaints when it is) or for an
+    /// ordinal past the index.
+    fn picture(&self, ordinal: u64, size: PictureSize) -> Option<Arc<Picture>>;
+
+    /// The frame shown at `t`: the last one starting at or before it, while its span lasts.
+    fn frame_at(&self, t: Tick) -> Option<FrameRef> {
+        let f = self.frame(self.ordinal_at(t)?)?;
+        (f.span.start() <= t && (t < f.span.end() || f.span.is_instant())).then_some(f)
+    }
+}
+
+/// Why frames could not be laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FramesError {
+    /// The source's frames count another clock than the view's reference clock.
+    Clock {
+        /// The view's reference clock.
+        view: ClockKey,
+        /// The source's clock.
+        source: ClockKey,
+    },
+    /// The source's frame size has a side of 0.
+    NoSize,
+    /// The window's ends are past the clock's ticks.
+    Overflow,
+}
+
+impl core::fmt::Display for FramesError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Clock { view, source } => {
+                write!(
+                    f,
+                    "the frames count clock {} and the view clock {}: a clock map is not composed yet",
+                    source.0, view.0
+                )
+            }
+            Self::NoSize => f.write_str("the frame source gives a size of 0"),
+            Self::Overflow => f.write_str("the window lies past the clock's ticks"),
+        }
+    }
+}
+
+impl std::error::Error for FramesError {}

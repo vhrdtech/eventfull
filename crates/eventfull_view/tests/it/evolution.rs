@@ -1,4 +1,5 @@
-//! The wire_weaver evolution check of the saved layout: passes on w0, the design line, and keeps no snapshot.
+//! The wire_weaver evolution check of the saved layout: on w0, the design line, it fails when the source changed since the
+//! last save (`just api-save`).
 
 #[test]
 fn evolution() {

@@ -1,0 +1,22 @@
+[package]
+name = "eventfull_image"
+description = "Still pictures for eventfull: PNG and JPEG decoded to pictures, a still or a folder of stills as a VideoRead, JPEG encoding"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_picture = { workspace = true }
+eventfull_time = { workspace = true }
+# PNG and JPEG only: zune-jpeg decodes, image's own encoder encodes, both pure Rust
+image = { workspace = true, features = ["jpeg"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

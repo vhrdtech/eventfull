@@ -1,0 +1,539 @@
+//! The player: its clock, the orders it gives its readers, and the frame on screen.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use eventfull_picture::VideoRead;
+use eventfull_sound::{SoundRead, SoundShape};
+use eventfull_time::{ClockKey, Tick, TickSpan};
+use eventfull_view::{PlayClock, PlaySource, Speed, ViewState, WindowError};
+
+use crate::TICKS_PER_SECOND;
+use crate::audio::{AudioFault, AudioOut, SoundFeed};
+use crate::frames::PlayerFrames;
+use eventfull_picture::FrameIndex;
+
+use crate::index::{extent_of, fixed_rate_of};
+use crate::readers::{PictureJob, picture_thread, sound_thread, thumbs_thread};
+use crate::settings::PlayerSettings;
+use crate::shared::{OnScreen, PictureOrder, Pictures, ReaderFault, Repaint, Shared};
+
+/// What a player is made of: its readers, its sound device, its clocks and its limits.
+pub struct PlayerInput<V, S> {
+    /// The picture reader's source.
+    pub video: V,
+    /// The thumbnail reader's source: a second reader of the same video; none for no thumbnails.
+    pub thumbs: Option<V>,
+    /// The sound reader's source; none for a video without sound.
+    pub sound: Option<S>,
+    /// The sound device; none to play without sound on the wall clock.
+    pub out: Option<Arc<dyn AudioOut>>,
+    /// The wall clock: the clock while no sound plays (paused sound, muted, a speed other than 1).
+    pub wall: Arc<dyn PlayClock>,
+    /// The view's reference clock the video's ticks count: a single asset's media clock is the run's clock.
+    pub clock: ClockKey,
+    /// The frame index; none for the fixed rate the video's info gives.
+    pub index: Option<Arc<dyn FrameIndex>>,
+    /// Its limits.
+    pub settings: PlayerSettings,
+    /// Called from a reader thread when a picture arrives, so a host repaints (egui's `request_repaint`).
+    pub repaint: Option<Repaint>,
+}
+
+/// Why a player could not be made.
+#[derive(Debug)]
+pub enum PlayerError {
+    /// No index was given and the video's info has no rate or no length.
+    NoIndex,
+    /// The index holds no frame.
+    NoFrames,
+    /// A setting that bounds a queue is 0.
+    Setting(&'static str),
+    /// A reader thread could not start.
+    Spawn(std::io::Error),
+}
+
+impl core::fmt::Display for PlayerError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::NoIndex => f.write_str("the video gives no frame rate or length and no frame index was given"),
+            Self::NoFrames => f.write_str("the frame index holds no frame"),
+            Self::Setting(name) => write!(f, "the player's setting {name} is 0"),
+            Self::Spawn(e) => write!(f, "a reader thread could not start: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for PlayerError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Spawn(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+/// Where the clock's time comes from now.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum TimeBase {
+    /// Stopped at a tick: paused.
+    Still(Tick),
+    /// The sound heard since `from`, of the feed's generation `generation`.
+    Sound { from: Tick, generation: u64 },
+    /// The wall clock times `times` since `from_s`.
+    Wall { from: Tick, from_s: f64, times: i8 },
+}
+
+/// What the picture reader decodes, as the player last ordered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// The frame at a tick: paused after a seek or a scrub.
+    Exact,
+    /// Frames as they play.
+    Play { reverse: bool, stride: Option<u64> },
+}
+
+/// A media player: readers on threads, the sound device or the wall clock as its clock, seek, scrub and speed.
+///
+/// The host calls [Player::update] (or [Player::drive] with a view) once a frame: it reads the clock and takes the
+/// frame on screen at it from the picture queue. Dropping the player stops and joins every reader thread.
+pub struct Player {
+    shared: Arc<Shared>,
+    threads: Vec<JoinHandle<()>>,
+    out: Option<Arc<dyn AudioOut>>,
+    wall: Arc<dyn PlayClock>,
+    index: Arc<dyn FrameIndex>,
+    /// The extent when the player was made: the extent while an index answers none.
+    opened: TickSpan,
+    settings: PlayerSettings,
+    clock: ClockKey,
+    size: [u32; 2],
+    has_sound: bool,
+    speed: Option<Speed>,
+    muted: bool,
+    base: TimeBase,
+    mode: Mode,
+    shown: Option<OnScreen>,
+    fault: Option<AudioFault>,
+    /// The playhead the player last put into a view.
+    driven: Option<Tick>,
+}
+
+impl Player {
+    /// Starts the readers, paused at the first frame.
+    ///
+    /// # Errors
+    ///
+    /// No index, an empty index, a setting of 0, or a thread that could not start.
+    pub fn new<V, S>(input: PlayerInput<V, S>) -> Result<Self, PlayerError>
+    where
+        V: VideoRead + Send + 'static,
+        S: SoundRead + Send + 'static,
+    {
+        let PlayerInput { video, thumbs, sound, out, wall, clock, index, settings, repaint } = input;
+        check(&settings)?;
+        let info = *video.info();
+        let index: Arc<dyn FrameIndex> = match index {
+            Some(i) => i,
+            None => Arc::new(fixed_rate_of(&info).ok_or(PlayerError::NoIndex)?),
+        };
+        let extent = extent_of(&*index).ok_or(PlayerError::NoFrames)?;
+        let shape = out.as_ref().map(|o| o.shape());
+        let has_sound = sound.is_some() && shape.is_some();
+        let feed = shape
+            .filter(|_| has_sound)
+            .map(|shape| SoundFeed::new(shape, ahead_samples(shape, settings.sound_ahead_ms)));
+        let shared = Arc::new(Shared::new(feed.clone(), repaint));
+        let mut player = Self {
+            shared: Arc::clone(&shared),
+            threads: Vec::new(),
+            out: out.filter(|_| has_sound),
+            wall,
+            index: Arc::clone(&index),
+            opened: extent,
+            settings,
+            clock,
+            size: [info.width, info.height],
+            has_sound,
+            speed: None,
+            muted: false,
+            base: TimeBase::Still(extent.start()),
+            mode: Mode::Exact,
+            shown: None,
+            fault: None,
+            driven: None,
+        };
+        let job = || PictureJob { shared: Arc::clone(&shared), index: Arc::clone(&index), settings };
+        let picture = job();
+        player.spawn("eventfull-player-picture", move || picture_thread(video, &picture))?;
+        if let Some(thumbs) = thumbs {
+            let (job, size) = (job(), player.size);
+            player.spawn("eventfull-player-thumbs", move || thumbs_thread(thumbs, &job, size))?;
+        }
+        if let (Some(sound), Some(shape)) = (sound.filter(|_| has_sound), shape) {
+            let (sh, index, chunk) = (Arc::clone(&shared), Arc::clone(&index), settings.sound_chunk_samples);
+            player.spawn("eventfull-player-sound", move || sound_thread(sound, &sh, shape, &*index, chunk))?;
+        }
+        if let (Some(out), Some(feed)) = (&player.out, feed)
+            && let Err(fault) = out.start(feed)
+        {
+            player.fault = Some(fault);
+        }
+        player.seek(extent.start());
+        Ok(player)
+    }
+
+    fn spawn(&mut self, name: &str, f: impl FnOnce() + Send + 'static) -> Result<(), PlayerError> {
+        let handle = std::thread::Builder::new().name(name.to_owned()).spawn(f).map_err(PlayerError::Spawn)?;
+        self.threads.push(handle);
+        Ok(())
+    }
+
+    /// The ticks the video covers: from its first frame's start to its last frame's end, as the index holds now.
+    ///
+    /// A scanned index of a file still being written grows: the extent grows with it.
+    pub fn extent(&self) -> TickSpan {
+        extent_of(&*self.index).unwrap_or(self.opened)
+    }
+
+    /// The speed while playing; none while paused.
+    pub fn speed(&self) -> Option<Speed> {
+        self.speed
+    }
+
+    /// Whether the sound is muted.
+    pub fn is_muted(&self) -> bool {
+        self.muted
+    }
+
+    /// Whether the sound device is the clock now.
+    pub fn on_sound_clock(&self) -> bool {
+        matches!(self.base, TimeBase::Sound { .. })
+    }
+
+    /// Why the sound device stopped, once it has: the player then runs on the wall clock.
+    pub fn sound_fault(&self) -> Option<&AudioFault> {
+        self.fault.as_ref()
+    }
+
+    /// The last failure of a reader to read.
+    pub fn reader_fault(&self) -> Option<ReaderFault> {
+        self.shared.pictures().fault.clone()
+    }
+
+    /// The frame index the player reads by.
+    pub fn index(&self) -> &Arc<dyn FrameIndex> {
+        &self.index
+    }
+
+    /// The frame source for the frame view and the picture lane.
+    pub fn frames(&self) -> PlayerFrames {
+        PlayerFrames::new(Arc::clone(&self.shared), Arc::clone(&self.index), self.clock, self.size, self.settings)
+    }
+
+    /// The frame on screen as of the last [Player::update].
+    pub fn on_screen(&self) -> Option<&OnScreen> {
+        self.shown.as_ref()
+    }
+
+    /// Whether sound plays at `speed` now.
+    fn sound_plays(&self, speed: Speed) -> bool {
+        self.has_sound && !self.muted && self.fault.is_none() && speed == Speed::FORWARD
+    }
+
+    /// Plays at `speed` from the playhead: forward at 1 on the sound device's clock, any other speed muted on the
+    /// wall clock; past [PlayerSettings::keyframes_only_above] keyframes only.
+    pub fn play(&mut self, speed: Speed) {
+        let t = self.position();
+        self.speed = Some(speed);
+        let mode = self.mode_of(speed);
+        if self.mode != mode {
+            self.order_play(t, mode);
+        }
+        self.start_clock(t);
+    }
+
+    /// How the picture reader decodes at `speed`.
+    fn mode_of(&self, speed: Speed) -> Mode {
+        let times = speed.times().unsigned_abs();
+        let stride = (times > self.settings.keyframes_only_above).then_some(u64::from(times));
+        Mode::Play { reverse: speed.is_reverse(), stride }
+    }
+
+    fn order_play(&mut self, from: Tick, mode: Mode) {
+        self.mode = mode;
+        if let Mode::Play { reverse, stride } = mode {
+            self.shared.order_pictures(PictureOrder::Play { from, reverse, stride });
+        }
+    }
+
+    /// Pauses at the playhead.
+    pub fn pause(&mut self) {
+        let t = self.position();
+        self.speed = None;
+        self.base = TimeBase::Still(t);
+        self.quiet();
+    }
+
+    /// Moves the playhead to `t`, within the video: the frame on screen at `t` exactly, play going on from there.
+    pub fn seek(&mut self, t: Tick) {
+        self.jump(t, false);
+    }
+
+    /// Moves the playhead to `t` while the person drags it: paused, the keyframe before shows first while the exact
+    /// frame decodes, the latest request wins. While playing it is a seek.
+    pub fn scrub(&mut self, t: Tick) {
+        self.jump(t, self.speed.is_none());
+    }
+
+    fn jump(&mut self, t: Tick, preview: bool) {
+        let t = t.clamp(self.extent().start(), self.last_tick());
+        self.shared.playhead.store(t.0, Ordering::Release);
+        if let Some(speed) = self.speed {
+            self.order_play(t, self.mode_of(speed));
+            self.start_clock(t);
+        } else {
+            self.mode = Mode::Exact;
+            self.shared.order_pictures(PictureOrder::Exact { at: t, preview });
+            self.base = TimeBase::Still(t);
+        }
+    }
+
+    /// Mutes or unmutes the sound; while playing at 1 the clock moves between the device and the wall.
+    pub fn set_muted(&mut self, muted: bool) {
+        if self.muted != muted {
+            self.muted = muted;
+            if let Some(speed) = self.speed {
+                let t = self.position();
+                self.speed = Some(speed);
+                self.start_clock(t);
+            }
+        }
+    }
+
+    /// Starts the clock at `t` at the current speed: the sound device's where sound plays, else the wall's.
+    fn start_clock(&mut self, t: Tick) {
+        let Some(speed) = self.speed else { return };
+        if self.sound_plays(speed) {
+            let generation = self.shared.order_sound(Some(t));
+            self.base = TimeBase::Sound { from: t, generation };
+        } else {
+            self.quiet();
+            self.base = TimeBase::Wall { from: t, from_s: self.wall.now_s(), times: speed.times() };
+        }
+    }
+
+    /// Stops the sound reader and drops the waiting sound.
+    fn quiet(&self) {
+        if self.has_sound {
+            self.shared.order_sound(None);
+        }
+    }
+
+    /// The last tick inside the video.
+    fn last_tick(&self) -> Tick {
+        let extent = self.extent();
+        Tick(extent.end().0.saturating_sub(1)).max(extent.start())
+    }
+
+    /// The playhead now, by the clock: it pauses at either end of the video.
+    pub fn position(&mut self) -> Tick {
+        let t = match self.base {
+            TimeBase::Still(t) => t,
+            TimeBase::Sound { from, generation } => self.sound_position(from, generation),
+            TimeBase::Wall { from, from_s, times } => {
+                let ds = (self.wall.now_s() - from_s).max(0.0) * f64::from(times);
+                Tick(from.0.saturating_add((ds * TICKS_PER_SECOND as f64).round() as i64))
+            }
+        };
+        let (start, last) = (self.extent().start(), self.last_tick());
+        let reverse = self.speed.is_some_and(|s| s.is_reverse());
+        if self.speed.is_some() && ((!reverse && t >= last) || (reverse && t <= start)) {
+            let t = t.clamp(start, last);
+            self.speed = None;
+            self.base = TimeBase::Still(t);
+            self.quiet();
+            return t;
+        }
+        t.clamp(start, last)
+    }
+
+    /// The tick heard by now; a failed device or the sound's end hands the clock to the wall.
+    fn sound_position(&mut self, from: Tick, generation: u64) -> Tick {
+        let (Some(out), Some(feed)) = (&self.out, &self.shared.feed) else {
+            return from;
+        };
+        let shape = feed.shape();
+        let p = feed.position();
+        let heard = if p.generation == generation {
+            p.taken.saturating_sub(out.latency())
+        } else {
+            0
+        };
+        let t = tick_of(shape, from, heard);
+        let fault = out.fault();
+        // all the sound taken: the wall plays the device's latency out, so the clock runs on without a stall
+        let over = p.generation == generation && p.ended && p.taken >= p.added;
+        if fault.is_some() || over {
+            if let Some(f) = fault {
+                self.fault = Some(f);
+                out.stop();
+            }
+            let times = self.speed.map_or(1, |s| s.times());
+            self.quiet();
+            self.base = TimeBase::Wall { from: t, from_s: self.wall.now_s(), times };
+        }
+        t
+    }
+
+    /// Reads the clock and takes the frame on screen at it from the queue: the frame shown now.
+    pub fn update(&mut self) -> Option<&OnScreen> {
+        let t = self.position();
+        self.shared.playhead.store(t.0, Ordering::Release);
+        let mut p = self.shared.pictures();
+        let mut took = false;
+        match self.mode {
+            Mode::Exact => {
+                if let Some(last) = p.queue.back() {
+                    self.shown = Some(last.clone());
+                }
+            }
+            Mode::Play { reverse: false, .. } => {
+                while p.queue.front().is_some_and(|f| f.start <= t) {
+                    self.shown = p.queue.pop_front();
+                    took = true;
+                }
+            }
+            Mode::Play { reverse: true, .. } => {
+                if self.shown.as_ref().is_none_or(|s| s.start > t) {
+                    while p.queue.front().is_some_and(|f| f.start > t) {
+                        p.queue.pop_front();
+                        took = true;
+                    }
+                    if let Some(f) = p.queue.pop_front() {
+                        self.shown = Some(f);
+                        took = true;
+                    }
+                }
+            }
+        }
+        p.on_screen.clone_from(&self.shown);
+        drop(p);
+        if took {
+            self.shared.picture_order.notify_all();
+        }
+        self.shown.as_ref()
+    }
+
+    /// Whether the frame on screen is the one at the playhead `t`: the reader has decoded past it, or has finished.
+    fn ready(&self, p: &Pictures, t: Tick) -> bool {
+        p.done
+            || match self.mode {
+                Mode::Exact => false,
+                Mode::Play { reverse: false, .. } => p.queue.back().is_some_and(|f| f.start > t),
+                Mode::Play { reverse: true, .. } => self.shown.as_ref().is_some_and(|s| s.start <= t),
+            }
+    }
+
+    /// Updates until the frame on screen is the one at the playhead or `timeout` passes: whether it is. For tests and
+    /// offline renders on a manual clock, where the readers must keep up whatever the machine's load.
+    ///
+    /// # Panics
+    ///
+    /// A reader thread panicked while it held the picture queue.
+    pub fn wait_ready(&mut self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.update();
+            let t = self.shared.playhead();
+            let p = self.shared.pictures();
+            if p.stopped || self.ready(&p, t) {
+                drop(p);
+                // frames pushed since the update above are taken now
+                self.update();
+                return true;
+            }
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            // checked and waited under one guard: a frame pushed after the check wakes the wait
+            let waited = self.shared.pushed.wait_timeout(p, left).expect("the picture queue's lock is not poisoned");
+            drop(waited);
+        }
+    }
+
+    /// Drives `view` as its host player ([PlaySource::Host]), once a frame: follows its transport (play, pause, the
+    /// J / K / L speeds), seeks where the person put its cursor, and puts the playhead at the clock. A stop at an end
+    /// pauses the transport.
+    ///
+    /// # Errors
+    ///
+    /// The view could not follow the playhead: its window lies past the clock's ticks.
+    pub fn drive(&mut self, view: &mut ViewState) -> Result<(), WindowError> {
+        if view.transport().source() != PlaySource::Host {
+            view.transport_mut().set_source(PlaySource::Host);
+        }
+        if let Some(c) = view.cursor()
+            && self.driven != Some(c)
+        {
+            self.scrub(c);
+        }
+        let want = view.transport().playing();
+        if want != self.speed {
+            match want {
+                Some(s) => self.play(s),
+                None => self.pause(),
+            }
+        }
+        self.update();
+        let t = self.shared.playhead();
+        if self.speed.is_none() && view.transport().playing().is_some() {
+            view.transport_mut().pause();
+        }
+        view.drive(t)?;
+        self.driven = Some(t);
+        Ok(())
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.shared.stop();
+        if let Some(out) = &self.out {
+            out.stop();
+        }
+        for t in self.threads.drain(..) {
+            // a reader that panicked has nothing left to stop; its panic was printed by the runtime
+            let _panicked = t.join();
+        }
+    }
+}
+
+fn check(s: &PlayerSettings) -> Result<(), PlayerError> {
+    let zero = [
+        (s.pictures_ahead == 0, "pictures_ahead"),
+        (s.sound_ahead_ms == 0, "sound_ahead_ms"),
+        (s.sound_chunk_samples == 0, "sound_chunk_samples"),
+        (s.reverse_group_frames_min == 0, "reverse_group_frames_min"),
+        (s.reverse_group_frames_max == 0, "reverse_group_frames_max"),
+        (s.thumbs_kept_max == 0, "thumbs_kept_max"),
+        (s.thumb_requests_max == 0, "thumb_requests_max"),
+    ];
+    match zero.iter().find(|(z, _)| *z) {
+        Some((_, name)) => Err(PlayerError::Setting(name)),
+        None => Ok(()),
+    }
+}
+
+/// Samples of `ms` milliseconds at `shape`'s rate, at least one.
+fn ahead_samples(shape: SoundShape, ms: u32) -> usize {
+    let n = u64::from(shape.rate.get()) * u64::from(ms) / 1000;
+    usize::try_from(n).unwrap_or(usize::MAX).max(1)
+}
+
+/// The tick of sample `k` from `from`, the clock's last tick past its range.
+fn tick_of(shape: SoundShape, from: Tick, k: u64) -> Tick {
+    i64::try_from(k).ok().and_then(|k| shape.tick_of(from, k)).unwrap_or(Tick(i64::MAX))
+}

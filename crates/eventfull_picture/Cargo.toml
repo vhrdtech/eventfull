@@ -1,0 +1,17 @@
+[package]
+name = "eventfull_picture"
+description = "Pictures for eventfull: pixel formats, YUV colour, checked planes and a video's frame index"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_time = { workspace = true }
+exact_units = { workspace = true }
+
+[lints]
+workspace = true

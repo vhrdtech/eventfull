@@ -48,14 +48,14 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   - `Project` trait in `lib.rs`, one call per change; `entry.rs` (`Entry`, `Call`), `project.rs` (refusals), `model.rs` (each call's effect and inverse), `user.rs` (user items, actors).
   - Time types are `eventfull_time`'s own; type refs, typed items, dimensions and track kinds are ww_tape's, both re-exported.
   - No I/O. Versioned as a wire_weaver API: wire `w0.0` (the design line) in `[package.metadata.wire_weaver]`, checked by
-    `tests/it/evolution.rs` (`just api-check`); from `w1.0` on, `just api-save` keeps `api_snapshots/`.
-  - `build.rs` embeds the crate's bundle, with every definition in-line, and its ApiHash (`BUNDLE`, `API_HASH`).
-- `crates/eventfull_time/` — the time types (CORE-62): `clock.rs`, `tick.rs`, `period.rs`, `map/` (clock maps,
-  composition, inverse), `epoch.rs` (epoch chains, wide ticks), `axis.rs` (view anchor, f64 affines).
+    `tests/it/evolution.rs` (`just api-check`) against `api_snapshots/`, which `just api-save` writes (`crates/eventfull_api_save/`: no eventfull dependency, so it runs after a version bump).
+  - `own_snapshot!()` embeds the saved snapshot's bundle and its ApiHash (`SNAPSHOT_BUNDLE`, `SNAPSHOT_API_HASH`).
+- `crates/eventfull_time/` — the time types (CORE-62): `clock.rs`, `tick.rs`, `period.rs`, `map/` (clock maps, composition, inverse), `epoch.rs` (epoch chains, wide ticks), `axis.rs` (view anchor, f64 affines).
   - no_std with alloc on exact_units; keep it building for `wasm32-unknown-unknown`. Exact or refused: every rounding is named.
   - Feature `shrink_wrap` derives the wire forms on the types themselves (validate hooks keep the constructors' rules).
     It adds `ClockDef` and `ClockMapDef` for `Clock` and `ClockMap` (`wire.rs`): one time model, no copies.
   - Wire `w0.0`, checked by `tests/it/evolution.rs`.
+- `crates/eventfull_picture/`, `crates/eventfull_sound/` — the decoders' contracts (TL-101), no_std, pure Rust, wasm32: `picture.rs` (`Picture`, formats, colour), `index.rs` (`FrameRef`, `FrameIndex`: `FixedRate`, `FrameList`), `read.rs` (`VideoRead`); `sound.rs` (`Sound`), `read.rs` (`SoundRead`). `crates/eventfull_image/`: stills, pure Rust, wasm32 (TL-108): `decode_picture`, `Stills` (a file or folder as a `VideoRead`), `shape.rs`, `encode_jpeg`; `image` with `png` and `jpeg` only. Ticks are 1 ns of the source's media clock. `crates/eventfull_ffmpeg/` implements both over FFmpeg (TL-102), the one native media crate: `source.rs` (open, media clock, seek, `probe`), `video/` (`VideoReader`), `sound/` (`SoundReader`, resampling), `hw.rs` (VA-API, CUDA; its only `unsafe`), `filter.rs` (`FilterGraph`, `SoundGraph`), `pump/` (`Pump`, ranges, the sink traits, `Cadence`: frames at a rate), `sinks/` (remux, encoders, mux, sound edit, JPEG, raw video and sound; TL-105, TL-111), `index.rs` (`FrameScan`: the frame index by a packet scan, growing with the file; TL-109), `synth.rs` (feature `synth`). No `ffmpeg-next` type in its API. `crates/eventfull_player/` plays them (TL-104), pure Rust, threads, no runtime: `player.rs` (the clock, seek, scrub, speeds, `drive`), `readers.rs` (picture, sound and thumbnail threads), `audio.rs` (`AudioOut`, `SoundFeed`), `frames.rs` (`FrameSource`), `fake.rs` (feature `fake`). `crates/eventfull_audio_out/`: `CpalOut`, the player's sound device on cpal (TL-106): `device.rs` (the stream on its own thread, faults), `position.rs` (the smoothed play position, the stall watch).
 - `crates/eventfull_store/` — runs in one project file (CORE-19, CORE-121):
   - `project/` (`ProjectFile`: one `TapeMux`, entries, the model, undo and redo; `hook.rs` the host's veto; `run.rs` a run's tracks through the mux, `resume.rs` recovery and reopen, `memory.rs` memory projects, `run_file.rs`). `layout.rs` (stream files, piece files), `describe.rs` (the run's clocks, maps, tracks and typed items, taken by each chain as definitions and puts). `write.rs` (`RunWriter`: a run in a project, handles parked, close), `series.rs` (a series track's open chunk and summaries over its element's type).
   - `series_writer.rs` (`SeriesWriter`: the project file or a stream file), `read/mod.rs` (`ChainReader`, `RunReader`: pieces, chain check, chunk directory, items, samples, salvage). `read/series_summaries.rs`: zoomed-out series reads, decoded summary blocks kept; `read/series_columns.rs`: series columns for drawing; `read/events/mod.rs`: event reads on packed chunks.
@@ -68,19 +68,19 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
 - `crates/eventfull_async/` — futures and a stream over the store's `poll_*` methods, on any executor; no runtime (tokio only in tests).
 - `crates/eventfull_view/` — the view model, no egui:
   - `state.rs`, `window.rs`, `context.rs` (API-1), `layout.rs` (API-2, wire `w0.0`), `lanes.rs`, `command.rs` (IX-12), `intent.rs` (edits into ops). `axis.rs` (the time axis: pieces, folds), `exact.rs` (exact time: grids, instants, the calendar), `spans.rs` (sorted stretches).
-  - `ruler/` (the ruler's layout: ladder, texts, the second clock's comb), `events/` (an event lane's layout: cells, store reads, merge rule, labels). `series/` (a series lane's layout: envelopes, lines, cuts, value ranges). `packets/` (packet rows with time down, groups, the inspector card; TL-99). `decode/` (decoders by item type, fallbacks by field name, text, hex; tooltips; packets).
-- `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans, CAN), libm only. `crates/eventfull_samples/` writes them to a closed store run for the gallery, tests and benches, once each into a cache every process shares (`cache.rs`). `crates/eventfull_sample_decoders/`: the samples' CAN decoders, for tests, the gallery and benches.
+  - `ruler/` (the ruler's layout: ladder, texts, the second clock's comb), `events/` (an event lane's layout: cells, store reads, merge rule, labels). `series/` (a series lane's layout: envelopes, lines, cuts, value ranges). `packets/` (packet rows with time down, groups, the inspector card; TL-99). `decode/` (decoders by item type, fallbacks by field name, text, hex; tooltips; packets). `frames/` (video from the host, TL-38: `FrameSource` over `eventfull_picture`'s pictures, the picture lane, the frame view).
+- `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans, CAN, video frames), libm only. `crates/eventfull_samples/` writes them to a closed store run for the gallery, tests and benches, once each into a cache every process shares (`cache.rs`). `crates/eventfull_sample_decoders/`: the samples' CAN decoders and generated video as a `FrameSource`, for tests, the gallery and benches.
 - `crates/eventfull_selfperf/` — own performance as tracks of a run the app lends (TL-69): `lib.rs` (`SelfPerf::attach`, the grid fill, hitches), `tracks.rs`, `host.rs` (the host clock, the `Host` port: `SystemHost`, `ManualHost`), `memory.rs` (resident set). Off by default; warm frames allocate nothing.
 - `crates/eventfull_testfork/` — tests only (unix): `HeldChild`, a child forked and held at a chosen point holding the parent's descriptors. It forces the races a fork opens with `unsafe` (fork, pipe, `_exit`). `crates/eventfull_testalloc/`: tests only, the counting allocator of the test binaries.
 - `crates/eventfull_book_shots/` — the ww_tape book's data figures (TL-79): `drive.rs` (example_drive's hour), `rf.rs` (example_rf's RF capture), `shots.rs`, `board.rs` (the timeline's painters), `render.rs` (PNG). `just book-shots` writes `shots/`; its tests fail when a committed shot differs from a fresh render. `crates/eventfull_headless/`: `cpu_harness`, egui_kittest on a CPU rasteriser.
-- `crates/eventfull_benchmarks/` — benchmarks of time codecs and lane rendering (`cargo run --release -p eventfull_benchmarks -- run DATA_DIR`); a binary, not part of any consumer's build.
-- `crates/eventfull_gallery/` — binary `eventfull-gallery` (`just gallery`), the only crate with eframe:
+- `crates/eventfull_benchmarks/` — benchmarks of time codecs and lane rendering (`cargo run --release -p eventfull_benchmarks -- run DATA_DIR`); a binary, not part of any consumer's build. The scenarios (SCN): `eventfull_scenario` the frame (trait, runner, worker, report tables; no egui), `eventfull_scenarios` one module each, `eventfull_scenarios_ui` their gallery page; binaries `eventfull-scenarios-run` (headless, no egui; `just scenarios-run`) and `eventfull-scenarios` (the window; `just scenarios`), arguments in `eventfull_scenarios_args`.
+- `crates/eventfull_gallery/` — the window's frame and the UI elements' pages, opened by `eventfull-scenarios`:
   - `gallery.rs` (switches, page list), `registry.rs` (`Page`, `PageEntry` via inventory).
-  - `pages/` (a module per page: theme, view model, ruler, event lane, series lane; `panel.rs` what the element pages share).
+  - `pages/` (a module per page: theme, view model, ruler, event lane, series lane; `panel.rs` what the element pages share; `media.rs` the Media page: a file played by `eventfull_player` on `eventfull_ffmpeg` and `CpalOut`, so the gallery needs FFmpeg's and ALSA's headers).
 - `crates/eventfull_timeline/` — the egui painters and the widget over a store (`widget/`); lane bodies go to a `SurfaceProvider` (`surface.rs`):
   - `ruler.rs` (the time ruler's painter, both orientations), `events.rs`, `series.rs` and `packets.rs` (the lanes' texts; the packet card), `frame.rs` (along and across to screen points), `overlay.rs` (the debug overlay), `cut.rs` (texts drawn shorter).
   - `theme/` (the new UI's colour tokens, sizes and fonts; the fonts and their OFL licences in `fonts/`).
-- `crates/eventfull_gpu/` — lane bodies on the GPU, wgpu only (TL-95): `GpuLanes` on vhrd_egui's `ve_gpu::Batch`; `events.rs` (glyphs), `series.rs` (envelopes, traces, lines), `packets.rs` (packet rows, groups), `draw.rs`. Generic GPU pieces go into ve_gpu.
+- `crates/eventfull_gpu/` — lane bodies on the GPU, wgpu only (TL-95): `GpuLanes` on vhrd_egui's `ve_gpu::Batch`; `events.rs` (glyphs), `series.rs` (envelopes, traces, lines), `packets.rs` (packet rows, groups), `draw.rs`; `pictures/` (`GpuPictures`: YUV planes as textures, RGB in WGSL; the frame view, picture lanes; TL-38). Generic GPU pieces go into ve_gpu.
 
 Keep both crates free of app-specific code (IOWeaver protocol types, RockFace-specific UI). A protocol decoder belongs
 in the app that knows the protocol and reaches lanes through hooks (an event lane's `look`), not in this repo.
@@ -99,7 +99,7 @@ is a breaking change: say so in the CHANGELOG and, if practical, open the matchi
 just test        # cargo nextest run (unit tests + the kittest suite), then cargo test --doc
 just lint        # cargo fmt --check, cargo clippy -D warnings, spl check (spirit_level.toml); checks only, never edits
 cargo fmt --all  # fixes formatting, max_width 140 (rustfmt.toml)
-just gallery     # the gallery of the new UI elements in a native window
+just scenarios   # the window: the scenarios and the UI elements' pages; `just scenarios-run` the scenarios headless, with a report
 just snapshots   # refresh the kittest image snapshots after an intended visual change, then commit the PNG files
 just install     # nothing put on PATH: a build check with the deploy profile
 just deploy      # refuses on local changes, git pull --ff-only, build, test
@@ -124,7 +124,7 @@ Keep the justfile recipes a superset of what the workflow does.
   regardless of track length. Don't reintroduce an O(track length) pass per frame.
 - Native build steps allowed (spl `no-sys-crates`):
   - `cc` for blake3 through ww_tape (set `pure` so it compiles nothing) and for winit's android-activity and wayland-backend.
-  - `pkg-config` (khronos-egl, wayland-sys, x11-dl: native windows and GL), `objc-sys` (winit on macOS), and `rayon-core` and `wasm-bindgen-shared` (a `links` key only, pure Rust).
+  - `pkg-config` (khronos-egl, wayland-sys, x11-dl: native windows and GL), `objc-sys` (winit on macOS), and `rayon-core` and `wasm-bindgen-shared` (a `links` key only, pure Rust). `ffmpeg-sys-next` in `eventfull_ffmpeg` only: the system FFmpeg, linked (no pure-Rust H.264 or HEVC decoder exists), bindings by `bindgen` through `clang-sys`; a build needs clang and FFmpeg's development files. `alsa-sys` in `eventfull_audio_out` only, through cpal, on Linux: the system's sound devices (ALSA, PipeWire through its plugin); a build needs ALSA's development files.
 
 ## Tests
 

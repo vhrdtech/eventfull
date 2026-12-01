@@ -1,0 +1,47 @@
+//! The cursor and the replay transport in the widget (API-3, IX-15): the keys, and what a frame tells the host.
+
+use egui::{Key, Ui};
+use eventfull_core::TrackId;
+use eventfull_time::Tick;
+use eventfull_view::{CursorBy, ViewState};
+
+/// A click on a lane: where the cursor went and on which track's lane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Click {
+    /// The tick under the pointer, where the cursor now is.
+    pub tick: Tick,
+    /// The lane's track, the overlay layer the pointer reads where the lane draws several.
+    pub track: Option<TrackId>,
+}
+
+/// The cursor moved this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CursorMove {
+    /// Where it is now.
+    pub to: Option<Tick>,
+    /// Who moved it; a click wins over the playhead in the same frame.
+    pub by: CursorBy,
+}
+
+/// The transport keys of the command table (IX-12): Space plays or pauses, J / K / L run the ladder. True when one was
+/// pressed. A text field taking the keyboard keeps them.
+pub(super) fn keys(ui: &Ui, view: &mut ViewState) -> bool {
+    if ui.ctx().egui_wants_keyboard_input() {
+        return false;
+    }
+    let pressed = |k| ui.input(|i| i.key_pressed(k));
+    let t = view.transport_mut();
+    let mut any = false;
+    for (key, f) in [
+        (Key::Space, eventfull_view::Transport::play_pause as fn(&mut eventfull_view::Transport)),
+        (Key::K, eventfull_view::Transport::pause),
+        (Key::L, eventfull_view::Transport::forward),
+        (Key::J, eventfull_view::Transport::reverse),
+    ] {
+        if pressed(key) {
+            f(t);
+            any = true;
+        }
+    }
+    any
+}

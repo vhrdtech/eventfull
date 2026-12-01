@@ -11,6 +11,7 @@
 mod glyphs;
 mod layers;
 mod reads;
+mod transport;
 mod worker;
 
 use std::collections::BTreeMap;
@@ -22,13 +23,16 @@ use eventfull_store::{ItemTimes, Store, TrackFacts, TrackShape, Tracks};
 use eventfull_time::{ClockKey, TickSpan};
 use eventfull_view::arrange::{self, Arrangement, Hit, Input, LaneSize, NarrowRuler, Slot, SlotKind};
 use eventfull_view::lanes::{Lanes, TrackInfo};
-use eventfull_view::{LayoutOwned, NO_SPANS, Orientation, TimeAxis, ViewState, Viewport, WindowError};
+use eventfull_view::{
+    CursorBy, LayoutOwned, NO_SPANS, Orientation, PlayClock, SystemPlayClock, TimeAxis, ViewState, Viewport, WindowError,
+};
 
 use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::Mark;
 use eventfull_view::packets::{LaneLook, RowRule};
 use layers::{Chip, Drawn, Part};
 pub use reads::LaneError;
+pub use transport::{Click, CursorMove};
 pub use worker::BIN_BUILD_COST_PER_LIST;
 use worker::{DrawList, HoverAsk, LaneAsk, LaneBody, Request, Worker};
 
@@ -103,6 +107,14 @@ pub struct TimelineResponse {
     pub window: window::WindowResponse,
     /// The track under the pointer, when it is over a lane.
     pub hovered: Option<TrackId>,
+    /// A click on a lane, which put the cursor there (API-3).
+    pub click: Option<Click>,
+    /// The cursor moved this frame, and who moved it (API-3): a host playing on its own player seeks on
+    /// [CursorBy::Pointer].
+    pub cursor_moved: Option<CursorMove>,
+    /// A transport key (Space, J, K, L) changed the transport this frame (IX-15): a host playing on its own player
+    /// reads [ViewState::transport] and plays, pauses or changes speed.
+    pub transport_changed: bool,
 }
 
 /// The timeline widget over a store: keep it between frames.
@@ -134,6 +146,10 @@ pub struct Timeline {
     readout: String,
     /// The selected item: its packet row grows its card.
     selected: Option<(TrackId, u64)>,
+    /// The seconds the playhead moves by on the view's own clock.
+    play_clock: Arc<dyn PlayClock>,
+    /// Whether the widget takes the transport keys.
+    transport_keys: bool,
 }
 
 impl Timeline {
@@ -182,7 +198,22 @@ impl Timeline {
             chips: Vec::new(),
             readout: String::new(),
             selected: None,
+            play_clock: Arc::new(SystemPlayClock::new()),
+            transport_keys: true,
         })
+    }
+
+    /// Moves the playhead on the view's own clock by `clock` from the next frame on (IX-15): the system's monotonic
+    /// clock by default, a [ManualPlayClock](eventfull_view::ManualPlayClock) for deterministic replay and tests.
+    pub fn set_play_clock(&mut self, clock: Arc<dyn PlayClock>) {
+        self.play_clock = clock;
+    }
+
+    /// Whether the widget takes the transport keys: Space plays or pauses, J / K / L run the speed ladder (IX-15). On
+    /// by default; a host with several timelines, or its own key map (IX-11), turns it off and runs the transport
+    /// commands itself.
+    pub fn set_transport_keys(&mut self, on: bool) {
+        self.transport_keys = on;
     }
 
     /// The lanes as last built.
@@ -232,6 +263,12 @@ impl Timeline {
     /// Where the body of `track`'s lane was on screen last frame, if it was.
     pub fn lane_rect(&self, track: TrackId) -> Option<Rect> {
         self.bodies.iter().find(|(t, _)| *t == track).map(|(_, r)| *r)
+    }
+
+    /// Where the bodies of the lanes on screen last frame were, all together: a host draws a strip of its own along the
+    /// same time between their ends (a picture lane, TL-38).
+    pub fn bodies_rect(&self) -> Option<Rect> {
+        self.bodies.iter().map(|(_, r)| *r).reduce(Rect::union)
     }
 
     /// The items under the pointer as last read: the lane's track, the mark's items, and the first of them read.
@@ -305,6 +342,11 @@ impl Timeline {
 
     /// Shows the timeline in `rect` and takes this frame's input; `layout` gains the window's switches and folds.
     ///
+    /// The cursor is the view's (API-1): first the view takes in what linked views and the host changed in its context,
+    /// then the transport keys run, then the playhead moves on the view's own clock while playing (stopping at the ends of `frame.run`), and follow
+    /// keeps it in view. A host whose player owns time calls [ViewState::drive] before. While playing, the widget asks
+    /// for the next frame.
+    ///
     /// # Errors
     ///
     /// A window the view refuses to pan or zoom to.
@@ -320,6 +362,10 @@ impl Timeline {
         provider: Option<&mut dyn SurfaceProvider>,
     ) -> Result<TimelineResponse, WindowError> {
         self.worker.take(&mut self.shown);
+        let first = view.cursor();
+        let linked = view.sync();
+        let transport_changed = self.transport_keys && transport::keys(ui, view);
+        let played = view.advance(&*self.play_clock, frame.run)?;
         self.upkeep(layout, view.clock().key());
         let o = layout.arrangement.orientation;
         let sizes = window::sizes(theme, o);
@@ -378,10 +424,24 @@ impl Timeline {
         let w = window::show(ui, rect.min, theme, view, &input, &mut content, &mut self.scroll)?;
         content.finish(ui.painter());
         self.chip_clicks(ui);
-        if let Some(Hit::Lane { slot, along, .. }) = w.clicked
-            && let Some(track) = a.slots.get(slot).and_then(Slot::track)
-        {
-            self.click(self.active_layer(track), f64::from(along));
+        let mut click = None;
+        if let Some(Hit::Lane { slot, along, .. }) = w.clicked {
+            let track = a.slots.get(slot).and_then(Slot::track).map(|t| self.active_layer(t));
+            if let Some(track) = track {
+                self.click(track, f64::from(along));
+            }
+            click = view.cursor().map(|tick| Click { tick, track });
+        }
+        let by = if click.is_some() {
+            Some(CursorBy::Pointer)
+        } else if played {
+            Some(CursorBy::Playhead)
+        } else {
+            (linked && view.cursor() != first).then_some(CursorBy::Linked)
+        };
+        let cursor_moved = by.map(|by| CursorMove { to: view.cursor(), by });
+        if view.transport().playing().is_some() {
+            ui.ctx().request_repaint();
         }
         if let Some(o) = w.orientation {
             layout.arrangement.orientation = o;
@@ -401,7 +461,7 @@ impl Timeline {
         if h.ask.is_some() && h.ask == self.request.hover && !h.items.is_empty() {
             area.on_hover_ui_at_pointer(|ui| tooltip(ui, theme, view.clock(), h));
         }
-        Ok(TimelineResponse { window: w, hovered })
+        Ok(TimelineResponse { window: w, hovered, click, cursor_moved, transport_changed })
     }
 
     /// A click at `along` on `track`'s packet lane selects the row there, or lets go of it when it was selected.

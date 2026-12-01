@@ -1,0 +1,21 @@
+[package]
+name = "eventfull_api_save"
+description = "Saves the API snapshots of eventfull's wire_weaver crates without compiling them"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+include.workspace = true
+publish = false
+
+[[bin]]
+name = "eventfull-api-save"
+path = "src/main.rs"
+
+# No eventfull crate here: this binary has to build when eventfull_core does not, right after a version bump
+[dependencies]
+wire_weaver_evolution = { workspace = true }
+
+[lints]
+workspace = true
