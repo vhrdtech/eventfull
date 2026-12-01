@@ -1,0 +1,542 @@
+// eventfull_view 0.38.0 traits and types, saved by `ww api save`.
+// Do not edit, bump the crate version and save a new snapshot instead.
+// shrink_wrap sha256: 0af423c2e69e358890424c3e358102a143b9e7d07ecb899bd05fb8f74ab7b413
+(magic: 2837124336, ww_self_version: (major: 0, minor: 7, patch: 0), root: (docs: [
+    "The view model of eventfull, without egui: what a timeline view shows and where, apart from how it is drawn.",
+    "",
+    "- [ViewState]: one view\'s reference clock, visible [Window], cursor, hover, selection and pinned flag, with pure",
+    "  pan, zoom, fit and focus, and pixel to tick conversion over a [Viewport].",
+    "- [ViewContext]: shared by several views and the host (API-1). Linked views follow it both ways; a pinned view",
+    "  keeps its own window but shares the cursor, hover and selection. A version counter tells a view it changed.",
+    "- [Layout]: the saved layout (API-2) as wire_weaver types: lanes by [TrackId](eventfull_core::TrackId), lane sizes, hidden and pinned",
+    "  lanes, groups, the depth limit, the reference clock and the zoom; [Layouts] holds named ones.",
+    "- [lanes]: the ordered lane list from track identities and a layout, in identity order, grouped by path prefix,",
+    "  with a lane group per clock that has no map path to the reference clock (TL-23).",
+    "- [arrange]: where a window\'s parts sit with time across or down (E7, E13): toolbar, ruler, marker column, lane",
+    "  heads and bodies, overview strip and readout bar, the lanes scrolled across, hit testing and the wheel.",
+    "- [Command]: view commands by stable id with typed arguments (IX-12), listed in [COMMANDS] for a palette.",
+    "- [TimeAxis]: the window as pieces of true time and folded idle stretches, in points along the axis, with no",
+    "  direction: painters map along and across by [Orientation].",
+    "- [ruler]: the time ruler\'s layout (frame 12) in its three styles, and a second clock\'s comb.",
+    "- [events]: an event lane\'s layout (frame 2) from a store track\'s segments: the merge rule, errors in their own",
+    "  pass, instant diamonds, group glyphs and labels by fitting, its reads bounded by the lane\'s length.",
+    "- [series]: a series lane\'s layout (frame 4) from a store track\'s summaries and samples: min-max envelopes with a",
+    "  mean, lines with dots, restarts cut, a pill and a range per scale, lanes per channel, reads bounded by its length.",
+    "- [overlay]: the debug overlay over a lane (TL-68): chunk and piece boundaries, the levels that answered, the",
+    "  lane\'s reads and timings, unread, lost and damaged stretches, from the store\'s explain; off by default.",
+    "- [decode]: decoders keyed by item type (TL-90): an item\'s labels, colour category and tooltip lines, with a",
+    "  fallback by field name from the type\'s API bundle, else text, else hex.",
+    "- [packets]: a packet lane\'s layout (E14, frame v02): with time down, items as rows of decoded fields, rows nearer",
+    "  than a line merged into groups, errors on top, and the inspector card of a selected row.",
+    "- [Transport]: replay (IX-15): play, pause, the J / K / L ladder and follow, the playhead moved by a [PlayClock] or",
+    "  put by the host\'s player (IX-21).",
+    "- [frames]: video frames from the host (TL-38): the [FrameSource](frames::FrameSource) seam, YUV pictures, the",
+    "  picture lane of frames at zoom and the frame view at the cursor.",
+    "- [EditIntent]: an edit a person makes in a view, turned into an `eventfull_core` [Entry](eventfull_core::Entry).",
+    "",
+    "The saved layout is on wire_weaver\'s wire version [VERSION] (`w0.0`), the design line, checked by the evolution test",
+    "without a saved snapshot. [BUNDLE] is the layout types\' API bundle, made from the source at build time, and",
+    "[API_HASH] its hash: a layout file can carry both, so a reader knows which layout it holds.",
+], crate_idx: 0, trait_name: "eventfull_view", items: [], compact_id: None, meta: None), types: [
+    SkippedFullVersion(crate_idx: 1, type_name: "RunId", signature: [
+        185,
+        172,
+        60,
+        192,
+        189,
+        135,
+        248,
+        38,
+        9,
+        204,
+        1,
+        236,
+        67,
+        119,
+        0,
+        50,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "TrackId", signature: [
+        222,
+        18,
+        94,
+        239,
+        61,
+        175,
+        100,
+        150,
+        93,
+        173,
+        62,
+        51,
+        197,
+        228,
+        0,
+        84,
+    ]),
+    SkippedFullVersion(crate_idx: 2, type_name: "ClockKey", signature: [
+        90,
+        140,
+        150,
+        212,
+        141,
+        159,
+        17,
+        115,
+        24,
+        69,
+        9,
+        178,
+        201,
+        231,
+        156,
+        240,
+    ]),
+    SkippedFullVersion(crate_idx: 2, type_name: "ClockOrigin", signature: [
+        117,
+        48,
+        104,
+        58,
+        250,
+        51,
+        215,
+        212,
+        178,
+        57,
+        32,
+        107,
+        100,
+        81,
+        170,
+        109,
+    ]),
+    SkippedFullVersion(crate_idx: 2, type_name: "Tick", signature: [
+        218,
+        124,
+        65,
+        105,
+        51,
+        52,
+        179,
+        225,
+        102,
+        153,
+        85,
+        211,
+        247,
+        68,
+        201,
+        43,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The reference clock a layout names: its key and what survives a restart of the device that counts it.",
+        "",
+        "A [ClockKey] of a boot or epoch clock holds the boot count, so after a restart the same clock has a new key. The",
+        "origin and the label stay, and [ClockRefOwned::matches] finds the clock again by them.",
+    ], ident: "ClockRef", generics: [], fields: Named([
+        (ident: Some("key"), default: None, since: None, ty: OutOfLine(type_idx: 2), docs: [
+            "The clock\'s key when the layout was saved.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("origin"), default: None, since: None, ty: OutOfLine(type_idx: 3), docs: [
+            "What tick 0 is, as the clock told when it was saved.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("label"), default: None, since: None, ty: String, docs: [
+            "The clock\'s label when it was saved.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A group a person made: a name and its members.",
+    ], ident: "GroupDef", generics: [], fields: Named([
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [
+            "The name it shows and is keyed by.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("members"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 1)), docs: [
+            "The tracks in it, in the order made.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Which group: a default one by its path prefix, or one a person made by its name.",
+    ], ident: "GroupKey", generics: [], variants: [
+        (docs: [
+            "The readable path segments every member\'s path starts with.",
+        ], ident: "Path", fields: Named([
+            (ident: Some("segments"), default: None, since: None, ty: Vec(String), docs: [
+                "The segments, outermost first.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "A group a person made. Its members on another clock than the view\'s axis form a group of their own under the",
+            "same name, which folds on its own.",
+        ], ident: "User", fields: Named([
+            (ident: Some("name"), default: None, since: None, ty: String, docs: [
+                "Its name.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("clock"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 2)), docs: [
+                "The clock of the lane group the header is in; none on the view\'s axis.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [
+            "The lanes hanging under a track\'s lane: its children and derived tracks (TRK-17).",
+        ], ident: "Under", fields: Named([
+            (ident: Some("track"), default: None, since: None, ty: OutOfLine(type_idx: 1), docs: [
+                "The track of that lane.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "One lane\'s settings, by the identity of its track.",
+    ], ident: "LaneDef", generics: [], fields: Named([
+        (ident: Some("track"), default: None, since: None, ty: OutOfLine(type_idx: 1), docs: [
+            "The track the lane shows.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("across_px"), default: None, since: None, ty: Option(some_ty: NumericAny(Base(U16))), docs: [
+            "Size across the time axis in points; none is the widget\'s default.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("hidden"), default: None, since: None, ty: Bool, docs: [
+            "Left out of the lanes and listed among the hidden.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("pinned"), default: None, since: None, ty: Bool, docs: [
+            "Kept at the start of its lane group, out of any group.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("detach"), default: None, since: None, ty: Bool, docs: [
+            "Placed by its path, not under the lane of its `parent` or `source` (TRK-17).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("channels"), default: None, since: None, ty: OutOfLine(type_idx: 9), docs: [
+            "A series lane\'s channels: overlaid or a lane each (S5).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("glyph"), default: None, since: None, ty: OutOfLine(type_idx: 10), docs: [
+            "An event lane\'s groups: histogram, block or hatched (OQ1).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("range"), default: None, since: None, ty: OutOfLine(type_idx: 11), docs: [
+            "How a growing series track\'s value range follows its samples.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("scale"), default: None, since: None, ty: OutOfLine(type_idx: 12), docs: [
+            "The count an event lane\'s group draws at full height (S31).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("values"), default: None, since: None, ty: OutOfLine(type_idx: 13), docs: [
+            "How a series lane spaces its values: linear or log (TL-45).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("look"), default: None, since: None, ty: OutOfLine(type_idx: 14), docs: [
+            "How an event lane draws its items: glyphs or packet rows (E14).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("rows"), default: None, since: None, ty: OutOfLine(type_idx: 15), docs: [
+            "Where a packet lane\'s rows merge into groups (S8).",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "How a lane draws its channels (S5), saved per lane ([crate::LaneDef]).",
+    ], ident: "Channels", generics: [], variants: [
+        (docs: [
+            "Lanes from [LANES_FROM_CHANNELS] channels, overlaid below (the design\'s pick); I and Q of a complex",
+            "element in lanes of their own.",
+        ], ident: "Auto", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "All channels in one lane on one scale.",
+        ], ident: "Overlay", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "One lane per channel, each on the same scale.",
+        ], ident: "Lanes", fields: Unit, discriminant: 2, since: None),
+    ], path: Some([
+        "series",
+    ]), instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "How a group is drawn (OQ1), saved per lane ([crate::LaneDef]); a group narrower than [HISTOGRAM_MIN_PX] is a solid",
+        "bar in each.",
+    ], ident: "GroupGlyph", generics: [], variants: [
+        (docs: [
+            "A density histogram over the group\'s extent, a bar per [BIN_PX] (the design\'s pick).",
+        ], ident: "Histogram", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "A block shaded by the log of its count.",
+        ], ident: "Block", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "A hatched block.",
+        ], ident: "Hatched", fields: Unit, discriminant: 2, since: None),
+    ], path: Some([
+        "events",
+    ]), instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "How a growing track\'s value axes follow samples past them, saved per lane ([crate::LaneDef]).",
+    ], ident: "RangeRule", generics: [], variants: [
+        (docs: [
+            "The range widens to take them, never narrows, and the lane marks the sample where it widened.",
+        ], ident: "Widen", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "The range stays as first found; samples past it are marked at the lane\'s edge.",
+        ], ident: "Fixed", fields: Unit, discriminant: 1, since: None),
+    ], path: Some([
+        "series",
+    ]), instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "The count a group draws at full height (S31), saved per lane ([crate::LaneDef]): a group of one item draws at",
+        "[LEVEL_MIN], each decade above it higher by the same step, a count past the full one at the top.",
+    ], ident: "CountScale", generics: [], variants: [
+        (docs: [
+            "Full at 10^4 items: a step of 0.175 a decade.",
+        ], ident: "To10k", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Full at 10^6 items: a step of about 0.117 a decade (the pick).",
+        ], ident: "To1M", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "Full at 10^9 items: a step of about 0.078 a decade.",
+        ], ident: "To1G", fields: Unit, discriminant: 2, since: None),
+    ], path: Some([
+        "events",
+    ]), instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "How a series lane spaces values across its lanes, saved per lane ([crate::LaneDef]); lanes that share a scale share",
+        "it too.",
+    ], ident: "ValueScale", generics: [], variants: [
+        (docs: [
+            "Equal steps of value take equal room.",
+        ], ident: "Linear", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Each decade takes equal room, symmetric about zero: linear within the axis\' floor of zero.",
+        ], ident: "Log", fields: Unit, discriminant: 1, since: None),
+    ], path: Some([
+        "series",
+    ]), instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "How an events track\'s lane draws its items, saved per lane ([crate::LaneDef]).",
+    ], ident: "LaneLook", generics: [], variants: [
+        (docs: [
+            "Packet rows with time down where the track\'s decoder gives packets, else glyphs.",
+        ], ident: "Auto", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Glyphs, merged by the glyph rule (E3).",
+        ], ident: "Glyphs", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "Packet rows with time down; glyphs with time across, where a row has no room.",
+        ], ident: "Packets", fields: Unit, discriminant: 2, since: None),
+    ], path: Some([
+        "packets",
+    ]), instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Where a packet lane\'s rows merge into groups (S8), saved per lane ([crate::LaneDef]).",
+    ], ident: "RowRule", generics: [], variants: [
+        (docs: [
+            "Rows starting less than one line ([ROW_PX]) apart merge (the pick).",
+        ], ident: "Line", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "The glyph rule\'s 3 point gap: rows stay apart down to 3 points, a row\'s texts drawn only where the next row is",
+            "a line away.",
+        ], ident: "Glyph", fields: Unit, discriminant: 1, since: None),
+    ], path: Some([
+        "packets",
+    ]), instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "One layer of an overlay lane: a track, read at its current pointer or in one run.",
+    ], ident: "LayerRef", generics: [], fields: Named([
+        (ident: Some("track"), default: None, since: None, ty: OutOfLine(type_idx: 1), docs: [
+            "The track drawn.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("run"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 0)), docs: [
+            "The run it is read in alone: run 3 of a signal over run 5 of it; none reads the track\'s current pointer.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "One view\'s layout: what lanes show in which order, how they group, and where the view looks.",
+    ], ident: "Layout", generics: [], fields: Named([
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [
+            "The name a person picks it by among [Layouts].",
+        ], slot: None, series_opaque: false),
+        (ident: Some("reference"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 5)), docs: [
+            "The clock the view\'s axis counts, named so a device restart still finds it; none picks the first track\'s.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("window"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 18)), docs: [
+            "The visible window on the reference clock, as the view held it; none leaves the view where it is.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("lanes"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 8)), docs: [
+            "Lanes a person has placed or changed, in display order; tracks not listed follow in identity order.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("groups"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 6)), docs: [
+            "Groups a person made, in order; a track sits in the first that names it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("collapsed"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 7)), docs: [
+            "Groups shown folded, user groups and default ones alike.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("overlays"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 19)), docs: [
+            "Lanes a person drew other tracks over (TRK-18), one per host; each replaces whole what hints say of its host.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("depth_max"), default: None, since: None, ty: NumericAny(Base(U8)), docs: [
+            "Levels of default groups made from the path prefix; 0 makes none.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("nest_max"), default: None, since: None, ty: NumericAny(Base(U8)), docs: [
+            "Child levels shown nested in a lane; deeper child tracks get no lane and fold into the deepest shown level.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("ruler_style"), default: None, since: None, ty: OutOfLine(type_idx: 20), docs: [
+            "The time ruler\'s style (S2).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("overlay"), default: None, since: None, ty: OutOfLine(type_idx: 21), docs: [
+            "The debug overlay over the lanes, off by default (TL-68).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("arrangement"), default: None, since: None, ty: OutOfLine(type_idx: 22), docs: [
+            "The window\'s arrangement: orientation, overview strip and marker column (S1, S11, S12).",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A view\'s window exactly: its anchor tick and the f64 seconds from it, so zoom below one tick survives a save.",
+        "On the wire, a window whose values are not finite or whose span is not above zero does not decode.",
+    ], ident: "SavedWindow", generics: [], fields: Named([
+        (ident: Some("anchor"), default: None, since: None, ty: OutOfLine(type_idx: 4), docs: [
+            "The tick of the reference clock the offsets count from.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("start_s"), default: None, since: None, ty: NumericAny(Base(F64)), docs: [
+            "Seconds from the anchor to the window\'s start.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("span_s"), default: None, since: None, ty: NumericAny(Base(F64)), docs: [
+            "The visible span in seconds.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A lane with other tracks drawn over it (TRK-18): its host track and the layers, bottom first.",
+    ], ident: "OverlayDef", generics: [], fields: Named([
+        (ident: Some("host"), default: None, since: None, ty: OutOfLine(type_idx: 1), docs: [
+            "The track whose lane the layers are drawn in.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("layers"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 16)), docs: [
+            "The layers over the host, bottom first; empty takes out every layer the producers\' hints give the host.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "The three ruler styles of frame 12 (S2, OQ13); [RulerStyle::Instrument] is the default.",
+    ], ident: "RulerStyle", generics: [], variants: [
+        (docs: [
+            "A, the instrument scale: wall-time labels, one comb, the spine, the offset comb and landmarks under it.",
+        ], ident: "Instrument", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "B, the vernier: a wall-time comb and an offset comb facing across a hairline.",
+        ], ident: "Vernier", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "C, compact: wall-time labels over one growing comb of offsets.",
+        ], ident: "Compact", fields: Unit, discriminant: 2, since: None),
+    ], path: Some([
+        "ruler",
+    ]), instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The debug overlay\'s switches: a setting of the view saved with its layout ([Layout::overlay]), off by default,",
+        "its parts on once it is. The style picks which parts are drawn; each part still switches alone.",
+        "",
+        "[Layout::overlay]: crate::Layout::overlay",
+    ], ident: "OverlaySettings", generics: [], fields: Named([
+        (ident: Some("on"), default: None, since: None, ty: Bool, docs: [
+            "Whether the overlay is drawn at all.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("style"), default: None, since: None, ty: OutOfLine(type_idx: 23), docs: [
+            "Its style.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("boundaries"), default: None, since: None, ty: Bool, docs: [
+            "Chunk and piece boundaries, each chunk\'s items, bytes, ratio and codec.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("levels"), default: None, since: None, ty: Bool, docs: [
+            "The levels that answered and the cell or column grid.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("timings"), default: None, since: None, ty: Bool, docs: [
+            "The lane\'s time and read counts this frame, cold or warm.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("damage"), default: None, since: None, ty: Bool, docs: [
+            "Unread, lost and damaged stretches with their places.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("chunks"), default: None, since: None, ty: Bool, docs: [
+            "The chunk band under the lane: layout and memory styles.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("pieces"), default: None, since: None, ty: Bool, docs: [
+            "The piece band over the chunk band: layout style.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("pyramid"), default: None, since: None, ty: Bool, docs: [
+            "The pyramid band of summary levels: layout style.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("memory"), default: None, since: None, ty: Bool, docs: [
+            "The running total of bytes held: memory style.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: Some([
+        "overlay",
+    ]), instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A window\'s arrangement settings, saved in its layout: S1, S11 and S12.",
+    ], ident: "WindowSettings", generics: [], fields: Named([
+        (ident: Some("orientation"), default: None, since: None, ty: OutOfLine(type_idx: 24), docs: [
+            "Which way time runs (S1).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("overview"), default: None, since: None, ty: OutOfLine(type_idx: 25), docs: [
+            "Where the overview strip sits when time runs down (S11).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("markers"), default: None, since: None, ty: OutOfLine(type_idx: 26), docs: [
+            "What the marker column shows when time runs down (S12).",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: Some([
+        "arrange",
+    ]), instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "How the debug overlay shows what the store did (TL-76).",
+    ], ident: "OverlayStyle", generics: [], variants: [
+        (docs: [
+            "Facts over the lane: chunk and cell lines, the level and stretch strips, the facts in the readout.",
+        ], ident: "Facts", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "The store\'s layout under the lane, on its time axis: the chunk band with its pieces, and the pyramid band of",
+            "summary levels.",
+        ], ident: "Layout", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "The bytes held in memory under the lane, a running total along it, with the chunk band.",
+        ], ident: "Memory", fields: Unit, discriminant: 2, since: None),
+    ], path: Some([
+        "overlay",
+    ]), instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Which way time runs on screen (S1). The view model\'s layouts never use it; painters and the window\'s arrangement",
+        "map along and across by it. Saved in a layout; it has two values for good, so a newer layout cannot add one.",
+    ], ident: "Orientation", generics: [], variants: [
+        (docs: [
+            "Time runs left to right; along is x, across is y.",
+        ], ident: "Horizontal", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Time runs top to bottom; along is y, across is x.",
+        ], ident: "Vertical", fields: Unit, discriminant: 1, since: None),
+    ], path: None, instance_of: None, future_version: Some(Off))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Where the overview strip sits when time runs down (S11); time running across always puts it on top.",
+    ], ident: "OverviewPlace", generics: [], variants: [
+        (docs: [
+            "Down the right edge, full height (v01).",
+        ], ident: "Side", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Across the top, under the toolbar.",
+        ], ident: "Top", fields: Unit, discriminant: 1, since: None),
+    ], path: Some([
+        "arrange",
+    ]), instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "What the marker column shows when time runs down (S12).",
+    ], ident: "MarkerColumn", generics: [], variants: [
+        (docs: [
+            "Names from [WIDE_FROM_PX] of window width on, numbers only under it.",
+        ], ident: "ByWidth", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Always names, the wide column.",
+        ], ident: "Names", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "Always numbers only, the narrow column.",
+        ], ident: "Numbers", fields: Unit, discriminant: 2, since: None),
+    ], path: Some([
+        "arrange",
+    ]), instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Named layouts of one capture or project, one of them in use.",
+    ], ident: "Layouts", generics: [], fields: Named([
+        (ident: Some("active"), default: None, since: None, ty: String, docs: [
+            "The name of the layout in use.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("layouts"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 17)), docs: [
+            "Every layout, names unique.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+], traits: [], ext_crates: [
+    (crate_id: "eventfull_view", version: (major: 0, minor: 38, patch: 0, pre: None, build: None)),
+    (crate_id: "eventfull_core", version: (major: 0, minor: 38, patch: 0, pre: None, build: None)),
+    (crate_id: "eventfull_time", version: (major: 0, minor: 38, patch: 0, pre: None, build: None)),
+], root_omitted: None, wire: Some((line: 0, revision: 0)), ext_wire: Some([
+    Some((line: 0, revision: 0)),
+    Some((line: 0, revision: 0)),
+    Some((line: 0, revision: 0)),
+]))
