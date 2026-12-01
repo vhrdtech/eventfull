@@ -37,7 +37,7 @@ use shrink_wrap::prelude::*;
 use ww_tape::index::IndexEntry;
 use ww_tape::piece::PieceHeadBlock;
 use ww_tape::{Block, BlockKind, Cut, DescribeOwned, OwnerId, PieceTapes, RecordTrack, TrackKindOwned};
-use ww_tape_fs::follow::{ChainFollower, FollowError, FollowOptions, FollowStart, Followed};
+use ww_tape_fs::follow::{ChainFollower, FollowError, FollowOptions, FollowStart, FollowWake, Followed};
 
 use crate::describe::{Described, TrackOwner, track_def_id};
 use crate::error::StoreError;
@@ -481,19 +481,9 @@ impl ProjectFollower {
         Ok(out)
     }
 
-    /// Wait until the file changes or `timeout` is over, then as [Self::refresh].
-    pub(crate) fn wait_refresh(&mut self, timeout: Duration) -> Result<Refreshed, StoreError> {
-        let mut out = Refreshed::default();
-        match self.chain.wait_next_for(timeout) {
-            Ok(Some(f)) => self.take(&f, &mut out),
-            Ok(None) => {}
-            Err(e) => self.failed(e)?,
-        }
-        let more = self.refresh()?;
-        out.runs.extend(more.runs);
-        out.project |= more.project;
-        out.damage |= more.damage;
-        Ok(out)
+    /// A wait for the project file to change, without the follower ([ChainFollower::wake]).
+    pub(crate) fn wake(&self) -> FollowWake {
+        self.chain.wake()
     }
 
     /// What the walk stopped at and the writer is not writing: the rest of the file, from the end of the last good

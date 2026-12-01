@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- `Store::refresh` on a watched store no longer waits for the follower thread's idle wait (CORE-121).
+
 ## [0.43.0] - 2026-12-01
 
 ### Added

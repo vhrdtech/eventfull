@@ -148,8 +148,10 @@ by IOWeaver" rather than "verified here".
   whose it is by owner (`follow.rs`): entries to the project's model (runs begun, closed, reopened; puts), a run's
   chunks, live log and state records to its follow, shown as a `RunSnapshot` while the run is written and read from
   the file once closed; a thread woken by inotify (`Follow::Watched`) or `Store::refresh` reads on and raises the
-  subscriptions. Tested: `tests/it/follow.rs` (sealed chunks, a block cut by the end of the file, state tracks, a
-  reopened run, writes refused, a watched store's subscription), `tests/it/procs.rs` (a reader in another process
+  subscriptions. The thread waits without the follower's lock (ww_tape_fs `FollowWake`): a refresh waits only for
+  a read in progress. Tested: `tests/it/follow.rs` (sealed chunks, a block cut by the end of the file, state tracks,
+  a reopened run, writes refused, a watched store's subscription), `store.rs` unit test (a refresh while the
+  thread waits), `tests/it/procs.rs` (a reader in another process
   follows each item; a writer killed with SIGKILL loses only what its log had not written). An open reads past a
   damaged entry block (`ProjectFile::lost`) and recovers what it can of each run, the rest a hole (`holes`); a
   file torn before its first entry opens as the project its head names. `ProjectFile::close` ends the runs still

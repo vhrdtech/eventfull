@@ -23,6 +23,7 @@ use eventfull_core::{
 };
 use eventfull_time::{Clock, ClockKey, Tick};
 use ww_tape::piece::ChainEnd;
+use ww_tape_fs::follow::FollowWake;
 
 use crate::checkpoints::{Absent, Gone, LineageCheck, SourceProofs, SpanCheck, check_lineage, check_span};
 use crate::claims::{Claim, ReadBy, Reads};
@@ -172,6 +173,9 @@ pub(crate) struct Inner {
     follow_failed: Mutex<Option<StoreError>>,
     /// The follower's damage and the entries it passed over, as of its last refresh: read without waiting for it
     follow_status: Mutex<(Vec<crate::read::Damage>, u64)>,
+    /// What the follower's thread runs right before each wait for the file: a pause point for the tests
+    #[cfg(test)]
+    before_wait: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 /// A store of runs, see the [module docs](self).
@@ -226,26 +230,28 @@ impl Store {
             Follow::OnRefresh => ww_tape_fs::follow::POLL_DEFAULT,
         };
         let mut follower = ProjectFollower::new(path, Arc::clone(project.inner()), Arc::clone(&verdicts), poll)?;
+        // made before the first read: a change after it wakes the thread's first wait
+        let wake = matches!(follow, Follow::Watched { .. }).then(|| follower.wake());
         let first = follower.refresh()?;
         let inner = Arc::new(Inner::new(project, BTreeMap::new(), (Some(follower), verdicts), options));
         inner.take_followed(&first);
-        let watcher = match follow {
-            Follow::Watched { poll } => {
+        let watcher = match wake {
+            Some(wake) => {
                 let weak = Arc::downgrade(&inner);
                 let thread = std::thread::Builder::new()
                     .name("eventfull-follow".to_owned())
-                    .spawn(move || watch_loop(&weak, poll))
+                    .spawn(move || watch_loop(&weak, &wake, poll))
                     .map_err(crate::error::io("starting the follower thread of", path))?;
                 Some(thread)
             }
-            Follow::OnRefresh => None,
+            None => None,
         };
         Ok(Self { inner, watcher })
     }
 
     /// Read on in a store open to read: what the writing process added since the last look is taken, and the
     /// subscriptions raised when anything changed; whether anything did. A store opened to write reads nothing and
-    /// returns false. Waits while the follower's thread reads ([Follow::Watched]).
+    /// returns false. Waits while the follower's thread reads ([Follow::Watched]), never for its wait for the file.
     pub fn refresh(&self) -> Result<bool, StoreError> {
         let Some(follower) = &self.inner.follower else { return Ok(false) };
         let found = follower.held("a follower that panicked leaves its runs in no state to trust").refresh()?;
@@ -311,6 +317,8 @@ impl Inner {
             stop: std::sync::atomic::AtomicBool::new(false),
             follow_failed: Mutex::new(None),
             follow_status: Mutex::default(),
+            #[cfg(test)]
+            before_wait: Mutex::default(),
             options,
         }
     }
@@ -850,16 +858,23 @@ impl Drop for Store {
     }
 }
 
-/// The follower's thread of a store open to read: waits for the file to change, at most `poll`, reads on and takes
-/// what it found, until the store stops it or is gone.
-fn watch_loop(inner: &Weak<Inner>, poll: Duration) {
+/// The follower's thread of a store open to read: waits on `wake` for the file to change, at most `poll`, then reads
+/// on and takes what it found, until the store stops it or is gone. It waits without the follower's lock, so a
+/// [Store::refresh] waits only for a read in progress; a change after `wake` was made ends a wait, so none written
+/// after a read that found nothing is missed.
+fn watch_loop(inner: &Weak<Inner>, wake: &FollowWake, poll: Duration) {
     loop {
+        #[cfg(test)]
+        if let Some(inner) = inner.upgrade() {
+            inner.pause_before_wait();
+        }
+        wake.wait(poll);
         let Some(inner) = inner.upgrade() else { return };
         if inner.stop.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
         let Some(follower) = &inner.follower else { return };
-        let found = follower.held("a follower that panicked leaves its runs in no state to trust").wait_refresh(poll);
+        let found = follower.held("a follower that panicked leaves its runs in no state to trust").refresh();
         match found {
             Ok(found) => _ = inner.take_followed(&found),
             // a read that failed is tried again at the next wake
@@ -1153,6 +1168,15 @@ impl Inner {
             |_| None,
         );
         true
+    }
+
+    /// Run the tests' pause point before a wait of the follower's thread, when one is set.
+    #[cfg(test)]
+    fn pause_before_wait(&self) {
+        let pause = self.before_wait.held("no panic holds the pause point").clone();
+        if let Some(pause) = pause {
+            pause();
+        }
     }
 
     fn lock_closed(&self) -> MutexGuard<'_, BTreeMap<RunId, BTreeMap<TrackId, ItemCounts>>> {
@@ -2002,5 +2026,32 @@ mod tests {
         PAUSE.with(|f| f.borrow_mut().take());
         let woken = wakes.0.load(std::sync::atomic::Ordering::SeqCst);
         assert!(matches!(got, std::task::Poll::Ready(ItemsWait::Reached(1))) || woken == 1, "{got:?}, {woken} wakes");
+    }
+
+    /// A refresh of a watched store returns while its follower's thread waits for the file: it waits for no wait of
+    /// that thread, only for a read in progress.
+    #[test]
+    fn a_refresh_returns_while_the_follower_thread_waits() {
+        let root = tempfile::tempdir().expect("scratch");
+        let path = root.path().join("p.wwt");
+        Store::open(&path, StoreOptions::deterministic()).expect("store").close().expect("closed");
+        let poll = Duration::from_millis(20);
+        let store = Store::open_read(&path, StoreOptions::deterministic(), Follow::Watched { poll }).expect("open to read");
+        // the thread stops right before its next wait for the file and stays there until the test lets it go on
+        let at_wait = Arc::new(std::sync::Barrier::new(2));
+        let theirs = Arc::clone(&at_wait);
+        *store.inner.before_wait.held("not poisoned") = Some(Arc::new(move || {
+            theirs.wait();
+            theirs.wait();
+        }));
+        at_wait.wait();
+        let follower = store.inner.follower.as_ref().expect("a follower");
+        let free = follower.try_lock().is_ok();
+        // a refresh while the lock is held would wait for the thread, which waits for the test
+        let refreshed = free.then(|| store.refresh());
+        store.inner.before_wait.held("not poisoned").take();
+        at_wait.wait();
+        assert!(free, "the follower's lock is held across its thread's wait");
+        assert!(matches!(refreshed, Some(Ok(false))), "{refreshed:?}");
     }
 }
