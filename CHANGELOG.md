@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.34.1] - 2026-12-01
+
 ### Fixed
 
 - Playback follows a frame index that grows while it plays, instead of freezing at its old end (TL-104).
