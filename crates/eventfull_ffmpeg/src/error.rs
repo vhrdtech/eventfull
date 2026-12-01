@@ -90,7 +90,8 @@ pub enum FfmpegError {
     Packets(PacketsError),
 }
 
-/// Why a read of a [`PacketSource`](crate::PacketSource) failed.
+/// Why a read of a [`PacketSource`](crate::PacketSource) failed, or a [`PacketMux`](crate::PacketMux) refused a
+/// packet.
 #[derive(Debug)]
 pub enum PacketsError {
     /// The source failed.
@@ -106,6 +107,32 @@ pub enum PacketsError {
         /// The codec's name.
         name: String,
     },
+    /// A packet's timestamps go back: its dts is not after the last one of its stream, or its pts is before its dts.
+    Timestamps {
+        /// Its stream.
+        stream: usize,
+        /// Its number among the packets given to the file, from 0.
+        packet: u64,
+        /// Its presentation timestamp in its stream's time base.
+        pts: Option<i64>,
+        /// Its decode timestamp in its stream's time base.
+        dts: Option<i64>,
+        /// The decode timestamp of its stream's packet before it, where there was one.
+        previous: Option<i64>,
+    },
+    /// A stream's parameters changed in a way the file cannot hold: another codec, or another setup in a container
+    /// that keeps one in its header (MP4).
+    Changed {
+        /// The stream.
+        stream: usize,
+        /// The number of the first packet the new parameters apply to.
+        packet: u64,
+    },
+    /// A stream appeared after the file's header was written.
+    NewStream {
+        /// The stream's index.
+        stream: usize,
+    },
 }
 
 impl core::fmt::Display for PacketsError {
@@ -114,6 +141,20 @@ impl core::fmt::Display for PacketsError {
             Self::Source(e) => write!(f, "the packet source failed: {e}"),
             Self::UnknownStream { stream } => write!(f, "a packet of stream {stream}, which has no parameters"),
             Self::UnknownCodec { name } => write!(f, "this FFmpeg build knows no codec `{name}`"),
+            Self::Timestamps { stream, packet, pts, dts, previous } => match (pts, dts, previous) {
+                (Some(pts), Some(dts), _) if pts < dts => {
+                    write!(f, "packet {packet} of stream {stream}: its pts {pts} is before its dts {dts}")
+                }
+                (_, Some(dts), Some(previous)) => {
+                    write!(f, "packet {packet} of stream {stream} goes back: dts {dts} after dts {previous}")
+                }
+                _ => write!(f, "packet {packet} of stream {stream}: its timestamps go back"),
+            },
+            Self::Changed { stream, packet } => write!(
+                f,
+                "stream {stream} changes its parameters before packet {packet}, which this container cannot hold (MPEG-TS can)"
+            ),
+            Self::NewStream { stream } => write!(f, "stream {stream} appeared after the file's header was written"),
         }
     }
 }
@@ -122,7 +163,11 @@ impl core::error::Error for PacketsError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Source(e) => Some(&**e),
-            Self::UnknownStream { .. } | Self::UnknownCodec { .. } => None,
+            Self::UnknownStream { .. }
+            | Self::UnknownCodec { .. }
+            | Self::Timestamps { .. }
+            | Self::Changed { .. }
+            | Self::NewStream { .. } => None,
         }
     }
 }

@@ -41,13 +41,17 @@
 //!   [`PacketBytes`] over any owner: FFmpeg reads them in place and drops the owner with its last reference, so no
 //!   packet is copied on the way to the decoder. A change of a stream's parameters reopens its decoder; a source
 //!   still being written is followed. [`MemoryPackets`] keeps a pump's packets in memory as such a source.
+//! - [`PacketMux`]: a file written from streams' parameters and packets as they are, a stream copy: MP4, MPEG-TS or
+//!   any container FFmpeg writes. Each [`PacketBytes`] goes to the muxer by reference; timestamps that go back are
+//!   refused, naming the packet. [`PacketMux::copy`] writes a [`PacketSource`]'s span from the keyframe before it,
+//!   following a source still being written to its end. [`Remux`] is one use of it.
 //! - Feature `synth`: a synthetic recording (grey scenes with cuts, stamped frame indices, a tone, a jump) for tests
 //!   and benches.
 //!
 //! Ticks count the file's media clock: a nanosecond each, tick 0 the earliest start of its video and audio stream.
 //! Both readers of a file count the same ticks. Mapping them to a run's clock is the caller's.
 //!
-//! Its items in `FEATURES.md`: `TL-102`, `TL-103`, `TL-105`, `TL-109`, `TL-111`, `TL-113`, `TL-120`, `TL-121`.
+//! Its items in `FEATURES.md`: `TL-102`, `TL-103`, `TL-105`, `TL-109`, `TL-111`, `TL-113`, `TL-120`, `TL-121`, `TL-123`.
 
 mod error;
 mod feed;
@@ -89,9 +93,10 @@ pub use crate::pump::{
     DecodedSound, DecodedVideo, FrameSink, FrameType, PacketKind, PacketSink, Pump, PumpOptions, Pumped, SourcePacket, SpanEnd,
 };
 pub use crate::sinks::{
-    EncodeSize, EncodedFile, EncodedPacket, EncodedStream, Filtered, FrameOut, ImageOptions, ImageWriter, JpegFiles, Mux, MuxOptions,
-    PacketOut, Pick, RawFormat, RawFrame, RawSound, RawSoundFile, RawVideo, RawVideoFile, Remux, SampleOut, Setup, SoundEdit, SoundEncoder,
-    SoundEncoderOptions, Threaded, VideoEncoder, VideoEncoderOptions, to_s16,
+    Copied, CopyOptions, CopyStart, CopyStreams, EncodeSize, EncodedFile, EncodedPacket, EncodedStream, Filtered, FrameOut, ImageOptions,
+    ImageWriter, JpegFiles, Mux, MuxOptions, PacketMux, PacketOut, Pick, RawFormat, RawFrame, RawSound, RawSoundFile, RawVideo,
+    RawVideoFile, Remux, SampleOut, Setup, SoundEdit, SoundEncoder, SoundEncoderOptions, Threaded, VideoEncoder, VideoEncoderOptions,
+    to_s16,
 };
 pub use crate::sound::{SoundReader, SoundSpan};
 pub use crate::source::{SourceInfo, probe};

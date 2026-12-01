@@ -26,7 +26,7 @@ eventfull_ffmpeg = { workspace = true, features = ["synth"] }
 eventfull_testalloc = { workspace = true }
 tempfile = { workspace = true }
 
-# The workspace lints with unsafe code allowed to deny level (hw.rs, share.rs, params.rs, params_in.rs, held.rs, parse.rs and source.rs call FFmpeg directly where ffmpeg-next has no safe interface: hardware devices, frame and packet references, codec parameters both ways, buffers over a caller's bytes, parsers, a byte seek); keep in step with [workspace.lints]
+# The workspace lints with unsafe code allowed to deny level (hw.rs, share.rs, params.rs, params_in.rs, held.rs, parse.rs, source.rs and sinks/packet_mux.rs call FFmpeg directly where ffmpeg-next has no safe interface: hardware devices, frame and packet references, codec parameters both ways, buffers over a caller's bytes, parsers, a byte seek, a container's codec tags); keep in step with [workspace.lints]
 [lints.rust]
 unsafe_code = "deny"
 

@@ -2,60 +2,49 @@
 
 use std::path::Path;
 
-use ffmpeg_next::{Packet, Rational, codec, encoder, format};
-
-use crate::error::{FfmpegError, ff};
+use super::packet_mux::PacketMux;
+use crate::error::FfmpegError;
 use crate::held::share;
-use crate::pump::{PacketSink, Pump, SourcePacket};
+use crate::params::StreamParams;
+use crate::pump::{PacketKind, PacketSink, Pump, SourcePacket};
 
 /// The pump's file's best video and audio stream copied into a file whose extension names the container.
+///
+/// Timestamps are kept. A [`PacketMux`] writes it: a change of a stream's parameters that the container cannot hold,
+/// and timestamps that go back, are refused, naming the packet.
 pub struct Remux {
-    output: format::context::Output,
-    /// For each stream of the file, its stream in the output and its time base; none for a stream not copied.
-    map: Vec<Option<(usize, Rational)>>,
-    scratch: Packet,
-    finished: bool,
+    mux: PacketMux,
 }
 
 impl Remux {
     /// A remux of `pump`'s file into `path`; the header is written now.
     pub fn create(path: &Path, pump: &Pump) -> Result<Self, FfmpegError> {
-        let input = pump.input();
-        let kept = [input.video, input.audio];
-        let mut output = format::output(path).map_err(ff("create the remux"))?;
-        let mut map = vec![None; input.stream_count()];
-        for index in (0..input.stream_count()).filter(|i| kept.contains(&Some(*i))) {
-            let Some(params) = input.parameters(index) else {
-                continue;
-            };
-            let mut out = output.add_stream(encoder::find(codec::Id::None)).map_err(ff("add a stream to the remux"))?;
-            out.set_parameters(params);
-            if let Some(slot) = map.get_mut(index) {
-                *slot = Some((out.index(), input.time_base(index)));
-            }
-        }
-        output.write_header().map_err(ff("write the remux's header"))?;
-        Ok(Self { output, map, scratch: Packet::empty(), finished: false })
+        let streams: Vec<StreamParams> = pump
+            .streams()
+            .filter(|p| matches!(p.kind, PacketKind::Video | PacketKind::Sound))
+            .cloned()
+            .collect();
+        Ok(Self { mux: PacketMux::create(path, &streams, 0)? })
     }
 }
 
 impl PacketSink for Remux {
+    fn stream(&mut self, params: &StreamParams) -> Result<(), FfmpegError> {
+        if self.mux.holds(params.index) {
+            self.mux.params(params)
+        } else {
+            Ok(())
+        }
+    }
+
     fn packet(&mut self, packet: &SourcePacket<'_>) -> Result<(), FfmpegError> {
-        let Some(Some((stream, itb))) = self.map.get(packet.stream()).copied() else {
+        if !self.mux.holds(packet.stream()) {
             return Ok(());
-        };
-        let otb = self.output.stream(stream).map_or(itb, |s| s.time_base());
-        self.scratch = share(packet.packet)?;
-        self.scratch.rescale_ts(itb, otb);
-        self.scratch.set_position(-1);
-        self.scratch.set_stream(stream);
-        self.scratch.write_interleaved(&mut self.output).map_err(ff("write the remux"))
+        }
+        self.mux.write(share(packet.packet)?)
     }
 
     fn finish(&mut self) -> Result<(), FfmpegError> {
-        if std::mem::replace(&mut self.finished, true) {
-            return Ok(());
-        }
-        self.output.write_trailer().map_err(ff("finish the remux"))
+        self.mux.finish()
     }
 }

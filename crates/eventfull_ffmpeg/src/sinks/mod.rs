@@ -1,10 +1,11 @@
-//! The pump's sinks: a remux, encoders, still pictures, raw video and raw sound.
+//! The pump's sinks: a remux, encoders, still pictures, raw video and raw sound; a file from a caller's packets.
 
 mod edit;
 mod filtered;
 mod image;
 mod mux;
 mod out;
+mod packet_mux;
 mod place;
 mod remux;
 mod sound;
@@ -22,6 +23,7 @@ pub use self::filtered::Filtered;
 pub use self::image::{ImageOptions, ImageWriter, JpegFiles, Pick};
 pub use self::mux::{Mux, MuxOptions};
 pub use self::out::{EncodedFile, EncodedPacket, EncodedStream, PacketOut, Setup};
+pub use self::packet_mux::{Copied, CopyOptions, CopyStart, CopyStreams, PacketMux};
 pub use self::remux::Remux;
 pub use self::sound::{RawFormat, RawSound, RawSoundFile, SampleOut, SoundEncoder, SoundEncoderOptions, to_s16};
 pub use self::threaded::Threaded;

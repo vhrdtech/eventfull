@@ -493,11 +493,6 @@ impl Pump {
         &self.info
     }
 
-    /// Where its packets come from, for a remux of its streams.
-    pub(crate) fn input(&self) -> &Input {
-        &self.input
-    }
-
     /// Read the file to its end: each packet to every packet sink, each decoded frame to every frame sink, then
     /// finish every sink. `cancel` stops the read between two packets with [`FfmpegError::Cancelled`].
     ///

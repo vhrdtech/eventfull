@@ -12,6 +12,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `PacketMux` writes MP4, MPEG-TS or any container from `StreamParams` and held packets, stream copy, no copy of bytes (TL-123).
+- `PacketMux::copy` exports a `PacketSource` span from its keyframe, following a growing source to its end (TL-123).
+- Timestamps going back are refused with `PacketsError::Timestamps`, naming the packet (TL-123).
+
+### Changed
+
+- `Remux` writes through `PacketMux`: refuses a mid-stream setup change in MP4 and backward timestamps (TL-123).
+- `PacketsError` has `Timestamps`, `Changed` and `NewStream` variants: exhaustive matches add arms (TL-123).
+
 ## [0.41.0] - 2026-12-01
 
 ### Added

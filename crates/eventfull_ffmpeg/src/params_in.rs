@@ -21,7 +21,7 @@ const EXTRADATA_BYTES_MAX: usize = 1 << 20;
 
 /// The codec FFmpeg names `name`, where it knows one.
 #[expect(unsafe_code, reason = "FFmpeg's codec descriptors, looked up by name")]
-fn codec_id(name: &str) -> Option<AVCodecID> {
+pub(crate) fn codec_id(name: &str) -> Option<AVCodecID> {
     let name = CString::new(name).ok()?;
     // SAFETY: `name` is a C string that lives through the call; FFmpeg answers null or a descriptor of its own
     // static table, which lives as long as the library.

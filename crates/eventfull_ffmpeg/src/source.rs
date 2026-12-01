@@ -51,7 +51,7 @@ impl Clock {
 
 /// How long a read that follows a growing [`PacketSource`] waits for it at a time before it looks at its cancel
 /// flag again.
-const WAIT_SLICE: Duration = Duration::from_millis(100);
+pub(crate) const WAIT_SLICE: Duration = Duration::from_millis(100);
 
 /// What a read does where a packet source has no packet yet but is still being written.
 #[derive(Clone, Copy)]
@@ -116,7 +116,7 @@ impl Packets {
 }
 
 /// The most streams a packet source's parameters may name: a container holds a handful.
-const STREAMS_MAX: usize = 1024;
+pub(crate) const STREAMS_MAX: usize = 1024;
 
 impl Input {
     /// Open the file at `path`.
@@ -268,7 +268,7 @@ impl Input {
 }
 
 /// The FFmpeg packet of `held`: its bytes where they lie, its timestamps, flags and side data.
-fn to_packet(held: HeldPacket) -> Result<Packet, FfmpegError> {
+pub(crate) fn to_packet(held: HeldPacket) -> Result<Packet, FfmpegError> {
     let mut packet = held.bytes.into_packet();
     packet.set_stream(held.stream);
     packet.set_pts(held.pts);

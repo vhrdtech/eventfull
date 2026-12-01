@@ -1453,6 +1453,20 @@ the note says so.
   a size change between two parts), `src/held.rs` unit tests (padding, in place, owner dropped once); eventfull_player
   `tests/it/synth.rs` (held packets play frame-exact against their sound). Not yet: VA-API not checked (no device on
   alma-1b); the packet track and its `PacketSource` over `MappedTape` are piece E6.
+- ✅ **TL-123 mux-from-packets**: a container written from stream parameters and packets, stream copy: piece E5 of
+  zyablik's media on tape (P2555#1dec-0821b), for `zyablik export source`. `PacketMux::create` writes the header from
+  `StreamParams` (codec tags a container does not take reset, as FFmpeg's stream copy does); `packet` takes a
+  `HeldPacket` and hands its `PacketBytes` to the muxer by reference; the muxer's own bitstream filters convert
+  Annex B and ADTS where MP4 needs it and back. Decode timestamps that go back, or a pts before its dts, are refused with
+  `PacketsError::Timestamps` naming the packet and stream. A change of setup goes into MPEG-TS (new extradata as side
+  data) and is refused by MP4 (`PacketsError::Changed`). `PacketMux::copy` reads a `PacketSource` from the keyframe at
+  or before `from` to `to` (packets shown before `to` and the references they need), waits while the source grows, and
+  with `CopyStart::Zero` makes `from` the file's 0: MP4's edit list then plays from the frame on screen at `from`.
+  `Remux` writes through it. Tested: eventfull_ffmpeg `tests/it/mux.rs` (a file's packets into MP4 and MPEG-TS demux
+  to the same packets, bytes and times, and ffprobe reads both; MPEG-TS into MP4 and back keeps times, frame types and
+  frames; a span plays frame-exact in MP4 and from its keyframe in MPEG-TS; a source written in batches followed to its
+  end; timestamps going back refused by packet; a size change into MPEG-TS and refused by MP4; no Rust-side copy of
+  packet bytes, FFmpeg holding several by reference).
 - 🐛 **TL-122 player-before-first-frame**: the player shows no frame at tick 0 of an MPEG-TS file, whose sound starts
   21 ms before its first picture: `on_screen` is `None` until the clock reaches that picture. Seen with
   eventfull_player `tests/it/synth.rs` on a `.ts` recording.
