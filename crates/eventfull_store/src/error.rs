@@ -122,6 +122,12 @@ pub enum Refused {
     EntryUnwritten,
     /// The project is open to read ([Store::open_read](crate::Store::open_read)): it takes no calls, runs or items.
     ReadOnly,
+    /// The project's [CallHook](crate::CallHook) vetoed the call, and why.
+    Vetoed { why: &'static str },
+    /// The actor has no edit in force to undo.
+    NothingToUndo,
+    /// The actor has no undo to redo since its last edit.
+    NothingToRedo,
     /// A clock with this key was added before.
     ClockTaken { key: ClockKey },
     /// No clock with this key was added.

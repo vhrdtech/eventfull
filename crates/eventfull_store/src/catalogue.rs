@@ -171,7 +171,7 @@ impl Catalogue {
         }
         let snap = store.snapshot()?;
         let mut want: BTreeSet<RunId> = snap.runs.keys().copied().collect();
-        want.extend(snap.layers.values().flatten().map(|l| l.put.run));
+        want.extend(snap.layers.values().flatten().map(|l| l.run));
         self.runs.retain(|r, _| want.contains(r));
         self.failed.clear();
         for &run in &want {
@@ -188,7 +188,7 @@ impl Catalogue {
         }
         let mut facts = BTreeMap::new();
         for (&track, layers) in &snap.layers {
-            let found = layers.iter().rev().find_map(|l| Some((l.put.run, self.runs.get(&l.put.run)?.track_by_id(track)?)));
+            let found = layers.iter().rev().find_map(|l| Some((l.run, self.runs.get(&l.run)?.track_by_id(track)?)));
             if let Some((run, def)) = found
                 && let Some(d) = self.runs.get(&run)
                 && let Some(f) = facts_of(track, run, snap.runs.contains_key(&run), d, def)

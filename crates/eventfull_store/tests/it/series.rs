@@ -742,7 +742,7 @@ fn set_current_shows_the_run_over_every_series_track_in_any_chain() {
         store.set_current(run).expect("current");
         for series in [id(&voltage()), id(&iq())] {
             let layers = store.layers(series);
-            assert_eq!(layers.last().map(|l| l.put.run), Some(run), "{chain:?}");
+            assert_eq!(layers.last().map(|l| l.run), Some(run), "{chain:?}");
         }
     }
 }

@@ -44,7 +44,8 @@ pub use entry::{
 /// The time model, with its wire forms (feature `shrink_wrap` of `eventfull_time`).
 pub use eventfull_time;
 pub use eventfull_time::{
-    At, ClockDef, ClockKey, ClockMapDef, ClockOrigin, ClockSpan, MapSegment, Period, Rate, Resolution, Tick, TickSpan, Ticks,
+    At, ClockDef, ClockKey, ClockMap, ClockMapDef, ClockOrigin, ClockSpan, MapError, MapSegment, Period, Rate, Resolution, Tick, TickSpan,
+    Ticks,
 };
 pub use hints::{HintedTrack, PlaceHint, ShownHint, SizeClass, TrackHints};
 pub use ids::{BlobRef, ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
@@ -67,7 +68,7 @@ pub use eventfull_time::{ClockDefOwned, ClockMapDefOwned};
 #[cfg(feature = "std")]
 pub use ids::TrackIdentityOwned;
 #[cfg(feature = "std")]
-pub use layers::Layer;
+pub use layers::{Layer, Shows};
 #[cfg(feature = "std")]
 pub use media::{MediaRefOwned, MediaStreamOwned};
 #[cfg(feature = "std")]

@@ -13,7 +13,7 @@ fn open(root: &std::path::Path) -> Store {
 
 /// The runs the layers of `track` show, oldest first.
 fn shown(store: &Store, track: eventfull_core::TrackId) -> Vec<RunId> {
-    store.layers(track).iter().map(|l| l.put.run).collect()
+    store.layers(track).iter().map(|l| l.run).collect()
 }
 
 /// Write a finished run of `run` with one events track of a few items.

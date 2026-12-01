@@ -3,22 +3,28 @@
 //!
 //! It is the reference a store's own state is checked against, not a store: it keeps no items, chunks or clocks, so it
 //! checks no clock of a put's range ([Refusal::OtherClock]) and knows no other process ([Refusal::WrittenElsewhere]).
+//!
+//! Undo is one stack in file order across the project track and every facts track. An [Undo], a [Redo] or a [Revert]
+//! names an entry and applies its inverse: that entry is then no longer in force, and the entry it named itself, if
+//! it is one of these, is in force again. An actor's undo takes back its newest edit in force
+//! ([ProjectModel::undo_next]), its redo its newest undo in force since its last edit ([ProjectModel::redo_next]).
+//! An entry is undone only while nothing in force after it changed what it changed ([Refusal::ChangedSince]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::string::String;
 use std::vec::Vec;
 
-use eventfull_time::{ClockKey, ClockSpan, MapSegment, Tick, TickSpan};
+use eventfull_time::{ClockKey, ClockMap, ClockSpan, MapError, MapSegment, Tick};
 
+use crate::entry::Actor;
 use crate::entry::{
     AttachOwned, CallOwned, CutOwned, DeleteItem, DropMapSegment, EndMirrorOwned, EntryRef, EntryTrack, FactRef, FileId, KeepOwned, Pin,
-    ProjectId, ProjectRef, PutMapSegment, PutOwned, Reach, Redo, RelinkOwned, Revert, RunOnly, SetMirrorOwned, Stretch, Undo, Unpin,
-    WithdrawOwned,
+    ProjectId, ProjectRef, PutMapSegment, PutOwned, Reach, Redo, RelinkOwned, RunOnly, SetMirrorOwned, Stretch, Undo, Unpin, WithdrawOwned,
 };
 use crate::ids::{RunId, TrackId};
 use crate::layers::Made;
 use crate::project::{Missing, Refusal};
-use crate::user::UserItemOwned;
+use crate::user::{ActorId, UserItemOwned};
 
 /// What a project's calls have made of it: the part of a [ProjectModel] two models compare by.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -33,8 +39,8 @@ pub struct ProjectState {
     pub items: BTreeMap<EntryRef, UserItemOwned>,
     /// Manual map segments by (from, to, start).
     pub segments: BTreeMap<(ClockKey, ClockKey, Tick), MapSegment>,
-    /// Pins by (track, run), with their spans.
-    pub pins: BTreeMap<(TrackId, RunId), Option<TickSpan>>,
+    /// Pins by (track, run), with their ranges.
+    pub pins: BTreeMap<(TrackId, RunId), Option<ClockSpan>>,
     /// Attached files by id, at their current path.
     pub files: BTreeMap<FileId, AttachOwned>,
     /// Mirrors by path, with their tracks (none for the whole file).
@@ -88,6 +94,22 @@ pub struct CutState {
 }
 
 impl ProjectState {
+    /// The user items anchored to `track`, or to time alone when none, by id.
+    pub fn items_on(&self, track: Option<TrackId>) -> impl Iterator<Item = &UserItemOwned> {
+        self.items.values().filter(move |i| i.anchor.track == track)
+    }
+
+    /// The manual map segments from clock `from` to clock `to`, in order.
+    pub fn manual_segments(&self, from: ClockKey, to: ClockKey) -> Vec<MapSegment> {
+        let range = (from, to, Tick(i64::MIN))..=(from, to, Tick(i64::MAX));
+        self.segments.range(range).map(|(_, s)| *s).collect()
+    }
+
+    /// `map` with the project's manual segments of its two clocks in force ([ClockMap::with_manual]).
+    pub fn with_manual(&self, map: &ClockMap) -> Result<ClockMap, MapError> {
+        map.with_manual(&self.manual_segments(map.from(), map.to()))
+    }
+
     /// The cut that removes the item numbered `ordinal` starting at `tick` of `track` of `run`, the first in order;
     /// none when it is kept.
     pub fn removed(&self, run: RunId, track: TrackId, tick: Tick, ordinal: u64) -> Option<FactRef> {
@@ -105,6 +127,29 @@ impl ProjectState {
     }
 }
 
+/// What an entry changed, for the check that an undo changes back only what nothing later changed.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Subject {
+    Item(EntryRef),
+    Segment(ClockKey, ClockKey, Tick),
+    Pin(TrackId, RunId),
+    Put(FactRef),
+    Cut(FactRef),
+    Run(RunId),
+    File(FileId),
+    Mirror(String),
+}
+
+/// One entry applied.
+#[derive(Debug, Clone)]
+struct EntryApplied {
+    call: CallOwned,
+    inverse: Vec<CallOwned>,
+    actor: ActorId,
+    /// Its place among all the project's entries, from 0.
+    place: u64,
+}
+
 /// A project's state with the bookkeeping its calls need: entry numbers, the inverse of each entry, what is undone.
 #[derive(Debug, Clone)]
 pub struct ProjectModel {
@@ -112,10 +157,16 @@ pub struct ProjectModel {
     pub state: ProjectState,
     /// The next ordinal of each track.
     next: BTreeMap<EntryTrack, u64>,
-    /// Each entry applied: its call and its inverse.
-    entries: BTreeMap<EntryRef, (CallOwned, Vec<CallOwned>)>,
-    /// Entries in force no more: undone by an undo or a revert and not redone, or undos a redo undid.
-    undone: BTreeSet<EntryRef>,
+    /// Each entry applied.
+    entries: BTreeMap<EntryRef, EntryApplied>,
+    /// Every entry, in file order.
+    order: Vec<EntryRef>,
+    /// Entries in force no more, each with the undo, redo or revert in force that took it back.
+    negated: BTreeMap<EntryRef, EntryRef>,
+    /// The entries that changed each subject, in file order; undos, redos and reverts are not listed.
+    touched: BTreeMap<Subject, Vec<EntryRef>>,
+    /// Who makes the entry being applied.
+    actor: ActorId,
     /// Every put made, withdrawn ones included: the order of a track's layers runs through them.
     pub(crate) made: BTreeMap<FactRef, Made>,
     /// The wall time of the entry being applied.
@@ -137,7 +188,10 @@ impl ProjectModel {
             state: ProjectState::default(),
             next: BTreeMap::new(),
             entries: BTreeMap::new(),
-            undone: BTreeSet::new(),
+            order: Vec::new(),
+            negated: BTreeMap::new(),
+            touched: BTreeMap::new(),
+            actor: ActorId(0),
             made: BTreeMap::new(),
             wall: Tick(0),
             applied: 0,
@@ -145,9 +199,9 @@ impl ProjectModel {
         }
     }
 
-    /// Apply `call`, written at `wall`, as the next entry of its track: the entry and the calls that undo it. Nothing
-    /// changes when it is refused.
-    pub fn apply(&mut self, wall: Tick, call: &CallOwned) -> Result<(EntryRef, Vec<CallOwned>), Refusal> {
+    /// Apply `call`, written at `wall` by `actor`, as the next entry of its track: the entry and the calls that undo
+    /// it. Nothing changes when it is refused.
+    pub fn apply(&mut self, wall: Tick, actor: Actor, call: &CallOwned) -> Result<(EntryRef, Vec<CallOwned>), Refusal> {
         let track = call.track();
         let ordinal = self.next.get(&track).copied().unwrap_or(0);
         let at = match track {
@@ -156,11 +210,106 @@ impl ProjectModel {
         };
         // every call checks before it changes anything: a refused call leaves the model as it was
         let wall_before = core::mem::replace(&mut self.wall, wall);
-        let inverse = self.take(at, call).inspect_err(|_| self.wall = wall_before)?;
+        let actor_before = core::mem::replace(&mut self.actor, actor.id);
+        let inverse = self.take(at, call).inspect_err(|_| {
+            self.wall = wall_before;
+            self.actor = actor_before;
+        })?;
+        if call.of().is_none() {
+            for s in subjects(at, call) {
+                self.touched.entry(s).or_default().push(at);
+            }
+        }
+        let place = self.applied;
         self.applied += 1;
         self.next.insert(track, ordinal + 1);
-        self.entries.insert(at, (call.clone(), inverse.clone()));
+        self.order.push(at);
+        self.entries.insert(
+            at,
+            EntryApplied {
+                call: call.clone(),
+                inverse: inverse.clone(),
+                actor: actor.id,
+                place,
+            },
+        );
         Ok((at, inverse))
+    }
+
+    /// The call entry `at` made; none for an entry not applied.
+    pub fn call_of(&self, at: EntryRef) -> Option<&CallOwned> {
+        self.entries.get(&at).map(|a| &a.call)
+    }
+
+    /// Whether entry `at` is in force: applied, and not taken back by an undo, a redo or a revert in force.
+    pub fn in_force(&self, at: EntryRef) -> bool {
+        self.entries.contains_key(&at) && !self.negated.contains_key(&at)
+    }
+
+    /// The undo `actor` makes next: of its newest edit in force, in file order across every track. An edit is an
+    /// entry with an inverse that is not an undo or a redo; a revert is one. None when it has no edit in force.
+    pub fn undo_next(&self, actor: ActorId) -> Option<CallOwned> {
+        self.order
+            .iter()
+            .rev()
+            .filter(|at| self.entries.get(at).is_some_and(|a| a.actor == actor))
+            .find(|at| self.is_edit(**at) && self.in_force(**at))
+            .map(|of| CallOwned::Undo(Undo { of: *of }))
+    }
+
+    /// The redo `actor` makes next: of its newest undo in force made after its last edit in force. None when an edit
+    /// of its own came after its undos, or it undid nothing.
+    pub fn redo_next(&self, actor: ActorId) -> Option<CallOwned> {
+        for at in self.order.iter().rev() {
+            let Some(a) = self.entries.get(at).filter(|a| a.actor == actor) else {
+                continue;
+            };
+            if !self.in_force(*at) {
+                continue;
+            }
+            if matches!(a.call, CallOwned::Undo(_)) {
+                return Some(CallOwned::Redo(Redo { of: *at }));
+            }
+            if self.is_edit(*at) {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// The entry that last put user item `id`, its version: the newest entry in force that changed it. None for an
+    /// item the project doesn't hold.
+    pub fn item_version(&self, id: EntryRef) -> Option<EntryRef> {
+        self.state.items.get(&id)?;
+        self.writer(&Subject::Item(id))
+    }
+
+    /// The layers of pins of `track`, oldest pin first: each above every put, a newer one above an older.
+    pub(crate) fn pin_layers(&self, track: TrackId) -> Vec<(EntryRef, RunId, Option<ClockSpan>)> {
+        let mut pins: Vec<(u64, EntryRef, RunId, Option<ClockSpan>)> = self
+            .state
+            .pins
+            .iter()
+            .filter(|((t, _), _)| *t == track)
+            .filter_map(|((t, run), range)| {
+                let at = self.writer(&Subject::Pin(*t, *run))?;
+                Some((self.entries.get(&at)?.place, at, *run, *range))
+            })
+            .collect();
+        pins.sort_by_key(|p| p.0);
+        pins.into_iter().map(|(_, at, run, range)| (at, run, range)).collect()
+    }
+
+    /// Whether entry `at` is an edit: it has an inverse and is not an undo or a redo.
+    fn is_edit(&self, at: EntryRef) -> bool {
+        self.entries
+            .get(&at)
+            .is_some_and(|a| !a.inverse.is_empty() && !matches!(a.call, CallOwned::Undo(_) | CallOwned::Redo(_)))
+    }
+
+    /// The newest entry in force that changed `subject`.
+    fn writer(&self, subject: &Subject) -> Option<EntryRef> {
+        self.touched.get(subject)?.iter().rev().find(|at| self.in_force(**at)).copied()
     }
 
     /// Apply `call` at `at`, in whichever group it belongs to.
@@ -174,7 +323,7 @@ impl ProjectModel {
         if let Some(r) = self.user_call(call) {
             return r;
         }
-        if let Some(r) = self.undo_call(call) {
+        if let Some(r) = self.undo_call(at, call) {
             return r;
         }
         // create, opened, saved as, store transactions, restore points, combine: recorded, nothing undoes them
@@ -342,7 +491,7 @@ impl ProjectModel {
     }
 
     fn delete_run(&mut self, run: RunId) -> Applied {
-        if self.state.puts.keys().any(|p| p.run == run) {
+        if self.state.puts.keys().any(|p| p.run == run) || self.state.pins.keys().any(|(_, r)| *r == run) {
             return Err(Refusal::Shown { run });
         }
         let r = self.run(run)?;
@@ -419,6 +568,26 @@ impl ProjectModel {
 
     /// The calls on user items, map segments and pins; none for another call.
     fn user_call(&mut self, call: &CallOwned) -> Option<Applied> {
+        match call {
+            CallOwned::Pin(p) => {
+                let r = self.state.runs.get(&p.run).ok_or(Refusal::Missing(Missing::Run(p.run)));
+                if let Err(e) = r.and_then(|r| if r.hidden { Err(Refusal::Hidden { run: p.run }) } else { Ok(()) }) {
+                    return Some(Err(e));
+                }
+                if let Err(e) = self.has_tracks(p.run, [&p.track]) {
+                    return Some(Err(e));
+                }
+            }
+            CallOwned::PutMapSegment(p) => {
+                let a0 = p.segment.a0();
+                let lies = |o: &MapSegment| o.a0() != a0 && o.a1().is_none_or(|e| a0 < e) && p.segment.a1().is_none_or(|e| o.a0() < e);
+                let same = self.state.segments.range((p.from, p.to, Tick(i64::MIN))..=(p.from, p.to, Tick(i64::MAX)));
+                if let Some((_, o)) = same.into_iter().find(|(_, o)| lies(o)) {
+                    return Some(Err(Refusal::MapOverlap { a0: o.a0() }));
+                }
+            }
+            _ => {}
+        }
         let s = &mut self.state;
         Some(match call {
             CallOwned::PutItem(item) => Ok(vec![match s.items.insert(item.id, item.clone()) {
@@ -440,52 +609,85 @@ impl ProjectModel {
                 Some(segment) => Ok(vec![CallOwned::PutMapSegment(PutMapSegment { from: d.from, to: d.to, segment })]),
                 None => Ok(Vec::new()),
             },
-            CallOwned::Pin(p) => Ok(vec![match s.pins.insert((p.track, p.run), p.span) {
-                Some(span) => CallOwned::Pin(Pin { span, ..*p }),
+            CallOwned::Pin(p) => Ok(vec![match s.pins.insert((p.track, p.run), p.range) {
+                Some(range) => CallOwned::Pin(Pin { range, ..*p }),
                 None => CallOwned::Unpin(Unpin { track: p.track, run: p.run }),
             }]),
             CallOwned::Unpin(u) => Ok(match s.pins.remove(&(u.track, u.run)) {
-                Some(span) => vec![CallOwned::Pin(Pin { track: u.track, run: u.run, span })],
+                Some(range) => vec![CallOwned::Pin(Pin { track: u.track, run: u.run, range })],
                 None => Vec::new(),
             }),
             _ => return None,
         })
     }
 
-    /// Undo, redo and revert; none for another call. An undo applies the entry's inverse, and its own inverse is what
-    /// undoes that, which a redo of the undo applies.
-    fn undo_call(&mut self, call: &CallOwned) -> Option<Applied> {
-        Some(match call {
-            CallOwned::Undo(Undo { of }) | CallOwned::Revert(Revert { of }) => self.undo(*of),
-            CallOwned::Redo(Redo { of }) => self.redo(*of),
-            _ => return None,
-        })
+    /// Undo, redo and revert; none for another call. Each applies the named entry's inverse, and its own inverse is
+    /// what undoes that.
+    fn undo_call(&mut self, at: EntryRef, call: &CallOwned) -> Option<Applied> {
+        let of = call.of()?;
+        Some(self.negate(at, of, call))
     }
 
-    fn undo(&mut self, of: EntryRef) -> Applied {
-        let (_, inverse) = self.entries.get(&of).ok_or(Refusal::Missing(Missing::Entry(of)))?;
-        if inverse.is_empty() || self.undone.contains(&of) {
+    /// Take entry `of` back by `call`, the entry at `at`: an undo or a redo of this actor's entry only, a redo of an
+    /// undo or a revert only.
+    fn negate(&mut self, at: EntryRef, of: EntryRef, call: &CallOwned) -> Applied {
+        let a = self.entries.get(&of).ok_or(Refusal::Missing(Missing::Entry(of)))?;
+        let own = !matches!(call, CallOwned::Revert(_));
+        let redo = matches!(call, CallOwned::Redo(_));
+        if own && a.actor != self.actor {
+            return Err(Refusal::OtherActor { of });
+        }
+        let undoes = matches!(a.call, CallOwned::Undo(_) | CallOwned::Revert(_));
+        if a.inverse.is_empty() || !self.in_force(of) || (redo && !undoes) {
             return Err(Refusal::NotUndoable { of });
         }
-        let undoes = self.apply_all(of, &inverse.clone())?;
-        self.undone.insert(of);
+        self.check_chain(of)?;
+        let inverse = a.inverse.clone();
+        let undoes = self.apply_all(at, &inverse)?;
+        self.flip(of, at);
         Ok(undoes)
     }
 
-    /// A redo of the undo or revert `of`: what undoes that undo applied, the entry it undid in force again.
-    fn redo(&mut self, of: EntryRef) -> Applied {
-        let (call, inverse) = self.entries.get(&of).ok_or(Refusal::Missing(Missing::Entry(of)))?;
-        let target = match call {
-            CallOwned::Undo(Undo { of: t }) | CallOwned::Revert(Revert { of: t }) => *t,
-            _ => return Err(Refusal::NotUndoable { of }),
+    /// Refused where taking `of` back changes back what a later entry in force changed: along the chain of entries
+    /// each names, `of` leaves force, the one it names comes back, the one that names leaves, until an edit.
+    fn check_chain(&self, of: EntryRef) -> Result<(), Refusal> {
+        let mut x = of;
+        let mut leaves = true;
+        while let Some(t) = self.entries.get(&x).and_then(|a| a.call.of()) {
+            x = t;
+            leaves = !leaves;
+        }
+        let Some(edit) = self.entries.get(&x) else {
+            return Err(Refusal::Missing(Missing::Entry(x)));
         };
-        if self.undone.contains(&of) || !self.undone.contains(&target) {
-            return Err(Refusal::NotUndoable { of });
+        for s in subjects(x, &edit.call) {
+            let later = self.touched.get(&s).into_iter().flatten().rev().find(|at| self.in_force(**at));
+            match later {
+                Some(by) if leaves && *by != x => return Err(Refusal::ChangedSince { of, by: *by }),
+                Some(by) if !leaves && self.entries.get(by).is_some_and(|b| b.place > edit.place) => {
+                    return Err(Refusal::ChangedSince { of, by: *by });
+                }
+                _ => {}
+            }
         }
-        let undoes = self.apply_all(of, &inverse.clone())?;
-        self.undone.remove(&target);
-        self.undone.insert(of);
-        Ok(undoes)
+        Ok(())
+    }
+
+    /// Entry `of` leaves force, taken back by `by`; the entry it names, if any, comes back, and so on down the chain.
+    fn flip(&mut self, of: EntryRef, by: EntryRef) {
+        let mut x = of;
+        let mut taken_by = Some(by);
+        loop {
+            match taken_by {
+                Some(n) => self.negated.insert(x, n),
+                None => self.negated.remove(&x),
+            };
+            let Some(t) = self.entries.get(&x).and_then(|a| a.call.of()) else {
+                break;
+            };
+            taken_by = if taken_by.is_some() { None } else { Some(x) };
+            x = t;
+        }
     }
 
     /// Apply `calls` in order as parts of the entry at `at`; the calls that undo them all, in the order to apply.
@@ -505,6 +707,36 @@ impl ProjectModel {
         }
         self.replaying = replaying;
         Ok(undoes)
+    }
+}
+
+/// What the entry at `at` making `call` changes; nothing for an undo, a redo or a revert, whose changes are those of
+/// the entry they name.
+fn subjects(at: EntryRef, call: &CallOwned) -> Vec<Subject> {
+    let fact = |at: EntryRef| match at {
+        EntryRef::Fact(f) => Some(f),
+        EntryRef::Project(_) => None,
+    };
+    match call {
+        CallOwned::Put(_) => fact(at).map(Subject::Put).into_iter().collect(),
+        CallOwned::Withdraw(w) => vec![Subject::Put(w.put)],
+        CallOwned::Cut(_) => fact(at).map(Subject::Cut).into_iter().collect(),
+        CallOwned::Keep(k) => vec![Subject::Cut(k.of)],
+        CallOwned::DeleteRun(RunOnly { run }) | CallOwned::RestoreRun(RunOnly { run }) => vec![Subject::Run(*run)],
+        CallOwned::Compact(c) => c.runs.iter().map(|r| Subject::Run(*r)).collect(),
+        CallOwned::Attach(a) => vec![Subject::File(a.file)],
+        CallOwned::Relink(l) => vec![Subject::File(l.file)],
+        CallOwned::Detach(d) => vec![Subject::File(d.file)],
+        CallOwned::SetMirror(m) => vec![Subject::Mirror(m.path.clone())],
+        CallOwned::EndMirror(m) => vec![Subject::Mirror(m.path.clone())],
+        CallOwned::MirrorFailed(m) => vec![Subject::Mirror(m.path.clone())],
+        CallOwned::PutItem(i) => vec![Subject::Item(i.id)],
+        CallOwned::DeleteItem(d) => vec![Subject::Item(d.id)],
+        CallOwned::PutMapSegment(p) => vec![Subject::Segment(p.from, p.to, p.segment.a0())],
+        CallOwned::DropMapSegment(d) => vec![Subject::Segment(d.from, d.to, d.a0)],
+        CallOwned::Pin(p) => vec![Subject::Pin(p.track, p.run)],
+        CallOwned::Unpin(u) => vec![Subject::Pin(u.track, u.run)],
+        _ => Vec::new(),
     }
 }
 

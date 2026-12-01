@@ -12,6 +12,21 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `ClockMap::with_manual`: manual map segments replace the estimated map where they lie (CORE-125).
+- `ProjectModel::undo_next`, `redo_next`, `item_version`: undo and redo as one stack per actor across every track (CORE-125).
+- `ProjectFile::undo`, `redo`, `call_of`, `Store::call`, `undo`, `redo`: the stack on an open project (CORE-125).
+- `CallHook`, `ProjectFile::set_hook`: a host accepts, adjusts or vetoes each edit (CORE-125).
+- `Refusal::ChangedSince`, `OtherActor`, `MapOverlap`; `Refused::Vetoed`, `NothingToUndo`, `NothingToRedo` (CORE-125).
+- `ProjectState::items_on`, `manual_segments`, `with_manual`: user items by track, manual map segments (CORE-125).
+
+### Changed
+
+- `ProjectModel::apply` takes the entry's actor; an undo or redo names only the actor's own entries (CORE-125).
+- `Pin` carries a `ClockSpan` range; a pin is a layer above every put, and blocks a delete (CORE-125).
+- `Layer` names its `run` and what `Shows` it, a put or a pin; `Layer::put()` replaces the field (CORE-125).
+
 ## [0.19.0] - 2026-11-25
 
 ### Added

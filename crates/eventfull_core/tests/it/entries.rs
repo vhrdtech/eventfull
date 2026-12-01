@@ -9,6 +9,8 @@ use shrink_wrap::prelude::*;
 use crate::round_trip::{item, rt, run, segment, span, version};
 
 pub(crate) const PROJECT: ProjectId = ProjectId([7; 16]);
+/// The actor of the tests' calls.
+pub(crate) const ACTOR: Actor = Actor { id: ActorId(1), session: 0 };
 
 pub(crate) fn fact(run_n: u8, ordinal: u64) -> FactRef {
     FactRef { run: run(run_n), ordinal }
@@ -67,7 +69,11 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
         CallOwned::DeleteItem(DeleteItem { id: project_entry }),
         CallOwned::PutMapSegment(PutMapSegment { from: ClockKey(2), to: ClockKey(1), segment: segment() }),
         CallOwned::DropMapSegment(DropMapSegment { from: ClockKey(2), to: ClockKey(1), a0: Tick(-5) }),
-        CallOwned::Pin(Pin { track: TrackId(5), run: run(2), span: Some(span(0, 5)) }),
+        CallOwned::Pin(Pin {
+            track: TrackId(5),
+            run: run(2),
+            range: Some(ClockSpan { clock: ClockKey(1), span: span(0, 5) }),
+        }),
         CallOwned::Unpin(Unpin { track: TrackId(5), run: run(2) }),
         CallOwned::StoreTransaction(StoreTransactionOwned { transaction: 12, name: "layout".into() }),
         CallOwned::RestorePoint(RestorePointOwned { name: "before rerun".into() }),

@@ -40,6 +40,7 @@ mod store;
 mod straighten;
 mod timeline;
 mod timeline_series;
+mod user_layer;
 mod verdicts;
 mod window;
 

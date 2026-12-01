@@ -147,6 +147,27 @@ by IOWeaver" rather than "verified here".
   deleted only once closed (`Refusal::Open`). A track is put into
   the file when defined (`TapeMux::put_definitions`): one with no data reads back present and empty. A memory project
   of puts alone keeps its bound. Open: CORE-122, CORE-123 (tpm P2555 `project-file.md`).
+- ✅ **CORE-125 user-layer**: markers, labels, pins and manual map segments as `Project` calls on the project track.
+  Undo, redo and revert are one stack in file order across the project track and every facts track (tpm P2555
+  `project-file.md`, piece E).
+  - Model (`model.rs`): `apply` takes each entry's actor. An undo, a redo or a revert applies the named entry's
+    inverse; that entry leaves force, and the one it named comes back, down the chain.
+  - Stack: `undo_next` takes the actor's newest edit in force, a revert included. `redo_next` takes its newest undo
+    since its last edit.
+  - Refusals: `OtherActor` for an undo of another actor's entry, which is a revert. `ChangedSince` where a later
+    entry in force changed the same item, pin, segment, put, cut, run, file or mirror.
+  - Items: `item_version` gives the entry that last put an item, for `EditIntent`'s stale check (API-5);
+    `items_on` lists them by track.
+  - Pins: checked like a put, a layer above every put (`layers.rs`, `Shows::Pin`); a pinned run is not deleted.
+  - Map segments: those of two clocks don't overlap (`MapOverlap`); `ProjectState::with_manual` overrides an
+    estimated map (`ClockMap::with_manual` in eventfull_time).
+  - Store: `ProjectFile::undo`, `redo`, `undo_next`, `redo_next`, `call_of`, `item_version`; `Store::call`, `undo`
+    and `redo` raise the subscriptions. `CallHook` (`project/hook.rs`) accepts, adjusts or vetoes every call made
+    through the project, undos too (`Refused::Vetoed`); a writer's own calls don't pass it.
+  - Tested: a put, a delete and a marker undone in all six orders; any undo and redo steps walk the edits' states
+    (`tests/it/undo.rs`). Undo and redo across reopens, a revert under another actor's change, a hook's snap and
+    veto (`eventfull_store` `tests/it/user_layer.rs`); a pin on the timeline (`timeline.rs`).
+  - Open: the widget's edits (API-5), drawings, conflict display, `based_on` copies of derived items.
 - 🐛 **CORE-123 follow-past-damage**: a store open to read stops following its project file at the first block
   that doesn't check, also in bytes the writer finished: ww_tape_fs's `ChainFollower` waits there for good, so no
   entry or chunk after it is read until the store is opened again, and `Store::follow_damage` names the rest of the
@@ -2020,6 +2041,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   resized, with callbacks that can veto or adjust, snapping, and background ranges as a public primitive
   (vis-timeline). *differentiator* `EditIntent` (`eventfull_view/src/intent.rs`) turns an edit into an op; Move, Resize and Delete carry the
   `ItemVersion` (the op that last put the item) they were read at, and a stale or gone item is refused (P2555#18nov-0935c).
+  The project side is CORE-125: `ProjectFile::item_version`, the undo stack and the `CallHook` that vetoes or adjusts.
 
 ## Build and CI (`BUILD`)
 

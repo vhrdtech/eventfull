@@ -571,7 +571,7 @@ pub struct Layer {
 
 /// Every put over `track` taken back for it, then each of `l` put over it in order: the last is on top.
 pub fn set_layers(store: &eventfull_store::Store, track: eventfull_core::TrackId, l: &[Layer], aborted: eventfull_store::Aborted) {
-    let puts: std::collections::BTreeSet<_> = store.layers(track).into_iter().map(|l| l.put).collect();
+    let puts: std::collections::BTreeSet<_> = store.layers(track).into_iter().filter_map(|l| l.put()).collect();
     for put in puts {
         store.withdraw(put, &[track]).expect("withdraw");
     }

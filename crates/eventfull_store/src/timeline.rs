@@ -103,7 +103,7 @@ pub struct LayerView {
     pub run: RunId,
     /// What of it is shown: a range, or everything it holds.
     pub range: Option<ClockSpan>,
-    /// The put that shows it; None for a run read alone ([Timeline::join]).
+    /// The put that shows it; None for a run read alone ([Timeline::join]) or shown by a pin.
     pub put: Option<FactRef>,
     /// Another put of the track was made at once with this one: readers name both.
     pub concurrent: bool,
@@ -549,10 +549,10 @@ impl Timeline {
         let mut runs: Vec<RunAt> = Vec::new();
         let mut slots = Vec::with_capacity(layers.len());
         for l in layers {
-            let slot = if let Some(i) = runs.iter().position(|r| r.run == l.put.run) {
+            let slot = if let Some(i) = runs.iter().position(|r| r.run == l.run) {
                 i
             } else {
-                runs.push(self.run_at(l.put.run, track)?);
+                runs.push(self.run_at(l.run, track)?);
                 runs.len() - 1
             };
             slots.push(slot);
@@ -565,9 +565,9 @@ impl Timeline {
             let r = runs.get(*slot).expect("slots name runs");
             let (state, reach) = layer_reach(l.range, r, clock, r.extent());
             views.push(LayerView {
-                run: l.put.run,
+                run: l.run,
                 range: l.range,
-                put: Some(l.put),
+                put: l.put(),
                 concurrent: l.concurrent,
                 state,
                 reach,

@@ -66,6 +66,7 @@ pub use live::{
 pub use livelog::{LiveClock, LiveLog, LogReader};
 pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};
 pub use parts::RUN_READERS_MAX;
+pub use project::hook::{CallHook, HookVerdict};
 pub use project::{
     EntriesLost, LostEntry, MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld, PUT_TRACKS_MAX,
     ProjectFile, ProjectOptions, RunFile, RunHole,

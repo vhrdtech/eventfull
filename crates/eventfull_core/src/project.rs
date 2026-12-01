@@ -4,6 +4,7 @@ use shrink_wrap::prelude::*;
 
 use crate::entry::{EntryRef, FileId};
 use crate::ids::{RunId, TrackId};
+use eventfull_time::Tick;
 
 /// Why a call is refused; nothing is written.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
@@ -30,6 +31,13 @@ pub enum Refusal {
     TooMany,
     /// A session writes the run: it began or was reopened, and is not closed since.
     Open { run: RunId },
+    /// An undo, a redo or a revert would change back what entry `by`, made after the entry named and in force, changed
+    /// since: undo `by` first.
+    ChangedSince { of: EntryRef, by: EntryRef },
+    /// An undo or a redo names an entry of another actor: that is a revert.
+    OtherActor { of: EntryRef },
+    /// A manual map segment overlaps another of the same two clocks, which starts at `a0`.
+    MapOverlap { a0: Tick },
 }
 
 /// What a refused call names that the project doesn't hold.

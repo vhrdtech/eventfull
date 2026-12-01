@@ -9,6 +9,9 @@
 //! file is their order. Each call is applied to the [ProjectModel] before it is written, so a refused call writes
 //! nothing; an open reads the entries back into the model in file order.
 //!
+//! The calls made through [ProjectFile::call], [ProjectFile::undo] and [ProjectFile::redo] pass the host's
+//! [CallHook](hook::CallHook) first, which may adjust or veto them; the calls a run's writer makes itself don't.
+//!
 //! An open writes nothing by itself. Its first call writes an [Opened](eventfull_core::Call::Opened) entry first,
 //! naming the machine and eventfull's version; an open that makes no call leaves the file's bytes as they were.
 
@@ -146,6 +149,8 @@ pub(crate) struct ProjectInner {
     lost: EntriesLost,
     /// What the open's recoveries could not take back
     holes: std::sync::OnceLock<Vec<RunHole>>,
+    /// The host's check of the calls made through the project
+    hook: Mutex<Option<Arc<dyn hook::CallHook>>>,
 }
 
 impl ProjectFile {
@@ -233,11 +238,52 @@ impl ProjectFile {
         read_model(path)?.map(|(_, model, _)| model.state).ok_or(StoreError::Refused(Refused::NotAProject))
     }
 
-    /// Make `call`: applied to the project's state, then written as the next entry of its track. A refused call
-    /// changes and writes nothing. The first call of an open writes the open's
-    /// [Opened](eventfull_core::Call::Opened) entry before it.
+    /// Make `call`: checked by the project's [CallHook](hook::CallHook), applied to the project's state, then written as the next
+    /// entry of its track. A refused or vetoed call changes and writes nothing. The first call of an open writes the
+    /// open's [Opened](eventfull_core::Call::Opened) entry before it.
     pub fn call(&self, call: CallOwned) -> Result<EntryRef, StoreError> {
-        self.inner.call(call)
+        self.inner.call_checked(|_| Ok(call))
+    }
+
+    /// Undo this open's actor's newest edit in force, on whichever track it is ([ProjectModel::undo_next]), through
+    /// the hook as [ProjectFile::call]. Refused when it has none ([Refused::NothingToUndo]), or where a later entry
+    /// in force changed what the edit changed ([Refusal::ChangedSince](eventfull_core::Refusal::ChangedSince)).
+    pub fn undo(&self) -> Result<EntryRef, StoreError> {
+        let actor = self.inner.options.actor.id;
+        self.inner.call_checked(|m| m.undo_next(actor).ok_or(Refused::NothingToUndo))
+    }
+
+    /// Redo this open's actor's newest undo in force since its last edit ([ProjectModel::redo_next]), through the
+    /// hook as [ProjectFile::call]. Refused when it has none ([Refused::NothingToRedo]).
+    pub fn redo(&self) -> Result<EntryRef, StoreError> {
+        let actor = self.inner.options.actor.id;
+        self.inner.call_checked(|m| m.redo_next(actor).ok_or(Refused::NothingToRedo))
+    }
+
+    /// The undo [ProjectFile::undo] would make now, naming the edit it takes back; none when there is none.
+    pub fn undo_next(&self) -> Option<CallOwned> {
+        self.inner.lock().model.undo_next(self.inner.options.actor.id)
+    }
+
+    /// The redo [ProjectFile::redo] would make now, naming the undo it takes back; none when there is none.
+    pub fn redo_next(&self) -> Option<CallOwned> {
+        self.inner.lock().model.redo_next(self.inner.options.actor.id)
+    }
+
+    /// The call entry `at` made; none for an entry the project doesn't hold.
+    pub fn call_of(&self, at: EntryRef) -> Option<CallOwned> {
+        self.inner.lock().model.call_of(at).cloned()
+    }
+
+    /// The version of user item `id`: the entry in force that last put it ([ProjectModel::item_version]). An edit
+    /// read at another version is stale.
+    pub fn item_version(&self, id: EntryRef) -> Option<EntryRef> {
+        self.inner.lock().model.item_version(id)
+    }
+
+    /// Set the host's check of the calls made through the project, or take it away with none.
+    pub fn set_hook(&self, hook: Option<Arc<dyn hook::CallHook>>) {
+        *self.inner.hook.held("no panic holds the project's hook") = hook;
     }
 
     /// End the piece being written now: every unit sent before is placed, and the piece gets its index and summary
@@ -354,14 +400,15 @@ impl ProjectInner {
             version: std::sync::atomic::AtomicU64::new(0),
             lost: EntriesLost::default(),
             holes: std::sync::OnceLock::from(Vec::new()),
+            hook: Mutex::new(None),
         })
     }
 
-    /// Apply `call`, an entry another process wrote at wall time `wall`, as read in file order: the model of a
+    /// Apply `call`, an entry `actor` in another process wrote at wall time `wall`, as read in file order: the model of a
     /// project open to read follows the file. A call the model refuses changes nothing.
-    pub(crate) fn apply_followed(&self, wall: Tick, call: &CallOwned) -> Result<EntryRef, eventfull_core::Refusal> {
+    pub(crate) fn apply_followed(&self, wall: Tick, actor: Actor, call: &CallOwned) -> Result<EntryRef, eventfull_core::Refusal> {
         let mut w = self.lock();
-        let (at, _) = w.model.apply(wall, call)?;
+        let (at, _) = w.model.apply(wall, actor, call)?;
         self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
         Ok(at)
     }
@@ -406,6 +453,7 @@ impl ProjectInner {
             version: std::sync::atomic::AtomicU64::new(0),
             lost: EntriesLost::default(),
             holes: std::sync::OnceLock::new(),
+            hook: Mutex::new(None),
         })
     }
 
@@ -473,8 +521,8 @@ impl ProjectInner {
     /// The layers of every track some put shows, oldest first.
     pub(crate) fn layers(&self) -> BTreeMap<eventfull_core::TrackId, Vec<eventfull_core::Layer>> {
         let w = self.lock();
-        let tracks: std::collections::BTreeSet<eventfull_core::TrackId> =
-            w.model.state.puts.values().flat_map(|p| p.tracks.iter().copied()).collect();
+        let puts = w.model.state.puts.values().flat_map(|p| p.tracks.iter().copied());
+        let tracks: std::collections::BTreeSet<eventfull_core::TrackId> = puts.chain(w.model.state.pins.keys().map(|(t, _)| *t)).collect();
         tracks.into_iter().map(|t| (t, w.model.layers(t))).filter(|(_, l)| !l.is_empty()).collect()
     }
 
@@ -482,12 +530,7 @@ impl ProjectInner {
     /// them is the newest of each track.
     pub(crate) fn tops(&self, tracks: &[eventfull_core::TrackId]) -> Vec<eventfull_core::FactRef> {
         let w = self.lock();
-        let mut tops = std::collections::BTreeSet::new();
-        for t in tracks {
-            let layers = w.model.layers(*t);
-            let last = layers.last().map(|l| l.put);
-            tops.extend(layers.iter().filter(|l| l.concurrent || Some(l.put) == last).map(|l| l.put));
-        }
+        let tops: std::collections::BTreeSet<_> = tracks.iter().flat_map(|t| w.model.put_tops(*t)).collect();
         tops.into_iter().collect()
     }
 
@@ -498,15 +541,34 @@ impl ProjectInner {
         // held until the entry is placed: a close waits for it
         let mux = self.mux()?;
         let mut w = self.lock();
+        self.call_locked(&mux, &mut w, call)
+    }
+
+    /// [ProjectInner::call] with the writer and the model's lock held.
+    fn call_locked(&self, mux: &TapeMux<RunTapes>, w: &mut Written, call: CallOwned) -> Result<EntryRef, StoreError> {
         if !w.opened && !matches!(call, CallOwned::Create(_)) {
             let opened = OpenedOwned {
                 machine: self.options.machine.clone(),
                 version: eventfull_core::crate_version().make_owned(),
             };
-            self.write(&mux, &mut w, CallOwned::Opened(opened))?;
+            self.write(mux, w, CallOwned::Opened(opened))?;
             w.opened = true;
         }
-        self.write(&mux, &mut w, call)
+        self.write(mux, w, call)
+    }
+
+    /// Make the call `pick` takes from the model, or its refusal, passed through the hook, under the model's lock.
+    fn call_checked(&self, pick: impl FnOnce(&ProjectModel) -> Result<CallOwned, Refused>) -> Result<EntryRef, StoreError> {
+        let hook = self.hook.held("no panic holds the project's hook").clone();
+        let mux = self.mux()?;
+        let mut w = self.lock();
+        let call = pick(&w.model).map_err(StoreError::Refused)?;
+        let call = match hook.map_or(hook::HookVerdict::Accept, |h| h.check(&call, self.options.actor, &w.model.state)) {
+            hook::HookVerdict::Accept => call,
+            hook::HookVerdict::Adjust(c) => *c,
+            hook::HookVerdict::Veto(why) => return Err(StoreError::Refused(Refused::Vetoed { why })),
+        };
+        self.call_locked(&mux, &mut w, call)
     }
 
     /// Apply `call` to the model and write its entry, under the model's lock.
@@ -519,7 +581,7 @@ impl ProjectInner {
         }
         let wall = self.options.wall();
         // applied in place: a refused call changes nothing, and an accepted one that fails to be written stops the open
-        let (at, inverse) = w.model.apply(wall, &call).map_err(StoreError::Project)?;
+        let (at, inverse) = w.model.apply(wall, self.options.actor, &call).map_err(StoreError::Project)?;
         let written = self.write_entry(mux, w, at, &EntryOwned { wall, actor: self.options.actor, open: self.open, call, inverse });
         w.unwritten = written.is_err();
         written?;
@@ -713,7 +775,7 @@ fn read_model(path: &Path) -> Result<Option<(ProjectId, ProjectModel, EntriesLos
         *n += 1;
         let applied = EntryOwned::from_ww_bytes_owned(bytes)
             .map_err(|e| LostEntry::Unread(e.to_string()))
-            .and_then(|entry| model.apply(Tick(*wall), &entry.call).map_err(LostEntry::Refused));
+            .and_then(|entry| model.apply(Tick(*wall), entry.actor, &entry.call).map_err(LostEntry::Refused));
         if let Err(why) = applied {
             lost.refused.push((Tick(*wall), why));
         }
@@ -783,6 +845,7 @@ fn random_id() -> [u8; 16] {
     b
 }
 
+pub mod hook;
 pub(crate) mod memory;
 pub(crate) mod resume;
 pub(crate) mod run;

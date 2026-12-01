@@ -15,7 +15,7 @@ use crate::ids::{RunId, TrackId};
 #[cfg(feature = "std")]
 use crate::user::UserItemOwned;
 use crate::user::{ActorId, UserItem};
-use eventfull_time::{ClockKey, ClockSpan, MapSegment, Tick, TickSpan};
+use eventfull_time::{ClockKey, ClockSpan, MapSegment, Tick};
 
 /// One project: 16 random bytes given when it is created, new for a project saved under another name.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
@@ -360,12 +360,14 @@ pub struct DropMapSegment {
     pub a0: Tick,
 }
 
-/// Run `run` pinned as shown for track `track` over `span` on the track's clock, or over all of it.
+/// Run `run` pinned as shown for track `track` over `range`, or over all it holds: a layer above every put of the
+/// track, newer pins above older ones.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
 pub struct Pin {
     pub track: TrackId,
     pub run: RunId,
-    pub span: Option<TickSpan>,
+    /// On a named clock, as [Put::range].
+    pub range: Option<ClockSpan>,
 }
 
 /// The pin of `run` for `track` dropped.

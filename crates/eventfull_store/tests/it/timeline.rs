@@ -1292,3 +1292,31 @@ fn a_state_whose_newer_put_was_lost_is_suspect_in_the_timeline() {
     let t = open(root.path(), 2).timeline().expect("timeline");
     assert_eq!(state_items(&t), [(10, b"a".to_vec(), true)], "the older state reads, and may have ended at 30");
 }
+
+/// A pin shows its run above every put of the track over its range; undone, the puts show again.
+#[test]
+fn a_pin_shows_its_run_over_the_puts() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    let old = write(&store, &record(1, None), &(0..20).collect::<Vec<_>>());
+    let rerun = write(&store, &record(2, None), &(0..20).collect::<Vec<_>>());
+    layers(&store, &[whole(old), whole(rerun)]);
+    let pin = eventfull_core::Pin { track: track_id(), run: old, range: Some(on_host(5, 15)) };
+    store.call(eventfull_core::CallOwned::Pin(pin)).expect("pinned");
+    let t = store.timeline().expect("timeline");
+    let mut want: Vec<(i64, RunId)> = (0..5).map(|s| (s, rerun)).collect();
+    want.extend((5..15).map(|s| (s, old)));
+    want.extend((15..20).map(|s| (s, rerun)));
+    assert_eq!(starts_and_runs(&t), want, "the pinned run owns its range");
+    assert_eq!(t.track(track_id()).expect("track").layers.last().map(|l| l.put), Some(None), "a pin is no put");
+    drop(t);
+    store.undo().expect("the pin undone");
+    let t = store.timeline().expect("timeline");
+    assert_eq!(starts_and_runs(&t), (0..20).map(|s| (s, rerun)).collect::<Vec<_>>());
+    drop(t);
+    store.redo().expect("the pin again");
+    store.close().expect("close");
+    let store = open(root.path(), 2);
+    assert_eq!(store.layers(track_id()).last().map(|l| (l.run, l.put())), Some((old, None)), "the pin read back");
+    store.close().expect("close");
+}

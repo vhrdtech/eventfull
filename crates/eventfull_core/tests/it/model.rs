@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use eventfull_core::*;
 use proptest::prelude::*;
 
-use crate::entries::{PROJECT, every_call};
+use crate::entries::{ACTOR, PROJECT, every_call};
 use crate::round_trip::{item, run, segment, span};
 
 const TICKS: core::ops::Range<i64> = -2..14;
@@ -107,7 +107,11 @@ fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOwned {
             to: ClockKey(9),
             a0: segment().a0(),
         }),
-        18 => CallOwned::Pin(Pin { track, run: r, span: (x % 2 == 0).then(|| span(0, i64::from(c))) }),
+        18 => CallOwned::Pin(Pin {
+            track,
+            run: r,
+            range: (x % 2 == 0).then(|| ClockSpan { clock: ClockKey(1), span: span(0, i64::from(c)) }),
+        }),
         19 => CallOwned::Unpin(Unpin { track, run: r }),
         20 => CallOwned::SetMirror(SetMirrorOwned {
             path: format!("m{}", b % 2),
@@ -127,10 +131,10 @@ fn begun() -> ProjectModel {
     let mut model = ProjectModel::new(PROJECT);
     for r in 1..=3 {
         let call = CallOwned::Began(TracksOwned { run: run(r), tracks: vec![TrackId(5), TrackId(6), TrackId(7)] });
-        model.apply(Tick(0), &call).expect("a run begins once");
+        model.apply(Tick(0), ACTOR, &call).expect("a run begins once");
     }
     for r in 1..=2 {
-        model.apply(Tick(0), &CallOwned::Closed(RunOnly { run: run(r) })).expect("a run closes");
+        model.apply(Tick(0), ACTOR, &CallOwned::Closed(RunOnly { run: run(r) })).expect("a run closes");
     }
     model
 }
@@ -147,7 +151,7 @@ proptest! {
         for raw in calls {
             let call = call_of(raw);
             let before = model.clone();
-            let Ok((at, inverse)) = model.apply(Tick(0), &call) else {
+            let Ok((at, inverse)) = model.apply(Tick(0), ACTOR, &call) else {
                 continue;
             };
             if inverse.is_empty() {
@@ -155,15 +159,15 @@ proptest! {
             }
             let mut by_inverse = model.clone();
             for c in &inverse {
-                by_inverse.apply(Tick(0), c).unwrap_or_else(|r| panic!("{call:?}: its inverse {c:?} refused: {r:?}"));
+                by_inverse.apply(Tick(0), ACTOR, c).unwrap_or_else(|r| panic!("{call:?}: its inverse {c:?} refused: {r:?}"));
             }
             assert_same(&before.state, &by_inverse.state, &format!("{call:?} then {inverse:?}"));
             let mut by_undo = model.clone();
             let undo = CallOwned::Undo(Undo { of: at });
-            let (undo_at, _) = by_undo.apply(Tick(0), &undo).unwrap_or_else(|r| panic!("undo of {call:?} refused: {r:?}"));
+            let (undo_at, _) = by_undo.apply(Tick(0), ACTOR, &undo).unwrap_or_else(|r| panic!("undo of {call:?} refused: {r:?}"));
             assert_same(&before.state, &by_undo.state, &format!("{call:?} undone"));
-            prop_assert_eq!(by_undo.apply(Tick(0), &undo), Err(Refusal::NotUndoable { of: at }), "undone once");
-            by_undo.apply(Tick(0), &CallOwned::Redo(Redo { of: undo_at })).unwrap_or_else(|r| panic!("redo of {call:?} refused: {r:?}"));
+            prop_assert_eq!(by_undo.apply(Tick(0), ACTOR, &undo), Err(Refusal::NotUndoable { of: at }), "undone once");
+            by_undo.apply(Tick(0), ACTOR, &CallOwned::Redo(Redo { of: undo_at })).unwrap_or_else(|r| panic!("redo of {call:?} refused: {r:?}"));
             assert_same(&model.state, &by_undo.state, &format!("{call:?} undone and redone"));
         }
     }
@@ -181,7 +185,7 @@ proptest! {
         for raw in calls {
             let call = call_of(raw);
             let before = format!("{model:?}");
-            if model.apply(Tick(0), &call).is_err() {
+            if model.apply(Tick(0), ACTOR, &call).is_err() {
                 prop_assert_eq!(format!("{model:?}"), before, "{:?} refused", call);
             }
         }
@@ -193,11 +197,11 @@ proptest! {
 #[test]
 fn every_call_meets_the_model() {
     for call in every_call() {
-        let empty = ProjectModel::new(PROJECT).apply(Tick(0), &call);
+        let empty = ProjectModel::new(PROJECT).apply(Tick(0), ACTOR, &call);
         if call.run().is_some() && !matches!(call, CallOwned::Began(_)) {
             assert!(matches!(empty, Err(Refusal::Missing(_))), "{call:?}: {empty:?}");
         }
-        let with_runs = begun().apply(Tick(0), &call);
+        let with_runs = begun().apply(Tick(0), ACTOR, &call);
         if let CallOwned::Began(t) = &call {
             assert_eq!(with_runs.map(|_| ()), Err(Refusal::BeganAlready { run: t.run }));
         }
@@ -210,17 +214,20 @@ fn delete_waits_for_withdrawal_and_compact_ends_restore() {
     let mut m = begun();
     let r = run(1);
     let put = CallOwned::Put(PutOwned { run: r, tracks: vec![TrackId(5)], range: None, over: Vec::new() });
-    let (EntryRef::Fact(at), _) = m.apply(Tick(0), &put).expect("put") else {
+    let (EntryRef::Fact(at), _) = m.apply(Tick(0), ACTOR, &put).expect("put") else {
         panic!("on the facts track")
     };
-    assert_eq!(m.apply(Tick(0), &CallOwned::DeleteRun(RunOnly { run: r })), Err(Refusal::Shown { run: r }));
-    m.apply(Tick(0), &CallOwned::Withdraw(WithdrawOwned { put: at, tracks: vec![TrackId(5)] }))
+    assert_eq!(m.apply(Tick(0), ACTOR, &CallOwned::DeleteRun(RunOnly { run: r })), Err(Refusal::Shown { run: r }));
+    m.apply(Tick(0), ACTOR, &CallOwned::Withdraw(WithdrawOwned { put: at, tracks: vec![TrackId(5)] }))
         .expect("withdraw");
-    m.apply(Tick(0), &CallOwned::DeleteRun(RunOnly { run: r })).expect("delete");
-    let put_hidden = m.apply(Tick(0), &put);
+    m.apply(Tick(0), ACTOR, &CallOwned::DeleteRun(RunOnly { run: r })).expect("delete");
+    let put_hidden = m.apply(Tick(0), ACTOR, &put);
     assert_eq!(put_hidden, Err(Refusal::Hidden { run: r }));
-    m.apply(Tick(0), &CallOwned::Compact(CompactOwned { runs: vec![r] })).expect("compact");
-    assert_eq!(m.apply(Tick(0), &CallOwned::RestoreRun(RunOnly { run: r })), Err(Refusal::Removed { run: r }));
+    m.apply(Tick(0), ACTOR, &CallOwned::Compact(CompactOwned { runs: vec![r] })).expect("compact");
+    assert_eq!(
+        m.apply(Tick(0), ACTOR, &CallOwned::RestoreRun(RunOnly { run: r })),
+        Err(Refusal::Removed { run: r })
+    );
 }
 
 /// A run is deleted only once its session closed: a run being written, begun or reopened, is refused.
@@ -228,11 +235,11 @@ fn delete_waits_for_withdrawal_and_compact_ends_restore() {
 fn a_run_being_written_is_not_deleted() {
     let mut m = begun();
     let delete = |r| CallOwned::DeleteRun(RunOnly { run: run(r) });
-    assert_eq!(m.apply(Tick(0), &delete(3)), Err(Refusal::Open { run: run(3) }));
-    m.apply(Tick(0), &CallOwned::Reopened(RunOnly { run: run(1) })).expect("reopened");
-    assert_eq!(m.apply(Tick(0), &delete(1)), Err(Refusal::Open { run: run(1) }));
-    m.apply(Tick(0), &CallOwned::Closed(RunOnly { run: run(1) })).expect("closed again");
-    m.apply(Tick(0), &delete(1)).expect("deleted once closed");
+    assert_eq!(m.apply(Tick(0), ACTOR, &delete(3)), Err(Refusal::Open { run: run(3) }));
+    m.apply(Tick(0), ACTOR, &CallOwned::Reopened(RunOnly { run: run(1) })).expect("reopened");
+    assert_eq!(m.apply(Tick(0), ACTOR, &delete(1)), Err(Refusal::Open { run: run(1) }));
+    m.apply(Tick(0), ACTOR, &CallOwned::Closed(RunOnly { run: run(1) })).expect("closed again");
+    m.apply(Tick(0), ACTOR, &delete(1)).expect("deleted once closed");
 }
 
 /// A cut removes what was recorded before it in its reach; a keep carves out of it; recorded again is kept.
@@ -245,7 +252,9 @@ fn a_cut_removes_up_to_its_frontier() {
         reach: Reach { start: Tick(10), end: Some(Tick(20)) },
         frontier: Some(Frontier { next: 50, backfill: None }),
     };
-    let (EntryRef::Fact(cut), _) = m.apply(Tick(0), &CallOwned::Cut(CutOwned { run: r, stretches: vec![s], why: None })).expect("cut")
+    let (EntryRef::Fact(cut), _) = m
+        .apply(Tick(0), ACTOR, &CallOwned::Cut(CutOwned { run: r, stretches: vec![s], why: None }))
+        .expect("cut")
     else {
         panic!("on the facts track")
     };
@@ -258,7 +267,8 @@ fn a_cut_removes_up_to_its_frontier() {
         frontier: None,
         ..s
     };
-    m.apply(Tick(0), &CallOwned::Keep(KeepOwned { of: cut, stretches: vec![keep] })).expect("keep");
+    m.apply(Tick(0), ACTOR, &CallOwned::Keep(KeepOwned { of: cut, stretches: vec![keep] }))
+        .expect("keep");
     assert_eq!(m.state.removed(r, TrackId(6), Tick(12), 0), None, "kept");
     assert_eq!(m.state.removed(r, TrackId(6), Tick(14), 0), Some(cut));
 }

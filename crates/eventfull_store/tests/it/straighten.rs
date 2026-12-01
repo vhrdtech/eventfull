@@ -93,7 +93,7 @@ fn a_straightened_run_holds_every_item_in_order_and_nothing_else_moves() {
     assert_eq!(r.events.described().run.as_ref(), Some(&common::run_record(1)), "the run's own record");
 
     // nothing deleted, no put made: the application does that
-    assert_eq!(store.layers(track_id()).last().map(|l| l.put.run), Some(main));
+    assert_eq!(store.layers(track_id()).last().map(|l| l.run), Some(main));
     for id in [main, backfill] {
         assert!(!state(&store, id).hidden);
     }
@@ -278,7 +278,7 @@ fn a_straightened_run_replaces_the_events_tracks_only() {
         refused(store.put(s.run, &[s.origins[0]], None, Aborted::Refuse).expect_err("an origin track")),
         RunRefused::OriginTrack { run: s.run, track: s.origins[0] }
     );
-    assert_eq!(store.layers(series).last().map(|l| l.put.run), Some(main), "the series stays shown from the run");
+    assert_eq!(store.layers(series).last().map(|l| l.run), Some(main), "the series stays shown from the run");
     assert_eq!(
         refused(store.put(s.run, &[series], None, Aborted::Refuse).expect_err("no series there")),
         RunRefused::NoTrack { run: s.run, track: series }

@@ -422,7 +422,7 @@ impl ProjectFollower {
             self.passed += 1;
             return;
         };
-        let Ok(at) = self.project.apply_followed(Tick(wall), &entry.call) else {
+        let Ok(at) = self.project.apply_followed(Tick(wall), entry.actor, &entry.call) else {
             self.passed += 1;
             return;
         };

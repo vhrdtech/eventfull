@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use eventfull_core::*;
 use proptest::prelude::*;
 
-use crate::entries::PROJECT;
+use crate::entries::{ACTOR, PROJECT};
 use crate::round_trip::{run, span};
 
 const TRACKS: [TrackId; 3] = [TrackId(5), TrackId(6), TrackId(7)];
@@ -16,14 +16,14 @@ fn begun() -> ProjectModel {
     let mut model = ProjectModel::new(PROJECT);
     for r in 1..=3 {
         let call = CallOwned::Began(TracksOwned { run: run(r), tracks: TRACKS.to_vec() });
-        model.apply(Tick(0), &call).expect("a run begins once");
+        model.apply(Tick(0), ACTOR, &call).expect("a run begins once");
     }
     model
 }
 
 fn put(model: &mut ProjectModel, wall: i64, r: u8, tracks: &[TrackId], range: Option<ClockSpan>, over: Vec<FactRef>) -> FactRef {
     let call = CallOwned::Put(PutOwned { run: run(r), tracks: tracks.to_vec(), range, over });
-    match model.apply(Tick(wall), &call) {
+    match model.apply(Tick(wall), ACTOR, &call) {
         Ok((EntryRef::Fact(at), _)) => at,
         other => panic!("{call:?}: {other:?}"),
     }
@@ -87,7 +87,7 @@ proptest! {
                 let take: Vec<TrackId> = tracks.iter().copied().enumerate().filter(|(i, _)| c & (1 << i) != 0).map(|(_, t)| t).collect();
                 let take = if take.is_empty() { tracks.clone() } else { take };
                 model
-                    .apply(Tick(wall), &CallOwned::Withdraw(WithdrawOwned { put: *at, tracks: take.clone() }))
+                    .apply(Tick(wall), ACTOR, &CallOwned::Withdraw(WithdrawOwned { put: *at, tracks: take.clone() }))
                     .expect("a shown put's tracks withdraw");
                 for t in &take {
                     stacks.0.entry(*t).or_default().retain(|(p, _)| p != at);
@@ -96,7 +96,7 @@ proptest! {
             for t in TRACKS {
                 let layers = model.layers(t);
                 prop_assert!(layers.iter().all(|l| !l.concurrent), "track {t:?}: {layers:?}");
-                let got: Vec<(FactRef, Option<ClockSpan>)> = layers.iter().map(|l| (l.put, l.range)).collect();
+                let got: Vec<(FactRef, Option<ClockSpan>)> = layers.iter().map(|l| (l.put().expect("a put"), l.range)).collect();
                 prop_assert_eq!(got, stacks.layers(t), "track {:?}", t);
             }
         }
@@ -113,21 +113,21 @@ fn puts_that_do_not_name_each_other_are_concurrent() {
     let late = put(&mut m, 9, 2, &[t], None, vec![base]);
     let early = put(&mut m, 5, 3, &[t], Some(ranged(4)), vec![base]);
     let layers = m.layers(t);
-    let order: Vec<(FactRef, bool)> = layers.iter().map(|l| (l.put, l.concurrent)).collect();
+    let order: Vec<(FactRef, bool)> = layers.iter().map(|l| (l.put().expect("a put"), l.concurrent)).collect();
     assert_eq!(
         order,
         vec![(early, true), (late, true)],
         "the unranged put on top hides the base, not the put beside it"
     );
     let over_both = put(&mut m, 10, 1, &[t], Some(ranged(1)), vec![early, late]);
-    let order: Vec<(FactRef, bool)> = m.layers(t).iter().map(|l| (l.put, l.concurrent)).collect();
+    let order: Vec<(FactRef, bool)> = m.layers(t).iter().map(|l| (l.put().expect("a put"), l.concurrent)).collect();
     assert_eq!(
         order,
         vec![(early, true), (late, true), (over_both, false)],
         "a ranged put over both leaves them concurrent"
     );
     let all = put(&mut m, 11, 2, &[t], None, vec![over_both]);
-    let order: Vec<(FactRef, bool)> = m.layers(t).iter().map(|l| (l.put, l.concurrent)).collect();
+    let order: Vec<(FactRef, bool)> = m.layers(t).iter().map(|l| (l.put().expect("a put"), l.concurrent)).collect();
     assert_eq!(order, vec![(all, false)], "an unranged put over both hides them");
 }
 
@@ -139,11 +139,13 @@ fn an_undone_withdrawal_puts_the_put_back_in_its_place() {
     let a = put(&mut m, 1, 1, &[t], Some(ranged(0)), Vec::new());
     let b = put(&mut m, 2, 2, &[t, TRACKS[2]], Some(ranged(2)), vec![a]);
     let c = put(&mut m, 3, 3, &[t], Some(ranged(4)), vec![b]);
-    let (withdrawn, _) = m.apply(Tick(4), &CallOwned::Withdraw(WithdrawOwned { put: b, tracks: vec![t] })).expect("withdraw");
-    let puts = |m: &ProjectModel| m.layers(t).iter().map(|l| (l.put, l.concurrent)).collect::<Vec<_>>();
+    let (withdrawn, _) = m
+        .apply(Tick(4), ACTOR, &CallOwned::Withdraw(WithdrawOwned { put: b, tracks: vec![t] }))
+        .expect("withdraw");
+    let puts = |m: &ProjectModel| m.layers(t).iter().map(|l| (l.put().expect("a put"), l.concurrent)).collect::<Vec<_>>();
     assert_eq!(puts(&m), vec![(a, false), (c, false)]);
-    let (undo, _) = m.apply(Tick(5), &CallOwned::Undo(Undo { of: withdrawn })).expect("undo");
+    let (undo, _) = m.apply(Tick(5), ACTOR, &CallOwned::Undo(Undo { of: withdrawn })).expect("undo");
     assert_eq!(puts(&m), vec![(a, false), (b, false), (c, false)], "back between the puts it was between");
-    m.apply(Tick(6), &CallOwned::Redo(Redo { of: undo })).expect("redo");
+    m.apply(Tick(6), ACTOR, &CallOwned::Redo(Redo { of: undo })).expect("redo");
     assert_eq!(puts(&m), vec![(a, false), (c, false)]);
 }

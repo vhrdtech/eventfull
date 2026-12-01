@@ -453,6 +453,29 @@ impl Store {
         Ok(())
     }
 
+    /// Make `call` on the project ([ProjectFile::call]): a user item, a pin, a map segment, any edit. Subscribers
+    /// hear of it.
+    pub fn call(&self, call: CallOwned) -> Result<eventfull_core::EntryRef, StoreError> {
+        let at = self.inner.project.call(call)?;
+        self.inner.raise();
+        Ok(at)
+    }
+
+    /// Undo the open's actor's newest edit in force, on whichever track it is ([ProjectFile::undo]). Subscribers hear
+    /// of it.
+    pub fn undo(&self) -> Result<eventfull_core::EntryRef, StoreError> {
+        let at = self.inner.project.undo()?;
+        self.inner.raise();
+        Ok(at)
+    }
+
+    /// Redo the open's actor's newest undo since its last edit ([ProjectFile::redo]). Subscribers hear of it.
+    pub fn redo(&self) -> Result<eventfull_core::EntryRef, StoreError> {
+        let at = self.inner.project.redo()?;
+        self.inner.raise();
+        Ok(at)
+    }
+
     /// The layers of `track`, oldest first.
     pub fn layers(&self, track: TrackId) -> Vec<Layer> {
         self.inner.project.inner().layers().remove(&track).unwrap_or_default()
@@ -1289,8 +1312,8 @@ impl Inner {
             }
             let covers = range.map(|r| r.clock).or_else(|| self.record_of(run).and_then(|r| r.covers).map(|c| c.clock));
             let below = layers.get(track).into_iter().flatten().filter_map(|l| {
-                let clock = self.track_clock(l.put.run, *track)?;
-                (l.put.run != run).then(|| l.range.map_or(clock, |r| r.clock))
+                let clock = self.track_clock(l.run, *track)?;
+                (l.run != run).then(|| l.range.map_or(clock, |r| r.clock))
             });
             let mut clock: Option<ClockKey> = None;
             for c in of_run.into_iter().chain(covers).chain(below) {
