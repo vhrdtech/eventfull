@@ -117,13 +117,19 @@ fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOwned {
             path: format!("m{}", b % 2),
             tracks: (c % 2 == 0).then_some(tracks),
         }),
-        _ => match y % 4 {
+        _ => match y % 5 {
             0 => CallOwned::Undo(Undo { of: entry }),
             1 => CallOwned::Redo(Redo { of: entry }),
             2 => CallOwned::Compact(CompactOwned { runs: vec![r] }),
+            3 => CallOwned::PruneTrack(PruneTrack { run: r, track, head: head(c) }),
             _ => CallOwned::EndMirror(EndMirrorOwned { path: format!("m{}", b % 2) }),
         },
     }
+}
+
+/// A head of a pruned track, told apart by `n`.
+fn head(n: u8) -> HeadRef {
+    HeadRef { value: u64::from(n), len: 100, hash: [n; 32] }
 }
 
 /// `model` with runs 1 to 3 begun on tracks 5 to 7; runs 1 and 2 closed, run 3 still written.
@@ -240,6 +246,30 @@ fn a_run_being_written_is_not_deleted() {
     assert_eq!(m.apply(Tick(0), ACTOR, &delete(1)), Err(Refusal::Open { run: run(1) }));
     m.apply(Tick(0), ACTOR, &CallOwned::Closed(RunOnly { run: run(1) })).expect("closed again");
     m.apply(Tick(0), ACTOR, &delete(1)).expect("deleted once closed");
+}
+
+/// A track is pruned once, of a closed run only, and nothing undoes it; a run with a pruned track is not reopened.
+#[test]
+fn a_track_is_pruned_once_of_a_closed_run() {
+    let mut m = begun();
+    let prune = |r, t| CallOwned::PruneTrack(PruneTrack { run: run(r), track: TrackId(t), head: head(1) });
+    assert_eq!(m.apply(Tick(0), ACTOR, &prune(3, 5)), Err(Refusal::Open { run: run(3) }));
+    assert_eq!(
+        m.apply(Tick(0), ACTOR, &prune(1, 9)),
+        Err(Refusal::Missing(Missing::Track { run: run(1), track: TrackId(9) }))
+    );
+    let (at, inverse) = m.apply(Tick(0), ACTOR, &prune(1, 5)).expect("pruned");
+    assert!(inverse.is_empty(), "nothing undoes a prune");
+    assert_eq!(m.apply(Tick(0), ACTOR, &CallOwned::Undo(Undo { of: at })), Err(Refusal::NotUndoable { of: at }));
+    assert_eq!(m.state.runs.get(&run(1)).map(|r| r.pruned.clone()), Some([(TrackId(5), head(1))].into()));
+    assert_eq!(m.apply(Tick(0), ACTOR, &prune(1, 5)), Err(Refusal::Pruned { run: run(1), track: TrackId(5) }));
+    m.apply(Tick(0), ACTOR, &prune(1, 6)).expect("another track");
+    assert_eq!(
+        m.apply(Tick(0), ACTOR, &CallOwned::Reopened(RunOnly { run: run(1) })),
+        Err(Refusal::Pruned { run: run(1), track: TrackId(5) })
+    );
+    m.apply(Tick(0), ACTOR, &CallOwned::Reopened(RunOnly { run: run(2) }))
+        .expect("a run without a pruned track reopens");
 }
 
 /// A cut removes what was recorded before it in its reach; a keep carves out of it; recorded again is kept.

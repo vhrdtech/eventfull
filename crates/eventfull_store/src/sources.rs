@@ -19,6 +19,7 @@ use ww_tape_fs::{FileSource, FsError};
 use eventfull_core::RunId;
 
 use crate::error::{StoreError, fs_err};
+use crate::head::{HeadError, HeadImage};
 use crate::sync::Guarded;
 use crate::verdicts::PieceId;
 
@@ -233,14 +234,16 @@ pub enum ProjectPieces {
     File(PieceFiles),
     /// The pieces of a memory project.
     Memory(MemoryChain),
+    /// A pruned track's stream file as its head keeps it ([crate::head]): one source, its payloads gone.
+    Head(Arc<HeadImage>),
 }
 
 impl ProjectPieces {
-    /// The files' paths, by source; none for pieces in memory.
+    /// The files' paths, by source; none for pieces in memory or a head.
     pub fn paths(&self) -> &[PathBuf] {
         match self {
             Self::File(f) => f.paths(),
-            Self::Memory(_) => &[],
+            Self::Memory(_) | Self::Head(_) => &[],
         }
     }
 }
@@ -252,6 +255,8 @@ pub enum ProjectPiece {
     File(Arc<PieceFile>),
     /// A memory tape.
     Memory(MemPiece),
+    /// A pruned track's head.
+    Head(Arc<HeadImage>),
 }
 
 /// Why a piece of [ProjectPieces] doesn't read.
@@ -261,6 +266,8 @@ pub enum PieceError {
     File(FsError),
     /// The memory tape's error.
     Memory(MemError),
+    /// A read of a pruned track's head reaching into a payload it doesn't keep.
+    Head(HeadError),
 }
 
 impl core::fmt::Display for PieceError {
@@ -268,6 +275,7 @@ impl core::fmt::Display for PieceError {
         match self {
             Self::File(e) => write!(f, "{e}"),
             Self::Memory(e) => write!(f, "{e}"),
+            Self::Head(e) => write!(f, "{e}"),
         }
     }
 }
@@ -277,6 +285,7 @@ impl core::error::Error for PieceError {
         match self {
             Self::File(e) => Some(e),
             Self::Memory(e) => Some(e),
+            Self::Head(e) => Some(e),
         }
     }
 }
@@ -288,6 +297,7 @@ impl ByteSource for ProjectPiece {
         match self {
             Self::File(f) => f.size().map_err(PieceError::File),
             Self::Memory(m) => m.size().map_err(PieceError::Memory),
+            Self::Head(h) => Ok(h.len()),
         }
     }
 
@@ -295,6 +305,7 @@ impl ByteSource for ProjectPiece {
         match self {
             Self::File(f) => f.read_at(offset, buf).map_err(PieceError::File),
             Self::Memory(m) => m.read_at(offset, buf).map_err(PieceError::Memory),
+            Self::Head(h) => h.read_at(offset, buf).map_err(PieceError::Head),
         }
     }
 
@@ -302,6 +313,7 @@ impl ByteSource for ProjectPiece {
         match self {
             Self::File(f) => f.start().map_err(PieceError::File),
             Self::Memory(m) => m.start().map_err(PieceError::Memory),
+            Self::Head(_) => Ok(0),
         }
     }
 
@@ -309,6 +321,7 @@ impl ByteSource for ProjectPiece {
         match self {
             Self::File(f) => f.trusted(),
             Self::Memory(m) => m.trusted(),
+            Self::Head(_) => false,
         }
     }
 }
@@ -321,6 +334,7 @@ impl PieceSources for ProjectPieces {
         match self {
             Self::File(f) => f.count(),
             Self::Memory(m) => m.count(),
+            Self::Head(_) => 1,
         }
     }
 
@@ -328,6 +342,7 @@ impl PieceSources for ProjectPieces {
         match self {
             Self::File(f) => f.first(),
             Self::Memory(m) => m.first(),
+            Self::Head(_) => 0,
         }
     }
 
@@ -335,6 +350,7 @@ impl PieceSources for ProjectPieces {
         Ok(Arc::new(match self {
             Self::File(f) => ProjectPiece::File(f.open(i)?),
             Self::Memory(m) => ProjectPiece::Memory(Arc::unwrap_or_clone(m.open(i)?)),
+            Self::Head(h) => ProjectPiece::Head(Arc::clone(h)),
         }))
     }
 
@@ -342,6 +358,7 @@ impl PieceSources for ProjectPieces {
         match self {
             Self::File(f) => f.in_place(i),
             Self::Memory(m) => m.in_place(i),
+            Self::Head(_) => None,
         }
     }
 
@@ -349,6 +366,7 @@ impl PieceSources for ProjectPieces {
         match self {
             Self::File(f) => f.seq(i),
             Self::Memory(m) => m.seq(i),
+            Self::Head(_) => i as u64,
         }
     }
 
@@ -356,6 +374,7 @@ impl PieceSources for ProjectPieces {
         match self {
             Self::File(f) => f.place(),
             Self::Memory(m) => m.place(),
+            Self::Head(_) => None,
         }
     }
 
@@ -363,6 +382,7 @@ impl PieceSources for ProjectPieces {
         match self {
             Self::File(f) => f.in_memory(),
             Self::Memory(m) => m.in_memory(),
+            Self::Head(_) => false,
         }
     }
 
@@ -370,6 +390,8 @@ impl PieceSources for ProjectPieces {
         match self {
             Self::File(f) => f.rescan(),
             Self::Memory(m) => m.rescan(),
+            // a head never changes
+            Self::Head(_) => Ok(Rescanned::default()),
         }
     }
 }
@@ -492,6 +514,18 @@ impl OpenFiles {
             drop(gone);
         }
         Some(now)
+    }
+
+    /// Close the file at `path` if it is kept open: a file removed is let go, so its space is freed once the reads
+    /// in progress drop it.
+    pub(crate) fn forget(&self, path: &Path) {
+        let gone: Vec<_> = {
+            let mut open = self.lock();
+            let gone = open.iter().filter(|(p, _)| p == path).cloned().collect();
+            open.retain(|(p, _)| p != path);
+            gone
+        };
+        drop(gone);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<(PathBuf, Arc<PieceFile>)>> {

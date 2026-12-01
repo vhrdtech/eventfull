@@ -110,6 +110,7 @@ impl Store {
                     TrackState::Present => backfilled |= sources.len() > 1,
                     TrackState::Partial { backfill, .. } => return refused(RunRefused::Unreadable { run: backfill }),
                     TrackState::Missing(_) => return refused(RunRefused::Unreadable { run }),
+                    TrackState::Pruned => return refused(RunRefused::Pruned { run, track: id }),
                 }
                 // a backfill run's lost piece gives no hole to a read: its files are checked whole, as the run's
                 for s in sources {

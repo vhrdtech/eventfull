@@ -497,7 +497,8 @@ impl Units {
     fn is(&self, reads: &EventReads<'_>, ci: usize) -> bool {
         let Some(e) = reads.chunk_entry(ci) else { return false };
         let narrow = i128::from(e.latest_end.max(e.last_tick)) - i128::from(e.first_tick) < i128::from(self.window);
-        reads.nodeless(ci) && (narrow || !self.holds(reads, ci))
+        // a pruned chunk is given whole, however wide: its items are not there to cut it finer
+        reads.nodeless(ci) && (narrow || reads.is_pruned() || !self.holds(reads, ci))
     }
 
     /// Whether chunk `ci` may hold an item of the range: one starting in it or reaching into it.
@@ -727,6 +728,8 @@ impl Segments<'_, '_> {
             return Ok(match reads.held_between(first, end) {
                 0 => Reach::Empty,
                 1 => Reach::Segment,
+                // a pruned track's leaf block is given whole from its summary, however wide
+                _ if s == LEAF_SHIFT && reads.is_pruned() => Reach::Segment,
                 // an overview cuts a block over a chunk a read found bad down to leaf blocks, and finer, from the
                 // range's chunks, a leaf block over one found damaged or spanning a window or more; a leaf block over
                 // salvaged chunks narrower than a window is given whole from its summary

@@ -506,13 +506,14 @@ fn boundaries(out: &mut LaneOverlay, e: &ChunksExplain, along: &dyn Fn(i64) -> f
     }
     let st = e.states;
     let mut line = format!(
-        "chunks {} \u{b7} {} items \u{b7} {} \u{b7} RAM {} disk {} unread {} bad {}",
+        "chunks {} \u{b7} {} items \u{b7} {} \u{b7} RAM {} disk {} unread {} pruned {} bad {}",
         group_digits(e.total as u64),
         group_digits(e.items),
         bytes(e.bytes),
         st.ram,
         st.disk,
         st.unread,
+        st.pruned,
         st.damaged
     );
     let merged = shown.iter().filter(|g| g.chunks > 1).count();
@@ -541,6 +542,7 @@ fn chunk_texts(c: &ChunkFacts) -> Vec<String> {
         Residency::Ram => "RAM",
         Residency::Disk => "disk",
         Residency::Unread => "unread",
+        Residency::Pruned => "pruned",
         Residency::Damaged => "bad",
     };
     let short = format!("{} items \u{b7} {} \u{b7} \u{d7}{:.1}", group_digits(c.items()), bytes(c.bytes), c.ratio());

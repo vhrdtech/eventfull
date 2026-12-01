@@ -53,6 +53,11 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
         CallOwned::Reopened(RunOnly { run: run(1) }),
         CallOwned::DeleteRun(RunOnly { run: run(1) }),
         CallOwned::RestoreRun(RunOnly { run: run(1) }),
+        CallOwned::PruneTrack(PruneTrack {
+            run: run(1),
+            track: TrackId(5),
+            head: HeadRef { value: 3, len: 4096, hash: [7; 32] },
+        }),
         CallOwned::Create(CreateOwned { project: PROJECT, version: version() }),
         CallOwned::Opened(OpenedOwned { machine: "gpd".into(), version: version() }),
         CallOwned::SavedAs(SavedAs { from: ProjectId([1; 16]) }),
@@ -107,6 +112,7 @@ fn method_of(call: &CallOwned) -> &'static str {
         CallOwned::Reopened(_) => "reopened",
         CallOwned::DeleteRun(_) => "delete_run",
         CallOwned::RestoreRun(_) => "restore_run",
+        CallOwned::PruneTrack(_) => "prune_track",
         CallOwned::Create(_) => "create",
         CallOwned::Opened(_) => "opened",
         CallOwned::SavedAs(_) => "saved_as",
@@ -157,6 +163,7 @@ fn every_call_round_trips_in_an_entry() {
     }
     rt(&EntryRef::Fact(fact(1, u64::MAX)));
     rt(&Refusal::Missing(Missing::Track { run: run(1), track: TrackId(5) }));
+    rt(&Refusal::Pruned { run: run(1), track: TrackId(5) });
     rt(&Refusal::NotUndoable {
         of: EntryRef::Project(ProjectRef { project: PROJECT, ordinal: 0 }),
     });
@@ -169,7 +176,7 @@ fn each_call_takes_its_track() {
     for call in every_call() {
         let want = match method_of(&call) {
             "began" | "tracks_added" | "put" | "withdraw" | "cut" | "keep" | "abort" | "closed" | "recovered" | "reopened"
-            | "delete_run" | "restore_run" | "undo" => EntryTrack::Facts(run(1)),
+            | "delete_run" | "restore_run" | "prune_track" | "undo" => EntryTrack::Facts(run(1)),
             _ => EntryTrack::Project,
         };
         assert_eq!(call.track(), want, "{call:?}");

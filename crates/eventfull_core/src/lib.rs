@@ -9,7 +9,8 @@
 //! - The project: the [Project] trait is every change to a project, one call each. A call made is an [Entry], by an
 //!   [Actor] at a wall time with its inverse, on the facts track of the run it is about or on the project track
 //!   ([Call::track]): a [Put] shows a run over tracks above the puts it names by [FactRef], a [Withdraw] takes one
-//!   back, a [Cut] removes stretches, [Call::Closed] ends a writer's session.
+//!   back, a [Cut] removes stretches, [Call::Closed] ends a writer's session, a [PruneTrack] drops a track's data and
+//!   keeps its [TrackHead].
 //! - User items: [UserItem]s placed by an [Anchor] on the clock of what they point at, with an optional exact
 //!   [ItemRef] (R3); [Marker], [Label], [Grade] and [Drawing] payloads.
 //! - Hints: [TrackHints] a producer gives one of its tracks (place, shown, size class), a [HintedTrack] in its run.
@@ -25,6 +26,7 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
 mod entry;
+mod head;
 mod hints;
 mod ids;
 #[cfg(feature = "std")]
@@ -38,8 +40,9 @@ mod user;
 
 pub use entry::{
     Abort, Actor, Attach, Call, Combine, Compact, Create, Cut, DeleteItem, Detach, DropMapSegment, EndMirror, Entry, EntryRef, EntryTrack,
-    FactRef, FileId, Frontier, Keep, MirrorFailed, OpenId, Opened, Pin, ProjectId, ProjectRef, Prune, Put, PutMapSegment, Reach, Redo,
-    Relink, RestorePoint, Revert, RunOnly, SavedAs, SetMirror, StoreTransaction, Stretch, Tracks, Undo, Unpin, Withdraw,
+    FactRef, FileId, Frontier, HeadRef, Keep, MirrorFailed, OpenId, Opened, Pin, ProjectId, ProjectRef, Prune, PruneTrack, Put,
+    PutMapSegment, Reach, Redo, Relink, RestorePoint, Revert, RunOnly, SavedAs, SetMirror, StoreTransaction, Stretch, Tracks, Undo, Unpin,
+    Withdraw,
 };
 /// The time model, with its wire forms (feature `shrink_wrap` of `eventfull_time`).
 pub use eventfull_time;
@@ -47,6 +50,7 @@ pub use eventfull_time::{
     At, ClockDef, ClockKey, ClockMap, ClockMapDef, ClockOrigin, ClockSpan, MapError, MapSegment, Period, Rate, Resolution, Tick, TickSpan,
     Ticks,
 };
+pub use head::{ByteSpan, HeadBytes, TrackHead};
 pub use hints::{HintedTrack, PlaceHint, ShownHint, SizeClass, TrackHints};
 pub use ids::{BlobRef, ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
 pub use media::{Frame, MediaRef, MediaStream};
@@ -67,6 +71,8 @@ pub use entry::{
 };
 #[cfg(feature = "std")]
 pub use eventfull_time::{ClockDefOwned, ClockMapDefOwned};
+#[cfg(feature = "std")]
+pub use head::{HeadBytesOwned, TrackHeadOwned};
 #[cfg(feature = "std")]
 pub use ids::TrackIdentityOwned;
 #[cfg(feature = "std")]
@@ -165,6 +171,8 @@ pub trait Project {
     fn delete_run(run: RunOnly) -> Result<EntryRef, Refusal>;
     /// A hidden run shown again. Refused once a compact or a prune removed its bytes.
     fn restore_run(run: RunOnly) -> Result<EntryRef, Refusal>;
+    /// A track of a closed run pruned: its data gone, its head kept. Refused while a session writes the run.
+    fn prune_track(prune: PruneTrack) -> Result<EntryRef, Refusal>;
     /// A project made.
     fn create(create: Create<'i>) -> Result<EntryRef, Refusal>;
     /// An open's first action.

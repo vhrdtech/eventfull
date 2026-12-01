@@ -85,6 +85,10 @@ pub enum Verdict {
     Salvaged = 3,
     /// They failed their check and a salvaging read found nothing to take.
     Damaged = 4,
+    /// Their payload was pruned ([Store::prune_track](crate::Store::prune_track)): the chunk is read from its track's
+    /// head, which keeps its head and no payload. Every read of its items answers damage, and no read fetches it; it is
+    /// not bad: its summaries hold.
+    Pruned = 5,
 }
 
 /// What a read answers of a chunk, from its verdict (`Verdict::answer`).
@@ -103,19 +107,25 @@ impl Verdict {
             2 => Self::Failed,
             3 => Self::Salvaged,
             4 => Self::Damaged,
+            5 => Self::Pruned,
             _ => Self::Unverified,
         }
     }
 
-    /// Whether the bytes failed their check: failed, salvaged or damaged.
+    /// Whether its bytes failed their check: failed, salvaged or damaged. A pruned chunk is not bad.
     pub fn is_bad(self) -> bool {
-        self >= Self::Failed
+        matches!(self, Self::Failed | Self::Salvaged | Self::Damaged)
+    }
+
+    /// Whether a salvaging read gives the chunk's damage too: damaged.
+    fn is_final(self) -> bool {
+        self == Self::Damaged
     }
 
     /// What a read answers of a chunk with this verdict: one that doesn't `salvage` gives the damage of every bad
-    /// chunk; a salvaging one gives that of a damaged chunk and reads the others.
+    /// chunk; a salvaging one gives that of a damaged chunk and reads the others; both give that of a pruned one.
     pub(crate) fn answer(self, salvage: bool) -> Answer {
-        let damage = if salvage { self == Self::Damaged } else { self.is_bad() };
+        let damage = self == Self::Pruned || if salvage { self.is_final() } else { self.is_bad() };
         if damage { Answer::Damage } else { Answer::Read }
     }
 }
@@ -148,7 +158,8 @@ impl ChunkVerdict {
     /// unverified chunk.
     pub fn record(&self, run: RunId) -> Option<ChunkVerdictRecord> {
         let verdict = match self.verdict {
-            Verdict::Unverified => return None,
+            // not a check of stored bytes: what was there is gone
+            Verdict::Unverified | Verdict::Pruned => return None,
             Verdict::Intact => ChunkVerdictKind::Intact,
             Verdict::Failed => ChunkVerdictKind::Failed,
             Verdict::Salvaged => ChunkVerdictKind::Salvaged,
@@ -489,6 +500,8 @@ pub(crate) struct Cells {
     bad: AtomicU32,
     /// Verdicts damaged
     damaged: AtomicU32,
+    /// Verdicts pruned
+    pruned: AtomicU32,
     /// By cell, the mark of the index entry its chunk was first judged by; 0 before any
     marks: [AtomicU32; CELLS],
 }
@@ -500,6 +513,7 @@ impl Default for Cells {
             known: AtomicU32::new(0),
             bad: AtomicU32::new(0),
             damaged: AtomicU32::new(0),
+            pruned: AtomicU32::new(0),
             marks: std::array::from_fn(|_| AtomicU32::new(0)),
         }
     }
@@ -527,8 +541,11 @@ impl Cells {
         if !prev.is_bad() && v.is_bad() {
             self.bad.fetch_add(1, Ordering::AcqRel);
         }
-        if v == Verdict::Damaged {
+        if !prev.is_final() && v.is_final() {
             self.damaged.fetch_add(1, Ordering::AcqRel);
+        }
+        if prev != Verdict::Pruned && v == Verdict::Pruned {
+            self.pruned.fetch_add(1, Ordering::AcqRel);
         }
         Some(prev)
     }
@@ -556,6 +573,11 @@ impl Cells {
     /// Cells damaged.
     pub(crate) fn damaged(&self) -> u32 {
         self.damaged.load(Ordering::Acquire)
+    }
+
+    /// Cells pruned.
+    pub(crate) fn pruned(&self) -> u32 {
+        self.pruned.load(Ordering::Acquire)
     }
 }
 

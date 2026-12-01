@@ -20,7 +20,6 @@ use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_time::{Tick, TickSpan};
 
 use crate::error::StoreError;
-use crate::lineage::refusal;
 use crate::live::OpenPart;
 use crate::read::EventItem;
 use crate::store::Store;
@@ -180,9 +179,7 @@ impl Store {
         let timeline = self.timeline()?;
         let track = timeline.run_track(item.run, item.track)?;
         let state = track.layers.first().map_or(TrackState::Missing(Missing::Gone), |l| l.state);
-        if let TrackState::Missing(m) = state {
-            return Err(StoreError::Runs(refusal(item.run, item.track, m)));
-        }
+        crate::lineage::gives_items(item.run, item.track, state).map_err(StoreError::Runs)?;
         let found = track.items(Some(TickSpan::instant(Tick(item.start))))?;
         // an item sealed or still open keeps its order among those of its run with its start
         let mut same = found

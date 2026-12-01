@@ -823,15 +823,16 @@ impl Directory {
         }
     }
 
-    /// The first chunk of `chunks` whose verdict answers damage to a read in mode `salvage` ([Verdict::answer]).
+    /// The first chunk of `chunks` whose verdict answers damage to a read in mode `salvage` ([Verdict::answer]), a
+    /// pruned one aside: a summary over it holds.
     pub(crate) fn first_unreadable(&self, chunks: Range<usize>, salvage: bool) -> Option<usize> {
         if !self.verdicts.any_bad() {
             return None;
         }
         if salvage {
-            self.find(chunks, |seg| seg.damaged() == 0, |v| v.answer(true) == Answer::Damage)
+            self.find(chunks, |seg| seg.damaged() == 0, |v| v != Verdict::Pruned && v.answer(true) == Answer::Damage)
         } else {
-            self.find(chunks, |seg| seg.bad() == 0, |v| v.answer(false) == Answer::Damage)
+            self.find(chunks, |seg| seg.bad() == 0, Verdict::is_bad)
         }
     }
 
@@ -887,6 +888,8 @@ pub(crate) struct Tally {
     pub intact: usize,
     /// Failed, salvaged or damaged
     pub bad: usize,
+    /// Pruned
+    pub pruned: usize,
 }
 
 impl Directory {
@@ -898,6 +901,7 @@ impl Directory {
         let mut one = |v: Verdict| match v {
             Verdict::Unverified => t.unverified += 1,
             Verdict::Intact => t.intact += 1,
+            Verdict::Pruned => t.pruned += 1,
             _ => t.bad += 1,
         };
         match self.base.filter(|_| self.stretch) {
@@ -908,7 +912,8 @@ impl Directory {
                     if all {
                         whole.unverified += CELLS - seg.known() as usize;
                         whole.bad += seg.bad() as usize;
-                        whole.intact += seg.known() as usize - seg.bad() as usize;
+                        whole.pruned += seg.pruned() as usize;
+                        whole.intact += (seg.known() - seg.bad() - seg.pruned()) as usize;
                     } else {
                         cells.for_each(|c| one(seg.get(c)));
                     }
@@ -917,6 +922,7 @@ impl Directory {
                 t.unverified += whole.unverified;
                 t.intact += whole.intact;
                 t.bad += whole.bad;
+                t.pruned += whole.pruned;
             }
             None => chunks.for_each(|i| one(self.verdict(i))),
         }

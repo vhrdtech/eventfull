@@ -18,8 +18,9 @@ use eventfull_time::{ClockKey, ClockMap, ClockSpan, MapError, MapSegment, Tick};
 
 use crate::entry::Actor;
 use crate::entry::{
-    AttachOwned, CallOwned, CutOwned, DeleteItem, DropMapSegment, EndMirrorOwned, EntryRef, EntryTrack, FactRef, FileId, KeepOwned, Pin,
-    ProjectId, ProjectRef, PutMapSegment, PutOwned, Reach, Redo, RelinkOwned, RunOnly, SetMirrorOwned, Stretch, Undo, Unpin, WithdrawOwned,
+    AttachOwned, CallOwned, CutOwned, DeleteItem, DropMapSegment, EndMirrorOwned, EntryRef, EntryTrack, FactRef, FileId, HeadRef,
+    KeepOwned, Pin, ProjectId, ProjectRef, PruneTrack, PutMapSegment, PutOwned, Reach, Redo, RelinkOwned, RunOnly, SetMirrorOwned, Stretch,
+    Undo, Unpin, WithdrawOwned,
 };
 use crate::ids::{RunId, TrackId};
 use crate::layers::Made;
@@ -59,6 +60,8 @@ pub struct RunState {
     pub hidden: bool,
     /// A compact or a prune removed its bytes.
     pub removed: bool,
+    /// Its tracks pruned, each with where its head is.
+    pub pruned: BTreeMap<TrackId, HeadRef>,
     /// The place of its [Began](crate::Call::Began) entry among all the project's entries, from 0.
     pub began: u64,
     /// The place of its last [Began](crate::Call::Began) or [Reopened](crate::Call::Reopened) entry among all the
@@ -413,12 +416,17 @@ impl ProjectModel {
                     if !r.is_closed() {
                         return Err(Refusal::Open { run: *run });
                     }
+                    // a pruned track has no file to write on
+                    if let Some(track) = r.pruned.keys().next() {
+                        return Err(Refusal::Pruned { run: *run, track: *track });
+                    }
                     r.opened = at;
                     Ok(Vec::new())
                 })
             }
             CallOwned::DeleteRun(RunOnly { run }) => self.delete_run(*run),
             CallOwned::RestoreRun(RunOnly { run }) => self.restore_run(*run),
+            CallOwned::PruneTrack(p) => self.prune_track(p),
             _ => return None,
         })
     }
@@ -546,6 +554,31 @@ impl ProjectModel {
         }
         r.hidden = false;
         Ok(vec![CallOwned::DeleteRun(RunOnly { run })])
+    }
+
+    /// A track's data pruned, its head kept; nothing undoes it.
+    fn prune_track(&mut self, p: &PruneTrack) -> Applied {
+        let PruneTrack { run, track, head } = *p;
+        self.prune_refusal(run, track)?;
+        self.run(run)?.pruned.insert(track, head);
+        Ok(Vec::new())
+    }
+
+    /// Why a prune of track `track` of run `run` would be refused now, as [Call::PruneTrack](crate::Call::PruneTrack)
+    /// checks it: what a writer asks before it writes the head the prune names.
+    pub fn prune_refusal(&self, run: RunId, track: TrackId) -> Result<(), Refusal> {
+        self.has_tracks(run, [&track])?;
+        let r = self.state.runs.get(&run).ok_or(Refusal::Missing(Missing::Run(run)))?;
+        if !r.is_closed() {
+            return Err(Refusal::Open { run });
+        }
+        if r.removed {
+            return Err(Refusal::Removed { run });
+        }
+        if r.pruned.contains_key(&track) {
+            return Err(Refusal::Pruned { run, track });
+        }
+        Ok(())
     }
 
     /// The calls about files of the project: attached files, mirrors, compact and prune; none for another call.

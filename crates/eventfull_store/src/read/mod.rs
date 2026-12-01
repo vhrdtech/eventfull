@@ -279,6 +279,8 @@ pub struct ChainReader<P: PieceSources> {
     unreported: BTreeSet<TrackId>,
     /// Series tracks' open frames past their chunks, from the writer in this process ([Self::set_open_series])
     open: BTreeMap<TrackId, OpenSeries>,
+    /// The chain is a pruned track's head ([crate::head]): every chunk's payload is gone
+    pruned: bool,
 }
 
 /// A series track's timeline as a reader built it so far, see [ChainReader::series_timeline]: of its first chunks by
@@ -417,6 +419,7 @@ impl<P: PieceSources> ChainReader<P> {
             walk: None,
             open: BTreeMap::new(),
             unreported: BTreeSet::new(),
+            pruned: false,
         };
         // pass one, in source order: the pieces of every source, each source open only while it is read
         let mut entries = Vec::new();
@@ -696,6 +699,20 @@ impl<P: PieceSources> ChainReader<P> {
         self
     }
 
+    /// The chain read as a pruned track's head: each chunk's verdict is [Pruned](crate::verdicts::Verdict::Pruned)
+    /// from its directory's making on, so no read asks for a payload.
+    pub(crate) fn into_pruned(mut self) -> Self {
+        self.pruned = true;
+        self.directories = Mutex::default();
+        self
+    }
+
+    /// Whether the chain is a pruned track's head ([Store::prune_track](crate::Store::prune_track)): its chunks'
+    /// heads and summaries read, their items and samples are gone.
+    pub fn is_pruned(&self) -> bool {
+        self.pruned
+    }
+
     pub(crate) fn with_verdicts(mut self, table: Arc<VerdictTable>, run: RunId, generation: u64) -> Self {
         self.verdicts = table;
         self.run = run;
@@ -888,6 +905,7 @@ impl<P: PieceSources> ChainReader<P> {
             _ => true,
         };
         let reads = EventReads::new(track, dir, fetch, open, self.mode == ReadMode::Salvage)?
+            .with_pruned(self.pruned)
             .with_flags(flagged)
             .with_ram(ram)
             .with_lost_tail(lost, unknown, places);
@@ -958,6 +976,11 @@ impl<P: PieceSources> ChainReader<P> {
         };
         if let Some((end, last_tick)) = self.dropped_end(track) {
             d.set_dropped(end, last_tick);
+        }
+        if self.pruned {
+            for i in 0..d.len() {
+                d.record(i, crate::verdicts::Verdict::Pruned);
+            }
         }
         let d = Arc::new(d);
         Arc::clone(&lock().entry(track).or_insert((d, false)).0)
@@ -2016,6 +2039,8 @@ pub struct RunReader {
     pub missing: Vec<ChainRef>,
     /// Chains that could not be read, with why.
     pub failed: Vec<(ChainRef, StoreError)>,
+    /// Tracks pruned ([Store::prune_track](crate::Store::prune_track)): their chain in [Self::streams] is their head.
+    pub pruned: BTreeSet<TrackId>,
 }
 
 impl RunReader {
@@ -2072,7 +2097,14 @@ impl RunReader {
                 Err(e) => failed.push((*c, e)),
             }
         }
-        Ok(Self { events, streams, manifest, missing, failed })
+        Ok(Self {
+            events,
+            streams,
+            manifest,
+            missing,
+            failed,
+            pruned: BTreeSet::new(),
+        })
     }
 
     /// Read run `run` of a memory project whose pieces are `tapes`: every track of it is in the project's pieces, a
@@ -2102,7 +2134,35 @@ impl RunReader {
             manifest,
             missing,
             failed: Vec::new(),
+            pruned: BTreeSet::new(),
         })
+    }
+
+    /// Read each track of `heads` from its head in the project file, as its prune entry names it, in place of its
+    /// stream file (CORE-133): one whose file is still there too (a prune whose open has not removed it yet), so a
+    /// pruned track reads the same before and after. A head that doesn't read is a [failed](Self::failed) chain.
+    pub fn with_heads(mut self, heads: &BTreeMap<TrackId, eventfull_core::HeadRef>) -> Self {
+        let run = self.events.run;
+        for (&track, &head) in heads {
+            let chain = ChainRef::Stream(track);
+            self.missing.retain(|c| *c != chain);
+            self.failed.retain(|(c, _)| *c != chain);
+            self.streams.remove(&track);
+            let name = std::ffi::OsString::from(format!("head {:016x}", track.0));
+            let generation = self.events.verdicts.generation(run, &name, Vec::new());
+            let opened = crate::head::read(&self.events.sources, run, track, head).and_then(|image| {
+                ChainReader::open_as(ProjectPieces::Head(Arc::new(image)), ReadMode::Prefix, TrackOwner::Of(run.to_tape()))
+            });
+            match opened {
+                Ok(r) => {
+                    self.streams
+                        .insert(track, r.with_verdicts(Arc::clone(&self.events.verdicts), run, generation).into_pruned());
+                    self.pruned.insert(track);
+                }
+                Err(e) => self.failed.push((chain, e)),
+            }
+        }
+        self
     }
 
     /// The chain holding track `track`: its stream file, else the shared one.

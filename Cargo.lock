@@ -1471,6 +1471,7 @@ dependencies = [
 name = "eventfull_store"
 version = "0.40.0"
 dependencies = [
+ "blake3",
  "eventfull_core",
  "eventfull_datagen",
  "eventfull_testalloc",
