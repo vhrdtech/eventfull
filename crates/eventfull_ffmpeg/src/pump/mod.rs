@@ -12,8 +12,9 @@ use eventfull_time::{Tick, TickSpan};
 use ffmpeg_next::{ChannelLayout, Packet, Rational, codec, decoder, frame};
 
 use crate::error::{FfmpegError, ff};
+use crate::held::share;
 use crate::params::{Ratio, StreamParams};
-use crate::source::{Clock, Input, NANOS, frame_end, frame_rate, open_audio, read_packet, seek_target};
+use crate::source::{Clock, Follow, Input, NANOS, frame_end, frame_rate, open_audio, seek_target};
 use crate::video::frames::{passed, planes, set_matrix};
 use crate::video::{Device, Fallback, VideoOptions, open_video};
 use crate::{MediaSource, PlaneRef, SourceInfo, hw};
@@ -80,6 +81,12 @@ impl SourcePacket<'_> {
     /// Its stream's parameters, as they are for this packet.
     pub fn params(&self) -> &StreamParams {
         self.params
+    }
+
+    /// Nanoseconds of the file's timestamps (pts × time base) at tick 0 of the media clock: what a
+    /// [`PacketSource`](crate::PacketSource) of these packets gives as its origin, so its ticks are the file's.
+    pub fn origin_ns(&self) -> i128 {
+        self.clock.start
     }
 
     /// Its presentation time on the media clock, where the file gives one.
@@ -308,6 +315,8 @@ struct VideoDecoding {
     /// there is none.
     replay: Option<Vec<Packet>>,
     fallback: Option<Fallback>,
+    /// The generation of the stream's parameters it opened on ([`Input::generation`]).
+    generation: u32,
 }
 
 /// The audio decoder of a pump.
@@ -315,6 +324,8 @@ struct SoundDecoding {
     index: usize,
     tb: Rational,
     decoder: decoder::Audio,
+    /// The generation of the stream's parameters it opened on ([`Input::generation`]).
+    generation: u32,
 }
 
 /// One read of a file: every packet to the packet sinks, the frames decoded from them to the frame sinks.
@@ -413,19 +424,21 @@ impl Pump {
         Self::open_source(MediaSource::File(path.to_owned()), options)
     }
 
-    /// Open `source`, a file or a byte stream, for one read, its decoders as `options` say. A byte stream is read
-    /// here until FFmpeg knows its streams.
+    /// Open `source`, a file, a byte stream or a caller's packets, for one read, its decoders as `options` say. A
+    /// byte stream is read here until FFmpeg knows its streams.
+    ///
+    /// A read of a packet source that is still being written waits for its packets until it ends or the read is
+    /// cancelled; where a stream's parameters change, its decoder gives what it holds and opens again on the new ones.
     pub fn open_source(source: MediaSource, options: PumpOptions) -> Result<Self, FfmpegError> {
         let input = Input::open_source(source)?;
-        let video = match (options.video, input.video.and_then(|i| input.input.stream(i))) {
-            (Some(opts), Some(stream)) => {
-                let params = stream.parameters();
+        let video = match (options.video, input.video.and_then(|i| Some((i, input.parameters(i)?)))) {
+            (Some(opts), Some((index, params))) => {
                 let (decoder, device, decode) = open_video(&params, opts)?;
-                let rate = stream.avg_frame_rate();
+                let rate = input.frame_rate(index);
                 let falls_back = decode != HwDecode::Software && decode != opts.fallback;
                 Some(VideoDecoding {
-                    index: stream.index(),
-                    tb: stream.time_base(),
+                    index,
+                    tb: input.time_base(index),
                     rate,
                     frame_rate: frame_rate(rate),
                     decoder,
@@ -435,13 +448,22 @@ impl Pump {
                     options: opts,
                     replay: falls_back.then(Vec::new),
                     fallback: None,
+                    generation: input.generation(index),
                 })
             }
             _ => None,
         };
         let (sound, audio_info) = match input.audio.filter(|_| options.sound) {
             Some(index) => match open_audio(&input, index)? {
-                Some((decoder, info)) => (Some(SoundDecoding { index, tb: input.time_base(index), decoder }), Some(info)),
+                Some((decoder, info)) => {
+                    let sound = SoundDecoding {
+                        index,
+                        tb: input.time_base(index),
+                        decoder,
+                        generation: input.generation(index),
+                    };
+                    (Some(sound), Some(info))
+                }
                 None => (None, None),
             },
             None => (None, None),
@@ -471,7 +493,7 @@ impl Pump {
         &self.info
     }
 
-    /// The file's container, for a remux of its streams.
+    /// Where its packets come from, for a remux of its streams.
     pub(crate) fn input(&self) -> &Input {
         &self.input
     }
@@ -492,10 +514,8 @@ impl Pump {
             if cancel.load(Ordering::Relaxed) {
                 return Err(FfmpegError::Cancelled);
             }
-            match read_packet(&mut self.input.input, &mut packet) {
-                Ok(()) => {}
-                Err(ffmpeg_next::Error::Eof) => break,
-                Err(e) => return Err(ff("read the file")(e)),
+            if !self.input.read(&mut packet, Follow::Until(cancel))? {
+                break;
             }
             self.decode(&packet, &mut state, frames)?;
             if !packets.is_empty() {
@@ -580,13 +600,9 @@ impl Pump {
             if cancel.load(Ordering::Relaxed) {
                 return Err(FfmpegError::Cancelled);
             }
-            match read_packet(&mut self.input.input, &mut packet) {
-                Ok(()) => {}
-                Err(ffmpeg_next::Error::Eof) => {
-                    self.decode_end(state, frames)?;
-                    break;
-                }
-                Err(e) => return Err(ff("read the file")(e)),
+            if !self.input.read(&mut packet, Follow::Until(cancel))? {
+                self.decode_end(state, frames)?;
+                break;
             }
             self.decode(&packet, state, frames)?;
             let w = state.window.as_ref().expect("a read over ranges has its window");
@@ -610,13 +626,24 @@ impl Pump {
 }
 
 impl Pump {
-    /// Send `packet` to its stream's decoder, where the pump decodes that stream, and give on what it decodes.
+    /// Send `packet` to its stream's decoder, where the pump decodes that stream, and give on what it decodes; a
+    /// decoder whose stream's parameters changed gives what it holds and opens again first.
     fn decode(&mut self, packet: &Packet, state: &mut State, frames: &mut [&mut dyn FrameSink]) -> Result<(), FfmpegError> {
         let clock = self.input.clock;
         let stream = packet.stream();
+        let generation = self.input.generation(stream);
         if let Some(v) = self.video.as_mut().filter(|v| v.index == stream) {
+            if v.generation != generation {
+                decode_video(v, None, clock, state, frames)?;
+                reopen_video(v, &self.input)?;
+            }
             decode_video(v, Some(packet), clock, state, frames)?;
         } else if let Some(s) = self.sound.as_mut().filter(|s| s.index == stream) {
+            if s.generation != generation {
+                s.decoder.send_eof().map_err(ff("decode the audio"))?;
+                drain_sound(s, clock, state, frames)?;
+                reopen_sound(s, &self.input)?;
+            }
             s.decoder.send_packet(packet).map_err(ff("decode the audio"))?;
             drain_sound(s, clock, state, frames)?;
         }
@@ -650,7 +677,7 @@ fn decode_video(
 ) -> Result<(), FfmpegError> {
     if let (Some(replay), Some(p)) = (v.replay.as_mut(), packet) {
         if replay.len() < REPLAY_PACKETS_MAX {
-            replay.push(p.clone());
+            replay.push(share(p)?);
         } else {
             v.replay = None;
         }
@@ -670,6 +697,33 @@ fn decode_video(
     if packet.is_none() {
         feed_video(v, None, clock, state, sinks)?;
     }
+    Ok(())
+}
+
+/// Open the video decoder again on its stream's parameters as they are now, on the same devices; the old decoder has
+/// given every frame it held.
+fn reopen_video(v: &mut VideoDecoding, input: &Input) -> Result<(), FfmpegError> {
+    let params = input.parameters(v.index).ok_or_else(|| FfmpegError::NoVideo { input: input.name.clone() })?;
+    let options = match v.fallback {
+        Some(f) => VideoOptions::only(f.to).with_threads(v.options.threads),
+        None => v.options,
+    };
+    (v.decoder, v.device, v.decode) = open_video(&params, options)?;
+    v.params = params;
+    v.tb = input.time_base(v.index);
+    v.rate = input.frame_rate(v.index);
+    v.frame_rate = frame_rate(v.rate);
+    v.replay = None;
+    v.generation = input.generation(v.index);
+    Ok(())
+}
+
+/// Open the audio decoder again on its stream's parameters as they are now; the old one has given all it held.
+fn reopen_sound(s: &mut SoundDecoding, input: &Input) -> Result<(), FfmpegError> {
+    let (decoder, _) = open_audio(input, s.index)?.ok_or_else(|| FfmpegError::NoAudio { input: input.name.clone() })?;
+    s.decoder = decoder;
+    s.tb = input.time_base(s.index);
+    s.generation = input.generation(s.index);
     Ok(())
 }
 

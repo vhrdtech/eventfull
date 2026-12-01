@@ -2,6 +2,7 @@
 
 mod contracts;
 mod from;
+mod held;
 mod index;
 mod memory;
 mod outs;
@@ -9,3 +10,6 @@ mod packets;
 mod read;
 mod render;
 mod write;
+
+#[global_allocator]
+static ALLOCATOR: eventfull_testalloc::Counting = eventfull_testalloc::Counting;

@@ -9,8 +9,8 @@ use eventfull_picture::{FrameIndex, FrameList, FrameRef, IndexedFrame};
 use eventfull_time::{Tick, Ticks};
 use ffmpeg_next::{Packet, Rational};
 
-use crate::error::{FfmpegError, ff};
-use crate::source::{Clock, Input, NANOS, read_packet, seek_target};
+use crate::error::FfmpegError;
+use crate::source::{Clock, Follow, Input, NANOS, seek_target};
 
 /// Frames held back for their presentation order where packets carry no decode time: past this many, the earliest
 /// is taken as final. H.264 and HEVC reorder at most 16 frames.
@@ -118,11 +118,11 @@ impl FrameScan {
     /// Open `path` for a scan of its best video stream.
     pub fn open(path: &Path) -> Result<Self, FfmpegError> {
         let input = Input::open(path)?;
-        let stream = input.video.ok_or_else(|| FfmpegError::NoVideo { path: path.to_owned() })?;
+        let stream = input.video.ok_or_else(|| FfmpegError::NoVideo { input: input.name.clone() })?;
         let tb = input.time_base(stream);
-        let rate = input.input.stream(stream).map(|s| s.avg_frame_rate());
-        let period_ns = match rate.map(|r| (r.numerator(), r.denominator())) {
-            Some((n, d)) if n > 0 && d > 0 => i64::try_from(i128::from(d) * NANOS / i128::from(n)).unwrap_or(DEFAULT_PERIOD_NS),
+        let rate = input.frame_rate(stream);
+        let period_ns = match (rate.numerator(), rate.denominator()) {
+            (n, d) if n > 0 && d > 0 => i64::try_from(i128::from(d) * NANOS / i128::from(n)).unwrap_or(DEFAULT_PERIOD_NS),
             _ => DEFAULT_PERIOD_NS,
         };
         Ok(Self {
@@ -180,11 +180,11 @@ impl FrameScan {
             None => self.reopen()?,
         };
         for _ in 0..packets_max {
-            match read_packet(&mut input.input, &mut self.packet) {
-                Ok(()) if self.packet.stream() == self.stream => self.take(),
-                Ok(()) => {}
-                Err(ffmpeg_next::Error::Eof) => return Ok(true),
-                Err(e) => return Err(ff("read the file")(e)),
+            if !input.read(&mut self.packet, Follow::No)? {
+                return Ok(true);
+            }
+            if self.packet.stream() == self.stream {
+                self.take();
             }
         }
         self.input = Some(input);
@@ -207,11 +207,11 @@ impl FrameScan {
                 return Ok(input);
             }
             let first = loop {
-                match read_packet(&mut input.input, &mut self.packet) {
-                    Ok(()) if self.packet.stream() == self.stream => break true,
-                    Ok(()) => {}
-                    Err(ffmpeg_next::Error::Eof) => break false,
-                    Err(e) => return Err(ff("read the file")(e)),
+                if !input.read(&mut self.packet, Follow::No)? {
+                    break false;
+                }
+                if self.packet.stream() == self.stream {
+                    break true;
                 }
             };
             let decodes = self.packet.dts().or_else(|| self.packet.pts()).map(|d| self.clock.at(d, self.tb));

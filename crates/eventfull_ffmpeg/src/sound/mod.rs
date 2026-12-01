@@ -3,12 +3,13 @@
 pub(crate) mod resample;
 mod stream;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use eventfull_sound::{AudioInfo, SoundRead, SoundShape};
 use eventfull_time::TickSpan;
 use ffmpeg_next::{Rational, decoder};
 
+use crate::MediaSource;
 use crate::error::FfmpegError;
 use crate::source::{Input, open_audio};
 
@@ -25,17 +26,38 @@ pub struct SoundReader {
     pub(crate) tb: Rational,
     pub(crate) decoder: decoder::Audio,
     info: AudioInfo,
+    /// The generation of the stream's parameters the decoder opened on ([`Input::generation`]).
+    pub(crate) generation: u32,
 }
 
 impl SoundReader {
     /// Open the sound of the file at `path`; a file of sound only, too.
     pub fn open(path: &Path) -> Result<Self, FfmpegError> {
-        let input = Input::open(path)?;
-        let no_audio = || FfmpegError::NoAudio { path: PathBuf::from(path) };
+        Self::open_source(MediaSource::File(path.to_owned()))
+    }
+
+    /// Open the sound of `source`: a file, or a caller's packets read where they lie.
+    ///
+    /// A packet source that is still being written reads as far as it holds packets now, as a file being written
+    /// does; where its stream's parameters change, the decoder gives what it holds and opens again on the new ones.
+    pub fn open_source(source: MediaSource) -> Result<Self, FfmpegError> {
+        let input = Input::open_source(source)?;
+        let no_audio = || FfmpegError::NoAudio { input: input.name.clone() };
         let index = input.audio.ok_or_else(no_audio)?;
         let (decoder, info) = open_audio(&input, index)?.ok_or_else(no_audio)?;
         let tb = input.time_base(index);
-        Ok(Self { input, index, tb, decoder, info })
+        let generation = input.generation(index);
+        Ok(Self { input, index, tb, decoder, info, generation })
+    }
+
+    /// Open the decoder again on the stream's parameters as they are now; the old one gave all it held.
+    pub(crate) fn reopen(&mut self) -> Result<(), FfmpegError> {
+        let (decoder, info) =
+            open_audio(&self.input, self.index)?.ok_or_else(|| FfmpegError::NoAudio { input: self.input.name.clone() })?;
+        (self.decoder, self.info) = (decoder, info);
+        self.tb = self.input.time_base(self.index);
+        self.generation = self.input.generation(self.index);
+        Ok(())
     }
 
     /// The audio stream.

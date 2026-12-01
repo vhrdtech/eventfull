@@ -33,15 +33,15 @@ pub enum FfmpegError {
         /// What FFmpeg said.
         source: FfmpegCause,
     },
-    /// The file has no video stream.
+    /// The input has no video stream.
     NoVideo {
-        /// The file.
-        path: PathBuf,
+        /// The input: a file's path, or a packet source's name.
+        input: String,
     },
-    /// The file has no audio stream.
+    /// The input has no audio stream.
     NoAudio {
-        /// The file.
-        path: PathBuf,
+        /// The input: a file's path, or a packet source's name.
+        input: String,
     },
     /// Neither the device asked for nor its fallback decodes the video.
     NoDevice {
@@ -86,14 +86,59 @@ pub enum FfmpegError {
     },
     /// A decoded frame does not make a picture: a side past the largest a picture holds.
     Picture(PictureError),
+    /// A packet source failed, or gave what no decoder takes.
+    Packets(PacketsError),
+}
+
+/// Why a read of a [`PacketSource`](crate::PacketSource) failed.
+#[derive(Debug)]
+pub enum PacketsError {
+    /// The source failed.
+    Source(crate::SourceError),
+    /// A packet or a parameter change names a stream the source has not given parameters for, or an index past
+    /// any container's.
+    UnknownStream {
+        /// The stream's index.
+        stream: usize,
+    },
+    /// This FFmpeg build knows no codec of a stream's name.
+    UnknownCodec {
+        /// The codec's name.
+        name: String,
+    },
+}
+
+impl core::fmt::Display for PacketsError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Source(e) => write!(f, "the packet source failed: {e}"),
+            Self::UnknownStream { stream } => write!(f, "a packet of stream {stream}, which has no parameters"),
+            Self::UnknownCodec { name } => write!(f, "this FFmpeg build knows no codec `{name}`"),
+        }
+    }
+}
+
+impl core::error::Error for PacketsError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Source(e) => Some(&**e),
+            Self::UnknownStream { .. } | Self::UnknownCodec { .. } => None,
+        }
+    }
+}
+
+impl From<PacketsError> for FfmpegError {
+    fn from(e: PacketsError) -> Self {
+        Self::Packets(e)
+    }
 }
 
 impl core::fmt::Display for FfmpegError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Ffmpeg { step, source } => write!(f, "FFmpeg could not {step}: {source}"),
-            Self::NoVideo { path } => write!(f, "{}: no video stream", path.display()),
-            Self::NoAudio { path } => write!(f, "{}: no audio stream", path.display()),
+            Self::NoVideo { input } => write!(f, "{input}: no video stream"),
+            Self::NoAudio { input } => write!(f, "{input}: no audio stream"),
             Self::NoDevice { fallback } => write!(f, "no device decodes this video, nor the fallback {fallback:?}"),
             Self::NoEncoder { name } => write!(f, "this FFmpeg build has no `{name}` encoder"),
             Self::BadOption { what } => write!(f, "the option `{what}` is out of its range"),
@@ -104,6 +149,7 @@ impl core::fmt::Display for FfmpegError {
             Self::Range { at } => write!(f, "tick {at} is out of the file's range"),
             Self::VideoLate { at } => write!(f, "the sound reached tick {at} before the first video frame"),
             Self::Picture(e) => write!(f, "a decoded frame: {e}"),
+            Self::Packets(e) => write!(f, "{e}"),
         }
     }
 }
@@ -113,6 +159,7 @@ impl core::error::Error for FfmpegError {
         match self {
             Self::Ffmpeg { source, .. } => Some(source),
             Self::Picture(e) => Some(e),
+            Self::Packets(e) => Some(e),
             Self::Io { source, .. } | Self::Thread { source } => Some(source),
             Self::BadOption { .. }
             | Self::Cancelled

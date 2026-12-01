@@ -1225,6 +1225,7 @@ dependencies = [
  "eventfull_ffmpeg",
  "eventfull_picture",
  "eventfull_sound",
+ "eventfull_testalloc",
  "eventfull_time",
  "exact_units",
  "ffmpeg-next",

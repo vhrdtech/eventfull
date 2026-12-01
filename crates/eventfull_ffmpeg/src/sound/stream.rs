@@ -11,7 +11,7 @@ use ffmpeg_next::{ChannelLayout, Packet, frame};
 
 use super::{SoundReader, resample};
 use crate::error::{FfmpegError, ff};
-use crate::source::{NANOS, read_packet, seek_target};
+use crate::source::{Follow, NANOS, seek_target};
 
 /// The sound decoded before a span's start and dropped: a decoder's first frames after a seek lack the overlap
 /// of the frame before them (AAC needs one frame, Opus 80 ms), and the resampler's filter fills from them.
@@ -72,6 +72,8 @@ pub struct SoundSpan<'r> {
     drained: bool,
     /// No more sound comes: the decoder is empty, or the span is covered.
     ended: bool,
+    /// A packet on parameters newer than the decoder's, sent once the old decoder gave what it held.
+    deferred: Option<Packet>,
 }
 
 impl<'r> SoundSpan<'r> {
@@ -99,6 +101,7 @@ impl<'r> SoundSpan<'r> {
             packet: Packet::empty(),
             drained: false,
             ended: false,
+            deferred: None,
         };
         audio.seek()?;
         Ok(audio)
@@ -111,6 +114,7 @@ impl<'r> SoundSpan<'r> {
             self.reader.input.seek(target)?;
             self.reader.decoder.flush();
             self.drained = false;
+            self.deferred = None;
             let first = self.pull()?;
             if first.as_ref().is_some_and(|(_, t)| *t > self.start - PREROLL_NS) && target > 0 {
                 continue;
@@ -137,19 +141,23 @@ impl<'r> SoundSpan<'r> {
                 };
                 return Ok(Some((frame, clock.at(ts, r.tb))));
             }
+            if let Some(packet) = self.deferred.take() {
+                r.reopen()?;
+                r.decoder.send_packet(&packet).map_err(ff("decode the audio"))?;
+                continue;
+            }
             if self.drained {
                 return Ok(None);
             }
-            match read_packet(&mut r.input.input, &mut self.packet) {
-                Ok(()) if self.packet.stream() == r.index => {
-                    r.decoder.send_packet(&self.packet).map_err(ff("decode the audio"))?;
-                }
-                Ok(()) => {}
-                Err(ffmpeg_next::Error::Eof) => {
-                    r.decoder.send_eof().map_err(ff("decode the audio"))?;
-                    self.drained = true;
-                }
-                Err(e) => return Err(ff("read the file")(e)),
+            if !r.input.read(&mut self.packet, Follow::No)? {
+                r.decoder.send_eof().map_err(ff("decode the audio"))?;
+                self.drained = true;
+            } else if self.packet.stream() == r.index && r.input.generation(r.index) != r.generation {
+                // the old decoder gives what it holds, then the packet goes to a new one
+                r.decoder.send_eof().map_err(ff("decode the audio"))?;
+                self.deferred = Some(std::mem::replace(&mut self.packet, Packet::empty()));
+            } else if self.packet.stream() == r.index {
+                r.decoder.send_packet(&self.packet).map_err(ff("decode the audio"))?;
             }
         }
     }

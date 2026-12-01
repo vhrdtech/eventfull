@@ -6,8 +6,9 @@ use eventfull_time::Tick;
 use ffmpeg_next::Packet;
 
 use super::{FrameSink, Pump, Pumped, State};
-use crate::error::{FfmpegError, ff};
-use crate::source::{read_packet, seek_target};
+use crate::error::FfmpegError;
+use crate::held::share;
+use crate::source::{Follow, seek_target};
 
 /// Sound a read from a keyframe decodes before its span, ns: a resampler's period (at most a second), its filter,
 /// and the audio decoder's priming. Its samples are the same there as in a read of the whole file.
@@ -101,10 +102,8 @@ impl Pump {
             if self.span_done(&state) {
                 break false;
             }
-            match read_packet(&mut self.input.input, &mut packet) {
-                Ok(()) => {}
-                Err(ffmpeg_next::Error::Eof) => break true,
-                Err(e) => return Err(ff("read the file")(e)),
+            if !self.input.read(&mut packet, Follow::Until(cancel))? {
+                break true;
             }
             self.decode(&packet, &mut state, frames)?;
         };
@@ -165,10 +164,8 @@ impl Pump {
             if cancel.load(Ordering::Relaxed) {
                 return Err(FfmpegError::Cancelled);
             }
-            match read_packet(&mut self.input.input, &mut packet) {
-                Ok(()) => {}
-                Err(ffmpeg_next::Error::Eof) => break,
-                Err(e) => return Err(ff("read the file")(e)),
+            if !self.input.read(&mut packet, Follow::Until(cancel))? {
+                break;
             }
             let index = packet.stream();
             if let Some((vi, tb)) = video.filter(|(i, _)| *i == index) {
@@ -176,7 +173,7 @@ impl Pump {
                 let dts = packet.dts().map(|d| clock.at(d, tb)).or(pts);
                 if dts.is_some_and(|d| d > from) {
                     if started {
-                        kept.push(packet.clone());
+                        kept.push(share(&packet)?);
                         break;
                     }
                     if target > 0 {
@@ -191,7 +188,7 @@ impl Pump {
                     started = true;
                 }
                 if started {
-                    kept.push(packet.clone());
+                    kept.push(share(&packet)?);
                 }
             } else if let Some((_, tb)) = sound.filter(|(i, _)| *i == index) {
                 let Some(pts) = packet.pts() else {
@@ -200,7 +197,7 @@ impl Pump {
                 let at = clock.at(pts, tb);
                 first_sound.get_or_insert(at);
                 if clock.at(pts.saturating_add(packet.duration()), tb) >= sound_from {
-                    kept.push(packet.clone());
+                    kept.push(share(&packet)?);
                 }
                 if video.is_none() && at > from {
                     break;

@@ -1,13 +1,15 @@
-//! The player over FFmpeg's readers of the synthetic recording: each frame on screen carries the stamped index of the
-//! clock's frame, forward on the sound clock, backward and fast on the wall; a long play on an index that grows, at flat
-//! memory.
+//! The player over FFmpeg's readers of the synthetic recording, from its file and from its packets held in memory:
+//! each frame on screen carries the stamped index of the clock's frame, forward on the sound clock, backward and fast
+//! on the wall; a long play on an index that grows, at flat memory.
 
 use std::num::{NonZeroU16, NonZeroU32};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use eventfull_ffmpeg::synth::{self, Recording};
-use eventfull_ffmpeg::{FrameScan, SoundReader, VideoOptions, VideoReader};
+use eventfull_ffmpeg::{FrameScan, MediaSource, MemoryPackets, Pump, PumpOptions, SoundReader, VideoOptions, VideoReader};
 use eventfull_picture::{FixedRate, FrameIndex, HwDecode};
 use eventfull_player::{AudioOut, FakeAudioOut, Player, PlayerInput, PlayerSettings, fixed_rate_of};
 use eventfull_sound::SoundShape;
@@ -18,10 +20,9 @@ use exact_units::Millis;
 const WAIT: Duration = Duration::from_secs(120);
 const S: i64 = 1_000_000_000;
 
-#[test]
-fn the_synthetic_recording_plays_frame_exact_against_its_sound() {
-    let dir = tempfile::tempdir().expect("a scratch folder");
-    let path = dir.path().join("recording.mp4");
+/// Four seconds at 30 fps with the tone, written to `name` in `dir`.
+fn recording(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join(name);
     let rec = Recording {
         width: synth::WIDTH,
         height: synth::HEIGHT,
@@ -36,7 +37,36 @@ fn the_synthetic_recording_plays_frame_exact_against_its_sound() {
         durations: Vec::new(),
     };
     synth::write(&path, &rec).expect("a synthetic recording");
+    path
+}
+
+#[test]
+fn the_synthetic_recording_plays_frame_exact_against_its_sound() {
+    let dir = tempfile::tempdir().expect("a scratch folder");
+    let path = recording(dir.path(), "recording.mp4");
     let video = VideoReader::open(&path, VideoOptions::only(HwDecode::Software)).expect("its video");
+    plays_frame_exact(video, SoundReader::open(&path).expect("its sound"));
+}
+
+#[test]
+fn packets_held_in_memory_play_frame_exact_against_their_sound() {
+    let dir = tempfile::tempdir().expect("a scratch folder");
+    let path = recording(dir.path(), "recording.mp4");
+    let packets = MemoryPackets::new();
+    let mut writer = packets.writer();
+    Pump::open(&path, PumpOptions::default())
+        .expect("the file")
+        .run(&mut [&mut writer], &mut [], &AtomicBool::new(false))
+        .expect("its packets");
+    packets.end();
+    let source = || MediaSource::Packets(Box::new(packets.source()));
+    let video = VideoReader::open_source(source(), VideoOptions::only(HwDecode::Software)).expect("its video");
+    plays_frame_exact(video, SoundReader::open_source(source()).expect("its sound"));
+}
+
+/// The player over `video` and `sound` of [`recording`]: forward on the sound clock, backward, fast, a scrub, each
+/// frame on screen the clock's.
+fn plays_frame_exact(video: VideoReader, sound: SoundReader) {
     let index = FixedRate {
         keyframe_every: 30,
         ..fixed_rate_of(video.info()).expect("a rate and a length")
@@ -50,7 +80,7 @@ fn the_synthetic_recording_plays_frame_exact_against_its_sound() {
     let mut player = Player::new(PlayerInput {
         video,
         thumbs: None,
-        sound: Some(SoundReader::open(&path).expect("its sound")),
+        sound: Some(sound),
         out: Some(Arc::clone(&out) as Arc<dyn AudioOut>),
         wall: Arc::new(wall.clone()),
         clock: ClockKey(1),
