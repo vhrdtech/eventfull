@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.45.0] - 2026-12-02
+
 ### Added
 
 - Every piece of a project or stream file names its format, `FileFormat` of `eventfull_core::VERSION` (CORE-135).
