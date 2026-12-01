@@ -40,7 +40,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A reopened run's timeline shows its backfill run's items before its next late item (CORE-127).
 - A late item of a reopened run no longer fails with `TrackNumberTaken` in its backfill run (CORE-128).
 - A sub-pixel pan moves every ruler tick by the same whole device pixels; ticks no longer jitter apart (TL-117).
-- Ruler ticks are whole device pixels wide at every zoom: 1 px up to 1.99x, crisp at 1.25x and 1.5x (TL-117).
+- Ruler ticks are whole device pixels wide at every zoom, so they stay crisp (TL-117).
 
 ### Removed
 
