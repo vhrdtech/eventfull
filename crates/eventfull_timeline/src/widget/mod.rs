@@ -8,6 +8,7 @@
 //! An overlay lane (TRK-18) hands the provider a body per track it draws, its host's first. Its head lists them as
 //! chips, each with its value at the cursor; a click on a chip makes that track the one the pointer reads.
 
+mod edit;
 mod glyphs;
 mod layers;
 mod reads;
@@ -27,6 +28,7 @@ use eventfull_view::{
     CursorBy, LayoutOwned, NO_SPANS, Orientation, PlayClock, SystemPlayClock, TimeAxis, ViewState, Viewport, WindowError,
 };
 
+pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::Mark;
 use eventfull_view::packets::{LaneLook, RowRule};
@@ -115,6 +117,8 @@ pub struct TimelineResponse {
     /// A transport key (Space, J, K, L) changed the transport this frame (IX-15): a host playing on its own player
     /// reads [ViewState::transport] and plays, pauses or changes speed.
     pub transport_changed: bool,
+    /// What an edit did this frame, with an editor set ([Timeline::set_editor]).
+    pub edit: Option<EditEvent>,
 }
 
 /// The timeline widget over a store: keep it between frames.
@@ -150,6 +154,10 @@ pub struct Timeline {
     play_clock: Arc<dyn PlayClock>,
     /// Whether the widget takes the transport keys.
     transport_keys: bool,
+    /// The store the worker reads, which edits are made in.
+    store: Arc<Store>,
+    /// The editor and what it drew, while editing is on.
+    editing: Option<edit::Editing>,
 }
 
 impl Timeline {
@@ -168,7 +176,7 @@ impl Timeline {
     ///
     /// The worker thread could not be spawned.
     pub fn with_options(store: Arc<Store>, ctx: &egui::Context, view: &ViewState, options: TimelineOptions) -> Result<Self, TimelineError> {
-        let worker = Worker::start(store, ctx.clone(), options).map_err(TimelineError::Spawn)?;
+        let worker = Worker::start(Arc::clone(&store), ctx.clone(), options).map_err(TimelineError::Spawn)?;
         Ok(Self {
             worker,
             shown: DrawList::new(Arc::default()),
@@ -200,7 +208,61 @@ impl Timeline {
             selected: None,
             play_clock: Arc::new(SystemPlayClock::new()),
             transport_keys: true,
+            store,
+            editing: None,
         })
+    }
+
+    /// Edits the store's user items with `editor` from the next frame on (API-5, MRK-1, TL-25): the items drawn over the
+    /// lanes, drags to move and resize them snapping to item edges, the edit keys, drawings and conflict cards. None
+    /// turns editing off; the timeline then draws no user items.
+    pub fn set_editor(&mut self, editor: Option<eventfull_view::edit::Editor>) {
+        self.editing = editor.map(edit::Editing::new);
+    }
+
+    /// The editor, while editing is on.
+    pub fn editor(&self) -> Option<&eventfull_view::edit::Editor> {
+        self.editing.as_ref().map(|e| &e.editor)
+    }
+
+    /// The editor, to select an item or start a drag or a tool from the host.
+    pub fn editor_mut(&mut self) -> Option<&mut eventfull_view::edit::Editor> {
+        self.editing.as_mut().map(|e| &mut e.editor)
+    }
+
+    /// Binds the edit keys to `keys` (IX-11): a host binds its own commands, which come back as [EditEvent::Host].
+    /// Nothing happens while editing is off.
+    pub fn set_edit_keys(&mut self, keys: eventfull_view::edit::EditKeys) {
+        if let Some(e) = &mut self.editing {
+            e.keys = keys;
+        }
+    }
+
+    /// Shows `actor` as `name` in the conflict cards ("deleted by `name`").
+    pub fn set_actor_name(&mut self, actor: eventfull_core::ActorId, name: impl Into<String>) {
+        if let Some(e) = &mut self.editing {
+            e.names.insert(actor, name.into());
+        }
+    }
+
+    /// Runs `action` through the editor: a host's own edit, such as a review's decision on a key it bound.
+    ///
+    /// # Errors
+    ///
+    /// As [Editor::run](eventfull_view::edit::Editor::run). While editing is off, refused as
+    /// [Refused::ReadOnly](eventfull_store::Refused::ReadOnly).
+    pub fn edit(&mut self, action: eventfull_view::edit::EditAction) -> Result<eventfull_core::EntryRef, eventfull_view::edit::EditError> {
+        let Some(e) = &mut self.editing else {
+            return Err(eventfull_view::edit::EditError::Store(eventfull_store::StoreError::Refused(
+                eventfull_store::Refused::ReadOnly,
+            )));
+        };
+        e.editor.run(&self.store, action)
+    }
+
+    /// Where user item `id` was drawn last frame, and the area that takes a press on it.
+    pub fn item_rect(&self, id: eventfull_core::EntryRef) -> Option<Rect> {
+        self.editing.as_ref()?.rects.iter().find(|(i, _)| *i == id).map(|(_, r)| *r)
     }
 
     /// Moves the playhead on the view's own clock by `clock` from the next frame on (IX-15): the system's monotonic
@@ -365,6 +427,7 @@ impl Timeline {
         let first = view.cursor();
         let linked = view.sync();
         let transport_changed = self.transport_keys && transport::keys(ui, view);
+        let mut edit = self.edit_keys(ui, view);
         let played = view.advance(&*self.play_clock, frame.run)?;
         self.upkeep(layout, view.clock().key());
         let o = layout.arrangement.orientation;
@@ -423,6 +486,18 @@ impl Timeline {
         };
         let w = window::show(ui, rect.min, theme, view, &input, &mut content, &mut self.scroll)?;
         content.finish(ui.painter());
+        if let Some(e) = &mut self.editing {
+            let scene = edit::Scene {
+                store: &self.store,
+                theme,
+                view,
+                axis: &axis,
+                o,
+                bodies: &self.bodies,
+                lanes: &self.shown.lanes,
+            };
+            edit = e.frame(ui, &scene).or(edit);
+        }
         self.chip_clicks(ui);
         let mut click = None;
         if let Some(Hit::Lane { slot, along, .. }) = w.clicked {
@@ -461,7 +536,25 @@ impl Timeline {
         if h.ask.is_some() && h.ask == self.request.hover && !h.items.is_empty() {
             area.on_hover_ui_at_pointer(|ui| tooltip(ui, theme, view.clock(), h));
         }
-        Ok(TimelineResponse { window: w, hovered, click, cursor_moved, transport_changed })
+        Ok(TimelineResponse { window: w, hovered, click, cursor_moved, transport_changed, edit })
+    }
+
+    /// The edit keys pressed this frame, run at the target the view and the hovered item give.
+    fn edit_keys(&mut self, ui: &Ui, view: &ViewState) -> Option<EditEvent> {
+        let e = self.editing.as_mut()?;
+        e.editor.set_clock(view.clock().key());
+        e.editor.refresh(&self.store);
+        let h = &self.shown.hovered;
+        // the read answers the pointer as it is now, not where it was
+        let now = h.ask.is_some() && h.ask == self.request.hover;
+        let hovered = h
+            .ask
+            .as_ref()
+            .filter(|_| now)
+            .zip(h.items.first())
+            .and_then(|(a, i)| Some((a.track, self.shown.tracks.get(a.track)?.run, i)));
+        let target = edit::target(view, hovered);
+        e.keys(ui, &self.store, &target)
     }
 
     /// A click at `along` on `track`'s packet lane selects the row there, or lets go of it when it was selected.

@@ -1,0 +1,625 @@
+//! Editing on the timeline (API-5, MRK-1, TL-25): the store's user items drawn over the lanes, dragged to move and
+//! resize with snapping to item edges, drawn on rows with a tool, named in place, and the conflicts an [Editor] keeps
+//! shown as cards to pick from.
+//!
+//! Every edit is a project call under the editor's actor ([Editor::run]); the project's hook may veto or adjust it.
+//! Items on a clock other than the view's reference clock are not drawn (TL-112).
+
+use std::collections::BTreeMap;
+
+use egui::{Align2, Color32, Key, Modifiers, Pos2, Rect, Sense, Shape, Stroke, Ui, vec2};
+use eventfull_core::{ActorId, DrawingOwned, EntryRef, ItemRef, MarkerKind, Place, ShapeOwned, TrackId};
+use eventfull_store::Store;
+use eventfull_time::{Rounding, Tick, TickSpan};
+use eventfull_view::edit::{
+    Conflict, EditCommand, EditError, EditKeys, Editor, Gesture, Handle, Pick, SNAP_PX, ShownItem, Snap, Target, UserPayload,
+};
+use eventfull_view::{Orientation, TimeAxis, ViewState};
+
+use super::worker::LaneBody;
+use crate::frame::Frame;
+use crate::theme::Theme;
+
+/// Points either side of a tick item that take a press, and the width of a span's end handles.
+const HANDLE_PX: f32 = 5.0;
+/// Width of a conflict card.
+const CARD_PX: f32 = 280.0;
+
+/// What an edit on the timeline did this frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditEvent {
+    /// An edit was made: its entry.
+    Made(EntryRef),
+    /// The store refused it or the hook vetoed it, and why.
+    Refused(String),
+    /// It met another actor's change: the editor keeps a new [Conflict].
+    Conflict,
+    /// A key bound to a host's own command was pressed: the host makes its edit ([Timeline::edit](super::Timeline::edit)).
+    Host(&'static str),
+}
+
+impl EditEvent {
+    fn of(r: Result<Option<EntryRef>, EditError>) -> Option<Self> {
+        match r {
+            Ok(made) => made.map(Self::Made),
+            Err(EditError::Conflict) => Some(Self::Conflict),
+            Err(e) => Some(Self::Refused(e.to_string())),
+        }
+    }
+}
+
+/// The widget's editing state: the editor, its keys, actors' names and what last frame drew.
+pub(super) struct Editing {
+    pub(super) editor: Editor,
+    pub(super) keys: EditKeys,
+    pub(super) names: BTreeMap<ActorId, String>,
+    snap: Snap,
+    /// Each item drawn last frame, where it was.
+    pub(super) rects: Vec<(EntryRef, Rect)>,
+    /// The row a drag runs on: its body and track.
+    row: Option<(Rect, Option<TrackId>)>,
+    /// The text edit is to take the focus this frame.
+    focus: bool,
+}
+
+/// What one frame of editing reads from the timeline.
+pub(super) struct Scene<'a> {
+    pub(super) store: &'a Store,
+    pub(super) theme: &'a Theme,
+    pub(super) view: &'a ViewState,
+    pub(super) axis: &'a TimeAxis,
+    pub(super) o: Orientation,
+    /// The body of each lane on screen.
+    pub(super) bodies: &'a [(TrackId, Rect)],
+    pub(super) lanes: &'a BTreeMap<TrackId, LaneBody>,
+}
+
+impl Editing {
+    pub(super) fn new(editor: Editor) -> Self {
+        Self {
+            editor,
+            keys: EditKeys::default(),
+            names: BTreeMap::new(),
+            snap: Snap::default(),
+            rects: Vec::new(),
+            row: None,
+            focus: false,
+        }
+    }
+
+    /// The name shown for `actor`.
+    fn name(&self, actor: Option<ActorId>) -> String {
+        match actor {
+            Some(a) => self.names.get(&a).cloned().unwrap_or_else(|| format!("actor {:x}", a.0)),
+            None => "someone".to_owned(),
+        }
+    }
+
+    /// Runs the edit command of a key pressed this frame, the chords with more modifiers first. None while a text edit
+    /// has the keys.
+    pub(super) fn keys(&mut self, ui: &Ui, store: &Store, target: &Target) -> Option<EditEvent> {
+        if self.editor.renaming().is_some() || ui.ctx().memory(|m| m.focused().is_some()) {
+            return None;
+        }
+        let mut bound: Vec<(Modifiers, Key, EditCommand)> = self
+            .keys
+            .bindings()
+            .iter()
+            .filter_map(|(c, cmd)| {
+                let mut m = Modifiers::NONE;
+                m.command = c.command;
+                m.shift = c.shift;
+                m.alt = c.alt;
+                Some((m, Key::from_name(&c.key)?, *cmd))
+            })
+            .collect();
+        bound.sort_by_key(|(m, ..)| core::cmp::Reverse(u8::from(m.command) + u8::from(m.shift) + u8::from(m.alt)));
+        let (_, _, command) = bound.into_iter().find(|(m, k, _)| ui.ctx().input_mut(|i| i.consume_key(*m, *k)))?;
+        if let EditCommand::Host(id) = command {
+            return Some(EditEvent::Host(id));
+        }
+        let r = self.editor.command(store, command, target);
+        self.focus = self.editor.renaming().is_some();
+        EditEvent::of(r)
+    }
+
+    /// Draws the items, takes this frame's drags and clicks on them, the text edit and the conflict cards.
+    pub(super) fn frame(&mut self, ui: &mut Ui, s: &Scene<'_>) -> Option<EditEvent> {
+        self.editor.refresh(s.store);
+        self.fill_snap(s);
+        self.rects.clear();
+        let painter = ui.painter().clone();
+        let mut event = None;
+        let items: Vec<ShownItem> = self.editor.items().to_vec();
+        let conflicted: Vec<EntryRef> = self.editor.conflicts().iter().map(Conflict::item).collect();
+        for shown in &items {
+            let Some((row, a, b)) = place_on(s, &shown.item.anchor.place, shown.item.anchor.track, shown.item.anchor.clock) else {
+                continue;
+            };
+            let frame = Frame { rect: row, o: s.o, k: 1.0 };
+            let selected = self.editor.selected() == Some(shown.item.id);
+            let warn = conflicted.contains(&shown.item.id);
+            paint_item(&painter, s.theme, &frame, (a, b), shown, (selected, warn));
+            let hit = if b - a < f64::from(2.0 * HANDLE_PX) {
+                frame.rect(a - f64::from(HANDLE_PX), b + f64::from(HANDLE_PX), 0.0, frame.thick())
+            } else {
+                frame.rect(a, b, 0.0, frame.thick())
+            };
+            self.rects.push((shown.item.id, hit));
+            if let Some(e) = self.interact(ui, s, shown, (hit, &frame, a, b)) {
+                event = Some(e);
+            }
+        }
+        if let Some(e) = self.tools(ui, s) {
+            event = Some(e);
+        }
+        if let Some(e) = self.drag(ui, s) {
+            event = Some(e);
+        }
+        self.preview(&painter, s);
+        if let Some(e) = self.rename(ui, s) {
+            event = Some(e);
+        }
+        if let Some(e) = self.cards(ui, s) {
+            event = Some(e);
+        }
+        event
+    }
+
+    /// The edges a drag snaps to: the event lanes' marks and the user items, the dragged item's own left out.
+    fn fill_snap(&mut self, s: &Scene<'_>) {
+        self.snap.clear();
+        for (track, _) in s.bodies {
+            if let Some(LaneBody::Events(lane)) = s.lanes.get(track) {
+                for m in &lane.marks {
+                    self.snap.add(m.along0, m.start);
+                    self.snap.add(m.along1, m.end);
+                }
+            }
+        }
+        let dragged = match self.editor.gesture() {
+            Some(Gesture::Move { item, .. } | Gesture::Resize { item, .. }) => Some(item.id),
+            _ => None,
+        };
+        let view_clock = s.view.clock().key();
+        for i in self
+            .editor
+            .items()
+            .iter()
+            .filter(|i| Some(i.item.id) != dragged && i.item.anchor.clock == view_clock)
+        {
+            let (t0, t1) = match i.item.anchor.place {
+                Place::At(t) => (t, t),
+                Place::Span(sp) => (sp.start(), sp.end()),
+                Place::Unknown(_) => continue,
+            };
+            for t in [t0, t1] {
+                if let Some(a) = along_of(s, t) {
+                    self.snap.add(a, t);
+                }
+            }
+        }
+    }
+
+    /// Presses, drags and clicks on one item: a click selects, a double click renames, a drag moves or resizes.
+    fn interact(&mut self, ui: &Ui, s: &Scene<'_>, shown: &ShownItem, (hit, frame, a, b): (Rect, &Frame, f64, f64)) -> Option<EditEvent> {
+        let id = ui.id().with(("eventfull-user-item", shown.item.id));
+        let resp = ui.interact(hit, id, Sense::click_and_drag());
+        let label = item_label(shown);
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, true, self.editor.selected() == Some(shown.item.id), &label)
+        });
+        let mut handle = Handle::Body;
+        if matches!(shown.item.anchor.place, Place::Span(_)) && b - a >= f64::from(3.0 * HANDLE_PX) {
+            for (h, at) in [(Handle::Start, a), (Handle::End, b)] {
+                let r = frame.rect(at - f64::from(HANDLE_PX), at + f64::from(HANDLE_PX), 0.0, frame.thick());
+                let edge = ui.interact(r, id.with(h == Handle::Start), Sense::drag());
+                if edge.hovered() || edge.dragged() {
+                    ui.ctx().set_cursor_icon(match s.o {
+                        Orientation::Horizontal => egui::CursorIcon::ResizeHorizontal,
+                        Orientation::Vertical => egui::CursorIcon::ResizeVertical,
+                    });
+                }
+                if edge.drag_started() {
+                    handle = h;
+                    self.grab(ui, s, shown, handle, frame.rect);
+                }
+            }
+        }
+        if resp.drag_started() && handle == Handle::Body {
+            self.grab(ui, s, shown, Handle::Body, frame.rect);
+        }
+        if resp.clicked() {
+            self.editor.select(Some(shown.item.id));
+        }
+        if resp.double_clicked() && self.editor.rename(shown.item.id) {
+            self.focus = true;
+        }
+        None
+    }
+
+    /// A drag of `shown` by `handle` begins where the pointer was pressed.
+    fn grab(&mut self, ui: &Ui, s: &Scene<'_>, shown: &ShownItem, handle: Handle, row: Rect) {
+        let Some(t) = ui.input(|i| i.pointer.press_origin()).and_then(|p| tick_at(s, row, p)) else {
+            return;
+        };
+        self.editor.select(Some(shown.item.id));
+        self.editor.begin(Gesture::grab(shown.item.clone(), shown.version, handle, t));
+        self.row = Some((row, shown.item.anchor.track));
+    }
+
+    /// With a drawing tool, or Alt held, a drag on a lane body draws or drags out a span there.
+    fn tools(&mut self, ui: &Ui, s: &Scene<'_>) -> Option<EditEvent> {
+        let tool = self.editor.tool();
+        let alt = ui.input(|i| i.modifiers.alt);
+        if tool.is_none() && !alt {
+            return None;
+        }
+        for &(track, body) in s.bodies {
+            let resp = ui.interact(body, ui.id().with(("eventfull-edit-row", track.0)), Sense::drag());
+            if !resp.drag_started() {
+                continue;
+            }
+            let Some(p) = ui.input(|i| i.pointer.press_origin()) else {
+                continue;
+            };
+            let Some(t) = tick_at(s, body, p) else {
+                continue;
+            };
+            let anchor = eventfull_core::AnchorOwned {
+                clock: s.view.clock().key(),
+                place: Place::At(t),
+                track: Some(track),
+                item: None,
+                field: String::new(),
+            };
+            self.editor.begin(match tool {
+                Some(tool) => Gesture::draw(anchor, tool, t, across_fraction(s.o, body, p)),
+                None => Gesture::span(eventfull_core::AnchorOwned { track: None, ..anchor }, t),
+            });
+            self.row = Some((body, Some(track)));
+        }
+        None
+    }
+
+    /// The drag in progress follows the pointer, snapped to an edge near it; let go, its edit is made.
+    fn drag(&mut self, ui: &Ui, s: &Scene<'_>) -> Option<EditEvent> {
+        let (row, _) = self.row?;
+        self.editor.gesture()?;
+        let (pos, down) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
+        if let Some(p) = pos {
+            let along = along_in(s.o, row, p);
+            let snapped = match self.editor.gesture() {
+                Some(Gesture::Draw { .. }) => None,
+                _ => self.snap.nearest(along, SNAP_PX),
+            };
+            let t = snapped.map(|(_, t)| t).or_else(|| tick_at(s, row, p));
+            if let (Some(t), Some(g)) = (t, self.editor.gesture_mut()) {
+                g.drag(t, across_fraction(s.o, row, p));
+            }
+        }
+        if down {
+            return None;
+        }
+        self.row = None;
+        let made = self.editor.finish(s.store);
+        let named = made.as_ref().ok().and_then(|m| *m).is_some_and(|at| {
+            let fresh = self.editor.item(at).is_some_and(|i| i.payload.text() == Some(""));
+            fresh && self.editor.rename(at)
+        });
+        self.focus |= named;
+        EditEvent::of(made)
+    }
+
+    /// The drag in progress drawn where it would put the item.
+    fn preview(&self, painter: &egui::Painter, s: &Scene<'_>) {
+        let (Some(g), Some((row, _))) = (self.editor.gesture(), self.row) else {
+            return;
+        };
+        let Some((a, b)) = g.place().and_then(|p| along_range(s, &p)) else {
+            return;
+        };
+        let frame = Frame { rect: row, o: s.o, k: 1.0 };
+        let c = s.theme.colors.accent;
+        painter.rect_stroke(
+            frame.rect(a, b.max(a + 1.0), 0.0, frame.thick()),
+            0.0,
+            Stroke::new(1.0, c),
+            egui::StrokeKind::Inside,
+        );
+        if let Gesture::Draw { points, .. } = g {
+            let line: Vec<Pos2> = points
+                .iter()
+                .filter_map(|(t, y)| Some(frame.pt(along_of(s, *t)?, (*y as f32) * frame.thick())))
+                .collect();
+            painter.add(Shape::line(line, Stroke::new(2.0, c)));
+        }
+    }
+
+    /// The text edit in place over its item: Enter puts the text, Escape drops it.
+    fn rename(&mut self, ui: &Ui, s: &Scene<'_>) -> Option<EditEvent> {
+        let (id, _) = self.editor.renaming()?;
+        let at = self
+            .rects
+            .iter()
+            .find(|(i, _)| *i == id)
+            .map_or_else(|| ui.max_rect().left_top(), |(_, r)| r.left_top());
+        let mut done = None;
+        let focus = core::mem::take(&mut self.focus);
+        egui::Area::new(ui.id().with("eventfull-rename"))
+            .fixed_pos(at + vec2(4.0, 4.0))
+            .order(egui::Order::Foreground)
+            .show(ui.ctx(), |ui| {
+                let Some(text) = self.editor.renaming_text() else {
+                    return;
+                };
+                let chars = text.chars().count();
+                let edit_id = ui.id().with("eventfull-rename-text");
+                let out = egui::TextEdit::singleline(text).id(edit_id).desired_width(160.0).hint_text("name").show(ui);
+                let resp = out.response;
+                if focus {
+                    // the whole text selected: typing replaces it
+                    resp.request_focus();
+                    let mut state = out.state;
+                    let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(chars));
+                    state.cursor.set_char_range(Some(all));
+                    state.store(ui.ctx(), edit_id);
+                }
+                if ui.input(|i| i.key_pressed(Key::Escape)) {
+                    done = Some(false);
+                } else if resp.lost_focus() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                    done = Some(true);
+                }
+            });
+        if done? {
+            EditEvent::of(self.editor.commit_rename(s.store))
+        } else {
+            EditEvent::of(self.editor.command(s.store, EditCommand::Cancel, &Target::default()))
+        }
+    }
+
+    /// A card per conflict, at the top right of the lanes: both versions to pick from, or who deleted the item with a
+    /// revert.
+    fn cards(&mut self, ui: &Ui, s: &Scene<'_>) -> Option<EditEvent> {
+        let lanes = s.bodies.iter().map(|(_, r)| *r).reduce(Rect::union)?;
+        let mut picked = None;
+        for (n, c) in self.editor.conflicts().iter().enumerate() {
+            let by = self.name(c.by());
+            let pos = lanes.right_top() + vec2(-CARD_PX - 8.0, 8.0 + 76.0 * n as f32);
+            egui::Area::new(ui.id().with(("eventfull-conflict", n)))
+                .fixed_pos(pos)
+                .order(egui::Order::Foreground)
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.set_width(CARD_PX);
+                        match c {
+                            Conflict::Edited { mine, theirs, .. } => {
+                                ui.label(format!("changed by {by} since you read it"));
+                                ui.horizontal(|ui| {
+                                    let mine_text = mine.as_ref().map_or_else(|| "delete".to_owned(), version_text);
+                                    if ui.button(format!("Keep mine: {mine_text}")).clicked() {
+                                        picked = Some((n, Pick::Mine));
+                                    }
+                                    if ui.button(format!("Keep theirs: {}", version_text(theirs))).clicked() {
+                                        picked = Some((n, Pick::Theirs));
+                                    }
+                                });
+                            }
+                            Conflict::Deleted { .. } => {
+                                ui.label(format!("deleted by {by}"));
+                                ui.horizontal(|ui| {
+                                    if ui.button("Revert").clicked() {
+                                        picked = Some((n, Pick::Mine));
+                                    }
+                                    if ui.button("Dismiss").clicked() {
+                                        picked = Some((n, Pick::Theirs));
+                                    }
+                                });
+                            }
+                        }
+                    });
+                });
+        }
+        let (n, pick) = picked?;
+        Some(match self.editor.pick(s.store, n, pick) {
+            Ok(Some(at)) => EditEvent::Made(at),
+            Ok(None) => return None,
+            Err(e) => EditEvent::Refused(e.to_string()),
+        })
+    }
+}
+
+/// Where a key's edit lands this frame: the selection's range, the hovered item, the cursor.
+pub(super) fn target(view: &ViewState, hovered: Option<(TrackId, eventfull_core::RunId, &eventfull_store::ItemTimes)>) -> Target {
+    let item = hovered.and_then(|(track, run, i)| {
+        let span = TickSpan::new(Tick(i.start), Tick(i.end.max(i.start)))?;
+        Some((ItemRef { run, track, ordinal: i.ordinal }, span))
+    });
+    Target { cursor: view.cursor(), range: view.selection().range(), item }
+}
+
+/// The row an item is drawn on and where it is along it; none when it is not on screen or not on the view's clock.
+fn place_on(s: &Scene<'_>, place: &Place, track: Option<TrackId>, clock: eventfull_core::ClockKey) -> Option<(Rect, f64, f64)> {
+    if clock != s.view.clock().key() {
+        return None;
+    }
+    let row = match track {
+        Some(t) => s.bodies.iter().find(|(b, _)| *b == t).map(|(_, r)| *r)?,
+        None => s.bodies.iter().map(|(_, r)| *r).reduce(Rect::union)?,
+    };
+    let (a, b) = along_range(s, place)?;
+    Some((row, a, b))
+}
+
+/// Where `place` lies along the axis, held to it; none when it lies wholly off one end.
+fn along_range(s: &Scene<'_>, place: &Place) -> Option<(f64, f64)> {
+    let (t0, t1) = match place {
+        Place::At(t) => (*t, *t),
+        Place::Span(sp) => (sp.start(), sp.end()),
+        Place::Unknown(_) => return None,
+    };
+    let s0 = s.axis.seconds_of(s.view.clock(), t0)?;
+    let s1 = s.axis.seconds_of(s.view.clock(), t1)?;
+    if s1 < s.axis.start_s() || s0 > s.axis.end_s() {
+        return None;
+    }
+    Some((s.axis.along_clamped(s0), s.axis.along_clamped(s1)))
+}
+
+/// Points along the axis at tick `t` of the view's clock, held to it.
+fn along_of(s: &Scene<'_>, t: Tick) -> Option<f64> {
+    s.axis.seconds_of(s.view.clock(), t).map(|sec| s.axis.along_clamped(sec))
+}
+
+/// Points along the axis of screen point `p` in a lane body `row`.
+fn along_in(o: Orientation, row: Rect, p: Pos2) -> f64 {
+    f64::from(match o {
+        Orientation::Horizontal => p.x - row.left(),
+        Orientation::Vertical => p.y - row.top(),
+    })
+}
+
+/// The fraction of the row's thickness at screen point `p`, held to 0..=1.
+fn across_fraction(o: Orientation, row: Rect, p: Pos2) -> f64 {
+    let (at, len) = match o {
+        Orientation::Horizontal => (p.y - row.top(), row.height()),
+        Orientation::Vertical => (p.x - row.left(), row.width()),
+    };
+    if len <= 0.0 { 0.0 } else { f64::from((at / len).clamp(0.0, 1.0)) }
+}
+
+/// The tick of the view's clock at screen point `p` in a lane body `row`.
+fn tick_at(s: &Scene<'_>, row: Rect, p: Pos2) -> Option<Tick> {
+    let sec = s.axis.seconds_at(along_in(s.o, row, p));
+    s.view.window().tick_at(s.view.clock(), sec, Rounding::NearestEven).ok()
+}
+
+/// What a screen reader and a test call an item.
+fn item_label(shown: &ShownItem) -> String {
+    match &shown.payload {
+        UserPayload::Marker(m) if m.kind == MarkerKind::Flag => format!("flag {}", m.name),
+        UserPayload::Marker(m) => format!("marker {}", m.name),
+        UserPayload::Label(l) => format!("label {}", l.text),
+        UserPayload::Grade(g) => format!("grade {:+}", g.score),
+        UserPayload::Drawing(_) => "drawing".to_owned(),
+        UserPayload::Other => "user item".to_owned(),
+    }
+}
+
+/// A version of an item in a conflict card: its text, else where it is.
+fn version_text(item: &eventfull_core::UserItemOwned) -> String {
+    let payload = UserPayload::of(&item.payload);
+    match (payload.text(), item.anchor.place) {
+        (Some(t), _) if !t.is_empty() => format!("\u{201c}{t}\u{201d}"),
+        (_, Place::At(t)) => format!("at {}", t.0),
+        (_, Place::Span(sp)) => format!("{}..{}", sp.start().0, sp.end().0),
+        (_, Place::Unknown(_)) => "this version".to_owned(),
+    }
+}
+
+/// The colour of an item: its own, else its kind's.
+fn colour_of(theme: &Theme, payload: &UserPayload) -> Color32 {
+    let own = |c: Option<eventfull_core::Colour>| c.map(|c| Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a));
+    let c = &theme.colors;
+    match payload {
+        UserPayload::Marker(m) => own(m.colour).unwrap_or(match m.kind {
+            MarkerKind::Bookmark => c.accent,
+            MarkerKind::Issue => c.error,
+            MarkerKind::Flag => c.warn,
+            MarkerKind::Note | MarkerKind::Unknown(_) => c.ink2,
+        }),
+        UserPayload::Label(l) => own(l.colour).unwrap_or(c.ink2),
+        UserPayload::Grade(g) if g.score > 0 => c.accent,
+        UserPayload::Grade(g) if g.score < 0 => c.error,
+        UserPayload::Drawing(d) => own(d.colour).unwrap_or(c.accent),
+        UserPayload::Grade(_) | UserPayload::Other => c.ink3,
+    }
+}
+
+/// Paints one item on `frame` from `a` to `b` along: a line or a band, its text, a pennant for a flag, a badge for a
+/// grade, a drawing's shape; outlined when selected, in the error colour when it is in a conflict.
+fn paint_item(
+    painter: &egui::Painter,
+    theme: &Theme,
+    frame: &Frame,
+    (a, b): (f64, f64),
+    shown: &ShownItem,
+    (selected, warn): (bool, bool),
+) {
+    let colour = if warn {
+        theme.colors.error
+    } else {
+        colour_of(theme, &shown.payload)
+    };
+    let thick = frame.thick();
+    let font = theme.caption_font();
+    if let UserPayload::Drawing(d) = &shown.payload {
+        let width = (b - a).max(1.0);
+        paint_drawing(painter, d, colour, &|x, y| frame.pt(a + x * width, (y as f32) * thick));
+    } else if b - a < 1.0 {
+        painter.line_segment([frame.sharp(a, 0.0), frame.sharp(a, thick)], Stroke::new(1.5, colour));
+        if shown.payload.is_flag() {
+            let tip = frame.pt(a, 0.0);
+            let pennant = vec![tip, tip + vec2(9.0, 4.0), tip + vec2(0.0, 8.0)];
+            painter.add(Shape::convex_polygon(pennant, colour, Stroke::NONE));
+        }
+    } else {
+        let band = frame.rect(a, b, 0.0, thick);
+        painter.rect_filled(band, 0.0, colour.gamma_multiply(0.18));
+        for at in [a, b] {
+            painter.line_segment([frame.sharp(at, 0.0), frame.sharp(at, thick)], Stroke::new(1.0, colour));
+        }
+    }
+    let text = match &shown.payload {
+        UserPayload::Grade(g) => format!("{:+}", g.score),
+        p => p.text().unwrap_or_default().to_owned(),
+    };
+    if !text.is_empty() {
+        painter.text(frame.pt(a, 0.0) + vec2(3.0, 10.0), Align2::LEFT_TOP, text, font, theme.colors.ink);
+    }
+    if selected {
+        let r = frame.rect(a - 2.0, b + 2.0, 0.0, thick);
+        painter.rect_stroke(r, 2.0, Stroke::new(1.5, theme.colors.accent), egui::StrokeKind::Outside);
+    }
+}
+
+/// Paints `drawing` in `colour`, its points placed by `to_screen` from fractions of its surface.
+pub fn paint_drawing(painter: &egui::Painter, drawing: &DrawingOwned, colour: Color32, to_screen: &dyn Fn(f64, f64) -> Pos2) {
+    let pt = |p: &eventfull_core::Point| {
+        let (x, y) = p.fractions();
+        to_screen(x, y)
+    };
+    let width = f32::from(drawing.width);
+    let stroke = Stroke::new(width.max(1.0), colour);
+    match &drawing.shape {
+        ShapeOwned::Stroke(points) => {
+            painter.add(Shape::line(points.iter().map(pt).collect(), stroke));
+        }
+        ShapeOwned::Rect { a, b } => {
+            let r = Rect::from_two_pos(pt(a), pt(b));
+            if drawing.width == 0 {
+                painter.rect_filled(r, 0.0, colour);
+            } else {
+                painter.rect_stroke(r, 0.0, stroke, egui::StrokeKind::Inside);
+            }
+        }
+        ShapeOwned::Ellipse { a, b } => {
+            let r = Rect::from_two_pos(pt(a), pt(b));
+            if drawing.width == 0 {
+                painter.add(Shape::ellipse_filled(r.center(), r.size() / 2.0, colour));
+            } else {
+                painter.add(Shape::ellipse_stroke(r.center(), r.size() / 2.0, stroke));
+            }
+        }
+        ShapeOwned::Arrow { from, to } => painter.arrow(pt(from), pt(to) - pt(from), stroke),
+        ShapeOwned::Unknown(_) => {}
+    }
+}
+
+/// Paints `drawing`, made on a picture track, over the frame shown in `frame_rect`: a host's frame view draws the
+/// blur boxes and marks of a picture this way.
+pub fn paint_on_picture(painter: &egui::Painter, theme: &Theme, frame_rect: Rect, drawing: &DrawingOwned) {
+    let colour = colour_of(theme, &UserPayload::Drawing(drawing.clone()));
+    let to = |x: f64, y: f64| frame_rect.min + vec2(x as f32 * frame_rect.width(), y as f32 * frame_rect.height());
+    paint_drawing(painter, drawing, colour, &to);
+}

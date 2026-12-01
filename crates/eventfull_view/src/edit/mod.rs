@@ -136,7 +136,8 @@ pub struct Editor {
     selected: Option<EntryRef>,
     gesture: Option<Gesture>,
     tool: Option<Tool>,
-    renaming: Option<(EntryRef, String)>,
+    /// The item as read when its text edit began, and the text so far.
+    renaming: Option<(ShownItem, String)>,
     conflicts: Vec<Conflict>,
 }
 
@@ -250,7 +251,7 @@ impl Editor {
 
     /// The text edit in place: the item and the text so far.
     pub fn renaming(&self) -> Option<(EntryRef, &str)> {
-        self.renaming.as_ref().map(|(id, t)| (*id, t.as_str()))
+        self.renaming.as_ref().map(|(s, t)| (s.item.id, t.as_str()))
     }
 
     /// The text edit's text, to change.
@@ -258,12 +259,16 @@ impl Editor {
         self.renaming.as_mut().map(|(_, t)| t)
     }
 
-    /// Starts editing the text of item `id` in place, from its text now; false for an item with no such text.
+    /// Starts editing the text of item `id` in place, from its text now; false for an item with no such text. The
+    /// edit is made at the item's version now: a change by another actor meanwhile is a conflict.
     pub fn rename(&mut self, id: EntryRef) -> bool {
-        let Some(text) = self.item(id).and_then(|i| i.payload.text()) else {
+        let Some(shown) = self.item(id) else {
             return false;
         };
-        self.renaming = Some((id, text.to_owned()));
+        let Some(text) = shown.payload.text() else {
+            return false;
+        };
+        self.renaming = Some((shown.clone(), text.to_owned()));
         true
     }
 
@@ -274,10 +279,7 @@ impl Editor {
     ///
     /// As [Editor::run].
     pub fn commit_rename(&mut self, store: &Store) -> Result<Option<EntryRef>, EditError> {
-        let Some((id, text)) = self.renaming.take() else {
-            return Ok(None);
-        };
-        let Some(shown) = self.item(id) else {
+        let Some((shown, text)) = self.renaming.take() else {
             return Ok(None);
         };
         if shown.payload.text() == Some(text.as_str()) {

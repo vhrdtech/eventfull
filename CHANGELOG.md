@@ -16,6 +16,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `Grade`, `Drawing` (strokes and shapes on a row or a picture) and `MarkerKind::Flag` user item payloads (MRK-1).
 - `ProjectModel::actor_of` and `item_gone_by`: who made an entry, and which entry took an item away (API-5).
+- `ProjectModel::next_ref`: the entry the next call on a track becomes (API-5).
+- `Store::call_as`, `undo_as`, `redo_as`: edits under an actor other than the open's, each with its own undo stack (API-5).
+- `Store::call_made_as`: a call made from the model under its lock, so a new item takes its own entry's id (API-5).
+- `ProjectFile::user_items` and `version`: the user items with their versions, read again only after a change (API-5).
+- `eventfull_view::edit`: `Editor` runs edits under its actor, with drags, snapping, edit keys and conflicts (API-5).
+- `EditIntent` grades, drawings, replaces and `based_on` copies of derived items (API-5, MRK-1).
+- Timeline editing: `Timeline::set_editor` draws user items and takes drags, edit keys, drawings and conflict picks (API-5, TL-25).
 
 ## [0.33.0] - 2026-12-01
 

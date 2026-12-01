@@ -178,7 +178,7 @@ by IOWeaver" rather than "verified here".
   - Tested: a put, a delete and a marker undone in all six orders; any undo and redo steps walk the edits' states
     (`tests/it/undo.rs`). Undo and redo across reopens, a revert under another actor's change, a hook's snap and
     veto (`eventfull_store` `tests/it/user_layer.rs`); a pin on the timeline (`timeline.rs`).
-  - Open: the widget's edits (API-5), drawings, conflict display, `based_on` copies of derived items.
+  - The widget's edits, drawings, conflicts shown in place and `based_on` copies are API-5.
 - ✅ **CORE-124 store-undo**: `Store::undo_entry` and `Store::redo_entry` make an undo or redo of a named entry on the
   project track and raise the store's subscribers, so a timeline follows an undone put (`store.rs`; test
   `store::an_undone_put_goes_and_a_redo_brings_it_back`). The actor's stack is `Store::undo` and `redo` (CORE-125).
@@ -1196,8 +1196,9 @@ the note says so.
 - 📋 **TL-24 comments-annotations**: a comment pinned to an instant or a range, colours on events, jump between
   comments, measurements, text boxes and arrows; overlays pick a position that doesn't collide with others
   (IOWeaver TL-7 and TL-8, N#78, N#127, N#66).
-- 📋 **TL-25 user-event-injection**: the user drops an event on the timeline by click or key, to help find causes
-  (IOWeaver TL-9, N#95).
+- ✅ **TL-25 user-event-injection**: the user drops an event on the timeline by click or key, to help find causes
+  (IOWeaver TL-9, N#95). A marker, note, flag, label or grade by its edit key, a span by Alt-drag (API-5,
+  `eventfull_timeline` `widget/edit.rs`; kittest `tests/ui/edit.rs`).
 - 📋 **TL-26 capture-ranges**: draw the active ranges of a track, capture / no-capture and error ranges, and
   connect / disconnect as cut ends of the track (N#66, N#36; RockFace SRC-1, RF N#181). The data is already there
   (`set_active`, CORE-3; see CORE-14).
@@ -1357,6 +1358,9 @@ the note says so.
 
 From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawing.
 
+- 📋 **TL-112 user-items-other-clocks**: user items anchored on a clock other than the view's reference clock are
+  not drawn or edited by the timeline: the time axis converts only its own clock. Needs the clock maps the lanes
+  use (`widget/edit.rs` `place_on`).
 - ✅ **TL-111 ffmpeg-render**: what a clip's render needs from one read of a file. `Pump::run_ranges` reads ranges
   in their order, each sought to the keyframe before it (further back where the index points past it), and gives the
   frame sinks the ranges back to back on an output clock from tick 0: the first frame is the one on screen at the
@@ -2033,12 +2037,16 @@ that model; the new viewer starts here.
 
 TL-24 and TL-25 are the one-line origin of this area; these items say what they have to be.
 
-- 📋 **MRK-1 marker-objects**: a marker is a point or a range with a colour, a name, a note and a type (with its
+- 🚧 **MRK-1 marker-objects**: a marker is a point or a range with a colour, a name, a note and a type (with its
   icon). `M` drops one at the cursor, also during a live capture: the name field opens inline and typing never
   pauses the capture; with a selection the same key makes a range; Alt-drag splits a point into a range; the
   duration is always shown and can be typed. The rule for where it lands is explicit: on the hovered or
   selected event if there is one, otherwise on the timeline (Premiere, DaVinci Resolve, After Effects, Audacity,
   Ableton; hidden duration and markers on the wrong target are their complaints). *expected*
+  Built (API-5): `Marker` with `MarkerKind` Note, Bookmark, Issue and Flag; `M` at the selected range, else the
+  hovered item, else the cursor (`edit::Target`); the name field opens in place, text selected; Alt-drag on a lane
+  drags out a new span. Open: Alt-drag splitting a point, the duration shown and typed, kind icons, a live capture
+  test.
 - 📋 **MRK-2 quick-marker-slots**: Shift+1..9 sets a numbered marker at the cursor, 1..9 jumps to it; a small
   window shows the time differences between all markers and the cursor (Surfer, GTKWave's named markers, After
   Effects; single-key markers are what Saleae Logic 1 users miss most). *expected*
@@ -2195,11 +2203,27 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
 - 💡 **API-4 stable-references**: an event reference that survives a reload (track, start, duration, not an
   index) and a short string for a view (window, layout, selection) that the host turns into a link or pastes
   into a bug report (Perfetto deep links; #525 and #2551 ask for more). *differentiator*
-- 💡 **API-5 editable-user-items**: user items (markers, user events, replay ranges) that can be moved and
+- ✅ **API-5 editable-user-items**: user items (markers, user events, replay ranges) that can be moved and
   resized, with callbacks that can veto or adjust, snapping, and background ranges as a public primitive
   (vis-timeline). *differentiator* `EditIntent` (`eventfull_view/src/intent.rs`) turns an edit into an op; Move, Resize and Delete carry the
   `ItemVersion` (the op that last put the item) they were read at, and a stale or gone item is refused (P2555#18nov-0935c).
   The project side is CORE-125: `ProjectFile::item_version`, the undo stack and the `CallHook` that vetoes or adjusts.
+  - Editor (`eventfull_view/src/edit/`): `Editor` runs each edit through `Store::call_made_as` under its actor, so
+    the hook sees it and undo and redo are that actor's stack (`Store::undo_as`, `redo_as`). Edits: markers, notes,
+    flags, labels, grades (`Grade`), renames and other replaces, moves, resizes, deletes, drawings (`Drawing`:
+    strokes, rectangles, ellipses, arrows on a row or a picture track), `based_on` copies of derived items (Q5).
+  - Gestures and keys: `Gesture` turns a drag into an intent; `Snap` snaps it to item edges within `SNAP_PX`;
+    `EditKeys` binds keys to `EditCommand`s, a host's own as `EditCommand::Host` (a review's decisions).
+  - Conflicts: an edit of an item another actor changed is `Conflict::Edited` with both versions to pick; of one
+    taken away, `Conflict::Deleted` naming who, with a revert (`ProjectModel::item_gone_by`).
+  - Widget (`eventfull_timeline` `widget/edit.rs`): `Timeline::set_editor` draws the user items over the lanes,
+    takes drags, tools, the edit keys and the name field in place, and shows a card per conflict;
+    `TimelineResponse::edit` says what happened, `Timeline::edit` runs a host's edit. `paint_on_picture` draws a
+    picture track's drawings in a host's frame view.
+  - Tested: `eventfull_view` `tests/it/edit.rs`; kittest `eventfull_timeline` `tests/ui/edit.rs` (each edit and its
+    undo, a drawing, a snap, a conflict pick, a revert, an agent's op through the store shown in a running view).
+  - Open: an agent's op from a CLI (none yet, P2555#14nov-2106), items on other clocks (TL-112), background
+    ranges.
 
 ## Scenarios (`SCN`)
 
