@@ -897,8 +897,9 @@ impl Inner {
     /// files changed: any run may be written on after its close. Files are read outside the lock of the kept set.
     pub(crate) fn run_index(&self, id: RunId) -> Result<Arc<RunIndex>, StoreError> {
         // a run's bytes change only while this process writes it: its closes count each session that did, its prunes
-        // each stream file replaced by its head
-        let stamp = self.run_state(id).map_or(Stamp(0, 0), |r| Stamp(r.closes, r.pruned.len()));
+        // each stream file replaced by its head, the compacts each project file written anew
+        let compacts = self.project.inner().compacts();
+        let stamp = self.run_state(id).map_or(Stamp(0, 0, compacts), |r| Stamp(r.closes, r.pruned.len(), compacts));
         let kept = self.lock_readers().get(id);
         let changing = self.writes(id) || self.followed_of(id).is_some();
         if let Some((index, was)) = kept
@@ -913,7 +914,7 @@ impl Inner {
         if let Some(open) = open {
             reader.set_open_series(open);
         }
-        let index = Arc::new(RunIndex::new(reader));
+        let index = Arc::new(RunIndex::new(reader, self.hold(id)));
         if !changing {
             self.lock_readers().put(id, Arc::clone(&index), stamp);
         }

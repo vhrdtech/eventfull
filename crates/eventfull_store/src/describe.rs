@@ -36,7 +36,7 @@ pub(crate) fn store_key(name: &str) -> ww_tape::TrackKey {
 }
 
 /// Whether `key` is an entry track's ([crate::project]).
-fn is_entry_key(key: &ww_tape::TrackKey) -> bool {
+pub(crate) fn is_entry_key(key: &ww_tape::TrackKey) -> bool {
     *key == store_key(crate::project::PROJECT_TRACK) || *key == store_key(crate::project::FACTS_TRACK)
 }
 
@@ -666,6 +666,40 @@ fn declared_of(item: &TypedItemOwned) -> Option<Vec<DescribeOwned>> {
     let declared = eventfull_core::DeclaredOwned::from_ww_bytes_owned(&item.value).ok()?;
     // a definition that doesn't decode is left out, as a typed item that doesn't is
     Some(declared.definitions.iter().filter_map(|d| DescribeOwned::from_ww_bytes_owned(d).ok()).collect())
+}
+
+/// What a typed item put in a project file belongs to, for a compact that drops removed runs' items.
+pub(crate) enum ItemOf {
+    /// A run's own item: its describe, a hint of one of its tracks, its lineage-off.
+    Run(RunId),
+    /// Definitions declared by a chain: the owners of the tracks among them.
+    Declared(Vec<[u8; 32]>),
+    /// Any other item: no run's.
+    Other,
+}
+
+/// What `item` belongs to, see [ItemOf].
+pub(crate) fn item_of(item: &TypedItemOwned) -> ItemOf {
+    if let Some(definitions) = declared_of(item) {
+        let owners = definitions
+            .iter()
+            .filter_map(|d| match d {
+                DescribeOwned::Track(t) => Some(t.owner),
+                _ => None,
+            })
+            .collect();
+        return ItemOf::Declared(owners);
+    }
+    let run = if is_eventfull(item, RUN_DESCRIBE_PATH) {
+        RunDescribeOwned::from_ww_bytes_owned(&item.value).ok().map(|d| d.id)
+    } else if is_eventfull(item, LINEAGE_OFF_PATH) {
+        eventfull_core::LineageOff::from_ww_bytes_owned(&item.value).ok().map(|o| o.of)
+    } else if is_eventfull(item, HINTS_PATH) {
+        eventfull_core::HintedTrack::from_ww_bytes_owned(&item.value).ok().map(|h| h.run)
+    } else {
+        None
+    };
+    run.map_or(ItemOf::Other, ItemOf::Run)
 }
 
 /// The encoded typed item of `eventfull_core`'s type at `path` with `value`.

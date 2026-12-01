@@ -12,6 +12,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Store::compact`: removes hidden runs' bytes from the project file and their stream files, reports the bytes freed (CORE-134).
+- `Compacted`, `COMPACT_ADJUSTED`, `layout::compact_part`, `Refused::InMemory`, `Refused::OwnApi`, `RunRefused::Held` (CORE-134).
+
+### Changed
+
+- `ProjectFile::call` refuses `Call::Compact` with `Refused::OwnApi`: a compact goes through `Store::compact` (CORE-134).
+- A store open to read follows a project file compacted by another process, read again from its start (CORE-134).
+
 ### Fixed
 
 - `Store::refresh` on a watched store no longer waits for the follower thread's idle wait (CORE-121).

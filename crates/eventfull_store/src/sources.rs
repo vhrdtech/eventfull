@@ -538,12 +538,28 @@ impl OpenFiles {
 pub struct PieceFiles {
     paths: Vec<PathBuf>,
     open: Arc<OpenFiles>,
+    /// The one file, held open from the start: read as it was opened, whatever is renamed over its path later
+    pinned: Option<Arc<PieceFile>>,
 }
 
 impl PieceFiles {
     /// The files at `paths`, opened through `open`.
     pub fn new(paths: Vec<PathBuf>, open: Arc<OpenFiles>) -> Self {
-        Self { paths, open }
+        Self { paths, open, pinned: None }
+    }
+
+    /// The one file at `path`, opened now through `open` and held open: a file renamed over `path` later (a
+    /// project file compacted) is not read, its bytes being at other places.
+    pub fn pinned(path: PathBuf, open: Arc<OpenFiles>) -> Result<Self, StoreError> {
+        let file = open.get(&path)?;
+        Ok(Self { paths: vec![path], open, pinned: Some(file) })
+    }
+
+    /// The pinned file as it is now ([crate::verdicts::PieceId]), `newest` when a writer still writes it; None for
+    /// files not pinned, or one that can't be looked at.
+    pub(crate) fn pinned_id(&self, newest: bool) -> Option<crate::verdicts::PieceId> {
+        let (file, path) = (self.pinned.as_ref()?, self.paths.first()?);
+        crate::verdicts::PieceId::of_open(path, &file.source.metadata().ok()?, newest)
     }
 
     /// The files' paths, by source.
@@ -561,6 +577,9 @@ impl PieceSources for PieceFiles {
     }
 
     fn open(&self, i: usize) -> Result<Arc<PieceFile>, StoreError> {
+        if let Some(file) = &self.pinned {
+            return Ok(Arc::clone(file));
+        }
         self.open.get(self.paths.get(i).expect("the reader asks only for sources below the count"))
     }
 }

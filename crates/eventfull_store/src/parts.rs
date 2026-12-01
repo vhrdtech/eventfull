@@ -35,11 +35,18 @@ pub(crate) struct RunIndex {
     orders: Mutex<BTreeMap<TrackId, Arc<ChunkOrder<ChunkRef>>>>,
     /// The run's definitions, series in chains of their own included, made on first ask
     described: OnceLock<Arc<Described>>,
+    /// The store's count of readers of the run ([RunHolds]): held while this index is
+    _hold: Arc<RunHold>,
 }
 
 impl RunIndex {
-    pub(crate) fn new(reader: RunReader) -> Self {
-        Self { reader, orders: Mutex::default(), described: OnceLock::new() }
+    pub(crate) fn new(reader: RunReader, hold: Arc<RunHold>) -> Self {
+        Self {
+            reader,
+            orders: Mutex::default(),
+            described: OnceLock::new(),
+            _hold: hold,
+        }
     }
 
     /// What the run's definitions and typed items say, its series in chains of their own included: made once.
@@ -197,11 +204,32 @@ impl<C: ChunkTicks> ChunkOrder<C> {
     }
 }
 
-/// What a kept reader of a run was opened at: the number of sessions closed on the run then, and of its tracks pruned.
-/// A run's bytes in the project file change only while a writer writes it, and each such session ends with a close; a
-/// prune replaces a stream file by its head.
+/// One run's share of [RunHolds]: each reader of the run holds it.
+#[derive(Debug, Default)]
+pub(crate) struct RunHold;
+
+/// The readers a store has out of each run, kept or not: a compact removes no run a reader holds.
+#[derive(Default)]
+pub(crate) struct RunHolds(BTreeMap<RunId, Arc<RunHold>>);
+
+impl RunHolds {
+    /// Run `id`'s share, for a reader of it to hold.
+    pub(crate) fn hold(&mut self, id: RunId) -> Arc<RunHold> {
+        Arc::clone(self.0.entry(id).or_default())
+    }
+
+    /// Whether a reader holds run `id` now.
+    pub(crate) fn held(&self, id: RunId) -> bool {
+        self.0.get(&id).is_some_and(|h| Arc::strong_count(h) > 1)
+    }
+}
+
+/// What a kept reader of a run was opened at: the number of sessions closed on the run then, of its tracks pruned,
+/// and of the project's compacts. A run's bytes in the project file change only while a writer writes it, and each
+/// such session ends with a close; a prune replaces a stream file by its head; a compact writes the project file
+/// anew, every run's bytes at other places.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Stamp(pub u64, pub usize);
+pub(crate) struct Stamp(pub u64, pub usize, pub u64);
 
 /// The opened runs a store keeps, see the [module docs](self).
 #[derive(Default)]
@@ -234,6 +262,12 @@ impl Readers {
         self.uses += 1;
         self.order.insert(self.uses, id);
         self.runs.insert(id, (index, self.uses, stamp));
+    }
+
+    /// Let every kept run go.
+    pub(crate) fn clear(&mut self) {
+        self.runs.clear();
+        self.order.clear();
     }
 
     pub(crate) fn remove(&mut self, id: RunId) {
@@ -638,6 +672,7 @@ mod tests {
         Arc::new(RunIndex::new(
             RunReader::open(&path, RunId { record: [0; 16], nonce: 0 }, crate::ReadMode::Prefix)
                 .expect("a run the project doesn't hold reads as an empty run"),
+            Arc::new(RunHold),
         ))
     }
 
@@ -647,7 +682,7 @@ mod tests {
         let mut r = Readers::default();
         let id = |n: usize| RunId { record: [0; 16], nonce: n as u64 + 1 };
         let i = index(root.path());
-        let stamp = Stamp(0, 0);
+        let stamp = Stamp(0, 0, 0);
         for n in 0..RUN_READERS_MAX {
             r.put(id(n), Arc::clone(&i), stamp);
         }

@@ -29,7 +29,7 @@ use ww_tape::{
     Segment, TrackKind, TrackNum, TrackRepeat, TrackSpec, TypeRef,
 };
 use ww_tape_fs::FilePieces;
-use ww_tape_mux::{MuxOptions, RecordsHandle, TapeMux};
+use ww_tape_mux::{MuxOptions, TapeMux};
 
 use crate::describe::{TrackOwner, store_key};
 use crate::error::{Refused, StoreError, push_error};
@@ -96,13 +96,23 @@ impl ProjectOptions {
 }
 
 /// The numbers the project file gives its entry tracks.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct EntryTracks {
     clock: ClockNum,
     project: TrackNum,
     /// The pruned tracks' heads ([crate::head]): defined with the project track, so a prune writes nothing before
     /// the hook says yes
     heads: TrackNum,
+}
+
+impl EntryTracks {
+    /// Define the entry tracks in `mux`: their numbers, the same again after a resume.
+    fn define(mux: &TapeMux<RunTapes>) -> Result<Self, StoreError> {
+        let clock = mux.define_clock(entry_clock()).map_err(StoreError::Mux)?;
+        let project = mux.define_track(entry_track(clock, PROJECT_TRACK, [0; 32])).map_err(StoreError::Mux)?;
+        let heads = mux.define_track(crate::head::heads_track(clock)).map_err(StoreError::Mux)?;
+        Ok(Self { clock, project, heads })
+    }
 }
 
 /// The model and what this open wrote: under one lock, so entries are applied and written in one order.
@@ -139,8 +149,6 @@ pub(crate) struct ProjectInner {
     open: OpenId,
     /// None once the project is closed
     mux: std::sync::RwLock<Option<TapeMux<RunTapes>>>,
-    /// None in a project open to read
-    records: Option<RecordsHandle<RunTapes>>,
     /// Open to read: another process writes the file, its entries come in through [Self::apply_followed]
     read_only: bool,
     /// The writers of runs written into the project in this open, for its close
@@ -150,6 +158,8 @@ pub(crate) struct ProjectInner {
     written: Mutex<Written>,
     /// Entries applied since the open, read without the model's lock
     version: std::sync::atomic::AtomicU64,
+    /// Compacts made since the open ([compact])
+    compacts: std::sync::atomic::AtomicU64,
     /// What the open's read of the file passed over
     lost: EntriesLost,
     /// What the open's recoveries could not take back
@@ -189,8 +199,18 @@ impl ProjectFile {
                 }
             }
         }
-        // a prune whose entry is written but whose stream file is still there: the crash came before its removal
+        // a compact killed before its rename left its part file, the project as it was
+        compact::remove_part(path)?;
         if let Some(files) = inner.files_dir() {
+            // a compact's entry written, its runs' stream files still there: the crash came before their removal
+            let removed: Vec<RunId> = inner.state().runs.iter().filter(|(_, r)| r.removed).map(|(id, _)| *id).collect();
+            if let Some(first) = removed.first() {
+                match compact::remove_stream_files(&files, &removed, |_| {}) {
+                    Ok(gone) => holes.extend(gone.left),
+                    Err(why) => holes.push(RunHole { run: *first, why }),
+                }
+            }
+            // a prune whose entry is written but whose stream file is still there: the crash came before its removal
             for (run, state) in &inner.state().runs {
                 for track in state.pruned.keys() {
                     if let Err(why) = crate::head::remove_file(&crate::layout::stream_file(&files, *run, *track)) {
@@ -458,7 +478,6 @@ impl ProjectInner {
             home: Home::File(path.to_path_buf()),
             id,
             open,
-            records: None,
             read_only: true,
             mux: std::sync::RwLock::new(None),
             writers: Mutex::new(Vec::new()),
@@ -472,6 +491,7 @@ impl ProjectInner {
                 unwritten: false,
             }),
             version: std::sync::atomic::AtomicU64::new(0),
+            compacts: std::sync::atomic::AtomicU64::new(0),
             lost: EntriesLost::default(),
             holes: std::sync::OnceLock::from(Vec::new()),
             hook: Mutex::new(None),
@@ -504,19 +524,16 @@ impl ProjectInner {
 
     /// The project written by `mux`, with its entry tracks defined (again, after a resume: same numbers).
     fn start(home: Home, id: ProjectId, options: ProjectOptions, mux: TapeMux<RunTapes>, model: ProjectModel) -> Result<Self, StoreError> {
-        let clock = mux.define_clock(entry_clock()).map_err(StoreError::Mux)?;
-        let project = mux.define_track(entry_track(clock, PROJECT_TRACK, [0; 32])).map_err(StoreError::Mux)?;
-        let heads = mux.define_track(crate::head::heads_track(clock)).map_err(StoreError::Mux)?;
+        let tracks = EntryTracks::define(&mux)?;
         let open = OpenId(if options.deterministic { 0 } else { crate::write::unique_nonce() });
         Ok(Self {
             home,
             id,
             open,
-            records: Some(mux.records()),
             read_only: false,
             mux: std::sync::RwLock::new(Some(mux)),
             writers: Mutex::new(Vec::new()),
-            tracks: Some(EntryTracks { clock, project, heads }),
+            tracks: Some(tracks),
             options,
             written: Mutex::new(Written {
                 model,
@@ -526,6 +543,7 @@ impl ProjectInner {
                 unwritten: false,
             }),
             version: std::sync::atomic::AtomicU64::new(0),
+            compacts: std::sync::atomic::AtomicU64::new(0),
             lost: EntriesLost::default(),
             holes: std::sync::OnceLock::new(),
             hook: Mutex::new(None),
@@ -616,6 +634,9 @@ impl ProjectInner {
 
     /// [ProjectInner::call] with the writer and the model's lock held.
     fn call_locked(&self, mux: &TapeMux<RunTapes>, w: &mut Written, actor: Actor, call: CallOwned) -> Result<EntryRef, StoreError> {
+        if matches!(call, CallOwned::Compact(_)) {
+            return Err(StoreError::Refused(Refused::OwnApi { what: "Store::compact" }));
+        }
         if !w.opened && !matches!(call, CallOwned::Create(_)) {
             let opened = OpenedOwned {
                 machine: self.options.machine.clone(),
@@ -696,7 +717,7 @@ impl ProjectInner {
 
     /// Apply `call` to the model and write its entry, under the model's lock.
     fn write(&self, mux: &TapeMux<RunTapes>, w: &mut Written, actor: Actor, call: CallOwned) -> Result<EntryRef, StoreError> {
-        if self.tracks.is_none() || self.records.is_none() {
+        if self.tracks.is_none() {
             return Err(StoreError::Refused(Refused::ReadOnly));
         }
         if w.unwritten {
@@ -716,7 +737,7 @@ impl ProjectInner {
 
     /// Write `entry`, applied at `at`, on its track, defining the run's facts track at its first entry.
     fn write_entry(&self, mux: &TapeMux<RunTapes>, w: &mut Written, at: EntryRef, entry: &EntryOwned) -> Result<(), StoreError> {
-        let (Some(tracks), Some(records)) = (self.tracks, &self.records) else {
+        let Some(tracks) = self.tracks else {
             return Err(StoreError::Refused(Refused::ReadOnly));
         };
         let track = match at {
@@ -732,7 +753,7 @@ impl ProjectInner {
                 }
             }
         };
-        records.send(entry_block(tracks.clock, track, entry)?).map_err(StoreError::Mux)?;
+        mux.records().send(entry_block(tracks.clock, track, entry)?).map_err(StoreError::Mux)?;
         mux.flush().map_err(StoreError::Mux)
     }
 
@@ -995,7 +1016,9 @@ fn random_id() -> [u8; 16] {
     b
 }
 
+pub(crate) mod compact;
 pub mod hook;
+pub use compact::COMPACT_ADJUSTED;
 pub(crate) mod memory;
 pub(crate) mod resume;
 pub(crate) mod run;

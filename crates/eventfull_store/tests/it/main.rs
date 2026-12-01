@@ -6,6 +6,7 @@ mod chains;
 mod checkpoints;
 mod claims;
 mod common;
+mod compact;
 mod cut;
 mod damage;
 mod determinism;

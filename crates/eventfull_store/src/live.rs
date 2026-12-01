@@ -1904,6 +1904,17 @@ impl ChunkCache {
             .remove_range(((run, chain, generation, 0, 0), 0)..((run, chain, generation, first, 0), 0));
     }
 
+    /// Let go of every chunk and relation bound of run `run`: what a follower does when the file it read them from
+    /// is replaced. Only the cache's copies go.
+    pub(crate) fn forget_run(&self, run: RunId) {
+        // no chunk starts at the last byte a piece could have: the end is past every chunk of the run
+        let (from, to) = ((run, 0, 0, 0, 0), (run, u64::MAX, u64::MAX, u64::MAX, u64::MAX));
+        if self.lock().kept.remove_range(from..to) {
+            self.changes.fetch_add(1, Ordering::Release);
+        }
+        self.relation_bounds.held("no panic holds the bounds kept").remove_range((from, 0)..(to, 0));
+    }
+
     /// Chunk `key` parsed, when the cache holds it: now used last.
     pub(crate) fn parsed(&self, key: &ChunkKey) -> Option<Arc<ParsedChunk>> {
         self.lock().hit(key)

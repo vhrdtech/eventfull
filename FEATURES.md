@@ -218,6 +218,20 @@ by IOWeaver" rather than "verified here".
   never in the error colour. Tested: `tests/it/prune.rs` (every other stream file and track byte-equal, the project file appended
   to, a cut at every block boundary of the prune with and without the file: whole or pruned, never lost summaries;
   a veto and an adjust leave the project file byte-equal).
+- ✅ **CORE-134 project-compact**: `Store::compact` removes the bytes of every hidden run (`Store::delete_run`) and
+  reports them (`Compacted`: the runs, the project file's length before and after, the stream files' bytes,
+  `bytes_freed`). The project file is copied without the hidden runs' definitions, items and chunks, its blocks
+  relayed whole where nothing of theirs is in them, and ended by the `Compact` entry naming them; the copy is a part
+  file beside the project (`layout::compact_part`), synced and renamed over it, then their stream files are deleted
+  (`compact.rs`, `project/compact.rs`). Their entries stay; `restore_run` refuses them from then on
+  (`Refusal::Removed`). A kill leaves the old project or the compacted one: an open removes a part file left and the
+  stream files of removed runs. A reader opened before reads the file it opened; a store open to read sees another
+  file at the path at its next refresh and follows the new one from its first block (`follow.rs`). Refused while a
+  run is written (`RunRefused::Writing`), while a reader holds a hidden run (`RunRefused::Held`), on a store open to
+  read, for a memory project (`Refused::InMemory`), and as a plain `call` (`Refused::OwnApi`); the host's hook is
+  asked first (`COMPACT_ADJUSTED`). Tested: `tests/it/compact.rs` (the bytes gone and the kept runs read the same,
+  before and after a reopen; readers through the compact; the refusals; a kill at every block boundary of the copy
+  and with every subset of the stream files deleted; a follower in this process and in another).
 - ✅ **CORE-129 store-model-test**: operations on a store as data (`eventfull_store_ops`: runs begun, events tracks
   added, items pushed at any start, seals, closes, reopens, cuts, snapshots, reads), a naive model of the items they
   leave, and `check`, which applies them to a memory store and a file store in step and compares each snapshot and

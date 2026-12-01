@@ -174,6 +174,10 @@ pub enum Refused {
     NeedsTime { track: u32 },
     /// A run kept in memory bounded below [MEMORY_BYTES_MIN](crate::MEMORY_BYTES_MIN).
     MemoryBoundTooSmall { bytes_max: u64 },
+    /// A project kept in memory doesn't take `what`: its ring frees its oldest bytes by its bound.
+    InMemory { what: &'static str },
+    /// A call made only through its own API, `what`, which does more than write its entry.
+    OwnApi { what: &'static str },
     /// A clock origin this reader doesn't know.
     UnknownOrigin,
     /// A run's parts of a track came out of order of first start: a part starting at `first` after one at `after`.
@@ -265,8 +269,11 @@ pub enum RunRefused {
     IsBackfill { run: RunId, of: RunId },
     /// More layers or tracks than the limits allow.
     TooMany,
-    /// A writer, in this process or another, holds the run now: it is not recovered, reopened or straightened.
+    /// A writer, in this process or another, holds the run now: it is not recovered, reopened, straightened or
+    /// compacted away.
     Writing { run: RunId },
+    /// A reader holds the hidden run outside the store's cache: a compact waits until it is let go, and is asked again.
+    Held { run: RunId },
     /// Recovering the run would drop bytes of the piece at `path` that a reader may take: past where the piece stops
     /// reading there is more than one block cut off by the end (damage with data after it). A salvage read takes them.
     WouldDrop { run: RunId, path: std::path::PathBuf },

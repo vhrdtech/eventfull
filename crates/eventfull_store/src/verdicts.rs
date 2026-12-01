@@ -236,9 +236,13 @@ impl PieceId {
     /// The piece file at `path` as it is now, `newest` when it is its chain's newest piece a writer still writes; None
     /// when it can't be looked at (a read of it will say why).
     pub(crate) fn of(path: &Path, newest: bool) -> Option<Self> {
-        let m = std::fs::metadata(path).ok()?;
+        Self::of_open(path, &std::fs::metadata(path).ok()?, newest)
+    }
+
+    /// The piece file opened as `path` whose open handle's metadata is `m`, as [Self::of] says.
+    pub(crate) fn of_open(path: &Path, m: &std::fs::Metadata, newest: bool) -> Option<Self> {
         Some(Self {
-            key: FileKey::of(path, &m)?,
+            key: FileKey::of(path, m)?,
             size_bytes: m.len(),
             modified: m.modified().ok(),
             unfinished: newest,

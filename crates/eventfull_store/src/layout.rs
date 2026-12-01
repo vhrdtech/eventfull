@@ -15,6 +15,15 @@ pub fn files_dir(project: &Path) -> PathBuf {
     project.with_file_name(name)
 }
 
+/// The hidden name beside project file `project` that [Store::compact](crate::Store::compact) writes its copy under
+/// before renaming it over the project file: `.<name>.compact`. The next open removes one a kill left.
+pub fn compact_part(project: &Path) -> PathBuf {
+    let mut name = std::ffi::OsString::from(".");
+    name.push(project.file_name().unwrap_or_default());
+    name.push(".compact");
+    project.with_file_name(name)
+}
+
 /// The stream file of track `track` of run `run`, in a project's folder `files`.
 pub fn stream_file(files: &Path, run: RunId, track: TrackId) -> PathBuf {
     let mut name = run_name(&run);

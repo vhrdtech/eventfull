@@ -140,7 +140,7 @@ impl Default for Follow {
 pub(crate) struct Inner {
     pub(crate) options: StoreOptions,
     pub(crate) project: ProjectFile,
-    files: Arc<OpenFiles>,
+    pub(crate) files: Arc<OpenFiles>,
     pub(crate) cache: Arc<ChunkCache>,
     /// What checks found of every chunk read, for every reader, snapshot and opened run
     pub(crate) verdicts: Arc<VerdictTable>,
@@ -157,6 +157,8 @@ pub(crate) struct Inner {
     runs: Mutex<BTreeMap<RunId, Entry>>,
     /// Closed runs opened for timelines, at most [RUN_READERS_MAX](crate::timeline::RUN_READERS_MAX)
     readers: Mutex<Readers>,
+    /// The readers out of each run, kept or not
+    holds: Mutex<crate::parts::RunHolds>,
     /// Decoded chunks of origin tracks, at most [StoreOptions::origin_cache_bytes_max] bytes
     origin_cache: Mutex<crate::origin::OriginCache>,
     /// Run records as read or begun: a run id is its record's hash, so one id never names two records
@@ -309,6 +311,7 @@ impl Inner {
             pending: Mutex::default(),
             runs: Mutex::new(runs),
             readers: Mutex::default(),
+            holds: Mutex::default(),
             origin_cache: Mutex::default(),
             records: Mutex::default(),
             backfills: Mutex::default(),
@@ -742,7 +745,7 @@ impl Store {
             return Err(StoreError::Runs(crate::RunRefused::NotFound { run: id }));
         }
         let reader = self.inner.open_run(id)?;
-        Ok(HeldRun { reader, run: id })
+        Ok(HeldRun { reader, run: id, _hold: self.inner.hold(id) })
     }
 
     /// The run with id `id`, as the run records the store knows say.
@@ -945,6 +948,23 @@ impl Inner {
             .find_map(|(id, _)| self.run_index(*id).ok()?.described().ok()?.notes.contains(&note).then_some(*id))
     }
 
+    /// Run `id`'s share of the readers' count, for a reader of it to hold.
+    pub(crate) fn hold(&self, id: RunId) -> Arc<crate::parts::RunHold> {
+        self.holds.held("no panic holds the readers' count").hold(id)
+    }
+
+    /// Whether a reader holds run `id` now: one of the kept set only, or one the kept set lets go of meanwhile, is
+    /// let go first.
+    pub(crate) fn held_out(&self, id: RunId) -> bool {
+        self.lock_readers().remove(id);
+        self.holds.held("no panic holds the readers' count").held(id)
+    }
+
+    /// A run written now, in this process or followed from another, or claimed to be: None when every run is closed.
+    pub(crate) fn writing(&self) -> Option<RunId> {
+        self.lock_runs().iter().find(|(_, e)| !matches!(e, Entry::Closed)).map(|(id, _)| *id)
+    }
+
     /// Whether the project holds run `id`, written or not.
     pub(crate) fn holds(&self, id: RunId) -> bool {
         let runs = self.lock_runs();
@@ -1136,6 +1156,14 @@ impl Inner {
         if found.is_empty() {
             return false;
         }
+        if found.replaced {
+            // every run is read from the new file: its blocks lie at other places
+            let runs = std::mem::take(&mut *self.lock_runs());
+            self.lock_readers().clear();
+            for run in runs.keys() {
+                self.cache.forget_run(*run);
+            }
+        }
         let state = self.project.state();
         let mut seen = Vec::new();
         {
@@ -1242,6 +1270,8 @@ impl Drop for StoreWriter {
 pub struct HeldRun {
     reader: RunReader,
     run: RunId,
+    /// The store's count of readers of the run, held while this reader is
+    _hold: Arc<crate::parts::RunHold>,
 }
 #[derive(Debug)]
 pub struct HeldRelations {

@@ -57,12 +57,15 @@ pub(crate) struct Refreshed {
     pub project: bool,
     /// The damage the walk stopped at changed.
     pub damage: bool,
+    /// The project file was replaced by a compact and read again from its first block: what was read of the old one
+    /// is let go.
+    pub replaced: bool,
 }
 
 impl Refreshed {
     /// Whether nothing changed.
     pub(crate) fn is_empty(&self) -> bool {
-        self.runs.is_empty() && !self.project && !self.damage
+        self.runs.is_empty() && !self.project && !self.damage && !self.replaced
     }
 }
 
@@ -433,12 +436,34 @@ pub(crate) struct ProjectFollower {
     damage: Vec<Damage>,
     /// Entries passed over: not a whole entry, or a call the model refused
     passed: u64,
+    /// The project file's identity when the follow began: another one at its path is a compact's copy
+    identity: Option<FileIdentity>,
+}
+
+/// A file's device and inode; on a system without them, none.
+type FileIdentity = (u64, u64);
+
+/// The identity of the file at `path`.
+fn identity(path: &Path) -> Result<Option<FileIdentity>, StoreError> {
+    let meta = std::fs::metadata(path).map_err(crate::error::io("looking at the project file", path))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(Some((meta.dev(), meta.ino())))
+    }
+    #[cfg(not(unix))]
+    {
+        drop(meta);
+        Ok(None)
+    }
 }
 
 impl ProjectFollower {
     /// A follower of the project file at `path`, read into `project`, its chunks' verdicts kept in `verdicts`; a wait
     /// looks again at least every `poll`. Nothing is read before [Self::refresh].
     pub(crate) fn new(path: &Path, project: Arc<ProjectInner>, verdicts: Arc<VerdictTable>, poll: Duration) -> Result<Self, StoreError> {
+        // taken before the walk opens the file: a file renamed over it between is read again at the next refresh
+        let identity = identity(path)?;
         let options = FollowOptions { start: FollowStart::First, poll, tapes: PieceTapes::One };
         let chain = ChainFollower::new(path, options).map_err(follow_error)?;
         let owner = project.id_owner();
@@ -459,12 +484,21 @@ impl ProjectFollower {
             end: 0,
             damage: Vec::new(),
             passed: 0,
+            identity,
         })
     }
 
-    /// Read every block written since the last refresh, never waiting.
+    /// Read every block written since the last refresh, never waiting. A project file another process compacted
+    /// (another file at its path, [Store::compact](crate::Store::compact)) is read again from its first block, the
+    /// project's model emptied first ([Refreshed::replaced]). On a system without file identities a compact goes
+    /// unseen: the follow reads on in the old file.
     pub(crate) fn refresh(&mut self) -> Result<Refreshed, StoreError> {
         let mut out = Refreshed::default();
+        if self.identity.is_some() && identity(&self.path)? != self.identity {
+            *self = Self::new(&self.path, Arc::clone(&self.project), Arc::clone(&self.verdicts), self.poll)?;
+            self.project.reset_followed();
+            out.replaced = true;
+        }
         loop {
             match self.chain.try_next() {
                 Ok(Some(f)) => self.take(&f, &mut out),

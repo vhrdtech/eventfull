@@ -79,25 +79,31 @@ fn writer_child() {
     }
 }
 
-type Lines = std::io::Lines<std::io::BufReader<std::process::ChildStdout>>;
+pub(crate) type Lines = std::io::Lines<std::io::BufReader<std::process::ChildStdout>>;
 
 /// The child writer of the project file at `path`, with no `CARGO_*` or `NEXTEST_*` variables of this test run, once
 /// it has begun its run.
 fn spawn_writer(path: &Path) -> (Child, ChildStdin, Lines) {
+    spawn_child("procs::writer_child", (ROLE, path))
+}
+
+/// The test binary run as its ignored test `test`, with no `CARGO_*` or `NEXTEST_*` variables of this test run and
+/// `role` set to `path`, once it has printed a line ending in `ready`.
+pub(crate) fn spawn_child(test: &str, (role, path): (&str, &Path)) -> (Child, ChildStdin, Lines) {
     let mut cmd = Command::new(std::env::current_exe().expect("the test binary"));
-    cmd.args(["procs::writer_child", "--exact", "--ignored", "--nocapture", "--test-threads=1"]);
+    cmd.args([test, "--exact", "--ignored", "--nocapture", "--test-threads=1"]);
     for (k, _) in std::env::vars_os() {
         if k.to_str().is_some_and(|k| k.starts_with("CARGO") || k.starts_with("NEXTEST")) {
             cmd.env_remove(k);
         }
     }
-    cmd.env(ROLE, path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = cmd.spawn().expect("spawn the writer");
+    cmd.env(role, path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = cmd.spawn().expect("spawn the child");
     let stdin = child.stdin.take().expect("piped");
     let mut lines = std::io::BufReader::new(child.stdout.take().expect("piped")).lines();
     // libtest prints its own lines first
     loop {
-        let line = lines.next().expect("the writer starts").expect("stdout");
+        let line = lines.next().expect("the child starts").expect("stdout");
         if line.ends_with("ready") {
             break;
         }

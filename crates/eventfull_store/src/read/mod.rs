@@ -2069,11 +2069,18 @@ impl RunReader {
         growing: bool,
     ) -> Result<Self, StoreError> {
         let chain = |file: &std::path::Path, number: u64| {
-            let pieces = open.look(file, growing).into_iter().collect();
+            let looked = open.look(file, growing);
+            // the project file pinned, its verdicts of the file held: a compact renames a new one over it
+            let (files, id) = if file == path {
+                let files = PieceFiles::pinned(file.to_path_buf(), Arc::clone(open))?;
+                let id = files.pinned_id(growing);
+                (files, id)
+            } else {
+                (PieceFiles::new(vec![file.to_path_buf()], Arc::clone(open)), looked)
+            };
             let name = file.file_name().unwrap_or_default();
-            let generation = verdicts.generation(run, name, pieces);
-            let files = ProjectPieces::File(PieceFiles::new(vec![file.to_path_buf()], Arc::clone(open)));
-            ChainReader::open_as(files, mode, TrackOwner::Of(run.to_tape()))
+            let generation = verdicts.generation(run, name, id.into_iter().collect());
+            ChainReader::open_as(ProjectPieces::File(files), mode, TrackOwner::Of(run.to_tape()))
                 .map(|r| r.with_verdicts(Arc::clone(verdicts), run, generation).with_cache(cache, (run, number)))
         };
         let events = chain(path, crate::write::EVENTS_CHAIN)?;

@@ -16,6 +16,7 @@ pub mod catalogue;
 mod chain;
 pub mod checkpoints;
 pub mod claims;
+mod compact;
 pub mod describe;
 mod error;
 mod events;
@@ -53,6 +54,7 @@ pub use catalogue::{Catalogue, RelationFact, TrackFacts, TrackShape, Tracks, Val
 pub use chain::ClosedPiece;
 pub use checkpoints::{LineageCheck, ReaderCheck, SourceProofs, SpanCheck, SpanVerdict, StaleRead, check_lineage, check_span};
 pub use claims::{AmbiguousRead, Claim, ReadBy};
+pub use compact::Compacted;
 pub use describe::{Described, TrackOwner};
 pub use error::{BlockWriteError, CodecError, ItemRule, Neighbour, Refused, RepeatRefused, RunRefused, StoreError};
 pub use events::EventsWriter;
@@ -71,8 +73,8 @@ pub use open_series::OpenSeries;
 pub use parts::RUN_READERS_MAX;
 pub use project::hook::{CallHook, HookVerdict};
 pub use project::{
-    CallMadeError, EntriesLost, LostEntry, MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld,
-    PRUNE_ADJUSTED, PUT_TRACKS_MAX, ProjectFile, ProjectOptions, RunFile, RunHole,
+    COMPACT_ADJUSTED, CallMadeError, EntriesLost, LostEntry, MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_PIECE_BYTES_MAX, MemoryBound,
+    MemoryHeld, PRUNE_ADJUSTED, PUT_TRACKS_MAX, ProjectFile, ProjectOptions, RunFile, RunHole,
 };
 pub use read::{
     Answered, BlockFacts, ChunkCodec, ChunkFacts, ChunkGroup, ChunksExplain, EXPLAIN_COLUMNS_MAX, EXPLAIN_STRETCHES_MAX, LevelBlocks,

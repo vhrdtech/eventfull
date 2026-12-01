@@ -22,7 +22,7 @@ const SAMPLES: usize = 20_000;
 const SAMPLES_I64: i64 = 20_000;
 const OWN: EventsOptions = EventsOptions { window: None, chain: EventsChain::Own };
 
-fn volts() -> TrackDefOwned {
+pub(crate) fn volts() -> TrackDefOwned {
     series_track(
         10,
         1,
@@ -33,15 +33,15 @@ fn volts() -> TrackDefOwned {
     )
 }
 
-fn packets() -> TrackDefOwned {
+pub(crate) fn packets() -> TrackDefOwned {
     common::track(1, 1, "packets", "a", eventfull_core::EventsDef { ends: eventfull_core::Ends::Spans, flags: true })
 }
 
-fn notes() -> TrackDefOwned {
+pub(crate) fn notes() -> TrackDefOwned {
     common::track(2, 1, "notes", "a", eventfull_core::EventsDef::INSTANTS)
 }
 
-fn id(def: &TrackDefOwned) -> TrackId {
+pub(crate) fn id(def: &TrackDefOwned) -> TrackId {
     eventfull_store::describe::track_def_id(def)
 }
 
@@ -71,7 +71,7 @@ fn packet(i: u64) -> EventItem {
 
 /// A closed run of seed `seed`: a series in its own file, a packets track in its own file, a notes track in the
 /// project file.
-fn write(store: &Store, seed: u64) -> RunId {
+pub(crate) fn write(store: &Store, seed: u64) -> RunId {
     let mut w = common::W::new(store.begin_run(&common::run_record(seed), options()).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     w.add_series_track(&volts(), Tick(0), default_codec(ww_tape::ElementDesc::of(Element::I32)))
@@ -91,14 +91,14 @@ fn write(store: &Store, seed: u64) -> RunId {
     run
 }
 
-fn stream_file(root: &Path, run: RunId, track: TrackId) -> PathBuf {
+pub(crate) fn stream_file(root: &Path, run: RunId, track: TrackId) -> PathBuf {
     eventfull_store::layout::stream_file(&eventfull_store::layout::files_dir(&common::project_path(root)), run, track)
 }
 
 /// What a read of run `run` gives of every track: the items of the two events tracks, the series' samples, its
 /// summary nodes at level 1 and its columns.
 #[derive(Debug, PartialEq)]
-struct Reads {
+pub(crate) struct Reads {
     packets: Option<Vec<EventItem>>,
     notes: Vec<EventItem>,
     samples: Option<Vec<i32>>,
@@ -116,8 +116,12 @@ fn drawn(c: &eventfull_store::SeriesColumns) -> Drawn {
     (c.spans.clone(), format!("{:?}", c.stats), c.uncovered.clone(), c.stopped)
 }
 
-fn reads(store: &Store, run: RunId) -> Reads {
-    let r = store.read_run(run).expect("read the run");
+pub(crate) fn reads(store: &Store, run: RunId) -> Reads {
+    reads_of(&store.read_run(run).expect("read the run"))
+}
+
+/// [reads] through reader `r`.
+pub(crate) fn reads_of(r: &eventfull_store::RunReader) -> Reads {
     let v = r.chain_of(id(&volts()));
     let pruned = |t: TrackId| r.pruned.contains(&t);
     let samples = (!pruned(id(&volts()))).then(|| {
