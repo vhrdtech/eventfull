@@ -1379,6 +1379,16 @@ the note says so.
   `a_buffer_the_device_took_but_did_not_book_moves_no_clock`, `a_device_clock_that_steps_back_or_stalls_holds_the_playhead`
   (`FakeAudioOut::take`, `book`, `set_latency`);
   eventfull_audio_out `src/position.rs` (generations); `tests/it/device.rs` 20 runs in a row under a build.
+- 🚧 **TL-120 packets-out**: whole packets and stream parameters, caller sinks, a run from a keyframe: piece E3 of
+  zyablik's media on tape (P2555#1dec-0820c). Built: `Pump::open_source` demuxes a `MediaSource`, a file or a byte
+  stream (a pipe, or `MediaSource::segments` fed one segment after another). `SourcePacket` gives pts and dts as the
+  file has them and on the media clock, duration, `FrameType` (`Idr` from the H.264 or HEVC units, `I`, `P`, `B` from
+  FFmpeg's parser, `Sound`, `Other`), side data and its stream's `StreamParams` (codec, extradata, time base, picture
+  or sound, colour, as plain data). `PacketSink::stream` gets each stream's parameters before its first packet and
+  again where they change: in the container's parameters, or a picture size the parser reads from a new SPS. Tested:
+  eventfull_ffmpeg `tests/it/packets.rs` (the same packets and parameters from a file, a pipe and segments; IDR and
+  recovery-point keyframes in MPEG-TS and MP4; a size change between two parts fed as segments). Not yet: caller
+  sinks, `VideoEncoder` restarts, `Pump::run_from`.
 - ✅ **TL-108 still-images**: stills without FFmpeg, piece 10 of the decoders plan (P2555#30nov-2130g):
   `eventfull_image`, pure Rust (`image` with `png` and `jpeg` only: zune-jpeg decodes), builds for wasm32.
   `decode_picture` (PNG or JPEG bytes as gray, RGB or RGBA; JPEG colour BT.601 full); `Stills` (`VideoRead` for a file

@@ -1,6 +1,7 @@
 //! The pump: one read of a file, its packets to packet sinks and its decoded frames and sound to frame sinks.
 
 mod cadence;
+mod packets;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,12 +11,15 @@ use eventfull_time::{Tick, TickSpan};
 use ffmpeg_next::{ChannelLayout, Packet, Rational, codec, decoder, frame};
 
 use crate::error::{FfmpegError, ff};
+use crate::params::{Ratio, StreamParams};
 use crate::source::{Clock, Input, NANOS, frame_end, frame_rate, open_audio, read_packet, seek_target};
 use crate::video::frames::{passed, planes, set_matrix};
 use crate::video::{Device, Fallback, VideoOptions, open_video};
-use crate::{PlaneRef, SourceInfo, hw};
+use crate::{MediaSource, PlaneRef, SourceInfo, hw};
 
 pub(crate) use self::cadence::Cadence;
+pub use self::packets::FrameType;
+use self::packets::Streams;
 
 /// Video packets a pump keeps from the file's start, to decode them again on the fallback where the device fails
 /// within them: a device that fails later is not given up.
@@ -49,11 +53,15 @@ pub enum PacketKind {
     Other(usize),
 }
 
-/// A packet read from the file, as a packet sink gets it.
+/// A packet read from the file, whole, as a packet sink gets it: its bytes as the container holds them, its
+/// timestamps, what kind of frame it holds and its stream's parameters.
 pub struct SourcePacket<'a> {
     pub(crate) packet: &'a Packet,
-    kind: PacketKind,
-    start: Option<Tick>,
+    pub(crate) kind: PacketKind,
+    pub(crate) start: Option<Tick>,
+    pub(crate) clock: Clock,
+    pub(crate) frame_type: FrameType,
+    pub(crate) params: &'a StreamParams,
 }
 
 impl SourcePacket<'_> {
@@ -62,24 +70,68 @@ impl SourcePacket<'_> {
         self.kind
     }
 
+    /// The index of its stream in the file.
+    pub fn stream(&self) -> usize {
+        self.packet.stream()
+    }
+
+    /// Its stream's parameters, as they are for this packet.
+    pub fn params(&self) -> &StreamParams {
+        self.params
+    }
+
     /// Its presentation time on the media clock, where the file gives one.
     pub fn start(&self) -> Option<Tick> {
         self.start
     }
 
-    /// Whether a decoder can start from it.
+    /// Its decode time on the media clock, where the file gives one.
+    pub fn decode_at(&self) -> Option<Tick> {
+        let tb = Rational::from(self.params.time_base);
+        self.packet.dts().map(|d| Tick(self.clock.at(d, tb)))
+    }
+
+    /// Its presentation timestamp in the stream's time base, as the file has it.
+    pub fn pts(&self) -> Option<i64> {
+        self.packet.pts()
+    }
+
+    /// Its decode timestamp in the stream's time base, as the file has it.
+    pub fn dts(&self) -> Option<i64> {
+        self.packet.dts()
+    }
+
+    /// How long it lasts in the stream's time base; 0 where the file does not say.
+    pub fn duration(&self) -> i64 {
+        self.packet.duration()
+    }
+
+    /// The time base of its timestamps and duration.
+    pub fn time_base(&self) -> Ratio {
+        self.params.time_base
+    }
+
+    /// Whether the container marks it as a keyframe: a decoder can start from it, or from a recovery point there.
     pub fn keyframe(&self) -> bool {
         self.packet.is_key()
+    }
+
+    /// What kind of frame it holds.
+    pub fn frame_type(&self) -> FrameType {
+        self.frame_type
+    }
+
+    /// Its side data, each with FFmpeg's `AVPacketSideDataType` number of its kind: new extradata, a parameter
+    /// change, a skip of samples.
+    pub fn side_data(&self) -> impl Iterator<Item = (u32, &[u8])> {
+        self.packet
+            .side_data()
+            .map(|d| (ffmpeg_next::ffi::AVPacketSideDataType::from(d.kind()) as u32, d.data()))
     }
 
     /// Its bytes, compressed.
     pub fn data(&self) -> &[u8] {
         self.packet.data().unwrap_or_default()
-    }
-
-    /// The index of its stream in the file.
-    pub(crate) fn stream(&self) -> usize {
-        self.packet.stream()
     }
 }
 
@@ -194,8 +246,14 @@ pub struct Pumped {
     pub decode_threads: Option<u16>,
 }
 
-/// Where a pump's packets go: each packet read, in the file's order.
+/// Where a pump's packets go: each packet read, in the file's order, each stream's parameters before its first
+/// packet and again before the first packet after they change.
 pub trait PacketSink {
+    /// Take a stream's parameters: new, or changed from those given before.
+    fn stream(&mut self, _params: &StreamParams) -> Result<(), FfmpegError> {
+        Ok(())
+    }
+
     /// Take a packet.
     fn packet(&mut self, packet: &SourcePacket<'_>) -> Result<(), FfmpegError>;
 
@@ -253,6 +311,7 @@ pub struct Pump {
     video: Option<VideoDecoding>,
     sound: Option<SoundDecoding>,
     info: SourceInfo,
+    streams: Streams,
 }
 
 /// The frames the decoders fill and what the pump has seen.
@@ -332,7 +391,13 @@ impl Window {
 impl Pump {
     /// Open the file at `path` for one read, its decoders as `options` say.
     pub fn open(path: &Path, options: PumpOptions) -> Result<Self, FfmpegError> {
-        let input = Input::open(path)?;
+        Self::open_source(MediaSource::File(path.to_owned()), options)
+    }
+
+    /// Open `source`, a file or a byte stream, for one read, its decoders as `options` say. A byte stream is read
+    /// here until FFmpeg knows its streams.
+    pub fn open_source(source: MediaSource, options: PumpOptions) -> Result<Self, FfmpegError> {
+        let input = Input::open_source(source)?;
         let video = match (options.video, input.video.and_then(|i| input.input.stream(i))) {
             (Some(opts), Some(stream)) => {
                 let params = stream.parameters();
@@ -373,7 +438,13 @@ impl Pump {
             audio: audio_info,
             length: input.length(),
         };
-        Ok(Self { input, video, sound, info })
+        let streams = Streams::new(&input);
+        Ok(Self { input, video, sound, info, streams })
+    }
+
+    /// The parameters of each stream of the file, as it opened.
+    pub fn streams(&self) -> impl Iterator<Item = &StreamParams> {
+        self.streams.params()
     }
 
     /// The streams it decodes: video and audio only where it decodes them.
@@ -415,15 +486,8 @@ impl Pump {
                 s.decoder.send_packet(&packet).map_err(ff("decode the audio"))?;
                 drain_sound(s, clock, &mut state, frames)?;
             }
-            let kind = match stream {
-                i if Some(i) == self.input.video => PacketKind::Video,
-                i if Some(i) == self.input.audio => PacketKind::Sound,
-                i => PacketKind::Other(i),
-            };
-            let start = packet.pts().map(|p| Tick(clock.at(p, self.input.time_base(stream))));
-            let source = SourcePacket { packet: &packet, kind, start };
-            for sink in packets.iter_mut() {
-                sink.packet(&source)?;
+            if !packets.is_empty() {
+                self.streams.give(&self.input, &packet, packets)?;
             }
         }
         if let Some(v) = self.video.as_mut() {

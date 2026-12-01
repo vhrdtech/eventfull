@@ -12,6 +12,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Pump::open_source`: demux a pipe or a byte stream fed segments (`MediaSource`, `SegmentFeed`) as well as a file (TL-120).
+- `SourcePacket` gives dts, duration, frame type, side data and its stream's `StreamParams`; `PacketSink::stream` reports changes (TL-120).
+
 ## [0.37.1] - 2026-12-01
 
 ### Added

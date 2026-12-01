@@ -41,10 +41,19 @@
 //! Its items in `FEATURES.md`: `TL-102`, `TL-103`, `TL-105`, `TL-109`, `TL-111`, `TL-113`.
 
 mod error;
+mod feed;
 mod filter;
 #[expect(unsafe_code, reason = "ffmpeg-next has no safe interface for hardware devices")]
 mod hw;
 mod index;
+mod nal;
+#[expect(
+    unsafe_code,
+    reason = "ffmpeg-next reads few fields of a stream's codec parameters, and none of its extradata"
+)]
+mod params;
+#[expect(unsafe_code, reason = "ffmpeg-next has no interface to FFmpeg's codec parsers")]
+mod parse;
 mod pump;
 #[expect(unsafe_code, reason = "ffmpeg-next has no safe interface for a new reference to a frame's buffers")]
 mod share;
@@ -56,9 +65,11 @@ pub mod synth;
 mod video;
 
 pub use crate::error::{FfmpegCause, FfmpegError};
+pub use crate::feed::{MediaSource, SegmentFeed};
 pub use crate::filter::{FilterGraph, SoundGraph};
 pub use crate::index::{FrameScan, REORDER_FRAMES_MAX, ScanCounts, ScanStep, ScannedIndex, scan};
-pub use crate::pump::{DecodedSound, DecodedVideo, FrameSink, PacketKind, PacketSink, Pump, PumpOptions, Pumped, SourcePacket};
+pub use crate::params::{MediaParams, Ratio, SoundParams, StreamParams, VideoParams};
+pub use crate::pump::{DecodedSound, DecodedVideo, FrameSink, FrameType, PacketKind, PacketSink, Pump, PumpOptions, Pumped, SourcePacket};
 pub use crate::sinks::{
     EncodeSize, Filtered, ImageOptions, ImageWriter, Mux, MuxOptions, Pick, RawFormat, RawSound, RawVideo, Remux, SoundEdit, SoundEncoder,
     SoundEncoderOptions, Threaded, VideoEncoder, VideoEncoderOptions,
