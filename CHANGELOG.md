@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-01
+
 ### Added
 
 - `PacketMux` writes MP4, MPEG-TS or any container from `StreamParams` and held packets, stream copy, no copy of bytes (TL-123).
