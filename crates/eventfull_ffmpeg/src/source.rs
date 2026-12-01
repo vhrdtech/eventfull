@@ -85,8 +85,13 @@ impl Input {
     }
 
     /// Seek so that reading starts at or before `t` ns of the media clock, at the keyframe before it where the
-    /// container has an index.
+    /// container has an index. A tick at or before the start goes back to the file's first byte in a container whose
+    /// timestamps may jump (MPEG-TS, MPEG-PS): it has no index, and a seek to its start by time lands after its first
+    /// IDR picture.
     pub(crate) fn seek(&mut self, t: i64) -> Result<(), FfmpegError> {
+        if t <= 0 && rewind(&mut self.input) {
+            return Ok(());
+        }
         let ns = i128::from(t) + self.clock.start;
         let us = i64::try_from(ns.div_euclid(1_000)).map_err(|_past| FfmpegError::Range { at: t })?;
         // ffmpeg-next passes a `..us` range as FFmpeg's inclusive upper bound
@@ -96,6 +101,30 @@ impl Input {
             self.input.seek(us, ..us)
         };
         sought.map_err(ff("seek the file"))
+    }
+}
+
+/// Go back to the first byte of `input` where its container's timestamps may jump and it seeks by bytes, as ffplay
+/// does for such a container (not Ogg, whose pages a byte seek must find); false where it is another container, or
+/// its source cannot seek (a pipe).
+#[expect(
+    unsafe_code,
+    reason = "ffmpeg-next reads no flags of a container format, and has no interface to seek by bytes"
+)]
+fn rewind(input: &mut format::context::Input) -> bool {
+    use ffmpeg_next::ffi::{AVFMT_NO_BYTE_SEEK, AVFMT_TS_DISCONT, AVSEEK_FLAG_BYTE, av_seek_frame};
+    if input.format().name() == "ogg" {
+        return false;
+    }
+    // SAFETY: the context is valid and borrowed mutably for the call; its input format is FFmpeg's static record,
+    // only read. FFmpeg seeks its own I/O and flushes its demuxer's state, or refuses and leaves both as they were.
+    unsafe {
+        let context = input.as_mut_ptr();
+        let flags = (*(*context).iformat).flags;
+        if flags & AVFMT_TS_DISCONT == 0 || flags & AVFMT_NO_BYTE_SEEK != 0 {
+            return false;
+        }
+        av_seek_frame(context, -1, 0, AVSEEK_FLAG_BYTE) >= 0
     }
 }
 

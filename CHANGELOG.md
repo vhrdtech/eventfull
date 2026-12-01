@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A read from tick 0 of an MPEG-TS file starts at its first frame, not its second keyframe (TL-102).
+
 ## [0.39.0] - 2026-12-01
 
 ### Added
