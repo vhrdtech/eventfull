@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.44.0] - 2026-12-02
+
 ### Added
 
 - `Store::compact`: removes hidden runs' bytes from the project file and their stream files, reports the bytes freed (CORE-134).
