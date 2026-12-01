@@ -175,7 +175,7 @@ fn a_track_whose_chain_cant_be_made_is_not_added() {
     h.push_samples(&[1i16, 2, 3]).expect("samples");
     drop(h);
     let done = w.close(CloseAs::Closed).expect("close");
-    assert_eq!(done.series.len(), 1);
+    assert_eq!(done.streams.len(), 1);
 }
 
 #[test]
@@ -367,7 +367,7 @@ fn ten_thousand_slow_series_and_four_fast_ones_write_with_a_handful_of_files() {
     }
     drop((slow_handles, fast_handles));
     let done = w.close(CloseAs::Closed).expect("close");
-    assert_eq!(done.series.len(), FAST as usize);
+    assert_eq!(done.streams.len(), FAST as usize);
     assert_eq!(
         std::fs::read_dir(eventfull_store::layout::files_dir(&common::project_path(root.path())))
             .expect("list")

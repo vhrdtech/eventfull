@@ -164,7 +164,7 @@ impl<'r> Readers<'r> {
         let mut gone = Vec::new();
         let mut stale = Vec::new();
         for (run, held) in &mut self.followed {
-            for (track, chain) in &mut held.series {
+            for (track, chain) in &mut held.streams {
                 match chain.refresh() {
                     Ok(r) if r.reopened || r.described => stale.push(*track),
                     Ok(r) if !r.tracks.contains(track) => {}
@@ -226,7 +226,7 @@ impl<'r> Readers<'r> {
         let run = self.run(facts.run)?;
         Ok(match self.closed.entry(facts.id) {
             Entry::Occupied(o) => o.into_mut(),
-            Entry::Vacant(v) => v.insert(run.events.event_reads(facts.id)?),
+            Entry::Vacant(v) => v.insert(run.chain_of(facts.id).event_reads(facts.id)?),
         })
     }
 
@@ -285,8 +285,8 @@ impl<'r> Readers<'r> {
     /// The chain of `facts`' series track in its run alone: followed while written, else as the epoch opened it.
     fn alone(&self, facts: &TrackFacts) -> Option<&ChainReader<ProjectPieces>> {
         match self.followed.get(&facts.run) {
-            Some(held) => held.series.get(&facts.id),
-            None => self.runs.open.get(&facts.run)?.series.get(&facts.id),
+            Some(held) => held.streams.get(&facts.id),
+            None => self.runs.open.get(&facts.run)?.streams.get(&facts.id),
         }
     }
 
@@ -343,7 +343,7 @@ struct Series {
 impl Series {
     /// Takes the new samples of `run`, followed in `followed`: its layers merged again with its newer stretches.
     fn refresh(&mut self, followed: &BTreeMap<RunId, HeldRun>, run: RunId, track: TrackId) -> Result<(), LaneError> {
-        let chain = followed.get(&run).and_then(|h| h.series.get(&track)).ok_or(LaneError::NotReadable)?;
+        let chain = followed.get(&run).and_then(|h| h.streams.get(&track)).ok_or(LaneError::NotReadable)?;
         if self.merge.sources.is_empty() {
             self.track.refresh(chain)?;
             return Ok(());
@@ -362,7 +362,7 @@ fn merged(
     live: Option<RunId>,
     track: TrackId,
 ) -> Result<SeriesMerge, LaneError> {
-    let Some((run, chain)) = live.and_then(|r| Some((r, followed.get(&r)?.series.get(&track)?))) else {
+    let Some((run, chain)) = live.and_then(|r| Some((r, followed.get(&r)?.streams.get(&track)?))) else {
         return Ok(layers.series_merge()?);
     };
     let (fresh, _) = chain.series_timeline(track)?;
@@ -381,7 +381,7 @@ impl SeriesChains<ProjectPieces> for LayerChains<'_> {
     fn chain(&self, source: usize) -> Option<&ChainReader<ProjectPieces>> {
         let run = self.merge.sources.get(source)?.run;
         match self.followed.get(&run) {
-            Some(held) => held.series.get(&self.track),
+            Some(held) => held.streams.get(&self.track),
             None => self.layers.series_chain(run),
         }
     }

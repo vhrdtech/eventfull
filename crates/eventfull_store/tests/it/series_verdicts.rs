@@ -52,7 +52,7 @@ fn open(root: &Path, done: &RunClosed, mode: ReadMode) -> RunReader {
 }
 
 fn chain(r: &RunReader) -> &ChainReader<eventfull_store::ProjectPieces> {
-    &r.series[&id(&volts())]
+    &r.streams[&id(&volts())]
 }
 
 /// Flip a byte `from_end` bytes before the end of chunk `k`'s block (a large one: in its head), keeping the file's
@@ -229,8 +229,8 @@ fn a_series_restored_from_a_good_copy_is_read_anew() {
     let r = open(root.path(), &done, ReadMode::Prefix);
     assert_eq!(chain(&r).samples::<i32>(id(&volts()), None).expect("samples").stopped, Some(bad));
     let good = write(other.path(), 6);
-    let from = &good.series[&id(&volts())];
-    let to = &done.series[&id(&volts())];
+    let from = &good.streams[&id(&volts())];
+    let to = &done.streams[&id(&volts())];
     for (f, t) in from.iter().zip(to) {
         let aside = t.path.as_ref().expect("a file").with_extension("tmp");
         std::fs::copy(f.path.as_ref().expect("a file"), &aside).expect("copy");
@@ -454,7 +454,7 @@ fn a_head_hurt_in_flight_is_no_damage() {
     let r = open(root.path(), &done, ReadMode::Prefix);
     let c = chain(&r).chunks(id(&volts()))[3];
     let at = chain(&r).pieces()[c.piece];
-    let files = &done.series[&id(&volts())];
+    let files = &done.streams[&id(&volts())];
     let hurt = Arc::new(AtomicUsize::new(0));
     let flaky = Flaky {
         pieces: files
@@ -506,7 +506,7 @@ fn an_overview_reads_no_chunk() {
     let r = open(root.path(), &done, ReadMode::Prefix);
     let refs = chain(&r).chunks(id(&volts())).to_vec();
     let pieces = chain(&r).pieces().to_vec();
-    let files = &done.series[&id(&volts())];
+    let files = &done.streams[&id(&volts())];
     let reads = Arc::new(AtomicUsize::new(0));
     let counted = Counted {
         pieces: files
@@ -710,13 +710,13 @@ fn a_multi_channel_chunk_gone_bad_is_found_by_every_read() {
     }
     let done = w.close(CloseAs::Closed).expect("close");
     fn chain<'r>(r: &'r RunReader, def: &ww_tape::TrackDefOwned) -> &'r ChainReader<eventfull_store::ProjectPieces> {
-        &r.series[&id(def)]
+        &r.streams[&id(def)]
     }
     let r = open(root.path(), &done, ReadMode::Prefix);
     let c = chain(&r, &def).chunks(id(&def))[2];
     let at = chain(&r, &def).pieces()[c.piece];
     let bad = Damage::new(at.source, c.offset, u64::from(c.len)).with_ordinals(c.first_item, c.first_item + c.count);
-    let path = &done.series[&id(&def)][at.source].path.as_ref().expect("a file");
+    let path = &done.streams[&id(&def)][at.source].path.as_ref().expect("a file");
     let was = std::fs::metadata(path).expect("piece").modified().expect("mtime");
     let mut bytes = std::fs::read(path).expect("piece");
     bytes[(c.offset + u64::from(c.len) - 8) as usize] ^= 0x20;
@@ -762,7 +762,7 @@ fn series_residency_shows_what_reads_found() {
     assert!(got[4..].iter().all(|s| *s == Unread), "{got:?}");
     let other = open(root.path(), &done, ReadMode::Prefix);
     assert_eq!(states(&chain(&other).series_reads(id(&volts())).expect("a series")), got, "a second reader");
-    let bytes: Vec<Vec<u8>> = done.series[&id(&volts())]
+    let bytes: Vec<Vec<u8>> = done.streams[&id(&volts())]
         .iter()
         .map(|f| std::fs::read(f.path.as_ref().expect("a file")).expect("piece"))
         .collect();
@@ -1019,7 +1019,7 @@ mod every_shape {
 fn a_kept_summary_block_reads_no_file() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 31);
-    let files = &done.series[&id(&volts())];
+    let files = &done.streams[&id(&volts())];
     let reads = Arc::new(AtomicUsize::new(0));
     let watched = Arc::new(Mutex::new(Vec::new()));
     let counted = Counted {
@@ -1234,7 +1234,7 @@ impl eventfull_store::PieceSources for FlakyOnce {
 fn a_summary_block_read_wrong_once_is_no_damage() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 53);
-    let files = &done.series[&id(&volts())];
+    let files = &done.streams[&id(&volts())];
     let once = Arc::new(Mutex::new(Vec::new()));
     let reader = ChainReader::open(
         FlakyOnce {
@@ -1430,7 +1430,7 @@ fn summary_nodes_are_what_ww_tape_decodes() {
     let done = write_scaled(root.path(), 67, Some(2500));
     let r = open(root.path(), &done, ReadMode::Prefix);
     let all = 0..SAMPLES as u64;
-    let files = &done.series[&id(&volts())];
+    let files = &done.streams[&id(&volts())];
     for (level, b) in chain(&r).series_blocks_in(id(&volts()), &all) {
         let bytes = std::fs::read(files[chain(&r).pieces()[b.piece].source].path.as_ref().expect("a file")).expect("piece");
         let block = ww_tape::Block::read(&bytes[b.offset as usize..(b.offset + u64::from(b.len)) as usize]).expect("a block");
@@ -1455,7 +1455,7 @@ fn summary_nodes_are_what_ww_tape_decodes() {
 fn neighbouring_summary_blocks_are_read_at_once() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write_long(root.path(), 71, None);
-    let files = &done.series[&id(&volts())];
+    let files = &done.streams[&id(&volts())];
     let reads = Arc::new(AtomicUsize::new(0));
     let watched = Arc::new(Mutex::new(Vec::new()));
     let counted = Counted {
@@ -1515,7 +1515,7 @@ fn float_columns_fold_infinities_and_nan_as_the_nodes_hold_them() {
     let done = w.close(CloseAs::Closed).expect("close");
     let r = open(root.path(), &done, ReadMode::Prefix);
     // 16 columns of 512 samples: level 0, merged groups of 8 nodes
-    let cols = r.series[&id(&def)].series_columns(id(&def), 0..8192, 16).expect("columns");
+    let cols = r.streams[&id(&def)].series_columns(id(&def), 0..8192, 16).expect("columns");
     assert_eq!((cols.level, cols.width, cols.columns), (Some(0), 512, 16));
     assert!(cols.nodes < 128, "merged groups: {} folded", cols.nodes);
     let column = |i: usize| cols.get(i / 512, 0).expect("a column");

@@ -61,7 +61,7 @@ pub(crate) fn chain_options(scope: Scope, options: &RunOptions, producer: &str) 
         writer: WriterOptions {
             sync: options.sync,
             index: options.index,
-            layout: if let Scope::Series(_) = scope {
+            layout: if let Scope::Stream(_) = scope {
                 Layout::ALIGNED
             } else {
                 Layout::UNALIGNED

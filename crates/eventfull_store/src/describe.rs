@@ -203,12 +203,12 @@ impl Numbers {
     }
 }
 
-/// Which chain a definition is for: the shared chain holds every events track and every series without a chain of
-/// its own; a series with its own chain holds that track and has the aligned layout. Each puts the run's manifest.
+/// Which chain a definition is for: the shared chain (the project file) holds every track without a chain of its own;
+/// a stream file holds its one track, by number, and has the aligned layout. Each puts the run's manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Scope {
-    Events,
-    Series(u32),
+    Shared,
+    Stream(u32),
 }
 
 /// One addition to a run's describe records, in the order made: what a chain takes since it last looked.
@@ -354,9 +354,9 @@ impl DescribeState {
             // the run's own definitions name no owner: its project run gives it
             def.owner = [0; 32];
             let scope = if shared.is_some_and(|ids| ids.contains(&id)) || !d.manifest.contains_key(&ChainRef::Stream(id)) {
-                Scope::Events
+                Scope::Shared
             } else {
-                Scope::Series(def.number.get())
+                Scope::Stream(def.number.get())
             };
             s.add_track(&def, scope, None)?;
             added.push(def);
@@ -491,11 +491,11 @@ impl DescribeState {
         self.tracks.insert(number, (scope, bytes));
         self.added.push(Added::Track(number));
         match scope {
-            Scope::Series(_) => {
+            Scope::Stream(_) => {
                 self.manifest.entry(ChainRef::Stream(id)).or_default();
                 self.added.push(Added::Chain(ChainRef::Stream(id)));
             }
-            Scope::Events => {
+            Scope::Shared => {
                 self.manifest.entry(ChainRef::Shared).or_default().push(id);
                 self.added.push(Added::InShared(id));
             }
@@ -537,7 +537,7 @@ impl DescribeState {
     /// the manifest (a series chain's names the chains; the shared chain's tracks are in the shared chain's).
     pub fn whole_items(&self, scope: Scope) -> Result<Vec<Vec<u8>>, StoreError> {
         let mut out = self.items.clone();
-        let manifest = self.manifest.iter().map(|(c, t)| (*c, if scope == Scope::Events { t.clone() } else { Vec::new() }));
+        let manifest = self.manifest.iter().map(|(c, t)| (*c, if scope == Scope::Shared { t.clone() } else { Vec::new() }));
         out.extend(self.describe_records(&self.notes, manifest)?);
         Ok(out)
     }
@@ -583,7 +583,7 @@ impl DescribeState {
                     chains.entry(c).or_default();
                 }
                 Added::InShared(t) => {
-                    if scope == Scope::Events {
+                    if scope == Scope::Shared {
                         chains.entry(ChainRef::Shared).or_default().push(t);
                     }
                 }

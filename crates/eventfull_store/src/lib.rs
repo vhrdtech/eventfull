@@ -81,8 +81,8 @@ pub use read::{
     CONTEXT, ChainReader, ChunkChecks, ChunkRef, ColumnStats, ContextAt, Damage, EventCount, EventItem, EventReads, EventSummary,
     ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, ItemsRead, LEAF_ITEMS, LeafNode, NodeView, Ordinals, PARENT, PieceAt, Placed,
     RELATION_SCAN_CHUNKS_MAX, ReadMode, Refreshed, Related, Relations, Residency, ResidencyColumn, ResidencyRead, ResidencyVersion,
-    RunReader, SERIES_BLOCKS_KEPT, SampleRun, SamplesRead, SamplesVisited, Scanned, Segment, Segments, SeriesColumns, SeriesReads, StateAt,
-    SummaryNode, SummaryRead, TimesBatch, TimesIter, TreeNode, TreeRead, Verified, tree_node_items,
+    RunReader, SERIES_BLOCKS_KEPT, SampleRun, SamplesRead, SamplesVisited, Scanned, SealedEnd, Segment, Segments, SeriesColumns,
+    SeriesReads, StateAt, SummaryNode, SummaryRead, TimesBatch, TimesIter, TreeNode, TreeRead, Verified, tree_node_items,
 };
 pub use read::{GROUP_SUMS_BYTES_MAX, GroupSumsStats};
 pub use read_times::{Counting, OtherClock, ReadTimes, count_read_times, counts_read_times};
@@ -102,4 +102,4 @@ pub use timeline::{
 };
 pub use timeline_series::{LayerStretch, MergedColumns, SeriesMerge, SeriesPart, SeriesSource, TimelineSeries};
 pub use verdicts::{Backing, ChunkVerdict, Verdict, VerdictTable};
-pub use write::{CloseAs, EventsOptions, RunClosed, RunOptions, RunWriter, SeriesChain, WallClock, run_id, run_id_noted};
+pub use write::{CloseAs, EventsChain, EventsOptions, RunClosed, RunOptions, RunWriter, SeriesChain, WallClock, run_id, run_id_noted};

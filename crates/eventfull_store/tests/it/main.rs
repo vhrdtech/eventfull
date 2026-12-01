@@ -10,6 +10,7 @@ mod cut;
 mod damage;
 mod determinism;
 mod event_reads;
+mod events_stream;
 mod explain;
 mod fixed_rate;
 mod follow;

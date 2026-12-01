@@ -94,7 +94,7 @@ impl Store {
         let described = index.reader.events.described();
         let timeline = self.timeline()?;
         let mut events = Vec::new();
-        let mut series_left: Vec<TrackId> = index.reader.series.keys().copied().collect();
+        let mut series_left: Vec<TrackId> = index.reader.streams.keys().copied().collect();
         let mut backfilled = false;
         check_whole(&index.reader, run)?;
         let mut checked = vec![run];
@@ -126,7 +126,7 @@ impl Store {
         }
         let end = end_of(&self.inner, &checked)?;
         // origin tracks take numbers past every number of the run, series tracks' too
-        let numbers = std::iter::once(&index.reader.events).chain(index.reader.series.values());
+        let numbers = std::iter::once(&index.reader.events).chain(index.reader.streams.values());
         let past = numbers.filter_map(|c| c.described().tracks.keys().max().copied()).max().unwrap_or(0);
         let mut copies: Vec<(TrackId, &TrackDefOwned, OriginDefs, _)> = Vec::with_capacity(events.len());
         for ((def, track), number) in events.into_iter().zip((past.saturating_add(1)..).step_by(2)) {
@@ -300,7 +300,7 @@ pub(crate) fn check_whole(r: &RunReader, run: RunId) -> Result<(), StoreError> {
             _ => path,
         });
     }
-    for c in std::iter::once(&r.events).chain(r.series.values()) {
+    for c in std::iter::once(&r.events).chain(r.streams.values()) {
         let piece = |source: usize| c.sources().paths().get(source).cloned().unwrap_or_default();
         if !links_whole(c.report()) {
             return not_whole(piece(0));

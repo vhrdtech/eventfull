@@ -45,7 +45,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
         let len = (1u64 << k).min(total);
         let range = (total - len) / 3..(total - len) / 3 + len;
         let fresh = run.reopen()?;
-        let reads = fresh.series.get(&track).ok_or("the track")?.series_reads(track)?;
+        let reads = fresh.streams.get(&track).ok_or("the track")?.series_reads(track)?;
         for _ in 0..4 {
             std::hint::black_box(reads.columns(range.clone(), COLUMNS)?.stats.len());
         }
@@ -72,7 +72,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
             let mut cold_allocs = Vec::with_capacity(COLD_FRAMES);
             for _ in 0..COLD_FRAMES {
                 let fresh = run.reopen()?;
-                let reads = fresh.series.get(&track).ok_or("the track")?.series_reads(track)?;
+                let reads = fresh.streams.get(&track).ok_or("the track")?.series_reads(track)?;
                 let t = Instant::now();
                 cold_allocs.push(allocs::count(|| {
                     std::hint::black_box(read(&reads).unwrap_or_default());
@@ -109,7 +109,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
         let mut visit_cold = f64::INFINITY;
         for _ in 0..3 {
             let fresh = run.reopen()?;
-            let reads = fresh.series.get(&track).ok_or("the track")?.series_reads(track)?;
+            let reads = fresh.streams.get(&track).ok_or("the track")?.series_reads(track)?;
             let t = Instant::now();
             visit(&reads);
             visit_cold = visit_cold.min(t.elapsed().as_secs_f64() * 1e3);
@@ -118,7 +118,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
         let mut cold_allocs = Vec::with_capacity(COLD_FRAMES);
         for _ in 0..COLD_FRAMES {
             let fresh = run.reopen()?;
-            let reads = fresh.series.get(&track).ok_or("the track")?.series_reads(track)?;
+            let reads = fresh.streams.get(&track).ok_or("the track")?.series_reads(track)?;
             let t = Instant::now();
             cold_allocs.push(allocs::count(|| {
                 std::hint::black_box(reads.columns(range.clone(), COLUMNS).map(|c| c.stats.len()).unwrap_or_default());

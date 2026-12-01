@@ -1302,13 +1302,13 @@ impl Inner {
 
 /// The run record of a run as its describe items hold it.
 pub(crate) fn run_of(r: &RunReader) -> Option<&RunRecordOwned> {
-    std::iter::once(&r.events).chain(r.series.values()).find_map(|c| c.described().run.as_ref())
+    std::iter::once(&r.events).chain(r.streams.values()).find_map(|c| c.described().run.as_ref())
 }
 
 /// The run a run is a backfill run of, as the store noted it ([StoreNote::Backfill]); never inferred from the run
 /// record, whose shape a producer controls.
 pub(crate) fn backfill_of(r: &RunReader) -> Option<RunId> {
-    std::iter::once(&r.events).chain(r.series.values()).find_map(|c| {
+    std::iter::once(&r.events).chain(r.streams.values()).find_map(|c| {
         c.described().notes.iter().find_map(|n| match n {
             StoreNote::Backfill { of } => Some(*of),
             StoreNote::FloatSeries { .. }
@@ -1419,7 +1419,7 @@ impl Inner {
         }
         let mut clocks = BTreeMap::new();
         let mut defined = BTreeSet::new();
-        for c in std::iter::once(&r.events).chain(r.series.values()) {
+        for c in std::iter::once(&r.events).chain(r.streams.values()) {
             for def in c.described().tracks.values() {
                 defined.insert(crate::describe::track_def_id(def));
                 if let Some(clock) = c.described().clocks.get(&def.clock.get()) {
@@ -1428,7 +1428,7 @@ impl Inner {
             }
         }
         let origins: BTreeSet<TrackId> = std::iter::once(&r.events)
-            .chain(r.series.values())
+            .chain(r.streams.values())
             .flat_map(|c| c.described().notes.iter())
             .filter_map(|n| match n {
                 StoreNote::OriginMap { map, .. } | StoreNote::OriginBySource { map, .. } => Some(*map),
@@ -1822,7 +1822,9 @@ mod tests {
             relations: Vec::new(),
             defined_twice: false,
         };
-        let track = writer.add_events_track_with(&def, crate::EventsOptions { window: Some(0) }).expect("track");
+        let track = writer
+            .add_events_track_with(&def, crate::EventsOptions { window: Some(0), ..Default::default() })
+            .expect("track");
         (store, writer, std::rc::Rc::new(std::cell::RefCell::new(track)))
     }
 

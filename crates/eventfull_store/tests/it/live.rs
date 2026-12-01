@@ -245,7 +245,9 @@ fn a_track_window_of_zero_makes_every_item_final_at_once() {
     let mut w = common::W::create(root.path(), &common::run_record(8), options(100, 64)).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let def = common::track(1, 1, "rx", "a", EventsDef { ends: eventfull_core::Ends::Instants, flags: true });
-    let mut h = w.add_events_track_with(&def, EventsOptions { window: Some(0) }).expect("track");
+    let mut h = w
+        .add_events_track_with(&def, EventsOptions { window: Some(0), ..Default::default() })
+        .expect("track");
     let live = w.live();
     for s in [10, 20, 20, 30] {
         h.push(Tick(s), Tick(s), 0, b"in order").expect("push");

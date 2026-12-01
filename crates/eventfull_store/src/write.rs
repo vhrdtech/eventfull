@@ -10,8 +10,8 @@
 //! every piece that holds its tracks, its facts written as entries on its own facts track. Each track sends its sealed
 //! chunks with their summary leaves through its own sender; the mux orders them, cuts the pieces and keeps the
 //! summary trees. A series whose declared rate reaches [RunOptions::own_chain_bytes_per_s] (or that asks for it,
-//! [SeriesChain]) goes to a stream file of its own, `<name>.files/<run>-<track>.wwt`, whose chunk payloads are
-//! aligned to 4 KiB, written by its handle's thread.
+//! [SeriesChain]), and an events track that asks for it ([EventsChain::Own]), go to a stream file of their own,
+//! `<name>.files/<run>-<track>.wwt`, whose chunk payloads are aligned to 4 KiB, written by the handle's thread.
 //!
 //! Locks. The run's describe state, inputs and lineage are behind one lock, taken to add a track or a clock and for a
 //! seal of a slow track (whose live log goes first). A track's open chunk is behind its own short lock
@@ -55,7 +55,7 @@ use eventfull_time::{Clock, ClockMap, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::{CloseReason, Codec, CutPolicy, IndexPolicy, SyncPolicy, TrackDefOwned};
 
-use crate::chain::ClosedPiece;
+use crate::chain::{Chain, ClosedPiece};
 use crate::describe::TrackOwner;
 use crate::describe::{DescribeState, Scope};
 use crate::error::{Refused, StoreError};
@@ -123,7 +123,7 @@ pub struct RunOptions {
     /// Bytes per second of sample values from which a series gets a chain of its own ([SeriesChain::Auto]): its
     /// declared rate (clock rate over period) times its frame's bytes.
     pub own_chain_bytes_per_s: u64,
-    /// Most series with a chain of their own: each keeps a file and its buffers open while written.
+    /// Most tracks with a chain of their own: each keeps a file and its buffers open while written.
     pub own_chains_max: u32,
     /// Bytes a series' summary block holds at most, at most [SUMMARY_BLOCK_BYTES_MAX]. Each block is an entry of
     /// its piece's index, which every open of the chain reads: larger blocks, fewer entries. A run in memory takes at
@@ -218,6 +218,22 @@ pub struct EventsOptions {
     /// 2048 places out of order a push takes about 2 µs more than at W = 64 (store-live bench): a large window suits
     /// tracks below a few hundred thousand items a second.
     pub window: Option<u32>,
+    /// Which chain the track's chunks go to.
+    pub chain: EventsChain,
+}
+
+/// Which chain an events track's chunks go to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum EventsChain {
+    /// The shared chain, the project file, with the other events tracks and the slow series.
+    #[default]
+    Shared,
+    /// A stream file of its own, `<name>.files/<run>-<track>.wwt`: its chunk payloads aligned to 4 KiB, written by
+    /// its handle's thread, read in place; one more open file while written, counted in
+    /// [RunOptions::own_chains_max]. What bulk items take (a media packet track): the project file stays small, and
+    /// the track's file goes alone. Its open items never go to the live log, so a crash keeps its sealed chunks only.
+    /// A memory project keeps no stream file: the track goes to its pieces. A state track is refused it.
+    Own,
 }
 
 /// Which chain a series track's chunks go to.
@@ -381,8 +397,8 @@ pub struct RunClosed {
     pub id: RunId,
     /// Why its stream files closed, as [CloseAs] said.
     pub close: CloseReason,
-    /// The pieces of each series' stream file, in order, by track id.
-    pub series: BTreeMap<TrackId, Vec<ClosedPiece>>,
+    /// The pieces of each stream file, in order, by the id of its track: a series' or an events track's.
+    pub streams: BTreeMap<TrackId, Vec<ClosedPiece>>,
     /// The run late items went to, when there were any.
     pub backfill: Option<Box<Self>>,
     /// Items that came late, by track id: tracks with any, over the writer's life (kept in memory only, so a recovered
@@ -427,7 +443,7 @@ pub(crate) struct Core {
     pub maps: Vec<ClockMap>,
     /// The number of every track, by identity id
     pub ids: BTreeMap<u64, u32>,
-    /// Series with a stream file of their own
+    /// Tracks with a stream file of their own
     pub own_chains: u32,
     /// The inputs opened, in order
     pub inputs: Vec<Arc<Mutex<crate::input::InputState>>>,
@@ -444,7 +460,7 @@ pub(crate) struct Core {
 impl Core {
     /// Put the run's describe items again whole: its definitions went to the mux as they were added.
     pub fn flush_describe(&mut self) -> Result<(), StoreError> {
-        self.project.put_items(&self.describe.whole_items(Scope::Events)?)
+        self.project.put_items(&self.describe.whole_items(Scope::Shared)?)
     }
 
     /// Write the live log's waiting records.
@@ -469,7 +485,7 @@ impl Core {
     /// Define track `def`, identity `id`, just added to the describe state, in the project file, put the run's
     /// describe items again, and give where the track's items go as `sends` says.
     pub(crate) fn add_to_project(&mut self, def: &TrackDefOwned, id: u64, sends: Sends) -> Result<TrackOut, StoreError> {
-        let items = self.describe.whole_items(Scope::Events)?;
+        let items = self.describe.whole_items(Scope::Shared)?;
         let out = self.project.add_track(def, id, sends)?;
         self.project.put_items(&items)?;
         Ok(out)
@@ -736,6 +752,76 @@ impl Shared {
         self.backfill.held("no panic holds the backfill slot").clone()
     }
 
+    /// The key of the clock numbered `number` in the run.
+    pub(crate) fn clock_key(&self, number: u32) -> Option<eventfull_core::ClockKey> {
+        // clock numbers count the clocks in the order added, from 1
+        let core = self.core();
+        (number as usize).checked_sub(1).and_then(|i| core.clocks.get(i)).map(Clock::key)
+    }
+
+    /// Count one more track with a stream file of its own: false in a memory project, which keeps none; refused
+    /// past [RunOptions::own_chains_max].
+    pub(crate) fn reserve_stream(&self) -> Result<bool, StoreError> {
+        let mut core = self.core();
+        if core.project.project().memory_bound().is_some() {
+            return Ok(false);
+        }
+        if core.own_chains >= self.options.own_chains_max {
+            return Err(StoreError::Refused(Refused::OwnChainsMax { max: self.options.own_chains_max }));
+        }
+        core.own_chains += 1;
+        Ok(true)
+    }
+
+    /// Take what the run added to its describe state into stream file `chain`, under the run's lock when there is
+    /// anything to take.
+    pub(crate) fn sync_stream(&self, chain: &mut Chain) -> Result<(), StoreError> {
+        if chain.describe_due(self.describe_len.load(Ordering::Acquire)) {
+            let core = self.core();
+            chain.sync(&core.describe)?;
+        }
+        Ok(())
+    }
+
+    /// Add track `def`, with the store's `note`, to the run in a stream file of its own, counted by
+    /// [Self::reserve_stream] before: the file made, the track added, its definition put in the file at once (a
+    /// reader knows the track before its first chunk), the run's manifest naming the file put in the project file, a
+    /// [TracksAdded](eventfull_core::Call::TracksAdded) entry. The chain and its file. Refused before the track is
+    /// added, the count goes back and the file is removed; refused after, the run keeps the track as dead, the file as
+    /// written so far.
+    pub(crate) fn add_stream_track(&self, def: &TrackDefOwned, note: Option<StoreNote>) -> Result<(Chain, std::path::PathBuf), StoreError> {
+        let number = def.number.get();
+        let id = crate::describe::track_def_id(def);
+        // a memory project reserves no stream file
+        let files = self.core().project.project().files_dir().expect("a stream file is reserved in a project file only");
+        let path = crate::layout::stream_file(&files, self.id, id);
+        let made = Chain::create_stream(&path, (Scope::Stream(number), self.producer()), self.id, id.0, &self.options);
+        let added = made.and_then(|chain| {
+            let mut core = self.core();
+            self.add_track(&mut core, def, Scope::Stream(number), note).map(|_| (chain, core))
+        });
+        let (mut chain, mut core) = match added {
+            Ok(a) => a,
+            Err(e) => {
+                self.core().own_chains -= 1;
+                // nothing names the file: a later try makes it again
+                std::fs::remove_file(&path).ok();
+                return Err(e);
+            }
+        };
+        let synced = chain
+            .sync(&core.describe)
+            .and_then(|()| chain.put_definitions(&[ww_tape::TrackNum::new(number)]))
+            .and_then(|()| core.flush_describe())
+            .and_then(|()| core.project.add_stream(id.0));
+        drop(core);
+        if let Err(e) = synced {
+            self.park(number, Parked::Dead);
+            return Err(e);
+        }
+        Ok((chain, path))
+    }
+
     /// Refused when track `def` can't be added: its number or identity taken, its definition refused.
     pub fn check_track(&self, def: &TrackDefOwned) -> Result<u64, StoreError> {
         let id = crate::describe::track_def_id(def).0;
@@ -889,21 +975,28 @@ impl Shared {
         for slot in slots.values() {
             let taken = lock_slot(slot).take();
             match taken {
-                Some(Parked::Events(mut t)) => t.seal_all(self)?,
+                Some(Parked::Events(mut t)) => {
+                    t.seal_all(self)?;
+                    own.push(Parked::Events(t));
+                }
                 Some(Parked::Series(mut t)) => {
                     t.seal(self)?;
-                    own.push(t);
+                    own.push(Parked::Series(t));
                 }
                 Some(Parked::Dead) | None => {}
             }
         }
-        let mut series = BTreeMap::new();
+        let mut streams = BTreeMap::new();
         {
             let core = self.core();
             for t in own {
-                let id = TrackId(t.id);
-                if let Some(finished) = t.finish_own(&core.describe, close)? {
-                    series.insert(id, finished);
+                let (id, finished) = match t {
+                    Parked::Events(t) => (TrackId(t.id), t.finish_own(&core.describe, close)?),
+                    Parked::Series(t) => (TrackId(t.id), t.finish_own(&core.describe, close)?),
+                    Parked::Dead => continue,
+                };
+                if let Some(finished) = finished {
+                    streams.insert(id, finished);
                 }
             }
         }
@@ -917,7 +1010,7 @@ impl Shared {
         drop(core);
         let tracks = self.live.tracks();
         let late_items = tracks.iter().map(|t| (t.id, t.late_items())).filter(|(_, n)| *n > 0).collect();
-        Ok(RunClosed { id: self.id, close, series, backfill, late_items })
+        Ok(RunClosed { id: self.id, close, streams, backfill, late_items })
     }
 }
 
@@ -977,7 +1070,7 @@ impl RunWriter {
         let unordered = matches!(note, Some(StoreNote::Backfill { .. }));
         let mut describe = DescribeState::new(run, id, options.embed_bundles.then_some(options.bundles.as_slice()), note)?;
         let log = options.live_log.is_some().then(|| describe.add_live_log()).transpose()?;
-        let items = describe.whole_items(Scope::Events)?;
+        let items = describe.whole_items(Scope::Shared)?;
         let live = LiveRun::new(id, verdicts);
         let mut p = crate::project::run::ProjectRun::begin(Arc::clone(project), id, (describe.bundle_defs(), &items), &live)?;
         if let Some((clock, track)) = &log {
@@ -1124,16 +1217,17 @@ impl RunWriter {
         self.add_events_track_with(def, EventsOptions::default())
     }
 
-    /// [Self::add_events_track] with the track's own `options`.
+    /// [Self::add_events_track] with the track's own `options`: its reorder window, and the chain its chunks go to
+    /// ([EventsChain]). [Refused::OwnChainsMax] past [RunOptions::own_chains_max] tracks with a chain of their own.
     pub fn add_events_track_with(&mut self, def: &TrackDefOwned, options: EventsOptions) -> Result<EventsWriter, StoreError> {
         let window = options.window.unwrap_or(self.shared.options.window);
         check_window(window)?;
-        EventsWriter::add(&self.shared, def, None, window)
+        EventsWriter::add(&self.shared, def, None, (window, options.chain))
     }
 
     /// [Self::add_events_track] with the store's `note` about the track in the run's files.
     pub(crate) fn add_events_track_noted(&mut self, def: &TrackDefOwned, note: StoreNote) -> Result<EventsWriter, StoreError> {
-        EventsWriter::add(&self.shared, def, Some(note), self.shared.options.window)
+        EventsWriter::add(&self.shared, def, Some(note), (self.shared.options.window, EventsChain::Shared))
     }
 
     /// Add a series track and get its handle: ww_tape's definition of kind series (state, its sample type in the

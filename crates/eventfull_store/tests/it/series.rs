@@ -203,13 +203,13 @@ fn nodes_across_5500(pieces: &[eventfull_store::ClosedPiece]) -> usize {
 fn a_run_with_events_and_two_series_round_trips() {
     let root = tempfile::tempdir().expect("scratch");
     let (done, written, volts, iq_values) = write_all(root.path(), small_chunks());
-    assert_eq!(done.series.len(), 2);
+    assert_eq!(done.streams.len(), 2);
     let r = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
     common::assert_items(&r.events, &written);
     assert_eq!(r.events.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Closed });
-    assert_eq!(r.series.len(), 2);
+    assert_eq!(r.streams.len(), 2);
 
-    let v = &r.series[&id(&voltage())];
+    let v = &r.streams[&id(&voltage())];
     assert_eq!(v.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Closed });
     assert!(v.chunks(id(&voltage())).len() > 5, "several chunks");
     let all = volts.all();
@@ -228,12 +228,12 @@ fn a_run_with_events_and_two_series_round_trips() {
     voltage_timeline(v);
 
     // every piece of a series chain has its summaries and aligned chunk payloads
-    summaries_and_aligned_payloads(&done.series[&id(&voltage())]);
+    summaries_and_aligned_payloads(&done.streams[&id(&voltage())]);
     // summaries go on across the change of scale: a level-0 node holds samples on both sides, at microvolts
-    let across = nodes_across_5500(&done.series[&id(&voltage())]);
+    let across = nodes_across_5500(&done.streams[&id(&voltage())]);
     assert_eq!(across, 1, "one level-0 node spans the rescale");
 
-    let q = &r.series[&id(&iq())];
+    let q = &r.streams[&id(&iq())];
     assert_eq!(
         q.samples::<i16>(id(&iq()), None).expect("samples").runs,
         vec![SampleRun { first_index: 0, values: iq_values, suspect: false }]
@@ -252,7 +252,7 @@ fn series_with_events_write_the_same_bytes_twice() {
     o.cut.chunks = exact_units::Count::new(4);
     let (done_a, ..) = write_all(a.path(), o.clone());
     write_all(b.path(), o);
-    assert!(done_a.series.values().all(|p| p.len() > 1), "several pieces per series chain");
+    assert!(done_a.streams.values().all(|p| p.len() > 1), "several pieces per series chain");
     let (fa, fb) = (crate::determinism::files(a.path()), crate::determinism::files(b.path()));
     assert_eq!(fa.len(), fb.len());
     for ((name_a, bytes_a), (name_b, bytes_b)) in fa.iter().zip(&fb) {
@@ -352,7 +352,7 @@ fn a_gap_writes_no_puts_of_the_series() {
     w.push_samples(10, &[0]).expect("a sample");
     let done = w.close(CloseAs::Closed).expect("close");
     let grids = gaps as usize + 1;
-    let (puts, other) = record_blocks(done.series[&id(&def)][0].path.as_ref().expect("a file"));
+    let (puts, other) = record_blocks(done.streams[&id(&def)][0].path.as_ref().expect("a file"));
     assert_eq!(other, 0, "a stream file's records are puts");
     // the chunk heads carry the grids: puts only for the definitions and the run's items
     assert!(puts < 10, "{puts} blocks of puts for {grids} grids");
@@ -442,8 +442,8 @@ fn summary_blocks_hold_up_to_the_runs_bytes() {
     assert_eq!(nodes.len(), frames.div_ceil(64), "a level-0 node a 64 samples");
     // compared as text: a statistic not kept is NaN, which equals nothing
     assert_eq!(format!("{nodes:?}"), format!("{nodes_small:?}"), "the same nodes in larger blocks");
-    let (count_small, longest_small) = summary_blocks(&done_small.series[&track], 0);
-    let (count, longest) = summary_blocks(&done.series[&track], 0);
+    let (count_small, longest_small) = summary_blocks(&done_small.streams[&track], 0);
+    let (count, longest) = summary_blocks(&done.streams[&track], 0);
     assert!(longest_small <= 2048, "{longest_small} bytes");
     assert!(longest <= SUMMARY_BLOCK_BYTES_DEFAULT as usize, "{longest} bytes");
     assert!(count * 16 < count_small, "{count} blocks of 64 KiB against {count_small} of 2 KiB");
@@ -514,10 +514,10 @@ fn a_reader_names_exactly_the_chain_that_is_missing() {
         assert!(r.failed.is_empty());
         // what is there still reads
         common::assert_items(&r.events, &written);
-        if let Some(v) = r.series.get(&id(&voltage())) {
+        if let Some(v) = r.streams.get(&id(&voltage())) {
             assert_eq!(v.samples::<i32>(id(&voltage()), None).expect("samples").runs[0].values, volts.all());
         }
-        if let Some(q) = r.series.get(&id(&iq())) {
+        if let Some(q) = r.streams.get(&id(&iq())) {
             assert_eq!(q.samples::<i16>(id(&iq()), None).expect("samples").runs[0].values, iq_values);
         }
     }
@@ -528,17 +528,17 @@ fn damage_in_one_chain_hides_no_other() {
     let root = tempfile::tempdir().expect("scratch");
     let (done, written, volts, iq_values) = write_all(root.path(), small_chunks());
     let clean = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
-    let v = &clean.series[&id(&voltage())];
+    let v = &clean.streams[&id(&voltage())];
     let hit = v.chunks(id(&voltage()))[3];
     let at = v.pieces()[hit.piece];
-    let path = &done.series[&id(&voltage())][at.source].path.as_ref().expect("a file");
+    let path = &done.streams[&id(&voltage())][at.source].path.as_ref().expect("a file");
     let mut bytes = std::fs::read(path).expect("read");
     bytes[(hit.offset + u64::from(hit.len) - 8) as usize] ^= 0x20;
     std::fs::write(path, bytes).expect("write");
 
     let r = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("damage is no error");
     assert!(r.missing.is_empty() && r.failed.is_empty());
-    let read = r.series[&id(&voltage())].samples::<i32>(id(&voltage()), None).expect("samples");
+    let read = r.streams[&id(&voltage())].samples::<i32>(id(&voltage()), None).expect("samples");
     assert_eq!(
         read.runs,
         vec![SampleRun {
@@ -551,7 +551,7 @@ fn damage_in_one_chain_hides_no_other() {
         read.stopped,
         Some(Damage::new(at.source, hit.offset, u64::from(hit.len)).with_ordinals(hit.first_item, hit.first_item + hit.count))
     );
-    let q = r.series[&id(&iq())].samples::<i16>(id(&iq()), None).expect("samples");
+    let q = r.streams[&id(&iq())].samples::<i16>(id(&iq()), None).expect("samples");
     assert_eq!((q.runs[0].values.clone(), q.stopped), (iq_values, None));
     common::assert_items(&r.events, &written);
 }
@@ -592,9 +592,9 @@ fn a_series_started_late_is_in_the_manifests_written_after_it() {
     chains.sort();
     assert_eq!(r.manifest.keys().copied().collect::<Vec<_>>(), chains);
     common::assert_items(&r.events, &written);
-    assert_eq!(r.series[&id(&late)].samples::<i16>(id(&late), None).expect("samples").runs[0].values, late_values);
+    assert_eq!(r.streams[&id(&late)].samples::<i16>(id(&late), None).expect("samples").runs[0].values, late_values);
     assert_eq!(
-        r.series[&id(&v)].samples::<i32>(id(&v), None).expect("samples").runs[0].values,
+        r.streams[&id(&v)].samples::<i32>(id(&v), None).expect("samples").runs[0].values,
         [before, after].concat()
     );
 
@@ -637,8 +637,8 @@ fn a_float_series_is_noted_in_every_chain() {
     let r = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
     let want = [StoreNote::FloatSeries { track: id(&float) }];
     assert_eq!(r.events.described().notes, want, "the events chain");
-    assert_eq!(r.series[&id(&fixed)].described().notes, want, "the fixed-point track's chain");
-    let floats = &r.series[&id(&float)];
+    assert_eq!(r.streams[&id(&fixed)].described().notes, want, "the fixed-point track's chain");
+    let floats = &r.streams[&id(&float)];
     assert_eq!(floats.described().notes, want);
     assert_eq!(floats.samples::<f32>(id(&float), None).expect("samples").runs[0].values, values);
 }
@@ -672,7 +672,7 @@ fn series_in_the_shared_chain_round_trip_across_cuts() {
     let mut o = small_chunks();
     o.cut.chunks = exact_units::Count::new(7);
     let (done, written, volts, iq_values) = write_all_in(root.path(), o, eventfull_store::SeriesChain::Shared);
-    assert!(done.series.is_empty(), "no chain of their own");
+    assert!(done.streams.is_empty(), "no chain of their own");
     let names: Vec<_> = std::fs::read_dir(root.path()).expect("list").map(|e| e.expect("entry").file_name()).collect();
     assert_eq!(names, ["p.wwt"], "one project file, no stream file");
     let r = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
@@ -728,7 +728,7 @@ fn a_series_goes_to_its_own_chain_by_its_declared_rate() {
     assert!(!w.series[&10].has_own_chain());
     assert!(w.series[&11].has_own_chain());
     let done = w.close(CloseAs::Closed).expect("close");
-    assert_eq!(done.series.keys().copied().collect::<Vec<_>>(), [id(&iq())]);
+    assert_eq!(done.streams.keys().copied().collect::<Vec<_>>(), [id(&iq())]);
 }
 
 #[test]
@@ -759,7 +759,7 @@ fn a_chunk_whose_head_is_damaged_is_named_by_the_timeline() {
     w.push_samples(10, &wave_i32(100, 2)).expect("samples");
     let done = w.close(CloseAs::Closed).expect("close");
     // the series' own chain, one piece: a byte of the second grid's chunk head flipped
-    let path = &done.series[&id(&def)][0].path.as_ref().expect("a file");
+    let path = &done.streams[&id(&def)][0].path.as_ref().expect("a file");
     let mut bytes = std::fs::read(path).expect("read");
     let clean = common::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
     let second = clean

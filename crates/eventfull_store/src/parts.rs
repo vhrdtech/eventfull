@@ -61,11 +61,12 @@ impl RunIndex {
     }
 }
 
-/// What `run`'s definitions and typed items say: its events chain's, and the definitions of each series in a chain
-/// of its own, which may be there alone, with its clock: a run of series only has no events chain to define them.
+/// What `run`'s definitions and typed items say: its shared chain's, and the definitions of each track in a stream
+/// file of its own, which may be there alone, with its clock: a run of such tracks only has no shared chain to define
+/// them.
 fn described_of(run: &RunReader) -> Result<Described, StoreError> {
     let mut d = run.events.described().clone();
-    for (track, chain) in &run.series {
+    for (track, chain) in &run.streams {
         if d.track_by_id(*track).is_none()
             && let Some(def) = chain.described().track_by_id(*track)
         {

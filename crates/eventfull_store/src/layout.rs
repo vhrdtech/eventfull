@@ -1,5 +1,7 @@
-//! Where a project's files are: the project file `<name>.wwt`, and beside it the folder `<name>.files/` holding each
-//! high-rate series' stream file, `<run id>-<track id>.wwt`.
+//! Where a project's files are: the project file `<name>.wwt`, and beside it the folder `<name>.files/`.
+//!
+//! The folder holds the stream file of each track with a chain of its own (a high-rate series, a bulk events track),
+//! `<run id>-<track id>.wwt`.
 
 use eventfull_time::push_fmt;
 use std::path::{Path, PathBuf};
@@ -13,7 +15,7 @@ pub fn files_dir(project: &Path) -> PathBuf {
     project.with_file_name(name)
 }
 
-/// The stream file of series track `track` of run `run`, in a project's folder `files`.
+/// The stream file of track `track` of run `run`, in a project's folder `files`.
 pub fn stream_file(files: &Path, run: RunId, track: TrackId) -> PathBuf {
     let mut name = run_name(&run);
     push_fmt!(name, "-{:016x}.wwt", track.0);

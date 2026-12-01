@@ -125,7 +125,7 @@ fn a_series_piece_cut_at_every_byte_reads_its_longest_good_prefix() {
     let values = wave_i32(600, 4);
     w.push_samples(10, &values).expect("samples");
     let done = w.close(CloseAs::Closed).expect("close");
-    let pieces = &done.series[&id(&def)];
+    let pieces = &done.streams[&id(&def)];
     assert_eq!(pieces.len(), 1);
     let bytes = std::fs::read(pieces[0].path.as_ref().expect("a file")).expect("read");
     let full = common::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
@@ -169,7 +169,7 @@ fn the_last_piece_of_a_series_chain_cut_at_every_byte() {
     let values = wave_i32(600, 6);
     w.push_samples(10, &values).expect("samples");
     let done = w.close(CloseAs::Closed).expect("close");
-    let files = &done.series[&id(&def)];
+    let files = &done.streams[&id(&def)];
     assert!(files.len() >= 2, "{} pieces", files.len());
     let mut pieces: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(f.path.as_ref().expect("a file")).expect("read")).collect();
     let last = pieces.pop().expect("a last piece");
