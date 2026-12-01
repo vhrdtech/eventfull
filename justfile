@@ -31,10 +31,11 @@ fuzz_host_triple := `rustc -vV | sed -n 's/^host: //p'`
 # libFuzzer's limits: 1 GiB of memory, no allocation over 128 MiB, 10 s an input; past one is a crash
 fuzz_limits := "-rss_limit_mb=1024 -malloc_limit_mb=128 -timeout=10"
 
-# Every fuzz target for 300 runs, the seeds read and new inputs kept in fuzz/corpus: a smoke run, part of `just test` (eventfull_store_ops replays every seed)
+# Every fuzz target for 300 runs from the seeds, new inputs in fuzz/smoke, emptied first: a smoke run, part of `just test` (eventfull_store_ops replays every seed)
 [working-directory('fuzz')]
 fuzz-smoke:
-    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} store-ops corpus ../crates/eventfull_store_ops/seeds -- -runs=300 -max_len=1024 {{ fuzz_limits }}
+    rm -rf smoke && mkdir smoke
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} store-ops smoke ../crates/eventfull_store_ops/seeds -- -runs=300 -max_len=1024 {{ fuzz_limits }}
 
 # Fuzz the store: a memory store and a file store against the model, operations from bytes (CORE-129). The corpus
 # grows in fuzz/corpus, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
