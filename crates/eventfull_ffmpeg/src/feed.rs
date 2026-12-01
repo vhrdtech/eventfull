@@ -1,19 +1,25 @@
-//! Where a pump reads from: a file, or a byte stream such as a pipe or segments fed one after another.
+//! Where a read takes its packets from: a file, a byte stream such as a pipe or segments fed one after another, or a
+//! caller's packets.
 
 use std::io::Read;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, SendError, SyncSender, sync_channel};
 
-/// What a pump demuxes: a file by its path, or a byte stream read once from its start.
+use crate::PacketSource;
+
+/// What a read takes its packets from: a file by its path or a byte stream, demuxed by FFmpeg, or a caller's packets.
 ///
 /// A byte stream cannot seek: [`Pump::run`](crate::Pump::run) reads it to its end, and a read that seeks
-/// ([`Pump::run_ranges`](crate::Pump::run_ranges), [`Pump::run_from`](crate::Pump::run_from)) fails on it.
+/// ([`Pump::run_ranges`](crate::Pump::run_ranges), [`Pump::run_from`](crate::Pump::run_from)) fails on it. A packet
+/// source seeks through its own index.
 pub enum MediaSource {
     /// A file.
     File(PathBuf),
     /// A byte stream: a pipe from another process, or [`MediaSource::segments`]. Its end of data is the stream's end.
     Stream(Box<dyn Read + Send>),
+    /// Packets the caller holds, read where they lie.
+    Packets(Box<dyn PacketSource>),
 }
 
 impl MediaSource {
@@ -33,6 +39,7 @@ impl core::fmt::Debug for MediaSource {
         match self {
             Self::File(path) => f.debug_tuple("File").field(path).finish(),
             Self::Stream(_) => f.write_str("Stream"),
+            Self::Packets(source) => f.debug_tuple("Packets").field(&source.name()).finish(),
         }
     }
 }

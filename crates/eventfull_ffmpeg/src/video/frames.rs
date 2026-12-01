@@ -12,7 +12,7 @@ use super::VideoReader;
 use crate::error::{FfmpegError, ff};
 use crate::filter::Convert;
 use crate::hw;
-use crate::source::{frame_end, read_packet, seek_target};
+use crate::source::{Follow, frame_end, seek_target};
 
 /// One plane of a borrowed frame.
 #[derive(Debug, Clone, Copy)]
@@ -130,6 +130,8 @@ pub struct Frames<'r> {
     drained: bool,
     /// The decoder has no frames left.
     ended: bool,
+    /// A packet on parameters newer than the decoder's, sent once the old decoder gave what it held.
+    deferred: Option<Packet>,
     scratch: frame::Video,
     packet: Packet,
 }
@@ -151,6 +153,7 @@ impl<'r> Frames<'r> {
             count: 0,
             drained: false,
             ended: false,
+            deferred: None,
             scratch: frame::Video::empty(),
             packet: Packet::empty(),
         };
@@ -174,6 +177,7 @@ impl<'r> Frames<'r> {
             self.reader.decoder.flush();
             self.drained = false;
             self.ended = false;
+            self.deferred = None;
             let first = match self.decode_next() {
                 Err(Pulled::Decode(e)) if self.reader.fall_back(&e)? => {
                     tries = 0;
@@ -181,7 +185,12 @@ impl<'r> Frames<'r> {
                 }
                 first => first.map_err(Pulled::into_error)?,
             };
-            if first.as_ref().is_some_and(|f| f.t > start) && target > 0 {
+            // a try that lands past the last keyframe decodes nothing: inside the file, the frame on screen lies back
+            let short = match &first {
+                Some(f) => f.t > start,
+                None => self.reader.input.length().is_none_or(|l| start < l.0),
+            };
+            if short && target > 0 {
                 tries += 1;
                 continue;
             }
@@ -207,7 +216,8 @@ impl<'r> Frames<'r> {
         }
     }
 
-    /// The next frame the decoder gives, in memory.
+    /// The next frame the decoder gives, in memory. A packet on changed parameters ends the old decoder's stream
+    /// first; once it gave every frame, the decoder opens again on the new ones.
     fn decode_next(&mut self) -> Result<Option<Held>, Pulled> {
         let r = &mut *self.reader;
         loop {
@@ -226,20 +236,29 @@ impl<'r> Frames<'r> {
                 let end = frame_end(&frame, ts, r.tb, r.input.clock, r.rate);
                 return Ok(Some(Held { frame, t, end }));
             }
+            if let Some(packet) = self.deferred.take() {
+                r.reopen().map_err(Pulled::Decode)?;
+                r.decoder.send_packet(&packet).map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
+                continue;
+            }
             if self.drained {
                 self.ended = true;
                 return Ok(None);
             }
-            match read_packet(&mut r.input.input, &mut self.packet) {
-                Ok(()) if self.packet.stream() == r.index => {
+            match r.input.read(&mut self.packet, Follow::No) {
+                Ok(true) if self.packet.stream() == r.index && r.input.generation(r.index) != r.generation => {
+                    r.decoder.send_eof().map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
+                    self.deferred = Some(std::mem::replace(&mut self.packet, Packet::empty()));
+                }
+                Ok(true) if self.packet.stream() == r.index => {
                     r.decoder.send_packet(&self.packet).map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
                 }
-                Ok(()) => {}
-                Err(ffmpeg_next::Error::Eof) => {
+                Ok(true) => {}
+                Ok(false) => {
                     r.decoder.send_eof().map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
                     self.drained = true;
                 }
-                Err(e) => return Err(Pulled::Read(ff("read the file")(e))),
+                Err(e) => return Err(Pulled::Read(e)),
             }
         }
     }

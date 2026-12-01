@@ -12,6 +12,22 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `MediaSource::Packets`: the pump and readers decode a caller's `PacketSource` without copying packet bytes (TL-121).
+- `PacketBytes` holds a packet's padded bytes in place, owner dropped by FFmpeg's last reference (TL-121).
+- `MemoryPackets`: a pump's packets kept in memory and read back as a `PacketSource` (TL-121).
+
+### Changed
+
+- `FfmpegError::NoVideo` and `NoAudio` name their input in `input`, not `path`: callers matching them update (TL-121).
+- `MediaSource` has a `Packets` variant: exhaustive matches on it add an arm (TL-121).
+
+### Fixed
+
+- A read from tick 0 of an MPEG-TS file starts at its first frame, not its second keyframe (TL-102).
+- A read after an MPEG-TS file's last keyframe gives the frame on screen, not nothing (TL-102).
+
 ## [0.39.0] - 2026-12-01
 
 ### Added

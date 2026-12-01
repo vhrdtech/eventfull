@@ -104,6 +104,42 @@ fn the_frame_at_any_tick_is_the_one_on_screen() {
     frame_exact(HwDecode::Software, PixelFormat::I420);
 }
 
+/// MPEG-TS has no index: a read from its start rewinds to its first byte, where a seek by time lands after its first
+/// IDR picture and decodes nothing until the next one.
+#[test]
+fn an_mpeg_ts_file_reads_from_its_first_frame() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = dir.path().join("recording.ts");
+    synth::write(&path, &stamped()).expect("a synthetic recording");
+    let mut reader = VideoReader::open(&path, on(HwDecode::Software)).expect("open");
+    let mut frames = reader.frames(span(0, SECOND), FrameShape::Planes, Step::Every).expect("seek");
+    let mut got = Vec::new();
+    while let Some(frame) = frames.next_frame().expect("read") {
+        got.push(index(&frame));
+    }
+    // tick 0 is the sound's start, AAC's priming 21 ms before the first frame
+    assert_eq!(got, (0..30).collect::<Vec<_>>(), "every frame of the first second");
+    drop(frames);
+    // a seek past the start whose first try lands after its tick steps back to the start
+    let mut frames = reader.frames(TickSpan::instant(Tick(SECOND)), FrameShape::Planes, Step::Every).expect("seek");
+    let frame = frames.next_frame().expect("read").expect("a frame on screen");
+    assert_eq!(index(&frame), 29, "the frame on screen at 1 s");
+}
+
+#[test]
+fn an_mpeg_ts_file_reads_its_last_frames() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = dir.path().join("recording.ts");
+    synth::write(&path, &stamped()).expect("a synthetic recording");
+    let mut reader = VideoReader::open(&path, on(HwDecode::Software)).expect("open");
+    // a seek after the last keyframe whose first try lands past it steps back to it
+    for (t, want) in [(5_900_000_000, 176), (5_990_000_000, 179)] {
+        let mut frames = reader.frames(TickSpan::instant(Tick(t)), FrameShape::Planes, Step::Every).expect("seek");
+        let frame = frames.next_frame().expect("read").map(|f| index(&f));
+        assert_eq!(frame, Some(want), "the frame on screen at {t} ns");
+    }
+}
+
 #[test]
 fn the_reader_names_the_codec() {
     let dir = tempfile::tempdir().unwrap();

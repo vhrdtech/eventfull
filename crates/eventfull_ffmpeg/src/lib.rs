@@ -36,26 +36,35 @@
 //!   pump decodes on while the sink converts and encodes.
 //! - [`FilterGraph`]: FFmpeg's filters from a spec over frames, times kept; [`SoundGraph`] the same over sound;
 //!   [`Filtered`] puts a sink behind them.
+//! - [`PacketSource`]: packets a caller holds, such as a track of a tape, opened as [`MediaSource::Packets`] by the
+//!   pump and both readers as a file is, with the same seeks, hardware decode and ticks. Each packet's bytes are a
+//!   [`PacketBytes`] over any owner: FFmpeg reads them in place and drops the owner with its last reference, so no
+//!   packet is copied on the way to the decoder. A change of a stream's parameters reopens its decoder; a source
+//!   still being written is followed. [`MemoryPackets`] keeps a pump's packets in memory as such a source.
 //! - Feature `synth`: a synthetic recording (grey scenes with cuts, stamped frame indices, a tone, a jump) for tests
 //!   and benches.
 //!
 //! Ticks count the file's media clock: a nanosecond each, tick 0 the earliest start of its video and audio stream.
 //! Both readers of a file count the same ticks. Mapping them to a run's clock is the caller's.
 //!
-//! Its items in `FEATURES.md`: `TL-102`, `TL-103`, `TL-105`, `TL-109`, `TL-111`, `TL-113`, `TL-120`.
+//! Its items in `FEATURES.md`: `TL-102`, `TL-103`, `TL-105`, `TL-109`, `TL-111`, `TL-113`, `TL-120`, `TL-121`.
 
 mod error;
 mod feed;
 mod filter;
+mod held;
 #[expect(unsafe_code, reason = "ffmpeg-next has no safe interface for hardware devices")]
 mod hw;
 mod index;
+mod memory;
 mod nal;
+mod packet_source;
 #[expect(
     unsafe_code,
     reason = "ffmpeg-next reads few fields of a stream's codec parameters, and none of its extradata"
 )]
 mod params;
+mod params_in;
 #[expect(unsafe_code, reason = "ffmpeg-next has no interface to FFmpeg's codec parsers")]
 mod parse;
 mod pump;
@@ -68,10 +77,13 @@ mod source;
 pub mod synth;
 mod video;
 
-pub use crate::error::{FfmpegCause, FfmpegError};
+pub use crate::error::{FfmpegCause, FfmpegError, PacketsError};
 pub use crate::feed::{MediaSource, SegmentFeed};
 pub use crate::filter::{FilterGraph, SoundGraph};
+pub use crate::held::{PACKET_BYTES_MAX, PACKET_PADDING, PacketBytes, PacketBytesError};
 pub use crate::index::{FrameScan, REORDER_FRAMES_MAX, ScanCounts, ScanStep, ScannedIndex, scan};
+pub use crate::memory::{MemoryPackets, MemorySource, MemoryWriter};
+pub use crate::packet_source::{HeldPacket, Next, PacketSource, SourceError};
 pub use crate::params::{MediaParams, Ratio, SoundParams, StreamParams, VideoParams};
 pub use crate::pump::{
     DecodedSound, DecodedVideo, FrameSink, FrameType, PacketKind, PacketSink, Pump, PumpOptions, Pumped, SourcePacket, SpanEnd,

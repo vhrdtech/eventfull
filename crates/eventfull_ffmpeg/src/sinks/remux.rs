@@ -5,6 +5,7 @@ use std::path::Path;
 use ffmpeg_next::{Packet, Rational, codec, encoder, format};
 
 use crate::error::{FfmpegError, ff};
+use crate::held::share;
 use crate::pump::{PacketSink, Pump, SourcePacket};
 
 /// The pump's file's best video and audio stream copied into a file whose extension names the container.
@@ -22,12 +23,15 @@ impl Remux {
         let input = pump.input();
         let kept = [input.video, input.audio];
         let mut output = format::output(path).map_err(ff("create the remux"))?;
-        let mut map = vec![None; input.input.streams().count()];
-        for stream in input.input.streams().filter(|s| kept.contains(&Some(s.index()))) {
+        let mut map = vec![None; input.stream_count()];
+        for index in (0..input.stream_count()).filter(|i| kept.contains(&Some(*i))) {
+            let Some(params) = input.parameters(index) else {
+                continue;
+            };
             let mut out = output.add_stream(encoder::find(codec::Id::None)).map_err(ff("add a stream to the remux"))?;
-            out.set_parameters(stream.parameters());
-            if let Some(slot) = map.get_mut(stream.index()) {
-                *slot = Some((out.index(), stream.time_base()));
+            out.set_parameters(params);
+            if let Some(slot) = map.get_mut(index) {
+                *slot = Some((out.index(), input.time_base(index)));
             }
         }
         output.write_header().map_err(ff("write the remux's header"))?;
@@ -41,7 +45,7 @@ impl PacketSink for Remux {
             return Ok(());
         };
         let otb = self.output.stream(stream).map_or(itb, |s| s.time_base());
-        self.scratch.clone_from(packet.packet);
+        self.scratch = share(packet.packet)?;
         self.scratch.rescale_ts(itb, otb);
         self.scratch.set_position(-1);
         self.scratch.set_stream(stream);

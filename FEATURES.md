@@ -1330,7 +1330,9 @@ the note says so.
 - 🚧 **TL-102 ffmpeg-reader**: FFmpeg behind the media contracts, piece 2 of the decoders plan (P2555#30nov-2129b):
   `eventfull_ffmpeg`, the one crate linking FFmpeg (`ffmpeg-next`, system libraries), its range reader moved from
   zyablik's `zyablik_media` and made generic. `VideoReader` implements `VideoRead`: seek to the keyframe before a
-  span, stepping back further where the index points past it; every frame or one per slot of a rate; the decoder's
+  span, stepping back further where the index points past it, and to the first byte of an MPEG-TS or MPEG-PS file for
+  a read from its start (a seek there by time lands after its first IDR picture), and back again where a seek lands
+  past the last keyframe and decodes nothing; every frame or one per slot of a rate; the decoder's
   I420 or NV12, or scaled to I420, NV12, gray, RGB or RGBA through the filter graph with each frame's matrix and
   range; frames lent without a copy (`Frames::next_frame`) or as pictures, one `Arc` per frame. Hardware decode on
   VA-API or CUDA with a fallback, also where the device fails as it starts (TL-110), frames copied to memory;
@@ -1421,6 +1423,23 @@ the note says so.
   what one `run` writes. Tested: `tests/it/from.rs` (spans joined at IDR pictures in MPEG-TS at 48 kHz and anywhere
   in MP4 at 44.1 kHz equal one read: thumbnails, every frame, 16 kHz sound bit for bit, a restarting x264's packets;
   an end moved during a read, also behind what was given).
+- ✅ **TL-121 packet-source**: decode from packets a caller holds, with no copy: piece E4 of zyablik's media on tape
+  (P2555#1dec-0821). A `PacketSource` gives packets in decode order with their streams' `StreamParams`, seeks through
+  its own index and says when it is still being written; `MediaSource::Packets` opens `Pump`, `VideoReader` and
+  `SoundReader` over one as over a file, hardware decode and fallback included. `PacketBytes` wraps any owner of the
+  padded bytes (a slice of a ww_tape `MappedTape` with its hold, an `Arc<[u8]>`) in a read-only FFmpeg buffer: the
+  decoder takes a reference, frame threads keep the owner alive, the last reference drops it. Parameters become
+  FFmpeg's codec parameters (`params_in.rs`); a change of them drains the decoder and opens it again. A growing source
+  is followed by the pump and read to its current end by the readers. `MemoryPackets` keeps a pump's packets as a
+  `PacketSink` and gives them back as a `MemorySource`. Tested: eventfull_ffmpeg `tests/it/held.rs` (the file's frames
+  bit for bit and its sound from MPEG-TS and MP4, also on NVDEC on alma-1b's GTX 1080 Ti; no packet's bytes allocated
+  again on the way to a 4-thread decoder; a seek from the keyframe the index names; a source waited for while written;
+  a size change between two parts), `src/held.rs` unit tests (padding, in place, owner dropped once); eventfull_player
+  `tests/it/synth.rs` (held packets play frame-exact against their sound). Not yet: VA-API not checked (no device on
+  alma-1b); the packet track and its `PacketSource` over `MappedTape` are piece E6.
+- 🐛 **TL-122 player-before-first-frame**: the player shows no frame at tick 0 of an MPEG-TS file, whose sound starts
+  21 ms before its first picture: `on_screen` is `None` until the clock reaches that picture. Seen with
+  eventfull_player `tests/it/synth.rs` on a `.ts` recording.
 - ✅ **TL-108 still-images**: stills without FFmpeg, piece 10 of the decoders plan (P2555#30nov-2130g):
   `eventfull_image`, pure Rust (`image` with `png` and `jpeg` only: zune-jpeg decodes), builds for wasm32.
   `decode_picture` (PNG or JPEG bytes as gray, RGB or RGBA; JPEG colour BT.601 full); `Stills` (`VideoRead` for a file

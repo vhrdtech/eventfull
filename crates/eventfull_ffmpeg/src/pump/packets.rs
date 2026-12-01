@@ -62,7 +62,7 @@ impl Streams {
     /// The streams of `input` as it opened.
     pub(crate) fn new(input: &Input) -> Self {
         let mut streams = Self { streams: Vec::new() };
-        for index in 0..input.input.streams().count() {
+        for index in 0..input.stream_count() {
             streams.read(input, index, None);
         }
         streams
@@ -84,16 +84,15 @@ impl Streams {
 
     /// Read stream `index`'s parameters anew, the picture's size and format as `parsed` gives them where it does.
     fn read(&mut self, input: &Input, index: usize, parsed: Option<(i32, i32, i32)>) {
-        let Some(stream) = input.input.stream(index) else {
+        let Some(container) = input.parameters(index) else {
             return;
         };
-        let container = stream.parameters();
         let mut params = container.clone();
         if let Some((width, height, format)) = parsed {
             set_picture(&mut params, width, height, format);
         }
         let kind = kind_of(input, index);
-        let plain = StreamParams::read(&params, index, kind, stream.time_base(), stream.avg_frame_rate());
+        let plain = StreamParams::read(&params, index, kind, input.time_base(index), input.frame_rate(index));
         let size = plain.video().map_or((0, 0), |v| (v.width.cast_signed(), v.height.cast_signed()));
         let nals = Nals::of(&plain.codec, &plain.extradata);
         let old = self.streams.get_mut(index).and_then(Option::take);
@@ -123,7 +122,7 @@ impl Streams {
     /// packet's headers, as an H.264 stream's new SPS gives it.
     pub(crate) fn give(&mut self, input: &Input, packet: &Packet, sinks: &mut [&mut dyn PacketSink]) -> Result<(), FfmpegError> {
         let index = packet.stream();
-        let Some(container) = input.input.stream(index).map(|s| s.parameters()) else {
+        let Some(container) = input.parameters(index) else {
             return Ok(());
         };
         let data = packet.data().unwrap_or_default();

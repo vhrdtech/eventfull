@@ -3,7 +3,7 @@
 pub(crate) mod frames;
 pub(crate) mod probe;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use eventfull_picture::{FrameShape, HwDecode, Step, VideoInfo, VideoRead};
 use eventfull_time::TickSpan;
@@ -11,8 +11,8 @@ use ffmpeg_next::format::Pixel;
 use ffmpeg_next::{Dictionary, Rational, codec, decoder};
 
 use crate::error::{FfmpegCause, FfmpegError, ff};
-use crate::hw;
 use crate::source::{Input, frame_rate};
+use crate::{MediaSource, hw};
 
 pub use self::frames::{Frame, FrameIter, Frames, PlaneRef};
 
@@ -137,16 +137,27 @@ pub struct VideoReader {
     pub(crate) proven: bool,
     /// The fallback taken and not reported yet.
     fallback: Option<Fallback>,
+    /// The generation of the stream's parameters the decoder opened on ([`Input::generation`]).
+    pub(crate) generation: u32,
 }
 
 impl VideoReader {
     /// Open the video of the file at `path`, decoded where `options` say.
     pub fn open(path: &Path, options: VideoOptions) -> Result<Self, FfmpegError> {
-        let input = Input::open(path)?;
-        let index = input.video.ok_or_else(|| FfmpegError::NoVideo { path: PathBuf::from(path) })?;
-        let stream = input.input.stream(index).ok_or_else(|| FfmpegError::NoVideo { path: PathBuf::from(path) })?;
-        let (tb, rate) = (stream.time_base(), stream.avg_frame_rate());
-        let params = stream.parameters();
+        Self::open_source(MediaSource::File(path.to_owned()), options)
+    }
+
+    /// Open the video of `source`, decoded where `options` say: a file, or a caller's packets read where they lie.
+    ///
+    /// A byte stream cannot seek, so a reader over one reads only its first span. A packet source that is still
+    /// being written reads as far as it holds packets now, as a file being written does; where its stream's
+    /// parameters change, the decoder gives what it holds and opens again on the new ones.
+    pub fn open_source(source: MediaSource, options: VideoOptions) -> Result<Self, FfmpegError> {
+        let input = Input::open_source(source)?;
+        let no_video = || FfmpegError::NoVideo { input: input.name.clone() };
+        let index = input.video.ok_or_else(no_video)?;
+        let params = input.parameters(index).ok_or_else(no_video)?;
+        let (tb, rate) = (input.time_base(index), input.frame_rate(index));
         let (decoder, device, decode) = open_video(&params, options)?;
         let info = VideoInfo {
             width: decoder.width(),
@@ -155,6 +166,7 @@ impl VideoReader {
             length: input.length(),
             decode,
         };
+        let generation = input.generation(index);
         Ok(Self {
             input,
             index,
@@ -167,7 +179,31 @@ impl VideoReader {
             options,
             proven: false,
             fallback: None,
+            generation,
         })
+    }
+
+    /// Open the decoder again on the stream's parameters as they are now, on the device it decodes on; the old one
+    /// gave every frame it held.
+    pub(crate) fn reopen(&mut self) -> Result<(), FfmpegError> {
+        let params = self
+            .input
+            .parameters(self.index)
+            .ok_or_else(|| FfmpegError::NoVideo { input: self.input.name.clone() })?;
+        let options = if self.info.decode == self.options.device {
+            self.options
+        } else {
+            VideoOptions::only(self.info.decode).with_threads(self.options.threads)
+        };
+        let (decoder, device, decode) = open_video(&params, options)?;
+        (self.decoder, self.device, self.params) = (decoder, device, params);
+        (self.tb, self.rate) = (self.input.time_base(self.index), self.input.frame_rate(self.index));
+        self.info.width = self.decoder.width();
+        self.info.height = self.decoder.height();
+        self.info.frame_rate = frame_rate(self.rate);
+        self.info.decode = decode;
+        self.generation = self.input.generation(self.index);
+        Ok(())
     }
 
     /// The video stream.
