@@ -4,7 +4,8 @@
 //! The project file's mux resumed its last piece after its last whole block ([TapeMux::resume]); what the run wrote
 //! up to there reads. Its writer is made again from what the file holds of it: its record, notes, clocks, maps,
 //! hints and typed items ([DescribeState::resumed]), its tracks taken again from the mux under the numbers they have
-//! in the file ([ProjectRun::retake_track]).
+//! in the file ([ProjectRun::retake_track]). A track whose [TracksAdded](eventfull_core::Call::TracksAdded) entry a
+//! kill cut after its definition is named in a new entry.
 //!
 //! A recovery seals the items the live log holds past each events track's last chunk, closes each stream file after
 //! its last whole block, then ends the run with [Recovered](eventfull_core::Call::Recovered) and
@@ -18,7 +19,7 @@
 
 use std::sync::Arc;
 
-use eventfull_core::{CallOwned, ChainRef, RunId, RunOnly, StoreNote, TrackId};
+use eventfull_core::{CallOwned, ChainRef, RunId, RunOnly, StoreNote, TrackId, TracksOwned};
 use ww_tape::piece::ChainEnd;
 use ww_tape::{CloseReason, TrackDefOwned, TrackKindOwned};
 use ww_tape_summary::EventFields;
@@ -241,6 +242,7 @@ fn take(
     let reopened = (how == Retake::Reopen).then_some(CallOwned::Reopened(RunOnly { run: id }));
     let live = LiveRun::new(id, verdicts);
     let mut p = ProjectRun::resume(Arc::clone(project), (id, &live), (reopened, resumed.describe.bundle_defs()), &items)?;
+    name_tracks(project, id, &resumed.tracks)?;
     for (i, clock) in resumed.clocks.iter().enumerate() {
         let number = u32::try_from(i + 1).expect("clock numbers fit u32");
         p.add_clock(&crate::describe::clock_to_tape(number, clock))?;
@@ -276,6 +278,19 @@ fn take(
     };
     let shared = Shared::into_arc(Shared::new(id, options, record, unordered, core, live));
     Ok(Some(Taken { shared, reader, tracks: resumed.tracks }))
+}
+
+/// Name in a [TracksAdded](CallOwned::TracksAdded) entry each track of `tracks` that run `id` of `project` lacks: one
+/// defined before a kill cut its entry, in the project file or a stream file, so a put over it is not refused.
+fn name_tracks(project: &ProjectInner, id: RunId, tracks: &[TrackDefOwned]) -> Result<(), StoreError> {
+    let Some(run) = project.run(id) else {
+        return Ok(());
+    };
+    let unnamed: Vec<TrackId> = tracks.iter().map(track_def_id).filter(|t| !run.tracks.contains(t)).collect();
+    if !unnamed.is_empty() {
+        project.call(CallOwned::TracksAdded(TracksOwned { run: id, tracks: unnamed }))?;
+    }
+    Ok(())
 }
 
 /// How events track `def` of the run of `shared` sends its chunks.

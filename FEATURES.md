@@ -256,6 +256,12 @@ by IOWeaver" rather than "verified here".
   (`SeriesWriter::gap`) still starts a new grid only, with no hole. Tested: `eventfull_store` `tests/it/gaps.rs`
   (holes, a layer below, a reopen, a follower while written), `eventfull_packets` `tests/it/gap.rs` (seeks, a child
   killed by SIGKILL at 10 seeded points around a gap: after recovery and a resume every sealed packet and the gap kept).
+- ✅ **CORE-137 retaken-track-entry**: a writer killed after a track's definition and before its `TracksAdded`
+  entry left a track the project did not name: a recovery or reopen took it again, and a put over it was refused
+  (`Missing::Track`). The retake now names every such track in a `TracksAdded` entry (`project/resume.rs`
+  `name_tracks`). Tested: `tests/it/recover.rs`
+  (`a_track_defined_before_a_kill_without_its_entry_is_named_by_the_recovery`: a stream file's track, the project
+  file cut at each block boundary between, a put before and after a reopen that writes to it).
 - ✅ **CORE-129 store-model-test**: operations on a store as data (`eventfull_store_ops`: runs begun, events tracks
   added, items pushed at any start, seals, closes, reopens, cuts, snapshots, reads), a naive model of the items they
   leave, and `check`, which applies them to a memory store and a file store in step and compares each snapshot and

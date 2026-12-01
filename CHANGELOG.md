@@ -23,6 +23,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - New variants `HoleWhy::Gap`, `Refused::GapOverItems`, `ItemRule::InGap`, `Call::Gap`: exhaustive matches add an arm (CORE-136).
 
+### Fixed
+
+- A recovery names a track defined just before a kill; a put over it is no longer refused (CORE-137).
+
 ## [0.45.0] - 2026-12-02
 
 ### Added

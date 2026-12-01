@@ -671,3 +671,71 @@ fn a_crash_in_a_reopened_session_recovers_every_logged_item() {
     assert_eq!(r.events.unsealed(track_id()), None, "every logged item is in a chunk");
     assert_eq!(sealed(&r), want, "both sessions' items");
 }
+
+/// A writer killed after a track's definition and before its `TracksAdded` entry: the recovery names the track in an
+/// entry, so a put over it is not refused, before and after a reopen that writes to it. A stream file of its own holds
+/// its definition before the project file holds the entry; in the project file the mux writes the definition later.
+#[test]
+fn a_track_defined_before_a_kill_without_its_entry_is_named_by_the_recovery() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let clock = Arc::new(AtomicU64::new(0));
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("open");
+    let mut w = store_writer(&store, 70, logged_options(&clock, 0));
+    for i in 0..8i64 {
+        w.push(1, Tick(i * 3), Tick(i * 3), 0, &[i as u8; 4]).expect("push");
+        clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
+        w.tick().expect("tick");
+    }
+    let run = w.id();
+    let added_at = std::fs::metadata(&path).expect("the file").len();
+    let keys = common::track(2, 1, "keys", "k", eventfull_core::EventsDef::INSTANTS);
+    let keys_id = eventfull_store::describe::track_def_id(&keys);
+    let options = eventfull_store::EventsOptions { window: None, chain: eventfull_store::EventsChain::Own };
+    w.add_events_track_with(&keys, options).expect("keys");
+    // killed: nothing closed
+    drop((w, store));
+
+    let bytes = std::fs::read(&path).expect("the file");
+    let streams = eventfull_store::layout::files_dir(&path);
+    let mut cuts = 0;
+    for end in boundaries(&bytes).into_iter().filter(|e| *e as u64 >= added_at) {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let cut = common::project_path(scratch.path());
+        std::fs::write(&cut, &bytes[..end]).expect("cut");
+        if streams.exists() {
+            copy_dir(&streams, &eventfull_store::layout::files_dir(&cut));
+        }
+        let state = ProjectFile::read_state(&cut).expect("state");
+        let r = RunAt::new(scratch.path(), run).open(ReadMode::Prefix).expect("read");
+        let defined = r
+            .manifest
+            .iter()
+            .any(|(c, ts)| ts.contains(&keys_id) || *c == eventfull_core::ChainRef::Stream(keys_id));
+        if !defined || state.runs[&run].tracks.contains(&keys_id) {
+            continue;
+        }
+        cuts += 1;
+        let store = Store::open(&cut, StoreOptions::deterministic()).expect("open and recover");
+        assert!(store.project().state().runs[&run].tracks.contains(&keys_id), "at {end}: named");
+        let both = [track_id(), keys_id];
+        store.put(run, &both, None, eventfull_store::Aborted::Allow).expect("a put over both tracks");
+        let mut w = store.reopen(run, crate::live::options(4, 0)).expect("reopen");
+        let mut h = w.events(w.track_number(keys_id).expect("keys")).expect("keys' handle");
+        h.push(Tick(100), Tick(100), 0, b"k").expect("push");
+        drop(h);
+        w.close(CloseAs::Closed).expect("close");
+        store.put(run, &both, None, eventfull_store::Aborted::Allow).expect("a put after the reopen");
+        store.close().expect("close the store");
+    }
+    assert!(cuts >= 1, "a cut between the definition and the entry");
+}
+
+/// Copy the files of directory `from` into a new directory `to`.
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("dir");
+    for e in std::fs::read_dir(from).expect("read dir") {
+        let e = e.expect("entry");
+        std::fs::copy(e.path(), to.join(e.file_name())).expect("copy");
+    }
+}
