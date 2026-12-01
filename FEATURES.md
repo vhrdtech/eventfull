@@ -2294,8 +2294,8 @@ steps; the same steps run in a window or headless with a report. Plan: tpm P2555
   `ScenarioEntry` registers it with inventory. `Setup` gives a seed, a size (`test`, `bench`, `full`) and a scratch
   directory per run. `StepCtx` records metrics and checks. `run` takes the steps in order and times each, wall and CPU;
   a failed step stops the run, a failed check does not. `Worker` runs the steps on a thread: commands in, events out,
-  both bounded. A run gives the tables `<name>.steps`, `<name>.metrics` and `<name>.checks` of
-  `ww_tape_bench_report`.
+  both bounded; once `wait` says the worker ended, `send` refuses. A run gives the tables `<name>.steps`,
+  `<name>.metrics` and `<name>.checks` of `ww_tape_bench_report`.
 - ✅ **SCN-2 scenarios-window**: `eventfull_scenarios_ui`, the Scenarios page in `eventfull_gallery`'s frame, whose
   element pages share the window: `eventfull-gallery` and `just gallery` are gone. The page has
   scenario, size and seed pickers, and Step, Run all and Reset, disabled with the reason. Each step shows its state,

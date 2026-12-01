@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A scenario `Worker` refuses commands once `wait` returns None; a send could still succeed (SCN-1).
+
 ## [0.37.0] - 2026-12-01
 
 ### Added

@@ -1,8 +1,10 @@
 //! eventfull_scenario's tests: a counting scenario run headless and on a worker, and its report tables.
 
-use std::sync::Arc;
+use std::sync::{Arc, Barrier};
 
-use eventfull_scenario::{Command, Event, Options, Scenario, ScenarioEntry, Setup, Stage, StepCtx, StepError, StepInfo, Worker, find, run};
+use eventfull_scenario::{
+    Command, Event, Options, Scenario, ScenarioEntry, Setup, Stage, StepCtx, StepError, StepInfo, Worker, WorkerError, find, run,
+};
 
 const STEPS: &[StepInfo] = &[
     StepInfo { name: "one", about: "counts one" },
@@ -133,6 +135,31 @@ fn a_worker_tells_a_failed_step_and_ends() {
     assert_eq!(kinds(&all).last().map(String::as_str), Some("failed 2"));
     assert!(w.wait().is_none(), "the worker ended");
     assert!(w.send(Command::Step).is_err(), "and takes no more commands");
+}
+
+/// Holds the thread that drops it until the other side of the barrier comes.
+struct Held(Arc<Barrier>);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.wait();
+    }
+}
+
+#[test]
+fn a_worker_that_ended_for_wait_refuses_commands_before_its_thread_is_gone() {
+    // The worker drops its wake hook right after its end of the events, so `Held` stops the thread there.
+    let release = Arc::new(Barrier::new(2));
+    let held = Held(Arc::clone(&release));
+    let wake = Arc::new(move || {
+        let _held = &held;
+    });
+    let w = Worker::spawn(find("counting").expect("registered"), options(3), wake).expect("spawned");
+    w.send(Command::RunAll).expect("taken");
+    events_until(&w, |_| false);
+    let sent = w.send(Command::Step);
+    release.wait();
+    assert!(matches!(sent, Err(WorkerError::Ended)), "{sent:?}");
 }
 
 #[test]
