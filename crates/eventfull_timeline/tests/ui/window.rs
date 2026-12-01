@@ -1,16 +1,17 @@
-//! The window's pointer input through the timeline (TL-119), as a person gives it.
+//! The window's pointer input through the timeline (TL-119), as a person gives it: the wheel scrolls the lanes and the
+//! wheel sideways scrolls time.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use egui::{Event, Modifiers, MouseWheelUnit, Pos2, Rect, TouchPhase, Vec2, vec2};
+use egui::{Event, Modifiers, MouseWheelUnit, Pos2, Rect, TouchPhase, Vec2, pos2, vec2};
 use egui_kittest::Harness;
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline, TimelineResponse};
-use eventfull_view::arrange::NarrowRuler;
+use eventfull_view::arrange::{Hit, NarrowRuler};
 use eventfull_view::{LayoutOwned, Orientation, ViewState, Window};
 
 use crate::cpu_harness;
@@ -112,16 +113,27 @@ fn wheel(h: &mut Harness<'_, State>, at: Pos2, delta: Vec2, modifiers: Modifiers
 }
 
 #[test]
-fn shift_wheel_scrolls_the_lanes_and_the_wheel_time() {
+fn the_wheel_scrolls_the_lanes_and_sideways_or_with_shift_scrolls_time() {
     let mut h = harness(Orientation::Horizontal, SIZE);
     let before = shown(&h);
-    let lane = before.first().map(|x| x.1).expect("lanes on screen");
+    let first = before.first().copied().expect("lanes on screen");
     let t0 = start_s(&h);
-    wheel(&mut h, lane.center(), vec2(0.0, -60.0), Modifiers::SHIFT);
+    wheel(&mut h, first.1.center(), vec2(0.0, -60.0), Modifiers::NONE);
     let after = shown(&h);
-    assert_ne!(after.first(), before.first(), "Shift+wheel down scrolls the lanes up: {before:?} → {after:?}");
-    assert_eq!(start_s(&h), t0, "and leaves time");
-    wheel(&mut h, lane.center(), vec2(0.0, -60.0), Modifiers::NONE);
-    assert!(start_s(&h) > t0, "the wheel down is later");
+    assert_ne!(after.first(), before.first(), "the wheel turned down scrolls the lanes up: {before:?} → {after:?}");
+    assert_eq!(start_s(&h), t0, "the wheel alone leaves time");
+    let lane = after.first().map(|x| x.1).expect("lanes on screen");
+    wheel(&mut h, lane.center(), vec2(-60.0, 0.0), Modifiers::NONE);
+    let t1 = start_s(&h);
+    assert!(t1 > t0, "the wheel sideways scrolls time: {t1} after {t0}");
     assert_eq!(shown(&h).first(), after.first(), "and leaves the lanes");
+    wheel(&mut h, lane.center(), vec2(0.0, -60.0), Modifiers::SHIFT);
+    assert!(start_s(&h) > t1, "Shift+wheel down is later: {} after {t1}", start_s(&h));
+    assert_eq!(shown(&h).first(), after.first(), "and leaves the lanes");
+    wheel(&mut h, lane.center(), vec2(0.0, 60.0), Modifiers::NONE);
+    assert_eq!(shown(&h).first(), before.first(), "the wheel turned up brings the first lane back");
+    let head = pos2(lane.left() - 40.0, lane.center().y);
+    wheel(&mut h, head, vec2(0.0, -60.0), Modifiers::NONE);
+    assert!(matches!(h.state().responses.last().and_then(|r| r.window.hover), Some(Hit::Head(_))), "over a head");
+    assert_ne!(shown(&h).first(), before.first(), "the wheel over the heads scrolls the lanes too");
 }

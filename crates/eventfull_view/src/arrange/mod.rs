@@ -5,8 +5,8 @@
 //!
 //! One arrangement serves both orientations ([Orientation] in [WindowSettings], S1): the window turns as a whole, and
 //! nothing else changes. Lanes sit side by side across the time axis: rows under a header column when time runs
-//! across, columns under a head band when it runs down. They scroll across with Shift+wheel; the wheel scrolls time
-//! ([wheel]).
+//! across, columns under a head band when it runs down. They scroll across with the wheel; the wheel sideways or with Shift
+//! held scrolls time ([wheel]).
 //!
 //! The arrangement speaks in screen points from the window's top left corner ([Area]): it is the one place where
 //! orientation turns along and across into x and y. Lanes keep their own along and across coordinates for their
@@ -506,17 +506,25 @@ pub enum WheelAction {
     Across(f32),
 }
 
-/// What `w` does: the wheel scrolls time, down being later in both orientations; Shift+wheel scrolls the lanes
-/// across; none with Ctrl held, which zooms, or with no delta.
+/// What `w` does: as in a video editor, the wheel scrolls the lanes and Shift+wheel scrolls time.
+///
+/// The wheel scrolls the lanes across, down showing lanes further on. The wheel sideways (a tilt, a touchpad swiped
+/// across) or turned with Shift held scrolls time, down and right being later. None with Ctrl held, which zooms, or
+/// with no delta. A delta both ways goes the larger way only.
 pub fn wheel(w: Wheel) -> Option<WheelAction> {
     if w.zoom {
         return None;
     }
-    // a wheel turned with Shift held comes as dx on some platforms, as dy on others
-    let d = if w.dy == 0.0 { w.dx } else { w.dy };
+    let sideways = w.dx.abs() > w.dy.abs();
+    let d = if sideways { w.dx } else { w.dy };
     if d == 0.0 {
         return None;
     }
-    // egui reports the content's motion: a wheel turned down moves content up, a negative dy
-    Some(if w.shift { WheelAction::Across(-d) } else { WheelAction::Time(-d) })
+    // egui reports the content's motion: a wheel turned down moves content up, a negative dy. A wheel turned with
+    // Shift held comes as dx on some platforms, as dy on others.
+    Some(if sideways || w.shift {
+        WheelAction::Time(-d)
+    } else {
+        WheelAction::Across(-d)
+    })
 }

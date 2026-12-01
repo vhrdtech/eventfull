@@ -119,8 +119,8 @@ pub fn sizes(theme: &Theme, o: Orientation) -> arrange::Sizes {
     }
 }
 
-/// Paints the window at `origin` and takes this frame's input: the wheel and a drag move `view`'s time, Shift+wheel
-/// moves `scroll` across, a click on a lane puts the cursor there.
+/// Paints the window at `origin` and takes this frame's input: the wheel moves `scroll` across, the wheel sideways,
+/// Shift+wheel and a drag move `view`'s time, a click on a lane puts the cursor there.
 ///
 /// # Errors
 ///
@@ -233,11 +233,12 @@ fn navigate(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowInput, sc
             view.pan_px(-f64::from(d), vp)?;
         }
     }
-    let Some(p) = ui.input(|i| i.pointer.hover_pos()).filter(|p| timed.contains(*p)) else {
+    // the heads take the wheel too, for the lanes across; zoom needs a point along time
+    let Some(p) = ui.input(|i| i.pointer.hover_pos()).filter(|p| timed.union(r(a.heads)).contains(*p)) else {
         return Ok(clicked);
     };
     let (delta, mods, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers, i.zoom_delta()));
-    if zoom != 1.0 {
+    if zoom != 1.0 && timed.contains(p) {
         view.zoom_about_px(along(p), f64::from(zoom), vp)?;
     }
     match arrange::wheel(Wheel { dx: delta.x, dy: delta.y, shift: mods.shift, zoom: mods.command }) {

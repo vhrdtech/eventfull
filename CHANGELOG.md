@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** the wheel scrolls the lanes, also over their heads; the wheel sideways or Shift+wheel scrolls time (TL-119).
+
 ### Fixed
 
 - Shift+wheel scrolls the lanes in the timeline widget; its lane anchor undid every scroll (TL-119).

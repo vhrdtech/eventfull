@@ -1695,7 +1695,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
     down the side or on top (S11), the marker column by width, names or numbers (S12). The narrow ruler (S3,
     `NarrowRuler`) is the app's: compact under 900 points when set.
   - Input: `hit` names the part, slot or group head under a point with its along and across; `wheel` maps the wheel
-    to time (down is later) and Shift+wheel to the lanes across (frame v10). `readout` gives the readout bar's fields
+    to the lanes across and the wheel sideways or Shift+wheel to time (frame v10, TL-119). `readout` gives the readout bar's fields
     (cursor, selection, its extent and rate, the view's span, the host's own), dropped by need to the bar's length.
   - Painter: `eventfull_timeline::window::show` paints the chrome over an arrangement (toolbar with the orientation
     switch, ruler and its A B C head, marker column, group and lane heads, cursor and selection across the lanes,
@@ -1709,10 +1709,14 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
     `v01_window_{wide,narrow}_{light,dark}` and `frame1_window_wide_{light,dark}` with event and series lanes.
   - E7 still owes: the readout's item counts and selected item, the marker lane's content, the overview's
     content (TL-51).
-- 🚧 **TL-119 window-pointer-input**: the window's pointer as in a video editor, one table for both orientations.
+- 🚧 **TL-119 window-pointer-input**: the window's pointer as in a video editor, one table for both orientations
+  (frame v10's table in tpm P2555 `design/ui-prototype.md`).
+  - Wheel: over the lanes, the ruler, the marker column or the heads it scrolls the lanes across; the wheel sideways
+    or Shift+wheel scrolls time; Ctrl+wheel and pinch zoom about the pointer (`arrange::wheel`). A delta both ways
+    goes the larger way only.
   - Fixed: the widget's lane anchor undid every scroll the window asked for, so Shift+wheel never moved the lanes in
     an app.
-  - Tested: `eventfull_timeline` `tests/ui/window.rs`.
+  - Tested: `eventfull_timeline` `tests/ui/window.rs`; `eventfull_view` `tests/it/arrange.rs` (the wheel table).
 - 📋 **TL-86 vertical-inner-group-heads**: with time down, an open group inside another has no head of its own: its
   columns sit under the outer group's tier. Nested group heads, as stacked tiers or a prefix in the track tier, come
   with nested lanes and path groups (E8).
