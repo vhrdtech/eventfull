@@ -626,12 +626,22 @@ impl Timeline {
             // a run written here: its backfill runs ride inside it, snapshotted now, this track only
             at.record = self.inner.record_of(run);
             let mut l = Some(live);
+            // the last run of the chain written here, and its record
+            let (mut last, mut record) = (run, at.record.clone());
             while let Some(r) = l {
+                if r.run != run {
+                    record = record.map(|rec| backfill_run(&rec, last));
+                    last = r.run;
+                }
                 if let Some(t) = r.track_snapshot(track) {
                     at.clock = at.clock.or(t.clock);
                     at.sources.push(Source::Snap { run: r.run, track: t, cache: Arc::clone(&self.inner.cache) });
                 }
                 l = r.backfill();
+            }
+            // a reopened run takes its backfill run again only at its first late item: until then it is read closed
+            if let Some(record) = record {
+                self.add_backfills_after(&mut at, track, (last, record))?;
             }
             if at.sources.is_empty()
                 && let Ok(index) = self.run_index(run)
@@ -672,9 +682,15 @@ impl Timeline {
     /// is read, or makes the layer partial. A run under such an id whose files don't note it as the backfill run of
     /// the one before ends the list.
     fn add_backfills(&self, at: &mut RunAt, track: TrackId) -> Result<(), StoreError> {
-        let Some(mut record) = at.record.clone() else { return Ok(()) };
+        let Some(record) = at.record.clone() else { return Ok(()) };
+        self.add_backfills_after(at, track, (at.run, record))
+    }
+
+    /// [Self::add_backfills] from run `after` of `at`'s chain, of record `record`, on: those of its backfill runs this
+    /// process doesn't write.
+    fn add_backfills_after(&self, at: &mut RunAt, track: TrackId, (after, mut record): (RunId, RunRecordOwned)) -> Result<(), StoreError> {
         let mut ids = Vec::with_capacity(usize::from(NESTED_BACKFILL_DEPTH_MAX));
-        let mut parent = at.run;
+        let mut parent = after;
         for _ in 0..NESTED_BACKFILL_DEPTH_MAX {
             record = backfill_run(&record, parent);
             let Some(id) = crate::write::run_id(&record, at.run.nonce) else {
@@ -683,8 +699,11 @@ impl Timeline {
             ids.push(id);
             parent = id;
         }
-        let mut parent = at.run;
+        let mut parent = after;
         for id in ids {
+            if self.inner.live_of(id).is_some() {
+                break;
+            }
             let Some(state) = self.inner.run_state(id) else { break };
             if state.hidden || state.removed {
                 at.state = TrackState::Partial { backfill: id, why: Missing::Gone };

@@ -862,6 +862,14 @@ the note says so.
 - ✅ **CORE-103 memory-run-quiet-definitions**: a fresh open of a run in memory keeps the definition of a track whose
   chunks were all dropped, as a follower does: since ww_tape 5d71ea7 each new piece starts with the definitions of
   the tracks it carries (`chain.rs`, `cut`). Test: `a_track_wholly_dropped_keeps_its_definition`.
+- ✅ **CORE-127 reopened-backfill-read**: a run reopened in the store reads its backfill run's items while it is
+  written, before a late item of the new session takes the backfill run again; the timeline used to show them only
+  once closed (`timeline.rs`, `add_backfills_after`). Found by the model test (CORE-129). Test:
+  `reopen::a_reopened_run_reads_its_backfill_run_before_its_next_late_item`.
+- ✅ **CORE-128 backfill-track-numbers**: a late item of a reopened run reaches its backfill run under a track number
+  and clock number of the backfill run's own; it was refused `TrackNumberTaken` when the two runs numbered their
+  tracks differently (`Shared::backfill_track`). Found by the model test (CORE-129). Test:
+  `reopen::late_items_of_a_reopened_run_reach_its_backfill_run_under_its_numbers`.
 - 📋 **CORE-109 records-blocks-as-events**: an events track a writer puts in records blocks, not chunks (example_drive's
   `log` and `temp`, a slow track), reads as events: `ChainReader` keeps records only of state tracks, so
   `event_reads` gives such a track no items. The book's drive-hour shot leaves `log` and `temp` out until it lands

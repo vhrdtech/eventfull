@@ -236,6 +236,68 @@ fn a_reopened_series_with_no_sample_is_told_its_first_tick() {
 }
 
 crate::common::on_both! {
+/// A reopened run numbers its tracks anew, and so does its backfill run taken again: late items of an old track and of
+/// a track added since both reach the backfill run, each under a number of its own there.
+fn late_items_of_a_reopened_run_reach_its_backfill_run_under_its_numbers(b) {
+    let root = common::At::new(b);
+    let store = root.store(eventfull_store::StoreOptions::deterministic());
+    let items: Vec<(i64, i64)> = (0..12i64).map(|i| if i % 5 == 4 { (i, i + 1) } else { (i * 10, i * 10 + 1) }).collect();
+    let mut w = crate::straighten::begin(&store, &common::run_record(3), &items);
+    let main = w.id();
+    let spans = eventfull_core::EventsDef { ends: eventfull_core::Ends::Spans, flags: false };
+    let ry = common::track(2, 1, "ry", "a", spans);
+    w.add_events_track(&ry).expect("a second track");
+    for s in [200, 210, 2] {
+        w.push(2, Tick(s), Tick(s + 1), 0, b"ry").expect("push");
+    }
+    assert!(w.close(CloseAs::Closed).expect("close").backfill.is_some(), "late items went to a backfill run");
+    store.set_current(main).expect("current");
+    let mut w = store.reopen(main, crate::live::options(4, 1)).expect("reopen");
+    let clock = w.clock_number(&common::clock(common::HOST, "host")).expect("the host clock");
+    let tx = common::track(w.next_track_number().expect("a number"), clock, "tx", "a", spans);
+    let tx_id = eventfull_store::describe::track_def_id(&tx);
+    let mut h = w.add_events_track(&tx).expect("a new track");
+    store.put(main, &[tx_id], None, eventfull_store::Aborted::Allow).expect("put");
+    for s in [500, 510, 520, 530, 540, 3, 550] {
+        h.push(Tick(s), Tick(s + 1), 0, b"tx").expect("push");
+    }
+    let rx = w.track_number(crate::live::track_id()).expect("rx in the reopened run");
+    let mut old = w.events(rx).expect("rx's handle");
+    for s in [600, 610, 620, 630, 640, 1] {
+        old.push(Tick(s), Tick(s + 1), 0, b"rx").expect("push");
+    }
+    drop((h, old));
+    w.close(CloseAs::Closed).expect("close");
+    let t = store.timeline().expect("timeline");
+    let starts = |id| -> Vec<i64> { t.track(id).expect("track").items(None).expect("items").items.iter().map(|i| i.start).collect() };
+    assert_eq!(starts(tx_id), [3, 500, 510, 520, 530, 540, 550]);
+    let mut want: Vec<i64> = items.iter().map(|i| i.0).chain([1, 600, 610, 620, 630, 640]).collect();
+    want.sort_unstable();
+    assert_eq!(starts(crate::live::track_id()), want);
+}
+}
+
+crate::common::on_both! {
+/// A run reopened in the store reads its backfill run's items while it is written, before a late item of this
+/// session takes the backfill run again.
+fn a_reopened_run_reads_its_backfill_run_before_its_next_late_item(b) {
+    let root = common::At::new(b);
+    let store = root.store(eventfull_store::StoreOptions::deterministic());
+    let items: Vec<(i64, i64)> = (0..40i64).map(|i| if i % 5 == 4 { (100 - i, 101 - i) } else { (i * 10, i * 10 + 1) }).collect();
+    let w = crate::straighten::begin(&store, &common::run_record(2), &items);
+    let main = w.id();
+    let done = w.close(CloseAs::Closed).expect("close");
+    assert!(done.backfill.is_some(), "late items went to a backfill run");
+    store.set_current(main).expect("current");
+    let before = crate::straighten::timeline_items(&store);
+    assert_eq!(before.len(), items.len());
+    let w = store.reopen(main, crate::live::options(4, 1)).expect("reopen");
+    assert_eq!(crate::straighten::timeline_items(&store), before, "the same items while written again");
+    drop(w);
+}
+}
+
+crate::common::on_both! {
 /// A store's run with a backfill run, reopened in the store: a late item goes to the backfill run it had, taken
 /// again, the timeline gives every item of both sessions in order, and a straighten reads them all.
 fn a_store_reopens_a_run_and_its_backfill_run(b) {

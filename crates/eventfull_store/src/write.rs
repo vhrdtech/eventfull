@@ -623,6 +623,28 @@ impl Shared {
         self.core().ids.get(&id.0).copied()
     }
 
+    /// Track `def` of this run as its backfill run `b` adds it: under `b`'s next free number and `b`'s number of
+    /// the track's clock. A reopened backfill run numbers its tracks and clocks its own way; relations name their
+    /// targets by run and identity, never by number.
+    pub(crate) fn backfill_track(&self, b: &Self, def: &TrackDefOwned) -> Result<TrackDefOwned, StoreError> {
+        let clock = def.clock.get();
+        let key = (clock as usize).checked_sub(1).and_then(|i| self.core().clocks.get(i).cloned());
+        let key = key.ok_or(StoreError::Refused(Refused::UnknownClockNumber { number: clock }))?;
+        let core = b.core();
+        // take_backfill gave the backfill run every clock of this run
+        let at = core
+            .clocks
+            .iter()
+            .position(|c| *c == key)
+            .ok_or(StoreError::Refused(Refused::UnknownClockNumber { number: clock }))?;
+        let highest = core.describe.track_numbers().filter(|n| *n < LINEAGE_TRACK).max().unwrap_or(0);
+        let number = highest.checked_add(1).filter(|n| *n < LINEAGE_TRACK).ok_or(StoreError::Refused(Refused::TooMany))?;
+        let mut def = crate::relations::backfill_def(def);
+        def.number = ww_tape::TrackNum::new(number);
+        def.clock = ww_tape::ClockNum::new(u32::try_from(at + 1).expect("clock numbers fit u32"));
+        Ok(def)
+    }
+
     /// The backfill run, made now when there is none. A backfill run has none: its tracks take every item.
     pub fn backfill(&self) -> Result<Arc<Self>, StoreError> {
         assert!(!self.unordered, "a backfill run takes late items itself, it gets no backfill run");

@@ -24,6 +24,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `Store::path` returns `Option<&Path>`: None for a memory store (CORE-126).
 - **Breaking:** `RunReader`'s chains are `ChainReader<ProjectPieces>`, not `ChainReader<PieceFiles>` (CORE-126).
 
+### Fixed
+
+- A reopened run's timeline shows its backfill run's items before its next late item (CORE-127).
+- A late item of a reopened run no longer fails with `TrackNumberTaken` in its backfill run (CORE-128).
+
 ### Removed
 
 - **Breaking:** `Refused::LateInMemory`, `refused_late_items` and `RunClosed::refused_late_items`: memory runs keep late items (CORE-126).

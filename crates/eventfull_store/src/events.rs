@@ -34,7 +34,7 @@ use crate::live::{ChunkLoc, LiveTrack, OpenChunk, Sealed, TrackRules};
 use crate::project::run::Sends;
 use crate::read::LeafNode;
 use crate::read::chunk::group_sums_of;
-use crate::relations::{StoredValues, backfill_def};
+use crate::relations::StoredValues;
 use crate::write::{CHUNK_ITEMS_MAX, Parked, Shared};
 
 /// One events track's writer: what its handle holds, and the run while no handle does.
@@ -169,7 +169,7 @@ impl EventTrack {
                 if let Some(hints) = shared.hints(id) {
                     b.hint(id, hints)?;
                 }
-                EventsWriter::add(&b, &backfill_def(&self.def), None, self.window)?
+                EventsWriter::add(&b, &shared.backfill_track(&b, &self.def)?, None, self.window)?
             };
             self.backfill = Some(Box::new(h));
         }
