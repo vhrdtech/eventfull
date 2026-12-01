@@ -112,7 +112,10 @@ fn timed(collect: &Collect, p: &Seen) -> Timed {
     }
 }
 
-/// ffprobe reads the file at `path` without an error: the packets it counts in each stream.
+/// ffprobe reads the file at `path` without an error: the packets it counts in each stream, by the stream's index.
+///
+/// The flat form names each value by its section: FFmpeg 9 also lists an MPEG-TS program's streams, under
+/// `programs.`, which are left out.
 fn ffprobe(path: &Path) -> Vec<u64> {
     let out = Command::new("ffprobe")
         .env_clear()
@@ -124,14 +127,22 @@ fn ffprobe(path: &Path) -> Vec<u64> {
             "-show_entries",
             "stream=nb_read_packets",
             "-of",
-            "csv=p=0",
+            "flat",
         ])
         .arg(path)
         .output()
         .expect("ffprobe missing: it comes with FFmpeg's tools");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success() && stderr.is_empty(), "ffprobe reads {}: {stderr}", path.display());
-    String::from_utf8_lossy(&out.stdout).lines().map(|l| l.trim().parse().expect("a count")).collect()
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let counts: Vec<u64> = stdout
+        .lines()
+        .filter_map(|l| l.strip_prefix("streams.stream."))
+        .filter_map(|l| l.split_once(".nb_read_packets="))
+        .map(|(_, n)| n.trim_matches('"').parse().expect("a count"))
+        .collect();
+    assert!(!counts.is_empty(), "ffprobe counts the streams of {}: {stdout}", path.display());
+    counts
 }
 
 /// Copy `packets` into `path` as `options` say.
@@ -171,11 +182,7 @@ fn stamps(path: &Path) -> Vec<u32> {
 
 #[test]
 fn packets_muxed_into_mp4_and_ts_demux_to_the_same_packets() {
-    let dir = tempfile::Builder::new()
-        .prefix("muxdbg")
-        .tempdir_in("/home/roman/.claude-vhrd3/jobs/5fd44c19/tmp")
-        .expect("scratch");
-    let dir = Box::leak(Box::new(dir));
+    let dir = tempfile::tempdir().expect("scratch");
     for ext in ["mp4", "ts"] {
         let source = write(dir.path(), &format!("source.{ext}"), &recording(), WriteOptions::default());
         let packets = held(&[&source]);
@@ -259,12 +266,19 @@ fn a_span_plays_from_its_start_to_its_end() {
         );
         assert_eq!(ffprobe(&target).iter().sum::<u64>(), copied.packets, "{ext}: ffprobe reads it");
     }
-    let start = Command::new("ffprobe")
-        .args(["-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0"])
+    let out = Command::new("ffprobe")
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .args(["-v", "error", "-show_entries", "format=start_time", "-of", "flat"])
         .arg(dir.path().join("span.mp4"))
         .output()
-        .expect("ffprobe");
-    let start: f64 = String::from_utf8_lossy(&start.stdout).trim().parse().expect("a start");
+        .expect("ffprobe missing: it comes with FFmpeg's tools");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let start: f64 = stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("format.start_time="))
+        .map(|v| v.trim_matches('"').parse().expect("a start"))
+        .unwrap_or_else(|| panic!("ffprobe gives the file's start: {stdout}"));
     assert!(start.abs() < 0.001, "the MP4 file starts at 0: {start}");
 }
 
