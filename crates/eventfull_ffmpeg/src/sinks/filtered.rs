@@ -1,5 +1,7 @@
 //! A frame sink behind filter graphs.
 
+use eventfull_time::Tick;
+
 use crate::error::FfmpegError;
 use crate::filter::{FilterGraph, SoundGraph};
 use crate::pump::{DecodedSound, DecodedVideo, FrameSink, Pumped};
@@ -68,6 +70,10 @@ impl<S: FrameSink> FrameSink for Filtered<S> {
             }
             None => self.sink.sound(sound),
         }
+    }
+
+    fn span(&mut self, from: Tick, end: Tick) -> Result<Tick, FfmpegError> {
+        self.sink.span(from, end)
     }
 
     fn finish(&mut self, pumped: &Pumped) -> Result<(), FfmpegError> {

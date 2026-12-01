@@ -5,6 +5,7 @@ mod filtered;
 mod image;
 mod mux;
 mod out;
+mod place;
 mod remux;
 mod sound;
 mod threaded;

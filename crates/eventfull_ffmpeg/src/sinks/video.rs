@@ -67,7 +67,8 @@ pub struct VideoEncoderOptions {
     pub gop: Option<NonZeroU32>,
     /// A fresh encoder at every multiple of this length on the media clock, from tick 0: each stretch is encoded
     /// alone, so its packets are the same whatever was encoded before it, with a deterministic encoder (x264 on one
-    /// thread). `None` keeps one encoder throughout.
+    /// thread). `None` keeps one encoder throughout. In a span of a read from a keyframe it encodes the stretches
+    /// that start in the span, each whole.
     pub restart: Option<Ticks>,
 }
 
@@ -78,6 +79,8 @@ pub struct VideoEncoderOptions {
 pub struct VideoEncoder<O = EncodedFile> {
     options: VideoEncoderOptions,
     open: Option<VideoPart>,
+    /// The span of a read from a keyframe, for the encoder once it opens.
+    span: Option<(Tick, Tick)>,
     out: O,
     finished: bool,
 }
@@ -94,7 +97,7 @@ impl<O: PacketOut> VideoEncoder<O> {
     pub fn new(options: VideoEncoderOptions, out: O) -> Result<Self, FfmpegError> {
         crate::source::init()?;
         VideoPart::check(&options)?;
-        Ok(Self { options, open: None, out, finished: false })
+        Ok(Self { options, open: None, span: None, out, finished: false })
     }
 
     /// Frames encoded: slots at a rate, frames at every frame.
@@ -115,13 +118,25 @@ impl<O: PacketOut> VideoEncoder<O> {
 
 impl<O: PacketOut> FrameSink for VideoEncoder<O> {
     fn video(&mut self, frame: &DecodedVideo<'_>) -> Result<(), FfmpegError> {
-        let Self { options, open, out, .. } = self;
+        let Self { options, open, out, span, .. } = self;
         if open.is_none() {
             let setup = out.setup()?;
-            *open = Some(VideoPart::open(options, frame, setup, &mut |e| to_out(out, e))?);
+            let mut part = VideoPart::open(options, frame, setup, &mut |e| to_out(out, e))?;
+            if let Some((from, end)) = *span {
+                part.span(from, end);
+            }
+            *open = Some(part);
         }
         let part = open.as_mut().expect("opened above when missing");
         part.video(frame, &mut |e| to_out(out, e))
+    }
+
+    fn span(&mut self, from: Tick, end: Tick) -> Result<Tick, FfmpegError> {
+        self.span = Some((from, end));
+        if let Some(part) = self.open.as_mut() {
+            part.span(from, end);
+        }
+        Ok(stretches(self.options.restart, from, end).1)
     }
 
     fn finish(&mut self, pumped: &Pumped) -> Result<(), FfmpegError> {
@@ -255,6 +270,16 @@ fn ticks_of(ts: i64, tb: Rational) -> i64 {
     i64::try_from(ns).unwrap_or(if ns < 0 { i64::MIN } else { i64::MAX })
 }
 
+/// The frames a span of a read from a keyframe encodes: from `from` to `end`, or with a `restart` the stretches
+/// that start there, from the first multiple of it at or after `from` to the first at or after `end`.
+pub(super) fn stretches(restart: Option<Ticks>, from: Tick, end: Tick) -> (Tick, Tick) {
+    let up = |t: i64, period: i64| t.div_euclid(period).saturating_add(i64::from(t.rem_euclid(period) != 0)).saturating_mul(period);
+    match restart.map(|r| r.0).filter(|p| *p > 0) {
+        Some(period) => (Tick(up(from.0, period)), Tick(up(end.0, period))),
+        None => (from, end),
+    }
+}
+
 /// A video encoder writing one stream: a [`VideoEncoder`]'s, or a [`Mux`](super::Mux)'s.
 pub(super) struct VideoPart {
     encoding: Encoding,
@@ -324,6 +349,12 @@ impl VideoPart {
         self.cadence.count()
     }
 
+    /// Encode only the frames of the span from `from` to `end`: see [`stretches`].
+    pub(super) fn span(&mut self, from: Tick, end: Tick) {
+        let (from, end) = stretches(self.encoding.options.restart, from, end);
+        self.cadence.span(from, end);
+    }
+
     /// Take `frame`, encoding what is due.
     pub(super) fn video(&mut self, frame: &DecodedVideo<'_>, emit: &mut super::Emit<'_>) -> Result<(), FfmpegError> {
         let Self { encoding, cadence } = self;
@@ -347,7 +378,7 @@ pub struct RawFrame<'a> {
 }
 
 impl RawFrame<'_> {
-    /// Its number: the slot at a rate, else the frame's count from the first.
+    /// Its number: the slot at a rate, counted from tick 0, else the frame's count from the first given.
     pub fn index(&self) -> u64 {
         self.index
     }
@@ -464,6 +495,11 @@ impl<O: FrameOut> FrameSink for RawVideo<O> {
         let format = self.cadence.format();
         let Self { out, cadence } = self;
         cadence.frame(frame, |f, index, start| out.frame(&RawFrame { frame: f, format, index, start }))
+    }
+
+    fn span(&mut self, from: Tick, end: Tick) -> Result<Tick, FfmpegError> {
+        self.cadence.span(from, end);
+        Ok(end)
     }
 
     fn finish(&mut self, pumped: &Pumped) -> Result<(), FfmpegError> {

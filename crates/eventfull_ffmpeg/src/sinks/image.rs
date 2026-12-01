@@ -50,6 +50,8 @@ struct Jpeg {
 /// Of frames in the same ms only the first is encoded.
 pub struct ImageWriter<O = JpegFiles> {
     options: ImageOptions,
+    /// The span of a read from a keyframe, ns of the media clock: frames starting in it are written.
+    window: (i64, i64),
     jpeg: Option<Jpeg>,
     times: Vec<Tick>,
     packet: Packet,
@@ -74,6 +76,7 @@ impl<O: PacketOut> ImageWriter<O> {
         encoder::find(codec::Id::MJPEG).ok_or_else(|| FfmpegError::NoEncoder { name: "mjpeg".to_owned() })?;
         Ok(Self {
             options,
+            window: (i64::MIN, i64::MAX),
             jpeg: None,
             times: Vec::new(),
             packet: Packet::empty(),
@@ -122,7 +125,8 @@ impl<O: PacketOut> FrameSink for ImageWriter<O> {
             Pick::Keyframes => frame.keyframe(),
             Pick::Every => true,
         };
-        if !picked || self.times.last().is_some_and(|l| l.0.div_euclid(1_000_000) >= ms) {
+        let inside = (self.window.0..self.window.1).contains(&frame.start().0);
+        if !picked || !inside || self.times.last().is_some_and(|l| l.0.div_euclid(1_000_000) >= ms) {
             return Ok(());
         }
         let size = (frame.width(), frame.height());
@@ -147,6 +151,11 @@ impl<O: PacketOut> FrameSink for ImageWriter<O> {
         self.out.packet(&EncodedPacket { packet: &self.packet, time_base: tb, start: frame.start() })?;
         self.times.push(frame.start());
         Ok(())
+    }
+
+    fn span(&mut self, from: Tick, end: Tick) -> Result<Tick, FfmpegError> {
+        self.window = (from.0, end.0);
+        Ok(end)
     }
 
     fn finish(&mut self, _pumped: &Pumped) -> Result<(), FfmpegError> {

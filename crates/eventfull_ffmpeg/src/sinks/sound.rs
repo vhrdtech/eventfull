@@ -5,6 +5,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use eventfull_sound::SoundShape;
+use eventfull_time::Tick;
 use ffmpeg_next::format::Sample;
 use ffmpeg_next::format::sample::Type as Layout;
 use ffmpeg_next::software::resampling;
@@ -12,6 +13,7 @@ use ffmpeg_next::{ChannelLayout, Packet, Rational, codec, encoder, frame};
 
 use super::out::to_out;
 use super::out::{EncodedFile, EncodedPacket, EncodedStream, PacketOut, Setup};
+use super::place::{Placed, Placer};
 use super::{Emit, Encoded, dictionary, encoder_named};
 use crate::error::{FfmpegError, ff, io};
 use crate::params::StreamParams;
@@ -23,84 +25,6 @@ const SILENCE_CHUNK: u64 = 16 * 1024;
 
 /// An encoder's frame where it gives no size of its own, samples per channel.
 const FRAME_DEFAULT: usize = 4096;
-
-/// Decoded sound resampled to a shape, sample `k` at `k / rate` of the media clock.
-///
-/// Silence fills where the sound starts later than the samples written by more than a fiftieth of a second: before
-/// the sound's start and over a jump in its timestamps.
-struct Placer {
-    shape: SoundShape,
-    resampler: Option<resampling::Context>,
-    resampled: frame::Audio,
-    /// Samples per channel given out.
-    written: u64,
-}
-
-impl Placer {
-    fn new(shape: SoundShape) -> Self {
-        Self {
-            shape,
-            resampler: None,
-            resampled: frame::Audio::empty(),
-            written: 0,
-        }
-    }
-
-    fn channels(&self) -> usize {
-        usize::from(self.shape.channels.get())
-    }
-
-    /// The default layout of the shape's channels; built where used, as FFmpeg's layout holds a pointer and is not
-    /// `Send`.
-    fn layout(&self) -> ChannelLayout {
-        ChannelLayout::default(i32::from(self.shape.channels.get()))
-    }
-
-    /// Take `sound`: the samples of silence due before it, per channel; its samples, interleaved, into `out`.
-    fn sound(&mut self, sound: &DecodedSound<'_>, out: &mut Vec<f32>) -> Result<u64, FfmpegError> {
-        let rate = self.shape.rate.get();
-        let at = u64::try_from(i128::from(sound.start().0.max(0)) * i128::from(rate) / crate::source::NANOS).unwrap_or(u64::MAX);
-        let silence = if at > self.written + u64::from(rate / 50) {
-            at - self.written
-        } else {
-            0
-        };
-        self.written += silence;
-        if self.resampler.is_none() {
-            let frame = sound.frame;
-            let layout = if frame.channel_layout().channels() > 0 {
-                frame.channel_layout()
-            } else {
-                ChannelLayout::default(i32::from(frame.channels()))
-            };
-            let context = resampling::Context::get(frame.format(), layout, frame.rate(), Sample::F32(Layout::Packed), self.layout(), rate)
-                .map_err(ff("make the audio resampler"))?;
-            self.resampler = Some(context);
-        }
-        let resampler = self.resampler.as_mut().expect("made above when missing");
-        resample::run(resampler, Some(sound.frame), &mut self.resampled)?;
-        self.take(out);
-        Ok(silence)
-    }
-
-    /// The resampler's last samples into `out`.
-    fn flush(&mut self, out: &mut Vec<f32>) -> Result<(), FfmpegError> {
-        if let Some(resampler) = self.resampler.as_mut() {
-            resample::run(resampler, None, &mut self.resampled)?;
-            self.take(out);
-        }
-        Ok(())
-    }
-
-    /// The resampled frame's samples into `out`.
-    fn take(&mut self, out: &mut Vec<f32>) {
-        let n = self.resampled.samples();
-        let bytes = n * self.channels() * 4;
-        let data = self.resampled.data(0).get(..bytes).expect("a packed frame holds its samples");
-        out.extend(data.as_chunks::<4>().0.iter().map(|b| f32::from_ne_bytes(*b)));
-        self.written += n as u64;
-    }
-}
 
 /// How raw samples are stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -122,7 +46,8 @@ impl RawFormat {
     }
 }
 
-/// Where a [`RawSound`]'s samples go, each numbered from tick 0: sample `k` at `k / rate` of the media clock.
+/// Where a [`RawSound`]'s samples go, each numbered from tick 0: sample `k` at `k / rate` of the media clock. They
+/// come in order, each call's first sample the one after the call before.
 pub trait SampleOut {
     /// Take `count` samples of silence per channel, from sample `first` on.
     fn silence(&mut self, first: u64, count: u64) -> Result<(), FfmpegError>;
@@ -136,7 +61,7 @@ pub trait SampleOut {
     }
 }
 
-/// Raw sound into a file: the channels of each sample interleaved, samples after samples, from tick 0.
+/// Raw sound into a file: the channels of each sample interleaved, samples after samples, from the first given.
 pub struct RawSoundFile {
     path: PathBuf,
     file: BufWriter<File>,
@@ -188,10 +113,11 @@ impl SampleOut for RawSoundFile {
 }
 
 /// Raw sound resampled to a shape, to an out: sample `k` at `k / rate` of the media clock.
+///
+/// Its samples start at tick 0, or at a span's start in a read from a keyframe, silent where the file has no sound.
 pub struct RawSound<O = RawSoundFile> {
     placer: Placer,
     out: O,
-    buf: Vec<f32>,
 }
 
 impl RawSound {
@@ -205,12 +131,12 @@ impl RawSound {
 impl<O: SampleOut> RawSound<O> {
     /// Raw sound of `shape` to `out`.
     pub fn new(shape: SoundShape, out: O) -> Self {
-        Self { placer: Placer::new(shape), out, buf: Vec::new() }
+        Self { placer: Placer::new(shape), out }
     }
 
-    /// Samples per channel given out.
+    /// The number of the sample given out next, counted from tick 0.
     pub fn samples(&self) -> u64 {
-        self.placer.written
+        self.placer.written()
     }
 
     /// The out.
@@ -222,17 +148,13 @@ impl<O: SampleOut> RawSound<O> {
     pub fn into_out(self) -> O {
         self.out
     }
+}
 
-    /// Give out `silence` samples of silence from sample `first`, then the samples in `buf`.
-    fn give(&mut self, first: u64, silence: u64) -> Result<(), FfmpegError> {
-        if silence > 0 {
-            self.out.silence(first, silence)?;
-        }
-        if !self.buf.is_empty() {
-            self.out.samples(first + silence, &self.buf)?;
-            self.buf.clear();
-        }
-        Ok(())
+/// Placed sound into `out`.
+fn to_samples(out: &mut impl SampleOut, placed: Placed<'_>) -> Result<(), FfmpegError> {
+    match placed {
+        Placed::Silence { first, count } => out.silence(first, count),
+        Placed::Samples { first, values } => out.samples(first, values),
     }
 }
 
@@ -243,16 +165,21 @@ pub fn to_s16(v: f32) -> i16 {
 
 impl<O: SampleOut> FrameSink for RawSound<O> {
     fn sound(&mut self, sound: &DecodedSound<'_>) -> Result<(), FfmpegError> {
-        let first = self.placer.written;
-        let silence = self.placer.sound(sound, &mut self.buf)?;
-        self.give(first, silence)
+        let Self { placer, out } = self;
+        placer.sound(sound, &mut |p| to_samples(out, p))
     }
 
-    fn finish(&mut self, _pumped: &Pumped) -> Result<(), FfmpegError> {
-        let first = self.placer.written;
-        self.placer.flush(&mut self.buf)?;
-        self.give(first, 0)?;
-        self.out.finish()
+    fn span(&mut self, from: Tick, end: Tick) -> Result<Tick, FfmpegError> {
+        self.placer.span(from, end);
+        Ok(end)
+    }
+
+    fn finish(&mut self, pumped: &Pumped) -> Result<(), FfmpegError> {
+        let Self { placer, out } = self;
+        if pumped.until.is_none() {
+            placer.flush(&mut |p| to_samples(out, p))?;
+        }
+        out.finish()
     }
 }
 
@@ -292,7 +219,7 @@ impl<O: PacketOut> SoundEncoder<O> {
         Ok(Self { part, out, finished: false })
     }
 
-    /// Samples per channel placed.
+    /// The number of the sample placed next, counted from tick 0.
     pub fn samples(&self) -> u64 {
         self.part.samples()
     }
@@ -314,12 +241,17 @@ impl<O: PacketOut> FrameSink for SoundEncoder<O> {
         part.sound(sound, Some(&mut |e| to_out(out, e)))
     }
 
-    fn finish(&mut self, _pumped: &Pumped) -> Result<(), FfmpegError> {
+    fn span(&mut self, from: Tick, end: Tick) -> Result<Tick, FfmpegError> {
+        self.part.span(from, end);
+        Ok(end)
+    }
+
+    fn finish(&mut self, pumped: &Pumped) -> Result<(), FfmpegError> {
         if std::mem::replace(&mut self.finished, true) {
             return Ok(());
         }
         let Self { part, out, .. } = self;
-        part.finish(&mut |e| to_out(out, e))?;
+        part.finish(pumped, &mut |e| to_out(out, e))?;
         out.finish()
     }
 }
@@ -327,14 +259,21 @@ impl<O: PacketOut> FrameSink for SoundEncoder<O> {
 /// A sound encoder writing one stream: a [`SoundEncoder`]'s, or a [`Mux`](super::Mux)'s.
 pub(super) struct SoundPart {
     placer: Placer,
+    frames: SoundFrames,
+}
+
+/// The encoder of a [`SoundPart`], with the samples placed and not encoded yet.
+struct SoundFrames {
     encoder: encoder::Audio,
     /// From the placer's floats to the encoder's format, at the same rate.
     convert: resampling::Context,
     converted: frame::Audio,
     frame_size: usize,
+    channels: usize,
+    rate: u32,
     /// Samples not encoded yet, interleaved.
     pending: Vec<f32>,
-    /// The next frame's first sample.
+    /// The number of the first sample pending, on the grid from tick 0.
     pts: i64,
     tb: Rational,
 }
@@ -373,84 +312,105 @@ impl SoundPart {
             0 => FRAME_DEFAULT,
             n => n as usize,
         };
-        Ok(Self {
-            placer: Placer::new(options.shape),
+        let frames = SoundFrames {
             encoder,
             convert,
             converted: frame::Audio::empty(),
             frame_size,
+            channels: usize::from(options.shape.channels.get()),
+            rate: r,
             pending: Vec::new(),
             pts: 0,
             tb,
-        })
+        };
+        Ok(Self { placer: Placer::new(options.shape), frames })
     }
 
-    /// Samples per channel placed: written, or held until the packets can go out.
+    /// The number of the sample placed next, counted from tick 0: written, or held until the packets can go out.
     pub(super) fn samples(&self) -> u64 {
-        self.placer.written
+        self.placer.written()
     }
 
     /// Samples per channel held, not encoded yet.
     pub(super) fn held(&self) -> u64 {
-        (self.pending.len() / self.placer.channels()) as u64
+        (self.frames.pending.len() / self.frames.channels) as u64
     }
 
     /// The rate it writes.
     pub(super) fn rate(&self) -> u32 {
-        self.placer.shape.rate.get()
+        self.frames.rate
+    }
+
+    /// Write only the samples from `from` to `end`.
+    pub(super) fn span(&mut self, from: Tick, end: Tick) {
+        self.placer.span(from, end);
     }
 
     /// Take `sound`; with `emit`, encode the whole frames pending, else hold them until the packets can go out.
-    pub(super) fn sound(&mut self, sound: &DecodedSound<'_>, emit: Option<&mut Emit<'_>>) -> Result<(), FfmpegError> {
-        let from = self.pending.len();
-        let silence = self.placer.sound(sound, &mut self.pending)?;
-        if let Some(emit) = emit {
-            if silence > 0 {
-                self.silence(from, silence, emit)?;
-            }
-            return self.encode(false, emit);
-        }
-        let after = self.pending.split_off(from);
-        let n = usize::try_from(silence).map_err(|_too_long| FfmpegError::BadOption { what: "sound" })?;
-        self.pending.resize(self.pending.len() + n * self.placer.channels(), 0.0);
-        self.pending.extend(after);
-        Ok(())
+    pub(super) fn sound(&mut self, sound: &DecodedSound<'_>, mut emit: Option<&mut Emit<'_>>) -> Result<(), FfmpegError> {
+        let Self { placer, frames } = self;
+        placer.sound(sound, &mut |p| frames.take(p, emit.as_deref_mut()))
     }
 
     /// Encode the whole frames held.
     pub(super) fn flush_held(&mut self, emit: &mut Emit<'_>) -> Result<(), FfmpegError> {
-        self.encode(false, emit)
+        self.frames.encode(false, emit)
     }
 
-    /// The sound ended: encode the rest and what the encoder holds.
-    pub(super) fn finish(&mut self, emit: &mut Emit<'_>) -> Result<(), FfmpegError> {
-        self.placer.flush(&mut self.pending)?;
-        self.encode(true, emit)?;
-        self.encoder.send_eof().map_err(ff("encode the sound"))?;
-        self.drain(emit)
-    }
-
-    /// Add `silence` samples of silence before what `pending` holds past `from`, encoding whole frames as they fill.
-    fn silence(&mut self, from: usize, silence: u64, emit: &mut Emit<'_>) -> Result<(), FfmpegError> {
-        let after = self.pending.split_off(from);
-        let channels = self.placer.channels();
-        let mut left = silence;
-        while left > 0 {
-            let n = left.min(SILENCE_CHUNK);
-            self.pending
-                .resize(self.pending.len() + usize::try_from(n).expect("a chunk fits usize") * channels, 0.0);
-            self.encode(false, emit)?;
-            left -= n;
+    /// The sound ended: encode the rest and what the encoder holds. The resampler's tail is placed where the read
+    /// reached the file's end.
+    pub(super) fn finish(&mut self, pumped: &Pumped, emit: &mut Emit<'_>) -> Result<(), FfmpegError> {
+        let Self { placer, frames } = self;
+        if pumped.until.is_none() {
+            placer.flush(&mut |p| frames.take(p, Some(&mut *emit)))?;
         }
-        self.pending.extend(after);
-        Ok(())
+        frames.encode(true, emit)?;
+        frames.encoder.send_eof().map_err(ff("encode the sound"))?;
+        frames.drain(emit)
+    }
+}
+
+impl SoundFrames {
+    /// Take placed sound; with `emit`, encode the whole frames pending as they fill, else hold them.
+    fn take(&mut self, placed: Placed<'_>, mut emit: Option<&mut Emit<'_>>) -> Result<(), FfmpegError> {
+        let first = match &placed {
+            Placed::Silence { first, .. } | Placed::Samples { first, .. } => *first,
+        };
+        if self.pending.is_empty() {
+            self.pts = i64::try_from(first).map_err(|_far| FfmpegError::BadOption { what: "sound" })?;
+        }
+        match placed {
+            Placed::Samples { values, .. } => self.pending.extend_from_slice(values),
+            Placed::Silence { count, .. } => {
+                let mut left = count;
+                while left > 0 {
+                    let n = match emit {
+                        Some(_) => left.min(SILENCE_CHUNK),
+                        None => left,
+                    };
+                    let n_values = usize::try_from(n)
+                        .ok()
+                        .and_then(|n| n.checked_mul(self.channels))
+                        .ok_or(FfmpegError::BadOption { what: "sound" })?;
+                    self.pending.resize(self.pending.len() + n_values, 0.0);
+                    if let Some(emit) = emit.as_deref_mut() {
+                        self.encode(false, emit)?;
+                    }
+                    left -= n;
+                }
+            }
+        }
+        match emit {
+            Some(emit) => self.encode(false, emit),
+            None => Ok(()),
+        }
     }
 
     /// Encode the whole frames pending, and the rest too at the `end`.
     fn encode(&mut self, end: bool, emit: &mut Emit<'_>) -> Result<(), FfmpegError> {
-        let channels = self.placer.channels();
-        let layout = self.placer.layout();
-        let rate = self.placer.shape.rate.get();
+        let channels = self.channels;
+        let layout = ChannelLayout::default(i32::try_from(channels).unwrap_or(i32::MAX));
+        let rate = self.rate;
         let mut from = 0;
         while self.pending.len() - from >= self.frame_size * channels || (end && from < self.pending.len()) {
             let n = self.frame_size.min((self.pending.len() - from) / channels);
@@ -474,11 +434,11 @@ impl SoundPart {
 
     /// Give out every packet the encoder has ready, each starting at its first sample.
     fn drain(&mut self, emit: &mut Emit<'_>) -> Result<(), FfmpegError> {
-        let rate = i128::from(self.placer.shape.rate.get());
+        let rate = i128::from(self.rate);
         let mut packet = Packet::empty();
         while self.encoder.receive_packet(&mut packet).is_ok() {
             let ns = i128::from(packet.pts().unwrap_or(0)) * crate::source::NANOS / rate;
-            let start = eventfull_time::Tick(i64::try_from(ns).unwrap_or(i64::MAX));
+            let start = Tick(i64::try_from(ns).unwrap_or(i64::MAX));
             emit(Encoded::Packet(EncodedPacket { packet: &packet, time_base: self.tb, start }))?;
         }
         Ok(())

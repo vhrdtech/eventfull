@@ -45,9 +45,9 @@ impl PacketOut for Packets {
 
 /// Raw frames as the caller keeps them: their bytes, and each one's number and start.
 #[derive(Debug, Default)]
-struct Frames {
-    bytes: Vec<u8>,
-    frames: Vec<(u64, Tick)>,
+pub(crate) struct Frames {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) frames: Vec<(u64, Tick)>,
 }
 
 impl FrameOut for Frames {

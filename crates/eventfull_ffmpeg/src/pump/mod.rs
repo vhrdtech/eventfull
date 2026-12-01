@@ -1,6 +1,7 @@
 //! The pump: one read of a file, its packets to packet sinks and its decoded frames and sound to frame sinks.
 
 mod cadence;
+mod from;
 mod packets;
 
 use std::path::Path;
@@ -18,6 +19,7 @@ use crate::video::{Device, Fallback, VideoOptions, open_video};
 use crate::{MediaSource, PlaneRef, SourceInfo, hw};
 
 pub(crate) use self::cadence::Cadence;
+pub use self::from::SpanEnd;
 pub use self::packets::FrameType;
 use self::packets::Streams;
 
@@ -244,6 +246,8 @@ pub struct Pumped {
     pub fallback: Option<Fallback>,
     /// The threads of the decoder that decoded the video, as FFmpeg counts them once open; `None` without video.
     pub decode_threads: Option<u16>,
+    /// Where a read from a keyframe stopped: its span's end. `None` where the read reached the file's end.
+    pub until: Option<Tick>,
 }
 
 /// Where a pump's packets go: each packet read, in the file's order, each stream's parameters before its first
@@ -271,6 +275,17 @@ pub trait FrameSink {
     /// Take decoded sound.
     fn sound(&mut self, _sound: &DecodedSound<'_>) -> Result<(), FfmpegError> {
         Ok(())
+    }
+
+    /// Take the span of a read from a keyframe ([`Pump::run_from`]): write only what falls in `from..end`. It comes
+    /// before the first frame, and again with the same `from` where the end moves.
+    ///
+    /// Answers where it needs video until: `end`, or later for a stretch it writes whole, as a restarting encoder
+    /// does. Video comes from the frame on screen at `from` until a frame starts at the latest such tick; sound
+    /// comes from a preroll before `from` and past `end`, for a resampler to start and end on the same samples as in
+    /// a read of the whole file.
+    fn span(&mut self, _from: Tick, end: Tick) -> Result<Tick, FfmpegError> {
+        Ok(end)
     }
 
     /// The file is read: write what is left and close.
@@ -328,6 +343,8 @@ struct State {
     on_device: u64,
     /// The range being read, for a read over ranges.
     window: Option<Window>,
+    /// The span being read, for a read from a keyframe.
+    span: Option<from::Reading>,
 }
 
 impl State {
@@ -342,6 +359,7 @@ impl State {
             video_frames: 0,
             on_device: 0,
             window: None,
+            span: None,
         }
     }
 
@@ -353,6 +371,7 @@ impl State {
             decoded_on: video.map(|v| if self.on_device > 0 { v.decode } else { HwDecode::Software }),
             fallback: video.and_then(|v| v.fallback),
             decode_threads: video.map(|v| u16::try_from(v.decoder.threading().count).unwrap_or(u16::MAX)),
+            until: None,
         }
     }
 }
@@ -468,7 +487,6 @@ impl Pump {
         cancel: &AtomicBool,
     ) -> Result<Pumped, FfmpegError> {
         let mut state = State::new();
-        let clock = self.input.clock;
         let mut packet = Packet::empty();
         loop {
             if cancel.load(Ordering::Relaxed) {
@@ -479,24 +497,12 @@ impl Pump {
                 Err(ffmpeg_next::Error::Eof) => break,
                 Err(e) => return Err(ff("read the file")(e)),
             }
-            let stream = packet.stream();
-            if let Some(v) = self.video.as_mut().filter(|v| v.index == stream) {
-                decode_video(v, Some(&packet), clock, &mut state, frames)?;
-            } else if let Some(s) = self.sound.as_mut().filter(|s| s.index == stream) {
-                s.decoder.send_packet(&packet).map_err(ff("decode the audio"))?;
-                drain_sound(s, clock, &mut state, frames)?;
-            }
+            self.decode(&packet, &mut state, frames)?;
             if !packets.is_empty() {
                 self.streams.give(&self.input, &packet, packets)?;
             }
         }
-        if let Some(v) = self.video.as_mut() {
-            decode_video(v, None, clock, &mut state, frames)?;
-        }
-        if let Some(s) = self.sound.as_mut() {
-            s.decoder.send_eof().map_err(ff("decode the audio"))?;
-            drain_sound(s, clock, &mut state, frames)?;
-        }
+        self.decode_end(&mut state, frames)?;
         let pumped = state.pumped(self.video.as_ref());
         for sink in packets.iter_mut() {
             sink.finish()?;
@@ -569,7 +575,6 @@ impl Pump {
 
     /// Read the range of `state`'s window: true where the seek landed after its start and must step back.
     fn read_window(&mut self, state: &mut State, frames: &mut [&mut dyn FrameSink], cancel: &AtomicBool) -> Result<bool, FfmpegError> {
-        let clock = self.input.clock;
         let mut packet = Packet::empty();
         loop {
             if cancel.load(Ordering::Relaxed) {
@@ -578,24 +583,12 @@ impl Pump {
             match read_packet(&mut self.input.input, &mut packet) {
                 Ok(()) => {}
                 Err(ffmpeg_next::Error::Eof) => {
-                    if let Some(v) = self.video.as_mut() {
-                        decode_video(v, None, clock, state, frames)?;
-                    }
-                    if let Some(s) = self.sound.as_mut() {
-                        s.decoder.send_eof().map_err(ff("decode the audio"))?;
-                        drain_sound(s, clock, state, frames)?;
-                    }
+                    self.decode_end(state, frames)?;
                     break;
                 }
                 Err(e) => return Err(ff("read the file")(e)),
             }
-            let stream = packet.stream();
-            if let Some(v) = self.video.as_mut().filter(|v| v.index == stream) {
-                decode_video(v, Some(&packet), clock, state, frames)?;
-            } else if let Some(s) = self.sound.as_mut().filter(|s| s.index == stream) {
-                s.decoder.send_packet(&packet).map_err(ff("decode the audio"))?;
-                drain_sound(s, clock, state, frames)?;
-            }
+            self.decode(&packet, state, frames)?;
             let w = state.window.as_ref().expect("a read over ranges has its window");
             if w.retry {
                 return Ok(true);
@@ -613,6 +606,34 @@ impl Pump {
             give_held(state, frames)?;
         }
         Ok(false)
+    }
+}
+
+impl Pump {
+    /// Send `packet` to its stream's decoder, where the pump decodes that stream, and give on what it decodes.
+    fn decode(&mut self, packet: &Packet, state: &mut State, frames: &mut [&mut dyn FrameSink]) -> Result<(), FfmpegError> {
+        let clock = self.input.clock;
+        let stream = packet.stream();
+        if let Some(v) = self.video.as_mut().filter(|v| v.index == stream) {
+            decode_video(v, Some(packet), clock, state, frames)?;
+        } else if let Some(s) = self.sound.as_mut().filter(|s| s.index == stream) {
+            s.decoder.send_packet(packet).map_err(ff("decode the audio"))?;
+            drain_sound(s, clock, state, frames)?;
+        }
+        Ok(())
+    }
+
+    /// The file ended: give on what the decoders still hold.
+    fn decode_end(&mut self, state: &mut State, frames: &mut [&mut dyn FrameSink]) -> Result<(), FfmpegError> {
+        let clock = self.input.clock;
+        if let Some(v) = self.video.as_mut() {
+            decode_video(v, None, clock, state, frames)?;
+        }
+        if let Some(s) = self.sound.as_mut() {
+            s.decoder.send_eof().map_err(ff("decode the audio"))?;
+            drain_sound(s, clock, state, frames)?;
+        }
+        Ok(())
     }
 }
 
@@ -688,6 +709,13 @@ fn drain_video(v: &mut VideoDecoding, clock: Clock, state: &mut State, sinks: &m
         }
         let end = frame_end(frame, ts, v.tb, clock, v.rate).max(t.saturating_add(1));
         state.last = Some(t);
+        if let Some(span) = state.span.as_mut() {
+            span.video_at = Some(t);
+            if end <= span.from {
+                continue;
+            }
+            span.given = span.given.max(end);
+        }
         let (t, end) = match state.window.as_mut() {
             None => (t, end),
             Some(w) => {
@@ -732,9 +760,15 @@ fn drain_sound(s: &mut SoundDecoding, clock: Clock, state: &mut State, sinks: &m
             continue;
         };
         let start = clock.at(ts, s.tb);
+        if let Some(span) = state.span.as_mut() {
+            span.sound_at = Some(start);
+        }
         let Some(w) = state.window.as_mut() else {
             let sound = DecodedSound { frame: &state.audio, start };
             state.sound_end = Some(state.sound_end.map_or(sound.end().0, |e| e.max(sound.end().0)));
+            if let Some(span) = state.span.as_mut() {
+                span.given = span.given.max(sound.end().0);
+            }
             for sink in sinks.iter_mut() {
                 sink.sound(&sound)?;
             }
@@ -821,7 +855,7 @@ fn give_sound(
 }
 
 /// Samples `from..to` of `frame`, a copy.
-fn trim(frame: &frame::Audio, from: usize, to: usize) -> frame::Audio {
+pub(crate) fn trim(frame: &frame::Audio, from: usize, to: usize) -> frame::Audio {
     let layout = if frame.channel_layout().channels() > 0 {
         frame.channel_layout()
     } else {

@@ -2,9 +2,11 @@
 
 use std::path::Path;
 
+use eventfull_time::Tick;
+
 use super::out::{FileStream, Setup};
 use super::sound::SoundPart;
-use super::video::VideoPart;
+use super::video::{VideoPart, stretches};
 use super::{Encoded, Muxed};
 use crate::error::FfmpegError;
 use crate::pump::{DecodedSound, DecodedVideo, FrameSink, Pumped};
@@ -35,6 +37,8 @@ pub struct Mux {
     video: VideoEncoderOptions,
     open: Option<(VideoPart, FileStream)>,
     sound: Option<(SoundPart, FileStream)>,
+    /// The span of a read from a keyframe, for the video once it opens.
+    span: Option<(Tick, Tick)>,
     finished: bool,
 }
 
@@ -76,6 +80,7 @@ impl Mux {
             video: options.video,
             open: None,
             sound,
+            span: None,
             finished: false,
         })
     }
@@ -93,10 +98,13 @@ impl Mux {
 
 impl FrameSink for Mux {
     fn video(&mut self, frame: &DecodedVideo<'_>) -> Result<(), FfmpegError> {
-        let Self { muxed, setup, video, open, sound, .. } = self;
+        let Self { muxed, setup, video, open, sound, span, .. } = self;
         if open.is_none() {
             let mut added = None;
-            let part = VideoPart::open(video, frame, *setup, &mut |e| into_file(muxed, None, &mut added, e))?;
+            let mut part = VideoPart::open(video, frame, *setup, &mut |e| into_file(muxed, None, &mut added, e))?;
+            if let Some((from, end)) = *span {
+                part.span(from, end);
+            }
             muxed.header()?;
             *open = Some((part, added.ok_or(FfmpegError::BadOption { what: "video" })?));
             if let Some((part, stream)) = sound.as_mut() {
@@ -122,6 +130,17 @@ impl FrameSink for Mux {
         Ok(())
     }
 
+    fn span(&mut self, from: Tick, end: Tick) -> Result<Tick, FfmpegError> {
+        self.span = Some((from, end));
+        if let Some((part, _)) = self.open.as_mut() {
+            part.span(from, end);
+        }
+        if let Some((part, _)) = self.sound.as_mut() {
+            part.span(from, end);
+        }
+        Ok(stretches(self.video.restart, from, end).1)
+    }
+
     fn finish(&mut self, pumped: &Pumped) -> Result<(), FfmpegError> {
         if std::mem::replace(&mut self.finished, true) {
             return Ok(());
@@ -132,7 +151,7 @@ impl FrameSink for Mux {
             None => muxed.header()?,
         }
         if let Some((part, stream)) = sound.as_mut() {
-            part.finish(&mut |e| stream.take(muxed, &e))?;
+            part.finish(pumped, &mut |e| stream.take(muxed, &e))?;
         }
         muxed.trailer()
     }

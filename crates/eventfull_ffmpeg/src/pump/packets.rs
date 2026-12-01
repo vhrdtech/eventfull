@@ -73,6 +73,15 @@ impl Streams {
         self.streams.iter().flatten().map(|s| &s.params)
     }
 
+    /// Whether `packet` holds a picture a decode can start at and give every frame on from there: an IDR where the
+    /// codec has them, else a keyframe.
+    pub(crate) fn starts_decode(&self, packet: &Packet) -> bool {
+        match self.streams.get(packet.stream()).and_then(Option::as_ref).and_then(|s| s.nals) {
+            Some(nals) => nals.idr(packet.data().unwrap_or_default()),
+            None => packet.is_key(),
+        }
+    }
+
     /// Read stream `index`'s parameters anew, the picture's size and format as `parsed` gives them where it does.
     fn read(&mut self, input: &Input, index: usize, parsed: Option<(i32, i32, i32)>) {
         let Some(stream) = input.input.stream(index) else {
