@@ -118,22 +118,54 @@ fn keep_nonzero(offset: u64, bytes: &[u8], kept: &mut Vec<HeadBytesOwned>) {
     push(start, bytes.get(start..));
 }
 
-/// Write `head` as the next value of the heads track `track` of `mux`, its wall time `wall`, and sync it: what a
-/// [PruneTrack](eventfull_core::PruneTrack) entry names.
-pub(crate) fn write(
+/// A head encoded and the value it will be on the heads track, nothing written yet: what a prune asks the host's hook
+/// with, before it writes ([crate::CallHook]).
+pub(crate) struct Pending {
+    bytes: Vec<u8>,
+    values: ww_tape_mux::BytesHandle<crate::sink::RunTapes>,
+    at: HeadRef,
+}
+
+/// `head` encoded as the next value of the heads track `track` of `mux`: its id, length and hash known, nothing
+/// written. The track is held until the head is written or dropped, so no other value takes its id.
+pub(crate) fn prepare(
     mux: &ww_tape_mux::TapeMux<crate::sink::RunTapes>,
     track: ww_tape::TrackNum,
-    wall: i64,
     head: &TrackHeadOwned,
-) -> Result<HeadRef, StoreError> {
+) -> Result<Pending, StoreError> {
     let bytes = head.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-    let mut values = mux.bytes(track, ww_tape::bytes_track::BytesOptions::default()).map_err(StoreError::Mux)?;
-    values.begin(wall).map_err(StoreError::Mux)?;
-    values.write(&bytes).map_err(StoreError::Mux)?;
-    let seal = values.finish().map_err(StoreError::Mux)?;
-    drop(values);
-    mux.sync().map_err(StoreError::Mux)?;
-    Ok(HeadRef { value: seal.id.0.get(), len: seal.len, hash: seal.hash })
+    let values = mux.bytes(track, ww_tape::bytes_track::BytesOptions::default()).map_err(StoreError::Mux)?;
+    let at = HeadRef {
+        value: values.next_part().get(),
+        len: bytes.len() as u64,
+        hash: *blake3::hash(&bytes).as_bytes(),
+    };
+    Ok(Pending { bytes, values, at })
+}
+
+impl Pending {
+    /// The head's reference once written: what a [PruneTrack](eventfull_core::Call::PruneTrack) entry names.
+    pub(crate) fn head(&self) -> HeadRef {
+        self.at
+    }
+
+    /// Write the head, its wall time `wall`, and sync it: what a prune does before its entry.
+    ///
+    /// # Panics
+    ///
+    /// When the value written is not the one [Self::head] named: the heads track's writer gave another id, length or
+    /// hash than it promised, and the entry would name another value.
+    pub(crate) fn write(mut self, mux: &ww_tape_mux::TapeMux<crate::sink::RunTapes>, wall: i64) -> Result<HeadRef, StoreError> {
+        let id = self.values.begin(wall).map_err(StoreError::Mux)?;
+        assert_eq!(id.0.get(), self.at.value, "the heads track gives the value the id it promised");
+        self.values.write(&self.bytes).map_err(StoreError::Mux)?;
+        let seal = self.values.finish().map_err(StoreError::Mux)?;
+        drop(self.values);
+        mux.sync().map_err(StoreError::Mux)?;
+        let written = HeadRef { value: seal.id.0.get(), len: seal.len, hash: seal.hash };
+        assert_eq!(written, self.at, "the head is written as the hook was asked of it");
+        Ok(written)
+    }
 }
 
 /// Why a head's value read back is refused.

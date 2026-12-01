@@ -16,6 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `Store::prune_track`: remove a closed run's track's stream file, keeping its summaries and item tree (CORE-133).
 - A pruned track reads as `TrackState::Pruned`, its items and samples a `HoleWhy::Pruned` hole (CORE-133).
+- A hook vetoing a prune leaves the project file unchanged; an adjusted prune is refused (`PRUNE_ADJUSTED`) (CORE-133).
 - Residency and explain show pruned chunks as `Residency::Pruned`, never damaged; the overlay draws them faint (CORE-133).
 
 ### Changed
@@ -23,6 +24,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `TrackState`, `HoleWhy`, `Missing`, `Verdict` gain `Pruned`; `RunRefused` gains `Pruned`, `NoStreamFile`, `HeadAboveMax` (CORE-133).
 - Breaking: `RunReader` has a `pruned` field: the tracks read from their heads (CORE-133).
 - Breaking: `ResidencyColumn` and `ChunksExplain` have a `pruned` count; `Residency` gains `Pruned` (CORE-133).
+- A writable open defines the project file's `heads` track beside its project track (CORE-133).
 
 ## [0.39.0] - 2026-12-01
 

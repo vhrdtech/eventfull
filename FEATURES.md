@@ -196,8 +196,11 @@ by IOWeaver" rather than "verified here".
   `RunFollow::snapshot`). The run's series read once it is closed.
 - ✅ **CORE-133 prune-track**: `Store::prune_track` removes the stream file of one track of a closed run and keeps
   the run, its record and the track's head (`head.rs`): the file's bytes without its chunks' payloads, a value of the
-  project file's `heads` bytes track, named by a `PruneTrack` entry (`Call::PruneTrack`, `TrackHead`). Three steps,
-  each synced: the head, the entry, the file removed; an open removes the file of a pruned track still there. A
+  project file's `heads` bytes track, named by a `PruneTrack` entry (`Call::PruneTrack`, `TrackHead`). The host's
+  hook is asked of the entry before anything is written: its head encoded and its value's id, length and hash known
+  (the heads track is defined at open), so a veto, or an adjust that changes the prune (`PRUNE_ADJUSTED`), leaves the
+  project file as it was. Then three steps, each synced: the head, the entry, the file removed; an open removes the
+  file of a pruned track still there. A
   reader opens the head as the file (`ProjectPieces::Head`), every chunk's verdict `Pruned`: summaries, series
   columns, the item tree and event segments read as before, each leaf block or chunk whole; items and samples are a
   named hole (`TrackState::Pruned`, `HoleWhy::Pruned`), never a failure. Refused while the run is written, for a track
@@ -205,7 +208,8 @@ by IOWeaver" rather than "verified here".
   next refresh. A pruned chunk is not bad: residency and explain count it apart (`Residency::Pruned`,
   `ResidencyColumn::pruned`, `ChunksExplain::pruned`), verify finds no damage, and the debug overlay draws it faint,
   never in the error colour. Tested: `tests/it/prune.rs` (every other stream file and track byte-equal, the project file appended
-  to, a cut at every block boundary of the prune with and without the file: whole or pruned, never lost summaries).
+  to, a cut at every block boundary of the prune with and without the file: whole or pruned, never lost summaries;
+  a veto and an adjust leave the project file byte-equal).
 - ✅ **CORE-129 store-model-test**: operations on a store as data (`eventfull_store_ops`: runs begun, events tracks
   added, items pushed at any start, seals, closes, reopens, cuts, snapshots, reads), a naive model of the items they
   leave, and `check`, which applies them to a memory store and a file store in step and compares each snapshot and

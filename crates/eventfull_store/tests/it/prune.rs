@@ -397,3 +397,71 @@ fn a_pruned_track_shows_as_pruned_never_damaged() {
     assert_eq!((e.pruned, e.damaged), (e.total, 0), "{e:?}");
     assert!(series.verify(samples).expect("verify").damaged.is_empty(), "no damage found");
 }
+
+/// A hook's say over a prune: it asks before anything is written.
+struct Prunes {
+    verdict: eventfull_store::HookVerdict,
+    seen: std::sync::Mutex<Vec<eventfull_core::CallOwned>>,
+}
+
+impl eventfull_store::CallHook for Prunes {
+    fn check(
+        &self,
+        call: &eventfull_core::CallOwned,
+        _: eventfull_core::Actor,
+        _: &eventfull_core::ProjectState,
+    ) -> eventfull_store::HookVerdict {
+        self.seen.lock().expect("no panic holds it").push(call.clone());
+        match call {
+            eventfull_core::CallOwned::PruneTrack(_) => self.verdict.clone(),
+            _ => eventfull_store::HookVerdict::Accept,
+        }
+    }
+}
+
+/// A veto, or an adjust that changes the prune, leaves the project file and the stream file as they were; an accepted
+/// prune writes the head the hook was asked of.
+#[test]
+fn a_vetoed_prune_leaves_the_project_file_as_before() {
+    use eventfull_store::HookVerdict;
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("open");
+    let a = write(&store, 1);
+    let file = stream_file(root.path(), a, id(&volts()));
+    let head = eventfull_core::HeadRef { value: 999, len: 1, hash: [0; 32] };
+    let other = eventfull_core::CallOwned::PruneTrack(eventfull_core::PruneTrack { run: a, track: id(&volts()), head });
+    for verdict in [HookVerdict::Veto("not now"), HookVerdict::Adjust(Box::new(other))] {
+        store.project().flush().expect("flush");
+        let before = std::fs::read(&path).expect("the project file");
+        let hook = std::sync::Arc::new(Prunes { verdict: verdict.clone(), seen: std::sync::Mutex::default() });
+        store.project().set_hook(Some(hook.clone()));
+        match store.prune_track(a, id(&volts())) {
+            Err(StoreError::Refused(Refused::Vetoed { .. })) => {}
+            other => panic!("{verdict:?}: refused, {other:?}"),
+        }
+        assert_eq!(hook.seen.lock().expect("held").len(), 1, "asked once");
+        store.project().flush().expect("flush");
+        assert_eq!(std::fs::read(&path).expect("the project file"), before, "{verdict:?}: not a byte written");
+        assert!(file.exists(), "the stream file stays");
+        assert!(store.read_run(a).expect("read").pruned.is_empty());
+    }
+    let whole = reads(&store, a);
+    drop(store);
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("open again");
+    assert_eq!(reads(&store, a), whole, "reopened: the track whole");
+
+    let hook = std::sync::Arc::new(Prunes { verdict: HookVerdict::Accept, seen: std::sync::Mutex::default() });
+    store.project().set_hook(Some(hook.clone()));
+    store.prune_track(a, id(&volts())).expect("accepted");
+    let asked = match hook.seen.lock().expect("held").as_slice() {
+        [eventfull_core::CallOwned::PruneTrack(p)] => p.head,
+        other => panic!("one prune asked: {other:?}"),
+    };
+    assert_eq!(
+        store.project().state().runs[&a].pruned.get(&id(&volts())),
+        Some(&asked),
+        "the head asked of is written"
+    );
+    assert_eq!(reads(&store, a), Reads { samples: None, ..whole });
+}

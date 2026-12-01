@@ -51,6 +51,8 @@ pub const ENTRY_CLOCK: &str = "wall";
 pub const ENTRY_BYTES_MAX: usize = 64 << 10;
 /// Tracks one put names at most: their ids take half of [ENTRY_BYTES_MAX].
 pub const PUT_TRACKS_MAX: usize = 4096;
+/// Why a prune is refused when the host's hook adjusts it: its head is written as asked, so the call can't change.
+pub const PRUNE_ADJUSTED: &str = "a prune is made as asked or vetoed, never adjusted";
 
 /// How a project is opened and written.
 #[derive(Debug, Clone)]
@@ -98,6 +100,9 @@ impl ProjectOptions {
 struct EntryTracks {
     clock: ClockNum,
     project: TrackNum,
+    /// The pruned tracks' heads ([crate::head]): defined with the project track, so a prune writes nothing before
+    /// the hook says yes
+    heads: TrackNum,
 }
 
 /// The model and what this open wrote: under one lock, so entries are applied and written in one order.
@@ -501,6 +506,7 @@ impl ProjectInner {
     fn start(home: Home, id: ProjectId, options: ProjectOptions, mux: TapeMux<RunTapes>, model: ProjectModel) -> Result<Self, StoreError> {
         let clock = mux.define_clock(entry_clock()).map_err(StoreError::Mux)?;
         let project = mux.define_track(entry_track(clock, PROJECT_TRACK, [0; 32])).map_err(StoreError::Mux)?;
+        let heads = mux.define_track(crate::head::heads_track(clock)).map_err(StoreError::Mux)?;
         let open = OpenId(if options.deterministic { 0 } else { crate::write::unique_nonce() });
         Ok(Self {
             home,
@@ -510,7 +516,7 @@ impl ProjectInner {
             read_only: false,
             mux: std::sync::RwLock::new(Some(mux)),
             writers: Mutex::new(Vec::new()),
-            tracks: Some(EntryTracks { clock, project }),
+            tracks: Some(EntryTracks { clock, project, heads }),
             options,
             written: Mutex::new(Written {
                 model,
@@ -655,10 +661,11 @@ impl ProjectInner {
         self.call_locked(&mux, &mut w, actor, call).map(Ok)
     }
 
-    /// Prune track `track` of run `run` (CORE-133): check the call as the model would, write the head `head` makes as
-    /// a value of the heads track and sync it, then pass the hook and write the
-    /// [PruneTrack](eventfull_core::PruneTrack) entry naming it, synced. A crash before the entry leaves a head no
-    /// entry names, never read; the track's stream file is the caller's to remove once this returns.
+    /// Prune track `track` of run `run` (CORE-133): check the call as the model would, encode the head `head` makes and
+    /// ask the hook of the [PruneTrack](eventfull_core::PruneTrack) entry naming it, with nothing written. Then write
+    /// the head as a value of the heads track, synced, and the entry, synced. A veto, or an adjust that changes the
+    /// call ([PRUNE_ADJUSTED]), writes nothing. A crash before the entry leaves a head no entry names, never read; the
+    /// track's stream file is the caller's to remove once this returns.
     pub(crate) fn prune(
         &self,
         run: RunId,
@@ -672,14 +679,16 @@ impl ProjectInner {
             return Err(StoreError::Refused(Refused::ReadOnly));
         };
         w.model.prune_refusal(run, track).map_err(StoreError::Project)?;
-        let heads = mux.define_track(crate::head::heads_track(tracks.clock)).map_err(StoreError::Mux)?;
-        let head = crate::head::write(&mux, heads, self.options.wall().0, &head()?)?;
-        let call = CallOwned::PruneTrack(eventfull_core::PruneTrack { run, track, head });
-        let call = match hook.map_or(hook::HookVerdict::Accept, |h| h.check(&call, self.options.actor, &w.model.state)) {
-            hook::HookVerdict::Accept => call,
-            hook::HookVerdict::Adjust(c) => *c,
+        // the hook is asked of the entry as it will be written, before anything is: a veto leaves the file as it was
+        let pending = crate::head::prepare(&mux, tracks.heads, &head()?)?;
+        let call = CallOwned::PruneTrack(eventfull_core::PruneTrack { run, track, head: pending.head() });
+        match hook.map_or(hook::HookVerdict::Accept, |h| h.check(&call, self.options.actor, &w.model.state)) {
+            hook::HookVerdict::Accept => {}
+            hook::HookVerdict::Adjust(c) if *c == call => {}
+            hook::HookVerdict::Adjust(_) => return Err(StoreError::Refused(Refused::Vetoed { why: PRUNE_ADJUSTED })),
             hook::HookVerdict::Veto(why) => return Err(StoreError::Refused(Refused::Vetoed { why })),
-        };
+        }
+        pending.write(&mux, self.options.wall().0)?;
         let at = self.call_locked(&mux, &mut w, self.options.actor, call)?;
         mux.sync().map_err(StoreError::Mux)?;
         Ok(at)
