@@ -259,3 +259,32 @@ fn rung_12_reads_the_drift_on_both_clocks() {
     h.run_steps(2);
     assert!(status(&h, 12).is_some_and(|s| s.ends_with(" · rates held to ±50 %")), "{:?}", status(&h, 12));
 }
+
+/// Columns of rung `n`'s ruler body, from 40 % to 95 % of the window across, with ink in the band under the labels
+/// where every style draws its comb.
+fn comb_columns(h: &mut H, n: usize) -> usize {
+    let c = caption(h, n);
+    let image = h.render().expect("render with wgpu (llvmpipe)");
+    let ppp = h.ctx.pixels_per_point();
+    let px = |pt: f32| (pt * ppp).round() as u32;
+    let (y0, y1) = (px(c.bottom() + COMB_PT.0), px(c.bottom() + COMB_PT.1));
+    (px(WINDOW.x * 0.4)..px(WINDOW.x * 0.95))
+        .filter(|&x| (y0..y1).any(|y| image.get_pixel(x, y).0[..3].iter().all(|&v| v < DARK)))
+        .count()
+}
+
+/// The comb's band under a rung's caption at ruler size 100 %, points: below the labels, above the offsets.
+const COMB_PT: (f32, f32) = (20.0, 34.0);
+/// A channel below this is ink, not the ruler's background.
+const DARK: u8 = 200;
+
+#[test]
+fn the_wall_alone_draws_its_comb_in_every_style() {
+    let mut h = page("Wall time alone", Orientation::Horizontal);
+    for style in ["A", "B", "C"] {
+        h.get_by_label(style).click();
+        h.run_steps(3);
+        let n = comb_columns(&mut h, 1);
+        assert!(n > 20, "style {style}: {n} columns of comb");
+    }
+}

@@ -517,9 +517,12 @@ fn show_row(ui: &Ui, origin: egui::Pos2, row: &mut Row, cx: &Ctx) -> Painted {
     out
 }
 
-/// Rung 1: the wall scale alone, the offsets' comb, labels and reference left out.
+/// Rung 1: the wall scale alone, the offsets' labels and reference left out, and their comb where the style has a
+/// wall comb of its own. Style C's one comb counts offsets, so it stays.
 fn wall_alone(layout: &mut RulerLayout) {
-    layout.ticks.retain(|t| t.scale == Scale::Wall);
+    if layout.style != RulerStyle::Compact {
+        layout.ticks.retain(|t| t.scale == Scale::Wall);
+    }
     layout.labels.retain(|l| l.scale == Scale::Wall);
     layout.reference_along = None;
 }
