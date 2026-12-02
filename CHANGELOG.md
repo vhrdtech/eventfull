@@ -16,6 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - A store that only reads a growing project file keeps one index of it too (CORE-146).
 - A run's reader keeps hashes of its own definitions, not the project file's definitions (CORE-146).
+- A store open to read lets go of a closed run's shared definitions in its follow (CORE-146).
 
 ## [0.49.0] - 2026-12-02
 

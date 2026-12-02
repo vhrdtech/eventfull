@@ -281,10 +281,11 @@ by IOWeaver" rather than "verified here".
   A run's reader keeps the project file's pieces without their index entries (ww_tape `PieceInfo::without_entries`),
   and the process's index is found again for the same bytes, read while a writer wrote them or not. A catalogue of a
   copy of a broadcast of 263 closed runs kept 3.2 GB (12 MB a reader); it keeps 21.5 MB.
-- 🐛 **CORE-146 refresh-growth**: what a store open to read keeps as a writer appends runs between its refreshes.
-  The process keeps one index of a project file, the newest, also when the reader that took the older one doesn't
-  write the file. A run's reader keeps the hashes of the definitions it took, not the file's definitions as the index
-  of its open had them. Tested: `read::project_index::tests::the_index_of_a_grown_file_takes_the_place_of_the_older`,
+- 🐛 **CORE-146 refresh-growth**: what a store open to read keeps as a writer appends runs between its refreshes. The
+  process keeps one index of a project file, the newest, also when the reader that took the older one doesn't write the
+  file. A run's reader keeps the hashes of the definitions it took, not the file's definitions as the index of its open
+  had them, and the follow lets go of a closed run's shared definitions. Tested:
+  `read::project_index::tests::the_index_of_a_grown_file_takes_the_place_of_the_older`,
   `follow::a_catalogue_refreshed_while_runs_are_appended_stays_flat`.
 - 🐛 **CORE-145 followed-state-race**: a store open to read shows the project's state as of its last whole refresh.
   A refresh applies the entries it reads to the model one by one, and a compact empties the model first; the state

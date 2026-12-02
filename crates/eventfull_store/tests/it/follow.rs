@@ -638,7 +638,8 @@ fn a_catalogue_of_many_closed_runs_keeps_little_per_run() {
 
 /// A store open to read and catalogued at each refresh, while a writer appends runs of tracks of their own between
 /// the refreshes, keeps a few KB per refresh and little per closed run. A run's reader keeps the hashes of the
-/// definitions it took, not the file's definitions as the index read at its close had them.
+/// definitions it took, not the file's definitions as the index read at its close had them, and the follow lets go of
+/// a closed run's shared definitions.
 #[test]
 fn a_catalogue_refreshed_while_runs_are_appended_stays_flat() {
     const RUNS: u64 = 24;
@@ -695,8 +696,9 @@ fn a_catalogue_refreshed_while_runs_are_appended_stays_flat() {
     let refreshes = RUNS.cast_signed() * i64::try_from(BATCHES - 1).expect("a few batches");
     // the written run's own chunk lists and logged items, let go at its close: about 3.5 KB a refresh here
     assert!(written < refreshes * (8 << 10), "{refreshes} refreshes while written keep {written} bytes");
-    // each closed run's reader holding the file's definitions as of its close kept 390 KB a run here
-    assert!(closed < RUNS.cast_signed() * (200 << 10), "{RUNS} runs closed keep {closed} bytes");
+    // each closed run's reader holding the file's definitions as of its close kept 390 KB a run here, and the
+    // follow's shared copy of a closed run's definitions 75 KB more
+    assert!(closed < RUNS.cast_signed() * (100 << 10), "{RUNS} runs closed keep {closed} bytes");
     drop((catalogue, store));
     writer.close().expect("close");
 }

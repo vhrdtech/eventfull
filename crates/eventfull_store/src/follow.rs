@@ -320,8 +320,8 @@ struct RunFollow {
     run: RunId,
     described: Described,
     /// [Self::described] with its stream files' tracks as last shared, and the counts of changes then: of
-    /// [Self::described], of [Self::stream_defs]
-    shared: ((u64, u64), Arc<Described>),
+    /// [Self::described], of [Self::stream_defs]; None when not made since the run's close
+    shared: Option<((u64, u64), Arc<Described>)>,
     records: TrackRecords,
     /// Items of the live log not in a chunk
     log: LogReader,
@@ -349,7 +349,7 @@ impl RunFollow {
         Self {
             run,
             described,
-            shared: ((0, 0), Arc::default()),
+            shared: Some(((0, 0), Arc::default())),
             records: TrackRecords::new(),
             log: LogReader::default(),
             tracks: BTreeMap::new(),
@@ -363,13 +363,15 @@ impl RunFollow {
         }
     }
 
-    /// Let go of the run's chunks, logged items and state records: it is closed, and read from its files.
+    /// Let go of the run's chunks, logged items, state records and shared definitions: it is closed, and read from its
+    /// files.
     fn forget(&mut self) {
         self.tracks = BTreeMap::new();
         self.log = LogReader::default();
         self.records = TrackRecords::new();
         self.lost_states = LostStates::default();
         self.loc = None;
+        self.shared = None;
     }
 
     /// Follow each stream file of `files` its manifest names that is not followed yet, unless the run is closed;
@@ -441,14 +443,18 @@ impl RunFollow {
     /// reader leaves it.
     fn described_shared(&mut self) -> Arc<Described> {
         let now = (self.described.changes(), self.stream_defs);
-        if now != self.shared.0 {
-            let mut d = self.described.clone();
-            for (id, s) in &self.streams {
-                _ = crate::parts::take_stream_def(&mut d, *id, &s.described);
-            }
-            self.shared = (now, Arc::new(d));
+        if let Some((at, shared)) = &self.shared
+            && *at == now
+        {
+            return Arc::clone(shared);
         }
-        Arc::clone(&self.shared.1)
+        let mut d = self.described.clone();
+        for (id, s) in &self.streams {
+            _ = crate::parts::take_stream_def(&mut d, *id, &s.described);
+        }
+        let shared = Arc::new(d);
+        self.shared = Some((now, Arc::clone(&shared)));
+        shared
     }
 
     /// The run as read so far: every events track's sealed chunks, and its items the live log holds past them; with
