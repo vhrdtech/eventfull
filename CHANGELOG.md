@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.47.5] - 2026-12-02
+
 ### Added
 
 - `ProjectFile::read_id` reads a project file's id from its first 64 KiB, its format checked first (CORE-139).
