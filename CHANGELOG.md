@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A run's reader takes its share of a project file's index, read once per file: 47 tracks of 264 runs in 240 ms, not 13 s (CORE-140).
+
 ## [0.47.5] - 2026-12-02
 
 ### Added

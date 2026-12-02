@@ -710,6 +710,59 @@ pub(crate) fn item_of(item: &TypedItemOwned) -> ItemOf {
     run.map_or(ItemOf::Other, ItemOf::Run)
 }
 
+/// A definition of a chain holding many owners' tracks, read once for every reader of one owner's tracks: what such
+/// a reader takes of it when the definition is another owner's, without decoding it ([Described::pass]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Passed {
+    /// A track definition naming `owner` (zeros for the piece's), of number `number` and identity `id`; `entry` for an
+    /// entry track's key.
+    Track {
+        id: TrackId,
+        owner: [u8; 32],
+        number: u32,
+        entry: bool,
+    },
+    /// A run's own typed item: its describe item (`describe`), a lineage-off or a hint.
+    Run { run: RunId, describe: bool },
+}
+
+impl Passed {
+    /// What definition `record` is to a reader of another owner's tracks; None for one every reader decodes.
+    pub(crate) fn of(record: &[u8]) -> Option<Self> {
+        match DescribeOwned::from_ww_bytes_owned(record).ok()? {
+            DescribeOwned::Track(t) => Some(Self::Track {
+                id: track_def_id(&t),
+                owner: t.owner,
+                number: t.number.get(),
+                entry: is_entry_key(&t.key),
+            }),
+            DescribeOwned::Item(item) => match item_of(&item) {
+                ItemOf::Run(run) => Some(Self::Run { run, describe: is_eventfull(&item, RUN_DESCRIBE_PATH) }),
+                ItemOf::Declared(_) | ItemOf::Other => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+/// The tracks definition `record` defines, itself or in a [Declared](eventfull_core::Declared) item: each one's
+/// number, owner (zeros for the piece's) and whether its key is an entry track's.
+pub(crate) fn tracks_defined(record: &[u8]) -> Vec<(u32, [u8; 32], bool)> {
+    let track = |t: &TrackDefOwned| (t.number.get(), t.owner, is_entry_key(&t.key));
+    match DescribeOwned::from_ww_bytes_owned(record) {
+        Ok(DescribeOwned::Track(t)) => vec![track(&t)],
+        Ok(DescribeOwned::Item(item)) => declared_of(&item)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|d| match d {
+                DescribeOwned::Track(t) => Some(track(t)),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The value of the [FileFormat](eventfull_core::FileFormat) this build writes, for [format_item].
 pub(crate) fn format_value() -> Result<Vec<u8>, StoreError> {
     eventfull_core::FileFormat::CURRENT.to_ww_bytes_owned().map_err(StoreError::Encode)
@@ -931,13 +984,49 @@ impl Described {
 
     /// Whether a track definition naming `owner` (zeros for the piece's) under `key` is one it takes.
     fn owns(&self, owner: &[u8; 32], key: &ww_tape::TrackKey) -> bool {
+        self.owns_named(owner, is_entry_key(key))
+    }
+
+    /// [Self::owns] of a track whose key is an entry track's when `entry`.
+    fn owns_named(&self, owner: &[u8; 32], entry: bool) -> bool {
         let piece = self.piece.is_some_and(|p| p.0 == *owner);
         let unnamed = *owner == [0; 32];
         match self.owner {
             TrackOwner::Piece => unnamed || piece,
-            TrackOwner::Entries => unnamed || piece || is_entry_key(key),
+            TrackOwner::Entries => unnamed || piece || entry,
             // a run's facts track is the project's record of it, read on the project's open
-            TrackOwner::Of(o) => (o.0 == *owner || (unnamed && self.piece == Some(o))) && !is_entry_key(key),
+            TrackOwner::Of(o) => (o.0 == *owner || (unnamed && self.piece == Some(o))) && !entry,
+        }
+    }
+
+    /// Take a definition read once for many readers ([Passed]) when it is not of the tracks it takes, as [Self::take]
+    /// takes it, without decoding it; false, taking nothing, when it is: [Self::take] it then.
+    pub(crate) fn pass(&mut self, passed: &Passed) -> bool {
+        let TrackOwner::Of(_) = self.owner else { return false };
+        match *passed {
+            Passed::Track { id, owner, number, entry } => {
+                if number != LIVE_LOG_TRACK && self.owns_named(&owner, entry) {
+                    return false;
+                }
+                if entry {
+                    self.store_file = true;
+                }
+                if number != LIVE_LOG_TRACK {
+                    let other = self.others.insert(id, owner) != Some(owner);
+                    let changed = self.forget(number) || other;
+                    self.changes.0 += u64::from(changed);
+                }
+                true
+            }
+            Passed::Run { run, describe } => {
+                if self.owns_run(run) {
+                    return false;
+                }
+                if describe {
+                    self.store_file = true;
+                }
+                true
+            }
         }
     }
 

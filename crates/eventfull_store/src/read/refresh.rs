@@ -96,7 +96,7 @@ pub(super) struct Saved {
     walked: Option<WalkedPiece>,
     /// The pieces of a source and its length as they were, when the refresh found them again
     /// ([ChainReader::find_again])
-    found_again: Option<(usize, Vec<ww_tape::PieceInfo>, Option<u64>)>,
+    found_again: Option<(usize, Arc<Vec<ww_tape::PieceInfo>>, Option<u64>)>,
     infos_end: usize,
     lens_end: usize,
     pieces_end: usize,
@@ -104,7 +104,7 @@ pub(super) struct Saved {
     /// Kept when the refresh links the chain again
     report: Option<ww_tape::piece::ChainReport>,
     described: super::Described,
-    definitions: Option<Vec<Vec<u8>>>,
+    definitions: Option<Arc<[Vec<u8>]>>,
     /// Records found of each track, and live log changes ([ChainReader::record_counts])
     counts: (BTreeMap<u32, usize>, BTreeMap<u32, u64>),
     log: crate::livelog::LogReader,
@@ -274,7 +274,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             }
         }
         if let Some(w) = saved.walked {
-            if let Some(p) = self.infos.get_mut(w.source).and_then(|p| p.get_mut(w.piece)) {
+            if let Some(p) = self.infos.get_mut(w.source).and_then(|p| Arc::make_mut(p).get_mut(w.piece)) {
                 p.end = w.end;
                 p.cut = w.cut;
                 p.close = w.close;
@@ -494,7 +494,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             Walked::Waiting { bad: false } if bound == Some(end) => Walked::Finished,
             walked => walked,
         };
-        if let Some(p) = self.infos.get_mut(at.source).and_then(|p| p.get_mut(at.piece)) {
+        if let Some(p) = self.infos.get_mut(at.source).and_then(|p| Arc::make_mut(p).get_mut(at.piece)) {
             p.end = end;
             p.cut = (end < len).then_some(end);
             match close {
@@ -543,7 +543,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             }
         }
         let len = self.lens.get(source).copied();
-        let old = std::mem::replace(self.infos.get_mut(source).expect("looked at above"), t.pieces().to_vec());
+        let old = std::mem::replace(self.infos.get_mut(source).expect("looked at above"), Arc::new(t.pieces().to_vec()));
         if saved.found_again.is_none() {
             saved.found_again = Some((source, old, len));
         }
@@ -589,7 +589,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         }
         // another format or layout: an open refuses it
         let refused = |p: &ww_tape::PieceInfo| p.version.is_some() || p.head_error.is_some() || p.close_error.is_some();
-        if self.infos.numbered().filter(|(s, _)| *s >= from).flat_map(|(_, p)| p).any(refused) {
+        if self.infos.numbered().filter(|(s, _)| *s >= from).flat_map(|(_, p)| p.iter()).any(refused) {
             return Ok(false);
         }
         if let Some(g) = &grown
