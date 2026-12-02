@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-02
+
 ### Added
 
 - `TapeFrames`: a video packet track's frame index read on demand from its keys, as a scan gives it (TL-125).
