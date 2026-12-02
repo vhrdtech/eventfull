@@ -12,6 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_player` shows every frame of a fast video, a low-rate proxy, above 2 times (TL-129).
+
+### Changed
+
+- `PlayerSettings::keyframes_only_above` is `fast_above`; `OnScreen` gains `last` and `fast` (TL-129).
+
 ## [0.47.6] - 2026-12-02
 
 ### Fixed

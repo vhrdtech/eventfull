@@ -1,4 +1,5 @@
-//! The player's limits: how far each reader decodes ahead, when only keyframes decode, how large a reverse group is.
+//! The player's limits: how far each reader decodes ahead, when the fast video or only keyframes show, how large a
+//! reverse group is.
 
 /// Full-size pictures the picture reader decodes ahead of the playhead.
 pub const PICTURES_AHEAD: usize = 8;
@@ -6,8 +7,9 @@ pub const PICTURES_AHEAD: usize = 8;
 pub const SOUND_AHEAD_MS: u32 = 500;
 /// Samples the sound reader reads in one call.
 pub const SOUND_CHUNK_SAMPLES: usize = 1024;
-/// Speeds above this many times real time decode keyframes only.
-pub const KEYFRAMES_ONLY_ABOVE: u8 = 2;
+/// Speeds above this many times real time show every frame of the fast video where it covers the playhead, else the
+/// source's keyframes only.
+pub const FAST_ABOVE: u8 = 2;
 /// Frames a reverse group holds at least, where the index does not say which frames are keyframes.
 pub const REVERSE_GROUP_FRAMES_MIN: u64 = 15;
 /// Frames a reverse group holds at most: the decoded pictures of one group are kept to be shown backwards.
@@ -28,8 +30,8 @@ pub struct PlayerSettings {
     pub sound_ahead_ms: u32,
     /// [SOUND_CHUNK_SAMPLES].
     pub sound_chunk_samples: usize,
-    /// [KEYFRAMES_ONLY_ABOVE].
-    pub keyframes_only_above: u8,
+    /// [FAST_ABOVE].
+    pub fast_above: u8,
     /// [REVERSE_GROUP_FRAMES_MIN].
     pub reverse_group_frames_min: u64,
     /// [REVERSE_GROUP_FRAMES_MAX].
@@ -48,7 +50,7 @@ impl Default for PlayerSettings {
             pictures_ahead: PICTURES_AHEAD,
             sound_ahead_ms: SOUND_AHEAD_MS,
             sound_chunk_samples: SOUND_CHUNK_SAMPLES,
-            keyframes_only_above: KEYFRAMES_ONLY_ABOVE,
+            fast_above: FAST_ABOVE,
             reverse_group_frames_min: REVERSE_GROUP_FRAMES_MIN,
             reverse_group_frames_max: REVERSE_GROUP_FRAMES_MAX,
             keyframe_search_frames_max: KEYFRAME_SEARCH_FRAMES_MAX,

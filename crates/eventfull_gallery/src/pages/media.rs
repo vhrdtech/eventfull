@@ -259,6 +259,7 @@ impl Session {
             wall: Arc::new(SystemPlayClock::default()),
             clock: clock.key(),
             index: None,
+            fast: None,
             settings: PlayerSettings::default(),
             repaint: Some(Arc::new(move || repaint_ctx.request_repaint())),
         })

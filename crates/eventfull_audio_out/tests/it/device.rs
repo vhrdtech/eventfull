@@ -57,6 +57,7 @@ fn the_synth_tone_plays_on_the_default_device_as_the_clock() {
         wall: Arc::new(SystemPlayClock::new()),
         clock: ClockKey(1),
         index: None,
+        fast: None,
         settings: PlayerSettings::default(),
         repaint: None,
     })

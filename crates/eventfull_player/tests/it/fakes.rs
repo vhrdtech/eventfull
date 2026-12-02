@@ -28,11 +28,16 @@ impl std::error::Error for Refused {}
 
 /// The index of `len` frames at 30 fps, a keyframe every 30.
 pub fn index(len: u64) -> FixedRate {
-    let period = Period::new(Ratio64::new(100_000_000, 3).expect("a fraction"));
+    index_at(len, 30, GOP)
+}
+
+/// The index of `len` frames at `fps`, a keyframe every `gop`.
+pub fn index_at(len: u64, fps: u32, gop: u64) -> FixedRate {
+    let period = Period::new(Ratio64::new(1_000_000_000, u64::from(fps)).expect("a fraction"));
     FixedRate {
         timing: SeriesTiming { start: Tick(0), period },
         len,
-        keyframe_every: GOP,
+        keyframe_every: gop,
     }
 }
 
@@ -57,11 +62,16 @@ pub struct Video {
 
 impl Video {
     pub fn new(len: u64, log: &Log) -> Self {
+        Self::at(index(len), 30, log)
+    }
+
+    /// A video of `index`'s frames at `fps`.
+    pub fn at(index: FixedRate, fps: u32, log: &Log) -> Self {
         let rate = FrameRate {
-            num: NonZeroU32::new(30).expect("not 0"),
+            num: NonZeroU32::new(fps).expect("not 0"),
             den: NonZeroU32::new(1).expect("not 0"),
         };
-        let length = Ticks(i64::try_from(len).expect("small") * 100_000_000 / 3);
+        let length = Ticks(i64::try_from(index.len).expect("small") * 1_000_000_000 / i64::from(fps));
         let info = VideoInfo {
             width: 640,
             height: 360,
@@ -70,7 +80,7 @@ impl Video {
             decode: HwDecode::Software,
         };
         Self {
-            index: index(len),
+            index,
             info,
             log: log.clone(),
             alive: Arc::new(AtomicBool::new(true)),
