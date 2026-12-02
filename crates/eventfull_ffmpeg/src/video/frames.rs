@@ -1,9 +1,12 @@
 //! The video frames of a span: every frame, or the frame on screen at each slot of a rate.
 
+use std::collections::BTreeSet;
+use std::ops::Bound::{Excluded, Included};
 use std::sync::Arc;
 
 use eventfull_picture::{FrameRate, FrameShape, Matrix, Picture, PictureError, PixelFormat, Plane, Range, Step, VideoFrame, YuvColour};
 use eventfull_time::{Tick, TickSpan};
+use ffmpeg_next::codec::discard::Discard;
 use ffmpeg_next::format::Pixel;
 use ffmpeg_next::util::color;
 use ffmpeg_next::{Packet, frame};
@@ -130,6 +133,11 @@ pub struct Frames<'r> {
     drained: bool,
     /// Whether the decoder is told the file ended after the first packet: a keyframe decoded alone.
     alone: bool,
+    /// The tick a frame-exact read is after. A frame that starts before a packet already read, itself at or before
+    /// the tick, is not on screen there; where no frame refers to it, the decoder skips it.
+    target: Option<i64>,
+    /// Where the packets read since the seek start.
+    seen: BTreeSet<i64>,
     /// The decoder has no frames left.
     ended: bool,
     /// A packet on parameters newer than the decoder's, sent once the old decoder gave what it held.
@@ -164,6 +172,8 @@ impl<'r> Frames<'r> {
             count: 0,
             drained: false,
             alone,
+            target: (span.is_instant() && step == Step::Every).then_some(span.start().0),
+            seen: BTreeSet::new(),
             ended: false,
             deferred: None,
             scratch: frame::Video::empty(),
@@ -187,6 +197,7 @@ impl<'r> Frames<'r> {
             let target = seek_target(start, 0, tries);
             self.reader.input.seek(target)?;
             self.reader.decoder.flush();
+            self.seen.clear();
             self.drained = false;
             self.ended = false;
             self.deferred = None;
@@ -267,6 +278,12 @@ impl<'r> Frames<'r> {
                     self.deferred = Some(std::mem::replace(&mut self.packet, Packet::empty()));
                 }
                 Ok(true) if self.packet.stream() == r.index => {
+                    let start = self.packet.pts().map(|ts| r.input.clock.at(ts, r.tb));
+                    let hidden = start.zip(self.target).is_some_and(|(start, target)| {
+                        start < target && self.seen.range((Excluded(start), Included(target))).next().is_some()
+                    });
+                    r.decoder.skip_frame(if hidden { Discard::NonReference } else { Discard::Default });
+                    self.seen.extend(start);
                     r.decoder.send_packet(&self.packet).map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
                     if self.alone {
                         r.decoder.send_eof().map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
@@ -295,6 +312,7 @@ impl<'r> Frames<'r> {
     /// The frame on screen at `t`, reading on from the frame on screen: `t` is at or after the last one asked. `None`
     /// before the first frame or past the last.
     pub(super) fn on_to(&mut self, t: Tick) -> Result<Option<Frame<'_>>, FfmpegError> {
+        self.target = Some(t.0);
         let at = self.advance_to(t.0)?.then_some(t.0);
         self.current(at)
     }
