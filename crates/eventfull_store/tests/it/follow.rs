@@ -397,23 +397,26 @@ fn a_store_opened_after_checkpoints_shows_what_one_walking_from_the_start_shows(
 /// The items of track `track` of run `run`, still written, as the store open to read shows them now.
 fn followed_track(store: &Store, run: RunId, track: eventfull_core::TrackId) -> Vec<EventItem> {
     let snap = store.snapshot().expect("snapshot");
-    let Some(t) = snap.runs.get(&run).and_then(|r| r.tracks.get(&track)) else { return Vec::new() };
+    let Some(t) = snap.runs.get(&run).and_then(|r| r.tracks.get(&track)) else {
+        return Vec::new();
+    };
     let read = t.items(None, &cache()).expect("items");
     assert_eq!(read.stopped, None);
     read.items
 }
 
 /// A store opened to read at any length of the stream file of a run still written starts that file's walk after its
-/// newest checkpoint, taking what lies before from the file's index across its finished pieces, and shows what a
-/// store that walked the file from its start shows.
+/// newest checkpoint, an older piece's while the newest has none, taking what lies before from the file's index across
+/// its pieces, and shows what a store that walked the file from its start shows.
 #[test]
 fn a_stream_file_opened_after_checkpoints_shows_what_one_walking_from_the_start_shows() {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = eventfull_store::RunOptions::deterministic();
     o.chunk_items = 16;
     o.window = 0;
-    o.index.bytes = exact_units::Bytes::new(1024);
-    o.cut.bytes = exact_units::Bytes::new(8 << 10);
+    o.embed_bundles = false;
+    o.index.bytes = exact_units::Bytes::new(4 << 10);
+    o.cut.bytes = exact_units::Bytes::new(24 << 10);
     let project = common::project_path(root.path());
     let store = Store::open(&project, StoreOptions::deterministic()).expect("open");
     let mut w = common::W::new(store.begin_run(&common::run_record(40), o).expect("begin"));
@@ -440,8 +443,9 @@ fn a_stream_file_opened_after_checkpoints_shows_what_one_walking_from_the_start_
     grow(&stream, &to_stream, 1024, |at| {
         let seeded = Store::open_read(&to, StoreOptions::deterministic(), Follow::OnRefresh).expect("open to read");
         walked.refresh().expect("refresh");
-        if let Some(start) = seeded.stream_follow_start(run, track) {
-            seeded_at.push(start);
+        match seeded.stream_follow_start(run, track) {
+            Some(start) => seeded_at.push(start),
+            None => assert!(seeded_at.is_empty(), "byte {at}: a piece just cut starts after an older piece's checkpoint"),
         }
         assert_eq!(walked.stream_follow_start(run, track), None, "byte {at}: the file was empty when first followed");
         assert_eq!(followed_track(&seeded, run, track), followed_track(&walked, run, track), "byte {at}");
@@ -449,8 +453,8 @@ fn a_stream_file_opened_after_checkpoints_shows_what_one_walking_from_the_start_
         assert_eq!(seeded.follow_passed(), walked.follow_passed(), "byte {at}");
     });
     assert_eq!(followed_track(&walked, run, track).len(), 800, "every item followed");
-    assert!(seeded_at.iter().any(|at| *at > 16 << 10), "opens start in a later piece: {seeded_at:?}");
-    assert!(seeded_at.len() * 2 > (std::fs::metadata(&stream).expect("len").len() / 1024) as usize, "most opens start after a checkpoint");
+    assert!(seeded_at.iter().any(|at| *at > 200 << 10), "opens start in the last pieces: {seeded_at:?}");
+    assert!(seeded_at.len() > 150, "most opens start after a checkpoint: {}", seeded_at.len());
     drop(p);
     drop(w);
 }

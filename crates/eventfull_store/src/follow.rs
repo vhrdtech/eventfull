@@ -30,6 +30,12 @@
 //! block. After that each refresh reads what was added. Where the walk stops at bytes that are not a good block and that the
 //! writer is not writing (damage), what lies after is [ProjectFollower::damage], and every run's count names it after
 //! its last chunk. The walk reads no further until the store is opened again (CORE-123).
+//!
+//! A stream file's walk starts the same way, right after the newest checkpoint or close of its newest piece that has
+//! one, its chunks before taken from its pieces' indexes: a stream file of hours opens at the cost of its indexes and
+//! its last stretch. A damaged chunk the indexes list there is a chunk that doesn't read, as in a closed run; damage
+//! after the start ends the track. Where an index can't vouch for all before the start, the walk reads the file from
+//! its first block.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -181,7 +187,7 @@ struct StreamFollow {
 
 impl StreamFollow {
     /// Follow the stream file at `path` of run `run`, a wait looking again at least every `poll`: right after the
-    /// newest checkpoint of its last piece, what lies before taken from its pieces' indexes, where they hold all of
+    /// newest checkpoint of its newest piece that has one, what lies before taken from its pieces' indexes, where they hold all of
     /// it; else from its first block. The file need not be there yet.
     fn new(path: PathBuf, run: RunId, poll: Duration) -> Result<Self, StoreError> {
         let options = FollowOptions { start: FollowStart::First, poll, tapes: PieceTapes::One };
@@ -664,7 +670,7 @@ impl ProjectFollower {
     }
 
     /// Where the walk of run `run`'s stream file of track `track` started: right after the newest checkpoint of its
-    /// last piece, the blocks before taken from the file's index; None for a walk from the first block, or a file not
+    /// newest piece that has one, the blocks before taken from the file's index; None for a walk from the first block, or a file not
     /// followed.
     pub(crate) fn stream_start(&self, run: RunId, track: TrackId) -> Option<u64> {
         self.runs.values().find(|f| f.run == run)?.streams.get(&track)?.start
@@ -964,17 +970,23 @@ fn seed_of(path: &Path) -> Result<Option<Seed>, StoreError> {
     Ok(Some(Seed { index, files, at: 0, taken: false, unread: BTreeSet::new() }))
 }
 
-/// Where a follower of the stream file at `path` starts, right after the newest checkpoint of its last piece, and
-/// what lies before, from its pieces' indexes: None where the file isn't there or can't be read, a piece's index
-/// doesn't read, the piece has no checkpoint, or the scan passed over anything before it. The walk then reads the file
+/// Where a follower of the stream file at `path` starts, right after the newest checkpoint or close of its newest piece
+/// that has one, and what lies before, from its pieces' indexes: None where the file isn't there or can't be read, a
+/// piece's index doesn't read, no piece has a checkpoint or close, or the scan passed over anything before it. The walk then reads the file
 /// from its first block, and says what it finds.
 fn stream_seed(path: &Path) -> Option<(ww_tape_fs::follow::FollowFrom, Vec<Seeded>)> {
     let files = PieceFiles::pinned(path.to_path_buf(), crate::sources::default_open_files()).ok()?;
     let src = files.open(0).ok()?;
     let t = ww_tape::TapeReader::open(&*src).ok()?;
-    let last = t.pieces().len().checked_sub(1)?;
-    // a stream file is one file: its pieces follow each other in it
-    let from = ww_tape_fs::follow::FollowFrom::checkpoint(&t, last, 0).ok()??;
+    // a stream file is one file: its pieces follow each other in it; a piece just cut has no checkpoint yet, the
+    // close of the piece before then bounds the walk
+    let from = (0..t.pieces().len())
+        .rev()
+        .find_map(|i| match ww_tape_fs::follow::FollowFrom::checkpoint(&t, i, 0) {
+            Ok(None) => ww_tape_fs::follow::FollowFrom::after_close(&t, i).transpose(),
+            r => r.transpose(),
+        })?
+        .ok()?;
     let at = from.offset();
     if !project_index::scanned_clean(t.pieces(), at) {
         return None;
@@ -982,7 +994,7 @@ fn stream_seed(path: &Path) -> Option<(ww_tape_fs::follow::FollowFrom, Vec<Seede
     let mut seed = Vec::new();
     let mut damage = Vec::new();
     let mut records_at = None;
-    for (piece, info) in t.pieces().iter().enumerate() {
+    for (piece, info) in t.pieces().iter().enumerate().take_while(|(_, i)| i.start < at) {
         let found = crate::read::piece_found(&t, piece, 0, &mut damage).ok()??;
         if !damage.is_empty() {
             return None;

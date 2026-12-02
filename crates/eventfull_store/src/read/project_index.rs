@@ -52,11 +52,9 @@ pub(crate) struct ProjectIndex {
 /// block taken in place of another, no piece of a format this build doesn't read. A follower starting at `at` takes
 /// what lies before from the pieces' indexes only then.
 pub(crate) fn scanned_clean(infos: &[PieceInfo], at: u64) -> bool {
-    infos.iter().all(|i| {
-        i.version.is_none()
-            && !i.gaps.iter().chain(&i.dropped_runs).any(|(o, _)| *o < at)
-            && !i.replaced.iter().any(|o| *o < at)
-    })
+    infos
+        .iter()
+        .all(|i| i.version.is_none() && !i.gaps.iter().chain(&i.dropped_runs).any(|(o, _)| *o < at) && !i.replaced.iter().any(|o| *o < at))
 }
 
 /// A piece's index with its entries filed by owner.
