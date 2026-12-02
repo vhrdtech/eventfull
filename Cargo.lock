@@ -1150,6 +1150,7 @@ dependencies = [
  "eventfull_datagen",
  "eventfull_ffmpeg",
  "eventfull_gpu",
+ "eventfull_packets",
  "eventfull_picture",
  "eventfull_sample_decoders",
  "eventfull_samples",

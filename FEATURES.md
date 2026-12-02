@@ -1556,7 +1556,11 @@ the note says so.
   a tick twice, held past 32, crossing a key, leading a key; an MPEG-TS recording on tape; a run followed while
   written, by `refresh` and by the thread; a writer stopped and resumed), `place.rs` unit tests. Differs from
   zyablik's scan in one place: a frame's duration takes the time base of the setup in force, where zyablik's takes
-  1/30 s for every packet that does not carry the setup; only the last frame's span shows it.
+  1/30 s for every packet that does not carry the setup; only the last frame's span shows it. Measured
+  (`eventfull_benchmarks packet-index`, gpd-omarchy, 2 Dec 2026, page cache warm): one hour at 60 fps, 216000 packets
+  of 4096 bytes (915 MB), an IDR picture every 2 s: the scan of every packet 2149 ms, which a seek at a tick waits for
+  up to that tick; on demand, open 3.4 ms, open to the first frame 3.2 ms, open to a seek at the middle 2.7 ms, a seek
+  spread over the hour reading its group 76 us, a seek in a group kept 0.4 us.
 - 🐛 **TL-122 player-before-first-frame**: the player shows no frame at tick 0 of an MPEG-TS file, whose sound starts
   21 ms before its first picture: `on_screen` is `None` until the clock reaches that picture. Seen with
   eventfull_player `tests/it/synth.rs` on a `.ts` recording.
