@@ -34,9 +34,17 @@ fn core_type(path: &str) -> TypeRefOwned {
 
 fn with_core_bundle() -> Decoders {
     let mut d = Decoders::default();
-    let hash = d.add_bundle(eventfull_core::SNAPSHOT_BUNDLE).expect("eventfull_core's bundle");
-    assert_eq!(hash, eventfull_core::SNAPSHOT_API_HASH, "the hash a track names it by");
+    let added = d.add_bundle(eventfull_core::SNAPSHOT_BUNDLE).expect("eventfull_core's bundle");
+    assert_eq!(added.hash, eventfull_core::SNAPSHOT_API_HASH, "the hash a track names it by");
+    assert_eq!(added.krate, eventfull_core::crate_version().crate_id, "its root crate");
     d
+}
+
+/// A type of `eventfull_core` at `path` as another build named it: another bundle hash and crate version.
+fn older_core_type(path: &str) -> TypeRefOwned {
+    let mut krate = eventfull_core::crate_version().make_owned();
+    krate.version.minor = shrink_wrap::UNib32(krate.version.minor.0 + 1000);
+    TypeRefOwned { bundle: vec![0x01; 8], krate, path: path.to_owned() }
 }
 
 #[test]
@@ -158,6 +166,57 @@ fn registered_decoder_wins_over_the_fallbacks() {
 }
 
 #[test]
+fn registered_decoder_reads_a_type_an_older_bundle_names() {
+    struct Fixed;
+    impl Decoder for Fixed {
+        fn labels(&self, _: &[u8], _: u32, out: &mut Texts) {
+            out.list_str("fixed");
+        }
+        fn tooltip(&self, _: &[u8], _: u32, _: &mut Tooltip) {}
+    }
+    let mut decoders = Decoders::default();
+    let added = decoders.add_bundle(eventfull_core::SNAPSHOT_BUNDLE).expect("eventfull_core's bundle");
+    decoders.register(added.item("LiveLogMark"), Arc::new(Fixed));
+    let d = decoders.for_track(&ItemsOwned::ShrinkWrap(older_core_type("LiveLogMark")));
+    assert_eq!(d.kind(), DecoderKind::Registered, "the crate and path match, the hash does not");
+    assert_eq!(labels(&d, &[]), ["fixed"]);
+    let other_crate = TypeRefOwned {
+        krate: ww_tape::FullVersionOwned::new("other".into(), older_core_type("").krate.version),
+        ..older_core_type("LiveLogMark")
+    };
+    assert_eq!(
+        decoders.for_track(&ItemsOwned::ShrinkWrap(other_crate)).kind(),
+        DecoderKind::Bytes,
+        "another crate's type"
+    );
+}
+
+#[test]
+fn fields_of_a_type_an_older_bundle_names_come_from_the_newest_of_its_crate() {
+    let d = with_core_bundle().for_track(&ItemsOwned::ShrinkWrap(older_core_type("LiveLogMark")));
+    assert_eq!(d.kind(), DecoderKind::Fields);
+    let v = eventfull_core::LiveLogMark { track: 3, on: true, first_ordinal: 1200 };
+    let bytes = v.to_ww_bytes_owned().expect("encodes");
+    assert_eq!(
+        labels(&d, &bytes).first().map(String::as_str),
+        Some("LiveLogMark track=3 on=true first_ordinal=1200")
+    );
+}
+
+#[test]
+fn fields_come_from_the_bundle_the_run_carries_first() {
+    let run_bundle = Arc::new(Decoders::decode_bundle(eventfull_core::SNAPSHOT_BUNDLE).expect("eventfull_core's bundle"));
+    // no bundle given: only the run's names the type
+    let d = Decoders::default().for_track_in(&ItemsOwned::ShrinkWrap(core_type("LiveLogMark")), Some(&run_bundle));
+    assert_eq!(d.kind(), DecoderKind::Fields);
+    let v = eventfull_core::LiveLogMark { track: 4, on: false, first_ordinal: 7 };
+    let bytes = v.to_ww_bytes_owned().expect("encodes");
+    assert_eq!(labels(&d, &bytes).get(1).map(String::as_str), Some("LiveLogMark track=4"));
+    let without = Decoders::default().for_track(&ItemsOwned::ShrinkWrap(core_type("LiveLogMark")));
+    assert_eq!(without.kind(), DecoderKind::Bytes, "nothing defines the type without the run's bundle");
+}
+
+#[test]
 fn bad_bundle_is_refused() {
     assert!(matches!(Decoders::default().add_bundle(&[1, 2, 3]), Err(DecodeError::Bundle(_))));
 }
@@ -183,4 +242,61 @@ fn tooltip_groups_lines_by_item() {
     assert_eq!(t.more(), 3);
     t.clear();
     assert!(t.is_empty());
+}
+
+#[test]
+fn series_looks_come_from_the_host_by_label() {
+    let mut decoders = Decoders::default();
+    assert_eq!(decoders.series_look("audio.bands"), None, "no looks given");
+    let bands = Arc::new(crate::series::SeriesLook { unit: "dB".to_owned(), ..Default::default() });
+    let given = Arc::clone(&bands);
+    decoders.set_series_looks(Arc::new(move |label: &str| label.starts_with("audio.bands").then(|| Arc::clone(&given))));
+    assert_eq!(decoders.series_look("audio.bands[input=voice]"), Some(bands));
+    assert_eq!(decoders.series_look("audio.loudness"), None);
+}
+
+/// A crate whose item has a field of a generic type, walked from source into a bundle.
+fn generic_bundle() -> Vec<u8> {
+    let dir = tempfile::tempdir().expect("a scratch directory");
+    let manifest = "[package]\nname = \"generic_item\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    std::fs::write(dir.path().join("Cargo.toml"), manifest).expect("writes the manifest");
+    std::fs::create_dir(dir.path().join("src")).expect("makes src");
+    let source = "use ww_api::prelude::*;\n\
+        #[derive_shrink_wrap(owned)]\npub struct Wrap<T> { pub value: T }\n\
+        #[derive_shrink_wrap(owned)]\npub struct Reading { pub level: Wrap<bool>, pub on: bool }\n";
+    std::fs::write(dir.path().join("src/lib.rs"), source).expect("writes the source");
+    let bundle = wire_weaver_core::load_crate(dir.path()).expect("walks the crate");
+    ww_self::snapshot::encode(&bundle).expect("encodes")
+}
+
+/// A `Reading { level: Wrap { value: false }, on: true }` of [generic_bundle], written by the bundle.
+fn reading(bundle: &[u8]) -> Vec<u8> {
+    use ww_self::{FieldsValueOwned, ValueOwned};
+    let b = Decoders::decode_bundle(bundle).expect("the crate's bundle");
+    let own = b.ext_crates.first().expect("the crate's own version");
+    let idx = ww_self::inline::find_type(&b, own, "Reading").expect("defines Reading");
+    let wrap = vec![("value".to_owned(), ValueOwned::Bool(false))];
+    let fields = vec![
+        ("level".to_owned(), ValueOwned::Struct { fields: FieldsValueOwned::Named(wrap) }),
+        ("on".to_owned(), ValueOwned::Bool(true)),
+    ];
+    let v = ValueOwned::Struct { fields: FieldsValueOwned::Named(fields) };
+    let ty = ww_self::TypeOwned::OutOfLine { type_idx: shrink_wrap::UNib32(idx) };
+    v.ser_shrink_wrap_dyn(&ty, &b).expect("encodes")
+}
+
+#[test]
+fn fields_of_a_generic_type_decode() {
+    let bytes = generic_bundle();
+    let mut d = Decoders::default();
+    let added = d.add_bundle(&bytes).expect("the crate's bundle");
+    let t = TypeRefOwned {
+        bundle: added.hash.to_vec(),
+        krate: d.newest.get(&added.krate).and_then(|b| b.ext_crates.first()).expect("taken").clone(),
+        path: "Reading".to_owned(),
+    };
+    let decoder = d.for_track(&ItemsOwned::ShrinkWrap(t));
+    assert_eq!(decoder.kind(), DecoderKind::Fields);
+    let got = labels(&decoder, &reading(&bytes));
+    assert_eq!(got, ["Reading level={value=false} on=true", "Reading level={value=false}", "Reading"]);
 }

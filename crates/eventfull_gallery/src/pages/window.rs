@@ -292,6 +292,7 @@ impl LaneContent for Samples<'_> {
                     across_px,
                     channels,
                     unit: "A",
+                    names: &[],
                     value: &ValueAxisState::default(),
                     cursor: self.cursor,
                 };

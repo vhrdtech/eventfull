@@ -33,7 +33,8 @@ pub struct CursorValue {
     /// Where it falls among the samples.
     pub at: CursorSample,
     /// Per channel, its value with the unit: "1.234 A"; between samples both, "1.234 A \u{2026} 1.240 A"; "no data"
-    /// for every channel where there is none. In the lane's texts ([super::SeriesLane::list]).
+    /// for every channel where there is none; each after the channel's name where the lane has one ("low 1.234 A").
+    /// In the lane's texts ([super::SeriesLane::list]).
     pub texts: TextList,
 }
 
@@ -69,20 +70,22 @@ pub(super) fn locate(track: &SeriesTrack, t: i64) -> (CursorSample, Option<&Laye
     (CursorSample::NoData, None)
 }
 
-/// The texts of `track`'s value at `at` in stretch `s`, read from its source's chain in `chains`, per channel, with `unit`, into `texts`: two samples read at
-/// most, into `values` through `raw`.
+/// The texts of `track`'s value at `at` in stretch `s`, read from its source's chain in `chains`, per channel, with `unit`,
+/// after the channel's name in `names` where it has one, into `texts`: two samples read at most, into `values` through
+/// `raw`.
 pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     chains: &C,
     track: &SeriesTrack,
     (at, s): (CursorSample, Option<&LayerStretch>),
-    unit: &str,
+    (unit, names): (&str, &[String]),
     (texts, values, raw): (&mut Texts, &mut Vec<f64>, &mut read::RawBufs),
 ) -> Result<TextList, StoreError> {
     let channels = track.channels.max(1);
     let start = texts.list_start();
+    let name = |c: usize| fmt::from_fn(move |f| names.get(c).map_or(Ok(()), |n| write!(f, "{n} ")));
     let no_data = |texts: &mut Texts| {
-        for _ in 0..channels {
-            texts.list_str("no data");
+        for c in 0..channels {
+            texts.list_fmt(format_args!("{}no data", name(c)));
         }
         texts.list_since(start)
     };
@@ -100,9 +103,9 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     for c in 0..channels {
         let at = |k: usize| values.get(k * channels + c).copied();
         match (at(0), at(1), between) {
-            (Some(a), _, false) => texts.list_fmt(format_args!("{}", text(a))),
-            (Some(a), Some(b), true) => texts.list_fmt(format_args!("{} \u{2026} {}", text(a), text(b))),
-            _ => texts.list_str("no data"),
+            (Some(a), _, false) => texts.list_fmt(format_args!("{}{}", name(c), text(a))),
+            (Some(a), Some(b), true) => texts.list_fmt(format_args!("{}{} \u{2026} {}", name(c), text(a), text(b))),
+            _ => texts.list_fmt(format_args!("{}no data", name(c))),
         }
     }
     Ok(texts.list_since(start))

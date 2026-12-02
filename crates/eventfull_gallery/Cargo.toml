@@ -39,7 +39,7 @@ ww_version = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 # Headless runs of every page (tests/it)
-egui_kittest = { workspace = true }
+egui_kittest = { workspace = true, features = ["snapshot"] }
 # The harness with its wgpu render state, for the lane bodies (tests/it)
 eventfull_headless = { workspace = true }
 # The synthetic recording and the sound device on a manual clock, for the Media page's kittest

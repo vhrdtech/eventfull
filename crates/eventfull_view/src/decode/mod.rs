@@ -1,15 +1,18 @@
 //! Decoders keyed by item type (TL-90): what an event lane shows of an item's payload.
 //!
 //! An app implements [Decoder] for each item type it knows and registers it in [Decoders] under the type's identity,
-//! [ItemType]: the ApiHash of the bundle that defines it and its path, as a track's [TypeRefOwned] names them. A
-//! decoder gives an item's labels, longest first, into the [Texts] an event lane keeps
-//! ([EventLaneInput::look](crate::events::EventLaneInput::look)); its colour category (TL-40); and its tooltip lines,
-//! name and value, into a [Tooltip].
+//! [ItemType]: the crate that defines it and its path in that crate, as a track's [TypeRefOwned] names them. The
+//! bundle a track names is left out of the identity: every change to an API tree changes its bundle's hash, so a
+//! store written by an older build names the same type by another hash, and the decoder still reads its items, as
+//! wire_weaver's evolution rules let a type read its older values. A decoder gives an item's labels, longest first,
+//! into the [Texts] an event lane keeps ([EventLaneInput::look](crate::events::EventLaneInput::look)); its colour
+//! category (TL-40); and its tooltip lines, name and value, into a [Tooltip].
 //!
 //! A type with no decoder falls back, in this order:
 //!
-//! 1. its fields by name, decoded from its bundle by wire_weaver's dynamic decoder (`ww_self`, W1), when the track
-//!    names its type and [Decoders::add_bundle] was given that bundle;
+//! 1. its fields by name, decoded by wire_weaver's dynamic decoder (`ww_self`, W1) from the bundle the track names:
+//!    the one its run carries ([Decoders::for_track_in]), exact for an item of any age, else one given to
+//!    [Decoders::add_bundle] with that hash, else the newest given of the type's crate;
 //! 2. the payload as text, when it is UTF-8 with no control characters;
 //! 3. the payload's bytes in hex.
 //!
@@ -42,7 +45,7 @@
 //!     }
 //! }
 //!
-//! let ty = ItemType::new(&[1, 2, 3, 4, 5, 6, 7, 8], "sensors::Temperature");
+//! let ty = ItemType::new("sensors", "Temperature");
 //! let mut decoders = Decoders::default();
 //! decoders.register(ty.clone(), Arc::new(Temperature));
 //!
@@ -75,6 +78,7 @@ use std::sync::Arc;
 use ww_self::{ApiBundleOwned, TypeOwned};
 use ww_tape::{ItemsOwned, TypeRefOwned};
 
+use crate::series::SeriesLook;
 use crate::texts::Texts;
 
 pub use lane::{LaneDecoder, TOOLTIP_ITEMS_MAX};
@@ -83,26 +87,26 @@ pub use media::{key_type, packet_type};
 pub use packet::{Direction, FieldMut, PACKET_FIELDS_MAX, Packet, PacketField};
 pub use tooltip::{Tooltip, TooltipItem};
 
-/// An item type's identity: the ApiHash of the bundle defining it and its path in that bundle.
+/// An item type's identity: the crate defining it and its path in that crate, whatever bundle a track names it by.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ItemType {
-    bundle: Vec<u8>,
+    krate: String,
     path: String,
 }
 
 impl ItemType {
-    /// The type at `path` (modules from the crate root and the type's name, `::` between them) of the bundle whose
-    /// ApiHash is `bundle`.
-    pub fn new(bundle: &[u8], path: &str) -> Self {
-        Self { bundle: bundle.to_vec(), path: path.to_owned() }
+    /// The type at `path` (modules from the crate root and the type's name, `::` between them) of the crate whose id
+    /// is `krate` (its package name, as a bundle's `FullVersion` names it).
+    pub fn new(krate: &str, path: &str) -> Self {
+        Self { krate: krate.to_owned(), path: path.to_owned() }
     }
 
-    /// The ApiHash of the bundle defining it.
-    pub fn bundle(&self) -> &[u8] {
-        &self.bundle
+    /// The id of the crate defining it.
+    pub fn krate(&self) -> &str {
+        &self.krate
     }
 
-    /// Its path in the bundle.
+    /// Its path in the crate.
     pub fn path(&self) -> &str {
         &self.path
     }
@@ -110,7 +114,23 @@ impl ItemType {
 
 impl From<&TypeRefOwned> for ItemType {
     fn from(t: &TypeRefOwned) -> Self {
-        Self::new(&t.bundle, &t.path)
+        Self::new(&t.krate.crate_id, &t.path)
+    }
+}
+
+/// A bundle [Decoders::add_bundle] took: its ApiHash and its root crate, whose types an app registers decoders for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddedBundle {
+    /// The ApiHash a track names the bundle by.
+    pub hash: [u8; 8],
+    /// The id of the crate at the bundle's root.
+    pub krate: String,
+}
+
+impl AddedBundle {
+    /// The item type at `path` of the bundle's root crate.
+    pub fn item(&self, path: &str) -> ItemType {
+        ItemType::new(&self.krate, path)
     }
 }
 
@@ -145,17 +165,20 @@ pub trait Decoder: Send + Sync {
     }
 }
 
+/// A host's looks of series tracks: the look of the track with a label, or none ([Decoders::set_series_looks]).
+pub type SeriesLooks = Arc<dyn Fn(&str) -> Option<Arc<SeriesLook>> + Send + Sync>;
+
 /// Why a bundle was not taken.
 #[derive(Debug)]
 pub enum DecodeError {
-    /// The bytes are not a `ww_self` API bundle.
+    /// The bytes are not a `ww_self` API bundle, or its generic types do not resolve.
     Bundle(Box<dyn Error + Send + Sync>),
 }
 
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Bundle(_) => f.write_str("not an API bundle"),
+            Self::Bundle(_) => f.write_str("not an API bundle, or one whose generic types do not resolve"),
         }
     }
 }
@@ -175,7 +198,12 @@ impl Error for DecodeError {
 #[derive(Clone)]
 pub struct Decoders {
     by_type: BTreeMap<ItemType, Arc<dyn Decoder>>,
+    /// The bundles given, by ApiHash.
     bundles: BTreeMap<Vec<u8>, Arc<ApiBundleOwned>>,
+    /// The last bundle given of each root crate, by crate id: the types of a track whose run carries no bundle.
+    newest: BTreeMap<String, Arc<ApiBundleOwned>>,
+    /// The host's look of a series track, by its label.
+    series: Option<SeriesLooks>,
 }
 
 impl fmt::Debug for Decoders {
@@ -183,13 +211,20 @@ impl fmt::Debug for Decoders {
         f.debug_struct("Decoders")
             .field("types", &self.by_type.keys().collect::<Vec<_>>())
             .field("bundles", &self.bundles.len())
+            .field("newest", &self.newest.keys().collect::<Vec<_>>())
+            .field("series", &self.series.is_some())
             .finish()
     }
 }
 
 impl Default for Decoders {
     fn default() -> Self {
-        let mut d = Self { by_type: BTreeMap::new(), bundles: BTreeMap::new() };
+        let mut d = Self {
+            by_type: BTreeMap::new(),
+            bundles: BTreeMap::new(),
+            newest: BTreeMap::new(),
+            series: None,
+        };
         d.register(packet_type(), Arc::new(PacketDecoder));
         d.register(key_type(), Arc::new(KeyDecoder));
         d
@@ -202,26 +237,59 @@ impl Decoders {
         self.by_type.insert(ty, decoder);
     }
 
+    /// Draws the lane of each series track as `looks` says for its label, in place of the looks it had (TL-128). The
+    /// host reads its own labels: which part names the track and which its dimensions or key.
+    pub fn set_series_looks(&mut self, looks: SeriesLooks) {
+        self.series = Some(looks);
+    }
+
+    /// The look of the series track labelled `label`; none where the host gives none.
+    pub fn series_look(&self, label: &str) -> Option<Arc<SeriesLook>> {
+        self.series.as_ref().and_then(|looks| looks(label))
+    }
+
     /// Takes the API bundle `bytes` (`ww_self` `ApiBundle` in shrink_wrap, as a run's describe set holds it), for the
-    /// fields fallback of the types it defines; returns its ApiHash.
-    pub fn add_bundle(&mut self, bytes: &[u8]) -> Result<[u8; 8], DecodeError> {
-        let bundle = ww_self::snapshot::decode(bytes).map_err(|e| DecodeError::Bundle(e.into()))?;
+    /// fields fallback of the types it defines: of a track naming its hash, and of a track of its root crate whose run
+    /// carries no bundle, when no later bundle of that crate was given.
+    pub fn add_bundle(&mut self, bytes: &[u8]) -> Result<AddedBundle, DecodeError> {
+        let bundle = Arc::new(Self::decode_bundle(bytes)?);
         let hash = ww_self::signature::api_hash(bytes);
-        self.bundles.insert(hash.to_vec(), Arc::new(bundle));
-        Ok(hash)
+        let krate = bundle
+            .crate_version(bundle.root.crate_idx.0)
+            .map_err(|e| DecodeError::Bundle(e.into()))?
+            .crate_id
+            .clone();
+        self.bundles.insert(hash.to_vec(), Arc::clone(&bundle));
+        self.newest.insert(krate.clone(), bundle);
+        Ok(AddedBundle { hash, krate })
+    }
+
+    /// The API bundle `bytes` decoded, for [Self::for_track_in]: a run's own bundle, decoded once and kept by the
+    /// caller for the tracks that name it. Every use of a generic type in it is instantiated
+    /// (`ww_self::generics::prepare`), so a field of a generic type (`Fixed<Ratio, Milli, u16>`) decodes.
+    pub fn decode_bundle(bytes: &[u8]) -> Result<ApiBundleOwned, DecodeError> {
+        let mut bundle = ww_self::snapshot::decode(bytes).map_err(|e| DecodeError::Bundle(e.into()))?;
+        ww_self::generics::prepare(&mut bundle).map_err(|e| DecodeError::Bundle(e.into()))?;
+        Ok(bundle)
     }
 
     /// The decoder of a track whose items are `items` (its [TrackDefOwned::items](ww_tape::TrackDefOwned::items)),
     /// chosen once for the track. A typed item (a ShrinkWrap value, a WireWeaver stream naming its item type) gets
-    /// a registered decoder or its fields; anything else text or hex.
+    /// a registered decoder, or its fields from a bundle given that defines it; anything else text or hex.
     pub fn for_track(&self, items: &ItemsOwned) -> TrackDecoder {
+        self.for_track_in(items, None)
+    }
+
+    /// [Self::for_track] of a track whose run carries `run_bundle`, the bundle its type names: its fields decode by
+    /// that bundle, exact for an item of any age, before any bundle given.
+    pub fn for_track_in(&self, items: &ItemsOwned, run_bundle: Option<&Arc<ApiBundleOwned>>) -> TrackDecoder {
         let (ItemsOwned::ShrinkWrap(ty) | ItemsOwned::WireWeaver { item: Some(ty), .. }) = items else {
             return TrackDecoder(Chosen::Bytes);
         };
         if let Some(d) = self.by_type.get(&ItemType::from(ty)) {
             return TrackDecoder(Chosen::Registered(Arc::clone(d)));
         }
-        match self.fields_of(ty) {
+        match self.fields_of(ty, run_bundle) {
             Some(f) => TrackDecoder(Chosen::Fields(f)),
             None => TrackDecoder(Chosen::Bytes),
         }
@@ -236,9 +304,16 @@ impl Decoders {
         }
     }
 
-    fn fields_of(&self, t: &TypeRefOwned) -> Option<Arc<fields::Fields>> {
-        let bundle = self.bundles.get(&t.bundle)?;
-        let idx = ww_self::inline::find_type(bundle, &t.krate, &t.path)?;
+    /// The fields of type `t`: from the run's bundle or the bundle given with its hash, else from the newest given of
+    /// its crate, under that bundle's version of the crate.
+    fn fields_of(&self, t: &TypeRefOwned, run_bundle: Option<&Arc<ApiBundleOwned>>) -> Option<Arc<fields::Fields>> {
+        let exact = run_bundle.or_else(|| self.bundles.get(&t.bundle));
+        let found = exact.and_then(|b| Some((b, ww_self::inline::find_type(b, &t.krate, &t.path)?))).or_else(|| {
+            let b = self.newest.get(&t.krate.crate_id)?;
+            let version = b.ext_crates.iter().find(|v| v.crate_id == t.krate.crate_id)?;
+            Some((b, ww_self::inline::find_type(b, version, &t.path)?))
+        });
+        let (bundle, idx) = found?;
         let ty = TypeOwned::OutOfLine { type_idx: shrink_wrap::UNib32(idx) };
         Some(Arc::new(fields::Fields::new(Arc::clone(bundle), ty, &t.path)))
     }

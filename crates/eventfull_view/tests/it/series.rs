@@ -29,6 +29,7 @@ fn layout_lane(run: &(SeriesRun, SeriesTrack), axis: &TimeAxis, o: Orientation, 
         across_px: LANE_PX,
         channels,
         unit,
+        names: &[],
         value: &Default::default(),
         cursor: None,
     };
@@ -208,6 +209,7 @@ fn frame4_lanes_and_overlay_both_orientations() {
             across_px: 150.0,
             channels: Channels::Overlay,
             unit: "A",
+            names: &[],
             value: &Default::default(),
             cursor: None,
         };
@@ -247,6 +249,7 @@ fn lanes_hold_their_rules_over_random_windows() {
                 across_px: 20.0 + 80.0 * rng.unit(),
                 channels: ch,
                 unit: "V",
+                names: &[],
                 value: &Default::default(),
                 cursor: None,
             };
@@ -640,6 +643,7 @@ fn lane_at(run: &(SeriesRun, SeriesTrack), a: &TimeAxis, t: i64) -> SeriesLane {
         across_px: LANE_PX,
         channels: Channels::Overlay,
         unit: "A",
+        names: &[],
         value: &Default::default(),
         cursor: Some(Tick(t)),
     };
@@ -675,6 +679,41 @@ fn the_value_at_the_cursor_is_a_sample_or_between_two() {
     let c = gap.cursor.clone().expect("on the axis");
     assert_eq!((c.at, strings(&gap, c.texts)), (CursorSample::NoData, vec!["no data".to_owned(); 3]));
     assert_eq!(lane_at(p, &a, 1_000_000_000).cursor, None, "off the axis");
+}
+
+/// A host's channel names (TL-128) name the lanes and start each channel's value at the cursor; a channel past the
+/// names keeps its index.
+#[test]
+fn channel_names_name_lanes_and_cursor_values() {
+    let p = phase();
+    let a = axis(p.0.clock(), 14.4512, 0.003, PANEL_PX);
+    let names = ["a".to_owned(), "b".to_owned()];
+    let value = ValueAxisState::default();
+    let input = |channels, cursor| SeriesLaneInput {
+        axis: &a,
+        clock: p.0.clock(),
+        orientation: Orientation::Horizontal,
+        across_px: LANE_PX,
+        channels,
+        unit: "A",
+        names: &names,
+        value: &value,
+        cursor,
+    };
+    let lanes = series::layout(p.0.chain(), &p.1, &input(Channels::Lanes, None)).expect("a lane");
+    let got: Vec<_> = lanes.lanes.iter().map(|l| lanes.name(l)).collect();
+    assert_eq!(got, [Some("a"), Some("b"), Some("[2]")]);
+    let plain = lane_at(p, &a, 14_452_000_000);
+    let named = series::layout(p.0.chain(), &p.1, &input(Channels::Overlay, Some(Tick(14_452_000_000)))).expect("a lane");
+    let (Some(c), Some(n)) = (plain.cursor.clone(), named.cursor.clone()) else {
+        panic!("the cursor is on the axis")
+    };
+    let want: Vec<String> = strings(&plain, c.texts)
+        .into_iter()
+        .enumerate()
+        .map(|(i, t)| names.get(i).map_or(t.clone(), |n| format!("{n} {t}")))
+        .collect();
+    assert_eq!(strings(&named, n.texts), want);
 }
 
 /// Over random windows and cursors on four clocks: a cursor on the axis always gets a value per channel, between two
@@ -727,6 +766,7 @@ fn autorange_lane(value: &ValueAxisState, (start_s, span_s): (f64, f64)) -> Seri
         across_px: LANE_PX,
         channels: Channels::Overlay,
         unit: "A",
+        names: &[],
         value,
         cursor: None,
     };

@@ -63,7 +63,7 @@ impl std::fmt::Display for Value<'_> {
 }
 
 pub(crate) fn decoder() -> TrackDecoder {
-    let ty = ItemType::new(&[1; 8], "can::Frame");
+    let ty = ItemType::new("can", "Frame");
     let mut d = Decoders::default();
     d.register(ty.clone(), Arc::new(CanPackets));
     d.for_type(Some(&ty))

@@ -158,6 +158,7 @@ fn paint_panel(
                     across_px: f64::from(lane_px(*lane)),
                     channels,
                     unit,
+                    names: &[],
                     value: &ValueAxisState::default(),
                     cursor: None,
                 };

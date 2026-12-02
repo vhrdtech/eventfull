@@ -55,6 +55,7 @@ fn series_frame((run, track): &(SeriesRun, SeriesTrack), a: &TimeAxis, settings:
         across_px: 72.0,
         channels: Channels::Overlay,
         unit: "A",
+        names: &[],
         value: &Default::default(),
         cursor: None,
     };
@@ -205,6 +206,7 @@ fn no_style_reads_anything() {
                 across_px: 72.0,
                 channels: Channels::Overlay,
                 unit: "A",
+                names: &[],
                 value: &Default::default(),
                 cursor: None,
             };

@@ -611,14 +611,21 @@ fn lay_out_lane(
             };
             // the cursor counts the view's clock, which a lane on a clock of its own cannot read
             let cursor = c.r.cursor.filter(|_| core::ptr::eq(axis, c.main));
+            // the host's look of the track: its channels' names, unit, how they share the lane, its value scale
+            let look = c.r.decoders.0.series_look(&facts.label);
             let input = SeriesLaneInput {
                 axis,
                 clock,
                 orientation: c.r.orientation,
                 across_px,
-                channels: if value.is_some() { Channels::Overlay } else { Channels::Auto },
-                unit: "",
-                value: value.unwrap_or(c.value),
+                channels: match (value, look.as_ref()) {
+                    (Some(_), _) => Channels::Overlay,
+                    (None, Some(l)) => l.channels,
+                    (None, None) => Channels::Auto,
+                },
+                unit: look.as_ref().map_or("", |l| l.unit.as_str()),
+                names: look.as_ref().map_or(&[], |l| l.names.as_slice()),
+                value: value.or(look.as_ref().map(|l| &l.value)).unwrap_or(c.value),
                 cursor,
             };
             readers.series(store, facts, &input, lane)

@@ -533,6 +533,7 @@ fn series_lane(
         across_px,
         channels: Channels::Overlay,
         unit: "A",
+        names: &[],
         value: &Default::default(),
         cursor: None,
     };

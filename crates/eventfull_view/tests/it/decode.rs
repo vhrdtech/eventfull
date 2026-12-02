@@ -36,7 +36,7 @@ impl Decoder for CanFrames {
 
 /// The type the CAN frames are registered under: the samples name no type of their own.
 fn can_type() -> ItemType {
-    ItemType::new(&[0xCA; 8], "samples::can::Frame")
+    ItemType::new("samples", "can::Frame")
 }
 
 fn decoders() -> Decoders {
@@ -131,7 +131,7 @@ fn group_tooltip_lists_its_first_items() {
 #[test]
 fn unregistered_type_falls_back_to_hex() {
     let decoders = decoders();
-    let track = decoders.for_type(Some(&ItemType::new(&[0xCA; 8], "samples::can::Other")));
+    let track = decoders.for_type(Some(&ItemType::new("samples", "can::Other")));
     assert_eq!(track.kind(), DecoderKind::Bytes);
     let reads = frame2().reads().expect("reads");
     let lane = LaneDecoder::new(&track, &reads);

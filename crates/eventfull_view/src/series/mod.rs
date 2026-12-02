@@ -392,11 +392,14 @@ fn stretch_extent<P: PieceSources>(
     Ok((lo, hi))
 }
 
-/// Writes the name of value `i` of `channels` values, `parts` per channel, into `texts`: `[i]`, or `I`, `Q` of a
-/// complex channel, `[c] I` where there are more.
-fn lane_name(texts: &mut Texts, i: usize, (channels, parts): (usize, usize)) -> Text {
+/// Writes the name of value `i` of `channels` values, `parts` per channel, into `texts`: its channel's name in
+/// `names`, else `[i]`; or `I`, `Q` of a complex channel, `[c] I` where there are more.
+fn lane_name(texts: &mut Texts, i: usize, (channels, parts): (usize, usize), names: &[String]) -> Text {
     if parts != 2 {
-        return texts.push_fmt(format_args!("[{i}]"));
+        return match names.get(i) {
+            Some(name) => texts.push(name),
+            None => texts.push_fmt(format_args!("[{i}]")),
+        };
     }
     let part = if i.is_multiple_of(2) { "I" } else { "Q" };
     if channels > 2 {
@@ -439,6 +442,9 @@ pub struct SeriesLaneInput<'a> {
     pub channels: Channels,
     /// The values' unit, for the value ticks and marks: "A", or empty.
     pub unit: &'a str,
+    /// The channels' names, by channel: a lane of its own is named by its channel's, and the value at the cursor
+    /// starts with it. A channel past the end is named by its index (`[0]`).
+    pub names: &'a [String],
     /// The value axis: its scale, and a range fitted to a window ([ValueAxisState]).
     pub value: &'a ValueAxisState,
     /// The cursor, whose value the lane gives when it lies on the axis.
@@ -606,6 +612,23 @@ pub struct Cut {
     pub along0: f64,
     /// The first sample after it.
     pub along1: f64,
+}
+
+/// How a host draws the lane of a series track whose numbers carry no names or unit of their own (TL-128).
+///
+/// It says what each channel is, the unit the values are in, how the channels share the lane, and the value axis the
+/// lane starts with. A host gives one per track label through
+/// [Decoders::set_series_looks](crate::decode::Decoders::set_series_looks).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SeriesLook {
+    /// The channels' names, by channel: the fields of the record a sample holds.
+    pub names: Vec<String>,
+    /// The values' unit, as the ticks and the cursor's value write it: "dB", "LUFS", or empty.
+    pub unit: String,
+    /// How the channels share the lane.
+    pub channels: Channels,
+    /// The value axis a lane starts with: its scale.
+    pub value: ValueAxisState,
 }
 
 /// A lane's value axis as a person set it from its head: how values are spaced, and the data its range was fitted to.
@@ -894,8 +917,8 @@ fn along_ext(axis: &TimeAxis, s: f64) -> f64 {
 }
 
 /// The lanes of a lane `across_px` thick for `channels` values of `parts` parts each channel, one per value or one
-/// for all, into `out`, their names into `texts`.
-fn lanes(out: &mut Vec<Lane>, texts: &mut Texts, across_px: f64, (channels, parts): (usize, usize), each: bool) {
+/// for all, into `out`, their names, from `names` where it has them, into `texts`.
+fn lanes(out: &mut Vec<Lane>, texts: &mut Texts, across_px: f64, (channels, parts, names): (usize, usize, &[String]), each: bool) {
     let n = if each { channels.max(1) } else { 1 };
     #[expect(clippy::cast_precision_loss, reason = "a few lanes")]
     let nf = n as f64;
@@ -907,7 +930,7 @@ fn lanes(out: &mut Vec<Lane>, texts: &mut Texts, across_px: f64, (channels, part
             across0: a,
             across1: a + h,
             channels: if each { i..i + 1 } else { 0..channels },
-            name: each.then(|| lane_name(texts, i, (channels, parts))),
+            name: each.then(|| lane_name(texts, i, (channels, parts), names)),
             ticks: 0..0,
         });
     }
@@ -1026,7 +1049,7 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     let aff = axis.anchor().same_clock(input.clock).ok_or(SeriesLaneError::OtherClock)?;
     let anchor = axis.anchor();
     let each = track.lane_each(input.channels);
-    lanes(&mut out.lanes, &mut out.texts, input.across_px, (track.channels, track.parts), each);
+    lanes(&mut out.lanes, &mut out.texts, input.across_px, (track.channels, track.parts, input.names), each);
     let newest = track.levels.len().saturating_sub(1);
     out.dropped = chains.chain(newest).and_then(|c| crate::dropped::mark(c.dropped(track.track), axis, &aff));
     let (Some(lo), Some(hi)) = (
@@ -1138,7 +1161,13 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         let a = along(t.0);
         if (0.0..=len).contains(&a) {
             let at = cursor::locate(track, t.0);
-            let texts = cursor::texts(chains, track, at, input.unit, (&mut out.texts, &mut scratch.values, &mut scratch.raw))?;
+            let texts = cursor::texts(
+                chains,
+                track,
+                at,
+                (input.unit, input.names),
+                (&mut out.texts, &mut scratch.values, &mut scratch.raw),
+            )?;
             out.cursor = Some(CursorValue { along: a, at: at.0, texts });
         }
     }

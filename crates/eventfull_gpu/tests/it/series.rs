@@ -306,6 +306,7 @@ fn panel(ui: &Ui, p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2
         across_px: f64::from(lane_px),
         channels: panel.channels,
         unit: panel.unit,
+        names: &[],
         value: &ValueAxisState { scale: panel.scale, fitted: None },
         cursor: panel.cursor_s.map(|s| Tick((s * 1e9).round() as i64)),
     };

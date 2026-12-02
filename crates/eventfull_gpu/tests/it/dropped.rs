@@ -64,6 +64,7 @@ fn lanes(ui: &Ui, live: &LiveSeries, theme: &Theme) -> Option<(f64, f64)> {
         across_px: f64::from(LANE_PX),
         channels: Channels::Overlay,
         unit: "",
+        names: &[],
         value: &Default::default(),
         cursor: None,
     };
