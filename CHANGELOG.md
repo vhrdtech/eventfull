@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `FrameIndex` answers from memory: `poll_frame`, `poll_ordinal_at`, and its keys (`KeyRef`: frame 0 and keyframes) (TL-130).
+
 ## [0.47.6] - 2026-12-02
 
 ### Fixed
