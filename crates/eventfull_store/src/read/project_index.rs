@@ -28,7 +28,7 @@ use ww_tape::{Block, BlockKind, ByteSource, OwnerId, PieceInfo, RecordTrack, Tap
 use ww_tape_fs::follow::FollowFrom;
 
 use super::{Damage, PieceFound, SourceFound, piece_found, piece_owner, read_err, source_err};
-use crate::describe::{Passed, tracks_defined};
+use crate::describe::{Described, Passed, tracks_defined};
 use crate::error::StoreError;
 use crate::sync::Guarded;
 use crate::verdicts::PieceId;
@@ -165,6 +165,19 @@ impl ProjectIndex {
             }
         }
         out
+    }
+
+    /// Take into `d` the definitions in force at each piece's end that a reader of its owner's tracks takes: those of
+    /// other owners pass, as [index_piece](super::index_piece) passes them. One that doesn't take leaves `d` as it was.
+    pub(crate) fn describe(&self, d: &mut Described) {
+        for f in self.pieces.iter().flatten() {
+            for (n, item) in f.found.definitions.iter().enumerate() {
+                if f.found.passed.get(n).and_then(Option::as_ref).is_some_and(|p| d.pass(p)) {
+                    continue;
+                }
+                _ = d.take(item);
+            }
+        }
     }
 
     /// What finding the pieces passed over.

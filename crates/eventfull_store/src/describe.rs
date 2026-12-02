@@ -714,14 +714,8 @@ pub(crate) fn item_of(item: &TypedItemOwned) -> ItemOf {
 /// a reader takes of it when the definition is another owner's, without decoding it ([Described::pass]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Passed {
-    /// A track definition naming `owner` (zeros for the piece's), of number `number` and identity `id`; `entry` for an
-    /// entry track's key.
-    Track {
-        id: TrackId,
-        owner: [u8; 32],
-        number: u32,
-        entry: bool,
-    },
+    /// A track definition naming `owner` (zeros for the piece's), of number `number`; `entry` for an entry track's key.
+    Track { owner: [u8; 32], number: u32, entry: bool },
     /// A run's own typed item: its describe item (`describe`), a lineage-off or a hint.
     Run { run: RunId, describe: bool },
 }
@@ -736,7 +730,6 @@ impl Passed {
     pub(crate) fn of_decoded(d: &DescribeOwned) -> Option<Self> {
         match d {
             DescribeOwned::Track(t) => Some(Self::Track {
-                id: track_def_id(t),
                 owner: t.owner,
                 number: t.number.get(),
                 entry: is_entry_key(&t.key),
@@ -833,7 +826,9 @@ pub struct Described {
     pub items: Vec<TypedItemOwned>,
     /// What the store noted about the run, each once.
     pub notes: Vec<StoreNote>,
-    /// Tracks of other owners it passed over, by identity, with the owner each names: there, but not its to read.
+    /// Tracks of other owners it passed over, by identity, with the owner each names: there, but not its to read. A
+    /// reader of one owner's tracks among many ([TrackOwner::Of]) lists none: those are the other runs' of the same
+    /// project file, which knows them, and a list in each reader would grow with the runs times their tracks.
     pub others: BTreeMap<TrackId, [u8; 32]>,
     /// The number of each track by identity id
     by_id: BTreeMap<eventfull_core::TrackId, u32>,
@@ -918,7 +913,7 @@ impl Described {
             DescribeOwned::Clock(c) if c.number.get() == LIVE_LOG_CLOCK => false,
             DescribeOwned::Track(t) if t.number.get() == LIVE_LOG_TRACK => false,
             DescribeOwned::Track(t) if !self.owns(&t.owner, &t.key) => {
-                let other = self.others.insert(track_def_id(t), t.owner) != Some(t.owner);
+                let other = self.note_other(track_def_id(t), t.owner);
                 self.forget(t.number.get()) || other
             }
             DescribeOwned::Clock(c) => put(&mut self.clocks, c.number.get(), clock_from_tape(c)?),
@@ -1014,7 +1009,7 @@ impl Described {
     pub(crate) fn pass(&mut self, passed: &Passed) -> bool {
         let TrackOwner::Of(_) = self.owner else { return false };
         match *passed {
-            Passed::Track { id, owner, number, entry } => {
+            Passed::Track { owner, number, entry } => {
                 if number != LIVE_LOG_TRACK && self.owns_named(&owner, entry) {
                     return false;
                 }
@@ -1022,8 +1017,7 @@ impl Described {
                     self.store_file = true;
                 }
                 if number != LIVE_LOG_TRACK {
-                    let other = self.others.insert(id, owner) != Some(owner);
-                    let changed = self.forget(number) || other;
+                    let changed = self.forget(number);
                     self.changes.0 += u64::from(changed);
                 }
                 true
@@ -1054,6 +1048,15 @@ impl Described {
     /// of the store's own numbers in a run's chain.
     pub(crate) fn reads(&self, number: u32) -> bool {
         self.tracks.contains_key(&number) || (self.owner == TrackOwner::Piece && number >= crate::input::LINEAGE_TRACK)
+    }
+
+    /// List track `id` of another owner `owner` among [Self::others], unless it takes one owner's tracks among many;
+    /// whether that changed the list.
+    fn note_other(&mut self, id: TrackId, owner: [u8; 32]) -> bool {
+        if matches!(self.owner, TrackOwner::Of(_)) {
+            return false;
+        }
+        self.others.insert(id, owner) != Some(owner)
     }
 
     /// A definition of another owner's track numbered `number`: a track it holds under that number is no longer

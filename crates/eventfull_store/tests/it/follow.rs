@@ -661,7 +661,10 @@ fn a_catalogue_refreshed_while_runs_are_appended_stays_flat() {
     look(&mut 0);
     // a run's first refresh takes its tracks; the refreshes after it while it is written are measured alone
     let (mut begun, mut written, mut closed) = (0i64, 0i64, 0i64);
+    // what each run keeps in all: its first refresh, the refreshes while it is written, its close
+    let mut per_run = Vec::new();
     for seed in 0..RUNS {
+        let at_begin = begun + written + closed;
         let mut tracks = common::workloads(BATCHES * ITEMS, seed);
         for (def, _) in &mut tracks {
             def.dimensions.push(ww_tape::DimensionOwned { name: "run".into(), value: seed.to_string() });
@@ -690,15 +693,28 @@ fn a_catalogue_refreshed_while_runs_are_appended_stays_flat() {
         writer.set_current(run).expect("show the run");
         writer.project().flush().expect("flush");
         look(&mut closed);
+        per_run.push(begun + written + closed - at_begin);
     }
     assert_eq!(store.snapshot().expect("snapshot").closed.len(), RUNS as usize, "every run closed");
     assert!(catalogue.failed().is_empty(), "{:?}", catalogue.failed());
     let refreshes = RUNS.cast_signed() * i64::try_from(BATCHES - 1).expect("a few batches");
+    let half = per_run.len() / 2;
+    let mean = |v: &[i64]| v.iter().sum::<i64>() / i64::try_from(v.len()).expect("a few runs");
+    let (first, second) = (mean(&per_run[..half]), mean(&per_run[half..]));
     // the written run's own chunk lists and logged items, let go at its close: about 3.5 KB a refresh here
     assert!(written < refreshes * (8 << 10), "{refreshes} refreshes while written keep {written} bytes");
     // each closed run's reader holding the file's definitions as of its close kept 390 KB a run here, and the
     // follow's shared copy of a closed run's definitions 75 KB more
     assert!(closed < RUNS.cast_signed() * (100 << 10), "{RUNS} runs closed keep {closed} bytes");
+    // a closed run's reader and its index share one copy of its definitions, and its follow keeps none: 262 KB a run
+    // here, 335 KB with the follow's copy, 409 KB with the index's too
+    assert!(mean(&per_run) < 300 << 10, "a run keeps {} bytes", mean(&per_run));
+    // a run keeps as much as the runs before it: with each reader listing every other run's tracks, the later half of
+    // the runs kept 68 KB a run more than the first
+    assert!(
+        second - first < 8 << 10,
+        "the first half of the runs keeps {first} bytes a run, the second {second}"
+    );
     drop((catalogue, store));
     writer.close().expect("close");
 }
