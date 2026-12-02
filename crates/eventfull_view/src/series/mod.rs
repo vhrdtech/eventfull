@@ -9,7 +9,8 @@
 //! and its value axes, linear and log, around the data of every scale from its top summaries. Each frame, the window
 //! becomes a range of samples per stretch, each stretch on its own grid and period. Zoomed out, the lane reads the
 //! summary level whose nodes hold at most a point's samples (`series_summaries`) and folds the nodes into columns a
-//! point wide; parts no node covers are read raw. Zoomed in, it reads the samples. A gap never draws as data: a
+//! point wide; parts no node covers are read raw. Where no level is that fine and a point holds more samples than the
+//! raw bound, it reads the finest level. Zoomed in, it reads the samples. A gap never draws as data: a
 //! restart cuts every line and band and is marked as a [Cut]. Every stretch is drawn on the lane's one axis, linear or
 //! log ([ValueScale]): a change of the track's scale (an autoranging meter switching from milliamperes to
 //! microamperes) shows as the change it is, and is marked where it happens ([SeriesLane::rescales]).
@@ -1099,10 +1100,14 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     let envelope = out.samples_per_px > ENVELOPE_FROM_SAMPLES_PER_PX;
     out.dots = !envelope && 1.0 / out.samples_per_px >= DOTS_FROM_PX;
     let width = column_width(out.samples_per_px);
+    let past_raw = out.samples_per_px > RAW_SAMPLES_PER_PX_MAX;
+    // a level whose nodes fit a column; where none does and the raw samples pass the bound, the finest level, its
+    // nodes wider than a point
     #[expect(clippy::cast_precision_loss, reason = "a power of two samples, against node sizes")]
     let level_of = |source: usize| {
         if envelope {
-            track.level_for(source, width.get() as f64)
+            let finest = (past_raw && !track.levels_of(source).is_empty()).then_some(0);
+            track.level_for(source, width.get() as f64).or(finest)
         } else {
             None
         }

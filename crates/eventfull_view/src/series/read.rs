@@ -652,7 +652,7 @@ pub(super) fn column_pieces<P: PieceSources>(
         return Ok(None);
     };
     let size = levels.get(at).map_or(1, |(_, n)| (*n).max(1));
-    out.raw.extend_from_slice(&read.uncovered);
+    out.raw.extend(read.uncovered.iter().filter_map(|part| within(part, (&range, stretch))));
     let parts = out.parts;
     let values = |c: &ColumnStats| c.min.into_iter().zip(c.max).zip(c.sum).take(parts).map(|((a, b), sum)| (a, b, sum));
     let mut nodes = 0;
@@ -738,9 +738,16 @@ fn read_work<P: PieceSources>(
                 None => raw.push(part),
             }
         })?;
-        out.raw.extend_from_slice(&summary.uncovered);
+        out.raw.extend(summary.uncovered.iter().filter_map(|part| within(part, (&range, stretch))));
     }
     Ok(nodes)
+}
+
+/// Samples `part` inside both the range read and the stretch, None where nothing is: the store's uncovered parts may
+/// reach past the samples written.
+fn within(part: &Range<u64>, (range, stretch): (&Range<u64>, &Range<u64>)) -> Option<Range<u64>> {
+    let r = part.start.max(range.start).max(stretch.start)..part.end.min(range.end).min(stretch.end);
+    (!r.is_empty()).then_some(r)
 }
 
 #[cfg(test)]

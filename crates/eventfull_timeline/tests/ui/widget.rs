@@ -558,6 +558,22 @@ fn settled_waits_for_the_lanes_of_new_tracks() {
     assert!(t.body(frames).is_some(), "settled means the lanes of the tracks shown are laid out");
 }
 
+/// The list drawn says how long each lane it laid out took: each lane once, with a body, within the list's time.
+#[test]
+fn the_list_drawn_times_each_lane() {
+    let mut h = harness(8);
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let times = t.lane_times();
+    assert!(!times.is_empty(), "lanes laid out");
+    let mut tracks: Vec<TrackId> = times.iter().map(|(id, _)| *id).collect();
+    tracks.sort_unstable();
+    tracks.dedup();
+    assert_eq!(tracks.len(), times.len(), "each lane once");
+    assert!(tracks.iter().all(|id| t.body(*id).is_some()), "a timed lane has a body");
+    assert!(times.iter().map(|(_, took)| *took).sum::<Duration>() <= t.list_time(), "within the list's time");
+}
+
 #[test]
 fn a_store_change_while_a_list_waits_is_served() {
     let mut h = harness(9);

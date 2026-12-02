@@ -3,7 +3,7 @@
 use std::sync::OnceLock;
 
 use eventfull_datagen::series::Stretch;
-use eventfull_samples::series::{SeriesRun, frame4_mic_run, frame4_phase_run, stretches_run};
+use eventfull_samples::series::{SeriesRun, coarse_nodes_run, frame4_mic_run, frame4_phase_run, stretches_run};
 use eventfull_time::ClockKey;
 use eventfull_view::series::SeriesTrack;
 use exact_units::Magnitude;
@@ -25,6 +25,16 @@ pub(crate) fn mic() -> &'static (SeriesRun, SeriesTrack) {
     static RUN: OnceLock<(SeriesRun, SeriesTrack)> = OnceLock::new();
     RUN.get_or_init(|| {
         let run = frame4_mic_run().expect("frame 4's microphone run");
+        let track = SeriesTrack::open(run.chain(), run.track()).expect("a series track");
+        (run, track)
+    })
+}
+
+/// Noise at 16 kHz whose finest summary nodes hold 512 samples.
+pub(crate) fn coarse() -> &'static (SeriesRun, SeriesTrack) {
+    static RUN: OnceLock<(SeriesRun, SeriesTrack)> = OnceLock::new();
+    RUN.get_or_init(|| {
+        let run = coarse_nodes_run().expect("the coarse nodes' run");
         let track = SeriesTrack::open(run.chain(), run.track()).expect("a series track");
         (run, track)
     })

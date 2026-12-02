@@ -1674,6 +1674,16 @@ the note says so.
   4, 3 frame, 3 slice and one-a-core threads, and with every sink threaded behind queues of 1 and 8; a threaded
   sink's error and panic reach the pump). Benchmark: eventfull_benchmarks `media-read` on a 180 s 1080p60 H.264
   file, 14 cores: 464 fps on one thread, 1822 fps on one a core (3.9x).
+- 🚧 **TL-132 zoom-cost**: a zoom step on a 4.4 h, 60 fps broadcast shows its picture lane in about 0.1 s
+  (P2644#2dec-2002b). A picture lane whose frame step reaches a key tiles by keys. A keyframe tile decodes its
+  keyframe alone (`VideoRead::keyframe_at`); the tiles of one group of pictures decode from one seek
+  (`VideoRead::frames_at`), the player's thumbnail reader batching them, and an exact read skips the non-reference
+  frames it never shows. `Timeline::lane_times` gives each lane's layout time to a host's benchmark. Tested:
+  eventfull_view `tests/it/frames.rs` `tiles_whose_frame_step_reaches_a_key_stand_for_keys`, eventfull_ffmpeg
+  `tests/it/read.rs` `a_keyframe_reads_alone_and_ticks_of_a_group_read_from_one_seek`, eventfull_player
+  `tests/it/play.rs` `thumbnails_of_a_group_decode_in_one_read_and_a_keyframe_alone`, eventfull_timeline
+  `tests/ui/widget.rs` `the_list_drawn_times_each_lane`. Open: a packet lane of the whole broadcast takes 7 s to
+  build its bins; tiles of single frames, at spans under 10 s, take 0.7 s.
 - ✅ **TL-131 series-hover**: a tooltip over a series lane gives the time under the pointer and each channel's value
   there, written as the cursor's: exact with its unit, after the channel's name, both samples where it falls between
   two (P2644#2dec-1403). The worker lays out the lane under the pointer with `SeriesLaneInput::hover`, the pointer's

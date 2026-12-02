@@ -71,6 +71,17 @@ pub(crate) fn def(
     period: Ratio64,
     scale: Magnitude,
 ) -> Result<TrackDefOwned, SampleError> {
+    def_nodes(label, clock, (channels, element), (period, BASE_SHIFT), scale)
+}
+
+/// [def] with summary nodes of 2^`base_shift` samples at the finest level.
+fn def_nodes(
+    label: &str,
+    clock: u32,
+    (channels, element): (usize, Element),
+    (period, base_shift): (Ratio64, u8),
+    scale: Magnitude,
+) -> Result<TrackDefOwned, SampleError> {
     #[expect(
         clippy::map_err_ignore,
         reason = "a TryFromIntError says only out of range; the variant names the value"
@@ -89,7 +100,7 @@ pub(crate) fn def(
             period,
             scale,
             summaries: Some(SeriesSummarySpec {
-                base_shift: BASE_SHIFT,
+                base_shift,
                 stats: SeriesStats::all(ElementDesc::of(element)),
                 clip: None,
             }),
@@ -113,13 +124,13 @@ fn tick_of(clock: &Clock, s: f64) -> Tick {
 }
 
 /// Writes a finished run of the series track `label` on `clock` into folder `dir`, `channels` per sample at `rate_hz`,
-/// from the blocks `fill` gives in order: a block starting a new stretch gives its scale and, after a restart, its start in
+/// its finest summary nodes 2^`base_shift` samples, from the blocks `fill` gives in order: a block starting a new stretch gives its scale and, after a restart, its start in
 /// seconds; without a start it is a rescale on the same time grid.
 fn write_series<T: Sample + Send + Sync + 'static>(
     dir: &Path,
     clock: &Clock,
     label: &str,
-    (channels, rate_hz): (usize, u32),
+    (channels, rate_hz, base_shift): (usize, u32, u8),
     mut fill: impl FnMut(&mut dyn FnMut(Option<(Option<f64>, (u32, u32))>, &[T]) -> Result<(), SampleError>) -> Result<(), SampleError>,
 ) -> Result<(), SampleError> {
     // ticks per sample, exact: 48 kHz is 62 500/3 ns
@@ -134,7 +145,8 @@ fn write_series<T: Sample + Send + Sync + 'static>(
         if let Some((start_s, per_count)) = stretch {
             match (writer.as_mut(), start_s) {
                 (None, start_s) => {
-                    let d = def(label, number, (channels, Element::of_scalar(T::SCALAR)), period, magnitude(per_count))?;
+                    let shape = (channels, Element::of_scalar(T::SCALAR));
+                    let d = def_nodes(label, number, shape, (period, base_shift), magnitude(per_count))?;
                     let tick = tick_of(clock, start_s.unwrap_or(0.0));
                     writer = Some(w.add_series_track(&d, tick, None, SeriesChain::Own)?);
                     track_def = Some(d);
@@ -171,10 +183,10 @@ fn series_cached<T: Sample + Send + Sync + 'static>(
     key: &Key,
     clock: Clock,
     label: &str,
-    (channels, rate_hz): (usize, u32),
+    (channels, rate_hz, base_shift): (usize, u32, u8),
     fill: impl FnMut(&mut dyn FnMut(Option<(Option<f64>, (u32, u32))>, &[T]) -> Result<(), SampleError>) -> Result<(), SampleError>,
 ) -> Result<SeriesRun, SampleError> {
-    let dir = crate::cache::folder(key, |dir| write_series(dir, &clock, label, (channels, rate_hz), fill))?;
+    let dir = crate::cache::folder(key, |dir| write_series(dir, &clock, label, (channels, rate_hz, base_shift), fill))?;
     open_series(&dir, clock, channels, None)
 }
 
@@ -196,7 +208,7 @@ pub fn stretches_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, s
             key = key.bytes(&c.to_le_bytes());
         }
     }
-    series_cached(&key, clock, label, (channels, rate_hz), |push| {
+    series_cached(&key, clock, label, (channels, rate_hz, BASE_SHIFT), |push| {
         for s in stretches {
             push(Some((s.start_s, s.per_count)), &s.counts)?;
         }
@@ -211,7 +223,7 @@ pub fn floats_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, valu
     for v in values {
         key = key.bytes(&v.to_bits().to_le_bytes());
     }
-    series_cached(&key, clock, label, (channels, rate_hz), |push| push(Some((Some(0.0), (1, 1))), values))
+    series_cached(&key, clock, label, (channels, rate_hz, BASE_SHIFT), |push| push(Some((Some(0.0), (1, 1))), values))
 }
 
 /// Where [non_finite_run] holds samples that are not finite numbers: 3 NaN at 5 s, +inf at 9 s, two -inf after it
@@ -266,7 +278,7 @@ pub fn growing_runs() -> Result<[SeriesRun; 2], SampleError> {
 pub fn frame4_phase_run(seed: u64) -> Result<SeriesRun, SampleError> {
     let clock = ns_clock()?;
     let key = series_key("frame4_phase", &clock, "phase.current", (PHASE_CHANNELS, PHASE_RATE_HZ)).u64(seed);
-    series_cached(&key, clock, "phase.current", (PHASE_CHANNELS, PHASE_RATE_HZ), |push| {
+    series_cached(&key, clock, "phase.current", (PHASE_CHANNELS, PHASE_RATE_HZ, BASE_SHIFT), |push| {
         for s in frame4_phase(seed) {
             push(Some((s.start_s, s.per_count)), &s.counts)?;
         }
@@ -278,9 +290,38 @@ pub fn frame4_phase_run(seed: u64) -> Result<SeriesRun, SampleError> {
 pub fn frame4_mic_run() -> Result<SeriesRun, SampleError> {
     let clock = ns_clock()?;
     let key = series_key("frame4_mic", &clock, "mic.level", (1, MIC_RATE_HZ));
-    series_cached(&key, clock, "mic.level", (1, MIC_RATE_HZ), |push| {
+    series_cached(&key, clock, "mic.level", (1, MIC_RATE_HZ, BASE_SHIFT), |push| {
         for s in frame4_mic() {
             push(Some((s.start_s, s.per_count)), &s.counts)?;
+        }
+        Ok(())
+    })
+}
+
+/// The finest summary nodes of [coarse_nodes_run], as a power of two: 512 samples, as a sound proxy keeps them.
+pub const COARSE_BASE_SHIFT: u8 = 9;
+/// The rate of [coarse_nodes_run], samples a second.
+pub const COARSE_RATE_HZ: u32 = 16_000;
+/// How long [coarse_nodes_run] runs, seconds: 100 nodes of its third level, 2^17 samples, and 108 800 samples after.
+pub const COARSE_SPAN_S: u32 = 826;
+
+/// [COARSE_SPAN_S] of noise as `sound.level`, one channel at [COARSE_RATE_HZ], nodes of 2^[COARSE_BASE_SHIFT].
+///
+/// A node holds more samples than a lane reads raw a point, so a band of zoom has no level fine enough.
+pub fn coarse_nodes_run() -> Result<SeriesRun, SampleError> {
+    let clock = ns_clock()?;
+    let shape = (1, COARSE_RATE_HZ, COARSE_BASE_SHIFT);
+    let key = series_key("coarse_nodes", &clock, "sound.level", (1, COARSE_RATE_HZ))
+        .u64(u64::from(COARSE_BASE_SHIFT))
+        .u64(u64::from(COARSE_SPAN_S));
+    series_cached(&key, clock, "sound.level", shape, |push| {
+        let mut rng = eventfull_datagen::Rng::new(9);
+        #[expect(clippy::cast_possible_truncation, reason = "within i16 by construction")]
+        let mut second = |_| -> Vec<i16> { (0..COARSE_RATE_HZ).map(|_| (rng.unit() * 20_000.0 - 10_000.0) as i16).collect() };
+        // a second a block, as a writer pushes them
+        push(Some((Some(0.0), (1, 1000))), &second(0))?;
+        for s in 1..COARSE_SPAN_S {
+            push(None, &second(s))?;
         }
         Ok(())
     })
@@ -305,7 +346,7 @@ pub fn long_phase_run(scratch: &Path, seed: u64, hours: f64) -> Result<SeriesRun
     let total = (hours * 3600.0 * f64::from(PHASE_RATE_HZ)) as u64;
     let dir = tempfile::tempdir_in(scratch)?;
     let clock = ns_clock()?;
-    write_series(dir.path(), &clock, "phase.current", (PHASE_CHANNELS, PHASE_RATE_HZ), |push| {
+    write_series(dir.path(), &clock, "phase.current", (PHASE_CHANNELS, PHASE_RATE_HZ, BASE_SHIFT), |push| {
         let mut block = Vec::with_capacity(BLOCK_SAMPLES * PHASE_CHANNELS);
         let mut at = 0;
         while at < total {

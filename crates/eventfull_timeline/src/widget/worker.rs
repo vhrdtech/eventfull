@@ -171,6 +171,8 @@ pub(crate) struct DrawList {
     pub pending: bool,
     /// How long the worker took to lay it out.
     pub took: Duration,
+    /// How long each lane it laid out took, its reads included, in the request's order.
+    pub lane_times: Vec<(TrackId, Duration)>,
 }
 
 /// A lane group's clock without a map to the view's, and the window its lanes were laid out over (TL-23).
@@ -192,6 +194,7 @@ impl DrawList {
             clocks: Vec::new(),
             pending: false,
             took: Duration::ZERO,
+            lane_times: Vec::new(),
         }
     }
 }
@@ -527,8 +530,10 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         flags: &FlagTable::default(),
         value: &ValueAxisState::default(),
     };
+    list.lane_times.clear();
     for ask in &r.lanes {
         let Some(facts) = tracks.get(ask.track) else { continue };
+        let started = Instant::now();
         let body = list.lanes.entry(ask.track).or_default();
         let value = ask.range.and_then(|k| ranges.iter().find(|(r, _)| *r == k)).map(|(_, v)| v);
         let lane = (facts, f64::from(ask.across_px), value);
@@ -537,6 +542,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
             Some(k) => own.iter().find(|o| o.key == k).and_then(|o| o.axis.as_ref()).ok_or(LaneError::NoClock),
         };
         let laid = on.and_then(|on| lay_out_lane(store, readers, (&common, on), (lane, ask), (body, &mut *bins, &mut budget)));
+        list.lane_times.push((ask.track, started.elapsed()));
         match laid {
             Err(e) => *body = LaneBody::Failed(Arc::new(e)),
             Ok(()) => {
