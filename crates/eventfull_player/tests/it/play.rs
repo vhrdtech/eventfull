@@ -53,6 +53,7 @@ fn rig(thumbs: bool) -> Rig {
         wall: Arc::new(wall.clone()),
         clock: ClockKey(1),
         index: Some(Arc::new(index)),
+        fast: None,
         settings: PlayerSettings::default(),
         repaint: Some(Arc::new(move || {
             let _gone = tx.lock().expect("not poisoned").send(());
@@ -82,7 +83,7 @@ impl Rig {
         assert_eq!(ordinal_of(&shown.picture), shown.ordinal, "the picture is its frame's");
         let want = self.index.ordinal_at(t).expect("inside the video");
         let times = self.player.speed().map_or(1, |s| s.times().unsigned_abs());
-        if times > PlayerSettings::default().keyframes_only_above {
+        if times > PlayerSettings::default().fast_above {
             assert!(shown.keyframe, "keyframes only at {times}x");
             assert!(
                 shown.ordinal.abs_diff(want) <= GOP,
@@ -197,7 +198,7 @@ fn each_speed_of_the_ladder_keeps_the_picture_on_the_clock() {
         let want = 36.0 * STEP_S * f64::from(times);
         let lag = if times == 1 { LATENCY as f64 / f64::from(RATE) } else { 0.0 };
         assert!((moved - want + lag).abs() < 1e-6, "{times}x moved {moved} s, want {want}");
-        if times.unsigned_abs() > PlayerSettings::default().keyframes_only_above {
+        if times.unsigned_abs() > PlayerSettings::default().fast_above {
             let d = r.decoded();
             assert!(d.iter().all(|o| o % GOP == 0), "keyframes only at {times}x: {d:?}");
         }
@@ -407,6 +408,7 @@ fn the_player_follows_an_index_that_grows() {
         wall: Arc::new(wall.clone()),
         clock: ClockKey(1),
         index: Some(Arc::clone(&index) as Arc<dyn eventfull_picture::FrameIndex>),
+        fast: None,
         settings: PlayerSettings::default(),
         repaint: None,
     })
@@ -444,6 +446,7 @@ fn playing_on_follows_the_index_as_it_grows() {
         wall: Arc::new(wall.clone()),
         clock: ClockKey(1),
         index: Some(Arc::clone(&index) as Arc<dyn eventfull_picture::FrameIndex>),
+        fast: None,
         settings: PlayerSettings::default(),
         repaint: None,
     })

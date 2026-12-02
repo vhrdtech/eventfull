@@ -10,16 +10,30 @@ use eventfull_time::Tick;
 use crate::audio::SoundFeed;
 
 /// A picture of the video with its place: what the frame view shows.
+///
+/// A picture of the fast video ([FastVideo](crate::FastVideo)) stands for every frame of the video its own frame
+/// spans: from [OnScreen::ordinal], the frame on screen at its start, through [OnScreen::last].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OnScreen {
     /// Its ordinal in the frame index.
     pub ordinal: u64,
+    /// The last frame of the index it stands for: [OnScreen::ordinal] itself for a frame of the video.
+    pub last: u64,
     /// Where it starts on the media clock.
     pub start: Tick,
-    /// Whether it is a keyframe.
+    /// Whether it is a keyframe of the video; false for a picture of the fast video.
     pub keyframe: bool,
+    /// Whether it is a picture of the fast video.
+    pub fast: bool,
     /// Its picture, one `Arc` per frame decoded.
     pub picture: Arc<Picture>,
+}
+
+impl OnScreen {
+    /// Whether it stands for frame `ordinal` of the index.
+    pub fn stands_for(&self, ordinal: u64) -> bool {
+        (self.ordinal..=self.last).contains(&ordinal)
+    }
 }
 
 /// Which reader failed.
@@ -31,6 +45,8 @@ pub enum ReaderKind {
     Sound,
     /// The thumbnail reader.
     Thumbs,
+    /// The fast video's reader.
+    Fast,
 }
 
 /// A reader's failure to read: it goes on with the next order.
@@ -61,8 +77,26 @@ pub(crate) enum PictureOrder {
     Idle,
     /// The frame on screen at `at`; with `preview`, the keyframe before it first.
     Exact { at: Tick, preview: bool },
-    /// Frames on from `from`, backward when `reverse`; with `stride`, keyframes only, about one per `stride` frames.
-    Play { from: Tick, reverse: bool, stride: Option<u64> },
+    /// Frames on from `from`, backward when `reverse`, at `pace`.
+    Play { from: Tick, reverse: bool, pace: Pace },
+}
+
+impl PictureOrder {
+    /// Whether the fast video's reader decodes it; the picture reader decodes every other.
+    pub(crate) fn is_fast(self) -> bool {
+        matches!(self, Self::Play { pace: Pace::Fast, .. })
+    }
+}
+
+/// Which frames play.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pace {
+    /// Every frame of the video.
+    Every,
+    /// Keyframes of the video only, about one per `stride` frames.
+    Keyframes { stride: u64 },
+    /// Every frame of the fast video.
+    Fast,
 }
 
 pub(crate) struct Pictures {
@@ -74,10 +108,12 @@ pub(crate) struct Pictures {
     pub(crate) done: bool,
     /// The index's length the reader waits to grow past, for frames it has not indexed yet.
     pub(crate) awaits_index: Option<u64>,
-    /// The index's length as the player last read it.
+    /// The length of the index the order's reader reads, as the player last read it: the fast video's for fast play.
     pub(crate) index_len: u64,
     pub(crate) on_screen: Option<OnScreen>,
     pub(crate) fault: Option<ReaderFault>,
+    /// The number of the fast video given last: its reader serves the fast orders, an earlier one's reader ends.
+    pub(crate) fast: u64,
     pub(crate) stopped: bool,
 }
 
@@ -129,6 +165,7 @@ impl Shared {
                 index_len: 0,
                 on_screen: None,
                 fault: None,
+                fast: 0,
                 stopped: false,
             }),
             picture_order: Condvar::new(),

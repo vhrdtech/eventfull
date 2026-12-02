@@ -12,9 +12,11 @@
 //! - [Player::seek] and [Player::scrub] start a new generation: both queues empty and the readers drop what they
 //!   were decoding. A seek shows the frame at its tick exactly; a scrub while paused shows the keyframe before it
 //!   first, the latest scrub winning.
-//! - Speeds are `eventfull_view`'s J / K / L ladder: above 1 the sound is muted; past
-//!   [PlayerSettings::keyframes_only_above] only keyframes decode, never behind the playhead. Reverse decodes a group
-//!   of pictures forward from its keyframe, keeps it, and shows it last frame first.
+//! - Speeds are `eventfull_view`'s J / K / L ladder: above 1 the sound is muted. Past [PlayerSettings::fast_above]
+//!   every frame of the [FastVideo] shows where it covers the playhead, a proxy at a low rate on its own reader
+//!   thread, so fast play moves on evenly; elsewhere only the video's keyframes decode, never behind the playhead.
+//!   Pausing after fast play shows the video's frame at the playhead. Reverse decodes a group of pictures forward from
+//!   its keyframe, keeps it, and shows it last frame first.
 //! - [PlayerFrames] is the [FrameSource](eventfull_view::frames::FrameSource) of the frame view and the picture
 //!   lane; [Player::drive] puts a view's playhead as its host player (`PlaySource::Host`) and follows its transport.
 //!
@@ -38,9 +40,9 @@ pub use audio::{AudioFault, AudioOut, Heard, SoundFeed, Taken};
 pub use fake::{FAKE_KEPT_VALUES_MAX, FakeAudioOut};
 pub use frames::PlayerFrames;
 pub use index::fixed_rate_of;
-pub use player::{Player, PlayerError, PlayerInput};
+pub use player::{FastVideo, Player, PlayerError, PlayerInput};
 pub use settings::{
-    KEYFRAME_SEARCH_FRAMES_MAX, KEYFRAMES_ONLY_ABOVE, PICTURES_AHEAD, PlayerSettings, REVERSE_GROUP_FRAMES_MAX, REVERSE_GROUP_FRAMES_MIN,
+    FAST_ABOVE, KEYFRAME_SEARCH_FRAMES_MAX, PICTURES_AHEAD, PlayerSettings, REVERSE_GROUP_FRAMES_MAX, REVERSE_GROUP_FRAMES_MIN,
     SOUND_AHEAD_MS, SOUND_CHUNK_SAMPLES, THUMB_REQUESTS_MAX, THUMBS_KEPT_MAX,
 };
 pub use shared::{OnScreen, ReaderFault, ReaderKind, Repaint};

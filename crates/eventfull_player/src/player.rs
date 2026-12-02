@@ -18,7 +18,7 @@ use eventfull_picture::FrameIndex;
 use crate::index::{extent_of, fixed_rate_of};
 use crate::readers::{PictureJob, picture_thread, sound_thread, thumbs_thread};
 use crate::settings::PlayerSettings;
-use crate::shared::{OnScreen, PictureOrder, Pictures, ReaderFault, Repaint, Shared};
+use crate::shared::{OnScreen, Pace, PictureOrder, Pictures, ReaderFault, Repaint, Shared};
 
 /// What a player is made of: its readers, its sound device, its clocks and its limits.
 pub struct PlayerInput<V, S> {
@@ -36,10 +36,27 @@ pub struct PlayerInput<V, S> {
     pub clock: ClockKey,
     /// The frame index; none for the fixed rate the video's info gives.
     pub index: Option<Arc<dyn FrameIndex>>,
+    /// The fast video, shown above [PlayerSettings::fast_above]; none to show the video's keyframes there. A fast video
+    /// that comes later is given with [Player::give_fast].
+    pub fast: Option<FastVideo<V>>,
     /// Its limits.
     pub settings: PlayerSettings,
     /// Called from a reader thread when a picture arrives, so a host repaints (egui's `request_repaint`).
     pub repaint: Option<Repaint>,
+}
+
+/// A second, lighter video of the same picture on the same clock: a proxy at a low frame rate.
+///
+/// Above [PlayerSettings::fast_above] the player shows every frame of it where it covers the playhead, so fast play
+/// moves on evenly where the video alone shows one keyframe per stride.
+///
+/// Each of its pictures stands for the video's frames its own frame spans ([OnScreen::last]). Past its frames the
+/// player shows the video's keyframes; at 1 and 2 times, paused and on a seek it shows the video.
+pub struct FastVideo<V> {
+    /// Its reader.
+    pub video: V,
+    /// Its frame index, on the video's clock.
+    pub index: Arc<dyn FrameIndex>,
 }
 
 /// Why a player could not be made.
@@ -86,13 +103,13 @@ enum TimeBase {
     Wall { from: Tick, from_s: f64, times: i8 },
 }
 
-/// What the picture reader decodes, as the player last ordered.
+/// What the picture readers decode, as the player last ordered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    /// The frame at a tick: paused after a seek or a scrub.
+    /// The frame at a tick: paused after a seek, a scrub or fast play.
     Exact,
     /// Frames as they play.
-    Play { reverse: bool, stride: Option<u64> },
+    Play { reverse: bool, pace: Pace },
 }
 
 /// A media player: readers on threads, the sound device or the wall clock as its clock, seek, scrub and speed.
@@ -105,6 +122,8 @@ pub struct Player {
     out: Option<Arc<dyn AudioOut>>,
     wall: Arc<dyn PlayClock>,
     index: Arc<dyn FrameIndex>,
+    /// The fast video's index, once one is given.
+    fast: Option<Arc<dyn FrameIndex>>,
     /// The extent when the player was made: the extent while an index answers none.
     opened: TickSpan,
     settings: PlayerSettings,
@@ -116,6 +135,8 @@ pub struct Player {
     base: TimeBase,
     mode: Mode,
     shown: Option<OnScreen>,
+    /// Play was ordered anew and none of its frames has shown yet: the frame on screen may be another order's.
+    renewed: bool,
     fault: Option<AudioFault>,
     /// The playhead the player last put into a view.
     driven: Option<Tick>,
@@ -132,7 +153,18 @@ impl Player {
         V: VideoRead + Send + 'static,
         S: SoundRead + Send + 'static,
     {
-        let PlayerInput { video, thumbs, sound, out, wall, clock, index, settings, repaint } = input;
+        let PlayerInput {
+            video,
+            thumbs,
+            sound,
+            out,
+            wall,
+            clock,
+            index,
+            fast,
+            settings,
+            repaint,
+        } = input;
         check(&settings)?;
         let info = *video.info();
         let index: Arc<dyn FrameIndex> = match index {
@@ -152,6 +184,7 @@ impl Player {
             out: out.filter(|_| has_sound),
             wall,
             index: Arc::clone(&index),
+            fast: None,
             opened: extent,
             settings,
             clock,
@@ -162,10 +195,16 @@ impl Player {
             base: TimeBase::Still(extent.start()),
             mode: Mode::Exact,
             shown: None,
+            renewed: false,
             fault: None,
             driven: None,
         };
-        let job = || PictureJob { shared: Arc::clone(&shared), index: Arc::clone(&index), settings };
+        let job = || PictureJob {
+            shared: Arc::clone(&shared),
+            index: Arc::clone(&index),
+            settings,
+            fast: None,
+        };
         let picture = job();
         player.spawn("eventfull-player-picture", move || picture_thread(video, &picture))?;
         if let Some(thumbs) = thumbs {
@@ -176,6 +215,9 @@ impl Player {
             let (sh, chunk) = (Arc::clone(&shared), settings.sound_chunk_samples);
             player.spawn("eventfull-player-sound", move || sound_thread(sound, &sh, shape, chunk))?;
         }
+        if let Some(fast) = fast {
+            player.give_fast(fast)?;
+        }
         if let (Some(out), Some(feed)) = (&player.out, feed)
             && let Err(fault) = out.start(feed)
         {
@@ -183,6 +225,44 @@ impl Player {
         }
         player.seek(extent.start());
         Ok(player)
+    }
+
+    /// Gives the player a fast video in place of the one it had: the earlier one's reader ends, this one's starts, and
+    /// fast play shows it from now.
+    ///
+    /// # Errors
+    ///
+    /// Its reader's thread could not start: fast play then shows the video's keyframes.
+    pub fn give_fast<V: VideoRead + Send + 'static>(&mut self, fast: FastVideo<V>) -> Result<(), PlayerError> {
+        let FastVideo { video, index } = fast;
+        let number = {
+            let mut p = self.shared.pictures();
+            p.fast += 1;
+            p.fast
+        };
+        // the earlier reader drops its order and ends
+        self.shared.picture_order.notify_all();
+        self.fast = None;
+        let job = PictureJob {
+            shared: Arc::clone(&self.shared),
+            index: Arc::clone(&index),
+            settings: self.settings,
+            fast: Some((Arc::clone(&self.index), number)),
+        };
+        let spawned = self.spawn("eventfull-player-fast", move || picture_thread(video, &job));
+        if spawned.is_ok() {
+            self.fast = Some(index);
+        }
+        if let (Some(speed), Mode::Play { .. }) = (self.speed, self.mode) {
+            let t = self.position();
+            self.order_play(t, self.mode_of(speed, t));
+        }
+        spawned
+    }
+
+    /// Whether a fast video is given.
+    pub fn has_fast(&self) -> bool {
+        self.fast.is_some()
     }
 
     fn spawn(&mut self, name: &str, f: impl FnOnce() + Send + 'static) -> Result<(), PlayerError> {
@@ -244,37 +324,59 @@ impl Player {
     }
 
     /// Plays at `speed` from the playhead: forward at 1 on the sound device's clock, any other speed muted on the
-    /// wall clock; past [PlayerSettings::keyframes_only_above] keyframes only.
+    /// wall clock; past [PlayerSettings::fast_above] the fast video where it covers the playhead, else keyframes only.
     pub fn play(&mut self, speed: Speed) {
         let t = self.position();
         self.speed = Some(speed);
-        let mode = self.mode_of(speed);
+        let mode = self.mode_of(speed, t);
         if self.mode != mode {
             self.order_play(t, mode);
         }
         self.start_clock(t);
     }
 
-    /// How the picture reader decodes at `speed`.
-    fn mode_of(&self, speed: Speed) -> Mode {
+    /// How the picture readers decode at `speed` with the playhead at `t`.
+    fn mode_of(&self, speed: Speed, t: Tick) -> Mode {
         let times = speed.times().unsigned_abs();
-        let stride = (times > self.settings.keyframes_only_above).then_some(u64::from(times));
-        Mode::Play { reverse: speed.is_reverse(), stride }
+        let pace = if times <= self.settings.fast_above {
+            Pace::Every
+        } else if self.fast_covers(t) {
+            Pace::Fast
+        } else {
+            Pace::Keyframes { stride: u64::from(times) }
+        };
+        Mode::Play { reverse: speed.is_reverse(), pace }
+    }
+
+    /// Whether the fast video's frames reach over `t`.
+    fn fast_covers(&self, t: Tick) -> bool {
+        self.fast.as_ref().and_then(|f| extent_of(&**f)).is_some_and(|e| e.start() <= t && t < e.end())
     }
 
     fn order_play(&mut self, from: Tick, mode: Mode) {
         self.mode = mode;
-        if let Mode::Play { reverse, stride } = mode {
-            self.shared.order_pictures(PictureOrder::Play { from, reverse, stride });
+        if let Mode::Play { reverse, pace } = mode {
+            self.shared.order_pictures(PictureOrder::Play { from, reverse, pace });
+            self.renewed = true;
         }
     }
 
-    /// Pauses at the playhead.
+    /// Pauses at the playhead. After fast play the video's frame at the playhead decodes, in place of the fast
+    /// video's picture or the keyframe on screen.
     pub fn pause(&mut self) {
         let t = self.position();
+        self.halt(t);
+    }
+
+    /// Stops at `t`: no speed, the sound quiet, and after fast play the video's frame at `t` ordered.
+    fn halt(&mut self, t: Tick) {
         self.speed = None;
         self.base = TimeBase::Still(t);
         self.quiet();
+        if matches!(self.mode, Mode::Play { pace: Pace::Fast | Pace::Keyframes { .. }, .. }) {
+            self.mode = Mode::Exact;
+            self.shared.order_pictures(PictureOrder::Exact { at: t, preview: false });
+        }
     }
 
     /// Moves the playhead to `t`, within the video: the frame on screen at `t` exactly, play going on from there.
@@ -292,7 +394,7 @@ impl Player {
         let t = t.clamp(self.extent().start(), self.last_tick());
         self.shared.playhead.store(t.0, Ordering::Release);
         if let Some(speed) = self.speed {
-            self.order_play(t, self.mode_of(speed));
+            self.order_play(t, self.mode_of(speed, t));
             self.start_clock(t);
         } else {
             self.mode = Mode::Exact;
@@ -352,9 +454,7 @@ impl Player {
         let reverse = self.speed.is_some_and(|s| s.is_reverse());
         if self.speed.is_some() && ((!reverse && t >= last) || (reverse && t <= start)) {
             let t = t.clamp(start, last);
-            self.speed = None;
-            self.base = TimeBase::Still(t);
-            self.quiet();
+            self.halt(t);
             return t;
         }
         t.clamp(start, last)
@@ -391,11 +491,20 @@ impl Player {
         t
     }
 
-    /// Reads the clock and takes the frame on screen at it from the queue: the frame shown now.
+    /// Reads the clock and takes the frame on screen at it from the queue: the frame shown now. Fast play moves
+    /// between the fast video and the video's keyframes where the playhead crosses an end of the fast video.
     pub fn update(&mut self) -> Option<&OnScreen> {
         let t = self.position();
         self.shared.playhead.store(t.0, Ordering::Release);
-        let len = self.index.len();
+        if let (Some(speed), Mode::Play { pace: Pace::Fast | Pace::Keyframes { .. }, .. }) = (self.speed, self.mode) {
+            let mode = self.mode_of(speed, t);
+            if mode != self.mode {
+                self.order_play(t, mode);
+            }
+        }
+        // the index of the reader that serves the order: the fast video's for fast play
+        let fast = self.fast.as_ref().filter(|_| matches!(self.mode, Mode::Play { pace: Pace::Fast, .. }));
+        let len = fast.unwrap_or(&self.index).len();
         let mut p = self.shared.pictures();
         p.index_len = len;
         let mut took = false;
@@ -408,17 +517,19 @@ impl Player {
             Mode::Play { reverse: false, .. } => {
                 while p.queue.front().is_some_and(|f| f.start <= t) {
                     self.shown = p.queue.pop_front();
+                    self.renewed = false;
                     took = true;
                 }
             }
             Mode::Play { reverse: true, .. } => {
-                if self.shown.as_ref().is_none_or(|s| s.start > t) {
+                if self.renewed || self.shown.as_ref().is_none_or(|s| s.start > t) {
                     while p.queue.front().is_some_and(|f| f.start > t) {
                         p.queue.pop_front();
                         took = true;
                     }
                     if let Some(f) = p.queue.pop_front() {
                         self.shown = Some(f);
+                        self.renewed = false;
                         took = true;
                     }
                 }
@@ -439,7 +550,7 @@ impl Player {
             || match self.mode {
                 Mode::Exact => false,
                 Mode::Play { reverse: false, .. } => p.queue.back().is_some_and(|f| f.start > t),
-                Mode::Play { reverse: true, .. } => self.shown.as_ref().is_some_and(|s| s.start <= t),
+                Mode::Play { reverse: true, .. } => !self.renewed && self.shown.as_ref().is_some_and(|s| s.start <= t),
             }
     }
 

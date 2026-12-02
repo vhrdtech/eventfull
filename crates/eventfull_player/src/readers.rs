@@ -1,5 +1,6 @@
-//! The reader threads: the picture reader decodes ahead of the playhead, the sound reader fills the device's feed,
-//! the thumbnail reader decodes the picture lane's tiles while the picture reader is not short of frames.
+//! The reader threads: the picture reader decodes ahead of the playhead, the fast video's reader does too while fast
+//! play shows it, the sound reader fills the device's feed, the thumbnail reader decodes the picture lane's tiles while
+//! the picture reader is not short of frames.
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -12,15 +13,19 @@ use eventfull_picture::FrameIndex;
 
 use crate::index::{extent_of, keyframe_at_or_after, keyframe_at_or_before};
 use crate::settings::PlayerSettings;
-use crate::shared::{OnScreen, PictureOrder, ReaderFault, ReaderKind, Shared};
+use crate::shared::{OnScreen, Pace, PictureOrder, Pictures, ReaderFault, ReaderKind, Shared};
 
 type Cause = Arc<dyn std::error::Error + Send + Sync>;
 
-/// What the picture reader reads by.
+/// What a picture reader reads by: the video's, or the fast video's.
 pub(crate) struct PictureJob {
     pub(crate) shared: Arc<Shared>,
+    /// The index of the frames it reads.
     pub(crate) index: Arc<dyn FrameIndex>,
     pub(crate) settings: PlayerSettings,
+    /// The fast video's reader: the video's index its pictures are placed on, and the number of the fast video it
+    /// reads ([Pictures::fast](crate::shared::Pictures::fast)). None for the picture reader and the thumbnail reader.
+    pub(crate) fast: Option<(Arc<dyn FrameIndex>, u64)>,
 }
 
 /// Why a step of a reader ended early.
@@ -35,7 +40,10 @@ fn cause<E: std::error::Error + Send + Sync + 'static>(e: E) -> Halt {
     Halt::Failed(Arc::new(e))
 }
 
-/// The picture reader: waits for an order, decodes it into the queue, waits again; returns on a stop.
+/// A picture reader: waits for an order it serves, decodes it into the queue, waits again; returns on a stop, and
+/// the fast video's reader also once another fast video replaced its own.
+///
+/// The fast video's reader serves the orders to play at [Pace::Fast], the picture reader every other.
 pub(crate) fn picture_thread<V: VideoRead>(mut video: V, job: &PictureJob) {
     let mut done = None;
     loop {
@@ -44,25 +52,36 @@ pub(crate) fn picture_thread<V: VideoRead>(mut video: V, job: &PictureJob) {
             let p = job
                 .shared
                 .picture_order
-                .wait_while(p, |p| !p.stopped && Some(p.generation) == done)
+                .wait_while(p, |p| !p.stopped && Some(p.generation) == done && !job.replaced(p.fast))
                 .expect("the picture queue's lock is not poisoned");
-            if p.stopped {
+            if p.stopped || job.replaced(p.fast) {
                 return;
             }
             (p.generation, p.order)
         };
+        if order.is_fast() != job.fast.is_some() {
+            done = Some(generation);
+            continue;
+        }
         let ran = match order {
             PictureOrder::Idle => Ok(()),
             PictureOrder::Exact { at, preview } => job.exact(&mut video, generation, at, preview),
-            PictureOrder::Play { from, reverse: false, stride: None } => job.forward(&mut video, generation, from),
-            PictureOrder::Play { from, reverse, stride: Some(stride) } => job.keyframes(&mut video, generation, from, reverse, stride),
-            PictureOrder::Play { from, reverse: true, stride: None } => job.backward(&mut video, generation, from),
+            PictureOrder::Play { from, reverse: false, pace: Pace::Every | Pace::Fast } => job.forward(&mut video, generation, from),
+            PictureOrder::Play { from, reverse: true, pace: Pace::Every | Pace::Fast } => job.backward(&mut video, generation, from),
+            PictureOrder::Play { from, reverse, pace: Pace::Keyframes { stride } } => {
+                job.keyframes(&mut video, generation, from, reverse, stride)
+            }
         };
         if let Err(Halt::Failed(cause)) = ran {
-            job.shared.fault(ReaderFault { reader: ReaderKind::Picture, cause });
+            let reader = if job.fast.is_some() {
+                ReaderKind::Fast
+            } else {
+                ReaderKind::Picture
+            };
+            job.shared.fault(ReaderFault { reader, cause });
         }
         let mut p = job.shared.pictures();
-        if p.generation == generation {
+        if job.serves(&p, generation) {
             p.done = true;
         }
         drop(p);
@@ -72,14 +91,53 @@ pub(crate) fn picture_thread<V: VideoRead>(mut video: V, job: &PictureJob) {
 }
 
 impl PictureJob {
-    fn on_screen(&self, f: VideoFrame) -> Option<OnScreen> {
-        let ordinal = self.index.ordinal_at(f.start)?;
-        Some(OnScreen {
+    /// Whether this is a fast video's reader another fast video replaced: `serving` is the one that plays now.
+    fn replaced(&self, serving: u64) -> bool {
+        self.fast.as_ref().is_some_and(|(_, own)| *own != serving)
+    }
+
+    /// Whether this reader still decodes `generation`'s order: no stop, no newer order, no newer fast video.
+    fn serves(&self, p: &Pictures, generation: u64) -> bool {
+        !p.stopped && p.generation == generation && !self.replaced(p.fast)
+    }
+
+    /// Frame `f`'s ordinal in the index read, and its picture placed on the video's index.
+    fn place(&self, f: VideoFrame) -> Option<(u64, OnScreen)> {
+        let own = self.index.ordinal_at(f.start)?;
+        let Some((video, _)) = &self.fast else {
+            let shown = OnScreen {
+                ordinal: own,
+                last: own,
+                start: f.start,
+                keyframe: f.keyframe,
+                fast: false,
+                picture: f.picture,
+            };
+            return Some((own, shown));
+        };
+        // the video's frames on screen during the fast frame's span
+        let span = self.index.frame(own)?.span;
+        let first = video.frame(0)?;
+        let ordinal = match video.ordinal_at(span.start()) {
+            Some(o) => o,
+            None if first.span.start() < span.end() => 0,
+            None => return None,
+        };
+        let end = Tick(span.end().0.saturating_sub(1)).max(span.start());
+        let last = video.ordinal_at(end).map_or(ordinal, |l| l.max(ordinal));
+        let shown = OnScreen {
             ordinal,
+            last,
             start: f.start,
-            keyframe: f.keyframe,
+            keyframe: false,
+            fast: true,
             picture: f.picture,
-        })
+        };
+        Some((own, shown))
+    }
+
+    fn on_screen(&self, f: VideoFrame) -> Option<OnScreen> {
+        self.place(f).map(|(_, shown)| shown)
     }
 
     /// Queues `frame` for `generation`, waiting for room.
@@ -89,9 +147,9 @@ impl PictureJob {
         let mut p = self
             .shared
             .picture_order
-            .wait_while(p, |p| !p.stopped && p.generation == generation && p.queue.len() >= ahead)
+            .wait_while(p, |p| self.serves(p, generation) && p.queue.len() >= ahead)
             .expect("the picture queue's lock is not poisoned");
-        if p.stopped || p.generation != generation {
+        if !self.serves(&p, generation) {
             return Err(Halt::Stale);
         }
         p.queue.push_back(frame);
@@ -103,7 +161,7 @@ impl PictureJob {
 
     fn is_current(&self, generation: u64) -> bool {
         let p = self.shared.pictures();
-        !p.stopped && p.generation == generation
+        self.serves(&p, generation)
     }
 
     fn decode_at<V: VideoRead>(&self, video: &mut V, ordinal: u64) -> Result<Option<OnScreen>, Halt> {
@@ -172,7 +230,7 @@ impl PictureJob {
                 return Ok(());
             }
             let mut p = self.shared.pictures();
-            if p.stopped || p.generation != generation {
+            if !self.serves(&p, generation) {
                 return Err(Halt::Stale);
             }
             p.done = true;
@@ -181,9 +239,9 @@ impl PictureJob {
             let mut p = self
                 .shared
                 .picture_order
-                .wait_while(p, |p| !p.stopped && p.generation == generation && p.index_len <= len)
+                .wait_while(p, |p| self.serves(p, generation) && p.index_len <= len)
                 .expect("the picture queue's lock is not poisoned");
-            if p.stopped || p.generation != generation {
+            if !self.serves(&p, generation) {
                 return Err(Halt::Stale);
             }
             p.done = false;
@@ -257,7 +315,7 @@ impl PictureJob {
             let span = TickSpan::new(first.span.start(), end).unwrap_or(TickSpan::instant(first.span.start()));
             let mut group = Vec::new();
             for f in video.frames(span, FrameShape::Planes, Step::Every).map_err(cause)? {
-                if let Some(f) = self.on_screen(f.map_err(cause)?).filter(|f| (g0..=o).contains(&f.ordinal)) {
+                if let Some((_, f)) = self.place(f.map_err(cause)?).filter(|(own, _)| (g0..=o).contains(own)) {
                     group.push(f);
                 }
                 if group.len() as u64 >= s.reverse_group_frames_max {

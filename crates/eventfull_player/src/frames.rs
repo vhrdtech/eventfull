@@ -14,8 +14,9 @@ use eventfull_picture::FrameIndex;
 
 /// A player's frames for the frame view and the picture lane; clones share the player's queues.
 ///
-/// A full-size picture is the frame on screen or one decoded ahead; a thumbnail not decoded yet is asked of the
-/// thumbnail reader, the newest ask first, and the host repaints when it arrives.
+/// A full-size picture is the frame on screen or one decoded ahead, or a picture of the fast video that stands for the
+/// frame; a thumbnail not decoded yet is asked of the thumbnail reader, the newest ask first, and the host repaints
+/// when it arrives.
 #[derive(Clone)]
 pub struct PlayerFrames {
     shared: Arc<Shared>,
@@ -82,7 +83,7 @@ impl FrameSource for PlayerFrames {
             PictureSize::Full => {
                 let p = self.shared.pictures();
                 let on_screen = p.on_screen.iter().chain(p.queue.iter());
-                on_screen.filter(|f| f.ordinal == ordinal).map(|f| Arc::clone(&f.picture)).next()
+                on_screen.filter(|f| f.stands_for(ordinal)).map(|f| Arc::clone(&f.picture)).next()
             }
             PictureSize::Thumb { height_px } => self.thumb(ordinal, height_px),
         }

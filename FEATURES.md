@@ -1441,7 +1441,7 @@ the note says so.
   bounded queues ahead of the playhead (`PlayerSettings`, each limit a named constant). The clock: the sound the device
   heard, from its own record (`AudioOut::heard`, TL-118), else the wall clock times the speed (muted, no
   sound, a lost device, a speed other than 1). Seek and scrub by generation; a scrub shows the keyframe first, the
-  latest wins. The J/K/L ladder: muted above 1, keyframes only above `KEYFRAMES_ONLY_ABOVE`, reverse by group of
+  latest wins. The J/K/L ladder: muted above 1, keyframes only above `FAST_ABOVE` (a fast video there: TL-129), reverse by group of
   pictures. `PlayerFrames` is the `FrameSource` (frame on screen, thumbnails); `Player::drive` puts the view's
   playhead (`PlaySource::Host`). Tested: eventfull_player `tests/it/` (generated sources and `FakeAudioOut` on a
   manual clock: the picture within one frame of the sound heard through play, pause, seek, scrub, every speed, mute,
@@ -1631,6 +1631,18 @@ the note says so.
   4, 3 frame, 3 slice and one-a-core threads, and with every sink threaded behind queues of 1 and 8; a threaded
   sink's error and panic reach the pump). Benchmark: eventfull_benchmarks `media-read` on a 180 s 1080p60 H.264
   file, 14 cores: 464 fps on one thread, 1822 fps on one a core (3.9x).
+- ✅ **TL-129 player-fast-video**: above 2 times the player shows every frame of a fast video, a low-rate proxy of the
+  same picture on the same clock, so fast play moves on evenly where the source alone shows one keyframe per stride
+  (P2644#2dec-1403). `FastVideo` in `PlayerInput`, or `Player::give_fast` later, in place of an earlier one; it reads
+  on a reader thread of its own (`ReaderKind::Fast`), forward and in reverse by group of pictures. Each of its
+  pictures stands for the source's frames its own frame spans (`OnScreen::last`, `OnScreen::stands_for`), so
+  `PlayerFrames` answers the frame view with it. Past the fast video's frames the player shows the source's keyframes,
+  and moves back to the fast video where the playhead crosses into it; at 1 and 2 times, on a seek and once paused it
+  shows the source. `PlayerSettings::fast_above` (was `keyframes_only_above`). Tested: eventfull_player
+  `tests/it/fast.rs` (every fast frame on screen at 4 and 8 times forward and back, standing for the clock's frame; the
+  source at 1 and 2 times; keyframes past the fast video's end and the fast video again on the way back; the source's
+  frame once paused and at the start; a fast video given later takes over and one given after it replaces it, the
+  earlier reader ending).
 - ✅ **TL-127 tape-seek-cost**: a seek of a run's packet tracks costs no look at the store where nothing changed for them
   (P2644#1dec-0821c). `TapePackets` keeps each video lane's `Keys`, read at the first seek. A seek looks at the store
   again only where its subscription shows a change of its tracks, a run or the project. A change of a keys track reads

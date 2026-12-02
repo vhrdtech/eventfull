@@ -85,6 +85,7 @@ fn plays_frame_exact(video: VideoReader, sound: SoundReader) {
         wall: Arc::new(wall.clone()),
         clock: ClockKey(1),
         index: Some(Arc::new(index)),
+        fast: None,
         settings: PlayerSettings::default(),
         repaint: None,
     })
@@ -159,6 +160,7 @@ fn a_variable_rate_recording_plays_frame_exact_on_its_scanned_index() {
         wall: Arc::new(wall.clone()),
         clock: ClockKey(1),
         index: Some(Arc::clone(&index) as Arc<dyn FrameIndex>),
+        fast: None,
         settings: PlayerSettings::default(),
         repaint: None,
     })
@@ -252,6 +254,7 @@ fn a_long_play_on_a_growing_scan_shows_every_frame_at_flat_memory() {
         wall: Arc::new(wall.clone()),
         clock: ClockKey(1),
         index: Some(Arc::clone(&index) as Arc<dyn FrameIndex>),
+        fast: None,
         settings: PlayerSettings::default(),
         repaint: None,
     })
