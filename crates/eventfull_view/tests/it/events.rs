@@ -356,6 +356,20 @@ fn an_error_in_a_dense_pixel_is_marked_on_it() {
     assert_eq!(r.segments_read, 1, "{}", show(&r));
 }
 
+/// Zoomed in on a sparse track, an item every two seconds, the lane reads about the items it shows: a cell is cut
+/// below a leaf block where its halves stand apart, so a window of 15 s reads a few segments, not the 2048 items of
+/// the leaf block it lies in.
+#[test]
+fn a_sparse_track_zoomed_in_reads_about_what_it_shows() {
+    let items: Vec<(i64, i64, u32)> = (0..8192).map(|i| (i * 2000, i * 2000, 0)).collect();
+    let run = run_of(Magnitude::ratio(KHZ, 1), &items);
+    let a = axis(run.clock(), 7000.5, 15.0, PANEL_PX);
+    let r = layout_lane(&run, &a, Orientation::Horizontal, LANE_PX, GroupGlyph::Histogram, &plain());
+    let shown: Vec<u64> = r.marks.iter().flat_map(|m| m.ordinals.clone()).collect();
+    assert_eq!(shown, (3501..3508).collect::<Vec<_>>(), "each item in view alone: {}", show(&r));
+    assert!(r.segments_read <= 16, "{} segments read: {}", r.segments_read, show(&r));
+}
+
 /// The group glyph setting: a histogram (default) with a bar per 2 px, a block or a hatched block; a group under
 /// 4 px is a solid bar in each.
 #[test]

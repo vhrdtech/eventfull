@@ -30,6 +30,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A lane's name shows a note its host gives on the track, `Timeline::set_lane_notes` (TL-134).
 - A drag on a lane's lower edge sets its size in the layout; a double-click resets it (TL-135).
 - `TimelineResponse::resized` reports each lane size change; hosts building the struct add the field (TL-135).
+### Fixed
+
+- Zoomed in on a sparse track, a lane reads the items it shows, not a whole 2048-item leaf block (TL-136).
 
 ## [0.49.1] - 2026-12-02
 

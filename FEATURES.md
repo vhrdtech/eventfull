@@ -1683,6 +1683,15 @@ the note says so.
   4, 3 frame, 3 slice and one-a-core threads, and with every sink threaded behind queues of 1 and 8; a threaded
   sink's error and panic reach the pump). Benchmark: eventfull_benchmarks `media-read` on a 180 s 1080p60 H.264
   file, 14 cores: 464 fps on one thread, 1822 fps on one a core (3.9x).
+- 🚧 **TL-136 pan-cost**: a pan of the timeline settles a frame after the last move wherever its lanes show few items a
+  point (P2644#2dec-2245). Below a leaf block of the item tree a lane's cell is cut in two where its halves stand
+  apart by more than a merge reaches and the block is sparse, under `BINS_FROM_ITEMS_PER_PX`: a sparse track zoomed in
+  reads about the items it shows, not the 2048 of a leaf block and their chunks, and a burst stays one group. On a
+  4.4 h broadcast with every lane in view, a pan at spans of 15 s to 8 min settles in 18 to 54 ms, from 120 to 330 ms.
+  Tested: eventfull_view `tests/it/events.rs` `a_sparse_track_zoomed_in_reads_about_what_it_shows`,
+  `a_pan_never_changes_a_glyph_or_its_label`, `frame2_zooms_around_the_error`. Open: at spans of 15 min to 2 h a pan
+  still takes 0.2 to 0.7 s; a keyframe or packet track's times come only from chunk bodies that hold its payloads,
+  more than the 64 MiB chunk cache keeps.
 - 🚧 **TL-132 zoom-cost**: a zoom step on a 4.4 h, 60 fps broadcast shows its picture lane in about 0.1 s
   (P2644#2dec-2002b). A picture lane whose frame step reaches a key tiles by keys. A keyframe tile decodes its
   keyframe alone (`VideoRead::keyframe_at`); the tiles of one group of pictures decode from one seek
