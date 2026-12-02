@@ -259,6 +259,20 @@ impl ProjectFile {
         &self.inner.lost
     }
 
+    /// The id of the project whose file is at `path`, read from the file's start alone: at most [HEAD_BYTES_MAX] bytes,
+    /// no lock taken, nothing written. The first piece's head names the project; the format item that follows it is
+    /// checked first, so a file this build doesn't read is refused as an open refuses it. A file whose writer has put
+    /// its head and not yet its format reads as that project. The cheap lookup a catalogue makes, where
+    /// [Store::open_read](crate::Store::open_read) reads every entry and run of the file.
+    ///
+    /// # Errors
+    ///
+    /// [Refused::NotAProject] for a file whose first block names no project, [Refused::FileFormat] for a file of a
+    /// format this build doesn't read, or of the store's without one, and the I/O error of a file that doesn't open.
+    pub fn read_id(path: &Path) -> Result<ProjectId, StoreError> {
+        file_project(path)
+    }
+
     /// The project's file; None for a memory project.
     pub fn path(&self) -> Option<&Path> {
         self.inner.path()
@@ -949,10 +963,11 @@ fn read_model(path: &Path) -> Result<Option<(ProjectId, ProjectModel, EntriesLos
     Ok(Some((id, model, lost)))
 }
 
-/// Bytes of a piece head block read at most: one names a project in its fixed part.
-const HEAD_BYTES_MAX: u64 = 64 << 10;
+/// Bytes of a project file's start read at most for its id: the first piece's head block, then the few definition
+/// blocks before its [FileFormat](eventfull_core::FileFormat) item, a few hundred bytes in a file of this build.
+pub const HEAD_BYTES_MAX: u64 = 64 << 10;
 
-/// The project whose file is at `path`, by the owner its first block, the first piece's head, names.
+/// The project whose file is at `path`, from its first [HEAD_BYTES_MAX] bytes alone ([ProjectFile::read_id]).
 fn file_project(path: &Path) -> Result<ProjectId, StoreError> {
     use std::io::Read;
     let file = std::fs::File::open(path).map_err(crate::error::io("open the project file", path))?;
@@ -960,13 +975,54 @@ fn file_project(path: &Path) -> Result<ProjectId, StoreError> {
     file.take(HEAD_BYTES_MAX)
         .read_to_end(&mut buf)
         .map_err(crate::error::io("read the project file's head", path))?;
-    let head = ww_tape::block_len(&buf)
-        .ok()
-        .and_then(|len| buf.get(..len))
+    head_project(&buf)
+}
+
+/// The project the start of a project file `bytes` names: the owner of its first block, the first piece's head, then
+/// the file format of the definitions after it, which come before any record of a track.
+fn head_project(bytes: &[u8]) -> Result<ProjectId, StoreError> {
+    let head_len = ww_tape::block_len(bytes).ok();
+    let head = head_len
+        .and_then(|len| bytes.get(..len))
         .and_then(|bytes| ww_tape::Block::read(bytes).ok())
         .and_then(|block| ww_tape::piece::PieceHeadBlock::read(&block).ok().map(|h| h.head()));
-    head.and_then(|h| ProjectId::from_tape(&h.ident.owner))
-        .ok_or(StoreError::Refused(Refused::NotAProject))
+    let (Some(id), Some(mut at)) = (head.and_then(|h| ProjectId::from_tape(&h.ident.owner)), head_len) else {
+        return Err(StoreError::Refused(Refused::NotAProject));
+    };
+    let reads = eventfull_core::FileFormat::CURRENT.wire;
+    let mut decoded = Vec::new();
+    // a block not yet whole ends the walk: the writer is still putting the definitions after the head
+    while let Some(block) = bytes
+        .get(at..)
+        .and_then(|rest| rest.get(..ww_tape::block_len(rest).ok()?))
+        .and_then(|bytes| ww_tape::Block::read(bytes).ok())
+    {
+        at += block.len();
+        if !block.body_known() {
+            continue;
+        }
+        let block = block.decode(&mut decoded).map_err(StoreError::Block)?;
+        for record in block.records() {
+            let record = record.map_err(StoreError::Block)?;
+            if !record.track.is_definitions() {
+                // the writer names the format before its first record: a file of the store written before w1.0
+                return Err(StoreError::Refused(Refused::FileFormat { file: None, reads }));
+            }
+            let Ok(ww_tape::Describe::Item(item)) = ww_tape::Describe::from_ww_bytes(record.item) else {
+                continue;
+            };
+            if item.ty.krate.crate_id != eventfull_core::crate_version().crate_id || item.ty.path != eventfull_core::FILE_FORMAT_PATH {
+                continue;
+            }
+            return match eventfull_core::FileFormat::from_ww_bytes_owned(item.value.as_slice()) {
+                Ok(f) if f.read_by(reads) => Ok(id),
+                Ok(f) => Err(StoreError::Refused(Refused::FileFormat { file: Some(f.wire), reads })),
+                // its field is first on every line: a format item that doesn't decode is not one this build reads
+                Err(_) => Err(StoreError::Refused(Refused::FileFormat { file: None, reads })),
+            };
+        }
+    }
+    Ok(id)
 }
 
 /// Why [ProjectFile::call_made_as] made no call.
