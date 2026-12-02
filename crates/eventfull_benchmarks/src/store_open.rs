@@ -303,7 +303,11 @@ pub fn file(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     drop(reader);
     let t = Instant::now();
     let store = Store::open_read(path, StoreOptions::deterministic(), Follow::OnRefresh)?;
-    println!("== open_read {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+    let start = store.follow_start().map_or_else(|| "its first block".to_owned(), |at| format!("byte {at}"));
+    println!("== open_read {:.1} ms, the walk from {start}", t.elapsed().as_secs_f64() * 1e3);
+    let t = Instant::now();
+    drop(Store::open_read(path, StoreOptions::deterministic(), Follow::OnRefresh)?);
+    println!("   open_read again, the project file's index kept, {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
     let t = Instant::now();
     let timeline = store.timeline()?;
     let tracks: Vec<_> = timeline.tracks().collect();

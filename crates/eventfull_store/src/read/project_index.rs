@@ -13,14 +13,20 @@
 //!
 //! The process keeps the indexes of the last [PROJECT_INDEXES_MAX] project files read, each by the file's identity,
 //! size and change time ([PieceId]): the same bytes read the same, and a file written on since is read again.
+//!
+//! A store open to read follows the file as it grows ([ProjectFollower](crate::follow::ProjectFollower)). Its follow
+//! starts right after the newest checkpoint of the file's last piece ([FollowFrom]); what lies before is taken from
+//! the index: the blocks of definitions and entries ([ProjectIndex::shared_before]), and the blocks of the runs not
+//! closed there ([ProjectIndex::owned_before]).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use ww_tape::index::IndexEntry;
-use ww_tape::{Block, BlockKind, ByteSource, OwnerId, PieceInfo};
+use ww_tape::{Block, BlockKind, ByteSource, OwnerId, PieceInfo, RecordTrack, TapeReader};
+use ww_tape_fs::follow::FollowFrom;
 
-use super::{Damage, PieceFound, SourceFound, find_pieces, piece_owner, source_err};
+use super::{Damage, PieceFound, SourceFound, piece_found, piece_owner, read_err, source_err};
 use crate::describe::{Passed, tracks_defined};
 use crate::error::StoreError;
 use crate::sync::Guarded;
@@ -38,6 +44,8 @@ pub(crate) struct ProjectIndex {
     damage: Vec<Damage>,
     /// Each piece's entries and definitions, None where its index doesn't read
     pieces: Vec<Option<Filed>>,
+    /// Where a follower of the file starts: right after the newest checkpoint of its last piece
+    from: Option<FollowFrom>,
 }
 
 /// A piece's index with its entries filed by owner.
@@ -48,6 +56,8 @@ struct Filed {
     by_owner: BTreeMap<[u8; 32], Vec<u32>>,
     /// Positions of the entries every reader takes, in order
     every: Vec<u32>,
+    /// Positions of the entries of blocks of records that hold definitions or entries, in order
+    shared: Vec<u32>,
 }
 
 /// Who takes an entry of a piece read for one owner's tracks.
@@ -68,15 +78,87 @@ impl ProjectIndex {
         S::Error: core::fmt::Debug + Send + Sync + 'static,
     {
         let mut damage = Vec::new();
-        let (infos, len, found) = find_pieces(src, 0, true, &mut damage)?;
-        let mut pieces = Vec::with_capacity(found.len());
-        for (info, found) in infos.iter().zip(found) {
-            pieces.push(match found {
+        let t = TapeReader::open(src).map_err(read_err)?;
+        let mut pieces = Vec::with_capacity(t.pieces().len());
+        for (piece, info) in t.pieces().iter().enumerate() {
+            pieces.push(match piece_found(&t, piece, 0, &mut damage)? {
                 Some(f) => Some(file(src, info, f)?),
                 None => None,
             });
         }
-        Ok(Self { infos, len, damage, pieces })
+        let from = match t.pieces().len().checked_sub(1) {
+            // a project file is one file: its pieces follow each other in it
+            Some(last) => FollowFrom::checkpoint(&t, last, 0).map_err(read_err)?,
+            None => None,
+        };
+        Ok(Self {
+            infos: Arc::new(t.pieces().to_vec()),
+            len: t.len(),
+            damage,
+            pieces,
+            from,
+        })
+    }
+
+    /// The pieces as found.
+    pub(crate) fn infos(&self) -> &[PieceInfo] {
+        &self.infos
+    }
+
+    /// Where a follower of the file starts when the index holds all that lies before it: no piece whose index
+    /// doesn't read, and before the start no block whose owner can't be told, nothing a scan passed over, dropped or
+    /// took in place of another. What lies after (a torn end, a block being written) is the follower's to read. None
+    /// when the follower reads the file from its first block.
+    pub(crate) fn follow_from(&self) -> Option<&FollowFrom> {
+        let from = self.from.as_ref()?;
+        let at = from.offset();
+        let before = |start: u64, offset: u64| start.saturating_add(offset) < at;
+        let pieces = self.infos.iter().zip(&self.pieces).all(|(i, p)| {
+            p.as_ref()
+                .is_some_and(|f| !f.every.iter().any(|n| f.found.entries.get(*n as usize).is_none_or(|e| before(i.start, e.offset))))
+        });
+        let scans = self.infos.iter().all(|i| {
+            i.version.is_none()
+                && !i.gaps.iter().chain(&i.dropped_runs).any(|(o, _)| before(0, *o))
+                && !i.replaced.iter().any(|o| before(0, *o))
+        });
+        (self.damage.is_empty() && pieces && scans).then_some(from)
+    }
+
+    /// The blocks of definitions and entries that start before byte `at` of the file, in file order: each once, as
+    /// (piece, entry).
+    pub(crate) fn shared_before(&self, at: u64) -> Vec<(usize, IndexEntry)> {
+        self.before(at, |f| f.shared.clone())
+    }
+
+    /// The blocks of the tracks of `owners` that start before byte `at` of the file, in file order: each once, as
+    /// (piece, entry).
+    pub(crate) fn owned_before(&self, owners: &BTreeSet<[u8; 32]>, at: u64) -> Vec<(usize, IndexEntry)> {
+        self.before(at, |f| {
+            let mut own: Vec<u32> = owners.iter().filter_map(|o| f.by_owner.get(o)).flatten().copied().collect();
+            own.sort_unstable();
+            own
+        })
+    }
+
+    /// The entries at the positions `of` gives of each piece, before byte `at` of the file, one per block.
+    fn before(&self, at: u64, of: impl Fn(&Filed) -> Vec<u32>) -> Vec<(usize, IndexEntry)> {
+        let mut out: Vec<(usize, IndexEntry)> = Vec::new();
+        for (piece, (info, f)) in self.infos.iter().zip(&self.pieces).enumerate() {
+            let Some(f) = f else { continue };
+            for n in of(f) {
+                let Some(e) = f.found.entries.get(n as usize) else { continue };
+                if info.start.saturating_add(e.offset) >= at {
+                    break;
+                }
+                // a block of state records has an entry per record
+                if out.last().is_some_and(|(p, last)| *p == piece && last.offset == e.offset) {
+                    continue;
+                }
+                out.push((piece, *e));
+            }
+        }
+        out
     }
 
     /// What finding the pieces passed over.
@@ -160,6 +242,7 @@ where
     let of_track = |number: u32| tracks.get(&number).copied().unwrap_or(Whose::Every);
     let mut by_owner: BTreeMap<[u8; 32], Vec<u32>> = BTreeMap::new();
     let mut every = Vec::new();
+    let mut shared = Vec::new();
     let mut put = |n: usize, whose: &[Whose]| {
         let n = u32::try_from(n).unwrap_or(u32::MAX);
         if whose.contains(&Whose::Every) {
@@ -192,9 +275,12 @@ where
                     .iter()
                     .take_while(|x| x.offset == e.offset && x.kind == e.kind)
                     .count();
-                let whose = block_owners(src, info, e, &found.lost, &of_track, &mut buf)?;
+                let (whose, is_shared) = block_owners(src, info, e, &found.lost, &of_track, &mut buf)?;
                 for m in n..end {
                     put(m, &whose);
+                    if is_shared {
+                        shared.push(u32::try_from(m).unwrap_or(u32::MAX));
+                    }
                 }
                 n = end;
             }
@@ -202,11 +288,12 @@ where
             _ => n += 1,
         }
     }
-    Ok(Filed { found, by_owner, every })
+    Ok(Filed { found, by_owner, every, shared })
 }
 
 /// Whose the records of the block of entry `e` of piece `info` are: the owners of their tracks, or every reader
 /// where the block doesn't read, is a lost block of definitions, or holds a record of a track no definition names.
+/// With it, whether the block holds a definition, or a record of a track no run's reader takes (an entry).
 fn block_owners<S: ByteSource + ?Sized>(
     src: &S,
     info: &PieceInfo,
@@ -214,33 +301,39 @@ fn block_owners<S: ByteSource + ?Sized>(
     lost: &[u64],
     of_track: &impl Fn(u32) -> Whose,
     buf: &mut Vec<u8>,
-) -> Result<Vec<Whose>, StoreError>
+) -> Result<(Vec<Whose>, bool), StoreError>
 where
     S::Error: core::fmt::Debug + Send + Sync + 'static,
 {
+    let every = (vec![Whose::Every], true);
     if lost.contains(&e.offset) {
-        return Ok(vec![Whose::Every]);
+        return Ok(every);
     }
     buf.resize(e.len as usize, 0);
     src.read_at(info.start + e.offset, buf).map_err(source_err)?;
     let Ok(block) = Block::read(buf) else {
-        return Ok(vec![Whose::Every]);
+        return Ok(every);
     };
     let mut decoded = Vec::new();
     let Ok(block) = block.decode(&mut decoded) else {
-        return Ok(vec![Whose::Every]);
+        return Ok(every);
     };
     let mut whose = Vec::new();
+    let mut shared = false;
     for r in block.records() {
-        let Ok(r) = r else { return Ok(vec![Whose::Every]) };
-        if let ww_tape::RecordTrack::Data(track) = r.track {
-            let w = of_track(track.get());
-            if !whose.contains(&w) {
-                whose.push(w);
+        let Ok(r) = r else { return Ok(every) };
+        match r.track {
+            RecordTrack::Data(track) => {
+                let w = of_track(track.get());
+                shared |= w == Whose::Nobody;
+                if !whose.contains(&w) {
+                    whose.push(w);
+                }
             }
+            RecordTrack::Definitions => shared = true,
         }
     }
-    Ok(whose)
+    Ok((whose, shared))
 }
 
 /// Project indexes by the piece file each was read of, the most recently used last.

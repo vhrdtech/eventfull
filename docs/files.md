@@ -70,6 +70,13 @@ file as it grows. `Store::compact` removes the bytes of hidden runs: it writes t
 and renames it over the project file. A kill leaves the old project or the compacted one; the next open removes a copy
 left behind. A reader open to read sees the new file at its next refresh and follows it from the start.
 
+An open to read costs what the file's last stretch and its runs still written cost, not what its whole history costs.
+The project file's index is read once per process and shared by every reader of the file. The follow starts right after
+the file's newest checkpoint. What lies before comes from the index: the blocks of definitions and entries, then the
+blocks of the runs not closed there. A closed run is read from its files when it is asked for, and a run reopened later
+takes its blocks then. Where the index can't vouch for everything before the checkpoint, the follow reads the file from
+its first block.
+
 ## Chunks
 
 Items are written in **chunks**. A chunk holds up to 4096 items of one track (`CHUNK_ITEMS_MAX`), or fewer once its
