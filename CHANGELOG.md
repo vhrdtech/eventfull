@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.50.2] - 2026-12-03
+
 ### Fixed
 
 - A lane's name ends in `…` before the value axis' texts instead of running under them (TL-137).
