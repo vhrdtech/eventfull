@@ -14,10 +14,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- A keyframe tile decodes its keyframe alone; a group's tiles decode from one seek (TL-132).
+- Exact frame reads skip the non-reference frames they never show (TL-132).
 - `Timeline::lane_times` gives how long each lane of the list drawn took the worker (TL-132).
 
 ### Fixed
 
+- A picture lane tiles by keys once its frame step reaches a key (TL-132).
 - A series lane zoomed between its finest nodes and the raw bound draws its whole length (TL-45).
 - A series lane whose window reaches past its samples no longer marks a stop there (TL-87).
 
