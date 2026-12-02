@@ -321,6 +321,29 @@ fn the_frame_source_gives_the_frame_on_screen_and_thumbnails() {
 }
 
 #[test]
+fn thumbnails_of_a_group_decode_in_one_read_and_a_keyframe_alone() {
+    let mut r = rig(true);
+    let (arrived, at_gate) = channel();
+    let (open, gate) = channel();
+    *r.log.gate.lock().expect("not poisoned") = Some((arrived, gate));
+    let frames = r.player.frames();
+    let thumb = PictureSize::Thumb { height_px: 40 };
+    assert!(frames.picture(5, thumb).is_none());
+    at_gate.recv_timeout(WAIT).expect("the reader took frame 5");
+    // a keyframe every 30: 31 to 50 share the group from 30, 60 starts the next
+    for o in [31, 40, 60, 50, 35] {
+        assert!(frames.picture(o, thumb).is_none(), "asked, not decoded yet");
+    }
+    open.send(()).expect("the reader waits");
+    let all = [5, 31, 35, 40, 50, 60];
+    while !all.iter().all(|o| frames.picture(*o, thumb).is_some()) {
+        r.repainted.recv_timeout(WAIT).expect("a repaint when a thumbnail arrives");
+    }
+    let reads = r.log.reads.lock().expect("not poisoned").clone();
+    assert_eq!(reads, [(false, vec![5]), (false, vec![31, 35, 40, 50]), (true, vec![60])]);
+}
+
+#[test]
 fn no_thread_outlives_the_player() {
     let mut r = rig(true);
     let frames = r.player.frames();

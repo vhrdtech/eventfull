@@ -2,6 +2,7 @@
 
 use std::num::{NonZeroU16, NonZeroU32};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use eventfull_picture::{
@@ -50,7 +51,14 @@ pub struct Log {
     pub thumbs: Arc<Mutex<Vec<u64>>>,
     /// Sources dropped.
     pub dropped: Arc<Mutex<u32>>,
+    /// Each read of several frames or of a keyframe alone: whether alone, and the ordinals read.
+    pub reads: Arc<Mutex<Vec<(bool, Vec<u64>)>>>,
+    /// Where set, the next such read says it arrived on the first and waits for the second.
+    pub gate: Arc<Mutex<Option<Gate>>>,
 }
+
+/// A read held until the test lets it go: it says it arrived, then waits.
+pub type Gate = (Sender<()>, Receiver<()>);
 
 /// A video of `index`'s frames, frame `i` a 4x1 gray picture holding `i` little-endian.
 pub struct Video {
@@ -121,6 +129,23 @@ impl Drop for Video {
     }
 }
 
+impl Video {
+    /// Waits at the gate, where one is set, once.
+    fn wait_at_gate(&self) {
+        let gate = self.log.gate.lock().expect("not poisoned").take();
+        if let Some((arrived, open)) = gate {
+            arrived.send(()).expect("the test waits");
+            open.recv().expect("the test opens the gate");
+        }
+    }
+
+    /// Logs a read of `got`, alone or not.
+    fn log_read(&self, alone: bool, got: &[Option<VideoFrame>]) {
+        let ordinals = got.iter().flatten().filter_map(|f| self.index.ordinal_at(f.start)).collect();
+        self.log.reads.lock().expect("not poisoned").push((alone, ordinals));
+    }
+}
+
 impl VideoRead for Video {
     type Error = Refused;
     type Frames<'r> = std::vec::IntoIter<Result<VideoFrame, Refused>>;
@@ -160,6 +185,20 @@ impl VideoRead for Video {
             o += 1;
         }
         Ok(out.into_iter())
+    }
+
+    fn keyframe_at(&mut self, t: Tick, shape: FrameShape) -> Result<Option<VideoFrame>, Refused> {
+        self.wait_at_gate();
+        let got = self.frame_at(t, shape)?;
+        self.log_read(true, core::slice::from_ref(&got));
+        Ok(got)
+    }
+
+    fn frames_at(&mut self, ticks: &[Tick], shape: FrameShape) -> Result<Vec<Option<VideoFrame>>, Refused> {
+        self.wait_at_gate();
+        let got = ticks.iter().map(|t| self.frame_at(*t, shape)).collect::<Result<Vec<_>, _>>()?;
+        self.log_read(false, &got);
+        Ok(got)
     }
 }
 

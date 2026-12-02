@@ -4,12 +4,11 @@
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::task::Poll;
 
-use eventfull_picture::{FrameShape, PixelFormat, Step, VideoFrame, VideoRead};
+use eventfull_picture::{FrameIndex, FrameRef, FrameShape, PixelFormat, Step, VideoFrame, VideoRead};
 use eventfull_sound::{SoundRead, SoundShape, SoundStream};
 use eventfull_time::{Tick, TickSpan};
-
-use eventfull_picture::FrameIndex;
 
 use crate::index::{extent_of, keyframe_at_or_after, keyframe_at_or_before};
 use crate::settings::PlayerSettings;
@@ -379,10 +378,12 @@ pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: S
     }
 }
 
-/// The thumbnail reader: decodes the newest request while the picture reader is not short of frames.
+/// The thumbnail reader: decodes the newest request while the picture reader is not short of frames, with the other
+/// requests of its group, the frames from its keyframe to the next, in one read from one seek. A keyframe asked alone
+/// decodes alone.
 pub(crate) fn thumbs_thread<V: VideoRead>(mut video: V, job: &PictureJob, size: [u32; 2]) {
     loop {
-        let (ordinal, height) = {
+        let batch = {
             let t = job.shared.thumbs();
             let mut t = job
                 .shared
@@ -396,7 +397,20 @@ pub(crate) fn thumbs_thread<V: VideoRead>(mut video: V, job: &PictureJob, size: 
             if t.kept.contains_key(&r) {
                 continue;
             }
-            r
+            let mut batch = vec![r];
+            if let Some((lo, hi)) = group_of(&*job.index, r.0) {
+                t.requests.retain(|q| {
+                    let same = q.1 == r.1 && (lo..hi).contains(&q.0);
+                    if same {
+                        batch.push(*q);
+                    }
+                    !same
+                });
+            }
+            batch.retain(|q| !t.kept.contains_key(q));
+            batch.sort_unstable();
+            batch.dedup();
+            batch
         };
         // low priority: wait while playing with the picture queue under half full
         let p = job.shared.pictures();
@@ -410,17 +424,46 @@ pub(crate) fn thumbs_thread<V: VideoRead>(mut video: V, job: &PictureJob, size: 
             return;
         }
         drop(p);
-        let Some(frame) = job.index.frame(ordinal) else { continue };
+        let Some(&(_, height)) = batch.first() else { continue };
+        let frames: Vec<FrameRef> = batch.iter().filter_map(|(o, _)| job.index.frame(*o)).collect();
         let shape = thumb_shape(size, height);
-        match video.frame_at(frame.span.start(), shape) {
-            Ok(Some(f)) => {
-                keep_thumb(job, (ordinal, height), f.picture);
+        let read = match frames.as_slice() {
+            [] => continue,
+            [one] if one.keyframe => video.keyframe_at(one.span.start(), shape).map(|f| vec![f]),
+            _ => {
+                let ticks: Vec<Tick> = frames.iter().map(|f| f.span.start()).collect();
+                video.frames_at(&ticks, shape)
+            }
+        };
+        match read {
+            Ok(got) => {
+                for (frame, got) in frames.iter().zip(got) {
+                    if let Some(got) = got {
+                        keep_thumb(job, (frame.ordinal, height), got.picture);
+                    }
+                }
                 job.shared.repaint();
             }
-            Ok(None) => {}
             Err(e) => job.shared.fault(ReaderFault { reader: ReaderKind::Thumbs, cause: Arc::new(e) }),
         }
     }
+}
+
+/// The ordinals of the group frame `ordinal` is in, from the index's memory: from its key to the next; none while the
+/// index reads them.
+fn group_of(index: &dyn FrameIndex, ordinal: u64) -> Option<(u64, u64)> {
+    let Poll::Ready(Some(frame)) = index.poll_frame(ordinal) else {
+        return None;
+    };
+    let Poll::Ready(Some(key)) = index.poll_key_at(frame.span.start()) else {
+        return None;
+    };
+    let next = match index.poll_key(key.index.checked_add(1)?) {
+        Poll::Ready(Some(next)) => next.ordinal,
+        Poll::Ready(None) => u64::MAX,
+        Poll::Pending => return None,
+    };
+    Some((key.ordinal, next))
 }
 
 fn keep_thumb(job: &PictureJob, key: (u64, u32), picture: Arc<eventfull_picture::Picture>) {
