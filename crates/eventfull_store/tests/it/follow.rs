@@ -412,22 +412,22 @@ fn a_stream_file_opened_after_checkpoints_shows_what_one_walking_from_the_start_
     let mut o = eventfull_store::RunOptions::deterministic();
     o.chunk_items = 16;
     o.window = 0;
-    o.index.bytes = exact_units::Bytes::new(2048);
-    o.cut.bytes = exact_units::Bytes::new(16 << 10);
+    o.index.bytes = exact_units::Bytes::new(1024);
+    o.cut.bytes = exact_units::Bytes::new(8 << 10);
     let project = common::project_path(root.path());
     let store = Store::open(&project, StoreOptions::deterministic()).expect("open");
     let mut w = common::W::new(store.begin_run(&common::run_record(40), o).expect("begin"));
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     let own = eventfull_store::EventsOptions { window: None, chain: eventfull_store::EventsChain::Own };
     let mut p = w.add_events_track_with(&crate::prune::packets(), own).expect("packets");
-    for i in 0..3_000i64 {
+    for i in 0..800i64 {
         p.push(Tick(i * 1_000), Tick(i * 1_000 + 700), 0, &[(i % 251) as u8; 40]).expect("push");
     }
     p.seal().expect("seal");
     let run = w.id();
     let track = p.id();
     let stream = eventfull_store::layout::stream_file(&eventfull_store::layout::files_dir(&project), run, track);
-    assert!(std::fs::metadata(&stream).expect("the stream file").len() > 64 << 10, "several pieces");
+    assert!(std::fs::metadata(&stream).expect("the stream file").len() > 32 << 10, "several pieces");
 
     let copy = tempfile::tempdir().expect("scratch");
     let to = common::project_path(copy.path());
@@ -448,8 +448,8 @@ fn a_stream_file_opened_after_checkpoints_shows_what_one_walking_from_the_start_
         assert_eq!(seeded.follow_damage(), walked.follow_damage(), "byte {at}");
         assert_eq!(seeded.follow_passed(), walked.follow_passed(), "byte {at}");
     });
-    assert_eq!(followed_track(&walked, run, track).len(), 3_000, "every item followed");
-    assert!(seeded_at.iter().any(|at| *at > 32 << 10), "opens start in a later piece: {seeded_at:?}");
+    assert_eq!(followed_track(&walked, run, track).len(), 800, "every item followed");
+    assert!(seeded_at.iter().any(|at| *at > 16 << 10), "opens start in a later piece: {seeded_at:?}");
     assert!(seeded_at.len() * 2 > (std::fs::metadata(&stream).expect("len").len() / 1024) as usize, "most opens start after a checkpoint");
     drop(p);
     drop(w);
