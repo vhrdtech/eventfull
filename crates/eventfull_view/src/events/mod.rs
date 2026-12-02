@@ -30,13 +30,14 @@
 mod bins;
 mod cells;
 mod labels;
+mod layers;
 pub(crate) mod merge;
 mod read;
 
 use std::ops::Range;
 
 use eventfull_store::{Answered, EventReads, Segment, StoreError};
-use eventfull_time::{Clock, Rounding, Tick, TickSpan};
+use eventfull_time::{Clock, ClockKey, Rounding, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 
 use crate::axis::{Orientation, TimeAxis};
@@ -46,6 +47,9 @@ use crate::texts::{Text, Texts};
 pub use crate::digits::group_digits;
 pub use bins::{Bin, BinCache, BinStats, SHIFT_MAX, TILE_BINS, TILES_MAX, TIMEOUT_DEFAULT, WALK_BELOW_ITEMS_PER_BIN, level_shift};
 pub use labels::{count_texts, error_texts, group_texts};
+pub use layers::{EventLayer, EventLayers};
+
+use layers::Part;
 
 /// Neighbours merge when the gap between them is under this, in points.
 pub const MERGE_GAP_PX: f64 = 3.0;
@@ -523,8 +527,14 @@ struct Scratch {
     cells: Vec<cells::Cell>,
     /// Blocks of the item tree still to look at while finding the cells.
     stack: Vec<Range<u64>>,
-    /// The segments read.
+    /// The segments read, of one layer, in its run's ordinals.
     read: Vec<Segment>,
+    /// The segments read of every layer, in the lane's ordinals.
+    joined: Vec<Segment>,
+    /// Each layer meeting the window: its index and its cells.
+    layer_cells: Vec<(usize, Range<usize>)>,
+    /// A layer's cells in its run's ordinals, for its bins.
+    run_cells: Vec<cells::Cell>,
     /// Of them, those the lane lays out, then the blocks past the read bound holding errors.
     leaves: Vec<Segment>,
     /// The cell of each leaf.
@@ -676,29 +686,49 @@ pub fn layout_into(
     bins: Option<&mut BinCache>,
     lane: &mut EventLane,
 ) -> Result<(), EventLaneError> {
-    layout_by(reads, input, (bins, merge::Rule::Glyphs), lane)
+    let bins = bins.map_or(&mut [][..], core::slice::from_mut);
+    layout_by(EventLayers::One(reads), input, (bins, merge::Rule::Glyphs), lane)
 }
 
-/// Lays out the lane as [layout_into] does, neighbours merged by `rule`: the glyph rule, or the row rule of a packet
-/// lane (`crate::packets`).
-pub(crate) fn layout_by(
-    reads: &EventReads<'_>,
+/// Lays out the lane of an events track over its `layers` into `lane`, as [layout_into] does for one run.
+///
+/// The lane shows the items each layer shows, numbered on from one layer to the next ([EventLayers]). A group never
+/// crosses from one layer to the next.
+///
+/// `bins` holds a cache per layer, by its index in `layers`: a layer that shows only part of its run's items, or has
+/// no cache, reads the store's segments.
+pub fn layout_layers_into(
+    layers: &[EventLayer<'_>],
     input: &EventLaneInput<'_>,
-    (bins, rule): (Option<&mut BinCache>, merge::Rule),
+    bins: &mut [BinCache],
+    lane: &mut EventLane,
+) -> Result<(), EventLaneError> {
+    layout_by(EventLayers::Many(layers), input, (bins, merge::Rule::Glyphs), lane)
+}
+
+/// Lays out the lane as [layout_layers_into] does, neighbours merged by `rule`: the glyph rule, or the row rule of a
+/// packet lane (`crate::packets`).
+pub(crate) fn layout_by(
+    layers: EventLayers<'_, '_>,
+    input: &EventLaneInput<'_>,
+    (bins, rule): (&mut [BinCache], merge::Rule),
     lane: &mut EventLane,
 ) -> Result<(), EventLaneError> {
     lane.clear(input.across_px);
     let aff = input.axis.anchor().same_clock(input.clock).ok_or(EventLaneError::OtherClock)?;
-    layout_held(reads, input, (bins, rule), lane)?;
-    lane.dropped = crate::dropped::mark(reads.dropped(), input.axis, &aff);
+    layout_held(layers, input, (bins, rule), lane)?;
+    lane.dropped = crate::dropped::mark(layers.dropped(), input.axis, &aff);
     Ok(())
 }
 
-/// Lays out the items `reads` holds into `lane`, cleared, neighbours merged by `rule`.
+/// Lays out the items `layers` hold into `lane`, cleared, neighbours merged by `rule`.
+///
+/// Each layer gives its own cells, so a group never crosses from one layer to the next, and its own segments, in
+/// the lane's ordinals; from there the lane is laid out as one track's.
 fn layout_held(
-    reads: &EventReads<'_>,
+    layers: EventLayers<'_, '_>,
     input: &EventLaneInput<'_>,
-    (bins, rule): (Option<&mut BinCache>, merge::Rule),
+    (bins, rule): (&mut [BinCache], merge::Rule),
     lane: &mut EventLane,
 ) -> Result<(), EventLaneError> {
     let axis = input.axis;
@@ -710,23 +740,20 @@ fn layout_held(
     ) else {
         return Ok(());
     };
-    let Some(first) = reads.first_ordinal() else { return Ok(()) };
+    let Some(first) = layers.first_ordinal() else { return Ok(()) };
     let len = axis.len_px();
     // the ticks of a point: every rule of the merge and the bars is in ticks against it
     let tpp = axis.s_per_px() / aff.per_tick;
     // the items starting in the window, and the one before it, whose glyph may reach in
-    let (o_lo, o_hi) = (reads.lower_bound(lo.0)?, reads.lower_bound(hi.0)?);
+    let (o_lo, o_hi) = (layers.lower_bound(lo.0)?, layers.lower_bound(hi.0)?);
     let from = if o_lo > first { o_lo - 1 } else { o_lo };
     let want = from..o_hi.max(from + 1);
     let s = &mut lane.scratch;
-    cells::cells(reads, &want, CELL_PX * tpp, (&mut s.cells, &mut s.stack))?;
+    layer_cells(layers, &want, CELL_PX * tpp, s)?;
     let (Some(c0), Some(c1)) = (s.cells.first(), s.cells.last()) else {
         return Ok(());
     };
     let held = c0.ordinals.start..c1.ordinals.end;
-    let Some(range) = TickSpan::new(Tick(c0.first_start), Tick(c1.last_start.saturating_add(1))) else {
-        return Ok(());
-    };
     let (start_s, end_s, s_per_px) = (axis.start_s(), axis.end_s(), axis.s_per_px());
     // past the edges along runs on at the true-time scale; drawn, a glyph is held to the lane
     let beyond = |s: f64| {
@@ -753,58 +780,20 @@ fn layout_held(
     let budget = (len.max(1.0) * SEGMENTS_PER_PX_MAX).ceil() as usize + 2 * EDGE_SEGMENTS_MAX;
     #[expect(clippy::cast_precision_loss, reason = "items against a drawn length")]
     let dense = (o_hi - o_lo) as f64 >= BINS_FROM_ITEMS_PER_PX * len;
-    let cached = match bins {
-        Some(cache) if dense => {
-            #[expect(clippy::cast_possible_truncation, reason = "a reach in ticks from a drawn scale, saturated")]
-            let reach = (BINS_REACH_PX * tpp) as i64;
-            let clip = lo.0.saturating_sub(reach)..hi.0.saturating_add(reach);
-            let at = read::Cached {
-                clock: input.clock.key(),
-                clip,
-                held: held.start,
-                window,
-                tpp,
-                error: input.flags.masks().error,
-            };
-            let built = read::cached(reads, (cache, &s.cells), range, &at, &mut s.read);
-            lane.bins_pending = matches!(built, Ok(false));
-            built.unwrap_or(false)
-        }
-        _ => false,
+    let reading = Reading {
+        clock: input.clock.key(),
+        ticks: lo.0..hi.0,
+        tpp,
+        window,
+        budget,
+        dense,
+        error: input.flags.masks().error,
     };
-    let stopped = if cached {
-        None
-    } else {
-        read::lane(reads, range, window, budget, &mut s.read)?
-    };
-    // the cells' segments, each with its cell; what only reaches in from before them never merges, and is kept where
-    // it reaches the window
-    s.leaves.clear();
-    s.cell_of.clear();
-    let mut c = 0;
-    for seg in s.read.drain(..) {
-        let o = seg.ordinals();
-        if o.start >= held.end {
-            continue;
-        }
-        if o.end <= held.start {
-            if seg.end() >= lo.0 {
-                s.leaves.push(seg);
-                s.cell_of.push(merge::ALONE);
-            }
-            continue;
-        }
-        while s.cells.get(c).is_some_and(|x| x.ordinals.end <= o.start) {
-            c += 1;
-        }
-        s.leaves.push(seg);
-        s.cell_of.push(c);
-    }
+    let stopped = read_layers(layers, &reading, bins, s, &mut lane.bins_pending)?;
+    with_cells(s, &held, lo.0);
     let read = s.leaves.len();
-    if let Some(st) = &stopped {
-        // past the bound, errors alone in a cell of their own after the cells read
-        read::errors_past(reads, st.ordinals().start, hi.0, input.flags.masks(), &mut s.leaves)?;
-        s.cell_of.resize(s.leaves.len(), s.cells.len());
+    if let Some(stop) = &stopped {
+        errors_after(layers, stop, (hi.0, input.flags.masks()), s)?;
     }
     let leaves_read = s.leaves.get(..read).unwrap_or_default();
     if input.explain {
@@ -825,7 +814,7 @@ fn layout_held(
     // labels from every glyph read, the next cell's first item as what comes after the last; then what the lane shows
     // where each cell's glyphs may start, from its first item (an error's diamond reaching before it), and where
     // what follows the last cell read does: no label of a cell reaches the next
-    let next = cells::start_at(reads, held.end)?.map_or(f64::INFINITY, |t| along(t) - INSTANT_ERROR_HALF_PX);
+    let next = cells::start_at(layers, held.end)?.map_or(f64::INFINITY, |t| along(t) - INSTANT_ERROR_HALF_PX);
     s.cell_starts.clear();
     s.cell_starts.extend(s.cells.iter().map(|c| along(c.first_start) - INSTANT_ERROR_HALF_PX));
     s.cell_starts.push(next);
@@ -843,10 +832,189 @@ fn layout_held(
     let shown = |m: &Mark| m.reach.1 >= 0.0 && m.reach.0 <= len;
     lane.errors_from = lane.marks.get(..s.normal.len()).unwrap_or_default().iter().filter(|m| shown(m)).count();
     lane.marks.retain(shown);
-    lane.truncated_at = stopped.map(|st| along(st.start()).clamp(0.0, len));
+    lane.truncated_at = stopped.map(|(_, st)| along(st.start()).clamp(0.0, len));
     lane.segments_read = s.leaves.len();
     lane.errors_past = s.leaves.len() - read;
     Ok(())
+}
+
+/// The cells of each layer of `layers` holding the lane's ordinals `want`, in order, into `s.cells`, and each layer's
+/// index and cells into `s.layer_cells`, both cleared; `span_t` is the most ticks a cell's starts may span.
+fn layer_cells(layers: EventLayers<'_, '_>, want: &Range<u64>, span_t: f64, s: &mut Scratch) -> Result<(), StoreError> {
+    s.cells.clear();
+    s.layer_cells.clear();
+    for part in layers.parts() {
+        let r = part.ordinals();
+        if r.end <= want.start {
+            continue;
+        }
+        if r.start >= want.end {
+            break;
+        }
+        let at = s.cells.len();
+        cells::cells(&part, want, span_t, (&mut s.cells, &mut s.stack))?;
+        if s.cells.len() > at {
+            s.layer_cells.push((part.index, at..s.cells.len()));
+        }
+    }
+    Ok(())
+}
+
+/// How a lane reads its layers' segments.
+struct Reading {
+    /// The track's clock.
+    clock: ClockKey,
+    /// The window's ticks.
+    ticks: Range<i64>,
+    /// The ticks of a point.
+    tpp: f64,
+    /// The ticks of a point, as a window of the store's segments.
+    window: u64,
+    /// The most segments the lane reads.
+    budget: usize,
+    /// Whether the window holds enough items a point to read bins.
+    dense: bool,
+    /// The bits of an error.
+    error: u32,
+}
+
+/// The segments of each layer's cells (`s.layer_cells`) into `s.joined`, cleared, in the lane's ordinals and in
+/// order, until the budget stops a layer: the index in `s.layer_cells` of the layer it stopped in, and the first
+/// segment it left out. A whole layer with a cache in `bins` reads its bins where the window is dense; the layers'
+/// caches spend one budget, each what the one before left. `pending` is set when a cache ran out of it.
+fn read_layers(
+    layers: EventLayers<'_, '_>,
+    at: &Reading,
+    bins: &mut [BinCache],
+    s: &mut Scratch,
+    pending: &mut bool,
+) -> Result<Option<(usize, Segment)>, StoreError> {
+    s.joined.clear();
+    let mut carry: Option<Option<u64>> = None;
+    let mut parts = layers.parts();
+    for (k, (index, cells)) in s.layer_cells.iter().enumerate() {
+        let Some(part) = parts.find(|p| p.index == *index) else { break };
+        let cells = s.cells.get(cells.clone()).unwrap_or_default();
+        let (Some(c0), Some(c1)) = (cells.first(), cells.last()) else {
+            continue;
+        };
+        let Some(range) = TickSpan::new(Tick(c0.first_start), Tick(c1.last_start.saturating_add(1))) else {
+            continue;
+        };
+        let cached = match bins.get_mut(part.index).filter(|_| at.dense && part.whole()) {
+            Some(cache) => {
+                if let Some(left) = carry {
+                    cache.set_budget(left);
+                }
+                #[expect(clippy::cast_possible_truncation, reason = "a reach in ticks from a drawn scale, saturated")]
+                let reach = (BINS_REACH_PX * at.tpp) as i64;
+                let cached = read::Cached {
+                    clock: at.clock,
+                    clip: at.ticks.start.saturating_sub(reach)..at.ticks.end.saturating_add(reach),
+                    held: part.run(c0.ordinals.start),
+                    window: at.window,
+                    tpp: at.tpp,
+                    error: at.error,
+                };
+                // the bins number items as the run does
+                s.run_cells.clear();
+                s.run_cells.extend(cells.iter().map(|c| cells::Cell {
+                    ordinals: part.run(c.ordinals.start)..part.run(c.ordinals.end),
+                    ..c.clone()
+                }));
+                let built = read::cached(part.reads, (cache, &s.run_cells), range, &cached, &mut s.read);
+                carry = Some(cache.left());
+                *pending |= matches!(built, Ok(false));
+                built.unwrap_or(false)
+            }
+            None => false,
+        };
+        let stop = if cached {
+            None
+        } else {
+            read::lane(part.reads, range, at.window, at.budget.saturating_sub(s.joined.len()), &mut s.read)?
+        };
+        // a segment of items before the layer's is another layer's to show
+        let own = part.own.start;
+        s.joined
+            .extend(s.read.drain(..).filter(|seg| seg.ordinals().start >= own).map(|seg| in_lane(seg, &part)));
+        if let Some(st) = stop {
+            return Ok(Some((k, in_lane(st, &part))));
+        }
+    }
+    Ok(None)
+}
+
+/// The segments of `s.joined` into `s.leaves`, each with its cell of `s.cells` in `s.cell_of`, both cleared: those
+/// of items past the cells `held` are left out; those only reaching in from before them never merge, and are kept
+/// where they reach tick `lo`.
+fn with_cells(s: &mut Scratch, held: &Range<u64>, lo: i64) {
+    s.leaves.clear();
+    s.cell_of.clear();
+    let mut c = 0;
+    for seg in s.joined.drain(..) {
+        let o = seg.ordinals();
+        if o.start >= held.end {
+            continue;
+        }
+        if o.end <= held.start {
+            if seg.end() >= lo {
+                s.leaves.push(seg);
+                s.cell_of.push(merge::ALONE);
+            }
+            continue;
+        }
+        while s.cells.get(c).is_some_and(|x| x.ordinals.end <= o.start) {
+            c += 1;
+        }
+        s.leaves.push(seg);
+        s.cell_of.push(c);
+    }
+}
+
+/// Past the budget's `stop`, the errors alone, in a cell of their own after the cells read, added to `s.leaves`: of
+/// the layer stopped in and each layer after it that meets the window, up to tick `hi`.
+fn errors_after(
+    layers: EventLayers<'_, '_>,
+    (k, stop): &(usize, Segment),
+    (hi, masks): (i64, FlagMasks),
+    s: &mut Scratch,
+) -> Result<(), StoreError> {
+    let mut from = stop.ordinals().start;
+    for (index, _) in s.layer_cells.get(*k..).unwrap_or_default() {
+        let Some(part) = layers.parts().find(|p| p.index == *index) else {
+            break;
+        };
+        read::errors_past(&part, from, hi, masks, &mut s.leaves)?;
+        from = part.ordinals().end;
+    }
+    s.cell_of.resize(s.leaves.len(), s.cells.len());
+    Ok(())
+}
+
+/// Segment `seg` of layer `part`, its ordinals the run's, with the lane's ordinals.
+fn in_lane(seg: Segment, part: &Part<'_, '_>) -> Segment {
+    match seg {
+        Segment::Single { ordinal, start, end, flags } => Segment::Single { ordinal: part.lane(ordinal), start, end, flags },
+        Segment::Group { first, past, count, start, end, flags, unread } => Segment::Group {
+            first: part.lane(first),
+            past: part.lane(past),
+            count,
+            start,
+            end,
+            flags,
+            unread,
+        },
+        Segment::Entries { first, past, count, start, end, flags, unread } => Segment::Entries {
+            first: part.lane(first),
+            past: part.lane(past),
+            count,
+            start,
+            end,
+            flags,
+            unread,
+        },
+    }
 }
 
 /// The cells' marks and the segments by the level that answered them, from what the lane read, into `marks` and

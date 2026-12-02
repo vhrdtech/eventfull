@@ -25,7 +25,8 @@ use crate::axis::{Orientation, TimeAxis};
 use crate::decode::{Direction, Packet, TrackDecoder};
 use crate::digits::Grouped;
 use crate::events::{
-    BinCache, Checked, CountScale, EventLane, EventLaneError, EventLaneInput, FlagTable, Glyph, GroupGlyph, Mark, Severity, merge,
+    BinCache, Checked, CountScale, EventLane, EventLaneError, EventLaneInput, EventLayer, EventLayers, FlagTable, Glyph, GroupGlyph, Mark,
+    Severity, merge,
 };
 use crate::texts::{Text, Texts};
 
@@ -331,8 +332,34 @@ pub fn layout_into(
     bins: Option<&mut BinCache>,
     lane: &mut PacketLane,
 ) -> Result<(), EventLaneError> {
+    let bins = bins.map_or(&mut [][..], core::slice::from_mut);
+    layout_by(EventLayers::One(reads), input, decoder, bins, lane)
+}
+
+/// Lays out the packet lane of an events track over its `layers` into `lane`, as [layout_into] does for one run.
+///
+/// The lane shows the items each layer shows, numbered on from one layer to the next ([EventLayers]); `bins` holds a
+/// cache per layer, as [crate::events::layout_layers_into] takes them.
+pub fn layout_layers_into(
+    layers: &[EventLayer<'_>],
+    input: &PacketLaneInput<'_>,
+    decoder: &TrackDecoder,
+    bins: &mut [BinCache],
+    lane: &mut PacketLane,
+) -> Result<(), EventLaneError> {
+    layout_by(EventLayers::Many(layers), input, decoder, bins, lane)
+}
+
+/// Lays out the packet lane of `layers` into `lane`.
+fn layout_by(
+    layers: EventLayers<'_, '_>,
+    input: &PacketLaneInput<'_>,
+    decoder: &TrackDecoder,
+    bins: &mut [BinCache],
+    lane: &mut PacketLane,
+) -> Result<(), EventLaneError> {
     lane.clear(input.across_px);
-    merged(reads, input, bins, &mut lane.events)?;
+    merged(layers, input, bins, &mut lane.events)?;
     let aff = input.axis.anchor().same_clock(input.clock).ok_or(EventLaneError::OtherClock)?;
     let parts = Parts::for_width(input.across_px);
     lane.parts = Some(parts);
@@ -342,7 +369,7 @@ pub fn layout_into(
         input,
         parts,
         decoder,
-        reads,
+        reads: layers,
     };
     at.place(lane)?;
     let PacketLane { rows, texts, scratch, card, has_card, .. } = lane;
@@ -350,16 +377,16 @@ pub fn layout_into(
         && let Some(row) = rows.iter().find(|r| r.ordinal == sel)
     {
         let line = row.line;
-        *has_card = card::layout(reads, decoder, (input, at.len), (sel, line), (texts, &mut scratch.packet, card))?;
+        *has_card = card::layout(layers, decoder, (input, at.len), (sel, line), (texts, &mut scratch.packet, card))?;
     }
     Ok(())
 }
 
 /// The items of `input`'s window merged into `events` by the rule of `input.rows`.
 fn merged(
-    reads: &EventReads<'_>,
+    layers: EventLayers<'_, '_>,
     input: &PacketLaneInput<'_>,
-    bins: Option<&mut BinCache>,
+    bins: &mut [BinCache],
     events: &mut EventLane,
 ) -> Result<(), EventLaneError> {
     let no_look = |_: u64, _: u32, _: &mut Texts| {};
@@ -381,7 +408,7 @@ fn merged(
         RowRule::Line | RowRule::Unknown(_) => merge::Rule::Rows(ROW_PX),
         RowRule::Glyph => merge::Rule::Glyphs,
     };
-    crate::events::layout_by(reads, &glyphs, (bins, rule), events)
+    crate::events::layout_by(layers, &glyphs, (bins, rule), events)
 }
 
 /// Whether lines at `a` and `b` are nearer than a row: a line stepped a row past another is clear of it, whatever the
@@ -415,7 +442,7 @@ struct Placing<'a, 'r> {
     input: &'a PacketLaneInput<'a>,
     parts: Parts,
     decoder: &'a TrackDecoder,
-    reads: &'a EventReads<'r>,
+    reads: EventLayers<'a, 'r>,
 }
 
 impl Placing<'_, '_> {

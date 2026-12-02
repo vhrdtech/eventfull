@@ -8,6 +8,7 @@ use eventfull_time::{ClockKey, TickSpan};
 
 use super::bins::BinCache;
 use super::cells::Cell;
+use super::layers::Part;
 use super::merge::{self, Merged};
 use super::{BIN_PX, CountScale, ERROR_COLUMNS_MAX, FlagMasks, Glyph, GroupShape, Mark};
 
@@ -143,12 +144,14 @@ fn bar_of(t: i64, bar_t: f64) -> i64 {
     (t as f64 / bar_t).floor() as i64
 }
 
-/// The errors among items `from` on that start by tick `hi`, the part of the window past the lane's bound: the items
-/// in blocks of 2^k ordinals, aligned so a pan keeps them, at most [ERROR_COLUMNS_MAX] and one, each summarised
-/// by [EventReads::node] from the stored tree; a block whose flags hold an error is a group of it, its count of
-/// errors unknown. Added to `out`.
-pub(super) fn errors_past(reads: &EventReads<'_>, from: u64, hi: i64, masks: FlagMasks, out: &mut Vec<Segment>) -> Result<(), StoreError> {
-    let past = reads.lower_bound(hi.saturating_add(1))?;
+/// The errors among the items of layer `part` from the lane's ordinal `from` on that start by tick `hi`, the part of
+/// the window past the lane's bound: the items in blocks of 2^k ordinals, aligned so a pan keeps them, at most
+/// [ERROR_COLUMNS_MAX] and one, each summarised by [EventReads::node] from the stored tree; a block whose flags hold
+/// an error is a group of it, its count of errors unknown. Added to `out`, in the lane's ordinals.
+pub(super) fn errors_past(part: &Part<'_, '_>, from: u64, hi: i64, masks: FlagMasks, out: &mut Vec<Segment>) -> Result<(), StoreError> {
+    let reads = part.reads;
+    let from = part.run(from.clamp(part.base, part.ordinals().end));
+    let past = reads.lower_bound(hi.saturating_add(1))?.clamp(from, part.own.end);
     let n = past.saturating_sub(from);
     let size = n.div_ceil(ERROR_COLUMNS_MAX).max(1).next_power_of_two();
     let mut a = from;
@@ -156,8 +159,8 @@ pub(super) fn errors_past(reads: &EventReads<'_>, from: u64, hi: i64, masks: Fla
         let b = ((a / size + 1) * size).min(past);
         if let Some(s) = reads.node(a..b)?.filter(|s| s.flags & masks.error != 0) {
             out.push(Segment::Group {
-                first: a,
-                past: b,
+                first: part.lane(a),
+                past: part.lane(b),
                 count: b - a,
                 start: s.first_start,
                 end: s.latest_end,

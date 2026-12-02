@@ -5,7 +5,7 @@
 //! The card lies under its row, over the rows below it (S9: time stays proportional), or over the row when there is
 //! no room under it. Its parts are laid out along and across the lane, as the rows are.
 
-use eventfull_store::EventReads;
+use crate::events::EventLayers;
 use eventfull_time::Rounding;
 
 use super::text::{self, HexLine};
@@ -141,7 +141,7 @@ impl Card {
 /// Lays out into `card` the card of item `ordinal`, whose row's line is at `line`, in a lane `len` long; false when
 /// the item does not read.
 pub(super) fn layout(
-    reads: &EventReads<'_>,
+    reads: EventLayers<'_, '_>,
     decoder: &TrackDecoder,
     (input, len): (&PacketLaneInput<'_>, f64),
     (ordinal, line): (u64, f64),

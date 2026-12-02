@@ -2,7 +2,9 @@
 
 use std::ops::Range;
 
-use eventfull_store::{EventReads, StoreError};
+use eventfull_store::StoreError;
+
+use crate::events::EventLayers;
 
 use super::TrackDecoder;
 use super::tooltip::Tooltip;
@@ -11,16 +13,17 @@ use crate::texts::Texts;
 /// Items a group's tooltip lists; the rest are counted.
 pub const TOOLTIP_ITEMS_MAX: usize = 16;
 
-/// A track's [TrackDecoder] over its [EventReads], reading each payload in place by ordinal.
+/// A track's [TrackDecoder] over its [EventReads](eventfull_store::EventReads), or its layers', reading each payload in place by ordinal: the
+/// lane's ordinal over layers ([EventLayers]).
 pub struct LaneDecoder<'r, 'a> {
     decoder: &'r TrackDecoder,
-    reads: &'r EventReads<'a>,
+    reads: EventLayers<'r, 'a>,
 }
 
 impl<'r, 'a> LaneDecoder<'r, 'a> {
-    /// `decoder` over the items of `reads`.
-    pub fn new(decoder: &'r TrackDecoder, reads: &'r EventReads<'a>) -> Self {
-        Self { decoder, reads }
+    /// `decoder` over the items of `reads`: one run's reads, or a track's layers.
+    pub fn new(decoder: &'r TrackDecoder, reads: impl Into<EventLayers<'r, 'a>>) -> Self {
+        Self { decoder, reads: reads.into() }
     }
 
     /// Lists the labels of item `ordinal` into `out`, longest first: the shape of

@@ -12,6 +12,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `EventLayers`, `EventLayer` and `layout_layers_into`: an events or packets lane over the runs owning a track's ticks (TL-133).
+- `SampleStore::chunk_events` and `SampleStore::chunk_series`: a track written a run per chunk, each run put over its chunk (TL-133).
+
+### Changed
+
+- `LaneDecoder::new` takes one run's reads or a track's layers (TL-133).
+
 ## [0.48.0] - 2026-12-02
 
 ### Added

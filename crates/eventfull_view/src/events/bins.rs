@@ -254,6 +254,11 @@ impl BinCache {
         self.spent
     }
 
+    /// What the budget leaves to spend; None without a bound.
+    pub(super) fn left(&self) -> Option<u64> {
+        self.budget.map(|b| b.saturating_sub(self.spent))
+    }
+
     /// The cache building tiles of fewer than `items_per_bin` items a bin by walking them, others by a search per bin.
     pub fn with_walk_below(mut self, items_per_bin: u64) -> Self {
         self.walk_below = items_per_bin;
