@@ -1,0 +1,508 @@
+//! [TapeFrames]: a video packet track's frame index, read from its keys and its packets on demand.
+//!
+//! The index holds every frame of the track in presentation order, as one placement of all its packets in decode
+//! order places them ([`place`](crate::place)). A key with an ordinal is an anchor: its frame's place is known, and a
+//! placement started afresh at its packet places the frames from its tick on as the whole placement does. So the
+//! frames between two anchors are read alone: the packets from the first anchor's on, until a frame at or after the
+//! second's tick is placed. The frames before the first anchor are read from the track's first packet, and those
+//! after the last anchor are read once and kept, growing while the run is written.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+
+use eventfull_core::RunId;
+use eventfull_picture::{FrameIndex, FrameRef};
+use eventfull_store::Store;
+use eventfull_time::{Tick, TickSpan};
+
+use crate::error::PacketTrackError;
+use crate::keys::Keys;
+use crate::place::{Placed, Placement};
+use crate::read::TrackFile;
+use crate::replay::Replay;
+use crate::source::TrackIds;
+
+/// Groups of frames between two anchors kept read: a player reads about the playhead, a few groups at a time.
+const GROUPS_KEPT_MAX: usize = 8;
+
+/// A key whose frame's place is known, its ordinal the index's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Anchor {
+    item: u64,
+    at: i64,
+    ordinal: u64,
+}
+
+/// A frame of the index, its ordinal aside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Frame {
+    start: i64,
+    keyframe: bool,
+    duration_ns: i64,
+}
+
+impl From<Placed> for Frame {
+    fn from(p: Placed) -> Self {
+        Self { start: p.start, keyframe: p.keyframe, duration_ns: p.duration_ns }
+    }
+}
+
+/// The frames after the last anchor, read on as packets are sealed.
+#[derive(Debug)]
+struct Tail {
+    replay: Replay,
+    placement: Placement,
+    /// The tick of the anchor it starts at: frames before it belong to the group before
+    from: Option<i64>,
+    frames: Vec<Frame>,
+    /// The ordinal of its first frame
+    first: u64,
+    /// The run is closed and every packet read: every frame is placed
+    ended: bool,
+}
+
+impl Tail {
+    fn new(file: &TrackFile, anchor: Option<Anchor>) -> Self {
+        let placement = Placement::default();
+        Self {
+            replay: Replay::from(anchor.map_or_else(|| file.first_item(), |a| a.item)),
+            placement,
+            from: anchor.map(|a| a.at),
+            frames: Vec::new(),
+            first: anchor.map_or(0, |a| a.ordinal),
+            ended: false,
+        }
+    }
+
+    /// Read the packets sealed since; whether frames were placed.
+    fn read_on(&mut self, file: &mut TrackFile) -> Result<bool, PacketTrackError> {
+        let before = self.frames.len();
+        let (frames, from) = (&mut self.frames, self.from);
+        let mut keep = |p: Placed| {
+            if from.is_none_or(|f| p.start >= f) {
+                frames.push(p.into());
+            }
+        };
+        while let Some(p) = self.replay.step(file)? {
+            self.placement.packet(p.decode, p.frame, &mut keep);
+        }
+        if !self.ended && !file.is_written() {
+            self.placement.finish(&mut keep);
+            self.ended = true;
+        }
+        Ok(self.frames.len() > before)
+    }
+
+    /// The tail's ordinal of the frame at `at`; None where it has not placed it.
+    fn ordinal_of(&self, at: i64) -> Option<u64> {
+        let i = self.frames.binary_search_by_key(&at, |f| f.start).ok()?;
+        Some(self.first + i as u64)
+    }
+
+    /// Start at `anchor`, a frame the tail holds: the frames before it belong to the group before.
+    fn start_at(&mut self, anchor: Anchor) {
+        let n = self.frames.partition_point(|f| f.start < anchor.at);
+        self.frames.drain(..n);
+        self.first = anchor.ordinal;
+        self.from = Some(anchor.at);
+    }
+}
+
+/// What the index holds, behind its lock.
+#[derive(Debug)]
+struct Inner {
+    file: TrackFile,
+    anchors: Vec<Anchor>,
+    /// Key ordinals less the index's: the frames a track whose first packets were dropped no longer holds
+    base: Option<u64>,
+    /// Groups read, newest last: group `g` is the frames before anchor `g` and from the one before it
+    groups: VecDeque<(usize, Arc<[Frame]>)>,
+    tail: Tail,
+    fault: Option<Arc<PacketTrackError>>,
+}
+
+impl Inner {
+    fn len(&self) -> u64 {
+        self.tail.first + self.tail.frames.len() as u64
+    }
+
+    /// The first ordinal of group `g`.
+    fn group_first(&self, g: usize) -> u64 {
+        g.checked_sub(1).and_then(|i| self.anchors.get(i)).map_or(0, |a| a.ordinal)
+    }
+
+    /// Group `g`, read where it is not kept.
+    fn group(&mut self, g: usize) -> Result<Arc<[Frame]>, PacketTrackError> {
+        if let Some(i) = self.groups.iter().position(|(n, _)| *n == g) {
+            let kept = self.groups.remove(i).expect("a position of the list");
+            let frames = Arc::clone(&kept.1);
+            self.groups.push_back(kept);
+            return Ok(frames);
+        }
+        let upper = *self.anchors.get(g).expect("a group before an anchor");
+        let lower = g.checked_sub(1).and_then(|i| self.anchors.get(i)).copied();
+        let frames: Arc<[Frame]> = read_between(&mut self.file, lower, upper)?.into();
+        if frames.len() as u64 != upper.ordinal - self.group_first(g) {
+            return Err(self.disagree());
+        }
+        self.groups.push_back((g, Arc::clone(&frames)));
+        if self.groups.len() > GROUPS_KEPT_MAX {
+            self.groups.pop_front();
+        }
+        Ok(frames)
+    }
+
+    fn disagree(&self) -> PacketTrackError {
+        let (run, track) = self.file.place();
+        PacketTrackError::Track {
+            run,
+            track,
+            not: "holding keys whose ordinals agree with its packets",
+        }
+    }
+
+    fn frame(&mut self, ordinal: u64) -> Result<Option<FrameRef>, PacketTrackError> {
+        let g = self.anchors.partition_point(|a| a.ordinal <= ordinal);
+        let (f, next) = if g == self.anchors.len() {
+            let Some(i) = ordinal.checked_sub(self.tail.first).and_then(|i| usize::try_from(i).ok()) else {
+                return Ok(None);
+            };
+            let Some(f) = self.tail.frames.get(i).copied() else {
+                return Ok(None);
+            };
+            (f, self.tail.frames.get(i + 1).map(|n| n.start))
+        } else {
+            let frames = self.group(g)?;
+            let i = usize::try_from(ordinal - self.group_first(g)).expect("a group's frames are in memory");
+            let f = *frames.get(i).expect("the group holds the frames before its anchor");
+            let next = frames.get(i + 1).map_or_else(|| self.anchors.get(g).map(|a| a.at), |n| Some(n.start));
+            (f, next)
+        };
+        let end = next.unwrap_or_else(|| f.start.saturating_add(f.duration_ns));
+        Ok(TickSpan::new(Tick(f.start), Tick(end)).map(|span| FrameRef { ordinal, span, keyframe: f.keyframe }))
+    }
+
+    fn ordinal_at(&mut self, t: i64) -> Result<Option<u64>, PacketTrackError> {
+        let g = self.anchors.partition_point(|a| a.at <= t);
+        let (first, n) = if g == self.anchors.len() {
+            (self.tail.first, self.tail.frames.partition_point(|f| f.start <= t))
+        } else {
+            (self.group_first(g), self.group(g)?.partition_point(|f| f.start <= t))
+        };
+        Ok((n as u64).checked_sub(1).map(|i| first + i))
+    }
+
+    /// Take the anchors among `keys` past the last one held whose frames the tail has placed.
+    fn take_anchors(&mut self, keys: &Keys) -> Result<(), PacketTrackError> {
+        let (run, _) = self.file.place();
+        let (first_item, sealed) = (self.file.first_item(), self.file.items());
+        let mut found: Vec<(u64, i64, u64)> = keys
+            .all()
+            .iter()
+            .filter(|k| k.key.run == run && (first_item..sealed).contains(&k.key.item))
+            .filter_map(|k| Some((k.key.item, k.at.0, k.key.ordinal?)))
+            .collect();
+        found.sort_unstable_by_key(|(_, _, ordinal)| *ordinal);
+        let mut before = self.anchors.last().copied();
+        let held = before.map(|b| b.item);
+        for (item, at, key_ordinal) in found {
+            if held.is_some_and(|h| item <= h) {
+                continue;
+            }
+            if before.is_some_and(|b| item <= b.item || at <= b.at) {
+                return Err(self.disagree());
+            }
+            // a key whose frame the tail has not placed yet is taken at a later look
+            if self.tail.frames.last().is_none_or(|f| f.start < at) {
+                break;
+            }
+            let Some(tail_ordinal) = self.tail.ordinal_of(at) else {
+                return Err(self.disagree());
+            };
+            let base = *self.base.get_or_insert(key_ordinal.wrapping_sub(tail_ordinal));
+            if key_ordinal.checked_sub(base) != Some(tail_ordinal) {
+                return Err(self.disagree());
+            }
+            let anchor = Anchor { item, at, ordinal: tail_ordinal };
+            self.anchors.push(anchor);
+            self.tail.start_at(anchor);
+            before = Some(anchor);
+        }
+        Ok(())
+    }
+}
+
+/// The frames placed from `lower`'s packet on (the track's first where None), from its tick to `upper`'s.
+fn read_between(file: &mut TrackFile, lower: Option<Anchor>, upper: Anchor) -> Result<Vec<Frame>, PacketTrackError> {
+    let mut replay = Replay::from(lower.map_or_else(|| file.first_item(), |a| a.item));
+    let mut placement = Placement::default();
+    let mut frames = Vec::new();
+    let from = lower.map(|a| a.at);
+    let done = core::cell::Cell::new(false);
+    let mut keep = |p: Placed| {
+        if p.start >= upper.at {
+            done.set(true);
+        } else if from.is_none_or(|f| p.start >= f) {
+            frames.push(Frame::from(p));
+        }
+    };
+    while !done.get() {
+        let Some(p) = replay.step(file)? else {
+            let (run, track) = file.place();
+            return Err(PacketTrackError::Track { run, track, not: "holding the packets its keys name" });
+        };
+        placement.packet(p.decode, p.frame, &mut keep);
+    }
+    Ok(frames)
+}
+
+/// A video packet track's frame index, read on demand from its keys and its packets: a [FrameIndex] for a player.
+///
+/// Opening reads the keys and the frames after the last anchor; a frame before it reads the frames between the two
+/// anchors about it, a few such groups kept. While the run is written, [Self::refresh] (or [Self::follow]) reads on:
+/// the index grows by the frames whose place is final, as a placement of every packet would give them.
+///
+/// The [FrameIndex] calls read the track's file; a read that fails answers None, and [Self::fault] tells why.
+pub struct TapeFrames {
+    store: Arc<Store>,
+    run: RunId,
+    ids: TrackIds,
+    inner: Mutex<Inner>,
+}
+
+impl core::fmt::Debug for TapeFrames {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TapeFrames")
+            .field("run", &self.run)
+            .field("len", &self.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl TapeFrames {
+    /// The frame index of the video packet track `ids` of run `run` in `store`.
+    pub fn open(store: Arc<Store>, run: RunId, ids: TrackIds) -> Result<Self, PacketTrackError> {
+        let file = TrackFile::open(&store, run, ids.packets)?;
+        let tail = Tail::new(&file, None);
+        let base = (file.first_item() == 0).then_some(0);
+        let mut inner = Inner {
+            file,
+            anchors: Vec::new(),
+            base,
+            groups: VecDeque::new(),
+            tail,
+            fault: None,
+        };
+        let keys = ids.keys.map(|k| Keys::read(&store, run, k)).transpose()?;
+        if let Some(keys) = &keys {
+            open_at_last_anchor(&mut inner, keys)?;
+        }
+        inner.tail.read_on(&mut inner.file)?;
+        if let Some(last) = inner.anchors.last()
+            && inner.tail.frames.first().map(|f| f.start) != Some(last.at)
+        {
+            return Err(inner.disagree());
+        }
+        if let Some(keys) = &keys {
+            inner.take_anchors(keys)?;
+        }
+        Ok(Self { store, run, ids, inner: Mutex::new(inner) })
+    }
+
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().expect("the frame index's lock is not poisoned")
+    }
+
+    /// Look at the store again and read the packets and keys sealed since; whether the index grew.
+    pub fn refresh(&self) -> Result<bool, PacketTrackError> {
+        if self.store.is_read_only() {
+            self.store.refresh()?;
+        }
+        let keys = self.ids.keys.map(|k| Keys::read(&self.store, self.run, k)).transpose()?;
+        let mut inner = self.inner();
+        let before = inner.len();
+        let inner = &mut *inner;
+        inner.file.refresh(&self.store)?;
+        inner.tail.read_on(&mut inner.file)?;
+        if let Some(keys) = &keys {
+            inner.take_anchors(keys)?;
+        }
+        Ok(inner.len() > before)
+    }
+
+    /// Whether the index holds every frame: the run is closed and its packets read.
+    pub fn is_complete(&self) -> bool {
+        self.inner().tail.ended
+    }
+
+    /// Why the last read of the track failed, where one did.
+    pub fn fault(&self) -> Option<Arc<PacketTrackError>> {
+        self.inner().fault.clone()
+    }
+
+    /// Reads on in a thread of its own while the run is written, calling `grown` after the index grew or the reading
+    /// ended; dropping the [Following] stops it. A failed read ends the thread and is kept as [Self::fault].
+    ///
+    /// # Errors
+    ///
+    /// The thread cannot start.
+    pub fn follow(self: &Arc<Self>, grown: Option<Grown>) -> std::io::Result<Following> {
+        let shared = Arc::new(Shared { state: Mutex::new(Wake::default()), changed: Condvar::new() });
+        let mut subscription = self.store.subscribe();
+        let woken = Arc::clone(&shared);
+        subscription.on_change(move || woken.change(|w| w.sealed = true));
+        let (frames, stop) = (Arc::clone(self), Arc::clone(&shared));
+        let thread = std::thread::Builder::new().name("eventfull-frame-index".to_owned()).spawn(move || {
+            let tell = || grown.as_ref().inspect(|g| g());
+            loop {
+                // the look re-arms the call that wakes the wait: a seal from here on wakes it
+                subscription.take();
+                match frames.refresh() {
+                    Ok(true) => _ = tell(),
+                    Ok(false) => {}
+                    Err(e) => {
+                        frames.inner().fault = Some(Arc::new(e));
+                        _ = tell();
+                        return;
+                    }
+                }
+                if frames.is_complete() {
+                    _ = tell();
+                    return;
+                }
+                if !stop.wait_for_seal() {
+                    return;
+                }
+            }
+        })?;
+        Ok(Following { shared, thread: Some(thread) })
+    }
+
+    /// Run `f` on the index, a failed read kept as its fault.
+    fn with<T>(&self, f: impl FnOnce(&mut Inner) -> Result<Option<T>, PacketTrackError>) -> Option<T> {
+        let mut inner = self.inner();
+        match f(&mut inner) {
+            Ok(v) => v,
+            Err(e) => {
+                inner.fault = Some(Arc::new(e));
+                None
+            }
+        }
+    }
+}
+
+/// Anchors up to the last key whose ordinal the tail can start at, the tail started there, and the base known.
+fn open_at_last_anchor(inner: &mut Inner, keys: &Keys) -> Result<(), PacketTrackError> {
+    let (run, _) = inner.file.place();
+    let (first_item, sealed) = (inner.file.first_item(), inner.file.items());
+    let mut found: Vec<Anchor> = keys
+        .all()
+        .iter()
+        .filter(|k| k.key.run == run && (first_item..sealed).contains(&k.key.item))
+        .filter_map(|k| Some(Anchor { item: k.key.item, at: k.at.0, ordinal: k.key.ordinal? }))
+        .collect();
+    found.sort_unstable_by_key(|a| a.ordinal);
+    if found.iter().zip(found.iter().skip(1)).any(|(a, b)| b.item <= a.item || b.at <= a.at) {
+        return Err(inner.disagree());
+    }
+    let Some(&first) = found.first() else { return Ok(()) };
+    let base = match inner.base {
+        Some(b) => b,
+        // the track's first packets were dropped: the frames before the first anchor count from its first packet
+        None => first
+            .ordinal
+            .checked_sub(read_between(&mut inner.file, None, first)?.len() as u64)
+            .ok_or_else(|| inner.disagree())?,
+    };
+    inner.base = Some(base);
+    for a in &mut found {
+        a.ordinal = a.ordinal.checked_sub(base).ok_or_else(|| inner.disagree())?;
+    }
+    let last = *found.last().expect("one at least");
+    inner.tail = Tail::new(&inner.file, Some(last));
+    inner.anchors = found;
+    Ok(())
+}
+
+impl FrameIndex for TapeFrames {
+    fn len(&self) -> u64 {
+        self.inner().len()
+    }
+
+    fn frame(&self, ordinal: u64) -> Option<FrameRef> {
+        self.with(|i| i.frame(ordinal))
+    }
+
+    fn ordinal_at(&self, t: Tick) -> Option<u64> {
+        self.with(|i| i.ordinal_at(t.0))
+    }
+}
+
+/// Called from the following thread after the index grew or the reading ended.
+pub type Grown = Arc<dyn Fn() + Send + Sync>;
+
+/// What the following thread and its owner share.
+struct Shared {
+    state: Mutex<Wake>,
+    changed: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct Wake {
+    /// The store changed since the thread last looked
+    sealed: bool,
+    stop: bool,
+}
+
+impl Shared {
+    fn locked(&self) -> MutexGuard<'_, Wake> {
+        // spirit-level: allow(lock-unwrap) a poisoned lock panics, as the assertion policy says
+        self.state.lock().expect("no panic holds the following's state")
+    }
+
+    fn change(&self, f: impl FnOnce(&mut Wake)) {
+        f(&mut self.locked());
+        self.changed.notify_all();
+    }
+
+    /// Waits until the store changes or a stop; whether to go on.
+    fn wait_for_seal(&self) -> bool {
+        let state = self.locked();
+        let mut state = self
+            .changed
+            .wait_while(state, |s| !s.sealed && !s.stop)
+            .expect("no panic holds the following's state");
+        state.sealed = false;
+        !state.stop
+    }
+}
+
+/// The thread that reads a [TapeFrames] on while its run is written; dropping it stops the thread.
+pub struct Following {
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl core::fmt::Debug for Following {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Following").finish_non_exhaustive()
+    }
+}
+
+impl Following {
+    /// Whether the thread ended: the index is complete, or a read failed.
+    pub fn is_finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+}
+
+impl Drop for Following {
+    fn drop(&mut self) {
+        self.shared.change(|s| s.stop = true);
+        if let Some(thread) = self.thread.take() {
+            // a thread that panicked has nothing left to stop; its panic was printed by the runtime
+            thread.join().ok();
+        }
+    }
+}

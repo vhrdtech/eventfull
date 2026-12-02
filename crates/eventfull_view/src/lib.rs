@@ -62,7 +62,7 @@ mod transport;
 mod window;
 
 /// Wire version of the saved layout's types, as `[package.metadata.wire_weaver]` declares it.
-pub const VERSION: eventfull_core::WireVersion = eventfull_core::WireVersion::new(1, 1);
+pub const VERSION: eventfull_core::WireVersion = eventfull_core::WireVersion::new(1, 2);
 
 /// The saved layout's API bundle (`ww_self` `ApiBundle`) in shrink_wrap, made from this crate's source when it is built,
 /// with every definition in-line.

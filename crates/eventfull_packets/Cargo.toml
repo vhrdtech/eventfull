@@ -9,9 +9,14 @@ repository.workspace = true
 include.workspace = true
 publish = false
 
+[features]
+# synthetic video packet streams and the whole-track frame scan, for tests and benches
+synth = []
+
 [dependencies]
 eventfull_core = { workspace = true }
 eventfull_ffmpeg = { workspace = true }
+eventfull_picture = { workspace = true }
 eventfull_store = { workspace = true }
 eventfull_time = { workspace = true }
 shrink_wrap = { workspace = true }
@@ -20,7 +25,7 @@ ww_tape_fs = { workspace = true }
 
 [dev-dependencies]
 eventfull_ffmpeg = { workspace = true, features = ["synth"] }
-eventfull_picture = { workspace = true }
+eventfull_packets = { workspace = true, features = ["synth"] }
 eventfull_sound = { workspace = true }
 exact_units = { workspace = true }
 tempfile = { workspace = true }

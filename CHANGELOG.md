@@ -12,6 +12,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `TapeFrames`: a video packet track's frame index read on demand from its keys, as a scan gives it (TL-125).
+- `Key::ordinal`: the key's frame's place in the frame index; core and view wire `w1.2` (TL-125).
+- `PacketWriter::finish` ends a writer: keys whose probes have not told are pushed without an ordinal (TL-125).
+- Feature `synth` of eventfull_packets: synthetic video packet streams and the whole-track frame scan (TL-125).
+
+### Changed
+
+- `PacketWriter::seal` is a flush only: a writer ends with `finish`, which `PacketTape` and `EncodedTape` call (TL-125).
+
 ## [0.46.1] - 2026-12-02
 
 ### Fixed

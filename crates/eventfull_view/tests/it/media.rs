@@ -159,6 +159,7 @@ fn a_key_names_its_keyframe() {
         run: RunId { record: [7; 16], nonce: 0 },
         item: 120,
         frame_type: FrameType::Idr,
+        ordinal: Some(3600),
     };
     let mut buf = [0u8; 64];
     let bytes = key.to_ww_bytes(&mut buf).expect("a key's bytes");

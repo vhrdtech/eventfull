@@ -1540,6 +1540,23 @@ the note says so.
   resolving every frame id, seeks at IDR pictures, packets in the mapped file, followed in the process and from a
   store open to read, resumed after a close and a stop equal to one write, keys agreeing with the packets kept for a
   cut at every block boundary of both files, an encoder's packets); eventfull_view `tests/it/media.rs`.
+- ✅ **TL-125 packet-frame-index**: a video packet track's frame index read on demand from its keys
+  (P2555#2dec-0540), `eventfull_packets::TapeFrames`, a `FrameIndex` for the player. The index is the one a scan of
+  every packet gives (zyablik's `FrameIndexing`): each frame held by its presentation tick until a later packet
+  decodes after it or more than 32 are held, a packet without a frame skipped, a frame not after the last placed left
+  out (`place.rs`). `PacketWriter` runs that placement as it writes and gives a key an ordinal (`Key::ordinal`, core
+  wire `w1.2`) where a placement started afresh at its packet agrees with the whole one: a probe beside the writer's
+  placement until both hold the same frames, the same frames placed from the key's tick on; past 1024 packets, at a
+  gap or at `PacketWriter::finish` without an answer, none. A key is pushed once its probe's packets are sealed, so a
+  stop never keeps an ordinal the packets kept do not give. `TapeFrames` reads the frames between two such keys
+  alone, a few groups kept, the frames after the last one once and on while the run is written (`refresh`, `follow`);
+  `Recovered` replays from the last key with an ordinal, which gives the lost keys theirs and the resumed writer its
+  placement. A track whose first packets were dropped counts from its first packet kept. Tested: eventfull_packets
+  `tests/it/frames.rs` against `synth::scan`, the scan as zyablik has it (clean and faulty streams: no frame, late,
+  a tick twice, held past 32, crossing a key, leading a key; an MPEG-TS recording on tape; a run followed while
+  written, by `refresh` and by the thread; a writer stopped and resumed), `place.rs` unit tests. Differs from
+  zyablik's scan in one place: a frame's duration takes the time base of the setup in force, where zyablik's takes
+  1/30 s for every packet that does not carry the setup; only the last frame's span shows it.
 - 🐛 **TL-122 player-before-first-frame**: the player shows no frame at tick 0 of an MPEG-TS file, whose sound starts
   21 ms before its first picture: `on_screen` is `None` until the clock reaches that picture. Seen with
   eventfull_player `tests/it/synth.rs` on a `.ts` recording.

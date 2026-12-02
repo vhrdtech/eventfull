@@ -2,7 +2,9 @@
 //! sealed.
 //!
 //! The keys of packets the stream file lost are cut ([Recovered::repair]); the keys of sealed keyframes the keys
-//! track lost are pushed again when the writer resumes ([PacketWriter::resume](crate::PacketWriter::resume)).
+//! track lost are pushed again when the writer resumes ([PacketWriter::resume](crate::PacketWriter::resume)). The
+//! frame index's placement is replayed from the last key a read may start at, which gives the lost keys their
+//! ordinals and the resumed writer the placement the stopped one had.
 
 use eventfull_core::{CallOwned, CutOwned, EntryRef, FrameType, Frontier, Reach, RunId, Stretch};
 use eventfull_store::Store;
@@ -12,6 +14,8 @@ use crate::defs::PacketTrackDefs;
 use crate::error::PacketTrackError;
 use crate::keys::{KeyAt, Keys};
 use crate::read::TrackFile;
+use crate::replay::Replay;
+use crate::write::Placing;
 
 /// A keyframe sealed in the packet track whose key the keys track lacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +43,8 @@ pub struct Recovered {
     pub missing_keys: Vec<MissingKey>,
     /// The keys track, and the items it and its backfill run's hold
     keys: Option<(eventfull_core::TrackId, u64, Option<u64>)>,
+    /// The frame index's placement after the sealed packets, and the missing keys with their probes
+    pub(crate) placing: Placing,
 }
 
 impl Recovered {
@@ -61,6 +67,7 @@ impl Recovered {
             stale_keys: Vec::new(),
             missing_keys: Vec::new(),
             keys: None,
+            placing: Placing::default(),
         };
         let Some(keys_id) = defs.keys_id() else { return Ok(r) };
         let keys = Keys::read(store, run, keys_id)?;
@@ -68,15 +75,30 @@ impl Recovered {
         let (stale, kept): (Vec<KeyAt>, Vec<KeyAt>) = keys.all().iter().partition(|k| k.key.item >= items);
         r.stale_keys = stale;
         let from = kept.iter().map(|k| k.key.item + 1).max().unwrap_or_else(|| file.first_item());
-        for item in from..items {
-            let Some(p) = file.item(item)? else { break };
-            let packet = p.packet()?;
-            if packet.keyframe {
-                r.missing_keys.push(MissingKey {
-                    item,
-                    at: packet.frame.unwrap_or(Tick(p.start)),
-                    frame_type: packet.frame_type,
-                });
+        // the last key a read may start at: from it, a replay places what the stopped writer's placement did
+        let anchor = kept
+            .iter()
+            .filter(|k| k.key.run == run && k.key.item >= file.first_item())
+            .filter_map(|k| Some((k.key.item, k.at, k.key.ordinal?)))
+            .max_by_key(|(item, ..)| *item);
+        let mut replay = Replay::from(anchor.map_or_else(|| file.first_item(), |(item, ..)| item));
+        if let Some((_, at, ordinal)) = anchor {
+            r.placing.placement.anchor(at.0, ordinal);
+        }
+        let mut placed = Vec::new();
+        while replay.next < items {
+            let Some(p) = replay.step(&mut file)? else { break };
+            let missing = p.item >= from && p.keyframe;
+            let at = p.frame.map_or(Tick(p.decode), |f| Tick(f.start));
+            if missing {
+                r.missing_keys.push(MissingKey { item: p.item, at, frame_type: p.frame_type });
+            }
+            r.placing.packet(p.item, p.decode, p.frame, missing.then_some((at, p.frame_type)), &mut placed);
+            // the replay places as the stopped writer did only from the anchor's frame on
+            if let Some(k) = r.placing.pending.back_mut().filter(|k| k.item == p.item)
+                && anchor.is_some_and(|(_, a, _)| at <= a)
+            {
+                k.refuse();
             }
         }
         Ok(r)

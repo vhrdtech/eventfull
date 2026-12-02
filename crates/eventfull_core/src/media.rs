@@ -231,4 +231,10 @@ pub struct Key {
     /// The keyframe's item number in the packet track.
     pub item: u64,
     pub frame_type: FrameType,
+    /// The ordinal of the frame at the key's start in the track's frame index, where a read of the index may start at
+    /// this keyframe: a replay of the index's placement from its packet places the same frames from its start on as a
+    /// replay from the track's first packet. None where it may not, the keyframe has no frame, or its frame is late.
+    #[default = None]
+    #[since = "w1.2"]
+    pub ordinal: Option<u64>,
 }

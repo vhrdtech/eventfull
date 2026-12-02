@@ -223,7 +223,7 @@ fn keys_agree_with_the_packets_kept_wherever_either_file_was_cut() {
                 }
                 Err(e) => panic!("reopen after a cut at {p} and {s}: {e:?}"),
             };
-            common::resumed(&mut w, &video, &recovered).seal().expect("seal");
+            common::resumed(&mut w, &video, &recovered).finish().expect("finish");
             w.close(CloseAs::Closed).expect("close");
             assert_eq!(keys_of(&store, run, &video), kept, "cut at {p} and {s}: a key per keyframe kept");
             checked += 1;

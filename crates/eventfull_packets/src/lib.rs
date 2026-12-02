@@ -13,19 +13,26 @@
 //!   video and sound readers and the player decode from the mapped stream file with no copy, seek through the keys,
 //!   and follow a run while it is written.
 //! - [Keys] and [find_frame]: the keyframe index, and a frame id resolved to its item.
+//! - [TapeFrames]: a video track's frame index for a player, read on demand from the keys that carry an ordinal.
 //! - [Recovered]: after a stop, the keys track made to agree with the packets the stream file kept.
 
 mod defs;
 mod error;
+mod frames;
 mod keys;
 mod params;
+mod place;
 mod read;
 mod recover;
+mod replay;
 mod source;
+#[cfg(feature = "synth")]
+pub mod synth;
 mod write;
 
 pub use defs::{FLAG_IDR, FLAG_KEYFRAME, FLAG_SETUP, PacketTrackDefs, PacketTrackSpec, is_item_type, item_type};
 pub use error::PacketTrackError;
+pub use frames::{Following, Grown, TapeFrames};
 pub use keys::{KeyAt, Keys, find_frame};
 pub use params::{frame_type, from_tape, to_tape};
 pub use read::{PacketItem, TrackFile};

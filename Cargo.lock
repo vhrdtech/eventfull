@@ -1313,6 +1313,7 @@ version = "0.46.1"
 dependencies = [
  "eventfull_core",
  "eventfull_ffmpeg",
+ "eventfull_packets",
  "eventfull_picture",
  "eventfull_sound",
  "eventfull_store",

@@ -12,6 +12,7 @@ use shrink_wrap::prelude::*;
 use crate::defs::{FLAG_IDR, FLAG_KEYFRAME, FLAG_SETUP};
 use crate::error::PacketTrackError;
 use crate::params::{frame_type, to_tape};
+use crate::place::{FrameIn, Placed, Placement, Probe, Verdict, duration_ns};
 use crate::recover::Recovered;
 
 const _: () = assert!(PACKET_PADDING == ff::PACKET_PADDING, "the tape pads packets as FFmpeg reads them");
@@ -102,12 +103,84 @@ pub enum Pushed {
     Sealed,
 }
 
-/// A keyframe written whose key waits for the keyframe's chunk to be sealed.
-#[derive(Debug, Clone, Copy)]
-struct PendingKey {
-    item: u64,
-    at: Tick,
-    frame_type: FrameType,
+/// A keyframe written whose key waits for the keyframe's chunk to be sealed and for its probe to tell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingKey {
+    pub item: u64,
+    pub at: Tick,
+    pub frame_type: FrameType,
+    /// What tells whether a read of the frame index may start here; None once told
+    pub probe: Option<Probe>,
+    /// Once told: the key's ordinal, and the item the telling read up to
+    pub told: Option<(Option<u64>, u64)>,
+}
+
+impl PendingKey {
+    /// The key of the keyframe of item `item` that shows at `at` (its frame, `frame`, where it has one); a keyframe
+    /// without a frame is told at once.
+    pub(crate) fn new(item: u64, at: Tick, frame_type: FrameType, frame: Option<FrameIn>) -> Self {
+        let probe = frame.map(|f| Probe::new(f.start));
+        let told = probe.is_none().then_some((None, item));
+        Self { item, at, frame_type, probe, told }
+    }
+
+    /// The packet `item` (`decode`, `frame`) placed by `placement`, giving `placed`: the probe goes on with it.
+    pub(crate) fn packet(&mut self, item: u64, decode: i64, frame: Option<FrameIn>, placement: &Placement, placed: &[Placed]) {
+        let Some(probe) = self.probe.as_mut() else { return };
+        let told = match probe.packet(decode, frame, placement, placed) {
+            Verdict::Open => return,
+            Verdict::Clean(ordinal) => Some(ordinal),
+            Verdict::Unclean => None,
+        };
+        self.told = Some((told, item));
+        self.probe = None;
+    }
+
+    /// Told now, without an ordinal, where not told yet: the track ends before its probe could tell.
+    pub(crate) fn untold(&mut self) {
+        if self.told.is_none() {
+            self.refuse();
+        }
+    }
+
+    /// Told: a read may not start here, whatever the probe told.
+    pub(crate) fn refuse(&mut self) {
+        self.told = Some((None, self.item));
+        self.probe = None;
+    }
+
+    /// Whether the key may be pushed with `sealed` packets sealed: its keyframe and what told are.
+    fn pushable(&self, sealed: u64) -> bool {
+        self.told.is_some_and(|(_, upto)| upto < sealed) && self.item < sealed
+    }
+}
+
+/// The frame index's placement of a track's packets as they are written, and the keys waiting for their probes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Placing {
+    pub placement: Placement,
+    pub pending: VecDeque<PendingKey>,
+}
+
+impl Placing {
+    /// The packet `item` placed, the probes fed with it, and its key queued where it is a keyframe.
+    pub(crate) fn packet(
+        &mut self,
+        item: u64,
+        decode: i64,
+        frame: Option<FrameIn>,
+        key: Option<(Tick, FrameType)>,
+        placed: &mut Vec<Placed>,
+    ) {
+        placed.clear();
+        self.placement.packet(decode, frame, &mut |p| placed.push(p));
+        if let Some((at, frame_type)) = key {
+            self.pending.push_back(PendingKey::new(item, at, frame_type, frame));
+        }
+        for k in self.pending.iter_mut().filter(|k| k.told.is_none()) {
+            k.packet(item, decode, frame, &self.placement, placed);
+        }
+    }
 }
 
 /// One stream's packets onto a packet track of a run, and its keyframes onto the run's keys track.
@@ -132,7 +205,10 @@ pub struct PacketWriter {
     last: Option<Tick>,
     /// Packets decoded at or before this tick are in the track already: a resumed writer drops them
     sealed_until: Option<Tick>,
-    pending: VecDeque<PendingKey>,
+    /// The frame index's placement and the keys waiting, where the track has keys
+    placing: Placing,
+    /// Frames the last packet placed, kept between pushes
+    placed: Vec<Placed>,
     /// A gap ends at the next packet written
     gap: bool,
     /// The packet's bytes and padding, kept between pushes
@@ -162,25 +238,24 @@ impl PacketWriter {
             group: None,
             last: None,
             sealed_until: None,
-            pending: VecDeque::new(),
+            placing: Placing::default(),
+            placed: Vec::new(),
             gap: false,
             padded: Vec::new(),
         }
     }
 
     /// A writer that goes on with a reopened run's tracks after [Recovered::repair]: its keys of sealed keyframes the
-    /// keys track lacks are pushed now, and [Self::push] drops packets decoded at or before the last sealed one.
+    /// keys track lacks are pushed as their probes tell, the frame index's placement goes on from the sealed packets,
+    /// and [Self::push] drops packets decoded at or before the last sealed one.
     pub fn resume(run: RunId, packets: EventsWriter, keys: Option<EventsWriter>, recovered: &Recovered) -> Result<Self, PacketTrackError> {
         let mut w = Self::new(run, packets, keys);
         w.next = recovered.items;
         w.group = recovered.group;
         w.last = recovered.last_tick;
         w.sealed_until = recovered.last_tick;
-        if let Some(keys) = w.keys.as_mut() {
-            for k in &recovered.missing_keys {
-                push_key(keys, run, &PendingKey { item: k.item, at: k.at, frame_type: k.frame_type })?;
-            }
-        }
+        w.placing = recovered.placing.clone();
+        w.push_sealed_keys()?;
         Ok(w)
     }
 
@@ -218,6 +293,10 @@ impl PacketWriter {
             return Ok(());
         };
         self.packets.gap_over(span)?;
+        // a key shows before the gap: one whose probe has not told goes now, with no ordinal
+        for k in &mut self.placing.pending {
+            k.untold();
+        }
         self.push_sealed_keys()?;
         if let Some(keys) = self.keys.as_mut() {
             keys.seal()?;
@@ -288,28 +367,36 @@ impl PacketWriter {
         }
         self.next += 1;
         self.last = Some(at);
-        if p.keyframe && self.keys.is_some() {
-            self.pending.push_back(PendingKey { item, at: p.frame.unwrap_or(at), frame_type: ty });
+        if self.keys.is_some() {
+            let tb = p.params.time_base;
+            let frame = p.frame.map(|f| FrameIn {
+                start: f.0,
+                keyframe: p.keyframe,
+                duration_ns: duration_ns(p.duration, i64::from(tb.num), i64::from(tb.den)),
+            });
+            let key = p.keyframe.then(|| (p.frame.unwrap_or(at), ty));
+            self.placing.packet(item, at.0, frame, key, &mut self.placed);
         }
         self.push_sealed_keys()?;
         Ok(Pushed::Item(item))
     }
 
-    /// Push the keys whose keyframes are sealed.
+    /// Push the keys, in order, whose keyframes and probes' reads are sealed.
     fn push_sealed_keys(&mut self) -> Result<(), PacketTrackError> {
         let Some(keys) = self.keys.as_mut() else { return Ok(()) };
-        if self.pending.is_empty() {
+        if self.placing.pending.is_empty() {
             return Ok(());
         }
         let sealed = self.packets.live().snapshot().sealed_items();
-        while let Some(k) = self.pending.front().filter(|k| k.item < sealed) {
+        while let Some(k) = self.placing.pending.front().filter(|k| k.pushable(sealed)) {
             push_key(keys, self.run, k)?;
-            self.pending.pop_front();
+            self.placing.pending.pop_front();
         }
         Ok(())
     }
 
-    /// Seal the packets written, then push and seal their keys: a live writer's flush, and the end of a writer.
+    /// Seal the packets written, then push and seal the keys whose probes told: a live writer's flush. The end of a
+    /// writer is [Self::finish].
     pub fn seal(&mut self) -> Result<(), PacketTrackError> {
         self.packets.seal()?;
         self.push_sealed_keys()?;
@@ -318,10 +405,20 @@ impl PacketWriter {
         }
         Ok(())
     }
+
+    /// Seal the packets written, then push and seal every key: the end of a writer. A key whose probe has not told
+    /// has no ordinal: a read of the frame index starts at an earlier key.
+    pub fn finish(&mut self) -> Result<(), PacketTrackError> {
+        for k in &mut self.placing.pending {
+            k.untold();
+        }
+        self.seal()
+    }
 }
 
 fn push_key(keys: &mut EventsWriter, run: RunId, k: &PendingKey) -> Result<(), PacketTrackError> {
-    let key = Key { run, item: k.item, frame_type: k.frame_type };
+    let ordinal = k.told.and_then(|(ordinal, _)| ordinal);
+    let key = Key { run, item: k.item, frame_type: k.frame_type, ordinal };
     let mut buf = [0u8; 64];
     let bytes = key.to_ww_bytes(&mut buf).map_err(PacketTrackError::Encode)?;
     keys.push(k.at, k.at, 0, bytes)?;
@@ -389,7 +486,7 @@ where
 
     fn finish(&mut self) -> Result<(), ff::FfmpegError> {
         for (_, w) in self.writers() {
-            w.seal()?;
+            w.finish()?;
         }
         Ok(())
     }
@@ -426,7 +523,7 @@ impl ff::PacketOut for EncodedTape {
     }
 
     fn finish(&mut self) -> Result<(), ff::FfmpegError> {
-        self.writer.seal()?;
+        self.writer.finish()?;
         Ok(())
     }
 }

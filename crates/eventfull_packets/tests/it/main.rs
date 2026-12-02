@@ -5,6 +5,7 @@
 mod common;
 mod encoded;
 mod follow;
+mod frames;
 mod gap;
 mod recover;
 mod round_trip;
