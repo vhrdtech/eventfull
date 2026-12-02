@@ -1,11 +1,12 @@
 //! The frame index by a packet scan: each frame's start, keyframe flag and byte offset, no frame decoded.
 
+use core::task::Poll;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 
-use eventfull_picture::{FrameIndex, FrameList, FrameRef, IndexedFrame};
+use eventfull_picture::{FrameIndex, FrameList, FrameRef, IndexedFrame, KeyRef};
 use eventfull_time::{Tick, Ticks};
 use ffmpeg_next::{Packet, Rational};
 
@@ -59,6 +60,18 @@ impl FrameIndex for ScannedIndex {
 
     fn ordinal_at(&self, t: Tick) -> Option<u64> {
         self.list().ordinal_at(t)
+    }
+
+    fn keys_len(&self) -> u64 {
+        self.list().keys_len()
+    }
+
+    fn poll_key(&self, index: u64) -> Poll<Option<KeyRef>> {
+        self.list().poll_key(index)
+    }
+
+    fn poll_key_at(&self, t: Tick) -> Poll<Option<KeyRef>> {
+        self.list().poll_key_at(t)
     }
 }
 

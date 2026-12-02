@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use eventfull_datagen::video::frame;
-use eventfull_picture::{FixedRate, FrameRef, Picture, PictureError, PixelFormat, Plane, YuvColour};
+use eventfull_picture::{FixedRate, FrameIndex, Picture, PictureError, PixelFormat, Plane, YuvColour};
 use eventfull_time::{Clock, ClockKey, Period, SampleRate, SeriesTiming, Tick};
 use eventfull_view::frames::{FrameSource, PictureSize};
 
@@ -69,16 +69,8 @@ impl FrameSource for SampleVideo {
         self.clock
     }
 
-    fn len(&self) -> u64 {
-        self.index.len
-    }
-
-    fn frame(&self, ordinal: u64) -> Option<FrameRef> {
-        self.index.frame(ordinal)
-    }
-
-    fn ordinal_at(&self, t: Tick) -> Option<u64> {
-        self.index.ordinal_at(t)
+    fn index(&self) -> &dyn FrameIndex {
+        &self.index
     }
 
     fn size(&self) -> [u32; 2] {

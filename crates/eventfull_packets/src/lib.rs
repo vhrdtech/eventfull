@@ -32,7 +32,7 @@ mod write;
 
 pub use defs::{FLAG_IDR, FLAG_KEYFRAME, FLAG_SETUP, PacketTrackDefs, PacketTrackSpec, is_item_type, item_type};
 pub use error::PacketTrackError;
-pub use frames::{Following, Grown, TapeFrames};
+pub use frames::{Following, GroupReads, Grown, Ready, TapeFrames};
 pub use keys::{KeyAt, Keys, find_frame};
 pub use params::{frame_type, from_tape, to_tape};
 pub use read::{PacketItem, TrackFile};

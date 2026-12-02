@@ -1,6 +1,7 @@
 //! The frame view at the cursor: the frame the cursor is on, its picture at full size, held while the next one decodes.
 
 use std::sync::Arc;
+use std::task::Poll;
 
 use eventfull_time::Tick;
 
@@ -25,6 +26,7 @@ pub struct Shown {
 pub struct FrameView {
     shown: Option<Shown>,
     waiting: Option<FrameRef>,
+    reading: bool,
 }
 
 impl FrameView {
@@ -34,12 +36,25 @@ impl FrameView {
     }
 
     /// Follows `cursor` in `source`: the cursor's frame when its picture is there, else the last one shown, held.
-    /// Nothing without a cursor or off the frames (before the first, in a gap, after the last).
+    /// Nothing without a cursor or off the frames (before the first, in a gap, after the last). It asks the index only
+    /// what it holds in memory: while the cursor's frame is read, the last one shown is held too.
     pub fn update(&mut self, source: &dyn FrameSource, cursor: Option<Tick>) -> Option<&Shown> {
         self.waiting = None;
-        let Some(frame) = cursor.and_then(|t| source.frame_at(t)) else {
-            self.shown = None;
-            return None;
+        self.reading = false;
+        let found = cursor.map_or(Poll::Ready(None), |t| source.poll_frame_at(t));
+        let frame = match found {
+            Poll::Ready(Some(f)) => f,
+            Poll::Ready(None) => {
+                self.shown = None;
+                return None;
+            }
+            Poll::Pending => {
+                self.reading = true;
+                if let Some(s) = self.shown.as_mut() {
+                    s.current = false;
+                }
+                return self.shown.as_ref();
+            }
         };
         if self.shown.as_ref().is_some_and(|s| s.current && s.frame == frame) {
             return self.shown.as_ref();
@@ -63,5 +78,10 @@ impl FrameView {
     /// The cursor's frame while its picture is being decoded.
     pub fn waiting(&self) -> Option<FrameRef> {
         self.waiting
+    }
+
+    /// Whether the index is reading the cursor's frame: which one it is is not known yet.
+    pub fn reading(&self) -> bool {
+        self.reading
     }
 }

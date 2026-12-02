@@ -15,7 +15,7 @@ use crate::audio::{AudioFault, AudioOut, SoundFeed};
 use crate::frames::PlayerFrames;
 use eventfull_picture::FrameIndex;
 
-use crate::index::{extent_of, fixed_rate_of};
+use crate::index::{extent_held, extent_of, fixed_rate_of};
 use crate::readers::{PictureJob, picture_thread, sound_thread, thumbs_thread};
 use crate::settings::PlayerSettings;
 use crate::shared::{OnScreen, Pace, PictureOrder, Pictures, ReaderFault, Repaint, Shared};
@@ -273,9 +273,10 @@ impl Player {
 
     /// The ticks the video covers: from its first frame's start to its last frame's end, as the index holds now.
     ///
-    /// A scanned index of a file still being written grows: the extent grows with it.
+    /// A scanned index of a file still being written grows: the extent grows with it. It is taken from what the index
+    /// holds in memory, so it never waits for a read.
     pub fn extent(&self) -> TickSpan {
-        extent_of(&*self.index).unwrap_or(self.opened)
+        extent_held(&*self.index, self.opened)
     }
 
     /// The speed while playing; none while paused.

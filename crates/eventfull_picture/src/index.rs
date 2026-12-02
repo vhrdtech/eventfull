@@ -1,6 +1,7 @@
 //! A video's frame index: a frame's place, presentation span and keyframe flag; a fixed-rate index and a list of scanned frames.
 
 use alloc::vec::Vec;
+use core::task::Poll;
 
 use eventfull_time::{Rounding, SeriesTiming, Tick, TickSpan, Ticks};
 use exact_units::Index;
@@ -14,6 +15,20 @@ pub struct FrameRef {
     pub span: TickSpan,
     /// Whether it is a keyframe: seeking decodes from one.
     pub keyframe: bool,
+}
+
+/// A key of a frame index: a frame a group of frames starts at, placed from memory.
+///
+/// Key 0 is frame 0; the keys after it are keyframes whose place the index holds without reading. A picture lane
+/// zoomed out to a group or more a tile lays its tiles at keys, so it needs no frame between them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KeyRef {
+    /// Its place among the keys, from 0.
+    pub index: u64,
+    /// Its frame's ordinal.
+    pub ordinal: u64,
+    /// Its frame's start on the source's clock.
+    pub start: Tick,
 }
 
 /// A fixed-rate frame index: frame `i` at `start + i · period`.
@@ -54,9 +69,29 @@ impl FixedRate {
         };
         Some(i.min(last))
     }
+
+    /// Key `index`: frame `index · keyframe_every`, every frame where keyframes are not spaced.
+    pub fn key(&self, index: u64) -> Option<KeyRef> {
+        let f = self.frame(index.checked_mul(self.key_every())?)?;
+        Some(KeyRef { index, ordinal: f.ordinal, start: f.span.start() })
+    }
+
+    /// The last key starting at or before `t`; none before frame 0.
+    pub fn key_at(&self, t: Tick) -> Option<KeyRef> {
+        self.key(self.ordinal_at(t)? / self.key_every())
+    }
+
+    /// Frames from one key to the next.
+    fn key_every(&self) -> u64 {
+        self.keyframe_every.max(1)
+    }
 }
 
 /// A video's frame index: [FixedRate] for a constant rate, a [FrameList] for a variable one.
+///
+/// The `poll_` calls answer from memory alone, for a thread that must not wait, a UI's: an index that reads its frames
+/// from a file answers [Poll::Pending] for a frame it does not hold, reads it on a thread of its own and tells its
+/// owner when it has. An index held in memory answers every call at once; their defaults call the blocking ones.
 pub trait FrameIndex: Send + Sync {
     /// Frames indexed; it may grow while a file is still being written.
     fn len(&self) -> u64;
@@ -68,6 +103,36 @@ pub trait FrameIndex: Send + Sync {
     fn frame(&self, ordinal: u64) -> Option<FrameRef>;
     /// The last frame starting at or before `t`; none before the first frame.
     fn ordinal_at(&self, t: Tick) -> Option<u64>;
+
+    /// [Self::frame] from memory: pending while the index reads it.
+    fn poll_frame(&self, ordinal: u64) -> Poll<Option<FrameRef>> {
+        Poll::Ready(self.frame(ordinal))
+    }
+
+    /// [Self::ordinal_at] from memory: pending while the index reads the frames about `t`.
+    fn poll_ordinal_at(&self, t: Tick) -> Poll<Option<u64>> {
+        Poll::Ready(self.ordinal_at(t))
+    }
+
+    /// Keys indexed ([KeyRef]): by default every frame is one, as in an index without groups.
+    fn keys_len(&self) -> u64 {
+        self.len()
+    }
+
+    /// Key `index`; none past the keys. Pending only for key 0 while the index reads frame 0.
+    fn poll_key(&self, index: u64) -> Poll<Option<KeyRef>> {
+        self.poll_frame(index).map(|f| f.map(|f| KeyRef { index, ordinal: index, start: f.span.start() }))
+    }
+
+    /// The last key starting at or before `t`; none before the first frame. Pending only before the second key while the
+    /// index reads frame 0.
+    fn poll_key_at(&self, t: Tick) -> Poll<Option<KeyRef>> {
+        match self.poll_ordinal_at(t) {
+            Poll::Ready(Some(o)) => self.poll_key(o),
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
 }
 
 impl FrameIndex for FixedRate {
@@ -81,6 +146,18 @@ impl FrameIndex for FixedRate {
 
     fn ordinal_at(&self, t: Tick) -> Option<u64> {
         Self::ordinal_at(self, t)
+    }
+
+    fn keys_len(&self) -> u64 {
+        self.len.div_ceil(self.key_every())
+    }
+
+    fn poll_key(&self, index: u64) -> Poll<Option<KeyRef>> {
+        Poll::Ready(self.key(index))
+    }
+
+    fn poll_key_at(&self, t: Tick) -> Poll<Option<KeyRef>> {
+        Poll::Ready(self.key_at(t))
     }
 }
 
@@ -129,6 +206,8 @@ impl core::error::Error for FrameListError {}
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FrameList {
     frames: Vec<IndexedFrame>,
+    /// The ordinals of the keys: frame 0 and every keyframe after it
+    keys: Vec<u64>,
     last_duration: Ticks,
 }
 
@@ -152,6 +231,9 @@ impl FrameList {
         {
             return Err(FrameListError::NotAfterLast { start: frame.start, last: last.start });
         }
+        if self.frames.is_empty() || frame.keyframe {
+            self.keys.push(self.frames.len() as u64);
+        }
         self.frames.push(frame);
         self.last_duration = duration;
         Ok(())
@@ -165,6 +247,13 @@ impl FrameList {
     /// The last frame's start, where there is one.
     pub fn last_start(&self) -> Option<Tick> {
         self.frames.last().map(|f| f.start)
+    }
+
+    /// Key `index`: frame 0 or a keyframe after it.
+    pub fn key(&self, index: u64) -> Option<KeyRef> {
+        let ordinal = *self.keys.get(usize::try_from(index).ok()?)?;
+        let f = self.frames.get(usize::try_from(ordinal).ok()?)?;
+        Some(KeyRef { index, ordinal, start: f.start })
     }
 }
 
@@ -190,5 +279,20 @@ impl FrameIndex for FrameList {
     fn ordinal_at(&self, t: Tick) -> Option<u64> {
         let n = self.frames.partition_point(|f| f.start <= t);
         (n as u64).checked_sub(1)
+    }
+
+    fn keys_len(&self) -> u64 {
+        self.keys.len() as u64
+    }
+
+    fn poll_key(&self, index: u64) -> Poll<Option<KeyRef>> {
+        Poll::Ready(self.key(index))
+    }
+
+    fn poll_key_at(&self, t: Tick) -> Poll<Option<KeyRef>> {
+        Poll::Ready(
+            self.ordinal_at(t)
+                .and_then(|o| self.key((self.keys.partition_point(|k| *k <= o) as u64).checked_sub(1)?)),
+        )
     }
 }

@@ -1585,6 +1585,22 @@ the note says so.
   of 4096 bytes (915 MB), an IDR picture every 2 s: the scan of every packet 2149 ms, which a seek at a tick waits for
   up to that tick; on demand, open 3.4 ms, open to the first frame 3.2 ms, open to a seek at the middle 2.7 ms, a seek
   spread over the hour reading its group 76 us, a seek in a group kept 0.4 us.
+- 🚧 **TL-130 picture-lane-keys**: a picture lane that never reads on the UI's thread, and zoomed out tiles by keys
+  (P2644#2dec-1402). `FrameIndex` answers from memory: `poll_frame`, `poll_ordinal_at`, and its keys (`KeyRef`: frame 0
+  and the keyframes it places without a read; `keys_len`, `poll_key`, `poll_key_at`). `TapeFrames` answers them from
+  its anchors, kept groups (1280, least recently used dropped) and tail; a group they miss goes to its reader thread
+  (`start_reader`, a ready callback after each read, joined on drop), and the blocking calls read with a file of their
+  own outside the index's lock. `FrameSource` gives its `index()`; `PictureLane` asks only the `poll_` calls: zoomed
+  out to a key or more a tile it tiles at every 2^n-th key, placed from the keys, else by frames as before, the tiles
+  whose frames are read counted (`reading`). `FrameView` holds its picture while the cursor's frame is read;
+  `Player::extent` is taken from memory. Tested: eventfull_view `tests/it/frames.rs` (a source whose blocking calls
+  panic still lays out; key tiles keep their place under a pan; once read, the frames as from memory),
+  eventfull_packets `tests/it/frames.rs` (the poll calls read nothing; the reader reads what they miss). Measured
+  (`eventfull_benchmarks picture-lane`, build-1, 2 Dec 2026, page cache warm): four hours at 60 fps, an IDR picture
+  every 2 s, a 1500-point lane, an index opened anew: a window of 4 s by frames, first layout 31.8 us, its 5 groups
+  read in 3.6 ms, then 2.5 us; 600 s by keys, 8.4 us cold and 0.8 us warm; the whole video 7.8 us and 1.0 us, no
+  group read; no read on the calling thread. Before, on the real 4.4 h broadcast, a cold layout took 235 ms at 600 s
+  and 2.33 s whole.
 - 🐛 **TL-122 player-before-first-frame**: the player shows no frame at tick 0 of an MPEG-TS file, whose sound starts
   21 ms before its first picture: `on_screen` is `None` until the clock reaches that picture. Seen with
   eventfull_player `tests/it/synth.rs` on a `.ts` recording.
