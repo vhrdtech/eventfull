@@ -8,7 +8,8 @@
 //! An overlay lane (TRK-18) hands the provider a body per track it draws, its host's first. Its head lists them as
 //! chips, each with its value at the cursor; a click on a chip makes that track the one the pointer reads.
 //!
-//! A lane's head shows the host's note on its track while the pointer rests on the name (TL-134).
+//! A lane's head shows the host's note on its track while the pointer rests on the name (TL-134); a drag on its lower
+//! edge sets its size in the layout, and a double-click there resets it (TL-135).
 
 mod edit;
 mod glyphs;
@@ -35,7 +36,7 @@ pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::Mark;
 use eventfull_view::packets::{LaneLook, RowRule};
-pub use heads::LaneNotes;
+pub use heads::{LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneNotes, LaneResize};
 use layers::{Chip, Drawn, Part};
 pub use reads::LaneError;
 pub use transport::{Click, CursorMove};
@@ -123,6 +124,9 @@ pub struct TimelineResponse {
     pub transport_changed: bool,
     /// What an edit did this frame, with an editor set ([Timeline::set_editor]).
     pub edit: Option<EditEvent>,
+    /// A drag or a double-click on a lane's lower edge changed its size in the layout this frame (TL-135): a host
+    /// keeps it once [LaneResize::done].
+    pub resized: Option<LaneResize>,
 }
 
 /// The timeline widget over a store: keep it between frames.
@@ -164,7 +168,7 @@ pub struct Timeline {
     editing: Option<edit::Editing>,
     /// The host's notes on the lanes (TL-134).
     notes: Option<LaneNotes>,
-    /// The track lanes' heads on screen.
+    /// The track lanes' heads on screen and the drag on an edge (TL-135).
     heads: heads::Heads,
 }
 
@@ -542,7 +546,7 @@ impl Timeline {
             edit = e.frame(ui, &scene).or(edit);
         }
         self.chip_clicks(ui);
-        self.heads.frame(ui, (rect.min, &a), (theme, &self.shown.tracks, self.notes.as_ref()));
+        let resized = self.heads.frame(ui, (rect.min, &a), (theme, &self.shown.tracks, self.notes.as_ref()), layout);
         let mut click = None;
         if let Some(Hit::Lane { slot, along, .. }) = w.clicked {
             let track = a.slots.get(slot).and_then(Slot::track).map(|t| self.active_layer(t));
@@ -582,7 +586,15 @@ impl Timeline {
         } else if let Some((_, tick, values)) = self.pointed_values() {
             area.on_hover_ui_at_pointer(|ui| values_tooltip(ui, theme, (view.clock(), tick), values));
         }
-        Ok(TimelineResponse { window: w, hovered, click, cursor_moved, transport_changed, edit })
+        Ok(TimelineResponse {
+            window: w,
+            hovered,
+            click,
+            cursor_moved,
+            transport_changed,
+            edit,
+            resized,
+        })
     }
 
     /// The edit keys pressed this frame, run at the target the view and the hovered item give.
