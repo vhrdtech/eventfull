@@ -52,7 +52,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 
 ## How it works
 
-[docs/how-it-works.md](docs/how-it-works.md) explains the time model, the files of a run, the store and how the
+[docs/how-it-works.md](docs/how-it-works.md) explains the time model, the files of a project, the store and how the
 timeline renders them.
 
 ## Status

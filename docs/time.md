@@ -76,4 +76,4 @@ view therefore draws in three steps:
 Items stay raw ticks of their own clock. A frame converts the query range once and draws through the affine. Exact
 arithmetic is for queries, ids and anchors, never for every pixel.
 
-Next: [the files of a run](files.md).
+Next: [the files of a project](files.md).

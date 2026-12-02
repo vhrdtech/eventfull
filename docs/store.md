@@ -3,7 +3,7 @@
 `Store` ties runs together. This page explains how runs are written and read live, which run a reader sees, and how
 runs are deleted. It is the third page of [How eventfull works](how-it-works.md).
 
-A store is an open project file (see [The files of a run](files.md)). Every run, put and hide in it is an entry of
+A store is an open project file (see [The files of a project](files.md)). Every run, put and hide in it is an entry of
 that file, so the project file is the whole record of what the store holds.
 
 ## Writing and live reads

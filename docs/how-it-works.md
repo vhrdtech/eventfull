@@ -6,7 +6,7 @@ is built. Planned work is in [FEATURES.md](../FEATURES.md).
 The details follow the order in which data travels, one page each:
 
 1. [The time model](time.md): clocks, ticks, series timing, clock maps and the view's coordinate.
-2. [The files of a run](files.md): the project file, chains, chunks, the time codec, summaries and recovery.
+2. [The files of a project](files.md): the project file, chains, chunks, the time codec, summaries and recovery.
 3. [The store](store.md): writing, live reads, which run a reader sees, entries, deleting and the catalogue.
 4. [Placing lanes and rendering](rendering.md): the lane order, reads bounded by pixels, the bin cache, the widget and
    the GPU.

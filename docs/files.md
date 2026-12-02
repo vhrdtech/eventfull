@@ -1,4 +1,4 @@
-# The files of a run
+# The files of a project
 
 A project is one ww_tape file, with a folder beside it for the runs' bulk. This page explains how the file, its chains
 and the chunks inside them are laid out. It is the second page of [How eventfull works](how-it-works.md).
