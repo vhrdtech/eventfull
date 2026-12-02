@@ -11,7 +11,7 @@ use eventfull_samples::store::SampleStore;
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
 use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
-use eventfull_timeline::widget::{Frame, Timeline, TimelineOptions};
+use eventfull_timeline::widget::{Frame, LaneResize, Timeline, TimelineOptions};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::lanes::Entry;
 use eventfull_view::{LayoutOwned, ViewState, Window};
@@ -64,6 +64,8 @@ struct State {
     view: ViewState,
     layout: LayoutOwned,
     recorder: Recorder,
+    /// Each lane size a frame set, in order.
+    resized: Vec<LaneResize>,
 }
 
 fn state(seed: u64) -> State {
@@ -80,6 +82,7 @@ fn state_of(sample: SampleStore) -> State {
         view,
         layout: LayoutOwned::new("widget"),
         recorder: Recorder::default(),
+        resized: Vec::new(),
     }
 }
 
@@ -116,9 +119,10 @@ fn harness_with_options(state: State, options: TimelineOptions) -> Harness<'stat
                 run: TickSpan::new(Tick(0), Tick(RUN_NS)),
                 narrow_ruler: NarrowRuler::AsSet,
             };
-            timeline
+            let r = timeline
                 .show(ui, rect, &theme, &mut s.view, &mut s.layout, &frame, Some(&mut s.recorder))
                 .expect("a frame");
+            s.resized.extend(r.resized);
         },
         state,
     )
@@ -493,6 +497,69 @@ fn a_right_drag_zooms_and_a_double_click_fits_the_run() {
     let mut fitted = h.state().view.clone();
     fitted.fit(TickSpan::new(Tick(0), Tick(RUN_NS)).expect("run")).expect("fits");
     assert_eq!(h.state().view.window(), fitted.window(), "a double-click fits the run");
+}
+
+/// Resting the pointer on a lane's name shows the host's note on its track (TL-134); a track the host says nothing of
+/// shows none, and moving off drops it.
+#[test]
+fn a_lane_s_name_shows_the_host_s_note() {
+    let mut h = harness(7);
+    settle(&mut h, 8);
+    let [frames, errors, _] = h.state().sample.tracks;
+    let t = h.state_mut().timeline.as_mut().expect("timeline");
+    t.set_lane_notes(Some(Box::new(move |f| (f.id != errors).then(|| format!("{} carries CAN frames", f.label)))));
+    let label = t.tracks().get(frames).expect("frames known").label.clone();
+    let (head, errors_head) = (t.head_rect(frames).expect("frames' head"), t.head_rect(errors).expect("errors' head"));
+    let note = format!("{label} carries CAN frames");
+    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+    h.hover_at(head.center());
+    h.run_steps(2);
+    h.get_by_label(&note);
+    h.hover_at(errors_head.center());
+    h.run_steps(2);
+    assert!(
+        h.query_by_label_contains("carries CAN frames").is_none(),
+        "no note on a track the host says nothing of"
+    );
+    h.hover_at(egui::pos2(head.center().x, 4.0));
+    h.run_steps(2);
+    assert!(h.query_by_label(&note).is_none(), "off the heads");
+}
+
+/// A drag on a lane's lower edge sets its size in the layout and on screen, reported done on release; a double-click
+/// there gives it back its default (TL-135).
+#[test]
+fn a_drag_on_a_lane_s_lower_edge_sets_its_size() {
+    let mut h = harness(8);
+    settle(&mut h, 8);
+    let frames = h.state().sample.tracks[0];
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let (head, before) = (t.head_rect(frames).expect("frames' head"), t.lane_rect(frames).expect("frames' body").height());
+    let edge = egui::pos2(head.center().x, head.bottom());
+    drag(&mut h, edge, egui::vec2(0.0, 40.0), egui::PointerButton::Primary);
+    let want = (before + 40.0).round() as u16;
+    assert_eq!(h.state().layout.lane(frames).and_then(|d| d.across_px), Some(want), "kept in the layout");
+    let last = h.state().resized.last().copied();
+    assert_eq!(
+        last,
+        Some(LaneResize { track: frames, across_px: Some(want), done: true }),
+        "{:?}",
+        h.state().resized
+    );
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    assert_eq!(t.lane_rect(frames).expect("frames' body").height(), f32::from(want), "drawn at its new size");
+    let edge = egui::pos2(edge.x, t.head_rect(frames).expect("frames' head").bottom());
+    for _ in 0..60 {
+        h.step();
+    }
+    for _ in 0..2 {
+        drag(&mut h, edge, egui::Vec2::ZERO, egui::PointerButton::Primary);
+    }
+    assert_eq!(h.state().layout.lane(frames).and_then(|d| d.across_px), None, "a double-click resets it");
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    assert_eq!(t.lane_rect(frames).expect("frames' body").height(), before, "back to its default");
 }
 
 /// A decoder of the sample's CAN errors: a label, a category and a tooltip line from the payload.

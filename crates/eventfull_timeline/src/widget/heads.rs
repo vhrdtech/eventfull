@@ -1,0 +1,158 @@
+//! The lane heads' own input: a host's note on a track's lane, shown while the pointer rests on its name (TL-134), and
+//! a drag on a lane's lower edge, which sets its size in the layout (TL-135).
+
+use egui::{CursorIcon, Pos2, Rect, RichText, Sense, Ui, WidgetInfo, WidgetType};
+use eventfull_core::TrackId;
+use eventfull_store::{TrackFacts, Tracks};
+use eventfull_view::arrange::Arrangement;
+use eventfull_view::{LayoutOwned, Orientation};
+
+use crate::theme::Theme;
+use crate::window;
+
+/// What a host says of a track's lane, shown while the pointer rests on the lane's name (TL-134); none: no note.
+pub type LaneNotes = Box<dyn Fn(&TrackFacts) -> Option<String>>;
+
+/// The smallest size a drag gives a lane, in points across the time axis (TL-135).
+pub const LANE_ACROSS_MIN_PX: u16 = 16;
+/// The largest size a drag gives a lane, in points across the time axis.
+pub const LANE_ACROSS_MAX_PX: u16 = 800;
+/// Points either side of a lane's lower edge that grab it.
+const EDGE_GRAB_PX: f32 = 3.0;
+
+/// A lane's size, set by a drag on its lower edge or reset by a double-click there (TL-135).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaneResize {
+    /// The lane's track.
+    pub track: TrackId,
+    /// Its size across the time axis in points; none: the widget's default for its kind.
+    pub across_px: Option<u16>,
+    /// The drag ended, or the size was reset, this frame: the size to keep.
+    pub done: bool,
+}
+
+/// The heads of the track lanes on screen, kept between frames.
+#[derive(Default)]
+pub(super) struct Heads {
+    /// Where each head was last frame.
+    pub(super) rects: Vec<(TrackId, Rect)>,
+    /// The lane whose edge is being dragged, its size and the pointer when the drag began.
+    drag: Option<(TrackId, f32, Pos2)>,
+}
+
+impl Heads {
+    /// Takes the pointer over the heads of `a` drawn at `origin`: a note on the hovered name from `notes`, a drag or a
+    /// double-click on a lane's lower edge, which writes the lane's size into `layout`.
+    pub(super) fn frame(
+        &mut self,
+        ui: &Ui,
+        (origin, a): (Pos2, &Arrangement),
+        (theme, tracks, notes): (&Theme, &Tracks, Option<&LaneNotes>),
+        layout: &mut LayoutOwned,
+    ) -> Option<LaneResize> {
+        self.rects.clear();
+        let area = window::rect(origin, a.heads);
+        for (_, slot) in a.visible_slots() {
+            let Some(track) = slot.track() else { continue };
+            let head = window::rect(origin, slot.head);
+            self.rects.push((track, head));
+            let shown = head.intersect(area);
+            if shown.is_positive() {
+                note(ui, (theme, shown), (track, tracks.get(track)), notes);
+            }
+        }
+        // the edges after every head, so the next lane's head does not cover the half of an edge inside it
+        let mut resized = None;
+        for (_, slot) in a.visible_slots() {
+            let Some(track) = slot.track() else { continue };
+            let band = edge_band(a.orientation, window::rect(origin, slot.head)).intersect(area);
+            if !band.is_positive() {
+                continue;
+            }
+            let size = slot.across1 - slot.across0;
+            if let Some(r) = self.edge(ui, (a.orientation, band), (track, size), layout) {
+                resized = Some(r);
+            }
+        }
+        resized
+    }
+
+    /// The pointer on the lower edge of `track`'s lane, `size` across: the resize pointer over it, a drag sets the
+    /// size, a double-click resets it.
+    fn edge(
+        &mut self,
+        ui: &Ui,
+        (o, band): (Orientation, Rect),
+        (track, size): (TrackId, f32),
+        layout: &mut LayoutOwned,
+    ) -> Option<LaneResize> {
+        let resp = ui.interact(band, ui.id().with(("eventfull-lane-edge", track.0)), Sense::click_and_drag());
+        if resp.hovered() || resp.dragged() {
+            ui.ctx().set_cursor_icon(match o {
+                Orientation::Horizontal => CursorIcon::ResizeVertical,
+                Orientation::Vertical => CursorIcon::ResizeHorizontal,
+            });
+        }
+        if resp.double_clicked() {
+            self.drag = None;
+            layout.lane_mut(track).across_px = None;
+            return Some(LaneResize { track, across_px: None, done: true });
+        }
+        if resp.drag_started()
+            && let Some(p) = ui.input(|i| i.pointer.press_origin())
+        {
+            self.drag = Some((track, size, p));
+        }
+        let (dragged, from, p0) = self.drag?;
+        let done = resp.drag_stopped();
+        if dragged != track || !(resp.dragged() || done) {
+            return None;
+        }
+        let p = ui.input(|i| i.pointer.latest_pos()).unwrap_or(p0);
+        let moved = match o {
+            Orientation::Horizontal => p.y - p0.y,
+            Orientation::Vertical => p.x - p0.x,
+        };
+        let px = across_px(from + moved);
+        if done {
+            self.drag = None;
+        }
+        let def = layout.lane_mut(track);
+        if def.across_px == Some(px) && !done {
+            return None;
+        }
+        def.across_px = Some(px);
+        Some(LaneResize { track, across_px: Some(px), done })
+    }
+}
+
+/// The head of `track` named for assistive tools, with the host's note on it while the pointer rests there.
+fn note(ui: &Ui, (theme, shown): (&Theme, Rect), (track, facts): (TrackId, Option<&TrackFacts>), notes: Option<&LaneNotes>) {
+    let name = facts.map_or("", |f| f.display.as_str());
+    let resp = ui.interact(shown, ui.id().with(("eventfull-lane-head", track.0)), Sense::hover());
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, name));
+    if !resp.hovered() {
+        return;
+    }
+    let Some(text) = facts.zip(notes).and_then(|(f, notes)| notes(f)) else {
+        return;
+    };
+    resp.on_hover_ui(|ui| {
+        ui.label(RichText::new(name).font(theme.label_font()).strong().color(theme.colors.ink));
+        ui.label(RichText::new(text).font(theme.tick_font()).color(theme.colors.ink2));
+    });
+}
+
+/// The band that grabs the lower edge of the lane whose head is `head`: its bottom with time across, its right side
+/// with time down.
+fn edge_band(o: Orientation, head: Rect) -> Rect {
+    match o {
+        Orientation::Horizontal => Rect::from_x_y_ranges(head.x_range(), (head.bottom() - EDGE_GRAB_PX)..=(head.bottom() + EDGE_GRAB_PX)),
+        Orientation::Vertical => Rect::from_x_y_ranges((head.right() - EDGE_GRAB_PX)..=(head.right() + EDGE_GRAB_PX), head.y_range()),
+    }
+}
+
+/// A dragged size as whole points, within [LANE_ACROSS_MIN_PX] and [LANE_ACROSS_MAX_PX].
+fn across_px(size: f32) -> u16 {
+    size.round().clamp(f32::from(LANE_ACROSS_MIN_PX), f32::from(LANE_ACROSS_MAX_PX)) as u16
+}

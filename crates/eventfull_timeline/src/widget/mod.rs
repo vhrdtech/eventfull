@@ -7,9 +7,13 @@
 //!
 //! An overlay lane (TRK-18) hands the provider a body per track it draws, its host's first. Its head lists them as
 //! chips, each with its value at the cursor; a click on a chip makes that track the one the pointer reads.
+//!
+//! A lane's head shows the host's note on its track while the pointer rests on the name (TL-134); a drag on its lower
+//! edge sets its size in the layout, and a double-click there resets it (TL-135).
 
 mod edit;
 mod glyphs;
+mod heads;
 mod layers;
 mod reads;
 mod transport;
@@ -32,6 +36,7 @@ pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::Mark;
 use eventfull_view::packets::{LaneLook, RowRule};
+pub use heads::{LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneNotes, LaneResize};
 use layers::{Chip, Drawn, Part};
 pub use reads::LaneError;
 pub use transport::{Click, CursorMove};
@@ -119,6 +124,9 @@ pub struct TimelineResponse {
     pub transport_changed: bool,
     /// What an edit did this frame, with an editor set ([Timeline::set_editor]).
     pub edit: Option<EditEvent>,
+    /// A drag or a double-click on a lane's lower edge changed its size in the layout this frame (TL-135): a host
+    /// keeps it once [LaneResize::done].
+    pub resized: Option<LaneResize>,
 }
 
 /// The timeline widget over a store: keep it between frames.
@@ -158,6 +166,10 @@ pub struct Timeline {
     store: Arc<Store>,
     /// The editor and what it drew, while editing is on.
     editing: Option<edit::Editing>,
+    /// The host's notes on the lanes (TL-134).
+    notes: Option<LaneNotes>,
+    /// The track lanes' heads on screen and the drag on an edge (TL-135).
+    heads: heads::Heads,
 }
 
 impl Timeline {
@@ -211,6 +223,8 @@ impl Timeline {
             transport_keys: true,
             store,
             editing: None,
+            notes: None,
+            heads: heads::Heads::default(),
         })
     }
 
@@ -279,6 +293,12 @@ impl Timeline {
         self.transport_keys = on;
     }
 
+    /// Shows `notes`' text on a track's lane while the pointer rests on its name, from the next frame on (TL-134): what
+    /// the track carries, as its host knows it. None shows no note.
+    pub fn set_lane_notes(&mut self, notes: Option<LaneNotes>) {
+        self.notes = notes;
+    }
+
     /// The lanes as last built.
     pub fn lanes(&self) -> &Lanes {
         &self.lanes
@@ -331,6 +351,11 @@ impl Timeline {
     /// Where the body of `track`'s lane was on screen last frame, if it was.
     pub fn lane_rect(&self, track: TrackId) -> Option<Rect> {
         self.bodies.iter().find(|(t, _)| *t == track).map(|(_, r)| *r)
+    }
+
+    /// Where the head of `track`'s lane, with its name, was on screen last frame, if it was.
+    pub fn head_rect(&self, track: TrackId) -> Option<Rect> {
+        self.heads.rects.iter().find(|(t, _)| *t == track).map(|(_, r)| *r)
     }
 
     /// Where the bodies of the lanes on screen last frame were, all together: a host draws a strip of its own along the
@@ -521,6 +546,7 @@ impl Timeline {
             edit = e.frame(ui, &scene).or(edit);
         }
         self.chip_clicks(ui);
+        let resized = self.heads.frame(ui, (rect.min, &a), (theme, &self.shown.tracks, self.notes.as_ref()), layout);
         let mut click = None;
         if let Some(Hit::Lane { slot, along, .. }) = w.clicked {
             let track = a.slots.get(slot).and_then(Slot::track).map(|t| self.active_layer(t));
@@ -560,7 +586,15 @@ impl Timeline {
         } else if let Some((_, tick, values)) = self.pointed_values() {
             area.on_hover_ui_at_pointer(|ui| values_tooltip(ui, theme, (view.clock(), tick), values));
         }
-        Ok(TimelineResponse { window: w, hovered, click, cursor_moved, transport_changed, edit })
+        Ok(TimelineResponse {
+            window: w,
+            hovered,
+            click,
+            cursor_moved,
+            transport_changed,
+            edit,
+            resized,
+        })
     }
 
     /// The edit keys pressed this frame, run at the target the view and the hovered item give.
