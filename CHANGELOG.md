@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A store that only reads a growing project file keeps one index of it too (CORE-146).
+
 ## [0.49.0] - 2026-12-02
 
 ### Fixed

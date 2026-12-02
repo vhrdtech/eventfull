@@ -271,6 +271,16 @@ impl PieceId {
         self.key == other.key && self.size_bytes == other.size_bytes && self.modified == other.modified
     }
 
+    /// Whether `other` is the same file, as it was or as it is now.
+    pub(crate) fn same_file(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+
+    /// Whether this look at a file is newer than `other`: changed later, or as late and longer.
+    pub(crate) fn newer_than(&self, other: &Self) -> bool {
+        self.modified > other.modified || (self.modified == other.modified && self.size_bytes > other.size_bytes)
+    }
+
     /// Whether `now` is this file grown or renamed, not replaced or written again: the same file, as long and
     /// unchanged since, or written on (as long or longer) when it was unfinished. A closed piece grows only when a
     /// writer reopens its run, and a restore over a piece damage cut short makes it longer too: either way its
