@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use egui::{Rect, Shape, vec2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
@@ -500,6 +501,10 @@ fn decoders_give_categories_and_tooltip_lines() {
     let t = h.state().timeline.as_ref().expect("timeline");
     let first = t.hovered_lines().items().next().expect("an item");
     assert_eq!(first.lines().collect::<Vec<_>>(), [("kind", "crc")]);
+    // no tooltip delay: the tooltip shows the line from the next frames on
+    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+    h.run_steps(2);
+    h.get_by_label("    kind  crc");
 }
 
 /// A worker that starts late: the first frames ask before it has read the catalogue.

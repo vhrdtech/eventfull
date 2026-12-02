@@ -457,7 +457,6 @@ impl Timeline {
             .extend(a.visible_slots().filter_map(|(_, s)| s.track().map(|t| (t, window::rect(rect.min, s.body)))));
         let pointer = ui.input(|i| i.pointer.hover_pos()).and_then(|p| a.hit(p.x - rect.min.x, p.y - rect.min.y));
         self.ask(&a, (view, frame.run, layout), theme, pointer.as_ref());
-        let area = ui.allocate_rect(rect, Sense::hover());
         let input = WindowInput {
             arrangement: &a,
             axis: &axis,
@@ -485,6 +484,8 @@ impl Timeline {
             focus: self.request.hover.as_ref().map(|h| (h.track, h.ordinals.start, h.ordinals.end)),
         };
         let w = window::show(ui, rect.min, theme, view, &input, &mut content, &mut self.scroll)?;
+        // egui counts a widget hovered only above the topmost one that takes clicks or drags: the window's lanes
+        let area = ui.allocate_rect(rect, Sense::hover());
         content.finish(ui.painter());
         if (self.scroll - a.scroll.offset).abs() > f32::EPSILON {
             // the window scrolled the lanes: the next frame keeps the lane now at the near edge there
