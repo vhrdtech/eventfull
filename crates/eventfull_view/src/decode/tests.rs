@@ -254,3 +254,49 @@ fn series_looks_come_from_the_host_by_label() {
     assert_eq!(decoders.series_look("audio.bands[input=voice]"), Some(bands));
     assert_eq!(decoders.series_look("audio.loudness"), None);
 }
+
+/// A crate whose item has a field of a generic type, walked from source into a bundle.
+fn generic_bundle() -> Vec<u8> {
+    let dir = tempfile::tempdir().expect("a scratch directory");
+    let manifest = "[package]\nname = \"generic_item\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    std::fs::write(dir.path().join("Cargo.toml"), manifest).expect("writes the manifest");
+    std::fs::create_dir(dir.path().join("src")).expect("makes src");
+    let source = "use ww_api::prelude::*;\n\
+        #[derive_shrink_wrap(owned)]\npub struct Wrap<T> { pub value: T }\n\
+        #[derive_shrink_wrap(owned)]\npub struct Reading { pub level: Wrap<bool>, pub on: bool }\n";
+    std::fs::write(dir.path().join("src/lib.rs"), source).expect("writes the source");
+    let bundle = wire_weaver_core::load_crate(dir.path()).expect("walks the crate");
+    ww_self::snapshot::encode(&bundle).expect("encodes")
+}
+
+/// A `Reading { level: Wrap { value: false }, on: true }` of [generic_bundle], written by the bundle.
+fn reading(bundle: &[u8]) -> Vec<u8> {
+    use ww_self::{FieldsValueOwned, ValueOwned};
+    let b = Decoders::decode_bundle(bundle).expect("the crate's bundle");
+    let own = b.ext_crates.first().expect("the crate's own version");
+    let idx = ww_self::inline::find_type(&b, own, "Reading").expect("defines Reading");
+    let wrap = vec![("value".to_owned(), ValueOwned::Bool(false))];
+    let fields = vec![
+        ("level".to_owned(), ValueOwned::Struct { fields: FieldsValueOwned::Named(wrap) }),
+        ("on".to_owned(), ValueOwned::Bool(true)),
+    ];
+    let v = ValueOwned::Struct { fields: FieldsValueOwned::Named(fields) };
+    let ty = ww_self::TypeOwned::OutOfLine { type_idx: shrink_wrap::UNib32(idx) };
+    v.ser_shrink_wrap_dyn(&ty, &b).expect("encodes")
+}
+
+#[test]
+fn fields_of_a_generic_type_decode() {
+    let bytes = generic_bundle();
+    let mut d = Decoders::default();
+    let added = d.add_bundle(&bytes).expect("the crate's bundle");
+    let t = TypeRefOwned {
+        bundle: added.hash.to_vec(),
+        krate: d.newest.get(&added.krate).and_then(|b| b.ext_crates.first()).expect("taken").clone(),
+        path: "Reading".to_owned(),
+    };
+    let decoder = d.for_track(&ItemsOwned::ShrinkWrap(t));
+    assert_eq!(decoder.kind(), DecoderKind::Fields);
+    let got = labels(&decoder, &reading(&bytes));
+    assert_eq!(got, ["Reading level={value=false} on=true", "Reading level={value=false}", "Reading"]);
+}

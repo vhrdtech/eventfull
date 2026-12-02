@@ -171,14 +171,14 @@ pub type SeriesLooks = Arc<dyn Fn(&str) -> Option<Arc<SeriesLook>> + Send + Sync
 /// Why a bundle was not taken.
 #[derive(Debug)]
 pub enum DecodeError {
-    /// The bytes are not a `ww_self` API bundle.
+    /// The bytes are not a `ww_self` API bundle, or its generic types do not resolve.
     Bundle(Box<dyn Error + Send + Sync>),
 }
 
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Bundle(_) => f.write_str("not an API bundle"),
+            Self::Bundle(_) => f.write_str("not an API bundle, or one whose generic types do not resolve"),
         }
     }
 }
@@ -265,9 +265,12 @@ impl Decoders {
     }
 
     /// The API bundle `bytes` decoded, for [Self::for_track_in]: a run's own bundle, decoded once and kept by the
-    /// caller for the tracks that name it.
+    /// caller for the tracks that name it. Every use of a generic type in it is instantiated
+    /// (`ww_self::generics::prepare`), so a field of a generic type (`Fixed<Ratio, Milli, u16>`) decodes.
     pub fn decode_bundle(bytes: &[u8]) -> Result<ApiBundleOwned, DecodeError> {
-        ww_self::snapshot::decode(bytes).map_err(|e| DecodeError::Bundle(e.into()))
+        let mut bundle = ww_self::snapshot::decode(bytes).map_err(|e| DecodeError::Bundle(e.into()))?;
+        ww_self::generics::prepare(&mut bundle).map_err(|e| DecodeError::Bundle(e.into()))?;
+        Ok(bundle)
     }
 
     /// The decoder of a track whose items are `items` (its [TrackDefOwned::items](ww_tape::TrackDefOwned::items)),
