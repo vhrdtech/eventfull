@@ -390,6 +390,24 @@ fn zoomed_out_past_a_key_a_tile_tiles_stand_for_keys_and_a_pan_keeps_them() {
 }
 
 #[test]
+fn tiles_whose_frame_step_reaches_a_key_stand_for_keys() {
+    // 25 fps, a key every 2 s, tiles of 80 points on 1000: 20 s is 40 frames a tile, a step of 64 past a key's 50
+    let gated = Gated::new(50, 25 * 600);
+    let l = lane(&gated, (100.0, 20.0), 1_000.0, Orientation::Horizontal, None);
+    assert!(l.by_keys, "{l:?}");
+    assert_eq!((l.step, l.reading), (1, 0));
+    assert!(gated.asked().is_empty(), "no frame between keys asked");
+    assert!(l.tiles.iter().all(|t| t.ordinal % 50 == 0 && t.frames == 50), "a tile a key: {:?}", cells(&l));
+    assert!(
+        l.tiles.first().is_some_and(|t| t.along0 <= 0.0) && l.tiles.last().is_some_and(|t| t.along1 >= 1_000.0),
+        "the window covered"
+    );
+    // 12 s is 24 frames a tile, a step of 32 short of a key: by frames
+    let finer = lane(&gated, (100.0, 12.0), 1_000.0, Orientation::Horizontal, None);
+    assert!(!finer.by_keys, "{finer:?}");
+}
+
+#[test]
 fn the_frame_view_holds_its_picture_while_the_cursors_frame_is_read() {
     let gated = Gated::new(50, 1_000);
     let mut fv = FrameView::new();

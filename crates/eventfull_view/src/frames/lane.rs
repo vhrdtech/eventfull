@@ -115,12 +115,7 @@ impl Tiling<'_> {
 
     /// Frames a tile stands for where `count` are in the window: up to the next power of two.
     fn step(&self, count: u64, tile_along: f64) -> u64 {
-        let per_tile = count as f64 * tile_along / self.input.axis.len_px().max(1.0);
-        if per_tile <= 1.0 {
-            1
-        } else {
-            (per_tile.ceil() as u64).next_power_of_two()
-        }
+        power_step(count as f64 * tile_along / self.input.axis.len_px().max(1.0))
     }
 }
 
@@ -176,7 +171,7 @@ impl PictureLane {
         // a key index that grows backwards along time is the host's fault: the window then has one key
         let k1 = k1.max(k0);
         let keys_per_tile = (k1 - k0 + 1) as f64 * self.tile_along / axis.len_px().max(1.0);
-        if keys_per_tile >= 1.0 {
+        if keys_per_tile >= 1.0 || keys_reached(index, (k0, k1), keys_per_tile) {
             self.by_keys = true;
             self.step = tiling.step(k1 - k0 + 1, self.tile_along);
             self.lay_keys(&tiling, k0, k1);
@@ -272,6 +267,29 @@ impl PictureLane {
                 None => break,
             };
         }
+    }
+}
+
+/// Whether tiles by frames would stand for a key's frames or more where a tile is `keys_per_tile` of keys `k0` to
+/// `k1`: their step rounds up to a power of two. A tile at every key is then as dense, and its picture is a key's,
+/// which decodes alone; a frame between keys decodes from the key before it.
+fn keys_reached(index: &dyn FrameIndex, (k0, k1): (u64, u64), keys_per_tile: f64) -> bool {
+    let (Poll::Ready(Some(first)), Poll::Ready(Some(last))) = (index.poll_key(k0), index.poll_key(k1)) else {
+        return false;
+    };
+    let Some(frames) = last.ordinal.checked_sub(first.ordinal).filter(|_| k1 > k0) else {
+        return false;
+    };
+    let frames_per_key = frames as f64 / (k1 - k0) as f64;
+    power_step(keys_per_tile * frames_per_key) as f64 >= frames_per_key
+}
+
+/// The step of tiles that each stand for `per_tile` items: up to the next power of two, at least 1.
+fn power_step(per_tile: f64) -> u64 {
+    if per_tile <= 1.0 {
+        1
+    } else {
+        (per_tile.ceil() as u64).next_power_of_two()
     }
 }
 
