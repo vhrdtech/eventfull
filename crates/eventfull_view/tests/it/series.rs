@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use eventfull_samples::series::{COARSE_BASE_SHIFT, COARSE_RATE_HZ, GROWING_HALF, SeriesRun, growing_count};
+use eventfull_samples::series::{COARSE_BASE_SHIFT, COARSE_RATE_HZ, COARSE_SPAN_S, GROWING_HALF, SeriesRun, growing_count};
 use eventfull_time::Tick;
 use eventfull_view::series::{
     self, Channels, CursorSample, Extents, LOG_DECADES_MAX, NODES_PER_PX_MAX, Off, RAW_SAMPLES_PER_PX_MAX, RangeRule, Round, SeriesLane,
@@ -354,6 +354,23 @@ fn a_lane_finer_than_the_finest_nodes_draws_its_whole_length() {
         let edge = (node / per).max(1.0) + 1.0;
         assert!(last >= PANEL_PX - edge, "{per} samples a point: drawn to {last:.0} of {PANEL_PX}");
         assert!(r.samples_read as f64 <= RAW_SAMPLES_PER_PX_MAX * PANEL_PX, "{per}: within the raw bound");
+    }
+}
+
+/// A lane whose window reaches past the samples, zoomed out to the coarsest level, stops nowhere: the store answers
+/// for the samples not written with nothing to read, which no bound cuts.
+#[test]
+fn a_lane_past_the_samples_stops_nowhere() {
+    let run = coarse();
+    let c = run.0.clock().clone();
+    let span = f64::from(COARSE_SPAN_S);
+    for len in [100.0, 300.0, 968.0] {
+        // the samples end at four fifths of the lane
+        let r = layout_lane(run, &axis(&c, 0.0, span * 1.25, len), Orientation::Horizontal, Channels::Overlay, "");
+        let last = r.columns.iter().map(|col| col.along).fold(f64::NEG_INFINITY, f64::max);
+        assert_eq!(r.truncated_at, None, "{len} points, level {:?}", r.level);
+        assert!(last >= len * 0.8 - 2.0, "{len} points: drawn to {last:.0}");
+        assert!(r.samples_read as f64 <= RAW_SAMPLES_PER_PX_MAX * len, "{len}: within the raw bound");
     }
 }
 

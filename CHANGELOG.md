@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A series lane zoomed between its finest nodes and the raw bound draws its whole length (TL-45).
+- A series lane whose window reaches past its samples no longer marks a stop there (TL-87).
 
 ## [0.48.0] - 2026-12-02
 
