@@ -78,6 +78,7 @@ use std::sync::Arc;
 use ww_self::{ApiBundleOwned, TypeOwned};
 use ww_tape::{ItemsOwned, TypeRefOwned};
 
+use crate::series::SeriesLook;
 use crate::texts::Texts;
 
 pub use lane::{LaneDecoder, TOOLTIP_ITEMS_MAX};
@@ -164,6 +165,9 @@ pub trait Decoder: Send + Sync {
     }
 }
 
+/// A host's looks of series tracks: the look of the track with a label, or none ([Decoders::set_series_looks]).
+pub type SeriesLooks = Arc<dyn Fn(&str) -> Option<Arc<SeriesLook>> + Send + Sync>;
+
 /// Why a bundle was not taken.
 #[derive(Debug)]
 pub enum DecodeError {
@@ -198,6 +202,8 @@ pub struct Decoders {
     bundles: BTreeMap<Vec<u8>, Arc<ApiBundleOwned>>,
     /// The last bundle given of each root crate, by crate id: the types of a track whose run carries no bundle.
     newest: BTreeMap<String, Arc<ApiBundleOwned>>,
+    /// The host's look of a series track, by its label.
+    series: Option<SeriesLooks>,
 }
 
 impl fmt::Debug for Decoders {
@@ -206,6 +212,7 @@ impl fmt::Debug for Decoders {
             .field("types", &self.by_type.keys().collect::<Vec<_>>())
             .field("bundles", &self.bundles.len())
             .field("newest", &self.newest.keys().collect::<Vec<_>>())
+            .field("series", &self.series.is_some())
             .finish()
     }
 }
@@ -216,6 +223,7 @@ impl Default for Decoders {
             by_type: BTreeMap::new(),
             bundles: BTreeMap::new(),
             newest: BTreeMap::new(),
+            series: None,
         };
         d.register(packet_type(), Arc::new(PacketDecoder));
         d.register(key_type(), Arc::new(KeyDecoder));
@@ -227,6 +235,17 @@ impl Decoders {
     /// Decodes the items of type `ty` by `decoder`, in place of any decoder it had.
     pub fn register(&mut self, ty: ItemType, decoder: Arc<dyn Decoder>) {
         self.by_type.insert(ty, decoder);
+    }
+
+    /// Draws the lane of each series track as `looks` says for its label, in place of the looks it had (TL-128). The
+    /// host reads its own labels: which part names the track and which its dimensions or key.
+    pub fn set_series_looks(&mut self, looks: SeriesLooks) {
+        self.series = Some(looks);
+    }
+
+    /// The look of the series track labelled `label`; none where the host gives none.
+    pub fn series_look(&self, label: &str) -> Option<Arc<SeriesLook>> {
+        self.series.as_ref().and_then(|looks| looks(label))
     }
 
     /// Takes the API bundle `bytes` (`ww_self` `ApiBundle` in shrink_wrap, as a run's describe set holds it), for the

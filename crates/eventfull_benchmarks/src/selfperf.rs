@@ -199,6 +199,7 @@ fn show<P: PieceSources + Clone>(
             across_px: 52.0,
             channels: Channels::Overlay,
             unit: "s",
+            names: &[],
             value: &Default::default(),
             cursor: None,
         };

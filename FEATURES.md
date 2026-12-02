@@ -1641,6 +1641,11 @@ the note says so.
   before, 178 us after. Before, every seek took the store's snapshot for each lane and decoded every key. Tested:
   eventfull_packets `tests/it/follow.rs` (keys read on at each of two stops of a written run equal the keys read whole;
   seeks while it grows and after its close land where a seek of the closed run lands).
+- ✅ **TL-128 series-look**: a host names a series track's channels, gives its unit, how its channels share the lane
+  and its value scale, for numbers that carry none of their own (P2644#2dec-1403). `SeriesLook` per track label from
+  the host's function in `Decoders::set_series_looks`; the widget's worker applies it to `SeriesLaneInput` (`unit`, `names`,
+  `channels`, `value`). A lane of one channel is named by it, and the value at the cursor starts with it
+  (`low -31.7 dB`). Tested: eventfull_view `tests/it/series.rs` `channel_names_name_lanes_and_cursor_values`.
 - ✅ **TL-126 synth-closed-gop**: the synthetic recording's encoder closes every GOP by default (P2555#2dec-0723).
   With B-frames and a container whose headers go in extradata (MP4, Matroska), libx264 left later keyframes as
   open-GOP recovery points, not IDR pictures: only the file's first frame could start a decode. `eventfull_ffmpeg`'s

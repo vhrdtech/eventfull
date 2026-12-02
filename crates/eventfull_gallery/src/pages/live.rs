@@ -354,6 +354,7 @@ fn perf_lane(
             across_px: f64::from(across_px),
             channels: Channels::Overlay,
             unit,
+            names: &[],
             value: &Default::default(),
             cursor,
         };

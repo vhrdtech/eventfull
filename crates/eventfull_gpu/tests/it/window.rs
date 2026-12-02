@@ -207,6 +207,7 @@ impl Samples<'_> {
             across_px,
             channels,
             unit,
+            names: &[],
             value: &ValueAxisState::default(),
             cursor: self.cursor,
         };

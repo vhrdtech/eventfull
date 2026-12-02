@@ -140,6 +140,7 @@ fn series_lanes() -> Res<Vec<SeriesLane>> {
             across_px: f64::from(SERIES_ACROSS_PX),
             channels,
             unit: "A",
+            names: &[],
             value: &Default::default(),
             cursor: None,
         };

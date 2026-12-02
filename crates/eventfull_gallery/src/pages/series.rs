@@ -523,6 +523,7 @@ fn show_panel(
         across_px: f64::from(bands.lane_px),
         channels,
         unit,
+        names: &[],
         value: &panel.value,
         cursor: view.cursor(),
     };

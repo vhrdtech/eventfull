@@ -85,6 +85,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
                     across_px: if o == Orientation::Horizontal { ACROSS_H_PX } else { ACROSS_V_PX },
                     channels,
                     unit: "A",
+                    names: &[],
                     value: &Default::default(),
                     cursor: None,
                 };
@@ -143,6 +144,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
                 across_px: ACROSS_H_PX,
                 channels: Channels::Overlay,
                 unit: "A",
+                names: &[],
                 value: &Default::default(),
                 cursor: None,
             };

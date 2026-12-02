@@ -12,7 +12,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- A host names a series track's channels and gives its unit, channel layout and scale: `Decoders::set_series_looks` (TL-128).
+
 ### Changed
+
+- `SeriesLaneInput` takes the channels' `names`; a named channel names its lane and its value at the cursor (TL-128).
 
 - `ItemType` is a crate and a path, `ItemType::new(krate, path)`; `add_bundle` returns `AddedBundle` with its `item(path)` (TL-90).
 

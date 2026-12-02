@@ -243,3 +243,14 @@ fn tooltip_groups_lines_by_item() {
     t.clear();
     assert!(t.is_empty());
 }
+
+#[test]
+fn series_looks_come_from_the_host_by_label() {
+    let mut decoders = Decoders::default();
+    assert_eq!(decoders.series_look("audio.bands"), None, "no looks given");
+    let bands = Arc::new(crate::series::SeriesLook { unit: "dB".to_owned(), ..Default::default() });
+    let given = Arc::clone(&bands);
+    decoders.set_series_looks(Arc::new(move |label: &str| label.starts_with("audio.bands").then(|| Arc::clone(&given))));
+    assert_eq!(decoders.series_look("audio.bands[input=voice]"), Some(bands));
+    assert_eq!(decoders.series_look("audio.loudness"), None);
+}
