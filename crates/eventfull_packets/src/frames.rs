@@ -482,7 +482,6 @@ struct Wake {
 
 impl Shared {
     fn locked(&self) -> MutexGuard<'_, Wake> {
-        // spirit-level: allow(lock-unwrap) a poisoned lock panics, as the assertion policy says
         self.state.lock().expect("no panic holds the following's state")
     }
 
