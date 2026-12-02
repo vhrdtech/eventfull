@@ -52,11 +52,13 @@ pub struct Log {
     /// Sources dropped.
     pub dropped: Arc<Mutex<u32>>,
     /// Each read of several frames or of a keyframe alone: whether alone, and the ordinals read.
-    pub reads: Arc<Mutex<Vec<(bool, Vec<u64>)>>>,
+    pub reads: Arc<Mutex<Vec<Read>>>,
     /// Where set, the next such read says it arrived on the first and waits for the second.
     pub gate: Arc<Mutex<Option<Gate>>>,
 }
 
+/// One read of the fake video: whether a keyframe alone, and the ordinals read.
+pub type Read = (bool, Vec<u64>);
 /// A read held until the test lets it go: it says it arrived, then waits.
 pub type Gate = (Sender<()>, Receiver<()>);
 

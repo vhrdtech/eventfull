@@ -322,7 +322,7 @@ fn the_frame_source_gives_the_frame_on_screen_and_thumbnails() {
 
 #[test]
 fn thumbnails_of_a_group_decode_in_one_read_and_a_keyframe_alone() {
-    let mut r = rig(true);
+    let r = rig(true);
     let (arrived, at_gate) = channel();
     let (open, gate) = channel();
     *r.log.gate.lock().expect("not poisoned") = Some((arrived, gate));
