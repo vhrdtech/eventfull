@@ -173,6 +173,8 @@ impl PictureLane {
             Poll::Ready(None) => return Ok(()),
             Poll::Pending => 0,
         };
+        // a key index that grows backwards along time is the host's fault: the window then has one key
+        let k1 = k1.max(k0);
         let keys_per_tile = (k1 - k0 + 1) as f64 * self.tile_along / axis.len_px().max(1.0);
         if keys_per_tile >= 1.0 {
             self.by_keys = true;
@@ -239,12 +241,17 @@ impl PictureLane {
             Poll::Ready(k) => k.map(|k| k.ordinal),
             Poll::Pending => None,
         };
-        let hi = o1.or_else(|| key_ordinal(k1 + 1).and_then(|o| o.checked_sub(1))).unwrap_or(len.saturating_sub(1));
+        let hi = o1
+            .or_else(|| k1.checked_add(1).and_then(key_ordinal).and_then(|o| o.checked_sub(1)))
+            .unwrap_or(len.saturating_sub(1));
         let lo = o0.or_else(|| key_ordinal(k0)).unwrap_or(0).min(hi);
         self.step = tiling.step(hi - lo + 1, self.tile_along);
         let mut k = lo - lo % self.step;
         while k <= hi && self.tiles.len() < TILES_MAX {
-            let last = k.saturating_add(self.step).min(len).saturating_sub(1);
+            // an index that grew since `len` was asked: its frames past `len` wait for the next layout
+            let Some(last) = k.saturating_add(self.step).min(len).checked_sub(1).filter(|last| *last >= k) else {
+                break;
+            };
             match (index.poll_frame(k), index.poll_frame(last)) {
                 (Poll::Ready(Some(first)), Poll::Ready(Some(end))) => {
                     let (start, end) = (first.span.start(), end.span.end());

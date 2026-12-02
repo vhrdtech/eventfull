@@ -395,3 +395,57 @@ fn the_frame_view_holds_its_picture_while_the_cursors_frame_is_read() {
     let s = fv.update(&gated, Some(Tick(NS))).expect("read");
     assert_eq!((s.frame.ordinal, s.current, fv.reading()), (25, true, false));
 }
+
+/// An index that grew past the length it gave: its frames answer up to `answered`, its length says `len`.
+struct GrewMidLayout {
+    video: Video,
+    len: u64,
+}
+
+impl FrameIndex for GrewMidLayout {
+    fn len(&self) -> u64 {
+        self.len
+    }
+    fn frame(&self, ordinal: u64) -> Option<FrameRef> {
+        self.video.index.frame(ordinal)
+    }
+    fn ordinal_at(&self, t: Tick) -> Option<u64> {
+        self.video.index.ordinal_at(t)
+    }
+    fn keys_len(&self) -> u64 {
+        self.video.index.keys_len()
+    }
+    fn poll_key(&self, index: u64) -> Poll<Option<KeyRef>> {
+        self.video.index.poll_key(index)
+    }
+    fn poll_key_at(&self, t: Tick) -> Poll<Option<KeyRef>> {
+        self.video.index.poll_key_at(t)
+    }
+}
+
+impl FrameSource for GrewMidLayout {
+    fn clock(&self) -> ClockKey {
+        ClockKey(1)
+    }
+    fn index(&self) -> &dyn FrameIndex {
+        self
+    }
+    fn size(&self) -> [u32; 2] {
+        self.video.size()
+    }
+    fn picture(&self, ordinal: u64, size: PictureSize) -> Option<Arc<Picture>> {
+        self.video.picture(ordinal, size)
+    }
+}
+
+#[test]
+fn frames_past_the_length_a_layout_was_given_wait_for_the_next() {
+    // 25 fps, a key every 2 s, frames to 4 s answered, a length of 2 s: by frames, the window's tiles stop at frame 49
+    let mut video = Video::new(0, (40_000_000, 1), 100);
+    video.index.keyframe_every = 50;
+    let grew = GrewMidLayout { video, len: 50 };
+    let l = lane(&grew, (1.5, 2.0), 1_000.0, Orientation::Horizontal, None);
+    assert!(!l.by_keys && l.step > 1, "{l:?}");
+    let last = l.tiles.last().expect("tiles");
+    assert!(last.ordinal + last.frames <= 50, "{last:?}");
+}
