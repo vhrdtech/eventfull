@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A run's reader in a project file no longer lists every other run's tracks (CORE-147).
+
 ## [0.49.2] - 2026-12-02
 
 ### Fixed
