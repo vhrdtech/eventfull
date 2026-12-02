@@ -12,7 +12,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- Zoomed in on a sparse track, a lane reads the items it shows, not a whole 2048-item leaf block (TL-136).
+
 ## [0.50.0] - 2026-12-03
+
+### Added
+
+- A lane's name shows a note its host gives on the track, `Timeline::set_lane_notes` (TL-134).
+- A drag on a lane's lower edge sets its size in the layout; a double-click resets it (TL-135).
+- `TimelineResponse::resized` reports each lane size change; hosts building the struct add the field (TL-135).
 
 ### Fixed
 
@@ -25,14 +35,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A store read while its project file grows keeps one index of it and no closed run's definitions (CORE-146).
-### Added
-
-- A lane's name shows a note its host gives on the track, `Timeline::set_lane_notes` (TL-134).
-- A drag on a lane's lower edge sets its size in the layout; a double-click resets it (TL-135).
-- `TimelineResponse::resized` reports each lane size change; hosts building the struct add the field (TL-135).
-### Fixed
-
-- Zoomed in on a sparse track, a lane reads the items it shows, not a whole 2048-item leaf block (TL-136).
+- A store that only reads a growing project file keeps one index of it too (CORE-146).
+- A run's reader keeps hashes of its own definitions, not the project file's definitions (CORE-146).
+- A store open to read lets go of a closed run's shared definitions in its follow (CORE-146).
 
 ## [0.49.1] - 2026-12-02
 
@@ -44,11 +49,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Zoomed out, a series lane draws to its end past the raw samples' bound (TL-45).
 - A lane's parts the store does not cover are clipped to its samples (TL-87).
-### Fixed
-
-- A store that only reads a growing project file keeps one index of it too (CORE-146).
-- A run's reader keeps hashes of its own definitions, not the project file's definitions (CORE-146).
-- A store open to read lets go of a closed run's shared definitions in its follow (CORE-146).
 
 ## [0.49.0] - 2026-12-02
 
