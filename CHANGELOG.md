@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.47.2] - 2026-12-02
+
 ### Added
 
 - `RunState::aborted` and `RunState::ended_aborted`: whether a run's last close was an abort, or an abort or recovery (CORE-138).
