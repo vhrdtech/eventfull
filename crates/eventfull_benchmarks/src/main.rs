@@ -86,6 +86,7 @@ mod simd_avx512;
 #[cfg(target_arch = "aarch64")]
 mod simd_neon;
 mod store_live;
+mod store_open;
 mod store_overlap;
 mod summary_kernel;
 mod timing;
@@ -481,6 +482,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("summary-kernel") => summary_kernel::run(),
         Some("blocking") => blocking::run(args.get(2).map_or(".", String::as_str))?,
         Some("store-live") => store_live::run(args.get(2).map_or(".", String::as_str))?,
+        Some("store-open") => store_open::run(args.get(2).map_or(".", String::as_str))?,
         Some("read-path") => read_path::run(args.get(2).map_or(".", String::as_str))?,
         Some("inputs") => inputs::run(args.get(2).map_or(".", String::as_str))?,
         Some("lineage") => lineage::run(args.get(2).map_or(".", String::as_str))?,
