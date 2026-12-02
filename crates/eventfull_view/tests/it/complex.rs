@@ -59,6 +59,7 @@ fn layout_lane(c: &Capture, start_s: f64, span_s: f64, channels: Channels) -> Se
         names: &[],
         value: &ValueAxisState::default(),
         cursor: None,
+        hover: None,
     };
     series::layout(&c.chain, &c.track, &input).expect("a lane")
 }

@@ -32,6 +32,7 @@ fn layout_lane(run: &(SeriesRun, SeriesTrack), axis: &TimeAxis, o: Orientation, 
         names: &[],
         value: &Default::default(),
         cursor: None,
+        hover: None,
     };
     series::layout(run.0.chain(), &run.1, &input).expect("a lane")
 }
@@ -212,6 +213,7 @@ fn frame4_lanes_and_overlay_both_orientations() {
             names: &[],
             value: &Default::default(),
             cursor: None,
+            hover: None,
         };
         let overlay = series::layout(p.0.chain(), &p.1, &input).expect("a lane");
         assert_eq!(overlay.lanes.len(), 1);
@@ -252,6 +254,7 @@ fn lanes_hold_their_rules_over_random_windows() {
                 names: &[],
                 value: &Default::default(),
                 cursor: None,
+                hover: None,
             };
             let r = series::layout(p.0.chain(), &p.1, &input).expect("a lane");
             let at = format!("clock {k}, {start} s + {span} s over {len:.0} {o:?} {ch:?}");
@@ -646,6 +649,7 @@ fn lane_at(run: &(SeriesRun, SeriesTrack), a: &TimeAxis, t: i64) -> SeriesLane {
         names: &[],
         value: &Default::default(),
         cursor: Some(Tick(t)),
+        hover: None,
     };
     series::layout(run.0.chain(), &run.1, &input).expect("a lane")
 }
@@ -699,6 +703,7 @@ fn channel_names_name_lanes_and_cursor_values() {
         names: &names,
         value: &value,
         cursor,
+        hover: None,
     };
     let lanes = series::layout(p.0.chain(), &p.1, &input(Channels::Lanes, None)).expect("a lane");
     let got: Vec<_> = lanes.lanes.iter().map(|l| lanes.name(l)).collect();
@@ -714,6 +719,39 @@ fn channel_names_name_lanes_and_cursor_values() {
         .map(|(i, t)| names.get(i).map_or(t.clone(), |n| format!("{n} {t}")))
         .collect();
     assert_eq!(strings(&named, n.texts), want);
+}
+
+/// The value at the pointer's tick (TL-131) is the cursor's at the same tick, beside a cursor elsewhere; off the axis
+/// none.
+#[test]
+fn the_value_at_the_pointer_is_the_cursor_s_there() {
+    let p = phase();
+    let a = axis(p.0.clock(), 14.4512, 0.003, PANEL_PX);
+    let value = ValueAxisState::default();
+    let input = |cursor, hover| SeriesLaneInput {
+        axis: &a,
+        clock: p.0.clock(),
+        orientation: Orientation::Horizontal,
+        across_px: LANE_PX,
+        channels: Channels::Overlay,
+        unit: "A",
+        names: &[],
+        value: &value,
+        cursor,
+        hover,
+    };
+    let (at, elsewhere) = (Tick(14_452_000_001), Tick(14_452_500_000));
+    let alone = lane_at(p, &a, at.0);
+    let both = series::layout(p.0.chain(), &p.1, &input(Some(elsewhere), Some(at))).expect("a lane");
+    let (Some(c), Some(h)) = (alone.cursor.clone(), both.hover.clone()) else {
+        panic!("both ticks lie on the axis")
+    };
+    assert_eq!((h.tick, h.at, h.along), (at, c.at, c.along));
+    assert_eq!(strings(&both, h.texts), strings(&alone, c.texts));
+    let cursor = both.cursor.clone().expect("the cursor on the axis");
+    assert_eq!(cursor.tick, elsewhere, "the cursor keeps its own value");
+    let off = series::layout(p.0.chain(), &p.1, &input(None, Some(Tick(1_000_000_000)))).expect("a lane");
+    assert_eq!(off.hover, None, "off the axis");
 }
 
 /// Over random windows and cursors on four clocks: a cursor on the axis always gets a value per channel, between two
@@ -769,6 +807,7 @@ fn autorange_lane(value: &ValueAxisState, (start_s, span_s): (f64, f64)) -> Seri
         names: &[],
         value,
         cursor: None,
+        hover: None,
     };
     series::layout(p.0.chain(), &p.1, &input).expect("a lane")
 }

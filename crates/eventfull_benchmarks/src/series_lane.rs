@@ -88,6 +88,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
                     names: &[],
                     value: &Default::default(),
                     cursor: None,
+                    hover: None,
                 };
                 // one lane laid out again each frame, as an app keeps it
                 let mut kept = SeriesLane::default();
@@ -147,6 +148,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
                 names: &[],
                 value: &Default::default(),
                 cursor: None,
+                hover: None,
             };
             cold_allocs.push(allocs::count(|| {
                 if let Ok(t) = SeriesTrack::open(fresh.chain_of(run.track()), run.track()) {

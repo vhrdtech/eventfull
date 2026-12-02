@@ -357,6 +357,7 @@ fn perf_lane(
             names: &[],
             value: &Default::default(),
             cursor,
+            hover: None,
         };
         let r = eventfull_view::series::layout(&perf.chain, track, &input).map_err(|e| e.to_string())?;
         let laid = host.now();

@@ -67,6 +67,7 @@ fn lanes(ui: &Ui, live: &LiveSeries, theme: &Theme) -> Option<(f64, f64)> {
         names: &[],
         value: &Default::default(),
         cursor: None,
+        hover: None,
     };
     let se = eventfull_view::series::layout(&r, &track, &input).expect("a series lane");
     let p = ui.ctx().layer_painter(egui::LayerId::background());

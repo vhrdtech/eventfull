@@ -526,6 +526,7 @@ fn show_panel(
         names: &[],
         value: &panel.value,
         cursor: view.cursor(),
+        hover: None,
     };
     let lane = eventfull_view::series::layout(run.chain(), track, &input).map_err(|e| e.to_string());
     if let Ok(r) = &lane {

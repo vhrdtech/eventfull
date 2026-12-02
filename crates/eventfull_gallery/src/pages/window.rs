@@ -295,6 +295,7 @@ impl LaneContent for Samples<'_> {
                     names: &[],
                     value: &ValueAxisState::default(),
                     cursor: self.cursor,
+                    hover: None,
                 };
                 if let Ok(lane) = eventfull_view::series::layout(run.chain(), track, &input) {
                     self.g.paint_lane(painter, rect, o, Body::Series(&lane));

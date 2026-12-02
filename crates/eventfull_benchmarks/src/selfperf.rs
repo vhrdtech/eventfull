@@ -202,6 +202,7 @@ fn show<P: PieceSources + Clone>(
             names: &[],
             value: &Default::default(),
             cursor: None,
+            hover: None,
         };
         let (layout_ms, layout_max) = time(|| {
             std::hint::black_box(layout(&chain, &track, &input).ok());

@@ -536,6 +536,7 @@ fn series_lane(
         names: &[],
         value: &Default::default(),
         cursor: None,
+        hover: None,
     };
     let stamp = run.chain().series_reads(track.track()).map_err(|e| e.to_string())?.stamp();
     let t0 = Instant::now();

@@ -74,6 +74,9 @@ pub(crate) struct Request {
     pub lanes: Vec<LaneAsk>,
     /// The items under the pointer, to read for a tooltip.
     pub hover: Option<HoverAsk>,
+    /// The series lane under the pointer and the tick of the view's clock there, for its channels' values in a
+    /// tooltip (TL-131).
+    pub pointed: Option<(TrackId, eventfull_time::Tick)>,
     /// What decodes the items of event lanes.
     pub decoders: DecodersRef,
     /// The selected item: its packet row is outlined and its card laid out.
@@ -127,6 +130,7 @@ impl Request {
         }
         self.lanes.clone_from(&other.lanes);
         self.hover.clone_from(&other.hover);
+        self.pointed = other.pointed;
         if self.decoders != other.decoders {
             self.decoders.clone_from(&other.decoders);
         }
@@ -609,8 +613,10 @@ fn lay_out_lane(
             let LaneBody::Series(lane) = body else {
                 unreachable!("set to a series lane above")
             };
-            // the cursor counts the view's clock, which a lane on a clock of its own cannot read
-            let cursor = c.r.cursor.filter(|_| core::ptr::eq(axis, c.main));
+            // the cursor and the pointer's tick count the view's clock, which a lane on a clock of its own cannot read
+            let main = core::ptr::eq(axis, c.main);
+            let cursor = c.r.cursor.filter(|_| main);
+            let hover = c.r.pointed.filter(|(t, _)| main && *t == facts.id).map(|(_, tick)| tick);
             // the host's look of the track: its channels' names, unit, how they share the lane, its value scale
             let look = c.r.decoders.0.series_look(&facts.label);
             let input = SeriesLaneInput {
@@ -627,6 +633,7 @@ fn lay_out_lane(
                 names: look.as_ref().map_or(&[], |l| l.names.as_slice()),
                 value: value.or(look.as_ref().map(|l| &l.value)).unwrap_or(c.value),
                 cursor,
+                hover,
             };
             readers.series(store, facts, &input, lane)
         }

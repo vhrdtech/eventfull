@@ -12,6 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- A tooltip over a series lane gives the time and each channel's value under the pointer (TL-131).
+
+### Fixed
+
+- The timeline shows the hovered mark's tooltip; it never showed under the window's lanes (TL-92).
+
 ## [0.47.7] - 2026-12-02
 
 ### Added

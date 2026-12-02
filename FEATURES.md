@@ -1634,6 +1634,12 @@ the note says so.
   4, 3 frame, 3 slice and one-a-core threads, and with every sink threaded behind queues of 1 and 8; a threaded
   sink's error and panic reach the pump). Benchmark: eventfull_benchmarks `media-read` on a 180 s 1080p60 H.264
   file, 14 cores: 464 fps on one thread, 1822 fps on one a core (3.9x).
+- ✅ **TL-131 series-hover**: a tooltip over a series lane gives the time under the pointer and each channel's value
+  there, written as the cursor's: exact with its unit, after the channel's name, both samples where it falls between
+  two (P2644#2dec-1403). The worker lays out the lane under the pointer with `SeriesLaneInput::hover`, the pointer's
+  tick of the view's clock; `SeriesLane::hover` holds the value and `Timeline::pointed_values` hands it to a host.
+  Tested: eventfull_view `tests/it/series.rs` `the_value_at_the_pointer_is_the_cursor_s_there`, eventfull_timeline
+  `tests/ui/widget.rs` `hovering_a_series_shows_each_channel_s_value` (the tooltip's lines in the window).
 - ✅ **TL-129 player-fast-video**: above 2 times the player shows every frame of a fast video, a low-rate proxy of the
   same picture on the same clock, so fast play moves on evenly where the source alone shows one keyframe per stride
   (P2644#2dec-1403). `FastVideo` in `PlayerInput`, or `Player::give_fast` later, in place of an earlier one; it reads
