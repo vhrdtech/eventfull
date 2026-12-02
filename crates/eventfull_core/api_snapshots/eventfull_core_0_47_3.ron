@@ -1,0 +1,1908 @@
+// eventfull_core 0.47.3 traits and types, saved by `ww api save`.
+// Do not edit, bump the crate version and save a new snapshot instead.
+// shrink_wrap sha256: ccf682ece5cac9d1e895c557aa0ee3a88ff7bacd0a0ccd5345d90e82627999b3
+(magic: 2837124336, ww_self_version: (major: 0, minor: 7, patch: 0), root: (docs: [
+    "The contract of eventfull: every type a store, a file, a widget and a tool share, as wire_weaver types.",
+    "",
+    "- Identity: a [TrackIdentity] is a key plus declared [Dimension]s, its [TrackId] the same hash ww_tape uses.",
+    "- Tracks: ww_tape\'s `TrackDef` defines a track (identity, clock, item type); its [TrackKind] says whether it is",
+    "  [events](EventsDef) or a fixed-rate [series](GridDef).",
+    "- Runs: a [RunRecord] says what a producer run was, its [RunId] is the record\'s hash plus a nonce (R4). A",
+    "  [RunDescribe] carries both, the [StoreNote]s and the run\'s chains. ww_tape\'s close records end each write",
+    "  session of a file.",
+    "- The project: the [Project] trait is every change to a project, one call each. A call made is an [Entry], by an",
+    "  [Actor] at a wall time with its inverse, on the facts track of the run it is about or on the project track",
+    "  ([Call::track]): a [Put] shows a run over tracks above the puts it names by [FactRef], a [Withdraw] takes one",
+    "  back, a [Cut] removes stretches, [Call::Closed] ends a writer\'s session, a [PruneTrack] drops a track\'s data and",
+    "  keeps its [TrackHead], a [Gap] says a track recorded nothing over a stretch.",
+    "- User items: [UserItem]s placed by an [Anchor] on the clock of what they point at, with an optional exact",
+    "  [ItemRef] (R3); [Marker], [Label], [Grade] and [Drawing] payloads.",
+    "- Hints: [TrackHints] a producer gives one of its tracks (place, shown, size class), a [HintedTrack] in its run.",
+    "- Time: `eventfull_time`\'s own types, which carry their wire form (re-exported here).",
+    "- Media: [MediaRef], the [Frame] item of a frame index, and a packet track\'s [Packet] and [Key] items.",
+    "",
+    "Item types come from wire_weaver bundles, named by a [TypeRef]; there is no value type model of eventfull\'s own.",
+    "The crate does no I/O.",
+    "",
+    "The types are saved data, on wire_weaver\'s wire version [VERSION] (`w1.2`): they change only as wire_weaver\'s",
+    "evolution rules allow, which `just lint` checks against the snapshots saved in `api_snapshots/`. [SNAPSHOT_BUNDLE]",
+    "is the crate\'s API bundle, taken from the snapshot of the crate\'s version, and [SNAPSHOT_API_HASH] its hash, which",
+    "[type_ref]s to this crate\'s types name. Every piece of a file the store writes names [VERSION] in a [FileFormat]",
+    "item; a build refuses a file of a newer revision or of another wire line ([FileFormat::read_by]).",
+], crate_idx: 0, trait_name: "eventfull_core", items: [
+    (id: 0, kind: Trait(trait_idx: 0, omitted: None), multiplicity: Flat, since: None, ident: "Project", docs: [], optional: None, meta: None, identity: None),
+], compact_id: None, meta: None), types: [
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A run and tracks of it: those it began with, or those added.",
+    ], ident: "Tracks", generics: [], fields: Named([
+        (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        (ident: Some("tracks"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 35)), docs: [
+            "Each once.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(1), crate_idx: 0, docs: [
+        "One entry, on a run\'s facts track or on the project track.",
+    ], ident: "EntryRef", generics: [], variants: [
+        (docs: [], ident: "Fact", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 36), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [], ident: "Project", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 37), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+    ], path: None, instance_of: None, future_version: Some(Off))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Why a call is refused; nothing is written.",
+    ], ident: "Refusal", generics: [], variants: [
+        (docs: [
+            "The call names something the project doesn\'t hold.",
+        ], ident: "Missing", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 38), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "The run began already.",
+        ], ident: "BeganAlready", fields: Named([
+            (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [
+            "The run is hidden.",
+        ], ident: "Hidden", fields: Named([
+            (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+        (docs: [
+            "The run is not hidden.",
+        ], ident: "NotHidden", fields: Named([
+            (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 3, since: None),
+        (docs: [
+            "A compact or a prune removed the run\'s bytes.",
+        ], ident: "Removed", fields: Named([
+            (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 4, since: None),
+        (docs: [
+            "A range on another clock than the track\'s.",
+        ], ident: "OtherClock", fields: Named([
+            (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+            (ident: Some("track"), default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 5, since: None),
+        (docs: [
+            "Another process writes the run.",
+        ], ident: "WrittenElsewhere", fields: Named([
+            (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 6, since: None),
+        (docs: [
+            "A put of the run is shown.",
+        ], ident: "Shown", fields: Named([
+            (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 7, since: None),
+        (docs: [
+            "The entry has no inverse, or is undone already.",
+        ], ident: "NotUndoable", fields: Named([
+            (ident: Some("of"), default: None, since: None, ty: OutOfLine(type_idx: 1), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 8, since: None),
+        (docs: [
+            "A list of the call is longer than its limit.",
+        ], ident: "TooMany", fields: Unit, discriminant: 9, since: None),
+        (docs: [
+            "A session writes the run: it began or was reopened, and is not closed since.",
+        ], ident: "Open", fields: Named([
+            (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 10, since: None),
+        (docs: [
+            "An undo, a redo or a revert would change back what entry `by`, made after the entry named and in force, changed",
+            "since: undo `by` first.",
+        ], ident: "ChangedSince", fields: Named([
+            (ident: Some("of"), default: None, since: None, ty: OutOfLine(type_idx: 1), docs: [], slot: None, series_opaque: false),
+            (ident: Some("by"), default: None, since: None, ty: OutOfLine(type_idx: 1), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 11, since: None),
+        (docs: [
+            "An undo or a redo names an entry of another actor: that is a revert.",
+        ], ident: "OtherActor", fields: Named([
+            (ident: Some("of"), default: None, since: None, ty: OutOfLine(type_idx: 1), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 12, since: None),
+        (docs: [
+            "A manual map segment overlaps another of the same two clocks, which starts at `a0`.",
+        ], ident: "MapOverlap", fields: Named([
+            (ident: Some("a0"), default: None, since: None, ty: OutOfLine(type_idx: 39), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 13, since: None),
+        (docs: [
+            "Track `track` of the run is pruned: its data is gone.",
+        ], ident: "Pruned", fields: Named([
+            (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+            (ident: Some("track"), default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 14, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The run is shown over these tracks: over `range`, or over everything it holds when none.",
+        "",
+        "A put goes over the puts named in `over`, the tops of its tracks when it was written: the layers of a track are",
+        "ordered by these references alone, newest on top. Two puts of one track neither of which reaches the other through",
+        "`over` are concurrent, and readers say so rather than pick one.",
+    ], ident: "Put", generics: [], fields: Named([
+        (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        (ident: Some("tracks"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 35)), docs: [
+            "The track identities shown, each once.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("range"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 40)), docs: [
+            "The range shown, on a named clock; none for everything the run holds, which hides every older put of the tracks.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("over"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 36)), docs: [
+            "The puts this one goes over, each once.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A put taken back for `tracks`: those of its tracks the run is no longer shown over. On the facts track of the run",
+        "the put shows, which holds the put.",
+    ], ident: "Withdraw", generics: [], fields: Named([
+        (ident: Some("put"), default: None, since: None, ty: OutOfLine(type_idx: 36), docs: [], slot: None, series_opaque: false),
+        (ident: Some("tracks"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 35)), docs: [
+            "The put\'s tracks withdrawn, each once: all of them to take the put back whole.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Stretches of a run\'s tracks removed: the items whose start lies in a stretch and whose number lies below its",
+        "frontier. Its [FactRef] names it.",
+    ], ident: "Cut", generics: [], fields: Named([
+        (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        (ident: Some("stretches"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 41)), docs: [
+            "Each track once.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("why"), default: None, since: None, ty: Option(some_ty: String), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Stretches carved out of the cut `of`, kept; a stretch\'s frontier fixes that of the cut\'s open stretch of its",
+        "track, none for a cut whose frontier is fixed. On the facts track of the cut\'s run.",
+    ], ident: "Keep", generics: [], fields: Named([
+        (ident: Some("of"), default: None, since: None, ty: OutOfLine(type_idx: 36), docs: [], slot: None, series_opaque: false),
+        (ident: Some("stretches"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 41)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The producer stopped run `run` early, and why.",
+    ], ident: "Abort", generics: [], fields: Named([
+        (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        (ident: Some("reason"), default: None, since: None, ty: String, docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A call naming a run and nothing else.",
+    ], ident: "RunOnly", generics: [], fields: Named([
+        (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Track `track` of closed run `run` pruned: its stream file is removed, and what stays of it is its head",
+        "([TrackHead](crate::TrackHead)) in the project file, which `head` names. Nothing undoes it.",
+    ], ident: "PruneTrack", generics: [], fields: Named([
+        (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        (ident: Some("track"), default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [], slot: None, series_opaque: false),
+        (ident: Some("head"), default: None, since: None, ty: OutOfLine(type_idx: 42), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A project made: its id and the eventfull version that made it.",
+    ], ident: "Create", generics: [], fields: Named([
+        (ident: Some("project"), default: None, since: None, ty: OutOfLine(type_idx: 43), docs: [], slot: None, series_opaque: false),
+        (ident: Some("version"), default: None, since: None, ty: OutOfLine(type_idx: 44), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "An open\'s first action: where it ran and with what. The entry\'s actor says who; its open is [Entry::open].",
+    ], ident: "Opened", generics: [], fields: Named([
+        (ident: Some("machine"), default: None, since: None, ty: String, docs: [
+            "The machine\'s name.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("version"), default: None, since: None, ty: OutOfLine(type_idx: 44), docs: [
+            "eventfull\'s version.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The project a copy came from.",
+    ], ident: "SavedAs", generics: [], fields: Named([
+        (ident: Some("from"), default: None, since: None, ty: OutOfLine(type_idx: 43), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A file attached: where it lies relative to the project file, which file it is, the run and tracks it holds and the",
+        "extent they had, which bounds the hole the run leaves while the file is missing.",
+    ], ident: "Attach", generics: [], fields: Named([
+        (ident: Some("path"), default: None, since: None, ty: String, docs: [
+            "`/`-separated, relative to the folder of the project file.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("file"), default: None, since: None, ty: OutOfLine(type_idx: 45), docs: [], slot: None, series_opaque: false),
+        (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        (ident: Some("tracks"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 35)), docs: [
+            "Each once.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("extent"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 40)), docs: [
+            "The ticks the tracks held when the file was attached, on a named clock; none when it held none.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Where an attached file was found.",
+    ], ident: "Relink", generics: [], fields: Named([
+        (ident: Some("file"), default: None, since: None, ty: OutOfLine(type_idx: 45), docs: [], slot: None, series_opaque: false),
+        (ident: Some("path"), default: None, since: None, ty: String, docs: [
+            "As [Attach::path].",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "An attached file dropped from the project.",
+    ], ident: "Detach", generics: [], fields: Named([
+        (ident: Some("file"), default: None, since: None, ty: OutOfLine(type_idx: 45), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A user item: authoritative, apart from derived tracks, surviving any rerun.",
+    ], ident: "UserItem", generics: [], fields: Named([
+        (ident: Some("id"), default: None, since: None, ty: OutOfLine(type_idx: 1), docs: [
+            "The entry that created it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("anchor"), default: None, since: None, ty: OutOfLine(type_idx: 46), docs: [], slot: None, series_opaque: false),
+        (ident: Some("payload"), default: None, since: None, ty: OutOfLine(type_idx: 47), docs: [
+            "A [Marker], a [Label] or an application\'s own type.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("based_on"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 48)), docs: [
+            "The derived item this one was copied from for editing (Q5); the derived track stays as written.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A user item deleted, by its id.",
+    ], ident: "DeleteItem", generics: [], fields: Named([
+        (ident: Some("id"), default: None, since: None, ty: OutOfLine(type_idx: 1), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A manual map segment from clock `from` to clock `to` (TRK-15), overriding an estimated map over its range.",
+    ], ident: "PutMapSegment", generics: [], fields: Named([
+        (ident: Some("from"), default: None, since: None, ty: OutOfLine(type_idx: 49), docs: [], slot: None, series_opaque: false),
+        (ident: Some("to"), default: None, since: None, ty: OutOfLine(type_idx: 49), docs: [], slot: None, series_opaque: false),
+        (ident: Some("segment"), default: None, since: None, ty: OutOfLine(type_idx: 50), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The manual segment from `from` to `to` that starts at `a0`, dropped.",
+    ], ident: "DropMapSegment", generics: [], fields: Named([
+        (ident: Some("from"), default: None, since: None, ty: OutOfLine(type_idx: 49), docs: [], slot: None, series_opaque: false),
+        (ident: Some("to"), default: None, since: None, ty: OutOfLine(type_idx: 49), docs: [], slot: None, series_opaque: false),
+        (ident: Some("a0"), default: None, since: None, ty: OutOfLine(type_idx: 39), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Run `run` pinned as shown for track `track` over `range`, or over all it holds: a layer above every put of the",
+        "track, newer pins above older ones.",
+    ], ident: "Pin", generics: [], fields: Named([
+        (ident: Some("track"), default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [], slot: None, series_opaque: false),
+        (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        (ident: Some("range"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 40)), docs: [
+            "On a named clock, as [Put::range].",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The pin of `run` for `track` dropped.",
+    ], ident: "Unpin", generics: [], fields: Named([
+        (ident: Some("track"), default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [], slot: None, series_opaque: false),
+        (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A store transaction named for people: its number among the project store\'s transactions and its name.",
+    ], ident: "StoreTransaction", generics: [], fields: Named([
+        (ident: Some("transaction"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A restore point\'s name; the standalone piece cut at it starts after this entry.",
+    ], ident: "RestorePoint", generics: [], fields: Named([
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The pieces a prune removed, by sequence number, each once.",
+    ], ident: "Prune", generics: [], fields: Named([
+        (ident: Some("pieces"), default: None, since: None, ty: Vec(NumericAny(Base(U64))), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The hidden runs a compact left out, each once.",
+    ], ident: "Compact", generics: [], fields: Named([
+        (ident: Some("runs"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 34)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A mirror at `path` of tracks of the project: the whole file when none, else these and always the project track",
+        "and every facts track.",
+    ], ident: "SetMirror", generics: [], fields: Named([
+        (ident: Some("path"), default: None, since: None, ty: String, docs: [
+            "As [Attach::path], or absolute.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("tracks"), default: None, since: None, ty: Option(some_ty: Vec(OutOfLine(type_idx: 35))), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The mirror at `path` ended, and why.",
+    ], ident: "MirrorFailed", generics: [], fields: Named([
+        (ident: Some("path"), default: None, since: None, ty: String, docs: [], slot: None, series_opaque: false),
+        (ident: Some("why"), default: None, since: None, ty: String, docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The mirror at `path` turned off; the mirror file stays.",
+    ], ident: "EndMirror", generics: [], fields: Named([
+        (ident: Some("path"), default: None, since: None, ty: String, docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The attached files whose pieces were combined into the project file, in order, each once.",
+    ], ident: "Combine", generics: [], fields: Named([
+        (ident: Some("files"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 45)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The entry undone.",
+    ], ident: "Undo", generics: [], fields: Named([
+        (ident: Some("of"), default: None, since: None, ty: OutOfLine(type_idx: 1), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The undo undone.",
+    ], ident: "Redo", generics: [], fields: Named([
+        (ident: Some("of"), default: None, since: None, ty: OutOfLine(type_idx: 1), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Another actor\'s entry undone.",
+    ], ident: "Revert", generics: [], fields: Named([
+        (ident: Some("of"), default: None, since: None, ty: OutOfLine(type_idx: 1), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Track `track` of run `run` recorded nothing over `span`: its writer lost its source there (a capture stopped while",
+        "the stream went on, a stream that dropped). The run holds no item starting there and does not cover it: a read",
+        "shows a hole, a layer of the run leaves those ticks to the layers below. Nothing undoes it.",
+    ], ident: "Gap", generics: [], fields: Named([
+        (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        (ident: Some("track"), default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [], slot: None, series_opaque: false),
+        (ident: Some("span"), default: None, since: None, ty: OutOfLine(type_idx: 51), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "One producer run\'s output (R4): the first 16 bytes of SHA-256 over the shrink_wrap bytes of its",
+        "[RunRecord](crate::RunRecord), and a nonce.",
+        "",
+        "The nonce is 0 in deterministic mode, so a seeded run gets the same id every time; otherwise it is unique to the",
+        "writer (random 64 bits), so two machines running the same record don\'t make one id with two contents.",
+    ], ident: "RunId", generics: [], fields: Named([
+        (ident: Some("record"), default: None, since: None, ty: Array(len: Fixed(16), ty: NumericAny(Base(U8))), docs: [], slot: None, series_opaque: false),
+        (ident: Some("nonce"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The 64-bit id of a [TrackIdentity]: ww_tape\'s [track_id] of its key and dimensions.",
+    ], ident: "TrackId", generics: [], fields: Unnamed([
+        (ident: None, default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "One entry of a run\'s facts track: its place among the run\'s [Entry] records in track order, from 0.",
+    ], ident: "FactRef", generics: [], fields: Named([
+        (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        (ident: Some("ordinal"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "One entry of a project track: its place among the project\'s [Entry] records in track order, from 0.",
+    ], ident: "ProjectRef", generics: [], fields: Named([
+        (ident: Some("project"), default: None, since: None, ty: OutOfLine(type_idx: 43), docs: [], slot: None, series_opaque: false),
+        (ident: Some("ordinal"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "What a refused call names that the project doesn\'t hold.",
+    ], ident: "Missing", generics: [], variants: [
+        (docs: [], ident: "Run", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [], ident: "Track", fields: Named([
+            (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+            (ident: Some("track"), default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [], ident: "Entry", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 1), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+        (docs: [], ident: "File", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 45), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 3, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 1, type_name: "Tick", signature: [
+        67,
+        96,
+        100,
+        187,
+        29,
+        230,
+        253,
+        139,
+        63,
+        194,
+        165,
+        52,
+        176,
+        16,
+        247,
+        30,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "ClockSpan", signature: [
+        24,
+        185,
+        89,
+        240,
+        179,
+        40,
+        61,
+        206,
+        45,
+        102,
+        44,
+        127,
+        121,
+        217,
+        136,
+        225,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A stretch of one track: its ticks, and how far into the track\'s recorded items it reaches; frontier none while",
+        "it moves on with the writer (a live \"stop keeping\").",
+    ], ident: "Stretch", generics: [], fields: Named([
+        (ident: Some("track"), default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [], slot: None, series_opaque: false),
+        (ident: Some("reach"), default: None, since: None, ty: OutOfLine(type_idx: 52), docs: [], slot: None, series_opaque: false),
+        (ident: Some("frontier"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 53)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Where a track\'s head is in the project file: a value of the run\'s head track of that track, a ww_tape bytes track,",
+        "by its id (its first part\'s number), its length and its BLAKE3 hash.",
+    ], ident: "HeadRef", generics: [], fields: Named([
+        (ident: Some("value"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("len"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("hash"), default: None, since: None, ty: Array(len: Fixed(32), ty: NumericAny(Base(U8))), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "One project: 16 random bytes given when it is created, new for a project saved under another name.",
+    ], ident: "ProjectId", generics: [], fields: Unnamed([
+        (ident: None, default: None, since: None, ty: Array(len: Fixed(16), ty: NumericAny(Base(U8))), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 2, type_name: "FullVersion", signature: [
+        115,
+        6,
+        16,
+        37,
+        53,
+        78,
+        161,
+        245,
+        189,
+        68,
+        8,
+        121,
+        208,
+        86,
+        149,
+        206,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A file named by the owner id of its first piece (ww_tape\'s `OwnerId`).",
+    ], ident: "FileId", generics: [], fields: Unnamed([
+        (ident: None, default: None, since: None, ty: Array(len: Fixed(32), ty: NumericAny(Base(U8))), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Where a user item sits (MRK-7, R3).",
+        "",
+        "Always on the clock of the thing pointed at, never on a view\'s reference clock, so a better clock map moves the",
+        "item with its data. With a track and an exact item, it still resolves by clock and track when that item\'s run",
+        "is gone, and the view marks it.",
+    ], ident: "Anchor", generics: [], fields: Named([
+        (ident: Some("clock"), default: None, since: None, ty: OutOfLine(type_idx: 49), docs: [], slot: None, series_opaque: false),
+        (ident: Some("place"), default: None, since: None, ty: OutOfLine(type_idx: 54), docs: [], slot: None, series_opaque: false),
+        (ident: Some("track"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 35)), docs: [
+            "The track the item is about; none for a mark on time alone.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("item"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 48)), docs: [
+            "The exact item, while its run exists; gc does not keep a run for it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("field"), default: None, since: None, ty: String, docs: [
+            "A field of that item, by its path in the item\'s type (`header.len`); empty for the whole item.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 3, type_name: "TypedItem", signature: [
+        117,
+        25,
+        218,
+        56,
+        61,
+        28,
+        83,
+        69,
+        236,
+        229,
+        47,
+        29,
+        115,
+        132,
+        237,
+        193,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "One item of a stored track: its run, track and ordinal (0 is the first item). Stable while the run exists:",
+        "a deep link, a `based_on` reference, an anchor\'s optional exact item.",
+    ], ident: "ItemRef", generics: [], fields: Named([
+        (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        (ident: Some("track"), default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [], slot: None, series_opaque: false),
+        (ident: Some("ordinal"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 1, type_name: "ClockKey", signature: [
+        183,
+        153,
+        166,
+        250,
+        3,
+        66,
+        100,
+        41,
+        197,
+        203,
+        205,
+        29,
+        95,
+        200,
+        54,
+        182,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "MapSegment", signature: [
+        249,
+        210,
+        179,
+        226,
+        146,
+        100,
+        111,
+        242,
+        59,
+        17,
+        78,
+        13,
+        224,
+        111,
+        91,
+        132,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "TickSpan", signature: [
+        0,
+        81,
+        56,
+        26,
+        181,
+        181,
+        173,
+        140,
+        42,
+        106,
+        193,
+        97,
+        217,
+        108,
+        202,
+        192,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The ticks a stretch spans on its track\'s own clock, from `start`: up to and including `end`, or on with the writer",
+        "when none (\"from now on\").",
+    ], ident: "Reach", generics: [], fields: Named([
+        (ident: Some("start"), default: None, since: None, ty: OutOfLine(type_idx: 39), docs: [], slot: None, series_opaque: false),
+        (ident: Some("end"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 39)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "What a cut reaches of a track as recorded when it was made: the items numbered below `next` (events) or samples",
+        "below it (series), and of the run\'s backfill run below `backfill`. Items recorded later are kept.",
+    ], ident: "Frontier", generics: [], fields: Named([
+        (ident: Some("next"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("backfill"), default: None, since: None, ty: Option(some_ty: NumericAny(Base(U64))), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "A tick or a span on the anchor\'s clock.",
+    ], ident: "Place", generics: [], variants: [
+        (docs: [], ident: "At", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 39), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [], ident: "Span", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 51), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Who calls: an actor and its session, unique per actor (random 64 bits).",
+    ], ident: "Actor", generics: [], fields: Named([
+        (ident: Some("id"), default: None, since: None, ty: OutOfLine(type_idx: 56), docs: [], slot: None, series_opaque: false),
+        (ident: Some("session"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Who acts: a person, an agent or a tool, by a stable hash of its name ([ActorDef]).",
+    ], ident: "ActorId", generics: [], fields: Unnamed([
+        (ident: None, default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "An actor\'s name and kind.",
+    ], ident: "ActorDef", generics: [], fields: Named([
+        (ident: Some("id"), default: None, since: None, ty: OutOfLine(type_idx: 56), docs: [], slot: None, series_opaque: false),
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [], slot: None, series_opaque: false),
+        (ident: Some("kind"), default: None, since: None, ty: OutOfLine(type_idx: 58), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "What kind of actor.",
+    ], ident: "ActorKind", generics: [], variants: [
+        (docs: [], ident: "Person", fields: Unit, discriminant: 0, since: None),
+        (docs: [], ident: "Agent", fields: Unit, discriminant: 1, since: None),
+        (docs: [], ident: "Tool", fields: Unit, discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Content-addressed bytes in the store: a thumbnail strip, a marker\'s attachment.",
+    ], ident: "BlobRef", generics: [], fields: Named([
+        (ident: Some("hash"), default: None, since: None, ty: OutOfLine(type_idx: 60), docs: [], slot: None, series_opaque: false),
+        (ident: Some("len"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A hash of content: a finished run\'s bytes, a media file, a blob. BLAKE3, 32 bytes, computed by the writer",
+        "(ww_tape\'s finish block); this crate computes none.",
+    ], ident: "ContentHash", generics: [], fields: Unnamed([
+        (ident: None, default: None, since: None, ty: Array(len: Fixed(32), ty: NumericAny(Base(U8))), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "`len` bytes of a file from `offset` on.",
+    ], ident: "ByteSpan", generics: [], fields: Named([
+        (ident: Some("offset"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("len"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(6), crate_idx: 0, docs: [
+        "One call of the [Project](crate::Project) trait, the payload of an [Entry]: a variant per method, of the same",
+        "name, holding the method\'s argument.",
+    ], ident: "Call", generics: [], variants: [
+        (docs: [
+            "A writer begins a run, with its first tracks.",
+        ], ident: "Began", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 0), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "Tracks added to a run after it began; their definitions are ww_tape\'s, on track 0.",
+        ], ident: "TracksAdded", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 0), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [
+            "The run is shown over tracks.",
+        ], ident: "Put", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 3), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+        (docs: [
+            "A put is taken back for some of its tracks.",
+        ], ident: "Withdraw", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 4), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 3, since: None),
+        (docs: [
+            "Stretches of a run\'s tracks are removed.",
+        ], ident: "Cut", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 5), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 4, since: None),
+        (docs: [
+            "Stretches are carved out of a cut.",
+        ], ident: "Keep", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 6), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 5, since: None),
+        (docs: [
+            "The producer stopped the run early, and why: written before the close that ends its writing.",
+        ], ident: "Abort", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 7), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 6, since: None),
+        (docs: [
+            "A writer ends its session on the run: written just before each close of the file holding it.",
+        ], ident: "Closed", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 8), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 7, since: None),
+        (docs: [
+            "A recovery ended a run whose writer stopped without closing it.",
+        ], ident: "Recovered", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 8), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 8, since: None),
+        (docs: [
+            "A writer takes a closed run again to write on: its session ends at the next close.",
+        ], ident: "Reopened", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 8), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 9, since: None),
+        (docs: [
+            "The run is hidden from every read; its bytes stay until a compact or a prune.",
+        ], ident: "DeleteRun", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 8), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 10, since: None),
+        (docs: [
+            "A hidden run is shown again; refused once its bytes are gone.",
+        ], ident: "RestoreRun", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 8), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 11, since: None),
+        (docs: [
+            "A track of a closed run lost its data: its stream file removed, its head kept.",
+        ], ident: "PruneTrack", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 9), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 12, since: None),
+        (docs: [
+            "The project is made: its first entry.",
+        ], ident: "Create", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 10), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 13, since: None),
+        (docs: [
+            "An open\'s first action: the entry every later one of the open names.",
+        ], ident: "Opened", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 11), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 14, since: None),
+        (docs: [
+            "The project is a copy of `from`, under a new id.",
+        ], ident: "SavedAs", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 12), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 15, since: None),
+        (docs: [
+            "A file of another writer is part of the project: a run file or a stream file.",
+        ], ident: "Attach", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 13), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 16, since: None),
+        (docs: [
+            "An attached file was found at another path.",
+        ], ident: "Relink", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 14), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 17, since: None),
+        (docs: [
+            "An attached file is no longer part of the project; the file stays.",
+        ], ident: "Detach", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 15), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 18, since: None),
+        (docs: [
+            "A user item, new or replacing the one with its id: a marker, a label, an application\'s own.",
+        ], ident: "PutItem", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 16), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 19, since: None),
+        (docs: [
+            "A user item deleted.",
+        ], ident: "DeleteItem", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 17), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 20, since: None),
+        (docs: [
+            "A manual map segment overriding an estimated map over its range.",
+        ], ident: "PutMapSegment", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 18), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 21, since: None),
+        (docs: [
+            "A manual map segment dropped.",
+        ], ident: "DropMapSegment", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 19), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 22, since: None),
+        (docs: [
+            "A person pins a run as shown for a track over a range, over the puts.",
+        ], ident: "Pin", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 20), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 23, since: None),
+        (docs: [
+            "A pin dropped.",
+        ], ident: "Unpin", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 21), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 24, since: None),
+        (docs: [
+            "A transaction of the project store that is a user action, named for the undo list.",
+        ], ident: "StoreTransaction", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 22), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 25, since: None),
+        (docs: [
+            "A named place in the file\'s history, where a standalone piece starts.",
+        ], ident: "RestorePoint", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 23), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 26, since: None),
+        (docs: [
+            "Pieces removed by a prune, in piece-file mode.",
+        ], ident: "Prune", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 24), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 27, since: None),
+        (docs: [
+            "The file was compacted: hidden runs\' bytes left out.",
+        ], ident: "Compact", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 25), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 28, since: None),
+        (docs: [
+            "Tracks of the project are mirrored to a file.",
+        ], ident: "SetMirror", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 26), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 29, since: None),
+        (docs: [
+            "A mirror ended on a write error.",
+        ], ident: "MirrorFailed", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 27), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 30, since: None),
+        (docs: [
+            "A mirror turned off by the user.",
+        ], ident: "EndMirror", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 28), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 31, since: None),
+        (docs: [
+            "Files were combined into the project file.",
+        ], ident: "Combine", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 29), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 32, since: None),
+        (docs: [
+            "An entry undone: its inverse applied.",
+        ], ident: "Undo", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 30), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 33, since: None),
+        (docs: [
+            "An undo undone: the entry it undid applied again.",
+        ], ident: "Redo", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 31), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 34, since: None),
+        (docs: [
+            "Another actor\'s entry undone, as an edit of this actor.",
+        ], ident: "Revert", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 32), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 35, since: None),
+        (docs: [
+            "A track of a run recorded nothing over a stretch: its writer lost the source there.",
+        ], ident: "Gap", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 33), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 36, since: Some((line: 1, revision: 1))),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "One chain of a run and the tracks it holds.",
+    ], ident: "ChainEntry", generics: [], fields: Named([
+        (ident: Some("chain"), default: None, since: None, ty: OutOfLine(type_idx: 64), docs: [], slot: None, series_opaque: false),
+        (ident: Some("tracks"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 35)), docs: [
+            "The shared chain\'s tracks: events, spans and the series slow enough to share it; empty for a stream chain,",
+            "whose one track the chain names.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Which chain of a run: the shared one, in the project file or the run\'s own file (event and span tracks, slow",
+        "series), or the stream chain of a high-rate series track, in a stream file of its own.",
+    ], ident: "ChainRef", generics: [], variants: [
+        (docs: [], ident: "Shared", fields: Unit, discriminant: 0, since: None),
+        (docs: [], ident: "Stream", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "What a check found of a chunk\'s stored bytes.",
+    ], ident: "ChunkVerdictKind", generics: [], variants: [
+        (docs: [
+            "They passed their check.",
+        ], ident: "Intact", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "They failed it, and no salvaging read tried them yet.",
+        ], ident: "Failed", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "They failed it and a salvaging read took what it could.",
+        ], ident: "Salvaged", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "They failed it and a salvaging read found nothing to take.",
+        ], ident: "Damaged", fields: Unit, discriminant: 3, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "What a read found of one chunk\'s stored bytes: a store keeps verdicts in memory only and never writes them, and an",
+        "application that wants them kept appends this record to a track of its own.",
+    ], ident: "ChunkVerdictRecord", generics: [], fields: Named([
+        (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        (ident: Some("track"), default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [], slot: None, series_opaque: false),
+        (ident: Some("first_item"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "Ordinal of the chunk\'s first item.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("backing"), default: None, since: None, ty: NumericAny(Base(U8)), docs: [
+            "Which stored copy of the bytes: 0 for the chunk\'s piece.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("verdict"), default: None, since: None, ty: OutOfLine(type_idx: 65), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "sRGB with alpha, 8 bits each.",
+    ], ident: "Colour", generics: [], fields: Named([
+        (ident: Some("r"), default: None, since: None, ty: NumericAny(Base(U8)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("g"), default: None, since: None, ty: NumericAny(Base(U8)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("b"), default: None, since: None, ty: NumericAny(Base(U8)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("a"), default: None, since: None, ty: NumericAny(Base(U8)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The definitions of a track no block of its chain names: a typed describe item a chain puts at each close for such a",
+        "track, since a tape writes a track\'s definition only with the track\'s data. They are the track\'s and what it names",
+        "(its clocks, the maps between them, its bundles), in the order a tape puts them. A reader takes each where its",
+        "chain holds no definition of that slot.",
+    ], ident: "Declared", generics: [], fields: Named([
+        (ident: Some("definitions"), default: None, since: None, ty: Vec(Vec(NumericAny(Base(U8)))), docs: [
+            "Each a ww_tape `Describe` record\'s bytes: kept as bytes, so this crate\'s bundle, which every piece holds,",
+            "doesn\'t take in ww_tape\'s describe types.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "What a drawing\'s points are fractions of.",
+    ], ident: "DrawOn", generics: [], variants: [
+        (docs: [
+            "The anchor\'s span along, the row\'s height across.",
+        ], ident: "Row", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "The frame of the anchor\'s picture track: a blur box is a rectangle on one.",
+        ], ident: "Picture", fields: Unit, discriminant: 1, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A drawing on a row or a picture: one stroke or shape, in the unit square of its surface.",
+        "",
+        "On a [row](DrawOn::Row), x runs across the anchor\'s span and y down the row, so a move or a resize of the anchor",
+        "moves or stretches the drawing with it. On a [picture](DrawOn::Picture), x and y are the frame\'s own, from its top",
+        "left corner, and the anchor says when the frame shows.",
+    ], ident: "Drawing", generics: [], fields: Named([
+        (ident: Some("on"), default: None, since: None, ty: OutOfLine(type_idx: 69), docs: [], slot: None, series_opaque: false),
+        (ident: Some("shape"), default: None, since: None, ty: OutOfLine(type_idx: 71), docs: [], slot: None, series_opaque: false),
+        (ident: Some("colour"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 67)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("width"), default: None, since: None, ty: NumericAny(Base(U8)), docs: [
+            "Line width in points; 0 fills a closed shape.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "A stroke or a shape.",
+    ], ident: "Shape", generics: [], variants: [
+        (docs: [
+            "A free line through its points.",
+        ], ident: "Stroke", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: Vec(OutOfLine(type_idx: 72)), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "A rectangle between two corners.",
+        ], ident: "Rect", fields: Named([
+            (ident: Some("a"), default: None, since: None, ty: OutOfLine(type_idx: 72), docs: [], slot: None, series_opaque: false),
+            (ident: Some("b"), default: None, since: None, ty: OutOfLine(type_idx: 72), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [
+            "An ellipse in the rectangle between two corners.",
+        ], ident: "Ellipse", fields: Named([
+            (ident: Some("a"), default: None, since: None, ty: OutOfLine(type_idx: 72), docs: [], slot: None, series_opaque: false),
+            (ident: Some("b"), default: None, since: None, ty: OutOfLine(type_idx: 72), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+        (docs: [
+            "An arrow from a point to a point.",
+        ], ident: "Arrow", fields: Named([
+            (ident: Some("from"), default: None, since: None, ty: OutOfLine(type_idx: 72), docs: [], slot: None, series_opaque: false),
+            (ident: Some("to"), default: None, since: None, ty: OutOfLine(type_idx: 72), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 3, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A point of a drawing: fractions of its surface, 0 at the start or top, [Point::ONE] at the end or bottom.",
+    ], ident: "Point", generics: [], fields: Named([
+        (ident: Some("x"), default: None, since: None, ty: NumericAny(Base(U16)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("y"), default: None, since: None, ty: NumericAny(Base(U16)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "One entry: a call, who made it, when, in which open, and the calls that undo it.",
+        "",
+        "`wall` is nanoseconds since the Unix epoch on the writing machine, 0 in deterministic mode; it is for people, and",
+        "no order is taken from it except among puts that don\'t name each other. `inverse` is computed when the call is",
+        "applied and kept with it, so undo works after a reload: applying its calls in order undoes the entry. Empty for a",
+        "call nothing undoes (a close, an open, a compact).",
+    ], ident: "Entry", generics: [], fields: Named([
+        (ident: Some("wall"), default: None, since: None, ty: OutOfLine(type_idx: 39), docs: [], slot: None, series_opaque: false),
+        (ident: Some("actor"), default: None, since: None, ty: OutOfLine(type_idx: 55), docs: [], slot: None, series_opaque: false),
+        (ident: Some("open"), default: None, since: None, ty: OutOfLine(type_idx: 74), docs: [
+            "The open the entry was written in, which its [Call::Opened] names.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("call"), default: None, since: None, ty: OutOfLine(type_idx: 62), docs: [], slot: None, series_opaque: false),
+        (ident: Some("inverse"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 62)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "One open of a project for writing: random 64 bits given at its first action, 0 in deterministic mode.",
+    ], ident: "OpenId", generics: [], fields: Unnamed([
+        (ident: None, default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The format of a file the store writes: the wire version of this crate\'s types that its records are of. A typed",
+        "item at [FILE_FORMAT_PATH] in every piece of a project file and of a stream file, before any other record of this",
+        "crate, so that a reader refuses a file it can\'t read before it reads anything else of it.",
+        "",
+        "Its field stays first on every wire line, so a build of any version reads it.",
+    ], ident: "FileFormat", generics: [], fields: Named([
+        (ident: Some("wire"), default: None, since: None, ty: OutOfLine(type_idx: 76), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 2, type_name: "WireVersion", signature: [
+        99,
+        205,
+        151,
+        217,
+        186,
+        238,
+        155,
+        200,
+        37,
+        86,
+        103,
+        110,
+        176,
+        156,
+        120,
+        226,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A video frame, the item of a frame index track: its presentation tick is the item\'s start, its duration the span.",
+    ], ident: "Frame", generics: [], fields: Named([
+        (ident: Some("keyframe"), default: None, since: None, ty: Bool, docs: [], slot: None, series_opaque: false),
+        (ident: Some("offset"), default: None, since: None, ty: Option(some_ty: NumericAny(Base(U64))), docs: [
+            "Byte offset of the frame\'s packet in the file, when the demuxer gives it.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "What a packet holds, as the codec\'s parser and its headers tell.",
+    ], ident: "FrameType", generics: [], variants: [
+        (docs: [
+            "A picture a decode can start at and give every frame on from there.",
+        ], ident: "Idr", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "A picture coded alone that is not an IDR: a recovery point, or an I-picture inside a group.",
+        ], ident: "I", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "A picture predicted from earlier ones.",
+        ], ident: "P", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "A picture predicted from earlier and later ones.",
+        ], ident: "B", fields: Unit, discriminant: 3, since: None),
+        (docs: [
+            "A picture whose type the parser does not tell.",
+        ], ident: "Picture", fields: Unit, discriminant: 4, since: None),
+        (docs: [], ident: "Sound", fields: Unit, discriminant: 5, since: None),
+        (docs: [
+            "Neither a picture nor sound.",
+        ], ident: "Other", fields: Unit, discriminant: 6, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A grade a person or an agent gives an item or a span: positive is right, negative wrong, 0 unsure.",
+    ], ident: "Grade", generics: [], fields: Named([
+        (ident: Some("score"), default: None, since: None, ty: NumericAny(Base(I8)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("note"), default: None, since: None, ty: String, docs: [
+            "Why, in a few words; empty for none.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Bytes of a file from `offset` on.",
+    ], ident: "HeadBytes", generics: [], fields: Named([
+        (ident: Some("offset"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("bytes"), default: None, since: None, ty: Vec(NumericAny(Base(U8))), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The hints a producer gives track `track` of run `run`: a typed describe item, written once with the track.",
+    ], ident: "HintedTrack", generics: [], fields: Named([
+        (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [
+            "The run the track is of: one file holds many runs.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("track"), default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [], slot: None, series_opaque: false),
+        (ident: Some("hints"), default: None, since: None, ty: OutOfLine(type_idx: 82), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "How a producer would have one track placed and shown; the default says nothing.",
+    ], ident: "TrackHints", generics: [], fields: Named([
+        (ident: Some("place"), default: None, since: None, ty: OutOfLine(type_idx: 83), docs: [], slot: None, series_opaque: false),
+        (ident: Some("shown"), default: None, since: None, ty: OutOfLine(type_idx: 84), docs: [], slot: None, series_opaque: false),
+        (ident: Some("size"), default: None, since: None, ty: OutOfLine(type_idx: 85), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Where the track\'s lane goes.",
+    ], ident: "PlaceHint", generics: [], variants: [
+        (docs: [
+            "By the relation tree: under its `parent` or `source` when that is shown, else by its label path.",
+        ], ident: "Auto", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "By its label path, whatever its relations say: a statistic that belongs with other statistics.",
+        ], ident: "ByPath", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "Under the lane of this track instead of its relation\'s target: a derived track with several inputs.",
+        ], ident: "Beside", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+        (docs: [
+            "As a layer of this track\'s lane, with no lane of its own: a limits track drawn over its signal.",
+        ], ident: "Over", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 3, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Whether the track\'s lane starts shown.",
+    ], ident: "ShownHint", generics: [], variants: [
+        (docs: [], ident: "Shown", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Starts in the hidden list: debug tracks, raw bytes beside their decode, state tracks read as context.",
+        ], ident: "Hidden", fields: Unit, discriminant: 1, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "The lane\'s size class (TRK-5); the widget owns the pixels.",
+    ], ident: "SizeClass", generics: [], variants: [
+        (docs: [], ident: "Auto", fields: Unit, discriminant: 0, since: None),
+        (docs: [], ident: "Micro", fields: Unit, discriminant: 1, since: None),
+        (docs: [], ident: "Small", fields: Unit, discriminant: 2, since: None),
+        (docs: [], ident: "Medium", fields: Unit, discriminant: 3, since: None),
+        (docs: [], ident: "Large", fields: Unit, discriminant: 4, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "One input of a run read up to a point: an item of the run\'s lineage track, written as the run goes, so a run that",
+        "never finishes, or whose old pieces are removed, still says what it read. The checkpoints of one reader follow",
+        "each other without gaps or overlaps; a gap is a range the run skipped, named as such by the next checkpoint\'s",
+        "[Self::first].",
+        "",
+        "A checkpoint states what was READ, never what the run\'s output was derived from: reading more than was used is",
+        "harmless. After a crash the output that survives may rest on reads past the last checkpoint written; those reads",
+        "are not known, and a run whose reader has no checkpoint with [Self::at_finish] says so.",
+        "",
+        "It names the source track by run and track id, as a relation target does (ww_tape `RelationTarget`): exact for",
+        "runs eventfull writes, whose tracks have their piece\'s owner (zeros). In a ww_tape file whose tracks carry owners",
+        "of their own a track id alone may name several tracks, so such a reference is absent: resolving it gives a typed",
+        "error, never a guess by id alone.",
+    ], ident: "InputCheckpoint", generics: [], fields: Named([
+        (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        (ident: Some("track"), default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [], slot: None, series_opaque: false),
+        (ident: Some("reader"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Which reader of the run: its place in the order the run opened its inputs, from 0. One input read twice has",
+            "two readers, each with its own checkpoints.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("first"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "The first source item read whole since the reader\'s last checkpoint: the first item of a whole chunk.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("end"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "The end of the items read whole: the end of the last whole chunk read; [Self::first] when none was.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("hash"), default: None, since: None, ty: OutOfLine(type_idx: 87), docs: [
+            "The hash of the chunks of `first..end`, or why there is none.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("tail"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 88)), docs: [
+            "Items read past `end`: final items whose chunks were not hashed yet, or, for a reader past the final items,",
+            "open items; None when none was.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("past_final"), default: None, since: None, ty: Bool, docs: [
+            "The reader reads past the source\'s final items, whose ordinals may still change.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("late"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "Late items found in the source among those an earlier checkpoint\'s tail read past the final items: the items",
+            "read were read before them.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("source_late"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "The source track\'s items that came late and went to its backfill run, as its writer counted them when this",
+            "checkpoint was written: a reader of the track\'s own items never sees them.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("at_finish"), default: None, since: None, ty: Bool, docs: [
+            "Written at the run\'s finish: the reader\'s reads end here, every one named.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "The range hash of a checkpoint\'s whole chunks from `TrackHash::START`: equal to ww_tape\'s `TapeReader::range_hash`",
+        "over the same chunks, the same in any file holding them, checked alone, without the checkpoints before it.",
+    ], ident: "RangeHashed", generics: [], variants: [
+        (docs: [
+            "Folded over every chunk of the range: `stated` chunks by the unit hash the source\'s writer stated for them at",
+            "seal (what their index entries state too), a statement that only a verify read proves; `read` chunks read and",
+            "hashed. The store\'s writer folds stated units only: `read` is 0.",
+        ], ident: "Folded", fields: Named([
+            (ident: Some("hash"), default: None, since: None, ty: Array(len: Fixed(32), ty: NumericAny(Base(U8))), docs: [], slot: None, series_opaque: false),
+            (ident: Some("stated"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+            (ident: Some("read"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "What a reader read past the items it hashed: how many, and the start of the last one. For a reader past the final",
+        "items, when a later checkpoint hashes that stretch, more source items starting at or before `last_start` than",
+        "`count` means late items went in among those read.",
+    ], ident: "OpenRead", generics: [], fields: Named([
+        (ident: Some("count"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("last_start"), default: None, since: None, ty: NumericAny(Base(I64)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "One input of a run: a run and each of its tracks the run read, with the range read.",
+        "",
+        "A run named here is kept by gc while the run naming it is not deleted.",
+    ], ident: "InputRead", generics: [], fields: Named([
+        (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        (ident: Some("tracks"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 90)), docs: [
+            "The tracks read; empty when the run read none of its items (a backfill run names the run it is the",
+            "backfill of).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("last_close"), default: Some(Bool(false)), since: None, ty: Option(some_ty: OutOfLine(type_idx: 60)), docs: [
+            "The content hash of the input\'s last close record when the run opened it: what was read is the input\'s bytes up",
+            "to that close. None when the input had no close record then (it was read from an unclosed tail), or for a",
+            "backfill run\'s parent.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "One track a run read: its identity and the range read.",
+    ], ident: "TrackRead", generics: [], fields: Named([
+        (ident: Some("identity"), default: None, since: None, ty: OutOfLine(type_idx: 91), docs: [], slot: None, series_opaque: false),
+        (ident: Some("range"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 40)), docs: [
+            "The range read, on a named clock; none for all of the track.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Which track this is, whatever run holds it: a stable key and declared dimensions.",
+        "",
+        "The key comes from the name path of the track\'s resource in its API bundle (ww_tape\'s `track_key(api_root,",
+        "name_path)`, STD-125): identity names and keyed-array keys, so renumbered ids keep the key. Two variants of one track",
+        "coexist when their dimensions differ. A run is not part of the identity: \"identity plus run\" addresses one",
+        "stored track, and the current pointers pick the run a reader sees.",
+    ], ident: "TrackIdentity", generics: [], fields: Named([
+        (ident: Some("key"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("dimensions"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 92)), docs: [
+            "In ascending order of name, names unique ([is_canonical](Self::is_canonical)).",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 3, type_name: "Dimension", signature: [
+        15,
+        195,
+        221,
+        77,
+        55,
+        124,
+        0,
+        138,
+        135,
+        242,
+        38,
+        14,
+        12,
+        248,
+        90,
+        18,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A keyframe of a packet track: the item of its keys track, whose start is the keyframe\'s presentation tick (its",
+        "[Packet::frame], else its decode tick).",
+        "",
+        "A seek finds the IDR picture at or before a tick here, and a frame id the group it lies in.",
+    ], ident: "Key", generics: [], fields: Named([
+        (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [
+            "The run whose packet track holds the keyframe.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("item"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "The keyframe\'s item number in the packet track.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("frame_type"), default: None, since: None, ty: OutOfLine(type_idx: 78), docs: [], slot: None, series_opaque: false),
+        (ident: Some("ordinal"), default: Some(Bool(false)), since: Some((line: 1, revision: 2)), ty: Option(some_ty: NumericAny(Base(U64))), docs: [
+            "The ordinal of the frame at the key\'s start in the track\'s frame index, where a read of the index may start at",
+            "this keyframe: a replay of the index\'s placement from its packet places the same frames from its start on as a",
+            "replay from the track\'s first packet. None where it may not, the keyframe has no frame, or its frame is late.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A label on an item or a span: a class name, a tag.",
+    ], ident: "Label", generics: [], fields: Named([
+        (ident: Some("text"), default: None, since: None, ty: String, docs: [], slot: None, series_opaque: false),
+        (ident: Some("colour"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 67)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A run that read inputs and kept no lineage of them (eventfull_store\'s `RunOptions::lineage` off): a typed describe",
+        "item written when it opens its first input, so what it read is known to be unknown, never taken for nothing read.",
+    ], ident: "LineageOff", generics: [], fields: Named([
+        (ident: Some("of"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [
+            "The run that kept no lineage: one file holds many runs.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [
+            "The first input opened: its run and track.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("track"), default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A switch of an events track\'s live log: the record blocks of an events chain that carry the items of slow tracks",
+        "before their chunks are sealed. Switched on, the log holds every item of the track not yet in a chunk, from item",
+        "`first_ordinal` on; switched off, it holds none once the track\'s next chunk is sealed.",
+    ], ident: "LiveLogMark", generics: [], fields: Named([
+        (ident: Some("track"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "The track\'s number in the run.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("on"), default: None, since: None, ty: Bool, docs: [], slot: None, series_opaque: false),
+        (ident: Some("first_ordinal"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "Ordinal of the first item of the track not yet in a chunk.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A marker a person or agent sets.",
+    ], ident: "Marker", generics: [], fields: Named([
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [], slot: None, series_opaque: false),
+        (ident: Some("colour"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 67)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("note"), default: None, since: None, ty: String, docs: [], slot: None, series_opaque: false),
+        (ident: Some("kind"), default: None, since: None, ty: OutOfLine(type_idx: 98), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "What a marker is for.",
+    ], ident: "MarkerKind", generics: [], variants: [
+        (docs: [
+            "A plain mark.",
+        ], ident: "Note", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "A place to come back to.",
+        ], ident: "Bookmark", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "Something wrong here.",
+        ], ident: "Issue", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "A flag at a point: drawn as a pennant, found by a jump.",
+        ], ident: "Flag", fields: Unit, discriminant: 3, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A media file a run refers to: where it was, what it is, and the clock of a stream\'s time base.",
+        "",
+        "The file stays outside the store (A7). Its content hash finds it again after a move.",
+    ], ident: "MediaRef", generics: [], fields: Named([
+        (ident: Some("path"), default: None, since: None, ty: String, docs: [
+            "Path as the producer saw it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("size_bytes"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "File size when the producer saw it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("content"), default: None, since: None, ty: OutOfLine(type_idx: 60), docs: [], slot: None, series_opaque: false),
+        (ident: Some("container"), default: None, since: None, ty: String, docs: [
+            "Container format (`mp4`, `mkv`, `wav`).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("streams"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 100)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "One stream of a media file.",
+    ], ident: "MediaStream", generics: [], fields: Named([
+        (ident: Some("index"), default: None, since: None, ty: NumericAny(Base(UNib32)), docs: [
+            "Index in the container.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("codec"), default: None, since: None, ty: String, docs: [
+            "Codec name (`h264`, `pcm_s16le`, `opus`).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("time_base"), default: None, since: None, ty: OutOfLine(type_idx: 101), docs: [
+            "Seconds per tick of the stream\'s time base (`1/60000`, `1/48000`).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("clock"), default: None, since: None, ty: OutOfLine(type_idx: 49), docs: [
+            "The media clock: origin `MediaStart`, rate the inverse of the time base.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 4, type_name: "Ratio64", signature: [
+        137,
+        174,
+        169,
+        1,
+        74,
+        66,
+        117,
+        99,
+        119,
+        152,
+        61,
+        87,
+        125,
+        246,
+        5,
+        2,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Consecutive items of a straightened run that came, in the same order, from consecutive items of one run: an item",
+        "of a [StoreNote::OriginMap] track, from the start of the stretch\'s first item to that of its last.",
+    ], ident: "OriginStretch", generics: [], fields: Named([
+        (ident: Some("first"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "Ordinal in the straightened run of the stretch\'s first item.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("count"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "Items in the stretch, at least one.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("source"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [
+            "The run they came from: the run straightened or one of its backfill runs.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("source_first"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "Ordinal in `source` of the stretch\'s first item.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A compressed packet of one stream, a video or a sound frame: the item of a packet track (TL-124).",
+        "",
+        "A packet track holds one stream\'s packets in decode order. An item\'s start is the packet\'s decode tick on the media",
+        "clock (its dts, else its pts, else the tick of the packet before it), its end the start plus its duration. Its",
+        "presentation tick, [frame](Self::frame), is with its stream the frame\'s id.",
+        "",
+        "The bytes are kept as the source had them, followed by FFmpeg\'s 64 zero bytes of input padding, so a decoder reads",
+        "them where they lie.",
+    ], ident: "Packet", generics: [], fields: Named([
+        (ident: Some("pts"), default: None, since: None, ty: Option(some_ty: NumericAny(Base(I64))), docs: [
+            "Its presentation timestamp in the stream\'s time base, as the source has it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("dts"), default: None, since: None, ty: Option(some_ty: NumericAny(Base(I64))), docs: [
+            "Its decode timestamp in the stream\'s time base, as the source has it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("duration"), default: None, since: None, ty: NumericAny(Base(I64)), docs: [
+            "How long it lasts in the stream\'s time base; 0 where the source does not say.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("frame"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 39)), docs: [
+            "Its presentation tick on the media clock: with its stream, the frame\'s id. None where it has no pts.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("frame_type"), default: None, since: None, ty: OutOfLine(type_idx: 78), docs: [], slot: None, series_opaque: false),
+        (ident: Some("keyframe"), default: None, since: None, ty: Bool, docs: [
+            "Whether the container marks it as a keyframe: an IDR picture, or a recovery point.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("group"), default: None, since: None, ty: Option(some_ty: NumericAny(Base(U64))), docs: [
+            "The item number of the IDR picture its group starts at, its own for an IDR; None before the track\'s first IDR",
+            "and for a stream that is not video.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("setup_item"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "The item number of the packet that carries the stream\'s setup in force for this one: its own where it carries",
+            "[setup](Self::setup).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("setup"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 104)), docs: [
+            "The stream\'s setup: on the first packet of a run\'s track, and where the stream\'s parameters change.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("side_data"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 105)), docs: [
+            "Its side data, each with FFmpeg\'s `AVPacketSideDataType` number of its kind.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("padded"), default: None, since: None, ty: Vec(NumericAny(Base(U8))), docs: [
+            "Its bytes, then [PACKET_PADDING] zero bytes.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "What a decoder needs before a stream\'s packets: its parameters, and where its timestamps put tick 0.",
+    ], ident: "StreamSetup", generics: [], fields: Named([
+        (ident: Some("origin_ns"), default: None, since: None, ty: NumericAny(Base(I64)), docs: [
+            "Nanoseconds of the stream\'s timestamps (pts × time base) at tick 0 of the media clock.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("params"), default: None, since: None, ty: OutOfLine(type_idx: 106), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Side data of a packet or a stream: FFmpeg\'s `AVPacketSideDataType` number of its kind, and its bytes.",
+    ], ident: "SideData", generics: [], fields: Named([
+        (ident: Some("kind"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("bytes"), default: None, since: None, ty: Vec(NumericAny(Base(U8))), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A stream\'s parameters: its codec, the codec\'s setup bytes and what its packets decode to.",
+        "",
+        "Numbers that name a codec property (colour, field order) are FFmpeg\'s, which follow ITU-T H.273 where it has one;",
+        "codecs and formats go by FFmpeg\'s names.",
+    ], ident: "StreamParams", generics: [], fields: Named([
+        (ident: Some("index"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "The stream\'s index in its source.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("kind"), default: None, since: None, ty: OutOfLine(type_idx: 107), docs: [], slot: None, series_opaque: false),
+        (ident: Some("codec"), default: None, since: None, ty: String, docs: [
+            "The codec by FFmpeg\'s name: `h264`, `aac`, `mjpeg`.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("codec_tag"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "The container\'s tag of the codec, 0 where none.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("time_base"), default: None, since: None, ty: OutOfLine(type_idx: 108), docs: [
+            "The time base of the packets\' timestamps and durations.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("extradata"), default: None, since: None, ty: Vec(NumericAny(Base(U8))), docs: [
+            "The codec\'s setup bytes: H.264\'s SPS and PPS, AAC\'s AudioSpecificConfig; empty where none.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("bit_rate"), default: None, since: None, ty: NumericAny(Base(I64)), docs: [
+            "Bits a second, 0 where unknown.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("bits_per_coded_sample"), default: None, since: None, ty: NumericAny(Base(I32)), docs: [
+            "Bits a coded sample, 0 where unknown.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("bits_per_raw_sample"), default: None, since: None, ty: NumericAny(Base(I32)), docs: [
+            "Bits a sample before coding, 0 where unknown.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("profile"), default: None, since: None, ty: NumericAny(Base(I32)), docs: [
+            "The codec\'s profile, FFmpeg\'s number; negative where unknown.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("level"), default: None, since: None, ty: NumericAny(Base(I32)), docs: [
+            "The codec\'s level; negative where unknown.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("side_data"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 105)), docs: [
+            "The stream\'s own side data (a display matrix).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("media"), default: None, since: None, ty: OutOfLine(type_idx: 109), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Which kind of stream it is.",
+    ], ident: "StreamKind", generics: [], variants: [
+        (docs: [], ident: "Video", fields: Unit, discriminant: 0, since: None),
+        (docs: [], ident: "Sound", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "Timed metadata, subtitles.",
+        ], ident: "Other", fields: Unit, discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A ratio of two 32-bit integers, as FFmpeg gives time bases and aspect ratios.",
+    ], ident: "Ratio32", generics: [], fields: Named([
+        (ident: Some("num"), default: None, since: None, ty: NumericAny(Base(I32)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("den"), default: None, since: None, ty: NumericAny(Base(I32)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "What a stream\'s packets decode to.",
+    ], ident: "StreamMedia", generics: [], variants: [
+        (docs: [], ident: "Video", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 110), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [], ident: "Sound", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 111), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [], ident: "Other", fields: Unit, discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A video stream\'s pictures.",
+    ], ident: "VideoParams", generics: [], fields: Named([
+        (ident: Some("width"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("height"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("format"), default: None, since: None, ty: Option(some_ty: String), docs: [
+            "The pixel format by FFmpeg\'s name, `yuv420p`.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("sample_aspect"), default: None, since: None, ty: OutOfLine(type_idx: 108), docs: [
+            "The pixels\' aspect ratio; 0/1 where unknown.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("frame_rate"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 108)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("field_order"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Field order: 0 unknown, 1 progressive, then FFmpeg\'s interlaced orders.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("color_range"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Colour range: 0 unknown, 1 video range, 2 full range.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("color_primaries"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("color_trc"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("color_space"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("chroma_location"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Chroma sample location, FFmpeg\'s number.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("video_delay"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Frames a decoder holds before its first output.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A sound stream\'s samples.",
+    ], ident: "SoundParams", generics: [], fields: Named([
+        (ident: Some("rate"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Samples a second.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("channels"), default: None, since: None, ty: NumericAny(Base(U16)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("layout_mask"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "Which speakers the channels are, FFmpeg\'s native mask; 0 where the layout names none.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("format"), default: None, since: None, ty: Option(some_ty: String), docs: [
+            "The sample format by FFmpeg\'s name, `fltp`.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("frame_size"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Samples a channel in each packet, 0 where it varies.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("block_align"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("initial_padding"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Samples the encoder put before the sound.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("trailing_padding"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Samples the encoder put after the sound.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("seek_preroll"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Samples to decode before a seek\'s target to get it right.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Who wrote a run.",
+    ], ident: "Producer", generics: [], fields: Named([
+        (ident: Some("id"), default: None, since: None, ty: String, docs: [
+            "Stable name of the producer (`vad`, `ww link tap`).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("version"), default: None, since: None, ty: OutOfLine(type_idx: 44), docs: [], slot: None, series_opaque: false),
+        (ident: Some("git_sha"), default: None, since: None, ty: String, docs: [
+            "Git commit of the producer\'s build, hex; empty when not known.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A sequence of items that came several times in a row in an events track: the payload of an item of a track of",
+        "repeats, which spans the repeated items.",
+    ], ident: "RepeatedSequence", generics: [], fields: Named([
+        (ident: Some("cycles"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "Times the sequence came in a row, at least 2.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("sequence"), default: None, since: None, ty: Vec(Vec(NumericAny(Base(U8)))), docs: [
+            "The payloads of the sequence\'s items, in order.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A run as its files describe it: its whole id, its record, what the store noted about it and its chains. A typed",
+        "item of track 0 of every file holding the run\'s tracks, whose [TrackDef](ww_tape::TrackDefOwned)s name the run as",
+        "their owner ([RunId::to_tape]).",
+        "",
+        "A run may have several: one written when it begins, then one for each thing added later (a note, a stream chain,",
+        "shared tracks). All hold the same id and record; a reader takes the union of their notes and manifests, and a",
+        "writer writes only what is new. Only the record is part of the [RunId].",
+    ], ident: "RunDescribe", generics: [], fields: Named([
+        (ident: Some("id"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        (ident: Some("record"), default: None, since: None, ty: OutOfLine(type_idx: 115), docs: [], slot: None, series_opaque: false),
+        (ident: Some("notes"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 116)), docs: [
+            "Each once.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("manifest"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 63)), docs: [
+            "The run\'s chains and their tracks, by id only: each track\'s definition is in the chain that holds it.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "What a producer run was: who ran, with what settings, on which inputs, over which range.",
+        "",
+        "Part of the run, written in its describe. Its shrink_wrap bytes, hashed, give the [RunId] (with a nonce), so",
+        "it holds nothing that differs between two runs of the same inputs: no wall time (that is the",
+        "[began](crate::Call::Began) entry\'s), no machine name.",
+    ], ident: "RunRecord", generics: [], fields: Named([
+        (ident: Some("producer"), default: None, since: None, ty: OutOfLine(type_idx: 112), docs: [], slot: None, series_opaque: false),
+        (ident: Some("settings"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 47)), docs: [
+            "The settings the producer declared, typed by its bundle.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("inputs"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 89)), docs: [
+            "The runs read, with the tracks read of each and their ranges (lineage).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("covers"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 40)), docs: [
+            "The range the run covers, on a named clock; none for \"all of what the inputs hold\".",
+        ], slot: None, series_opaque: false),
+        (ident: Some("application"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 47)), docs: [
+            "What the application wants kept with the run and eventfull doesn\'t interpret (R7): model hashes, runtime",
+            "builds, a \"not deterministic\" flag.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("aliases"), default: Some(Bool(false)), since: None, ty: Vec(OutOfLine(type_idx: 34)), docs: [
+            "The ids the run had before it was copied under a new one (a project import that renames runs): a relation",
+            "target, an input or a checkpoint naming one of them resolves to this run. Two runs claiming one id make a",
+            "reference to it ambiguous, shown as such, never picked. Empty for a run written where it is. Part of the",
+            "record, so a copy\'s id differs from the original\'s.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "What the store says about a run that its run record doesn\'t, in its [RunDescribe]: written by the store, never by",
+        "a producer. Not part of the [RunRecord], so the [RunId] doesn\'t depend on it.",
+    ], ident: "StoreNote", generics: [], variants: [
+        (docs: [
+            "A series track holds floats. Fixed point is the default for data a producer controls, so float use stays a",
+            "visible choice.",
+        ], ident: "FloatSeries", fields: Named([
+            (ident: Some("track"), default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "The run is a backfill run of run `of`: it holds late items of it, is read in its layers and is kept and",
+            "deleted with it.",
+        ], ident: "Backfill", fields: Named([
+            (ident: Some("of"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [
+            "The run holds run `of`\'s events tracks merged with its backfill runs, strictly ordered: written by a straighten",
+            "on the user\'s command, with `of`\'s run record.",
+        ], ident: "Straightened", fields: Named([
+            (ident: Some("of"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+        (docs: [
+            "Events track `map` of a straightened run maps the items of its events track `of` to the items they came",
+            "from: one [OriginStretch] per item, in order of [OriginStretch::first].",
+        ], ident: "OriginMap", fields: Named([
+            (ident: Some("map"), default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [], slot: None, series_opaque: false),
+            (ident: Some("of"), default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 3, since: None),
+        (docs: [
+            "Events track `map` of a straightened run holds the [OriginStretch]es of its events track `of` in order of",
+            "source run, then [OriginStretch::source_first]: what an item of a source became.",
+        ], ident: "OriginBySource", fields: Named([
+            (ident: Some("map"), default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [], slot: None, series_opaque: false),
+            (ident: Some("of"), default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 4, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The head of track `track` of run `run`: its stream file, `len` bytes long, without its chunks\' payloads.",
+    ], ident: "TrackHead", generics: [], fields: Named([
+        (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [], slot: None, series_opaque: false),
+        (ident: Some("track"), default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [], slot: None, series_opaque: false),
+        (ident: Some("len"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "The file\'s length in bytes.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("kept"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 80)), docs: [
+            "The bytes kept, in order of offset, none overlapping another or a pruned span.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("pruned"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 61)), docs: [
+            "The chunks\' payloads removed, in order of offset.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Why a source\'s pieces don\'t fold over a range.",
+    ], ident: "Unfolded", generics: [], variants: [
+        (docs: [
+            "Bytes of the source\'s pieces walked without their index that no block explains: chunks of the range may be lost.",
+        ], ident: "Skipped", fields: Named([
+            (ident: Some("bytes"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "Pieces whose head doesn\'t read: no head vouches for the track\'s number there.",
+        ], ident: "Headless", fields: Named([
+            (ident: Some("pieces"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [
+            "The source\'s pieces don\'t read as the range needs: an index that names other chunks, overlapping chunks.",
+        ], ident: "Unreadable", fields: Unit, discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+], traits: [
+    InLine(level: (docs: [
+        "Every change to a project: what is said about one of its runs, on that run\'s facts track, and about the project",
+        "itself, on the project track.",
+        "",
+        "The trait is both the API and the record: each method takes the payload of the [Call] of its name, a call made is",
+        "written as that [Call] in an [Entry] on the track [Call::track] names, and it returns the entry it wrote.",
+    ], crate_idx: 0, trait_name: "Project", items: [
+        (id: 0, kind: Method(args: [
+            (ident: "tracks", ty: OutOfLine(type_idx: 0), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "began", docs: [
+            "A writer begins run `run` with its first tracks.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 1, kind: Method(args: [
+            (ident: "tracks", ty: OutOfLine(type_idx: 0), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "tracks_added", docs: [
+            "Tracks added to a run after it began.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 2, kind: Method(args: [
+            (ident: "put", ty: OutOfLine(type_idx: 3), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "put", docs: [
+            "The run shown over tracks, above the puts it names. Refused for a run that is hidden, aborted or missing a",
+            "track, or a range on another clock than a track\'s.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 3, kind: Method(args: [
+            (ident: "withdraw", ty: OutOfLine(type_idx: 4), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "withdraw", docs: [
+            "A put taken back for some of its tracks.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 4, kind: Method(args: [
+            (ident: "cut", ty: OutOfLine(type_idx: 5), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "cut", docs: [
+            "Stretches of a run\'s tracks removed.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 5, kind: Method(args: [
+            (ident: "keep", ty: OutOfLine(type_idx: 6), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "keep", docs: [
+            "Stretches of a cut kept.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 6, kind: Method(args: [
+            (ident: "abort", ty: OutOfLine(type_idx: 7), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "abort", docs: [
+            "The producer stops a run early.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 7, kind: Method(args: [
+            (ident: "run", ty: OutOfLine(type_idx: 8), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "closed", docs: [
+            "A writer ends its session on a run.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 8, kind: Method(args: [
+            (ident: "run", ty: OutOfLine(type_idx: 8), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "recovered", docs: [
+            "A recovery ends a run whose writer stopped without closing it.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 9, kind: Method(args: [
+            (ident: "run", ty: OutOfLine(type_idx: 8), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "reopened", docs: [
+            "A writer takes a closed run again to write on. Refused while a session writes it.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 10, kind: Method(args: [
+            (ident: "run", ty: OutOfLine(type_idx: 8), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "delete_run", docs: [
+            "A run hidden. Refused while a put of it is shown or another process writes it.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 11, kind: Method(args: [
+            (ident: "run", ty: OutOfLine(type_idx: 8), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "restore_run", docs: [
+            "A hidden run shown again. Refused once a compact or a prune removed its bytes.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 12, kind: Method(args: [
+            (ident: "prune", ty: OutOfLine(type_idx: 9), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "prune_track", docs: [
+            "A track of a closed run pruned: its data gone, its head kept. Refused while a session writes the run.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 13, kind: Method(args: [
+            (ident: "create", ty: OutOfLine(type_idx: 10), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "create", docs: [
+            "A project made.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 14, kind: Method(args: [
+            (ident: "opened", ty: OutOfLine(type_idx: 11), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "opened", docs: [
+            "An open\'s first action.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 15, kind: Method(args: [
+            (ident: "saved_as", ty: OutOfLine(type_idx: 12), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "saved_as", docs: [
+            "The project a copy came from.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 16, kind: Method(args: [
+            (ident: "attach", ty: OutOfLine(type_idx: 13), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "attach", docs: [
+            "A file of another writer attached.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 17, kind: Method(args: [
+            (ident: "relink", ty: OutOfLine(type_idx: 14), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "relink", docs: [
+            "An attached file found at another path.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 18, kind: Method(args: [
+            (ident: "detach", ty: OutOfLine(type_idx: 15), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "detach", docs: [
+            "An attached file dropped.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 19, kind: Method(args: [
+            (ident: "item", ty: OutOfLine(type_idx: 16), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "put_item", docs: [
+            "A user item put.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 20, kind: Method(args: [
+            (ident: "delete", ty: OutOfLine(type_idx: 17), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "delete_item", docs: [
+            "A user item deleted.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 21, kind: Method(args: [
+            (ident: "segment", ty: OutOfLine(type_idx: 18), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "put_map_segment", docs: [
+            "A manual map segment put.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 22, kind: Method(args: [
+            (ident: "segment", ty: OutOfLine(type_idx: 19), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "drop_map_segment", docs: [
+            "A manual map segment dropped.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 23, kind: Method(args: [
+            (ident: "pin", ty: OutOfLine(type_idx: 20), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "pin", docs: [
+            "A run pinned for a track.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 24, kind: Method(args: [
+            (ident: "unpin", ty: OutOfLine(type_idx: 21), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "unpin", docs: [
+            "A pin dropped.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 25, kind: Method(args: [
+            (ident: "transaction", ty: OutOfLine(type_idx: 22), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "store_transaction", docs: [
+            "A store transaction named.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 26, kind: Method(args: [
+            (ident: "point", ty: OutOfLine(type_idx: 23), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "restore_point", docs: [
+            "A restore point made.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 27, kind: Method(args: [
+            (ident: "prune", ty: OutOfLine(type_idx: 24), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "prune", docs: [
+            "Pieces pruned.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 28, kind: Method(args: [
+            (ident: "compact", ty: OutOfLine(type_idx: 25), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "compact", docs: [
+            "The file compacted.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 29, kind: Method(args: [
+            (ident: "mirror", ty: OutOfLine(type_idx: 26), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "set_mirror", docs: [
+            "A mirror set.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 30, kind: Method(args: [
+            (ident: "failed", ty: OutOfLine(type_idx: 27), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "mirror_failed", docs: [
+            "A mirror ended.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 31, kind: Method(args: [
+            (ident: "end", ty: OutOfLine(type_idx: 28), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "end_mirror", docs: [
+            "A mirror turned off.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 32, kind: Method(args: [
+            (ident: "combine", ty: OutOfLine(type_idx: 29), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "combine", docs: [
+            "Files combined.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 33, kind: Method(args: [
+            (ident: "undo", ty: OutOfLine(type_idx: 30), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "undo", docs: [
+            "An entry undone. Refused for an entry with no inverse or undone already.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 34, kind: Method(args: [
+            (ident: "redo", ty: OutOfLine(type_idx: 31), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "redo", docs: [
+            "An undo undone.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 35, kind: Method(args: [
+            (ident: "revert", ty: OutOfLine(type_idx: 32), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: None, ident: "revert", docs: [
+            "Another actor\'s entry undone.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+        (id: 36, kind: Method(args: [
+            (ident: "gap", ty: OutOfLine(type_idx: 33), default: None, flatten: false),
+        ], return_ty: Some(Result(ok_ty: OutOfLine(type_idx: 1), err_ty: OutOfLine(type_idx: 2))), errors: None), multiplicity: Flat, since: Some((line: 1, revision: 1)), ident: "gap", docs: [
+            "A track of a run recorded nothing over a stretch. Refused for a track the run lacks, or a run whose bytes are",
+            "removed.",
+        ], optional: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None)), identity: None),
+    ], compact_id: None, meta: Some((claim: None, shares: [], labels: [], effects: (2), track: None))), crate_idx: 0),
+], ext_crates: [
+    (crate_id: "eventfull_core", version: (major: 0, minor: 47, patch: 3, pre: None, build: None)),
+    (crate_id: "eventfull_time", version: (major: 0, minor: 47, patch: 3, pre: None, build: None)),
+    (crate_id: "ww_version", version: (major: 0, minor: 2, patch: 0, pre: None, build: None)),
+    (crate_id: "ww_tape", version: (major: 0, minor: 17, patch: 1, pre: None, build: None)),
+    (crate_id: "exact_units", version: (major: 0, minor: 1, patch: 0, pre: None, build: None)),
+], root_omitted: None, wire: Some((line: 1, revision: 2)), ext_wire: Some([
+    Some((line: 1, revision: 2)),
+    Some((line: 1, revision: 0)),
+    Some((line: 1, revision: 0)),
+]))
