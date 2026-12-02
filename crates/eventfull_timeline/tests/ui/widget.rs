@@ -495,6 +495,33 @@ fn a_right_drag_zooms_and_a_double_click_fits_the_run() {
     assert_eq!(h.state().view.window(), fitted.window(), "a double-click fits the run");
 }
 
+/// Resting the pointer on a lane's name shows the host's note on its track (TL-134); a track the host says nothing of
+/// shows none, and moving off drops it.
+#[test]
+fn a_lane_s_name_shows_the_host_s_note() {
+    let mut h = harness(7);
+    settle(&mut h, 8);
+    let [frames, errors, _] = h.state().sample.tracks;
+    let t = h.state_mut().timeline.as_mut().expect("timeline");
+    t.set_lane_notes(Some(Box::new(move |f| (f.id != errors).then(|| format!("{} carries CAN frames", f.label)))));
+    let label = t.tracks().get(frames).expect("frames known").label.clone();
+    let (head, errors_head) = (t.head_rect(frames).expect("frames' head"), t.head_rect(errors).expect("errors' head"));
+    let note = format!("{label} carries CAN frames");
+    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+    h.hover_at(head.center());
+    h.run_steps(2);
+    h.get_by_label(&note);
+    h.hover_at(errors_head.center());
+    h.run_steps(2);
+    assert!(
+        h.query_by_label_contains("carries CAN frames").is_none(),
+        "no note on a track the host says nothing of"
+    );
+    h.hover_at(egui::pos2(head.center().x, 4.0));
+    h.run_steps(2);
+    assert!(h.query_by_label(&note).is_none(), "off the heads");
+}
+
 /// A decoder of the sample's CAN errors: a label, a category and a tooltip line from the payload.
 struct CanError;
 

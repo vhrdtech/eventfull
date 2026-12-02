@@ -7,9 +7,12 @@
 //!
 //! An overlay lane (TRK-18) hands the provider a body per track it draws, its host's first. Its head lists them as
 //! chips, each with its value at the cursor; a click on a chip makes that track the one the pointer reads.
+//!
+//! A lane's head shows the host's note on its track while the pointer rests on the name (TL-134).
 
 mod edit;
 mod glyphs;
+mod heads;
 mod layers;
 mod reads;
 mod transport;
@@ -32,6 +35,7 @@ pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::Mark;
 use eventfull_view::packets::{LaneLook, RowRule};
+pub use heads::LaneNotes;
 use layers::{Chip, Drawn, Part};
 pub use reads::LaneError;
 pub use transport::{Click, CursorMove};
@@ -158,6 +162,10 @@ pub struct Timeline {
     store: Arc<Store>,
     /// The editor and what it drew, while editing is on.
     editing: Option<edit::Editing>,
+    /// The host's notes on the lanes (TL-134).
+    notes: Option<LaneNotes>,
+    /// The track lanes' heads on screen.
+    heads: heads::Heads,
 }
 
 impl Timeline {
@@ -211,6 +219,8 @@ impl Timeline {
             transport_keys: true,
             store,
             editing: None,
+            notes: None,
+            heads: heads::Heads::default(),
         })
     }
 
@@ -279,6 +289,12 @@ impl Timeline {
         self.transport_keys = on;
     }
 
+    /// Shows `notes`' text on a track's lane while the pointer rests on its name, from the next frame on (TL-134): what
+    /// the track carries, as its host knows it. None shows no note.
+    pub fn set_lane_notes(&mut self, notes: Option<LaneNotes>) {
+        self.notes = notes;
+    }
+
     /// The lanes as last built.
     pub fn lanes(&self) -> &Lanes {
         &self.lanes
@@ -331,6 +347,11 @@ impl Timeline {
     /// Where the body of `track`'s lane was on screen last frame, if it was.
     pub fn lane_rect(&self, track: TrackId) -> Option<Rect> {
         self.bodies.iter().find(|(t, _)| *t == track).map(|(_, r)| *r)
+    }
+
+    /// Where the head of `track`'s lane, with its name, was on screen last frame, if it was.
+    pub fn head_rect(&self, track: TrackId) -> Option<Rect> {
+        self.heads.rects.iter().find(|(t, _)| *t == track).map(|(_, r)| *r)
     }
 
     /// Where the bodies of the lanes on screen last frame were, all together: a host draws a strip of its own along the
@@ -521,6 +542,7 @@ impl Timeline {
             edit = e.frame(ui, &scene).or(edit);
         }
         self.chip_clicks(ui);
+        self.heads.frame(ui, (rect.min, &a), (theme, &self.shown.tracks, self.notes.as_ref()));
         let mut click = None;
         if let Some(Hit::Lane { slot, along, .. }) = w.clicked {
             let track = a.slots.get(slot).and_then(Slot::track).map(|t| self.active_layer(t));

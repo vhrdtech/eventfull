@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- A lane's name shows a note its host gives on the track, `Timeline::set_lane_notes` (TL-134).
+
 ## [0.49.1] - 2026-12-02
 
 ### Added
