@@ -5,8 +5,8 @@ use std::path::Path;
 
 use eventfull_core::{Ends, EventsDef, RunId, TrackId};
 use eventfull_store::{
-    ChunkCache, CloseAs, EventItem, EventsChain, EventsOptions, Follow, MemoryBound, ProjectFile, ProjectOptions, ReadMode, Refused,
-    RunOptions, RunReader, SealedEnd, Store, StoreError, StoreOptions,
+    ChunkCache, CloseAs, EventCount, EventItem, EventsChain, EventsOptions, Follow, MemoryBound, ProjectFile, ProjectOptions, ReadMode,
+    Refused, RunOptions, RunReader, SealedEnd, Store, StoreError, StoreOptions,
 };
 use eventfull_time::Tick;
 use ww_tape::TrackDefOwned;
@@ -470,8 +470,22 @@ fn a_store_open_to_read_follows_an_own_track_while_it_is_written_and_reopened() 
     assert_eq!(r.follow_passed(), 0);
 }
 
-#[test]
-fn damage_in_a_followed_stream_file_ends_its_track_alone() {
+/// A store open to read on a project whose run is still written, its stream file damaged in one chunk.
+struct Damaged {
+    store: Store,
+    /// The packets' count over every item
+    packets: EventCount,
+    /// The notes' count over every item
+    notes: EventCount,
+    /// The packets before the damaged chunk
+    before: u64,
+    /// The scratch folder the project is in
+    _root: tempfile::TempDir,
+}
+
+/// The project of [Damaged], its stream file of packets of 200 items damaged in the chunk `pick` chooses from the
+/// file's blocks and the byte its follow starts at.
+fn damaged_follow(pick: impl Fn(&[(usize, Option<u64>)], usize) -> usize) -> Damaged {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = begin(root.path(), options(16, 4));
     let mut h = w.add_events_track_with(&packets(), OWN).expect("track");
@@ -486,33 +500,61 @@ fn damage_in_a_followed_stream_file_ends_its_track_alone() {
     // the writer stops with the run open: a store open to read follows it
     drop((h, n));
     drop(w);
-    let path =
-        eventfull_store::layout::stream_file(&eventfull_store::layout::files_dir(&common::project_path(root.path())), run, id(&packets()));
+    let project = common::project_path(root.path());
+    let path = eventfull_store::layout::stream_file(&eventfull_store::layout::files_dir(&project), run, id(&packets()));
+    let whole = Store::open_read(&project, StoreOptions::deterministic(), Follow::OnRefresh).expect("open to read");
+    let start = whole.stream_follow_start(run, id(&packets())).expect("a follow after the pieces cut");
     let ends = blocks(&path);
-    // the chunk that ends at item 96: the chunks before it are whole
-    let at = ends.iter().position(|(_, e)| *e == Some(96)).expect("a chunk ending at item 96");
-    let start = ends[at - 1].0;
+    let at = pick(&ends, usize::try_from(start).expect("small"));
     let mut bytes = std::fs::read(&path).expect("read");
-    bytes[start + 12] ^= 0x5a;
+    bytes[ends[at - 1].0 + 12] ^= 0x5a;
     std::fs::write(&path, &bytes).expect("write");
 
-    let r = Store::open_read(&common::project_path(root.path()), StoreOptions::deterministic(), Follow::OnRefresh).expect("open to read");
+    let r = Store::open_read(&project, StoreOptions::deterministic(), Follow::OnRefresh).expect("open to read");
     assert!(r.follow_damage().is_empty(), "the project file is whole: {:?}", r.follow_damage());
     let snap = r.snapshot().expect("snapshot");
     let all = eventfull_time::TickSpan::new(Tick(0), Tick(1_000_000)).expect("a span");
-    let packets = snap.runs[&run].tracks[&id(&packets())]
-        .reads(ChunkCache::process())
-        .expect("reads")
-        .count(all)
-        .expect("count");
-    assert_eq!(packets.items, 80, "the chunks before the damage: {packets:?}");
+    let count = |t: TrackId| snap.runs[&run].tracks[&t].reads(ChunkCache::process()).expect("reads").count(all).expect("count");
+    let (packets, notes) = (count(id(&packets())), count(id(&notes())));
+    drop(snap);
+    let before = ends[..at].iter().rev().find_map(|(_, e)| *e).unwrap_or(0);
+    Damaged { store: r, packets, notes, before, _root: root }
+}
+
+/// Damage after the newest checkpoint or close of a followed stream file ends its track there, and that track alone.
+#[test]
+fn damage_in_a_followed_stream_file_ends_its_track_alone() {
+    let Damaged { packets, notes, before, .. } = damaged_follow(|ends, start| {
+        ends.iter()
+            .position(|(end, item)| item.is_some() && *end > start)
+            .expect("a chunk after the follow start")
+    });
+    assert!(before > 100, "the damage lies in a later piece: {before}");
+    assert_eq!(packets.items, before, "the chunks before the damage: {packets:?}");
     assert!(packets.tail_damage_places >= 1, "the damage after the track's end is said: {packets:?}");
-    let notes = snap.runs[&run].tracks[&id(&notes())]
+    assert_eq!((notes.items, notes.tail_damage_places), (40, 0), "{notes:?}");
+}
+
+/// Damage before the newest checkpoint or close of a followed stream file, which its index lists, is a chunk that
+/// doesn't read, as in a closed run: the open doesn't read the chunks there, and the track goes on after it.
+#[test]
+fn damage_before_a_followed_stream_files_follow_start_is_a_chunk_that_does_not_read() {
+    let Damaged { store: r, packets: counted, notes: noted, before, _root } = damaged_follow(|ends, start| {
+        let at = ends.iter().position(|(_, e)| *e == Some(96)).expect("a chunk ending at item 96");
+        assert!(ends[at].0 < start, "the chunk lies before the follow start");
+        at
+    });
+    assert_eq!(before, 80, "the chunk of items 80 to 96");
+    assert_eq!((counted.items, counted.tail_damage_places), (192, 0), "every chunk, by its index: {counted:?}");
+    let snap = r.snapshot().expect("snapshot");
+    let run = *snap.runs.keys().next().expect("the run");
+    let verified = snap.runs[&run].tracks[&id(&packets())]
         .reads(ChunkCache::process())
         .expect("reads")
-        .count(all)
-        .expect("count");
-    assert_eq!((notes.items, notes.tail_damage_places), (40, 0), "{notes:?}");
+        .verify(0..200)
+        .expect("verify");
+    assert_eq!(verified.damaged.len(), 1, "the damaged chunk: {verified:?}");
+    assert_eq!((noted.items, noted.tail_damage_places), (40, 0), "{noted:?}");
 }
 
 #[test]

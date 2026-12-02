@@ -283,6 +283,24 @@ impl Store {
         self.inner.followed_status().0
     }
 
+    /// In a store open to read, where the follower's walk of the project file started: right after the newest
+    /// checkpoint, the blocks before it taken from the file's index. None for a walk from the first block, or a store
+    /// not open to read. Waits while the follower's thread reads ([Follow::Watched]).
+    pub fn follow_start(&self) -> Option<u64> {
+        let follower = self.inner.follower.as_ref()?;
+        follower.held("a follower that panicked leaves its runs in no state to trust").start()
+    }
+
+    /// In a store open to read, where the follow of run `run`'s stream file of track `track` started: right after
+    /// the newest checkpoint of its newest piece that has one, the blocks before it taken from the file's index. None for a walk from
+    /// the first block, a file not followed (its run closed, or not known yet), or a store not open to read.
+    pub fn stream_follow_start(&self, run: RunId, track: TrackId) -> Option<u64> {
+        let follower = self.inner.follower.as_ref()?;
+        follower
+            .held("a follower that panicked leaves its runs in no state to trust")
+            .stream_start(run, track)
+    }
+
     /// The project file; None for a store kept in memory ([Store::memory]).
     pub fn path(&self) -> Option<&Path> {
         self.inner.project.path()

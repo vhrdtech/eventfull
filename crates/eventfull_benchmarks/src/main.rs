@@ -485,6 +485,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("store-open") => store_open::run(args.get(2).map_or(".", String::as_str))?,
         Some("store-open-runs") => store_open::many(args.get(2).map_or(".", String::as_str), args.get(3).map_or("500", String::as_str))?,
         Some("store-open-file") => store_open::file(args.get(2).map_or("", String::as_str))?,
+        Some("store-open-write") => store_open::write(args.get(2).map_or("", String::as_str))?,
         Some("store-open-writer") => store_open::writer(args.get(2).map_or("", String::as_str), args.get(3).map_or("1", String::as_str))?,
         Some("read-path") => read_path::run(args.get(2).map_or(".", String::as_str))?,
         Some("inputs") => inputs::run(args.get(2).map_or(".", String::as_str))?,
