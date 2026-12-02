@@ -90,18 +90,21 @@ fn skipped(rec: &Recording, t: i64) -> bool {
     rec.jump.is_some_and(|(a, b)| a.get() <= t && t < b.get())
 }
 
-/// How [`write_with`] writes a recording: its sound's rate and where its timestamps start.
+/// How [`write_with`] writes a recording: its sound's rate, where its timestamps start, and its GOP shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WriteOptions {
     /// The tone's sample rate.
     pub audio_rate: i32,
     /// The first frame's and the first sample's timestamp: a later part of a longer recording.
     pub start: Millis<i64>,
+    /// Every keyframe an IDR picture, decodable on its own; off keeps the open-GOP recovery points libx264 would
+    /// otherwise use with B-frames, for callers that still need that shape.
+    pub closed_gop: bool,
 }
 
 impl Default for WriteOptions {
     fn default() -> Self {
-        Self { audio_rate: AUDIO_RATE, start: Millis::new(0) }
+        Self { audio_rate: AUDIO_RATE, start: Millis::new(0), closed_gop: true }
     }
 }
 
@@ -116,7 +119,7 @@ pub fn write_with(path: &Path, rec: &Recording, options: WriteOptions) -> Result
     ffmpeg_next::log::set_level(ffmpeg_next::log::Level::Error);
     let mut output = format::output(path).map_err(ff("create the file"))?;
     let global = output.format().flags().contains(format::Flags::GLOBAL_HEADER);
-    let mut video = video_encoder(rec, global)?;
+    let mut video = video_encoder(rec, &options, global)?;
     output.add_stream(video.codec()).map_err(ff("add a stream"))?.set_parameters(&video);
     let mut audio = if rec.audio {
         Some(audio_encoder(global, options.audio_rate)?)
@@ -194,13 +197,14 @@ pub fn frame_spans(rec: &Recording) -> Vec<(i64, i64)> {
     spans
 }
 
-fn video_encoder(rec: &Recording, global: bool) -> Result<encoder::Video, FfmpegError> {
+fn video_encoder(rec: &Recording, options: &WriteOptions, global: bool) -> Result<encoder::Video, FfmpegError> {
     let shape = H264Shape {
         width: rec.width,
         height: rec.height,
         fps: rec.fps,
         gop: rec.gop,
         b_frames: rec.b_frames,
+        closed_gop: options.closed_gop,
     };
     h264_encoder(shape, global)
 }

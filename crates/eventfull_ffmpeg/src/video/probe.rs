@@ -37,6 +37,8 @@ pub(crate) struct H264Shape {
     pub(crate) gop: u32,
     /// B-frames between reference frames.
     pub(crate) b_frames: u32,
+    /// Every keyframe an IDR picture, decodable on its own; off leaves libx264 free to use open-GOP recovery points.
+    pub(crate) closed_gop: bool,
 }
 
 /// An open libx264 encoder of `shape`, its headers global where the container keeps them apart from the stream.
@@ -50,8 +52,16 @@ pub(crate) fn h264_encoder(shape: H264Shape, global: bool) -> Result<encoder::Vi
     enc.set_frame_rate(Some(Rational::new(shape.fps, 1)));
     enc.set_gop(shape.gop);
     enc.set_max_b_frames(shape.b_frames as usize);
+    // set_flags overwrites rather than ORs, so both flags are combined here
+    let mut flags = codec::Flags::empty();
     if global {
-        enc.set_flags(codec::Flags::GLOBAL_HEADER);
+        flags |= codec::Flags::GLOBAL_HEADER;
+    }
+    if shape.closed_gop {
+        flags |= codec::Flags::CLOSED_GOP;
+    }
+    if !flags.is_empty() {
+        enc.set_flags(flags);
     }
     let mut options = Dictionary::new();
     options.set("preset", "ultrafast");
@@ -89,6 +99,7 @@ fn clip() -> Result<(codec::Parameters, Vec<Packet>), FfmpegError> {
         fps: 30,
         gop: PROBE_GOP,
         b_frames: PROBE_B_FRAMES,
+        closed_gop: true,
     };
     let mut enc = h264_encoder(shape, true)?;
     let mut picture = frame::Video::new(Pixel::YUV420P, PROBE_WIDTH, PROBE_HEIGHT);

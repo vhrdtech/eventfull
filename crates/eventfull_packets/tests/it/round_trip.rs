@@ -29,73 +29,81 @@ fn packets_read_from_the_tape_are_the_demuxers() {
 #[test]
 fn the_tape_decodes_to_the_files_frames_and_sound() {
     let dir = tempfile::tempdir().expect("scratch");
-    let path = common::write(dir.path(), "rec.ts", &common::recording());
-    let store = common::store(dir.path());
-    let run = common::taped(&store, &path, common::options(16, 4));
-    let (frames, sound) = common::decode(MediaSource::File(path.clone()));
-    let (got_frames, got_sound) = common::decode(MediaSource::Packets(Box::new(common::tape(&store, run))));
-    assert_eq!(got_frames.len(), frames.len());
-    assert!(got_frames == frames, "the frames bit for bit");
-    assert_ne!(sound.len(), 0, "the tape's sound decodes");
-    assert!(got_sound == sound, "the sound sample for sample");
+    for name in ["rec.ts", "rec.mp4"] {
+        let path = common::write(dir.path(), name, &common::recording());
+        let store = common::store(&dir.path().join(name.replace('.', "-")));
+        let run = common::taped(&store, &path, common::options(16, 4));
+        let (frames, sound) = common::decode(MediaSource::File(path.clone()));
+        let (got_frames, got_sound) = common::decode(MediaSource::Packets(Box::new(common::tape(&store, run))));
+        assert_eq!(got_frames.len(), frames.len(), "{name}");
+        assert!(got_frames == frames, "{name}: the frames bit for bit");
+        assert_ne!(sound.len(), 0, "{name}: the tape's sound decodes");
+        assert!(got_sound == sound, "{name}: the sound sample for sample");
+    }
 }
 
 #[test]
 fn the_keys_resolve_every_frame_id_to_its_item() {
     let dir = tempfile::tempdir().expect("scratch");
-    let path = common::write(dir.path(), "rec.ts", &common::recording());
-    let store = common::store(dir.path());
-    let run = common::taped(&store, &path, common::options(16, 4));
-    let (video, _) = common::defs();
-    let keys = Keys::read(&store, run, video.keys_id().expect("a keys track")).expect("keys");
-    let mut file = TrackFile::open(&store, run, video.packets_id()).expect("the track");
-    let mut frames = 0;
-    let mut idr = Vec::new();
-    for item in 0..file.items() {
-        let p = file.item(item).expect("read").expect("sealed");
-        let packet = p.packet().expect("a packet");
-        if packet.frame_type == FrameType::Idr {
-            idr.push(item);
+    // closed GOP by default: every GOP's keyframe is an IDR picture, in MPEG-TS and in MP4 alike
+    for name in ["rec.ts", "rec.mp4"] {
+        let path = common::write(dir.path(), name, &common::recording());
+        let store = common::store(&dir.path().join(name.replace('.', "-")));
+        let run = common::taped(&store, &path, common::options(16, 4));
+        let (video, _) = common::defs();
+        let keys = Keys::read(&store, run, video.keys_id().expect("a keys track")).expect("keys");
+        let mut file = TrackFile::open(&store, run, video.packets_id()).expect("the track");
+        let mut frames = 0;
+        let mut idr = Vec::new();
+        for item in 0..file.items() {
+            let p = file.item(item).expect("read").expect("sealed");
+            let packet = p.packet().expect("a packet");
+            if packet.frame_type == FrameType::Idr {
+                idr.push(item);
+            }
+            let frame = packet.frame.expect("a pts");
+            assert_eq!(find_frame(&mut file, &keys, frame).expect("find"), Some(item), "{name}: frame at {}", frame.0);
+            frames += 1;
         }
-        let frame = packet.frame.expect("a pts");
-        assert_eq!(find_frame(&mut file, &keys, frame).expect("find"), Some(item), "frame at {}", frame.0);
-        frames += 1;
+        assert_eq!(frames, 120, "{name}: four seconds at 30 fps");
+        let keyed: Vec<u64> = keys.all().iter().filter(|k| k.key.frame_type == FrameType::Idr).map(|k| k.key.item).collect();
+        assert_eq!(keyed, idr, "{name}: a key per IDR picture");
+        assert_eq!(idr.len(), 4, "{name}: one IDR picture a second, every GOP closed");
+        assert!(keys.all().iter().all(|k| k.key.run == run));
+        assert_eq!(find_frame(&mut file, &keys, Tick(1)).expect("find"), None, "{name}: no frame shows at 1 ns");
     }
-    assert_eq!(frames, 120, "four seconds at 30 fps");
-    let keyed: Vec<u64> = keys.all().iter().filter(|k| k.key.frame_type == FrameType::Idr).map(|k| k.key.item).collect();
-    assert_eq!(keyed, idr, "a key per IDR picture");
-    assert_eq!(idr.len(), 4, "one a second");
-    assert!(keys.all().iter().all(|k| k.key.run == run));
-    assert_eq!(find_frame(&mut file, &keys, Tick(1)).expect("find"), None, "no frame shows at 1 ns");
 }
 
 #[test]
 fn a_seek_starts_the_video_at_the_idr_picture_at_or_before_the_tick() {
     let dir = tempfile::tempdir().expect("scratch");
-    let path = common::write(dir.path(), "rec.ts", &common::recording());
-    let store = common::store(dir.path());
-    let run = common::taped(&store, &path, common::options(16, 4));
-    let mut tape = common::tape(&store, run);
-    let video = tape.streams().iter().find(|s| s.kind == PacketKind::Video).expect("a video stream").index;
-    let tb = tape.streams().iter().find(|s| s.index == video).expect("video").time_base;
-    let origin = tape.origin_ns();
-    for second in [0, 1, 2, 3] {
-        let at = Tick(second * 1_000_000_000 + 400_000_000);
-        tape.seek(at).expect("seek");
-        let first = loop {
-            match tape.next().expect("next") {
-                Next::Packet(p) if p.stream == video => break p,
-                Next::Packet(_) | Next::Params(_) => {}
-                other => panic!("a video packet after a seek, not {other:?}"),
-            }
-        };
-        assert!(first.keyframe, "a seek to {at:?} starts at a keyframe");
-        let pts = first.pts.expect("a pts");
-        let shown = i128::from(pts) * i128::from(tb.num) * 1_000_000_000 / i128::from(tb.den) - origin;
-        assert!(
-            shown <= i128::from(at.0) && shown > i128::from(at.0) - 1_000_000_000,
-            "{second}: the IDR picture before, at {shown}"
-        );
+    // a resume from any of the recording's 4 keys, not only its first, lands on a real IDR picture
+    for name in ["rec.ts", "rec.mp4"] {
+        let path = common::write(dir.path(), name, &common::recording());
+        let store = common::store(&dir.path().join(name.replace('.', "-")));
+        let run = common::taped(&store, &path, common::options(16, 4));
+        let mut tape = common::tape(&store, run);
+        let video = tape.streams().iter().find(|s| s.kind == PacketKind::Video).expect("a video stream").index;
+        let tb = tape.streams().iter().find(|s| s.index == video).expect("video").time_base;
+        let origin = tape.origin_ns();
+        for second in [0, 1, 2, 3] {
+            let at = Tick(second * 1_000_000_000 + 400_000_000);
+            tape.seek(at).expect("seek");
+            let first = loop {
+                match tape.next().expect("next") {
+                    Next::Packet(p) if p.stream == video => break p,
+                    Next::Packet(_) | Next::Params(_) => {}
+                    other => panic!("{name}: a video packet after a seek, not {other:?}"),
+                }
+            };
+            assert!(first.keyframe, "{name}: a seek to {at:?} starts at a keyframe");
+            let pts = first.pts.expect("a pts");
+            let shown = i128::from(pts) * i128::from(tb.num) * 1_000_000_000 / i128::from(tb.den) - origin;
+            assert!(
+                shown <= i128::from(at.0) && shown > i128::from(at.0) - 1_000_000_000,
+                "{name} {second}: the IDR picture before, at {shown}"
+            );
+        }
     }
 }
 

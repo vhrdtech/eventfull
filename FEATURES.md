@@ -1616,6 +1616,16 @@ the note says so.
   4, 3 frame, 3 slice and one-a-core threads, and with every sink threaded behind queues of 1 and 8; a threaded
   sink's error and panic reach the pump). Benchmark: eventfull_benchmarks `media-read` on a 180 s 1080p60 H.264
   file, 14 cores: 464 fps on one thread, 1822 fps on one a core (3.9x).
+- ✅ **TL-126 synth-closed-gop**: the synthetic recording's encoder closes every GOP by default (P2555#2dec-0723).
+  With B-frames and a container whose headers go in extradata (MP4, Matroska), libx264 left later keyframes as
+  open-GOP recovery points, not IDR pictures: only the file's first frame could start a decode. `eventfull_ffmpeg`'s
+  `H264Shape::closed_gop` sets `AV_CODEC_FLAG_CLOSED_GOP` (`Flags::set_flags` overwrites rather than ORs, so it is
+  combined with `GLOBAL_HEADER` in one call); `synth::WriteOptions::closed_gop` (default `true`) carries it to
+  `Recording`'s writer, `false` kept for callers that still want open GOP. Tested: eventfull_ffmpeg
+  `tests/it/packets.rs` (an MP4 file's keyframes all IDR by default; `closed_gop: false` keeps the old recovery-point
+  shape), `tests/it/from.rs` (a resume from a middle IDR picture in MP4 writes what a read from 0 writes);
+  eventfull_packets `tests/it/round_trip.rs` (the keys track lists an IDR at every GOP of an MP4 recording, and a
+  seek to each lands on it, not only the first).
 
 From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawing.
 

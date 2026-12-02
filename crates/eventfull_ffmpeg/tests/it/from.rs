@@ -244,11 +244,21 @@ fn spans_joined_at_idr_pictures_write_what_one_read_writes() {
 #[test]
 fn spans_joined_anywhere_write_what_one_read_writes() {
     let dir = tempfile::tempdir().expect("scratch");
-    // MP4 at 44.1 kHz: the later keyframes are recovery points, so each span decodes from the first IDR picture
+    // MP4 at 44.1 kHz, units with length prefixes; none of these starts lands on a keyframe
     let path = write(dir.path(), "recording.mp4", 44_100);
     let (want, _) = whole(&path);
     let got = joined(&path, &[0, 3_216_000_000, 6_050_000_000]);
     assert!(!want.pictures.is_empty(), "a picture of each keyframe");
+    check(&got, &want);
+}
+
+#[test]
+fn a_span_from_a_middle_idr_picture_writes_what_one_read_writes() {
+    let dir = tempfile::tempdir().expect("scratch");
+    // closed GOP by default: frame 90 (3 s, 30 fps) is a real IDR picture, not an open-GOP recovery point
+    let path = write(dir.path(), "recording.mp4", 44_100);
+    let (want, _) = whole(&path);
+    let got = joined(&path, &[0, 3 * SECOND]);
     check(&got, &want);
 }
 

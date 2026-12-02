@@ -179,10 +179,11 @@ fn check_streams(file: &Collect) {
 #[test]
 fn packets_of_an_mp4_file_tell_their_frames() {
     let dir = tempfile::tempdir().expect("scratch");
-    let path = write(dir.path(), "recording.mp4", &recording(), WriteOptions::default());
+    // open GOP: x264 marks the later keyframes of this file as recovery points, I-pictures that are not IDR
+    let options = WriteOptions { closed_gop: false, ..WriteOptions::default() };
+    let path = write(dir.path(), "recording.mp4", &recording(), options);
     let got = collect(MediaSource::File(path));
     let video: Vec<_> = got.packets.iter().filter(|p| p.kind == PacketKind::Video).collect();
-    // x264 marks the later keyframes of this file as recovery points, I-pictures that are not IDR
     let keys: Vec<_> = video.iter().filter(|p| p.keyframe).map(|p| p.frame_type).collect();
     assert_eq!(keys.len(), 4, "a keyframe every 30 frames");
     assert_eq!(
@@ -196,6 +197,17 @@ fn packets_of_an_mp4_file_tell_their_frames() {
     assert_eq!(v.extradata.first(), Some(&1), "the avcC record");
     let a = got.streams.iter().map(|(_, p)| p).find(|p| p.kind == PacketKind::Sound).expect("sound");
     assert!(!a.extradata.is_empty(), "AAC's AudioSpecificConfig");
+}
+
+#[test]
+fn closed_gop_keeps_an_idr_at_every_keyframe_of_an_mp4_file() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = write(dir.path(), "recording.mp4", &recording(), WriteOptions::default());
+    let got = collect(MediaSource::File(path));
+    let video: Vec<_> = got.packets.iter().filter(|p| p.kind == PacketKind::Video).collect();
+    let keys: Vec<_> = video.iter().filter(|p| p.keyframe).map(|p| p.frame_type).collect();
+    assert_eq!(keys.len(), 4, "a keyframe every 30 frames");
+    assert!(keys.iter().all(|t| *t == FrameType::Idr), "closed GOP: every keyframe an IDR picture: {keys:?}");
 }
 
 #[test]
