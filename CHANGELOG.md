@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A reopened run keeps each stream-file track on its own clock, where the project file numbers its clocks apart (CORE-131).
+
 ## [0.47.0] - 2026-12-02
 
 ### Added

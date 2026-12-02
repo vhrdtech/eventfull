@@ -231,9 +231,14 @@ fn take(
     let Some(record) = d.run.clone() else {
         return Ok(None);
     };
-    let mut producer = producer_tracks(d);
-    for chain in reader.streams.values() {
-        producer.extend(producer_tracks(chain.described()));
+    // each track's clock number is its own chain's: a stream file numbers the clocks it holds from 1
+    let mut producer = Vec::new();
+    for chain in std::iter::once(d).chain(reader.streams.values().map(|c| c.described())) {
+        for t in producer_tracks(chain) {
+            let n = t.clock.get();
+            let clock = chain.clocks.get(&n).ok_or(StoreError::Refused(Refused::UnknownClockNumber { number: n }))?;
+            producer.push((t, clock.clone()));
+        }
     }
     let bundles = (how == Retake::Reopen && options.embed_bundles).then_some(options.bundles.as_slice());
     let mut resumed = DescribeState::resumed(&record, id, d, &producer, bundles)?;

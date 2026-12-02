@@ -352,6 +352,32 @@ fn a_stopped_run_resumes_from_its_sealed_end() {
 }
 
 #[test]
+fn a_reopened_own_track_stays_on_its_clock_where_the_stream_file_numbers_it_apart() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = begin(root.path(), options(16, 4));
+    assert_eq!(w.add_clock(&common::clock(common::DEV, "dev")).expect("clock"), 2);
+    // the project file holds both clocks, host 1 and dev 2; the stream file only dev, as its 1
+    let mut n = w.add_events_track(&notes()).expect("notes");
+    n.push(Tick(0), Tick(0), 0, &[1]).expect("push");
+    drop(n);
+    let own = common::track(1, 2, "packets", "a", KIND);
+    let mut h = w.add_events_track_with(&own, OWN).expect("track");
+    push(&mut h, 0, 40, 0);
+    drop(h);
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("close");
+    write_on(root.path(), run, 40, 60);
+    let store = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("open");
+    let range = eventfull_core::ClockSpan {
+        clock: common::DEV,
+        span: eventfull_time::TickSpan::new(Tick(0), Tick(60_000)).expect("ordered"),
+    };
+    store
+        .put(run, &[id(&own)], Some(range), eventfull_store::Aborted::Refuse)
+        .expect("the track counts dev alone");
+}
+
+#[test]
 fn late_items_of_an_own_track_go_to_a_stream_file_of_the_backfill_run() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = begin(root.path(), options(4, 0));

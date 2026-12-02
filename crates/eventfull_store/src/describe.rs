@@ -313,13 +313,13 @@ impl DescribeState {
 
     /// The state of run `run` of record `record` as its tracks in a project file `d` say, written on again: its clocks
     /// (renumbered from 1, as [Self::add_clock] numbers them), maps, notes, hints and typed items, and the producer's
-    /// tracks of `tracks` (the store's own left out), each on its clock's new number and in the chain the manifest
-    /// names. `bundles` are the new session's ([Self::new]).
+    /// tracks of `tracks` (the store's own left out), each with the clock it is on and put on that clock's new number,
+    /// in the chain the manifest names. `bundles` are the new session's ([Self::new]).
     pub(crate) fn resumed(
         record: &RunRecordOwned,
         run: RunId,
         d: &Described,
-        tracks: &[TrackDefOwned],
+        tracks: &[(TrackDefOwned, Clock)],
         bundles: Option<&[(Vec<u8>, Vec<u8>)]>,
     ) -> Result<Resumed, StoreError> {
         let mut s = Self::new(record, run, bundles, None)?;
@@ -329,16 +329,24 @@ impl DescribeState {
                 s.push_note(*note);
             }
         }
-        // the clocks the tracks are on, in the file's order: the mux writes a clock only once a track uses it
-        let used: BTreeSet<u32> = tracks.iter().map(|t| t.clock.get()).collect();
-        let mut renumbered = BTreeMap::new();
-        for n in used {
-            let c = d.clocks.get(&n).ok_or(StoreError::Refused(Refused::UnknownClockNumber { number: n }))?;
-            renumbered.insert(n, s.add_clock(c)?);
+        // the clocks the tracks are on, in the project file's order, then those only stream files hold in the order
+        // of their tracks: the mux writes a clock only once a track uses it
+        let by_key: BTreeMap<ClockKey, u32> = d.clocks.iter().map(|(n, c)| (c.key(), *n)).collect();
+        let mut used: Vec<&Clock> = Vec::new();
+        for (_, c) in tracks {
+            if !used.iter().any(|u| u.key() == c.key()) {
+                used.push(c);
+            }
+        }
+        used.sort_by_key(|c| by_key.get(&c.key()).copied().unwrap_or(u32::MAX));
+        let mut renumbered: BTreeMap<ClockKey, u32> = BTreeMap::new();
+        for c in used {
+            renumbered.insert(c.key(), s.add_clock(c)?);
             clocks.push(c.clone());
         }
         for ((from, to), map) in &d.maps {
-            if renumbered.contains_key(from) && renumbered.contains_key(to) {
+            let held = |n: &u32| d.clocks.get(n).is_some_and(|c| renumbered.contains_key(&c.key()));
+            if held(from) && held(to) {
                 held_maps.push(s.add_map(map)?);
                 maps.push(map.clone());
             }
@@ -346,10 +354,10 @@ impl DescribeState {
         s.hints.clone_from(&d.hints);
         let shared = d.manifest.get(&ChainRef::Shared);
         let mut added = Vec::with_capacity(tracks.len());
-        for t in tracks {
+        for (t, c) in tracks {
             let id = track_def_id(t);
             let mut def = t.clone();
-            let clock = renumbered.get(&t.clock.get()).expect("every track's clock is renumbered above");
+            let clock = renumbered.get(&c.key()).expect("every track's clock is renumbered above");
             def.clock = ClockNum::new(*clock);
             // the run's own definitions name no owner: its project run gives it
             def.owner = [0; 32];
