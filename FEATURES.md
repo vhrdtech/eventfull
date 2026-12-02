@@ -199,6 +199,7 @@ by IOWeaver" rather than "verified here".
   `add_stream_track`); `own_chains` counts the stream files of the tracks taken again. Tested: `tests/it/events_stream.rs`
   (payloads raw though they compress, a track added again, a stream file cut to its piece head, a stop before the
   first chunk).
+- 🐛 **CORE-144 compact-follower-flake**: eventfull_store `tests/it/compact.rs` `a_follower_in_another_process_follows_a_compact` fails now and then under host load: `no entry found for key` at `hidden_removed` (`state.runs[&run]`), after about 0.05 s where a pass takes 0.16 s. Seen 3 times in 8 runs on gpd-omarchy with other builds running, on origin/next 5da93c27c too; not in 12 runs on a quiet host. The follower's project state lacks a run the predicate indexes; which call and why is not known yet: reproduce under load with a backtrace.
 - 🐛 **CORE-132 follow-series**: a store open to read shows no series track of a run another process writes, in the
   project file or a stream file: the follower's `RunSnapshot` holds events tracks only (`follow.rs`
   `RunFollow::snapshot`). The run's series read once it is closed.
