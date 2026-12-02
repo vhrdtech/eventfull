@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
+use std::task::Poll;
 use std::time::Duration;
 
 use eventfull_picture::{FixedRate, PixelFormat};
@@ -304,7 +305,7 @@ fn the_frame_source_gives_the_frame_on_screen_and_thumbnails() {
     let shown = r.shown();
     let full = frames.picture(42, PictureSize::Full).expect("the frame on screen");
     assert!(Arc::ptr_eq(&full, &shown.picture), "the same Arc, uploaded once");
-    assert_eq!(frames.frame_at(at(42)).map(|f| f.ordinal), Some(42));
+    assert_eq!(frames.poll_frame_at(at(42)).map(|f| f.map(|f| f.ordinal)), Poll::Ready(Some(42)));
 
     let thumb = PictureSize::Thumb { height_px: 40 };
     assert!(frames.picture(10, thumb).is_none(), "asked, not decoded yet");
@@ -330,7 +331,7 @@ fn no_thread_outlives_the_player() {
     drop(player);
     assert_eq!(*log.dropped.lock().expect("not poisoned"), 3, "each reader's source dropped as its thread ended");
     assert!(!out.is_started(), "the device let go of the feed");
-    assert_eq!(frames.len(), FRAMES, "the frame source outlives the player without a thread");
+    assert_eq!(frames.index().len(), FRAMES, "the frame source outlives the player without a thread");
     assert!(frames.picture(4, PictureSize::Thumb { height_px: 30 }).is_none(), "asked of no reader");
 }
 

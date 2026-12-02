@@ -7,7 +7,11 @@ use eventfull_time::{Period, Ratio64, SeriesTiming, Tick, Ticks};
 
 fn fixed(len: u64, keyframe_every: u64) -> FixedRate {
     let period = Period::new(Ratio64::new(10, 1).expect("a fraction"));
-    FixedRate { timing: SeriesTiming { start: Tick(100), period }, len, keyframe_every }
+    FixedRate {
+        timing: SeriesTiming { start: Tick(100), period },
+        len,
+        keyframe_every,
+    }
 }
 
 #[test]
@@ -19,7 +23,11 @@ fn a_fixed_rate_index_has_a_key_every_keyframe_spacing() {
     assert_eq!(index.poll_key_at(Tick(699)).map(|k| k.map(|k| k.ordinal)), Poll::Ready(Some(30)));
     assert_eq!(index.poll_key_at(Tick(700)).map(|k| k.map(|k| k.ordinal)), Poll::Ready(Some(60)));
     assert_eq!(index.poll_key_at(Tick(99)), Poll::Ready(None), "before frame 0");
-    assert_eq!(index.poll_key_at(Tick(1_000_000)).map(|k| k.map(|k| k.index)), Poll::Ready(Some(3)), "past the end: the last");
+    assert_eq!(
+        index.poll_key_at(Tick(1_000_000)).map(|k| k.map(|k| k.index)),
+        Poll::Ready(Some(3)),
+        "past the end: the last"
+    );
     let every = fixed(10, 0);
     assert_eq!(every.keys_len(), 10, "unspaced: every frame a key");
     assert_eq!(every.poll_frame(3), Poll::Ready(every.frame(3)));

@@ -3,14 +3,13 @@
 
 use std::sync::Arc;
 
-use eventfull_picture::{FrameRef, Picture};
-use eventfull_time::{ClockKey, Tick};
+use eventfull_picture::{FrameIndex, Picture};
+use eventfull_time::ClockKey;
 use eventfull_view::frames::{FrameSource, PictureSize};
 
 use crate::readers::thumb_shape;
 use crate::settings::PlayerSettings;
 use crate::shared::Shared;
-use eventfull_picture::FrameIndex;
 
 /// A player's frames for the frame view and the picture lane; clones share the player's queues.
 ///
@@ -61,16 +60,8 @@ impl FrameSource for PlayerFrames {
         self.clock
     }
 
-    fn len(&self) -> u64 {
-        self.index.len()
-    }
-
-    fn frame(&self, ordinal: u64) -> Option<FrameRef> {
-        self.index.frame(ordinal)
-    }
-
-    fn ordinal_at(&self, t: Tick) -> Option<u64> {
-        self.index.ordinal_at(t)
+    fn index(&self) -> &dyn FrameIndex {
+        &*self.index
     }
 
     fn size(&self) -> [u32; 2] {

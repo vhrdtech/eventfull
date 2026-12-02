@@ -3,8 +3,9 @@
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 
-use eventfull_picture::{FixedRate, FrameRef, Picture, PixelFormat, Plane, YuvColour};
+use eventfull_picture::{FixedRate, FrameIndex, FrameRef, KeyRef, Picture, PixelFormat, Plane, YuvColour};
 use eventfull_time::{ClockKey, Period, Ratio64, SeriesTiming, Tick};
 use eventfull_view::frames::{FrameSource, FrameView, FramesError, PictureLane, PictureLaneInput, PictureSize};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport};
@@ -58,14 +59,8 @@ impl FrameSource for Video {
     fn clock(&self) -> ClockKey {
         ClockKey(1)
     }
-    fn len(&self) -> u64 {
-        self.index.len
-    }
-    fn frame(&self, ordinal: u64) -> Option<FrameRef> {
-        self.index.frame(ordinal)
-    }
-    fn ordinal_at(&self, t: Tick) -> Option<u64> {
-        self.index.ordinal_at(t)
+    fn index(&self) -> &dyn FrameIndex {
+        &self.index
     }
     fn size(&self) -> [u32; 2] {
         [160, 90]
@@ -77,7 +72,7 @@ impl FrameSource for Video {
     }
 }
 
-fn lane(video: &Video, (start_s, span_s): (f64, f64), len_px: f64, o: Orientation, cursor: Option<Tick>) -> PictureLane {
+fn lane(video: &dyn FrameSource, (start_s, span_s): (f64, f64), len_px: f64, o: Orientation, cursor: Option<Tick>) -> PictureLane {
     let v = view(start_s, span_s);
     let axis = TimeAxis::new(v.clock(), v.window(), Viewport::new(len_px).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
     let mut lane = PictureLane::default();
@@ -96,7 +91,7 @@ fn lane(video: &Video, (start_s, span_s): (f64, f64), len_px: f64, o: Orientatio
 #[test]
 fn a_fixed_rate_index_tiles_time_without_gaps_at_59_94_fps() {
     // 60000/1001 fps on a 1 ns clock: 1001/60 ms a frame, 16 683 333.3 ns
-    let v = Video::new(1_000, (1_001_000_000, 60), 1_000);
+    let v = Video::new(1_000, (1_001_000_000, 60), 1_000).index;
     let mut end = Tick(1_000);
     for i in 0..1_000 {
         let f = v.frame(i).expect("indexed");
@@ -108,9 +103,10 @@ fn a_fixed_rate_index_tiles_time_without_gaps_at_59_94_fps() {
     assert_eq!(end, Tick(1_000 + 16_683_333_333), "1000 frames are 16.683 s, rounded down");
     assert_eq!(v.ordinal_at(Tick(999)), None, "before frame 0");
     assert_eq!(v.ordinal_at(Tick(NS * 100)), Some(999), "past the end: the last");
-    assert_eq!(v.frame_at(Tick(NS * 100)), None, "but nothing is shown there");
+    let source = Video::new(1_000, (1_001_000_000, 60), 1_000);
+    assert_eq!(source.poll_frame_at(Tick(NS * 100)), Poll::Ready(None), "but nothing is shown there");
     assert_eq!(v.frame(1_000), None);
-    let keys = FixedRate { keyframe_every: 30, ..v.index };
+    let keys = FixedRate { keyframe_every: 30, ..v };
     assert!(keys.frame(60).is_some_and(|f| f.keyframe) && keys.frame(61).is_some_and(|f| !f.keyframe));
 }
 
@@ -123,11 +119,11 @@ fn zoomed_in_each_frame_has_its_own_tile_at_its_time() {
     assert_eq!(l.tile_along, 80.0);
     assert_eq!(l.tiles.len(), 7, "frames 0 to 6 over 250 ms; 6 starts at 240 ms");
     for (i, t) in l.tiles.iter().enumerate() {
-        assert_eq!(t.frame.ordinal, i as u64);
+        assert_eq!(t.ordinal, i as u64);
         assert!((t.along0 - 160.0 * i as f64).abs() < 1e-6 && (t.along1 - t.along0 - 160.0).abs() < 1e-6, "{t:?}");
         assert_eq!(t.picture_end(l.tile_along), t.along0 + 80.0, "the picture at its aspect, the rest of the cell bare");
     }
-    let at: Vec<u64> = l.tiles.iter().filter(|t| t.at_cursor).map(|t| t.frame.ordinal).collect();
+    let at: Vec<u64> = l.tiles.iter().filter(|t| t.at_cursor).map(|t| t.ordinal).collect();
     assert_eq!(at, [1], "50 ms is in frame 1");
     let asked = video.asked();
     assert!(
@@ -142,7 +138,7 @@ fn zoomed_out_a_tile_stands_for_a_power_of_two_of_frames_and_a_pan_keeps_them() 
     let video = Video::new(0, (40_000_000, 1), 10_000);
     let l = lane(&video, (100.0, 40.0), 800.0, Orientation::Horizontal, None);
     assert_eq!(l.step, 128);
-    let firsts: Vec<u64> = l.tiles.iter().map(|t| t.frame.ordinal).collect();
+    let firsts: Vec<u64> = l.tiles.iter().map(|t| t.ordinal).collect();
     assert!(firsts.iter().all(|o| o % 128 == 0), "{firsts:?}");
     assert!(
         l.tiles.first().is_some_and(|t| t.along0 <= 0.0) && l.tiles.last().is_some_and(|t| t.along1 >= 800.0),
@@ -150,11 +146,11 @@ fn zoomed_out_a_tile_stands_for_a_power_of_two_of_frames_and_a_pan_keeps_them() 
     );
     assert!(l.tiles.iter().all(|t| t.frames == 128));
     let panned = lane(&video, (103.0, 40.0), 800.0, Orientation::Horizontal, None);
-    let shared: Vec<u64> = panned.tiles.iter().map(|t| t.frame.ordinal).filter(|o| firsts.contains(o)).collect();
+    let shared: Vec<u64> = panned.tiles.iter().map(|t| t.ordinal).filter(|o| firsts.contains(o)).collect();
     assert!(shared.len() >= firsts.len() - 1, "a pan keeps the frames: {firsts:?} then {:?}", panned.tiles);
     let second = *shared.get(1).expect("two shared");
-    let moved = panned.tiles.iter().find(|t| t.frame.ordinal == second).expect("shared");
-    let was = l.tiles.iter().find(|t| t.frame.ordinal == second).expect("shared");
+    let moved = panned.tiles.iter().find(|t| t.ordinal == second).expect("shared");
+    let was = l.tiles.iter().find(|t| t.ordinal == second).expect("shared");
     assert!((was.along0 - moved.along0 - 60.0).abs() < 1e-6, "3 s is 60 points: {was:?} {moved:?}");
 }
 
@@ -174,7 +170,7 @@ fn tiles_waiting_for_their_picture_are_counted_and_the_lane_stays_bounded() {
     video.only([0, 2]);
     let l = lane(&video, (0.0, 0.25), 1_000.0, Orientation::Horizontal, None);
     assert_eq!(l.waiting, 5);
-    assert!(l.tiles.iter().filter(|t| t.picture.is_some()).map(|t| t.frame.ordinal).eq([0, 2]));
+    assert!(l.tiles.iter().filter(|t| t.picture.is_some()).map(|t| t.ordinal).eq([0, 2]));
     let huge = Video::new(0, (1, 1), u64::MAX / 2);
     let wide = lane(&huge, (0.0, 1e9), 1e6, Orientation::Horizontal, None);
     assert!(wide.tiles.len() <= eventfull_view::frames::TILES_MAX, "{}", wide.tiles.len());
@@ -187,14 +183,8 @@ fn a_source_on_another_clock_is_refused() {
         fn clock(&self) -> ClockKey {
             ClockKey(9)
         }
-        fn len(&self) -> u64 {
-            self.0.len()
-        }
-        fn frame(&self, o: u64) -> Option<FrameRef> {
-            self.0.frame(o)
-        }
-        fn ordinal_at(&self, t: Tick) -> Option<u64> {
-            self.0.ordinal_at(t)
+        fn index(&self) -> &dyn FrameIndex {
+            self.0.index()
         }
         fn size(&self) -> [u32; 2] {
             self.0.size()
@@ -236,4 +226,172 @@ fn the_frame_view_holds_the_last_picture_while_the_cursors_frame_decodes() {
     assert_eq!((s.frame.ordinal, s.current), (2, true));
     assert!(fv.update(&video, Some(Tick(NS * 10))).is_none(), "past the last frame, nothing");
     assert!(fv.update(&video, Some(Tick(-1))).is_none(), "before the first");
+}
+
+/// A video whose index reads its groups as a file-backed one does: a frame answers from memory once its group (the
+/// frames from one key to the next) is released, the keys and the last group always. Its blocking calls panic, so a
+/// layout that waited for a read fails.
+struct Gated {
+    video: Video,
+    released: Mutex<bool>,
+    asked: Mutex<BTreeSet<u64>>,
+}
+
+impl Gated {
+    /// `len` frames at 25 fps, a key every `every`.
+    fn new(every: u64, len: u64) -> Self {
+        let mut video = Video::new(0, (40_000_000, 1), len);
+        video.index.keyframe_every = every;
+        Self {
+            video,
+            released: Mutex::new(false),
+            asked: Mutex::new(BTreeSet::new()),
+        }
+    }
+
+    fn release(&self) {
+        *self.released.lock().expect("lock") = true;
+    }
+
+    fn asked(&self) -> BTreeSet<u64> {
+        core::mem::take(&mut *self.asked.lock().expect("lock"))
+    }
+
+    /// Whether frame `o` is in memory; its group asked where not.
+    fn held(&self, o: u64) -> bool {
+        let every = self.video.index.keyframe_every;
+        let (g, last) = (o / every, (self.video.index.len - 1) / every);
+        let held = *self.released.lock().expect("lock") || g == last;
+        if !held {
+            self.asked.lock().expect("lock").insert(g);
+        }
+        held
+    }
+}
+
+impl FrameIndex for Gated {
+    fn len(&self) -> u64 {
+        self.video.index.len
+    }
+    fn frame(&self, _: u64) -> Option<FrameRef> {
+        panic!("a blocking call: the layout waited for a read")
+    }
+    fn ordinal_at(&self, _: Tick) -> Option<u64> {
+        panic!("a blocking call: the layout waited for a read")
+    }
+    fn poll_frame(&self, ordinal: u64) -> Poll<Option<FrameRef>> {
+        let f = self.video.index.frame(ordinal);
+        if f.is_some() && !self.held(ordinal) {
+            Poll::Pending
+        } else {
+            Poll::Ready(f)
+        }
+    }
+    fn poll_ordinal_at(&self, t: Tick) -> Poll<Option<u64>> {
+        match self.video.index.ordinal_at(t) {
+            Some(o) if !self.held(o) => Poll::Pending,
+            o => Poll::Ready(o),
+        }
+    }
+    fn keys_len(&self) -> u64 {
+        self.video.index.keys_len()
+    }
+    fn poll_key(&self, index: u64) -> Poll<Option<KeyRef>> {
+        self.video.index.poll_key(index)
+    }
+    fn poll_key_at(&self, t: Tick) -> Poll<Option<KeyRef>> {
+        self.video.index.poll_key_at(t)
+    }
+}
+
+impl FrameSource for Gated {
+    fn clock(&self) -> ClockKey {
+        ClockKey(1)
+    }
+    fn index(&self) -> &dyn FrameIndex {
+        self
+    }
+    fn size(&self) -> [u32; 2] {
+        self.video.size()
+    }
+    fn picture(&self, ordinal: u64, size: PictureSize) -> Option<Arc<Picture>> {
+        self.video.picture(ordinal, size)
+    }
+}
+
+/// Where each tile is: its frame, its frames, its cell.
+fn cells(l: &PictureLane) -> Vec<(u64, u64, f64, f64)> {
+    l.tiles.iter().map(|t| (t.ordinal, t.frames, t.along0, t.along1)).collect()
+}
+
+#[test]
+fn a_layout_never_waits_for_a_read_and_lays_out_what_is_read() {
+    // 25 fps, a key every 50 frames; 10 s on 1000 points: 6 keys under 12 tiles of 80 points, so by frames
+    let gated = Gated::new(50, 10_000);
+    let l = lane(&gated, (100.0, 10.0), 1_000.0, Orientation::Horizontal, None);
+    assert!(!l.by_keys, "a tile is less than a key");
+    assert!(l.tiles.is_empty() && l.reading > 0, "nothing read yet: {} reading", l.reading);
+    let asked = gated.asked();
+    assert!(
+        !asked.is_empty() && asked.iter().all(|g| (49..=56).contains(g)),
+        "the groups of the tiles about the window asked: {asked:?}"
+    );
+    gated.release();
+    let read = lane(&gated, (100.0, 10.0), 1_000.0, Orientation::Horizontal, None);
+    assert_eq!(read.reading, 0);
+    let mut whole = Video::new(0, (40_000_000, 1), 10_000);
+    whole.index.keyframe_every = 50;
+    let plain = lane(&whole, (100.0, 10.0), 1_000.0, Orientation::Horizontal, None);
+    assert_eq!((read.step, cells(&read)), (plain.step, cells(&plain)), "once read, as from an index in memory");
+}
+
+#[test]
+fn zoomed_out_past_a_key_a_tile_tiles_stand_for_keys_and_a_pan_keeps_them() {
+    // 25 fps, a key every 2 s; 600 s on 800 points: 300 keys over 10 tiles of 80 points, 30 a tile, so 32
+    let gated = Gated::new(50, 25 * 4_000);
+    let cursor = Tick(1_300 * NS);
+    let l = lane(&gated, (1_000.0, 600.0), 800.0, Orientation::Horizontal, Some(cursor));
+    assert!(l.by_keys);
+    assert_eq!((l.step, l.reading, l.waiting), (32, 0, 0));
+    assert!(gated.asked().is_empty(), "no frame between keys asked");
+    let per_tile = 32.0 * 2.0 * 800.0 / 600.0;
+    for t in &l.tiles {
+        assert_eq!((t.ordinal % 1_600, t.frames), (0, 1_600), "{t:?}");
+        assert!((t.along1 - t.along0 - per_tile).abs() < 1e-6, "a cell from a key to the next tile's: {t:?}");
+    }
+    assert!(
+        l.tiles.first().is_some_and(|t| t.along0 <= 0.0) && l.tiles.last().is_some_and(|t| t.along1 >= 800.0),
+        "the window covered"
+    );
+    let at: Vec<u64> = l.tiles.iter().filter(|t| t.at_cursor).map(|t| t.ordinal).collect();
+    assert_eq!(at, [1_300 * 25 / 1_600 * 1_600], "the cursor's tile");
+    let panned = lane(&gated, (1_007.0, 600.0), 800.0, Orientation::Horizontal, None);
+    let moved: Vec<(u64, f64)> = panned.tiles.iter().map(|t| (t.ordinal, t.along0)).collect();
+    let mut shared = 0;
+    for t in &l.tiles {
+        if let Some((_, along0)) = moved.iter().find(|(o, _)| *o == t.ordinal) {
+            assert!((t.along0 - along0 - 7.0 * 800.0 / 600.0).abs() < 1e-6, "7 s is 9.3 points: {t:?} at {along0}");
+            shared += 1;
+        }
+    }
+    assert!(shared + 1 >= l.tiles.len(), "a pan keeps the tiles: {shared} of {}", l.tiles.len());
+    // the whole video: the last tile ends with the last frame
+    let whole = lane(&gated, (0.0, 4_000.0), 800.0, Orientation::Horizontal, None);
+    let last = whole.tiles.last().expect("tiles");
+    assert_eq!(last.ordinal + last.frames, 100_000, "{last:?}");
+    assert!((last.along1 - 800.0).abs() < 1e-6, "{last:?}");
+    assert!(gated.asked().is_empty());
+}
+
+#[test]
+fn the_frame_view_holds_its_picture_while_the_cursors_frame_is_read() {
+    let gated = Gated::new(50, 1_000);
+    let mut fv = FrameView::new();
+    let s = fv.update(&gated, Some(Tick(39 * NS))).expect("the last group is in memory");
+    assert_eq!((s.frame.ordinal, s.current), (975, true));
+    assert!(fv.update(&gated, Some(Tick(NS))).is_some_and(|s| !s.current && s.frame.ordinal == 975), "held");
+    assert!(fv.reading() && fv.waiting().is_none(), "frame 25 is read");
+    gated.release();
+    let s = fv.update(&gated, Some(Tick(NS))).expect("read");
+    assert_eq!((s.frame.ordinal, s.current, fv.reading()), (25, true, false));
 }

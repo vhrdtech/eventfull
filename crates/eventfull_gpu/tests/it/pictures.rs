@@ -238,14 +238,8 @@ impl eventfull_view::frames::FrameSource for StillsSource {
     fn clock(&self) -> eventfull_time::ClockKey {
         self.clock
     }
-    fn len(&self) -> u64 {
-        self.index.len
-    }
-    fn frame(&self, ordinal: u64) -> Option<eventfull_picture::FrameRef> {
-        self.index.frame(ordinal)
-    }
-    fn ordinal_at(&self, t: Tick) -> Option<u64> {
-        self.index.ordinal_at(t)
+    fn index(&self) -> &dyn eventfull_picture::FrameIndex {
+        &self.index
     }
     fn size(&self) -> [u32; 2] {
         [16, 8]
@@ -386,7 +380,7 @@ fn picture_lane_in_h_light() {
     snapshot(h, "picture_lane_in_h_light");
 }
 
-/// Zoomed out: a minute over 600 points, a tile for each 64 frames.
+/// Zoomed out: a minute over 600 points, a key a second: a tile for each 8 keys, placed from the keys.
 #[test]
 fn picture_lane_out_h_dark() {
     let (_, h) = lane(&Theme::DARK, Orientation::Horizontal, [600.0, 36.0], (0.0, 60.0), Tick(30 * S));

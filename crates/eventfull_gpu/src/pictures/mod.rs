@@ -154,6 +154,7 @@ pub fn paint_frame_view(painter: &Painter, rect: Rect, theme: &Theme, pictures: 
     let Some(shown) = view.shown() else {
         let text = match view.waiting() {
             Some(f) => format!("decoding frame {}", f.ordinal),
+            None if view.reading() => "reading the frame index".to_owned(),
             None => "no frame at the cursor".to_owned(),
         };
         note(&text, Align2::CENTER_CENTER);
@@ -170,11 +171,13 @@ pub fn paint_frame_view(painter: &Painter, rect: Rect, theme: &Theme, pictures: 
     note(&format!("frame {}{key}", shown.frame.ordinal), Align2::LEFT_BOTTOM);
     if let Some(f) = view.waiting() {
         note(&format!("decoding frame {}", f.ordinal), Align2::RIGHT_BOTTOM);
+    } else if view.reading() {
+        note("reading the frame index", Align2::RIGHT_BOTTOM);
     }
 }
 
 /// Draws a picture lane over `body` with time along `o`: each tile's picture from its cell's start, a stripe where a
-/// picture is still decoding, and an outline round the cursor's tile.
+/// picture is still decoding, and an outline round the cursor's tile. Tiles whose frames are still read are left bare.
 pub fn paint_picture_lane(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, pictures: &mut GpuPictures, lane: &PictureLane) {
     let c = &theme.colors;
     let f = Frame { rect: body, o, k: 1.0, pixels: PixelGrid::POINTS };

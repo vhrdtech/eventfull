@@ -2,9 +2,9 @@
 //! and faulty streams, on a recording on tape, while the run is written, and after a writer stopped and resumed.
 
 use std::path::Path;
-use std::task::Poll;
 use std::sync::Arc;
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+use std::task::Poll;
 
 use eventfull_core::RunId;
 use eventfull_packets::synth::{self, Faults, Stream};
@@ -275,7 +275,11 @@ fn the_poll_calls_read_nothing_and_the_reader_reads_what_they_miss() {
         assert!(f.keyframe || k.ordinal == 0, "key {i} is a keyframe");
         assert_eq!(index.poll_key_at(k.start), Poll::Ready(Some(*k)), "the key at its start");
         if let Some(before) = i.checked_sub(1) {
-            assert_eq!(index.poll_key_at(Tick(k.start.0 - 1)), Poll::Ready(keys.get(before).copied()), "just before key {i}");
+            assert_eq!(
+                index.poll_key_at(Tick(k.start.0 - 1)),
+                Poll::Ready(keys.get(before).copied()),
+                "just before key {i}"
+            );
         }
     }
     assert_eq!(index.poll_key(index.keys_len()), Poll::Ready(None), "past the keys");

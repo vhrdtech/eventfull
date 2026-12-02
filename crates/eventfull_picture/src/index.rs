@@ -290,6 +290,9 @@ impl FrameIndex for FrameList {
     }
 
     fn poll_key_at(&self, t: Tick) -> Poll<Option<KeyRef>> {
-        Poll::Ready(self.ordinal_at(t).and_then(|o| self.key((self.keys.partition_point(|k| *k <= o) as u64).checked_sub(1)?)))
+        Poll::Ready(
+            self.ordinal_at(t)
+                .and_then(|o| self.key((self.keys.partition_point(|k| *k <= o) as u64).checked_sub(1)?)),
+        )
     }
 }
