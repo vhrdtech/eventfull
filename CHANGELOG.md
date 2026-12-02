@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Timeline::lane_times` gives how long each lane of the list drawn took the worker (TL-132).
+
 ### Fixed
 
 - A series lane zoomed between its finest nodes and the raw bound draws its whole length (TL-45).

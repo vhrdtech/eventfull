@@ -303,6 +303,11 @@ impl Timeline {
         self.shown.took
     }
 
+    /// How long each lane of the list drawn took the worker, its reads included, in the order the lanes were asked.
+    pub fn lane_times(&self) -> &[(TrackId, std::time::Duration)] {
+        &self.shown.lane_times
+    }
+
     /// Whether a lane of the list drawn shows the store's segments while its bins are being built (TL-94).
     pub fn bins_pending(&self) -> bool {
         self.shown.pending
