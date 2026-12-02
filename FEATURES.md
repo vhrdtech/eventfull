@@ -277,10 +277,11 @@ by IOWeaver" rather than "verified here".
   the runs not closed; each shared definition is decoded once for all runs. On a copy of a broadcast of 264 closed runs
   and an 877 MB project file (`eventfull_benchmarks store-open-file`, page cache warm): `Store::open_read` 2.0–3.3 s →
   90 ms (35 ms with the index kept), a timeline of all 47 tracks 13.3 s → 230 ms, every run's open 11.7 s → 0.4 s.
-  `store-open-runs`: a run's open 0.6 ms at 50 runs and at 500; `Store::open_read` of 500 runs 910 → 40 ms. Open: a
-  store open to write walks the project file (`store-open-write`, 1.2–1.9 s on that copy), and an open to read walks
-  every stream file of a run not closed: 60 fps packets of 12,500 bytes (`store-open`) 1 h (2.7 GB) 1.5 s, 4 h (10.9 GB)
-  10.2 s while written, 13.2 s once its writer was killed.
+  `store-open-runs`: a run's open 0.6 ms at 50 runs and at 500; `Store::open_read` of 500 runs 910 → 40 ms. A stream
+  file of a run not closed is followed from its newest checkpoint, or the close of a piece just cut, what lies before
+  taken from its pieces' indexes: 60 fps packets of 12,500 bytes (`store-open`, load average 40) 1 h (2.7 GB) 1.5 s →
+  129 ms, 4 h (10.9 GB) 10.2 s → 0.6 s while written, 13.2 s → 168 ms once its writer was killed. Open: a store open to
+  write walks the project file (`store-open-write`, 1.2–1.9 s on that copy).
 - ✅ **CORE-129 store-model-test**: operations on a store as data (`eventfull_store_ops`: runs begun, events tracks
   added, items pushed at any start, seals, closes, reopens, cuts, snapshots, reads), a naive model of the items they
   leave, and `check`, which applies them to a memory store and a file store in step and compares each snapshot and
