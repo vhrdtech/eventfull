@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A reopened run keeps each stream-file track on its own clock, where the project file numbers its clocks apart (CORE-131).
+- A resumed `PacketWriter` goes on with the stream setup its track holds, so it writes what one writer writes (TL-124).
 
 ## [0.47.0] - 2026-12-02
 

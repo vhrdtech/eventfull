@@ -6,9 +6,10 @@
 //! frame index's placement is replayed from the last key a read may start at, which gives the lost keys their
 //! ordinals and the resumed writer the placement the stopped one had.
 
-use eventfull_core::{CallOwned, CutOwned, EntryRef, FrameType, Frontier, Reach, RunId, Stretch};
+use eventfull_core::{CallOwned, CutOwned, EntryRef, FrameType, Frontier, PacketOwned, Reach, RunId, StreamSetupOwned, Stretch};
 use eventfull_store::Store;
 use eventfull_time::Tick;
+use shrink_wrap::prelude::*;
 
 use crate::defs::PacketTrackDefs;
 use crate::error::PacketTrackError;
@@ -37,6 +38,9 @@ pub struct Recovered {
     pub last_tick: Option<Tick>,
     /// The item number of the IDR picture the last packet's group starts at.
     pub group: Option<u64>,
+    /// The stream's setup in force at the last packet sealed, and the item that carries it: a resumed writer carries
+    /// it again only where it changes.
+    pub setup: Option<(u64, StreamSetupOwned)>,
     /// Keys of packets the stream file does not hold, which [Self::repair] cuts.
     pub stale_keys: Vec<KeyAt>,
     /// Keys of sealed keyframes the keys track lacks, which a resumed writer pushes.
@@ -55,15 +59,26 @@ impl Recovered {
             return Err(PacketTrackError::Track { run, track: defs.packets_id(), not: "of a run without a writer" });
         }
         let items = file.items();
-        let (last_tick, group) = match items.checked_sub(1).map(|n| file.item(n)).transpose()?.flatten() {
-            Some(last) => (Some(Tick(last.start)), last.packet()?.group),
-            None => (None, None),
+        let (last_tick, group, setup_item) = match items.checked_sub(1).map(|n| file.item(n)).transpose()?.flatten() {
+            Some(last) => {
+                let packet = last.packet()?;
+                (Some(Tick(last.start)), packet.group, Some(packet.setup_item))
+            }
+            None => (None, None, None),
+        };
+        let setup = match setup_item.map(|n| file.item(n).map(|i| (n, i))).transpose()? {
+            Some((n, Some(carrier))) => {
+                let packet = PacketOwned::from_ww_bytes_owned(&carrier.bytes).map_err(PacketTrackError::Decode)?;
+                packet.setup.map(|s| (n, s))
+            }
+            _ => None,
         };
         let mut r = Self {
             run,
             items,
             last_tick,
             group,
+            setup,
             stale_keys: Vec::new(),
             missing_keys: Vec::new(),
             keys: None,

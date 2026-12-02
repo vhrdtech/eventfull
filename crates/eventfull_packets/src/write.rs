@@ -186,9 +186,10 @@ impl Placing {
 /// One stream's packets onto a packet track of a run, and its keyframes onto the run's keys track.
 ///
 /// Packets come in decode order. Each is an item ([eventfull_core::Packet]) whose start is its decode tick; the first
-/// packet a writer puts and every packet whose stream's setup changed carry the setup, and every packet names the one
-/// that carries the setup in force. A keyframe's key is pushed once the packet's chunk is sealed into the track's
-/// stream file, so a stop leaves no key of a packet the file lost, short of the file losing what it had written.
+/// packet of a run's track and every packet whose stream's setup changed carry the setup, and every packet names the
+/// one that carries the setup in force. A resumed writer goes on with the setup the track holds. A keyframe's key is
+/// pushed once the packet's chunk is sealed into the track's stream file, so a stop leaves no key of a packet the file
+/// lost, short of the file losing what it had written.
 pub struct PacketWriter {
     run: RunId,
     packets: EventsWriter,
@@ -252,6 +253,10 @@ impl PacketWriter {
         let mut w = Self::new(run, packets, keys);
         w.next = recovered.items;
         w.group = recovered.group;
+        if let Some((item, setup)) = &recovered.setup {
+            w.setup_item = *item;
+            w.setup = Some(setup.clone());
+        }
         w.last = recovered.last_tick;
         w.sealed_until = recovered.last_tick;
         w.placing = recovered.placing.clone();

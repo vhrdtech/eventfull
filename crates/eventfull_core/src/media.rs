@@ -69,8 +69,7 @@ pub struct Packet<'i> {
     /// The item number of the packet that carries the stream's setup in force for this one: its own where it carries
     /// [setup](Self::setup).
     pub setup_item: u64,
-    /// The stream's setup: on the first packet a writer puts in a run's track, and where the stream's parameters
-    /// change.
+    /// The stream's setup: on the first packet of a run's track, and where the stream's parameters change.
     pub setup: Option<StreamSetup<'i>>,
     /// Its side data, each with FFmpeg's `AVPacketSideDataType` number of its kind.
     pub side_data: RefVec<'i, SideData<'i>>,

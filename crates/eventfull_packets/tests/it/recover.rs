@@ -100,8 +100,25 @@ fn resumed_reads_whole(close: bool) {
     resume(&store, run, &path);
     let want = common::given(&mut common::demuxed(&path).source());
     assert_eq!(common::given(&mut common::tape(&store, run)), want, "the file's packets, each once");
-    let (video, _) = common::defs();
+    let (video, audio) = common::defs();
     assert_eq!(keys_of(&store, run, &video), keyframes(&store, run, &video), "a key per keyframe");
+    let other = common::store(&dir.path().join("whole"));
+    let whole = common::taped(&other, &path, common::options(16, 4));
+    for defs in [&video, &audio] {
+        assert!(
+            items(&store, run, defs) == items(&other, whole, defs),
+            "the items of a run written whole, byte for byte"
+        );
+    }
+}
+
+/// The items of the run's packet track: each one's start and bytes.
+fn items(store: &Store, run: RunId, defs: &PacketTrackDefs) -> Vec<(i64, Vec<u8>)> {
+    let mut file = TrackFile::open(store, run, defs.packets_id()).expect("the track");
+    (file.first_item()..file.items())
+        .map(|n| file.item(n).expect("read").expect("sealed"))
+        .map(|p| (p.start, p.bytes.to_vec()))
+        .collect()
 }
 
 #[test]
