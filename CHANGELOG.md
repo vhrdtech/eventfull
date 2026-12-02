@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.48.0] - 2026-12-02
+
 ### Added
 
 - A tooltip over a series lane gives the time and each channel's value under the pointer (TL-131).
