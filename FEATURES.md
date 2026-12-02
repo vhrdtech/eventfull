@@ -265,6 +265,7 @@ by IOWeaver" rather than "verified here".
   `name_tracks`). Tested: `tests/it/recover.rs`
   (`a_track_defined_before_a_kill_without_its_entry_is_named_by_the_recovery`: a stream file's track, the project
   file cut at each block boundary between, a put before and after a reopen that writes to it).
+- ✅ **CORE-148 record-before-began**: a writer killed as it began a run left a `Began` entry whose run record the file did not hold: the open ended the run by its entries, and `Store::run_record` refused it as `Unreadable` from then on, so a consumer listing its runs by their records failed on every later open (P2644#3dec-0428). A run's describe items, its record among them, now go into the file before its `Began` entry, checked against the model first with nothing written (`project/mod.rs` `ProjectInner::begin`). A kill between leaves describe items no entry names, never read. Tested: `tests/it/recover.rs` (`a_project_of_many_runs_killed_at_every_block_keeps_every_whole_entry`: at each block boundary every run the open names reads its record), eventfull_packets `tests/it/recover.rs` (every run a cut file names is reopened).
 - ✅ **CORE-139 head-project-id**: `ProjectFile::read_id` reads a project file's id from its start alone, at most
   `HEAD_BYTES_MAX` (64 KiB), no lock taken: the first piece's head names the project, and the file format item after
   it is checked first (`Refused::FileFormat`; `Refused::NotAProject` for a file whose head names no project). A file
