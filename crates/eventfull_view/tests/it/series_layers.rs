@@ -101,3 +101,43 @@ fn a_line_across_a_seam_breaks_there() {
         }
     }
 }
+
+/// A track written a run per chunk, each run put over its chunk: one line over the chunks, no seam.
+fn chunked() -> (SampleStore, std::sync::Arc<TimelineTrack>) {
+    let s = SampleStore::new(3).expect("a store");
+    let id = s.chunk_series("pass.level", CHUNKS).expect("chunk runs");
+    let t = s.store.timeline().expect("timeline").track(id).expect("the track");
+    (s, t)
+}
+
+/// Chunks of [chunked]'s track.
+const CHUNKS: u32 = 4;
+
+#[test]
+fn chunk_runs_join_with_no_seam() {
+    let (_s, t) = chunked();
+    let merge = t.series_merge().expect("a series");
+    assert_eq!(merge.stretches.len(), CHUNKS as usize, "a stretch per chunk");
+    assert!(merge.stretches.iter().all(|s| !s.seam), "no seam where runs abut");
+    assert!(merge.stretches.iter().skip(1).all(|s| s.joins), "each chunk joins the one before");
+    let (whole, warm) = lane(&t, &clock(), (0.0, f64::from(CHUNKS)));
+    assert_eq!(warm, 0, "a warm frame allocates nothing");
+    assert!(
+        whole.seams.is_empty() && whole.cuts.is_empty(),
+        "no seam or cut: {:?} {:?}",
+        whole.seams,
+        whole.cuts
+    );
+    assert_eq!(
+        whole.envelopes.len(),
+        1,
+        "one envelope over the chunks: {:?}",
+        whole.envelopes.iter().map(|e| whole.columns_of(e).first().map(|c| c.along)).collect::<Vec<_>>()
+    );
+    // samples one by one across the edge of chunks 0 and 1
+    let (near, _) = lane(&t, &clock(), (0.9995, 0.001));
+    assert!(near.seams.is_empty() && near.cuts.is_empty(), "no seam or cut at the edge");
+    assert_eq!(near.traces.len(), 1, "one line across the edge");
+    let edge = near.points.iter().position(|p| p.tick >= 1_000_000_000).expect("a sample past the edge");
+    assert!(edge > 0, "samples on both sides of the edge in the one line");
+}

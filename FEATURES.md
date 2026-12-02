@@ -1031,6 +1031,7 @@ the note says so.
   draw a seam as a solid line. The widget draws every series track over its current layers (`widget/reads.rs`), a
   run being written among them followed in place and its layer merged again at each change. Tested:
   `tests/it/timeline_series.rs`, view `tests/it/series_layers.rs`, widget `a_rerun_layer_draws_over_its_ticks`.
+- ✅ **CORE-143 series-chunk-seams**: fixed, a series track written a run per chunk drew a seam and broke its line at every chunk's edge (P2644#2dec-1513b). `TimelineTrack::series_merge` marks a seam only where a layer cuts a run. Where two runs abut, the first's samples ending at the edge and the next's starting there with none missing, the stretch joins the one before (`LayerStretch::joins`). The view draws joined stretches of one scale as one line and one envelope, with no seam or cut. A rerun over part of a run still has a seam at each end. Tested: eventfull_view `tests/it/series_layers.rs` `chunk_runs_join_with_no_seam`, eventfull_timeline `tests/ui/widget.rs` `a_series_of_chunk_runs_draws_no_seam`.
 - 📋 **CORE-100 memory-run-cut-cost**: a refresh at a cut of a run in memory costs about 250 us, at a drop about
   600 us at the high rate (load about 20): ww_tape's `TapeReader::open` and `definitions_at` of the new piece (its
   describe set read and decoded again), `FileBlocks` reading each block whole, and freeing what a drop lets go on the

@@ -20,6 +20,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - `LaneDecoder::new` takes one run's reads or a track's layers (TL-133).
+- `LayerStretch` has `joins`: it continues the stretch before, another run's that abuts it (CORE-143).
+
+### Fixed
+
+- A series written a run per chunk draws one line, with no seam or break at the chunks' edges (CORE-143).
 
 ## [0.48.0] - 2026-12-02
 

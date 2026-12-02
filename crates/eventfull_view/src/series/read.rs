@@ -366,11 +366,16 @@ impl<'a> Columns<'a> {
 
     /// Ends every channel's run: a gap or a stretch's end comes next.
     pub fn end_runs(&mut self) {
-        self.flush();
-        self.at = None;
+        self.close_column();
         for c in self.chans.iter_mut() {
             c.end_run(c.columns.len());
         }
+    }
+
+    /// Adds the column being folded, the channels' runs going on: the next stretch's columns continue them.
+    pub fn close_column(&mut self) {
+        self.flush();
+        self.at = None;
     }
 
     fn flush(&mut self) {
