@@ -48,6 +48,17 @@ pub(crate) struct ProjectIndex {
     from: Option<FollowFrom>,
 }
 
+/// Whether the scans that found `infos` passed over nothing before byte `at` of the file: no gap, no run dropped, no
+/// block taken in place of another, no piece of a format this build doesn't read. A follower starting at `at` takes
+/// what lies before from the pieces' indexes only then.
+pub(crate) fn scanned_clean(infos: &[PieceInfo], at: u64) -> bool {
+    infos.iter().all(|i| {
+        i.version.is_none()
+            && !i.gaps.iter().chain(&i.dropped_runs).any(|(o, _)| *o < at)
+            && !i.replaced.iter().any(|o| *o < at)
+    })
+}
+
 /// A piece's index with its entries filed by owner.
 #[derive(Debug)]
 struct Filed {
@@ -117,12 +128,7 @@ impl ProjectIndex {
             p.as_ref()
                 .is_some_and(|f| !f.every.iter().any(|n| f.found.entries.get(*n as usize).is_none_or(|e| before(i.start, e.offset))))
         });
-        let scans = self.infos.iter().all(|i| {
-            i.version.is_none()
-                && !i.gaps.iter().chain(&i.dropped_runs).any(|(o, _)| before(0, *o))
-                && !i.replaced.iter().any(|o| before(0, *o))
-        });
-        (self.damage.is_empty() && pieces && scans).then_some(from)
+        (self.damage.is_empty() && pieces && scanned_clean(&self.infos, at)).then_some(from)
     }
 
     /// The blocks of definitions and entries that start before byte `at` of the file, in file order: each once, as

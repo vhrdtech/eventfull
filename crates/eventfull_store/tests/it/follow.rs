@@ -393,3 +393,64 @@ fn a_store_opened_after_checkpoints_shows_what_one_walking_from_the_start_shows(
     assert!(seeded_at.len() > 10, "most opens start after a checkpoint: {seeded_at:?}");
     drop(open);
 }
+
+/// The items of track `track` of run `run`, still written, as the store open to read shows them now.
+fn followed_track(store: &Store, run: RunId, track: eventfull_core::TrackId) -> Vec<EventItem> {
+    let snap = store.snapshot().expect("snapshot");
+    let Some(t) = snap.runs.get(&run).and_then(|r| r.tracks.get(&track)) else { return Vec::new() };
+    let read = t.items(None, &cache()).expect("items");
+    assert_eq!(read.stopped, None);
+    read.items
+}
+
+/// A store opened to read at any length of the stream file of a run still written starts that file's walk after its
+/// newest checkpoint, taking what lies before from the file's index across its finished pieces, and shows what a
+/// store that walked the file from its start shows.
+#[test]
+fn a_stream_file_opened_after_checkpoints_shows_what_one_walking_from_the_start_shows() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = eventfull_store::RunOptions::deterministic();
+    o.chunk_items = 16;
+    o.window = 0;
+    o.index.bytes = exact_units::Bytes::new(2048);
+    o.cut.bytes = exact_units::Bytes::new(16 << 10);
+    let project = common::project_path(root.path());
+    let store = Store::open(&project, StoreOptions::deterministic()).expect("open");
+    let mut w = common::W::new(store.begin_run(&common::run_record(40), o).expect("begin"));
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    let own = eventfull_store::EventsOptions { window: None, chain: eventfull_store::EventsChain::Own };
+    let mut p = w.add_events_track_with(&crate::prune::packets(), own).expect("packets");
+    for i in 0..3_000i64 {
+        p.push(Tick(i * 1_000), Tick(i * 1_000 + 700), 0, &[(i % 251) as u8; 40]).expect("push");
+    }
+    p.seal().expect("seal");
+    let run = w.id();
+    let track = p.id();
+    let stream = eventfull_store::layout::stream_file(&eventfull_store::layout::files_dir(&project), run, track);
+    assert!(std::fs::metadata(&stream).expect("the stream file").len() > 64 << 10, "several pieces");
+
+    let copy = tempfile::tempdir().expect("scratch");
+    let to = common::project_path(copy.path());
+    std::fs::copy(&project, &to).expect("copy the project file");
+    let to_stream = eventfull_store::layout::stream_file(&eventfull_store::layout::files_dir(&to), run, track);
+    std::fs::create_dir_all(to_stream.parent().expect("a folder")).expect("the files folder");
+    let walked = Store::open_read(&to, StoreOptions::deterministic(), Follow::OnRefresh).expect("open to read");
+    walked.refresh().expect("refresh");
+    let mut seeded_at = Vec::new();
+    grow(&stream, &to_stream, 1024, |at| {
+        let seeded = Store::open_read(&to, StoreOptions::deterministic(), Follow::OnRefresh).expect("open to read");
+        walked.refresh().expect("refresh");
+        if let Some(start) = seeded.stream_follow_start(run, track) {
+            seeded_at.push(start);
+        }
+        assert_eq!(walked.stream_follow_start(run, track), None, "byte {at}: the file was empty when first followed");
+        assert_eq!(followed_track(&seeded, run, track), followed_track(&walked, run, track), "byte {at}");
+        assert_eq!(seeded.follow_damage(), walked.follow_damage(), "byte {at}");
+        assert_eq!(seeded.follow_passed(), walked.follow_passed(), "byte {at}");
+    });
+    assert_eq!(followed_track(&walked, run, track).len(), 3_000, "every item followed");
+    assert!(seeded_at.iter().any(|at| *at > 32 << 10), "opens start in a later piece: {seeded_at:?}");
+    assert!(seeded_at.len() * 2 > (std::fs::metadata(&stream).expect("len").len() / 1024) as usize, "most opens start after a checkpoint");
+    drop(p);
+    drop(w);
+}

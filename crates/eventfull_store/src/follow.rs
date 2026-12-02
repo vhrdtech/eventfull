@@ -148,6 +148,16 @@ fn stopped_at(chain: &ChainFollower, path: &Path, piece: u64, end: u64) -> Resul
     })
 }
 
+/// What lies before a stream file's follow start, taken from the file's index in file order instead of walked.
+enum Seeded {
+    /// A piece starts: its sequence number and owner, as its head names them
+    Piece(u64, Option<OwnerId>),
+    /// A block of records, its bytes
+    Records(Vec<u8>),
+    /// A chunk at a byte of the file
+    Chunk(u64, IndexEntry),
+}
+
 /// A stream file of a run, followed while the run is not closed; see the [module docs](self).
 struct StreamFollow {
     path: PathBuf,
@@ -162,23 +172,68 @@ struct StreamFollow {
     end: u64,
     /// What lies after a block the walk stopped at that the writer is not writing
     damage: Vec<Damage>,
+    /// What lies before the follow start, taken at the first refresh; empty once taken, or where the walk starts at
+    /// the first block
+    seed: Vec<Seeded>,
+    /// Where the walk started: right after the newest checkpoint; None for a walk from the first block
+    start: Option<u64>,
 }
 
 impl StreamFollow {
-    /// Follow the stream file at `path` of run `run` from its first block; a wait looks again at least every `poll`.
-    /// The file need not be there yet.
+    /// Follow the stream file at `path` of run `run`, a wait looking again at least every `poll`: right after the
+    /// newest checkpoint of its last piece, what lies before taken from its pieces' indexes, where they hold all of
+    /// it; else from its first block. The file need not be there yet.
     fn new(path: PathBuf, run: RunId, poll: Duration) -> Result<Self, StoreError> {
         let options = FollowOptions { start: FollowStart::First, poll, tapes: PieceTapes::One };
-        let chain = ChainFollower::new(&path, options).map_err(follow_error)?;
+        let (chain, seed, end) = match stream_seed(&path) {
+            Some((from, seed)) => {
+                let end = from.offset();
+                (ChainFollower::from_checkpoint(&path, options, from), seed, end)
+            }
+            None => (ChainFollower::new(&path, options), Vec::new(), 0),
+        };
         Ok(Self {
+            chain: chain.map_err(follow_error)?,
             path,
-            chain,
             described: Described::of(TrackOwner::Of(run.to_tape())),
             piece: 0,
             loc: None,
-            end: 0,
+            end,
             damage: Vec::new(),
+            seed,
+            start: (end > 0).then_some(end),
         })
+    }
+
+    /// Take what lies before the follow start, as the walk would have: chunks into `tracks` of run `run`, chain
+    /// `number`; whether a chunk was taken.
+    fn take_seed(
+        &mut self,
+        (run, number): (RunId, u64),
+        tracks: &mut BTreeMap<TrackId, FollowedTrack>,
+        verdicts: &VerdictTable,
+        passed: &mut u64,
+    ) -> bool {
+        let mut changed = false;
+        for s in std::mem::take(&mut self.seed) {
+            match s {
+                Seeded::Piece(seq, owner) => {
+                    self.piece = seq;
+                    self.described.at_piece(owner);
+                }
+                Seeded::Records(bytes) => match Block::read(&bytes) {
+                    Ok(b) => self.definitions(&b, passed),
+                    Err(_) => *passed += 1,
+                },
+                Seeded::Chunk(offset, e) => {
+                    if self.described.reads(e.number) {
+                        let loc = piece_loc(&mut self.loc, (run, number), &self.path, self.piece);
+                        changed |= take_chunk(tracks, (verdicts, run), loc, offset, &e);
+                    }
+                }
+            }
+        }
+        changed
     }
 
     /// Read every block written since the last refresh, its chunks into `tracks` of run `run`, chain `number`, their
@@ -191,7 +246,7 @@ impl StreamFollow {
         verdicts: &VerdictTable,
         passed: &mut u64,
     ) -> Result<bool, StoreError> {
-        let mut changed = false;
+        let mut changed = self.take_seed((run, number), tracks, verdicts, passed);
         loop {
             let f = match self.chain.try_next() {
                 Ok(Some(f)) => f,
@@ -608,6 +663,13 @@ impl ProjectFollower {
         self.seed.as_ref().map(|s| s.at)
     }
 
+    /// Where the walk of run `run`'s stream file of track `track` started: right after the newest checkpoint of its
+    /// last piece, the blocks before taken from the file's index; None for a walk from the first block, or a file not
+    /// followed.
+    pub(crate) fn stream_start(&self, run: RunId, track: TrackId) -> Option<u64> {
+        self.runs.values().find(|f| f.run == run)?.streams.get(&track)?.start
+    }
+
     /// Entries passed over so far: not whole, or a call the model refused (one about a run whose start was lost).
     pub(crate) fn passed(&self) -> u64 {
         self.passed
@@ -900,6 +962,52 @@ fn seed_of(path: &Path) -> Result<Option<Seed>, StoreError> {
     let Some(id) = files.pinned_id(false) else { return Ok(None) };
     let index = project_index::kept(&id, || ProjectIndex::read(&*files.open(0)?))?;
     Ok(Some(Seed { index, files, at: 0, taken: false, unread: BTreeSet::new() }))
+}
+
+/// Where a follower of the stream file at `path` starts, right after the newest checkpoint of its last piece, and
+/// what lies before, from its pieces' indexes: None where the file isn't there or can't be read, a piece's index
+/// doesn't read, the piece has no checkpoint, or the scan passed over anything before it. The walk then reads the file
+/// from its first block, and says what it finds.
+fn stream_seed(path: &Path) -> Option<(ww_tape_fs::follow::FollowFrom, Vec<Seeded>)> {
+    let files = PieceFiles::pinned(path.to_path_buf(), crate::sources::default_open_files()).ok()?;
+    let src = files.open(0).ok()?;
+    let t = ww_tape::TapeReader::open(&*src).ok()?;
+    let last = t.pieces().len().checked_sub(1)?;
+    // a stream file is one file: its pieces follow each other in it
+    let from = ww_tape_fs::follow::FollowFrom::checkpoint(&t, last, 0).ok()??;
+    let at = from.offset();
+    if !project_index::scanned_clean(t.pieces(), at) {
+        return None;
+    }
+    let mut seed = Vec::new();
+    let mut damage = Vec::new();
+    let mut records_at = None;
+    for (piece, info) in t.pieces().iter().enumerate() {
+        let found = crate::read::piece_found(&t, piece, 0, &mut damage).ok()??;
+        if !damage.is_empty() {
+            return None;
+        }
+        let head = info.head.as_ref().map(|(h, _)| h.ident);
+        seed.push(Seeded::Piece(head.map_or(0, |i| i.seq), head.map(|i| i.owner)));
+        for e in &found.entries {
+            let offset = info.start.saturating_add(e.offset);
+            if offset >= at {
+                break;
+            }
+            match e.kind {
+                BlockKind::Events => seed.push(Seeded::Chunk(offset, *e)),
+                // a block of state records has an entry per record
+                BlockKind::Records if records_at != Some(offset) => {
+                    records_at = Some(offset);
+                    let mut bytes = vec![0; usize::try_from(e.len).ok()?];
+                    ww_tape::ByteSource::read_at(&*src, offset, &mut bytes).ok()?;
+                    seed.push(Seeded::Records(bytes));
+                }
+                _ => {}
+            }
+        }
+    }
+    Some((from, seed))
 }
 
 /// A follower's error as the store's.
