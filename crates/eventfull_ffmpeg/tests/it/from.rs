@@ -8,8 +8,8 @@ use std::sync::atomic::AtomicBool;
 
 use eventfull_ffmpeg::synth::{self, Recording, WriteOptions};
 use eventfull_ffmpeg::{
-    DecodedVideo, FfmpegError, FrameSink, Pump, PumpOptions, Pumped, RawSound, RawVideo, SpanEnd, VideoEncoder, VideoEncoderOptions,
-    VideoOptions,
+    DecodedVideo, FfmpegError, FrameSink, ImageOptions, ImageWriter, Pick, Pump, PumpOptions, Pumped, RawSound, RawVideo, SpanEnd,
+    VideoEncoder, VideoEncoderOptions, VideoOptions,
 };
 use eventfull_picture::{FrameShape, HwDecode, PixelFormat, Step};
 use eventfull_sound::SoundShape;
@@ -57,12 +57,14 @@ fn restarting() -> VideoEncoderOptions {
     VideoEncoderOptions { restart: Some(Ticks(4 * SECOND)), ..video_options() }
 }
 
-/// What a read writes: thumbnails at 10 a second, every frame small, the sound at 16 kHz, an encoder's packets.
+/// What a read writes: thumbnails at 10 a second, every frame small, the sound at 16 kHz, an encoder's packets, a
+/// JPEG picture of each keyframe.
 struct Outs {
     thumbs: RawVideo<Frames>,
     every: RawVideo<Frames>,
     sound: RawSound<Samples>,
     video: VideoEncoder<Packets>,
+    pictures: ImageWriter<Packets>,
 }
 
 /// What a read wrote.
@@ -75,6 +77,7 @@ struct Written {
     first_sample: Option<u64>,
     samples: Vec<f32>,
     packets: Vec<Kept>,
+    pictures: Vec<Kept>,
 }
 
 impl Outs {
@@ -84,6 +87,7 @@ impl Outs {
             every: RawVideo::new(small(), Step::Every, Frames::default()),
             sound: RawSound::new(mono16k(), Samples::new(1)),
             video: VideoEncoder::new(restarting(), Packets::default()).expect("an encoder"),
+            pictures: ImageWriter::new(ImageOptions { pick: Pick::Keyframes, quality: 3 }, Packets::default()).expect("a JPEG writer"),
         }
     }
 
@@ -97,6 +101,7 @@ impl Outs {
             first_sample: sound.first,
             samples: sound.values,
             packets: self.video.into_out().packets,
+            pictures: self.pictures.into_out().packets,
         }
     }
 }
@@ -114,6 +119,7 @@ impl Written {
         self.first_sample = self.first_sample.or(next.first_sample);
         self.samples.extend(next.samples);
         self.packets.extend(next.packets);
+        self.pictures.extend(next.pictures);
         self
     }
 
@@ -144,6 +150,7 @@ impl Written {
                 .expect("in range")
                 .to_vec(),
             packets: Vec::new(),
+            pictures: Vec::new(),
         }
     }
 }
@@ -163,7 +170,11 @@ fn whole(path: &Path) -> (Written, Pumped) {
     let mut o = Outs::new();
     let pumped = Pump::open(path, cpu())
         .expect("open")
-        .run(&mut [], &mut [&mut o.thumbs, &mut o.every, &mut o.sound, &mut o.video], &AtomicBool::new(false))
+        .run(
+            &mut [],
+            &mut [&mut o.thumbs, &mut o.every, &mut o.sound, &mut o.video, &mut o.pictures],
+            &AtomicBool::new(false),
+        )
         .expect("one read");
     (o.written(), pumped)
 }
@@ -176,7 +187,7 @@ fn span(path: &Path, from: i64, end: i64) -> (Written, Pumped) {
         .run_from(
             Tick(from),
             &SpanEnd::new(Tick(end)),
-            &mut [&mut o.thumbs, &mut o.every, &mut o.sound, &mut o.video],
+            &mut [&mut o.thumbs, &mut o.every, &mut o.sound, &mut o.video, &mut o.pictures],
             &AtomicBool::new(false),
         )
         .expect("a read from a keyframe");
@@ -210,6 +221,9 @@ fn check(got: &Written, want: &Written) {
     let starts = |w: &Written| w.packets.iter().map(|p| (p.0, p.1, p.2, p.3)).collect::<Vec<_>>();
     assert_eq!(starts(got), starts(want), "the same packets");
     assert!(got.packets == want.packets, "the same packets' bytes");
+    let pictures = |w: &Written| w.pictures.iter().map(|p| (p.0, p.1, p.2, p.3)).collect::<Vec<_>>();
+    assert_eq!(pictures(got), pictures(want), "the same pictures");
+    assert!(got.pictures == want.pictures, "the same pictures' bytes");
 }
 
 #[test]
@@ -223,6 +237,7 @@ fn spans_joined_at_idr_pictures_write_what_one_read_writes() {
     assert!((90..=91).contains(&want.thumbs.len()), "10 a second over 9 s: {}", want.thumbs.len());
     assert!((18..=19).contains(&want.packets.len()), "2 a second over 9 s: {}", want.packets.len());
     let got = joined(&path, &[0, 2 * SECOND, 5 * SECOND]);
+    assert!(!want.pictures.is_empty(), "a picture of each keyframe");
     check(&got, &want);
 }
 
@@ -233,6 +248,7 @@ fn spans_joined_anywhere_write_what_one_read_writes() {
     let path = write(dir.path(), "recording.mp4", 44_100);
     let (want, _) = whole(&path);
     let got = joined(&path, &[0, 3_216_000_000, 6_050_000_000]);
+    assert!(!want.pictures.is_empty(), "a picture of each keyframe");
     check(&got, &want);
 }
 
