@@ -3,7 +3,8 @@
 
 use eventfull_core::RunId;
 use eventfull_store::{
-    ChainReader, CloseAs, OpenFiles, PieceFiles, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunWriter, TrackOwner,
+    ChainReader, CloseAs, OpenFiles, PROJECT_CUT_BYTES_DEFAULT, PieceFiles, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunWriter,
+    TrackOwner,
 };
 use eventfull_time::Tick;
 
@@ -426,4 +427,95 @@ fn a_store_closes_with_a_writer_still_held() {
     drop(w);
     let state = ProjectFile::read_state(&path).expect("state");
     assert!(state.runs[&id].is_closed(), "{:?}", state.runs[&id]);
+}
+
+/// What a writer resuming a copy of the project file at `path` takes over of its last piece.
+fn resumed_copy(path: &std::path::Path, id: eventfull_core::ProjectId) -> ww_tape::Resumed {
+    let dir = tempfile::tempdir().expect("a folder");
+    let copy = dir.path().join("copy.wwt");
+    std::fs::copy(path, &copy).expect("copied");
+    let tapes = ww_tape_fs::FilePieces::file(&copy);
+    let options = ww_tape::ChainOptions {
+        tapes: ww_tape::PieceTapes::One,
+        ..ww_tape::ChainOptions::default()
+    };
+    let (mux, resumed) =
+        ww_tape_mux::TapeMux::resume(tapes, id.to_tape(), 0, options, ww_tape_mux::MuxOptions::default()).expect("resumed");
+    drop(mux);
+    resumed
+}
+
+/// A project its writer left unclosed, opened and closed again with no call, ends at a close: the next open takes
+/// over no block. An open and close of a closed project then leaves its bytes as they were.
+#[test]
+fn an_open_closes_the_piece_a_stopped_writer_left() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = crate::common::project_path(dir.path());
+    let mut w = crate::common::start(dir.path(), 3, RunOptions::deterministic());
+    let written = crate::common::push_events(&mut w, 50, 3);
+    let (closed, project) = w.close_run(CloseAs::Closed).expect("the run closed");
+    let id = project.id();
+    // the writing process stops: its piece stays unclosed
+    drop(project);
+    assert!(!resumed_copy(&path, id).entries.is_empty(), "the stopped writer left blocks after the last close");
+
+    let project = ProjectFile::open(&path, ProjectOptions::deterministic()).expect("opened");
+    project.close().expect("closed");
+    let resumed = resumed_copy(&path, id);
+    assert!(
+        resumed.entries.is_empty(),
+        "the open's close closed the piece: {} blocks after it",
+        resumed.entries.len()
+    );
+    assert!(resumed.after_close.is_some(), "the piece ends at a close");
+    assert_items(&crate::common::read_run(dir.path(), closed.id), &written);
+
+    let before = std::fs::read(&path).expect("the project file");
+    let project = ProjectFile::open(&path, ProjectOptions::deterministic()).expect("opened");
+    project.close().expect("closed");
+    assert_eq!(std::fs::read(&path).expect("the project file"), before, "an open with no call changes no byte");
+}
+
+/// The project file is cut past [PROJECT_CUT_BYTES_DEFAULT] unless the options say otherwise.
+#[test]
+fn a_project_is_cut_by_size_by_default() {
+    for options in [
+        ProjectOptions::deterministic(),
+        ProjectOptions::new(eventfull_core::Actor { id: eventfull_core::ActorId(1), session: 1 }, "m"),
+    ] {
+        assert_eq!(options.cut.bytes, PROJECT_CUT_BYTES_DEFAULT);
+    }
+}
+
+/// A project cut by size and written past it: a writer stopped then leaves one piece of at most about the cut's
+/// bytes for the next open to take over, not the whole file.
+#[test]
+fn a_stopped_writer_of_a_cut_project_leaves_one_piece() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("p.wwt");
+    let cut_bytes = 1u64 << 20;
+    let mut options = ProjectOptions::deterministic();
+    options.cut.bytes = exact_units::Bytes::new(cut_bytes);
+    let project = ProjectFile::create(&path, options).expect("created");
+    let id = project.id();
+    let options = RunOptions { live_log: None, ..RunOptions::deterministic() };
+    let mut w = RunWriter::begin_in(&project, &run_record(9), options).expect("begun");
+    w.add_clock(&clock(HOST, "host")).expect("clock");
+    let (def, _) = workloads(1, 9).into_iter().next().expect("a workload");
+    let mut h = w.add_events_track(&def).expect("track");
+    let payload = vec![7u8; 16 << 10];
+    let file_bytes = cut_bytes * 5 / 2;
+    let mut i = 0;
+    while std::fs::metadata(&path).expect("the project file").len() < file_bytes {
+        h.push(Tick(i), Tick(i), 0, &payload).expect("push");
+        i += 1;
+    }
+    drop(h);
+    // the writing process stops: its run and its piece stay open
+    drop((w, project));
+    let pieces = crate::common::pieces_of(&path).len();
+    assert!(pieces >= 3, "{pieces} pieces in a file of {file_bytes} bytes");
+    let resumed = resumed_copy(&path, id);
+    let slack = ww_tape::piece::CUT_SLACK.get();
+    assert!(resumed.kept_bytes <= cut_bytes + slack, "the last piece holds {} bytes", resumed.kept_bytes);
 }

@@ -13,7 +13,8 @@
 //! [CallHook](hook::CallHook) first, which may adjust or veto them; the calls a run's writer makes itself don't.
 //!
 //! An open writes nothing by itself. Its first call writes an [Opened](eventfull_core::Call::Opened) entry first,
-//! naming the machine and eventfull's version; an open that makes no call leaves the file's bytes as they were.
+//! naming the machine and eventfull's version; an open that makes no call leaves the file's bytes as they were, except
+//! that its close closes a last piece a stopped writer left unclosed, so the next open takes over no block of it.
 //!
 //! Before its first record the writer puts this build's [FileFormat](eventfull_core::FileFormat) item, carried into
 //! every piece it starts: an open, a reader and a follower refuse a file of a format this build doesn't read
@@ -58,6 +59,11 @@ pub const PUT_TRACKS_MAX: usize = 4096;
 /// Why a prune is refused when the host's hook adjusts it: its head is written as asked, so the call can't change.
 pub const PRUNE_ADJUSTED: &str = "a prune is made as asked or vetoed, never adjusted";
 
+/// Bytes past which the project file's current piece is cut by default ([ProjectOptions::cut]).
+///
+/// An open to write after a stopped writer replays only the last piece: about this much, not the whole file.
+pub const PROJECT_CUT_BYTES_DEFAULT: exact_units::Bytes<u64> = exact_units::Bytes::new(64 << 20);
+
 /// How a project is opened and written.
 #[derive(Debug, Clone)]
 pub struct ProjectOptions {
@@ -69,7 +75,8 @@ pub struct ProjectOptions {
     pub deterministic: bool,
     /// The writing thread's queue and chores.
     pub mux: MuxOptions,
-    /// When the project file's current piece is cut: every run's tracks share its pieces.
+    /// When the project file's current piece is cut: every run's tracks share its pieces. By default past
+    /// [PROJECT_CUT_BYTES_DEFAULT].
     pub cut: ww_tape::CutPolicy,
     /// What each piece's index lists, and the most state entries a piece holds before the mux cuts it.
     pub index: ww_tape::IndexPolicy,
@@ -83,7 +90,7 @@ impl ProjectOptions {
             machine: machine.into(),
             deterministic: false,
             mux: MuxOptions::default(),
-            cut: ChainOptions::default().cut,
+            cut: ww_tape::CutPolicy { bytes: PROJECT_CUT_BYTES_DEFAULT, ..ChainOptions::default().cut },
             index: ww_tape::IndexPolicy::default(),
         }
     }
@@ -426,7 +433,7 @@ impl ProjectFile {
     /// Close the project: every run still written is ended, every unit sent placed and the piece closed. A run
     /// whose writer is still held is closed, or aborted when a handle of one of its tracks is out; its writer and
     /// every other handle of the project refuse their next call ([Refused::ProjectClosed]). An open that wrote nothing
-    /// leaves the file's bytes as they were.
+    /// leaves the file's bytes as they were, except a last piece a stopped writer left unclosed, which it closes.
     pub fn close(self) -> Result<(), StoreError> {
         self.inner.close()
     }
@@ -857,11 +864,8 @@ impl ProjectInner {
             }
         }
         let mux = self.mux.writing("no panic holds the project's writer").take();
-        let wrote = self.lock().wrote;
-        match mux {
-            Some(mux) if wrote => mux.close().map(drop).map_err(StoreError::Mux)?,
-            Some(mux) => drop(mux),
-            None => {}
+        if let Some(mux) = mux {
+            mux.close().map(drop).map_err(StoreError::Mux)?;
         }
         first_error.map_or(Ok(()), Err)
     }
