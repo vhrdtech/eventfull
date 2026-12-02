@@ -2,11 +2,12 @@
 //!
 //! A thread reads its own counts ([count], [counts]), so tests side by side in one binary see only their own. A
 //! thread that calls [count_this_thread] also adds its allocations to one shared count ([counted]), for a worker
-//! thread a test starts. A `realloc` counts as one allocation of its new size.
+//! thread a test starts. A `realloc` counts as one allocation of its new size. [live_bytes] counts the bytes held by
+//! every thread of the process: a test run alone in its process (nextest) sees its own.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 thread_local! {
     // Owned by the allocator below; each thread reads its own counts.
@@ -17,6 +18,19 @@ thread_local! {
 
 /// Allocations of every thread that called [count_this_thread], so far.
 static SHARED_ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
+
+/// Bytes allocated and not freed yet, by every thread.
+static LIVE_BYTES: AtomicI64 = AtomicI64::new(0);
+
+/// `size_bytes` more held (less when negative).
+fn held(size_bytes: i64) {
+    LIVE_BYTES.fetch_add(size_bytes, Ordering::Relaxed);
+}
+
+/// A size of the allocator's as a signed count.
+fn signed(size_bytes: usize) -> i64 {
+    i64::try_from(size_bytes).expect("a layout's size is at most isize::MAX")
+}
 
 /// The system allocator, counting each thread's allocations. Install it as a test binary's `#[global_allocator]`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -38,16 +52,25 @@ unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         add(layout.size());
         // SAFETY: the caller's layout, passed on.
-        unsafe { System.alloc(layout) }
+        let ptr = unsafe { System.alloc(layout) };
+        if !ptr.is_null() {
+            held(signed(layout.size()));
+        }
+        ptr
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         add(new_size);
         // SAFETY: `ptr` and `layout` came from this allocator, which is the system's; the caller upholds the rest.
-        unsafe { System.realloc(ptr, layout, new_size) }
+        let moved = unsafe { System.realloc(ptr, layout, new_size) };
+        if !moved.is_null() {
+            held(signed(new_size) - signed(layout.size()));
+        }
+        moved
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        held(-signed(layout.size()));
         // SAFETY: allocated by this allocator, which is the system's, with this layout.
         unsafe { System.dealloc(ptr, layout) }
     }
@@ -71,4 +94,9 @@ pub fn count_this_thread() {
 /// Allocations of every thread that called [count_this_thread], so far.
 pub fn counted() -> u64 {
     SHARED_ALLOCATIONS.load(Ordering::Relaxed)
+}
+
+/// Bytes allocated and not freed yet, by every thread of the process.
+pub fn live_bytes() -> i64 {
+    LIVE_BYTES.load(Ordering::Relaxed)
 }

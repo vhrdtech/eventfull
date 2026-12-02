@@ -271,6 +271,20 @@ by IOWeaver" rather than "verified here".
   id the same way (`project/mod.rs` `head_project`). A catalogue's lookup costs a few hundred bytes where
   `Store::open_read` reads every entry and run. Tested: `tests/it/read_id.rs` (a written project, one with a run
   being written, every refusal, a file cut inside and past its head, a stream file, a missing file).
+- 🐛 **CORE-141 follow-memory**: what a store open to read keeps while followed. A reader's chunk lists (`Held`)
+  grow as they fill, not by 1,024 chunks per track: a reader of a short run of 3 tracks holds 20 KB, not 550 KB.
+  The process keeps one index of a growing project file, the newest, not up to four of its older lengths. A store
+  followed through 600 refreshes holds about what one opened once on the same bytes holds (`tests/it/follow.rs`).
+  A follower lets go of a run's chunks, logged items and state records at its close, and a reopen takes them again
+  from the project file's index: a closed run leaves its definitions, 35–70 KB in the test, not 100 bytes per chunk.
+  A run's reader keeps the project file's pieces without their index entries (ww_tape `PieceInfo::without_entries`),
+  and the process's index is found again for the same bytes, read while a writer wrote them or not. A catalogue of a
+  copy of a broadcast of 263 closed runs kept 3.2 GB (12 MB a reader); it keeps 21.5 MB.
+- 🐛 **CORE-145 followed-state-race**: a store open to read shows the project's state as of its last whole refresh.
+  A refresh applies the entries it reads to the model one by one, and a compact empties the model first; the state
+  and its version are shown only once the store's runs are in step with them, so a run the state names is one
+  `Store::read_run` finds. Tested: `store::tests::a_followed_state_shows_only_runs_the_store_holds`;
+  `compact::a_follower_in_another_process_follows_a_compact` under load.
 - 🐛 **CORE-140 follow-open-cost**: what a reader pays to open a project. Each run's reader takes its share of the
   project file's index, read once per file and kept for the process (`read/project_index.rs`). A store open to read
   follows the file from its newest checkpoint and takes what lies before from that index: definitions and entries, then

@@ -1177,23 +1177,20 @@ impl Inner {
         let Some(follower) = &self.follower else { return false };
         let mut follower = follower.held("a follower that panicked leaves its runs in no state to trust");
         *self.follow_status.held("no panic holds the follower's status") = (follower.damage().to_vec(), follower.passed());
-        if found.is_empty() {
+        if found.is_empty() && !self.project.inner().followed_unshown() {
             return false;
         }
-        if found.replaced {
-            // every run is read from the new file: its blocks lie at other places
-            let runs = std::mem::take(&mut *self.lock_runs());
-            self.lock_readers().clear();
-            for run in runs.keys() {
-                self.cache.forget_run(*run);
-            }
-        }
-        let state = self.project.state();
+        // the model as of this refresh: shown once the runs are in step with it, so that a run the state names
+        // is one the store holds
+        let (state, version) = self.project.inner().followed_state();
         let mut seen = Vec::new();
         {
             let runs = self.lock_runs();
+            // a new file after a compact: every run is read from it, its blocks lie at other places
+            let none = BTreeMap::new();
+            let before = if found.replaced { &none } else { &*runs };
             for (id, r) in &state.runs {
-                let was = runs.get(id);
+                let was = before.get(id);
                 if r.is_closed() {
                     if !matches!(was, Some(Entry::Closed)) {
                         seen.push((*id, Entry::Closed));
@@ -1206,14 +1203,23 @@ impl Inner {
             }
         }
         drop(follower);
-        {
-            let mut readers = self.lock_readers();
-            for (id, _) in &seen {
-                // a run read from the file before is read again: it was written on since
-                readers.remove(*id);
+        if found.replaced {
+            let old = std::mem::replace(&mut *self.lock_runs(), seen.into_iter().collect());
+            self.lock_readers().clear();
+            for run in old.keys() {
+                self.cache.forget_run(*run);
             }
+        } else {
+            {
+                let mut readers = self.lock_readers();
+                for (id, _) in &seen {
+                    // a run read from the file before is read again: it was written on since
+                    readers.remove(*id);
+                }
+            }
+            self.lock_runs().extend(seen);
         }
-        self.lock_runs().extend(seen);
+        self.project.inner().show_followed((state, version));
         self.hub.raise();
         self.others.wake_if(
             |w| found.runs.contains(&w.run) || !matches!(self.locate(w.run, w.track), Located::Followed(_) | Located::NotYet),
@@ -1913,18 +1919,13 @@ mod tests {
         }
     }
 
-    /// A store with one live run and one events track of reorder window 0, its writer shared with a pause point.
-    fn live_store(
-        root: &std::path::Path,
-        options: RunOptions,
-    ) -> (Store, StoreWriter, std::rc::Rc<std::cell::RefCell<crate::EventsWriter>>) {
-        use eventfull_core::{EventsDef, ProducerOwned};
-        use shrink_wrap::prelude::UNib32;
+    /// The record of a run of producer `id`.
+    fn record(id: &str) -> RunRecordOwned {
+        use eventfull_core::ProducerOwned;
         use ww_version::{FullVersionOwned, VersionOwned};
-        let store = Store::open(&root.join("p.wwt"), StoreOptions::deterministic()).expect("store");
-        let record = RunRecordOwned {
+        RunRecordOwned {
             producer: ProducerOwned {
-                id: "poll-test".into(),
+                id: id.into(),
                 version: FullVersionOwned::new("eventfull_store".into(), VersionOwned::new(0, 1, 0)),
                 git_sha: String::new(),
             },
@@ -1933,8 +1934,59 @@ mod tests {
             covers: None,
             application: None,
             aliases: Vec::new(),
-        };
-        let mut writer = store.begin_run(&record, options).expect("run");
+        }
+    }
+
+    /// A refresh of a store open to read shows the project's state only once the store's runs are in step with it:
+    /// between the follower's read and the store's take of it, the state and its version are those before the
+    /// refresh; after the take, every run the state names reads.
+    #[test]
+    fn a_followed_state_shows_only_runs_the_store_holds() {
+        let root = tempfile::tempdir().expect("scratch");
+        let (written, mut writer, track) = live_store(root.path(), RunOptions::deterministic());
+        drop(track);
+        let a = writer.close(CloseAs::Closed).expect("closed").id;
+        drop(writer);
+        written.project().flush().expect("flush");
+        let reader = Store::open_read(&root.path().join("p.wwt"), StoreOptions::deterministic(), Follow::OnRefresh).expect("open to read");
+        let (before, version) = (reader.project().state(), reader.project().version());
+        assert!(before.runs.get(&a).is_some_and(eventfull_core::RunState::is_closed), "run a is read at the open");
+
+        let mut w = written.begin_run(&record("second"), RunOptions::deterministic()).expect("run");
+        let b = w.close(CloseAs::Closed).expect("closed").id;
+        drop(w);
+        written.project().flush().expect("flush");
+        let found = reader
+            .inner
+            .follower
+            .as_ref()
+            .expect("a follower")
+            .held("no panic holds the follower")
+            .refresh()
+            .expect("refresh");
+        assert!(found.project, "the refresh applied run b's entries");
+        assert_eq!(reader.project().state(), before, "the state before the store took the refresh");
+        assert_eq!(reader.project().version(), version, "the version before the store took the refresh");
+
+        assert!(reader.inner.take_followed(&found), "the store took a change");
+        let state = reader.project().state();
+        assert!(state.runs.get(&b).is_some_and(eventfull_core::RunState::is_closed), "run b is shown closed");
+        assert!(reader.project().version() > version, "the version names the change");
+        for run in state.runs.keys() {
+            reader.read_run(*run).expect("every run the state names reads");
+        }
+    }
+
+    /// A store with one live run and one events track of reorder window 0, its writer shared with a pause point.
+    fn live_store(
+        root: &std::path::Path,
+        options: RunOptions,
+    ) -> (Store, StoreWriter, std::rc::Rc<std::cell::RefCell<crate::EventsWriter>>) {
+        use eventfull_core::EventsDef;
+        use shrink_wrap::prelude::UNib32;
+        use ww_version::{FullVersionOwned, VersionOwned};
+        let store = Store::open(&root.join("p.wwt"), StoreOptions::deterministic()).expect("store");
+        let mut writer = store.begin_run(&record("poll-test"), options).expect("run");
         let clock = Clock::with_tick_resolution(
             ClockKey(1),
             eventfull_time::ClockOrigin::Boot,

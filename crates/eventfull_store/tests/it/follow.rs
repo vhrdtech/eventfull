@@ -224,11 +224,14 @@ fn a_follower_sees_a_state_tracks_items() {
 }
 
 /// A run followed to its close, reopened and written on: the follower reads on past the close into what the new
-/// session wrote, as a reader of the file reads it, in both the first and the next session.
+/// session wrote, as a reader of the file reads it, in both the first and the next session. Pieces are cut every
+/// three chunks, so a session's chunks lie in other pieces than the blocks the reopen takes from the index.
 #[test]
 fn a_follower_reads_on_past_a_close_into_a_reopened_session() {
     let root = tempfile::tempdir().expect("scratch");
-    let mut w = writer(root.path(), 12, options(16, 0));
+    let mut o = options(16, 0);
+    o.cut.chunks = exact_units::Count::new(3);
+    let mut w = writer(root.path(), 12, o.clone());
     let run = w.id();
     let r = reading(root.path());
     let mut n = 0i64;
@@ -245,7 +248,7 @@ fn a_follower_reads_on_past_a_close_into_a_reopened_session() {
     assert_eq!(followed(&r, run), in_file(root.path(), run));
 
     for session in 0..2 {
-        let mut w = common::W::new(common::InProject::reopen(root.path(), run, options(16, 0)).expect("reopen"));
+        let mut w = common::W::new(common::InProject::reopen(root.path(), run, o.clone()).expect("reopen"));
         let number = w.track_number(track_id()).expect("the track");
         // the tests push to track 1 by the number the writer was given it under
         let handle = w.events(number).expect("the track's handle");
@@ -457,4 +460,178 @@ fn a_stream_file_opened_after_checkpoints_shows_what_one_walking_from_the_start_
     assert!(seeded_at.len() > 150, "most opens start after a checkpoint: {}", seeded_at.len());
     drop(p);
     drop(w);
+}
+
+/// Bytes the process holds now; nextest runs each test alone in its process, so they are the test's.
+fn live() -> i64 {
+    crate::alloc::live_bytes()
+}
+
+/// A reader of a run of a few chunks per track holds those chunks, not room for a segment of them per track.
+#[test]
+fn a_reader_of_a_short_run_holds_little() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (closed, written) = common::write(root.path(), 100, 7, options(16, 0));
+    assert_eq!(written.len(), 3, "three tracks");
+    let store = reading(root.path());
+    let first = store.read_run(closed.id).expect("read the run");
+    let before = live();
+    let reader = store.read_run(closed.id).expect("read the run");
+    let held = live() - before;
+    assert!(held < 64 << 10, "a reader of {} tracks of 100 items holds {held} bytes", written.len());
+    drop((reader, first));
+}
+
+/// A store open to read followed through hundreds of refreshes while runs are written one after another, a reader of
+/// each run opened again at every refresh as a window does, holds about what a store opened once on the same bytes
+/// holds: what it keeps grows with what the file holds, not with the refreshes.
+#[test]
+fn a_store_followed_through_many_refreshes_holds_what_one_opened_once_holds() {
+    let root = tempfile::tempdir().expect("scratch");
+    for seed in 0..40 {
+        common::write(root.path(), 100, 200 + seed, options(16, 0));
+    }
+    let project = common::project_path(root.path());
+    // a reader of each run of `store`, opened now: what a window holds
+    let readers = |store: &Store| {
+        let snap = store.snapshot().expect("snapshot");
+        snap.closed
+            .iter()
+            .map(|run| (*run, store.read_run(*run).expect("read the run")))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+
+    let whole = tempfile::tempdir().expect("scratch");
+    std::fs::copy(&project, common::project_path(whole.path())).expect("copy");
+    let before = live();
+    let once = reading(whole.path());
+    let held = readers(&once);
+    let opened_once = live() - before;
+    drop((held, once));
+
+    let copy = tempfile::tempdir().expect("scratch");
+    let to = common::project_path(copy.path());
+    let before = live();
+    let mut followed: Option<Store> = None;
+    let mut held = std::collections::BTreeMap::new();
+    let mut refreshes = 0;
+    grow(&project, &to, 2048, |_| {
+        if followed.is_none() {
+            followed = open_when_there(&to);
+        }
+        let Some(store) = &followed else { return };
+        store.refresh().expect("refresh");
+        refreshes += 1;
+        held = readers(store);
+    });
+    let store = followed.expect("the project");
+    assert_eq!(held.len(), 40, "every run read");
+    let followed_bytes = live() - before;
+    assert!(refreshes > 200, "{refreshes} refreshes");
+    assert!(
+        followed_bytes < opened_once + opened_once / 4,
+        "followed through {refreshes} refreshes: {followed_bytes} bytes; opened once: {opened_once}"
+    );
+    drop((held, store));
+}
+
+/// A store open to read refreshed while a writer in the same process appends runs one after another, each read at
+/// every refresh as a window reads it, lets go of a run's chunks at its close: what a closed run leaves behind is a
+/// small part of what it held while written, and does not grow with the refreshes.
+#[test]
+fn a_store_refreshed_while_a_writer_appends_lets_go_of_closed_runs() {
+    let root = tempfile::tempdir().expect("scratch");
+    let project = common::project(root.path());
+    let store = reading(root.path());
+    // what the refreshes and reads leave behind; a closed run is not read, its reader would keep the file's index
+    let mut kept = 0i64;
+    let look = |store: &Store, kept: &mut i64| {
+        let before = live();
+        store.refresh().expect("refresh");
+        let snap = store.snapshot().expect("snapshot");
+        for r in snap.runs.values() {
+            for t in r.tracks.values() {
+                drop(t.items(None, &cache()).expect("items"));
+            }
+        }
+        drop(snap);
+        *kept += live() - before;
+    };
+    look(&store, &mut kept);
+    for seed in 0..6u64 {
+        let begun = kept;
+        let mut w = common::W::begin_in(&project, &common::run_record(600 + seed), options(16, 0)).expect("begin");
+        common::add_clocks(&mut w);
+        let tracks = common::workloads(6000, seed);
+        for (def, _) in &tracks {
+            w.add_events_track(def).expect("track");
+        }
+        for i in 0..6000 {
+            for (def, items) in &tracks {
+                let it = &items[i];
+                w.push(def.number.get(), Tick(it.start), Tick(it.end), it.flags, &it.payload).expect("push");
+            }
+            if i % 300 == 299 {
+                project.flush().expect("flush");
+                look(&store, &mut kept);
+            }
+        }
+        let written = kept - begun;
+        let run = w.id();
+        w.close(CloseAs::Closed).expect("close");
+        project.flush().expect("flush");
+        look(&store, &mut kept);
+        let left = kept - begun;
+        assert!(store.snapshot().expect("snapshot").closed.contains(&run), "run {seed} closed");
+        assert!(left < written / 4, "run {seed}: held {written} bytes while written, {left} once closed");
+    }
+    project.close().expect("close");
+    drop(store);
+}
+
+/// A catalogue of a project of many closed runs, its piece still written, keeps little per run: each run's reader
+/// keeps its own chunks and the file's pieces without the piece's index entries, and the process keeps the index once.
+#[test]
+fn a_catalogue_of_many_closed_runs_keeps_little_per_run() {
+    const RUNS: u64 = 40;
+    let root = tempfile::tempdir().expect("scratch");
+    let writer = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("open to write");
+    for seed in 0..RUNS {
+        // tracks of its own, as passes of other inputs write
+        let mut tracks = common::workloads(800, seed);
+        for (def, _) in &mut tracks {
+            def.dimensions.push(ww_tape::DimensionOwned { name: "run".into(), value: seed.to_string() });
+        }
+        let mut w = common::W::new(writer.begin_run(&common::run_record(700 + seed), options(16, 0)).expect("begin"));
+        common::add_clocks(&mut w);
+        for (def, _) in &tracks {
+            w.add_events_track(def).expect("track");
+        }
+        for i in 0..800 {
+            for (def, items) in &tracks {
+                let it = &items[i];
+                w.push(def.number.get(), Tick(it.start), Tick(it.end), it.flags, &it.payload).expect("push");
+            }
+        }
+        let run = w.close(CloseAs::Closed).expect("close").id;
+        // shown over its tracks, as a rerun is: the catalogue describes the runs shown
+        writer.set_current(run).expect("show the run");
+    }
+    writer.project().flush().expect("flush");
+    let store = reading(root.path());
+    store.refresh().expect("refresh");
+    let before = live();
+    let mut catalogue = eventfull_store::Catalogue::new();
+    catalogue.refresh(&store, &[]).expect("catalogue");
+    let kept = live() - before;
+    let snap = store.snapshot().expect("snapshot");
+    assert_eq!(snap.closed.len(), RUNS as usize);
+    let shown: std::collections::BTreeSet<_> = snap.layers.values().flatten().map(|l| l.run).collect();
+    assert_eq!(shown.len(), RUNS as usize, "every run shown");
+    drop(snap);
+    assert!(catalogue.failed().is_empty(), "{:?}", catalogue.failed());
+    // each reader holding the file's index entries kept 1.5 MB a run here
+    assert!(kept < RUNS.cast_signed() * (128 << 10), "a catalogue of {RUNS} runs keeps {kept} bytes");
+    drop((catalogue, store));
+    writer.close().expect("close");
 }

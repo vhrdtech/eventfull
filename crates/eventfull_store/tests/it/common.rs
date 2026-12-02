@@ -175,11 +175,16 @@ pub fn write(root: &Path, n: usize, seed: u64, options: RunOptions) -> (RunClose
 /// A run of `run_record(seed)` with the host and device clocks and the map between them.
 pub fn start(root: &Path, seed: u64, options: RunOptions) -> W {
     let mut w = W::create(root, &run_record(seed), options).expect("create");
+    add_clocks(&mut w);
+    w
+}
+
+/// Add the host and device clocks and the map between them to a run that has no clock yet.
+pub fn add_clocks<R: Closes>(w: &mut W<R>) {
     assert_eq!(w.add_clock(&clock(HOST, "host")).expect("clock"), 1);
     assert_eq!(w.add_clock(&clock(DEV, "dev")).expect("clock"), 2);
     let map = ClockMap::new(DEV, HOST, vec![MapSegment::new(Tick(0), None, Tick(500), Ratio64::ONE, 3).expect("segment")]).expect("map");
     w.add_map(&map).expect("map");
-    w
 }
 
 /// Add the [workloads] as events tracks and push their items, interleaved by item.

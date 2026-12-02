@@ -12,7 +12,8 @@
 //! block that doesn't read, a track no definition names) goes to every reader, as each read it before.
 //!
 //! The process keeps the indexes of the last [PROJECT_INDEXES_MAX] project files read, each by the file's identity,
-//! size and change time ([PieceId]): the same bytes read the same, and a file written on since is read again.
+//! size and change time ([PieceId]): the same bytes read the same, and a file written on since is read again, its
+//! index of fewer bytes let go.
 //!
 //! A store open to read follows the file as it grows ([ProjectFollower](crate::follow::ProjectFollower)). Its follow
 //! starts right after the newest checkpoint of the file's last piece ([FollowFrom]); what lies before is taken from
@@ -101,7 +102,8 @@ impl ProjectIndex {
             None => None,
         };
         Ok(Self {
-            infos: Arc::new(t.pieces().to_vec()),
+            // the entries are filed in `pieces`: a reader keeps the pieces without them
+            infos: Arc::new(t.pieces().iter().map(PieceInfo::without_entries).collect()),
             len: t.len(),
             damage,
             pieces,
@@ -348,11 +350,12 @@ type Kept = VecDeque<(PieceId, Arc<ProjectIndex>)>;
 static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(Mutex::default);
 
 /// The index of the project file whose open piece file is `id`: kept when the process read the same bytes before,
-/// else read by `read` and kept.
+/// whether a writer wrote them then or not, else read by `read` and kept in place of the file's index of fewer bytes,
+/// unless one of more bytes is kept.
 pub(crate) fn kept(id: &PieceId, read: impl FnOnce() -> Result<ProjectIndex, StoreError>) -> Result<Arc<ProjectIndex>, StoreError> {
     {
         let mut kept = KEPT.held("no panic holds the project indexes");
-        if let Some(at) = kept.iter().position(|(k, _)| k == id)
+        if let Some(at) = kept.iter().position(|(k, _)| k.same_bytes(id))
             && let Some(hit) = kept.remove(at)
         {
             let index = Arc::clone(&hit.1);
@@ -363,7 +366,10 @@ pub(crate) fn kept(id: &PieceId, read: impl FnOnce() -> Result<ProjectIndex, Sto
     // read with no lock held: another file's readers go on meanwhile
     let index = Arc::new(read()?);
     let mut kept = KEPT.held("no panic holds the project indexes");
-    if !kept.iter().any(|(k, _)| k == id) {
+    // a growing file's index of fewer bytes serves no later reader: the newest of the file is kept alone
+    let newer = kept.iter().any(|(k, _)| k.same_bytes(id) || id.grown_to(k));
+    if !newer {
+        kept.retain(|(k, _)| !k.grown_to(id));
         kept.push_back((id.clone(), Arc::clone(&index)));
     }
     while kept.len() > PROJECT_INDEXES_MAX {

@@ -1767,7 +1767,8 @@ where
             entries.push(piece_found(&t, piece, source, damage)?);
         }
     }
-    Ok((Arc::new(t.pieces().to_vec()), t.len(), entries))
+    // the entries go with each piece found: a reader keeps the pieces without them
+    Ok((Arc::new(t.pieces().iter().map(PieceInfo::without_entries).collect()), t.len(), entries))
 }
 
 /// What pass one finds of piece `piece` of `t`, source `source`: None where its index doesn't read, which is damage.

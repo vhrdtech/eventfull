@@ -132,6 +132,11 @@ struct Written {
     unwritten: bool,
     /// The writer holds this build's [FileFormat](eventfull_core::FileFormat) item, put in every piece it starts
     format: bool,
+    /// In a project open to read, the state as of the store's last whole refresh: what [ProjectInner::state] gives
+    /// while a refresh applies the entries it reads to the model one by one
+    shown: Option<ProjectState>,
+    /// The model's [ProjectInner::version] [Self::shown] was taken at
+    shown_at: u64,
 }
 
 /// An open project file, written by this process; see the [module docs](self). Its runs' writers share it.
@@ -510,6 +515,8 @@ impl ProjectInner {
                 facts: BTreeMap::new(),
                 unwritten: false,
                 format: false,
+                shown: Some(ProjectModel::new(id).state),
+                shown_at: 0,
             }),
             version: std::sync::atomic::AtomicU64::new(0),
             compacts: std::sync::atomic::AtomicU64::new(0),
@@ -563,6 +570,8 @@ impl ProjectInner {
                 facts: BTreeMap::new(),
                 unwritten: false,
                 format: false,
+                shown: None,
+                shown_at: 0,
             }),
             version: std::sync::atomic::AtomicU64::new(0),
             compacts: std::sync::atomic::AtomicU64::new(0),
@@ -578,14 +587,41 @@ impl ProjectInner {
         state.runs.iter().filter(|(_, r)| !r.is_closed()).map(|(id, _)| *id).collect()
     }
 
-    /// The project's state as of every call made so far.
+    /// The project's state as of every call made so far; in a project open to read, as of the store's last whole
+    /// refresh ([Self::show_followed]).
     pub(crate) fn state(&self) -> ProjectState {
-        self.lock().model.state.clone()
+        let w = self.lock();
+        w.shown.as_ref().unwrap_or(&w.model.state).clone()
     }
 
-    /// Run `run` as the project's entries say, None for a run the project doesn't hold.
+    /// Run `run` as [Self::state] says, None for a run the project doesn't hold.
     pub(crate) fn run(&self, run: RunId) -> Option<eventfull_core::RunState> {
-        self.lock().model.state.runs.get(&run).cloned()
+        let w = self.lock();
+        w.shown.as_ref().unwrap_or(&w.model.state).runs.get(&run).cloned()
+    }
+
+    /// In a project open to read, the state as of every entry the follower applied so far, the refresh under way
+    /// included, and the model's version then.
+    pub(crate) fn followed_state(&self) -> (ProjectState, u64) {
+        let w = self.lock();
+        (w.model.state.clone(), self.version.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    /// Whether the follower applied entries the shown state doesn't hold yet: a refresh that failed after some.
+    pub(crate) fn followed_unshown(&self) -> bool {
+        let w = self.lock();
+        self.version.load(std::sync::atomic::Ordering::Acquire) != w.shown_at
+    }
+
+    /// Show `state`, taken at model version `version`, from now on in a project open to read: the state the store
+    /// took at the end of a refresh, once its runs are in step with it. A state older than the one shown is not.
+    pub(crate) fn show_followed(&self, (state, version): (ProjectState, u64)) {
+        assert!(self.read_only, "only a project open to read shows a followed state");
+        let mut w = self.lock();
+        if version >= w.shown_at {
+            w.shown = Some(state);
+            w.shown_at = version;
+        }
     }
 
     /// The project's file; None in memory.
@@ -623,8 +659,12 @@ impl ProjectInner {
         self.lock().wrote
     }
 
-    /// How many entries this open applied: changes with every call.
+    /// How many entries this open applied: changes with every call. In a project open to read, the version of the
+    /// state shown ([Self::show_followed]), so a change it names is one [Self::state] holds.
     pub(crate) fn version(&self) -> u64 {
+        if self.read_only {
+            return self.lock().shown_at;
+        }
         self.version.load(std::sync::atomic::Ordering::Acquire)
     }
 

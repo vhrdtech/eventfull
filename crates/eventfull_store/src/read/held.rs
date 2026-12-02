@@ -1,8 +1,9 @@
 //! [Held]: a reader's list of a track's chunks (or summary blocks), whose first ones are dropped as cheaply as the
 //! last ones are added: what a reader of a chain whose oldest pieces go needs.
 //!
-//! The list is kept in segments of `SEGMENT` items. Appending fills the last segment; dropping the first `n` lets go
-//! of the segments they fill whole and reads the first one from an offset. So a drop costs the segments dropped,
+//! The list is kept in segments of `SEGMENT` items. Appending fills the last segment, which grows as a list does, so
+//! a list of a few items holds a few; dropping the first `n` lets go of the segments they fill whole and reads the
+//! first one from an offset. So a drop costs the segments dropped,
 //! never the items held, and an item keeps its place among those after it.
 
 use std::ops::Index;
@@ -46,7 +47,16 @@ impl<T: PartialEq> PartialEq<[T]> for Held<T> {
 }
 
 impl<T> From<Vec<T>> for Held<T> {
-    fn from(items: Vec<T>) -> Self {
+    fn from(mut items: Vec<T>) -> Self {
+        if items.is_empty() {
+            return Self::default();
+        }
+        let len = items.len();
+        if len <= SEGMENT {
+            // the list is the one segment, its spare room let go
+            items.shrink_to_fit();
+            return Self { segments: vec![items], skip: 0, len };
+        }
         let mut h = Self::default();
         h.extend(items);
         h
@@ -167,12 +177,9 @@ impl<T> Held<T> {
 
     pub(crate) fn push(&mut self, t: T) {
         match self.segments.last_mut() {
+            // a segment grows as a list does, to SEGMENT at most: a track of a few chunks holds a few
             Some(last) if last.len() < SEGMENT => last.push(t),
-            _ => {
-                let mut seg = Vec::with_capacity(SEGMENT);
-                seg.push(t);
-                self.segments.push(seg);
-            }
+            _ => self.segments.push(vec![t]),
         }
         self.len += 1;
     }
