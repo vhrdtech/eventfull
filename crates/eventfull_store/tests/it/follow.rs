@@ -224,11 +224,14 @@ fn a_follower_sees_a_state_tracks_items() {
 }
 
 /// A run followed to its close, reopened and written on: the follower reads on past the close into what the new
-/// session wrote, as a reader of the file reads it, in both the first and the next session.
+/// session wrote, as a reader of the file reads it, in both the first and the next session. Pieces are cut every
+/// three chunks, so a session's chunks lie in other pieces than the blocks the reopen takes from the index.
 #[test]
 fn a_follower_reads_on_past_a_close_into_a_reopened_session() {
     let root = tempfile::tempdir().expect("scratch");
-    let mut w = writer(root.path(), 12, options(16, 0));
+    let mut o = options(16, 0);
+    o.cut.chunks = exact_units::Count::new(3);
+    let mut w = writer(root.path(), 12, o.clone());
     let run = w.id();
     let r = reading(root.path());
     let mut n = 0i64;
@@ -245,7 +248,7 @@ fn a_follower_reads_on_past_a_close_into_a_reopened_session() {
     assert_eq!(followed(&r, run), in_file(root.path(), run));
 
     for session in 0..2 {
-        let mut w = common::W::new(common::InProject::reopen(root.path(), run, options(16, 0)).expect("reopen"));
+        let mut w = common::W::new(common::InProject::reopen(root.path(), run, o.clone()).expect("reopen"));
         let number = w.track_number(track_id()).expect("the track");
         // the tests push to track 1 by the number the writer was given it under
         let handle = w.events(number).expect("the track's handle");
@@ -530,4 +533,58 @@ fn a_store_followed_through_many_refreshes_holds_what_one_opened_once_holds() {
         "followed through {refreshes} refreshes: {followed_bytes} bytes; opened once: {opened_once}"
     );
     drop((held, store));
+}
+
+/// A store open to read refreshed while a writer in the same process appends runs one after another, each read at
+/// every refresh as a window reads it, lets go of a run's chunks at its close: what a closed run leaves behind is a
+/// small part of what it held while written, and does not grow with the refreshes.
+#[test]
+fn a_store_refreshed_while_a_writer_appends_lets_go_of_closed_runs() {
+    let root = tempfile::tempdir().expect("scratch");
+    let project = common::project(root.path());
+    let store = reading(root.path());
+    // what the refreshes and reads leave behind; a closed run is not read, its reader would keep the file's index
+    let mut kept = 0i64;
+    let look = |store: &Store, kept: &mut i64| {
+        let before = live();
+        store.refresh().expect("refresh");
+        let snap = store.snapshot().expect("snapshot");
+        for r in snap.runs.values() {
+            for t in r.tracks.values() {
+                drop(t.items(None, &cache()).expect("items"));
+            }
+        }
+        drop(snap);
+        *kept += live() - before;
+    };
+    look(&store, &mut kept);
+    for seed in 0..6u64 {
+        let begun = kept;
+        let mut w = common::W::begin_in(&project, &common::run_record(600 + seed), options(16, 0)).expect("begin");
+        common::add_clocks(&mut w);
+        let tracks = common::workloads(6000, seed);
+        for (def, _) in &tracks {
+            w.add_events_track(def).expect("track");
+        }
+        for i in 0..6000 {
+            for (def, items) in &tracks {
+                let it = &items[i];
+                w.push(def.number.get(), Tick(it.start), Tick(it.end), it.flags, &it.payload).expect("push");
+            }
+            if i % 300 == 299 {
+                project.flush().expect("flush");
+                look(&store, &mut kept);
+            }
+        }
+        let written = kept - begun;
+        let run = w.id();
+        w.close(CloseAs::Closed).expect("close");
+        project.flush().expect("flush");
+        look(&store, &mut kept);
+        let left = kept - begun;
+        assert!(store.snapshot().expect("snapshot").closed.contains(&run), "run {seed} closed");
+        assert!(left < written / 4, "run {seed}: held {written} bytes while written, {left} once closed");
+    }
+    project.close().expect("close");
+    drop(store);
 }

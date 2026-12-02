@@ -275,6 +275,8 @@ by IOWeaver" rather than "verified here".
   grow as they fill, not by 1,024 chunks per track: a reader of a short run of 3 tracks holds 20 KB, not 550 KB.
   The process keeps one index of a growing project file, the newest, not up to four of its older lengths. A store
   followed through 600 refreshes holds about what one opened once on the same bytes holds (`tests/it/follow.rs`).
+  A follower lets go of a run's chunks, logged items and state records at its close, and a reopen takes them again
+  from the project file's index: a closed run leaves its definitions, 35–70 KB in the test, not 100 bytes per chunk.
 - 🐛 **CORE-140 follow-open-cost**: what a reader pays to open a project. Each run's reader takes its share of the
   project file's index, read once per file and kept for the process (`read/project_index.rs`). A store open to read
   follows the file from its newest checkpoint and takes what lies before from that index: definitions and entries, then
