@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.47.7] - 2026-12-02
+
 ### Added
 
 - `eventfull_player` shows every frame of a fast video, a low-rate proxy, above 2 times (TL-129).
