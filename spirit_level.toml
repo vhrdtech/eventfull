@@ -111,8 +111,8 @@ after = "2482292e8d709f5b59a1189cdba79cf546cc1376"
 reason = "history up to main's tip of 24 Nov 2026 is pushed and cannot be rewritten"
 
 [lints.fixes-tag]
-after = "2482292e8d709f5b59a1189cdba79cf546cc1376"
-reason = "history up to main's tip of 24 Nov 2026 is pushed and cannot be rewritten"
+after = "9e23a5467ea83769501a43d8f774e5bf72d384d2"
+reason = "history up to next's 9e23a546 of 2 Dec 2026 is pushed and cannot be rewritten; that commit names a culprit that is no commit"
 
 [lints.fix-without-test]
 after = "2482292e8d709f5b59a1189cdba79cf546cc1376"
