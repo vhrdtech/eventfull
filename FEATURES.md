@@ -280,6 +280,11 @@ by IOWeaver" rather than "verified here".
   A run's reader keeps the project file's pieces without their index entries (ww_tape `PieceInfo::without_entries`),
   and the process's index is found again for the same bytes, read while a writer wrote them or not. A catalogue of a
   copy of a broadcast of 263 closed runs kept 3.2 GB (12 MB a reader); it keeps 21.5 MB.
+- 🐛 **CORE-145 followed-state-race**: a store open to read shows the project's state as of its last whole refresh.
+  A refresh applies the entries it reads to the model one by one, and a compact empties the model first; the state
+  and its version are shown only once the store's runs are in step with them, so a run the state names is one
+  `Store::read_run` finds. Tested: `store::tests::a_followed_state_shows_only_runs_the_store_holds`;
+  `compact::a_follower_in_another_process_follows_a_compact` under load.
 - 🐛 **CORE-140 follow-open-cost**: what a reader pays to open a project. Each run's reader takes its share of the
   project file's index, read once per file and kept for the process (`read/project_index.rs`). A store open to read
   follows the file from its newest checkpoint and takes what lies before from that index: definitions and entries, then

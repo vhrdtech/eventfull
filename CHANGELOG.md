@@ -18,6 +18,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The process keeps one index of a growing project file, not four of its older lengths (CORE-141).
 - A store open to read lets go of a closed run's chunks; a reopen reads them again (CORE-141).
 - A run's reader keeps no index entries of the project file: 12 MB less a run on a broadcast (CORE-141).
+- A store open to read names a run in its state only once `read_run` finds it (CORE-145).
 
 ## [0.48.0] - 2026-12-02
 
