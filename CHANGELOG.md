@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- Zoomed in on a sparse track, a lane reads the items it shows, not a whole 2048-item leaf block (TL-136).
+
 ## [0.49.1] - 2026-12-02
 
 ### Added

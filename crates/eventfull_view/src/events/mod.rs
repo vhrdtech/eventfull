@@ -75,8 +75,10 @@ pub const SEGMENTS_PER_PX_MAX: f64 = 8.0;
 /// Past the bound, the rest of the window's items are summarised in at most this many blocks and one, for their
 /// errors alone: an error never hides.
 pub const ERROR_COLUMNS_MAX: u64 = 256;
-/// A cell's items start within this many points of each other (or it is a leaf block of the item tree): groups never
-/// cross a cell line, and a lane reads each cell it meets whole (`cells.rs`).
+/// A cell's items start within this many points of each other, or it is a leaf block of the item tree.
+///
+/// A leaf block is cut finer only where its halves stand apart. Groups never cross a cell line, and a lane reads each
+/// cell it meets whole (`cells.rs`).
 pub const CELL_PX: f64 = 256.0;
 /// The most segments a lane reads in its two edge cells past its own [SEGMENTS_PER_PX_MAX]: a cell is [CELL_PX] wide
 /// or a leaf block of 2048 items, at each end.
@@ -526,7 +528,7 @@ struct Scratch {
     /// The cells meeting the window, in order.
     cells: Vec<cells::Cell>,
     /// Blocks of the item tree still to look at while finding the cells.
-    stack: Vec<Range<u64>>,
+    stack: Vec<cells::Block>,
     /// The segments read, of one layer, in its run's ordinals.
     read: Vec<Segment>,
     /// The segments read of every layer, in the lane's ordinals.
@@ -749,7 +751,7 @@ fn layout_held(
     let from = if o_lo > first { o_lo - 1 } else { o_lo };
     let want = from..o_hi.max(from + 1);
     let s = &mut lane.scratch;
-    layer_cells(layers, &want, CELL_PX * tpp, s)?;
+    layer_cells(layers, &want, cells::Grid { tpp, rule }, s)?;
     let (Some(c0), Some(c1)) = (s.cells.first(), s.cells.last()) else {
         return Ok(());
     };
@@ -839,8 +841,8 @@ fn layout_held(
 }
 
 /// The cells of each layer of `layers` holding the lane's ordinals `want`, in order, into `s.cells`, and each layer's
-/// index and cells into `s.layer_cells`, both cleared; `span_t` is the most ticks a cell's starts may span.
-fn layer_cells(layers: EventLayers<'_, '_>, want: &Range<u64>, span_t: f64, s: &mut Scratch) -> Result<(), StoreError> {
+/// index and cells into `s.layer_cells`, both cleared, cut on `grid`.
+fn layer_cells(layers: EventLayers<'_, '_>, want: &Range<u64>, grid: cells::Grid, s: &mut Scratch) -> Result<(), StoreError> {
     s.cells.clear();
     s.layer_cells.clear();
     for part in layers.parts() {
@@ -852,7 +854,7 @@ fn layer_cells(layers: EventLayers<'_, '_>, want: &Range<u64>, span_t: f64, s: &
             break;
         }
         let at = s.cells.len();
-        cells::cells(&part, want, span_t, (&mut s.cells, &mut s.stack))?;
+        cells::cells(&part, want, grid, (&mut s.cells, &mut s.stack))?;
         if s.cells.len() > at {
             s.layer_cells.push((part.index, at..s.cells.len()));
         }
