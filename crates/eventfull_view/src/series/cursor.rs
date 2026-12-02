@@ -4,6 +4,7 @@
 use std::fmt::{self, Write as _};
 
 use eventfull_store::{LayerStretch, PieceSources, StoreError};
+use eventfull_time::Tick;
 use exact_units::Magnitude;
 use ww_tape::{Element, SeriesStretch};
 
@@ -25,10 +26,12 @@ pub enum CursorSample {
     NoData,
 }
 
-/// A series lane's value at the cursor.
+/// A series lane's value at the cursor, or at the pointer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CursorValue {
-    /// The cursor along the axis.
+    /// The tick it is at.
+    pub tick: Tick,
+    /// The tick along the axis.
     pub along: f64,
     /// Where it falls among the samples.
     pub at: CursorSample,

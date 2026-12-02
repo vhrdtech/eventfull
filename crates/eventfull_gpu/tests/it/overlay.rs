@@ -180,6 +180,7 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
                 names: &[],
                 value: &Default::default(),
                 cursor: None,
+                hover: None,
             };
             let stamp = run.chain().series_reads(track.track()).expect("series").stamp();
             let drawn = eventfull_view::series::layout(run.chain(), track, &input).expect("a lane");

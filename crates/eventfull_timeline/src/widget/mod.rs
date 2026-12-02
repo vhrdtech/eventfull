@@ -21,7 +21,7 @@ use std::sync::Arc;
 use egui::{Align2, Painter, Pos2, Rect, Sense, Shape, Ui, layers::ShapeIdx, vec2};
 use eventfull_core::TrackId;
 use eventfull_store::{ItemTimes, Store, TrackFacts, TrackShape, Tracks};
-use eventfull_time::{ClockKey, TickSpan};
+use eventfull_time::{ClockKey, Rounding, Tick, TickSpan};
 use eventfull_view::arrange::{self, Arrangement, Hit, Input, LaneSize, NarrowRuler, Slot, SlotKind};
 use eventfull_view::lanes::{Lanes, TrackInfo};
 use eventfull_view::{
@@ -194,6 +194,7 @@ impl Timeline {
                 font: (egui::FontId::default(), 0.0),
                 lanes: Vec::new(),
                 hover: None,
+                pointed: None,
                 decoders: worker::DecodersRef::default(),
                 selected: None,
             },
@@ -344,6 +345,17 @@ impl Timeline {
         &self.shown.hovered.tooltip
     }
 
+    /// The series lane under the pointer, as last read: its track, the tick its values are at and each channel's
+    /// value there with its unit, after the channel's name where it has one (TL-131).
+    pub fn pointed_values(&self) -> Option<(TrackId, Tick, impl ExactSizeIterator<Item = &str> + '_)> {
+        let (track, _) = self.request.pointed?;
+        let Some(LaneBody::Series(lane)) = self.shown.lanes.get(&track) else {
+            return None;
+        };
+        let v = lane.hover.as_ref()?;
+        Some((track, v.tick, lane.list(v.texts)))
+    }
+
     /// Decodes the items of event lanes by `decoders` from the next frame on: their labels, colour categories and
     /// tooltip lines. Until then, and without it, items show as text or hex.
     pub fn set_decoders(&mut self, decoders: Arc<Decoders>) {
@@ -456,7 +468,7 @@ impl Timeline {
         self.bodies
             .extend(a.visible_slots().filter_map(|(_, s)| s.track().map(|t| (t, window::rect(rect.min, s.body)))));
         let pointer = ui.input(|i| i.pointer.hover_pos()).and_then(|p| a.hit(p.x - rect.min.x, p.y - rect.min.y));
-        self.ask(&a, (view, frame.run, layout), theme, pointer.as_ref());
+        self.ask((&a, &axis), (view, frame.run, layout), theme, pointer.as_ref());
         let input = WindowInput {
             arrangement: &a,
             axis: &axis,
@@ -540,6 +552,8 @@ impl Timeline {
         let h = &self.shown.hovered;
         if h.ask.is_some() && h.ask == self.request.hover && !h.items.is_empty() {
             area.on_hover_ui_at_pointer(|ui| tooltip(ui, theme, view.clock(), h));
+        } else if let Some((_, tick, values)) = self.pointed_values() {
+            area.on_hover_ui_at_pointer(|ui| values_tooltip(ui, theme, (view.clock(), tick), values));
         }
         Ok(TimelineResponse { window: w, hovered, click, cursor_moved, transport_changed, edit })
     }
@@ -640,13 +654,15 @@ impl Timeline {
     /// Asks the worker for the visible lanes of `a`.
     fn ask(
         &mut self,
-        a: &Arrangement,
+        (a, axis): (&Arrangement, &TimeAxis),
         (view, run, layout): (&ViewState, Option<TickSpan>, &LayoutOwned),
         theme: &Theme,
         pointer: Option<&Hit>,
     ) {
         let hover = pointer.and_then(|p| self.under(a, p));
+        let pointed = pointer.and_then(|p| self.pointed(a, (view, axis), p));
         let r = &mut self.request;
+        r.pointed = pointed;
         r.selected = self.selected;
         if r.clock != *view.clock() {
             r.clock.clone_from(view.clock());
@@ -701,6 +717,18 @@ impl Timeline {
         let m = lane.marks.iter().filter(|m| gap(m) <= HOVER_REACH_PX).min_by(|x, y| gap(x).total_cmp(&gap(y)))?;
         Some(HoverAsk { track, ordinals: m.ordinals.clone() })
     }
+
+    /// The series lane under `hit`, the layer its pointer reads, and the tick of the view's clock there.
+    fn pointed(&self, a: &Arrangement, (view, axis): (&ViewState, &TimeAxis), hit: &Hit) -> Option<(TrackId, Tick)> {
+        let Hit::Lane { slot, along, .. } = *hit else { return None };
+        let track = self.active_layer(a.slots.get(slot)?.track()?);
+        if !matches!(self.shown.tracks.get(track).map(|f| &f.kind), Some(TrackShape::Series { .. })) {
+            return None;
+        }
+        let s = axis.seconds_at(f64::from(along));
+        let tick = view.window().tick_at(view.clock(), s, Rounding::NearestEven).ok()?;
+        Some((track, tick))
+    }
 }
 
 /// How far along from a mark the pointer still hovers it, in points.
@@ -714,11 +742,7 @@ fn tooltip(ui: &mut Ui, theme: &Theme, clock: &eventfull_time::Clock, h: &worker
     if count > 1 {
         ui.label(egui::RichText::new(format!("{count} items")).font(theme.label_font()).strong());
     }
-    let at = |t: i64| {
-        clock
-            .display(eventfull_time::Tick(t), eventfull_time::Rounding::NearestEven)
-            .map_or_else(|| t.to_string(), |s| s.to_string())
-    };
+    let at = |t: i64| tick_text(clock, Tick(t));
     for it in &h.items {
         let end = if it.end == it.start {
             String::new()
@@ -748,6 +772,19 @@ fn tooltip(ui: &mut Ui, theme: &Theme, clock: &eventfull_time::Clock, h: &worker
                 .color(theme.colors.ink3),
         );
     }
+}
+
+/// The tooltip of the series lane under the pointer (TL-131): the time at `tick`, then each channel's value there.
+fn values_tooltip<'v>(ui: &mut Ui, theme: &Theme, (clock, tick): (&eventfull_time::Clock, Tick), values: impl Iterator<Item = &'v str>) {
+    ui.label(egui::RichText::new(tick_text(clock, tick)).font(theme.tick_font()).color(theme.colors.ink));
+    for v in values {
+        ui.label(egui::RichText::new(v).font(theme.tick_font()).color(theme.colors.ink2));
+    }
+}
+
+/// Tick `t` as `clock` writes it, else its number.
+fn tick_text(clock: &eventfull_time::Clock, t: Tick) -> String {
+    clock.display(t, Rounding::NearestEven).map_or_else(|| t.0.to_string(), |s| s.to_string())
 }
 
 /// The first track's lane at or past `offset` across, and how far into it `offset` lies: what keeps the lanes in place

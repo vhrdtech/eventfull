@@ -36,6 +36,7 @@ fn warm_allocations(case: &Case<'_>) -> (u64, SeriesLane) {
         names: &[],
         value: &value,
         cursor,
+        hover: None,
     };
     let mut lane = SeriesLane::default();
     let cold = crate::alloc::count();

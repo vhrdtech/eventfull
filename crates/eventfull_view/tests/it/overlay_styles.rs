@@ -58,6 +58,7 @@ fn series_frame((run, track): &(SeriesRun, SeriesTrack), a: &TimeAxis, settings:
         names: &[],
         value: &Default::default(),
         cursor: None,
+        hover: None,
     };
     let lane = eventfull_view::series::layout(run.chain(), track, &input).expect("a lane");
     let cost = LaneCost { stamp: Some(stamp), ..LaneCost::default() };
@@ -209,6 +210,7 @@ fn no_style_reads_anything() {
                 names: &[],
                 value: &Default::default(),
                 cursor: None,
+                hover: None,
             };
             let lane = eventfull_view::series::layout(p.0.chain(), &p.1, &input).expect("a lane");
             let stamp = series.stamp();

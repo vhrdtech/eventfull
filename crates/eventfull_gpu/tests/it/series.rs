@@ -309,6 +309,7 @@ fn panel(ui: &Ui, p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2
         names: &[],
         value: &ValueAxisState { scale: panel.scale, fitted: None },
         cursor: panel.cursor_s.map(|s| Tick((s * 1e9).round() as i64)),
+        hover: None,
     };
     let lane = eventfull_view::series::layout(run.chain(), track, &input).expect("a lane");
     assert!(lane.truncated_at.is_none(), "{}: read whole", panel.caption);

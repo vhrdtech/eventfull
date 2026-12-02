@@ -449,6 +449,9 @@ pub struct SeriesLaneInput<'a> {
     pub value: &'a ValueAxisState,
     /// The cursor, whose value the lane gives when it lies on the axis.
     pub cursor: Option<Tick>,
+    /// The tick under the pointer, whose value the lane gives as the cursor's when it lies on the axis: a host's
+    /// tooltip of each channel's value there.
+    pub hover: Option<Tick>,
 }
 
 /// A value tick on a lane's axis.
@@ -712,6 +715,8 @@ pub struct SeriesLane {
     pub seen: Extents,
     /// The value at the cursor, when the cursor lies on the axis.
     pub cursor: Option<CursorValue>,
+    /// The value at the pointer's tick ([SeriesLaneInput::hover]), when it lies on the axis.
+    pub hover: Option<CursorValue>,
     /// Restarts in or touching the window.
     pub cuts: Vec<Cut>,
     /// Seams in or touching the window: from the last sample of one layer's stretch to the first of another's.
@@ -838,6 +843,7 @@ impl SeriesLane {
             axis,
             seen,
             cursor,
+            hover,
             cuts,
             seams,
             texts,
@@ -863,7 +869,8 @@ impl SeriesLane {
         seams.clear();
         seen.clear();
         texts.clear();
-        (*dropped, *dots, *axis, *cursor, *samples_per_px, *level) = (None, false, None, None, 0.0, None);
+        (*dropped, *dots, *axis, *samples_per_px, *level) = (None, false, None, 0.0, None);
+        (*cursor, *hover) = (None, None);
         (*nodes_read, *samples_read, *column_samples, *answered, *truncated_at) = (0, 0, 0, None, None);
     }
 }
@@ -1157,20 +1164,25 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     }
     rescales((&mut out.rescales, &mut out.texts), stretches, (&along, len), input.unit);
     out.truncated_at = reads.stop;
-    if let Some(t) = input.cursor {
+    let value_at = |t: Option<Tick>, out: &mut SeriesLane| -> Result<Option<CursorValue>, StoreError> {
+        let Some(t) = t else { return Ok(None) };
         let a = along(t.0);
-        if (0.0..=len).contains(&a) {
-            let at = cursor::locate(track, t.0);
-            let texts = cursor::texts(
-                chains,
-                track,
-                at,
-                (input.unit, input.names),
-                (&mut out.texts, &mut scratch.values, &mut scratch.raw),
-            )?;
-            out.cursor = Some(CursorValue { along: a, at: at.0, texts });
+        if !(0.0..=len).contains(&a) {
+            return Ok(None);
         }
-    }
+        let at = cursor::locate(track, t.0);
+        let scratch = &mut out.scratch;
+        let texts = cursor::texts(
+            chains,
+            track,
+            at,
+            (input.unit, input.names),
+            (&mut out.texts, &mut scratch.values, &mut scratch.raw),
+        )?;
+        Ok(Some(CursorValue { tick: t, along: a, at: at.0, texts }))
+    };
+    out.cursor = value_at(input.cursor, out)?;
+    out.hover = value_at(input.hover, out)?;
     Ok(())
 }
 

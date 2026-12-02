@@ -143,6 +143,7 @@ fn series_lanes() -> Res<Vec<SeriesLane>> {
             names: &[],
             value: &Default::default(),
             cursor: None,
+            hover: None,
         };
         let lane = eventfull_view::series::layout(run.chain(), &track, &input)?;
         if lane.envelopes.is_empty() {

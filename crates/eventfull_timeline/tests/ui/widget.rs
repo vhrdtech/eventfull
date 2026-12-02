@@ -400,6 +400,41 @@ fn hovering_a_mark_reads_its_items() {
     assert_eq!(items.first().map(|i| i.ordinal), Some(got.start));
 }
 
+/// Hovering a series lane reads each channel's value at the pointer's tick into a tooltip (TL-131); moving off the
+/// lanes drops it.
+#[test]
+fn hovering_a_series_shows_each_channel_s_value() {
+    let mut h = harness(3);
+    settle(&mut h, 8);
+    let phase = h.state().sample.tracks[2];
+    let rect = h.state().timeline.as_ref().and_then(|t| t.lane_rect(phase)).expect("phase on screen");
+    let along = rect.width() * 0.4;
+    h.hover_at(egui::pos2(rect.min.x + along, rect.center().y));
+    until(&mut h, "the values at the pointer", |s| {
+        s.timeline.as_ref().and_then(Timeline::pointed_values).is_some_and(|(t, ..)| t == phase)
+    });
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let (_, tick, values) = t.pointed_values().expect("pointed");
+    let values: Vec<String> = values.map(str::to_owned).collect();
+    let Some(Body::Series(lane)) = t.body(phase) else {
+        panic!("phase laid out")
+    };
+    let v = lane.hover.as_ref().expect("the pointer's value");
+    assert_eq!(v.tick, tick);
+    assert!((v.along - f64::from(along)).abs() < 1.0, "at the pointer: {} vs {along}", v.along);
+    assert_eq!(values, lane.list(v.texts).collect::<Vec<_>>(), "the lane's values at the pointer");
+    assert!(!values.is_empty() && values.iter().all(|v| v.chars().any(|c| c.is_ascii_digit())), "{values:?}");
+    // no tooltip delay: the tooltip shows the values from the next frames on
+    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+    h.run_steps(2);
+    for v in &values {
+        h.get_by_label(v);
+    }
+    h.hover_at(egui::pos2(rect.min.x + 4.0, 4.0));
+    h.step();
+    assert!(h.state().timeline.as_ref().and_then(Timeline::pointed_values).is_none(), "off the lanes");
+}
+
 /// The hovered mark is the focus of its lane's body, so the provider dims the rest of that lane; no other lane has one,
 /// and moving off the lanes drops it.
 #[test]
