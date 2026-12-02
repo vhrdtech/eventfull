@@ -345,6 +345,19 @@ fn a_layout_never_waits_for_a_read_and_lays_out_what_is_read() {
     assert_eq!((read.step, cells(&read)), (plain.step, cells(&plain)), "once read, as from an index in memory");
 }
 
+/// Tiles of `l` that `panned` keeps, each checked to have moved back by `points`.
+fn kept_under_pan(l: &PictureLane, panned: &PictureLane, points: f64) -> usize {
+    let moved: Vec<(u64, f64)> = panned.tiles.iter().map(|t| (t.ordinal, t.along0)).collect();
+    let mut shared = 0;
+    for t in &l.tiles {
+        if let Some((_, along0)) = moved.iter().find(|(o, _)| *o == t.ordinal) {
+            assert!((t.along0 - along0 - points).abs() < 1e-6, "moved by {points} points: {t:?} at {along0}");
+            shared += 1;
+        }
+    }
+    shared
+}
+
 #[test]
 fn zoomed_out_past_a_key_a_tile_tiles_stand_for_keys_and_a_pan_keeps_them() {
     // 25 fps, a key every 2 s; 600 s on 800 points: 300 keys over 10 tiles of 80 points, 30 a tile, so 32
@@ -366,14 +379,7 @@ fn zoomed_out_past_a_key_a_tile_tiles_stand_for_keys_and_a_pan_keeps_them() {
     let at: Vec<u64> = l.tiles.iter().filter(|t| t.at_cursor).map(|t| t.ordinal).collect();
     assert_eq!(at, [1_300 * 25 / 1_600 * 1_600], "the cursor's tile");
     let panned = lane(&gated, (1_007.0, 600.0), 800.0, Orientation::Horizontal, None);
-    let moved: Vec<(u64, f64)> = panned.tiles.iter().map(|t| (t.ordinal, t.along0)).collect();
-    let mut shared = 0;
-    for t in &l.tiles {
-        if let Some((_, along0)) = moved.iter().find(|(o, _)| *o == t.ordinal) {
-            assert!((t.along0 - along0 - 7.0 * 800.0 / 600.0).abs() < 1e-6, "7 s is 9.3 points: {t:?} at {along0}");
-            shared += 1;
-        }
-    }
+    let shared = kept_under_pan(&l, &panned, 7.0 * 800.0 / 600.0);
     assert!(shared + 1 >= l.tiles.len(), "a pan keeps the tiles: {shared} of {}", l.tiles.len());
     // the whole video: the last tile ends with the last frame
     let whole = lane(&gated, (0.0, 4_000.0), 800.0, Orientation::Horizontal, None);

@@ -542,6 +542,10 @@ impl TapeFrames {
     /// # Errors
     ///
     /// The thread cannot start.
+    ///
+    /// # Panics
+    ///
+    /// An earlier call panicked while it started the thread.
     pub fn start_reader(&self, ready: Option<Ready>) -> std::io::Result<()> {
         self.reader.set_ready(ready);
         let mut thread = self.thread.lock().expect("no panic holds the reader thread's handle");
@@ -665,17 +669,16 @@ fn open_at_last_anchor(inner: &mut Inner, keys: &Keys) -> Result<(), PacketTrack
         return Err(inner.disagree());
     }
     let Some(&first) = found.first() else { return Ok(()) };
-    let base = match inner.base {
-        Some(b) => b,
-        // the track's first packets were dropped: the frames before the first anchor count from its first packet
-        // group 0 is read to count it, and kept
-        None => {
-            let group = read_between(&mut inner.file, None, first)?;
-            let base = first.ordinal.checked_sub(group.len() as u64).ok_or_else(|| inner.disagree())?;
-            inner.first_start = group.first().map(|f| f.start);
-            inner.kept.put(0, group.into());
-            base
-        }
+    // where the track's first packets were dropped, the frames before the first anchor count from its first packet:
+    // group 0, read to count it and kept
+    let base = if let Some(b) = inner.base {
+        b
+    } else {
+        let group = read_between(&mut inner.file, None, first)?;
+        let base = first.ordinal.checked_sub(group.len() as u64).ok_or_else(|| inner.disagree())?;
+        inner.first_start = group.first().map(|f| f.start);
+        inner.kept.put(0, group.into());
+        base
     };
     inner.base = Some(base);
     for a in &mut found {

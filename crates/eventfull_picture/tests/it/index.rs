@@ -37,8 +37,8 @@ fn a_fixed_rate_index_has_a_key_every_keyframe_spacing() {
 #[test]
 fn a_frame_list_keys_frame_0_and_its_keyframes() {
     let mut list = FrameList::new();
-    for (i, keyframe) in [false, false, true, false, true, false].into_iter().enumerate() {
-        let frame = IndexedFrame { start: Tick(i as i64 * 10), keyframe, offset: None };
+    for (i, keyframe) in (0_i64..).zip([false, false, true, false, true, false]) {
+        let frame = IndexedFrame { start: Tick(i * 10), keyframe, offset: None };
         list.push(frame, Ticks(10)).expect("in order");
     }
     assert_eq!(list.keys_len(), 3, "frame 0 though not a keyframe, then frames 2 and 4");

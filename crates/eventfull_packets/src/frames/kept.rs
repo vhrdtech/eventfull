@@ -58,18 +58,18 @@ mod tests {
     use super::{GROUPS_KEPT_MAX, Kept};
     use crate::frames::Frame;
 
-    fn group(start: i64) -> Arc<[Frame]> {
-        Arc::new([Frame { start, keyframe: true, duration_ns: 1 }])
+    fn group() -> Arc<[Frame]> {
+        Arc::new([Frame { start: 0, keyframe: true, duration_ns: 1 }])
     }
 
     #[test]
     fn the_least_recently_used_group_goes_first() {
         let mut kept = Kept::default();
         for g in 0..GROUPS_KEPT_MAX {
-            kept.put(g, group(g as i64));
+            kept.put(g, group());
         }
         assert!(kept.get(0).is_some(), "group 0 used again");
-        kept.put(GROUPS_KEPT_MAX, group(-1));
+        kept.put(GROUPS_KEPT_MAX, group());
         assert!(kept.contains(0) && !kept.contains(1), "group 1 was the least recently used");
         assert!(kept.contains(GROUPS_KEPT_MAX));
     }

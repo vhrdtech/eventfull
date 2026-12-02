@@ -254,14 +254,8 @@ fn polled(index: &TapeFrames, scan: &FrameList, told: &std::sync::mpsc::Receiver
     }
 }
 
-#[test]
-fn the_poll_calls_read_nothing_and_the_reader_reads_what_they_miss() {
-    let dir = tempfile::tempdir().expect("scratch");
-    let s = stream(3, 2, 30, Faults::default());
-    let (store, run) = written(dir.path(), &s, 16);
-    let scan = scanned(&store, run, true);
-    let index = on_demand(&store, run);
-    // the keys are in memory: frame 0 and the anchors
+/// The keys of `index`, each checked against `scan`: in memory, frame 0 and the anchors.
+fn keys_in_memory(index: &TapeFrames, scan: &FrameList) -> Vec<KeyRef> {
     let keys: Vec<KeyRef> = (0..index.keys_len())
         .map(|i| match index.poll_key(i) {
             Poll::Ready(Some(k)) => k,
@@ -284,6 +278,17 @@ fn the_poll_calls_read_nothing_and_the_reader_reads_what_they_miss() {
     }
     assert_eq!(index.poll_key(index.keys_len()), Poll::Ready(None), "past the keys");
     assert_eq!(index.poll_key_at(Tick(i64::MIN)), Poll::Ready(None), "before frame 0");
+    keys
+}
+
+#[test]
+fn the_poll_calls_read_nothing_and_the_reader_reads_what_they_miss() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let s = stream(3, 2, 30, Faults::default());
+    let (store, run) = written(dir.path(), &s, 16);
+    let scan = scanned(&store, run, true);
+    let index = on_demand(&store, run);
+    let keys = keys_in_memory(&index, &scan);
     // a frame of a group not kept waits for the reader
     let middle = keys.get(keys.len() / 2).expect("a key").ordinal + 3;
     assert_eq!(index.poll_frame(middle), Poll::Pending);
