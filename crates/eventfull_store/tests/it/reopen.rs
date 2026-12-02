@@ -2,14 +2,15 @@
 //! is, the run refused while a writer holds it, each session a `Reopened` entry and a `Closed` one.
 
 use eventfull_store::{
-    ChainReader, CloseAs, EventItem, ReadMode, Refused, RunOptions, RunRefused, RunWriter, SeriesChain, StoreError, WallClock,
-    default_codec,
+    Aborted, ChainReader, CloseAs, EventItem, ReadMode, Refused, RunOptions, RunRefused, RunWriter, SeriesChain, Store, StoreError,
+    StoreOptions, WallClock, default_codec,
 };
 use eventfull_time::Tick;
 use exact_units::Magnitude;
 use ww_tape::{Element, SeriesGrid};
 
 use crate::common::{self, Closes, InProject, Written};
+use crate::live::{options, track_id};
 use crate::series::{id, iq, voltage, wave_i32};
 
 /// Items `from..to` of a track written by [push_more]: one a microsecond past the end of what was there.
@@ -408,6 +409,72 @@ fn a_reopened_run_ends_at_its_last_close() {
         w.close(CloseAs::Aborted { why: "third" }).expect("abort");
         let s = state();
         assert_eq!((s.closes, s.abort.as_deref(), s.recovered), (3, Some("third"), false), "{walls:?}");
+    }
+}
+
+/// A put without [Aborted::Allow] on run `id` of the store at `path`, by the run's state: refused exactly when its last
+/// close was an abort or a recovery, the same in the store that holds it and in the file opened again.
+fn put_on(store: Store, path: &std::path::Path, id: eventfull_core::RunId) -> Result<(), StoreError> {
+    let now = store.put(id, &[track_id()], None, Aborted::Refuse).map(drop);
+    let ended_aborted = store.project().state().runs[&id].ended_aborted();
+    assert_eq!(now.is_err(), ended_aborted, "the last close decides: {now:?}");
+    if let Err(e) = &now {
+        assert!(matches!(e, StoreError::Runs(RunRefused::Aborted { run }) if *run == id), "{e}");
+    }
+    store.close().expect("close the store");
+    let again = Store::open(path, StoreOptions::deterministic()).expect("open again");
+    let read = again.put(id, &[track_id()], None, Aborted::Refuse).map(drop);
+    assert_eq!(format!("{now:?}"), format!("{read:?}"), "the file read again decides as the store did");
+    again.close().expect("close the store");
+    now
+}
+
+/// A run ended as `first` (a recovery when none: its writer stops without a close), refused a put without
+/// [Aborted::Allow], then reopened, written on and ended as `last`: a put without it, as [put_on] says.
+fn put_after_a_reopen(first: Option<CloseAs<'_>>, last: CloseAs<'_>) -> Result<(), StoreError> {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("open");
+    let mut w = common::W::new(store.begin_run(&common::run_record(47), options(8, 0)).expect("begin"));
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    w.add_events_track(&common::track(1, 1, "rx", "a", eventfull_core::EventsDef::INSTANTS))
+        .expect("track");
+    w.push(1, Tick(0), Tick(0), 0, b"x").expect("push");
+    let id = w.id();
+    let store = if let Some(end) = first {
+        w.close(end).expect("close");
+        store
+    } else {
+        drop(w);
+        drop(store);
+        Store::open(&path, StoreOptions::deterministic()).expect("open and recover")
+    };
+    let state = store.project().state().runs[&id].clone();
+    assert!(state.ended_aborted(), "aborted or recovered: {state:?}");
+    let refused = store.put(id, &[track_id()], None, Aborted::Refuse);
+    assert!(matches!(refused, Err(StoreError::Runs(RunRefused::Aborted { run })) if run == id), "{refused:?}");
+    let mut w = store.reopen(id, options(8, 0)).expect("reopen");
+    let mut h = w.events(w.track_number(track_id()).expect("rx")).expect("rx's handle");
+    h.push(Tick(1), Tick(1), 0, b"y").expect("push after the reopen");
+    drop(h);
+    w.close(last).expect("close");
+    put_on(store, &path, id)
+}
+
+/// A run aborted or recovered, then reopened and closed cleanly, takes a put without `Aborted::Allow`: its last close
+/// decides, in files written before the fold changed too, as the entries are the same.
+#[test]
+fn a_reopened_run_closed_cleanly_takes_a_put() {
+    put_after_a_reopen(None, CloseAs::Closed).expect("recovered, then a clean last close");
+    put_after_a_reopen(Some(CloseAs::Aborted { why: "first" }), CloseAs::Closed).expect("aborted, then a clean last close");
+}
+
+/// A run aborted or recovered, then reopened and aborted again, is refused a put without `Aborted::Allow`.
+#[test]
+fn a_reopened_run_aborted_again_refuses_a_put() {
+    for first in [None, Some(CloseAs::Aborted { why: "first" })] {
+        let refused = put_after_a_reopen(first, CloseAs::Aborted { why: "last" });
+        assert!(matches!(refused, Err(StoreError::Runs(RunRefused::Aborted { .. }))), "{refused:?}");
     }
 }
 

@@ -1515,13 +1515,13 @@ impl Inner {
     }
 
     /// What run `id`'s definitions say for a put ([Readable]); refused for a run the project doesn't hold or hides,
-    /// that doesn't read whole, and, unless `aborted` allows it, one aborted or recovered.
+    /// that doesn't read whole, and, unless `aborted` allows it, one whose last close was an abort or a recovery.
     fn read_checked(&self, id: RunId, aborted: Aborted) -> Result<Readable, StoreError> {
         let state = self.run_state(id).ok_or(StoreError::Runs(crate::RunRefused::NotFound { run: id }))?;
         if state.hidden || state.removed {
             return Err(StoreError::Runs(crate::RunRefused::Deleted { run: id }));
         }
-        if (state.abort.is_some() || state.recovered) && aborted == Aborted::Refuse {
+        if state.ended_aborted() && aborted == Aborted::Refuse {
             return Err(StoreError::Runs(crate::RunRefused::Aborted { run: id }));
         }
         let index = self.run_index(id)?;

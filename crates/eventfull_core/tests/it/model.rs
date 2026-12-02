@@ -252,6 +252,33 @@ fn a_run_being_written_is_not_deleted() {
     m.apply(Tick(0), ACTOR, &delete(1)).expect("deleted once closed");
 }
 
+/// A run's aborted and recovered marks follow its last close: a session reopened after either and closed cleanly
+/// clears them, another abort or recovery sets one again; the abort's reason stays.
+#[test]
+fn a_run_is_aborted_or_recovered_by_its_last_close() {
+    let mut m = begun();
+    let r = RunOnly { run: run(3) };
+    let mut call = |c: CallOwned| {
+        m.apply(Tick(0), ACTOR, &c).expect("applied");
+        let s = m.state.runs.get(&run(3)).expect("run 3");
+        (s.aborted, s.recovered, s.ended_aborted(), s.abort.clone())
+    };
+    let why = || Some("cable".to_owned());
+    assert_eq!(call(CallOwned::Recovered(r)), (false, true, true, None), "recovered");
+    assert_eq!(call(CallOwned::Closed(r)), (false, true, true, None), "closed by the recovery");
+    assert_eq!(call(CallOwned::Reopened(r)), (false, false, false, None), "a new session");
+    assert_eq!(call(CallOwned::Closed(r)), (false, false, false, None), "closed cleanly");
+    call(CallOwned::Reopened(r));
+    let abort = CallOwned::Abort(AbortOwned { run: run(3), reason: "cable".to_owned() });
+    assert_eq!(call(abort), (true, false, true, why()), "aborted");
+    assert_eq!(call(CallOwned::Closed(r)), (true, false, true, why()), "closed by the abort");
+    assert_eq!(call(CallOwned::Reopened(r)), (false, false, false, why()), "a new session");
+    assert_eq!(call(CallOwned::Closed(r)), (false, false, false, why()), "closed cleanly, the reason kept");
+    call(CallOwned::Reopened(r));
+    assert_eq!(call(CallOwned::Recovered(r)), (false, true, true, why()), "recovered again");
+    assert_eq!(call(CallOwned::Closed(r)), (false, true, true, why()), "closed by the second recovery");
+}
+
 /// A track is pruned once, of a closed run only, and nothing undoes it; a run with a pruned track is not reopened.
 #[test]
 fn a_track_is_pruned_once_of_a_closed_run() {

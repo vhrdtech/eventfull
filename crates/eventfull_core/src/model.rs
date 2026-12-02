@@ -52,10 +52,15 @@ pub struct ProjectState {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunState {
     pub tracks: BTreeSet<TrackId>,
-    /// Why it was last aborted; None for a run never aborted.
+    /// Why it was last aborted; None for a run never aborted. A later clean close keeps it.
     pub abort: Option<String>,
+    /// Its last session ended in an abort ([Abort](crate::Call::Abort)); a [Reopened](crate::Call::Reopened) entry
+    /// starts a session that has not, so its own close decides.
+    pub aborted: bool,
     /// Sessions closed on it.
     pub closes: u64,
+    /// Its last session ended in a recovery ([Recovered](crate::Call::Recovered)); a
+    /// [Reopened](crate::Call::Reopened) entry starts a session that has not, so its own close decides.
     pub recovered: bool,
     pub hidden: bool,
     /// A compact or a prune removed its bytes.
@@ -78,6 +83,11 @@ impl RunState {
     /// [Began](crate::Call::Began) or [Reopened](crate::Call::Reopened).
     pub fn is_closed(&self) -> bool {
         self.last_closed.is_some_and(|c| c > self.opened)
+    }
+
+    /// Whether its last session ended in an abort or a recovery, not in a clean close.
+    pub fn ended_aborted(&self) -> bool {
+        self.aborted || self.recovered
     }
 }
 
@@ -411,6 +421,7 @@ impl ProjectModel {
             CallOwned::Keep(k) => self.keep(k),
             CallOwned::Abort(a) => self.run(a.run).map(|r| {
                 r.abort = Some(a.reason.clone());
+                r.aborted = true;
                 Vec::new()
             }),
             CallOwned::Closed(RunOnly { run }) => {
@@ -436,6 +447,7 @@ impl ProjectModel {
                         return Err(Refusal::Pruned { run: *run, track: *track });
                     }
                     r.opened = at;
+                    (r.aborted, r.recovered) = (false, false);
                     Ok(Vec::new())
                 })
             }

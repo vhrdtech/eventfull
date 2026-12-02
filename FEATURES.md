@@ -1034,13 +1034,19 @@ the note says so.
   `declare`); a damaged block holding that item loses the track, and the reader reports the damage. Facts are records of `facts::FACT_TRACK` in every chain a close ends, read in chain order: an `Abort` or
   `Recovered`, then `Closed` (`write.rs` `Ending`); `ChainReader::last_close` gives the last session's. Recovery closes
   after a `Recovered` fact, not aborted; pointers refuse such a run unless `Aborted::Allow`, and a straighten of one
-  stays recovered. A writer is a runtime fact: the `writer.lock` file stays, its lock is taken with a short retry and
+  stays recovered. The last close decides (CORE-138). A writer is a runtime fact: the `writer.lock` file stays, its lock is taken with a short retry and
   let go at the close; `Change::Run { writer }`, `StoreSnapshot::closed`; delete, gc and straighten probe the lock
   (`Inner::writer_on`). `RunFollower` walks on from a close when its piece grows or a next one comes; the watcher keeps
   a stamp of each closed run and follows it again, or says it grew, when the stamp changes (`follow.rs`); counts kept
   at a close answer waits only while the run's stamp holds (`store.rs` `locate`); the timeline's reader cache checks
   every run's files (`parts.rs` `Stamp`). Tested: `tests/it/reopen.rs`, `runs.rs`, `follow.rs`, `store.rs`,
   `straighten.rs`. Open: WRITE-9's cuts with definitions.
+- ✅ **CORE-138 aborted-last-close**: a run's aborted and recovered marks follow its last close
+  (`RunState::aborted`, `recovered`, `ended_aborted`; `model.rs`): an `Abort` or `Recovered` entry sets one, a
+  `Reopened` entry clears both. Puts (`Store::read_checked`) and a straighten's end (`straighten.rs` `end_of`) read
+  them, so an aborted or recovered run reopened and closed cleanly takes a put without `Aborted::Allow`. `abort` keeps
+  the last reason. A fold of the entries, so files written before read the same. Tested: `tests/it/reopen.rs`
+  (`a_reopened_run_closed_cleanly_takes_a_put`, `a_reopened_run_aborted_again_refuses_a_put`), core `tests/it/model.rs`.
 - 🐛 **CORE-106 reopened-series-codec**: a series in the shared chain reopened takes `default_codec`, not the codec its
   chunks were written with (`series_writer.rs` `SeriesTrack::reopened`). Samples read, as the codec is per chunk; the
   producer's choice is lost. Needs the last chunk's codec from the chain reader.

@@ -61,7 +61,7 @@ impl Store {
     /// [module docs](crate::straighten). None when the run has no backfill run: it is ordered already. A call the
     /// application makes on the user's command, never on its own: it reads every item of the run.
     ///
-    /// An aborted run, or one with an aborted backfill run, may be straightened: the new run ends
+    /// A run whose last close was an abort, or one with such a backfill run, may be straightened: the new run ends
     /// aborted too, its reason [STRAIGHTENED_FROM] and the sources' reasons, and a put shows it only as
     /// [Aborted::Allow](crate::Aborted::Allow) lets it.
     ///
@@ -256,7 +256,7 @@ fn end_of(inner: &crate::store::Inner, sources: &[RunId]) -> Result<SourcesEnd, 
     for s in sources {
         let state = inner.run_state(*s).ok_or(StoreError::Runs(RunRefused::NotFound { run: *s }))?;
         // a run and its backfill run aborted together give one reason
-        if let Some(r) = state.abort.filter(|r| !reasons.contains(r)) {
+        if let Some(r) = state.abort.filter(|r| state.aborted && !reasons.contains(r)) {
             reasons.push(r);
         }
         recovered |= state.recovered;
