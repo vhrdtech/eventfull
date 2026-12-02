@@ -5,17 +5,17 @@
 //! side through the exchange, so a warm frame allocates nothing on either thread.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, btree_map};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use egui::{Context, FontId};
-use eventfull_core::TrackId;
+use eventfull_core::{RunId, TrackId};
 use eventfull_store::{Catalogue, ItemTimes, Store, Subscription, TrackFacts, TrackShape, Tracks};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick};
 use eventfull_view::decode::{DecoderKind, Decoders, LaneDecoder, TOOLTIP_ITEMS_MAX, Tooltip};
-use eventfull_view::events::{BinCache, CountScale, EventLane, EventLaneInput, FlagTable, GroupGlyph};
+use eventfull_view::events::{BinCache, CountScale, EventLane, EventLaneInput, EventLayers, FlagTable, GroupGlyph};
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
 use eventfull_view::series::{Channels, Extents, SeriesLane, SeriesLaneInput, ValueAxisState};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
@@ -344,8 +344,8 @@ struct State {
     pending: bool,
     /// The axis of the last request, kept for its room.
     axis: Option<TimeAxis>,
-    /// Each events lane's bins, kept across epochs: a cache sees new and dropped items itself.
-    bins: BTreeMap<TrackId, BinCache>,
+    /// Each events lane's bins, a cache per layer, kept across epochs: a cache sees new and dropped items itself.
+    bins: BTreeMap<TrackId, LayerBins>,
     /// Label glyph widths, measured once each.
     glyphs: Glyphs,
     /// The shared value ranges of the request, by key, kept for their room.
@@ -486,7 +486,7 @@ struct Common<'a> {
 struct Lanes<'a> {
     tracks: &'a Arc<Tracks>,
     axis: &'a mut Option<TimeAxis>,
-    bins: &'a mut BTreeMap<TrackId, BinCache>,
+    bins: &'a mut BTreeMap<TrackId, LayerBins>,
     glyphs: &'a mut Glyphs,
     ranges: &'a mut Vec<(RangeKey, ValueAxisState)>,
     own: &'a mut Vec<OwnAxis>,
@@ -506,7 +506,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         bins.retain(|t, _| tracks.get(*t).is_some());
     }
     for b in bins.values_mut() {
-        b.set_now(now);
+        b.caches.iter_mut().for_each(|c| c.set_now(now));
     }
     let Some(vp) = Viewport::new(r.along_px) else { return };
     let renewed = match axis {
@@ -582,7 +582,8 @@ fn hover(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Request,
     let Ok(decoder) = readers.decoder(store, facts, &r.decoders.0) else {
         return;
     };
-    let Ok(reads) = readers.reads(store, facts) else { return };
+    let Ok(layers) = readers.reads(store, facts) else { return };
+    let reads = EventLayers::Many(layers);
     let end = ask.ordinals.end.min(ask.ordinals.start.saturating_add(TOOLTIP_ITEMS_MAX as u64));
     // an item that does not read is left out of the list
     out.items.extend((ask.ordinals.start..end).filter_map(|o| reads.times(o).ok().flatten()));
@@ -597,7 +598,7 @@ fn lay_out_lane(
     readers: &mut Readers,
     (c, axis): (&Common<'_>, &TimeAxis),
     ((facts, across_px, value), ask): ((&TrackFacts, f64, Option<&ValueAxisState>), &LaneAsk),
-    (body, bins, budget): (&mut LaneBody, &mut BTreeMap<TrackId, BinCache>, &mut u64),
+    (body, bins, budget): (&mut LaneBody, &mut BTreeMap<TrackId, LayerBins>, &mut u64),
 ) -> Result<(), LaneError> {
     let described = readers.described(store, facts.run)?;
     let clock = described.clocks.values().find(|k| k.key() == facts.clock).ok_or(LaneError::NoClock)?;
@@ -655,7 +656,7 @@ fn lay_out_packets(
     readers: &mut Readers,
     (c, axis, clock): (&Common<'_>, &TimeAxis, &Clock),
     (facts, across_px, rows): (&TrackFacts, f64, RowRule),
-    (body, bins, budget): (&mut LaneBody, &mut BTreeMap<TrackId, BinCache>, &mut u64),
+    (body, bins, budget): (&mut LaneBody, &mut BTreeMap<TrackId, LayerBins>, &mut u64),
 ) -> Result<(), LaneError> {
     if !matches!(body, LaneBody::Packets(_)) {
         *body = LaneBody::Packets(Box::default());
@@ -664,6 +665,7 @@ fn lay_out_packets(
         unreachable!("set to a packet lane above")
     };
     let decoder = readers.decoder(store, facts, &c.r.decoders.0)?;
+    let runs = bins.entry(facts.id).or_default().sync(readers.layer_runs(facts));
     let reads = readers.reads(store, facts)?;
     let input = PacketLaneInput {
         axis,
@@ -675,13 +677,9 @@ fn lay_out_packets(
         width: c.width,
         selected: c.r.selected.filter(|(t, _)| *t == facts.id).map(|(_, o)| o),
     };
-    let cache = match bins.entry(facts.id) {
-        btree_map::Entry::Occupied(o) => o.into_mut(),
-        btree_map::Entry::Vacant(v) => v.insert(BinCache::default()),
-    };
-    cache.set_budget(Some(*budget));
-    let laid = eventfull_view::packets::layout_into(reads, &input, &decoder, Some(&mut *cache), lane);
-    *budget = budget.saturating_sub(cache.spent());
+    let caches = bins.entry(facts.id).or_default().caches(runs, *budget);
+    let laid = eventfull_view::packets::layout_layers_into(reads, &input, &decoder, caches, lane);
+    *budget = budget.saturating_sub(caches.iter().map(BinCache::spent).sum());
     laid?;
     if decoder.kind() == DecoderKind::Registered {
         // a row's id colour from its payload where its flags give none (TL-40)
@@ -699,7 +697,7 @@ fn lay_out_events(
     readers: &mut Readers,
     (c, axis, clock): (&Common<'_>, &TimeAxis, &Clock),
     (facts, across_px): (&TrackFacts, f64),
-    (body, bins, budget): (&mut LaneBody, &mut BTreeMap<TrackId, BinCache>, &mut u64),
+    (body, bins, budget): (&mut LaneBody, &mut BTreeMap<TrackId, LayerBins>, &mut u64),
 ) -> Result<(), LaneError> {
     if !matches!(body, LaneBody::Events(_)) {
         *body = LaneBody::Events(Box::default());
@@ -708,6 +706,7 @@ fn lay_out_events(
         unreachable!("set to an event lane above")
     };
     let decoder = readers.decoder(store, facts, &c.r.decoders.0)?;
+    let runs = bins.entry(facts.id).or_default().sync(readers.layer_runs(facts));
     let reads = readers.reads(store, facts)?;
     let lane_decoder = LaneDecoder::new(&decoder, reads);
     let look = |o: u64, f: u32, out: &mut eventfull_view::Texts| lane_decoder.look(o, f, out);
@@ -725,13 +724,9 @@ fn lay_out_events(
         look: &look,
         explain: false,
     };
-    let cache = match bins.entry(facts.id) {
-        btree_map::Entry::Occupied(o) => o.into_mut(),
-        btree_map::Entry::Vacant(v) => v.insert(BinCache::default()),
-    };
-    cache.set_budget(Some(*budget));
-    let laid = eventfull_view::events::layout_into(reads, &input, Some(&mut *cache), lane);
-    *budget = budget.saturating_sub(cache.spent());
+    let caches = bins.entry(facts.id).or_default().caches(runs, *budget);
+    let laid = eventfull_view::events::layout_layers_into(reads, &input, caches, lane);
+    *budget = budget.saturating_sub(caches.iter().map(BinCache::spent).sum());
     laid?;
     if decoder.kind() == DecoderKind::Registered {
         // a lone item's category from its payload where its flags give none (TL-40)
@@ -740,6 +735,50 @@ fn lay_out_events(
         }
     }
     Ok(())
+}
+
+/// An events lane's bins: a cache per layer, each with the run it serves.
+#[derive(Default)]
+pub(crate) struct LayerBins {
+    runs: Vec<RunId>,
+    caches: Vec<BinCache>,
+}
+
+impl LayerBins {
+    /// Takes the runs of the lane's layers, in order: a cache whose layer's run changed is emptied, one per layer
+    /// kept. Answers how many layers there are.
+    fn sync(&mut self, runs: impl Iterator<Item = RunId>) -> usize {
+        let mut n = 0;
+        for run in runs {
+            match self.runs.get_mut(n) {
+                Some(r) if *r == run => {}
+                Some(r) => {
+                    *r = run;
+                    if let Some(c) = self.caches.get_mut(n) {
+                        c.clear();
+                    }
+                }
+                None => {
+                    self.runs.push(run);
+                    self.caches.push(BinCache::default());
+                }
+            }
+            n += 1;
+        }
+        self.runs.truncate(n);
+        self.caches.truncate(n);
+        n
+    }
+
+    /// The caches of the first `n` layers, each allowed to spend `budget` building bins; a layout spends it once over
+    /// them all.
+    fn caches(&mut self, n: usize, budget: u64) -> &mut [BinCache] {
+        let caches = self.caches.get_mut(..n).unwrap_or_default();
+        for c in caches.iter_mut() {
+            c.set_budget(Some(budget));
+        }
+        caches
+    }
 }
 
 /// A lane group on a clock without a map to the view's, as the worker keeps it (TL-23).
@@ -813,7 +852,7 @@ fn first_tick(store: &Store, readers: &mut Readers, tracks: &Tracks, (asks, key)
     for ask in asks.iter().filter(|a| a.clock == Some(key)) {
         let Some(facts) = tracks.get(ask.track) else { continue };
         let t = match facts.kind {
-            TrackShape::Events { .. } => readers.reads(store, facts).ok().and_then(|r| r.extent()).map(|(t, _)| t),
+            TrackShape::Events { .. } => readers.reads(store, facts).ok().and_then(|l| EventLayers::Many(l).first_start().ok().flatten()),
             TrackShape::Series { .. } => readers.series_first(store, facts),
         };
         if let Some(t) = t {

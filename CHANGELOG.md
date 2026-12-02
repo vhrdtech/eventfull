@@ -24,6 +24,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- An events lane draws and counts every run owning its track's ticks, not only the newest (TL-133).
 - A series written a run per chunk draws one line, with no seam or break at the chunks' edges (CORE-143).
 
 ## [0.48.0] - 2026-12-02
