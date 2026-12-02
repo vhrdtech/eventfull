@@ -12,6 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- A packet source's seek reads the store only after a change (TL-127).
+
+### Added
+
+- `Keys::read_on` reads only the keys sealed since the last read (TL-127).
+
 ## [0.47.3] - 2026-12-02
 
 ### Fixed

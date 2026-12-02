@@ -269,6 +269,8 @@ pub struct TapeFrames {
     run: RunId,
     ids: TrackIds,
     inner: Mutex<Inner>,
+    /// The keys as last read: a refresh reads only those sealed since
+    keys: Mutex<Option<Keys>>,
 }
 
 impl core::fmt::Debug for TapeFrames {
@@ -307,11 +309,21 @@ impl TapeFrames {
         if let Some(keys) = &keys {
             inner.take_anchors(keys)?;
         }
-        Ok(Self { store, run, ids, inner: Mutex::new(inner) })
+        Ok(Self {
+            store,
+            run,
+            ids,
+            inner: Mutex::new(inner),
+            keys: Mutex::new(keys),
+        })
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().expect("the frame index's lock is not poisoned")
+    }
+
+    fn kept(&self) -> MutexGuard<'_, Option<Keys>> {
+        self.keys.lock().expect("the keys' lock is not poisoned")
     }
 
     /// Look at the store again and read the packets and keys sealed since; whether the index grew.
@@ -319,13 +331,26 @@ impl TapeFrames {
         if self.store.is_read_only() {
             self.store.refresh()?;
         }
-        let keys = self.ids.keys.map(|k| Keys::read(&self.store, self.run, k)).transpose()?;
+        // taken out while they are read: a refresh beside this one reads them whole
+        let mut keys = self.kept().take();
+        match (&mut keys, self.ids.keys) {
+            (Some(keys), Some(track)) => _ = keys.read_on(&self.store, self.run, track)?,
+            (None, Some(track)) => keys = Some(Keys::read(&self.store, self.run, track)?),
+            (_, None) => {}
+        }
+        let grew = self.place_on(keys.as_ref());
+        *self.kept() = keys;
+        grew
+    }
+
+    /// The packets sealed since placed, and the anchors among `keys` taken; whether the index grew.
+    fn place_on(&self, keys: Option<&Keys>) -> Result<bool, PacketTrackError> {
         let mut inner = self.inner();
         let before = inner.len();
         let inner = &mut *inner;
         inner.file.refresh(&self.store)?;
         inner.tail.read_on(&mut inner.file)?;
-        if let Some(keys) = &keys {
+        if let Some(keys) = keys {
             inner.take_anchors(keys)?;
         }
         Ok(inner.len() > before)

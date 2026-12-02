@@ -1616,6 +1616,16 @@ the note says so.
   4, 3 frame, 3 slice and one-a-core threads, and with every sink threaded behind queues of 1 and 8; a threaded
   sink's error and panic reach the pump). Benchmark: eventfull_benchmarks `media-read` on a 180 s 1080p60 H.264
   file, 14 cores: 464 fps on one thread, 1822 fps on one a core (3.9x).
+- ✅ **TL-127 tape-seek-cost**: a seek of a run's packet tracks costs no look at the store where nothing changed for them
+  (P2644#1dec-0821c). `TapePackets` keeps each video lane's `Keys`, read at the first seek. A seek looks at the store
+  again only where its subscription shows a change of its tracks, a run or the project. A change of a keys track reads
+  only the keys added since (`Keys::read_on`); a run's or the project's change, which may be a cut, reads them whole at
+  the next seek. `TapeFrames::refresh` reads on the same way, so a followed capture reads each key once. Measured
+  (`eventfull_benchmarks packet-seek`, alma-1b, 2 Dec 2026), a seek to its first packet on a closed run at 60 fps with
+  an IDR picture every 2 s: one hour (1800 keys) median 4334 us before, 122 us after; six hours (10800 keys) 10117 us
+  before, 178 us after. Before, every seek took the store's snapshot for each lane and decoded every key. Tested:
+  eventfull_packets `tests/it/follow.rs` (keys read on at each of two stops of a written run equal the keys read whole;
+  seeks while it grows and after its close land where a seek of the closed run lands).
 - ✅ **TL-126 synth-closed-gop**: the synthetic recording's encoder closes every GOP by default (P2555#2dec-0723).
   With B-frames and a container whose headers go in extradata (MP4, Matroska), libx264 left later keyframes as
   open-GOP recovery points, not IDR pictures: only the file's first frame could start a decode. `eventfull_ffmpeg`'s

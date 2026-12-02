@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use eventfull_core::{RunId, StreamKind, TrackId};
 use eventfull_ffmpeg as ff;
-use eventfull_store::{Store, Subscription};
+use eventfull_store::{Change, Store, Subscription};
 use eventfull_time::{Tick, TickSpan, Ticks};
 use ww_tape_fs::mapped::MappedBytes;
 
@@ -28,6 +28,8 @@ pub struct TrackIds {
 struct Lane {
     file: TrackFile,
     keys: Option<TrackId>,
+    /// Its keys as last read; None until a seek first needs them, or after a project call, which may have cut some
+    index: Option<Keys>,
     /// Its stream's index, as its packets name it
     stream: usize,
     kind: StreamKind,
@@ -108,6 +110,7 @@ impl TapePackets {
             lanes.push(Lane {
                 file,
                 keys: ids.keys,
+                index: None,
                 stream: given.index,
                 kind: setup.params.kind,
                 next: first,
@@ -140,7 +143,6 @@ impl TapePackets {
             return self.start_before_gaps(i, at);
         };
         let n = self.start_before_gaps(i, at.max(floor))?;
-        let (store, run) = (&self.store, self.run);
         let lane = self.lanes.get_mut(i).expect("a lane of the source");
         if lane.file.item(n)?.is_some_and(|p| p.start >= floor.0) {
             return Ok(n);
@@ -149,26 +151,20 @@ impl TapePackets {
         if lane.kind != StreamKind::Video {
             return Ok(after);
         }
-        let keyed = match lane.keys {
-            Some(keys) => Keys::read(store, run, keys)?.idr_after(Tick(floor.0.saturating_sub(1))).map(|k| k.key.item),
-            None => None,
-        };
+        let keyed = self.keys(i)?.and_then(|k| k.idr_after(Tick(floor.0.saturating_sub(1)))).map(|k| k.key.item);
         Ok(keyed.filter(|k| *k >= after).unwrap_or(after))
     }
 
     /// Where lane `i` starts a read from `at`, its gaps aside: its IDR picture at or before it (its first packet where
     /// none), else its packet at or before it.
     fn start_before_gaps(&mut self, i: usize, at: Tick) -> Result<u64, PacketTrackError> {
-        let (store, run) = (&self.store, self.run);
         let lane = self.lanes.get_mut(i).expect("a lane of the source");
         let first = lane.file.first_item();
         if lane.kind != StreamKind::Video {
             return Ok(lane.file.at_or_before(at.0)?.unwrap_or(first));
         }
-        let keyed = match lane.keys {
-            Some(keys) => Keys::read(store, run, keys)?.idr_at_or_before(at).map(|k| k.key.item),
-            None => None,
-        };
+        let keyed = self.keys(i)?.and_then(|k| k.idr_at_or_before(at)).map(|k| k.key.item);
+        let lane = self.lanes.get_mut(i).expect("a lane of the source");
         // past the keys, which follow the packets by a chunk: the group of the packets decoded up to `at`
         let mut item = lane.file.at_or_before(at.0)?;
         while let Some(n) = item.filter(|n| keyed.is_none_or(|k| *n > k)) {
@@ -219,16 +215,58 @@ impl TapePackets {
         })
     }
 
-    /// Look at the store and the files again; whether any lane got packets.
+    /// Lane `i`'s keys, read where a change since the last read asks for it; None for a lane without a keys track.
+    fn keys(&mut self, i: usize) -> Result<Option<&Keys>, PacketTrackError> {
+        let (store, run) = (&self.store, self.run);
+        let lane = self.lanes.get_mut(i).expect("a lane of the source");
+        let Some(track) = lane.keys else { return Ok(None) };
+        if lane.index.is_none() {
+            lane.index = Some(Keys::read(store, run, track)?);
+        }
+        Ok(lane.index.as_ref())
+    }
+
+    /// Look at the store again where it changed for these tracks since the last look: the tracks' sealed chunks and
+    /// gaps, and the keys added since. Whether a track grew. A store that saw no such change is not read: a seek of a
+    /// closed run costs no look at the store.
     fn refresh(&mut self) -> Result<bool, PacketTrackError> {
         if self.store.is_read_only() {
             self.store.refresh()?;
+        }
+        let changes = self.subscription.take();
+        self.apply(&changes)
+    }
+
+    /// Read the store again as `changes` ask: the tracks where a change concerns them, a run or the project; the keys
+    /// whole after a run's or the project's change, which may be a cut, else only those added since. Whether a track
+    /// grew.
+    fn apply(&mut self, changes: &[Change]) -> Result<bool, PacketTrackError> {
+        let (mut touched, mut keys_grew, mut whole) = (false, false, false);
+        for change in changes {
+            match change {
+                Change::Track { track, .. } => {
+                    for lane in &self.lanes {
+                        let keys = lane.keys == Some(*track);
+                        touched |= keys || lane.file.place().1 == *track;
+                        keys_grew |= keys;
+                    }
+                }
+                Change::Run { .. } | Change::Project { .. } => whole = true,
+            }
+        }
+        if !touched && !whole {
+            return Ok(false);
         }
         let mut grew = false;
         for lane in &mut self.lanes {
             grew |= lane.file.refresh(&self.store)?;
             let (run, track) = lane.file.place();
             lane.gaps = self.store.gaps(run, track);
+            match (&mut lane.index, lane.keys) {
+                (Some(_), Some(_)) if whole => lane.index = None,
+                (Some(index), Some(keys)) if keys_grew => _ = index.read_on(&self.store, run, keys)?,
+                _ => {}
+            }
         }
         Ok(grew)
     }
@@ -310,8 +348,12 @@ impl ff::PacketSource for TapePackets {
         if self.refresh()? || self.lanes.iter().all(|l| !l.file.is_written()) {
             return Ok(());
         }
-        let _changes = self.subscription.wait(max);
-        self.refresh()?;
+        let mut changes = self.subscription.wait(max);
+        if self.store.is_read_only() {
+            self.store.refresh()?;
+            changes.extend(self.subscription.take());
+        }
+        self.apply(&changes)?;
         Ok(())
     }
 
