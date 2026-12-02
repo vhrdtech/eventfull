@@ -92,7 +92,8 @@ inventory = { version = "0.3", default-features = false }
 ve_basics = { git = "https://github.com/vhrdtech/vhrd_egui", default-features = false }
 # The book shots' PNG files (eventfull_book_shots), the version egui_kittest takes
 image = { version = "0.25", default-features = false, features = ["png"] }
-egui_kittest = { version = "0.36", default-features = false, features = ["snapshot", "wgpu"] }
+# The test harness on wgpu; the snapshot compare (dify, rayon) only in the dev-dependencies of the tests that use it
+egui_kittest = { version = "0.36", default-features = false, features = ["wgpu"] }
 # The wgpu render state the lane bodies draw through (eventfull_gpu, the gallery, the headless harness)
 egui-wgpu = { version = "0.36", default-features = false }
 serde = { version = "1", default-features = false, features = ["derive"] }

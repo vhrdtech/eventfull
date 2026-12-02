@@ -27,6 +27,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Decoders read items whose track names an older bundle of the type's crate, as older stores do (TL-90).
 - The fields fallback decodes a type an older bundle names by the newest bundle given of its crate (TL-90).
 - The fields fallback decodes fields of generic types, such as `Fixed` units, instead of showing hex (TL-90).
+- `eventfull_headless` no longer pulls kittest's snapshot compare (dify, rayon) into a host's build (TL-79).
 
 ## [0.47.6] - 2026-12-02
 

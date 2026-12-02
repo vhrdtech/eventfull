@@ -27,7 +27,7 @@ eventfull_datagen = { workspace = true }
 eventfull_sample_decoders = { workspace = true }
 eventfull_samples = { workspace = true }
 # Headless UI tests: input, AccessKit queries, pixel reads and image snapshots (tests/ui)
-egui_kittest = { workspace = true }
+egui_kittest = { workspace = true, features = ["snapshot"] }
 # The harness on a CPU rasteriser (tests/ui/main.rs)
 eventfull_headless = { workspace = true }
 exact_units = { workspace = true }
