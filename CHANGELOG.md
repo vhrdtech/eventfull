@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.47.3] - 2026-12-02
+
 ### Fixed
 
 - The synthetic recording's later keyframes are IDR pictures in MP4 and Matroska with B-frames (TL-126).
