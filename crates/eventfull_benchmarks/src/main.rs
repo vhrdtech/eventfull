@@ -46,6 +46,8 @@
 //!   without FILE a synthetic 4 h 720p variable-rate recording, a missing FILE written first and kept.
 //! - `packet-index [SCRATCH]`: a video packet track's frame index read on demand from its keys against a scan of
 //!   every packet, one hour of 60 fps: open, open to the first frame and to a seek, seeks (`PAYLOAD=` bytes a packet).
+//! - `packet-seek [SCRATCH]`: a seek of a closed run's packet tracks as a decoder's source, to its first packet, on
+//!   one hour and on six hours of 60 fps: median, p99 and maximum (`PAYLOAD=` bytes a packet).
 //! - `capture-timer OUT SECS`, `import-journal IN OUT`: make the real captures.
 #![expect(clippy::indexing_slicing, reason = "bench loops index buffers whose bounds the code itself sets")]
 #![expect(clippy::print_stdout, reason = "a bench binary: each bench prints its own report as it runs")]
@@ -65,6 +67,7 @@ mod live;
 mod media_read;
 mod memory_run;
 mod packet_index;
+mod packet_seek;
 mod painting;
 mod read_path;
 mod relations;
@@ -474,6 +477,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("media-read") => media_read::run(args.get(2).map(Path::new))?,
         Some("frame-index") => frame_index::run(args.get(2).map(Path::new))?,
         Some("packet-index") => packet_index::run(args.get(2).map_or(".", String::as_str))?,
+        Some("packet-seek") => packet_seek::run(args.get(2).map_or(".", String::as_str))?,
         Some("summary-kernel") => summary_kernel::run(),
         Some("blocking") => blocking::run(args.get(2).map_or(".", String::as_str))?,
         Some("store-live") => store_live::run(args.get(2).map_or(".", String::as_str))?,

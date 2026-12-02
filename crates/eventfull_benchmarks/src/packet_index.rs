@@ -29,7 +29,7 @@ const SEEKS: u64 = 500;
 const REPS: usize = 5;
 
 /// The video track's definitions.
-fn defs() -> PacketTrackDefs {
+pub(crate) fn defs() -> PacketTrackDefs {
     PacketTrackDefs::new(&PacketTrackSpec {
         number: 1,
         keys_number: Some(2),
@@ -41,7 +41,7 @@ fn defs() -> PacketTrackDefs {
 }
 
 /// The stream written to a closed run of a store under `dir`.
-fn written(dir: &std::path::Path, stream: &Stream, payload: usize) -> Result<(Arc<Store>, RunId), Box<dyn std::error::Error>> {
+pub(crate) fn written(dir: &std::path::Path, stream: &Stream, payload: usize) -> Result<(Arc<Store>, RunId), Box<dyn std::error::Error>> {
     let store = Arc::new(Store::open(&dir.join("project.wwp"), StoreOptions::deterministic())?);
     let mut w = store.begin_run(&record(125), RunOptions::deterministic())?;
     w.add_clock(&Clock::with_tick_resolution(
