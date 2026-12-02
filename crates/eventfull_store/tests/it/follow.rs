@@ -458,3 +458,23 @@ fn a_stream_file_opened_after_checkpoints_shows_what_one_walking_from_the_start_
     drop(p);
     drop(w);
 }
+
+/// Bytes the process holds now; nextest runs each test alone in its process, so they are the test's.
+fn live() -> i64 {
+    crate::alloc::live_bytes()
+}
+
+/// A reader of a run of a few chunks per track holds those chunks, not room for a segment of them per track.
+#[test]
+fn a_reader_of_a_short_run_holds_little() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (closed, written) = common::write(root.path(), 100, 7, options(16, 0));
+    assert_eq!(written.len(), 3, "three tracks");
+    let store = reading(root.path());
+    let first = store.read_run(closed.id).expect("read the run");
+    let before = live();
+    let reader = store.read_run(closed.id).expect("read the run");
+    let held = live() - before;
+    assert!(held < 64 << 10, "a reader of {} tracks of 100 items holds {held} bytes", written.len());
+    drop((reader, first));
+}
