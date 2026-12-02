@@ -14,8 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
-- The synthetic recording's encoder closes every GOP by default: with B-frames, later keyframes of an MP4 or
-  Matroska file are IDR pictures, not open-GOP recovery points (TL-126).
+- The synthetic recording's later keyframes are IDR pictures in MP4 and Matroska with B-frames (TL-126).
 
 ### Added
 
