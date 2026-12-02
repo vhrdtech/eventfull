@@ -2008,10 +2008,13 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
 - ✅ **TL-90 decoders-by-item-type**: what a lane shows of an item comes from a decoder registered for its type
   (`eventfull_view::decode`, tpm P2555#14nov-2105d). Replaces the legacy `BinaryFormat` and `user_type_id` hooks (TL-2,
   TL-4).
-  - `Decoders` keys decoders by `ItemType`: the bundle's ApiHash and the type path a track's `TypeRef` names. An app's
-    `Decoder` gives an item's labels longest first, its colour category from the payload (TL-40) and tooltip lines.
-  - No decoder: the type's fields by name, decoded by `ww_self`'s dynamic decoder from a bundle given to
-    `Decoders::add_bundle` (W1; ww_self had it, nothing new in eventfull). Else UTF-8 text, else hex.
+  - `Decoders` keys decoders by `ItemType`: the crate id and the type path a track's `TypeRef` names, not its bundle's
+    ApiHash, so a store an older build wrote, whose tracks name an older bundle, decodes too (by wire_weaver's
+    evolution rules). An app's `Decoder` gives an item's labels longest first, its colour category from the payload
+    (TL-40) and tooltip lines.
+  - No decoder: the type's fields by name, decoded by `ww_self`'s dynamic decoder from the bundle the run carries
+    (`Decoders::for_track_in`, TL-93), else a bundle given to `Decoders::add_bundle` with the track's hash, else the
+    newest given of the type's crate (W1; ww_self had it, nothing new in eventfull). Else UTF-8 text, else hex.
   - `LaneDecoder` reads payloads in place by ordinal: `look` for `EventLaneInput`, `category`, and `tooltip` over an
     item or a group's first 16 items (`TOOLTIP_ITEMS_MAX`). `Send + Sync`; a warm call allocates nothing, except the
     fields fallback, which builds a value tree per call.

@@ -34,9 +34,17 @@ fn core_type(path: &str) -> TypeRefOwned {
 
 fn with_core_bundle() -> Decoders {
     let mut d = Decoders::default();
-    let hash = d.add_bundle(eventfull_core::SNAPSHOT_BUNDLE).expect("eventfull_core's bundle");
-    assert_eq!(hash, eventfull_core::SNAPSHOT_API_HASH, "the hash a track names it by");
+    let added = d.add_bundle(eventfull_core::SNAPSHOT_BUNDLE).expect("eventfull_core's bundle");
+    assert_eq!(added.hash, eventfull_core::SNAPSHOT_API_HASH, "the hash a track names it by");
+    assert_eq!(added.krate, eventfull_core::crate_version().crate_id, "its root crate");
     d
+}
+
+/// A type of `eventfull_core` at `path` as another build named it: another bundle hash and crate version.
+fn older_core_type(path: &str) -> TypeRefOwned {
+    let mut krate = eventfull_core::crate_version().make_owned();
+    krate.version.minor = shrink_wrap::UNib32(krate.version.minor.0 + 1000);
+    TypeRefOwned { bundle: vec![0x01; 8], krate, path: path.to_owned() }
 }
 
 #[test]
@@ -155,6 +163,57 @@ fn registered_decoder_wins_over_the_fallbacks() {
     assert_eq!(d.category(&[2], 0), Some(2));
     assert_eq!(tooltip(&d, &[1, 2, 3]), pairs(&[("len", "3")]));
     assert_eq!(decoders.for_type(Some(&ItemType::from(&t))).kind(), DecoderKind::Registered);
+}
+
+#[test]
+fn registered_decoder_reads_a_type_an_older_bundle_names() {
+    struct Fixed;
+    impl Decoder for Fixed {
+        fn labels(&self, _: &[u8], _: u32, out: &mut Texts) {
+            out.list_str("fixed");
+        }
+        fn tooltip(&self, _: &[u8], _: u32, _: &mut Tooltip) {}
+    }
+    let mut decoders = Decoders::default();
+    let added = decoders.add_bundle(eventfull_core::SNAPSHOT_BUNDLE).expect("eventfull_core's bundle");
+    decoders.register(added.item("LiveLogMark"), Arc::new(Fixed));
+    let d = decoders.for_track(&ItemsOwned::ShrinkWrap(older_core_type("LiveLogMark")));
+    assert_eq!(d.kind(), DecoderKind::Registered, "the crate and path match, the hash does not");
+    assert_eq!(labels(&d, &[]), ["fixed"]);
+    let other_crate = TypeRefOwned {
+        krate: ww_tape::FullVersionOwned::new("other".into(), older_core_type("").krate.version),
+        ..older_core_type("LiveLogMark")
+    };
+    assert_eq!(
+        decoders.for_track(&ItemsOwned::ShrinkWrap(other_crate)).kind(),
+        DecoderKind::Bytes,
+        "another crate's type"
+    );
+}
+
+#[test]
+fn fields_of_a_type_an_older_bundle_names_come_from_the_newest_of_its_crate() {
+    let d = with_core_bundle().for_track(&ItemsOwned::ShrinkWrap(older_core_type("LiveLogMark")));
+    assert_eq!(d.kind(), DecoderKind::Fields);
+    let v = eventfull_core::LiveLogMark { track: 3, on: true, first_ordinal: 1200 };
+    let bytes = v.to_ww_bytes_owned().expect("encodes");
+    assert_eq!(
+        labels(&d, &bytes).first().map(String::as_str),
+        Some("LiveLogMark track=3 on=true first_ordinal=1200")
+    );
+}
+
+#[test]
+fn fields_come_from_the_bundle_the_run_carries_first() {
+    let run_bundle = Arc::new(Decoders::decode_bundle(eventfull_core::SNAPSHOT_BUNDLE).expect("eventfull_core's bundle"));
+    // no bundle given: only the run's names the type
+    let d = Decoders::default().for_track_in(&ItemsOwned::ShrinkWrap(core_type("LiveLogMark")), Some(&run_bundle));
+    assert_eq!(d.kind(), DecoderKind::Fields);
+    let v = eventfull_core::LiveLogMark { track: 4, on: false, first_ordinal: 7 };
+    let bytes = v.to_ww_bytes_owned().expect("encodes");
+    assert_eq!(labels(&d, &bytes).get(1).map(String::as_str), Some("LiveLogMark track=4"));
+    let without = Decoders::default().for_track(&ItemsOwned::ShrinkWrap(core_type("LiveLogMark")));
+    assert_eq!(without.kind(), DecoderKind::Bytes, "nothing defines the type without the run's bundle");
 }
 
 #[test]

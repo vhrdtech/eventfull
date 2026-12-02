@@ -14,12 +14,12 @@ use crate::texts::Texts;
 
 /// The item type of a packet track.
 pub fn packet_type() -> ItemType {
-    ItemType::new(&eventfull_core::SNAPSHOT_API_HASH, PACKET_PATH)
+    ItemType::new(eventfull_core::crate_version().crate_id, PACKET_PATH)
 }
 
 /// The item type of a keys track.
 pub fn key_type() -> ItemType {
-    ItemType::new(&eventfull_core::SNAPSHOT_API_HASH, KEY_PATH)
+    ItemType::new(eventfull_core::crate_version().crate_id, KEY_PATH)
 }
 
 /// The short name of a frame type, as a label starts.
