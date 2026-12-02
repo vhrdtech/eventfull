@@ -13,7 +13,8 @@
 //! [CallHook](hook::CallHook) first, which may adjust or veto them; the calls a run's writer makes itself don't.
 //!
 //! An open writes nothing by itself. Its first call writes an [Opened](eventfull_core::Call::Opened) entry first,
-//! naming the machine and eventfull's version; an open that makes no call leaves the file's bytes as they were.
+//! naming the machine and eventfull's version; an open that makes no call leaves the file's bytes as they were, except
+//! that its close closes a last piece a stopped writer left unclosed, so the next open takes over no block of it.
 //!
 //! Before its first record the writer puts this build's [FileFormat](eventfull_core::FileFormat) item, carried into
 //! every piece it starts: an open, a reader and a follower refuse a file of a format this build doesn't read
@@ -421,7 +422,7 @@ impl ProjectFile {
     /// Close the project: every run still written is ended, every unit sent placed and the piece closed. A run
     /// whose writer is still held is closed, or aborted when a handle of one of its tracks is out; its writer and
     /// every other handle of the project refuse their next call ([Refused::ProjectClosed]). An open that wrote nothing
-    /// leaves the file's bytes as they were.
+    /// leaves the file's bytes as they were, except a last piece a stopped writer left unclosed, which it closes.
     pub fn close(self) -> Result<(), StoreError> {
         self.inner.close()
     }
@@ -817,11 +818,8 @@ impl ProjectInner {
             }
         }
         let mux = self.mux.writing("no panic holds the project's writer").take();
-        let wrote = self.lock().wrote;
-        match mux {
-            Some(mux) if wrote => mux.close().map(drop).map_err(StoreError::Mux)?,
-            Some(mux) => drop(mux),
-            None => {}
+        if let Some(mux) = mux {
+            mux.close().map(drop).map_err(StoreError::Mux)?;
         }
         first_error.map_or(Ok(()), Err)
     }

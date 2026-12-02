@@ -271,6 +271,10 @@ by IOWeaver" rather than "verified here".
   id the same way (`project/mod.rs` `head_project`). A catalogue's lookup costs a few hundred bytes where
   `Store::open_read` reads every entry and run. Tested: `tests/it/read_id.rs` (a written project, one with a run
   being written, every refusal, a file cut inside and past its head, a stream file, a missing file).
+- 🐛 **CORE-142 write-open-cost**: what an open to write pays after a writer stopped. The open takes over the blocks
+  after the last close of the project file's last piece, so its close closes that piece even when the open made no
+  call: the next open takes over nothing. Tested: `tests/it/project.rs`
+  (`an_open_closes_the_piece_a_stopped_writer_left`).
 - 🐛 **CORE-140 follow-open-cost**: what a reader pays to open a project. Each run's reader takes its share of the
   project file's index, read once per file and kept for the process (`read/project_index.rs`). A store open to read
   follows the file from its newest checkpoint and takes what lies before from that index: definitions and entries, then

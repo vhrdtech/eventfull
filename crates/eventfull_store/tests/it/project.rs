@@ -427,3 +427,46 @@ fn a_store_closes_with_a_writer_still_held() {
     let state = ProjectFile::read_state(&path).expect("state");
     assert!(state.runs[&id].is_closed(), "{:?}", state.runs[&id]);
 }
+
+/// What a writer resuming a copy of the project file at `path` takes over: the blocks after the last close of its
+/// last piece, and whether the piece has a close.
+fn resumed_copy(path: &std::path::Path, id: eventfull_core::ProjectId) -> (usize, bool) {
+    let dir = tempfile::tempdir().expect("a folder");
+    let copy = dir.path().join("copy.wwt");
+    std::fs::copy(path, &copy).expect("copied");
+    let tapes = ww_tape_fs::FilePieces::file(&copy);
+    let options = ww_tape::ChainOptions {
+        tapes: ww_tape::PieceTapes::One,
+        ..ww_tape::ChainOptions::default()
+    };
+    let (mux, resumed) =
+        ww_tape_mux::TapeMux::resume(tapes, id.to_tape(), 0, options, ww_tape_mux::MuxOptions::default()).expect("resumed");
+    drop(mux);
+    (resumed.entries.len(), resumed.after_close.is_some())
+}
+
+/// A project its writer left unclosed, opened and closed again with no call, ends at a close: the next open takes
+/// over no block. An open and close of a closed project then leaves its bytes as they were.
+#[test]
+fn an_open_closes_the_piece_a_stopped_writer_left() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = crate::common::project_path(dir.path());
+    let mut w = crate::common::start(dir.path(), 3, RunOptions::deterministic());
+    let written = crate::common::push_events(&mut w, 50, 3);
+    let (closed, project) = w.close_run(CloseAs::Closed).expect("the run closed");
+    let id = project.id();
+    // the writing process stops: its piece stays unclosed
+    drop(project);
+    let (blocks, _) = resumed_copy(&path, id);
+    assert!(blocks > 0, "the stopped writer left blocks after the last close");
+
+    let project = ProjectFile::open(&path, ProjectOptions::deterministic()).expect("opened");
+    project.close().expect("closed");
+    assert_eq!(resumed_copy(&path, id), (0, true), "the open's close closed the piece");
+    assert_items(&crate::common::read_run(dir.path(), closed.id), &written);
+
+    let before = std::fs::read(&path).expect("the project file");
+    let project = ProjectFile::open(&path, ProjectOptions::deterministic()).expect("opened");
+    project.close().expect("closed");
+    assert_eq!(std::fs::read(&path).expect("the project file"), before, "an open with no call changes no byte");
+}

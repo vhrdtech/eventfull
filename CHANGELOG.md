@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- Closing a project closes a last piece a stopped writer left open, so the next open replays nothing (CORE-142).
+
 ## [0.48.0] - 2026-12-02
 
 ### Added
