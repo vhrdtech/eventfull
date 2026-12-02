@@ -1,16 +1,16 @@
-//! eventfull runs on disk: a producer run written as a folder of ww_tape piece chains, read back and recovered.
+//! eventfull runs on disk: a producer run written into a project file of ww_tape pieces, read back and recovered.
 //!
-//! A run is a folder named by its [RunId](eventfull_core::RunId) ([layout]):
+//! A project is a file `<name>.wwt` holding its runs ([layout]), with its bulk tracks in a folder beside it:
 //!
 //! ```text
-//! <root>/<run id>/events/00000000.wwt    the shared chain: every events track and every slow series
-//! <root>/<run id>/<track id>/00000000.wwt one high-rate series track
+//! <name>.wwt                              the project file: entries, runs, clocks, events tracks, slow series
+//! <name>.files/<run id>-<track id>.wwt    a stream file: one track on a chain of its own
 //! ```
 //!
 //! ww_tape owns every byte: this crate maps eventfull's model onto ww_tape's describe records, chunk blocks,
 //! summary blocks and pieces ([describe], [write](mod@write)) and reads it back through ww_tape's positional reader
 //! ([read](mod@read)), opening piece files only while it reads them ([sources]).
-//! A piece is `<seq>.wwt` from its first byte; whether it is finished is read from its close and tail.
+//! A piece is a stretch of its file from its first byte; whether it is finished is read from its close and tail.
 
 pub mod catalogue;
 mod chain;

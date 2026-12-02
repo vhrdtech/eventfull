@@ -1,49 +1,74 @@
 # The files of a run
 
-A run is written to ww_tape files in a directory of its own. This page explains how the directory, its chains and the
-chunks inside them are laid out. It is the second page of [How eventfull works](how-it-works.md).
+A project is one ww_tape file, with a folder beside it for the runs' bulk. This page explains how the file, its chains
+and the chunks inside them are laid out. It is the second page of [How eventfull works](how-it-works.md).
 
-## A run is a directory
+## A project is one file
 
-A store has a run root. Each run is a directory named by its `RunId` in 48 hex digits: a hash of the run record, then
-a 64-bit nonce. In deterministic mode the nonce is 0, so the same seeded run gets the same id every time.
+A project is a file `<name>.wwt`. Every run of the project is an owner in it. The file holds:
+
+- the project's entries: each call (a run begun or closed, a put, a hide, an undo) is one record, in the order made;
+- every run's record, clocks, clock maps and track definitions;
+- the chunks of every events track and every slow series.
+
+A folder beside it, `<name>.files/`, holds the **stream files**. A track that asks for it, or a series whose declared rate
+is high, is written to a file of its own, named by its run and its track. A run is named by its `RunId` in 48 hex
+digits: a hash of the run record, then a 64-bit nonce. In deterministic mode the nonce is 0, so the same seeded run gets
+the same id every time. A track id is 16 hex digits.
 
 ```text
-<root>/<run id>/events/00000000.wwt    the shared chain: every events track and every slow series
-<root>/<run id>/events/00000001.wwt
-<root>/<run id>/<track id>/00000000.wwt one high-rate series track, track id in 16 hex digits
-<root>/<run id>/writer.lock            held while a writer lives
-<root>/journal/<session>.wwt           the store journal, one file per store session
-<root>/store.lock                      held shared by every open store; gc needs it exclusively
+<name>.wwt                              the project file: entries, runs, clocks, events tracks, slow series
+<name>.files/<run id>-<track id>.wwt    a stream file: one track on a chain of its own
+.<name>.compact                         the copy a compact writes; renamed over the project file, else removed at the next open
 ```
+
+There is no run directory, no store journal and no separate catalogue: the project file's entries are the journal.
 
 ## Chains and pieces
 
-A **chain** is a sequence of numbered **pieces**. A piece is one `.wwt` file that a reader can open alone, because each
-piece repeats the definitions it needs:
+A **chain** is a sequence of **pieces**. The project file is one chain and each stream file is another. A piece is a
+stretch of its file that a reader can open alone, because each piece repeats the definitions it needs:
 
+- the file format (`FileFormat`), which a reader checks first and refuses if it is newer;
 - the clocks and the clock maps;
 - the track definitions;
 - the run record.
 
-A piece is cut when it reaches `PIECE_BYTES_DEFAULT` (256 MiB) or a chunk count. The figure shows a run with the shared
-chain and one series track on a chain of its own.
+A piece is cut when it reaches its size (`PIECE_BYTES_DEFAULT`, 256 MiB, for a stream file) or a chunk count, or when
+`ProjectFile::cut` asks. The project file's mux cuts by its own policy (`ProjectOptions::cut`). The figure shows a
+project with one stream file.
 
 ```mermaid
 flowchart TB
-    R[Run directory] --> E[events/ chain]
-    R --> S[track id/ chain]
-    E --> E0[piece 00000000.wwt] --> E1[piece 00000001.wwt]
-    S --> S0[piece 00000000.wwt]
-    E0 --> C1[chunk: track A] --> C2[chunk: track B] --> C3[chunk: track A]
+    P[name.wwt: project file chain] --> P0[piece 0] --> P1[piece 1]
+    F[name.files/: stream files] --> S[run id-track id.wwt: chain of its own]
+    S --> S0[piece 0] --> S1[piece 1]
+    P0 --> E1[entry] --> C1[chunk: track A] --> C2[chunk: track B] --> E2[entry]
 ```
 
 Which chain a track is written to depends on its kind and its rate:
 
-- Every events track of a run shares the `events/` chain.
+- Every events track of a run shares the project file, unless it asks for `EventsChain::Own`, as a bulk track does: a
+  packet track (`eventfull_packets`) goes to a stream file, so the project file stays small.
 - A series track whose declared rate reaches `RunOptions::own_chain_bytes_per_s` (1 MiB/s by default), or that asks
-  for it, gets a chain of its own.
-- Every other series shares the events chain.
+  for it (`SeriesChain::Own`), gets a stream file.
+- Every other series shares the project file.
+- A project holds at most `RunOptions::own_chains_max` (128) stream files open while written.
+- A memory project keeps no files: its pieces stay in a bounded ring.
+
+The chunks of a stream file are aligned to 4 KiB, so a reader maps the file and reads them in place.
+
+## Locks
+
+A file being written is locked by the kernel's lock on the open file itself (`ww_tape_fs`). No lock file is made, so a
+crash leaves nothing to clean up. The project file holds one while a store is open to write, and each stream file holds
+one while its track is written. A second writer of a file, in this process or another, is refused. A forked child that
+inherits the descriptor does not keep the lock.
+
+Another process opens the project to read with `Store::open_read`: it takes no lock, writes nothing and follows the
+file as it grows. `Store::compact` removes the bytes of hidden runs: it writes the copy to `.<name>.compact`, syncs it
+and renames it over the project file. A kill leaves the old project or the compacted one; the next open removes a copy
+left behind. A reader open to read sees the new file at its next refresh and follows it from the start.
 
 ## Chunks
 

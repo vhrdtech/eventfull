@@ -1,12 +1,12 @@
 # eventfull_store
 
-eventfull runs on disk. A producer run is written as a run directory (`RunDir`) of ww_tape piece chains and read back,
+eventfull runs on disk. A producer run is written into a project file `<name>.wwt` (and stream files beside it) and read back,
 also after a crash or damage.
 
 ```text
-<root>/<run id>/events/00000000.wwt     the shared chain: every events track and every slow series
-<root>/<run id>/events/00000001.wwt
-<root>/<run id>/<track id>/00000000.wwt one high-rate series track
+<name>.wwt                              the project file: entries, runs, clocks, events tracks, slow series
+<name>.files/<run id>-<track id>.wwt    a stream file: one track on a chain of its own
+.<name>.compact                         the copy a compact writes, renamed over the project file
 ```
 
 ## Writing
@@ -22,8 +22,8 @@ also after a crash or damage.
 - Series tracks (`add_series_track`, `push_samples`, `gap`, `rescale`) keep their numbers in their element's type,
   integers for fixed point. Samples use ww_tape's sample codecs, each chunk's head carrying its time grid and scale,
   with summaries per piece.
-- A series whose declared rate reaches `RunOptions::own_chain_bytes_per_s` (or that asks, `SeriesChain::Own`) gets an
-  aligned chain of its own; the others share the events chain.
+- A series whose declared rate reaches `RunOptions::own_chain_bytes_per_s` (or that asks, `SeriesChain::Own`) gets a
+  stream file of its own; the others share the project file.
 
 ## Reading
 

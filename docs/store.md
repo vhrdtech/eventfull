@@ -3,21 +3,19 @@
 `Store` ties runs together. This page explains how runs are written and read live, which run a reader sees, and how
 runs are deleted. It is the third page of [How eventfull works](how-it-works.md).
 
-A store has two roots:
-
-- a **run root**, which can be deleted and rebuilt;
-- a **user root** for what people make, which can live in a git repository.
+A store is an open project file (see [The files of a run](files.md)). Every run, put and hide in it is an entry of
+that file, so the project file is the whole record of what the store holds.
 
 ## Writing and live reads
 
 `Store::begin_run` returns a writer. Each track is written through its own handle (`EventsWriter`, `SeriesWriter`)
-on its own thread. A handle takes the shared chain's lock only for the moment it writes a sealed chunk.
+on its own thread. A handle sends a sealed chunk to the project's one writer queue, or writes it to its own stream file.
 
 A reader sees a live run in one of two ways:
 
 - A reader in the same process takes a **snapshot**. It copies the list of sealed chunks and the open chunk, and waits
   at most for a track's short open-chunk lock. It never waits for a seal to be written.
-- A reader in another process follows the run's files (`RunFollower`, `StoreOptions::follow`). It sees an item once
+- A reader in another process opens the project file to read (`Store::open_read`, `Follow`) and follows it as it grows. It sees an item once
   its chunk is sealed.
 
 Changes raise a hub with one flag per subscriber. A `Subscription` compares versions when it looks, so nothing queues
@@ -25,7 +23,7 @@ up when nobody looks. `eventfull_async` turns the same flags into futures and st
 
 ## Which run a reader sees
 
-A **current pointer** names, per track identity, an ordered list of layers. Each layer is a run and an optional range.
+A **put** shows a run over tracks, whole or over a range. The puts of a track give it an ordered list of layers (`Store::layers`). A **layer** names, per track identity, an ordered list of layers. Each layer is a run and an optional range.
 The newest layer that reaches a tick owns it, so a rerun of one range is a layer over the old run.
 
 The figure shows a track with a first run and a rerun of its middle. The reader sees the first run, then the rerun,
@@ -33,7 +31,7 @@ then the first run again.
 
 ```mermaid
 flowchart TB
-    subgraph Pointer[Current pointer of one track]
+    subgraph Pointer[Layers of one track]
         L2[Layer 2: rerun, ticks 400..600]
         L1[Layer 1: first run, whole range]
     end
@@ -44,26 +42,27 @@ flowchart TB
 `Store::timeline` merges the layers on read, and `Timeline::coverage` says which run owns each sub-range. A layer
 whose data is missing still owns its range. A hole therefore shows as a hole and does not fall back to older data.
 
-## The journal
+## Entries
 
-Each store session appends to its own journal file. It records:
+Each call on the project is an entry on the project's track, or on a run's facts track. It records:
 
-- runs started and finished;
-- pointers set;
-- runs deleted and collected.
+- runs begun, closed and reopened;
+- puts and withdrawals;
+- runs hidden and shown again;
+- undo and redo.
 
-The journals of all sessions merge by a Lamport stamp, so the result does not depend on the order the files are read
-in. Several processes can open one run root, each writing its own runs and journal.
+An open reads the entries back in file order and rebuilds the model. A second process that reads the file follows the
+same entries, so it sees the same runs and layers.
 
 ## Deleting runs
 
 Deleting takes two steps:
 
-1. `Store::delete` marks a run.
-2. `Store::gc` removes the files of marked runs that no pointer, no hold and no input of a kept run still names.
+1. `Store::delete_run` hides a run. Its puts no longer show, and its bytes stay in the project file. `Store::restore_run` shows it again.
+2. `Store::compact` removes the bytes of every hidden run from the project file and deletes their stream files.
 
-gc needs the store lock exclusively, so it refuses while another process has the root open. A run held by a reader is
-never collected.
+A compact is refused while a run is written or a reader holds a hidden run. After a compact, `restore_run` refuses the
+run. Its entries stay.
 
 ## The catalogue
 
@@ -75,7 +74,7 @@ identity:
 - relations and a producer's hints.
 
 The facts come from the newest layer whose run defines the track. A track of a run being written appears before any
-pointer names it. The catalogue's version moves only on a structural change: a run seen or gone, a pointer change, a
+pointer names it. The catalogue's version moves only on a structural change: a run seen or gone, a put or withdrawal, a
 new track. Item changes therefore cost nothing, and a view rebuilds its lanes on the version alone.
 
 Next: [placing lanes and rendering](rendering.md).

@@ -6,8 +6,8 @@ is built. Planned work is in [FEATURES.md](../FEATURES.md).
 The details follow the order in which data travels, one page each:
 
 1. [The time model](time.md): clocks, ticks, series timing, clock maps and the view's coordinate.
-2. [The files of a run](files.md): directories, chains, chunks, the time codec, summaries and recovery.
-3. [The store](store.md): writing, live reads, which run a reader sees, the journal and the catalogue.
+2. [The files of a run](files.md): the project file, chains, chunks, the time codec, summaries and recovery.
+3. [The store](store.md): writing, live reads, which run a reader sees, entries, deleting and the catalogue.
 4. [Placing lanes and rendering](rendering.md): the lane order, reads bounded by pixels, the bin cache, the widget and
    the GPU.
 
@@ -39,8 +39,8 @@ reads those files, the view model lays out the visible part, and the widget draw
 ```mermaid
 flowchart LR
     P[Producer] -->|EventsWriter, SeriesWriter| W[RunWriter]
-    W --> F[(Run files:<br/>ww_tape chains)]
-    F --> S[Store:<br/>pointers, journal, catalogue]
+    W --> F[(Project file and<br/>stream files:<br/>ww_tape chains)]
+    F --> S[Store:<br/>puts, entries, catalogue]
     S --> V[eventfull_view:<br/>axis, lanes, layouts]
     V --> T[eventfull_timeline:<br/>widget, texts]
     T --> G[eventfull_gpu:<br/>lane bodies]
@@ -52,7 +52,7 @@ Each step is a crate of its own:
 |---|---|
 | `eventfull_core` | The contract: track identity, run records, the `Project` trait and its entries, as wire_weaver types. No I/O. |
 | `eventfull_time` | Clocks, ticks, periods, clock maps, epochs. |
-| `eventfull_store` | Runs on disk: writers, readers, the store with its pointers and journal. |
+| `eventfull_store` | Runs on disk: writers, readers, the store with its puts and entries. |
 | `eventfull_view` | The view model without egui: axis, lane list, layouts of event and series lanes. |
 | `eventfull_timeline` | The egui widget over a store and the painters of the texts. |
 | `eventfull_gpu` | The lane bodies drawn on the GPU. |
