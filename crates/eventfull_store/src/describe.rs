@@ -729,15 +729,20 @@ pub(crate) enum Passed {
 impl Passed {
     /// What definition `record` is to a reader of another owner's tracks; None for one every reader decodes.
     pub(crate) fn of(record: &[u8]) -> Option<Self> {
-        match DescribeOwned::from_ww_bytes_owned(record).ok()? {
+        Self::of_decoded(&DescribeOwned::from_ww_bytes_owned(record).ok()?)
+    }
+
+    /// [Self::of] a definition decoded already.
+    pub(crate) fn of_decoded(d: &DescribeOwned) -> Option<Self> {
+        match d {
             DescribeOwned::Track(t) => Some(Self::Track {
-                id: track_def_id(&t),
+                id: track_def_id(t),
                 owner: t.owner,
                 number: t.number.get(),
                 entry: is_entry_key(&t.key),
             }),
-            DescribeOwned::Item(item) => match item_of(&item) {
-                ItemOf::Run(run) => Some(Self::Run { run, describe: is_eventfull(&item, RUN_DESCRIBE_PATH) }),
+            DescribeOwned::Item(item) => match item_of(item) {
+                ItemOf::Run(run) => Some(Self::Run { run, describe: is_eventfull(item, RUN_DESCRIBE_PATH) }),
                 ItemOf::Declared(_) | ItemOf::Other => None,
             },
             _ => None,
@@ -886,7 +891,12 @@ impl Described {
     /// Take one definition or typed item; variants this reader doesn't know are skipped.
     pub fn take(&mut self, record: &[u8]) -> Result<(), StoreError> {
         let d = DescribeOwned::from_ww_bytes_owned(record).map_err(StoreError::Encode)?;
-        match &d {
+        self.take_decoded(&d)
+    }
+
+    /// [Self::take] of a definition decoded already: one decoded once for many readers.
+    pub(crate) fn take_decoded(&mut self, d: &DescribeOwned) -> Result<(), StoreError> {
+        match d {
             DescribeOwned::Track(t) if is_entry_key(&t.key) => self.store_file = true,
             DescribeOwned::Item(item) if is_eventfull(item, RUN_DESCRIBE_PATH) => self.store_file = true,
             _ => {}
@@ -894,13 +904,13 @@ impl Described {
         let changed = match d {
             DescribeOwned::Producer(p) => {
                 let changed = self.producer.as_ref() != Some(&p.name);
-                self.producer = Some(p.name);
+                self.producer = Some(p.name.clone());
                 changed
             }
             DescribeOwned::Bundle { hash, .. } => {
-                let changed = !self.bundles.contains(&hash);
+                let changed = !self.bundles.contains(hash);
                 if changed {
-                    self.bundles.push(hash);
+                    self.bundles.push(hash.clone());
                 }
                 changed
             }
@@ -908,10 +918,10 @@ impl Described {
             DescribeOwned::Clock(c) if c.number.get() == LIVE_LOG_CLOCK => false,
             DescribeOwned::Track(t) if t.number.get() == LIVE_LOG_TRACK => false,
             DescribeOwned::Track(t) if !self.owns(&t.owner, &t.key) => {
-                let other = self.others.insert(track_def_id(&t), t.owner) != Some(t.owner);
+                let other = self.others.insert(track_def_id(t), t.owner) != Some(t.owner);
                 self.forget(t.number.get()) || other
             }
-            DescribeOwned::Clock(c) => put(&mut self.clocks, c.number.get(), clock_from_tape(&c)?),
+            DescribeOwned::Clock(c) => put(&mut self.clocks, c.number.get(), clock_from_tape(c)?),
             DescribeOwned::Map(m) => {
                 let from = self.clocks.get(&m.from.get()).map(Clock::key);
                 let to = self.clocks.get(&m.to.get()).map(Clock::key);
@@ -927,7 +937,7 @@ impl Described {
                 let map = ClockMap::new(from, to, segments).map_err(|_e| StoreError::Refused(Refused::BadMap))?;
                 put(&mut self.maps, (m.from.get(), m.to.get()), map)
             }
-            DescribeOwned::Track(t) if self.tracks.get(&t.number.get()) == Some(&t) => false,
+            DescribeOwned::Track(t) if self.tracks.get(&t.number.get()) == Some(t) => false,
             DescribeOwned::Track(t) => {
                 let number = t.number.get();
                 if let Some(old) = self.tracks.get(&number)
@@ -935,9 +945,9 @@ impl Described {
                 {
                     self.by_id.remove(&track_def_id(old));
                 }
-                self.others.remove(&track_def_id(&t));
-                self.by_id.insert(track_def_id(&t), number);
-                self.tracks.insert(number, t);
+                self.others.remove(&track_def_id(t));
+                self.by_id.insert(track_def_id(t), number);
+                self.tracks.insert(number, t.clone());
                 true
             }
             DescribeOwned::Item(item) => self.take_item(item)?,
@@ -1081,8 +1091,8 @@ impl Described {
     }
 
     /// Take a typed item; whether that changed anything but what the definitions it declares changed.
-    fn take_item(&mut self, item: TypedItemOwned) -> Result<bool, StoreError> {
-        if is_eventfull(&item, eventfull_core::FILE_FORMAT_PATH) {
+    fn take_item(&mut self, item: &TypedItemOwned) -> Result<bool, StoreError> {
+        if is_eventfull(item, eventfull_core::FILE_FORMAT_PATH) {
             match eventfull_core::FileFormat::from_ww_bytes_owned(&item.value) {
                 Ok(f) => {
                     self.format = self.format.max(Some(f.wire));
@@ -1095,7 +1105,7 @@ impl Described {
             }
             return Ok(false);
         }
-        if let Some(definitions) = declared_of(&item) {
+        if let Some(definitions) = declared_of(item) {
             // a definition read stands; a later one replaces what this takes
             for d in definitions {
                 let held = match &d {
@@ -1105,16 +1115,16 @@ impl Described {
                     _ => false,
                 };
                 if !held {
-                    self.take(&d.to_ww_bytes_owned().map_err(StoreError::Encode)?)?;
+                    self.take_decoded(&d)?;
                 }
             }
             return Ok(false);
         }
-        let changed = if is_eventfull(&item, RUN_DESCRIBE_PATH)
+        let changed = if is_eventfull(item, RUN_DESCRIBE_PATH)
             && let Ok(d) = RunDescribeOwned::from_ww_bytes_owned(&item.value)
         {
             self.owns_run(d.id) && self.take_describe(d)
-        } else if is_eventfull(&item, LINEAGE_OFF_PATH)
+        } else if is_eventfull(item, LINEAGE_OFF_PATH)
             && let Ok(off) = eventfull_core::LineageOff::from_ww_bytes_owned(&item.value)
         {
             if !self.owns_run(off.of) {
@@ -1123,12 +1133,12 @@ impl Described {
             let changed = self.lineage_off.as_ref() != Some(&off);
             self.lineage_off = Some(off);
             changed
-        } else if is_eventfull(&item, HINTS_PATH)
+        } else if is_eventfull(item, HINTS_PATH)
             && let Ok(h) = eventfull_core::HintedTrack::from_ww_bytes_owned(&item.value)
         {
             self.owns_run(h.run) && put(&mut self.hints, h.track, h.hints)
-        } else if !self.items.contains(&item) {
-            self.items.push(item);
+        } else if !self.items.contains(item) {
+            self.items.push(item.clone());
             true
         } else {
             false
