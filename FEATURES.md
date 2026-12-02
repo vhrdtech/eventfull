@@ -271,6 +271,10 @@ by IOWeaver" rather than "verified here".
   id the same way (`project/mod.rs` `head_project`). A catalogue's lookup costs a few hundred bytes where
   `Store::open_read` reads every entry and run. Tested: `tests/it/read_id.rs` (a written project, one with a run
   being written, every refusal, a file cut inside and past its head, a stream file, a missing file).
+- 🐛 **CORE-140 follow-open-cost**: `Store::open_read` of a project whose run is still being written costs time in
+  proportion to the run's bytes; once the run is closed it costs about 2 ms. `eventfull_benchmarks store-open`, 60 fps
+  packets of 12,500 bytes, page cache warm: 1 h (2.7 GB) 1.5 s, 4 h (10.9 GB) 10.2 s; packets of 512 bytes: 1 h
+  100 ms, 4 h 304 ms. A window that follows a broadcast while its import writes waits that long.
 - ✅ **CORE-129 store-model-test**: operations on a store as data (`eventfull_store_ops`: runs begun, events tracks
   added, items pushed at any start, seals, closes, reopens, cuts, snapshots, reads), a naive model of the items they
   leave, and `check`, which applies them to a memory store and a file store in step and compares each snapshot and
