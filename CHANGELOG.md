@@ -16,6 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - A run's reader in a project file no longer lists every other run's tracks (CORE-147).
 - A closed run's reader and its index share one copy of the run's definitions (CORE-147).
+- A store open to read lets go of a closed run's definitions in its follow until a reopen (CORE-147).
 
 ## [0.49.2] - 2026-12-02
 

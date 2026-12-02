@@ -344,11 +344,9 @@ struct RunFollow {
 
 impl RunFollow {
     fn new(run: RunId, project: OwnerId) -> Self {
-        let mut described = Described::of(TrackOwner::Of(run.to_tape()));
-        described.at_piece(Some(project));
         Self {
             run,
-            described,
+            described: Self::described_new(run, project),
             shared: Some(((0, 0), Arc::default())),
             records: TrackRecords::new(),
             log: LogReader::default(),
@@ -361,6 +359,20 @@ impl RunFollow {
             closed: false,
             closed_at: 0,
         }
+    }
+
+    /// What run `run` of the project file of owner `project` says before any of its definitions is taken.
+    fn described_new(run: RunId, project: OwnerId) -> Described {
+        let mut d = Described::of(TrackOwner::Of(run.to_tape()));
+        d.at_piece(Some(project));
+        d
+    }
+
+    /// Let go of the run's definitions: it is closed, read from its files, and a reopen takes them again from the
+    /// project file's index ([ProjectFollower::take_unread]).
+    fn forget_described(&mut self, project: OwnerId) {
+        self.described = Self::described_new(self.run, project);
+        self.shared = None;
     }
 
     /// Let go of the run's chunks, logged items, state records and shared definitions: it is closed, and read from its
@@ -757,6 +769,10 @@ impl ProjectFollower {
         self.unread = closed.into_iter().map(|(o, _)| o.0).collect();
         let owned = seed.index.owned_before(&open, seed.at);
         self.take_indexed((&seed.index, &seed.files), &owned, Part::Data(&open), out)?;
+        // a run closed at the walk's start keeps no definitions: a reopen takes them from the index
+        for f in self.runs.values_mut().filter(|f| f.closed) {
+            f.forget_described(self.owner);
+        }
         self.end = seed.at;
         Ok(())
     }
@@ -801,18 +817,26 @@ impl ProjectFollower {
         Ok(())
     }
 
-    /// Take run `owner`'s blocks before the block taken now from the project file's index, read as the file is now:
-    /// it is reopened, and its follow held none of them while it was closed.
+    /// Take run `owner`'s definitions and its blocks before the block taken now from the project file's index, read as
+    /// the file is now: it is reopened, and its follow held none of them while it was closed.
     fn take_unread(&mut self, owner: OwnerId, out: &mut Refreshed) {
         if !self.unread.remove(&owner.0) {
             return;
         }
         // the walk goes on in the piece it reads
         let piece = self.piece;
+        let mut described = false;
         let taken = (|| {
             let files = PieceFiles::pinned(self.path.clone(), crate::sources::default_open_files())?;
             let Some(id) = files.pinned_id(true) else { return Ok(false) };
             let index = project_index::kept(&id, || ProjectIndex::read(&*files.open(0)?))?;
+            if let Some(f) = self.runs.get_mut(&owner) {
+                let mut d = RunFollow::described_new(f.run, self.owner);
+                index.describe(&mut d);
+                f.described = d;
+                out.runs.insert(f.run);
+                described = true;
+            }
             let one = BTreeSet::from([owner.0]);
             let owned = index.owned_before(&one, self.block);
             self.take_indexed((&index, &files), &owned, Part::Data(&one), out)?;
@@ -820,8 +844,11 @@ impl ProjectFollower {
         })();
         self.piece = piece;
         if !matches!(taken, Ok(true)) {
-            // a read that failed leaves the run as the walk found it
+            // a read that failed leaves the run as the walk found it, with the definitions every run takes
             self.passed += 1;
+            if !described && let Some(f) = self.runs.get_mut(&owner) {
+                Self::catch_up(f, &self.common, 0, &self.described_by);
+            }
         }
     }
 
@@ -966,15 +993,20 @@ impl ProjectFollower {
                     f.streams.clear();
                     f.stream_defs += 1;
                     f.forget();
+                    // the walk's start lets go of the definitions of the runs closed there
+                    if walked {
+                        f.forget_described(self.owner);
+                    }
                     self.unread.insert(owner.0);
                 }
                 CallOwned::Reopened(_) => {
                     f.closed = false;
-                    Self::catch_up(f, &self.common, f.closed_at, &self.described_by);
-                    // a run reopened before the walk's start takes its blocks with the runs open there
-                    if walked {
+                    // a run reopened before the walk's start kept its definitions, and takes its blocks with the runs
+                    // open there
+                    if walked && self.unread.contains(&owner.0) {
                         self.take_unread(owner, out);
                     } else {
+                        Self::catch_up(f, &self.common, f.closed_at, &self.described_by);
                         self.unread.remove(&owner.0);
                     }
                 }

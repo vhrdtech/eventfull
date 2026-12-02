@@ -706,8 +706,9 @@ fn a_catalogue_refreshed_while_runs_are_appended_stays_flat() {
     // each closed run's reader holding the file's definitions as of its close kept 390 KB a run here, and the
     // follow's shared copy of a closed run's definitions 75 KB more
     assert!(closed < RUNS.cast_signed() * (100 << 10), "{RUNS} runs closed keep {closed} bytes");
-    // a closed run's reader and its index share one copy of its definitions: 335 KB a run here, 409 KB with two
-    assert!(mean(&per_run) < 370 << 10, "a run keeps {} bytes", mean(&per_run));
+    // a closed run's reader and its index share one copy of its definitions, and its follow keeps none: 262 KB a run
+    // here, 335 KB with the follow's copy, 409 KB with the index's too
+    assert!(mean(&per_run) < 300 << 10, "a run keeps {} bytes", mean(&per_run));
     // a run keeps as much as the runs before it: with each reader listing every other run's tracks, the later half of
     // the runs kept 68 KB a run more than the first
     assert!(
