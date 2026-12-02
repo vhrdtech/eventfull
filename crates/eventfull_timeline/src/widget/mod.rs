@@ -933,6 +933,22 @@ impl Content<'_, '_> {
     }
 }
 
+/// `text` cut to `room` points wide with a trailing "…", or whole where it fits.
+fn elide(painter: &Painter, text: &str, font: &egui::FontId, room: f32) -> String {
+    let width = |t: &str| painter.layout_no_wrap(t.to_owned(), font.clone(), egui::Color32::WHITE).size().x;
+    if width(text) <= room {
+        return text.to_owned();
+    }
+    let mut cut = text.to_owned();
+    while cut.pop().is_some() {
+        let t = format!("{}…", cut.trim_end());
+        if width(&t) <= room {
+            return t;
+        }
+    }
+    String::new()
+}
+
 impl LaneContent for Content<'_, '_> {
     fn head(&mut self, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation) {
         if let SlotKind::Clock(key) = slot.kind {
@@ -953,16 +969,27 @@ impl LaneContent for Content<'_, '_> {
             "◆"
         };
         let name = facts.path.last().map_or(facts.display.as_str(), String::as_str);
-        let at: Pos2 = rect.left_top() + vec2(8.0 + indent, 6.0);
-        let named = painter.text(at, Align2::LEFT_TOP, format!("{glyph} {name}"), self.theme.label_font(), self.theme.colors.ink);
         let thick = match o {
             Orientation::Horizontal => rect.height(),
             Orientation::Vertical => rect.width(),
         };
         self.plan(t, thick);
-        if let Some((_, lane)) = self.series_on(0) {
-            series::paint_value_axis(painter, rect, o, self.theme, lane);
-        } else if let Some(LaneBody::Series(lane)) = self.list.lanes.get(&t) {
+        let lane = match self.series_on(0) {
+            Some((_, lane)) => Some(lane),
+            None => match self.list.lanes.get(&t) {
+                Some(LaneBody::Series(lane)) => Some(lane.as_ref()),
+                _ => None,
+            },
+        };
+        // a name ends before the value axis' texts (with time across), cut with an ellipsis, never drawn over them
+        let axis = lane
+            .filter(|_| o == Orientation::Horizontal)
+            .map_or(0.0, |l| series::value_axis_room(painter, self.theme, l));
+        let at: Pos2 = rect.left_top() + vec2(8.0 + indent, 6.0);
+        let room = (rect.right() - axis - 4.0 - at.x).max(0.0);
+        let text = elide(painter, &format!("{glyph} {name}"), &self.theme.label_font(), room);
+        let named = painter.text(at, Align2::LEFT_TOP, text, self.theme.label_font(), self.theme.colors.ink);
+        if let Some(lane) = lane {
             series::paint_value_axis(painter, rect, o, self.theme, lane);
         }
         if self.parts.len() > 1 {
@@ -1048,5 +1075,31 @@ impl Content<'_, '_> {
             p.surface(self.theme, &surface);
         }
         crate::surface::paint_texts(painter, self.theme, &surface);
+    }
+}
+
+#[cfg(test)]
+mod elide_tests {
+    use super::elide;
+
+    #[test]
+    fn a_name_is_cut_with_an_ellipsis_to_its_room() {
+        let font = egui::FontId::monospace(12.0);
+        let mut shown = Vec::new();
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            let painter = ui.painter().clone();
+            let name = "head_motion[producer=production]";
+            let whole = painter.layout_no_wrap(name.to_owned(), font.clone(), egui::Color32::WHITE).size().x;
+            shown.clear();
+            shown.push(elide(&painter, name, &font, whole));
+            shown.push(elide(&painter, name, &font, whole / 2.0));
+            shown.push(elide(&painter, name, &font, 0.5));
+        });
+        h.run();
+        drop(h);
+        assert_eq!(shown.first().map(String::as_str), Some("head_motion[producer=production]"));
+        let cut = shown.get(1).expect("cut");
+        assert!(cut.ends_with('…') && cut.len() < 30 && cut.starts_with("head_"), "{cut}");
+        assert_eq!(shown.get(2).map(String::as_str), Some(""), "no room: nothing");
     }
 }

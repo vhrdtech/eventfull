@@ -316,6 +316,24 @@ pub fn paint_value_axis(painter: &Painter, head: Rect, o: Orientation, theme: &T
     }
 }
 
+/// How far in from the head's right edge the value axis' texts reach with time across, tick and gap included: the room
+/// a lane's name leaves free beside them. Zero with no tick text.
+pub fn value_axis_room(painter: &Painter, theme: &Theme, drawn: &SeriesLane) -> f32 {
+    let widest = drawn
+        .lanes
+        .iter()
+        .flat_map(|l| drawn.ticks_of(l))
+        .map(|t| drawn.text(t.text))
+        .filter(|text| !text.is_empty())
+        .map(|text| painter.layout_no_wrap(text.to_owned(), theme.tick_font(), theme.colors.ink3).size().x)
+        .fold(0.0_f32, f32::max);
+    if widest > 0.0 {
+        widest + VALUE_TICK_PX + VALUE_TEXT_GAP_PX
+    } else {
+        0.0
+    }
+}
+
 /// What a series lane's value axis control changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValueAxisChange {
