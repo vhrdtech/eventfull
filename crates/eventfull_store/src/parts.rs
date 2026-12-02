@@ -54,7 +54,7 @@ impl RunIndex {
         if let Some(d) = self.described.get() {
             return Ok(Arc::clone(d));
         }
-        let d = Arc::new(described_of(&self.reader)?);
+        let d = described_of(&self.reader)?;
         Ok(Arc::clone(self.described.get_or_init(|| d)))
     }
 
@@ -70,11 +70,13 @@ impl RunIndex {
 
 /// What `run`'s definitions and typed items say: its shared chain's, and the definitions of each track in a stream
 /// file of its own, which may be there alone, with its clock: a run of such tracks only has no shared chain to define
-/// them.
-fn described_of(run: &RunReader) -> Result<Described, StoreError> {
-    let mut d = run.events.described().clone();
+/// them. The shared chain's own, not a copy, unless a stream file adds a track.
+fn described_of(run: &RunReader) -> Result<Arc<Described>, StoreError> {
+    let mut d = run.events.described_shared();
     for (track, chain) in &run.streams {
-        take_stream_def(&mut d, *track, chain.described())?;
+        if d.track_by_id(*track).is_none() && chain.described().track_by_id(*track).is_some() {
+            take_stream_def(Arc::make_mut(&mut d), *track, chain.described())?;
+        }
     }
     Ok(d)
 }

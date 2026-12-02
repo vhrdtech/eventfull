@@ -103,7 +103,7 @@ pub(super) struct Saved {
     marks_end: usize,
     /// Kept when the refresh links the chain again
     report: Option<ww_tape::piece::ChainReport>,
-    described: super::Described,
+    described: Arc<super::Described>,
     definitions: Option<Arc<[ww_tape::ItemHash]>>,
     /// Records found of each track, and live log changes ([ChainReader::record_counts])
     counts: (BTreeMap<u32, usize>, BTreeMap<u32, u64>),
@@ -155,7 +155,7 @@ impl<P: PieceSources> ChainReader<P> {
         let info = self.infos.get(at.source).and_then(|p| p.get(at.piece)).expect("pieces name pieces of this reader");
         let src = self.sources.open(at.source)?;
         let into = super::Taken {
-            described: &mut self.described,
+            described: Arc::make_mut(&mut self.described),
             records: &mut self.records,
             entries: &mut self.entry_order,
             log: &mut self.log,
@@ -250,7 +250,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             pieces_end: self.pieces.end(),
             marks_end: self.record_marks.end(),
             report: None,
-            described: self.described.clone(),
+            described: Arc::clone(&self.described),
             definitions: None,
             counts: self.record_counts(),
             log: self.log.clone(),
@@ -407,7 +407,9 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                 let read = ww_tape::piece::CloseBlock::read(&block).map(|c| (c.close(), c.tracks().collect::<Vec<_>>()));
                 *close = Some((read, piece_offset));
             }
-            BlockKind::Records if is_state_block(&block) => take_state(&mut self.described, &mut self.records, &block, true)?,
+            BlockKind::Records if is_state_block(&block) => {
+                take_state(Arc::make_mut(&mut self.described), &mut self.records, &block, true)?;
+            }
             BlockKind::Records => take_records(&self.described, (&mut self.records, &mut self.entry_order), &mut self.log, &block)?,
             BlockKind::Events | BlockKind::Series => {
                 // a grid's overview chunks (level above 0) are not the track's items

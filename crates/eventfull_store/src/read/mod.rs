@@ -230,7 +230,8 @@ pub struct ChainReader<P: PieceSources> {
     /// that number, which stays when the pieces before it are dropped
     pieces: Numbered<PieceAt>,
     report: ChainReport,
-    described: Described,
+    /// Shared with the run's index ([crate::parts::RunIndex::described]): one copy of what a closed run says
+    described: Arc<Described>,
     /// Chunks of every track by identity id, by first item
     chunks: BTreeMap<u64, Held<ChunkRef>>,
     /// Summary blocks by (track id, level), by first item: read by [series_summaries] and [event_tree]
@@ -414,7 +415,7 @@ impl<P: PieceSources> ChainReader<P> {
             lens: Numbered::starting_at(first),
             pieces: Numbered::starting_at(first),
             report: ww_tape::piece::check_chain(&[]),
-            described: Described::of(owner),
+            described: Arc::new(Described::of(owner)),
             chunks: BTreeMap::new(),
             summaries: BTreeMap::new(),
             records: BTreeMap::new(),
@@ -617,7 +618,7 @@ impl<P: PieceSources> ChainReader<P> {
             let next_start = infos.get(at.piece + 1).map(|p| p.start);
             let len = next_start.unwrap_or(self.lens.get(at.source).copied().unwrap_or(0));
             let src = self.sources.open(at.source)?;
-            self.described.at_piece(piece_owner(&info));
+            Arc::make_mut(&mut self.described).at_piece(piece_owner(&info));
             let rd = SourceRead { src: &*src, at: info.start, len };
             let mut blocks = FileBlocks::with_recovery(rd, Recovery::Resync);
             // the track of the chunk block just taken, so a replacing copy of it takes its place
@@ -679,7 +680,9 @@ impl<P: PieceSources> ChainReader<P> {
                     self.lost_states.unknown = true;
                 }
                 match block.kind {
-                    BlockKind::Records if is_state_block(&block) => take_state(&mut self.described, &mut self.records, &block, true)?,
+                    BlockKind::Records if is_state_block(&block) => {
+                        take_state(Arc::make_mut(&mut self.described), &mut self.records, &block, true)?;
+                    }
                     BlockKind::Records => take_records(&self.described, (&mut self.records, &mut self.entry_order), &mut self.log, &block)?,
                     BlockKind::Summary => {
                         if let Some(e) = IndexEntry::of_block(offset - info.start, &block).filter(|e| self.described.reads(e.number)) {
@@ -831,6 +834,11 @@ impl<P: PieceSources> ChainReader<P> {
     /// What the definitions and typed items of all pieces say.
     pub fn described(&self) -> &Described {
         &self.described
+    }
+
+    /// [Self::described], shared: it is copied only when a refresh changes it while it is shared.
+    pub(crate) fn described_shared(&self) -> Arc<Described> {
+        Arc::clone(&self.described)
     }
 
     /// Whether the chain knows track `track`: by its definition, its chunks, or the manifest (a piece holds the
