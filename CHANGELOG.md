@@ -12,6 +12,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Timeline::lane_times` says how long each drawn lane took (TL-132).
+
+### Fixed
+
+- Zoomed out, a series lane draws to its end past the raw samples' bound (TL-45).
+- A lane's parts the store does not cover are clipped to its samples (TL-87).
+
 ## [0.49.0] - 2026-12-02
 
 ### Fixed
