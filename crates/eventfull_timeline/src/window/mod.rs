@@ -8,20 +8,21 @@
 //! frame: the switch, the ruler style, folding a group, the wheel, drags, a click for the cursor, the chip and the
 //! scroll bar.
 //!
-//! The pointer, the same in both orientations:
+//! The pointer, the same in both orientations but for the wheel, whose axes turn with the window: a wheel turned up or
+//! down moves what it scrolls up or down on screen.
 //!
-//! | Input | Does |
-//! |---|---|
-//! | Wheel | scrolls the lanes across |
-//! | Wheel sideways, Shift+wheel | scrolls time |
-//! | Ctrl+wheel, pinch | zooms time about the pointer |
-//! | Click on a lane | puts the cursor there |
-//! | Drag on the lanes or the ruler, or from the cursor's line | drags the cursor (a scrub) |
-//! | Middle-drag | pans time |
-//! | Right-drag | zooms about where it started, towards later time in |
-//! | Double-click on a lane | fits the run |
-//! | The "+N rows" chip | scrolls the lanes a page on |
-//! | Drag on the scroll bar | scrolls the lanes across |
+//! | Input | Time across | Time down |
+//! |---|---|---|
+//! | Wheel | scrolls the lanes across | scrolls time |
+//! | Wheel sideways, Shift+wheel | scrolls time | scrolls the lane columns across |
+//! | Ctrl+wheel, pinch | zooms time about the pointer | same |
+//! | Click on a lane | puts the cursor there | same |
+//! | Drag on the lanes or the ruler, or from the cursor's line | drags the cursor (a scrub) | same |
+//! | Middle-drag | pans time | same |
+//! | Right-drag | zooms about where it started, towards later time in | same |
+//! | Double-click on a lane | fits the run | same |
+//! | The "+N rows" chip | scrolls the lanes a page on | same |
+//! | Drag on the scroll bar | scrolls the lanes across | same |
 
 mod chrome;
 
@@ -139,8 +140,8 @@ pub fn sizes(theme: &Theme, o: Orientation) -> arrange::Sizes {
 
 /// Paints the window at `origin` and takes this frame's input.
 ///
-/// The input is the table in the module's docs: the wheel, the chip and the scroll bar move `scroll` across; the wheel
-/// sideways and a middle-drag move `view`'s time; a click or a drag puts its cursor.
+/// The input is the table in the module's docs: the wheel across the lanes, the chip and the scroll bar move `scroll`
+/// across; the wheel along time and a middle-drag move `view`'s time; a click or a drag puts its cursor.
 ///
 /// # Errors
 ///
@@ -295,7 +296,13 @@ fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arran
     if zoom != 1.0 && timed.contains(p) {
         view.zoom_about_px(f64::from(a.along_at(p.x - origin.x, p.y - origin.y)), f64::from(zoom), vp)?;
     }
-    match arrange::wheel(Wheel { dx: delta.x, dy: delta.y, shift: mods.shift, zoom: mods.command }) {
+    match arrange::wheel(Wheel {
+        dx: delta.x,
+        dy: delta.y,
+        shift: mods.shift,
+        zoom: mods.command,
+        orientation: a.orientation,
+    }) {
         Some(WheelAction::Time(d)) => view.pan_px(f64::from(d), vp)?,
         Some(WheelAction::Across(d)) => *scroll = a.clamp_scroll(*scroll + d),
         None => {}

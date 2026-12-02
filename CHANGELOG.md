@@ -12,6 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- `arrange::Wheel` takes the window's `orientation`: a struct literal names it, or ends with `..Wheel::default()` (TL-119).
+
+### Fixed
+
+- With time down the wheel scrolls time up and down and the wheel sideways scrolls the lane columns: its axes turn with the window (TL-119).
+
 ## [0.48.0] - 2026-12-02
 
 ### Added

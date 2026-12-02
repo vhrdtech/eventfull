@@ -183,6 +183,29 @@ fn the_wheel_scrolls_the_lanes_and_sideways_or_with_shift_scrolls_time() {
 }
 
 #[test]
+fn time_running_down_the_wheel_scrolls_time_and_sideways_scrolls_the_lane_columns() {
+    // the window turned: its lane columns run off its width as the rows run off the turned window's height
+    let mut h = harness(Orientation::Vertical, [SIZE[1], SIZE[0]]);
+    let before = shown(&h);
+    let first = before.first().copied().expect("lanes on screen");
+    let lefts = |h: &Harness<'_, State>| shown(h).iter().map(|x| x.1.left()).collect::<Vec<_>>();
+    let x0 = lefts(&h);
+    let t0 = start_s(&h);
+    wheel(&mut h, first.1.center(), vec2(0.0, -60.0), Modifiers::NONE);
+    let t1 = start_s(&h);
+    assert!(t1 > t0, "the wheel turned down scrolls time down, to later: {t1} after {t0}");
+    assert_eq!(lefts(&h), x0, "and leaves the lane columns");
+    let lane = shown(&h).first().map(|x| x.1).expect("lanes on screen");
+    wheel(&mut h, lane.center(), vec2(-60.0, 0.0), Modifiers::NONE);
+    assert_eq!(start_s(&h), t1, "the wheel sideways leaves time");
+    assert_ne!(lefts(&h), x0, "and scrolls the lane columns across: {x0:?} → {:?}", lefts(&h));
+    let x1 = lefts(&h);
+    wheel(&mut h, lane.center(), vec2(0.0, 60.0), Modifiers::SHIFT);
+    assert_eq!(start_s(&h), t1, "Shift+wheel leaves time");
+    assert_ne!(lefts(&h), x1, "and scrolls the lane columns back");
+}
+
+#[test]
 fn a_drag_on_the_ruler_or_the_lanes_moves_the_cursor_and_the_player_hears() {
     let mut h = harness(Orientation::Horizontal, SIZE);
     let lane = shown(&h).first().map(|x| x.1).expect("lanes on screen");
