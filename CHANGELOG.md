@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A series lane zoomed between its finest nodes and the raw bound draws its whole length (TL-45).
+
 ## [0.48.0] - 2026-12-02
 
 ### Added
