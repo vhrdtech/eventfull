@@ -243,8 +243,9 @@ pub struct ChainReader<P: PieceSources> {
     entry_order: Vec<u32>,
     /// Per piece by number, the records of each track found before it: where a dropped piece's records end
     record_marks: Numbered<BTreeMap<u32, usize>>,
-    /// The definitions of the last piece taken by its index: each piece repeats those in force, decoded once
-    definitions: Arc<[Vec<u8>]>,
+    /// The hashes of the definitions taken from the last piece read by its index, ascending: each piece repeats those
+    /// in force, decoded once
+    definitions: Arc<[ItemHash]>,
     /// Items of the live log not in a chunk
     log: LogReader,
     damage: Vec<Damage>,
@@ -367,6 +368,8 @@ pub(crate) struct PieceFound {
     /// Each definition slot's newest record that reads, as ww_tape looks them up by the index ([TapeReader::definitions_at]):
     /// its items, in slot order (tracks, clocks, maps, then bundles and typed items)
     pub(crate) definitions: Arc<[Vec<u8>]>,
+    /// The hash of each of [Self::definitions], in their order, as the index names them
+    pub(crate) hashes: Arc<[ItemHash]>,
     /// What each of [Self::definitions] is to a reader of another owner's tracks, read once for all the readers of a
     /// project file ([project_index]); empty where each reader decodes them all
     pub(crate) passed: Arc<[Option<Passed>]>,
@@ -1788,8 +1791,15 @@ where
             let at = t.definitions_at(piece, u64::MAX).map_err(read_err)?;
             let lost = at.lost.iter().map(|l| l.offset).collect();
             let partial = !at.uncovered.is_empty() || at.spent;
-            let definitions = at.items.into_values().map(|s| s.item).collect();
-            Ok(Some(PieceFound { entries: e, definitions, passed: Arc::from([]), lost, partial }))
+            let (hashes, definitions): (Vec<ItemHash>, Vec<Vec<u8>>) = at.items.into_values().map(|s| (s.hash, s.item)).unzip();
+            Ok(Some(PieceFound {
+                entries: e,
+                definitions: definitions.into(),
+                hashes: hashes.into(),
+                passed: Arc::from([]),
+                lost,
+                partial,
+            }))
         }
         // the source failing is no fact of the piece: the read fails, and the next one reads it again
         Err(ww_tape::ReadError::Source(e)) => Err(source_err(e)),
@@ -1823,14 +1833,17 @@ pub(crate) struct Taken<'a> {
     pub log: &'a mut LogReader,
     pub damage: &'a mut Vec<Damage>,
     pub lost_states: &'a mut LostStates,
-    /// The definitions of the piece taken before, each slot's record: one of the same bytes is in force already
-    pub known: &'a [Vec<u8>],
+    /// The hashes of the definitions taken from the piece before, ascending: a definition of one of them is in force
+    /// already
+    pub known: &'a [ItemHash],
 }
 
 /// The chunk and record blocks a piece's index lists: its definitions as looked up by the index first, then each
 /// block in file order. A block of puts that doesn't read is passed over: its records have copies, or older records
 /// stand. A record block of data that doesn't read is damage: its records are lost, and the live log of every track
-/// switched on before it ([LogReader::gap]). Each chunk block's entry goes to `chunk`.
+/// switched on before it ([LogReader::gap]). Each chunk block's entry goes to `chunk`. Returns the hashes of the
+/// definitions taken or in force, for the next piece's [Taken::known]: another owner's pass and stay out, so a run's
+/// reader keeps a few hashes, not the file's definitions of the index it was opened by.
 pub(crate) fn index_piece<S: ByteSource + ?Sized>(
     src: &S,
     source: usize,
@@ -1838,13 +1851,16 @@ pub(crate) fn index_piece<S: ByteSource + ?Sized>(
     found: &PieceFound,
     #[expect(clippy::needless_pass_by_value, reason = "a bundle of borrows, reborrowed whole by each caller")] into: Taken<'_>,
     mut chunk: impl FnMut(&IndexEntry),
-) -> Result<(), StoreError>
+) -> Result<Arc<[ItemHash]>, StoreError>
 where
     S::Error: core::fmt::Debug + Send + Sync + 'static,
 {
     into.described.at_piece(piece_owner(info));
-    for (n, item) in found.definitions.iter().enumerate() {
-        if into.known.contains(item) {
+    assert_eq!(found.hashes.len(), found.definitions.len(), "the index names each definition by its hash");
+    let mut taken = Vec::new();
+    for (n, (item, hash)) in found.definitions.iter().zip(found.hashes.iter()).enumerate() {
+        if into.known.binary_search(hash).is_ok() {
+            taken.push(*hash);
             continue;
         }
         // another owner's track or run item, read once for every reader of the file: nothing of it to decode
@@ -1852,7 +1868,10 @@ where
             continue;
         }
         into.described.take(item)?;
+        taken.push(*hash);
     }
+    taken.sort_unstable();
+    taken.dedup();
     into.lost_states.unknown |= found.partial;
     let mut buf = Vec::new();
     let mut last_read = None;
@@ -1897,7 +1916,7 @@ where
             take_records(into.described, (into.records, into.entries), into.log, &block)?;
         }
     }
-    Ok(())
+    Ok(taken.into())
 }
 
 impl LostStates {

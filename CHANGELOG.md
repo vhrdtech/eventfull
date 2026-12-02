@@ -22,6 +22,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Zoomed out, a series lane draws to its end past the raw samples' bound (TL-45).
 - A lane's parts the store does not cover are clipped to its samples (TL-87).
+### Fixed
+
+- A store that only reads a growing project file keeps one index of it too (CORE-146).
+- A run's reader keeps hashes of its own definitions, not the project file's definitions (CORE-146).
+- A store open to read lets go of a closed run's shared definitions in its follow (CORE-146).
 
 ## [0.49.0] - 2026-12-02
 

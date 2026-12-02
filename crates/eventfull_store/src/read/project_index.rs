@@ -184,6 +184,7 @@ impl ProjectIndex {
                     PieceFound {
                         entries,
                         definitions: Arc::clone(&f.found.definitions),
+                        hashes: Arc::clone(&f.found.hashes),
                         passed: Arc::clone(&f.found.passed),
                         lost: f.found.lost.clone(),
                         partial: f.found.partial,
@@ -350,8 +351,8 @@ type Kept = VecDeque<(PieceId, Arc<ProjectIndex>)>;
 static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(Mutex::default);
 
 /// The index of the project file whose open piece file is `id`: kept when the process read the same bytes before,
-/// whether a writer wrote them then or not, else read by `read` and kept in place of the file's index of fewer bytes,
-/// unless one of more bytes is kept.
+/// whether a writer wrote them then or not, else read by `read` and kept in place of the file's older index, unless a
+/// newer one is kept. A reader holds the index it took as long as it lives.
 pub(crate) fn kept(id: &PieceId, read: impl FnOnce() -> Result<ProjectIndex, StoreError>) -> Result<Arc<ProjectIndex>, StoreError> {
     {
         let mut kept = KEPT.held("no panic holds the project indexes");
@@ -366,14 +367,62 @@ pub(crate) fn kept(id: &PieceId, read: impl FnOnce() -> Result<ProjectIndex, Sto
     // read with no lock held: another file's readers go on meanwhile
     let index = Arc::new(read()?);
     let mut kept = KEPT.held("no panic holds the project indexes");
-    // a growing file's index of fewer bytes serves no later reader: the newest of the file is kept alone
-    let newer = kept.iter().any(|(k, _)| k.same_bytes(id) || id.grown_to(k));
+    // an older index of a file serves no later reader, whoever looked at the file: the newest is kept alone
+    let newer = kept.iter().any(|(k, _)| k.same_bytes(id) || (k.same_file(id) && k.newer_than(id)));
     if !newer {
-        kept.retain(|(k, _)| !k.grown_to(id));
+        kept.retain(|(k, _)| !k.same_file(id));
         kept.push_back((id.clone(), Arc::clone(&index)));
     }
     while kept.len() > PROJECT_INDEXES_MAX {
         kept.pop_front();
     }
     Ok(index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sources::PieceFiles;
+    use crate::sources::PieceSources as _;
+
+    /// The index of the project file at `path` as a store open to read takes it, and the file's look then.
+    fn index_now(path: &std::path::Path) -> PieceId {
+        let files = PieceFiles::pinned(path.to_path_buf(), crate::sources::default_open_files()).expect("pinned");
+        let id = files.pinned_id(false).expect("the file's look");
+        kept(&id, || ProjectIndex::read(&*files.open(0).expect("open"))).expect("the index");
+        id
+    }
+
+    /// A reader that doesn't write the file it reads keeps one index of it as it grows: the newest.
+    #[test]
+    fn the_index_of_a_grown_file_takes_the_place_of_the_older() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let path = dir.path().join("p.wwt");
+        let project = crate::ProjectFile::create(&path, crate::ProjectOptions::deterministic()).expect("created");
+        project.flush().expect("flush");
+        let first = index_now(&path);
+        let record = eventfull_core::RunRecordOwned {
+            producer: eventfull_core::ProducerOwned {
+                id: "grow".into(),
+                version: ww_version::FullVersionOwned::new("eventfull_store".into(), ww_version::VersionOwned::new(0, 1, 0)),
+                git_sha: String::new(),
+            },
+            settings: None,
+            inputs: vec![],
+            covers: None,
+            application: None,
+            aliases: Vec::new(),
+        };
+        let mut w = crate::RunWriter::begin_in(&project, &record, crate::RunOptions::deterministic()).expect("run");
+        w.close(crate::CloseAs::Closed).expect("closed");
+        project.flush().expect("flush");
+        let second = index_now(&path);
+        assert!(!second.same_bytes(&first), "the file grew");
+        let kept: Vec<PieceId> = KEPT.held("no panic holds the project indexes").iter().map(|(k, _)| k.clone()).collect();
+        let of_file: Vec<&PieceId> = kept.iter().filter(|k| k.same_file(&second)).collect();
+        assert_eq!(of_file.len(), 1, "one index of the file is kept");
+        assert!(of_file.iter().all(|k| k.same_bytes(&second)), "the newest");
+        index_now(&path);
+        drop(project);
+    }
 }
