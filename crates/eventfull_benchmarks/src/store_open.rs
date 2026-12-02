@@ -93,6 +93,21 @@ fn open_read(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// `store-open-write PROJECT`: the project opened to write and closed again, twice, as a service opens a store it
+/// keeps. The open writes a session into the file: give it a copy.
+pub fn write(path: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let path = Path::new(path);
+    for _ in 0..2 {
+        let t = Instant::now();
+        let store = Store::open(path, StoreOptions::deterministic())?;
+        let open_ms = t.elapsed().as_secs_f64() * 1e3;
+        let t = Instant::now();
+        store.close()?;
+        println!("== open to write {open_ms:.1} ms, close {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+    }
+    Ok(())
+}
+
 /// `store-open-writer PATH HOURS`: the child of [run] that writes `HOURS` of packets to a run at PATH, says so on
 /// its output and waits, the run open, to be killed.
 pub fn writer(path: &str, hours: &str) -> Result<(), Box<dyn std::error::Error>> {

@@ -33,6 +33,7 @@ cargo run --release -p eventfull_benchmarks -- media-read [FILE]
 cargo run --release -p eventfull_benchmarks -- store-open SCRATCH
 cargo run --release -p eventfull_benchmarks -- store-open-runs SCRATCH [RUNS]
 cargo run --release -p eventfull_benchmarks -- store-open-file PROJECT
+cargo run --release -p eventfull_benchmarks -- store-open-write COPY-OF-PROJECT
 cargo run --release -p eventfull_benchmarks -- simd
 RUSTFLAGS="-C target-cpu=x86-64-v3" cargo run --release -p eventfull_benchmarks -- simd
 ```
