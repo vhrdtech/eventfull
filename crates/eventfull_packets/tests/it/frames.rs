@@ -2,13 +2,14 @@
 //! and faulty streams, on a recording on tape, while the run is written, and after a writer stopped and resumed.
 
 use std::path::Path;
+use std::task::Poll;
 use std::sync::Arc;
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 
 use eventfull_core::RunId;
 use eventfull_packets::synth::{self, Faults, Stream};
 use eventfull_packets::{KEYS, Keys, PACKETS, PacketTrackDefs, PacketWriter, Recovered, TapeFrames, TrackFile};
-use eventfull_picture::{FrameIndex, FrameList};
+use eventfull_picture::{FrameIndex, FrameList, KeyRef};
 use eventfull_store::{CloseAs, Store, StoreWriter};
 use eventfull_time::Tick;
 
@@ -232,4 +233,66 @@ fn a_resumed_writer_gives_the_scans_index() {
     let (anchored, keys) = anchors(&store, run);
     assert!(anchored * 2 > keys, "keys with an ordinal: {anchored} of {keys}");
     same(&on_demand(&store, run), &scanned(&store, run, true), "the resumed run");
+}
+
+/// Every frame by the `poll_` calls, answered from memory or asked of the reader thread until all are ready.
+fn polled(index: &TapeFrames, scan: &FrameList, told: &std::sync::mpsc::Receiver<()>) {
+    loop {
+        let pending = (0..scan.len())
+            .filter(|&o| match index.poll_frame(o) {
+                Poll::Ready(f) => {
+                    assert_eq!(f, scan.frame(o), "frame {o}");
+                    false
+                }
+                Poll::Pending => true,
+            })
+            .count();
+        if pending == 0 {
+            return;
+        }
+        told.recv_timeout(common::WAIT_MAX).expect("the reader reads what was asked");
+    }
+}
+
+#[test]
+fn the_poll_calls_read_nothing_and_the_reader_reads_what_they_miss() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let s = stream(3, 2, 30, Faults::default());
+    let (store, run) = written(dir.path(), &s, 16);
+    let scan = scanned(&store, run, true);
+    let index = on_demand(&store, run);
+    // the keys are in memory: frame 0 and the anchors
+    let keys: Vec<KeyRef> = (0..index.keys_len())
+        .map(|i| match index.poll_key(i) {
+            Poll::Ready(Some(k)) => k,
+            other => panic!("key {i}: {other:?}"),
+        })
+        .collect();
+    assert!(keys.len() > 10, "a key every 30 frames of 600: {}", keys.len());
+    for (i, k) in keys.iter().enumerate() {
+        let f = scan.frame(k.ordinal).expect("a frame of the scan");
+        assert_eq!((k.index, k.start), (i as u64, f.span.start()), "key {i}");
+        assert!(f.keyframe || k.ordinal == 0, "key {i} is a keyframe");
+        assert_eq!(index.poll_key_at(k.start), Poll::Ready(Some(*k)), "the key at its start");
+        if let Some(before) = i.checked_sub(1) {
+            assert_eq!(index.poll_key_at(Tick(k.start.0 - 1)), Poll::Ready(keys.get(before).copied()), "just before key {i}");
+        }
+    }
+    assert_eq!(index.poll_key(index.keys_len()), Poll::Ready(None), "past the keys");
+    assert_eq!(index.poll_key_at(Tick(i64::MIN)), Poll::Ready(None), "before frame 0");
+    // a frame of a group not kept waits for the reader
+    let middle = keys.get(keys.len() / 2).expect("a key").ordinal + 3;
+    assert_eq!(index.poll_frame(middle), Poll::Pending);
+    assert!(index.groups_asked() > 0, "the group is asked");
+    let (ready, told) = sync_channel(1024);
+    index.start_reader(Some(Arc::new(move || _ = ready.try_send(())))).expect("the reader starts");
+    polled(&index, &scan, &told);
+    for o in 0..scan.len() {
+        let start = scan.frame(o).expect("a frame").span.start();
+        assert_eq!(index.poll_ordinal_at(start), Poll::Ready(Some(o)), "the frame at {}", start.0);
+    }
+    let reads = index.group_reads();
+    assert_eq!(reads.blocking, 0, "no call read in place: {reads:?}");
+    assert!(reads.background >= keys.len() as u64 - 2, "the reader read the groups: {reads:?}");
+    assert!(index.fault().is_none(), "{:?}", index.fault());
 }

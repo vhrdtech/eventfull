@@ -15,6 +15,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `FrameIndex` answers from memory: `poll_frame`, `poll_ordinal_at`, and its keys (`KeyRef`: frame 0 and keyframes) (TL-130).
+- `TapeFrames` answers them from memory; groups they miss are read on its reader thread, `start_reader` (TL-130).
+
+### Fixed
+
+- `TapeFrames` keeps 1280 groups, not 8, and reads a group without holding its index's lock (TL-130).
 
 ## [0.47.6] - 2026-12-02
 
