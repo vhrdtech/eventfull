@@ -41,7 +41,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
-- With time down the wheel scrolls time up and down and the wheel sideways scrolls the lane columns: its axes turn with the window (TL-119).
+- With time down the wheel scrolls time and sideways scrolls lane columns (TL-119).
 
 ## [0.48.0] - 2026-12-02
 
