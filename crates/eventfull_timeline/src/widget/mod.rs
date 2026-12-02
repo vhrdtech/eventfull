@@ -934,7 +934,7 @@ impl Content<'_, '_> {
 }
 
 /// `text` cut to `room` points wide with a trailing "…", or whole where it fits.
-fn elide(painter: &Painter, text: &str, font: egui::FontId, room: f32) -> String {
+fn elide(painter: &Painter, text: &str, font: &egui::FontId, room: f32) -> String {
     let width = |t: &str| painter.layout_no_wrap(t.to_owned(), font.clone(), egui::Color32::WHITE).size().x;
     if width(text) <= room {
         return text.to_owned();
@@ -987,7 +987,7 @@ impl LaneContent for Content<'_, '_> {
             .map_or(0.0, |l| series::value_axis_room(painter, self.theme, l));
         let at: Pos2 = rect.left_top() + vec2(8.0 + indent, 6.0);
         let room = (rect.right() - axis - 4.0 - at.x).max(0.0);
-        let text = elide(painter, &format!("{glyph} {name}"), self.theme.label_font(), room);
+        let text = elide(painter, &format!("{glyph} {name}"), &self.theme.label_font(), room);
         let named = painter.text(at, Align2::LEFT_TOP, text, self.theme.label_font(), self.theme.colors.ink);
         if let Some(lane) = lane {
             series::paint_value_axis(painter, rect, o, self.theme, lane);
@@ -1091,9 +1091,9 @@ mod elide_tests {
             let name = "head_motion[producer=production]";
             let whole = painter.layout_no_wrap(name.to_owned(), font.clone(), egui::Color32::WHITE).size().x;
             shown.clear();
-            shown.push(elide(&painter, name, font.clone(), whole));
-            shown.push(elide(&painter, name, font.clone(), whole / 2.0));
-            shown.push(elide(&painter, name, font.clone(), 0.5));
+            shown.push(elide(&painter, name, &font, whole));
+            shown.push(elide(&painter, name, &font, whole / 2.0));
+            shown.push(elide(&painter, name, &font, 0.5));
         });
         h.run();
         drop(h);
