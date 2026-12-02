@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.49.1] - 2026-12-02
+
 ### Added
 
 - `Timeline::lane_times` says how long each drawn lane took (TL-132).
