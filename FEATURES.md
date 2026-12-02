@@ -273,8 +273,12 @@ by IOWeaver" rather than "verified here".
   being written, every refusal, a file cut inside and past its head, a stream file, a missing file).
 - 🐛 **CORE-142 write-open-cost**: what an open to write pays after a writer stopped. The open takes over the blocks
   after the last close of the project file's last piece, so its close closes that piece even when the open made no
-  call: the next open takes over nothing. Tested: `tests/it/project.rs`
-  (`an_open_closes_the_piece_a_stopped_writer_left`).
+  call: the next open takes over nothing. The project file is cut every `PROJECT_CUT_BYTES_DEFAULT` (64 MiB, the
+  default of `ProjectOptions::cut`), so a writer stopped mid-piece leaves at most about that much to take over. On a
+  copy of a broadcast's 877 MB project file left unclosed (`eventfull_benchmarks store-open-write`, page cache warm):
+  the first open 1.56 s and its close 230 ms, every open after it 94–115 ms.
+  Tested: `tests/it/project.rs` (`an_open_closes_the_piece_a_stopped_writer_left`,
+  `a_stopped_writer_of_a_cut_project_leaves_one_piece`, `a_project_is_cut_by_size_by_default`).
 - 🐛 **CORE-140 follow-open-cost**: what a reader pays to open a project. Each run's reader takes its share of the
   project file's index, read once per file and kept for the process (`read/project_index.rs`). A store open to read
   follows the file from its newest checkpoint and takes what lies before from that index: definitions and entries, then
@@ -284,8 +288,8 @@ by IOWeaver" rather than "verified here".
   `store-open-runs`: a run's open 0.6 ms at 50 runs and at 500; `Store::open_read` of 500 runs 910 → 40 ms. A stream
   file of a run not closed is followed from its newest checkpoint, or the close of a piece just cut, what lies before
   taken from its pieces' indexes: 60 fps packets of 12,500 bytes (`store-open`, load average 40) 1 h (2.7 GB) 1.5 s →
-  129 ms, 4 h (10.9 GB) 10.2 s → 0.6 s while written, 13.2 s → 168 ms once its writer was killed. Open: a store open to
-  write walks the project file (`store-open-write`, 1.2–1.9 s on that copy).
+  129 ms, 4 h (10.9 GB) 10.2 s → 0.6 s while written, 13.2 s → 168 ms once its writer was killed. A store open to write:
+  CORE-142.
 - ✅ **CORE-129 store-model-test**: operations on a store as data (`eventfull_store_ops`: runs begun, events tracks
   added, items pushed at any start, seals, closes, reopens, cuts, snapshots, reads), a naive model of the items they
   leave, and `check`, which applies them to a memory store and a file store in step and compares each snapshot and
