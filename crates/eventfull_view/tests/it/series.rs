@@ -4,7 +4,8 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use eventfull_samples::series::{COARSE_BASE_SHIFT, COARSE_RATE_HZ, COARSE_SPAN_S, GROWING_HALF, SeriesRun, growing_count};
+use eventfull_samples::ns_clock;
+use eventfull_samples::series::{COARSE_BASE_SHIFT, COARSE_RATE_HZ, COARSE_SPAN_S, GROWING_HALF, LiveSeries, SeriesRun, growing_count};
 use eventfull_time::Tick;
 use eventfull_view::series::{
     self, Channels, CursorSample, Extents, LOG_DECADES_MAX, NODES_PER_PX_MAX, Off, RAW_SAMPLES_PER_PX_MAX, RangeRule, Round, SeriesLane,
@@ -370,6 +371,40 @@ fn a_lane_past_the_samples_stops_nowhere() {
         let last = r.columns.iter().map(|col| col.along).fold(f64::NEG_INFINITY, f64::max);
         assert_eq!(r.truncated_at, None, "{len} points, level {:?}", r.level);
         assert!(last >= len * 0.8 - 2.0, "{len} points: drawn to {last:.0}");
+        assert!(r.samples_read as f64 <= RAW_SAMPLES_PER_PX_MAX * len, "{len}: within the raw bound");
+    }
+}
+
+/// A run being written, followed and zoomed out until a column holds more samples than the lane reads raw, draws to its
+/// newest samples: from its coarsest level and from the finer ones where that level has no node yet.
+#[test]
+fn a_followed_lane_zoomed_out_draws_to_its_newest_samples() {
+    const SECONDS: u32 = 1500;
+    let mut live = LiveSeries::new(0).expect("a live run");
+    for _ in 0..SECONDS {
+        live.second_without_events().expect("a second");
+    }
+    let chain = live.reader().expect("a run in a file").expect("open");
+    let t = *live.series().first().expect("a series");
+    let track = SeriesTrack::open(&chain, t).expect("a track");
+    let c = ns_clock().expect("the clock");
+    for len in [20.0, 60.0, 100.0, 200.0, 400.0] {
+        let input = SeriesLaneInput {
+            axis: &axis(&c, 0.0, f64::from(SECONDS), len),
+            clock: &c,
+            orientation: Orientation::Horizontal,
+            across_px: LANE_PX,
+            channels: Channels::Overlay,
+            unit: "",
+            names: &[],
+            value: &Default::default(),
+            cursor: None,
+            hover: None,
+        };
+        let r = series::layout(&chain, &track, &input).expect("a lane");
+        let last = r.columns.iter().map(|col| col.along).fold(f64::NEG_INFINITY, f64::max);
+        assert_eq!(r.truncated_at, None, "{len} points, level {:?}", r.level);
+        assert!(last >= len - 1.0, "{len} points: drawn to {last:.1}");
         assert!(r.samples_read as f64 <= RAW_SAMPLES_PER_PX_MAX * len, "{len}: within the raw bound");
     }
 }
