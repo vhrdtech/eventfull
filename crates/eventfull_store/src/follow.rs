@@ -39,7 +39,7 @@ use ww_tape::piece::PieceHeadBlock;
 use ww_tape::{Block, BlockKind, Cut, DescribeOwned, OwnerId, PieceTapes, RecordTrack, TrackKindOwned};
 use ww_tape_fs::follow::{ChainFollower, FollowError, FollowOptions, FollowStart, FollowWake, Followed};
 
-use crate::describe::{Described, TrackOwner, track_def_id};
+use crate::describe::{Described, Passed, TrackOwner, track_def_id};
 use crate::error::{Refused, StoreError};
 use crate::live::{ChunkList, ChunkLoc, OpenChunk, PieceHome, PieceLoc, RunSnapshot, TrackSnapshot};
 use crate::livelog::{LIVE_LOG_TRACK, LogReader};
@@ -426,8 +426,9 @@ pub(crate) struct ProjectFollower {
     /// The entry tracks' definitions: of the project track and of every run's facts track
     entries: Described,
     /// Definitions that are no track's (clocks, maps, bundles, typed items), in file order, each once: given to a
-    /// run's follow when it starts
-    common: Vec<Vec<u8>>,
+    /// run's follow when it starts. Each with what it is to a run it is not about ([Passed]): a run's own items are
+    /// decoded by that run's follow alone.
+    common: Vec<(Vec<u8>, Option<Passed>)>,
     common_seen: BTreeSet<Vec<u8>>,
     /// Whose each track is, by number
     owners: BTreeMap<u32, OwnerId>,
@@ -636,12 +637,15 @@ impl ProjectFollower {
             }
             return;
         }
+        let passed = Passed::of(item);
         if self.common_seen.insert(item.to_vec()) {
-            self.common.push(item.to_vec());
+            self.common.push((item.to_vec(), passed.clone()));
         }
         for run in self.runs.values_mut() {
             let before = run.described.changes();
-            _ = run.described.take(item);
+            if !passed.as_ref().is_some_and(|p| run.described.pass(p)) {
+                _ = run.described.take(item);
+            }
             if run.described.changes() != before {
                 out.runs.insert(run.run);
             }
@@ -681,8 +685,10 @@ impl ProjectFollower {
             return;
         }
         let mut f = RunFollow::new(fact.run, self.owner);
-        for d in &self.common {
-            _ = f.described.take(d);
+        for (d, passed) in &self.common {
+            if !passed.as_ref().is_some_and(|p| f.described.pass(p)) {
+                _ = f.described.take(d);
+            }
         }
         self.runs.insert(owner, f);
         out.runs.insert(fact.run);

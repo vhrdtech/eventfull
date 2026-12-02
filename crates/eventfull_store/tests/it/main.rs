@@ -28,6 +28,7 @@ mod owners;
 #[cfg(unix)]
 mod procs;
 mod project;
+mod project_index;
 mod prune;
 mod read_id;
 mod read_times;

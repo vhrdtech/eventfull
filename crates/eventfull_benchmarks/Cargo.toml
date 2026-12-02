@@ -36,6 +36,8 @@ ve_alloc_count = { workspace = true }
 # gpu-lanes: the headless harness the lanes draw on, and its frame stats
 ve_gpu = { workspace = true }
 ww_tape = { workspace = true, features = ["std"] }
+# store-open-file: each file of a project walked as its follower walks it
+ww_tape_fs = { workspace = true }
 ww_tape_summary = { workspace = true, features = ["std"] }
 ww_version = { workspace = true, features = ["std"] }
 

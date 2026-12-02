@@ -76,6 +76,7 @@ pub use project::{
     COMPACT_ADJUSTED, CallMadeError, EntriesLost, LostEntry, MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_PIECE_BYTES_MAX, MemoryBound,
     MemoryHeld, PRUNE_ADJUSTED, PUT_TRACKS_MAX, ProjectFile, ProjectOptions, RunFile, RunHole,
 };
+pub use read::project_index::PROJECT_INDEXES_MAX;
 pub use read::{
     Answered, BlockFacts, ChunkCodec, ChunkFacts, ChunkGroup, ChunksExplain, EXPLAIN_COLUMNS_MAX, EXPLAIN_STRETCHES_MAX, LevelBlocks,
     RAW_ITEM_BYTES, ReadCounters, Rung, Stretch, StretchKind,

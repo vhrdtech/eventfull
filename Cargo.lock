@@ -1166,6 +1166,7 @@ dependencies = [
  "ve_alloc_count",
  "ve_gpu",
  "ww_tape",
+ "ww_tape_fs",
  "ww_tape_summary",
  "ww_version",
 ]
