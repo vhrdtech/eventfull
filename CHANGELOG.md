@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.47.6] - 2026-12-02
+
 ### Fixed
 
 - Run readers share a project file's index, read once: 264 runs' 47 tracks in 240 ms, not 13 s (CORE-140).
