@@ -1950,7 +1950,7 @@ mod tests {
         written.project().flush().expect("flush");
         let reader = Store::open_read(&root.path().join("p.wwt"), StoreOptions::deterministic(), Follow::OnRefresh).expect("open to read");
         let (before, version) = (reader.project().state(), reader.project().version());
-        assert!(before.runs[&a].is_closed(), "run a is read at the open");
+        assert!(before.runs.get(&a).is_some_and(eventfull_core::RunState::is_closed), "run a is read at the open");
 
         let mut w = written.begin_run(&record("second"), RunOptions::deterministic()).expect("run");
         let b = w.close(CloseAs::Closed).expect("closed").id;
@@ -1970,7 +1970,7 @@ mod tests {
 
         assert!(reader.inner.take_followed(&found), "the store took a change");
         let state = reader.project().state();
-        assert!(state.runs[&b].is_closed(), "run b is shown closed");
+        assert!(state.runs.get(&b).is_some_and(eventfull_core::RunState::is_closed), "run b is shown closed");
         assert!(reader.project().version() > version, "the version names the change");
         for run in state.runs.keys() {
             reader.read_run(*run).expect("every run the state names reads");
