@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.47.4] - 2026-12-02
+
 ### Changed
 
 - A packet source's seek reads the store only after a change (TL-127).
