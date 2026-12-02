@@ -283,7 +283,9 @@ by IOWeaver" rather than "verified here".
   copy of a broadcast of 263 closed runs kept 3.2 GB (12 MB a reader); it keeps 21.5 MB.
 - 🐛 **CORE-146 refresh-growth**: what a store open to read keeps as a writer appends runs between its refreshes.
   The process keeps one index of a project file, the newest, also when the reader that took the older one doesn't
-  write the file. Tested: `read::project_index::tests::the_index_of_a_grown_file_takes_the_place_of_the_older`.
+  write the file. A run's reader keeps the hashes of the definitions it took, not the file's definitions as the index
+  of its open had them. Tested: `read::project_index::tests::the_index_of_a_grown_file_takes_the_place_of_the_older`,
+  `follow::a_catalogue_refreshed_while_runs_are_appended_stays_flat`.
 - 🐛 **CORE-145 followed-state-race**: a store open to read shows the project's state as of its last whole refresh.
   A refresh applies the entries it reads to the model one by one, and a compact empties the model first; the state
   and its version are shown only once the store's runs are in step with them, so a run the state names is one

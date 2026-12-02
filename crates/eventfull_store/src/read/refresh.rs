@@ -104,7 +104,7 @@ pub(super) struct Saved {
     /// Kept when the refresh links the chain again
     report: Option<ww_tape::piece::ChainReport>,
     described: super::Described,
-    definitions: Option<Arc<[Vec<u8>]>>,
+    definitions: Option<Arc<[ww_tape::ItemHash]>>,
     /// Records found of each track, and live log changes ([ChainReader::record_counts])
     counts: (BTreeMap<u32, usize>, BTreeMap<u32, u64>),
     log: crate::livelog::LogReader,
@@ -164,10 +164,9 @@ impl<P: PieceSources> ChainReader<P> {
             known: &self.definitions,
         };
         let chunks = &mut added.chunks;
-        super::index_piece(&*src, at.source, info, found, into, |e| {
+        self.definitions = super::index_piece(&*src, at.source, info, found, into, |e| {
             chunks.entry(e.track_id.get()).or_default().push(chunk_ref(i, info.start, e));
         })?;
-        self.definitions.clone_from(&found.definitions);
         for e in found.entries.iter().filter(|e| e.kind == BlockKind::Summary && self.described.reads(e.number)) {
             added.summaries.entry((e.track_id.get(), e.level)).or_default().push(chunk_ref(i, info.start, e));
         }

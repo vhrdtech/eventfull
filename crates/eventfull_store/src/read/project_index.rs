@@ -184,6 +184,7 @@ impl ProjectIndex {
                     PieceFound {
                         entries,
                         definitions: Arc::clone(&f.found.definitions),
+                        hashes: Arc::clone(&f.found.hashes),
                         passed: Arc::clone(&f.found.passed),
                         lost: f.found.lost.clone(),
                         partial: f.found.partial,

@@ -635,3 +635,68 @@ fn a_catalogue_of_many_closed_runs_keeps_little_per_run() {
     drop((catalogue, store));
     writer.close().expect("close");
 }
+
+/// A store open to read and catalogued at each refresh, while a writer appends runs of tracks of their own between
+/// the refreshes, keeps a few KB per refresh and little per closed run. A run's reader keeps the hashes of the
+/// definitions it took, not the file's definitions as the index read at its close had them.
+#[test]
+fn a_catalogue_refreshed_while_runs_are_appended_stays_flat() {
+    const RUNS: u64 = 24;
+    /// Tracks of a run besides those it writes: the file's definitions grow by several KB a run
+    const EMPTY: u32 = 40;
+    const BATCHES: usize = 20;
+    const ITEMS: usize = 40;
+    let root = tempfile::tempdir().expect("scratch");
+    let writer = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("open to write");
+    let store = reading(root.path());
+    let mut sub = store.subscribe();
+    let mut catalogue = eventfull_store::Catalogue::new();
+    let mut look = |kept: &mut i64| {
+        let before = live();
+        store.refresh().expect("refresh");
+        catalogue.refresh(&store, &sub.take()).expect("catalogue");
+        *kept += live() - before;
+    };
+    look(&mut 0);
+    // a run's first refresh takes its tracks; the refreshes after it while it is written are measured alone
+    let (mut begun, mut written, mut closed) = (0i64, 0i64, 0i64);
+    for seed in 0..RUNS {
+        let mut tracks = common::workloads(BATCHES * ITEMS, seed);
+        for (def, _) in &mut tracks {
+            def.dimensions.push(ww_tape::DimensionOwned { name: "run".into(), value: seed.to_string() });
+        }
+        let empty = (0..EMPTY).map(|k| {
+            let mut def = common::track(10 + k, 1, &format!("empty.{k}"), "c", ww_tape::EventsDef::INSTANTS);
+            def.dimensions.push(ww_tape::DimensionOwned { name: "run".into(), value: seed.to_string() });
+            def
+        });
+        let mut w = common::W::new(writer.begin_run(&common::run_record(800 + seed), options(16, 0)).expect("begin"));
+        common::add_clocks(&mut w);
+        for def in tracks.iter().map(|(def, _)| def.clone()).chain(empty) {
+            w.add_events_track(&def).expect("track");
+        }
+        for i in 0..BATCHES * ITEMS {
+            for (def, items) in &tracks {
+                let it = &items[i];
+                w.push(def.number.get(), Tick(it.start), Tick(it.end), it.flags, &it.payload).expect("push");
+            }
+            if i % ITEMS == ITEMS - 1 {
+                writer.project().flush().expect("flush");
+                look(if i < ITEMS { &mut begun } else { &mut written });
+            }
+        }
+        let run = w.close(CloseAs::Closed).expect("close").id;
+        writer.set_current(run).expect("show the run");
+        writer.project().flush().expect("flush");
+        look(&mut closed);
+    }
+    assert_eq!(store.snapshot().expect("snapshot").closed.len(), RUNS as usize, "every run closed");
+    assert!(catalogue.failed().is_empty(), "{:?}", catalogue.failed());
+    let refreshes = RUNS.cast_signed() * i64::try_from(BATCHES - 1).expect("a few batches");
+    // the written run's own chunk lists and logged items, let go at its close: about 3.5 KB a refresh here
+    assert!(written < refreshes * (8 << 10), "{refreshes} refreshes while written keep {written} bytes");
+    // each closed run's reader holding the file's definitions as of its close kept 390 KB a run here
+    assert!(closed < RUNS.cast_signed() * (200 << 10), "{RUNS} runs closed keep {closed} bytes");
+    drop((catalogue, store));
+    writer.close().expect("close");
+}
