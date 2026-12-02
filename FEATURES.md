@@ -277,6 +277,9 @@ by IOWeaver" rather than "verified here".
   followed through 600 refreshes holds about what one opened once on the same bytes holds (`tests/it/follow.rs`).
   A follower lets go of a run's chunks, logged items and state records at its close, and a reopen takes them again
   from the project file's index: a closed run leaves its definitions, 35–70 KB in the test, not 100 bytes per chunk.
+  A run's reader keeps the project file's pieces without their index entries (ww_tape `PieceInfo::without_entries`),
+  and the process's index is found again for the same bytes, read while a writer wrote them or not. A catalogue of a
+  copy of a broadcast of 263 closed runs kept 3.2 GB (12 MB a reader); it keeps 21.5 MB.
 - 🐛 **CORE-140 follow-open-cost**: what a reader pays to open a project. Each run's reader takes its share of the
   project file's index, read once per file and kept for the process (`read/project_index.rs`). A store open to read
   follows the file from its newest checkpoint and takes what lies before from that index: definitions and entries, then

@@ -588,3 +588,50 @@ fn a_store_refreshed_while_a_writer_appends_lets_go_of_closed_runs() {
     project.close().expect("close");
     drop(store);
 }
+
+/// A catalogue of a project of many closed runs, its piece still written, keeps little per run: each run's reader
+/// keeps its own chunks and the file's pieces without the piece's index entries, and the process keeps the index once.
+#[test]
+fn a_catalogue_of_many_closed_runs_keeps_little_per_run() {
+    const RUNS: u64 = 40;
+    let root = tempfile::tempdir().expect("scratch");
+    let writer = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("open to write");
+    for seed in 0..RUNS {
+        // tracks of its own, as passes of other inputs write
+        let mut tracks = common::workloads(800, seed);
+        for (def, _) in &mut tracks {
+            def.dimensions.push(ww_tape::DimensionOwned { name: "run".into(), value: seed.to_string() });
+        }
+        let mut w = common::W::new(writer.begin_run(&common::run_record(700 + seed), options(16, 0)).expect("begin"));
+        common::add_clocks(&mut w);
+        for (def, _) in &tracks {
+            w.add_events_track(def).expect("track");
+        }
+        for i in 0..800 {
+            for (def, items) in &tracks {
+                let it = &items[i];
+                w.push(def.number.get(), Tick(it.start), Tick(it.end), it.flags, &it.payload).expect("push");
+            }
+        }
+        let run = w.close(CloseAs::Closed).expect("close").id;
+        // shown over its tracks, as a rerun is: the catalogue describes the runs shown
+        writer.set_current(run).expect("show the run");
+    }
+    writer.project().flush().expect("flush");
+    let store = reading(root.path());
+    store.refresh().expect("refresh");
+    let before = live();
+    let mut catalogue = eventfull_store::Catalogue::new();
+    catalogue.refresh(&store, &[]).expect("catalogue");
+    let kept = live() - before;
+    let snap = store.snapshot().expect("snapshot");
+    assert_eq!(snap.closed.len(), RUNS as usize);
+    let shown: std::collections::BTreeSet<_> = snap.layers.values().flatten().map(|l| l.run).collect();
+    assert_eq!(shown.len(), RUNS as usize, "every run shown");
+    drop(snap);
+    assert!(catalogue.failed().is_empty(), "{:?}", catalogue.failed());
+    // each reader holding the file's index entries kept 1.5 MB a run here
+    assert!(kept < RUNS.cast_signed() * (128 << 10), "a catalogue of {RUNS} runs keeps {kept} bytes");
+    drop((catalogue, store));
+    writer.close().expect("close");
+}

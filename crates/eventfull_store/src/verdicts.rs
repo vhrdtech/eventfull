@@ -269,6 +269,12 @@ impl PieceId {
     /// unchanged since, or written on (as long or longer) when it was unfinished. A closed piece grows only when a
     /// writer reopens its run, and a restore over a piece damage cut short makes it longer too: either way its
     /// verdicts are taken again, as for a file written again in place.
+    /// Whether `other` is the same bytes of the same file: as long and unchanged since, whether or not a writer still
+    /// wrote it when either was taken.
+    pub(crate) fn same_bytes(&self, other: &Self) -> bool {
+        self.key == other.key && self.size_bytes == other.size_bytes && self.modified == other.modified
+    }
+
     pub(crate) fn grown_to(&self, now: &Self) -> bool {
         let same = now.size_bytes == self.size_bytes && now.modified == self.modified;
         self.key == now.key && (same || (self.unfinished && now.size_bytes >= self.size_bytes))

@@ -102,7 +102,8 @@ impl ProjectIndex {
             None => None,
         };
         Ok(Self {
-            infos: Arc::new(t.pieces().to_vec()),
+            // the entries are filed in `pieces`: a reader keeps the pieces without them
+            infos: Arc::new(t.pieces().iter().map(PieceInfo::without_entries).collect()),
             len: t.len(),
             damage,
             pieces,
@@ -349,11 +350,12 @@ type Kept = VecDeque<(PieceId, Arc<ProjectIndex>)>;
 static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(Mutex::default);
 
 /// The index of the project file whose open piece file is `id`: kept when the process read the same bytes before,
-/// else read by `read` and kept in place of the file's index of fewer bytes, unless one of more bytes is kept.
+/// whether a writer wrote them then or not, else read by `read` and kept in place of the file's index of fewer bytes,
+/// unless one of more bytes is kept.
 pub(crate) fn kept(id: &PieceId, read: impl FnOnce() -> Result<ProjectIndex, StoreError>) -> Result<Arc<ProjectIndex>, StoreError> {
     {
         let mut kept = KEPT.held("no panic holds the project indexes");
-        if let Some(at) = kept.iter().position(|(k, _)| k == id)
+        if let Some(at) = kept.iter().position(|(k, _)| k.same_bytes(id))
             && let Some(hit) = kept.remove(at)
         {
             let index = Arc::clone(&hit.1);
@@ -365,7 +367,7 @@ pub(crate) fn kept(id: &PieceId, read: impl FnOnce() -> Result<ProjectIndex, Sto
     let index = Arc::new(read()?);
     let mut kept = KEPT.held("no panic holds the project indexes");
     // a growing file's index of fewer bytes serves no later reader: the newest of the file is kept alone
-    let newer = kept.iter().any(|(k, _)| k == id || id.grown_to(k));
+    let newer = kept.iter().any(|(k, _)| k.same_bytes(id) || id.grown_to(k));
     if !newer {
         kept.retain(|(k, _)| !k.grown_to(id));
         kept.push_back((id.clone(), Arc::clone(&index)));
