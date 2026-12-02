@@ -5,8 +5,9 @@
 //!
 //! One arrangement serves both orientations ([Orientation] in [WindowSettings], S1): the window turns as a whole, and
 //! nothing else changes. Lanes sit side by side across the time axis: rows under a header column when time runs
-//! across, columns under a head band when it runs down. They scroll across with the wheel; the wheel sideways or with Shift
-//! held scrolls time ([wheel]).
+//! across, columns under a head band when it runs down. The wheel's two axes turn with the window: a wheel turned along
+//! the lanes' stack scrolls them across, one turned along time (sideways, or with Shift held, when time runs across)
+//! scrolls time ([wheel]).
 //!
 //! The arrangement speaks in screen points from the window's top left corner ([Area]): it is the one place where
 //! orientation turns along and across into x and y. Lanes keep their own along and across coordinates for their
@@ -493,7 +494,7 @@ impl MarkerColumn {
     }
 }
 
-/// The modifiers and deltas of one wheel event, in points as the platform reports them.
+/// The modifiers and deltas of one wheel event, in points as the platform reports them, and which way time runs.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Wheel {
     /// Delta across the screen, positive to the right.
@@ -504,9 +505,11 @@ pub struct Wheel {
     pub shift: bool,
     /// Ctrl (Cmd) held: the widget zooms instead.
     pub zoom: bool,
+    /// Which way time runs on screen: the wheel's axes turn with it.
+    pub orientation: Orientation,
 }
 
-/// What a wheel event does to a view (frame v10's table; the same in both orientations).
+/// What a wheel event does to a view (frame v10's table, turned with the window).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum WheelAction {
     /// Scroll time by points along it: positive is later.
@@ -515,11 +518,15 @@ pub enum WheelAction {
     Across(f32),
 }
 
-/// What `w` does: as in a video editor, the wheel scrolls the lanes and Shift+wheel scrolls time.
+/// What `w` does: as in a video editor, the wheel scrolls the lanes and Shift+wheel scrolls time, with the wheel's
+/// axes turned as the window is.
 ///
-/// The wheel scrolls the lanes across, down showing lanes further on. The wheel sideways (a tilt, a touchpad swiped
-/// across) or turned with Shift held scrolls time, down and right being later. None with Ctrl held, which zooms, or
-/// with no delta. A delta both ways goes the larger way only.
+/// A wheel turned up or down moves what it scrolls up or down on screen, a wheel turned sideways (a tilt, a touchpad
+/// swiped across) or with Shift held moves it sideways. Time across ([Orientation::Horizontal]): up and down scroll the
+/// lanes, down showing lanes further on; sideways scrolls time, right and down being later. Time down
+/// ([Orientation::Vertical]): up and down scroll time, down being later; sideways scrolls the lane columns, right
+/// showing lanes further on. None with Ctrl held, which zooms, or with no delta. A delta both ways goes the larger way
+/// only.
 pub fn wheel(w: Wheel) -> Option<WheelAction> {
     if w.zoom {
         return None;
@@ -530,8 +537,12 @@ pub fn wheel(w: Wheel) -> Option<WheelAction> {
         return None;
     }
     // egui reports the content's motion: a wheel turned down moves content up, a negative dy. A wheel turned with
-    // Shift held comes as dx on some platforms, as dy on others.
-    Some(if sideways || w.shift {
+    // Shift held comes as dx on some platforms, as dy on others: both are sideways.
+    let along_time = match w.orientation {
+        Orientation::Horizontal => sideways || w.shift,
+        Orientation::Vertical => !(sideways || w.shift),
+    };
+    Some(if along_time {
         WheelAction::Time(-d)
     } else {
         WheelAction::Across(-d)

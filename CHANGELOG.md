@@ -35,6 +35,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - An events lane draws and counts every run owning its track's ticks, not only the newest (TL-133).
 - A series written a run per chunk draws one line, with no seam or break at the chunks' edges (CORE-143).
+### Changed
+
+- `arrange::Wheel` takes the window's `orientation`: a struct literal names it, or ends with `..Wheel::default()` (TL-119).
+
+### Fixed
+
+- With time down the wheel scrolls time up and down and the wheel sideways scrolls the lane columns: its axes turn with the window (TL-119).
 
 ## [0.48.0] - 2026-12-02
 
