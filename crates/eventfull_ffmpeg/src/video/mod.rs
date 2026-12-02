@@ -5,8 +5,8 @@ pub(crate) mod probe;
 
 use std::path::Path;
 
-use eventfull_picture::{FrameShape, HwDecode, Step, VideoInfo, VideoRead};
-use eventfull_time::TickSpan;
+use eventfull_picture::{FrameShape, HwDecode, Step, VideoFrame, VideoInfo, VideoRead};
+use eventfull_time::{Tick, TickSpan};
 use ffmpeg_next::format::Pixel;
 use ffmpeg_next::{Dictionary, Rational, codec, decoder};
 
@@ -258,6 +258,18 @@ impl VideoRead for VideoReader {
 
     fn frames(&mut self, span: TickSpan, shape: FrameShape, step: Step) -> Result<FrameIter<'_>, FfmpegError> {
         Ok(Frames::new(self, span, shape, step)?.pictures())
+    }
+
+    fn keyframe_at(&mut self, t: Tick, shape: FrameShape) -> Result<Option<VideoFrame>, FfmpegError> {
+        Frames::keyframe(self, t, shape)?.pictures().next().transpose()
+    }
+
+    fn frames_at(&mut self, ticks: &[Tick], shape: FrameShape) -> Result<Vec<Option<VideoFrame>>, FfmpegError> {
+        let Some(first) = ticks.first() else {
+            return Ok(Vec::new());
+        };
+        let mut frames = Frames::new(self, TickSpan::instant(*first), shape, Step::Every)?.pictures();
+        ticks.iter().map(|t| frames.on_to(*t)).collect()
     }
 }
 

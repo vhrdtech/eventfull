@@ -128,6 +128,8 @@ pub struct Frames<'r> {
     count: u64,
     /// The decoder has been told the file ended.
     drained: bool,
+    /// Whether the decoder is told the file ended after the first packet: a keyframe decoded alone.
+    alone: bool,
     /// The decoder has no frames left.
     ended: bool,
     /// A packet on parameters newer than the decoder's, sent once the old decoder gave what it held.
@@ -138,6 +140,15 @@ pub struct Frames<'r> {
 
 impl<'r> Frames<'r> {
     pub(super) fn new(reader: &'r mut VideoReader, span: TickSpan, shape: FrameShape, step: Step) -> Result<Self, FfmpegError> {
+        Self::open(reader, span, shape, step, false)
+    }
+
+    /// The keyframe on screen at `t`, decoded alone: the decoder is drained after the packet the seek lands on.
+    pub(super) fn keyframe(reader: &'r mut VideoReader, t: Tick, shape: FrameShape) -> Result<Self, FfmpegError> {
+        Self::open(reader, TickSpan::instant(t), shape, Step::Every, true)
+    }
+
+    fn open(reader: &'r mut VideoReader, span: TickSpan, shape: FrameShape, step: Step, alone: bool) -> Result<Self, FfmpegError> {
         let (convert, out) = convert_to(shape);
         let mut frames = Self {
             reader,
@@ -152,6 +163,7 @@ impl<'r> Frames<'r> {
             converted: None,
             count: 0,
             drained: false,
+            alone,
             ended: false,
             deferred: None,
             scratch: frame::Video::empty(),
@@ -239,6 +251,10 @@ impl<'r> Frames<'r> {
             if let Some(packet) = self.deferred.take() {
                 r.reopen().map_err(Pulled::Decode)?;
                 r.decoder.send_packet(&packet).map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
+                if self.alone {
+                    r.decoder.send_eof().map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
+                    self.drained = true;
+                }
                 continue;
             }
             if self.drained {
@@ -252,6 +268,10 @@ impl<'r> Frames<'r> {
                 }
                 Ok(true) if self.packet.stream() == r.index => {
                     r.decoder.send_packet(&self.packet).map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
+                    if self.alone {
+                        r.decoder.send_eof().map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
+                        self.drained = true;
+                    }
                 }
                 Ok(true) => {}
                 Ok(false) => {
@@ -269,6 +289,18 @@ impl<'r> Frames<'r> {
             Step::Every => self.advance_every()?,
             Step::Rate(rate) => self.advance_rate(rate)?,
         };
+        self.current(at)
+    }
+
+    /// The frame on screen at `t`, reading on from the frame on screen: `t` is at or after the last one asked. `None`
+    /// before the first frame or past the last.
+    pub(super) fn on_to(&mut self, t: Tick) -> Result<Option<Frame<'_>>, FfmpegError> {
+        let at = self.advance_to(t.0)?.then_some(t.0);
+        self.current(at)
+    }
+
+    /// The frame on screen, read for `at`; none without `at`.
+    fn current(&mut self, at: Option<i64>) -> Result<Option<Frame<'_>>, FfmpegError> {
         let (Some(at), Some(held)) = (at, self.cur.as_mut()) else {
             return Ok(None);
         };
@@ -344,23 +376,30 @@ impl<'r> Frames<'r> {
             if slot >= end && !(self.count == 0 && start.0 == end) {
                 return Ok(None);
             }
-            loop {
-                if self.ahead.is_none() && !self.ended {
-                    self.ahead = self.pull()?;
-                }
-                match &self.ahead {
-                    Some(a) if a.t <= slot => self.cur = self.ahead.take(),
-                    _ => break,
-                }
-            }
+            let on = self.advance_to(slot)?;
             self.count += 1;
             match &self.cur {
-                Some(cur) if self.ahead.is_some() || slot < cur.end => return Ok(Some(slot)),
+                Some(_) if on => return Ok(Some(slot)),
                 Some(_) => return Ok(None),
                 None if self.ahead.is_none() => return Ok(None),
                 None => {}
             }
         }
+    }
+
+    /// Read on until the frame on screen is the last that starts at or before `slot`: whether it is still on screen
+    /// there, a frame after it read or `slot` before its end.
+    fn advance_to(&mut self, slot: i64) -> Result<bool, FfmpegError> {
+        loop {
+            if self.ahead.is_none() && !self.ended {
+                self.ahead = self.pull()?;
+            }
+            match &self.ahead {
+                Some(a) if a.t <= slot => self.cur = self.ahead.take(),
+                _ => break,
+            }
+        }
+        Ok(self.cur.as_ref().is_some_and(|cur| self.ahead.is_some() || slot < cur.end))
     }
 }
 
@@ -375,17 +414,26 @@ pub struct FrameIter<'r> {
 
 impl FrameIter<'_> {
     fn next_picture(&mut self) -> Result<Option<VideoFrame>, FfmpegError> {
-        let Some(frame) = self.frames.next_frame()? else {
-            return Ok(None);
-        };
-        let picture = match &self.last {
-            Some((start, picture)) if *start == frame.start => Arc::clone(picture),
-            _ => Arc::new(frame.to_picture()?),
-        };
-        let (start, at, keyframe) = (frame.start, frame.at, frame.keyframe);
-        self.last = Some((start, Arc::clone(&picture)));
-        Ok(Some(VideoFrame { start, at, keyframe, picture }))
+        let frame = self.frames.next_frame()?;
+        frame.map(|f| picture_of(&mut self.last, &f)).transpose()
     }
+
+    /// The frame on screen at `t`, read on from the last one given: [`Frames::on_to`].
+    pub(super) fn on_to(&mut self, t: Tick) -> Result<Option<VideoFrame>, FfmpegError> {
+        let frame = self.frames.on_to(t)?;
+        frame.map(|f| picture_of(&mut self.last, &f)).transpose()
+    }
+}
+
+/// `frame` as a picture: the last one's `Arc` where it is the same frame, and kept as the last.
+fn picture_of(last: &mut Option<(Tick, Arc<Picture>)>, frame: &Frame<'_>) -> Result<VideoFrame, FfmpegError> {
+    let picture = match last {
+        Some((start, picture)) if *start == frame.start => Arc::clone(picture),
+        _ => Arc::new(frame.to_picture()?),
+    };
+    let (start, at, keyframe) = (frame.start, frame.at, frame.keyframe);
+    *last = Some((start, Arc::clone(&picture)));
+    Ok(VideoFrame { start, at, keyframe, picture })
 }
 
 impl Iterator for FrameIter<'_> {

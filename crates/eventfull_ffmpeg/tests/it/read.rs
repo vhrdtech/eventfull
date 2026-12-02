@@ -5,10 +5,11 @@
 use std::f64::consts::PI;
 use std::num::{NonZeroU16, NonZeroU32};
 use std::path::Path;
+use std::sync::Arc;
 
 use eventfull_ffmpeg::synth::{self, Recording};
 use eventfull_ffmpeg::{DecodeThreads, FfmpegError, Frame, SoundReader, VideoOptions, VideoReader, devices};
-use eventfull_picture::{FrameRate, FrameShape, HwDecode, PixelFormat, Range, Step};
+use eventfull_picture::{FrameRate, FrameShape, HwDecode, PixelFormat, Range, Step, VideoFrame, VideoRead};
 use eventfull_sound::{SoundShape, SoundStream};
 use eventfull_time::{Tick, TickSpan};
 use exact_units::Millis;
@@ -102,6 +103,37 @@ fn frame_exact(decode: HwDecode, format: PixelFormat) {
 #[test]
 fn the_frame_at_any_tick_is_the_one_on_screen() {
     frame_exact(HwDecode::Software, PixelFormat::I420);
+}
+
+/// The index a picture of the stamped recording carries.
+fn picture_index(frame: &VideoFrame) -> u32 {
+    let luma = frame.picture.planes().first().expect("a luma plane");
+    synth::stamp(&luma.data, luma.stride as usize)
+}
+
+#[test]
+fn a_keyframe_reads_alone_and_ticks_of_a_group_read_from_one_seek() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = write(dir.path(), &stamped());
+    let mut reader = VideoReader::open(&path, on(HwDecode::Software)).expect("open");
+    // keyframes at 0, 1 s and 2 s, two B-frames held back after each; at 1.5 s, the keyframe before it
+    for (t, want) in [(0, 0), (SECOND, 30), (2 * SECOND, 60), (1_500_000_000, 30)] {
+        let f = reader.keyframe_at(Tick(t), FrameShape::Planes).expect("read").expect("a keyframe");
+        assert_eq!((picture_index(&f), f.keyframe, f.at), (want, true, Tick(t)), "at {t} ns");
+    }
+    // ticks across two groups, one frame twice: each the frame on screen, the same frame the same picture
+    let ticks = [SECOND + 1, 1_200_000_000, 1_200_000_001, 1_966_000_000, 2_400_000_000].map(Tick);
+    let got = reader.frames_at(&ticks, FrameShape::Planes).expect("read");
+    assert_eq!(got.len(), ticks.len());
+    for (t, f) in ticks.iter().zip(&got) {
+        let f = f.as_ref().expect("on screen");
+        assert_eq!((picture_index(f), f.at), (index_at(t.0), *t), "the frame at {t:?}");
+    }
+    let picture = |i: usize| Arc::clone(&got.get(i).and_then(Option::as_ref).expect("on screen").picture);
+    assert!(Arc::ptr_eq(&picture(1), &picture(2)), "one frame, one picture");
+    let past = reader.frames_at(&[Tick(5_990_000_000), Tick(7 * SECOND)], FrameShape::Planes).expect("read");
+    assert_eq!(past.iter().map(|f| f.as_ref().map(picture_index)).collect::<Vec<_>>(), [Some(179), None]);
+    assert_eq!(reader.frames_at(&[], FrameShape::Planes).expect("read"), []);
 }
 
 /// MPEG-TS has no index: a read from its start rewinds to its first byte, where a seek by time lands after its first

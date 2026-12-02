@@ -1,6 +1,7 @@
 //! Reading a video: its stream's info, the shape and step of the frames asked, and the [VideoRead] trait.
 
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::num::NonZeroU32;
 
 use eventfull_time::{Tick, TickSpan, Ticks};
@@ -124,5 +125,27 @@ pub trait VideoRead {
     /// As [VideoRead::frames].
     fn frame_at(&mut self, t: Tick, shape: FrameShape) -> Result<Option<VideoFrame>, Self::Error> {
         self.frames(TickSpan::instant(t), shape, Step::Every)?.next().transpose()
+    }
+
+    /// The keyframe on screen at `t`, decoded alone. [VideoRead::frame_at] reads on past a frame to learn where it
+    /// ends, and a decoder that reorders frames gives one only after the frames it holds back; a reader that can
+    /// stops at the keyframe instead. At a tick that is not on a keyframe, a reader may give the keyframe before it.
+    ///
+    /// # Errors
+    ///
+    /// As [VideoRead::frames].
+    fn keyframe_at(&mut self, t: Tick, shape: FrameShape) -> Result<Option<VideoFrame>, Self::Error> {
+        self.frame_at(t, shape)
+    }
+
+    /// The frame on screen at each of `ticks`, in ascending order, each as [VideoRead::frame_at] gives it. A reader
+    /// that can seeks once and decodes on from one to the next, converting only the frames asked for: for ticks
+    /// between two keyframes, that decodes the frames between them once.
+    ///
+    /// # Errors
+    ///
+    /// As [VideoRead::frames].
+    fn frames_at(&mut self, ticks: &[Tick], shape: FrameShape) -> Result<Vec<Option<VideoFrame>>, Self::Error> {
+        ticks.iter().map(|t| self.frame_at(*t, shape)).collect()
     }
 }
