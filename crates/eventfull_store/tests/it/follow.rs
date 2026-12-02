@@ -478,3 +478,56 @@ fn a_reader_of_a_short_run_holds_little() {
     assert!(held < 64 << 10, "a reader of {} tracks of 100 items holds {held} bytes", written.len());
     drop((reader, first));
 }
+
+/// A store open to read followed through hundreds of refreshes while runs are written one after another, a reader of
+/// each run opened again at every refresh as a window does, holds about what a store opened once on the same bytes
+/// holds: what it keeps grows with what the file holds, not with the refreshes.
+#[test]
+fn a_store_followed_through_many_refreshes_holds_what_one_opened_once_holds() {
+    let root = tempfile::tempdir().expect("scratch");
+    for seed in 0..40 {
+        common::write(root.path(), 100, 200 + seed, options(16, 0));
+    }
+    let project = common::project_path(root.path());
+    // a reader of each run of `store`, opened now: what a window holds
+    let readers = |store: &Store| {
+        let snap = store.snapshot().expect("snapshot");
+        snap.closed
+            .iter()
+            .map(|run| (*run, store.read_run(*run).expect("read the run")))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+
+    let whole = tempfile::tempdir().expect("scratch");
+    std::fs::copy(&project, common::project_path(whole.path())).expect("copy");
+    let before = live();
+    let once = reading(whole.path());
+    let held = readers(&once);
+    let opened_once = live() - before;
+    drop((held, once));
+
+    let copy = tempfile::tempdir().expect("scratch");
+    let to = common::project_path(copy.path());
+    let before = live();
+    let mut followed: Option<Store> = None;
+    let mut held = std::collections::BTreeMap::new();
+    let mut refreshes = 0;
+    grow(&project, &to, 2048, |_| {
+        if followed.is_none() {
+            followed = open_when_there(&to);
+        }
+        let Some(store) = &followed else { return };
+        store.refresh().expect("refresh");
+        refreshes += 1;
+        held = readers(store);
+    });
+    let store = followed.expect("the project");
+    assert_eq!(held.len(), 40, "every run read");
+    let followed_bytes = live() - before;
+    assert!(refreshes > 200, "{refreshes} refreshes");
+    assert!(
+        followed_bytes < opened_once + opened_once / 4,
+        "followed through {refreshes} refreshes: {followed_bytes} bytes; opened once: {opened_once}"
+    );
+    drop((held, store));
+}

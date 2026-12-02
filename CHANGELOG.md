@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A run's reader holds its chunks, not room for 1,024 per track: 20 KB for a short run (CORE-141).
+- The process keeps one index of a growing project file, not four of its older lengths (CORE-141).
 
 ## [0.48.0] - 2026-12-02
 
