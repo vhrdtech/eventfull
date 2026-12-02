@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.49.0] - 2026-12-02
+
 ### Fixed
 
 - A run's reader holds its chunks, not room for 1,024 per track: 20 KB for a short run (CORE-141).
