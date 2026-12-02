@@ -84,7 +84,13 @@ impl Worker {
         let (event_tx, events) = sync_channel(EVENTS_MAX);
         std::thread::Builder::new()
             .name(format!("scenario {}", entry.name))
-            .spawn(move || work(entry, &options, &command_rx, &Tell { tx: event_tx, wake }))
+            .spawn(move || {
+                let tell = Tell { tx: event_tx, wake };
+                work(entry, &options, &command_rx, &tell);
+                // Commands close before events, so a `send` after `wait` has told the end fails.
+                drop(command_rx);
+                drop(tell);
+            })
             .map_err(WorkerError::Spawn)?;
         Ok(Self { commands, events })
     }
