@@ -820,3 +820,41 @@ fn a_warm_pan_over_packet_rows_allocates_nothing_on_the_worker() {
     }
     assert_eq!(crate::alloc::counted() - before, 0, "the worker's warm frames allocate nothing");
 }
+
+/// The view of `state` over the first `s` seconds.
+fn over_seconds(mut state: State, s: f64) -> State {
+    let clock = eventfull_samples::ns_clock().expect("clock");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, s).expect("window");
+    state.view = ViewState::new(clock, window).expect("view");
+    state
+}
+
+/// An events track written a run per chunk, each run put over its chunk, draws and counts the items of every run.
+#[test]
+fn a_track_of_chunk_runs_draws_every_runs_items() {
+    const CHUNKS: u32 = 4;
+    const PER_CHUNK: u32 = 500;
+    let sample = SampleStore::new(9).expect("sample store");
+    let track = sample.chunk_events("pass.items", CHUNKS, PER_CHUNK).expect("chunk runs");
+    let mut h = harness_of(over_seconds(state_of(sample), f64::from(CHUNKS)), crate::alloc::count_this_thread);
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    assert!(matches!(t.body(track), Some(Body::Events(_))), "laid out: {:?}", t.lane_error(track));
+    assert_eq!(count(t, track), u64::from(CHUNKS * PER_CHUNK), "every run's items");
+}
+
+/// A series track written a run per chunk draws one line over the chunks: no seam, no break at a chunk's edge.
+#[test]
+fn a_series_of_chunk_runs_draws_no_seam() {
+    const CHUNKS: u32 = 4;
+    let sample = SampleStore::new(9).expect("sample store");
+    let track = sample.chunk_series("pass.level", CHUNKS).expect("chunk runs");
+    let mut h = harness_of(over_seconds(state_of(sample), f64::from(CHUNKS)), crate::alloc::count_this_thread);
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Series(lane)) = t.body(track) else {
+        panic!("laid out: {:?}", t.lane_error(track))
+    };
+    assert!(lane.seams.is_empty() && lane.cuts.is_empty(), "no seam or cut: {:?} {:?}", lane.seams, lane.cuts);
+    assert_eq!(lane.envelopes.len(), 1, "one envelope over the chunks");
+}

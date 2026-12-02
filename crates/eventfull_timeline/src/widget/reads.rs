@@ -3,22 +3,28 @@
 //! An epoch lasts from one structural change to the next. Its [Runs] are opened at its start and never change, so the
 //! event reads of their tracks, which borrow them, are kept for the whole epoch and a warm frame allocates nothing.
 //!
+//! An events track is drawn over its current layers: each stretch of ticks a run owns
+//! ([TimelineTrack::coverage]) from that run's reads, the items starting there ([EventLayer]). The stretches are
+//! found when the epoch opens its runs, and a put ends the epoch; a run being written among them is read again after
+//! each change.
+//!
 //! A series track is drawn over its current layers ([Timeline]): each stretch from the layer owning its ticks, seams
 //! marked. The timeline is taken once per epoch; a run being written among the layers is read from its files and
 //! followed in place, its layer reaching its newer samples ([TimelineTrack::series_merge_with]). A track with no
 //! current pointer is its run alone.
 
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{
-    ChainReader, Change, Described, EventReads, HeldRun, ProjectPieces, SeriesMerge, Store, StoreError, StoreSnapshot, Timeline,
-    TimelineTrack, TrackFacts, TrackShape, Tracks,
+    ChainReader, Change, Described, HeldRun, ProjectPieces, SeriesMerge, Store, StoreError, StoreSnapshot, Timeline, TimelineTrack,
+    TrackFacts, TrackShape, Tracks,
 };
+use eventfull_time::{Tick, TickSpan};
 use eventfull_view::decode::{Decoders, TrackDecoder};
-use eventfull_view::events::EventLaneError;
+use eventfull_view::events::{EventLaneError, EventLayer};
 use eventfull_view::series::{Extents, RangeRule, SeriesChains, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
 
 /// Why a lane could not be laid out.
@@ -80,40 +86,96 @@ impl From<SeriesLaneError> for LaneError {
     }
 }
 
-/// The closed runs of an epoch, opened from their files at its start.
+/// The closed runs of an epoch, opened from their files at its start, and the stretches of each events track's
+/// layers.
 #[derive(Default)]
 pub(crate) struct Runs {
     open: BTreeMap<RunId, HeldRun>,
     /// Runs that would not open, with why.
     failed: BTreeMap<RunId, StoreError>,
+    /// Each events track's stretches of ticks a layer's run owns, in order; none for a track no put shows.
+    stretches: BTreeMap<TrackId, Vec<Stretch>>,
+    /// The runs being written in this process as the epoch began: read from their snapshots.
+    live: BTreeSet<RunId>,
+}
+
+/// A stretch of a track's ticks one run owns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stretch {
+    run: RunId,
+    from: i64,
+    /// Where it ends; none for the last stretch of a run being written, which reaches its newer items.
+    to: Option<i64>,
 }
 
 impl Runs {
-    /// Opens every closed run `tracks` names.
+    /// Opens every closed run `tracks` names, and every closed run owning a stretch of an events track's layers.
     pub(crate) fn open(store: &Store, tracks: &Tracks) -> Self {
         let mut runs = Self::default();
-        for f in tracks.facts().filter(|f| !f.live) {
-            if runs.open.contains_key(&f.run) || runs.failed.contains_key(&f.run) {
-                continue;
+        if let Ok(snap) = store.snapshot() {
+            runs.live = snap.runs.keys().copied().collect();
+        }
+        // without a timeline each events track is its run alone
+        let timeline = store.timeline().ok();
+        for f in tracks.facts() {
+            let mut want: Vec<RunId> = Vec::new();
+            if !f.live {
+                want.push(f.run);
             }
-            match store.read_run(f.run) {
-                Ok(r) => {
-                    runs.open.insert(f.run, r);
+            if let (TrackShape::Events { .. }, Some(t)) = (&f.kind, &timeline)
+                && let Ok(track) = t.track(f.id)
+            {
+                let stretches = stretches(&track, &runs.live);
+                want.extend(stretches.iter().map(|s| s.run).filter(|r| !runs.live.contains(r)));
+                if !stretches.is_empty() {
+                    runs.stretches.insert(f.id, stretches);
                 }
-                Err(e) => {
-                    runs.failed.insert(f.run, e);
+            }
+            for run in want {
+                if runs.open.contains_key(&run) || runs.failed.contains_key(&run) {
+                    continue;
+                }
+                match store.read_run(run) {
+                    Ok(r) => {
+                        runs.open.insert(run, r);
+                    }
+                    Err(e) => {
+                        runs.failed.insert(run, e);
+                    }
                 }
             }
         }
         runs
     }
 
-    /// Whether `changes` touch a run opened here: its files moved, so the epoch ends.
+    /// Whether `changes` touch a run opened here, its files moved, or the project took a put: the epoch ends.
     pub(crate) fn touched(&self, changes: &[Change]) -> bool {
-        changes
-            .iter()
-            .any(|c| matches!(c, Change::Track { run, .. } | Change::Run { run, .. } if self.open.contains_key(run)))
+        changes.iter().any(|c| match c {
+            Change::Track { run, .. } | Change::Run { run, .. } => self.open.contains_key(run),
+            Change::Project { .. } => !self.stretches.is_empty(),
+        })
     }
+}
+
+/// The stretches of `track`'s ticks each run owns, neighbours of one run joined, in order; a run that gives nothing
+/// leaves its stretch out. The last stretch of a run in `live` reaches past its end, to the items written after.
+fn stretches(track: &TimelineTrack, live: &BTreeSet<RunId>) -> Vec<Stretch> {
+    let every = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("the whole tick line is ordered");
+    let mut out: Vec<Stretch> = Vec::new();
+    for c in track.coverage(every) {
+        let Some(owner) = c.owner.filter(|o| o.state.reads()) else {
+            continue;
+        };
+        let (from, to) = (c.span.start().0, c.span.end().0);
+        match out.last_mut() {
+            Some(s) if s.run == owner.run && s.to == Some(from) => s.to = Some(to),
+            _ => out.push(Stretch { run: owner.run, from, to: Some(to) }),
+        }
+    }
+    if let Some(last) = out.last_mut().filter(|s| live.contains(&s.run)) {
+        last.to = None;
+    }
+    out
 }
 
 /// The reads of an epoch's tracks, kept between frames.
@@ -121,10 +183,9 @@ pub(crate) struct Readers<'r> {
     runs: &'r Runs,
     /// Each run's definitions.
     described: BTreeMap<RunId, Arc<Described>>,
-    /// Event reads of closed runs' tracks.
-    closed: BTreeMap<TrackId, EventReads<'r>>,
-    /// Event reads of tracks of runs being written, taken again after a change.
-    live: BTreeMap<TrackId, EventReads<'static>>,
+    /// Each events track's layers, made on first use and kept: a layer of a run being written is taken again after
+    /// a change.
+    events: BTreeMap<TrackId, TrackLayers<'r>>,
     /// The current layers of every track, taken on first use.
     timeline: Option<Timeline>,
     /// Series tracks, each over its layers or its run alone.
@@ -139,13 +200,21 @@ pub(crate) struct Readers<'r> {
     snapshot: Option<StoreSnapshot>,
 }
 
+/// An events track's layers as [Readers] keeps them.
+struct TrackLayers<'r> {
+    layers: Vec<EventLayer<'r>>,
+    /// The layers of runs being written, by index.
+    live: Vec<usize>,
+    /// A change came since the layers of runs being written were taken.
+    stale: bool,
+}
+
 impl<'r> Readers<'r> {
     pub(crate) fn new(runs: &'r Runs) -> Self {
         Self {
             runs,
             described: BTreeMap::new(),
-            closed: BTreeMap::new(),
-            live: BTreeMap::new(),
+            events: BTreeMap::new(),
             timeline: None,
             series: BTreeMap::new(),
             followed: BTreeMap::new(),
@@ -160,7 +229,9 @@ impl<'r> Readers<'r> {
     /// again whole, or would not read on, is opened again on next use.
     pub(crate) fn changed(&mut self) {
         self.snapshot = None;
-        self.live.clear();
+        for t in self.events.values_mut() {
+            t.stale |= !t.live.is_empty();
+        }
         let mut gone = Vec::new();
         let mut stale = Vec::new();
         for (run, held) in &mut self.followed {
@@ -207,27 +278,64 @@ impl<'r> Readers<'r> {
         runs.open.get(&run).ok_or(LaneError::RunFailed)
     }
 
-    /// The event reads of `facts`' track, made on first use and kept.
-    pub(crate) fn reads(&mut self, store: &Store, facts: &TrackFacts) -> Result<&EventReads<'r>, LaneError> {
-        if facts.live {
-            let reads = match self.live.entry(facts.id) {
-                Entry::Occupied(o) => o.into_mut(),
-                Entry::Vacant(v) => {
+    /// The layers of `facts`' events track, made on first use and kept: a stretch of ticks each from the run owning
+    /// it, or the track's run alone where no put shows it.
+    pub(crate) fn reads(&mut self, store: &Store, facts: &TrackFacts) -> Result<&[EventLayer<'r>], LaneError> {
+        let runs = self.runs;
+        let stretches: &[Stretch] = runs.stretches.get(&facts.id).map_or(&[], Vec::as_slice);
+        let alone = [Stretch { run: facts.run, from: i64::MIN, to: None }];
+        let stretches = if stretches.is_empty() { &alone[..] } else { stretches };
+        let fresh = match self.events.get(&facts.id) {
+            Some(t) if !t.stale => None,
+            Some(t) => Some(t.live.clone()),
+            None => Some((0..stretches.len()).collect()),
+        };
+        if let Some(slots) = fresh {
+            let mut made = Vec::with_capacity(slots.len());
+            for &k in &slots {
+                let st = stretches.get(k).ok_or(LaneError::NotReadable)?;
+                let reads = if runs.live.contains(&st.run) {
                     let snap = match &mut self.snapshot {
                         Some(s) => s,
                         None => self.snapshot.insert(store.snapshot()?),
                     };
-                    let t = snap.runs.get(&facts.run).and_then(|r| r.tracks.get(&facts.id)).ok_or(LaneError::NotReadable)?;
-                    v.insert(t.reads(Arc::clone(store.cache()))?)
+                    let t = snap.runs.get(&st.run).and_then(|r| r.tracks.get(&facts.id)).ok_or(LaneError::NotReadable)?;
+                    t.reads(Arc::clone(store.cache()))?
+                } else {
+                    let run = self.run(st.run)?;
+                    run.chain_of(facts.id).event_reads(facts.id)?
+                };
+                made.push((k, EventLayer::new(reads, st.from, st.to)?));
+            }
+            match self.events.entry(facts.id) {
+                Entry::Occupied(mut o) => {
+                    let t = o.get_mut();
+                    for (k, layer) in made {
+                        if let Some(slot) = t.layers.get_mut(k) {
+                            *slot = layer;
+                        }
+                    }
+                    t.stale = false;
                 }
-            };
-            return Ok(reads);
+                Entry::Vacant(v) => {
+                    let live = stretches.iter().enumerate().filter(|(_, s)| runs.live.contains(&s.run)).map(|(k, _)| k).collect();
+                    v.insert(TrackLayers {
+                        layers: made.into_iter().map(|(_, l)| l).collect(),
+                        live,
+                        stale: false,
+                    });
+                }
+            }
         }
-        let run = self.run(facts.run)?;
-        Ok(match self.closed.entry(facts.id) {
-            Entry::Occupied(o) => o.into_mut(),
-            Entry::Vacant(v) => v.insert(run.chain_of(facts.id).event_reads(facts.id)?),
-        })
+        let t = self.events.get(&facts.id).ok_or(LaneError::NotReadable)?;
+        Ok(&t.layers)
+    }
+
+    /// The runs of `facts`' events track's layers, in order, as [Self::reads] gives them.
+    pub(crate) fn layer_runs(&self, facts: &TrackFacts) -> impl Iterator<Item = RunId> + '_ {
+        let stretches = self.runs.stretches.get(&facts.id).map(Vec::as_slice).filter(|s| !s.is_empty());
+        let alone = stretches.is_none().then_some(facts.run);
+        stretches.into_iter().flatten().map(|s| s.run).chain(alone)
     }
 
     /// The decoder of `facts`' items from `decoders`, chosen on first use and kept while `decoders` stay.

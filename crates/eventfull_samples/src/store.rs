@@ -341,6 +341,83 @@ impl SampleStore {
     }
 }
 
+impl SampleStore {
+    /// Writes events track `label` as `chunks` closed runs, a run per chunk of [CHUNK_NS] from tick 0, the way a pass
+    /// writes a broadcast a chunk at a time: `per_chunk` instants spread evenly over each chunk, the first at its
+    /// start. Each run is put over its chunk's ticks.
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    pub fn chunk_events(&self, label: &str, chunks: u32, per_chunk: u32) -> Result<TrackId, SampleError> {
+        let step = CHUNK_NS / i64::from(per_chunk.max(1));
+        let mut track = None;
+        for k in 0..chunks {
+            let start = i64::from(k) * CHUNK_NS;
+            let (mut w, number) = self.chunk_run(label, k)?;
+            let d = def(label, number);
+            let mut e = w.add_events_track(&d)?;
+            for i in 0..per_chunk {
+                let at = Tick(start + i64::from(i) * step);
+                e.push(at, at, 0, b"chunk")?;
+            }
+            drop(e);
+            track = Some(self.put_chunk(w, &d, start)?);
+        }
+        track.ok_or(SampleError::Empty)
+    }
+
+    /// Writes series track `label`, i16 at 10 kHz, as `chunks` closed runs, a run per chunk of [CHUNK_NS] from tick 0,
+    /// each holding its chunk's samples of the phase's triangle: one line over the chunks. Each run is put over its
+    /// chunk's ticks.
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    pub fn chunk_series(&self, label: &str, chunks: u32) -> Result<TrackId, SampleError> {
+        const PERIOD_NS: i64 = 100_000;
+        const PER_CHUNK: usize = (CHUNK_NS / PERIOD_NS) as usize;
+        let per_chunk = PER_CHUNK;
+        let mut track = None;
+        for k in 0..chunks {
+            let start = i64::from(k) * CHUNK_NS;
+            let (mut w, number) = self.chunk_run(label, k)?;
+            let period = Ratio64::new(PERIOD_NS.unsigned_abs(), 1).ok_or(SampleError::Empty)?;
+            let d = crate::series::def(label, number, (1, Element::I16), period, Magnitude::pow10(-3))?;
+            let mut s = w.add_series_track(&d, Tick(start), None, SeriesChain::Own)?;
+            let first = k as usize * per_chunk;
+            let samples: Vec<i16> = (first..first + per_chunk).map(triangle).collect();
+            s.push_samples(&samples)?;
+            drop(s);
+            track = Some(self.put_chunk(w, &d, start)?);
+        }
+        track.ok_or(SampleError::Empty)
+    }
+
+    /// A run for chunk `k` of track `label`, and its clock's number.
+    fn chunk_run(&self, label: &str, k: u32) -> Result<(StoreWriter, u32), SampleError> {
+        let mut r = record();
+        r.producer.git_sha = format!("{label} chunk {k}");
+        let mut w = self.store.begin_run(&r, eventfull_store::RunOptions::deterministic())?;
+        let number = w.add_clock(&ns_clock()?)?;
+        Ok((w, number))
+    }
+
+    /// Closes run `w` of track `d` and puts it over the chunk from tick `start`.
+    fn put_chunk(&self, mut w: StoreWriter, d: &ww_tape::TrackDefOwned, start: i64) -> Result<TrackId, SampleError> {
+        let run = w.id();
+        w.close(CloseAs::Closed)?;
+        let span = eventfull_time::TickSpan::new(Tick(start), Tick(start + CHUNK_NS)).ok_or(SampleError::Empty)?;
+        let id = track_def_id(d);
+        self.store
+            .put(run, &[id], Some(eventfull_core::ClockSpan { clock: crate::HOST, span }), Aborted::Refuse)?;
+        Ok(id)
+    }
+}
+
+/// A chunk of [SampleStore::chunk_events] and [SampleStore::chunk_series]: 1 s.
+pub const CHUNK_NS: i64 = 1_000_000_000;
+
 /// What a rerun of the phase adds to each sample ([SampleStore::rerun_phase]): far above the phase's range.
 pub const RERUN_OFFSET: i16 = 5000;
 

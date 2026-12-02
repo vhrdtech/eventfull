@@ -21,6 +21,20 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A store open to read names a run in its state only once `read_run` finds it (CORE-145).
 - Closing a project closes a last piece a stopped writer left open, so the next open replays nothing (CORE-142).
 - The project file is cut every 64 MiB by default: an open after a crash replays one piece (CORE-142).
+### Added
+
+- `EventLayers`, `EventLayer` and `layout_layers_into`: an events or packets lane over the runs owning a track's ticks (TL-133).
+- `SampleStore::chunk_events` and `SampleStore::chunk_series`: a track written a run per chunk, each run put over its chunk (TL-133).
+
+### Changed
+
+- `LaneDecoder::new` takes one run's reads or a track's layers (TL-133).
+- `LayerStretch` has `joins`: it continues the stretch before, another run's that abuts it (CORE-143).
+
+### Fixed
+
+- An events lane draws and counts every run owning its track's ticks, not only the newest (TL-133).
+- A series written a run per chunk draws one line, with no seam or break at the chunks' edges (CORE-143).
 
 ## [0.48.0] - 2026-12-02
 

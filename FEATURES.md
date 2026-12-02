@@ -199,6 +199,7 @@ by IOWeaver" rather than "verified here".
   `add_stream_track`); `own_chains` counts the stream files of the tracks taken again. Tested: `tests/it/events_stream.rs`
   (payloads raw though they compress, a track added again, a stream file cut to its piece head, a stop before the
   first chunk).
+- 🐛 **CORE-144 compact-follower-flake**: eventfull_store `tests/it/compact.rs` `a_follower_in_another_process_follows_a_compact` fails now and then under host load: `no entry found for key` at `hidden_removed` (`state.runs[&run]`), after about 0.05 s where a pass takes 0.16 s. Seen 3 times in 8 runs on gpd-omarchy with other builds running, on origin/next 5da93c27c too; not in 12 runs on a quiet host. The follower's project state lacks a run the predicate indexes; which call and why is not known yet: reproduce under load with a backtrace.
 - 🐛 **CORE-132 follow-series**: a store open to read shows no series track of a run another process writes, in the
   project file or a stream file: the follower's `RunSnapshot` holds events tracks only (`follow.rs`
   `RunFollow::snapshot`). The run's series read once it is closed.
@@ -1053,6 +1054,7 @@ the note says so.
   draw a seam as a solid line. The widget draws every series track over its current layers (`widget/reads.rs`), a
   run being written among them followed in place and its layer merged again at each change. Tested:
   `tests/it/timeline_series.rs`, view `tests/it/series_layers.rs`, widget `a_rerun_layer_draws_over_its_ticks`.
+- ✅ **CORE-143 series-chunk-seams**: fixed, a series track written a run per chunk drew a seam and broke its line at every chunk's edge (P2644#2dec-1513b). `TimelineTrack::series_merge` marks a seam only where a layer cuts a run. Where two runs abut, the first's samples ending at the edge and the next's starting there with none missing, the stretch joins the one before (`LayerStretch::joins`). The view draws joined stretches of one scale as one line and one envelope, with no seam or cut. A rerun over part of a run still has a seam at each end. Tested: eventfull_view `tests/it/series_layers.rs` `chunk_runs_join_with_no_seam`, eventfull_timeline `tests/ui/widget.rs` `a_series_of_chunk_runs_draws_no_seam`.
 - 📋 **CORE-100 memory-run-cut-cost**: a refresh at a cut of a run in memory costs about 250 us, at a drop about
   600 us at the high rate (load about 20): ww_tape's `TapeReader::open` and `definitions_at` of the new piece (its
   describe set read and decoded again), `FileBlocks` reading each block whole, and freeing what a drop lets go on the
@@ -1678,6 +1680,7 @@ the note says so.
   tick of the view's clock; `SeriesLane::hover` holds the value and `Timeline::pointed_values` hands it to a host.
   Tested: eventfull_view `tests/it/series.rs` `the_value_at_the_pointer_is_the_cursor_s_there`, eventfull_timeline
   `tests/ui/widget.rs` `hovering_a_series_shows_each_channel_s_value` (the tooltip's lines in the window).
+- ✅ **TL-133 event-layers**: fixed, an events lane drew and counted only the items of the run the catalogue names for its track, the newest layer's: a track written a run per chunk lost every other chunk's items (P2644#2dec-1512). The worker lays an events lane out over the track's current layers. Each stretch of ticks a run owns (`TimelineTrack::coverage`) is an `EventLayer`: that run's reads and the ordinals of its items starting there, numbered on from one layer to the next (`eventfull_view::events::EventLayers`). `events::layout_layers_into` and `packets::layout_layers_into` lay a lane out over them, each layer's cells and segments apart, so a group never crosses a layer's edge. Hover, `LaneDecoder` and the packet card read through the same numbering. Each layer has a cache of bins, the layers spending one budget; a layer showing part of its run reads the store's segments. A layer of a run being written is taken again after each change, and a put ends the worker's epoch, so a new layer shows. A track no put shows is its run alone, as before. Tested: eventfull_view `tests/it/event_layers.rs` (every chunk run's items from bins and from segments, ordinals on across a chunk's edge, a layer cut short draws its own items, warm frames allocate nothing), eventfull_timeline `tests/ui/widget.rs` `a_track_of_chunk_runs_draws_every_runs_items`.
 - ✅ **TL-129 player-fast-video**: above 2 times the player shows every frame of a fast video, a low-rate proxy of the
   same picture on the same clock, so fast play moves on evenly where the source alone shows one keyframe per stride
   (P2644#2dec-1403). `FastVideo` in `PlayerInput`, or `Player::give_fast` later, in place of an earlier one; it reads

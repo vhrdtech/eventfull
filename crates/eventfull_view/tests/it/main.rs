@@ -9,6 +9,7 @@ mod decode;
 mod dropped;
 mod edit;
 mod event_allocs;
+mod event_layers;
 mod events;
 mod evolution;
 mod follow;

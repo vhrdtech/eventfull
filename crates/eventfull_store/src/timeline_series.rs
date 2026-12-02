@@ -4,8 +4,11 @@
 //! it. A series layer without a range or covered range reaches its run's samples, from its first sample's tick to
 //! its last's. [SeriesMerge] cuts each layer's [SeriesStretch]es to the ticks its layer owns: every sample whose tick
 //! an owner holds comes from that owner's run, so a rerun of one range replaces the samples there and nothing else.
-//! A stretch whose owned span starts where another's ends is marked as a seam ([LayerStretch::seam]); a missing
-//! layer's owned ticks are holes, never older samples.
+//! A stretch whose owned span starts where another layer's ends is a seam ([LayerStretch::seam]) when a layer cuts
+//! a run there: a rerun of a range over an older run. Where two runs abut, the first's samples ending at the edge and
+//! the next's starting there with none missing between, the stretch joins the one before and is no seam: a pass that
+//! writes a run per chunk of a broadcast reads as one series. A missing layer's owned ticks are holes, never older
+//! samples.
 //!
 //! [TimelineSeries] reads samples, summary nodes at any level and columns for drawing over the merge, each stretch
 //! from its run's chain and only within its samples: a column whose nodes reach past them is left out and its
@@ -68,8 +71,11 @@ pub struct LayerStretch {
     pub period: Ratio64,
     /// The ticks its layer owns where the stretch lies; the stretch's samples are inside them.
     pub owned: TickSpan,
-    /// It starts where another layer's owned ticks end, or after a hole: the samples before it are another run's.
+    /// It starts where another layer's owned ticks end, or after a hole, and a layer cuts a run there: the samples
+    /// before it are another run's. A stretch of another run that abuts the one before is no seam: it joins it.
     pub seam: bool,
+    /// It continues the stretch before, another run's that abuts it, with no sample missing between: one line with it.
+    pub joins: bool,
 }
 
 impl LayerStretch {
@@ -163,12 +169,13 @@ fn merge<'t>(track: &TimelineTrack, owned: &[Owned], timeline_of: impl Fn(usize)
         };
         source_of.push(source);
     }
-    let mut last_owner: Option<TickSpan> = None;
+    // the owned span before, and the run owning it when that run gives samples
+    let mut last_owner: Option<(TickSpan, Option<usize>)> = None;
     for o in owned {
         let Some(r) = runs.get(o.run) else { continue };
         if let TrackState::Missing(m) = r.state {
             out.holes.push(Hole { layer: r.run, run: r.run, span: o.span, why: HoleWhy::Missing(m) });
-            last_owner = Some(o.span);
+            last_owner = Some((o.span, None));
             continue;
         }
         if r.state == TrackState::Pruned {
@@ -180,21 +187,55 @@ fn merge<'t>(track: &TimelineTrack, owned: &[Owned], timeline_of: impl Fn(usize)
         let period = t.period();
         let mut first = true;
         for s in t.stretches() {
-            let all = LayerStretch { source, stretch: *s, period, owned: o.span, seam: false };
+            let all = LayerStretch {
+                source,
+                stretch: *s,
+                period,
+                owned: o.span,
+                seam: false,
+                joins: false,
+            };
             let r = all.samples_in(o.span);
             let (a, b) = (ItemNum::new(r.start), ItemNum::new(r.end));
             if r.is_empty() {
                 continue;
             }
-            // a seam: the first stretch of an owned span that follows another owner's span
-            let seam = first && last_owner.is_some_and(|p| p.end() == o.span.start());
+            // a seam: the first stretch of an owned span that follows another owner's span, unless their runs abut
+            let follows = last_owner.filter(|(p, _)| p.end() == o.span.start());
+            let joins = follows
+                .and_then(|(_, before)| before)
+                .and_then(&timeline_of)
+                .is_some_and(|b| abut(b, t, o.span.start().0));
+            let (seam, joins) = (first && follows.is_some() && !joins, first && joins);
             first = false;
             let stretch = SeriesStretch { first_item: a, end_item: b, grid: s.grid };
-            out.stretches.push(LayerStretch { stretch, seam, ..all });
+            out.stretches.push(LayerStretch { stretch, seam, joins, ..all });
         }
-        last_owner = Some(o.span);
+        last_owner = Some((o.span, Some(o.run)));
     }
     out
+}
+
+/// Whether the series `before` and `after` abut at tick `edge`: every sample of `before` is before the edge and the
+/// next would be at or past it, and every sample of `after` is at or past the edge, the first less than a period past.
+fn abut(before: &SeriesTimeline, after: &SeriesTimeline, edge: i64) -> bool {
+    let (Some(b), Some(a)) = (series_extent(before), series_extent(after)) else {
+        return false;
+    };
+    let last = b.end().0.saturating_sub(1);
+    b.end().0 <= edge && a.start().0 >= edge && within(edge - last, before.period()) && a.start().0 - edge < ticks_up(after.period())
+}
+
+/// Whether `d` ticks, at least 0, are at most `period`.
+fn within(d: i64, period: Ratio64) -> bool {
+    let (num, den) = period.parts();
+    i128::from(d) * i128::from(den) <= i128::from(num)
+}
+
+/// `period` rounded up to whole ticks, at least 1.
+fn ticks_up(period: Ratio64) -> i64 {
+    let (num, den) = period.parts();
+    i64::try_from(num.div_ceil(den.max(1))).unwrap_or(i64::MAX).max(1)
 }
 
 impl TimelineTrack {

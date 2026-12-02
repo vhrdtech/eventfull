@@ -196,7 +196,7 @@ fn single_stretches<P: PieceSources>(chain: &ChainReader<P>, track: TrackId) -> 
     Ok(timeline
         .stretches()
         .iter()
-        .map(|s| LayerStretch { source: 0, stretch: *s, period, owned, seam: false })
+        .map(|s| LayerStretch { source: 0, stretch: *s, period, owned, seam: false, joins: false })
         .collect())
 }
 
@@ -1125,7 +1125,19 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         let Some(ls) = stretches.get(v.stretch) else { continue };
         let (s, chain) = (&ls.stretch, chain_of(chains, ls.source)?);
         let at = |i: u64| ls.tick(i).map(|t| (along(t), t));
-        read::Chan::reset(&mut scratch.chans, track.channels);
+        // a stretch that continues the one drawn before goes on with its channels' lines
+        let continues = |w: Option<&read::Visible>, i: usize| {
+            w.is_some_and(|w| w.stretch + 1 == i)
+                && i.checked_sub(1)
+                    .and_then(|h| stretches.get(h))
+                    .zip(stretches.get(i))
+                    .is_some_and(|(b, a)| joined(b, a))
+        };
+        let goes_on = continues(k.checked_sub(1).and_then(|h| scratch.visible.get(h)), v.stretch);
+        let to_next = scratch.visible.get(k + 1).is_some_and(|n| continues(Some(&v), n.stretch));
+        if !goes_on {
+            read::Chan::reset(&mut scratch.chans, track.channels);
+        }
         if envelope {
             let (answered, width) = fold_stretch(
                 chain,
@@ -1133,7 +1145,7 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
                 (s, v.range.clone(), width),
                 (level_of(ls.source), value_axis.fit_bounds()),
                 (&at, len),
-                &mut reads,
+                (&mut reads, !to_next),
                 scratch,
             )?;
             // the first stretch's: what the store answered and the grid it drew, never a guess from the width asked
@@ -1152,7 +1164,9 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             })?;
             reads.took_raw(took);
         }
-        out.add_chans(s.grid.scale, envelope, len);
+        if !to_next {
+            out.add_chans(s.grid.scale, envelope, len);
+        }
     }
     out.nodes_read = reads.nodes;
     out.samples_read = reads.samples;
@@ -1259,7 +1273,8 @@ type At<'a> = &'a dyn Fn(u64) -> Option<(f64, i64)>;
 /// Folds samples `range` of stretch `s` into columns of `width` samples per channel on the track's column grid
 /// ([read::Grid]), read whole: from summary level `levels[at]` down, or raw where no level is given, within
 /// what `reads` has left, into the scratch's channels ([read::Chan]). A node falls in the column of its middle
-/// sample; values outside `fit` are marked. Returns the level that answered: the store's column read's, nodes one by
+/// sample; values outside `fit` are marked. The channels' runs end with the stretch where `ends` says so, else the
+/// next stretch's columns continue them. Returns the level that answered: the store's column read's, nodes one by
 /// one (group 0) where it fell back to summary reads, or samples; and the samples a column of the grid drawn holds.
 fn fold_stretch<P: PieceSources>(
     chain: &ChainReader<P>,
@@ -1267,7 +1282,7 @@ fn fold_stretch<P: PieceSources>(
     (s, range, width): (&ww_tape::SeriesStretch, Range<u64>, NonZeroU64),
     (level, fit): (Option<usize>, (f64, f64)),
     (at, len_px): (At<'_>, f64),
-    reads: &mut Reads,
+    (reads, ends): (&mut Reads, bool),
     scratch: &mut Scratch,
 ) -> Result<(Answered, u64), StoreError> {
     let channels = track.channels.max(1);
@@ -1335,8 +1350,18 @@ fn fold_stretch<P: PieceSources>(
             }
         }
     }
-    cols.end_runs();
+    if ends {
+        cols.end_runs();
+    } else {
+        cols.close_column();
+    }
     Ok((answered, grid.width.get()))
+}
+
+/// Whether stretch `a` continues `b`, the stretch before it, as one line: another run's that abuts it
+/// ([LayerStretch::joins]), on the same scale.
+fn joined(b: &LayerStretch, a: &LayerStretch) -> bool {
+    a.joins && a.stretch.grid.scale == b.stretch.grid.scale
 }
 
 /// Marks where the scale of `stretches` changes inside a lane `len_px` long into `out`, at the first sample of the new
@@ -1379,7 +1404,10 @@ fn cuts(
 ) {
     for k in from.unwrap_or(1).max(1)..s.len() {
         let (Some(b), Some(a)) = (s.get(k - 1), s.get(k)) else { continue };
-        let seam = a.seam || a.source != b.source;
+        if joined(b, a) {
+            continue;
+        }
+        let seam = a.seam || (a.source != b.source && !a.joins);
         if !seam && b.stretch.grid.same_grid(&a.stretch.grid) {
             continue;
         }
