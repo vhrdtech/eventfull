@@ -5,7 +5,9 @@
 //! wall-time labels, one comb, the spine, the offset comb and landmarks), [RulerStyle::Vernier] (a wall comb and an
 //! offset comb facing across a hairline) and [RulerStyle::Compact] (wall labels over one comb of offsets). Offsets
 //! count from the cursor, else from the window start (OQ14 (a)). The painter places each part across the ruler by
-//! style and [Orientation]; the layout only answers along the axis, tick lengths and texts.
+//! style and [Orientation]; the layout only answers along the axis, tick lengths and texts. While the transport plays,
+//! offsets that count from the cursor count from where play began instead, so the offset comb holds still under the
+//! moving playhead.
 //!
 //! Ticks, labels and offsets are exact: each clock's [Grid] holds its ticks and every ladder step down to its tick.
 //! Above a day, wall time is a UTC calendar on clocks counting from the Unix epoch (days of 86 400 s, no leap
@@ -128,7 +130,7 @@ impl RulerStyle {
 pub enum Scale {
     /// Wall time, from the clock's origin.
     Wall,
-    /// Offsets from the reference: the cursor, else the window start.
+    /// Offsets from the reference: the cursor (where play began while playing), else the window start.
     Offset,
 }
 
@@ -154,6 +156,8 @@ pub enum Reference {
     WindowStart,
     /// The pinned reference.
     Pinned,
+    /// Where play began: the cursor's place while the transport plays.
+    PlayStart,
 }
 
 /// A tick of one comb.
@@ -342,6 +346,9 @@ pub struct RulerInput<'a> {
     pub idle: &'a Spans,
     /// What offsets count from (S26).
     pub reference: OffsetReference,
+    /// While the transport plays, where play began ([ViewState::played_from](crate::ViewState::played_from)):
+    /// offsets that would count from the moving cursor count from it.
+    pub played_from: Option<Tick>,
     /// How dates read (S29).
     pub date: DateStyle,
 }
@@ -1127,12 +1134,15 @@ struct Anchors {
 fn anchors(axis: &TimeAxis, input: &RulerInput) -> Anchors {
     let (clock, g) = (input.clock, axis.grid());
     let cursor = input.cursor.and_then(|t| Some((g.tick(t), axis.seconds_of(clock, t)?)));
+    let at = |t: Tick| axis.seconds_of(clock, t).map(|s| (g.tick(t), s));
     let pinned = match input.reference {
-        OffsetReference::Pinned(t) => axis.seconds_of(clock, t).map(|s| (g.tick(t), s)),
+        OffsetReference::Pinned(t) => at(t),
         _ => None,
     };
+    let played = input.played_from.and_then(at);
     let (reference, ref_at, reference_along) = match (input.reference, cursor, pinned) {
         (OffsetReference::Pinned(_), _, Some((t, s))) => (Reference::Pinned, t, axis.along_at(s)),
+        (OffsetReference::CursorElseStart, _, _) if let Some((t, s)) = played => (Reference::PlayStart, t, axis.along_at(s)),
         (OffsetReference::CursorElseStart, Some((t, s)), _) => (Reference::Cursor, t, axis.along_at(s)),
         _ => (Reference::WindowStart, axis.instant_ceil(axis.start_s()), Some(0.0)),
     };

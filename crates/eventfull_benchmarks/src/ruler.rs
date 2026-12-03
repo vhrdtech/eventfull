@@ -70,6 +70,7 @@ pub fn run() -> Res<()> {
                     data: NO_SPANS,
                     idle: NO_SPANS,
                     reference: OffsetReference::CursorElseStart,
+                    played_from: None,
                     date: DateStyle::default(),
                 };
                 let (median, slowest) = time(&axis, &input, &fit);
@@ -97,6 +98,7 @@ pub fn run() -> Res<()> {
         data: &data,
         idle: &idle,
         reference: OffsetReference::CursorElseStart,
+        played_from: None,
         date: DateStyle::default(),
     };
     let (median, slowest) = time(&axis, &input, &LabelFit::new(Orientation::Horizontal, &width));

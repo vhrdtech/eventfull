@@ -291,6 +291,7 @@ fn panel(ui: &Ui, p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2
         data: NO_SPANS,
         idle: NO_SPANS,
         reference: OffsetReference::WindowStart,
+        played_from: None,
         date: DateStyle::default(),
     };
     let rl = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(o, &tick_w));

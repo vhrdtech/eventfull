@@ -420,6 +420,7 @@ fn ruler_input<'a>(row: &Row, clock: &'a eventfull_time::Clock, look: &Look, w: 
         data: if kind.markers() { &w.data } else { NO_SPANS },
         idle: if matches!(kind, Kind::Idle(_)) { &w.idle } else { NO_SPANS },
         reference: look.reference,
+        played_from: row.view.played_from(),
         date: look.date,
     }
 }
