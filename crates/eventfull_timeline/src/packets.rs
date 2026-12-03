@@ -10,7 +10,7 @@ use egui::{Align2, Color32, CornerRadius, FontId, Painter, Rect, Stroke, StrokeK
 use eventfull_view::Orientation;
 use eventfull_view::decode::Direction;
 use eventfull_view::events::Severity;
-use eventfull_view::packets::{Card, DELTA_PX, GROUP_TEXT_FROM_PX, Group, PacketLane, Placed, Row, TEXT_FROM_PX};
+use eventfull_view::packets::{Card, DELTA_PX, GROUP_TEXT_FROM_PX, Group, PacketLane, Placed, ROW_PX, Row, TEXT_FROM_PX};
 
 use crate::frame::{Frame, PixelGrid};
 use crate::theme::{CATEGORIES, Colors, Theme};
@@ -49,7 +49,7 @@ pub fn paint_texts(painter: &Painter, (body, o): (Rect, Orientation), theme: &Th
     }
 }
 
-/// Paints the texts of row `r`.
+/// Paints the texts of row `r`, its decoded line's wrapped lines under its first.
 fn row(p: &Painter, f: &Frame, theme: &Theme, lane: &PacketLane, r: &Row) {
     let c = &theme.colors;
     let font = theme.label_font();
@@ -75,7 +75,12 @@ fn row(p: &Painter, f: &Frame, theme: &Theme, lane: &PacketLane, r: &Row) {
     at(r.id_at, Align2::LEFT_CENTER, lane.text(r.id), theme.label_bold_font(), id_colour);
     at(r.len_at, Align2::LEFT_CENTER, lane.text(r.len), theme.tick_font(), c.ink3);
     let ink = if r.error { c.error } else { c.ink };
-    at(r.text_at, Align2::LEFT_CENTER, lane.text(r.text), font, ink);
+    at(r.text_at, Align2::LEFT_CENTER, lane.text(r.text), font.clone(), ink);
+    let mut line = r.line;
+    for text in lane.text_list(r.more) {
+        line += ROW_PX;
+        p.text(f.pt(line, across(r.more_at)), Align2::LEFT_CENTER, text, font.clone(), ink);
+    }
     at(lane.across_px - TEXT_FROM_PX, Align2::RIGHT_CENTER, lane.text(r.raw), theme.tick_font(), c.ink3);
 }
 

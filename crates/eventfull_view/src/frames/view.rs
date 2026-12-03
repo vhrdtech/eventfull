@@ -5,7 +5,7 @@ use std::task::Poll;
 
 use eventfull_time::Tick;
 
-use super::{FrameRef, FrameSource, Picture, PictureSize};
+use super::{FrameRef, FrameSource, Picture};
 
 /// What the frame view shows.
 #[derive(Debug, Clone)]
@@ -16,6 +16,9 @@ pub struct Shown {
     pub picture: Arc<Picture>,
     /// Whether it is the cursor's frame; false while the cursor's frame decodes and an earlier one is held.
     pub current: bool,
+    /// Whether the picture only stands in for the frame ([FrameSource::full_picture]): the view asks again each
+    /// update until the frame's own picture replaces it.
+    pub stand_in: bool,
 }
 
 /// The frame view at the cursor (TL-38).
@@ -56,14 +59,26 @@ impl FrameView {
                 return self.shown.as_ref();
             }
         };
-        if self.shown.as_ref().is_some_and(|s| s.current && s.frame == frame) {
+        if self.shown.as_ref().is_some_and(|s| s.current && !s.stand_in && s.frame == frame) {
             return self.shown.as_ref();
         }
-        if let Some(picture) = source.picture(frame.ordinal, PictureSize::Full) {
-            self.shown = Some(Shown { frame, picture, current: true });
+        if let Some(full) = source.full_picture(frame.ordinal) {
+            let same = self
+                .shown
+                .as_ref()
+                .is_some_and(|s| s.current && s.frame == frame && s.stand_in == full.stand_in && Arc::ptr_eq(&s.picture, &full.picture));
+            if !same {
+                self.shown = Some(Shown {
+                    frame,
+                    picture: full.picture,
+                    current: true,
+                    stand_in: full.stand_in,
+                });
+            }
         } else {
             self.waiting = Some(frame);
-            if let Some(s) = self.shown.as_mut() {
+            // a stand-in for this frame stays the cursor's while the frame's own picture decodes
+            if let Some(s) = self.shown.as_mut().filter(|s| !(s.stand_in && s.frame == frame)) {
                 s.current = false;
             }
         }

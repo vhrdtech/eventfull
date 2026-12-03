@@ -9,12 +9,13 @@ use crate::panel::{H, click, label};
 use crate::{WINDOW, gallery};
 
 /// The pages, and the panel's name in its status line.
-const PAGES: [(&str, &str); 5] = [
+const PAGES: [(&str, &str); 6] = [
     ("Every frame a row", "z4"),
     ("One tick and a long frame", "z5"),
     ("Rows a line apart", "z3"),
     ("Bursts as row groups", "z2"),
     ("The whole run as density", "z1"),
+    ("Text wrapped to the next row", "z6"),
 ];
 
 fn page(name: &str, o: Orientation) -> H {

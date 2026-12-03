@@ -111,7 +111,11 @@ fn arranged(o: Orientation, size: [f32; 2], theme: &Theme, scroll: f32) -> Arran
             Orientation::Horizontal => x.3[0],
             Orientation::Vertical => x.3[1],
         });
-        LaneSize { across, tall_head: matches!(kind(t), Some((Kind::Phase(_), _))) }
+        LaneSize {
+            across,
+            tall_head: matches!(kind(t), Some((Kind::Phase(_), _))),
+            grows: false,
+        }
     };
     arrange::arrange(&Input {
         settings: WindowSettings { orientation: o, ..WindowSettings::default() },
@@ -122,6 +126,7 @@ fn arranged(o: Orientation, size: [f32; 2], theme: &Theme, scroll: f32) -> Arran
         lanes: &lanes,
         lane: &lane,
         scroll,
+        markers: true,
     })
 }
 

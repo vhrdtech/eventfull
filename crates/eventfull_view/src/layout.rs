@@ -6,6 +6,7 @@ use eventfull_core::{RunId, TrackId};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Tick};
 
 use crate::arrange::WindowSettings;
+use crate::axis::Orientation;
 use crate::events::{CountScale, GroupGlyph, ItemTime};
 use crate::overlay::OverlaySettings;
 use crate::packets::{LaneLook, RowRule};
@@ -126,7 +127,7 @@ impl SavedWindow {
 pub struct LaneDef {
     /// The track the lane shows.
     pub track: TrackId,
-    /// Size across the time axis in points; none is the widget's default.
+    /// Size across the time axis in points while time runs across, a row's height; none is the widget's default.
     pub across_px: Option<u16>,
     /// Left out of the lanes and listed among the hidden.
     pub hidden: bool,
@@ -153,6 +154,11 @@ pub struct LaneDef {
     #[default = ItemTime::Shown]
     #[since = "w1.3"]
     pub time: ItemTime,
+    /// Size across the time axis in points while time runs down, a column's width; none is the widget's default
+    /// (TL-147).
+    #[default = None]
+    #[since = "w1.4"]
+    pub down_px: Option<u16>,
 }
 
 /// A lane with other tracks drawn over it (TRK-18): its host track and the layers, bottom first.
@@ -238,6 +244,23 @@ impl LaneDef {
             look: LaneLook::Auto,
             rows: RowRule::Line,
             time: ItemTime::Shown,
+            down_px: None,
+        }
+    }
+
+    /// Its size across the time axis in points while time runs as `o` says: [Self::across_px] or [Self::down_px].
+    pub fn size_px(&self, o: Orientation) -> Option<u16> {
+        match o {
+            Orientation::Vertical => self.down_px,
+            Orientation::Horizontal => self.across_px,
+        }
+    }
+
+    /// Sets its size across the time axis while time runs as `o` says; none gives it the widget's default.
+    pub fn set_size_px(&mut self, o: Orientation, px: Option<u16>) {
+        match o {
+            Orientation::Vertical => self.down_px = px,
+            Orientation::Horizontal => self.across_px = px,
         }
     }
 }

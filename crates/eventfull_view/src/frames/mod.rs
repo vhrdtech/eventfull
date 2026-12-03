@@ -33,6 +33,15 @@ pub enum PictureSize {
     },
 }
 
+/// A frame's picture at full size, or a stand-in for it ([FrameSource::full_picture]).
+#[derive(Debug, Clone)]
+pub struct FullPicture {
+    /// The picture.
+    pub picture: Arc<Picture>,
+    /// Whether it stands in for the frame until the frame's own picture is decoded.
+    pub stand_in: bool,
+}
+
 /// A video as the host has it: its frame index and its pictures (TL-38). The host implements it; eventfull decodes
 /// nothing.
 ///
@@ -49,6 +58,13 @@ pub trait FrameSource: Send + Sync {
     /// Frame `ordinal`'s picture at `size`; none while it is not decoded (the host repaints when it is) or for an
     /// ordinal past the index.
     fn picture(&self, ordinal: u64, size: PictureSize) -> Option<Arc<Picture>>;
+
+    /// Frame `ordinal`'s picture at full size, as [FrameSource::picture] gives it, and whether it only stands in for
+    /// the frame: a preview at a lower resolution or of a frame before it, which the frame's own picture replaces once
+    /// decoded. The frame view asks again while it shows a stand-in. A source without previews has none.
+    fn full_picture(&self, ordinal: u64) -> Option<FullPicture> {
+        self.picture(ordinal, PictureSize::Full).map(|picture| FullPicture { picture, stand_in: false })
+    }
 
     /// The frame shown at `t`, from memory: the last one starting at or before it, while its span lasts; pending while
     /// the index reads it.

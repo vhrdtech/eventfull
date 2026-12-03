@@ -98,7 +98,7 @@ impl Default for TimelineOptions {
 /// What a frame of the timeline shows besides the store's lanes.
 #[derive(Clone, Copy)]
 pub struct Frame<'a> {
-    /// The project's name in the toolbar.
+    /// The project's name or source, such as a URL: the tooltip of the window's name in the overview's head cell.
     pub title: &'a str,
     /// The reference clock's name in the ruler's head.
     pub clock_name: &'a str,
@@ -511,13 +511,13 @@ impl Timeline {
         let shown = &self.shown.lanes;
         let packets = |t: TrackId| matches!(shown.get(&t), Some(LaneBody::Packets(_)));
         let lane = |t: TrackId, px: Option<u16>| lane_size(theme, (&tracks, t, overlays.get(&t)), (px, packets(t)), o);
-        let mut a = self.arrange(layout, frame.narrow_ruler, (rect, &sizes), &lane);
+        let mut a = self.arrange(layout, frame, (rect, &sizes), &lane);
         if let Some((track, into)) = self.anchor
             && let Some(s) = a.slots.iter().find(|s| s.track() == Some(track))
             && (s.across0 + into - a.scroll.offset).abs() > f32::EPSILON
         {
             self.scroll = s.across0 + into;
-            a = self.arrange(layout, frame.narrow_ruler, (rect, &sizes), &lane);
+            a = self.arrange(layout, frame, (rect, &sizes), &lane);
         }
         self.layers = overlays;
         self.scroll = a.scroll.offset;
@@ -731,19 +731,20 @@ impl Timeline {
     fn arrange(
         &self,
         layout: &LayoutOwned,
-        narrow_ruler: NarrowRuler,
+        frame: &Frame<'_>,
         (rect, sizes): (Rect, &arrange::Sizes),
         lane: &dyn Fn(TrackId, Option<u16>) -> LaneSize,
     ) -> Arrangement {
         arrange::arrange(&Input {
             settings: layout.arrangement,
             ruler_style: layout.ruler_style,
-            narrow_ruler,
+            narrow_ruler: frame.narrow_ruler,
             size: [rect.width(), rect.height()],
             sizes,
             lanes: &self.lanes,
             lane,
             scroll: self.scroll,
+            markers: !frame.markers.is_empty(),
         })
     }
 
@@ -858,7 +859,11 @@ fn lane_size(
         (Orientation::Vertical, _) if packets => PACKET_COLUMN_PX,
         (Orientation::Vertical, _) => LANE_COLUMN_PX,
     };
-    LaneSize { across: px.map_or(kind, f32::from), tall_head: series }
+    LaneSize {
+        across: px.map_or(kind, f32::from),
+        tall_head: series,
+        grows: px.is_none(),
+    }
 }
 
 /// The lanes of a frame, drawn from the worker's list.

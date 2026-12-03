@@ -25,6 +25,9 @@ pub struct OnScreen {
     pub keyframe: bool,
     /// Whether it is a picture of the fast video.
     pub fast: bool,
+    /// Whether it stands in for the frames it stands for: a picture of the fast video, or a keyframe shown as a
+    /// scrub's preview of the frames after it. The video's own frame replaces it once decoded.
+    pub stand_in: bool,
     /// Its picture, one `Arc` per frame decoded.
     pub picture: Arc<Picture>,
 }
@@ -75,8 +78,11 @@ impl std::error::Error for ReaderFault {
 pub(crate) enum PictureOrder {
     /// Nothing.
     Idle,
-    /// The frame on screen at `at`; with `preview`, the keyframe before it first.
-    Exact { at: Tick, preview: bool },
+    /// The frame on screen at `at`.
+    Exact { at: Tick },
+    /// A stand-in for the frame at `at`, decoded fast: the fast video's picture with `fast`, else the video's keyframe
+    /// before it.
+    Preview { at: Tick, fast: bool },
     /// Frames on from `from`, backward when `reverse`, at `pace`.
     Play { from: Tick, reverse: bool, pace: Pace },
 }
@@ -84,7 +90,7 @@ pub(crate) enum PictureOrder {
 impl PictureOrder {
     /// Whether the fast video's reader decodes it; the picture reader decodes every other.
     pub(crate) fn is_fast(self) -> bool {
-        matches!(self, Self::Play { pace: Pace::Fast, .. })
+        matches!(self, Self::Play { pace: Pace::Fast, .. } | Self::Preview { fast: true, .. })
     }
 }
 

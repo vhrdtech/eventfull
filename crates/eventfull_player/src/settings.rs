@@ -1,5 +1,5 @@
 //! The player's limits: how far each reader decodes ahead, when the fast video or only keyframes show, how large a
-//! reverse group is.
+//! reverse group is, how long a scrub settles.
 
 /// Full-size pictures the picture reader decodes ahead of the playhead.
 pub const PICTURES_AHEAD: usize = 8;
@@ -20,6 +20,9 @@ pub const KEYFRAME_SEARCH_FRAMES_MAX: u64 = 1200;
 pub const THUMBS_KEPT_MAX: usize = 512;
 /// Thumbnail requests waiting; the oldest drop first.
 pub const THUMB_REQUESTS_MAX: usize = 64;
+/// Milliseconds the playhead stays where a scrub put it before the exact frame decodes: a drag shows only previews,
+/// and the frame where it stops decodes once.
+pub const SCRUB_SETTLE_MS: u32 = 120;
 
 /// The player's limits, each defaulting to its constant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +45,8 @@ pub struct PlayerSettings {
     pub thumbs_kept_max: usize,
     /// [THUMB_REQUESTS_MAX].
     pub thumb_requests_max: usize,
+    /// [SCRUB_SETTLE_MS].
+    pub scrub_settle_ms: u32,
 }
 
 impl Default for PlayerSettings {
@@ -56,6 +61,7 @@ impl Default for PlayerSettings {
             keyframe_search_frames_max: KEYFRAME_SEARCH_FRAMES_MAX,
             thumbs_kept_max: THUMBS_KEPT_MAX,
             thumb_requests_max: THUMB_REQUESTS_MAX,
+            scrub_settle_ms: SCRUB_SETTLE_MS,
         }
     }
 }

@@ -57,7 +57,8 @@ pub(crate) fn draw(b: &mut Batch, f: &Frame, theme: &Theme, lane: &PacketLane, p
     }
 }
 
-/// A row: its fill when it warns or errs, its tick at its exact time, its outline when selected.
+/// A row: its fill when it warns or errs, its tick at its exact time, its outline when selected; fill and outline over
+/// its wrapped lines too.
 fn row(b: &mut Batch, f: &Frame, theme: &Theme, r: &Row) {
     let c = &theme.colors;
     let w = f.thick();
@@ -68,10 +69,11 @@ fn row(b: &mut Batch, f: &Frame, theme: &Theme, r: &Row) {
         (Severity::Normal, Some(k)) => category(c, k),
         (Severity::Normal, None) => c.ink2,
     };
-    let line_rect = f.rect(r.line - half + 1.0, r.line + half - 1.0, SIDE_PX, w - SIDE_PX);
+    let last = r.last_line();
+    let line_rect = f.rect(r.line - half + 1.0, last + half - 1.0, SIDE_PX, w - SIDE_PX);
     if r.error {
         // over whatever group it stands in
-        fill(b, f.rect(r.line - half, r.line + half, SIDE_PX, w - SIDE_PX), 0.0, c.bg);
+        fill(b, f.rect(r.line - half, last + half, SIDE_PX, w - SIDE_PX), 0.0, c.bg);
     }
     match r.severity {
         Severity::Error => fill(b, line_rect, theme.sizes.corner_px, c.error_bg),
@@ -81,7 +83,7 @@ fn row(b: &mut Batch, f: &Frame, theme: &Theme, r: &Row) {
     let at = r.at.round() + 0.5;
     line(b, [f.pt(at, 0.0), f.pt(at, TICK_PX as f32)], Stroke::new(TICK_STROKE_PX, fg));
     if r.selected {
-        let outline = f.rect(r.line - half, r.line + half, SIDE_PX, w - SIDE_PX);
+        let outline = f.rect(r.line - half, last + half, SIDE_PX, w - SIDE_PX);
         rect(b, outline, theme.sizes.corner_px, Color32::TRANSPARENT, Stroke::new(SELECTED_STROKE_PX, c.ink));
     }
 }

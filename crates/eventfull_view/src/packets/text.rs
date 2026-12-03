@@ -4,7 +4,7 @@
 use std::fmt;
 
 use crate::decode::Packet;
-use crate::texts::{Text, Texts};
+use crate::texts::{Text, TextList, Texts};
 
 /// Bytes a row shows raw; more are counted after them.
 pub const ROW_BYTES_MAX: usize = 8;
@@ -136,9 +136,76 @@ pub(crate) fn fit(texts: &mut Texts, t: Text, room: f64, width: &dyn Fn(&str) ->
     texts.push_prefix(t, cut, ELLIPSIS)
 }
 
+/// Text `t` of `texts` wrapped into lines measured by `width`: the first line `rooms.0` points wide, then at most
+/// `more_max` further lines `rooms.1` wide each, listed in `texts`.
+///
+/// A line breaks after a field first (two spaces), else at a space, else on a char. The last line is cut with
+/// [ELLIPSIS] where the rest does not fit it.
+pub(crate) fn wrap(
+    texts: &mut Texts,
+    t: Text,
+    (first, rest): (f64, f64),
+    more_max: usize,
+    width: &dyn Fn(&str) -> f64,
+) -> (Text, TextList) {
+    let start = texts.list_start();
+    let mut from = 0;
+    let mut head = Text::EMPTY;
+    for k in 0..=more_max {
+        let room = if k == 0 { first } else { rest };
+        let s = texts.get(t);
+        let tail = s.get(from..).unwrap_or_default();
+        from += tail.len() - tail.trim_start().len();
+        let tail = tail.trim_start();
+        let end = if k == more_max || width(tail) <= room {
+            None
+        } else {
+            break_at(tail, room, width)
+        };
+        let line = match end {
+            Some(end) => texts.part(t, from..from + tail.get(..end).unwrap_or_default().trim_end().len()),
+            None => fit(texts, texts.part(t, from..s.len()), room, width),
+        };
+        if k == 0 {
+            head = line;
+        } else if !line.is_empty() {
+            texts.list_push(line);
+        }
+        match end {
+            Some(end) => from += end,
+            None => break,
+        }
+    }
+    (head, texts.list_since(start))
+}
+
+/// Where the longest start of `s` that fits `room` points ends, in bytes: after a field, else at a space, else on a
+/// char; None where not even one char fits.
+fn break_at(s: &str, room: f64, width: &dyn Fn(&str) -> f64) -> Option<usize> {
+    let fits = |end: usize| end > 0 && width(s.get(..end).unwrap_or_default().trim_end()) <= room;
+    if let Some((i, _)) = s.rmatch_indices("  ").find(|(i, _)| fits(*i)) {
+        return Some(i);
+    }
+    if let Some((i, _)) = s.rmatch_indices(' ').find(|(i, _)| fits(*i)) {
+        return Some(i);
+    }
+    // the most chars that fit: binary search over char boundaries
+    let (mut lo, mut hi) = (0usize, s.chars().count());
+    let end_of = |n: usize| s.char_indices().nth(n).map_or(s.len(), |(i, _)| i);
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if fits(end_of(mid)) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    (lo > 0).then(|| end_of(lo))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Dur, ELLIPSIS, RowBytes, fit};
+    use super::{Dur, ELLIPSIS, RowBytes, fit, wrap};
     use crate::texts::Texts;
 
     #[test]
@@ -174,5 +241,30 @@ mod tests {
         let nine = "BMS_Status".get(..9).expect("ASCII");
         assert_eq!(texts.get(cut), format!("{nine}{ELLIPSIS}"));
         assert!(fit(&mut texts, t, 3.0, &w).is_empty());
+    }
+
+    #[test]
+    fn a_text_wraps_after_fields_then_spaces_then_chars() {
+        let w = |s: &str| s.chars().count() as f64 * 6.0;
+        let mut texts = Texts::default();
+        let t = texts.push("BMS_Status  soc=81.5 %  current=-12.25 A  state=charging");
+        // 25 chars a line: after a field, the unit kept with its value
+        let (head, more) = wrap(&mut texts, t, (150.0, 150.0), 8, &w);
+        assert_eq!(texts.get(head), "BMS_Status  soc=81.5 %");
+        assert_eq!(texts.list(more).collect::<Vec<_>>(), ["current=-12.25 A", "state=charging"]);
+        // one further line: the rest cut on it
+        let (head, more) = wrap(&mut texts, t, (150.0, 150.0), 1, &w);
+        assert_eq!(texts.get(head), "BMS_Status  soc=81.5 %");
+        assert_eq!(texts.list(more).collect::<Vec<_>>(), [format!("current=-12.25 A  state={ELLIPSIS}")]);
+        // no further line: cut as before
+        let (head, more) = wrap(&mut texts, t, (60.0, 150.0), 0, &w);
+        let nine = "BMS_Status".get(..9).expect("ASCII");
+        assert_eq!(texts.get(head), format!("{nine}{ELLIPSIS}"));
+        assert!(more.is_empty());
+        // a field wider than a line breaks at a space, a word wider than a line on a char
+        let t = texts.push("note=one two three  abcdefghijklmnop");
+        let (head, more) = wrap(&mut texts, t, (60.0, 60.0), 8, &w);
+        assert_eq!(texts.get(head), "note=one");
+        assert_eq!(texts.list(more).collect::<Vec<_>>(), ["two three", "abcdefghij", "klmnop"]);
     }
 }

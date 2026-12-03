@@ -548,7 +548,12 @@ fn a_drag_on_a_lane_s_lower_edge_sets_its_size() {
     let last = h.state().resized.last().copied();
     assert_eq!(
         last,
-        Some(LaneResize { track: frames, across_px: Some(want), done: true }),
+        Some(LaneResize {
+            track: frames,
+            orientation: eventfull_view::Orientation::Horizontal,
+            across_px: Some(want),
+            done: true
+        }),
         "{:?}",
         h.state().resized
     );
@@ -607,10 +612,56 @@ fn a_lane_follows_its_edge_while_dragged() {
         last,
         Some(LaneResize {
             track: frames,
+            orientation: eventfull_view::Orientation::Horizontal,
             across_px: Some((before + 30.0).round() as u16),
             done: true
         })
     );
+}
+
+/// A lane keeps a size for each way time runs: a drag with time across leaves its column with time down, and the
+/// other way round (TL-147).
+#[test]
+fn a_lane_keeps_its_size_for_each_way_time_runs() {
+    use eventfull_view::Orientation::{Horizontal, Vertical};
+    let mut h = harness(8);
+    let frames = h.state().sample.tracks[0];
+    let turn = |h: &mut Harness<'_, State>, o| {
+        h.state_mut().layout.arrangement.orientation = o;
+        settle(h, 8);
+    };
+    let size = |h: &Harness<'_, State>, o| {
+        let r = h.state().timeline.as_ref().and_then(|t| t.lane_rect(frames)).expect("frames' body");
+        if o == Horizontal { r.height() } else { r.width() }
+    };
+    turn(&mut h, Vertical);
+    let column = size(&h, Vertical);
+    turn(&mut h, Horizontal);
+    let head = h.state().timeline.as_ref().and_then(|t| t.head_rect(frames)).expect("frames' head");
+    drag(
+        &mut h,
+        egui::pos2(head.center().x, head.bottom()),
+        egui::vec2(0.0, 40.0),
+        egui::PointerButton::Primary,
+    );
+    let row = h.state().layout.lane(frames).and_then(|d| d.across_px).expect("a row height kept");
+    assert_eq!(h.state().layout.lane(frames).and_then(|d| d.down_px), None, "no column width set");
+    turn(&mut h, Vertical);
+    assert_eq!(size(&h, Vertical), column, "the column keeps its own size");
+    let head = h.state().timeline.as_ref().and_then(|t| t.head_rect(frames)).expect("frames' head");
+    drag(
+        &mut h,
+        egui::pos2(head.right(), head.center().y),
+        egui::vec2(30.0, 0.0),
+        egui::PointerButton::Primary,
+    );
+    let want = (column + 30.0).round() as u16;
+    assert_eq!(h.state().layout.lane(frames).and_then(|d| d.down_px), Some(want), "the column's width kept apart");
+    assert_eq!(h.state().layout.lane(frames).and_then(|d| d.across_px), Some(row), "the row's height stays");
+    let last = h.state().resized.last().copied();
+    assert_eq!(last.map(|r| (r.orientation, r.across_px)), Some((Vertical, Some(want))), "the host hears which");
+    turn(&mut h, Horizontal);
+    assert_eq!(size(&h, Horizontal), f32::from(row), "the row keeps its size");
 }
 
 /// A decoder of the sample's CAN errors: a label, a category and a tooltip line from the payload.
@@ -883,13 +934,10 @@ fn packet_harness(seed: u64, span_s: f64) -> Harness<'static, State> {
     h
 }
 
-/// With time down, a track whose decoder gives packets draws packet rows in a column of its own width (E14); the
+/// With time down, a track whose decoder gives packets draws packet rows in a column of its own width (E14), grown with
+/// the other default columns to fill the window; the
 /// layout's look keeps it glyphs.
 #[test]
-#[expect(
-    clippy::float_cmp_const,
-    reason = "the layout takes this value from the constant itself; no arithmetic rounds it"
-)]
 fn with_time_down_decoded_frames_draw_packet_rows() {
     let mut h = packet_harness(21, 0.01);
     let frames = *h.state().sample.more.last().expect("can1.frames");
@@ -900,7 +948,10 @@ fn with_time_down_decoded_frames_draw_packet_rows() {
     };
     assert!(!lane.rows.is_empty() || !lane.groups.is_empty(), "rows drawn");
     let rect = t.lane_rect(frames).expect("frames on screen");
-    assert_eq!(rect.width(), eventfull_timeline::widget::PACKET_COLUMN_PX, "a packet column's width");
+    let errors_px = t.lane_rect(errors).expect("errors on screen").width();
+    // default columns grow alike into the room the window leaves (TL-147)
+    assert!(rect.width() >= eventfull_timeline::widget::PACKET_COLUMN_PX, "a packet column's width: {rect:?}");
+    assert!(rect.width() > 3.0 * errors_px, "wider than a glyph column: {} against {errors_px}", rect.width());
     assert!(matches!(t.body(errors), Some(Body::Events(_))), "a track without packets keeps its glyphs");
     h.state_mut().layout.lane_mut(frames).look = eventfull_view::packets::LaneLook::Glyphs;
     settle(&mut h, 12);
