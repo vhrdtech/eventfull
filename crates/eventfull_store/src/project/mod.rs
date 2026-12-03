@@ -751,6 +751,20 @@ impl ProjectInner {
         self.call_locked(&mux, &mut w, actor, call).map(Ok)
     }
 
+    /// Begin run `run`: check its [Began](eventfull_core::Call::Began) entry as the model would, with nothing written,
+    /// then let `put` send the run's describe items, its record among them, and write the entry after them. Every run
+    /// the file names has its record there: a kill before the entry leaves describe items no entry names, never read.
+    pub(crate) fn begin(&self, run: RunId, put: impl FnOnce(&TapeMux<RunTapes>) -> Result<(), StoreError>) -> Result<EntryRef, StoreError> {
+        let mux = self.mux()?;
+        let mut w = self.lock();
+        if w.model.state.runs.contains_key(&run) {
+            return Err(StoreError::Project(eventfull_core::Refusal::BeganAlready { run }));
+        }
+        put(&mux)?;
+        let began = CallOwned::Began(eventfull_core::TracksOwned { run, tracks: Vec::new() });
+        self.call_locked(&mux, &mut w, self.options.actor, began)
+    }
+
     /// Prune track `track` of run `run` (CORE-133): check the call as the model would, encode the head `head` makes and
     /// ask the hook of the [PruneTrack](eventfull_core::PruneTrack) entry naming it, with nothing written. Then write
     /// the head as a value of the heads track, synced, and the entry, synced. A veto, or an adjust that changes the

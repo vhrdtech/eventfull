@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use eventfull_core::{FrameType, RunId};
 use eventfull_ffmpeg::{FfmpegError, PacketSink, Pump, PumpOptions, SourcePacket, StreamParams};
 use eventfull_packets::{Keys, PacketTape, PacketTrackDefs, PacketTrackError, PacketWriter, Recovered, TrackFile};
-use eventfull_store::{CloseAs, RunRefused, Store, StoreError, layout};
+use eventfull_store::{CloseAs, Store, layout};
 use eventfull_time::Tick;
 
 use crate::common;
@@ -231,15 +231,10 @@ fn keys_agree_with_the_packets_kept_wherever_either_file_was_cut() {
             let kept = keyframes(&store, run, &video);
             let keys = keys_of(&store, run, &video);
             assert!(keys.iter().all(|k| kept.contains(k)), "cut at {p} and {s}: no key of a packet lost");
-            let mut w = match store.reopen(run, common::options(2, 4)) {
-                Ok(w) => w,
-                // the project file cut before the run's record: a run with nothing to write on
-                Err(StoreError::Runs(RunRefused::Unreadable { .. })) => {
-                    assert_eq!((recovered.items, kept.len()), (0, 0), "cut at {p} and {s}: an unreadable run holds no packet");
-                    continue;
-                }
-                Err(e) => panic!("reopen after a cut at {p} and {s}: {e:?}"),
-            };
+            // the file names a run only with its record: every run it names is written on again
+            let mut w = store
+                .reopen(run, common::options(2, 4))
+                .unwrap_or_else(|e| panic!("reopen after a cut at {p} and {s}: {e:?}"));
             common::resumed(&mut w, &video, &recovered).finish().expect("finish");
             w.close(CloseAs::Closed).expect("close");
             assert_eq!(keys_of(&store, run, &video), kept, "cut at {p} and {s}: a key per keyframe kept");

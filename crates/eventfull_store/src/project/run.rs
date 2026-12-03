@@ -13,7 +13,7 @@ use ww_tape::{
     ChunkHead, ClockDefOwned, ClockNum, ClockSpec, ColumnSpec, Describe, ItemNum, OwnerId, Sample, SeriesGrid, TrackDef, TrackDefOwned,
     TrackNum,
 };
-use ww_tape_mux::{ChunkSender, ItemCarry, Leaves, RecordsHandle, SampleLeaves, StateHandle};
+use ww_tape_mux::{ChunkSender, ItemCarry, Leaves, RecordsHandle, SampleLeaves, StateHandle, TapeMux};
 use ww_tape_summary::{EventFields, EventRuns, Scalar};
 
 use super::{Home, ProjectInner};
@@ -96,8 +96,8 @@ impl ProjectRun {
     }
 
     /// Start run `run` in `project`: its describe items (`items`, encoded [Describe] records: run record, notes,
-    /// manifest) put for every piece that holds its tracks, and its [Began](eventfull_core::Call::Began) entry.
-    /// Readers in the process see it through `live`.
+    /// manifest) put for every piece that holds its tracks, then its [Began](eventfull_core::Call::Began) entry
+    /// ([ProjectInner::begin]). Readers in the process see it through `live`.
     pub(crate) fn begin<'b>(
         project: Arc<ProjectInner>,
         run: RunId,
@@ -116,13 +116,15 @@ impl ProjectRun {
             tracks: BTreeMap::new(),
             items: Vec::new(),
         };
-        // a run that began already is refused before anything of it is sent
-        r.project.call(CallOwned::Began(TracksOwned { run, tracks: Vec::new() }))?;
         let bundles = bundles
             .map(|b| Describe::from_ww_bytes(b).map_err(StoreError::Encode))
             .collect::<Result<Vec<_>, _>>()?;
-        r.project.mux()?.define_all(&bundles).map_err(StoreError::Mux)?;
-        r.put_items(items)?;
+        let project = Arc::clone(&r.project);
+        // a run that began already is refused before anything of it is sent
+        project.begin(run, |mux| {
+            mux.define_all(&bundles).map_err(StoreError::Mux)?;
+            r.put_items_in(mux, items)
+        })?;
         Ok(r)
     }
 
@@ -165,6 +167,12 @@ impl ProjectRun {
     /// Put the run's describe items `items` for every piece that holds its tracks, and hold those it put before no
     /// more: the run's describe changes as tracks are added.
     pub(crate) fn put_items(&mut self, items: &[Vec<u8>]) -> Result<(), StoreError> {
+        let project = Arc::clone(&self.project);
+        self.put_items_in(&*project.mux()?, items)
+    }
+
+    /// [Self::put_items] through `mux`, the project's writer, held by the caller.
+    fn put_items_in(&mut self, mux: &TapeMux<RunTapes>, items: &[Vec<u8>]) -> Result<(), StoreError> {
         let mut held = Vec::with_capacity(items.len());
         let mut old = std::mem::take(&mut self.items);
         for bytes in items {
@@ -174,14 +182,14 @@ impl ProjectRun {
                 continue;
             }
             if let Describe::Item(item) = Describe::from_ww_bytes(bytes).map_err(StoreError::Encode)? {
-                let hash = self.project.mux()?.put_item(&item, ItemCarry::Owner(self.owner)).map_err(StoreError::Mux)?;
+                let hash = mux.put_item(&item, ItemCarry::Owner(self.owner)).map_err(StoreError::Mux)?;
                 held.push((bytes.clone(), hash));
             }
         }
         self.items = held;
         for (_, hash) in old {
             if !self.items.iter().any(|(_, h)| *h == hash) {
-                self.project.mux()?.release_item(hash).map_err(StoreError::Mux)?;
+                mux.release_item(hash).map_err(StoreError::Mux)?;
             }
         }
         Ok(())

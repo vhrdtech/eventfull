@@ -273,6 +273,11 @@ fn open_cut(bytes: &[u8], opened: bool) -> Option<eventfull_core::ProjectState> 
         }
         assert_eq!(&read_all(&RunAt::new(scratch.path(), *id)), items, "at {cut}: the items a reader took of {id:?}");
     }
+    // a store lists its runs by their records: every run the file names has its record, one killed as it began too
+    let store = Store::open(&path, StoreOptions::deterministic()).unwrap_or_else(|e| panic!("store at {cut}: {e:?}"));
+    for id in after.runs.keys() {
+        store.run_record(*id).unwrap_or_else(|e| panic!("at {cut}: the record of {id:?}: {e:?}"));
+    }
     Some(before)
 }
 
