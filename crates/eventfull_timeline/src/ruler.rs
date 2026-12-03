@@ -606,6 +606,7 @@ fn head_cell(
             Reference::Cursor => "offset from cursor",
             Reference::WindowStart => "offset from window start",
             Reference::Pinned => "offset from reference",
+            Reference::PlayStart => "offset from play start",
         };
         let galley = painter.layout_no_wrap(what.to_owned(), theme.ui_font(), c.ink3);
         let top = foot - 6.0 - galley.size().y;

@@ -69,6 +69,7 @@ fn input<'a>(
         data: NO_SPANS,
         idle: NO_SPANS,
         reference: OffsetReference::CursorElseStart,
+        played_from: None,
         date: DateStyle::Iso,
     }
 }
@@ -1015,6 +1016,37 @@ fn offsets_reference_is_a_setting() {
     assert_eq!(v.offset_reference(), OffsetReference::CursorElseStart);
     v.set_offset_reference(OffsetReference::Pinned(pin));
     assert_eq!(v.offset_reference(), OffsetReference::Pinned(pin));
+}
+
+/// TL-141: while the transport plays, offsets that count from the cursor count from where play began, so the offset
+/// comb holds still under the moving playhead; a pinned reference and the window start stay as set.
+#[test]
+fn offsets_count_from_where_play_began_while_playing() {
+    let clock = utc();
+    let a = axis(0, 0.18, 1000.0);
+    let f = fit(Orientation::Horizontal);
+    let from = Tick(BASE + 50_000_000);
+    let mut inp = input(&clock, RulerStyle::Instrument, Some(Tick(BASE + 90_000_000)), None, &[]);
+    inp.played_from = Some(from);
+    let l = ruler::layout(&a, &inp, &f);
+    assert_eq!(l.reference, Reference::PlayStart);
+    let at = l.reference_along.expect("on the axis");
+    assert!((at - (550.0 + 0.05 / 0.18 * 1000.0)).abs() < 1e-6, "{at}");
+    assert!(l.labels.iter().any(|x| x.scale == Scale::Offset && x.text == "0" && (x.along - at).abs() < 1e-6));
+    inp.cursor = Some(Tick(BASE + 120_000_000));
+    let moved = ruler::layout(&a, &inp, &f);
+    let offsets = |l: &ruler::RulerLayout| -> Vec<(String, u64)> {
+        l.labels
+            .iter()
+            .filter(|x| x.scale == Scale::Offset)
+            .map(|x| (x.text.clone(), x.along.to_bits()))
+            .collect()
+    };
+    assert_eq!(offsets(&moved), offsets(&l), "the offset labels hold still as the playhead moves");
+    inp.reference = OffsetReference::WindowStart;
+    assert_eq!(ruler::layout(&a, &inp, &f).reference, Reference::WindowStart);
+    inp.reference = OffsetReference::Pinned(Tick(BASE));
+    assert_eq!(ruler::layout(&a, &inp, &f).reference, Reference::Pinned);
 }
 
 /// Owner, 18 Nov: labels fade with their position, never pop. A label's alpha is its clearance from the ruler's ends

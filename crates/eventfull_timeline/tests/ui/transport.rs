@@ -256,3 +256,30 @@ fn the_host_drives_the_playhead_and_hears_of_clicks() {
     let centre_s = w.center_s();
     assert!((cursor_s(&h) - centre_s).abs() < 0.01, "the lane's middle: {} {centre_s}", cursor_s(&h));
 }
+
+/// TL-141: zoomed in and playing, the offset comb holds still while the playhead crosses the page: its offsets count
+/// from where play began. Paused, they count from the cursor again.
+#[test]
+fn the_offset_comb_holds_still_while_playing() {
+    use eventfull_view::ruler::{Reference, Scale};
+    let offsets = |r: &TimelineResponse| -> Vec<(String, u64)> {
+        let labels = r.window.ruler.labels.iter().filter(|l| l.scale == Scale::Offset);
+        labels.map(|l| (l.text.clone(), l.along.to_bits())).collect()
+    };
+    let mut h = harness((0.0, 2.0));
+    settle(&mut h);
+    h.state_mut().view.set_cursor(Some(Tick(S / 5)));
+    h.key_press(Key::L);
+    tick(&mut h);
+    let first = tick(&mut h);
+    assert_eq!(first.window.ruler.reference, Reference::PlayStart);
+    assert!(!offsets(&first).is_empty(), "offsets shown");
+    for _ in 0..3 {
+        let r = tick(&mut h);
+        assert!(r.cursor_moved.is_some(), "the playhead moves");
+        assert_eq!(offsets(&r), offsets(&first), "the offset labels hold still");
+    }
+    h.key_press(Key::K);
+    let paused = tick(&mut h);
+    assert_eq!(paused.window.ruler.reference, Reference::Cursor);
+}

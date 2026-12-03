@@ -12,6 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- While playing, the ruler's offsets count from where play began, so the offset comb holds still (TL-141).
+
+### Added
+
+- `ViewState::played_from` and `RulerInput::played_from`; `Reference::PlayStart` names it in the ruler's head (TL-141).
+
 ## [0.50.3] - 2026-12-03
 
 ### Fixed

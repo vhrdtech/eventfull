@@ -199,6 +199,7 @@ fn lay_out_ruler(painter: &Painter, theme: &Theme, view: &ViewState, input: &Win
         data: input.data,
         idle: input.idle,
         reference: view.offset_reference(),
+        played_from: view.played_from(),
         date: DateStyle::default(),
     };
     let width = ruler::tick_width(painter, theme);
