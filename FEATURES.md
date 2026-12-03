@@ -2854,267 +2854,493 @@ Three independent reports of the survey said the same thing first: the list cove
 nothing of how the user works with it. There was no cursor, no selection and no view navigation. This area is
 that model; the new viewer starts here.
 
-- ✅ **IX-21 host-playhead**: the host's player owns time and drives the playhead (an app's audio position), for
-  replay with sound and video. `PlaySource::Host`: the host calls `ViewState::drive` each frame and plays, pauses or
-  changes speed by `ViewState::transport` when `TimelineResponse::transport_changed` says a key changed it; it seeks on
-  `cursor_moved` by `CursorBy::Pointer`. Follow works as on the own clock. Tested: `tests/ui/transport.rs`
-  `the_host_drives_the_playhead_and_hears_of_clicks`, `tests/it/transport.rs`.
-- 📋 **IX-1 cursor-and-skimmer**: two cursors. A parked cursor stays where the user clicked and is the reference
-  instant for every side view (table, register viewer, gauges). A skimmer is a thin full-height line that follows
-  the pointer with no click and shows its time and the live delta to the parked cursor: a measurement for free.
-  Side views preview the skimmer and revert when the pointer leaves; it can be switched off (Final Cut Pro
-  skimming; Vivado, Tracy, DSView for the cursor). *expected* for the cursor, *differentiator* for the pair
-- 📋 **IX-2 selection-model**: three separate things: the hovered event, the selected events, and a time selection
-  (a span, optionally limited to some tracks). Click selects an event, drag on the background selects time,
-  Shift extends either, Esc clears; one key turns the selected event into a time selection with its bounds;
-  "select all of the same kind" and "select what happened on every track at this instant". Everything else
-  consumes it: zoom, measure, statistics, export, filter, annotate (Perfetto, Trace Compass, Ableton, Pro Tools,
-  Sonic Visualiser, Blender). *expected*
-- 📋 **IX-3 selection-readout**: a fixed info bar: cursor time, selection start, end, duration and 1/duration as a
-  frequency, the visible span; the fields are editable ("select exactly 10 ms", go to a time). A details panel
-  gives, per track and kind in the selection, count, rate, total and mean duration, and min / avg / max and delta
-  for numeric tracks, plus the raw events as a list. Every analysis view can be scoped to the selection or to
-  the window (Perfetto, Chrome, Ellisys, Audition, Audacity, Praat, Otii, Joulescope). Engine: CORE-23, CORE-41.
-  *expected*
-- 📋 **IX-4 measure-cursors**: cursor pairs with a readout of delta time, frequency and the event count per track
-  between them; several pairs, pinned so they stay visible; between any two events on any tracks; a typed
-  delta; on analog tracks also delta value and slope. A throwaway variant: drag from A to B and read it, pin to
-  keep it as an annotation (PulseView, Saleae, DSView, Vivado, GTKWave, Ellisys, Sonic Visualiser, Tracy,
-  Simulink). The "measurements" word of TL-24; a slow marker workflow is the top Saleae complaint. *expected*
-- 📋 **IX-5 hover-measurement**: pointing at an event shows, with no click, its duration, the gap to the previous
-  and next one of its kind and the local rate; click, move, click gives the distance between events on two
-  tracks, with a live count of what lies between (DSView's hover, counter and edge-distance tools). *expected*
-- 📋 **IX-6 snapping**: the cursor, selection edges, measure ends and marker drags snap, within about 6-8 px, to
-  event starts and ends on the track under the pointer, then to markers, then to visible grid lines, from
-  visible tracks only. A full-height guide and a badge name the target ("CAN1 #48211 end"), a mark on the cursor
-  says whether it is locked to an edge or free, one modifier inverts snapping for the gesture, and the snapped
-  position doesn't shift by a pixel between zoom levels (Vivado, Sonic Visualiser, Reaper, Ableton, Premiere;
-  Perfetto #154 and Saleae users ask for it). *expected*
-- 📋 **IX-7 edge-stepping**: Tab moves the cursor to the next event edge on the focused track, Shift+Tab extends
-  the time selection to it: two keys select "this frame to the next" and the readout shows the exact delta.
-  With several tracks focused it goes to the nearest edge on any of them; `.` and `,` step on any visible
-  track; a small previous / next button sits at each end of a lane for the next event that is off screen; a
-  repeat count (Pro Tools tab-to-transient, Vivado, Saleae, Perfetto, Trace Compass, GTKWave). Makes the jumps of
-  TL-27 cursor movements. *differentiator*
-- 📋 **IX-8 zoom-gestures**: zoom to a dragged range, to the selection, fit everything, fit one event or group on
-  double-click, centre on the cursor, and one key that toggles between fit and the previous view. After a range
-  zoom, fit to the activity inside it, so a small blip takes one try. What stays fixed is a rule: the pointer
-  for wheel and pinch, the cursor for keys, the live edge while following; fast or inertial scrolling can't run
-  away; vertical zoom of a track has its own modifier (GTKWave, DSView, Saleae, Ableton, Logic, Premiere, Unity,
-  Ardour's zoom focus). Replaces the dead reset of TL-12. *expected*
-- 📋 **IX-9 view-history**: back and forward through views like a browser (Alt+Left / Alt+Right): time window,
-  vertical scroll, optionally track heights. Pushed on discrete jumps (fit, zoom to selection, go to, search
-  hit, step into), not on every wheel tick; a breadcrumb for step-ins; hold a key to peek at a marker or hit and
-  release to come back (Ableton, Logic, Cubase, Vampir, Chrome breadcrumbs, DSView, Wireshark's selection
-  history). *differentiator*
-- 📋 **IX-14 follow-mode**: live capture has three explicit states: follow (the "now" line pinned at about 85 % of
-  the width), fit, and free. Zooming keeps following and changes the span; any pan leaves follow at once and
-  visibly, with a "Live" pill that re-attaches on a click or End; it never resumes on its own. Smooth or page
-  scrolling; markers and selections stay put while data streams; typing a comment freezes the view. Like a
-  scope, a trigger (CORE-43) can drive the view: always show the latest match, or once and then stop (Ableton,
-  Sonic Visualiser, Tracy, SystemView, Foxglove, PulseView, vis-timeline `rollingMode`). The view moving under
-  the user is the most hated behaviour in every family surveyed. *expected*
-- 📋 **IX-10 keyboard-map**: a full map that works without the mouse: W / S zoom and A / D pan (shared by
-  Perfetto, Chrome, Tracy, Trace Compass, Speedscope), F fit selection, 0 fit all, + / - zoom, arrows for events
-  and lanes, Ctrl+F find with Enter / Shift+Enter, `?` shows the keys, every button's tooltip names its key.
-  *expected*
-- 📋 **IX-11 input-mapping**: (context, button, modifiers, gesture) maps to a command through a table the host app
-  can replace: what a plain drag does (pan or select), what the wheel does (zoom or scroll). Presets for people
-  arriving from Saleae, Perfetto, Wireshark or a DAW; pinch and two-finger pan always work (Reaper's mouse
-  modifiers, Chrome's classic and modern navigation). The tools disagree on every convention, so it has to be a
-  setting. *differentiator*
-- 🚧 **IX-12 command-registry**: everything the widget can do is a named command with an id and arguments ("zoom
-  to selection", "next error", "go to 100 ns", "pin tracks matching ..."). The host lists them in a palette,
-  binds keys, chains macros, runs a set at start-up, and drives the view from a script or another tool; the
-  kittest suite (TL-11) drives commands, not pixels (Perfetto commands and macros, Reaper's action list, Surfer's
-  command prompt and remote control; an automation API was Saleae's top request). *differentiator* View commands
-  by stable id with typed arguments, listed in `COMMANDS` (`eventfull_view/src/command.rs`, tests
-  `tests/it/commands.rs`); each has a description and a default key (`CommandSpec::description`, `key`; the host owns
-  the key map, IX-11), `nav.next_error` and `nav.previous_error` step to items with an error (`CommandEnv::step_error`), and
-  layout commands (pin, hide, fold, overlay) undo and redo through `CommandHistory` (`layout.undo`, `layout.redo`);
-  the palette, key bindings and macros come with the widget (P2555#18nov-0936).
-- 💡 **IX-13 ruler-as-control**: dragging on the ruler scrolls horizontally and zooms vertically in one gesture,
-  anchored where it was pressed; double-click fits the selection, or everything; the cursor shape says so. One
-  band of the ruler navigates, another holds markers and range selection (Ableton, Bitwig). *differentiator*
-- 🚧 **IX-15 replay-transport**: the cursor plays through recorded time so tables, gauges and the register viewer
-  animate: play, pause, J / K / L speed ladder forward and back, step by event or by time, loop the selection,
-  stop when a condition is met, and an event-paced mode (constant events per second), since real-time replay
-  of a ten-minute idle gap is useless; a hands-free auto-pan (every video editor, Foxglove, rerun, SavvyCAN,
-  Tektronix Wave Inspector). Needs CORE-55. Different from TL-29, which hides data. *differentiator* Built:
-  `eventfull_view::Transport` in `ViewState` (`transport.rs`, `state.rs` `advance`): the playhead is the cursor, moved
-  by a `PlayClock` times the speed and stopped at the run's ends; Space, J, K and L (ladder 1, 2, 4, 8 times, each
-  way) as commands `transport.*` and as keys of `Timeline`; follow turns pages (`Follow::Page`) or holds the playhead
-  at a place across the window (`Follow::Place`, TL-140), keeps following through a zoom and lets go on a pan or drag until play starts again.
-  Linked views see the playhead through the context. Tested: eventfull_view `tests/it/transport.rs`, eventfull_timeline
-  `tests/ui/transport.rs`; gallery page Transport. Not yet: stepping, looping the selection, stop conditions,
-  event-paced play, a "Live" pill for a detached follow.
-- 💡 **IX-16 focus-on-kind**: click a CAN id or a log module to lock focus: its events go to full contrast on all
-  tracks, in the overview and in the table, everything else fades, and the jump keys walk only those; Esc
-  clears. Hovering any event outlines all of its kind at once (League of Legends Pro View, Tracy, Unreal
-  Insights). Sticky form of TL-28. *differentiator*
-- 📋 **IX-17 hidden-state-indicators**: whenever something is hidden or altered (a filter, solo, shy lanes, focus,
-  collapsed gaps, a timeshift, a rollback) a badge sits on the control that undoes it, with a count ("12 of 40
-  tracks"), and one popover lists everything that is hidden with a reset each (Final Cut, Unreal, Tracy's
-  reminder icons). An analysis tool that hides data silently loses trust. *expected*
-- 💡 **IX-18 range-arithmetic**: keys on the time selection: shift it by its own length (step a periodic signal
-  window by window with the statistics following), double or halve it, select between two adjacent markers
-  (Ableton's loop brace). *delight*
-- 💡 **IX-19 multi-range-selection**: several time ranges at once, to compare their statistics, export only those
-  or view them with the gaps removed; per-track rectangular areas independent of the time selection (Sonic
-  Visualiser, ocenaudio, Reaper razor edits). *delight*
-- 💡 **IX-20 gesture-overlay**: a drag with the middle button is a gesture, shown as an overlay of directions:
-  left or right zooms to the span, up-left fits, up-right zooms out, down goes to the start or end (Surfer).
-  *delight*
+- 🚧 **IX-1 cursor-and-skimmer**
+  - Two cursors. A parked cursor stays where the user clicked and is the reference instant for every side view
+    (table, register viewer, gauges).
+  - A skimmer is a thin full-height line that follows the pointer with no click. It shows its time and the live delta
+    to the parked cursor: a measurement for free. Side views preview it and revert when the pointer leaves; it can be
+    switched off.
+  - The parked cursor is built: a click on a lane or the ruler puts it, a drag scrubs it (TL-119), and linked views
+    and the host share it through `ViewContext` (API-1).
+  - Where: `eventfull_view/src/state.rs`, `context.rs`; `eventfull_timeline/src/window/mod.rs`.
+  - Tested: `eventfull_timeline` `tests/ui/window.rs`
+    (`a_drag_on_the_ruler_or_the_lanes_moves_the_cursor_and_the_player_hears`), `eventfull_view` `tests/it/context.rs`.
+  - Open: the skimmer, its time and delta, side views previewing it.
+  - Seen in: Final Cut Pro skimming; Vivado, Tracy, DSView for the cursor. *expected* for the cursor, *differentiator*
+    for the pair.
+- 🚧 **IX-2 selection-model**
+  - Three separate things: the hovered event, the selected events, and a time selection (a span, optionally limited
+    to some tracks).
+  - Click selects an event, drag on the background selects time, Shift extends either, Esc clears. One key turns the
+    selected event into a time selection with its bounds. "Select all of the same kind" and "select what happened on
+    every track at this instant".
+  - Everything else consumes it: zoom, measure, statistics, export, filter, annotate.
+  - The model is built: `Selection` holds items and a range, the hover is apart (`ViewState::hover`), and linked views
+    share both. `select.clear` clears it, `view.zoom_to_selection` fits it, the readout bar shows the range (IX-3).
+  - Where: `eventfull_view/src/state.rs`, `context.rs`, `command.rs`.
+  - Tested: `eventfull_view` `tests/it/context.rs`, `tests/it/commands.rs`.
+  - Open: selecting by click or drag in the widget (a click selects only a packet row or a user item), Shift to
+    extend, an item to a range, select by kind or by instant, a range limited to some tracks.
+  - Seen in: Perfetto, Trace Compass, Ableton, Pro Tools, Sonic Visualiser, Blender. *expected*
+- 🚧 **IX-3 selection-readout**
+  - A fixed info bar: cursor time, selection start, end, duration and 1/duration as a frequency, the visible span. The
+    fields are editable ("select exactly 10 ms", go to a time).
+  - A details panel gives, per track and kind in the selection, count, rate, total and mean duration, and min / avg /
+    max and delta for numeric tracks, plus the raw events as a list.
+  - Every analysis view can be scoped to the selection or to the window.
+  - The bar is built: `arrange::readout` gives the cursor, the selection's ends, its Δ and rate and the host's own
+    fields, dropped by priority to fit. The width button shows the visible span (TL-139).
+  - Where: `eventfull_view/src/arrange/readout.rs`, `eventfull_timeline/src/window/chrome.rs`.
+  - Tested: `eventfull_view` `tests/it/arrange.rs` (`readout_fields_drop_by_priority_to_fit`).
+  - Open: editable fields, the details panel, analysis views scoped to the selection.
+  - Seen in: Perfetto, Chrome, Ellisys, Audition, Audacity, Praat, Otii, Joulescope. *expected*
+  - Refs: CORE-23, CORE-41 (the engine).
+- 📋 **IX-4 measure-cursors**
+  - Cursor pairs with a readout of delta time, frequency and the event count per track between them. Several pairs,
+    pinned so they stay visible, between any two events on any tracks; a typed delta; on analog tracks also delta value
+    and slope.
+  - A throwaway variant: drag from A to B and read it, pin to keep it as an annotation.
+  - The "measurements" word of TL-24. A slow marker workflow is the top Saleae complaint.
+  - The selection's Δ and rate on the readout bar (IX-3) is the only measurement today.
+  - Seen in: PulseView, Saleae, DSView, Vivado, GTKWave, Ellisys, Sonic Visualiser, Tracy, Simulink. *expected*
+- 📋 **IX-5 hover-measurement**
+  - Pointing at an event shows, with no click, its duration, the gap to the previous and next one of its kind and the
+    local rate.
+  - Click, move, click gives the distance between events on two tracks, with a live count of what lies between.
+  - Seen in: DSView's hover, counter and edge-distance tools. *expected*
+- 🚧 **IX-6 snapping**
+  - The cursor, selection edges, measure ends and marker drags snap, within about 6-8 px, to event starts and ends on
+    the track under the pointer, then to markers, then to visible grid lines, from visible tracks only.
+  - A full-height guide and a badge name the target ("CAN1 #48211 end"). A mark on the cursor says whether it is
+    locked to an edge or free, and one modifier inverts snapping for the gesture.
+  - The snapped position doesn't shift by a pixel between zoom levels.
+  - Built for user item drags: a move, a resize or a new span snaps to the nearest edge of the event lanes' marks and
+    the user items drawn, within `SNAP_PX` (6 points), the earlier tick of two as near (`Snap`).
+  - Where: `eventfull_view/src/edit/snap.rs`, `eventfull_timeline/src/widget/edit.rs`.
+  - Tested: `eventfull_view` `tests/it/edit.rs` (`snapping_to_item_edges`), `eventfull_timeline` `tests/ui/edit.rs`
+    (`a_drag_snaps_to_an_item_edge`).
+  - Open: snapping the cursor, selection edges and measure ends; markers and grid lines as targets; the guide, badge
+    and lock mark; the inverting modifier.
+  - Seen in: Vivado, Sonic Visualiser, Reaper, Ableton, Premiere; Perfetto #154 and Saleae users ask for it.
+    *expected*
+- 📋 **IX-7 edge-stepping**
+  - Tab moves the cursor to the next event edge on the focused track, Shift+Tab extends the time selection to it: two
+    keys select "this frame to the next" and the readout shows the exact delta.
+  - With several tracks focused it goes to the nearest edge on any of them. `.` and `,` step on any visible track; a
+    repeat count.
+  - A small previous / next button sits at each end of a lane for the next event that is off screen.
+  - Steps by item exist as view commands (`nav.next_item`, `nav.previous_item`, `nav.next_error`,
+    `nav.previous_error`, IX-12); edges, focused tracks and Tab do not.
+  - Seen in: Pro Tools tab-to-transient, Vivado, Saleae, Perfetto, Trace Compass, GTKWave. *differentiator*
+  - Refs: TL-27 (its jumps).
+- 🚧 **IX-8 zoom-gestures**
+  - Zoom to a dragged range, to the selection, fit everything, fit one event or group on double-click, centre on the
+    cursor, and one key that toggles between fit and the previous view.
+  - After a range zoom, fit to the activity inside it, so a small blip takes one try.
+  - What stays fixed is a rule: the pointer for wheel and pinch, the cursor for keys, the live edge while following.
+    Fast or inertial scrolling can't run away; vertical zoom of a track has its own modifier.
+  - Built: Ctrl+wheel and pinch zoom about the pointer, a right-drag zooms about where it began, a double-click on a
+    lane fits the run (TL-119). The width menu zooms about the cursor (TL-139); a zoom while following keeps the
+    follow handle (TL-140).
+  - Commands: `view.fit_all`, `view.zoom_to_selection`, `view.zoom_in`, `view.zoom_out` (about the middle),
+    `view.go_to` (centres on a tick).
+  - Where: `eventfull_timeline/src/window/mod.rs`, `eventfull_view/src/state.rs`, `command.rs`.
+  - Tested: `eventfull_timeline` `tests/ui/widget.rs` (`a_right_drag_zooms_and_a_double_click_fits_the_run`),
+    `tests/ui/window.rs`; `eventfull_view` `tests/it/commands.rs`.
+  - Open: zoom to a dragged range, fit one event on double-click, the fit and previous toggle, fit to activity,
+    vertical zoom, the zoom commands' keys in the widget.
+  - Seen in: GTKWave, DSView, Saleae, Ableton, Logic, Premiere, Unity, Ardour's zoom focus. *expected*
+- 📋 **IX-9 view-history**
+  - Back and forward through views like a browser (Alt+Left / Alt+Right): time window, vertical scroll, optionally
+    track heights.
+  - Pushed on discrete jumps (fit, zoom to selection, go to, search hit, step into), not on every wheel tick.
+  - A breadcrumb for step-ins; hold a key to peek at a marker or hit and release to come back.
+  - Seen in: Ableton, Logic, Cubase, Vampir, Chrome breadcrumbs, DSView, Wireshark's selection history.
+    *differentiator*
+- 📋 **IX-10 keyboard-map**
+  - A full map that works without the mouse: W / S zoom and A / D pan, F fit selection, 0 fit all, + / - zoom, arrows
+    for events and lanes, Ctrl+F find with Enter / Shift+Enter.
+  - `?` shows the keys; every button's tooltip names its key.
+  - So far the widget binds the transport keys (Space, J, K, L) and the edit keys (`EDIT_COMMANDS`). The view commands
+    carry default keys (`CommandSpec::key`: W, S, Home, Z, N, E), which the widget does not bind.
+  - Seen in: Perfetto, Chrome, Tracy, Trace Compass, Speedscope (W A S D). *expected*
+- 📋 **IX-11 input-mapping**
+  - (context, button, modifiers, gesture) maps to a command through a table the host app can replace: what a plain
+    drag does (pan or select), what the wheel does (zoom or scroll).
+  - Presets for people arriving from Saleae, Perfetto, Wireshark or a DAW; pinch and two-finger pan always work.
+  - The tools disagree on every convention, so it has to be a setting.
+  - So far keys only: a host rebinds the edit keys (`EditKeys`, `Timeline::set_edit_keys`) and turns the transport
+    keys off (`Timeline::set_transport_keys`). The pointer's table is fixed (TL-119).
+  - Seen in: Reaper's mouse modifiers, Chrome's classic and modern navigation. *differentiator*
+- 🚧 **IX-12 command-registry**
+  - Everything the widget can do is a named command with an id and arguments ("zoom to selection", "next error", "go
+    to 100 ns", "pin tracks matching ...").
+  - The host lists them in a palette, binds keys, chains macros, runs a set at start-up, and drives the view from a
+    script or another tool. The kittest suite (TL-11) drives commands, not pixels.
+  - View commands by stable id with typed arguments (`Command`, `CommandArg`), listed in `COMMANDS`, run by `apply`
+    against a `CommandEnv`. Each has a description and a default key (`CommandSpec::description`, `key`); the host
+    owns the key map (IX-11).
+  - Groups: `view.*` (fit, zoom, go to, pin, debug overlay), `nav.*` (next and previous item or error,
+    `CommandEnv::step_error`), `select.clear`, `lanes.*` (pin matching, unpin, hide, show, fold, unfold),
+    `transport.*` (IX-15).
+  - Layout commands undo and redo through `CommandHistory` (`layout.undo`, `layout.redo`, `HISTORY_MAX` 100); the
+    window and the reference clock stay. Edit commands are a second table, `EDIT_COMMANDS` (`edit.*`).
+  - Where: `eventfull_view/src/command.rs`, `edit/keys.rs`.
+  - Tested: `eventfull_view` `tests/it/commands.rs`, `tests/it/transport.rs` (`transport_commands_run_on_the_view`).
+  - Open: a `CommandEnv` over a store, the view commands' keys in the widget (it binds only the transport and edit
+    keys), the palette, macros, a start-up set, remote control.
+  - Seen in: Perfetto commands and macros, Reaper's action list, Surfer's command prompt and remote control; an
+    automation API was Saleae's top request. *differentiator*
+  - Refs: P2555#18nov-0936.
+- 💡 **IX-13 ruler-as-control**
+  - Dragging on the ruler scrolls horizontally and zooms vertically in one gesture, anchored where it was pressed;
+    double-click fits the selection, or everything; the cursor shape says so.
+  - One band of the ruler navigates, another holds markers and range selection.
+  - Today a drag on the ruler scrubs the cursor and a click puts it (TL-119); the follow handle sits on its edge
+    (TL-140).
+  - Seen in: Ableton, Bitwig. *differentiator*
+- 🚧 **IX-14 follow-mode**
+  - Live capture has three explicit states: follow (the "now" line pinned at about 85 % of the width), fit, and free.
+  - Zooming keeps following and changes the span. Any pan leaves follow at once and visibly; a click or End
+    re-attaches; it never resumes on its own. The view moving under the user is the most hated behaviour in every
+    family surveyed.
+  - Smooth or page scrolling; markers and selections stay put while data streams; typing a comment freezes the view.
+  - Like a scope, a trigger (CORE-43) can drive the view: always show the latest match, or once and then stop.
+  - Built (TL-140): the host's live time, through `ViewState::follow_to`, stays at a place a ruler handle sets
+    (`Follow::Place`, default the middle) or turns a page (`Follow::Page`). A zoom keeps follow. A pan or scrub lets
+    go (`Transport::is_detached`), shown on the follow button, until a click on it or play takes the view back.
+  - Where: `eventfull_view/src/transport.rs`, `state.rs`; `eventfull_timeline/src/window/follow.rs`, `ruler.rs`.
+  - Tested: `eventfull_view` `tests/it/transport.rs`
+    (`a_hosts_follow_time_moves_the_window_playing_or_not_until_a_pan_lets_go`); `eventfull_timeline`
+    `tests/ui/transport.rs` (`the_follow_button_turns_follow_off_and_takes_the_view_back_after_a_pan`).
+  - Open: the fit state, End to re-attach, freezing while typing, a trigger driving the view.
+  - Seen in: Ableton, Sonic Visualiser, Tracy, SystemView, Foxglove, PulseView, vis-timeline `rollingMode`.
+    *expected*
+- 🚧 **IX-15 replay-transport**
+  - The cursor plays through recorded time so tables, gauges and the register viewer animate: play, pause, J / K / L
+    speed ladder forward and back.
+  - Also: step by event or by time, loop the selection, stop when a condition is met, and an event-paced mode
+    (constant events per second), since real-time replay of a ten-minute idle gap is useless; a hands-free auto-pan.
+  - Different from TL-29, which hides data.
+  - Built: `Transport` in `ViewState`, advanced by `ViewState::advance`. The playhead is the cursor, moved by a
+    `PlayClock` times the speed and stopped at the run's ends.
+  - Space, J, K and L (ladder 1, 2, 4, 8 times, each way, `SPEED_MAX`) are commands `transport.*` and keys of
+    `Timeline`. Follow turns pages (`Follow::Page`) or holds the playhead at a place (`Follow::Place`, TL-140).
+  - Follow keeps through a zoom and lets go on a pan or drag until play starts or the follow button takes the view
+    back. Linked views see the playhead through the context.
+  - Where: `eventfull_view/src/transport.rs`, `state.rs`; `eventfull_timeline/src/widget/transport.rs`.
+  - Tested: `eventfull_view` `tests/it/transport.rs`, `eventfull_timeline` `tests/ui/transport.rs`; gallery page
+    Transport.
+  - Open: stepping, looping the selection, stop conditions, event-paced play.
+  - Seen in: every video editor, Foxglove, rerun, SavvyCAN, Tektronix Wave Inspector. *differentiator*
+  - Refs: CORE-55.
+- 💡 **IX-16 focus-on-kind**
+  - Click a CAN id or a log module to lock focus: its events go to full contrast on all tracks, in the overview and in
+    the table, everything else fades, and the jump keys walk only those; Esc clears.
+  - Hovering any event outlines all of its kind at once.
+  - Sticky form of TL-28.
+  - Seen in: League of Legends Pro View, Tracy, Unreal Insights. *differentiator*
+- 📋 **IX-17 hidden-state-indicators**
+  - Whenever something is hidden or altered (a filter, solo, shy lanes, focus, collapsed gaps, a timeshift, a
+    rollback), a badge sits on the control that undoes it, with a count ("12 of 40 tracks").
+  - One popover lists everything that is hidden, with a reset each.
+  - An analysis tool that hides data silently loses trust.
+  - Seen in: Final Cut, Unreal, Tracy's reminder icons. *expected*
+- 💡 **IX-18 range-arithmetic**
+  - Keys on the time selection: shift it by its own length (step a periodic signal window by window with the
+    statistics following), double or halve it, select between two adjacent markers.
+  - Seen in: Ableton's loop brace. *delight*
+- 💡 **IX-19 multi-range-selection**
+  - Several time ranges at once, to compare their statistics, export only those or view them with the gaps removed.
+  - Per-track rectangular areas independent of the time selection.
+  - Seen in: Sonic Visualiser, ocenaudio, Reaper razor edits. *delight*
+- 💡 **IX-20 gesture-overlay**
+  - A drag with the middle button is a gesture, shown as an overlay of directions: left or right zooms to the span,
+    up-left fits, up-right zooms out, down goes to the start or end.
+  - Today a middle-drag pans time (TL-119).
+  - Seen in: Surfer. *delight*
+- ✅ **IX-21 host-playhead**
+  - The host's player owns time and drives the playhead (an app's audio position), for replay with sound and video:
+    `PlaySource::Host`.
+  - The host calls `ViewState::drive` each frame. It plays, pauses or changes speed by `ViewState::transport` when
+    `TimelineResponse::transport_changed` says a key changed it, and seeks on `cursor_moved` by `CursorBy::Pointer`.
+  - Follow works as on the own clock.
+  - Where: `eventfull_view/src/transport.rs`, `state.rs`; `eventfull_timeline/src/widget/transport.rs`.
+  - Tested: `eventfull_timeline` `tests/ui/transport.rs` (`the_host_drives_the_playhead_and_hears_of_clicks`),
+    `eventfull_view` `tests/it/transport.rs` (`the_host_drives_the_playhead_and_follow_keeps_it_in_view`).
 
 ## Tracks and layout (`TRK`)
 
-- 📋 **TRK-1 header-switches**: per track: solo (show only these, click adds with Ctrl), mute (dim to a thin strip,
-  and leave out of search, jumps and statistics), shy with one global "hide shy" toggle, lock (offset and height
-  can't be dragged), pin (stays at the top while the rest scrolls, in an area with its own scrollbar), rename
-  with F2 (After Effects, Unreal Sequencer, Unity, Perfetto, Cubase). Extends TL-17. *expected*
-- 📋 **TRK-2 value-at-cursor**: the header column shows each track's value at the cursor, the last event at or
-  before it, muted when it is not an exact sample, updating while the cursor is dragged, with copy (GTKWave,
-  Surfer, Foxglove, Simulink, asammdf). Reading thirty tracks at one instant without hovering each. Needs
-  CORE-55. *expected*
-- 📋 **TRK-3 track-finder-and-filter**: a fuzzy finder to jump to a track, a filter box (several words, each a
-  substring), chips ("has errors", "has events in view"), tracks with nothing to show at this zoom hidden
-  automatically (Perfetto, Blender, Unreal, Tracy, Trace Compass, Tracealyzer). With IX-17. *expected*
-- 💡 **TRK-4 visibility-rules**: one-click rules for which tracks show: with events in the selection, with data
-  at the cursor, with errors in view; assignable to keys (Cubase / Nuendo visibility agents). With sixty tracks
-  and a 2 ms window this is how one sees what happened. *differentiator*
-- 📋 **TRK-5 height-presets**: stepped heights where each step is a defined layout: micro (a density or tick
-  strip, never nothing), small (one line), medium (decoded labels), large (labels and bytes, or a plot). A
-  modifier applies a change to all or to the selected tracks, also when dragging a border; fit all tracks to
-  the window; reset all (Pro Tools, Ableton; coarse heights and no reset are standing Ableton complaints).
-  Answers TL-16 and TL-6. *expected*
-- 💡 **TRK-6 zoom-toggle**: one key makes the selection fill the window in time and its tracks fill it in
-  height with the detailed layout; the same key restores exactly what was there (Pro Tools). *delight*
-- 💡 **TRK-7 split-by-key**: one click splits a track into lanes by a key (CAN id, I2C address, log level,
-  module, direction) and merges them back, without touching the storage; one lane can be focused while the
-  rest shrink to tick strips; colour follows the key (Final Cut roles and lanes, Ellisys "by master", Foxglove
-  dynamic series, SavvyCAN). RockFace TL-7 is one case of it. *differentiator*
-- 📋 **TRK-8 nested-lanes**: a track shows parent and child events (CORE-53) as lanes inside the lane, its height
-  following the depth, with a depth limit control; folded, the parent keeps the error flags of its children.
-  A compound item (a transaction, a repeating sequence of CORE-7, an "N similar" group of CORE-38, a virtual
-  event of CORE-47) expands in place into child lanes, or is stepped into: the view fits it, shows only the
-  tracks that take part, and a breadcrumb leads back (`capture > boot #3 > I2C init`). A layer selector shows
-  all layers or one. Decoder chains show as child lanes that fold (Tracy, Chrome, Ellisys, Total Phase, PulseView
-  and DSView decoder stacks, compound clips). *expected* for protocol work
-- 💡 **TRK-9 field-sub-lanes**: a frame track opens into one sub-lane per decoded field, each a state or value
-  strip; one key shows only the fields whose value changes in the window or selection (After Effects twirl-down
-  and its "show what changed" key). The general form of TL-31's sub-track columns. *differentiator*
-- 💡 **TRK-10 layers-in-a-lane**: a lane holds layers that share time and each have their own vertical scale: the
-  raw signal, the frames decoded from it, error instants from a checker, a derived value, a user annotation
-  layer; one is active, each can be hidden. A small closed set of generic layer kinds: instants, time values
-  (points, stems, curve), regions, boxes (a time by value rectangle: "the voltage stays within this window
-  during this interval"), text; each imports and exports CSV, so an external script can annotate a capture. A
-  slider blends two renderings of the same data (Sonic Visualiser, iZotope RX, Audacity multi-view). Would unify
-  TL-20, TL-24, TL-28, TL-33 and TL-39. *differentiator*
-- 📋 **TRK-11 group-summary-lane**: a collapsed group shows a merged strip of its children: activity, density, the
-  worst flag, so collapsing never hides an error; middle-click on a label zooms to the extent of its contents
-  (Blender's summary lane, SystemView's unified lane, Tracealyzer, Tracy). For TL-19. *expected*
-- 📋 **TRK-12 lane-housekeeping**: dividers with labels, blank and comment lanes, multi-select of lanes by drag,
-  select by regex, sort, a colour per lane and a colour cycle, cut / copy / paste of lanes, a resizable label
-  column, and undo / redo of layout changes, separate from view history (Surfer, GTKWave, Vivado; losing drag
-  multi-select is a Saleae Logic 2 complaint). *expected*
-- 💡 **TRK-13 track-manager**: the track table (TBL-2) with show / hide cells to click or sweep, a text filter,
-  double-click scrolls the track into view, selection mirrored with the timeline, lanes dragged to reorder
-  (Reaper track manager, Cubase visibility tab). *expected* at 30+ tracks
-- 💡 **TRK-14 track-versions**: one lane holds alternatives, switched in place: run 1, 2, 3 of a test, or the
-  same bytes under other decoder settings (baud rate, endianness, DBC version); switching one switches all lanes
-  to the version with the same id (Cubase track versions, Final Cut auditions). *delight*
-- 📋 **TRK-15 time-shift-gestures**: Ctrl+drag shifts one track in time, releasing the modifier first cancels;
-  pick an event on each of two tracks and "align these" computes the offset; two pairs give a linear correction
-  for drift; keys nudge; auto-align by correlating event patterns. The applied offset is a badge on the header
-  with a reset, it is shown on each event, and tracks that move together carry a group badge (GTKWave,
-  Wireshark time shift, DaVinci Resolve auto-align, asammdf, Audacity sync-lock). The UI of CORE-3, CORE-28 and
-  TL-23. *expected*
-- 📋 **TRK-16 value-formats-and-maps**: per track, without code: hex, decimal, signed, binary, ASCII, fixed point
-  with N bits; a value to name map from a text file, with an optional colour; a translator in an external
-  process or a wasm module (GTKWave, Surfer, Saleae's radix). Beside the decoders in code of TL-2. *expected*
-- ✅ **TRK-17 lane-placement-rules**: lanes placed by the layout, then producer hints, then relations, then the path,
-  then the id (`eventfull_view` `lanes.rs`, LP-3 of P2555 lane placement). A child (`parent`) nests in its parent's
-  lane, a derived track (`source`) hangs under its source, children first; derived tracks group by the path they do
-  not share with their source. Guards: a target hidden, absent or on another lane group places by path; a cycle
-  breaks at its lowest id; pinned, `LaneDef::detach`, hint `ByPath` and a user group without the target place by the
-  layout or path. `GroupKey::Under` folds a lane's subtree; `Layout::nest_max` cuts child levels into the deepest
-  shown lane's `Fold`. `TrackInfo::from(&TrackFacts)`. An `Over` hint whose layer is refused places like `Beside`
-  (TRK-18). Tests: `tests/it/placement.rs`.
-- ✅ **TRK-18 overlay-lanes**: a lane draws layers of other tracks over its host track, or the host in another run
-  (`eventfull_view` `lanes.rs`, LP-4 of P2555 lane placement). `Entry::Track::over` lists them bottom first; a layer's
-  track gets no lane. `Layout::overlays` (`OverlayDef`, `LayerRef` with an optional pinned run) replaces whole what
-  `Over` hints give a host. A layer is refused, and keeps its lane, when hidden, on another lane group, already in an
-  overlay, past `LAYERS_MAX` or of a third value type (`SCALES_MAX` 2, by `TrackFacts::values`). `add_layer` and
-  `remove_layer` write only what differs from the hints; `drop_gone` drops overlays of gone tracks. Painting the
-  layers is TL-97. Tests: `tests/it/overlays.rs`.
-- 📋 **TRK-19 pinned-run-layers**: a layer pinned to a run other than its track's current one (`LayerRef::run`), "run 3 over
-  run 5" of one signal, is read in that run. Today such a layer shows a grey chip and is not drawn (TL-97): the worker
-  reads tracks by the catalogue's facts, one run per track, and its lanes key by track.
+- 📋 **TRK-1 header-switches**
+  - Per track: solo (show only these, click adds with Ctrl), mute (dim to a thin strip, and leave out of search, jumps
+    and statistics), shy with one global "hide shy" toggle.
+  - Lock (offset and height can't be dragged), pin (stays at the top while the rest scrolls, in an area with its own
+    scrollbar), rename with F2.
+  - Pin and hide exist in the layout (`LaneDef::pinned`, `hidden`) and as commands (`lanes.pin_matching`,
+    `lanes.unpin_all`, `lanes.hide`, `lanes.show`). Pinned lanes lead their lane group, without a scroll area of their
+    own; the lane menu (TL-142) has no switches yet.
+  - Seen in: After Effects, Unreal Sequencer, Unity, Perfetto, Cubase. *expected*
+  - Refs: TL-17 (extends it).
+- 🚧 **TRK-2 value-at-cursor**
+  - The header column shows each track's value at the cursor: the last event at or before it, muted when it is not an
+    exact sample, updating while the cursor is dragged, with copy.
+  - Reading thirty tracks at one instant without hovering each.
+  - Built for series: a series lane draws each channel's value at the cursor, the sample there or between two
+    (`series::CursorValue`). An overlay lane's chips give each layer's value at the cursor, or an events layer's item
+    count.
+  - Where: `eventfull_view/src/series/cursor.rs`, `eventfull_timeline/src/widget/layers.rs`.
+  - Tested: `eventfull_view` `tests/it/series.rs` (`the_value_at_the_cursor_is_a_sample_or_between_two`,
+    `the_cursor_value_holds_over_random_windows`).
+  - Open: event tracks' last event at or before the cursor (`EventReads::last_at_or_before`, CORE-55), a column for
+    every track, the muted inexact value, copy.
+  - Seen in: GTKWave, Surfer, Foxglove, Simulink, asammdf. *expected*
+- 📋 **TRK-3 track-finder-and-filter**
+  - A fuzzy finder to jump to a track, a filter box (several words, each a substring), chips ("has errors", "has events
+    in view").
+  - Tracks with nothing to show at this zoom are hidden automatically.
+  - Today `lanes.pin_matching` pins lanes whose path contains a text.
+  - Seen in: Perfetto, Blender, Unreal, Tracy, Trace Compass, Tracealyzer. *expected*
+  - Refs: IX-17.
+- 💡 **TRK-4 visibility-rules**
+  - One-click rules for which tracks show: with events in the selection, with data at the cursor, with errors in view;
+    assignable to keys.
+  - With sixty tracks and a 2 ms window this is how one sees what happened.
+  - Seen in: Cubase / Nuendo visibility agents. *differentiator*
+- 📋 **TRK-5 height-presets**
+  - Stepped heights where each step is a defined layout: micro (a density or tick strip, never nothing), small (one
+    line), medium (decoded labels), large (labels and bytes, or a plot).
+  - A modifier applies a change to all or to the selected tracks, also when dragging a border; fit all tracks to the
+    window; reset all.
+  - So far: a producer hints a size class (`TrackHints::size`, `SizeClass`) and the theme has the sizes
+    (`lane_micro_px` to `lane_large_px`), but the widget sizes a lane by its kind. A drag on a lane's edge sets its
+    size, a double-click resets it (TL-135); lanes of default size fill the window (TL-147).
+  - Seen in: Pro Tools, Ableton; coarse heights and no reset are standing Ableton complaints. *expected*
+  - Refs: TL-16 (answers it).
+- 💡 **TRK-6 zoom-toggle**
+  - One key makes the selection fill the window in time and its tracks fill it in height with the detailed layout.
+  - The same key restores exactly what was there.
+  - Seen in: Pro Tools. *delight*
+- 💡 **TRK-7 split-by-key**
+  - One click splits a track into lanes by a key (CAN id, I2C address, log level, module, direction) and merges them
+    back, without touching the storage.
+  - One lane can be focused while the rest shrink to tick strips; colour follows the key.
+  - RockFace TL-7 is one case of it.
+  - Seen in: Final Cut roles and lanes, Ellisys "by master", Foxglove dynamic series, SavvyCAN. *differentiator*
+- 🚧 **TRK-8 nested-lanes**
+  - A track shows parent and child events (CORE-53) as lanes inside the lane, its height following the depth, with a
+    depth limit control. Folded, the parent keeps the error flags of its children.
+  - A compound item (a transaction, a repeating sequence of CORE-7, an "N similar" group of CORE-38, a virtual event
+    of CORE-47) expands in place into child lanes, or is stepped into.
+  - Stepped into, the view fits it, shows only the tracks that take part, and a breadcrumb leads back
+    (`capture > boot #3 > I2C init`).
+  - A layer selector shows all layers or one. Decoder chains show as child lanes that fold.
+  - Built: a child track (relation `parent`) nests in its parent's lane (TRK-17). `Layout::nest_max` (default
+    `NEST_DEFAULT` 4) limits the levels; deeper ones fold into the deepest shown lane's `Fold`, which lists them.
+  - Where: `eventfull_view/src/lanes.rs`, `layout.rs`.
+  - Tested: `eventfull_view` `tests/it/placement.rs` (`child_levels_past_nest_max_fold_into_the_deepest_shown`).
+  - Open: a depth control in the widget, a folded lane's children's error flags drawn, compound items expanded or
+    stepped into, the breadcrumb, the layer selector.
+  - Seen in: Tracy, Chrome, Ellisys, Total Phase, PulseView and DSView decoder stacks, compound clips. *expected* for
+    protocol work
+- 💡 **TRK-9 field-sub-lanes**
+  - A frame track opens into one sub-lane per decoded field, each a state or value strip.
+  - One key shows only the fields whose value changes in the window or selection.
+  - The general form of TL-31's sub-track columns.
+  - Seen in: After Effects twirl-down and its "show what changed" key. *differentiator*
+- 🚧 **TRK-10 layers-in-a-lane**
+  - A lane holds layers that share time and each have their own vertical scale: the raw signal, the frames decoded
+    from it, error instants from a checker, a derived value, a user annotation layer. One is active, each can be
+    hidden.
+  - A small closed set of generic layer kinds: instants, time values (points, stems, curve), regions, boxes (a time by
+    value rectangle), text. Each imports and exports CSV, so an external script can annotate a capture.
+  - A slider blends two renderings of the same data.
+  - Built as overlay lanes (TRK-18, TL-97): layers of other tracks over a host, at most two value scales
+    (`SCALES_MAX`), the active one picked by a click on its chip. User items draw over the lanes (API-5).
+  - Open: the generic layer kinds, CSV import and export, the blend slider, hiding a layer in place.
+  - Seen in: Sonic Visualiser, iZotope RX, Audacity multi-view. *differentiator*
+  - Refs: TL-20, TL-24, TL-28, TL-33 and TL-39, which it would unify.
+- 📋 **TRK-11 group-summary-lane**
+  - A collapsed group shows a merged strip of its children: activity, density, the worst flag, so collapsing never
+    hides an error.
+  - Middle-click on a label zooms to the extent of its contents.
+  - The lane model lists what a summary needs (`Entry::Group::members`, `Fold::hidden`); the widget draws no summary.
+  - Seen in: Blender's summary lane, SystemView's unified lane, Tracealyzer, Tracy. *expected*
+  - Refs: TL-19.
+- 🚧 **TRK-12 lane-housekeeping**
+  - Dividers with labels, blank and comment lanes, multi-select of lanes by drag, select by regex, sort, a colour per
+    lane and a colour cycle, cut / copy / paste of lanes, a resizable label column.
+  - Undo / redo of layout changes, separate from view history.
+  - Built: layout undo and redo (`CommandHistory`, `layout.undo`, `layout.redo`), apart from the window.
+  - Where: `eventfull_view/src/command.rs`.
+  - Tested: `eventfull_view` `tests/it/commands.rs` (`layout_commands_undo_and_redo`).
+  - Open: dividers, blank and comment lanes, multi-select by drag, select by regex, sort, lane colours, cut / copy /
+    paste of lanes, a resizable label column.
+  - Seen in: Surfer, GTKWave, Vivado; losing drag multi-select is a Saleae Logic 2 complaint. *expected*
+- 💡 **TRK-13 track-manager**
+  - The track table (TBL-2) with show / hide cells to click or sweep, a text filter, double-click scrolls the track
+    into view, selection mirrored with the timeline, lanes dragged to reorder.
+  - Seen in: Reaper track manager, Cubase visibility tab. *expected* at 30+ tracks
+- 💡 **TRK-14 track-versions**
+  - One lane holds alternatives, switched in place: run 1, 2, 3 of a test, or the same bytes under other decoder
+    settings (baud rate, endianness, DBC version).
+  - Switching one switches all lanes to the version with the same id.
+  - Seen in: Cubase track versions, Final Cut auditions. *delight*
+- 📋 **TRK-15 time-shift-gestures**
+  - Ctrl+drag shifts one track in time; releasing the modifier first cancels. Keys nudge.
+  - Pick an event on each of two tracks and "align these" computes the offset; two pairs give a linear correction for
+    drift; auto-align by correlating event patterns.
+  - The applied offset is a badge on the header with a reset, shown on each event. Tracks that move together carry a
+    group badge.
+  - The store side exists: a manual map segment between two clocks (`PutMapSegment`, `DropMapSegment`).
+  - Seen in: GTKWave, Wireshark time shift, DaVinci Resolve auto-align, asammdf, Audacity sync-lock. *expected*
+  - Refs: CORE-28, TL-23 (the UI of both).
+- 📋 **TRK-16 value-formats-and-maps**
+  - Per track, without code: hex, decimal, signed, binary, ASCII, fixed point with N bits.
+  - A value to name map from a text file, with an optional colour.
+  - A translator in an external process or a wasm module.
+  - Beside the decoders by item type of TL-90.
+  - Seen in: GTKWave, Surfer, Saleae's radix. *expected*
+- ✅ **TRK-17 lane-placement-rules**
+  - Lanes are placed by the layout, then producer hints, then relations, then the path, then the id.
+  - A child (`parent`) nests in its parent's lane; a derived track (`source`) hangs under its source, children first.
+    Derived tracks group by the path they do not share with their source.
+  - Guards: a target hidden, absent or on another lane group places by path; a cycle breaks at its lowest id. Pinned
+    lanes, `LaneDef::detach`, hint `ByPath` and a user group without the target place by the layout or path.
+  - `GroupKey::Under` folds a lane's subtree. `Layout::nest_max` cuts child levels into the deepest shown lane's
+    `Fold`. `TrackInfo::from(&TrackFacts)` takes relations and hints.
+  - An `Over` hint whose layer is refused places like `Beside` (TRK-18).
+  - Where: `eventfull_view/src/lanes.rs`.
+  - Tested: `eventfull_view` `tests/it/placement.rs`.
+  - Refs: LP-3 of P2555 lane placement.
+- ✅ **TRK-18 overlay-lanes**
+  - A lane draws layers of other tracks over its host track, or the host in another run. `Entry::Track::over` lists
+    them bottom first; a layer's track gets no lane.
+  - `Layout::overlays` (`OverlayDef`, `LayerRef` with an optional pinned run) replaces whole what `Over` hints give a
+    host.
+  - A layer is refused, and keeps its lane, when hidden, on another lane group, already in an overlay, past
+    `LAYERS_MAX` (8) or of a third value type (`SCALES_MAX` 2, by `TrackFacts::values`).
+  - `add_layer` and `remove_layer` write only what differs from the hints; `LayoutOwned::drop_gone` drops overlays of
+    gone tracks. Painting the layers is TL-97.
+  - Where: `eventfull_view/src/lanes.rs`, `layout.rs`.
+  - Tested: `eventfull_view` `tests/it/overlays.rs`.
+  - Refs: LP-4 of P2555 lane placement.
+- 📋 **TRK-19 pinned-run-layers**
+  - A layer pinned to a run other than its track's current one (`LayerRef::run`), "run 3 over run 5" of one signal, is
+    read in that run.
+  - Today such a layer shows a grey chip and is not drawn (TL-97, `Part::drawn`).
+  - Open: reading a layer in its pinned run. The worker reads tracks by the catalogue's facts, one run per track, and
+    its lanes key by track.
+  - Where: `eventfull_timeline/src/widget/layers.rs`, `worker.rs`.
 
 ## Markers and annotations (`MRK`)
 
 TL-24 and TL-25 are the one-line origin of this area; these items say what they have to be.
 
-- 🚧 **MRK-1 marker-objects**: a marker is a point or a range with a colour, a name, a note and a type (with its
-  icon). `M` drops one at the cursor, also during a live capture: the name field opens inline and typing never
-  pauses the capture; with a selection the same key makes a range; Alt-drag splits a point into a range; the
-  duration is always shown and can be typed. The rule for where it lands is explicit: on the hovered or
-  selected event if there is one, otherwise on the timeline (Premiere, DaVinci Resolve, After Effects, Audacity,
-  Ableton; hidden duration and markers on the wrong target are their complaints). *expected*
-  Built (API-5): `Marker` with `MarkerKind` Note, Bookmark, Issue and Flag; `M` at the selected range, else the
-  hovered item, else the cursor (`edit::Target`); the name field opens in place, text selected; Alt-drag on a lane
-  drags out a new span. Open: Alt-drag splitting a point, the duration shown and typed, kind icons, a live capture
-  test.
-- 📋 **MRK-2 quick-marker-slots**: Shift+1..9 sets a numbered marker at the cursor, 1..9 jumps to it; a small
-  window shows the time differences between all markers and the cursor (Surfer, GTKWave's named markers, After
-  Effects; single-key markers are what Saleae Logic 1 users miss most). *expected*
-- 📋 **MRK-3 marker-lanes**: several named lanes under the ruler ("my notes", "test steps" written by the test
-  script, "triggers", "decoder errors"), each hideable, one of them the target for new markers; a range marker
-  is also a zoom target and an export range; a lane can be filled by a query (Pro Tools marker rulers, Cubase
-  cycle markers, WaveLab typed markers, Grafana annotation queries, Trace Compass marker axis). *differentiator*
-- 📋 **MRK-4 marker-manager**: a table of all markers: number, name, start, end, length, colour, tags; a click
-  jumps (or only selects); filter by text, colour or tag; batch recolour and delete; export as CSV or Markdown
-  with timestamps, the report of a debugging session, and import, so markers travel with a capture (Reaper,
-  Pro Tools, Nuendo, Premiere, Resolve's edit index). Plain export stays even if sync is added later.
-  *expected*
-- 📋 **MRK-6 time-references**: set t = 0 at a marker, an event or the trigger, by right-click; several references
-  at once; times left of zero are negative; a second, floating ruler shows time from the reference while the
-  absolute ruler stays. In the table, time columns as delta to the previous event, to the previous visible one,
-  to the previous of the same kind, and to the reference, with a precision setting; references aren't hidden by
-  a filter and are saved with the capture (Wireshark time references, Vivado's floating ruler, Saleae, SystemView,
-  CanKing; Wireshark loses them on close). Extends TL-22. *expected*
-- 📋 **MRK-7 annotation-anchors**: an annotation is anchored to an event (and survives a timeshift, a clock-domain
-  shift or a backfill), to a time, to a track, time and value, or to one field of an event; default to the
-  event when dropped on one. Zoomed out it collapses to a pin; it can carry attachments (text, a file, a URL);
-  the capture has notes of its own. Whether annotations live in the capture file or beside it is decided with
-  CORE-19 (Tracy's sidecar gets lost when a trace is passed on; Chrome saves them in the file) (LeCroy markers,
-  Keysight bookmarks; PicoScope users asked for years for notes that stay with the data). *expected*
-- 📋 **MRK-12 trigger-markers**: each trigger hit is a fixed line that can't be moved, with a key to jump to it,
-  an automatic jump when a capture ends, and the trigger as a choice for t = 0 (PulseView, Saleae). Widget side
-  of CORE-43. *expected*
-- 💡 **MRK-5 comment-threads**: a comment has an author, a time, replies and a resolved state; `#tags` in the
-  text become filters; arrows and boxes belong to a comment and are drawn only while it is focused, which also
-  settles the overlay collisions of TL-24; a range comment zooms to its range (Frame.io). For captures passed
-  between people. *differentiator*
-- 💡 **MRK-9 saved-views**: a numbered slot stores the view of a finding: time range, which tracks show and at
-  what height, optionally the selection and the filter, with a checkbox per property so a layout can be recalled
-  without moving in time. "Bus-off at T+12.4 s, only CAN1 and the power rail, zoomed to 2 ms" is one key, and it
-  travels with the capture (Pro Tools memory locations, Reaper screensets, Ardour, Tracy annotations).
-  *differentiator*
-- 💡 **MRK-10 chapters**: the capture is cut into chapters from structure the apps already find (a device
-  reset, connect and disconnect, a power state, a test step, a trigger hit) and from manual chapter markers;
-  the overview is segmented, the current chapter is named in the header, keys go to the previous and next
-  (YouTube and Twitch chapters). *differentiator*
-- 💡 **MRK-8 tagging-panel**: user events (TL-25) from a panel of named buttons with hotkeys ("glitch seen",
-  "button pressed", "motor stalled"), each with a lead and a lag time, because people react after the fact; the
-  results land on a track per tag, and a matrix counts tags against tracks or kinds (Hudl Sportscode, Dartfish).
-  Feeds CORE-44. *differentiator*
-- 💡 **MRK-13 saved-searches**: a search saved under a name is a live collection that fills itself, listed
-  with the markers and shown as its own track (CORE-47); a flag put on a kind shows on every instance of it, in
-  every view (DaVinci Resolve smart bins and flags). *differentiator*
-- 💡 **MRK-11 aligned-boundaries**: on annotation and state lanes, a small handle where the cursor crosses each
-  lane inserts a boundary at exactly that time; boundaries at the same time on several lanes drag together
-  (Praat, Audacity). *delight*
+- 🚧 **MRK-1 marker-objects**
+  - A marker is a point or a range with a colour, a name, a note and a type (with its icon).
+  - `M` drops one at the cursor, also during a live capture: the name field opens inline and typing never pauses the
+    capture. With a selection the same key makes a range; Alt-drag splits a point into a range.
+  - The duration is always shown and can be typed.
+  - The rule for where it lands is explicit: on the hovered or selected event if there is one, otherwise on the
+    timeline.
+  - Built (API-5): `Marker` with `MarkerKind` Note, Bookmark, Issue and Flag. `M` (Bookmark), Shift+M (Note) and F
+    (Flag) land on the selected range, else the hovered item, else the cursor (`edit::Target`).
+  - The name field opens in place, text selected. Alt-drag on a lane drags out a new span; a flag draws as a pennant,
+    the kinds by colour.
+  - Where: `eventfull_core/src/user.rs`, `eventfull_view/src/edit/`, `eventfull_timeline/src/widget/edit.rs`.
+  - Tested: `eventfull_view` `tests/it/edit.rs`, `eventfull_timeline` `tests/ui/edit.rs`
+    (`a_marker_named_moved_deleted_and_each_undone`).
+  - Open: Alt-drag splitting a point, the duration shown and typed, kind icons, a key for Issue, a live capture test.
+  - Seen in: Premiere, DaVinci Resolve, After Effects, Audacity, Ableton; hidden duration and markers on the wrong
+    target are their complaints. *expected*
+- 📋 **MRK-2 quick-marker-slots**
+  - Shift+1..9 sets a numbered marker at the cursor, 1..9 jumps to it.
+  - A small window shows the time differences between all markers and the cursor.
+  - So far the marker column draws the host's numbered point markers (`window::Marker::number`, `Frame::markers`).
+  - Seen in: Surfer, GTKWave's named markers, After Effects; single-key markers are what Saleae Logic 1 users miss
+    most. *expected*
+- 📋 **MRK-3 marker-lanes**
+  - Several named lanes under the ruler ("my notes", "test steps" written by the test script, "triggers", "decoder
+    errors"), each hideable, one of them the target for new markers.
+  - A range marker is also a zoom target and an export range; a lane can be filled by a query.
+  - So far one marker lane under the ruler shows the host's point markers. With time down it is a column of names or
+    numbers by width (`MarkerColumn`). User markers (MRK-1) draw over the lanes instead.
+  - Seen in: Pro Tools marker rulers, Cubase cycle markers, WaveLab typed markers, Grafana annotation queries, Trace
+    Compass marker axis. *differentiator*
+- 📋 **MRK-4 marker-manager**
+  - A table of all markers: number, name, start, end, length, colour, tags. A click jumps (or only selects).
+  - Filter by text, colour or tag; batch recolour and delete.
+  - Export as CSV or Markdown with timestamps, the report of a debugging session, and import, so markers travel with a
+    capture. Plain export stays even if sync is added later.
+  - Seen in: Reaper, Pro Tools, Nuendo, Premiere, Resolve's edit index. *expected*
+- 💡 **MRK-5 comment-threads**
+  - A comment has an author, a time, replies and a resolved state; `#tags` in the text become filters.
+  - Arrows and boxes belong to a comment and are drawn only while it is focused, which also settles the overlay
+    collisions of TL-24. A range comment zooms to its range.
+  - For captures passed between people.
+  - Seen in: Frame.io. *differentiator*
+- 🚧 **MRK-6 time-references**
+  - Set t = 0 at a marker, an event or the trigger, by right-click; several references at once; times left of zero are
+    negative.
+  - A second, floating ruler shows time from the reference while the absolute ruler stays.
+  - In the table, time columns as delta to the previous event, to the previous visible one, to the previous of the
+    same kind, and to the reference, with a precision setting.
+  - References aren't hidden by a filter and are saved with the capture.
+  - Built: the ruler's offset scale counts from a pinned tick (`OffsetReference::Pinned`, set by
+    `ViewState::set_offset_reference`), else from the cursor or the window start (S26).
+  - Where: `eventfull_view/src/ruler/mod.rs`.
+  - Tested: `eventfull_view` `tests/it/ruler.rs` (`offsets_reference_is_a_setting`).
+  - Open: setting it by right-click on a marker, event or trigger, several references, the table's delta columns,
+    saving them with the capture.
+  - Seen in: Wireshark time references, Vivado's floating ruler, Saleae, SystemView, CanKing; Wireshark loses them on
+    close. *expected*
+  - Refs: TL-22 (extends it).
+- 🚧 **MRK-7 annotation-anchors**
+  - An annotation is anchored to an event (and survives a timeshift, a clock-domain shift or a backfill), to a time, to
+    a track, time and value, or to one field of an event. It defaults to the event when dropped on one.
+  - Zoomed out it collapses to a pin. It can carry attachments (text, a file, a URL); the capture has notes of its own.
+  - Built: `Anchor` sits on the clock of the thing pointed at, so a better clock map moves it. It names a track, an
+    exact item while its run exists, and a field path; with the run gone it resolves by clock and track.
+  - An edit by key lands on the hovered item (`edit::Target::anchor`). User items live in the project file as entries
+    (CORE-121), so they travel with the data.
+  - Where: `eventfull_core/src/user.rs`, `eventfull_view/src/edit/mod.rs`.
+  - Tested: `eventfull_view` `tests/it/edit.rs` (`flags_notes_labels_and_grades_land_on_the_target`).
+  - Open: an anchor on a value, the pin when zoomed out, attachments, the capture's own notes.
+  - Seen in: LeCroy markers, Keysight bookmarks; Tracy's sidecar gets lost when a trace is passed on, Chrome saves
+    them in the file; PicoScope users asked for years for notes that stay with the data. *expected*
+- 💡 **MRK-8 tagging-panel**
+  - User events (TL-25) from a panel of named buttons with hotkeys ("glitch seen", "button pressed", "motor stalled"),
+    each with a lead and a lag time, because people react after the fact.
+  - The results land on a track per tag, and a matrix counts tags against tracks or kinds.
+  - Feeds CORE-44.
+  - Seen in: Hudl Sportscode, Dartfish. *differentiator*
+- 💡 **MRK-9 saved-views**
+  - A numbered slot stores the view of a finding: time range, which tracks show and at what height, optionally the
+    selection and the filter. A checkbox per property lets a layout be recalled without moving in time.
+  - "Bus-off at T+12.4 s, only CAN1 and the power rail, zoomed to 2 ms" is one key, and it travels with the capture.
+  - Named `Layouts` (API-2) already hold a window, lanes and heights each; slots, keys and per-property recall do not
+    exist.
+  - Seen in: Pro Tools memory locations, Reaper screensets, Ardour, Tracy annotations. *differentiator*
+- 💡 **MRK-10 chapters**
+  - The capture is cut into chapters from structure the apps already find (a device reset, connect and disconnect, a
+    power state, a test step, a trigger hit) and from manual chapter markers.
+  - The overview is segmented, the current chapter is named in the header, keys go to the previous and next.
+  - Seen in: YouTube and Twitch chapters. *differentiator*
+- 💡 **MRK-11 aligned-boundaries**
+  - On annotation and state lanes, a small handle where the cursor crosses each lane inserts a boundary at exactly
+    that time.
+  - Boundaries at the same time on several lanes drag together.
+  - Seen in: Praat, Audacity. *delight*
+- 📋 **MRK-12 trigger-markers**
+  - Each trigger hit is a fixed line that can't be moved, with a key to jump to it, an automatic jump when a capture
+    ends, and the trigger as a choice for t = 0.
+  - Widget side of CORE-43.
+  - Seen in: PulseView, Saleae. *expected*
+- 💡 **MRK-13 saved-searches**
+  - A search saved under a name is a live collection that fills itself, listed with the markers and shown as its own
+    track (CORE-47).
+  - A flag put on a kind shows on every instance of it, in every view.
+  - Seen in: DaVinci Resolve smart bins and flags. *differentiator*
 
 ## Analysis (`AX`)
 
