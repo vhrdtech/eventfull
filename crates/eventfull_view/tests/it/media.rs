@@ -6,6 +6,7 @@ use eventfull_core::{
     VideoParamsOwned,
 };
 use eventfull_samples::{Item, events_run, ns_clock};
+use eventfull_view::card::{Mark, Row};
 use eventfull_view::decode::{DecoderKind, Decoders, LaneDecoder, Tooltip, key_type, packet_type};
 use eventfull_view::events::{self, CountScale, EventLane, EventLaneInput, FlagTable, GroupGlyph, LabelKind};
 use eventfull_view::{Orientation, Texts};
@@ -131,24 +132,37 @@ fn a_packet_track_reads_as_frame_types_and_sizes() {
     assert_eq!(lane.category(0).expect("a read"), Some(0), "an IDR picture's colour");
     assert_eq!(lane.category(1).expect("a read"), Some(2), "a P picture's colour");
 
+    packet_tooltips(&lane);
+}
+
+/// The tooltip of the first packet, an IDR picture, and of packet 13: titled, grouped, sized in kB with a bar.
+fn packet_tooltips(lane: &LaneDecoder<'_, '_>) {
     let mut tip = Tooltip::default();
     lane.tooltip(0..1, &mut tip).expect("reads");
     let item = tip.items().next().expect("the packet");
+    assert_eq!(item.title(), Some(("IDR frame", Mark::Category(0))), "titled by its frame type, in its colour");
     let lines: Vec<(&str, &str)> = item.lines().collect();
     for want in [
-        ("frame type", "IDR"),
-        ("size", "12345 bytes"),
+        ("type", "IDR"),
+        ("size", "12.3"),
         ("pts", "0"),
         ("keyframe", "yes"),
-        ("group", "item 0"),
+        ("group", "from item 0"),
         ("setup", "here: h264 1920x1080"),
         ("time base", "1/90000"),
     ] {
         assert!(lines.contains(&want), "{want:?} in {lines:?}");
     }
+    let rows: Vec<Row<'_>> = item.rows().collect();
+    let headings: Vec<&str> = rows.iter().filter_map(|r| r.heading).collect();
+    assert_eq!(headings, ["Frame", "Stamps", "Stream"]);
+    let size = rows.iter().find(|r| r.name == "size").expect("its size");
+    assert_eq!(size.unit, "kB");
+    assert!(matches!(size.mark, Mark::Bar { fill_permille: 500..=700 }), "a 12 kB bar: {size:?}");
+    assert_eq!(rows.iter().find(|r| r.name == "type").map(|r| r.mark), Some(Mark::Category(0)));
     lane.tooltip(13..14, &mut tip).expect("reads");
     let lines: Vec<(&str, &str)> = tip.items().next().expect("the packet").lines().collect();
-    assert!(lines.contains(&("group", "item 10")) && lines.contains(&("setup", "item 0")), "{lines:?}");
+    assert!(lines.contains(&("group", "from item 10")) && lines.contains(&("setup", "item 0")), "{lines:?}");
 }
 
 #[test]

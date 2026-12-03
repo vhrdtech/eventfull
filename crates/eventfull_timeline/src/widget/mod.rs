@@ -45,6 +45,7 @@ pub use transport::{Click, CursorMove};
 pub use worker::BIN_BUILD_COST_PER_LIST;
 use worker::{DrawList, HoverAsk, LaneAsk, LaneBody, Request, Worker};
 
+use crate::card::ItemsCard;
 use crate::surface::{Body, Surface, SurfaceProvider};
 use crate::theme::Theme;
 use crate::window::{self, LaneContent, Marker, WindowInput};
@@ -626,9 +627,21 @@ impl Timeline {
         };
         let h = &self.shown.hovered;
         if h.ask.is_some() && h.ask == self.request.hover && !h.items.is_empty() {
-            area.on_hover_ui_at_pointer(|ui| tooltip(ui, theme, view.clock(), h));
+            let count = h.ask.as_ref().map_or(0, |a| a.ordinals.end - a.ordinals.start);
+            let card = ItemsCard {
+                clock: view.clock(),
+                count,
+                items: &h.items,
+                shown: &h.shown,
+                tooltip: &h.tooltip,
+            };
+            area.on_hover_ui_at_pointer(|ui| crate::card::items(ui, theme, &card));
         } else if let Some((_, tick, values)) = self.pointed_values() {
-            area.on_hover_ui_at_pointer(|ui| values_tooltip(ui, theme, (view.clock(), tick), values));
+            let time = view
+                .clock()
+                .display(tick, Rounding::NearestEven)
+                .map_or_else(|| tick.0.to_string(), |s| s.to_string());
+            area.on_hover_ui_at_pointer(|ui| crate::card::values(ui, theme, &time, values));
         }
         Ok(TimelineResponse {
             window: w,
@@ -819,68 +832,6 @@ impl Timeline {
 
 /// How far along from a mark the pointer still hovers it, in points.
 const HOVER_REACH_PX: f64 = 3.0;
-
-/// The tooltip of the items under the pointer: each item's start, length and flags, with each item's decoded lines, at most
-/// [TOOLTIP_ITEMS_MAX](eventfull_view::decode::TOOLTIP_ITEMS_MAX).
-fn tooltip(ui: &mut Ui, theme: &Theme, clock: &eventfull_time::Clock, h: &worker::Hovered) {
-    let Some(ask) = &h.ask else { return };
-    let count = ask.ordinals.end - ask.ordinals.start;
-    if count > 1 {
-        ui.label(egui::RichText::new(format!("{count} items")).font(theme.label_font()).strong());
-    }
-    let at = |t: i64| tick_text(clock, Tick(t));
-    let span = |start: i64, end: i64| {
-        if end == start {
-            at(start)
-        } else {
-            format!("{} .. {}", at(start), at(end))
-        }
-    };
-    for (i, it) in h.items.iter().enumerate() {
-        let flags = if it.flags == 0 {
-            String::new()
-        } else {
-            format!("  flags {:#x}", it.flags)
-        };
-        // an item drawn where it shows (a packet at its presentation tick) says so first, its start after
-        let shown = h.shown.get(i).copied().flatten().filter(|s| s.0 != it.start);
-        let from = shown.map_or(it.start, |s| s.0);
-        let line = format!("#{}  {}{flags}", it.ordinal, span(from, from.saturating_add(it.end.saturating_sub(it.start))));
-        ui.label(egui::RichText::new(line).font(theme.tick_font()).color(theme.colors.ink));
-        if shown.is_some() {
-            let line = format!("    decoded  {}", span(it.start, it.end));
-            ui.label(egui::RichText::new(line).font(theme.tick_font()).color(theme.colors.ink2));
-        }
-        for d in h.tooltip.items().filter(|d| d.ordinal() == it.ordinal) {
-            for (name, value) in d.lines() {
-                let line = format!("    {name}  {value}");
-                ui.label(egui::RichText::new(line).font(theme.tick_font()).color(theme.colors.ink2));
-            }
-        }
-    }
-    let shown = h.items.len() as u64;
-    if count > shown {
-        ui.label(
-            // spirit-level: allow(ui-more-count) expires=2027-06-30 a hover tooltip cannot be opened, and the worker reads at most TOOLTIP_ITEMS_MAX items per hover
-            egui::RichText::new(format!("and {} more", count - shown))
-                .font(theme.tick_font())
-                .color(theme.colors.ink3),
-        );
-    }
-}
-
-/// The tooltip of the series lane under the pointer (TL-131): the time at `tick`, then each channel's value there.
-fn values_tooltip<'v>(ui: &mut Ui, theme: &Theme, (clock, tick): (&eventfull_time::Clock, Tick), values: impl Iterator<Item = &'v str>) {
-    ui.label(egui::RichText::new(tick_text(clock, tick)).font(theme.tick_font()).color(theme.colors.ink));
-    for v in values {
-        ui.label(egui::RichText::new(v).font(theme.tick_font()).color(theme.colors.ink2));
-    }
-}
-
-/// Tick `t` as `clock` writes it, else its number.
-fn tick_text(clock: &eventfull_time::Clock, t: Tick) -> String {
-    clock.display(t, Rounding::NearestEven).map_or_else(|| t.0.to_string(), |s| s.to_string())
-}
 
 /// The first track's lane at or past `offset` across, and how far into it `offset` lies: what keeps the lanes in place
 /// while the list changes.

@@ -16,11 +16,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Packets draw at their presentation time, a keyframe on its key; the lane's menu switches to decode order (TL-142).
 - An i button on a lane's name opens its track's definition, runs, size and who wrote it (TL-143).
+- Tooltips and the info window draw as cards: a title, grouped rows, units, colour swatches, size bars (TL-144).
 
 ### Changed
 
 - `EventLaneInput` takes `shown_at` and `LaneDef` the saved `time` (wire `w1.3`); callers add both fields (TL-142).
 - `LaneNotes` returns a `LaneNote` (text, written-by rows); hosts wrap their note text in it (TL-143).
+- `eventfull_timeline::sheet::show` is now `card::sheet`; `SheetGroup::rows` holds `SheetRow`s (TL-144).
 
 ## [0.51.0] - 2026-12-03
 

@@ -104,13 +104,13 @@ impl Fields {
         true
     }
 
-    /// Adds the tooltip lines of `payload`: its type, then each field by its dotted name. False when it does not
+    /// Adds the tooltip of `payload`: its type as the title, then each field by its dotted name. False when it does not
     /// decode.
     pub(super) fn tooltip(&self, payload: &[u8], out: &mut Tooltip) -> bool {
         let Some(v) = self.decode(payload) else {
             return false;
         };
-        out.line("type", format_args!("{}", self.path));
+        out.title(format_args!("{}", self.path), crate::card::Mark::None);
         let mut walk = Walk { out, name: String::new(), lines: 0, skipped: 0 };
         walk.value(&v, 0);
         if walk.skipped > 0 {

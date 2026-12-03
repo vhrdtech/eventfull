@@ -13,6 +13,7 @@ use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, LaneNote, LaneResize, Timeline, TimelineOptions};
 use eventfull_view::arrange::NarrowRuler;
+use eventfull_view::card::Mark;
 use eventfull_view::lanes::Entry;
 use eventfull_view::{LayoutOwned, ViewState, Window};
 
@@ -656,7 +657,8 @@ fn decoders_give_categories_and_tooltip_lines() {
     // no tooltip delay: the tooltip shows the line from the next frames on
     h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
     h.run_steps(2);
-    h.get_by_label("    kind  crc");
+    h.get_by_label("kind");
+    assert_eq!(h.query_all_by_label("crc").count(), 2, "its first value titles the card, and its row");
 }
 
 /// A worker that starts late: the first frames ask before it has read the catalogue.
@@ -1044,6 +1046,39 @@ fn a_packet_sits_on_its_key_and_the_menu_draws_decode_order() {
     assert_eq!(mark_of(&h, video, 30).start, Tick(30 * VIDEO_FRAME_NS), "in decode order, at its decode tick");
 }
 
+/// Hovering a packet shows its card: titled by its frame type, its rows grouped under headings, its size in kB with
+/// its unit apart (TL-144).
+#[test]
+fn a_hovered_packet_shows_its_card() {
+    let mut h = harness_of(state_of(SampleStore::with_video(3).expect("sample store")), crate::alloc::count_this_thread);
+    settle(&mut h, 8);
+    let video = *h.state().sample.more.first().expect("the video");
+    let idr = mark_of(&h, video, 30);
+    let rect = h.state().timeline.as_ref().and_then(|t| t.lane_rect(video)).expect("the video on screen");
+    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+    h.hover_at(egui::pos2(rect.min.x + f64::midpoint(idr.along0, idr.along1) as f32, rect.center().y));
+    until(&mut h, "the hovered packet", |s| {
+        s.timeline.as_ref().is_some_and(|t| t.hovered().is_some_and(|(_, o, _)| o.start == 30))
+    });
+    h.run_steps(2);
+    for label in ["IDR frame", "#30", "Frame", "Stamps", "Stream", "24.0", "kB", "decoded"] {
+        assert!(h.query_by_label(label).is_some(), "{label} on the card");
+    }
+}
+
+/// The sample video's sheet: its kind and items, its size on disk with a bar, its producer and its one run.
+fn video_sheet(sheet: &eventfull_view::sheet::Sheet) {
+    assert_eq!(sheet.line, "packets · eventfull_core Packet");
+    assert_eq!(sheet.value("Track", "kind"), Some("packets of spans, with flags"));
+    assert_eq!(sheet.value("Content", "items"), Some("300"));
+    let disk = sheet.groups.iter().flat_map(|g| &g.rows).find(|r| r.name == "on disk").expect("its size on disk");
+    assert_eq!(disk.unit, "kB", "{sheet:?}");
+    assert!(matches!(disk.mark, Mark::Bar { fill_permille: 1..=1000 }), "a size bar: {disk:?}");
+    assert!(sheet.value("Content", "chunks").is_some(), "{sheet:?}");
+    assert_eq!(sheet.value("Written by", "producer"), Some("samples 0.1.0"));
+    assert_eq!(sheet.groups.iter().find(|g| g.name == "Runs").map(|g| g.rows.len()), Some(1));
+}
+
 /// The i button on a lane's name opens a window with its track's full definition: kind and item type, clock, items,
 /// span and size, its runs and who wrote them, with the host's note and pass; the name's tooltip stays a compact
 /// summary (TL-143).
@@ -1074,16 +1109,7 @@ fn the_i_button_opens_the_track_s_definition() {
     until(&mut h, "the sheet", |s| s.timeline.as_ref().is_some_and(|t| t.sheet(video).is_some()));
     let t = h.state().timeline.as_ref().expect("timeline");
     assert_eq!(t.info_open(), [video]);
-    let sheet = t.sheet(video).expect("the sheet");
-    assert_eq!(sheet.line, "packets · eventfull_core Packet");
-    assert_eq!(sheet.value("Track", "kind"), Some("packets of spans, with flags"));
-    assert_eq!(sheet.value("Content", "items"), Some("300"));
-    assert!(
-        sheet.value("Content", "on disk").is_some_and(|v| v.ends_with(" chunks") && v.contains(" kB")),
-        "{sheet:?}"
-    );
-    assert_eq!(sheet.value("Written by", "producer"), Some("samples 0.1.0"));
-    assert_eq!(sheet.groups.iter().find(|g| g.name == "Runs").map(|g| g.rows.len()), Some(1));
+    video_sheet(t.sheet(video).expect("the sheet"));
     h.run_steps(2);
     assert!(h.query_by_label_contains("One per frame.").is_some(), "the window holds the whole note");
     h.get_by_label("capture");

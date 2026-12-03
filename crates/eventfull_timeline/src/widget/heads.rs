@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use egui::{CursorIcon, Popup, Pos2, Rect, Response, RichText, Sense, SetOpenCommand, Ui, WidgetInfo, WidgetType};
+use egui::{CursorIcon, Popup, Pos2, Rect, Response, Sense, SetOpenCommand, Ui, WidgetInfo, WidgetType};
 use eventfull_core::TrackId;
 use eventfull_store::{TrackFacts, Tracks};
 use eventfull_view::arrange::Arrangement;
@@ -172,15 +172,7 @@ fn note(
         return resp;
     }
     let note = facts.zip(notes).and_then(|(f, notes)| notes(f));
-    resp.on_hover_ui(|ui| {
-        ui.label(RichText::new(name).font(theme.label_font()).strong().color(theme.colors.ink));
-        if let Some(kind) = kind {
-            ui.label(RichText::new(kind).font(theme.tick_font()).color(theme.colors.ink3));
-        }
-        if let Some(note) = note.as_ref().map(LaneNote::summary).filter(|s| !s.is_empty()) {
-            ui.label(RichText::new(note).font(theme.tick_font()).color(theme.colors.ink2));
-        }
-    })
+    resp.on_hover_ui(|ui| crate::card::summary(ui, theme, name, (kind, note.as_ref().map(LaneNote::summary))))
 }
 
 /// The band that grabs the lower edge of the lane whose head is `head`: its bottom with time across, its right side

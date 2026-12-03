@@ -27,15 +27,15 @@ const IDR_BYTES: usize = 24_000;
 
 /// A packet of the stream with where it shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct VideoPacket {
+pub struct VideoPacket {
     /// Its decode tick: the item's start.
-    pub(crate) start: Tick,
+    pub start: Tick,
     /// Its frame's presentation tick.
-    pub(crate) shown: Tick,
+    pub shown: Tick,
     /// What kind of picture it is.
-    pub(crate) frame_type: FrameType,
+    pub frame_type: FrameType,
     /// The [PacketOwned]'s bytes.
-    pub(crate) payload: Vec<u8>,
+    pub payload: Vec<u8>,
 }
 
 /// The presentation numbers of `frames` frames in decode order: each group's IDR picture, then each reference before
@@ -98,7 +98,7 @@ fn setup() -> StreamSetupOwned {
 /// # Errors
 ///
 /// A packet's bytes could not be written.
-pub(crate) fn video_packets(frames: u64) -> Result<Vec<VideoPacket>, SampleError> {
+pub fn video_packets(frames: u64) -> Result<Vec<VideoPacket>, SampleError> {
     let order = decode_order(frames);
     let mut group = 0;
     let mut out = Vec::with_capacity(order.len());
@@ -151,7 +151,7 @@ pub(crate) fn video_packets(frames: u64) -> Result<Vec<VideoPacket>, SampleError
 /// # Errors
 ///
 /// The key's bytes could not be written.
-pub(crate) fn key_payload(run: RunId, item: u64, frame_type: FrameType) -> Result<Vec<u8>, SampleError> {
+pub fn key_payload(run: RunId, item: u64, frame_type: FrameType) -> Result<Vec<u8>, SampleError> {
     let key = Key { run, item, frame_type, ordinal: None };
     let mut buf = [0u8; 64];
     let bytes = key.to_ww_bytes(&mut buf)?;

@@ -9,6 +9,7 @@ use eventfull_store::TrackFacts;
 use eventfull_time::{Clock, Rounding, Tick};
 use ww_tape::{Ends, ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
 
+use crate::card::{Mark, Row, Size, size_fill_permille};
 use crate::digits::group_digits;
 
 /// A titled block of grouped rows, name and value.
@@ -27,8 +28,21 @@ pub struct Sheet {
 pub struct SheetGroup {
     /// Its heading.
     pub name: String,
-    /// Its rows, name and value, in order.
-    pub rows: Vec<(String, String)>,
+    /// Its rows, in order.
+    pub rows: Vec<SheetRow>,
+}
+
+/// A row of a [SheetGroup]: name and value, the value's unit and its mark.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SheetRow {
+    /// Its name.
+    pub name: String,
+    /// Its value.
+    pub value: String,
+    /// The value's unit; empty for none.
+    pub unit: String,
+    /// What it shows beside its value.
+    pub mark: Mark,
 }
 
 impl Sheet {
@@ -48,14 +62,42 @@ impl Sheet {
     /// The value of row `name` of group `group`; None when it has none.
     pub fn value(&self, group: &str, name: &str) -> Option<&str> {
         let g = self.groups.iter().find(|g| g.name == group)?;
-        g.rows.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
+        g.rows.iter().find(|r| r.name == name).map(|r| r.value.as_str())
+    }
+
+    /// Its rows as a card draws them, each group's first under the group's heading.
+    pub fn rows(&self) -> impl Iterator<Item = Row<'_>> + '_ {
+        self.groups.iter().flat_map(|g| {
+            g.rows.iter().enumerate().map(move |(at, r)| Row {
+                heading: (at == 0).then_some(g.name.as_str()),
+                name: &r.name,
+                value: &r.value,
+                unit: &r.unit,
+                mark: r.mark,
+            })
+        })
     }
 }
 
 impl SheetGroup {
     /// Adds the row `name` with `value`.
     pub fn row(&mut self, name: &str, value: impl Into<String>) -> &mut Self {
-        self.rows.push((name.to_owned(), value.into()));
+        self.rows.push(SheetRow {
+            name: name.to_owned(),
+            value: value.into(),
+            ..SheetRow::default()
+        });
+        self
+    }
+
+    /// Adds the row `name` with `value` in `unit`, `mark` beside it.
+    pub fn measure(&mut self, name: &str, (value, unit): (impl Into<String>, &str), mark: Mark) -> &mut Self {
+        self.rows.push(SheetRow {
+            name: name.to_owned(),
+            value: value.into(),
+            unit: unit.to_owned(),
+            mark,
+        });
         self
     }
 }
@@ -200,7 +242,11 @@ fn content(sheet: &mut Sheet, clock: &Clock, runs: &[RunFigures], def: &TrackDef
         g.row("from", tick(clock, a)).row("to", tick(clock, b));
     }
     match (bytes, chunks) {
-        (Some(b), Some(c)) => g.row("on disk", format!("{} in {} chunks", size(b), group_digits(c))),
+        (Some(b), Some(c)) => {
+            let s = Size(b);
+            g.measure("on disk", (s.value().to_string(), s.unit()), Mark::Bar { fill_permille: size_fill_permille(b) });
+            g.row("chunks", group_digits(c))
+        }
         _ => g.row("on disk", "not read for this kind of track"),
     };
     let r = sheet.group("Runs");
@@ -261,16 +307,4 @@ fn run_name(run: RunId) -> String {
 /// Tick `t` as `clock` writes it, else its number.
 fn tick(clock: &Clock, t: Tick) -> String {
     clock.display(t, Rounding::NearestEven).map_or_else(|| format!("tick {}", t.0), |s| s.to_string())
-}
-
-/// A size in bytes: `916 B`, `12.3 kB`, `4.1 MB`, `2.0 GB`, rounded down to a tenth.
-pub fn size(n: u64) -> String {
-    let (unit, scale) = match n {
-        0..1_000 => return format!("{n} B"),
-        1_000..1_000_000 => ("kB", 100),
-        1_000_000..1_000_000_000 => ("MB", 100_000),
-        _ => ("GB", 100_000_000),
-    };
-    let tenths = n / scale;
-    format!("{}.{} {unit}", tenths / 10, tenths % 10)
 }

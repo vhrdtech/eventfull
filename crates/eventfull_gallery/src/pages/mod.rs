@@ -12,6 +12,7 @@ mod ruler;
 mod series;
 mod store;
 mod theme;
+mod tooltips;
 mod transport;
 mod video;
 mod view_model;

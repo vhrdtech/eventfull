@@ -4,6 +4,7 @@ use std::fmt;
 
 use super::packet::Packet;
 use super::tooltip::Tooltip;
+use crate::card::Mark;
 use crate::texts::Texts;
 
 /// The longest text label, in characters; a longer text is cut and ends in `..`.
@@ -70,15 +71,18 @@ pub(super) fn packet(payload: &[u8], out: &mut Packet) {
     }
 }
 
-/// Adds the tooltip lines of a payload of no known type: its text, else its bytes in hex by offset.
+/// Adds the tooltip of a payload of no known type: its text, else its bytes in hex by offset.
 pub(super) fn tooltip(payload: &[u8], out: &mut Tooltip) {
     if let Some(s) = as_text(payload) {
+        out.title(format_args!("Text"), Mark::None);
         let (shown, was_cut) = cut(s, TOOLTIP_CHARS_MAX);
         out.line("text", format_args!("{shown}{}", if was_cut { ".." } else { "" }));
         out.line("bytes", format_args!("{}", payload.len()));
         return;
     }
+    out.title(format_args!("Bytes"), Mark::None);
     out.line("bytes", format_args!("{}", payload.len()));
+    out.heading("Hex");
     for (k, chunk) in payload.chunks(LINE_BYTES).take(HEX_LINES_MAX).enumerate() {
         out.line_fmt(format_args!("{:04X}", k * LINE_BYTES), format_args!("{}", Hex::new(chunk, LINE_BYTES)));
     }

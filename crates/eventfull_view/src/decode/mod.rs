@@ -86,7 +86,7 @@ pub use lane::{LaneDecoder, TOOLTIP_ITEMS_MAX};
 use media::{KeyDecoder, PacketDecoder};
 pub use media::{key_type, packet_type};
 pub use packet::{Direction, FieldMut, PACKET_FIELDS_MAX, Packet, PacketField};
-pub use tooltip::{Tooltip, TooltipItem};
+pub use tooltip::{RowMut, Tooltip, TooltipItem};
 
 /// An item type's identity: the crate defining it and its path in that crate, whatever bundle a track names it by.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]

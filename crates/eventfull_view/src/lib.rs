@@ -22,6 +22,8 @@
 //!   lane's reads and timings, unread, lost and damaged stretches, from the store's explain; off by default.
 //! - [decode]: decoders keyed by item type (TL-90): an item's labels, colour category and tooltip lines, with a
 //!   fallback by field name from the type's API bundle, else text, else hex.
+//! - [card]: a tooltip's and an info window's rows (TL-144): a title, groups under headings, units, colour swatches
+//!   and size bars.
 //! - [packets]: a packet lane's layout (E14, frame v02): with time down, items as rows of decoded fields, rows nearer
 //!   than a line merged into groups, errors on top, and the inspector card of a selected row.
 //! - [Transport]: replay (IX-15): play, pause, the J / K / L ladder and follow, the playhead moved by a [PlayClock] or
@@ -39,6 +41,7 @@
 
 pub mod arrange;
 mod axis;
+pub mod card;
 mod command;
 mod context;
 pub mod decode;

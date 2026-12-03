@@ -2,6 +2,7 @@
 //! cuts and the [theme], the [window]'s chrome over an arrangement with time across or down, and the [widget] over a
 //! store. Lane bodies are drawn on the GPU by a [surface] provider (`eventfull_gpu`).
 
+pub mod card;
 pub mod cut;
 pub mod events;
 pub mod frame;
@@ -9,7 +10,6 @@ pub mod overlay;
 pub mod packets;
 pub mod ruler;
 pub mod series;
-pub mod sheet;
 pub mod surface;
 pub mod theme;
 pub mod widget;

@@ -7,6 +7,7 @@ use eventfull_store::Tracks;
 use eventfull_view::sheet::Sheet;
 
 use super::heads::{LaneNote, LaneNotes};
+use crate::card::Card;
 use crate::theme::Theme;
 
 /// A track's sheet as the worker wrote it, or why it was not written.
@@ -119,11 +120,11 @@ fn body(ui: &mut Ui, theme: &Theme, sheet: Option<&Result<Sheet, String>>, note:
                     w.row(name, value.clone());
                 }
             }
-            crate::sheet::show(ui, theme, &sheet);
+            crate::card::sheet(ui, theme, &sheet);
             if let Some(note) = note.filter(|n| !n.text.is_empty()) {
-                ui.add_space(crate::sheet::GROUP_GAP_PX);
-                ui.label(RichText::new("Note").font(theme.label_bold_font()).color(theme.colors.ink2));
-                ui.label(RichText::new(&note.text).font(theme.tick_font()).color(theme.colors.ink));
+                let mut card = Card::new(ui, theme);
+                card.heading("Note");
+                card.text(&note.text);
             }
         }
         Some(Err(e)) => {
