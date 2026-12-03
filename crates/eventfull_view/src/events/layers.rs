@@ -174,6 +174,15 @@ impl<'a, 'r> EventLayers<'a, 'r> {
         Some((p.reads, p.run(o)))
     }
 
+    /// The layer holding the lane's ordinal `o` and the item's ordinal in its run, when the item is sealed: a place
+    /// that names the same item while the layer keeps its run. None for an open item, whose ordinal a later read may
+    /// change, and for an ordinal no layer has.
+    pub fn sealed_at(self, o: u64) -> Option<(usize, u64)> {
+        let p = self.part_of(o)?;
+        let at = p.run(o);
+        (at < p.reads.open_first()).then_some((p.index, at))
+    }
+
     /// The lane's ordinal of the first item shown; None when no layer holds one.
     pub fn first_ordinal(self) -> Option<u64> {
         self.parts().next().map(|p| p.base)

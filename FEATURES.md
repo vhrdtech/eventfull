@@ -616,6 +616,12 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/project/mod.rs` (`ProjectInner::begin`); P2644#3dec-0428.
   - Tested: `eventfull_store/tests/it/recover.rs`
     `a_project_of_many_runs_killed_at_every_block_keeps_every_whole_entry`; `eventfull_packets/tests/it/recover.rs`.
+- ✅ **CORE-149 times-apart**
+  - A read of item times takes no payload: chunks of 128 KiB or more give their head and time columns alone, from the
+    times the `ChunkCache` keeps apart (32 MiB budget) or a checked prefix of the block (ww_tape READ-9).
+  - Where: `eventfull_store/src/read/events/timed.rs` (`ChunkTimes`), `ChunkCache::times_budget_bytes`,
+    `StoreOptions::chunk_times_bytes`; P2555#2dec-2351.
+  - Tested: `eventfull_store/tests/it/times_apart.rs` (bytes fetched, both budgets, rotten segments, strict checks).
 - ✅ **CORE-150 tape-layout-change**
   - eventfull_store on ww_tape's TAPE-7, TAPE-8 and TAPE-9 layout; an older chain is refused (`Refused::OtherLayout`).
   - Where: `eventfull_store/src/read/mod.rs`; `ChainReader::verify_pieces`; CHANGELOG up to 0.13 names it CORE-81.
@@ -1240,6 +1246,11 @@ checked against the code on 3 Dec 2026.
     P2555#3dec-1259b.
   - Tested: `eventfull_view/tests/it/arrange.rs`, `tests/it/layout.rs`; `eventfull_timeline/tests/ui/widget.rs`
     `a_lane_keeps_its_size_for_each_way_time_runs`.
+- ✅ **TL-148 kept-looks**
+  - An event lane decodes each sealed item's labels, colour category and shown place once and keeps them across layouts.
+  - Where: `eventfull_view/src/decode/looks.rs` (`ItemLooks`, two generations of `LOOKS_ITEMS_MAX` 4096),
+    `LaneDecoder::with_looks`; the timeline worker keeps one per lane; P2555#2dec-2351.
+  - Tested: `eventfull_view/tests/it/decode.rs` `kept_looks_decode_each_item_once`.
 - ✅ **TL-149 vertical-text**
   - With time down, a packet row's line wraps over the free lines before the next item (`packets/text.rs` `wrap`).
   - Where: `eventfull_view/src/packets/` (`mod.rs`, `text.rs`), `eventfull_timeline/src/packets.rs`; P2555#3dec-1301.

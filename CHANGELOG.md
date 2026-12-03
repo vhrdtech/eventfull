@@ -12,6 +12,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `ChunkCache::set_times_budget` and `StoreOptions::chunk_times_bytes` bound the times kept apart (CORE-149).
+- `ItemLooks` and `LaneDecoder::with_looks` keep an event lane's decoded labels and categories across layouts (TL-148).
+
+### Changed
+
+- Item times of large chunks read without their payloads, kept apart in the chunk cache (CORE-149).
+- The timeline decodes each sealed item's payload once for its labels and colour, not on every layout (TL-148).
+- Takes ww_tape 0.19.0 for its chunk prefix read; consumers move their ww_tape with it (CORE-149).
+
 ## [0.55.0] - 2026-12-03
 
 ### Added

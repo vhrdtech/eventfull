@@ -60,12 +60,7 @@ pub(crate) struct Good {
 /// an events chunk's times and payloads, a series chunk's samples column.
 pub(crate) fn matches(p: &ParsedChunk, track: TrackId, e: &Entry) -> bool {
     let Some(h) = p.head() else { return false };
-    let same = h.track_id.get() == track.0
-        && h.first_item.get() == e.first_item
-        && u64::from(h.count) == e.count
-        && h.first_tick == e.first_tick
-        && h.last_tick == e.last_tick
-        && h.latest_end == e.latest_end;
+    let same = head_matches(&h, track, e);
     let readable = || match h.kind {
         BlockKind::Events => {
             p.times().is_some_and(|t| t.as_ref().is_ok_and(|t| t.len() as u64 == e.count)) && p.payloads().is_some_and(|p| p.is_ok())
@@ -74,6 +69,16 @@ pub(crate) fn matches(p: &ParsedChunk, track: TrackId, e: &Entry) -> bool {
         _ => false,
     };
     same && readable()
+}
+
+/// Whether head `h` says what chunk `e` of track `track` is: its track, first item, count and ticks.
+pub(crate) fn head_matches(h: &ww_tape::ChunkHead, track: TrackId, e: &Entry) -> bool {
+    h.track_id.get() == track.0
+        && h.first_item.get() == e.first_item
+        && u64::from(h.count) == e.count
+        && h.first_tick == e.first_tick
+        && h.last_tick == e.last_tick
+        && h.latest_end == e.latest_end
 }
 
 /// Chunk `e` of track `track`, fetched by `fetch`, checked, a salvage taken in a `salvage` read; its damage

@@ -49,6 +49,8 @@ pub struct StoreOptions {
     pub project: ProjectOptions,
     /// Budget of the chunk cache readers share.
     pub chunk_cache_bytes: usize,
+    /// Budget of the chunks' times the chunk cache keeps apart from their payloads ([ChunkCache::times_bytes]).
+    pub chunk_times_bytes: usize,
     /// Most piece files open at once for reads.
     pub open_files_max: NonZeroUsize,
     /// Most bytes a timeline read ([Cursor](crate::Cursor)) allocates at once, about: the chunks it holds decoded,
@@ -74,6 +76,7 @@ impl StoreOptions {
         Self {
             project,
             chunk_cache_bytes: CHUNK_CACHE_BYTES_DEFAULT,
+            chunk_times_bytes: crate::CHUNK_TIMES_BYTES_DEFAULT,
             open_files_max: OPEN_FILES_MAX,
             read_alloc_bytes_max: crate::merge::READ_ALLOC_BYTES_MAX_DEFAULT,
             origin_cache_bytes_max: crate::origin::ORIGIN_CACHE_BYTES_DEFAULT,
@@ -317,8 +320,10 @@ impl Inner {
     ) -> Self {
         let files = OpenFiles::new(options.open_files_max);
         verdicts.limit_group_sums(options.group_sums_bytes_max);
+        let cache = ChunkCache::new(options.chunk_cache_bytes, Arc::clone(&files));
+        cache.set_times_budget(options.chunk_times_bytes);
         Self {
-            cache: ChunkCache::new(options.chunk_cache_bytes, Arc::clone(&files)),
+            cache,
             verdicts,
             files,
             project,

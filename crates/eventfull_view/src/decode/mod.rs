@@ -66,6 +66,7 @@
 mod fallback;
 mod fields;
 mod lane;
+mod looks;
 mod media;
 mod packet;
 mod tooltip;
@@ -83,6 +84,7 @@ use crate::series::SeriesLook;
 use crate::texts::Texts;
 
 pub use lane::{LaneDecoder, TOOLTIP_ITEMS_MAX};
+pub use looks::{ItemLooks, LOOKS_ITEMS_MAX};
 use media::{KeyDecoder, PacketDecoder};
 pub use media::{key_type, packet_type};
 pub use packet::{Direction, FieldMut, PACKET_FIELDS_MAX, Packet, PacketField};
