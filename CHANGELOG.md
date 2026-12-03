@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.50.3] - 2026-12-03
+
 ### Fixed
 
 - A writer killed as it began a run no longer leaves a run whose record is unreadable (CORE-148).
