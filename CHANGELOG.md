@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.51.0] - 2026-12-03
+
 ### Changed
 
 - While playing, the ruler's offsets count from where play began, so the offset comb holds still (TL-141).
