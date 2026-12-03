@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.57.0] - 2026-12-03
+
 ### Added
 
 - Gallery page "Groups over unchecked chunks": a run just opened beside one whose times were read (CORE-151).
