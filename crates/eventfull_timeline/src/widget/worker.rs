@@ -18,6 +18,7 @@ use eventfull_view::decode::{DecoderKind, Decoders, LaneDecoder, TOOLTIP_ITEMS_M
 use eventfull_view::events::{BinCache, CountScale, EventLane, EventLaneInput, EventLayers, FlagTable, GroupGlyph, ItemTime};
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
 use eventfull_view::series::{Channels, Extents, SeriesLane, SeriesLaneInput, ValueAxisState};
+use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 use super::glyphs::Glyphs;
@@ -83,6 +84,8 @@ pub(crate) struct Request {
     pub decoders: DecodersRef,
     /// The selected item: its packet row is outlined and its card laid out.
     pub selected: Option<(TrackId, u64)>,
+    /// The tracks whose info windows are open: each gets its sheet (TL-143).
+    pub info: Vec<TrackId>,
 }
 
 /// Decoders compared by identity: a request changes when they are replaced.
@@ -139,6 +142,7 @@ impl Request {
             self.decoders.clone_from(&other.decoders);
         }
         self.selected = other.selected;
+        self.info.clone_from(&other.info);
     }
 }
 
@@ -177,6 +181,10 @@ pub(crate) struct DrawList {
     pub took: Duration,
     /// How long each lane it laid out took, its reads included, in the request's order.
     pub lane_times: Vec<(TrackId, Duration)>,
+    /// The sheet of each track the request asked for, or why it was not written (TL-143).
+    pub info: Vec<super::info::TrackSheet>,
+    /// Each laid out track's kind and item type, `packets · eventfull_core Packet`, kept until the catalogue drops it.
+    pub kinds: BTreeMap<TrackId, String>,
 }
 
 /// A lane group's clock without a map to the view's, and the window its lanes were laid out over (TL-23).
@@ -199,6 +207,8 @@ impl DrawList {
             pending: false,
             took: Duration::ZERO,
             lane_times: Vec::new(),
+            info: Vec::new(),
+            kinds: BTreeMap::new(),
         }
     }
 }
@@ -510,6 +520,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     if !Arc::ptr_eq(&list.tracks, tracks) {
         list.tracks = Arc::clone(tracks);
         list.lanes.retain(|t, _| tracks.get(*t).is_some());
+        list.kinds.retain(|t, _| tracks.get(*t).is_some());
         bins.retain(|t, _| tracks.get(*t).is_some());
     }
     for b in bins.values_mut() {
@@ -537,6 +548,13 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     list.lane_times.clear();
     for ask in &r.lanes {
         let Some(facts) = tracks.get(ask.track) else { continue };
+        if !list.kinds.contains_key(&ask.track)
+            && let Ok(d) = readers.described(store, facts.run)
+            && let Some(def) = d.track_by_id(facts.id)
+        {
+            let kind = format!("{} · {}", eventfull_view::sheet::kind_name(def), eventfull_view::sheet::item_type_name(def));
+            list.kinds.insert(ask.track, kind);
+        }
         let started = Instant::now();
         let body = list.lanes.entry(ask.track).or_default();
         let value = ask.range.and_then(|k| ranges.iter().find(|(r, _)| *r == k)).map(|(_, v)| v);
@@ -559,6 +577,21 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         }
     }
     hover(store, (readers, tracks), r, &mut list.hovered);
+    list.info.clear();
+    for &t in &r.info {
+        let Some(facts) = tracks.get(t) else { continue };
+        list.info.push((t, sheet(store, readers, facts).map_err(|e| e.to_string())));
+    }
+}
+
+/// The sheet of `facts`' track: its definition and clock in the run of its facts, and what each of its runs holds.
+fn sheet(store: &Store, readers: &mut Readers, facts: &TrackFacts) -> Result<Sheet, LaneError> {
+    let described = readers.described(store, facts.run)?;
+    let def = described.track_by_id(facts.id).ok_or(LaneError::NotReadable)?;
+    let clock = described.clocks.values().find(|k| k.key() == facts.clock).ok_or(LaneError::NoClock)?;
+    let runs = readers.figures(store, facts)?;
+    let input = TrackSheetInput { facts, def, clock, record: described.run.as_ref(), runs: &runs };
+    Ok(track_sheet(&input))
 }
 
 /// Fills `ranges` with the value range of each key `asks` share: the data of every series track of the key, merged.

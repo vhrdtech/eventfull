@@ -2,7 +2,9 @@
 //! lane's menu on a secondary click there (TL-142), and a drag on a lane's lower edge, which sets its size in the layout
 //! (TL-135).
 
-use egui::{CursorIcon, Pos2, Rect, Response, RichText, Sense, Ui, WidgetInfo, WidgetType};
+use std::collections::BTreeMap;
+
+use egui::{CursorIcon, Popup, Pos2, Rect, Response, RichText, Sense, SetOpenCommand, Ui, WidgetInfo, WidgetType};
 use eventfull_core::TrackId;
 use eventfull_store::{TrackFacts, Tracks};
 use eventfull_view::arrange::Arrangement;
@@ -12,8 +14,26 @@ use super::lane_menu;
 use crate::theme::Theme;
 use crate::window;
 
-/// What a host says of a track's lane, shown while the pointer rests on the lane's name (TL-134); none: no note.
-pub type LaneNotes = Box<dyn Fn(&TrackFacts) -> Option<String>>;
+/// What a host says of a track's lane (TL-134); none: no note. Called while the pointer rests on the lane's name and
+/// while its info window is open.
+pub type LaneNotes = Box<dyn Fn(&TrackFacts) -> Option<LaneNote>>;
+
+/// What a host says of a track: what it carries, and what wrote the run its lane shows (TL-143).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LaneNote {
+    /// What the track carries, a line a paragraph: the first shows on the lane's name, all of them in its info window.
+    pub text: String,
+    /// What wrote the run the lane shows, name and value (a pass, each setting it ran with): rows of the info window's
+    /// "Written by".
+    pub written_by: Vec<(String, String)>,
+}
+
+impl LaneNote {
+    /// Its first paragraph: what the lane's name shows.
+    pub fn summary(&self) -> &str {
+        self.text.lines().next().unwrap_or_default()
+    }
+}
 
 /// The smallest size a drag gives a lane, in points across the time axis (TL-135).
 pub const LANE_ACROSS_MIN_PX: u16 = 16;
@@ -43,7 +63,8 @@ pub(super) struct Heads {
 }
 
 impl Heads {
-    /// Takes the pointer over the heads of `a` drawn at `origin`: a note on the hovered name from `notes`, the lane's
+    /// Takes the pointer over the heads of `a` drawn at `origin`: a note on the hovered name from `notes` under its
+    /// track's kind from `kinds`, the lane's
     /// menu, told by `moves` whether a lane's items move, a drag or a double-click on a lane's lower edge; the menu and
     /// the edge write into `layout`.
     pub(super) fn frame(
@@ -51,6 +72,7 @@ impl Heads {
         ui: &Ui,
         (origin, a): (Pos2, &Arrangement),
         (theme, tracks, notes, moves): (&Theme, &Tracks, Option<&LaneNotes>, &dyn Fn(TrackId) -> lane_menu::Moves),
+        kinds: &BTreeMap<TrackId, String>,
         layout: &mut LayoutOwned,
     ) -> Option<LaneResize> {
         self.rects.clear();
@@ -61,8 +83,13 @@ impl Heads {
             self.rects.push((track, head));
             let shown = head.intersect(area);
             if shown.is_positive() {
-                let resp = note(ui, (theme, shown), (track, tracks.get(track)), notes);
-                resp.context_menu(|ui| lane_menu::show(ui, (track, tracks.get(track)), moves(track), layout));
+                let resp = note(ui, (theme, shown), (track, tracks.get(track), kinds.get(&track).map(String::as_str)), notes);
+                // a secondary click opens the menu; the head takes no clicks, so chips and buttons over it keep theirs
+                let open = resp.hovered() && ui.input(|i| i.pointer.secondary_clicked());
+                Popup::menu(&resp)
+                    .open_memory(open.then_some(SetOpenCommand::Bool(true)))
+                    .at_pointer_fixed()
+                    .show(|ui| lane_menu::show(ui, (track, tracks.get(track)), moves(track), layout));
             }
         }
         // the edges after every head, so the next lane's head does not cover the half of an edge inside it
@@ -130,21 +157,29 @@ impl Heads {
     }
 }
 
-/// The head of `track` named for assistive tools, with the host's note on it while the pointer rests there; it takes
-/// clicks, for the lane's menu.
-fn note(ui: &Ui, (theme, shown): (&Theme, Rect), (track, facts): (TrackId, Option<&TrackFacts>), notes: Option<&LaneNotes>) -> Response {
+/// The head of `track` named for assistive tools; while the pointer rests there, a compact tooltip: its name, its kind
+/// and item type `kind`, and the first paragraph of the host's note (TL-143).
+fn note(
+    ui: &Ui,
+    (theme, shown): (&Theme, Rect),
+    (track, facts, kind): (TrackId, Option<&TrackFacts>, Option<&str>),
+    notes: Option<&LaneNotes>,
+) -> Response {
     let name = facts.map_or("", |f| f.display.as_str());
-    let resp = ui.interact(shown, ui.id().with(("eventfull-lane-head", track.0)), Sense::click());
+    let resp = ui.interact(shown, ui.id().with(("eventfull-lane-head", track.0)), Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, name));
     if !resp.hovered() {
         return resp;
     }
-    let Some(text) = facts.zip(notes).and_then(|(f, notes)| notes(f)) else {
-        return resp;
-    };
+    let note = facts.zip(notes).and_then(|(f, notes)| notes(f));
     resp.on_hover_ui(|ui| {
         ui.label(RichText::new(name).font(theme.label_font()).strong().color(theme.colors.ink));
-        ui.label(RichText::new(text).font(theme.tick_font()).color(theme.colors.ink2));
+        if let Some(kind) = kind {
+            ui.label(RichText::new(kind).font(theme.tick_font()).color(theme.colors.ink3));
+        }
+        if let Some(note) = note.as_ref().map(LaneNote::summary).filter(|s| !s.is_empty()) {
+            ui.label(RichText::new(note).font(theme.tick_font()).color(theme.colors.ink2));
+        }
     })
 }
 

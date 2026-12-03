@@ -14,6 +14,7 @@
 mod edit;
 mod glyphs;
 mod heads;
+mod info;
 mod lane_menu;
 mod layers;
 mod reads;
@@ -37,7 +38,7 @@ pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::{ItemTime, Mark};
 use eventfull_view::packets::{LaneLook, RowRule};
-pub use heads::{LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneNotes, LaneResize};
+pub use heads::{LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneNote, LaneNotes, LaneResize};
 use layers::{Chip, Drawn, Part};
 pub use reads::LaneError;
 pub use transport::{Click, CursorMove};
@@ -155,6 +156,10 @@ pub struct Timeline {
     parts: Vec<Part>,
     /// The chips on screen: the lane's host, the chip's track and where it is.
     chips: Vec<(TrackId, TrackId, Rect)>,
+    /// The i buttons on the lanes' names on screen, by track (TL-143).
+    info_buttons: Vec<(TrackId, Rect)>,
+    /// The info windows open.
+    info: info::InfoWindows,
     /// A chip's value, kept for its room.
     readout: String,
     /// The selected item: its packet row grows its card.
@@ -210,6 +215,7 @@ impl Timeline {
                 pointed: None,
                 decoders: worker::DecodersRef::default(),
                 selected: None,
+                info: Vec::new(),
             },
             scroll: 0.0,
             anchor: None,
@@ -218,6 +224,8 @@ impl Timeline {
             active: BTreeMap::new(),
             parts: Vec::new(),
             chips: Vec::new(),
+            info_buttons: Vec::new(),
+            info: info::InfoWindows::default(),
             readout: String::new(),
             selected: None,
             play_clock: Arc::new(SystemPlayClock::new()),
@@ -298,6 +306,28 @@ impl Timeline {
     /// the track carries, as its host knows it. None shows no note.
     pub fn set_lane_notes(&mut self, notes: Option<LaneNotes>) {
         self.notes = notes;
+    }
+
+    /// Opens the info window of `track`'s lane, or closes it when open (TL-143): what the i button on its name does.
+    pub fn toggle_info(&mut self, track: TrackId) {
+        self.info.toggle(track);
+    }
+
+    /// The tracks whose info windows are open, in the order opened.
+    pub fn info_open(&self) -> &[TrackId] {
+        self.info.open()
+    }
+
+    /// Where the i button on `track`'s lane name was drawn last frame; None when its head was not drawn or had no
+    /// room for it.
+    pub fn info_button(&self, track: TrackId) -> Option<Rect> {
+        self.info_buttons.iter().find(|(t, _)| *t == track).map(|(_, r)| *r)
+    }
+
+    /// The sheet of `track`'s open info window, as the worker last wrote it, without the host's note; None while
+    /// its window is closed or not read yet.
+    pub fn sheet(&self, track: TrackId) -> Option<&eventfull_view::sheet::Sheet> {
+        self.shown.info.iter().find(|(t, _)| *t == track).and_then(|(_, s)| s.as_ref().ok())
     }
 
     /// The lanes as last built.
@@ -513,6 +543,7 @@ impl Timeline {
         };
         let cursor = view.cursor().and_then(|t| axis.seconds_of(view.clock(), t)).and_then(|s| axis.along_at(s));
         self.chips.clear();
+        self.info_buttons.clear();
         let mut content = Content {
             theme,
             list: &self.shown,
@@ -522,6 +553,8 @@ impl Timeline {
             active: &self.active,
             parts: &mut self.parts,
             chips: &mut self.chips,
+            info_buttons: &mut self.info_buttons,
+            info_open: self.info.open(),
             readout: &mut self.readout,
             cursor,
             focus: self.request.hover.as_ref().map(|h| (h.track, h.ordinals.start, h.ordinals.end)),
@@ -552,9 +585,12 @@ impl Timeline {
             Some(LaneBody::Events(lane)) => Some(lane.moves),
             _ => None,
         };
+        let notes = self.notes.as_ref();
         let resized = self
             .heads
-            .frame(ui, (rect.min, &a), (theme, &self.shown.tracks, self.notes.as_ref(), &moves), layout);
+            .frame(ui, (rect.min, &a), (theme, &self.shown.tracks, notes, &moves), &self.shown.kinds, layout);
+        let sheets = (self.shown.info.as_slice(), self.notes.as_ref());
+        self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, sheets);
         let mut click = None;
         if let Some(Hit::Lane { slot, along, .. }) = w.clicked {
             let track = a.slots.get(slot).and_then(Slot::track).map(|t| self.active_layer(t));
@@ -715,6 +751,8 @@ impl Timeline {
             r.clock.clone_from(view.clock());
         }
         r.hover = hover;
+        r.info.clear();
+        r.info.extend_from_slice(self.info.open());
         r.window = view.window();
         r.origin = run.map(|s| s.start());
         r.along_px = f64::from(a.along_len());
@@ -887,6 +925,10 @@ struct Content<'a, 'p> {
     parts: &'a mut Vec<Part>,
     /// The chips painted: the lane's host, the chip's track and where it is.
     chips: &'a mut Vec<(TrackId, TrackId, Rect)>,
+    /// The i buttons painted, by track.
+    info_buttons: &'a mut Vec<(TrackId, Rect)>,
+    /// The tracks whose info windows are open: their buttons are drawn lit.
+    info_open: &'a [TrackId],
     /// A chip's value.
     readout: &'a mut String,
     /// The cursor along the axis, when it lies on it.
@@ -1004,7 +1046,13 @@ impl LaneContent for Content<'_, '_> {
             .filter(|_| o == Orientation::Horizontal)
             .map_or(0.0, |l| series::value_axis_room(painter, self.theme, l));
         let at: Pos2 = rect.left_top() + vec2(8.0 + indent, 6.0);
-        let room = (rect.right() - axis - 4.0 - at.x).max(0.0);
+        // the i button at the end of the name's room, before the value axis' texts (TL-143)
+        let button = info::button_rect(rect, rect.right() - axis - 4.0);
+        let drawn = button.left() > at.x;
+        if drawn {
+            info::paint_button(painter, self.theme, button, self.info_open.contains(&t));
+        }
+        let room = (button.left() - 4.0 - at.x).max(0.0);
         let text = elide(painter, &format!("{glyph} {name}"), &self.theme.label_font(), room);
         let named = painter.text(at, Align2::LEFT_TOP, text, self.theme.label_font(), self.theme.colors.ink);
         if let Some(lane) = lane {
@@ -1012,6 +1060,9 @@ impl LaneContent for Content<'_, '_> {
         }
         if self.parts.len() > 1 {
             self.paint_chips(painter, t, named, rect);
+        }
+        if drawn {
+            self.info_buttons.push((t, button));
         }
     }
 

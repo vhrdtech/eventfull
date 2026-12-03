@@ -9,6 +9,7 @@ pub mod overlay;
 pub mod packets;
 pub mod ruler;
 pub mod series;
+pub mod sheet;
 pub mod surface;
 pub mod theme;
 pub mod widget;

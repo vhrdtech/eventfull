@@ -15,10 +15,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - Packets draw at their presentation time, a keyframe on its key; the lane's menu switches to decode order (TL-142).
+- An i button on a lane's name opens its track's definition, runs, size and who wrote it (TL-143).
 
 ### Changed
 
 - `EventLaneInput` takes `shown_at` and `LaneDef` the saved `time` (wire `w1.3`); callers add both fields (TL-142).
+- `LaneNotes` returns a `LaneNote` (text, written-by rows); hosts wrap their note text in it (TL-143).
 
 ## [0.51.0] - 2026-12-03
 

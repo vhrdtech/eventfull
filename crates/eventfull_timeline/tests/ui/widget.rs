@@ -11,7 +11,7 @@ use eventfull_samples::store::SampleStore;
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
 use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
-use eventfull_timeline::widget::{Frame, LaneResize, Timeline, TimelineOptions};
+use eventfull_timeline::widget::{Frame, LaneNote, LaneResize, Timeline, TimelineOptions};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::lanes::Entry;
 use eventfull_view::{LayoutOwned, ViewState, Window};
@@ -507,7 +507,12 @@ fn a_lane_s_name_shows_the_host_s_note() {
     settle(&mut h, 8);
     let [frames, errors, _] = h.state().sample.tracks;
     let t = h.state_mut().timeline.as_mut().expect("timeline");
-    t.set_lane_notes(Some(Box::new(move |f| (f.id != errors).then(|| format!("{} carries CAN frames", f.label)))));
+    t.set_lane_notes(Some(Box::new(move |f| {
+        (f.id != errors).then(|| LaneNote {
+            text: format!("{} carries CAN frames", f.label),
+            written_by: Vec::new(),
+        })
+    })));
     let label = t.tracks().get(frames).expect("frames known").label.clone();
     let (head, errors_head) = (t.head_rect(frames).expect("frames' head"), t.head_rect(errors).expect("errors' head"));
     let note = format!("{label} carries CAN frames");
@@ -1037,4 +1042,52 @@ fn a_packet_sits_on_its_key_and_the_menu_draws_decode_order() {
     assert_eq!(time, Some(eventfull_view::events::ItemTime::Start), "kept in the layout");
     settle(&mut h, 8);
     assert_eq!(mark_of(&h, video, 30).start, Tick(30 * VIDEO_FRAME_NS), "in decode order, at its decode tick");
+}
+
+/// The i button on a lane's name opens a window with its track's full definition: kind and item type, clock, items,
+/// span and size, its runs and who wrote them, with the host's note and pass; the name's tooltip stays a compact
+/// summary (TL-143).
+#[test]
+fn the_i_button_opens_the_track_s_definition() {
+    let mut h = harness_of(state_of(SampleStore::with_video(5).expect("sample store")), crate::alloc::count_this_thread);
+    settle(&mut h, 8);
+    let video = h.state().sample.more[0];
+    let t = h.state_mut().timeline.as_mut().expect("timeline");
+    t.set_lane_notes(Some(Box::new(|f| {
+        Some(LaneNote {
+            text: format!("{} carries the camera's packets\nOne per frame.", f.label),
+            written_by: vec![("pass".to_owned(), "capture".to_owned())],
+        })
+    })));
+    let (head, button) = (t.head_rect(video).expect("the video's head"), t.info_button(video).expect("its i button"));
+    assert!(head.contains_rect(button), "on the lane's name");
+    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+    h.hover_at(head.left_center() + egui::vec2(20.0, 0.0));
+    h.run_steps(2);
+    h.get_by_label("packets · eventfull_core Packet");
+    h.get_by_label("src.video carries the camera's packets");
+    assert!(h.query_by_label("One per frame.").is_none(), "the tooltip keeps to the note's first line");
+
+    h.get_by_label("info on src.video").click();
+    h.run_steps(2);
+    assert_eq!(h.state().timeline.as_ref().expect("timeline").info_open(), [video], "a click opens it");
+    until(&mut h, "the sheet", |s| s.timeline.as_ref().is_some_and(|t| t.sheet(video).is_some()));
+    let t = h.state().timeline.as_ref().expect("timeline");
+    assert_eq!(t.info_open(), [video]);
+    let sheet = t.sheet(video).expect("the sheet");
+    assert_eq!(sheet.line, "packets · eventfull_core Packet");
+    assert_eq!(sheet.value("Track", "kind"), Some("packets of spans, with flags"));
+    assert_eq!(sheet.value("Content", "items"), Some("300"));
+    assert!(
+        sheet.value("Content", "on disk").is_some_and(|v| v.ends_with(" chunks") && v.contains(" kB")),
+        "{sheet:?}"
+    );
+    assert_eq!(sheet.value("Written by", "producer"), Some("samples 0.1.0"));
+    assert_eq!(sheet.groups.iter().find(|g| g.name == "Runs").map(|g| g.rows.len()), Some(1));
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("One per frame.").is_some(), "the window holds the whole note");
+    h.get_by_label("capture");
+    h.get_by_label("info on src.video").click();
+    h.run_steps(2);
+    assert!(h.state().timeline.as_ref().expect("timeline").info_open().is_empty(), "a second click closes it");
 }

@@ -55,6 +55,7 @@ pub mod overlay;
 pub mod packets;
 pub mod ruler;
 pub mod series;
+pub mod sheet;
 mod spans;
 mod state;
 mod texts;
