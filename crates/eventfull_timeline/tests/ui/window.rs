@@ -1,13 +1,13 @@
 //! The window's pointer input through the timeline (TL-118), as a person gives it: the wheel scrolls the lanes and the
-//! wheel sideways scrolls time, a drag moves the cursor, a middle-drag pans, the "+N rows" chip and the scroll bar
-//! bring the rows past the edge in.
+//! wheel sideways scrolls time, a drag moves the cursor, a middle-drag pans, the "+N lanes" chips and the scroll bar
+//! bring the lanes past either edge in.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use egui::{Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPhase, Vec2, pos2, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
@@ -279,12 +279,12 @@ fn a_middle_drag_pans_and_a_right_drag_still_zooms() {
 }
 
 #[test]
-fn the_rows_chip_scrolls_a_page_and_says_so_on_hover() {
+fn the_lanes_chip_scrolls_a_page_and_says_so_on_hover() {
     let mut h = harness(Orientation::Horizontal, SIZE);
     let all = tracks(&h);
     let last = *all.last().expect("tracks");
     assert!(shown(&h).iter().all(|(t, _)| *t != last), "the last lane starts past the bottom edge");
-    let chip = h.get_by_label_contains(" rows ⌄").rect();
+    let chip = h.get_by_label_contains(" lanes ⌄").rect();
     h.hover_at(chip.center());
     h.step();
     h.step();
@@ -297,11 +297,11 @@ fn the_rows_chip_scrolls_a_page_and_says_so_on_hover() {
         h.step();
     }
     assert!(
-        h.query_by_label_contains("rows past the bottom edge come in").is_some(),
+        h.query_by_label_contains("lanes past the bottom edge come in").is_some(),
         "its tooltip says what it does"
     );
     let before = shown(&h);
-    h.get_by_label_contains(" rows ⌄").click();
+    h.get_by_label_contains(" lanes ⌄").click();
     h.step();
     h.step();
     let after = shown(&h);
@@ -311,21 +311,68 @@ fn the_rows_chip_scrolls_a_page_and_says_so_on_hover() {
         assert_eq!(after.first().map(|x| x.0), Some(cut), "the lane the edge cut comes first");
     }
     for _ in 0..all.len() {
-        if let Some(c) = h.query_by_label_contains(" rows ⌄") {
+        if let Some(c) = h.query_by_label_contains(" lanes ⌄") {
             c.click();
             h.step();
             h.step();
         }
     }
-    assert!(h.query_by_label_contains(" rows ⌄").is_none(), "at the end no chip");
+    assert!(h.query_by_label_contains(" lanes ⌄").is_none(), "at the end no chip");
     assert!(shown(&h).iter().any(|(t, _)| *t == last), "the last lane is in");
 }
 
 #[test]
-fn the_cols_chip_scrolls_columns_in_with_time_down() {
+fn the_near_chip_brings_back_the_lanes_scrolled_past() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    let first = shown(&h).first().map(|x| x.0).expect("lanes on screen");
+    assert!(h.query_by_label_contains(" lanes ⌃").is_none(), "at the start nothing is scrolled past");
+    for _ in 0..tracks(&h).len() {
+        if let Some(c) = h.query_by_label_contains(" lanes ⌄") {
+            c.click();
+            h.step();
+            h.step();
+        }
+    }
+    assert!(shown(&h).iter().all(|(t, _)| *t != first), "the first lane is scrolled past");
+    let chip = h.get_by_label_contains(" lanes ⌃");
+    assert!(chip.rect().top() < shown(&h)[0].1.bottom(), "the chip sits at the top edge");
+    h.hover_at(chip.rect().center());
+    for _ in 0..40 {
+        h.step();
+    }
+    assert!(
+        h.query_by_label_contains("lanes past the top edge come back").is_some(),
+        "its tooltip says what it does"
+    );
+    for _ in 0..tracks(&h).len() {
+        if let Some(c) = h.query_by_label_contains(" lanes ⌃") {
+            c.click();
+            h.step();
+            h.step();
+        }
+    }
+    assert!(h.query_by_label_contains(" lanes ⌃").is_none(), "back at the start no chip");
+    assert_eq!(shown(&h).first().map(|x| x.0), Some(first), "the first lane is in again");
+}
+
+#[test]
+fn the_near_chip_brings_columns_back_with_time_down() {
     let mut h = harness(Orientation::Vertical, [520.0, 600.0]);
     let before = shown(&h);
-    h.get_by_label_contains(" cols ›").click();
+    h.get_by_label_contains(" lanes ›").click();
+    h.step();
+    h.step();
+    h.get_by_label_contains("‹ +").click();
+    h.step();
+    h.step();
+    assert_eq!(shown(&h).first().map(|x| x.0), before.first().map(|x| x.0), "the first column is back: {before:?}");
+}
+
+#[test]
+fn the_lanes_chip_scrolls_columns_in_with_time_down() {
+    let mut h = harness(Orientation::Vertical, [520.0, 600.0]);
+    let before = shown(&h);
+    h.get_by_label_contains(" lanes ›").click();
     h.step();
     h.step();
     assert_ne!(shown(&h).first().map(|x| x.0), before.first().map(|x| x.0), "columns came in: {before:?}");
@@ -342,4 +389,62 @@ fn the_scroll_bar_takes_a_drag() {
     let last = *tracks(&h).last().expect("tracks");
     assert_ne!(after.first(), before.first(), "the lanes moved up");
     assert!(after.iter().any(|(t, _)| *t == last), "dragged to the end, the last lane is in: {after:?}");
+}
+
+/// Seconds from the window's start to its cursor, as a fraction of its span.
+fn cursor_place(h: &Harness<'_, State>) -> f64 {
+    let v = &h.state().view;
+    let w = v.window();
+    let s = w.seconds_of(v.clock(), v.cursor().expect("a cursor")).expect("on the clock");
+    (s - w.start_s()) / w.span_s()
+}
+
+#[test]
+fn the_width_button_lists_standard_widths_and_zooms_about_the_cursor() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    h.state_mut().view.set_cursor(Some(Tick(1_000_000_000)));
+    h.step();
+    let button = h.get_by_label_contains(eventfull_timeline::window::WIDTH_LABEL);
+    assert!(button.accesskit_node().label().is_some_and(|l| l.contains("4 s")), "it shows the window's width");
+    let before = cursor_place(&h);
+    button.click();
+    h.step();
+    h.step();
+    assert!(h.query_by_label("1 week").is_some(), "the menu lists the standard widths");
+    h.get_by_label("10 ms").click();
+    h.step();
+    h.step();
+    let span = h.state().view.window().span_s();
+    assert!((span - 0.01).abs() < 1e-12, "the window is 10 ms wide: {span}");
+    assert!((cursor_place(&h) - before).abs() < 1e-6, "the cursor stays where it was on screen");
+    assert!(h.query_by_label("1 week").is_none(), "a pick closes the menu");
+    assert!(
+        h.get_by_label_contains(eventfull_timeline::window::WIDTH_LABEL)
+            .accesskit_node()
+            .label()
+            .is_some_and(|l| l.contains("10 ms")),
+        "the button shows the new width"
+    );
+}
+
+#[test]
+fn a_width_the_view_does_not_show_is_listed_disabled_with_the_reason() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    let settings = eventfull_view::ViewSettings::new(1e-3, None, 2.0, 0.05).expect("settings");
+    h.state_mut().view.set_settings(settings).expect("the view takes them");
+    h.step();
+    h.get_by_label_contains(eventfull_timeline::window::WIDTH_LABEL).click();
+    h.step();
+    h.step();
+    let item = h.get_by_label("100 µs");
+    assert!(item.accesskit_node().is_disabled(), "shorter than the shortest width");
+    assert!(!h.get_by_label("1 ms").accesskit_node().is_disabled(), "the shortest width itself is offered");
+    h.hover_at(item.rect().center());
+    for _ in 0..40 {
+        h.step();
+    }
+    assert!(
+        h.query_by_label_contains("Shorter than this view's shortest width, 1 ms").is_some(),
+        "its tooltip says why"
+    );
 }

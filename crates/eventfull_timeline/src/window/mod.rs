@@ -1,11 +1,11 @@
 //! The window's chrome over an [Arrangement], with time running across or down.
 //!
 //! Toolbar with the orientation switch, ruler, marker column, lane and group heads, cursor and selection across the
-//! lanes, overview strip, readout bar, the "+N cols" chip and the scroll bar.
+//! lanes, overview strip, readout bar, the "+N lanes" chips and the scroll bar.
 //!
 //! The lanes themselves come from the host through [LaneContent]: an event, series or packet lane paints its head and
 //! body into the rects the arrangement gives it, in the window's orientation. [show] paints and takes the input of one
-//! frame: the switch, the ruler style, folding a group, the wheel, drags, a click for the cursor, the chip and the
+//! frame: the switch, the ruler style, folding a group, the wheel, drags, a click for the cursor, the chips and the
 //! scroll bar.
 //!
 //! The pointer, the same in both orientations but for the wheel, whose axes turn with the window: a wheel turned up or
@@ -21,10 +21,18 @@
 //! | Middle-drag | pans time | same |
 //! | Right-drag | zooms about where it started, towards later time in | same |
 //! | Double-click on a lane | fits the run | same |
-//! | The "+N rows" chip | scrolls the lanes a page on | same |
+//! | The "+N lanes" chips | scroll the lanes a page on, or back to the lanes scrolled past | same |
 //! | Drag on the scroll bar | scrolls the lanes across | same |
+//! | The width button, a width in its menu | zooms to that width about the cursor, else the middle | same |
+//! | The follow button after A B C | turns follow on or off, or takes the view back after a pan let go | same |
+//! | Drag on follow's handle (the ruler's triangle) | moves the place follow holds the cursor at | same |
 
 mod chrome;
+mod follow;
+mod width;
+
+pub use follow::HANDLE_LABEL as FOLLOW_HANDLE_LABEL;
+pub use width::{WIDTH_LABEL, open_menu as open_width_menu};
 
 use egui::{Painter, PointerButton, Pos2, Rect, Sense, Ui, pos2};
 use eventfull_time::{Rounding, Tick, TickSpan};
@@ -140,7 +148,7 @@ pub fn sizes(theme: &Theme, o: Orientation) -> arrange::Sizes {
 
 /// Paints the window at `origin` and takes this frame's input.
 ///
-/// The input is the table in the module's docs: the wheel across the lanes, the chip and the scroll bar move `scroll`
+/// The input is the table in the module's docs: the wheel across the lanes, the chips and the scroll bar move `scroll`
 /// across; the wheel along time and a middle-drag move `view`'s time; a click or a drag puts its cursor.
 ///
 /// # Errors
@@ -166,14 +174,24 @@ pub fn show(
     let toggled = chrome::heads(ui, &painter, origin, theme, a, content);
     ruler::paint(&painter, r(a.ruler), theme, &ruler_layout);
     let mut style = ruler_layout.style;
-    let picked_style = ruler::show_head(ui, &painter, r(a.ruler_head), theme, &ruler_layout, input.clock_name, &mut style).then_some(style);
+    let following = follow::state(view);
+    let head = ruler::show_head_follow(ui, (&painter, r(a.ruler_head), theme), &ruler_layout, input.clock_name, &mut style, following);
+    if head.follow {
+        follow::clicked(view, following);
+        // the button drew its old state this frame
+        ui.ctx().request_repaint();
+    }
+    let picked_style = head.style.then_some(style);
     chrome::overview(&painter, origin, theme, input, view, content);
     let orientation = chrome::toolbar(ui, &painter, origin, theme, a, input.title);
-    chrome::readout(&painter, origin, theme, view, input);
+    let width_button = width::place(&painter, theme, r(a.readout), view);
+    chrome::readout(&painter, origin, theme, view, input, width_button.left());
     let hover = ui.input(|i| i.pointer.hover_pos()).and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
     let nav = navigate(ui, origin, view, input, scroll)?;
-    // over the lanes' own response, so the chip and the bar take the pointer
+    // over the lanes' own response, so the chips and the bar take the pointer
     chrome::overflow(ui, &painter, origin, theme, a, scroll);
+    width::show(ui, &painter, theme, width_button, view)?;
+    follow::handle(ui, &painter, (origin, theme), a, view)?;
     let clicked = nav.clicked.and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
     Ok(WindowResponse {
         ruler: ruler_layout,

@@ -147,6 +147,8 @@ pub enum WindowError {
     SpanMinPastClock,
     /// A saved window without the reference clock it counts.
     NoReference,
+    /// A span outside what the view shows: its settings' limits or the reference clock's range.
+    SpanOutside,
 }
 
 impl fmt::Display for WindowError {
@@ -159,6 +161,7 @@ impl fmt::Display for WindowError {
             Self::Unresolved => write!(f, "a span too short to tell its end from its start this far from the anchor"),
             Self::SpanMinPastClock => write!(f, "the shortest span is longer than the clock's whole range"),
             Self::NoReference => write!(f, "a saved window without its reference clock"),
+            Self::SpanOutside => write!(f, "a span outside the view's limits"),
         }
     }
 }
