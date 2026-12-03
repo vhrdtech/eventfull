@@ -12,11 +12,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
-## [0.54.0] - 2026-12-03
-
-### Changed
-
-- A zoom keeps follow and zooms about the follow handle; a pan or scrub still lets go (TL-140).
 ### Added
 
 - Drag the overview's window box to pan, either end to zoom; a click beside it centres the window (TL-146).
@@ -35,6 +30,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `arrange::Input::markers` is new; `Sizes::toolbar`, `Arrangement::toolbar`, `Hit::Toolbar` and `theme::Sizes::toolbar_px` are gone (TL-146).
 - With time down, a packet row's text wraps up to the next item, cut only on its last line (TL-149).
 - Breaking: `packets::Row` has new fields `more` and `more_at` (TL-149).
+
+## [0.54.0] - 2026-12-03
+
+### Changed
+
+- A zoom keeps follow and zooms about the follow handle; a pan or scrub still lets go (TL-140).
 
 ## [0.53.0] - 2026-12-03
 
