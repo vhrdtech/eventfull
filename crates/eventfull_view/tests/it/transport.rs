@@ -128,9 +128,11 @@ fn without_a_cursor_play_starts_at_the_windows_edge() {
 }
 
 #[test]
-fn follow_turns_pages_or_holds_the_playhead_in_the_middle() {
+fn follow_turns_pages_or_holds_the_playhead_at_its_place() {
     let mut v = view(0.0, 2.0);
     let clock = ManualPlayClock::new();
+    assert_eq!(v.transport().follow(), Follow::Place, "follow holds the playhead at its place by default");
+    v.transport_mut().set_follow(Follow::Page);
     v.set_cursor(Some(Tick(1_900_000_000)));
     v.transport_mut().forward();
     v.advance(&clock, None).expect("advance");
@@ -149,10 +151,50 @@ fn follow_turns_pages_or_holds_the_playhead_in_the_middle() {
     clock.step(0.3);
     v.advance(&clock, None).expect("advance");
     assert!(close(v.window().end_s(), 1.8 + lead), "playing back, near the end edge: {:?}", v.window());
-    v.transport_mut().set_follow(Follow::Centre);
+    v.transport_mut().set_follow(Follow::Place);
     clock.step(0.1);
     v.advance(&clock, None).expect("advance");
-    assert!(close(v.window().center_s(), 1.7), "centred: {:?}", v.window());
+    assert!(close(v.window().center_s(), 1.7), "at the default place, the middle: {:?}", v.window());
+    v.transport_mut().set_follow_place(0.25).expect("a finite place");
+    clock.step(0.1);
+    v.advance(&clock, None).expect("advance");
+    assert!(close(v.window().start_s(), 1.6 - 0.5), "a quarter in from the start edge: {:?}", v.window());
+}
+
+#[test]
+fn the_follow_place_stops_at_the_edges_and_refuses_nan() {
+    let mut v = view(0.0, 2.0);
+    v.transport_mut().set_follow_place(1.7).expect("a finite place");
+    assert_eq!(v.transport().follow_place(), 1.0);
+    v.transport_mut().set_follow_place(-3.0).expect("a finite place");
+    assert_eq!(v.transport().follow_place(), 0.0);
+    assert_eq!(v.transport_mut().set_follow_place(f64::NAN), Err(eventfull_view::WindowError::NotFinite));
+    assert_eq!(v.transport().follow_place(), 0.0, "a refused place leaves it");
+}
+
+#[test]
+fn a_hosts_follow_time_moves_the_window_playing_or_not_until_a_pan_lets_go() {
+    let mut v = view(0.0, 2.0);
+    let vp = Viewport::new(1000.0).expect("viewport");
+    v.transport_mut().set_follow_place(0.9).expect("a finite place");
+    v.follow_to(Tick(10 * S)).expect("follow");
+    assert!(close(v.window().start_s(), 10.0 - 1.8), "paused, the newest tick at 90 %: {:?}", v.window());
+    assert_eq!(v.cursor(), None, "the cursor stays");
+    v.pan_px(-100.0, vp).expect("pan");
+    assert!(v.transport().is_detached(), "a pan lets go, paused too");
+    let w = v.window();
+    v.follow_to(Tick(11 * S)).expect("follow");
+    assert_eq!(v.window(), w, "let go: the window stays where the person put it");
+    v.transport_mut().set_following(true);
+    v.follow_to(Tick(11 * S)).expect("follow");
+    assert!(close(v.window().start_s(), 11.0 - 1.8), "taken back: {:?}", v.window());
+    v.zoom_about_px(500.0, 2.0, vp).expect("zoom");
+    assert!(v.transport().is_detached(), "a zoom of the person's lets go too");
+    v.transport_mut().set_following(false);
+    v.zoom(2.0).expect("zoom");
+    assert!(!v.transport().is_detached(), "follow off: nothing to let go");
+    v.follow_to(Tick(20 * S)).expect("follow");
+    assert!(v.window().end_s() < 20.0, "follow off");
 }
 
 #[test]
@@ -161,7 +203,6 @@ fn a_pan_leaves_follow_until_play_starts_again() {
     let clock = ManualPlayClock::new();
     let vp = Viewport::new(1000.0).expect("viewport");
     v.set_cursor(Some(Tick(0)));
-    v.transport_mut().set_follow(Follow::Centre);
     v.transport_mut().forward();
     v.advance(&clock, None).expect("advance");
     v.pan_px(500.0, vp).expect("pan");
@@ -171,7 +212,7 @@ fn a_pan_leaves_follow_until_play_starts_again() {
     v.advance(&clock, None).expect("advance");
     assert_eq!(v.window(), w, "detached: the window stays where the person put it");
     v.zoom(2.0).expect("zoom");
-    assert!(v.transport().is_detached(), "a zoom is no pan");
+    assert!(v.transport().is_detached(), "a zoom keeps it let go");
     v.transport_mut().play(Speed::FORWARD);
     assert!(!v.transport().is_detached(), "play takes the view again");
     v.advance(&clock, None).expect("advance");
@@ -180,13 +221,16 @@ fn a_pan_leaves_follow_until_play_starts_again() {
     assert!(close(v.window().center_s(), 1.0), "following again: {:?}", v.window());
     v.transport_mut().pause();
     v.pan_px(100.0, vp).expect("pan");
-    assert!(!v.transport().is_detached(), "paused, follow does not steer, so a pan leaves nothing");
+    assert!(v.transport().is_detached(), "paused, a pan lets go too: the button shows it");
+    v.transport_mut().play(Speed::FORWARD);
+    assert!(!v.transport().is_detached(), "play takes the view again");
 }
 
 #[test]
 fn the_host_drives_the_playhead_and_follow_keeps_it_in_view() {
     let mut v = view(0.0, 2.0);
     let clock = ManualPlayClock::new();
+    v.transport_mut().set_follow(Follow::Page);
     v.transport_mut().set_source(PlaySource::Host);
     v.transport_mut().forward();
     v.drive(Tick(S)).expect("drive");

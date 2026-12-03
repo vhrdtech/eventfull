@@ -4,8 +4,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use egui::{Key, Rect, vec2};
+use egui::{Key, Pos2, Rect, pos2, vec2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use eventfull_samples::store::SampleStore;
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
 use eventfull_timeline::theme::Theme;
@@ -112,6 +113,7 @@ fn cursor_s(h: &Harness<'_, State>) -> f64 {
 fn a_manual_clock_plays_the_playhead_and_follow_turns_the_page() {
     let mut h = harness((0.0, 2.0));
     settle(&mut h);
+    h.state_mut().view.transport_mut().set_follow(Follow::Page);
     h.state_mut().view.set_cursor(Some(Tick(S)));
     h.key_press(Key::L);
     let r = tick(&mut h);
@@ -130,10 +132,10 @@ fn a_manual_clock_plays_the_playhead_and_follow_turns_the_page() {
     let w = h.state().view.window();
     assert!((w.start_s() - (2.25 - eventfull_view::FOLLOW_PAGE_LEAD * 2.0)).abs() < 1e-9, "a page turn: {w:?}");
     assert!((w.span_s() - 2.0).abs() < 1e-9, "the zoom stays");
-    h.state_mut().view.transport_mut().set_follow(Follow::Centre);
+    h.state_mut().view.transport_mut().set_follow(Follow::Place);
     tick(&mut h);
     let w = h.state().view.window();
-    assert!((w.center_s() - 2.5).abs() < 1e-9, "centred: {w:?}");
+    assert!((w.center_s() - 2.5).abs() < 1e-9, "at the default place, the middle: {w:?}");
     for _ in 0..40 {
         tick(&mut h);
     }
@@ -168,7 +170,7 @@ fn keys_run_the_ladder_and_a_drag_leaves_follow() {
     h.key_press(Key::Space);
     tick(&mut h);
     assert_eq!(speed(&h), Some(1), "Space plays");
-    h.state_mut().view.transport_mut().set_follow(Follow::Centre);
+    h.state_mut().view.transport_mut().set_follow(Follow::Place);
     tick(&mut h);
     let lane = h
         .state()
@@ -205,6 +207,7 @@ fn keys_run_the_ladder_and_a_drag_leaves_follow() {
 fn the_host_drives_the_playhead_and_hears_of_clicks() {
     let mut h = harness((0.0, 2.0));
     settle(&mut h);
+    h.state_mut().view.transport_mut().set_follow(Follow::Page);
     h.state_mut().view.transport_mut().set_source(PlaySource::Host);
     h.key_press(Key::Space);
     let r = tick(&mut h);
@@ -257,8 +260,99 @@ fn the_host_drives_the_playhead_and_hears_of_clicks() {
     assert!((cursor_s(&h) - centre_s).abs() < 0.01, "the lane's middle: {} {centre_s}", cursor_s(&h));
 }
 
+/// The first lane's rect: its left edge and width are the lanes' along time.
+fn lane(h: &Harness<'_, State>) -> Rect {
+    h.state()
+        .timeline
+        .as_ref()
+        .and_then(|t| t.lane_rect(h.state().sample.tracks[0]))
+        .expect("a lane on screen")
+}
+
+/// A primary drag from `from` through `to`, a frame each.
+fn drag(h: &mut Harness<'_, State>, from: Pos2, to: &[Pos2]) {
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(from));
+    h.event(press(from, true));
+    tick(h);
+    for p in to {
+        h.event(egui::Event::PointerMoved(*p));
+        tick(h);
+    }
+    h.event(press(*to.last().unwrap_or(&from), false));
+    tick(h);
+}
+
+/// Whether the follow button shows follow on.
+fn follow_on(h: &Harness<'_, State>) -> bool {
+    h.get_by_label(eventfull_timeline::ruler::FOLLOW_LABEL).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+}
+
+#[test]
+fn the_follow_button_turns_follow_off_and_takes_the_view_back_after_a_pan() {
+    let mut h = harness((0.0, 4.0));
+    settle(&mut h);
+    assert!(follow_on(&h), "follow is on by default");
+    h.get_by_label(eventfull_timeline::ruler::FOLLOW_LABEL).click();
+    tick(&mut h);
+    tick(&mut h);
+    assert!(!h.state().view.transport().is_following(), "a click turns it off");
+    assert!(!follow_on(&h));
+    assert!(h.query_by_label(eventfull_timeline::window::FOLLOW_HANDLE_LABEL).is_none(), "off: no handle");
+    h.get_by_label(eventfull_timeline::ruler::FOLLOW_LABEL).click();
+    tick(&mut h);
+    tick(&mut h);
+    assert!(h.state().view.transport().is_following(), "and on again");
+    h.key_press(Key::Space);
+    tick(&mut h);
+    let l = lane(&h);
+    drag(&mut h, l.center(), &[l.center() + vec2(-150.0, 0.0)]);
+    assert!(h.state().view.transport().is_detached(), "a drag on the lanes lets go");
+    assert!(!follow_on(&h), "the button shows it");
+    let w = h.state().view.window();
+    tick(&mut h);
+    assert_eq!(h.state().view.window(), w, "let go: the window stays while the playhead moves");
+    h.get_by_label(eventfull_timeline::ruler::FOLLOW_LABEL).click();
+    tick(&mut h);
+    tick(&mut h);
+    assert!(!h.state().view.transport().is_detached(), "a click takes the view back");
+    assert!(follow_on(&h));
+    assert!(
+        (h.state().view.window().center_s() - cursor_s(&h)).abs() < 1e-6,
+        "the cursor at the handle's place again"
+    );
+}
+
+#[test]
+fn a_drag_on_the_handle_moves_where_follow_holds_the_cursor() {
+    let mut h = harness((0.0, 4.0));
+    settle(&mut h);
+    let l = lane(&h);
+    let handle = h.get_by_label(eventfull_timeline::window::FOLLOW_HANDLE_LABEL).rect();
+    assert!((handle.center().x - l.center().x).abs() < 1.0, "the handle starts at the middle");
+    let to = pos2(l.left() + l.width() * 0.25, handle.center().y);
+    drag(&mut h, handle.center(), &[pos2(l.center().x - 40.0, to.y), to]);
+    let place = h.state().view.transport().follow_place();
+    assert!((place - 0.25).abs() < 0.01, "a quarter in: {place}");
+    assert!(!h.state().view.transport().is_detached(), "moving the handle keeps follow");
+    h.key_press(Key::Space);
+    tick(&mut h);
+    tick(&mut h);
+    let w = h.state().view.window();
+    let at = (cursor_s(&h) - w.start_s()) / w.span_s();
+    assert!((at - place).abs() < 1e-6, "playing, the cursor stands at the handle: {at}");
+    let handle = h.get_by_label(eventfull_timeline::window::FOLLOW_HANDLE_LABEL).rect();
+    assert!((handle.center().x - to.x).abs() < 1.0, "the handle stays where it was put");
+}
+
 /// TL-141: zoomed in and playing, the offset comb holds still while the playhead crosses the page: its offsets count
-/// from where play began. Paused, they count from the cursor again.
+/// from where play began. Paused, they count from the cursor again. Follow turns pages here: the default follow
+/// place (TL-140) scrolls the page, and the comb with it.
 #[test]
 fn the_offset_comb_holds_still_while_playing() {
     use eventfull_view::ruler::{Reference, Scale};
@@ -268,6 +362,7 @@ fn the_offset_comb_holds_still_while_playing() {
     };
     let mut h = harness((0.0, 2.0));
     settle(&mut h);
+    h.state_mut().view.transport_mut().set_follow(Follow::Page);
     h.state_mut().view.set_cursor(Some(Tick(S / 5)));
     h.key_press(Key::L);
     tick(&mut h);

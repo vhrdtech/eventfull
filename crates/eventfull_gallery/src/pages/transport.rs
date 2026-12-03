@@ -30,7 +30,8 @@ inventory::submit! {
             setup: "The timeline over the sample store with its playhead and the transport's buttons. The playhead \
                     moves on the view's own clock, or a stand-in for an app's audio player owns time and drives it.",
             try_it: "Press Space to play and pause, L and J to play forward or back one rung faster, K to pause. Turn \
-                     follow on with pages or centre, then drag while playing: follow lets go until play starts again.",
+                     follow on with pages or at the handle (the ruler's triangle; drag it along), then drag the lanes \
+                     while playing: follow lets go until play starts again or the button after A B C takes it back.",
             solution: "Play is part of the view model: a speed ladder, a source of time and a follow mode. With the host \
                        player as source, the player owns time and a click on the timeline seeks it.",
         },
@@ -168,14 +169,14 @@ pub(super) fn controls(ui: &mut Ui, theme: &Theme, view: &mut ViewState, heard: 
         }
         let mut follow = t.follow();
         ui.radio_value(&mut follow, Follow::Page, "pages");
-        ui.radio_value(&mut follow, Follow::Centre, "centre");
+        ui.radio_value(&mut follow, Follow::Place, "at the handle");
         t.set_follow(follow);
         let detached = t.is_detached();
         let back = ui.add_enabled(detached, egui::Button::new("take the view back"));
         let back = if detached {
-            back.on_hover_text("A drag left follow; this, or play, makes it steer the window again")
+            back.on_hover_text("A pan, zoom or drag let go of follow; this, or play, makes it steer the window again")
         } else {
-            back.on_disabled_hover_text("Follow has the view: a drag while playing leaves it")
+            back.on_disabled_hover_text("Follow has the view: a pan, zoom or drag lets go of it")
         };
         if back.clicked() {
             t.set_following(true);

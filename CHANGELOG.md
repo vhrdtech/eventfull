@@ -12,6 +12,20 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- A "+N lanes" chip at the near edge brings back the lanes scrolled past, a page at a time (TL-138).
+- A width button in the readout bar sets a standard window width, 1 µs to a week (TL-139).
+- Follow keeps the cursor at a ruler handle's place; a button after A B C turns it on (TL-140).
+- `ViewState::follow_to` keeps a host's follow time, such as live data's newest tick, at the follow place (TL-140).
+
+### Changed
+
+- The overflow chips say "+N lanes", not rows or columns (TL-138).
+- Breaking: `arrange::readout` takes no orientation and gives no "view" field; `arrange::view_width` gives the width (TL-139).
+- Breaking: `Follow::Place` (at `Transport::follow_place`) replaces `Follow::Centre` and is the default, not `Follow::Page` (TL-140).
+- A zoom of the person's lets go of follow, and so do a pan or scrub while paused (TL-140).
+
 ## [0.51.0] - 2026-12-03
 
 ### Changed

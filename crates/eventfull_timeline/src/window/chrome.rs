@@ -324,8 +324,8 @@ pub(super) fn toolbar(ui: &Ui, painter: &Painter, origin: Pos2, theme: &Theme, a
     picked
 }
 
-/// The readout bar: the view's fields and the host's, cut to its length.
-pub(super) fn readout(painter: &Painter, origin: Pos2, theme: &Theme, view: &ViewState, input: &WindowInput) {
+/// The readout bar: the view's fields and the host's, cut to end before `end` (the width button's left edge).
+pub(super) fn readout(painter: &Painter, origin: Pos2, theme: &Theme, view: &ViewState, input: &WindowInput, end: f32) {
     let c = &theme.colors;
     let a = input.arrangement;
     let bar = rect(origin, a.readout);
@@ -336,8 +336,8 @@ pub(super) fn readout(painter: &Painter, origin: Pos2, theme: &Theme, view: &Vie
     );
     let w = |text: &str, font: &egui::FontId| painter.layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER).size().x;
     let width = |f: &eventfull_view::arrange::ReadoutField| w(&f.label, &theme.ui_font()) + LABEL_GAP_PX + w(&f.value, &theme.label_font());
-    let room = bar.width() - 2.0 * PAD_PX * 1.5;
-    let fields = readout_fields(view, a.orientation, input.readout, room, &width, READOUT_GAP_PX);
+    let room = end - bar.left() - PAD_PX * 1.5 - READOUT_GAP_PX;
+    let fields = readout_fields(view, input.readout, room, &width, READOUT_GAP_PX);
     let mut x = bar.left() + PAD_PX * 1.5;
     for f in &fields {
         let l = painter.text(pos2(x, bar.center().y), Align2::LEFT_CENTER, &f.label, theme.ui_font(), c.ink3);
@@ -352,13 +352,17 @@ pub(super) fn readout(painter: &Painter, origin: Pos2, theme: &Theme, view: &Vie
     }
 }
 
-/// The chip and the scroll bar of lanes that overflow; both move `scroll` for the next frame.
+/// The chips and the scroll bar of lanes that overflow; each moves `scroll` for the next frame.
 ///
-/// The "+N rows ⌄" or "+N cols ›" chip sits over the heads where lanes continue past the far edge and scrolls a page
-/// on when clicked. The scroll bar takes a drag.
+/// The "+N lanes ⌄" ("+N lanes ›" with time down) chip sits over the heads where lanes continue past the far edge and
+/// scrolls a page on when clicked; the "+N lanes ⌃" ("‹ +N lanes") chip sits at the near edge where lanes were
+/// scrolled past and scrolls a page back. The scroll bar takes a drag.
 pub(super) fn overflow(ui: &Ui, painter: &Painter, origin: Pos2, theme: &Theme, a: &Arrangement, scroll: &mut f32) {
-    if a.after > 0 && more_chip(ui, painter, origin, theme, a) {
+    if a.after > 0 && more_chip(ui, painter, (origin, theme), a, Edge::Far) {
         *scroll = a.page_on();
+    }
+    if a.before > 0 && more_chip(ui, painter, (origin, theme), a, Edge::Near) {
+        *scroll = a.page_back();
     }
     let s = a.scroll;
     if s.max > 0.0 && s.content > 0.0 {
@@ -366,33 +370,55 @@ pub(super) fn overflow(ui: &Ui, painter: &Painter, origin: Pos2, theme: &Theme, 
     }
 }
 
-/// The "+N rows ⌄" or "+N cols ›" chip at the heads' far corner; whether it was clicked.
-fn more_chip(ui: &Ui, painter: &Painter, origin: Pos2, theme: &Theme, a: &Arrangement) -> bool {
+/// Which edge of the lanes across a chip stands at.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    /// The top, or the left with time down: lanes scrolled past.
+    Near,
+    /// The bottom, or the right with time down: lanes still to come.
+    Far,
+}
+
+/// A chip of lanes past `edge` at the heads' corner there; whether it was clicked.
+fn more_chip(ui: &Ui, painter: &Painter, (origin, theme): (Pos2, &Theme), a: &Arrangement, edge: Edge) -> bool {
     let c = &theme.colors;
     let heads = rect(origin, a.heads);
-    let (text, anchor, at, what) = match a.orientation {
-        Orientation::Vertical => (
-            format!("+{} cols ›", a.after),
+    let (text, anchor, at, what) = match (a.orientation, edge) {
+        (Orientation::Vertical, Edge::Far) => (
+            format!("+{} lanes ›", a.after),
             Align2::RIGHT_TOP,
             heads.right_top() + vec2(-4.0, 4.0),
-            "Scroll right a page: the columns past the right edge come in",
+            "Scroll right a page: the lanes past the right edge come in",
         ),
-        Orientation::Horizontal => (
-            format!("+{} rows ⌄", a.after),
+        (Orientation::Vertical, Edge::Near) => (
+            format!("‹ +{} lanes", a.before),
+            Align2::LEFT_TOP,
+            heads.left_top() + vec2(4.0, 4.0),
+            "Scroll left a page: the lanes past the left edge come back",
+        ),
+        (Orientation::Horizontal, Edge::Far) => (
+            format!("+{} lanes ⌄", a.after),
             Align2::RIGHT_BOTTOM,
             heads.right_bottom() + vec2(-6.0, -3.0),
-            "Scroll down a page: the rows past the bottom edge come in",
+            "Scroll down a page: the lanes past the bottom edge come in",
+        ),
+        (Orientation::Horizontal, Edge::Near) => (
+            format!("+{} lanes ⌃", a.before),
+            Align2::RIGHT_TOP,
+            heads.right_top() + vec2(-6.0, 3.0),
+            "Scroll up a page: the lanes past the top edge come back",
         ),
     };
     let galley = painter.layout_no_wrap(text.clone(), theme.ui_font(), c.ink2);
     let r = anchor.anchor_size(at, galley.size()).expand2(vec2(5.0, 2.0));
-    let resp = ui.interact(r, ui.id().with("eventfull-window-more"), Sense::click()).on_hover_text(what);
+    let id = ui.id().with(("eventfull-window-more", edge == Edge::Near));
+    let resp = ui.interact(r, id, Sense::click()).on_hover_text(what);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &text));
-    let (edge, ink) = if resp.hovered() { (c.accent, c.ink) } else { (c.line, c.ink2) };
+    let (line, ink) = if resp.hovered() { (c.accent, c.ink) } else { (c.line, c.ink2) };
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    painter.rect(r, 3.0, c.raised, Stroke::new(theme.sizes.hairline_px, edge), egui::StrokeKind::Inside);
+    painter.rect(r, 3.0, c.raised, Stroke::new(theme.sizes.hairline_px, line), egui::StrokeKind::Inside);
     painter.galley(r.min + vec2(5.0, 2.0), galley, ink);
     resp.clicked()
 }

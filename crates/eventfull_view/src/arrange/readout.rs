@@ -1,9 +1,8 @@
-//! The readout bar's fields (IX-3): the cursor, the selection, its extent and rate, the view's span, and what the
-//! host adds, cut by priority to the bar's length.
+//! The readout bar's fields (IX-3): the cursor, the selection, its extent and rate, and what the host adds, cut by
+//! priority to the bar's length; the view's width, which the bar's width button shows (TL-139).
 
 use eventfull_time::ClockOrigin;
 
-use crate::axis::Orientation;
 use crate::exact::Grid;
 use crate::ruler::{delta, fmt_dur, fmt_wall_exact};
 use crate::state::ViewState;
@@ -26,17 +25,10 @@ impl ReadoutField {
 
 /// The readout bar's fields for `view`, then `extra`, cut to fit `room` points.
 ///
-/// Fields keep their order on the bar ("cursor", "selection", "Δ", "view", then `extra` such as "in view" or
+/// Fields keep their order on the bar ("cursor", "selection", "Δ", then `extra` such as "in view" or
 /// "selected") and drop from the least needed on until they fit; `width` measures a field, label and value with the gap
 /// between them, and `gap` is the room between fields. The cursor goes last, the selection's extent next.
-pub fn readout(
-    view: &ViewState,
-    o: Orientation,
-    extra: &[ReadoutField],
-    room: f32,
-    width: &dyn Fn(&ReadoutField) -> f32,
-    gap: f32,
-) -> Vec<ReadoutField> {
+pub fn readout(view: &ViewState, extra: &[ReadoutField], room: f32, width: &dyn Fn(&ReadoutField) -> f32, gap: f32) -> Vec<ReadoutField> {
     let clock = view.clock();
     let calendar = clock.origin() == ClockOrigin::UnixEpoch;
     // (priority, field): the lowest priority number is kept longest
@@ -60,16 +52,6 @@ pub fn readout(
             fields.push((1, ReadoutField::new("Δ", value)));
         }
     }
-    if let Some(g) = grid.as_ref() {
-        let units = (view.window().span_s() * g.per_s() as f64).round();
-        if units.is_finite() && units > 0.0 && units < i128::MAX as f64 {
-            let dir = match o {
-                Orientation::Horizontal => "",
-                Orientation::Vertical => " down",
-            };
-            fields.push((2, ReadoutField::new("view", format!("{}{dir}", fmt_dur(units as i128, g.per_s())))));
-        }
-    }
     fields.extend(extra.iter().enumerate().map(|(i, f)| (4 + i, f.clone())));
     let total = |f: &[(usize, ReadoutField)]| -> f32 {
         let n = f.len() as f32;
@@ -82,4 +64,16 @@ pub fn readout(
         }
     }
     fields.into_iter().map(|(_, f)| f).collect()
+}
+
+/// The window's width on the reference clock's grid, "150 ms"; none on a clock without one.
+pub fn view_width(view: &ViewState) -> Option<String> {
+    span_text(view, view.window().span_s())
+}
+
+/// `span_s` seconds on the reference clock's grid of `view`, "150 ms"; none on a clock without one.
+pub fn span_text(view: &ViewState, span_s: f64) -> Option<String> {
+    let g = Grid::of(view.clock())?;
+    let units = (span_s * g.per_s() as f64).round();
+    (units.is_finite() && units > 0.0 && units < i128::MAX as f64).then(|| fmt_dur(units as i128, g.per_s()))
 }
