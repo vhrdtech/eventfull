@@ -324,8 +324,8 @@ pub(super) fn toolbar(ui: &Ui, painter: &Painter, origin: Pos2, theme: &Theme, a
     picked
 }
 
-/// The readout bar: the view's fields and the host's, cut to its length.
-pub(super) fn readout(painter: &Painter, origin: Pos2, theme: &Theme, view: &ViewState, input: &WindowInput) {
+/// The readout bar: the view's fields and the host's, cut to end before `end` (the width button's left edge).
+pub(super) fn readout(painter: &Painter, origin: Pos2, theme: &Theme, view: &ViewState, input: &WindowInput, end: f32) {
     let c = &theme.colors;
     let a = input.arrangement;
     let bar = rect(origin, a.readout);
@@ -336,8 +336,8 @@ pub(super) fn readout(painter: &Painter, origin: Pos2, theme: &Theme, view: &Vie
     );
     let w = |text: &str, font: &egui::FontId| painter.layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER).size().x;
     let width = |f: &eventfull_view::arrange::ReadoutField| w(&f.label, &theme.ui_font()) + LABEL_GAP_PX + w(&f.value, &theme.label_font());
-    let room = bar.width() - 2.0 * PAD_PX * 1.5;
-    let fields = readout_fields(view, a.orientation, input.readout, room, &width, READOUT_GAP_PX);
+    let room = end - bar.left() - PAD_PX * 1.5 - READOUT_GAP_PX;
+    let fields = readout_fields(view, input.readout, room, &width, READOUT_GAP_PX);
     let mut x = bar.left() + PAD_PX * 1.5;
     for f in &fields {
         let l = painter.text(pos2(x, bar.center().y), Align2::LEFT_CENTER, &f.label, theme.ui_font(), c.ink3);

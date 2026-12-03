@@ -23,8 +23,12 @@
 //! | Double-click on a lane | fits the run | same |
 //! | The "+N lanes" chips | scroll the lanes a page on, or back to the lanes scrolled past | same |
 //! | Drag on the scroll bar | scrolls the lanes across | same |
+//! | The width button, a width in its menu | zooms to that width about the cursor, else the middle | same |
 
 mod chrome;
+mod width;
+
+pub use width::{WIDTH_LABEL, open_menu as open_width_menu};
 
 use egui::{Painter, PointerButton, Pos2, Rect, Sense, Ui, pos2};
 use eventfull_time::{Rounding, Tick, TickSpan};
@@ -169,11 +173,13 @@ pub fn show(
     let picked_style = ruler::show_head(ui, &painter, r(a.ruler_head), theme, &ruler_layout, input.clock_name, &mut style).then_some(style);
     chrome::overview(&painter, origin, theme, input, view, content);
     let orientation = chrome::toolbar(ui, &painter, origin, theme, a, input.title);
-    chrome::readout(&painter, origin, theme, view, input);
+    let width_button = width::place(&painter, theme, r(a.readout), view);
+    chrome::readout(&painter, origin, theme, view, input, width_button.left());
     let hover = ui.input(|i| i.pointer.hover_pos()).and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
     let nav = navigate(ui, origin, view, input, scroll)?;
     // over the lanes' own response, so the chips and the bar take the pointer
     chrome::overflow(ui, &painter, origin, theme, a, scroll);
+    width::show(ui, &painter, theme, width_button, view)?;
     let clicked = nav.clicked.and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
     Ok(WindowResponse {
         ruler: ruler_layout,

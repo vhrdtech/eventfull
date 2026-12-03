@@ -59,6 +59,7 @@ mod spans;
 mod state;
 mod texts;
 mod transport;
+mod width;
 mod window;
 
 /// Wire version of the saved layout's types, as `[package.metadata.wire_weaver]` declares it.
@@ -90,6 +91,7 @@ pub use texts::{Text, TextList, Texts};
 pub use transport::{
     CursorBy, FOLLOW_PAGE_LEAD, Follow, ManualPlayClock, PlayClock, PlaySource, SPEED_MAX, Speed, SystemPlayClock, Transport,
 };
+pub use width::{VIEW_WIDTHS, ViewWidth};
 pub use window::{
     FIT_MARGIN_DEFAULT, FIT_MARGIN_MAX, SPAN_MIN_S_DEFAULT, SettingsError, ViewSettings, Viewport, Window, WindowError, ZOOM_STEP_DEFAULT,
 };

@@ -70,6 +70,28 @@ inventory::submit! {
     }
 }
 
+inventory::submit! {
+    PageEntry {
+        name: "Standard view widths",
+        group: "Assembly",
+        element: "Window",
+        order: 602,
+        story: Story {
+            problem: "Comparing two captures means looking at both at the same width: 10 ms of CAN traffic here, 10 ms \
+                      there. Zooming with the wheel lands on 9.7 ms or 13 ms, never on the round span a person has in \
+                      mind.",
+            setup: "The window page's run and lanes, 150 ms wide, with the width menu open at the readout bar's right \
+                    end.",
+            try_it: "Pick a width: the window zooms to it about the cursor, which stays where it is on screen. The button \
+                     shows the width at any zoom; a width the view's limits refuse is listed disabled, its tooltip \
+                     saying why.",
+            solution: "The standard widths are a list in eventfull_view (1 µs to a week); the view zooms to one about the \
+                       cursor where the window shows it, else about its middle, and follow keeps the window (TL-139).",
+        },
+        make: || Box::new(WindowPage::new(Variant::WidthMenu)),
+    }
+}
+
 /// What a window page starts with.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Variant {
@@ -77,6 +99,8 @@ enum Variant {
     Plain,
     /// The lanes scrolled [SCROLLED_PX] on: lanes past both edges.
     Scrolled,
+    /// The width menu open.
+    WidthMenu,
 }
 
 /// How far the Scrolled page starts scrolled across, in points.
@@ -125,6 +149,8 @@ struct WindowPage {
     layout: LayoutOwned,
     scroll: f32,
     narrow_ruler: NarrowRuler,
+    /// Open the width menu at the next frame.
+    open_width_menu: bool,
     /// The gallery's orientation last frame: when it turns, the window follows.
     global: Option<Orientation>,
     error: Option<String>,
@@ -154,6 +180,7 @@ impl WindowPage {
             layout,
             scroll: if variant == Variant::Scrolled { SCROLLED_PX } else { 0.0 },
             narrow_ruler: NarrowRuler::AsSet,
+            open_width_menu: variant == Variant::WidthMenu,
             global: None,
             error: None,
         }
@@ -242,6 +269,9 @@ impl WindowPage {
             series: BTreeMap::new(),
             cursor: view.cursor(),
         };
+        if std::mem::take(&mut self.open_width_menu) {
+            window::open_width_menu(ui);
+        }
         let r = window::show(ui, rect.min, theme, view, &input, &mut content, &mut self.scroll).map_err(|e| e.to_string())?;
         if let Some(o) = r.orientation {
             self.layout.arrangement.orientation = o;

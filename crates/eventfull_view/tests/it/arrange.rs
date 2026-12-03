@@ -7,7 +7,7 @@ use eventfull_core::TrackId;
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::arrange::{
     Area, Arrangement, Hit, Input, LaneSize, MarkerColumn, NarrowRuler, OverviewPlace, ReadoutField, Sizes, SlotKind, Wheel, WheelAction,
-    WindowSettings, arrange, readout, wheel,
+    WindowSettings, arrange, readout, view_width, wheel,
 };
 use eventfull_view::lanes::{Lanes, TrackInfo, build};
 use eventfull_view::ruler::RulerStyle;
@@ -409,13 +409,13 @@ fn readout_fields_drop_by_priority_to_fit() {
     view.select(Selection::new([crate::item(1, 4)], Some(span)));
     let extra = [ReadoutField::new("in view", "1 096 items")];
     let width = |f: &ReadoutField| (f.label.chars().count() + f.value.chars().count() + 1) as f32 * 7.0;
-    let all = readout(&view, Orientation::Vertical, &extra, 10_000.0, &width, 20.0);
+    let all = readout(&view, &extra, 10_000.0, &width, 20.0);
     let labels: Vec<&str> = all.iter().map(|f| f.label.as_str()).collect();
-    assert_eq!(labels, ["cursor", "selection", "Δ", "view", "in view"]);
+    assert_eq!(labels, ["cursor", "selection", "Δ", "in view"]);
     assert_eq!(all[2].value, "23.500 ms · ~42.55 Hz");
-    assert_eq!(all[3].value, "200 ms down");
+    assert_eq!(view_width(&view).as_deref(), Some("200 ms"), "the width button shows the view's width");
     let room = width(&all[0]) + width(&all[2]) + 20.0;
-    let narrow = readout(&view, Orientation::Vertical, &extra, room, &width, 20.0);
+    let narrow = readout(&view, &extra, room, &width, 20.0);
     let labels: Vec<&str> = narrow.iter().map(|f| f.label.as_str()).collect();
     assert_eq!(labels, ["cursor", "Δ"]);
 }

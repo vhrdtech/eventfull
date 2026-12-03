@@ -279,6 +279,34 @@ impl ViewState {
         self.set_window(self.window.zoomed(about_s, self.window.span_s() / span)?)
     }
 
+    /// Shows `span_s` seconds (a width of the window's menu, TL-139) about the cursor where the window shows it, else
+    /// about its middle. Unlike a zoom of the person's, follow keeps the window.
+    ///
+    /// # Errors
+    ///
+    /// A span the view does not show ([Self::shows_span]), or not finite.
+    pub fn set_span_s(&mut self, span_s: f64) -> Result<(), WindowError> {
+        if !span_s.is_finite() {
+            return Err(WindowError::NotFinite);
+        }
+        if !self.shows_span(span_s) {
+            return Err(WindowError::SpanOutside);
+        }
+        let w = self.window;
+        let about_s = self
+            .cursor
+            .and_then(|c| w.seconds_of(&self.clock, c).ok())
+            .filter(|s| (w.start_s()..=w.end_s()).contains(s))
+            .unwrap_or_else(|| w.center_s());
+        self.set_window(w.zoomed(about_s, w.span_s() / span_s)?)
+    }
+
+    /// Whether the view shows a window `span_s` seconds long: inside the settings' limits and the reference clock's
+    /// range.
+    pub fn shows_span(&self, span_s: f64) -> bool {
+        (self.settings.span_min_s()..=self.span_max_s()).contains(&span_s)
+    }
+
     /// Shows `span` with the margin of the settings; an instant is centred at the current zoom.
     pub fn fit(&mut self, span: TickSpan) -> Result<(), WindowError> {
         if span.is_instant() {
