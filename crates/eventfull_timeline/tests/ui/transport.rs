@@ -350,6 +350,38 @@ fn a_drag_on_the_handle_moves_where_follow_holds_the_cursor() {
     assert!((handle.center().x - to.x).abs() < 1.0, "the handle stays where it was put");
 }
 
+/// A right-drag zoom off the handle keeps follow and zooms about the handle: the cursor stays at its place.
+#[test]
+fn a_zoom_keeps_follow_about_the_handle() {
+    let mut h = harness((0.0, 4.0));
+    settle(&mut h);
+    h.key_press(Key::Space);
+    tick(&mut h);
+    let span = h.state().view.window().span_s();
+    let l = lane(&h);
+    let from = pos2(l.left() + l.width() * 0.2, l.center().y);
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(from));
+    h.event(press(from, true));
+    tick(&mut h);
+    let to = from + vec2(100.0, 0.0);
+    h.event(egui::Event::PointerMoved(to));
+    tick(&mut h);
+    h.event(press(to, false));
+    tick(&mut h);
+    let w = h.state().view.window();
+    assert!(w.span_s() < span * 0.9, "the right-drag zooms in: {} of {span}", w.span_s());
+    assert!(!h.state().view.transport().is_detached(), "a zoom keeps follow");
+    assert!(follow_on(&h), "the button shows it");
+    let at = (cursor_s(&h) - w.start_s()) / w.span_s();
+    assert!((at - 0.5).abs() < 1e-6, "the cursor stays at the handle, not the pointer: {at}");
+}
+
 /// TL-141: zoomed in and playing, the offset comb holds still while the playhead crosses the page: its offsets count
 /// from where play began. Paused, they count from the cursor again. Follow turns pages here: the default follow
 /// place (TL-140) scrolls the page, and the comb with it.
