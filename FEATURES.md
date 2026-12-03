@@ -3344,208 +3344,336 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
 
 ## Analysis (`AX`)
 
-- 📋 **AX-11 search-ui**: a find bar with "n of m" and next / previous; search highlights and dims without hiding,
-  filter hides, and one click flips between them keeping position and selection ("what was just before this");
-  a split layout with everything above and the matches below. The filter field shows valid or invalid while
-  typing and completes field names; a filter is built by right-clicking a value; filters can be saved as
-  buttons, a search can be promoted to a filter and its hits to markers; `-term` excludes; hits are ticks on
-  the ruler and overview. A trigger and a search share one definition (Wireshark, Total Phase LiveSearch and
-  LiveFilter, klogg, Ellisys, Trace Compass, Tektronix Wave Inspector; Saleae's string-only search is a
-  complaint). The UI of CORE-24, CORE-43 and CORE-46. *expected*
-- 📋 **AX-10 error-overview**: all warnings and errors (CORE-57) grouped by severity and by kind with counts and
-  a text filter; a click jumps to each; one indicator shows the worst severity in the capture; a kind known to
-  be benign can be muted, since a summary is where to start looking and not a verdict (Wireshark expert info,
-  Ellisys). *expected*
-- 📋 **AX-12 analysis-scopes**: search, statistics, export and decoders all accept "between marker A and B" or
-  the selection; each analysis window can hold its own time limit, drawn as a striped region in its colour
-  while that window is open, with draggable edges and "limit to view" (Tracy time-range limits, DSView decoder
-  regions; Tracy #729). *differentiator*
-- 📋 **AX-1 instance-table**: one row per event of a kind, with its duration, the gap to the previous one and
-  its fields; sort by any column and the one late frame in a million is at the top; double-click zooms to it
-  (PicoScope DeepMeasure, Tracealyzer). TBL-1 sorts by time only; CORE-41 has aggregates only. *differentiator*
-- 📋 **AX-2 distribution-histogram**: the distribution of duration or of inter-arrival time of a kind: mean,
-  median, standard deviation, P75 to P99.9, log axes, bars as count or as total time. Dragging across part of it
-  highlights those events on the timeline and filters the list; hovering an event on the timeline pulses its
-  bin; groups overlay (Tracy's find-zone histogram, LeCroy ScanHisto). Jitter of a periodic CAN message, the
-  slowest 0.1 % of responses. *differentiator*
-- 💡 **AX-6 measurement-as-track**: one click plots a measure of a kind against time as a track on the same
-  axis: its period, its rate, a field; in general a row is a filter plus a function (count, sum, min, max, avg,
-  load) per interval, with a moving average; a click on the plot selects the event (Wireshark I/O graphs,
-  Tracealyzer, scope trend plots). Extends CORE-41. *differentiator*
-- 💡 **AX-7 series-transforms**: a small fixed set that covers most needs without a scripting language: delta,
-  time delta, derivative, integral, moving average, scale and offset; and a regex with a capture group over
-  log text becomes a live numeric track (Foxglove, PlotJuggler, asammdf, Chipmunk). The cheap part of CORE-37.
-  *expected*
-- 💡 **AX-8 threshold-to-state**: a state or event track derived from a numeric one by a threshold, or two
-  levels for hysteresis, with the bands shaded on the source and the result usable by decoders (PulseView's
-  analog to logic conversion). For CORE-45. *differentiator*
-- 💡 **AX-5 intervals-from-event-pairs**: declare "from event A to event B, matched on a field" once and get
-  labelled intervals: nestable, saved with the layout, with time-in-state statistics and a graph of
-  transitions, usable as a selection, a scope (AX-12) and a histogram input (AX-2) (WPA regions of interest,
-  Tracealyzer intervals and state machines). The simple form of CORE-45 to CORE-47. *differentiator*
-- 💡 **AX-9 compare-captures**: a good run against a bad run: two captures stacked or as ghost tracks, aligned
-  on a chosen event, cursors linked, with a diff list (missing or extra events, differing payloads, timing
-  beyond a tolerance) whose entries reveal on click, and overlaid histograms (DaVinci Resolve, Tracy, Vampir,
-  Foxglove, Sonic Visualiser, Otii). The most upvoted open request in Perfetto (#2780) and one of Saleae's most
-  requested; no engineering tool does it well. *differentiator*
-- 💡 **AX-3 unusual-search**: a search by measurement with statistical filters: the rarest events, beyond the
-  mean by 1, 3 or 5 sigma; all hits drawn on top of each other, aligned; keeps scanning a live capture with an
-  action on a find (LeCroy WaveScan). *differentiator*
-- 💡 **AX-4 outlier-explanation**: select the odd events and every field's value distribution inside the
-  selection is charted against the rest, ranked by how much they differ: "all of them have DLC = 3", "all come
-  after id 0x2A0"; a click on a value adds a filter (Honeycomb BubbleUp). A concrete, cheap form of CORE-44.
-  *delight*
-- 💡 **AX-13 query-to-track**: a query result becomes a track in one step: time, duration and name make events,
-  time and value a counter; "pivot on" a column makes one track per distinct value (Perfetto debug tracks).
-  With CORE-25 and CORE-47. *differentiator*
-- 💡 **AX-14 reference-diff**: compare an event bit by bit with a reference event of its kind, a fixed one or
-  the previous: newly set and newly cleared bits coloured; "notch" stops highlighting the bits that changed in
-  a learning window, so pressing a button on the device shows only the bits it affects (SavvyCAN flow view and
-  sniffer). The primitive is here, the grid view in the app. *delight*
-- 💡 **AX-15 selection-compare**: selections saved under names and compared side by side in a statistics table
-  the user sets up (Otii, Joulescope). With IX-3. *differentiator*
+- 📋 **AX-1 instance-table**
+  - One row per event of a kind, with its duration, the gap to the previous one and its fields.
+  - Sort by any column, so the one late frame in a million is at the top; a double-click zooms to it.
+  - TBL-1 sorts by time only; CORE-41 has aggregates only.
+  - Seen in: PicoScope DeepMeasure, Tracealyzer. *differentiator*
+- 📋 **AX-2 distribution-histogram**
+  - The distribution of the duration or the inter-arrival time of a kind: mean, median, standard deviation, P75 to
+    P99.9, log axes, bars as count or as total time.
+  - Dragging across part of it highlights those events on the timeline and filters the list; hovering an event on
+    the timeline pulses its bin; groups overlay.
+  - Uses: the jitter of a periodic CAN message, the slowest 0.1 % of responses.
+  - Seen in: Tracy's find-zone histogram, LeCroy ScanHisto. *differentiator*
+- 💡 **AX-3 unusual-search**
+  - A search by measurement with statistical filters: the rarest events, beyond the mean by 1, 3 or 5 sigma.
+  - All hits drawn on top of each other, aligned.
+  - It keeps scanning a live capture, with an action on a find.
+  - Seen in: LeCroy WaveScan. *differentiator*
+- 💡 **AX-4 outlier-explanation**
+  - Select the odd events, and every field's value distribution inside the selection is charted against the rest,
+    ranked by how much they differ: "all of them have DLC = 3", "all come after id 0x2A0".
+  - A click on a value adds a filter. A concrete, cheap form of CORE-44.
+  - Seen in: Honeycomb BubbleUp. *delight*
+- 💡 **AX-5 intervals-from-event-pairs**
+  - Declare "from event A to event B, matched on a field" once and get labelled intervals, nestable and saved with
+    the layout.
+  - They give time-in-state statistics and a graph of transitions. They serve as a selection, a scope (AX-12) and a
+    histogram input (AX-2).
+  - The simple form of CORE-45 to CORE-47.
+  - Seen in: WPA regions of interest, Tracealyzer intervals and state machines. *differentiator*
+- 💡 **AX-6 measurement-as-track**
+  - One click plots a measure of a kind against time as a track on the same axis: its period, its rate, a field.
+  - In general a row is a filter plus a function (count, sum, min, max, avg, load) per interval, with a moving
+    average. A click on the plot selects the event.
+  - Extends CORE-41.
+  - Seen in: Wireshark I/O graphs, Tracealyzer, scope trend plots. *differentiator*
+- 💡 **AX-7 series-transforms**
+  - A small fixed set of transforms that covers most needs without a scripting language: delta, time delta,
+    derivative, integral, moving average, scale and offset.
+  - A regex with a capture group over log text becomes a live numeric track.
+  - The cheap part of CORE-37.
+  - Seen in: Foxglove, PlotJuggler, asammdf, Chipmunk. *expected*
+- 💡 **AX-8 threshold-to-state**
+  - A state or event track derived from a numeric one by a threshold, or by two levels for hysteresis.
+  - The bands are shaded on the source, and the result is usable by decoders. For CORE-45.
+  - Seen in: PulseView's analog to logic conversion. *differentiator*
+- 💡 **AX-9 compare-captures**
+  - A good run against a bad run: two captures stacked or as ghost tracks, aligned on a chosen event, cursors linked.
+  - A diff list (missing or extra events, differing payloads, timing beyond a tolerance) whose entries reveal on
+    click, and overlaid histograms.
+  - The most upvoted open request in Perfetto (#2780) and one of Saleae's most requested; no engineering tool does it
+    well.
+  - Seen in: DaVinci Resolve, Tracy, Vampir, Foxglove, Sonic Visualiser, Otii. *differentiator*
+- 📋 **AX-10 error-overview**
+  - All warnings and errors (CORE-57) grouped by severity and by kind, with counts and a text filter; a click jumps
+    to each.
+  - One indicator shows the worst severity in the capture.
+  - A kind known to be benign can be muted: a summary is where to start looking, not a verdict.
+  - Seen in: Wireshark expert info, Ellisys. *expected*
+- 📋 **AX-11 search-ui**
+  - A find bar with "n of m" and next and previous. Search highlights and dims without hiding; filter hides; one
+    click flips between them, keeping position and selection ("what was just before this").
+  - A split layout: everything above, the matches below.
+  - The filter field shows valid or invalid while typing and completes field names. A right-click on a value builds
+    a filter; `-term` excludes.
+  - Filters can be saved as buttons; a search can be promoted to a filter and its hits to markers. Hits are ticks on
+    the ruler and the overview.
+  - A trigger and a search share one definition. The UI of CORE-24, CORE-43 and CORE-46.
+  - Seen in: Wireshark, Total Phase LiveSearch and LiveFilter, klogg, Ellisys, Trace Compass, Tektronix Wave
+    Inspector; Saleae's string-only search draws complaints. *expected*
+- 📋 **AX-12 analysis-scopes**
+  - Search, statistics, export and decoders all accept "between marker A and B" or the selection.
+  - Each analysis window can hold its own time limit, drawn as a striped region in its colour while that window is
+    open, with draggable edges and "limit to view".
+  - Seen in: Tracy time-range limits, DSView decoder regions; Tracy #729. *differentiator*
+- 💡 **AX-13 query-to-track**
+  - A query result becomes a track in one step: time, duration and name make events; time and value make a counter.
+  - "Pivot on" a column makes one track per distinct value. With CORE-25 and CORE-47.
+  - Seen in: Perfetto debug tracks. *differentiator*
+- 💡 **AX-14 reference-diff**
+  - Compare an event bit by bit with a reference event of its kind, a fixed one or the previous: newly set and newly
+    cleared bits coloured.
+  - "Notch" stops highlighting the bits that changed in a learning window, so pressing a button on the device shows
+    only the bits it affects.
+  - The comparison primitive belongs here, the grid view in the app.
+  - Seen in: SavvyCAN flow view and sniffer. *delight*
+- 💡 **AX-15 selection-compare**
+  - Selections saved under names and compared side by side in a statistics table the user sets up. With IX-3.
+  - Seen in: Otii, Joulescope. *differentiator*
 
 ## Widget API (`API`)
 
-- 🚧 **API-1 view-context**: a small shared object (cursor time, hovered event, selection, visible window) that
-  several timeline views, the table, plots and the app's own widgets read and write. Views sharing it are
-  linked both ways; a view can be pinned to stay on its own range, which gives a zoomed-out context over a
-  zoomed-in detail or two captures side by side; stacked views align their time axes to the pixel (CANoe,
-  Ellisys "all views are linked", Trace Compass, Grafana shared crosshair, uPlot sync keys, Praat's Group
-  button, Surfer viewports). *expected* The model is built:
-  `eventfull_view::ViewContext` (`context.rs`) and `ViewState` (`state.rs`), pinned views sharing cursor, hover
-  and selection; tested by `tests/it/context.rs`. The widget takes it up in widget-on-store (P2555#14nov-2105d).
-  After the store drops items from memory the host calls `ViewContext::retain_items` (or `ViewState::retain_items`),
-  which drops selected and hovered `ItemRef`s it refuses (`Selection::retain`) (P2555#18nov-0935b).
-  `Timeline::show` takes up the cursor: each frame the view syncs with its context first, so a cursor another view or the
-  host set shows, and a cursor the widget moves (a click, the playhead) reaches every linked view.
-- 🚧 **API-3 navigation-and-events**: calls the host can make: set the window, fit, focus an event, move to a
-  time (animated), limits for panning and for the visible span (which closes TL-7 by design), the visible
-  items, what is under the pointer. Events the host receives: window changing and changed, selection, hover in
-  and out, click, double-click, context menu, cursor moved, marker changed (vis-timeline, uPlot). *expected*
-  Built: the calls `ViewState::set_cursor`, `set_window`, `fit`, `focus`, `go_to`, `drive`; the events in
-  `TimelineResponse`: `click` (tick and track), `cursor_moved` (where to, by `CursorBy` pointer, playhead or linked)
-  and `transport_changed`. Tested: eventfull_timeline `tests/ui/transport.rs`. Not yet: animated moves, the window
-  and selection events, hover in and out, double-click and context menu events, marker changes.
-- 🚧 **API-2 view-state**: one serialisable value holds the layout: lanes and their order, heights, groups,
-  pinned and hidden lanes, formats, colour rules, time mode, markers, selections, zoom. The apps save it beside
-  a capture (loaded when the capture opens) or inside it, keep several named layouts, and can pick one
-  automatically from what a capture contains (PulseView `.pvs`, Surfer, GTKWave `.gtkw`, Wireshark profiles,
-  rerun blueprints, Perfetto workspaces; Tracy #712 and Ableton users complain that layout is not kept).
-  *expected* Built so far: `eventfull_view::Layout` and named `Layouts` as wire_weaver types (`layout.rs`): lanes by
-  track id, heights, hidden and pinned lanes, a lane's channels (S5), group glyph and range rule, groups, depth
-  limit, reference clock, zoom; round-trips in
-  `tests/it/layout.rs`; `ViewState::to_layout` and `apply_layout` save and restore the exact window. The layout is saved data on
-  wire `w1.0` (CORE-135): `VERSION` in the manifest, `BUNDLE` and `API_HASH` made by `build.rs` from the source, checked
-  by `tests/it/evolution.rs` (`version_and_bundle_follow_the_source`) and its evolution by `just lint`. Formats,
-  colour rules, markers and picking a layout by content are not yet in it.
-  The reference clock is saved as `ClockRef` (key, origin, label): a restarted boot clock still matches by origin and label
-  and its saved window, ticks of the old boot, is not shown; a user group across clocks has a header per lane group, keyed
-  by `GroupKey::User { name, clock }`; `LayoutOwned::drop_gone` drops lanes and group members of tracks that will not return
-  (P2555#18nov-0936b).
-- 💡 **API-4 stable-references**: an event reference that survives a reload (track, start, duration, not an
-  index) and a short string for a view (window, layout, selection) that the host turns into a link or pastes
-  into a bug report (Perfetto deep links; #525 and #2551 ask for more). *differentiator*
-- ✅ **API-5 editable-user-items**: user items (markers, user events, replay ranges) that can be moved and
-  resized, with callbacks that can veto or adjust, snapping, and background ranges as a public primitive
-  (vis-timeline). *differentiator* `EditIntent` (`eventfull_view/src/intent.rs`) turns an edit into an op; Move, Resize and Delete carry the
-  `ItemVersion` (the op that last put the item) they were read at, and a stale or gone item is refused (P2555#18nov-0935c).
-  The project side is CORE-125: `ProjectFile::item_version`, the undo stack and the `CallHook` that vetoes or adjusts.
-  - Editor (`eventfull_view/src/edit/`): `Editor` runs each edit through `Store::call_made_as` under its actor, so
-    the hook sees it and undo and redo are that actor's stack (`Store::undo_as`, `redo_as`). Edits: markers, notes,
-    flags, labels, grades (`Grade`), renames and other replaces, moves, resizes, deletes, drawings (`Drawing`:
-    strokes, rectangles, ellipses, arrows on a row or a picture track), `based_on` copies of derived items (Q5).
-  - Gestures and keys: `Gesture` turns a drag into an intent; `Snap` snaps it to item edges within `SNAP_PX`;
+- 🚧 **API-1 view-context**
+  - A small shared object (cursor, hovered item, selection, visible window) that several timeline views, the table,
+    plots and the app's own widgets read and write. Views sharing it are linked both ways.
+  - A view can be pinned to keep its own range: a zoomed-out context over a zoomed-in detail, or two captures side
+    by side. Stacked views align their time axes to the pixel.
+  - Model: `ViewContext` (`Shared`: cursor, `Hover`, `Selection`, window; one clock, versioned) and `ViewState`
+    (`link`, `set_pinned`, `sync`). A pinned view keeps its window and shares cursor, hover and selection.
+  - After the store drops items from memory, the host calls `ViewContext::retain_items` or
+    `ViewState::retain_items`. It drops the selected and hovered `ItemRef`s it refuses (`Selection::retain`).
+  - Widget: `Timeline::show` first syncs the view with its context, so a cursor another view or the host set shows.
+    A cursor the widget moves (a click, the playhead) reaches every linked view.
+  - Where: `eventfull_view/src/context.rs`, `state.rs`; `eventfull_timeline/src/widget/mod.rs`; gallery page
+    `eventfull_gallery/src/pages/view_model.rs`.
+  - Tested: `eventfull_view/tests/it/context.rs`; kittest `eventfull_timeline/tests/ui/transport.rs`.
+  - Open: the widget's hover and selection through the context (its packet-row selection is its own
+    `Timeline::selected`); stacked views aligned to the pixel; a table and plots on the context.
+  - Seen in: CANoe, Ellisys "all views are linked", Trace Compass, Grafana shared crosshair, uPlot sync keys,
+    Praat's Group button, Surfer viewports. *expected*
+  - Refs: P2555#14nov-2105d, P2555#18nov-0935b.
+- 🚧 **API-2 view-state**
+  - One serialisable value holds the layout: lanes and their order, heights, groups, pinned and hidden lanes,
+    formats, colour rules, time mode, markers, selections, zoom.
+  - The apps save it beside a capture (loaded when the capture opens) or inside it, keep several named layouts, and
+    can pick one automatically from what a capture contains.
+  - Built: `Layout` and named `Layouts` as wire_weaver types. A layout holds the reference clock, the saved window,
+    lanes by track id, user groups, folded groups, overlays (`OverlayDef`), `depth_max`, `nest_max`, the ruler style,
+    the debug overlay and the window's arrangement.
+  - A lane (`LaneDef`) holds its size across (`across_px`, `down_px`), hidden, pinned, detach, channels (S5), group
+    glyph, range rule, count scale, value scale, look, row rule and item time.
+  - `ViewState::to_layout` and `apply_layout` save and restore the exact window. `LayoutOwned::drop_gone` drops the
+    lanes, group members and overlays of tracks that will not return.
+  - The reference clock is saved as `ClockRef` (key, origin, label): a restarted boot clock still matches by origin
+    and label, and its saved window, ticks of the old boot, is not shown. A user group across clocks has a header
+    per lane group, keyed by `GroupKey::User { name, clock }`.
+  - Saved data on wire `w1.4` (CORE-135): `VERSION` in the manifest, `BUNDLE` and `API_HASH` made by `build.rs` from
+    the source; `just lint` checks its evolution.
+  - Where: `eventfull_view/src/layout.rs`, `state.rs`, `build.rs`.
+  - Tested: `eventfull_view/tests/it/layout.rs` (round trips); `tests/it/evolution.rs`
+    (`version_and_bundle_follow_the_source`).
+  - Open: formats, colour rules, markers and selections in the layout; picking a layout by content.
+  - Seen in: PulseView `.pvs`, Surfer, GTKWave `.gtkw`, Wireshark profiles, rerun blueprints, Perfetto workspaces;
+    Tracy #712 and Ableton users complain that layout is not kept. *expected*
+  - Refs: P2555#18nov-0936b.
+- 🚧 **API-3 navigation-and-events**
+  - Calls the host can make: set the window, fit, focus an event, move to a time (animated), limits for panning and
+    for the visible span, the visible items, what is under the pointer.
+  - Events the host receives: window changing and changed, selection, hover in and out, click, double-click, context
+    menu, cursor moved, marker changed.
+  - Calls built: `ViewState::set_cursor`, `set_window`, `fit`, `focus`, `go_to`, `drive`, `visible`. Span limits
+    come from `ViewSettings` (`span_min_s`, `span_max_s`).
+  - Events built in `TimelineResponse`: `click` (`Click`: tick and track), `cursor_moved` (`CursorMove`: where to,
+    by `CursorBy::Pointer`, `Playhead` or `Linked`), `transport_changed`, `hovered` (the track under the pointer),
+    `window.hover` (the `Hit` under the pointer), `edit`, `resized`.
+  - Where: `eventfull_view/src/state.rs`, `transport.rs`; `eventfull_timeline/src/widget/mod.rs`, `transport.rs`;
+    gallery page `eventfull_gallery/src/pages/transport.rs`.
+  - Tested: kittest `eventfull_timeline/tests/ui/transport.rs`.
+  - Open: animated moves; window and selection events; hover in and out, double-click and context menu events;
+    marker changes; the visible items as a call.
+  - Seen in: vis-timeline, uPlot. *expected*
+- 🚧 **API-4 stable-references**
+  - An event reference that survives a reload, not an index into a view's list.
+  - A short string for a view (window, layout, selection) that the host turns into a link or pastes into a bug
+    report.
+  - Built: `ItemRef` (run, track, ordinal) is stable while its run exists. A read names an item by `ItemName`:
+    `Sealed` with an `ItemRef`, or `Provisional` while its chunk is open; `Store::resolve` asks again (CORE-73).
+  - Where: `eventfull_core/src/ids.rs`, `eventfull_store/src/item_name.rs`.
+  - Open: the short string for a view and its parsing back.
+  - Seen in: Perfetto deep links; Perfetto #525 and #2551 ask for more. *differentiator*
+- ✅ **API-5 editable-user-items**
+  - User items (markers, user events, replay ranges) that can be moved and resized, with callbacks that veto or
+    adjust, snapping, and background ranges as a public primitive.
+  - Intents: `EditIntent` turns an edit into an op. Move, Resize and Delete carry the `ItemVersion` (the op that last
+    put the item) they were read at; a stale or gone item is refused.
+  - Project side (CORE-125): `ProjectFile::item_version`, the undo stack, and the `CallHook` that vetoes or adjusts.
+  - Editor: `Editor` runs each edit through `Store::call_made_as` under its actor, so the hook sees it and undo and
+    redo are that actor's stack (`Store::undo_as`, `redo_as`).
+  - Edits: markers, notes, flags, labels, grades (`Grade`), renames and other replaces, moves, resizes, deletes,
+    drawings, and `based_on` copies of derived items (Q5). A `Drawing` is a stroke, rectangle, ellipse or arrow on a
+    row or a picture track.
+  - Gestures and keys: `Gesture` turns a drag into an intent; `Snap` snaps it to item edges within `SNAP_PX`.
     `EditKeys` binds keys to `EditCommand`s, a host's own as `EditCommand::Host` (a review's decisions).
-  - Conflicts: an edit of an item another actor changed is `Conflict::Edited` with both versions to pick; of one
-    taken away, `Conflict::Deleted` naming who, with a revert (`ProjectModel::item_gone_by`).
-  - Widget (`eventfull_timeline` `widget/edit.rs`): `Timeline::set_editor` draws the user items over the lanes,
-    takes drags, tools, the edit keys and the name field in place, and shows a card per conflict;
-    `TimelineResponse::edit` says what happened, `Timeline::edit` runs a host's edit. `paint_on_picture` draws a
-    picture track's drawings in a host's frame view.
-  - Tested: `eventfull_view` `tests/it/edit.rs`; kittest `eventfull_timeline` `tests/ui/edit.rs` (each edit and its
-    undo, a drawing, a snap, a conflict pick, a revert, an agent's op through the store shown in a running view).
-  - Open: an agent's op from a CLI (none yet, P2555#14nov-2106), items on other clocks (TL-112), background
-    ranges.
+  - Conflicts: an edit of an item another actor changed is `Conflict::Edited`, with both versions to pick. An edit of
+    one taken away is `Conflict::Deleted`, naming who, with a revert (`ProjectModel::item_gone_by`).
+  - Widget: `Timeline::set_editor` draws the user items over the lanes and takes drags, tools, the edit keys and the
+    name field in place. It shows a card per conflict. `TimelineResponse::edit` says what happened;
+    `Timeline::edit` runs a host's edit; `paint_on_picture` draws a picture track's drawings in a host's frame view.
+  - Where: `eventfull_view/src/intent.rs`, `eventfull_view/src/edit/`; `eventfull_timeline/src/widget/edit.rs`.
+  - Tested: `eventfull_view/tests/it/edit.rs`; kittest `eventfull_timeline/tests/ui/edit.rs` (each edit and its undo,
+    a drawing, a snap, a conflict pick, a revert, an agent's op through the store shown in a running view).
+  - Open: an agent's op from a CLI (none yet, P2555#14nov-2106); items on other clocks (TL-112); background ranges.
+  - Seen in: vis-timeline. *differentiator*
+  - Refs: P2555#18nov-0935c.
 
 ## Scenarios (`SCN`)
 
 One app, `eventfull-scenarios`, is eventfull's demo, benchmark and end-to-end test runner. A scenario is a story in
 steps; the same steps run in a window or headless with a report. Plan: tpm P2555 `design/scenarios.md`.
 
-- ✅ **SCN-1 scenario-frame**: `eventfull_scenario`. A `Scenario` has steps, one call per step, and a stage;
-  `ScenarioEntry` registers it with inventory. `Setup` gives a seed, a size (`test`, `bench`, `full`) and a scratch
-  directory per run. `StepCtx` records metrics and checks. `run` takes the steps in order and times each, wall and CPU;
-  a failed step stops the run, a failed check does not. `Worker` runs the steps on a thread: commands in, events out,
-  both bounded. A run gives the tables `<name>.steps`, `<name>.metrics` and `<name>.checks` of
-  `ww_tape_bench_report`.
-- ✅ **SCN-2 scenarios-window**: `eventfull_scenarios_ui`, the Scenarios page in `eventfull_gallery`'s frame, whose
-  element pages share the window: `eventfull-gallery` and `just gallery` are gone. The page has
-  scenario, size and seed pickers, and Step, Run all and Reset, disabled with the reason. Each step shows its state,
-  time and failed checks, its metrics on hover. The stage's notes and its store in the timeline widget sit beside.
-- ✅ **SCN-3 scenarios-cli**: two binaries. `eventfull-scenarios-run` (`eventfull_scenarios_run`) runs headless and
-  links no egui, so a CI build skips the GUI stack: `list` and `[SCENARIO...] [--size] [--seed] [--scratch]
-  [--json FILE] [--color]`. It prints the machine, the build and each table as Markdown (ww_tape_bench's `Bench`) and
-  exits non-zero on a failed step or check. `eventfull-scenarios` (`eventfull_scenarios_app`) is the window:
-  `[SCENARIO] [--size] [--seed] [--scratch] [--color]` opens it running that scenario. Both take their arguments from
-  `eventfull_scenarios_args`; completion offers scenario names with their titles; `--version` names the commit.
-- ✅ **SCN-4 project-layers**: a project with a closed run; a rerun of part of the phase put over it as a result
-  layer, undone, redone, undone and redone many times (timed), and found again by a second open of the file to read.
-- ✅ **SCN-5 crash-recovery**: a project with a closed run and a run being written, flushed, its writer left open;
-  the file's bytes cut at seeded random points (half in the open run's bytes) and each opened: the closed run
-  whole in every cut past it, the open run's items a prefix of those written, more bytes never fewer items, open
-  time p50 and max. Reports the items lost with the whole file: the open chunk, which no live log carries at
-  1 kHz (848 of 50 000 at bench size).
-- 📋 **SCN-6 live-follow**: a capture up to 10 Gbit/s written live, a reader in another process at frame rate;
-  each side's rate, lag, drops (tpm P2555#15nov-1306b).
-- 📋 **SCN-7 motor-zoom**: an hour of three phase currents at 48 kHz zoomed in octaves from the hour to samples,
-  layout time per zoom, cold and warm (tpm P2555#30nov-1913).
-- 📋 **SCN-8 picture-grid**: a picture track beside events, scrubbed and zoomed to thumbnails (tpm
-  P2555#30nov-1913d, after TL-38).
-- 📋 **SCN-9 bus-scale**: 100 CAN tracks of up to 100M frames panned and zoomed at full zoom-out, from the
-  `widget` and `view-bins` benches (tpm P2555#30nov-1913b).
-- 📋 **SCN-10 report-upload**: the headless report sent to a results server (tpm P2555#30nov-1913f).
-- 📋 **SCN-11 headless-frames**: the scenario page drawn headless after each step, UI and worker time per frame
-  as metrics, by the window binary so `eventfull-scenarios-run` stays without egui (tpm P2555#30nov-1913c).
-- 📋 **SCN-12 store-read-benches**: `eventfull_benchmarks`' store and read benches moved into scenarios; codec and
-  SIMD microbenchmarks stay there (tpm P2555#30nov-2040).
-- 📋 **SCN-13 lane-render-benches**: `eventfull_benchmarks`' lane benches moved into scenarios, layout headless and
-  painting through SCN-11 (tpm P2555#30nov-2040b).
+- ✅ **SCN-1 scenario-frame**
+  - A `Scenario` has steps (`StepInfo`), one call per step, and a `Stage` (its store, a span, notes).
+    `ScenarioEntry` registers it with inventory; `entries` and `find` list and look up.
+  - `Setup` gives a seed, a `Size` (`test`, `bench`, `full`) and a scratch directory per run. `StepCtx` records
+    metrics and checks.
+  - `run` takes the steps in order and times each, wall and CPU. A failed step stops the run; a failed check does
+    not.
+  - `Worker` runs the steps on a thread: `Command`s in, `Event`s out, both channels bounded (`COMMANDS_MAX`,
+    `EVENTS_MAX`).
+  - A run gives the tables `<name>.steps`, `<name>.metrics` and `<name>.checks` of `ww_tape_bench_report`
+    (`ScenarioRun::tables`).
+  - Where: `crates/eventfull_scenario/`.
+  - Tested: `eventfull_scenario/tests/it/main.rs`.
+- ✅ **SCN-2 scenarios-window**
+  - `eventfull_scenarios_ui`: the Scenarios page in `eventfull_gallery`'s frame, whose element pages share the
+    window.
+  - Scenario, size and seed pickers; a change restarts the run. Step, Run all and Reset, disabled with the reason.
+  - Each step shows its state, time and failed checks, its metrics on hover. The stage's notes and its store in the
+    timeline widget sit beside.
+  - Where: `crates/eventfull_scenarios_ui/src/page.rs`.
+  - Tested: `eventfull_scenarios_ui/tests/it/main.rs` (`project_layers_runs_in_the_window`,
+    `crash_recovery_runs_in_the_window`).
+- ✅ **SCN-3 scenarios-cli**
+  - `eventfull-scenarios-run` (`eventfull_scenarios_run`) runs headless and links no egui, so a CI build skips the
+    GUI stack: `list` and `[SCENARIO...] [--size] [--seed] [--scratch] [--json FILE] [--color]`.
+  - It prints the machine, the build and each table as Markdown (ww_tape_bench's `Bench`). It exits non-zero on a
+    failed step or check.
+  - `eventfull-scenarios` (`eventfull_scenarios_app`) is the window: `[SCENARIO] [--size] [--seed] [--scratch]
+    [--color]` opens it running that scenario.
+  - Both take their arguments from `eventfull_scenarios_args` (`OptionsArgs`, `chosen`). Completion offers scenario
+    names with their titles; `--version` names the commit.
+  - Where: `just scenarios-run`, `just scenarios`.
+  - Tested: `eventfull_scenarios_run/tests/it/main.rs`, `eventfull_scenarios_app/tests/it/main.rs`.
+- ✅ **SCN-4 project-layers**
+  - A project with a closed run; a rerun of part of the phase put over it as a result layer.
+  - The layer is undone and redone, then undone and redone many times, timed. A second open of the file to read
+    finds it again.
+  - Where: `eventfull_scenarios/src/project_layers.rs`.
+  - Tested: `eventfull_scenarios/tests/it/main.rs` (`every_scenario_passes_at_test_size`,
+    `a_run_repeats_its_metrics`).
+- ✅ **SCN-5 crash-recovery**
+  - A project with a closed run and a run being written, flushed, its writer left open.
+  - The file's bytes are cut at seeded random points (half in the open run's bytes), and each cut is opened.
+  - Checks: the closed run is whole in every cut past it; the open run's items are a prefix of those written; more
+    bytes never give fewer items. Metrics: open time p50 and max.
+  - Reports the items lost with the whole file: the open chunk, which no live log carries at 1 kHz (848 of 50 000 at
+    bench size).
+  - Where: `eventfull_scenarios/src/crash_recovery.rs`.
+  - Tested: `eventfull_scenarios/tests/it/main.rs` (`every_scenario_passes_at_test_size`).
+- 📋 **SCN-6 live-follow**
+  - A capture up to 10 Gbit/s written live, a reader in another process at frame rate.
+  - Reports each side's rate, lag and drops.
+  - Refs: P2555#15nov-1306b.
+- 📋 **SCN-7 motor-zoom**
+  - An hour of three phase currents at 48 kHz zoomed in octaves from the hour to samples.
+  - Reports layout time per zoom, cold and warm.
+  - Refs: P2555#30nov-1913.
+- 📋 **SCN-8 picture-grid**
+  - A picture track beside events, scrubbed and zoomed to thumbnails. After TL-38.
+  - Refs: P2555#30nov-1913d.
+- 📋 **SCN-9 bus-scale**
+  - 100 CAN tracks of up to 100M frames, panned and zoomed at full zoom-out.
+  - Taken from the `widget` and `view-bins` benches of `eventfull_benchmarks`.
+  - Refs: P2555#30nov-1913b.
+- 📋 **SCN-10 report-upload**
+  - The headless report sent to a results server.
+  - Refs: P2555#30nov-1913f.
+- 📋 **SCN-11 headless-frames**
+  - The scenario page drawn headless after each step, with UI and worker time per frame as metrics.
+  - Done by the window binary, so `eventfull-scenarios-run` stays without egui.
+  - Refs: P2555#30nov-1913c.
+- 📋 **SCN-12 store-read-benches**
+  - `eventfull_benchmarks`' store and read benches moved into scenarios. Codec and SIMD microbenchmarks stay there.
+  - Refs: P2555#30nov-2040.
+- 📋 **SCN-13 lane-render-benches**
+  - `eventfull_benchmarks`' lane benches moved into scenarios: layout headless, painting through SCN-11.
+  - Refs: P2555#30nov-2040b.
 
 ## Build and CI (`BUILD`)
 
-- ✅ **BUILD-1 test-and-ci-foundation**: `justfile` (`default` lists, `test` = `cargo nextest run` + doctests, `lint`
-  = `cargo fmt --check` + `cargo clippy -D warnings`, checks only; `snapshots`, `install` = deploy-profile build,
-  `deploy` = refuse on local changes, `pull --ff-only`, build, test; libraries are not installed anywhere),
-  `split-debuginfo = "unpacked"` for dev and test, `[profile.deploy]`.
-- 🚧 **BUILD-2 ci-workflow**: `.github/workflows/ci.yml` (one Linux job: `just lint`, `just test`, software wgpu
-  renderer via mesa lavapipe, cached toolchain/target) is written but **`workflow_dispatch` only**: there is no paid
-  GitHub plan to run Actions on this private repo (user, 13 Oct 2026). The checks run locally through
-  `just lint` and `just test`, which cover everything the workflow does. Never run on GitHub, so untested there;
-  to enable it add `push`/`pull_request` triggers.
-- 📋 **BUILD-3 core-test-depth**: property tests for segmentation and range queries against a naive model,
-  criterion benches on millions of events with a regression check (tpm
-  P2555 `#13oct-1537e`).
-- 📋 **BUILD-4 cd-and-downstream-check**: rustdoc built and checked, and a check that IOWeaver and RockFace still
-  build against this repo's `main` (tpm P2555 `#13oct-1537f`). Tagged releases already come from `tpm land`.
-- ✅ **BUILD-5 synthetic-workloads**: `eventfull_datagen`, seeded generators of event and span tracks: bursty
-  traffic, jittered and exact periods with gaps, video frames, sparse events, back-to-back, gapped and nested spans,
-  small tracks (`crates/eventfull_datagen/src/lib.rs`), and CAN traffic with ids, data, warnings and errors, frame 2's
-  run among it (`can.rs`); `eventfull_samples` writes each run once into a cache every process shares, keyed by
-  generator, parameters, `GENERATION`, version and the writer's print (a small run's bytes as the linked store writes
-  them, so a ww_tape format change gets fresh runs), renamed into place whole and opened read-only (`cache.rs`);
-  another version's folder is removed only after a day unused (`LAST-USED` mark, `GENERATION_STALE_S`).
-  Taken from the P2555 time-storage bench.
-- ✅ **BUILD-6 time-storage-benchmarks**: `eventfull_benchmarks`, the bench behind tpm P2555 `design/time-storage.md`:
-  candidate start-tick codecs (raw, fixed-width, frame of reference, linear frame of reference, delta and
-  delta-of-delta bit-packing and varints, Elias-Fano) with every operation timed, live append, SIMD bit layouts,
-  per-pixel lane rendering; unit tests check every codec, layout and renderer (`crates/eventfull_benchmarks/`).
-  Hand-written AVX-512 kernels (8-lane and 16-lane interleaved, horizontal with VBMI/VBMI2) unpack and decode
-  to i64 ticks for widths 0 to 32, behind run-time feature detection with a scalar fallback
-  (`crates/eventfull_benchmarks/src/simd_avx512.rs`). Hand-written AVX2 kernels do the same for the horizontal
-  layout with pshufb byte gathers and vpsrlvd shifts (`crates/eventfull_benchmarks/src/simd_avx2.rs`).
-  On aarch64, `simd` also times hand-written NEON kernels of both layouts (unpack and decode to i64 ticks, widths
-  1..=32), each checked against the scalar decode (`src/simd_neon.rs`).
+- ✅ **BUILD-1 test-and-ci-foundation**
+  - `justfile`: `default` lists the recipes. `test` runs `test-all` (`cargo nextest run`, the doctests,
+    `fuzz-smoke`); `test --changed` runs only the changed crates and their dependents (`changedtests`).
+  - `lint` checks only: `cargo fmt --check`, `cargo clippy -D warnings`, `spl check`, the evolution check of saved
+    data (`eventfull_evolution`), and main's `api_snapshots/` left unchanged. `api-save` saves the snapshots.
+  - Other recipes: `snapshots`, `book-shots`, `fuzz-store-ops`, `scenarios`, `scenarios-run`. `jobs=N` caps build and
+    test parallelism.
+  - `install` is a deploy-profile build; libraries are not installed anywhere. `deploy` refuses on local changes,
+    then `pull --ff-only`, build, test.
+  - `Cargo.toml`: `split-debuginfo = "unpacked"` in `[profile.dev]` (test inherits it); `[profile.deploy]` is
+    release plus incremental.
+  - Where: `justfile`, `Cargo.toml`, `spirit_level.toml`, `.config/nextest.toml`.
+- 🚧 **BUILD-2 ci-workflow**
+  - `.github/workflows/ci.yml`: one Linux job running `just lint` and `just test`, with Mesa lavapipe as the software
+    renderer.
+  - It is `workflow_dispatch` only: there is no paid GitHub plan to run Actions on this private repo. The checks run
+    locally through `just lint` and `just test`, a superset of the workflow.
+  - Never run on GitHub, so untested there. To enable it, add `push` and `pull_request` triggers.
+  - Open: the job installs no FFmpeg or ALSA development files and no pinned nightly or cargo-fuzz for
+    `fuzz-smoke`, which `just lint` and `just test` need now.
+- 🚧 **BUILD-3 core-test-depth**
+  - Property tests of segmentation and range queries against a naive model.
+  - Criterion benches on millions of events, with a regression check.
+  - Built: `segments_match_a_naive_model` (segments over any windows and ranges, live and finished) and the store
+    operations against a naive model (CORE-129).
+  - Tested: `eventfull_store/tests/it/segments.rs`; `eventfull_store_ops/tests/it/model.rs`.
+  - Open: benches with a regression check; the benches in `eventfull_benchmarks` and the scenarios report numbers
+    only.
+  - Refs: P2555#13oct-1537e.
+- 📋 **BUILD-4 cd-and-downstream-check**
+  - Rustdoc built and checked.
+  - A check that IOWeaver and RockFace still build against this repo's `main`.
+  - Tagged releases already come from the `release: x.y.z` commits (`v0.55.0`).
+  - Refs: P2555#13oct-1537f.
+- ✅ **BUILD-5 synthetic-workloads**
+  - `eventfull_datagen`: seeded generators of event and span tracks: bursty traffic, jittered and exact periods with
+    gaps, video frames, sparse events, back-to-back, gapped and nested spans, small tracks.
+  - CAN traffic with ids, data, warnings and errors, frame 2's run among it (`can.rs`). Frame 4's phase currents at
+    48 kHz and microphone level as `i16` stretches (`series.rs`). Synthetic I420 video frames (`video.rs`).
+  - `eventfull_samples` writes each run once into a cache every process shares, renamed into place whole and opened
+    read-only.
+  - The cache key covers the generator, its parameters, `GENERATION` and the version; the folder is also named by
+    `writer_print`, a small run's bytes as the linked store writes them. A ww_tape format change so gets fresh runs.
+  - Another version's folder is removed only after a day unused (`LAST_USED` mark, `GENERATION_STALE_S`).
+  - Where: `crates/eventfull_datagen/src/`; `crates/eventfull_samples/src/cache.rs`.
+  - Tested: `eventfull_datagen/tests/it/main.rs`; `eventfull_samples/tests/it/cache.rs`.
+  - Refs: P2555 time-storage bench.
+- ✅ **BUILD-6 time-storage-benchmarks**
+  - `eventfull_benchmarks`, the bench behind `design/time-storage.md`: candidate start-tick codecs with every
+    operation timed, live append, SIMD bit layouts, per-pixel lane rendering.
+  - Codecs: raw, base plus fixed width, frame of reference and linear frame of reference, delta and delta-of-delta
+    bit-packing and varints, Elias-Fano (`codec.rs`).
+  - Hand-written AVX-512 kernels (8-lane and 16-lane interleaved, horizontal with VBMI and VBMI2) unpack and decode
+    to i64 ticks for widths 0 to 32. Run-time feature detection picks them, with a scalar fallback.
+  - Hand-written AVX2 kernels do the same for the horizontal layout, with pshufb byte gathers and vpsrlvd shifts.
+  - On aarch64, `simd` also times hand-written NEON kernels of both layouts (unpack and decode, widths 1 to 32), each
+    checked against the scalar decode.
+  - Where: `crates/eventfull_benchmarks/src/` (`codec.rs`, `simd.rs`, `simd_avx512.rs`, `simd_avx2.rs`,
+    `simd_neon.rs`, `render.rs`).
+  - Tested: unit tests check every codec, layout and renderer.
+  - Refs: tpm P2555 `design/time-storage.md`.
 
 ## Event table (`TBL`)
 
@@ -3553,43 +3681,50 @@ A second view of the same tracks: events as rows. The prototype's `eventfull_tab
 was dropped (see below); IOWeaver plans this view as VIEW-6 on egui_tabular. Whether it becomes a crate here or
 stays in the apps is open; what it needs from `eventfull_core` is tracked here either way.
 
-- 📋 **TBL-1 event-table-view**: events as a growing table with filters, sorting and search results (IOWeaver
-  VIEW-6, N#64, for CAN and rePort, launch). From the tracker:
-  - table decoders: per track, the number of columns and the type of each; getters into a variant with a standard
-    cell UI for standard types, a user UI function for a custom type;
-  - several track types in one table: common columns as usual and the rest in a one-cell representation
-    (standard, or a custom single-cell UI); three modes: common plus single cell, single cell only, regular only;
-  - colour follows the tracks, the flags, the source track, the kind, or is set by hand;
-  - filters by standard column type, and a custom filter a track type provides; click-and-filter-out (N#73) and
-    separate views of only the filtered events (N#92);
-  - sort by time, up or down; stick to the end for live data (an open range);
-  - buttons to go backwards and forwards (the list is in TL-27), and click a row to jump on the timeline;
-  - "races": vertical lines in a tool column showing relations between rows (`races()` gives the races and their
-    spans, `get_race_info()` per row the race id);
-  - striping every n rows (N#63), a comment or colour on one event or on all of a kind (N#78), flag and count
-    chosen events with given data or a range of it in a small custom table (journal 1 Jun 2024).
-- 📋 **TBL-2 track-overview-table**: a table and tree of the tracks: sizes, counts, whether there are errors,
-  whether a track is being saved to disk after some time or limit, a blink when new events arrive, and the
-  relations: which data comes from where, through which decoders and hardware (IOWeaver VIEW-9, N#148, for CAN and
-  rePort). `TrackStats` (CORE-2) has the counts.
-
-From the [survey of other tools](#survey-of-other-timelines-13-oct-2026):
-
-- 📋 **TBL-3 table-timeline-link**: the link works both ways: a row selects and reveals on the timeline, a
-  selection on the timeline scrolls the table to its row; hovering either highlights the other; a "follow the
-  view" toggle; the cursor is a line between two rows that moves down the list; a time selection highlights
-  every row inside it, and selected rows highlight their span. Tabs for events, markers, tracks and search
-  results in one panel. A virtualised table keeps a truthful scrollbar and Home / End (Saleae, DSView, Otii's
-  log sync, Tektronix, Final Cut's timeline index, CANoe). Through API-1. *expected*
-- 📋 **TBL-4 fixed-position-table**: a mode with one row per kind, updated in place, that expands into decoded
-  fields; values that rose and fell are coloured and fade; "notch" hides the bits that keep changing (CANoe and
-  CanKing fixed position, SavvyCAN sniffer). What CAN users open first. *expected*
-- 📋 **TBL-5 terminal-view**: a byte stream as text, in time order across sources, with no row cap, where every
-  character jumps to its event (Saleae's terminal has none of the three, and users ask for each). *expected*
-- 💡 **TBL-6 field-drag**: drag a field out of a decoded event: onto the table it becomes a column, onto a
-  plot a series, onto the track list a state or value track, onto the filter box a condition; a path syntax
-  with slices and filters addresses the field (Ellisys, Foxglove message paths, CANoe, asammdf). Needs CORE-59.
-  *differentiator*
+- 📋 **TBL-1 event-table-view**
+  - Events as a growing table with filters, sorting and search results.
+  - Table decoders: per track, the number of columns and the type of each. Getters into a variant give a standard
+    cell UI for standard types, a user UI function for a custom type.
+  - Several track types in one table: common columns as usual, the rest in a one-cell representation (standard, or
+    a custom single-cell UI). Three modes: common plus single cell, single cell only, regular only.
+  - Colour follows the tracks, the flags, the source track or the kind, or is set by hand.
+  - Filters by standard column type, and a custom filter a track type provides. Click-and-filter-out (N#73) and
+    separate views of only the filtered events (N#92).
+  - Sort by time, up or down; stick to the end for live data (an open range).
+  - Buttons to go backwards and forwards (the list is in TL-27); a click on a row jumps on the timeline.
+  - "Races": vertical lines in a tool column showing relations between rows. A planned `races()` gives the races and
+    their spans, `get_race_info()` per row the race id.
+  - Striping every n rows (N#63). A comment or colour on one event or on all of a kind (N#78). Flag and count chosen
+    events with given data, or a range of it, in a small custom table.
+  - Source: IOWeaver VIEW-6, N#64, for CAN and rePort, launch; journal 1 Jun 2024.
+- 📋 **TBL-2 track-overview-table**
+  - A table and tree of the tracks: sizes, counts, whether there are errors, whether a track is being saved to disk
+    after some time or limit, a blink when new events arrive.
+  - The relations: which data comes from where, through which decoders and hardware.
+  - `TrackFacts` (`eventfull_store/src/catalogue.rs`) has each track's kind, clock and relations; `EventReads::len`
+    and `count` have the counts.
+  - Source: IOWeaver VIEW-9, N#148, for CAN and rePort.
+- 📋 **TBL-3 table-timeline-link**
+  - The link works both ways: a row selects and reveals on the timeline; a selection on the timeline scrolls the
+    table to its row; hovering either highlights the other; a "follow the view" toggle.
+  - The cursor is a line between two rows that moves down the list. A time selection highlights every row inside
+    it, and selected rows highlight their span.
+  - Tabs for events, markers, tracks and search results in one panel.
+  - A virtualised table keeps a truthful scrollbar and Home and End. Through API-1.
+  - Seen in: Saleae, DSView, Otii's log sync, Tektronix, Final Cut's timeline index, CANoe. *expected*
+- 📋 **TBL-4 fixed-position-table**
+  - A mode with one row per kind, updated in place, that expands into decoded fields.
+  - Values that rose and fell are coloured and fade; "notch" hides the bits that keep changing.
+  - What CAN users open first.
+  - Seen in: CANoe and CanKing fixed position, SavvyCAN sniffer. *expected*
+- 📋 **TBL-5 terminal-view**
+  - A byte stream as text, in time order across sources, with no row cap, where every character jumps to its event.
+  - Seen in: Saleae's terminal, which has none of the three; users ask for each. *expected*
+- 💡 **TBL-6 field-drag**
+  - Drag a field out of a decoded event: onto the table it becomes a column, onto a plot a series, onto the track
+    list a state or value track, onto the filter box a condition.
+  - A path syntax with slices and filters addresses the field. Needs CORE-59.
+  - Seen in: Ellisys, Foxglove message paths, CANoe, asammdf. *differentiator*
 
 ## Survey of other timelines (13 Oct 2026)
 
