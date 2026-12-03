@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.55.0] - 2026-12-03
+
 ### Added
 
 - Drag the overview's window box to pan, either end to zoom; a click beside it centres the window (TL-146).
