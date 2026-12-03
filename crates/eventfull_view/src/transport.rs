@@ -161,6 +161,9 @@ pub struct Transport {
     place: f64,
     follow_on: bool,
     detached: bool,
+    /// Whether a host's follow time ([ViewState::follow_to](crate::ViewState::follow_to)) moved the window since
+    /// follow last took it.
+    pub(crate) hosted: bool,
     /// On the own clock: the playhead and the clock's seconds when play last started or changed; none until the next
     /// advance takes them.
     pub(crate) origin: Option<(eventfull_time::Tick, f64)>,
@@ -179,6 +182,7 @@ impl Transport {
             place: FOLLOW_PLACE_DEFAULT,
             follow_on: true,
             detached: false,
+            hosted: false,
             origin: None,
             from: None,
         }
@@ -278,9 +282,10 @@ impl Transport {
     pub fn set_following(&mut self, on: bool) {
         self.follow_on = on;
         self.detached = false;
+        self.hosted = false;
     }
 
-    /// Whether a pan, zoom or scrub by the person let go of follow until play starts again or [Self::set_following]
+    /// Whether a pan or scrub by the person let go of follow until play starts again or [Self::set_following]
     /// takes the view back (IX-14: the view never resumes moving on its own).
     pub fn is_detached(&self) -> bool {
         self.detached
@@ -296,10 +301,16 @@ impl Transport {
         self.follow_on && !self.detached && self.playing.is_some()
     }
 
-    /// A pan, zoom or scrub by the person: follow, while on, lets go of the window.
+    /// Whether follow moves the window, playing or to a host's follow time.
+    pub(crate) fn moves(&self) -> bool {
+        self.steers() || (self.holds() && self.hosted)
+    }
+
+    /// A pan or scrub by the person: follow, while on, lets go of the window. A zoom keeps follow.
     pub(crate) fn let_go(&mut self) {
         if self.follow_on {
             self.detached = true;
         }
+        self.hosted = false;
     }
 }
