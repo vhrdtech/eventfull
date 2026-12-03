@@ -49,6 +49,7 @@ fn lane(layers: &[EventLayer<'_>], a: &TimeAxis, clock: &Clock, bins: &mut [BinC
         width: &width,
         line_px: LINE_PX,
         look: &look,
+        shown_at: None,
         explain: false,
     };
     let mut out = EventLane::default();

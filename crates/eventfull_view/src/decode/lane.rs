@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use eventfull_store::StoreError;
+use eventfull_time::Tick;
 
 use crate::events::EventLayers;
 
@@ -40,6 +41,19 @@ impl<'r, 'a> LaneDecoder<'r, 'a> {
             return Ok(None);
         };
         Ok(self.reads.with_payload(ordinal, |p| self.decoder.category(p, t.flags))?.flatten())
+    }
+
+    /// Whether an item may show elsewhere than its start ([Decoder::moves](super::Decoder::moves)).
+    pub fn moves(&self) -> bool {
+        self.decoder.moves()
+    }
+
+    /// Where item `ordinal` shows when that is not its start: the shape of
+    /// [EventLaneInput::shown_at](crate::events::EventLaneInput::shown_at). None for an item no chunk has, one that
+    /// fails to read, or one its decoder draws at its start.
+    pub fn shown_at(&self, ordinal: u64) -> Option<Tick> {
+        let flags = self.reads.times(ordinal).ok().flatten()?.flags;
+        self.reads.with_payload(ordinal, |p| self.decoder.shown_at(p, flags)).ok().flatten().flatten()
     }
 
     /// Fills `out` with the tooltip of the items `ordinals`, a lone item's or a group's: the first

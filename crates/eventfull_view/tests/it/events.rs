@@ -69,6 +69,7 @@ fn layout_lane(run: &EventsRun, axis: &TimeAxis, o: Orientation, across: f64, gl
         width: &width,
         line_px: LINE_PX,
         look: &look,
+        shown_at: None,
         explain: false,
     };
     events::layout(&reads, &input).expect("a lane")
@@ -635,6 +636,7 @@ fn the_decoder_is_asked_only_where_a_label_fits() {
             width: &width,
             line_px: LINE_PX,
             look: &look,
+            shown_at: None,
             explain: false,
         };
         let r = events::layout(&reads, &input).expect("a lane");
@@ -915,6 +917,7 @@ fn a_count_from_unchecked_chunks_is_marked() {
             width: &width,
             line_px: LINE_PX,
             look: &look,
+            shown_at: None,
             explain: false,
         };
         let r = events::layout(&reads, &input).expect("a lane");
@@ -973,6 +976,7 @@ fn a_count_past_the_scale_is_marked() {
             width: &width,
             line_px: LINE_PX,
             look: &look,
+            shown_at: None,
             explain: false,
         };
         let r = events::layout(&reads, &input).expect("a lane");
@@ -1024,6 +1028,7 @@ fn a_growing_run_is_shown_as_it_is_now() {
             width: &width,
             line_px: LINE_PX,
             look: &look,
+            shown_at: None,
             explain: false,
         };
         let before = events::layout(&live.reads().expect("reads"), &input).expect("a lane");

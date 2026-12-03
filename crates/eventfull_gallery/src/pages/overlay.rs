@@ -504,6 +504,7 @@ fn events_lane(
         width: &width,
         line_px: events::line_px(theme),
         look: &none,
+        shown_at: None,
         explain: settings.on,
     };
     let (before, t0) = (reads.counters(), Instant::now());

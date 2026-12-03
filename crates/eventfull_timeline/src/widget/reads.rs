@@ -26,6 +26,7 @@ use eventfull_time::{Tick, TickSpan};
 use eventfull_view::decode::{Decoders, TrackDecoder};
 use eventfull_view::events::{EventLaneError, EventLayer};
 use eventfull_view::series::{Extents, RangeRule, SeriesChains, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
+use eventfull_view::sheet::RunFigures;
 
 /// Why a lane could not be laid out.
 #[derive(Debug)]
@@ -336,6 +337,65 @@ impl<'r> Readers<'r> {
         let stretches = self.runs.stretches.get(&facts.id).map(Vec::as_slice).filter(|s| !s.is_empty());
         let alone = stretches.is_none().then_some(facts.run);
         stretches.into_iter().flatten().map(|s| s.run).chain(alone)
+    }
+
+    /// What each run of `facts`' track holds as its lane shows it, in the lane's order: items or samples, their first
+    /// and last ticks, and, for an events track, the size of its chunks there (TL-143). Reads nothing the lane does
+    /// not: the chunk sizes come from the directory.
+    pub(crate) fn figures(&mut self, store: &Store, facts: &TrackFacts) -> Result<Vec<RunFigures>, LaneError> {
+        let live = self.runs.live.clone();
+        if matches!(facts.kind, TrackShape::Series { .. }) {
+            let s = self.series_of(store, facts)?;
+            let run_of = |source: usize| s.merge.sources.get(source).map_or(facts.run, |x| x.run);
+            let mut out: Vec<RunFigures> = Vec::new();
+            for st in s.track.stretches() {
+                let run = run_of(st.source);
+                let (first, last) = (st.first_tick().map(Tick), st.last_tick().map(Tick));
+                let n = st.samples().end - st.samples().start;
+                match out.iter_mut().find(|f| f.run == run) {
+                    Some(f) => {
+                        f.items += n;
+                        f.first = f.first.min(first).or(first);
+                        f.last = f.last.max(last);
+                    }
+                    None => out.push(RunFigures {
+                        run,
+                        live: live.contains(&run),
+                        items: n,
+                        first,
+                        last,
+                        size_bytes: None,
+                        chunks: None,
+                    }),
+                }
+            }
+            return Ok(out);
+        }
+        let runs: Vec<RunId> = self.layer_runs(facts).collect();
+        let layers = self.reads(store, facts)?;
+        let mut out = Vec::with_capacity(layers.len());
+        for (layer, run) in layers.iter().zip(runs) {
+            let at = |o: u64| layer.reads.times(o).ok().flatten().map(|t| Tick(t.start));
+            let (first, last) = if layer.own.is_empty() {
+                (None, None)
+            } else {
+                (at(layer.own.start), at(layer.own.end - 1))
+            };
+            let explained = first
+                .zip(last)
+                .and_then(|(a, b)| TickSpan::new(a, Tick(b.0.saturating_add(1))))
+                .map(|span| layer.reads.explain(span, 1));
+            out.push(RunFigures {
+                run,
+                live: live.contains(&run),
+                items: layer.own.end - layer.own.start,
+                first,
+                last,
+                size_bytes: Some(explained.as_ref().map_or(0, |e| e.bytes)),
+                chunks: Some(explained.as_ref().map_or(0, |e| e.total as u64)),
+            });
+        }
+        Ok(out)
     }
 
     /// The decoder of `facts`' items from `decoders`, chosen on first use and kept while `decoders` stay.

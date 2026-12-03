@@ -402,6 +402,7 @@ fn merged(
         width: input.width,
         line_px: ROW_PX,
         look: &no_look,
+        shown_at: None,
         explain: false,
     };
     let rule = match input.rows {

@@ -226,6 +226,7 @@ fn paint_events(
         width: &width,
         line_px: events::line_px(theme),
         look: &look,
+        shown_at: None,
         explain: false,
     };
     let laid = eventfull_view::events::layout(&reads, &input).map_err(|e| BoardError::Lane(format!("{e:?}")))?;
