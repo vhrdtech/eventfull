@@ -18,7 +18,7 @@ pub enum Residency {
     NoData,
     /// Held in memory: a chunk cache, the reads' own parsed chunks, pieces in memory, the open items
     Ram,
-    /// On disk, a read found its bytes good, not held
+    /// On disk, a read found its bytes good (its times alone, or whole), not held
     Disk,
     /// On disk, no read checked it yet
     Unread,
@@ -112,7 +112,7 @@ pub(crate) fn column(dir: &Directory, chunks: Range<usize>, held: impl Iterator<
     for i in held {
         match dir.verdict(i) {
             Verdict::Unverified => unverified += 1,
-            Verdict::Intact => intact += 1,
+            Verdict::TimesIntact | Verdict::Intact => intact += 1,
             _ => {}
         }
     }

@@ -158,3 +158,37 @@ fn rotten_chunks_answer_as_their_verdicts() {
     assert_eq!(reads.counters().since(&before).bytes_read, len(0), "chunk 0 read whole");
     assert!(damaged(&reads.start(17)), "strict: chunk 2 checked whole");
 }
+
+/// A read of times alone checks what it counts from: the head and time columns of each chunk, so the count of the
+/// chunks under a node no read checked drops to 0 without a payload read (P2555#3dec-1944). Strict checks still read
+/// each chunk whole: a times check is no check of its payloads. One rotten in its time segment still answers damage.
+#[test]
+fn a_times_read_leaves_no_chunk_unread() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = pushed(root.path()).close(CloseAs::Closed).expect("close");
+    let path = common::project_path(root.path());
+    let r = RunReader::open(&path, done.id, ReadMode::Prefix).expect("open");
+    let reads = r.events.event_reads(track_id()).expect("reads").without_cache();
+    let chunks = ITEMS / u64::from(CHUNK);
+    assert_eq!(reads.node(0..ITEMS).expect("node").expect("items").unread as u64, chunks, "no chunk read yet");
+    let before = reads.counters();
+    assert_eq!(starts(&reads), expected_starts());
+    assert!(reads.counters().since(&before).bytes_read <= chunks * (HEAD_MAX + SEGMENT), "times alone read");
+    assert_eq!(reads.node(0..ITEMS).expect("node").expect("items").unread, 0, "every chunk's times checked");
+
+    let strict = r.events.event_reads(track_id()).expect("reads").without_cache().with_checks(ChunkChecks::Strict);
+    let before = strict.counters();
+    assert_eq!(strict.start(3).expect("chunk 0"), Some(start(3)));
+    let len0 = u64::from(r.events.chunks(track_id())[0].len);
+    assert_eq!(strict.counters().since(&before).bytes_read, len0, "strict: chunk 0 read whole after its times");
+
+    let root = tempfile::tempdir().expect("scratch");
+    let done = pushed(root.path()).close(CloseAs::Closed).expect("close");
+    let path = common::project_path(root.path());
+    flip(root.path(), &done, 5, HEAD_MAX + 100);
+    let r = RunReader::open(&path, done.id, ReadMode::Prefix).expect("open");
+    let reads = r.events.event_reads(track_id()).expect("reads").without_cache();
+    assert!(reads.iter_times(0..ITEMS).any(|t| damaged(&t)), "chunk 5's times are rotten");
+    assert!(damaged(&reads.node(0..ITEMS)), "the node over chunk 5 answers its damage");
+    assert_eq!(reads.node(0..40).expect("node").expect("items").unread, 0, "the chunks before it checked");
+}

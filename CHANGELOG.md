@@ -12,6 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- `Verdict::TimesIntact`, between unverified and intact: exhaustive matches on `Verdict` add the arm (CORE-151).
+
+### Fixed
+
+- Event groups no longer stay unchecked after a times-only read: it records the chunk's times as checked (CORE-151).
+
 ## [0.56.0] - 2026-12-03
 
 ### Added

@@ -628,6 +628,13 @@ checked against the code on 3 Dec 2026.
   - Tested: `tests/it/salvage.rs` (`a_salvage_takes_neither_of_two_chunks_of_one_seq`), `tests/it/straighten.rs`.
   - Open: no test of the old-layout refusal (fixture `tests/fixtures/v0_12_17` unused); salvage dedup by first item
     only.
+- ✅ **CORE-151 unchecked-label**
+  - A read of item times alone moves a chunk's verdict to `Verdict::TimesIntact`: counts and nodes no longer call it
+    unread; strict checks still read it whole.
+  - Where: `eventfull_store/src/verdicts.rs`, `read/events/timed.rs`, `read/directory.rs` (`first_unchecked_whole`);
+    P2555#3dec-1944.
+  - Tested: `eventfull_store/tests/it/times_apart.rs` `a_times_read_leaves_no_chunk_unread`;
+    `verdicts::tests::counts_follow_cells`.
 
 ## Timeline widget (`TL`)
 
