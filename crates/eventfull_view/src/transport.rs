@@ -4,7 +4,9 @@
 //! The playhead is the view's cursor. With [PlaySource::Own] the view moves it by a [PlayClock]'s seconds times the
 //! speed ([ViewState::advance](crate::ViewState::advance)); with [PlaySource::Host] the host's player owns time (the
 //! app's audio position) and puts the playhead each frame ([ViewState::drive](crate::ViewState::drive)), reading the
-//! transport to know whether to play and how fast. Either way, follow keeps the playhead in view while playing.
+//! transport to know whether to play and how fast. Either way, follow keeps the playhead in view while playing; a
+//! host's own follow time, such as the newest tick of live data, it keeps in view playing or not
+//! ([ViewState::follow_to](crate::ViewState::follow_to)).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,6 +17,9 @@ pub const SPEED_MAX: i8 = 8;
 
 /// Where a page turn of [Follow::Page] puts the playhead: this fraction of the window in from the edge it enters by.
 pub const FOLLOW_PAGE_LEAD: f64 = 0.05;
+
+/// Where [Follow::Place] holds the followed time until the host or the person moves it: the window's middle.
+pub const FOLLOW_PLACE_DEFAULT: f64 = 0.5;
 
 /// A play speed: a rung of the ladder 1, 2, 4, [SPEED_MAX] times real time, forward or in reverse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,10 +68,10 @@ pub enum PlaySource {
 pub enum Follow {
     /// The window turns a page when the playhead leaves it, the playhead [FOLLOW_PAGE_LEAD] in from the edge it
     /// enters by.
-    #[default]
     Page,
-    /// The playhead stays in the middle and the data scrolls under it.
-    Centre,
+    /// The playhead stays at the transport's place ([Transport::follow_place]) and the data scrolls under it (TL-140).
+    #[default]
+    Place,
 }
 
 /// Seconds that only go forward, as the transport's own clock reads them.
@@ -152,6 +157,8 @@ pub struct Transport {
     source: PlaySource,
     playing: Option<Speed>,
     follow: Follow,
+    /// Where [Follow::Place] holds the followed time: a fraction of the window from its start edge, 0 to 1.
+    place: f64,
     follow_on: bool,
     detached: bool,
     /// On the own clock: the playhead and the clock's seconds when play last started or changed; none until the next
@@ -160,12 +167,13 @@ pub struct Transport {
 }
 
 impl Transport {
-    /// Paused, on the view's own clock, following by pages.
+    /// Paused, on the view's own clock, following at the window's middle.
     pub fn new() -> Self {
         Self {
             source: PlaySource::Own,
             playing: None,
-            follow: Follow::Page,
+            follow: Follow::Place,
+            place: FOLLOW_PLACE_DEFAULT,
             follow_on: true,
             detached: false,
             origin: None,
@@ -237,7 +245,26 @@ impl Transport {
         self.follow = follow;
     }
 
-    /// Whether follow is on: it moves the window only while playing and not detached.
+    /// Where [Follow::Place] holds the followed time: a fraction of the window from its start edge, 0 to 1.
+    pub fn follow_place(&self) -> f64 {
+        self.place
+    }
+
+    /// Sets where [Follow::Place] holds the followed time, a fraction of the window from its start edge: a place past
+    /// either edge stops at it, as the handle that sets it does.
+    ///
+    /// # Errors
+    ///
+    /// A place that is not finite; the place stays.
+    pub fn set_follow_place(&mut self, place: f64) -> Result<(), crate::WindowError> {
+        if !place.is_finite() {
+            return Err(crate::WindowError::NotFinite);
+        }
+        self.place = place.clamp(0.0, 1.0);
+        Ok(())
+    }
+
+    /// Whether follow is on: it moves the window only while playing (or to a host's follow time) and not detached.
     pub fn is_following(&self) -> bool {
         self.follow_on
     }
@@ -248,10 +275,15 @@ impl Transport {
         self.detached = false;
     }
 
-    /// Whether a pan by the person left follow until play starts again or [Self::set_following] takes the view back
-    /// (IX-14: the view never resumes moving on its own).
+    /// Whether a pan, zoom or scrub by the person let go of follow until play starts again or [Self::set_following]
+    /// takes the view back (IX-14: the view never resumes moving on its own).
     pub fn is_detached(&self) -> bool {
         self.detached
+    }
+
+    /// Whether follow moves the window to a host's follow time now: on and not let go, playing or not.
+    pub(crate) fn holds(&self) -> bool {
+        self.follow_on && !self.detached
     }
 
     /// Whether follow moves the window now.
@@ -259,9 +291,9 @@ impl Transport {
         self.follow_on && !self.detached && self.playing.is_some()
     }
 
-    /// A pan by the person: follow lets go of the window while it was steering.
-    pub(crate) fn panned(&mut self) {
-        if self.steers() {
+    /// A pan, zoom or scrub by the person: follow, while on, lets go of the window.
+    pub(crate) fn let_go(&mut self) {
+        if self.follow_on {
             self.detached = true;
         }
     }

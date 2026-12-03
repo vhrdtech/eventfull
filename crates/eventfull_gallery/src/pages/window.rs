@@ -18,7 +18,9 @@ use eventfull_view::arrange::{self, Input, LaneSize, MarkerColumn, NarrowRuler, 
 use eventfull_view::events::{CountScale, EventLaneInput, GroupGlyph};
 use eventfull_view::lanes::{TrackInfo, build};
 use eventfull_view::series::{Channels, SeriesLane, SeriesLaneInput, SeriesTrack, ValueAxisState};
-use eventfull_view::{IdleMode, LayoutOwned, NO_SPANS, Orientation, Selection, TimeAxis, ViewState, Viewport, Window};
+use eventfull_view::{
+    IdleMode, LayoutOwned, NO_SPANS, Orientation, PlayClock, Selection, SystemPlayClock, TimeAxis, ViewState, Viewport, Window,
+};
 
 use super::events::can;
 use super::ruler::view_orientation;
@@ -92,6 +94,44 @@ inventory::submit! {
     }
 }
 
+inventory::submit! {
+    PageEntry {
+        name: "Following the playhead",
+        group: "Assembly",
+        element: "Window",
+        order: 603,
+        story: Story {
+            problem: "Watching a recording play, or data arrive live, the interesting moment should stay where the eye \
+                      is: not run off the right edge, not jump a page at a time. Where that place is depends on the \
+                      task: the middle to see what comes before and after, near the right edge for live data.",
+            setup: "The window page's run and lanes, follow on, its handle at 70 % of the width and the cursor there. \
+                    Play moves the cursor on the gallery's clock.",
+            try_it: "Press Play: the lanes scroll under the cursor, which stays at the handle. Drag the triangle on the \
+                     ruler's lower edge to move that place. Pan or zoom: follow lets go and its button after A B C \
+                     shows it; click the button to take the view back, again to turn follow off.",
+            solution: "Follow is part of the view's transport: on or off, let go by the person's pan, zoom or drag, and \
+                       a place across the window the followed time keeps. The host says which time: the playhead, or \
+                       the newest tick of live data (ViewState::follow_to) (TL-140).",
+        },
+        make: || Box::new(WindowPage::new(Variant::Following)),
+    }
+}
+
+/// The place the Following page holds the cursor at.
+const FOLLOW_PLACE: f64 = 0.7;
+/// How fast the Following page plays, times real time: 150 ms of the run cross the window in 3 s.
+const PLAY_RATE: f64 = 0.05;
+
+/// The system's clock slowed to [PLAY_RATE].
+#[derive(Default)]
+struct SlowClock(SystemPlayClock);
+
+impl PlayClock for SlowClock {
+    fn now_s(&self) -> f64 {
+        self.0.now_s() * PLAY_RATE
+    }
+}
+
 /// What a window page starts with.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Variant {
@@ -101,6 +141,8 @@ enum Variant {
     Scrolled,
     /// The width menu open.
     WidthMenu,
+    /// Follow at [FOLLOW_PLACE], the cursor there, a Play switch.
+    Following,
 }
 
 /// How far the Scrolled page starts scrolled across, in points.
@@ -151,6 +193,8 @@ struct WindowPage {
     narrow_ruler: NarrowRuler,
     /// Open the width menu at the next frame.
     open_width_menu: bool,
+    /// The page plays the cursor (Following); its clock.
+    play: Option<SlowClock>,
     /// The gallery's orientation last frame: when it turns, the window follows.
     global: Option<Orientation>,
     error: Option<String>,
@@ -170,6 +214,10 @@ impl WindowPage {
             let mut v = ViewState::new(clock, w).ok()?;
             v.set_cursor(Some(Tick(CURSOR_NS)));
             v.select(Selection::range_only(TickSpan::new(Tick(SELECTION_NS.0), Tick(SELECTION_NS.1))?));
+            if variant == Variant::Following {
+                v.transport_mut().set_follow_place(FOLLOW_PLACE).ok()?;
+                v.follow_to(Tick(CURSOR_NS)).ok()?;
+            }
             Some(v)
         });
         let mut layout = LayoutOwned::new("v01");
@@ -181,6 +229,7 @@ impl WindowPage {
             scroll: if variant == Variant::Scrolled { SCROLLED_PX } else { 0.0 },
             narrow_ruler: NarrowRuler::AsSet,
             open_width_menu: variant == Variant::WidthMenu,
+            play: (variant == Variant::Following).then(SlowClock::default),
             global: None,
             error: None,
         }
@@ -206,6 +255,14 @@ impl WindowPage {
             ui.label("Narrow ruler:");
             ui.radio_value(&mut self.narrow_ruler, NarrowRuler::AsSet, "as set");
             ui.radio_value(&mut self.narrow_ruler, NarrowRuler::CompactUnder900, "compact under 900");
+            if let (Some(_), Some(view)) = (&self.play, self.view.as_mut()) {
+                ui.separator();
+                let playing = view.transport().playing().is_some();
+                let label = if playing { "Pause" } else { "Play" };
+                if ui.button(label).on_hover_text(format!("Play the cursor at {PLAY_RATE} times real time")).clicked() {
+                    view.transport_mut().play_pause();
+                }
+            }
         });
         if let Some(e) = &self.error {
             ui.label(RichText::new(e).color(theme.colors.error));
@@ -269,6 +326,12 @@ impl WindowPage {
             series: BTreeMap::new(),
             cursor: view.cursor(),
         };
+        if let Some(clock) = &self.play {
+            view.advance(clock, TickSpan::new(Tick(0), Tick(RUN_NS))).map_err(|e| e.to_string())?;
+            if view.transport().playing().is_some() {
+                ui.ctx().request_repaint();
+            }
+        }
         if std::mem::take(&mut self.open_width_menu) {
             window::open_width_menu(ui);
         }

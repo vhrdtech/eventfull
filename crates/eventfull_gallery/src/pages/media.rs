@@ -322,7 +322,7 @@ fn controls(ui: &mut Ui, theme: &eventfull_timeline::theme::Theme, s: &mut Sessi
         }
         let mut follow = t.follow();
         ui.radio_value(&mut follow, Follow::Page, "pages");
-        ui.radio_value(&mut follow, Follow::Centre, "centre");
+        ui.radio_value(&mut follow, Follow::Place, "at the handle");
         t.set_follow(follow);
     });
     let state = s

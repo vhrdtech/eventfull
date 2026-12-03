@@ -89,7 +89,8 @@ pub use spans::{NO_SPANS, Spans};
 pub use state::{LinkError, Selection, ViewState};
 pub use texts::{Text, TextList, Texts};
 pub use transport::{
-    CursorBy, FOLLOW_PAGE_LEAD, Follow, ManualPlayClock, PlayClock, PlaySource, SPEED_MAX, Speed, SystemPlayClock, Transport,
+    CursorBy, FOLLOW_PAGE_LEAD, FOLLOW_PLACE_DEFAULT, Follow, ManualPlayClock, PlayClock, PlaySource, SPEED_MAX, Speed, SystemPlayClock,
+    Transport,
 };
 pub use width::{VIEW_WIDTHS, ViewWidth};
 pub use window::{
