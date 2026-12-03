@@ -3,7 +3,7 @@
 //!
 //! The layout answers along the axis; this module places each part across the ruler by style and [Orientation], so
 //! one painter serves both orientations. The head cell holds the clock, the prefix the labels leave out, what offsets
-//! count from and the A B C style switch.
+//! count from and the A B C style switch; in a window, the follow button after it (TL-140).
 
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2, vec2};
 use eventfull_view::Orientation;
@@ -25,8 +25,12 @@ const SWITCH_CELL_PX: f32 = 12.0;
 const SWITCH_FOOT_BELOW_PX: f32 = 120.0;
 /// Room a head cell keeps between its edges and its texts, in points.
 pub const HEAD_PAD_PX: f32 = 8.0;
+/// What [show_head_follow] names the follow button for assistive technology.
+pub const FOLLOW_LABEL: &str = "follow";
 /// What [show_head] names the head cell for assistive technology.
 pub const HEAD_LABEL: &str = "ruler head";
+/// The gap between the style switch and the follow button, in points.
+const FOLLOW_GAP_PX: f32 = 4.0;
 /// A pill's height, in points.
 const PILL_PX: f32 = 14.0;
 
@@ -378,7 +382,7 @@ fn paint_cursor(painter: &Painter, f: &Frame, theme: &Theme, ruler: &RulerLayout
 ///
 /// The texts it cut, for [cut::show].
 pub fn paint_head(painter: &Painter, head: Rect, theme: &Theme, ruler: &RulerLayout, clock: &str) -> Vec<Cut> {
-    head_cell(painter, head, theme, ruler, clock, false).0
+    head_cell(painter, head, theme, ruler, clock, Switch::None).0
 }
 
 /// The head cell's texts measured at the ruler's size, for a head `width` points wide: the room each text has and
@@ -393,18 +397,22 @@ struct HeadPlan {
     at_foot: bool,
     /// Room for the clock's name: beside the switch where it sits at the top.
     name_room: f32,
+    /// The follow button follows the style switch.
+    follow: bool,
 }
 
 impl HeadPlan {
-    /// The plan of a head `width` wide for `clock` in `theme`, already sized to the ruler; `switch` where it draws
-    /// the switch.
-    fn new(painter: &Painter, theme: &Theme, k: f32, width: f32, clock: &str, switch: bool) -> Self {
+    /// The plan of a head `width` wide for `clock` in `theme`, already sized to the ruler, with the switch `switch`
+    /// draws.
+    fn new(painter: &Painter, theme: &Theme, k: f32, width: f32, clock: &str, switch: Switch) -> Self {
+        let follow = matches!(switch, Switch::Follow(_));
+        let drawn = !matches!(switch, Switch::None);
         let room = width - 2.0 * HEAD_PAD_PX;
         let name = text_size(painter, clock, theme.tick_bold_font()).x;
-        let beside = room - switch_len(k) - 4.0;
-        let at_foot = switch && (width < SWITCH_FOOT_BELOW_PX || name > beside);
-        let name_room = if at_foot || !switch { room } else { beside };
-        Self { k, room, at_foot, name_room }
+        let beside = room - switch_len(k, follow) - 4.0;
+        let at_foot = drawn && (width < SWITCH_FOOT_BELOW_PX || name > beside);
+        let name_room = if at_foot || !drawn { room } else { beside };
+        Self { k, room, at_foot, name_room, follow }
     }
 
     fn u(&self, x: f32) -> f32 {
@@ -497,9 +505,57 @@ fn text_size(painter: &Painter, text: &str, font: FontId) -> egui::Vec2 {
     painter.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER).size()
 }
 
-/// The switch's three cells and the gaps between them, along the head, at ruler size `k`.
-fn switch_len(k: f32) -> f32 {
-    3.0 * ((SWITCH_CELL_PX * k).round() + 1.0)
+/// The switch's three cells and the gaps between them, along the head, at ruler size `k`; with the follow button
+/// after them where `follow`.
+fn switch_len(k: f32, follow: bool) -> f32 {
+    let cell = (SWITCH_CELL_PX * k).round() + 1.0;
+    if follow {
+        4.0 * cell + (FOLLOW_GAP_PX * k).round()
+    } else {
+        3.0 * cell
+    }
+}
+
+/// What the head cell's switch holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Switch {
+    /// Nothing: the head alone.
+    None,
+    /// The A B C style switch.
+    Styles,
+    /// The style switch and the follow button in this state.
+    Follow(FollowButton),
+}
+
+/// The follow button's state, after the A B C switch in a window's ruler head (TL-140).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FollowButton {
+    /// Follow is off.
+    Off,
+    /// Follow keeps the cursor at its place on screen.
+    On,
+    /// Follow is on, but a pan, zoom or drag of the person let go of the window.
+    LetGo,
+}
+
+impl FollowButton {
+    /// What the button's tooltip says in this state.
+    fn tip(self) -> &'static str {
+        match self {
+            Self::Off => "Follow: keep the cursor at the handle's place as playback or live data moves",
+            Self::On => "Following: the cursor stays at the handle's place. Click to stop",
+            Self::LetGo => "A pan or zoom let go of the view. Click to follow again",
+        }
+    }
+}
+
+/// What a frame of the ruler's head took: a new style, a click on the follow button.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HeadClicks {
+    /// The style switch picked another style, now in the `style` given.
+    pub style: bool,
+    /// The follow button was clicked.
+    pub follow: bool,
 }
 
 /// The longest prefix the wall labels of `ruler`'s clock can leave out at any zoom: the first label in full past the
@@ -532,10 +588,10 @@ pub fn head_need(painter: &Painter, theme: &Theme, ruler: &RulerLayout, clock: &
         Orientation::Horizontal => {
             let name = text_size(painter, clock, theme.tick_bold_font()).x;
             let time = text_size(painter, &head_time(ruler), theme.tick_bold_font()).x;
-            2.0 * HEAD_PAD_PX + (name + switch_len(k) + 4.0).max(prefix.x).max(time)
+            2.0 * HEAD_PAD_PX + (name + switch_len(k, false) + 4.0).max(prefix.x).max(time)
         }
         Orientation::Vertical => {
-            let plan = HeadPlan::new(painter, theme, k, across, clock, true);
+            let plan = HeadPlan::new(painter, theme, k, across, clock, Switch::Styles);
             let name = text_size(painter, clock, theme.tick_bold_font()).y;
             let time = time_galley(painter, theme, &head_time(ruler), plan.room).size().y;
             let text_end = if head_time(ruler).is_empty() {
@@ -560,8 +616,8 @@ fn head_cell(
     theme: &Theme,
     ruler: &RulerLayout,
     clock: &str,
-    switch: bool,
-) -> (Vec<Cut>, Option<[(Rect, RulerStyle); 3]>) {
+    switch: Switch,
+) -> (Vec<Cut>, Option<SwitchCells>) {
     let theme = &theme.ruler_sized(ruler.scale);
     let plan = HeadPlan::new(painter, theme, ruler.scale as f32, head.width(), clock, switch);
     let (k, room, at_foot) = (plan.k, plan.room, plan.at_foot);
@@ -592,12 +648,12 @@ fn head_cell(
             painter.galley(at, galley, c.ink);
         } else if at_foot {
             // a short head: beside the switch at its foot, where the room is
-            let beside = room - switch_len(k) - 4.0;
+            let beside = room - switch_len(k, plan.follow) - 4.0;
             let galley = time_galley(painter, theme, &time, beside);
             let cell = (SWITCH_CELL_PX * k).round();
             let mid = switch_top + cell / 2.0;
             if galley.size().x <= beside && mid + galley.size().y / 2.0 <= head.bottom() {
-                painter.galley(pos2(left + switch_len(k) + 4.0, mid - galley.size().y / 2.0), galley, c.ink);
+                painter.galley(pos2(left + switch_len(k, plan.follow) + 4.0, mid - galley.size().y / 2.0), galley, c.ink);
             }
         }
     }
@@ -616,14 +672,15 @@ fn head_cell(
             painter.galley(pos2(left, top), galley, c.ink3);
         }
     }
-    let cells = switch.then(|| {
-        let cells = switch_cells(head, k);
+    let cells = (switch != Switch::None).then(|| {
+        let cells = switch_cells(head, k, plan.follow);
         let cells = if at_foot {
-            cells.map(|(r, s)| (r.translate(vec2(left - cells[0].0.left(), switch_top - r.top())), s))
+            let first = cells.styles[0].0;
+            cells.translated(vec2(left - first.left(), switch_top - first.top()))
         } else {
             cells
         };
-        for (rect, style) in cells {
+        for (rect, style) in cells.styles {
             let on = style == ruler.style.known();
             if on {
                 painter.rect_filled(rect, 2.0, c.ink);
@@ -634,6 +691,9 @@ fn head_cell(
             let ink = if on { c.bg } else { c.ink3 };
             painter.text(rect.center(), Align2::CENTER_CENTER, style.letter(), theme.tick_bold_font(), ink);
         }
+        if let (Switch::Follow(state), Some(rect)) = (switch, cells.follow) {
+            follow_cell(painter, theme, rect, state);
+        }
         cells
     });
     let hair = Stroke::new(theme.sizes.hairline_px, c.line);
@@ -642,24 +702,88 @@ fn head_cell(
     (cuts, cells)
 }
 
-/// The A B C cells at the head cell's top right, at ruler size `k`.
-fn switch_cells(head: Rect, k: f32) -> [(Rect, RulerStyle); 3] {
+/// Where the head cell's switch draws: the A B C cells, and the follow button's after them.
+#[derive(Clone, Copy)]
+struct SwitchCells {
+    styles: [(Rect, RulerStyle); 3],
+    follow: Option<Rect>,
+}
+
+impl SwitchCells {
+    fn translated(self, d: egui::Vec2) -> Self {
+        Self {
+            styles: self.styles.map(|(r, s)| (r.translate(d), s)),
+            follow: self.follow.map(|r| r.translate(d)),
+        }
+    }
+}
+
+/// The A B C cells at the head cell's top right, at ruler size `k`, and the follow button after them where `follow`.
+fn switch_cells(head: Rect, k: f32, follow: bool) -> SwitchCells {
     let cell = (SWITCH_CELL_PX * k).round();
-    RulerStyle::ALL.map(|s| {
+    let x0 = head.right() - HEAD_PAD_PX - switch_len(k, follow);
+    let styles = RulerStyle::ALL.map(|s| {
         let n = match s {
             RulerStyle::Vernier => 1.0,
             RulerStyle::Compact => 2.0,
             _ => 0.0,
         };
-        let min = pos2(head.right() - HEAD_PAD_PX - switch_len(k) + n * (cell + 1.0), head.top() + 5.0);
+        let min = pos2(x0 + n * (cell + 1.0), head.top() + 5.0);
         (Rect::from_min_size(min, vec2(cell, cell)), s)
-    })
+    });
+    let follow = follow.then(|| {
+        let min = pos2(x0 + 3.0 * (cell + 1.0) + (FOLLOW_GAP_PX * k).round(), head.top() + 5.0);
+        Rect::from_min_size(min, vec2(cell, cell))
+    });
+    SwitchCells { styles, follow }
+}
+
+/// The follow button in `rect`: the handle's triangle over a line, filled while following, in the accent where a
+/// pan let go.
+fn follow_cell(painter: &Painter, theme: &Theme, rect: Rect, state: FollowButton) {
+    let c = &theme.colors;
+    let (fill, edge, ink) = match state {
+        FollowButton::On => (c.ink, c.ink, c.bg),
+        FollowButton::Off => (c.bg, c.line, c.ink3),
+        FollowButton::LetGo => (c.bg, c.accent, c.accent),
+    };
+    painter.rect_filled(rect, 2.0, fill);
+    painter.rect_stroke(rect, 2.0, Stroke::new(theme.sizes.hairline_px, edge), StrokeKind::Inside);
+    let r = rect.shrink(rect.width() * 0.2);
+    let tip = pos2(r.center().x, r.top() + r.height() * 0.6);
+    let triangle = vec![r.left_top(), r.right_top(), tip];
+    painter.add(Shape::convex_polygon(triangle, ink, Stroke::NONE));
+    painter.line_segment([pos2(tip.x, tip.y), pos2(tip.x, r.bottom())], Stroke::new(theme.sizes.hairline_px, ink));
 }
 
 /// The head cell, live, painted with `painter`: the A B C switch sets `style` on a click, and each cut text shows
 /// its full form on hover. Whether `style` changed.
 pub fn show_head(ui: &Ui, painter: &Painter, head: Rect, theme: &Theme, ruler: &RulerLayout, clock: &str, style: &mut RulerStyle) -> bool {
-    let (cuts, cells) = head_cell(painter, head, theme, ruler, clock, true);
+    head_live(ui, (painter, head, theme), ruler, clock, style, Switch::Styles).style
+}
+
+/// [show_head] with the follow button after the A B C switch, drawn in state `follow` (TL-140): what was clicked.
+pub fn show_head_follow(
+    ui: &Ui,
+    (painter, head, theme): (&Painter, Rect, &Theme),
+    ruler: &RulerLayout,
+    clock: &str,
+    style: &mut RulerStyle,
+    follow: FollowButton,
+) -> HeadClicks {
+    head_live(ui, (painter, head, theme), ruler, clock, style, Switch::Follow(follow))
+}
+
+/// The head cell with `switch`, live: what was clicked.
+fn head_live(
+    ui: &Ui,
+    (painter, head, theme): (&Painter, Rect, &Theme),
+    ruler: &RulerLayout,
+    clock: &str,
+    style: &mut RulerStyle,
+    switch: Switch,
+) -> HeadClicks {
+    let (cuts, cells) = head_cell(painter, head, theme, ruler, clock, switch);
     // the cell itself, for assistive technology: what its texts sit in
     let id = ui.id().with(("ruler-head", head.min.x.to_bits(), head.min.y.to_bits()));
     ui.ctx().accesskit_node_builder(id, |n| {
@@ -673,7 +797,7 @@ pub fn show_head(ui: &Ui, painter: &Painter, head: Rect, theme: &Theme, ruler: &
         });
     });
     cut::show(ui, &cuts);
-    let picked = cells.into_iter().flatten().find_map(|(rect, s)| {
+    let picked = cells.iter().flat_map(|c| c.styles).find_map(|(rect, s)| {
         let id = ui.id().with(("ruler-style", s.letter(), head.min.x.to_bits(), head.min.y.to_bits()));
         let r = ui.interact(rect, id, Sense::click());
         r.widget_info(|| {
@@ -681,13 +805,23 @@ pub fn show_head(ui: &Ui, painter: &Painter, head: Rect, theme: &Theme, ruler: &
         });
         r.clicked().then_some(s)
     });
-    match picked {
+    let follow = match (switch, cells.and_then(|c| c.follow)) {
+        (Switch::Follow(state), Some(rect)) => {
+            let id = ui.id().with(("ruler-follow", head.min.x.to_bits(), head.min.y.to_bits()));
+            let r = ui.interact(rect, id, Sense::click()).on_hover_text(state.tip());
+            r.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, state == FollowButton::On, FOLLOW_LABEL));
+            r.clicked()
+        }
+        _ => false,
+    };
+    let style = match picked {
         Some(s) if s != *style => {
             *style = s;
             true
         }
         _ => false,
-    }
+    };
+    HeadClicks { style, follow }
 }
 
 /// Lays out and paints a ruler over `body` with its head cell `head`: the label fit in the theme's tick font.

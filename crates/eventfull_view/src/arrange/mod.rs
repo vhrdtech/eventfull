@@ -25,7 +25,7 @@ use crate::lanes::Lanes;
 use crate::layout::GroupKeyOwned;
 use crate::ruler::RulerStyle;
 
-pub use readout::{ReadoutField, readout};
+pub use readout::{ReadoutField, readout, span_text, view_width};
 
 /// From this window width on, the vertical marker column shows names and the header column is wide (S12).
 pub const WIDE_FROM_PX: f32 = 1000.0;
@@ -303,7 +303,7 @@ pub struct Arrangement {
     pub scroll: Scroll,
     /// Slots wholly before the lanes' area, scrolled past.
     pub before: usize,
-    /// Slots wholly after it: the "+N cols ›" hint.
+    /// Slots wholly after it: the "+N lanes" chip at the far edge.
     pub after: usize,
 }
 
@@ -378,6 +378,14 @@ impl Arrangement {
         let edge = s.offset + s.view;
         let next = self.slots.iter().find(|x| x.across1 > edge).map_or(s.max, |x| x.across0);
         self.clamp_scroll(if next > s.offset { next } else { s.offset + s.view })
+    }
+
+    /// The scroll a page back: the last lane the near edge cuts or hides ends at the far edge, so no lane is skipped;
+    /// a lane longer than the view moves by the view instead. Held to what the lanes scroll.
+    pub fn page_back(&self) -> f32 {
+        let s = self.scroll;
+        let prev = self.slots.iter().rev().find(|x| x.across0 < s.offset).map_or(0.0, |x| x.across1 - s.view);
+        self.clamp_scroll(if prev < s.offset { prev } else { s.offset - s.view })
     }
 
     /// What `(x, y)` is over; none outside every part, or over a part with nothing in it.

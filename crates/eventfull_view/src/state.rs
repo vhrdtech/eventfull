@@ -256,19 +256,23 @@ impl ViewState {
     /// Moves the window by `d_along_px` points along the axis, stopping at the clock's ends: a positive move shows
     /// later time.
     ///
-    /// A pan is the person's: while follow steers the window it lets go (IX-14).
+    /// A pan is the person's: follow, while on, lets go (IX-14).
     pub fn pan_px(&mut self, d_along_px: f64, vp: Viewport) -> Result<(), WindowError> {
-        self.transport.panned();
+        self.transport.let_go();
         self.set_window(self.window.panned(d_along_px / vp.len_px() * self.window.span_s())?)
     }
 
     /// Zooms in by `factor` (out below 1) about `along_px` points along the axis from the start edge, which stays put.
+    ///
+    /// A zoom is the person's: follow, while on, lets go (TL-140).
     pub fn zoom_about_px(&mut self, along_px: f64, factor: f64, vp: Viewport) -> Result<(), WindowError> {
+        self.transport.let_go();
         self.zoom_about_s(self.window.seconds_at_px(along_px, vp), factor)
     }
 
-    /// Zooms in by `factor` (out below 1) about the middle.
+    /// Zooms in by `factor` (out below 1) about the middle; follow, while on, lets go, as for [Self::zoom_about_px].
     pub fn zoom(&mut self, factor: f64) -> Result<(), WindowError> {
+        self.transport.let_go();
         self.zoom_about_s(self.window.center_s(), factor)
     }
 
@@ -283,6 +287,34 @@ impl ViewState {
         }
         let span = (self.window.span_s() / factor).clamp(self.settings.span_min_s(), self.span_max_s());
         self.set_window(self.window.zoomed(about_s, self.window.span_s() / span)?)
+    }
+
+    /// Shows `span_s` seconds (a width of the window's menu, TL-139) about the cursor where the window shows it, else
+    /// about its middle. Unlike a zoom of the person's, follow keeps the window.
+    ///
+    /// # Errors
+    ///
+    /// A span the view does not show ([Self::shows_span]), or not finite.
+    pub fn set_span_s(&mut self, span_s: f64) -> Result<(), WindowError> {
+        if !span_s.is_finite() {
+            return Err(WindowError::NotFinite);
+        }
+        if !self.shows_span(span_s) {
+            return Err(WindowError::SpanOutside);
+        }
+        let w = self.window;
+        let about_s = self
+            .cursor
+            .and_then(|c| w.seconds_of(&self.clock, c).ok())
+            .filter(|s| (w.start_s()..=w.end_s()).contains(s))
+            .unwrap_or_else(|| w.center_s());
+        self.set_window(w.zoomed(about_s, w.span_s() / span_s)?)
+    }
+
+    /// Whether the view shows a window `span_s` seconds long: inside the settings' limits and the reference clock's
+    /// range.
+    pub fn shows_span(&self, span_s: f64) -> bool {
+        (self.settings.span_min_s()..=self.span_max_s()).contains(&span_s)
     }
 
     /// Shows `span` with the margin of the settings; an instant is centred at the current zoom.
@@ -391,9 +423,9 @@ impl ViewState {
     }
 
     /// Puts the cursor at `t` as the person drags it (a scrub): as [Self::set_cursor], and follow lets go of the window as
-    /// for a pan (IX-14), so a window that keeps the playhead centred does not move off under the pointer.
+    /// for a pan (IX-14), so a window that holds the playhead at its place does not move off under the pointer.
     pub fn scrub(&mut self, t: Tick) {
-        self.transport.panned();
+        self.transport.let_go();
         self.set_cursor(Some(t));
     }
 
@@ -472,6 +504,16 @@ impl ViewState {
         self.place_playhead(t)
     }
 
+    /// Keeps the host's follow time `t` in view (TL-140), such as the newest tick of live data: while follow is on and
+    /// not let go, playing or not, the window moves so `t` stands at the follow place ([Follow::Place]) or turns a
+    /// page when `t` leaves it ([Follow::Page]). The cursor stays; [Self::drive] moves the playhead instead.
+    pub fn follow_to(&mut self, t: Tick) -> Result<(), WindowError> {
+        if !self.transport.holds() {
+            return Ok(());
+        }
+        self.keep_in_view(t)
+    }
+
     /// The cursor at `t` as the playhead, and the window following it.
     fn place_playhead(&mut self, t: Tick) -> Result<(), WindowError> {
         if self.transport.playing().is_some() {
@@ -481,12 +523,17 @@ impl ViewState {
         if !self.transport.steers() {
             return Ok(());
         }
+        self.keep_in_view(t)
+    }
+
+    /// The window moved by follow's rule so it shows `t`.
+    fn keep_in_view(&mut self, t: Tick) -> Result<(), WindowError> {
         let reverse = self.transport.playing().is_some_and(|s| s.is_reverse());
         let w = self.window;
         let s = w.seconds_of(&self.clock, t)?;
         let span = w.span_s();
         let next = match self.transport.follow() {
-            Follow::Centre => w.centred(s)?,
+            Follow::Place => Window::new(w.anchor(), s - self.transport.follow_place() * span, span)?,
             Follow::Page if s >= w.start_s() && s <= w.end_s() => return Ok(()),
             Follow::Page if reverse => Window::new(w.anchor(), s + FOLLOW_PAGE_LEAD * span - span, span)?,
             Follow::Page => Window::new(w.anchor(), s - FOLLOW_PAGE_LEAD * span, span)?,

@@ -30,6 +30,30 @@ fn zoom_about_a_point_keeps_it_under_the_pointer() {
 }
 
 #[test]
+fn a_standard_width_zooms_about_the_cursor_else_the_middle() {
+    let mut v = view(0.0, 1.0);
+    v.set_cursor(Some(Tick(200_000_000)));
+    v.set_span_s(0.1).expect("a width in the limits");
+    assert!(close(v.window().span_s(), 0.1));
+    assert!(close(v.window().start_s(), 0.18), "the cursor keeps its place, a fifth in: {:?}", v.window());
+    v.set_cursor(Some(Tick(900_000_000)));
+    v.set_span_s(0.2).expect("a width in the limits");
+    assert!(close(v.window().center_s(), 0.23), "a cursor out of the window: about the middle, {:?}", v.window());
+    assert!(
+        eventfull_view::VIEW_WIDTHS.iter().all(|w| v.shows_span(w.span_s)),
+        "every standard width on a ns clock"
+    );
+    let settings = eventfull_view::ViewSettings::new(1e-3, Some(60.0), 2.0, 0.05).expect("settings");
+    v.set_settings(settings).expect("the view takes them");
+    assert!(!v.shows_span(1e-4));
+    assert!(!v.shows_span(3600.0));
+    let w = v.window();
+    assert_eq!(v.set_span_s(1e-4), Err(WindowError::SpanOutside));
+    assert_eq!(v.set_span_s(f64::NAN), Err(WindowError::NotFinite));
+    assert_eq!(v.window(), w, "a refused width leaves the window");
+}
+
+#[test]
 fn span_limits_hold() {
     let mut v = view(0.0, 1.0);
     v.zoom(1e30).expect("zooms");
