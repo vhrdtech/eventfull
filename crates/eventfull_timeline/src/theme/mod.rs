@@ -8,6 +8,7 @@
 //!
 //! [install_fonts] adds the fonts to an egui context under their own family names; egui's `Proportional` and
 //! `Monospace` families stay as they are, so a host's other widgets look the same with or without it.
+//! [install_tooltip_delay] makes the context's tooltips show after [TOOLTIP_DELAY_S].
 
 pub mod board;
 mod fonts;
@@ -15,6 +16,18 @@ mod fonts;
 pub use fonts::{FAMILY_MONO, FAMILY_MONO_BOLD, FAMILY_SANS, FAMILY_SANS_SEMIBOLD, install_fonts};
 
 use egui::{Color32, FontFamily, FontId};
+
+/// Seconds the pointer rests before a tooltip shows: shorter than egui's 0.5 s, as the timeline's item and lane
+/// tooltips are read while moving along a lane.
+pub const TOOLTIP_DELAY_S: f32 = 0.2;
+
+/// Makes every tooltip of `ctx` show after [TOOLTIP_DELAY_S]; egui keeps the delay per context, not per widget. Cheap
+/// once set, so a host may call it every frame.
+pub fn install_tooltip_delay(ctx: &egui::Context) {
+    if ctx.global_style().interaction.tooltip_delay.to_bits() != TOOLTIP_DELAY_S.to_bits() {
+        ctx.all_styles_mut(|s| s.interaction.tooltip_delay = TOOLTIP_DELAY_S);
+    }
+}
 
 /// Light or dark: which value of each token a [Theme] holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -34,7 +47,7 @@ pub enum Mode {
 pub struct Colors {
     /// The canvas behind lanes.
     pub bg: Color32,
-    /// The header column, ruler, toolbar and readout bar.
+    /// The header column, ruler, overview strip and readout bar.
     pub surface: Color32,
     /// Alternate lanes and idle fills.
     pub stripe: Color32,
@@ -221,8 +234,6 @@ pub struct RulerThickness {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct Sizes {
-    /// The toolbar.
-    pub toolbar_px: f32,
     /// The overview strip over the whole run.
     pub overview_px: f32,
     /// A marker lane grows from the first value to the second with its content.
@@ -296,7 +307,6 @@ pub struct Sizes {
 impl Sizes {
     /// The sizes of the design.
     pub const DEFAULT: Self = Self {
-        toolbar_px: 36.0,
         overview_px: 28.0,
         marker_lane_px: (20.0, 24.0),
         ruler_across: RulerThickness { instrument_px: 52.0, vernier_px: 48.0, compact_px: 36.0 },

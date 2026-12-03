@@ -47,6 +47,8 @@ const EDGE_GRAB_PX: f32 = 3.0;
 pub struct LaneResize {
     /// The lane's track.
     pub track: TrackId,
+    /// Which way time ran: the size is the lane's for that way only (TL-147).
+    pub orientation: Orientation,
     /// Its size across the time axis in points; none: the widget's default for its kind.
     pub across_px: Option<u16>,
     /// The drag ended, or the size was reset, this frame: the size to keep.
@@ -126,8 +128,8 @@ impl Heads {
         }
         if resp.double_clicked() {
             self.drag = None;
-            layout.lane_mut(track).across_px = None;
-            return Some(LaneResize { track, across_px: None, done: true });
+            layout.lane_mut(track).set_size_px(o, None);
+            return Some(LaneResize { track, orientation: o, across_px: None, done: true });
         }
         if resp.drag_started()
             && let Some(p) = ui.input(|i| i.pointer.press_origin())
@@ -149,11 +151,11 @@ impl Heads {
             self.drag = None;
         }
         let def = layout.lane_mut(track);
-        if def.across_px == Some(px) && !done {
+        if def.size_px(o) == Some(px) && !done {
             return None;
         }
-        def.across_px = Some(px);
-        Some(LaneResize { track, across_px: Some(px), done })
+        def.set_size_px(o, Some(px));
+        Some(LaneResize { track, orientation: o, across_px: Some(px), done })
     }
 }
 

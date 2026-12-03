@@ -34,9 +34,35 @@ inventory::submit! {
             solution: "The widget subscribes to the store's changes, and its worker lays out lanes from the store's reads \
                        off the UI thread. A frame only paints the last finished layout.",
         },
-        make: || Box::new(StorePage::new()),
+        make: || Box::new(StorePage::new(false)),
     }
 }
+
+inventory::submit! {
+    PageEntry {
+        name: "Lane sizes per orientation",
+        group: "Assembly",
+        element: "Store",
+        order: 701,
+        story: Story {
+            problem: "A lane 48 points high suits time running across, but as a column with time running down it is too \
+                      narrow to read; a column wide enough for packets is a lane far too tall when the window turns. \
+                      One size for both makes a person resize every lane at each turn.",
+            setup: "The timeline over the sample store, time down. The first track keeps a row height and a column \
+                    width of its own; the other lanes are at their defaults, grown to fill the window across.",
+            try_it: "Drag a column's right edge, then turn the window with the switch on the overview's row: the row \
+                     keeps its own height. Drag a row's lower edge and turn back: the column kept its width. A \
+                     double-click on an edge gives that way back its default.",
+            solution: "A lane's layout keeps a size for each way time runs (LaneDef across_px and down_px, wire w1.4), \
+                       and the widget reports which one a drag set. Lanes of default size share the room the window \
+                       leaves across, up to four times their size (TL-147).",
+        },
+        make: || Box::new(StorePage::new(true)),
+    }
+}
+
+/// The row height and column width the Lane sizes page gives its first track.
+const SIZES_PX: (u16, u16) = (80, 260);
 
 /// The seed of the sample store.
 const SEED: u64 = 7;
@@ -54,23 +80,33 @@ struct StorePage {
     grow: bool,
     /// The gallery's orientation last frame: when it turns, the window follows.
     global: Option<eventfull_view::Orientation>,
+    /// The page shows lane sizes per orientation: it starts with time down and its first track's sizes set.
+    sizes: bool,
     error: Option<String>,
 }
 
 impl StorePage {
-    fn new() -> Self {
+    fn new(sizes: bool) -> Self {
         let view = eventfull_samples::ns_clock().ok().and_then(|clock| {
             let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, 2.0).ok()?;
             ViewState::new(clock, w).ok()
         });
+        let sample = SampleStore::new(SEED).map_err(|e| e.to_string());
+        let mut layout = LayoutOwned::new("store");
+        if let (true, Ok(s)) = (sizes, &sample) {
+            let first = layout.lane_mut(s.tracks[0]);
+            first.across_px = Some(SIZES_PX.0);
+            first.down_px = Some(SIZES_PX.1);
+        }
         Self {
-            sample: SampleStore::new(SEED).map_err(|e| e.to_string()),
+            sample,
             timeline: None,
             view,
-            layout: LayoutOwned::new("store"),
+            layout,
             live: None,
             grow: false,
             global: None,
+            sizes,
             error: None,
         }
     }
@@ -87,6 +123,19 @@ impl StorePage {
                 ui.label(format!("catalogue version {}, {} tracks", t.tracks().version(), t.tracks().facts().len()));
             }
         });
+        if let (true, Ok(s)) = (self.sizes, &self.sample) {
+            let def = self.layout.lane(s.tracks[0]);
+            let px = |v: Option<u16>| v.map_or_else(|| "default".to_owned(), |v| format!("{v} pt"));
+            ui.label(
+                RichText::new(format!(
+                    "first track: row {} with time across, column {} with time down",
+                    px(def.and_then(|d| d.across_px)),
+                    px(def.and_then(|d| d.down_px))
+                ))
+                .font(theme.ui_font())
+                .color(theme.colors.ink2),
+            );
+        }
         if let Some(e) = &self.error {
             ui.label(RichText::new(e).color(theme.colors.error));
         }
@@ -122,7 +171,12 @@ impl Page for StorePage {
     fn ui(&mut self, ui: &mut Ui, g: &Globals) {
         let global = view_orientation(g.orientation);
         if self.global != Some(global) {
-            self.layout.arrangement.orientation = global;
+            // the sizes page starts with time down, then follows the gallery's switch
+            self.layout.arrangement.orientation = if self.sizes && self.global.is_none() {
+                eventfull_view::Orientation::Vertical
+            } else {
+                global
+            };
             self.global = Some(global);
         }
         self.controls(ui, &g.theme);

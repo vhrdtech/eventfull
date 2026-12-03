@@ -8,8 +8,8 @@
 //!   lanes, groups, the depth limit, the reference clock and the zoom; [Layouts] holds named ones.
 //! - [lanes]: the ordered lane list from track identities and a layout, in identity order, grouped by path prefix,
 //!   with a lane group per clock that has no map path to the reference clock (TL-23).
-//! - [arrange]: where a window's parts sit with time across or down (E7, E13): toolbar, ruler, marker column, lane
-//!   heads and bodies, overview strip and readout bar, the lanes scrolled across, hit testing and the wheel.
+//! - [arrange]: where a window's parts sit with time across or down (E7, E13): overview strip, ruler, marker column, lane
+//!   heads and bodies, readout bar, the lanes scrolled across, hit testing and the wheel.
 //! - [Command]: view commands by stable id with typed arguments (IX-12), listed in [COMMANDS] for a palette.
 //! - [TimeAxis]: the window as pieces of true time and folded idle stretches, in points along the axis, with no
 //!   direction: painters map along and across by [Orientation].
@@ -32,7 +32,7 @@
 //!   picture lane of frames at zoom and the frame view at the cursor.
 //! - [EditIntent]: an edit a person makes in a view, turned into an `eventfull_core` [Entry](eventfull_core::Entry).
 //!
-//! The saved layout is on wire_weaver's wire version [VERSION] (`w1.3`): it changes only as wire_weaver's evolution
+//! The saved layout is on wire_weaver's wire version [VERSION] (`w1.4`): it changes only as wire_weaver's evolution
 //! rules allow, which `just lint` checks against the snapshots saved in `api_snapshots/`. [BUNDLE] is the layout
 //! types' API bundle, made from the source at build time, and [API_HASH] its hash: a layout file can carry both, so a
 //! reader knows which layout it holds.
@@ -67,7 +67,7 @@ mod width;
 mod window;
 
 /// Wire version of the saved layout's types, as `[package.metadata.wire_weaver]` declares it.
-pub const VERSION: eventfull_core::WireVersion = eventfull_core::WireVersion::new(1, 3);
+pub const VERSION: eventfull_core::WireVersion = eventfull_core::WireVersion::new(1, 4);
 
 /// The saved layout's API bundle (`ww_self` `ApiBundle`) in shrink_wrap, made from this crate's source when it is built,
 /// with every definition in-line.

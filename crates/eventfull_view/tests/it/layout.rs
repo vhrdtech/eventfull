@@ -31,6 +31,7 @@ fn layout(name: &str) -> LayoutOwned {
     });
     l.window = Some(SavedWindow { anchor: Tick(-5), start_s: 0.25, span_s: 1e-3 });
     l.lane_mut(TrackId(3)).across_px = Some(48);
+    l.lane_mut(TrackId(3)).down_px = Some(140);
     l.lane_mut(TrackId(1)).hidden = true;
     l.lane_mut(TrackId(2)).pinned = true;
     l.lane_mut(TrackId(3)).channels = Channels::Lanes;

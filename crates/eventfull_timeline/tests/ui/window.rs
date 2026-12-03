@@ -1,5 +1,5 @@
 //! The window's pointer input through the timeline (TL-118), as a person gives it: the wheel scrolls the lanes and the
-//! wheel sideways scrolls time, a drag moves the cursor, a middle-drag pans, the "+N lanes" chips and the scroll bar
+//! wheel sideways scrolls time, Shift five times as far (TL-145), a drag moves the cursor, a middle-drag pans, the "+N lanes" chips and the scroll bar
 //! bring the lanes past either edge in.
 
 use std::sync::Arc;
@@ -20,7 +20,7 @@ use crate::cpu_harness;
 
 const SETTLE: Duration = Duration::from_secs(30);
 /// Short, so the five lanes overflow the window.
-const SIZE: [f32; 2] = [1000.0, 340.0];
+const SIZE: [f32; 2] = [1000.0, 280.0];
 const RUN_NS: i64 = 10_000_000_000;
 
 struct State {
@@ -46,6 +46,7 @@ fn harness(o: Orientation, size: [f32; 2]) -> Harness<'static, State> {
     let theme = Theme::of(eventfull_timeline::theme::Mode::Light);
     let mut h = cpu_harness().with_size(vec2(size[0], size[1])).with_step_dt(1.0 / 60.0).build_ui_state(
         move |ui, s: &mut State| {
+            eventfull_timeline::theme::install_tooltip_delay(ui.ctx());
             if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
                 return;
             }
@@ -54,7 +55,7 @@ fn harness(o: Orientation, size: [f32; 2]) -> Harness<'static, State> {
                 .get_or_insert_with(|| Timeline::new(Arc::clone(&s.sample.store), ui.ctx(), &s.view).expect("timeline"));
             let rect = Rect::from_min_size(ui.min_rect().min, vec2(size[0], size[1]));
             let frame = Frame {
-                title: "window",
+                title: "https://example.org/window.wwt",
                 clock_name: "host · 1 ns",
                 markers: &[],
                 run: TickSpan::new(Tick(0), Tick(RUN_NS)),
@@ -157,7 +158,7 @@ fn tick_at_x(h: &mut Harness<'_, State>, lane: Rect, x: f32) -> i64 {
 }
 
 #[test]
-fn the_wheel_scrolls_the_lanes_and_sideways_or_with_shift_scrolls_time() {
+fn the_wheel_scrolls_the_lanes_and_sideways_scrolls_time() {
     let mut h = harness(Orientation::Horizontal, SIZE);
     let before = shown(&h);
     let first = before.first().copied().expect("lanes on screen");
@@ -171,15 +172,61 @@ fn the_wheel_scrolls_the_lanes_and_sideways_or_with_shift_scrolls_time() {
     let t1 = start_s(&h);
     assert!(t1 > t0, "the wheel sideways scrolls time: {t1} after {t0}");
     assert_eq!(shown(&h).first(), after.first(), "and leaves the lanes");
-    wheel(&mut h, lane.center(), vec2(0.0, -60.0), Modifiers::SHIFT);
-    assert!(start_s(&h) > t1, "Shift+wheel down is later: {} after {t1}", start_s(&h));
-    assert_eq!(shown(&h).first(), after.first(), "and leaves the lanes");
     wheel(&mut h, lane.center(), vec2(0.0, 60.0), Modifiers::NONE);
     assert_eq!(shown(&h).first(), before.first(), "the wheel turned up brings the first lane back");
     let head = pos2(lane.left() - 40.0, lane.center().y);
     wheel(&mut h, head, vec2(0.0, -60.0), Modifiers::NONE);
     assert!(matches!(h.state().responses.last().and_then(|r| r.window.hover), Some(Hit::Head(_))), "over a head");
     assert_ne!(shown(&h).first(), before.first(), "the wheel over the heads scrolls the lanes too");
+}
+
+/// Points the first lane on screen sits from the window's top, or left with time down.
+fn first_edge(h: &Harness<'_, State>, o: Orientation) -> f32 {
+    let r = shown(h).first().map(|x| x.1).expect("lanes on screen");
+    if o == Orientation::Horizontal { r.top() } else { r.left() }
+}
+
+#[test]
+fn shift_keeps_the_wheels_axis_and_moves_five_times_as_far() {
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        let size = if o == Orientation::Horizontal { SIZE } else { [SIZE[1], SIZE[0]] };
+        let mut h = harness(o, size);
+        let lane = shown(&h).first().map(|x| x.1).expect("lanes on screen");
+        // the wheel along the lanes' stack: up and down with time across, sideways with time down
+        let across = if o == Orientation::Horizontal {
+            vec2(0.0, -4.0)
+        } else {
+            vec2(-4.0, 0.0)
+        };
+        let along = if o == Orientation::Horizontal {
+            vec2(-4.0, 0.0)
+        } else {
+            vec2(0.0, -4.0)
+        };
+        let (t0, e0) = (start_s(&h), first_edge(&h, o));
+        wheel(&mut h, lane.center(), across, Modifiers::NONE);
+        let plain = e0 - first_edge(&h, o);
+        assert_eq!(start_s(&h), t0, "{o:?}: the wheel across leaves time");
+        let e1 = first_edge(&h, o);
+        wheel(&mut h, lane.center(), across, Modifiers::SHIFT);
+        let fast = e1 - first_edge(&h, o);
+        assert_eq!(start_s(&h), t0, "{o:?}: Shift keeps the wheel's axis, leaving time");
+        assert!(
+            plain > 0.0 && (fast - 5.0 * plain).abs() < 0.5,
+            "{o:?}: Shift scrolls the lanes five times as far: {plain} then {fast}"
+        );
+        let e2 = first_edge(&h, o);
+        wheel(&mut h, lane.center(), along, Modifiers::NONE);
+        let t1 = start_s(&h);
+        wheel(&mut h, lane.center(), along, Modifiers::SHIFT);
+        let t2 = start_s(&h);
+        assert_eq!(first_edge(&h, o), e2, "{o:?}: the wheel along time leaves the lanes, with Shift too");
+        let (plain, fast) = (t1 - t0, t2 - t1);
+        assert!(
+            plain > 0.0 && (fast / plain - 5.0).abs() < 0.01,
+            "{o:?}: Shift pans time five times as far: {plain} then {fast}"
+        );
+    }
 }
 
 #[test]
@@ -199,10 +246,6 @@ fn time_running_down_the_wheel_scrolls_time_and_sideways_scrolls_the_lane_column
     wheel(&mut h, lane.center(), vec2(-60.0, 0.0), Modifiers::NONE);
     assert_eq!(start_s(&h), t1, "the wheel sideways leaves time");
     assert_ne!(lefts(&h), x0, "and scrolls the lane columns across: {x0:?} → {:?}", lefts(&h));
-    let x1 = lefts(&h);
-    wheel(&mut h, lane.center(), vec2(0.0, 60.0), Modifiers::SHIFT);
-    assert_eq!(start_s(&h), t1, "Shift+wheel leaves time");
-    assert_ne!(lefts(&h), x1, "and scrolls the lane columns back");
 }
 
 #[test]
@@ -447,4 +490,85 @@ fn a_width_the_view_does_not_show_is_listed_disabled_with_the_reason() {
         h.query_by_label_contains("Shorter than this view's shortest width, 1 ms").is_some(),
         "its tooltip says why"
     );
+}
+
+/// The overview strip's rect.
+fn strip(h: &Harness<'_, State>) -> Rect {
+    h.get_by_label(eventfull_timeline::window::OVERVIEW_LABEL).rect()
+}
+
+fn span_s(h: &Harness<'_, State>) -> f64 {
+    h.state().view.window().span_s()
+}
+
+#[test]
+fn the_overview_box_pans_on_a_drag_and_zooms_on_a_drag_of_either_end() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    // the run is 10 s, the window 0 to 4 s: the box covers the strip's first 40 %
+    let run_s = RUN_NS as f64 / 1e9;
+    let r = strip(&h);
+    let at = |f: f32| pos2(r.left() + r.width() * f, r.center().y);
+    let near = |a: f64, b: f64, what: &str| assert!((a - b).abs() < 0.05, "{what}: {a} against {b}");
+    near(start_s(&h), 0.0, "starts at the run's start");
+    drag(&mut h, PointerButton::Primary, at(0.2), &[at(0.25), at(0.3)]);
+    near(start_s(&h), 0.1 * run_s, "a drag inside the box pans by the strip's tenth of the run");
+    near(span_s(&h), 4.0, "and keeps the window's width");
+    // the box now covers 10 % to 50 %
+    drag(&mut h, PointerButton::Primary, at(0.5), &[at(0.6), at(0.7)]);
+    near(start_s(&h), 1.0, "a drag of the end keeps the start");
+    near(span_s(&h), 6.0, "and moves the end to the pointer");
+    drag(&mut h, PointerButton::Primary, at(0.1), &[at(0.05), at(0.0)]);
+    near(start_s(&h), 0.0, "a drag of the start moves the start");
+    near(span_s(&h), 7.0, "and keeps the end");
+    drag(&mut h, PointerButton::Primary, at(0.9), &[]);
+    near(start_s(&h) + span_s(&h) / 2.0, 9.0, "a click beside the box centres the window there");
+    assert_eq!(cursor_ns(&h), None, "the overview leaves the cursor");
+}
+
+#[test]
+fn time_running_down_the_overview_box_drags_along_its_height() {
+    let mut h = harness(Orientation::Vertical, [SIZE[1], SIZE[0]]);
+    let r = strip(&h);
+    assert!(r.height() > r.width(), "the strip runs down the right edge: {r:?}");
+    let at = |f: f32| pos2(r.center().x, r.top() + r.height() * f);
+    drag(&mut h, PointerButton::Primary, at(0.2), &[at(0.25), at(0.3)]);
+    assert!((start_s(&h) - 1.0).abs() < 0.05, "a drag down the box pans to later: {}", start_s(&h));
+}
+
+#[test]
+fn the_name_shares_the_overviews_row_and_its_tooltip_shows_the_title_soon() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    let name = h.get_by_label("eventfull").rect();
+    let switch = h.get_by_label("time across").rect();
+    let r = strip(&h);
+    assert!(
+        name.top() >= r.top() - 1.0 && name.bottom() <= r.bottom() + 1.0,
+        "the name on the overview's row: {name:?} {r:?}"
+    );
+    assert!(switch.top() >= r.top() - 1.0 && switch.bottom() <= r.bottom() + 1.0, "the switch too: {switch:?}");
+    assert!(
+        switch.right() <= r.left() && name.right() <= switch.left(),
+        "both in the head cell, left of the strip"
+    );
+    // the harness's panel puts the timeline 8 points in
+    assert!((r.top() - 8.0).abs() <= 1.0, "nothing above the overview's row: {r:?}");
+    h.hover_at(name.center());
+    // 0.25 s: past the timeline's 0.2 s, short of egui's 0.5 s
+    for _ in 0..15 {
+        h.step();
+    }
+    assert!(
+        h.query_by_label("https://example.org/window.wwt").is_some(),
+        "the title shows in the name's tooltip"
+    );
+}
+
+#[test]
+fn without_a_marker_the_ruler_sits_right_under_the_overview() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    let r = strip(&h);
+    h.event(Event::PointerMoved(pos2(r.center().x, r.bottom() + 4.0)));
+    h.step();
+    let hover = h.state().responses.last().and_then(|x| x.window.hover);
+    assert!(matches!(hover, Some(Hit::Ruler(_))), "no marker lane between: {hover:?}");
 }

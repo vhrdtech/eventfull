@@ -174,9 +174,11 @@ fn parts_drop_by_width() {
     );
     assert!(text.starts_with("BMS_Status  soc=81.5 %  v=52.31 V"), "{text}");
     let (_, _, _, text, raw) = first(300.0);
-    assert!(raw.is_empty() && text.starts_with("BMS_Status  soc="), "{text} | {raw}");
+    assert!(raw.is_empty() && text.starts_with("BMS_Status"), "{text} | {raw}");
+    // the next frame is lines away: its fields wrap below its name
     let (delta, _, len, text, _) = first(230.0);
-    assert_eq!((delta.is_empty(), len.as_str(), text.as_str()), (false, "[8]", "BMS_Status"));
+    assert_eq!((delta.is_empty(), len.as_str()), (false, "[8]"));
+    assert!(text.starts_with("BMS_Status"), "{text}");
     let (delta, _, len, _, _) = first(180.0);
     assert_eq!((delta.is_empty(), len.as_str()), (true, "[8]"));
     let (_, id, len, _, _) = first(150.0);
@@ -184,6 +186,45 @@ fn parts_drop_by_width() {
     let l = lane(&run, &a, 640.0, (RowRule::Line, None));
     let second = l.rows.iter().find(|r| r.ordinal == 1).expect("the second row");
     assert_eq!(l.text(second.delta), "+1 ms");
+}
+
+/// With time down a row's decoded line wraps over the lines free before the next item, its fields shown, and is cut
+/// only on its last line; a row the next item follows a line on keeps one line, its fields dropped where narrow
+/// (TL-149).
+#[test]
+fn a_row_wraps_its_line_until_the_next_item() {
+    let data = [0xA3, 0x6F, 0x14, 0xDE, 0x7F, 0x04, 0x00, 0x02];
+    let run = eventfull_samples::can::run(&[
+        frame(0, 0x123, &data, Fault::None),
+        frame(150, 0x123, &data, Fault::None),
+        frame(700, 0x123, &data, Fault::None),
+    ])
+    .expect("a run");
+    let a = axis(run.clock(), -0.0002, 0.0014, 400.0);
+    let l = lane(&run, &a, 230.0, (RowRule::Line, None));
+    let row = |o: u64| l.rows.iter().find(|r| r.ordinal == o).expect("a row");
+    let lines = |r: &eventfull_view::packets::Row| {
+        std::iter::once(l.text(r.text).to_owned())
+            .chain(l.text_list(r.more).map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    // a line below it is free, the next row's is not
+    let crowded = row(0);
+    let two = lines(crowded);
+    let [name, fields] = two.as_slice() else {
+        panic!("two lines: {two:?}")
+    };
+    assert_eq!(name, "BMS_Status");
+    assert!(fields.starts_with("soc=81.5") && fields.ends_with('\u{2026}'), "{fields}");
+    // the last row has the lane's rest: every field shown, none cut
+    let last = row(2);
+    let all = lines(last);
+    assert!(all.len() > 2 && all.iter().all(|t| !t.ends_with('\u{2026}')), "{all:?}");
+    assert!(all.iter().any(|t| t.contains("soc=81.5 %")), "{all:?}");
+    assert!(last.last_line() > last.line, "{last:?}");
+    // its wrapped lines stay before the next row's, and point at it
+    assert!(crowded.last_line() + ROW_PX <= row(1).line + 1e-6, "{:?} {:?}", crowded.last_line(), row(1).line);
+    assert_eq!(l.at(last.last_line()), Some(2..3));
 }
 
 /// Two frames on one tick form a group "on one tick", never spread apart; a 64-byte payload keeps one line with 8

@@ -17,6 +17,24 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - A zoom keeps follow and zooms about the follow handle; a pan or scrub still lets go (TL-140).
+### Added
+
+- Drag the overview's window box to pan, either end to zoom; a click beside it centres the window (TL-146).
+- `theme::install_tooltip_delay` makes tooltips show after 0.2 s (TL-146).
+- A lane keeps a size for time across and one for time down: `LaneDef::down_px`, layout wire w1.4 (TL-147).
+
+### Changed
+
+- Shift+wheel scrolls or pans five times as far on the wheel's own axis instead of turning it sideways (TL-145).
+- Breaking: `arrange::Wheel::shift` is now `fast`, a speed factor of `FAST_WHEEL` (TL-145).
+- The name and orientation switch sit in the overview's head cell; the toolbar row is gone (TL-146).
+- The window's title shows as the name's tooltip, not in a row of its own (TL-146).
+- The marker lane or column takes no room while no marker exists (TL-146).
+- Lanes of default size grow to fill the window across, up to four times their size (TL-147).
+- Breaking: `LaneResize::orientation` and `LaneSize::grows` are new fields (TL-147).
+- Breaking: `arrange::Input::markers` is new; `Sizes::toolbar`, `Arrangement::toolbar`, `Hit::Toolbar` and `theme::Sizes::toolbar_px` are gone (TL-146).
+- With time down, a packet row's text wraps up to the next item, cut only on its last line (TL-149).
+- Breaking: `packets::Row` has new fields `more` and `more_at` (TL-149).
 
 ## [0.53.0] - 2026-12-03
 

@@ -1,13 +1,13 @@
 //! The window's arrangement, with time running across (frame 1) or down (frame v01).
 //!
-//! Where the toolbar, the ruler, the marker column, the lane heads, the lanes, the overview strip and the readout bar
-//! sit.
+//! Where the overview strip (its head cell holding the window's name and orientation switch), the ruler, the marker
+//! column, the lane heads, the lanes and the readout bar sit.
 //!
 //! One arrangement serves both orientations ([Orientation] in [WindowSettings], S1): the window turns as a whole, and
 //! nothing else changes. Lanes sit side by side across the time axis: rows under a header column when time runs
 //! across, columns under a head band when it runs down. The wheel's two axes turn with the window: a wheel turned along
-//! the lanes' stack scrolls them across, one turned along time (sideways, or with Shift held, when time runs across)
-//! scrolls time ([wheel]).
+//! the lanes' stack scrolls them across, one turned along time (sideways when time runs across) scrolls time; Shift
+//! makes either faster ([wheel]).
 //!
 //! The arrangement speaks in screen points from the window's top left corner ([Area]): it is the one place where
 //! orientation turns along and across into x and y. Lanes keep their own along and across coordinates for their
@@ -80,17 +80,15 @@ pub struct WindowSettings {
 /// The sizes an arrangement takes, in points, for one orientation; the widget fills them from its theme.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sizes {
-    /// The toolbar's height.
-    pub toolbar: f32,
     /// The readout bar's height.
     pub readout: f32,
     /// The overview strip's thickness.
     pub overview: f32,
     /// The ruler's thickness across time per style: instrument, vernier, compact.
     pub ruler: [f32; 3],
-    /// The marker lane's height when time runs across.
+    /// The marker lane's height when time runs across, while a marker exists.
     pub marker_lane: f32,
-    /// The marker column's width when time runs down: numbers only, and with names.
+    /// The marker column's width when time runs down, while a marker exists: numbers only, and with names.
     pub marker_column: (f32, f32),
     /// The header column when time runs across: wide, narrow, and under [TINY_UNDER_PX].
     pub header: [f32; 3],
@@ -113,7 +111,12 @@ pub struct LaneSize {
     pub across: f32,
     /// Its head carries a value axis: the track tier grows to its taller size.
     pub tall_head: bool,
+    /// A default size, no person's: it grows into the room the lanes leave across, so they fill the window (TL-147).
+    pub grows: bool,
 }
+
+/// How many times its size a lane of default size grows at most to fill the window across (TL-147).
+pub const GROW_MAX: f32 = 4.0;
 
 /// What an arrangement is made from.
 #[derive(Clone, Copy)]
@@ -134,6 +137,8 @@ pub struct Input<'a> {
     pub lane: &'a dyn Fn(TrackId, Option<u16>) -> LaneSize,
     /// Points the lanes are scrolled across; held to the content by [arrange].
     pub scroll: f32,
+    /// Whether any marker exists: without one the marker lane or column takes no room (E7).
+    pub markers: bool,
 }
 
 /// A rectangle in screen points from the window's top left corner; empty when a side is not above zero.
@@ -275,14 +280,15 @@ pub struct Arrangement {
     pub ruler_style: RulerStyle,
     /// Whether the marker column shows names; numbers only when not.
     pub marker_names: bool,
-    /// The toolbar, across the top.
-    pub toolbar: Area,
     /// The readout bar, across the bottom.
     pub readout: Area,
-    /// The overview strip's head cell; empty where the strip runs down the side.
+    /// The overview strip's head cell, holding the window's name and orientation switch: left of the strip on the top
+    /// row, over it where it runs down the side.
     pub overview_head: Area,
     /// The overview strip.
     pub overview: Area,
+    /// Whether the overview strip runs down the right edge, along its height; across the top otherwise.
+    pub overview_down: bool,
     /// The ruler's head cell, where the lanes' heads meet the ruler.
     pub ruler_head: Area,
     /// The ruler, along time beside the lanes.
@@ -310,8 +316,8 @@ pub struct Arrangement {
 /// What a point of the window is over.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Hit {
-    /// The toolbar.
-    Toolbar,
+    /// The overview strip's head cell: the window's name and orientation switch.
+    OverviewHead,
     /// The readout bar.
     Readout,
     /// The overview strip, at points along it from its start.
@@ -391,16 +397,17 @@ impl Arrangement {
     /// What `(x, y)` is over; none outside every part, or over a part with nothing in it.
     pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
         let along = self.along_at(x, y);
-        if self.toolbar.contains(x, y) {
-            return Some(Hit::Toolbar);
+        if self.overview_head.contains(x, y) {
+            return Some(Hit::OverviewHead);
         }
         if self.readout.contains(x, y) {
             return Some(Hit::Readout);
         }
         if self.overview.contains(x, y) {
-            let a = match self.orientation {
-                Orientation::Vertical if self.overview_head.is_empty() => y - self.overview.y0,
-                _ => x - self.overview.x0,
+            let a = if self.overview_down {
+                y - self.overview.y0
+            } else {
+                x - self.overview.x0
             };
             return Some(Hit::Overview(a));
         }
@@ -453,7 +460,11 @@ pub fn arrange(input: &Input) -> Arrangement {
         Orientation::Horizontal => place::across_frame(input, ruler_px),
         Orientation::Vertical => {
             let s = input.sizes;
-            let marker_px = if marker_names { s.marker_column.1 } else { s.marker_column.0 };
+            let marker_px = match (input.markers, marker_names) {
+                (false, _) => 0.0,
+                (true, true) => s.marker_column.1,
+                (true, false) => s.marker_column.0,
+            };
             let track_tier = if placed.tall_head { s.track_tier.1 } else { s.track_tier.0 };
             place::down_frame(input, ruler_px, marker_px, s.group_tier + track_tier)
         }
@@ -462,10 +473,10 @@ pub fn arrange(input: &Input) -> Arrangement {
         orientation: input.settings.orientation,
         ruler_style,
         marker_names,
-        toolbar: fixed.toolbar,
         readout: fixed.readout,
         overview_head: fixed.overview_head,
         overview: fixed.overview,
+        overview_down: fixed.overview_down,
         ruler_head: fixed.ruler_head,
         ruler: fixed.ruler,
         markers_head: fixed.markers_head,
@@ -509,8 +520,8 @@ pub struct Wheel {
     pub dx: f32,
     /// Delta down the screen, positive down.
     pub dy: f32,
-    /// Shift held.
-    pub shift: bool,
+    /// Shift held: the wheel moves [FAST_WHEEL] times as far (TL-145).
+    pub fast: bool,
     /// Ctrl (Cmd) held: the widget zooms instead.
     pub zoom: bool,
     /// Which way time runs on screen: the wheel's axes turn with it.
@@ -526,11 +537,14 @@ pub enum WheelAction {
     Across(f32),
 }
 
-/// What `w` does: as in a video editor, the wheel scrolls the lanes and Shift+wheel scrolls time, with the wheel's
-/// axes turned as the window is.
+/// How many times as far the wheel moves with Shift held (TL-145).
+pub const FAST_WHEEL: f32 = 5.0;
+
+/// What `w` does: the wheel scrolls the lanes and the wheel sideways scrolls time, with the wheel's axes turned as the
+/// window is; Shift moves either [FAST_WHEEL] times as far.
 ///
 /// A wheel turned up or down moves what it scrolls up or down on screen, a wheel turned sideways (a tilt, a touchpad
-/// swiped across) or with Shift held moves it sideways. Time across ([Orientation::Horizontal]): up and down scroll the
+/// swiped across) moves it sideways. Time across ([Orientation::Horizontal]): up and down scroll the
 /// lanes, down showing lanes further on; sideways scrolls time, right and down being later. Time down
 /// ([Orientation::Vertical]): up and down scroll time, down being later; sideways scrolls the lane columns, right
 /// showing lanes further on. None with Ctrl held, which zooms, or with no delta. A delta both ways goes the larger way
@@ -544,12 +558,12 @@ pub fn wheel(w: Wheel) -> Option<WheelAction> {
     if d == 0.0 {
         return None;
     }
-    // egui reports the content's motion: a wheel turned down moves content up, a negative dy. A wheel turned with
-    // Shift held comes as dx on some platforms, as dy on others: both are sideways.
+    // egui reports the content's motion: a wheel turned down moves content up, a negative dy
     let along_time = match w.orientation {
-        Orientation::Horizontal => sideways || w.shift,
-        Orientation::Vertical => !(sideways || w.shift),
+        Orientation::Horizontal => sideways,
+        Orientation::Vertical => !sideways,
     };
+    let d = if w.fast { d * FAST_WHEEL } else { d };
     Some(if along_time {
         WheelAction::Time(-d)
     } else {

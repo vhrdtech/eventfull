@@ -1,8 +1,8 @@
 //! The packet rows pages (E14, frame v02): frame v02's CAN run as a packet column with time down, a page per zoom: four
-//! zooms and one over a pair of frames on one tick and a 64-byte frame, each a compact ruler beside a packet column
-//! read from a real store run. The page's switches: where rows merge (S8) and the column's width, which drops a row's parts. A click on a row
-//! selects it and grows its card; a second click lets go. Packet rows need time down: the page shows them so whatever
-//! the gallery's switch says.
+//! zooms, one over a pair of frames on one tick and a 64-byte frame, and one whose narrow column wraps each row's text.
+//! Each is a compact ruler beside a packet column read from a real store run. The page's switches: where rows merge
+//! (S8) and the column's width, which drops a row's parts. A click on a row selects it and grows its card; a second
+//! click lets go. Packet rows need time down: the page shows them so whatever the gallery's switch says.
 
 use std::sync::OnceLock;
 
@@ -120,6 +120,26 @@ inventory::submit! {
     }
 }
 
+inventory::submit! {
+    PageEntry {
+        name: "Text wrapped to the next row",
+        group: GROUP,
+        element: ELEMENT,
+        order: 405,
+        story: Story {
+            problem: "With time down, a row's text had one line: a long message name and its fields ended in \u{2026} \
+                      though the next frame was lines away.",
+            setup: "Frame v02's CAN run at 1.5 ms in a 220 pt column, which alone would drop the fields: each row's \
+                    text wraps over the lines free before the next row.",
+            try_it: "Zoom out with Ctrl and the wheel: as rows close in, each keeps fewer lines and cuts only its \
+                     last. Change Column to a wider width and the lines grow longer and fewer.",
+            solution: "A row's decoded line breaks after a field, else at a space, over the lines up to the next item \
+                       (at most 8), its fields shown whenever a second line is free (TL-149).",
+        },
+        make: || Box::new(PacketsPage::new("z6").with_width(220.0)),
+    }
+}
+
 /// The seed of frame v02's run.
 const SEED: u64 = 2;
 
@@ -186,7 +206,7 @@ struct PacketsPage {
 }
 
 impl PacketsPage {
-    /// The page of the panel named `name`, "z1" to "z5".
+    /// The page of the panel named `name`, "z1" to "z6".
     fn new(name: &str) -> Self {
         let panels = run().as_ref().map_err(Clone::clone).map(|r| {
             let te = frame2_error_s(SEED);
@@ -196,6 +216,7 @@ impl PacketsPage {
                 Panel::new("z3", "100 ms: rows a line apart, groups where nearer", (te - 0.05, 0.1), r),
                 Panel::new("z4", "1.5 ms: every frame a row; click one for its card", (te - 0.0009, 0.0015), r),
                 Panel::new("z5", "one tick, and a 64-byte frame", (te - 0.0035, 0.0055), r),
+                Panel::new("z6", "1.5 ms in 220 pt: text wraps to the next row", (te - 0.0009, 0.0015), r),
             ]
             .into_iter()
             .filter(|p| p.name == name)
@@ -209,6 +230,12 @@ impl PacketsPage {
             head: HeadFit::new(),
             error: None,
         }
+    }
+
+    /// The page with its column `width` points across at first.
+    fn with_width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
     }
 
     fn controls(&mut self, ui: &mut Ui, g: &Globals) {
