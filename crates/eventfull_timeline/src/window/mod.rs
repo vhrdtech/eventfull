@@ -14,7 +14,8 @@
 //! | Input | Time across | Time down |
 //! |---|---|---|
 //! | Wheel | scrolls the lanes across | scrolls time |
-//! | Wheel sideways, Shift+wheel | scrolls time | scrolls the lane columns across |
+//! | Wheel sideways | scrolls time | scrolls the lane columns across |
+//! | Shift+wheel | the same, five times as far | same |
 //! | Ctrl+wheel, pinch | zooms time about the pointer | same |
 //! | Click on a lane | puts the cursor there | same |
 //! | Drag on the lanes or the ruler, or from the cursor's line | drags the cursor (a scrub) | same |
@@ -315,10 +316,11 @@ fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arran
     if zoom != 1.0 && timed.contains(p) {
         view.zoom_about_px(f64::from(a.along_at(p.x - origin.x, p.y - origin.y)), f64::from(zoom), vp)?;
     }
+    let delta = unshifted(ui, delta, mods.shift);
     match arrange::wheel(Wheel {
         dx: delta.x,
         dy: delta.y,
-        shift: mods.shift,
+        fast: mods.shift,
         zoom: mods.command,
         orientation: a.orientation,
     }) {
@@ -327,6 +329,29 @@ fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arran
         None => {}
     }
     Ok(())
+}
+
+/// The wheel's `delta` on the axis it was turned on.
+///
+/// egui turns a wheel with Shift held sideways, folding its delta into x; the window keeps the axis, Shift only makes it
+/// faster. The axis of the last wheel event is kept, since egui's smoothing spreads one event over later frames.
+fn unshifted(ui: &Ui, delta: egui::Vec2, shift: bool) -> egui::Vec2 {
+    let key = ui.id().with("eventfull-window-wheel-up-down");
+    let turned = ui.input(|i| {
+        i.raw.events.iter().rev().find_map(|e| match e {
+            egui::Event::MouseWheel { delta, .. } => Some(delta.y.abs() > delta.x.abs()),
+            _ => None,
+        })
+    });
+    if let Some(up_down) = turned {
+        ui.data_mut(|d| d.insert_temp(key, up_down));
+    }
+    let up_down = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    if shift && up_down && delta.y == 0.0 {
+        egui::vec2(0.0, delta.x)
+    } else {
+        delta
+    }
 }
 
 /// Drags the cursor (a scrub); whether it moved.

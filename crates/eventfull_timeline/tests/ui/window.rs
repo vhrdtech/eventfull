@@ -1,5 +1,5 @@
 //! The window's pointer input through the timeline (TL-118), as a person gives it: the wheel scrolls the lanes and the
-//! wheel sideways scrolls time, a drag moves the cursor, a middle-drag pans, the "+N lanes" chips and the scroll bar
+//! wheel sideways scrolls time, Shift five times as far (TL-145), a drag moves the cursor, a middle-drag pans, the "+N lanes" chips and the scroll bar
 //! bring the lanes past either edge in.
 
 use std::sync::Arc;
@@ -157,7 +157,7 @@ fn tick_at_x(h: &mut Harness<'_, State>, lane: Rect, x: f32) -> i64 {
 }
 
 #[test]
-fn the_wheel_scrolls_the_lanes_and_sideways_or_with_shift_scrolls_time() {
+fn the_wheel_scrolls_the_lanes_and_sideways_scrolls_time() {
     let mut h = harness(Orientation::Horizontal, SIZE);
     let before = shown(&h);
     let first = before.first().copied().expect("lanes on screen");
@@ -171,15 +171,61 @@ fn the_wheel_scrolls_the_lanes_and_sideways_or_with_shift_scrolls_time() {
     let t1 = start_s(&h);
     assert!(t1 > t0, "the wheel sideways scrolls time: {t1} after {t0}");
     assert_eq!(shown(&h).first(), after.first(), "and leaves the lanes");
-    wheel(&mut h, lane.center(), vec2(0.0, -60.0), Modifiers::SHIFT);
-    assert!(start_s(&h) > t1, "Shift+wheel down is later: {} after {t1}", start_s(&h));
-    assert_eq!(shown(&h).first(), after.first(), "and leaves the lanes");
     wheel(&mut h, lane.center(), vec2(0.0, 60.0), Modifiers::NONE);
     assert_eq!(shown(&h).first(), before.first(), "the wheel turned up brings the first lane back");
     let head = pos2(lane.left() - 40.0, lane.center().y);
     wheel(&mut h, head, vec2(0.0, -60.0), Modifiers::NONE);
     assert!(matches!(h.state().responses.last().and_then(|r| r.window.hover), Some(Hit::Head(_))), "over a head");
     assert_ne!(shown(&h).first(), before.first(), "the wheel over the heads scrolls the lanes too");
+}
+
+/// Points the first lane on screen sits from the window's top, or left with time down.
+fn first_edge(h: &Harness<'_, State>, o: Orientation) -> f32 {
+    let r = shown(h).first().map(|x| x.1).expect("lanes on screen");
+    if o == Orientation::Horizontal { r.top() } else { r.left() }
+}
+
+#[test]
+fn shift_keeps_the_wheels_axis_and_moves_five_times_as_far() {
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        let size = if o == Orientation::Horizontal { SIZE } else { [SIZE[1], SIZE[0]] };
+        let mut h = harness(o, size);
+        let lane = shown(&h).first().map(|x| x.1).expect("lanes on screen");
+        // the wheel along the lanes' stack: up and down with time across, sideways with time down
+        let across = if o == Orientation::Horizontal {
+            vec2(0.0, -4.0)
+        } else {
+            vec2(-4.0, 0.0)
+        };
+        let along = if o == Orientation::Horizontal {
+            vec2(-4.0, 0.0)
+        } else {
+            vec2(0.0, -4.0)
+        };
+        let (t0, e0) = (start_s(&h), first_edge(&h, o));
+        wheel(&mut h, lane.center(), across, Modifiers::NONE);
+        let plain = e0 - first_edge(&h, o);
+        assert_eq!(start_s(&h), t0, "{o:?}: the wheel across leaves time");
+        let e1 = first_edge(&h, o);
+        wheel(&mut h, lane.center(), across, Modifiers::SHIFT);
+        let fast = e1 - first_edge(&h, o);
+        assert_eq!(start_s(&h), t0, "{o:?}: Shift keeps the wheel's axis, leaving time");
+        assert!(
+            plain > 0.0 && (fast - 5.0 * plain).abs() < 0.5,
+            "{o:?}: Shift scrolls the lanes five times as far: {plain} then {fast}"
+        );
+        let e2 = first_edge(&h, o);
+        wheel(&mut h, lane.center(), along, Modifiers::NONE);
+        let t1 = start_s(&h);
+        wheel(&mut h, lane.center(), along, Modifiers::SHIFT);
+        let t2 = start_s(&h);
+        assert_eq!(first_edge(&h, o), e2, "{o:?}: the wheel along time leaves the lanes, with Shift too");
+        let (plain, fast) = (t1 - t0, t2 - t1);
+        assert!(
+            plain > 0.0 && (fast / plain - 5.0).abs() < 0.01,
+            "{o:?}: Shift pans time five times as far: {plain} then {fast}"
+        );
+    }
 }
 
 #[test]
@@ -199,10 +245,6 @@ fn time_running_down_the_wheel_scrolls_time_and_sideways_scrolls_the_lane_column
     wheel(&mut h, lane.center(), vec2(-60.0, 0.0), Modifiers::NONE);
     assert_eq!(start_s(&h), t1, "the wheel sideways leaves time");
     assert_ne!(lefts(&h), x0, "and scrolls the lane columns across: {x0:?} → {:?}", lefts(&h));
-    let x1 = lefts(&h);
-    wheel(&mut h, lane.center(), vec2(0.0, 60.0), Modifiers::SHIFT);
-    assert_eq!(start_s(&h), t1, "Shift+wheel leaves time");
-    assert_ne!(lefts(&h), x1, "and scrolls the lane columns back");
 }
 
 #[test]

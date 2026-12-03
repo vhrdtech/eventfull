@@ -12,6 +12,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- Shift+wheel scrolls or pans five times as far on the wheel's own axis instead of turning it sideways (TL-145).
+- Breaking: `arrange::Wheel::shift` is now `fast`, a speed factor of `FAST_WHEEL` (TL-145).
+
 ## [0.52.0] - 2026-12-03
 
 ### Added

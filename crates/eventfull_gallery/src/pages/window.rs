@@ -1,7 +1,7 @@
 //! The window page (E13, frames 1 and v01): the window's arrangement with real lanes, time across or down, turned by
 //! its toolbar's switch or the gallery's. Its switches: the overview's place (S11), the marker column (S12) and the
-//! narrow ruler (S3). Wheel: time; Shift+wheel: the lanes across; Ctrl+wheel: zoom; a click puts the cursor; a group's
-//! head folds it.
+//! narrow ruler (S3). Wheel: the lanes across, time with time down; wheel sideways: the other; Shift: five times as far;
+//! Ctrl+wheel: zoom; a click puts the cursor; a group's head folds it.
 
 use std::collections::BTreeMap;
 
@@ -41,8 +41,8 @@ inventory::submit! {
                     marker column and ten real lanes in groups, 150 ms around a CRC error burst, with a cursor and a \
                     23.5 ms selection.",
             try_it: "Turn the window with its toolbar's switch or the gallery's orientation switch: every part moves to \
-                     its place. Use the wheel for time, Shift and the wheel for the lanes, Ctrl and the wheel to zoom; \
-                     click a group's head to fold it.",
+                     its place. The wheel scrolls the lanes (time, with time down), the wheel sideways the other way, \
+                     Shift either five times as far, Ctrl and the wheel zoom; click a group's head to fold it.",
             solution: "The window's arrangement is computed from one layout (eventfull_view) for either orientation, \
                        with switches for the overview's place, the marker column and the narrow ruler. The same lanes \
                        and painters serve both.",
@@ -237,7 +237,10 @@ impl WindowPage {
 
     fn controls(&mut self, ui: &mut Ui, theme: &Theme) {
         ui.label(
-            RichText::new("wheel: time · Shift+wheel: lanes across · Ctrl+wheel: zoom · click: cursor · a group's head folds it")
+            RichText::new(
+                "wheel: lanes, time down: time · sideways: the other · Shift: 5× as far · Ctrl+wheel: zoom · click: cursor · a group's \
+                 head folds it",
+            )
                 .font(theme.ui_font())
                 .color(theme.colors.ink2),
         );
