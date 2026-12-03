@@ -47,6 +47,10 @@ use crate::read::{Damage, EventItem, ParsedChunk};
 use crate::verdicts::{Answer, Verdict};
 
 mod explain;
+mod timed;
+
+pub(crate) use timed::FetchPrefix;
+use timed::Timed;
 
 /// The summary of a run of items: one node of the item tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,6 +338,8 @@ pub struct EventReads<'a> {
     flagged: bool,
     dir: Arc<Directory>,
     fetch: Fetch<'a>,
+    /// Fetches a prefix of a chunk's block, for its times alone (`read/events/timed.rs`); None: the whole block
+    prefix: Option<FetchPrefix<'a>>,
     /// Where the chunks parsed are kept and looked up; None: each is parsed for its call
     kept: Option<KeptIn<'a>>,
     /// The sums kept apart of the chunks' blocks of 128 items, taken from the store once per reads
@@ -434,6 +440,7 @@ impl<'a> EventReads<'a> {
             flagged: true,
             dir,
             fetch,
+            prefix: None,
             kept: None,
             sums,
             sums_bytes: AtomicUsize::new(0),
@@ -754,6 +761,16 @@ impl<'a> EventReads<'a> {
         Ok(Some(f(&c, (ordinal - e.first_item) as usize)))
     }
 
+    /// `f` on the times of the chunk holding `ordinal` and the item's index in it, no payload read; None when no chunk
+    /// holds it.
+    fn in_timed<R>(&self, ordinal: u64, f: impl FnOnce(&Timed, usize) -> R) -> Result<Option<R>, StoreError> {
+        let Some(ci) = self.chunk_of(ordinal) else { return Ok(None) };
+        let e = self.dir.entry(ci).expect("chunk_of names a chunk");
+        let c = self.timed(ci)?;
+        // the head's count equals the entry's: the index is within the chunk
+        Ok(Some(f(&c, (ordinal - e.first_item) as usize)))
+    }
+
     /// Item `ordinal` with its payload; None when no chunk or open item has it.
     pub fn get(&self, ordinal: u64) -> Result<Option<EventItem>, StoreError> {
         if let Some(at) = self.open_index(ordinal) {
@@ -771,7 +788,7 @@ impl<'a> EventReads<'a> {
         if let Some(at) = self.open_index(ordinal) {
             return Ok(open_times(&self.open, at, ordinal));
         }
-        self.in_chunk(ordinal, |c, i| c.item_times(i, ordinal))
+        self.in_timed(ordinal, |c, i| c.item_times(i, ordinal))
     }
 
     /// The start of item `ordinal` alone: one group header and one load; None when no chunk or open item has it.
@@ -779,7 +796,7 @@ impl<'a> EventReads<'a> {
         if let Some(at) = self.open_index(ordinal) {
             return Ok(self.open.starts.get(at).copied());
         }
-        self.in_chunk(ordinal, |c, i| c.times().start(i))
+        self.in_timed(ordinal, |c, i| c.times().start(i))
     }
 
     /// The payload of item `ordinal`; None when no chunk or open item has it.
@@ -867,7 +884,7 @@ impl<'a> EventReads<'a> {
             if t > e.last_tick {
                 return Ok(e.end_item().min(past));
             }
-            let c = self.chunk(ci)?;
+            let c = self.timed(ci)?;
             let i = c.times().starts().lower_bound(t);
             return Ok((e.first_item + i as u64).min(past));
         }
@@ -1216,7 +1233,7 @@ impl<'a> EventReads<'a> {
         let mut it = self.iter_times(ordinals);
         // on the stack: a scan allocates nothing to decode
         let mut buf = GroupBuf::new();
-        let mut chunk: Option<(usize, Parsed)> = None;
+        let mut chunk: Option<(usize, Timed)> = None;
         while it.front < it.back {
             let o = if back {
                 match self.prev_held(it.back) {
@@ -1556,7 +1573,7 @@ impl<'a> EventReads<'a> {
         if ci >= self.dir.len() {
             return Ok(true);
         }
-        match self.chunk(ci) {
+        match self.timed(ci) {
             Ok(_) => Ok(true),
             Err(StoreError::Damaged(_)) => Ok(false),
             Err(e) => Err(e),
@@ -1607,8 +1624,8 @@ impl<'a> EventReads<'a> {
             give(&kept.groups);
             return Ok(true);
         }
-        let held = self.chunk(ci)?;
-        let Some(sums) = held.0.block_sums(e.first_item) else {
+        let held = self.timed(ci)?;
+        let Some(sums) = held.block_sums(e.first_item) else {
             return Ok(false);
         };
         give(sums.of(shift));
@@ -1729,7 +1746,7 @@ impl<'a> EventReads<'a> {
                 continue;
             }
             // the head's count equals the entry's: `to` is within the chunk
-            let c = self.chunk(ci)?;
+            let c = self.timed(ci)?;
             let t = c.times();
             let mut i = from;
             while i < to {
@@ -1978,19 +1995,19 @@ pub struct TimesIter<'r, 'a> {
     fbuf: Option<Box<GroupBuf>>,
     bbuf: Option<Box<GroupBuf>>,
     /// The chunk the front and the back last decoded from, and its place: taken once, whatever the cache keeps
-    fchunk: Option<(usize, Parsed)>,
-    bchunk: Option<(usize, Parsed)>,
+    fchunk: Option<(usize, Timed)>,
+    bchunk: Option<(usize, Timed)>,
 }
 
 impl TimesIter<'_, '_> {
     /// Decode the group holding `ordinal`, which a chunk holds, into `buf`, taking its chunk into `chunk` unless it
     /// holds it already.
-    fn load(&self, ordinal: u64, b: &mut GroupBuf, chunk: &mut Option<(usize, Parsed)>) -> Result<(), StoreError> {
+    fn load(&self, ordinal: u64, b: &mut GroupBuf, chunk: &mut Option<(usize, Timed)>) -> Result<(), StoreError> {
         let r = self.reads;
         let ci = r.chunk_of(ordinal).expect("a chunk holds the ordinal");
         let e = r.dir.entry(ci).expect("chunk_of names a chunk");
         if chunk.as_ref().is_none_or(|(held, _)| *held != ci) {
-            *chunk = Some((ci, r.chunk(ci)?));
+            *chunk = Some((ci, r.timed(ci)?));
         } else {
             // a held chunk gives what its verdict answers now, each group
             r.readable(ci)?;

@@ -48,6 +48,7 @@ mod store;
 mod straighten;
 mod timeline;
 mod timeline_series;
+mod times_apart;
 mod user_layer;
 mod verdicts;
 mod window;

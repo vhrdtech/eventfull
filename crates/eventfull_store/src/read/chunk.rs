@@ -22,7 +22,7 @@ use eventfull_time::TickSpan;
 use ww_tape::bitpack::GROUP;
 use ww_tape::payloads::{Payloads, PayloadsError};
 use ww_tape::times::{EventTimes, RelationColumn, StoredRelations, TimesError};
-use ww_tape::{Block, ChunkHead};
+use ww_tape::{Block, ChunkHead, ColumnKind, ColumnSpec};
 
 use super::group_sums::ChunkSums;
 use super::{EventItem, overlaps};
@@ -334,6 +334,90 @@ impl ParsedChunk {
     /// The payload columns (None inside: the chunk has none); None for a block that is not a chunk.
     pub(crate) fn payloads(&self) -> Option<Result<Option<&Payloads<'_>>, PayloadsError>> {
         self.views().columns.as_ref().map(|c| c.payloads.as_ref().map(Option::as_ref).map_err(|e| *e))
+    }
+}
+
+/// Bytes of a chunk block from which a read of its times fetches only the head and the segments of its time columns
+/// ([ChunkTimes::from_prefix]): two payload segments. A smaller block costs about what such a prefix does, and is read
+/// whole.
+pub(crate) const TIMES_PREFIX_FROM_BYTES: usize = 2 << ww_tape::chunk::SEGMENT_SHIFT;
+
+/// The id of the blocks [ChunkTimes] makes: they are never written, only parsed where they are made.
+const TIMES_BLOCK_ID: ww_tape::BlockId = ww_tape::BlockId::new(ww_tape::SessionTag::writable(1), 0);
+
+/// Whether a column of an events chunk holds its items' times: what [ChunkTimes] keeps.
+pub(crate) fn is_time_column(kind: ColumnKind) -> bool {
+    matches!(kind, ColumnKind::Starts | ColumnKind::Ends | ColumnKind::Flags)
+}
+
+/// An events chunk's head and times without its payloads: its time columns, checked, copied into a block of their own
+/// and parsed there. Made from a chunk's checked body, or read from a prefix of its block without its payload bytes,
+/// and kept apart from the bodies, so a read of item times needs no payload (P2555#2dec-2351).
+#[derive(Debug)]
+pub(crate) struct ChunkTimes(ParsedChunk);
+
+impl ChunkTimes {
+    /// The time columns of `chunk`, a chunk checked whole or by prefix, in a block of their own; None for a chunk that
+    /// is not an events chunk or whose times don't read.
+    fn of(chunk: &ww_tape::Chunk<'_>) -> Option<Self> {
+        let head = chunk.head();
+        if head.kind != ww_tape::BlockKind::Events {
+            return None;
+        }
+        let columns: Vec<(ColumnSpec, &[u8])> = chunk
+            .columns()
+            .filter(|c| is_time_column(c.kind))
+            .map(|c| (ColumnSpec { kind: c.kind, codec: c.codec, param: c.param, len: c.bytes.len() }, c.bytes))
+            .collect();
+        let specs: Vec<ColumnSpec> = columns.iter().map(|c| c.0).collect();
+        let mut block = vec![0u8; ww_tape::chunk::chunk_len(&head, &specs, 0)];
+        let len = ww_tape::chunk::write_chunk(&mut block, TIMES_BLOCK_ID, &head, &columns, 0).ok()?;
+        block.truncate(len);
+        let parsed = ParsedChunk::parse_untimed(Arc::from(block), false)?;
+        parsed.times()?.ok()?;
+        Some(Self(parsed))
+    }
+
+    /// The times of `body`, an intact chunk's block parsed, apart from its payloads. None for a salvaged chunk, a
+    /// block that is not an events chunk, or one whose times take half its bytes or more: its body is as cheap to
+    /// keep.
+    pub(crate) fn of_body(body: &ParsedChunk) -> Option<Self> {
+        let v = body.views();
+        let c = v.columns.as_ref().filter(|_| v.intact)?;
+        let times = Self::of(&c.chunk)?;
+        (2 * times.held_bytes() < body.held_bytes()).then_some(times)
+    }
+
+    /// The times read from `prefix`, the first bytes of a chunk's block that [ww_tape::chunk::prefix_len] gives for its
+    /// time columns: the head and each payload segment it holds checked. None when it doesn't read.
+    pub(crate) fn from_prefix(prefix: &[u8]) -> Option<Self> {
+        let t = crate::read_times::Timer::start();
+        let times = ww_tape::Chunk::read_prefix(prefix).ok().and_then(|chunk| Self::of(&chunk));
+        t.parse();
+        times
+    }
+
+    /// The chunk's head.
+    pub(crate) fn head(&self) -> ChunkHead {
+        self.0.head().expect("made from a chunk")
+    }
+
+    /// The times column.
+    pub(crate) fn times(&self) -> &EventTimes<'_> {
+        match self.0.times() {
+            Some(Ok(t)) => t,
+            _ => unreachable!("made only where the times read"),
+        }
+    }
+
+    /// The sums of the chunk's ordinal-aligned blocks, as [ParsedChunk::block_sums] gives them.
+    pub(crate) fn block_sums(&self, first_item: u64) -> Option<&BlockSums> {
+        self.0.block_sums(first_item)
+    }
+
+    /// Bytes it holds, its block sums counted made or not: what a cache counts.
+    pub(crate) fn held_bytes(&self) -> usize {
+        self.0.held_bytes()
     }
 }
 

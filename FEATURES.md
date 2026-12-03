@@ -874,6 +874,16 @@ the note says so.
   chunk while another reader finds it bad; prefix and salvage reads in either order; transient failures; damage final),
   `merge.rs` (a held part found bad), `verdicts.rs`, `read/directory.rs`, `read/chunk.rs`, `write.rs`, `live.rs`; timed
   by `eventfull_benchmarks read-path` and `series-read`.
+- ✅ **CORE-149 times-apart**: a read of item times takes no payload (tpm P2555#2dec-2351). A chunk of 128 KiB or more
+  gives a times-only read (`iter_times`, `scan`, `times`, `start`, `lower_bound`, the segments' cut) its head and time
+  columns alone (`ChunkTimes`, `read/events/timed.rs`). They come from the times the `ChunkCache` keeps apart from the
+  bodies under their own budget (`ChunkCache::times_budget_bytes`, `StoreOptions::chunk_times_bytes`, 32 MiB), else
+  from the body held, else from a prefix of the block: its head and the payload segments of its time columns, each
+  checked against its CRC (ww_tape READ-9). A prefix that doesn't read sends the read to the body through the one
+  check. Times kept apart answer as the chunk's verdict does; strict checks read a chunk not yet checked whole first.
+  On lagoda1337's broadcast (zyablik zoom bench) pans at 988 s to 7910 s spans went from 350 to 2916 ms to 18 to
+  20 ms. Tested: `tests/it/times_apart.rs` (bytes fetched, the cache's two budgets, rotten payload and time segments,
+  strict checks).
 - ✅ **CORE-80 residency-read**: what of a track is where, for the thin strip along a lane (tpm P2555#18nov-2042, the
   store half): `EventReads::residency(ticks, columns)` and `SeriesReads::residency(samples, columns)` give per column
   the chunks in RAM (a chunk cache, the reads' own parsed chunks, pieces in memory, the open items), on disk and

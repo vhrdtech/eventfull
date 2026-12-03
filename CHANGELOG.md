@@ -12,6 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `ChunkCache::set_times_budget` and `StoreOptions::chunk_times_bytes` bound the times kept apart (CORE-149).
+
+### Changed
+
+- Item times of large chunks read without their payloads, kept apart in the chunk cache (CORE-149).
+
 ## [0.52.0] - 2026-12-03
 
 ### Added

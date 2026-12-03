@@ -64,8 +64,8 @@ pub use input::{
 pub use item_name::{ItemName, ProvisionalItem, Resolved};
 pub use lineage::{JoinBatch, JoinCursor, Stale, StaleInput};
 pub use live::{
-    ChunkCache, ChunkList, ChunkLoc, Count, Dropped, ItemCounts, LiveRun, LiveTrack, MemoryHome, OpenChunk, PieceHome, PieceLoc,
-    RunSnapshot, TrackSnapshot,
+    CHUNK_TIMES_BYTES_DEFAULT, ChunkCache, ChunkList, ChunkLoc, Count, Dropped, ItemCounts, LiveRun, LiveTrack, MemoryHome, OpenChunk,
+    PieceHome, PieceLoc, RunSnapshot, TrackSnapshot,
 };
 pub use livelog::{LiveClock, LiveLog, LogReader};
 pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};

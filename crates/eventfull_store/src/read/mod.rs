@@ -63,14 +63,14 @@ mod series_reads;
 mod series_summaries;
 use crate::sources::{ChainPlace, OpenFiles, PieceBytes, PieceFiles, PieceSources, ProjectPieces};
 pub(crate) use check::{Copy, Fetched, Keep};
-pub(crate) use chunk::{ItemColumns, ParsedChunk, decode_items, read_items};
+pub(crate) use chunk::{ChunkTimes, ItemColumns, ParsedChunk, decode_items, read_items};
 pub(crate) use directory::{Directory, Entry};
 pub use event_tree::{TreeNode, TreeRead, tree_node_items};
 pub use events::{
     ChunkChecks, EventCount, EventReads, EventSummary, ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, LEAF_ITEMS, LOST_SPANS_MAX, LeafNode,
     TimesBatch, TimesIter, Verified,
 };
-pub(crate) use events::{Fetch, HeldBy, KeptIn, OpenItems, Ram};
+pub(crate) use events::{Fetch, FetchPrefix, HeldBy, KeptIn, OpenItems, Ram};
 pub use explain::{
     Answered, BlockFacts, ChunkCodec, ChunkFacts, ChunkGroup, ChunksExplain, EXPLAIN_COLUMNS_MAX, EXPLAIN_STRETCHES_MAX, LevelBlocks,
     RAW_ITEM_BYTES, ReadCounters, Rung, Stretch, StretchKind,
@@ -935,6 +935,10 @@ impl<P: PieceSources> ChainReader<P> {
             let c = chunks.get(i).expect("the directory is made of these chunks");
             self.chunk_block(c)
         });
+        let prefix: events::FetchPrefix<'_> = Box::new(move |i, n, buf| {
+            let c = chunks.get(i).expect("the directory is made of these chunks");
+            self.chunk_prefix(c, n, buf)
+        });
         let open = OpenItems { chunk: Arc::new(open), first: open_first, suspect: Vec::new() };
         let ram = if self.sources.in_memory() {
             events::Ram::All
@@ -947,6 +951,7 @@ impl<P: PieceSources> ChainReader<P> {
             _ => true,
         };
         let reads = EventReads::new(track, dir, fetch, open, self.mode == ReadMode::Salvage)?
+            .with_prefix(prefix)
             .with_pruned(self.pruned)
             .with_flags(flagged)
             .with_ram(ram)
@@ -1502,6 +1507,17 @@ impl<P: PieceSources> ChainReader<P> {
         let src = self.sources.open(at.source)?;
         buf.resize(c.len as usize, 0);
         src.read_at(c.offset, buf).map_err(source_err)
+    }
+
+    /// The first `n` bytes of chunk `c`'s block into `buf`, the bytes it holds already kept: what a read of its
+    /// times fetches (`read/events/timed.rs`).
+    fn chunk_prefix(&self, c: &ChunkRef, n: usize, buf: &mut Vec<u8>) -> Result<(), StoreError> {
+        let at = self.pieces.get(c.piece).expect("chunk refs name pieces of this reader");
+        let src = self.sources.open(at.source)?;
+        let have = buf.len().min(n);
+        buf.resize(n, 0);
+        let rest = buf.get_mut(have..).expect("resized to n");
+        src.read_at(c.offset + have as u64, rest).map_err(source_err)
     }
 
     /// Chunk `c`'s block, to check and parse: where it lies in a piece already in memory, else read into a buffer of

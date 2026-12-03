@@ -34,8 +34,8 @@ use crate::read::check::read_checked;
 use crate::read::group_sums::ChunkSums;
 use crate::read::kept::Kept;
 use crate::read::{
-    Copy, Damage, Directory, Entry, EventItem, EventReads, Fetched, ItemsRead, Keep, LeafNode, OpenItems, ParsedChunk, ordered_prefix,
-    overlaps, read_items,
+    ChunkTimes, Copy, Damage, Directory, Entry, EventItem, EventReads, Fetched, ItemsRead, Keep, LeafNode, OpenItems, ParsedChunk,
+    ordered_prefix, overlaps, read_items,
 };
 use crate::relations::StoredValues;
 use crate::sources::OpenFiles;
@@ -47,6 +47,9 @@ const SEGMENT_CHUNKS: usize = 1024;
 
 /// Default of [ChunkCache::budget_bytes]: 64 MiB of chunk bytes.
 pub const CHUNK_CACHE_BYTES_DEFAULT: usize = 64 << 20;
+
+/// Default of [ChunkCache::times_budget_bytes]: 32 MiB of chunks' times kept apart from their payloads.
+pub const CHUNK_TIMES_BYTES_DEFAULT: usize = 32 << 20;
 
 /// A piece of a chain: where its chain is kept and its number; in a folder its file is `<seq>.wwt`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -1314,6 +1317,11 @@ impl TrackSnapshot {
             // the reads keep what they check in the cache themselves
             cache.copy(c, copy, if keep == Keep::Yes { Keep::No } else { keep })
         });
+        let (list, prefix_cache) = (self.sealed.clone(), Arc::clone(&cache_for_kept));
+        let prefix: crate::read::FetchPrefix<'static> = Box::new(move |i, n, buf| {
+            let c = list.get(i).expect("the directory is made of these chunks");
+            prefix_cache.read_prefix(c, n, buf)
+        });
         let open = OpenItems {
             chunk: Arc::clone(&self.open),
             first: self.sealed.items(),
@@ -1343,6 +1351,7 @@ impl TrackSnapshot {
             key: Box::new(move |i| list.get(i).map(ChunkCache::key)),
         };
         Ok(EventReads::new(self.id, dir, fetch, open, false)?
+            .with_prefix(prefix)
             .with_ram(ram)
             .with_kept(kept)
             .with_lost_tail(None, tail.0, tail.1))
@@ -1704,9 +1713,15 @@ impl LiveRun {
 
 /// Chunks read from their pieces, each checked once and kept parsed, the least recently used dropped past a byte
 /// budget; shared by readers.
+///
+/// Apart from the chunks it keeps their times: an events chunk's head and time columns without its payloads, read
+/// from a prefix of its block or taken from its body, under a budget of their own
+/// ([Self::times_budget_bytes]). A read of item times takes them and no body, so chunks of large payloads, which
+/// their budget holds few of, are not read again for their times (P2555#2dec-2351).
 #[derive(Debug)]
 pub struct ChunkCache {
     budget_bytes: AtomicUsize,
+    times_budget_bytes: AtomicUsize,
     files: Arc<OpenFiles>,
     inner: Mutex<CacheInner>,
     /// Blocks checked
@@ -1724,21 +1739,28 @@ pub struct ChunkCache {
 /// and where its block starts in the piece.
 pub(crate) type ChunkKey = (RunId, u64, u64, u64, u64);
 
-/// The chunks a [ChunkCache] holds, the least recently used dropped first; a hit allocates nothing.
+/// The chunks a [ChunkCache] holds and their times kept apart, the least recently used dropped first; a hit
+/// allocates nothing.
 #[derive(Debug)]
 struct CacheInner {
     kept: Kept<ChunkKey, ParsedChunk>,
+    times: Kept<ChunkKey, ChunkTimes>,
 }
 
 impl CacheInner {
-    fn new(budget_bytes: usize) -> Self {
-        Self { kept: Kept::new(budget_bytes) }
+    fn new(budget_bytes: usize, times_budget_bytes: usize) -> Self {
+        Self {
+            kept: Kept::new(budget_bytes),
+            times: Kept::new(times_budget_bytes),
+        }
     }
 
     /// Let go of the chunks of the pieces before seq `first` of chain `chain` of run `run`, files `generation`: those
-    /// its run in memory dropped. O(log + those dropped); true when one went.
+    /// its run in memory dropped. O(log + those dropped); true when a chunk went, its times apart or not.
     fn drop_before(&mut self, (run, chain): (RunId, u64), generation: u64, first: u64) -> bool {
-        self.kept.remove_range((run, chain, generation, 0, 0)..(run, chain, generation, first, 0))
+        let range = (run, chain, generation, 0, 0)..(run, chain, generation, first, 0);
+        self.times.remove_range(range.clone());
+        self.kept.remove_range(range)
     }
 
     /// Chunk `key` when cached, now used last.
@@ -1746,9 +1768,10 @@ impl CacheInner {
         self.kept.get(key)
     }
 
-    /// Let go of chunk `key`.
+    /// Let go of chunk `key` and its times apart.
     fn remove(&mut self, key: &ChunkKey) {
         self.kept.remove(key);
+        self.times.remove(key);
     }
 
     /// Keep `chunk` as chunk `key`, unless another reader did first (its chunk is returned then), and drop the least
@@ -1767,8 +1790,9 @@ impl ChunkCache {
     pub fn new(budget_bytes: usize, files: Arc<OpenFiles>) -> Arc<Self> {
         Arc::new(Self {
             budget_bytes: AtomicUsize::new(budget_bytes),
+            times_budget_bytes: AtomicUsize::new(CHUNK_TIMES_BYTES_DEFAULT),
             files,
-            inner: Mutex::new(CacheInner::new(budget_bytes)),
+            inner: Mutex::new(CacheInner::new(budget_bytes, CHUNK_TIMES_BYTES_DEFAULT)),
             checks: AtomicU64::new(0),
             changes: AtomicU64::new(0),
             relation_bounds: Mutex::default(),
@@ -1811,9 +1835,25 @@ impl ChunkCache {
         }
     }
 
-    /// Bytes held now.
+    /// Bytes held now: the chunks', their times apart not counted ([Self::times_bytes]).
     pub fn bytes(&self) -> usize {
         self.lock().kept.bytes()
+    }
+
+    /// The most bytes of chunks' times it keeps apart from the chunks.
+    pub fn times_budget_bytes(&self) -> usize {
+        self.times_budget_bytes.load(Ordering::Relaxed)
+    }
+
+    /// Keep at most `bytes` of chunks' times apart from now on, the least recently used let go at once past it.
+    pub fn set_times_budget(&self, bytes: usize) {
+        self.times_budget_bytes.store(bytes, Ordering::Relaxed);
+        self.lock().times.set_max_bytes(bytes);
+    }
+
+    /// Bytes of the chunks' times it keeps apart now.
+    pub fn times_bytes(&self) -> usize {
+        self.lock().times.bytes()
     }
 
     fn lock(&self) -> MutexGuard<'_, CacheInner> {
@@ -1909,9 +1949,12 @@ impl ChunkCache {
     pub(crate) fn forget_run(&self, run: RunId) {
         // no chunk starts at the last byte a piece could have: the end is past every chunk of the run
         let (from, to) = ((run, 0, 0, 0, 0), (run, u64::MAX, u64::MAX, u64::MAX, u64::MAX));
-        if self.lock().kept.remove_range(from..to) {
+        let mut inner = self.lock();
+        inner.times.remove_range(from..to);
+        if inner.kept.remove_range(from..to) {
             self.changes.fetch_add(1, Ordering::Release);
         }
+        drop(inner);
         self.relation_bounds.held("no panic holds the bounds kept").remove_range((from, 0)..(to, 0));
     }
 
@@ -1932,7 +1975,27 @@ impl ChunkCache {
         kept
     }
 
-    /// Let go of chunk `key`'s copy.
+    /// Chunk `key`'s times kept apart, when the cache holds them: now used last.
+    pub(crate) fn times(&self, key: &ChunkKey) -> Option<Arc<ChunkTimes>> {
+        self.lock().times.get(key)
+    }
+
+    /// Keep `times`, read from chunk `key`'s checked block or a checked prefix of it, as its times apart.
+    pub(crate) fn keep_times(&self, key: ChunkKey, times: Arc<ChunkTimes>) {
+        let bytes = times.held_bytes();
+        self.lock().times.put(key, times, bytes);
+    }
+
+    /// The first `n` bytes of chunk `c`'s block into `buf`, the bytes it holds already kept: what a read of its
+    /// times fetches ([ChunkTimes::from_prefix](crate::read::ChunkTimes)).
+    pub(crate) fn read_prefix(&self, c: &ChunkLoc, n: usize, buf: &mut Vec<u8>) -> Result<(), StoreError> {
+        let have = buf.len().min(n);
+        buf.resize(n, 0);
+        let rest = buf.get_mut(have..).expect("resized to n");
+        c.piece.read_at(&self.files, c.offset + have as u64, rest)
+    }
+
+    /// Let go of chunk `key`'s copy and its times apart.
     pub(crate) fn forget(&self, key: &ChunkKey) {
         self.lock().remove(key);
         self.changes.fetch_add(1, Ordering::Release);
@@ -2212,7 +2275,7 @@ mod tests {
 
     #[test]
     fn a_chunk_two_readers_read_is_held_and_counted_once() {
-        let mut c = CacheInner::new(100);
+        let mut c = CacheInner::new(100, 100);
         let key = (piece().run, 0, 0, 0, 0);
         let first = c.insert(key, bare(10));
         let second = c.insert(key, bare(10));
@@ -2223,7 +2286,7 @@ mod tests {
 
     #[test]
     fn the_least_recently_used_chunk_goes_first() {
-        let mut c = CacheInner::new(20);
+        let mut c = CacheInner::new(20, 20);
         let key = |n| (piece().run, 0, 0, 0, n);
         c.insert(key(1), bare(10));
         c.insert(key(2), bare(10));
