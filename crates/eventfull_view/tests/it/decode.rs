@@ -1,10 +1,13 @@
 //! Decoders by item type (TL-90) over a CAN run: a registered decoder gives an event lane its labels through `look`,
-//! colour categories and tooltips, a group's up to 16 items; warm, it allocates nothing.
+//! colour categories and tooltips, a group's up to 16 items; warm, it allocates nothing. With looks kept, each item's
+//! payload is decoded once over the lane's layouts.
 
+use std::cell::RefCell;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, frame2_zooms, name, write_labels};
-use eventfull_view::decode::{Decoder, DecoderKind, Decoders, ItemType, LaneDecoder, TOOLTIP_ITEMS_MAX, Tooltip};
+use eventfull_view::decode::{Decoder, DecoderKind, Decoders, ItemLooks, ItemType, LaneDecoder, TOOLTIP_ITEMS_MAX, Tooltip};
 use eventfull_view::events::{self, CountScale, EventLane, EventLaneInput, Glyph, GroupGlyph, LabelKind};
 use eventfull_view::{Orientation, Texts};
 
@@ -166,4 +169,69 @@ fn warm_labels_and_tooltips_allocate_nothing() {
     assert_eq!(texts.list(texts.list_since(0)).len(), 40 * 3, "three labels a frame");
     assert_eq!(tip.items().len(), TOOLTIP_ITEMS_MAX);
     assert_eq!(labels, 0, "warm labels and tooltip");
+}
+
+/// [CanFrames], counting the payloads it decodes for labels and categories.
+#[derive(Default)]
+struct Counted(AtomicUsize);
+
+impl Decoder for Counted {
+    fn labels(&self, payload: &[u8], flags: u32, out: &mut Texts) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        CanFrames.labels(payload, flags, out);
+    }
+
+    fn category(&self, payload: &[u8], flags: u32) -> Option<u8> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        CanFrames.category(payload, flags)
+    }
+
+    fn tooltip(&self, payload: &[u8], flags: u32, out: &mut Tooltip) {
+        CanFrames.tooltip(payload, flags, out);
+    }
+}
+
+/// The lane laid out again, as each frame of a drag does, labels and colours its items from the looks kept: each
+/// item decoded once, its labels and category the ones decoded without looks. Warm, its labels allocate nothing.
+#[test]
+fn kept_looks_decode_each_item_once() {
+    let counted = Arc::new(Counted::default());
+    let mut d = Decoders::default();
+    d.register(can_type(), Arc::clone(&counted) as Arc<dyn Decoder>);
+    let track = d.for_type(Some(&can_type()));
+    let reads = frame2().reads().expect("reads");
+    let looks = RefCell::new(ItemLooks::default());
+    let kept = LaneDecoder::new(&track, &reads).with_looks(&looks);
+    let plain = LaneDecoder::new(&track, &reads);
+
+    let mut first = EventLane::default();
+    layout(4, &kept, &reads, &mut first);
+    let lone: Vec<u64> = first.marks.iter().filter(|m| m.count == 1).map(|m| m.ordinals.start).collect();
+    assert!(!lone.is_empty(), "frames alone at 1.4 ms");
+    let categories: Vec<_> = lone.iter().map(|o| kept.category(*o).expect("a read")).collect();
+    let decoded = counted.0.swap(0, Ordering::Relaxed);
+    assert_eq!(decoded, 2 * looks.borrow().len(), "labels and category of each item, from one read of its payload");
+
+    let mut again = EventLane::default();
+    layout(4, &kept, &reads, &mut again);
+    let mut texts = Texts::default();
+    let label = |texts: &mut Texts| {
+        texts.clear();
+        for o in &lone {
+            kept.look(*o, 0, texts);
+        }
+    };
+    label(&mut texts);
+    let before = crate::alloc::count();
+    label(&mut texts);
+    let warm = crate::alloc::count() - before;
+    assert_eq!(lone.iter().map(|o| kept.category(*o).expect("a read")).collect::<Vec<_>>(), categories);
+    assert_eq!(counted.0.swap(0, Ordering::Relaxed), 0, "no item decoded again");
+    assert_eq!(warm, 0, "warm labels from kept looks");
+
+    let mut fresh = EventLane::default();
+    layout(4, &plain, &reads, &mut fresh);
+    let texts = |l: &EventLane| l.labels.iter().map(|x| l.text(x).to_owned()).collect::<Vec<_>>();
+    assert_eq!(texts(&again), texts(&fresh), "the labels kept are the ones decoded");
+    assert_eq!(lone.iter().map(|o| plain.category(*o).expect("a read")).collect::<Vec<_>>(), categories);
 }

@@ -1,5 +1,6 @@
 //! A track's decoder over its reads: labels for an event lane's `look`, colour categories and tooltips by ordinal.
 
+use std::cell::RefCell;
 use std::ops::Range;
 
 use eventfull_store::StoreError;
@@ -8,6 +9,7 @@ use eventfull_time::Tick;
 use crate::events::EventLayers;
 
 use super::TrackDecoder;
+use super::looks::{ItemLooks, Look};
 use super::tooltip::Tooltip;
 use crate::texts::Texts;
 
@@ -16,27 +18,70 @@ pub const TOOLTIP_ITEMS_MAX: usize = 16;
 
 /// A track's [TrackDecoder] over its [EventReads](eventfull_store::EventReads), or its layers', reading each payload in place by ordinal: the
 /// lane's ordinal over layers ([EventLayers]).
+///
+/// With [ItemLooks] it reads each sealed item's payload once for its labels, category and shown place, and keeps them
+/// for the lane's next layouts (`decode/looks.rs`).
 pub struct LaneDecoder<'r, 'a> {
     decoder: &'r TrackDecoder,
     reads: EventLayers<'r, 'a>,
+    looks: Option<&'r RefCell<ItemLooks>>,
 }
 
 impl<'r, 'a> LaneDecoder<'r, 'a> {
     /// `decoder` over the items of `reads`: one run's reads, or a track's layers.
     pub fn new(decoder: &'r TrackDecoder, reads: impl Into<EventLayers<'r, 'a>>) -> Self {
-        Self { decoder, reads: reads.into() }
+        Self { decoder, reads: reads.into(), looks: None }
+    }
+
+    /// The decoder keeping its items' looks in `looks`, the lane's from one layout to the next: emptied by its owner
+    /// when a layer's run changes.
+    #[must_use]
+    pub fn with_looks(mut self, looks: &'r RefCell<ItemLooks>) -> Self {
+        self.looks = Some(looks);
+        self
+    }
+
+    /// What `f` makes of the look of item `ordinal`, kept or read now; None for an item without a kept place
+    /// (open, or no looks), or one that fails to read.
+    fn kept_look<R>(&self, ordinal: u64, flags: Option<u32>, f: impl FnOnce(Look, &Texts) -> R) -> Option<R> {
+        let looks = self.looks?;
+        let key = self.reads.sealed_at(ordinal)?;
+        let mut looks = looks.borrow_mut();
+        let (look, texts) = looks.get_or_fill(key, |texts| {
+            let flags = match flags {
+                Some(f) => f,
+                None => self.reads.times(ordinal).ok()??.flags,
+            };
+            self.reads
+                .with_payload(ordinal, |p| {
+                    self.decoder.labels(p, flags, texts);
+                    (self.decoder.category(p, flags), self.decoder.shown_at(p, flags))
+                })
+                .ok()?
+        })?;
+        Some(f(look, texts))
     }
 
     /// Lists the labels of item `ordinal` into `out`, longest first: the shape of
     /// [EventLaneInput::look](crate::events::EventLaneInput::look). An item no chunk has, or one that fails to read,
     /// gets no label.
     pub fn look(&self, ordinal: u64, flags: u32, out: &mut Texts) {
-        // a failed read leaves the item unlabelled; the lane's reads report the damage
-        let _unlabelled = self.reads.with_payload(ordinal, |p| self.decoder.labels(p, flags, out));
+        let kept = self.kept_look(ordinal, Some(flags), |look, texts| {
+            for s in texts.list(look.labels) {
+                out.list_str(s);
+            }
+        });
+        if kept.is_none() {
+            // a failed read leaves the item unlabelled; the lane's reads report the damage
+            let _unlabelled = self.reads.with_payload(ordinal, |p| self.decoder.labels(p, flags, out));
+        }
     }
 
     /// The colour category of item `ordinal` (TL-40); None when the decoder gives none or no chunk has the item.
     pub fn category(&self, ordinal: u64) -> Result<Option<u8>, StoreError> {
+        if let Some(c) = self.kept_look(ordinal, None, |look, _| look.category) {
+            return Ok(c);
+        }
         let Some(t) = self.reads.times(ordinal)? else {
             return Ok(None);
         };
@@ -52,6 +97,9 @@ impl<'r, 'a> LaneDecoder<'r, 'a> {
     /// [EventLaneInput::shown_at](crate::events::EventLaneInput::shown_at). None for an item no chunk has, one that
     /// fails to read, or one its decoder draws at its start.
     pub fn shown_at(&self, ordinal: u64) -> Option<Tick> {
+        if let Some(at) = self.kept_look(ordinal, None, |look, _| look.shown_at) {
+            return at;
+        }
         let flags = self.reads.times(ordinal).ok().flatten()?.flags;
         self.reads.with_payload(ordinal, |p| self.decoder.shown_at(p, flags)).ok().flatten().flatten()
     }

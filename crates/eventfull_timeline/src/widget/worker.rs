@@ -6,7 +6,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,7 @@ use egui::{Context, FontId};
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{Catalogue, ItemTimes, Store, Subscription, TrackFacts, TrackShape, Tracks};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick};
-use eventfull_view::decode::{DecoderKind, Decoders, LaneDecoder, TOOLTIP_ITEMS_MAX, Tooltip};
+use eventfull_view::decode::{DecoderKind, Decoders, ItemLooks, LaneDecoder, TOOLTIP_ITEMS_MAX, Tooltip};
 use eventfull_view::events::{BinCache, CountScale, EventLane, EventLaneInput, EventLayers, FlagTable, GroupGlyph, ItemTime};
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
 use eventfull_view::series::{Channels, Extents, SeriesLane, SeriesLaneInput, ValueAxisState};
@@ -713,7 +713,7 @@ fn lay_out_packets(
         unreachable!("set to a packet lane above")
     };
     let decoder = readers.decoder(store, facts, &c.r.decoders.0)?;
-    let runs = bins.entry(facts.id).or_default().sync(readers.layer_runs(facts));
+    let runs = bins.entry(facts.id).or_default().sync(readers.layer_runs(facts), &c.r.decoders.0);
     let reads = readers.reads(store, facts)?;
     let input = PacketLaneInput {
         axis,
@@ -731,10 +731,12 @@ fn lay_out_packets(
     laid?;
     if decoder.kind() == DecoderKind::Registered {
         // a row's id colour from its payload where its flags give none (TL-40)
-        let lane_decoder = LaneDecoder::new(&decoder, reads);
+        let looks = bins.entry(facts.id).or_default().take_looks();
+        let lane_decoder = LaneDecoder::new(&decoder, reads).with_looks(&looks);
         for r in lane.rows.iter_mut().filter(|r| r.category.is_none()) {
             r.category = lane_decoder.category(r.ordinal).ok().flatten();
         }
+        bins.entry(facts.id).or_default().looks = looks;
     }
     Ok(())
 }
@@ -755,9 +757,11 @@ fn lay_out_events(
         unreachable!("set to an event lane above")
     };
     let decoder = readers.decoder(store, facts, &c.r.decoders.0)?;
-    let runs = bins.entry(facts.id).or_default().sync(readers.layer_runs(facts));
+    let runs = bins.entry(facts.id).or_default().sync(readers.layer_runs(facts), &c.r.decoders.0);
     let reads = readers.reads(store, facts)?;
-    let lane_decoder = LaneDecoder::new(&decoder, reads);
+    // the lane's kept looks, out of its bins while the bins' caches are lent to the layout
+    let looks = bins.entry(facts.id).or_default().take_looks();
+    let lane_decoder = LaneDecoder::new(&decoder, reads).with_looks(&looks);
     let look = |o: u64, f: u32, out: &mut eventfull_view::Texts| lane_decoder.look(o, f, out);
     let shown_at = |o: u64| lane_decoder.shown_at(o);
     let moved = time == ItemTime::Shown && lane_decoder.moves();
@@ -779,34 +783,44 @@ fn lay_out_events(
     let caches = bins.entry(facts.id).or_default().caches(runs, *budget);
     let laid = eventfull_view::events::layout_layers_into(reads, &input, caches, lane);
     *budget = budget.saturating_sub(caches.iter().map(BinCache::spent).sum());
-    laid?;
-    lane.moves = lane_decoder.moves();
-    if decoder.kind() == DecoderKind::Registered {
-        // a lone item's category from its payload where its flags give none (TL-40)
-        for m in lane.marks.iter_mut().filter(|m| m.count == 1 && m.category.is_none()) {
-            m.category = lane_decoder.category(m.ordinals.start).ok().flatten();
+    if laid.is_ok() {
+        lane.moves = lane_decoder.moves();
+        if decoder.kind() == DecoderKind::Registered {
+            // a lone item's category from its payload where its flags give none (TL-40)
+            for m in lane.marks.iter_mut().filter(|m| m.count == 1 && m.category.is_none()) {
+                m.category = lane_decoder.category(m.ordinals.start).ok().flatten();
+            }
         }
     }
+    bins.entry(facts.id).or_default().looks = looks;
+    laid?;
     Ok(())
 }
 
-/// An events lane's bins: a cache per layer, each with the run it serves.
+/// An events lane's bins: a cache per layer, each with the run it serves; and its items' looks, kept while its
+/// layers keep their runs and the decoders stay the same.
 #[derive(Default)]
 pub(crate) struct LayerBins {
     runs: Vec<RunId>,
     caches: Vec<BinCache>,
+    looks: RefCell<ItemLooks>,
+    /// The decoders the looks were decoded by.
+    decoders: Weak<Decoders>,
 }
 
 impl LayerBins {
-    /// Takes the runs of the lane's layers, in order: a cache whose layer's run changed is emptied, one per layer
-    /// kept. Answers how many layers there are.
-    fn sync(&mut self, runs: impl Iterator<Item = RunId>) -> usize {
+    /// Takes the runs of the lane's layers, in order, and the decoders of the request: a cache whose layer's run
+    /// changed is emptied, one per layer kept; the looks are let go when any layer's run or the decoders changed.
+    /// Answers how many layers there are.
+    fn sync(&mut self, runs: impl Iterator<Item = RunId>, decoders: &Arc<Decoders>) -> usize {
         let mut n = 0;
+        let mut changed = !std::ptr::eq(self.decoders.as_ptr(), Arc::as_ptr(decoders));
         for run in runs {
             match self.runs.get_mut(n) {
                 Some(r) if *r == run => {}
                 Some(r) => {
                     *r = run;
+                    changed = true;
                     if let Some(c) = self.caches.get_mut(n) {
                         c.clear();
                     }
@@ -818,9 +832,19 @@ impl LayerBins {
             }
             n += 1;
         }
+        changed |= self.runs.len() != n;
         self.runs.truncate(n);
         self.caches.truncate(n);
+        if changed {
+            self.looks.get_mut().clear();
+            self.decoders = Arc::downgrade(decoders);
+        }
         n
+    }
+
+    /// The lane's kept looks, taken out to be lent to a layout beside its caches; put back after.
+    fn take_looks(&mut self) -> RefCell<ItemLooks> {
+        std::mem::take(&mut self.looks)
     }
 
     /// The caches of the first `n` layers, each allowed to spend `budget` building bins; a layout spends it once over
