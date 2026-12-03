@@ -164,6 +164,9 @@ pub struct Transport {
     /// On the own clock: the playhead and the clock's seconds when play last started or changed; none until the next
     /// advance takes them.
     pub(crate) origin: Option<(eventfull_time::Tick, f64)>,
+    /// While playing: where the playhead stood when play began or the person last put the cursor; none until the next
+    /// playhead move takes it, and while paused.
+    pub(crate) from: Option<eventfull_time::Tick>,
 }
 
 impl Transport {
@@ -177,6 +180,7 @@ impl Transport {
             follow_on: true,
             detached: false,
             origin: None,
+            from: None,
         }
     }
 
@@ -207,6 +211,7 @@ impl Transport {
     pub fn pause(&mut self) {
         self.playing = None;
         self.origin = None;
+        self.from = None;
     }
 
     /// Pauses while playing, else plays forward in real time (Space).

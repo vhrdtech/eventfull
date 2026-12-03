@@ -211,6 +211,12 @@ impl ViewState {
         self.offsets = reference;
     }
 
+    /// While the transport plays, where play began: the cursor when play started or the person last put it. The
+    /// ruler's offsets count from it in place of the moving cursor; none while paused.
+    pub fn played_from(&self) -> Option<Tick> {
+        self.transport.playing().and(self.transport.from)
+    }
+
     /// The context this view is linked to.
     pub fn context(&self) -> Option<&ViewContext> {
         self.link.as_ref().map(|l| &l.ctx)
@@ -412,6 +418,7 @@ impl ViewState {
     /// Sets the cursor; while playing on the view's own clock, play goes on from there.
     pub fn set_cursor(&mut self, cursor: Option<Tick>) {
         self.transport.origin = None;
+        self.transport.from = None;
         self.put_cursor(cursor);
     }
 
@@ -451,6 +458,7 @@ impl ViewState {
         let now_s = clock.now_s();
         let Some((t0, s0)) = self.transport.origin else {
             let t = self.play_start(speed.is_reverse(), stop)?;
+            self.transport.from.get_or_insert(t);
             let moved = self.cursor != Some(t);
             self.transport.origin = Some((t, now_s));
             self.place_playhead(t)?;
@@ -508,6 +516,9 @@ impl ViewState {
 
     /// The cursor at `t` as the playhead, and the window following it.
     fn place_playhead(&mut self, t: Tick) -> Result<(), WindowError> {
+        if self.transport.playing().is_some() {
+            self.transport.from.get_or_insert(self.cursor.unwrap_or(t));
+        }
         self.put_cursor(Some(t));
         if !self.transport.steers() {
             return Ok(());

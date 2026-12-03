@@ -26,6 +26,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `Follow::Place` (at `Transport::follow_place`) replaces `Follow::Centre` and is the default, not `Follow::Page` (TL-140).
 - A zoom of the person's lets go of follow, and so do a pan or scrub while paused (TL-140).
 
+## [0.51.0] - 2026-12-03
+
+### Changed
+
+- While playing, the ruler's offsets count from where play began, so the offset comb holds still (TL-141).
+
+### Added
+
+- `ViewState::played_from` and `RulerInput::played_from`; `Reference::PlayStart` names it in the ruler's head (TL-141).
+
 ## [0.50.3] - 2026-12-03
 
 ### Fixed

@@ -333,3 +333,37 @@ fn transport_commands_run_on_the_view() {
         [Some("J"), Some("K"), Some("L"), Some("Space")]
     );
 }
+
+/// TL-141: while playing, the view keeps where play began: the cursor when play started or the person last put it;
+/// none while paused. A speed change keeps it.
+#[test]
+fn the_view_keeps_where_play_began() {
+    let mut v = view(0.0, 10.0);
+    let clock = ManualPlayClock::new();
+    v.set_cursor(Some(Tick(S)));
+    assert_eq!(v.played_from(), None, "paused");
+    v.transport_mut().forward();
+    v.advance(&clock, None).expect("advance");
+    clock.step(0.5);
+    v.advance(&clock, None).expect("advance");
+    assert_eq!((v.cursor(), v.played_from()), (Some(Tick(S + S / 2)), Some(Tick(S))));
+    v.transport_mut().forward();
+    clock.step(0.5);
+    v.advance(&clock, None).expect("advance");
+    v.advance(&clock, None).expect("advance");
+    assert_eq!(v.played_from(), Some(Tick(S)), "a faster speed keeps it");
+    v.set_cursor(Some(Tick(4 * S)));
+    clock.step(0.25);
+    v.advance(&clock, None).expect("advance");
+    assert_eq!(v.played_from(), Some(Tick(4 * S)), "a seek while playing starts it again");
+    v.transport_mut().pause();
+    assert_eq!(v.played_from(), None, "paused");
+
+    let mut v = view(0.0, 10.0);
+    v.transport_mut().set_source(PlaySource::Host);
+    v.set_cursor(Some(Tick(2 * S)));
+    v.transport_mut().play(Speed::FORWARD);
+    v.drive(Tick(2 * S + S / 30)).expect("drive");
+    v.drive(Tick(2 * S + S / 15)).expect("drive");
+    assert_eq!(v.played_from(), Some(Tick(2 * S)), "the host's playhead: from where the cursor stood");
+}

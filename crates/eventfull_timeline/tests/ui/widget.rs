@@ -562,6 +562,51 @@ fn a_drag_on_a_lane_s_lower_edge_sets_its_size() {
     assert_eq!(t.lane_rect(frames).expect("frames' body").height(), before, "back to its default");
 }
 
+/// While a lane's edge is dragged, the lane follows the pointer: the frame of a move asks for the next one, which
+/// draws the lane at the size the move gave before the button is released (TL-135).
+#[test]
+fn a_lane_follows_its_edge_while_dragged() {
+    let mut h = harness(8);
+    settle(&mut h, 8);
+    let frames = h.state().sample.tracks[0];
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let (head, before) = (t.head_rect(frames).expect("frames' head"), t.lane_rect(frames).expect("frames' body").height());
+    let edge = egui::pos2(head.center().x, head.bottom());
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(edge));
+    h.event(press(edge, true));
+    h.step();
+    for by in [12.0, 30.0] {
+        h.event(egui::Event::PointerMoved(edge + egui::vec2(0.0, by)));
+        h.step();
+        assert!(h.ctx.has_requested_repaint(), "the frame of a move by {by} asks for the next");
+        h.step();
+        let t = h.state().timeline.as_ref().expect("timeline");
+        assert_eq!(
+            t.lane_rect(frames).expect("frames' body").height(),
+            before + by,
+            "drawn at the size of a move by {by}"
+        );
+        assert!(h.state().resized.iter().all(|r| !r.done), "not kept before the release: {:?}", h.state().resized);
+    }
+    h.event(press(edge + egui::vec2(0.0, 30.0), false));
+    h.step();
+    let last = h.state().resized.last().copied();
+    assert_eq!(
+        last,
+        Some(LaneResize {
+            track: frames,
+            across_px: Some((before + 30.0).round() as u16),
+            done: true
+        })
+    );
+}
+
 /// A decoder of the sample's CAN errors: a label, a category and a tooltip line from the payload.
 struct CanError;
 
