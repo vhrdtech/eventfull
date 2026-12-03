@@ -534,7 +534,7 @@ pub enum FollowButton {
     Off,
     /// Follow keeps the cursor at its place on screen.
     On,
-    /// Follow is on, but a pan, zoom or drag of the person let go of the window.
+    /// Follow is on, but a pan or drag of the person let go of the window.
     LetGo,
 }
 
@@ -544,7 +544,7 @@ impl FollowButton {
         match self {
             Self::Off => "Follow: keep the cursor at the handle's place as playback or live data moves",
             Self::On => "Following: the cursor stays at the handle's place. Click to stop",
-            Self::LetGo => "A pan or zoom let go of the view. Click to follow again",
+            Self::LetGo => "A pan or drag let go of the view. Click to follow again",
         }
     }
 }

@@ -22,6 +22,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Item times of large chunks read without their payloads, kept apart in the chunk cache (CORE-149).
 - The timeline decodes each sealed item's payload once for its labels and colour, not on every layout (TL-148).
 
+## [0.54.0] - 2026-12-03
+
+### Changed
+
+- A zoom keeps follow and zooms about the follow handle; a pan or scrub still lets go (TL-140).
+
 ## [0.53.0] - 2026-12-03
 
 ### Added

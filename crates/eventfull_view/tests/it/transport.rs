@@ -188,8 +188,14 @@ fn a_hosts_follow_time_moves_the_window_playing_or_not_until_a_pan_lets_go() {
     v.transport_mut().set_following(true);
     v.follow_to(Tick(11 * S)).expect("follow");
     assert!(close(v.window().start_s(), 11.0 - 1.8), "taken back: {:?}", v.window());
-    v.zoom_about_px(500.0, 2.0, vp).expect("zoom");
-    assert!(v.transport().is_detached(), "a zoom of the person's lets go too");
+    v.zoom_about_px(100.0, 2.0, vp).expect("zoom");
+    assert!(!v.transport().is_detached(), "a zoom keeps follow");
+    assert!(close(v.window().span_s(), 1.0), "zoomed in: {:?}", v.window());
+    assert!(close(v.window().start_s(), 11.0 - 0.9), "about the handle, not the pointer: {:?}", v.window());
+    v.zoom(0.5).expect("zoom");
+    assert!(close(v.window().start_s(), 11.0 - 1.8), "out about the handle too: {:?}", v.window());
+    v.set_span_s(1.0).expect("a standard width");
+    assert!(close(v.window().start_s(), 11.0 - 0.9), "a width about the handle: {:?}", v.window());
     v.transport_mut().set_following(false);
     v.zoom(2.0).expect("zoom");
     assert!(!v.transport().is_detached(), "follow off: nothing to let go");
