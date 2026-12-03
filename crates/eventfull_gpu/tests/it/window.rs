@@ -183,6 +183,7 @@ impl LaneContent for Samples<'_> {
                     width: &width,
                     line_px: events::line_px(self.theme),
                     look: &look,
+                    shown_at: None,
                     explain: false,
                 };
                 let lane = eventfull_view::events::layout(&reads, &input).expect("an event lane");

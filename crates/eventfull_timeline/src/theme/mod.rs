@@ -441,6 +441,11 @@ impl Theme {
         FontId::new(self.sizes.text_ui_px, FontFamily::Name(FAMILY_SANS.into()))
     }
 
+    /// A card's group headings (TL-144): 12 px sans semibold.
+    pub fn heading_font(&self) -> FontId {
+        FontId::new(self.sizes.text_ui_px, FontFamily::Name(FAMILY_SANS_SEMIBOLD.into()))
+    }
+
     /// Captions and group names: 13 px sans semibold.
     pub fn caption_font(&self) -> FontId {
         FontId::new(self.sizes.text_caption_px, FontFamily::Name(FAMILY_SANS_SEMIBOLD.into()))

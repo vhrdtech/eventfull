@@ -156,6 +156,7 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
                 width: &width,
                 line_px: events::line_px(theme),
                 look: &none,
+                shown_at: None,
                 explain: true,
             };
             let before = reads.counters();
@@ -330,6 +331,7 @@ fn layout_overlay(o: Orientation, len: f64, across: f64) -> LaneOverlay {
         width: &|t: &str| t.len() as f64 * 6.6,
         line_px: 14.0,
         look: &none,
+        shown_at: None,
         explain: true,
     };
     let lane = eventfull_view::events::layout(&reads, &input).expect("a lane");

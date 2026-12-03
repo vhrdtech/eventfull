@@ -119,6 +119,7 @@ fn panel(
         width: &width,
         line_px: events::line_px(theme),
         look: &look,
+        shown_at: None,
         explain: false,
     };
     let mut lane = eventfull_view::events::layout(&reads, &input).expect("a lane");

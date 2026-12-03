@@ -19,6 +19,13 @@ fn tooltip(d: &TrackDecoder, payload: &[u8]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The title of the first item `d` makes of `payload`.
+fn title(d: &TrackDecoder, payload: &[u8]) -> Option<String> {
+    let mut t = Tooltip::default();
+    d.tooltip(payload, 0, &mut t);
+    t.items().next().and_then(|i| i.title()).map(|(s, _)| s.to_owned())
+}
+
 fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
     v.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect()
 }
@@ -104,10 +111,8 @@ fn typed_struct_is_shown_by_field_name() {
             "LiveLogMark"
         ]
     );
-    assert_eq!(
-        tooltip(&d, &bytes),
-        pairs(&[("type", "LiveLogMark"), ("track", "3"), ("on", "true"), ("first_ordinal", "1200")])
-    );
+    assert_eq!(tooltip(&d, &bytes), pairs(&[("track", "3"), ("on", "true"), ("first_ordinal", "1200")]));
+    assert_eq!(title(&d, &bytes).as_deref(), Some("LiveLogMark"), "titled by its type");
 }
 
 #[test]
@@ -119,8 +124,8 @@ fn typed_enum_is_shown_by_variant_and_nested_fields() {
     assert_eq!(got.last().map(String::as_str), Some("OriginMap"), "{got:?}");
     assert_eq!(got.len(), 3, "{got:?}");
     let lines = tooltip(&d, &bytes);
-    assert_eq!(lines.first(), Some(&("type".to_owned(), "StoreNote".to_owned())));
-    assert_eq!(lines.get(1), Some(&("value".to_owned(), "OriginMap".to_owned())), "{lines:?}");
+    assert_eq!(title(&d, &bytes).as_deref(), Some("StoreNote"), "titled by its type");
+    assert_eq!(lines.first(), Some(&("value".to_owned(), "OriginMap".to_owned())), "{lines:?}");
     assert!(lines.iter().any(|(n, _)| n.starts_with("map")), "{lines:?}");
 }
 
@@ -242,6 +247,31 @@ fn tooltip_groups_lines_by_item() {
     assert_eq!(t.more(), 3);
     t.clear();
     assert!(t.is_empty());
+}
+
+#[test]
+fn tooltip_rows_carry_headings_units_and_marks() {
+    use crate::card::{Mark, Row};
+    let mut t = Tooltip::default();
+    t.item(7);
+    t.title(format_args!("IDR frame"), Mark::Category(0));
+    t.heading("Frame");
+    t.row("type", format_args!("IDR")).mark(Mark::Category(0));
+    t.row("size", format_args!("12.3")).unit("kB").mark(Mark::Bar { fill_permille: 583 });
+    t.heading("Stamps");
+    t.line("pts", format_args!("0"));
+    t.line("dts", format_args!("none"));
+    t.item(8);
+    t.line("pts", format_args!("3"));
+    let first = t.items().next().expect("item 7");
+    assert_eq!(first.title(), Some(("IDR frame", Mark::Category(0))));
+    let rows: Vec<Row<'_>> = first.rows().collect();
+    let heads: Vec<Option<&str>> = rows.iter().map(|r| r.heading).collect();
+    assert_eq!(heads, [Some("Frame"), None, Some("Stamps"), None], "a heading goes on its group's first row");
+    assert_eq!(rows.get(1).map(|r| (r.value, r.unit)), Some(("12.3", "kB")));
+    let second = t.items().nth(1).expect("item 8");
+    assert_eq!(second.title(), None);
+    assert_eq!(second.rows().next().and_then(|r| r.heading), None, "a heading ends with its item");
 }
 
 #[test]

@@ -299,9 +299,23 @@ pub struct EventLaneInput<'a> {
     /// short, id (TL-43), each by [Texts::list_str] or [Texts::list_fmt]. Asked only for an item drawn alone with room
     /// for a three character label by it, and for every error alone, while labels are on.
     pub look: &'a dyn Fn(u64, u32, &mut Texts),
+    /// Where an item drawn alone shows, by its ordinal, when that is not its start: a packet's presentation tick, its
+    /// start being its decode tick (TL-142). Asked for each item drawn alone, before labels are placed; an item it
+    /// moves keeps its length, a group stays where its items start. None draws every item at its start.
+    pub shown_at: Option<&'a dyn Fn(u64) -> Option<Tick>>,
     /// Whether to lay out what the debug overlay shows (TL-68): [EventLane::cells] and [EventLane::answered], left
     /// empty when false.
     pub explain: bool,
+}
+
+/// Where an events lane draws an item alone (TL-142), saved per lane ([crate::LaneDef]).
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
+pub enum ItemTime {
+    /// Where its decoder says it shows: a packet at its presentation time, so a keyframe's key sits on its packet.
+    #[default]
+    Shown,
+    /// At its start: a packet at its decode time, the packets in decode order.
+    Start,
 }
 
 /// A merged group's glyph.
@@ -477,6 +491,9 @@ pub struct EventLane {
     /// The lane's bins were not all built within their cache's budget ([BinCache::set_budget]): it drew the store's
     /// segments this time, and a later layout builds on (TL-94).
     pub bins_pending: bool,
+    /// Its items may show elsewhere than their start, a packet at its presentation tick: its lane's [ItemTime]
+    /// matters (TL-142). Laid out false; set by the caller that knows the track's decoder.
+    pub moves: bool,
     /// The histograms' bars, each group's at [GroupMark::bins].
     bins: Vec<f64>,
     /// The labels' texts, each at [Label::text], and the texts they were chosen from.
@@ -517,6 +534,7 @@ impl EventLane {
         self.answered.clear();
         self.read.clear();
         self.bins_pending = false;
+        self.moves = false;
         self.bins.clear();
         self.texts.clear();
     }
@@ -803,6 +821,10 @@ fn layout_held(
         read_spans(&s.leaves, &along, &mut lane.read);
     }
     merge::passes(&s.leaves, &s.cell_of, read, (tpp, input.flags.masks(), rule), (&mut s.normal, &mut s.errors));
+    if let Some(shown_at) = input.shown_at {
+        merge::show_at(&mut s.normal, shown_at);
+        merge::show_at(&mut s.errors, shown_at);
+    }
     for m in s.normal.iter().chain(&s.errors) {
         lane.marks.push(merge::mark(m, input.flags.category(m.flags), input, (&along, len, tpp)));
     }

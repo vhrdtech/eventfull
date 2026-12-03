@@ -57,6 +57,7 @@ fn lane_input<'a>(
         width: &width,
         line_px: 14.0,
         look,
+        shown_at: None,
         explain: false,
     }
 }

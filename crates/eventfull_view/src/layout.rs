@@ -6,7 +6,7 @@ use eventfull_core::{RunId, TrackId};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Tick};
 
 use crate::arrange::WindowSettings;
-use crate::events::{CountScale, GroupGlyph};
+use crate::events::{CountScale, GroupGlyph, ItemTime};
 use crate::overlay::OverlaySettings;
 use crate::packets::{LaneLook, RowRule};
 use crate::ruler::RulerStyle;
@@ -148,6 +148,11 @@ pub struct LaneDef {
     pub look: LaneLook,
     /// Where a packet lane's rows merge into groups (S8).
     pub rows: RowRule,
+    /// Where an event lane draws an item alone: where it shows, a packet at its presentation time, or at its start
+    /// (TL-142).
+    #[default = ItemTime::Shown]
+    #[since = "w1.3"]
+    pub time: ItemTime,
 }
 
 /// A lane with other tracks drawn over it (TRK-18): its host track and the layers, bottom first.
@@ -232,6 +237,7 @@ impl LaneDef {
             scale: CountScale::To1M,
             look: LaneLook::Auto,
             rows: RowRule::Line,
+            time: ItemTime::Shown,
         }
     }
 }
