@@ -725,9 +725,6 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(())
     }
 
-    /// The reader with its chunks' verdicts kept in `table` as run `run`'s, files of generation `generation`
-    /// ([VerdictTable::generation]), shared with every other reader of the table and those files: a reader opened
-    /// alone keeps them in a table of its own, which no other reader sees.
     /// The reader keeping the chunks its reads parse in `cache`, as those of chain `chain` of run `run`, the files of
     /// its verdict table's generation ([Self::with_verdicts] first).
     pub(crate) fn with_cache(mut self, cache: &Arc<ChunkCache>, (run, chain): (RunId, u64)) -> Self {
@@ -750,6 +747,9 @@ impl<P: PieceSources> ChainReader<P> {
         self.pruned
     }
 
+    /// The reader with its chunks' verdicts kept in `table` as run `run`'s, files of generation `generation`
+    /// ([VerdictTable::generation]), shared with every other reader of the table and those files: a reader opened
+    /// alone keeps them in a table of its own, which no other reader sees.
     pub(crate) fn with_verdicts(mut self, table: Arc<VerdictTable>, run: RunId, generation: u64) -> Self {
         self.verdicts = table;
         self.run = run;
