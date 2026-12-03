@@ -45,9 +45,42 @@ inventory::submit! {
                        with switches for the overview's place, the marker column and the narrow ruler. The same lanes \
                        and painters serve both.",
         },
-        make: || Box::new(WindowPage::new()),
+        make: || Box::new(WindowPage::new(Variant::Plain)),
     }
 }
+
+inventory::submit! {
+    PageEntry {
+        name: "Lanes past both edges",
+        group: "Assembly",
+        element: "Window",
+        order: 601,
+        story: Story {
+            problem: "Ten lanes do not fit a laptop's window. Scrolled down to the motor's lanes, the CAN lanes above are \
+                      out of sight, and nothing says they are there or how to get back to them.",
+            setup: "The window page's run and lanes, scrolled part way down: lanes lie past the top edge and past the \
+                    bottom edge.",
+            try_it: "Click the chip at the top of the heads to bring back the lanes scrolled past, the one at the bottom \
+                     for the lanes still to come. Turn the window: with time down the chips stand at the left and the \
+                     right of the head band.",
+            solution: "The arrangement counts the lanes wholly past either edge; a chip at each edge says how many and \
+                       scrolls a page that way, the lane the edge cut coming in whole (TL-138).",
+        },
+        make: || Box::new(WindowPage::new(Variant::Scrolled)),
+    }
+}
+
+/// What a window page starts with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Variant {
+    /// The lanes at the top.
+    Plain,
+    /// The lanes scrolled [SCROLLED_PX] on: lanes past both edges.
+    Scrolled,
+}
+
+/// How far the Scrolled page starts scrolled across, in points.
+const SCROLLED_PX: f32 = 90.0;
 
 /// The seeds of frame 2's CAN run and frame 4's phase run.
 const SEEDS: (u64, u64) = (2, 4);
@@ -98,7 +131,7 @@ struct WindowPage {
 }
 
 impl WindowPage {
-    fn new() -> Self {
+    fn new(variant: Variant) -> Self {
         let runs = (|| {
             let frames = frame2_run(SEEDS.0).map_err(|e| e.to_string())?;
             let phase = frame4_phase_run(SEEDS.1).map_err(|e| e.to_string())?;
@@ -119,7 +152,7 @@ impl WindowPage {
             runs,
             view,
             layout,
-            scroll: 0.0,
+            scroll: if variant == Variant::Scrolled { SCROLLED_PX } else { 0.0 },
             narrow_ruler: NarrowRuler::AsSet,
             global: None,
             error: None,

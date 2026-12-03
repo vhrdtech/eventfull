@@ -1,6 +1,6 @@
 //! The window's pointer input through the timeline (TL-118), as a person gives it: the wheel scrolls the lanes and the
-//! wheel sideways scrolls time, a drag moves the cursor, a middle-drag pans, the "+N rows" chip and the scroll bar
-//! bring the rows past the edge in.
+//! wheel sideways scrolls time, a drag moves the cursor, a middle-drag pans, the "+N lanes" chips and the scroll bar
+//! bring the lanes past either edge in.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -279,12 +279,12 @@ fn a_middle_drag_pans_and_a_right_drag_still_zooms() {
 }
 
 #[test]
-fn the_rows_chip_scrolls_a_page_and_says_so_on_hover() {
+fn the_lanes_chip_scrolls_a_page_and_says_so_on_hover() {
     let mut h = harness(Orientation::Horizontal, SIZE);
     let all = tracks(&h);
     let last = *all.last().expect("tracks");
     assert!(shown(&h).iter().all(|(t, _)| *t != last), "the last lane starts past the bottom edge");
-    let chip = h.get_by_label_contains(" rows ⌄").rect();
+    let chip = h.get_by_label_contains(" lanes ⌄").rect();
     h.hover_at(chip.center());
     h.step();
     h.step();
@@ -297,11 +297,11 @@ fn the_rows_chip_scrolls_a_page_and_says_so_on_hover() {
         h.step();
     }
     assert!(
-        h.query_by_label_contains("rows past the bottom edge come in").is_some(),
+        h.query_by_label_contains("lanes past the bottom edge come in").is_some(),
         "its tooltip says what it does"
     );
     let before = shown(&h);
-    h.get_by_label_contains(" rows ⌄").click();
+    h.get_by_label_contains(" lanes ⌄").click();
     h.step();
     h.step();
     let after = shown(&h);
@@ -311,21 +311,68 @@ fn the_rows_chip_scrolls_a_page_and_says_so_on_hover() {
         assert_eq!(after.first().map(|x| x.0), Some(cut), "the lane the edge cut comes first");
     }
     for _ in 0..all.len() {
-        if let Some(c) = h.query_by_label_contains(" rows ⌄") {
+        if let Some(c) = h.query_by_label_contains(" lanes ⌄") {
             c.click();
             h.step();
             h.step();
         }
     }
-    assert!(h.query_by_label_contains(" rows ⌄").is_none(), "at the end no chip");
+    assert!(h.query_by_label_contains(" lanes ⌄").is_none(), "at the end no chip");
     assert!(shown(&h).iter().any(|(t, _)| *t == last), "the last lane is in");
 }
 
 #[test]
-fn the_cols_chip_scrolls_columns_in_with_time_down() {
+fn the_near_chip_brings_back_the_lanes_scrolled_past() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    let first = shown(&h).first().map(|x| x.0).expect("lanes on screen");
+    assert!(h.query_by_label_contains(" lanes ⌃").is_none(), "at the start nothing is scrolled past");
+    for _ in 0..tracks(&h).len() {
+        if let Some(c) = h.query_by_label_contains(" lanes ⌄") {
+            c.click();
+            h.step();
+            h.step();
+        }
+    }
+    assert!(shown(&h).iter().all(|(t, _)| *t != first), "the first lane is scrolled past");
+    let chip = h.get_by_label_contains(" lanes ⌃");
+    assert!(chip.rect().top() < shown(&h)[0].1.bottom(), "the chip sits at the top edge");
+    h.hover_at(chip.rect().center());
+    for _ in 0..40 {
+        h.step();
+    }
+    assert!(
+        h.query_by_label_contains("lanes past the top edge come back").is_some(),
+        "its tooltip says what it does"
+    );
+    for _ in 0..tracks(&h).len() {
+        if let Some(c) = h.query_by_label_contains(" lanes ⌃") {
+            c.click();
+            h.step();
+            h.step();
+        }
+    }
+    assert!(h.query_by_label_contains(" lanes ⌃").is_none(), "back at the start no chip");
+    assert_eq!(shown(&h).first().map(|x| x.0), Some(first), "the first lane is in again");
+}
+
+#[test]
+fn the_near_chip_brings_columns_back_with_time_down() {
     let mut h = harness(Orientation::Vertical, [520.0, 600.0]);
     let before = shown(&h);
-    h.get_by_label_contains(" cols ›").click();
+    h.get_by_label_contains(" lanes ›").click();
+    h.step();
+    h.step();
+    h.get_by_label_contains("‹ +").click();
+    h.step();
+    h.step();
+    assert_eq!(shown(&h).first().map(|x| x.0), before.first().map(|x| x.0), "the first column is back: {before:?}");
+}
+
+#[test]
+fn the_lanes_chip_scrolls_columns_in_with_time_down() {
+    let mut h = harness(Orientation::Vertical, [520.0, 600.0]);
+    let before = shown(&h);
+    h.get_by_label_contains(" lanes ›").click();
     h.step();
     h.step();
     assert_ne!(shown(&h).first().map(|x| x.0), before.first().map(|x| x.0), "columns came in: {before:?}");

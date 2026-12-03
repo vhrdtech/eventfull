@@ -1713,6 +1713,7 @@ the note says so.
 - ✅ **TL-134 lane-notes**: resting the pointer on a lane's name shows what its host says of the track: `Timeline::set_lane_notes` takes a `LaneNotes`, a function of the track's facts, called only while that head is hovered (P2644#2dec-2042c). The tooltip gives the track's name, then the note. Each head of a track lane is a widget named by the track for assistive tools; `Timeline::head_rect` gives where it was drawn (`widget/heads.rs`). Tested: eventfull_timeline `tests/ui/widget.rs` `a_lane_s_name_shows_the_host_s_note` (a note shows on its head, none on a track without one, none off the heads).
 - ✅ **TL-135 lane-resize**: a drag on a lane's lower edge in the heads sets its size across the time axis, `LaneDef::across_px` of the layout, whole points from 16 to 800; with time down, the column's right edge (P2644#2dec-2042d). A double-click on the edge gives the lane back its default size. `TimelineResponse::resized` says each change, `done` on release, so a host keeps the size it ends at. The edge grabs 3 points either side and shows the resize pointer (`widget/heads.rs`). Tested: eventfull_timeline `tests/ui/widget.rs` `a_drag_on_a_lane_s_lower_edge_sets_its_size` (the layout, the lane on screen and the reports; the reset).
 - ✅ **TL-137 lane-name-fit**: a lane's name ends in `…` before the value axis' texts of a series lane, or at the head's edge, instead of running under them or past the head (`widget/mod.rs` `elide`, `series::value_axis_room`). Tested: `widget::elide_tests`.
+- ✅ **TL-138 lanes-behind**: the window shows a chip at each edge across with lanes past it: "+N lanes ⌃" at the top of the heads for the lanes scrolled past, "+N lanes ⌄" at the bottom for those still to come ("‹ +N lanes" and "+N lanes ›" with time down) (P2555#3dec-1011). A click scrolls a page that way, the lane the edge cut coming in whole (`Arrangement::page_back`, `page_on`). The UI says lanes, never rows or columns: a track is the data, a lane its drawn strip. Tested: eventfull_view `tests/it/arrange.rs` `a_page_back_ends_with_the_last_lane_the_near_edge_cuts_and_stops_at_the_start`, eventfull_timeline `tests/ui/window.rs` `the_near_chip_brings_back_the_lanes_scrolled_past` (both orientations); gallery page Lanes past both edges.
 - ✅ **TL-129 player-fast-video**: above 2 times the player shows every frame of a fast video, a low-rate proxy of the
   same picture on the same clock, so fast play moves on evenly where the source alone shows one keyframe per stride
   (P2644#2dec-1403). `FastVideo` in `PlayerInput`, or `Player::give_fast` later, in place of an earlier one; it reads
@@ -2023,7 +2024,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
     style) and the marker column on the left, the head band over the columns (group tier 22, track tier 54, 66 over a
     lane with a value axis), the overview down the right edge.
   - Slots: every lane, group lane and clock comb in order across (`Slot`), scrolled across and held to the content
-    (`Scroll`), with the counts past either edge for the "+N cols" hint. Across, every group has its row; down, the
+    (`Scroll`), with the counts past either edge for the "+N lanes" chips. Across, every group has its row; down, the
     outermost groups sit on the group tier over their columns and a folded group is a 30 point column. A lane group on
     a clock without a map starts with its comb (TL-23). Inner open groups have no head down yet (TL-86).
   - Settings in `Layout::arrangement` (`WindowSettings`): orientation (S1, `Orientation` now a wire type), the overview
@@ -2034,7 +2035,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
     (cursor, selection, its extent and rate, the view's span, the host's own), dropped by need to the bar's length.
   - Painter: `eventfull_timeline::window::show` paints the chrome over an arrangement (toolbar with the orientation
     switch, ruler and its A B C head, marker column, group and lane heads, cursor and selection across the lanes,
-    overview strip with the window's box, readout bar, the "+N cols" chip, the scroll bar) and takes the frame's
+    overview strip with the window's box, readout bar, the "+N lanes" chips, the scroll bar) and takes the frame's
     input: the switch, the ruler style, a group head's click to fold, the wheel, drags, a click for the cursor
     (TL-119). Lanes come from the host through `LaneContent` (head, body, overview content), so packet lanes (E14) and
     list mode (E16) fill the same slots. Sizes from the theme (`window::sizes`; vertical ones new in `Sizes`).
@@ -2058,8 +2059,9 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   - Pan: a middle-drag on the lanes or the ruler, the wheel along time (sideways or Shift+wheel with time across,
     up and down with time down). Right-drag zooms and a
     double-click fits the run, as before. A plain drag's meaning as a setting is IX-11.
-  - The "+N rows ⌄" ("+N cols ›" with time down) chip is a button: a click scrolls a page on, the first lane the far
-    edge cuts at the near edge (`Arrangement::page_on`); hover outlines it and its tooltip says what it does. The
+  - The "+N lanes ⌄" ("+N lanes ›" with time down) chip is a button: a click scrolls a page on, the first lane the far
+    edge cuts at the near edge (`Arrangement::page_on`); hover outlines it and its tooltip says what it does. Its
+    twin at the near edge brings back the lanes scrolled past (TL-138). The
     scroll bar takes a drag on a 12 point strip along the lanes' edge and thickens while hovered.
   - Fixed: the widget's lane anchor undid every scroll the window asked for, so Shift+wheel never moved the lanes in
     an app. With time down the wheel turned up or down scrolled the lane columns sideways and the wheel sideways

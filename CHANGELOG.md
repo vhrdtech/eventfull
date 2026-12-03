@@ -12,6 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- A "+N lanes" chip at the near edge brings back the lanes scrolled past, a page at a time (TL-138).
+
+### Changed
+
+- The overflow chips say "+N lanes", not rows or columns (TL-138).
+
 ## [0.50.3] - 2026-12-03
 
 ### Fixed

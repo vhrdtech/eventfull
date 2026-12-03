@@ -306,6 +306,31 @@ fn a_page_on_starts_at_the_first_lane_the_edge_cuts_and_stops_at_the_end() {
 }
 
 #[test]
+fn a_page_back_ends_with_the_last_lane_the_near_edge_cuts_and_stops_at_the_start() {
+    let o = Orientation::Vertical;
+    let size = [720.0, 1200.0];
+    let a = arranged(o, size, 1e9, WindowSettings::default());
+    assert!(a.before > 0, "columns scrolled past");
+    let near = a.scroll.offset;
+    let cut = a.slots.iter().rev().find(|s| s.across0 < near).expect("a column before the edge");
+    let page = a.page_back();
+    assert_eq!(page, (cut.across1 - a.scroll.view).max(0.0), "the cut column comes in whole");
+    let b = arranged(o, size, page, WindowSettings::default());
+    assert!(b.before < a.before, "{} past the near edge after a page back, {} before", b.before, a.before);
+    assert!(
+        b.slots.iter().any(|s| s.across0 == cut.across0 && s.body.x1 <= b.body.x1),
+        "the column the edge cut shows whole"
+    );
+    let mut at = b;
+    for _ in 0..a.slots.len() {
+        at = arranged(o, size, at.page_back(), WindowSettings::default());
+    }
+    assert_eq!(at.scroll.offset, 0.0, "pages back reach the start");
+    assert_eq!(at.page_back(), 0.0, "and stay there");
+    assert_eq!(at.before, 0);
+}
+
+#[test]
 fn hit_testing_finds_every_part() {
     let a = v01([1600.0, 1000.0]);
     assert_eq!(a.hit(10.0, 10.0), Some(Hit::Toolbar));
