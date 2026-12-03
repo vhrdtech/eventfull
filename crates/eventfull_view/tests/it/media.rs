@@ -6,6 +6,7 @@ use eventfull_core::{
     VideoParamsOwned,
 };
 use eventfull_samples::{Item, events_run, ns_clock};
+use eventfull_view::card::{Mark, Row};
 use eventfull_view::decode::{DecoderKind, Decoders, LaneDecoder, Tooltip, key_type, packet_type};
 use eventfull_view::events::{self, CountScale, EventLane, EventLaneInput, FlagTable, GroupGlyph, LabelKind};
 use eventfull_view::{Orientation, Texts};
@@ -119,6 +120,7 @@ fn a_packet_track_reads_as_frame_types_and_sizes() {
         width: &width,
         line_px: LINE_PX,
         look: &look,
+        shown_at: None,
         explain: false,
     };
     let mut out = EventLane::default();
@@ -130,24 +132,37 @@ fn a_packet_track_reads_as_frame_types_and_sizes() {
     assert_eq!(lane.category(0).expect("a read"), Some(0), "an IDR picture's colour");
     assert_eq!(lane.category(1).expect("a read"), Some(2), "a P picture's colour");
 
+    packet_tooltips(&lane);
+}
+
+/// The tooltip of the first packet, an IDR picture, and of packet 13: titled, grouped, sized in kB with a bar.
+fn packet_tooltips(lane: &LaneDecoder<'_, '_>) {
     let mut tip = Tooltip::default();
     lane.tooltip(0..1, &mut tip).expect("reads");
     let item = tip.items().next().expect("the packet");
+    assert_eq!(item.title(), Some(("IDR frame", Mark::Category(0))), "titled by its frame type, in its colour");
     let lines: Vec<(&str, &str)> = item.lines().collect();
     for want in [
-        ("frame type", "IDR"),
-        ("size", "12345 bytes"),
+        ("type", "IDR"),
+        ("size", "12.3"),
         ("pts", "0"),
         ("keyframe", "yes"),
-        ("group", "item 0"),
+        ("group", "from item 0"),
         ("setup", "here: h264 1920x1080"),
         ("time base", "1/90000"),
     ] {
         assert!(lines.contains(&want), "{want:?} in {lines:?}");
     }
+    let rows: Vec<Row<'_>> = item.rows().collect();
+    let headings: Vec<&str> = rows.iter().filter_map(|r| r.heading).collect();
+    assert_eq!(headings, ["Frame", "Stamps", "Stream"]);
+    let size = rows.iter().find(|r| r.name == "size").expect("its size");
+    assert_eq!(size.unit, "kB");
+    assert!(matches!(size.mark, Mark::Bar { fill_permille: 500..=700 }), "a 12 kB bar: {size:?}");
+    assert_eq!(rows.iter().find(|r| r.name == "type").map(|r| r.mark), Some(Mark::Category(0)));
     lane.tooltip(13..14, &mut tip).expect("reads");
     let lines: Vec<(&str, &str)> = tip.items().next().expect("the packet").lines().collect();
-    assert!(lines.contains(&("group", "item 10")) && lines.contains(&("setup", "item 0")), "{lines:?}");
+    assert!(lines.contains(&("group", "from item 10")) && lines.contains(&("setup", "item 0")), "{lines:?}");
 }
 
 #[test]
@@ -182,4 +197,100 @@ fn a_payload_that_is_no_packet_gets_no_label_and_says_so() {
     track.tooltip(&[0xFF; 3], 0, &mut tip);
     let lines: Vec<(&str, &str)> = tip.items().next().expect("a line").lines().collect();
     assert!(lines.first().is_some_and(|(n, v)| *n == "packet" && v.starts_with("does not decode")), "{lines:?}");
+}
+
+/// Presentation numbers in decode order with two B-frames between references: 0 3 1 2 6 4 5 ..., [GOP] frames a group.
+fn shown_order(n: u64) -> Vec<u64> {
+    let mut order = Vec::new();
+    for group in (0..n).step_by(usize::try_from(GOP).expect("small")) {
+        order.push(group);
+        let mut prev = group;
+        while prev + 1 < group + GOP {
+            let reference = (prev + 3).min(group + GOP - 1);
+            order.push(reference);
+            order.extend(prev + 1..reference);
+            prev = reference;
+        }
+    }
+    order
+}
+
+/// Packets with B-frames: packet `i` in decode order starts at its decode tick, a frame after the stream's first, and
+/// shows at the tick of its presentation number.
+fn reordered_items() -> Vec<Item> {
+    shown_order(30)
+        .into_iter()
+        .enumerate()
+        .map(|(i, n)| {
+            let mut p = packet(n);
+            p.frame = Some(Tick((n.cast_signed() + 1) * FRAME_NS));
+            p.frame_type = match n % GOP {
+                0 => FrameType::Idr,
+                k if k % 3 == 0 || k == GOP - 1 => FrameType::P,
+                _ => FrameType::B,
+            };
+            let start = Tick(i64::try_from(i).expect("small") * FRAME_NS);
+            let payload = p.to_ww_bytes_owned().expect("a packet's bytes");
+            Item { start, end: Tick(start.0 + FRAME_NS), flags: 0, payload }
+        })
+        .collect()
+}
+
+/// A packet lane draws each packet alone at its presentation tick, so a keyframe's key, at that tick too, sits on its
+/// packet; in decode order each sits at its start (TL-142).
+#[test]
+fn packets_draw_at_their_presentation_ticks() {
+    let decoders = Decoders::default();
+    let track = decoders.for_type(Some(&packet_type()));
+    let run = events_run(ns_clock().expect("a clock"), "src.video", reordered_items()).expect("a run");
+    let reads = run.reads().expect("reads");
+    let lane = LaneDecoder::new(&track, &reads);
+    assert!(lane.moves(), "a packet may show elsewhere than its start");
+    let a = axis(run.clock(), 0.0, 0.5, PANEL_PX);
+    let flags = FlagTable::default();
+    let look = |ordinal: u64, flags: u32, texts: &mut Texts| lane.look(ordinal, flags, texts);
+    let shown_at = |ordinal: u64| lane.shown_at(ordinal);
+    let lay_out = |shown_at: Option<&dyn Fn(u64) -> Option<Tick>>| {
+        let input = EventLaneInput {
+            axis: &a,
+            clock: run.clock(),
+            orientation: Orientation::Horizontal,
+            across_px: LANE_PX,
+            flags: &flags,
+            glyph: GroupGlyph::Histogram,
+            scale: CountScale::default(),
+            labels: true,
+            width: &width,
+            line_px: LINE_PX,
+            look: &look,
+            shown_at,
+            explain: false,
+        };
+        let mut out = EventLane::default();
+        events::layout_into(&reads, &input, None, &mut out).expect("a lane");
+        out
+    };
+    let shown = lay_out(Some(&shown_at));
+    let order = shown_order(30);
+    let alone: Vec<_> = shown.marks.iter().filter(|m| m.count == 1).collect();
+    assert!(alone.len() >= 12, "0.5 s across: packets alone");
+    for m in &alone {
+        let n = *order.get(usize::try_from(m.ordinals.start).expect("small")).expect("a packet of the stream");
+        assert_eq!(
+            m.start,
+            Tick((n.cast_signed() + 1) * FRAME_NS),
+            "packet {} at its presentation tick",
+            m.ordinals.start
+        );
+    }
+    assert!(shown.marks.is_sorted_by(|a, b| a.along0 <= b.along0), "glyphs in order along");
+    let idr = alone.iter().find(|m| m.ordinals.start == 10).expect("the second IDR alone");
+    assert_eq!(idr.start, Tick(11 * FRAME_NS), "the IDR shows where its key is, a frame after it decodes");
+    let labels: Vec<&str> = shown.labels.iter().filter(|l| l.kind == LabelKind::Item).map(|l| shown.text(l)).collect();
+    assert!(labels.iter().any(|l| l.starts_with("B ")), "the moved packets keep their labels: {labels:?}");
+    assert!(shown.labels.is_sorted_by(|a, b| a.along0 <= b.along0), "labels in order along");
+
+    let decoded = lay_out(None);
+    let idr = decoded.marks.iter().find(|m| m.ordinals.start == 10).expect("the IDR");
+    assert_eq!(idr.start, Tick(10 * FRAME_NS), "in decode order, at its start");
 }

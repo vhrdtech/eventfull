@@ -110,6 +110,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
                     width: &width,
                     line_px: 14.0,
                     look: &look,
+                    shown_at: None,
                     explain: false,
                 };
                 // a lane kept across frames, as a widget keeps it: laid out again into the same value
@@ -165,6 +166,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
                 width: &width,
                 line_px: 14.0,
                 look: &look,
+                shown_at: None,
                 explain: false,
             };
             let t = Instant::now();

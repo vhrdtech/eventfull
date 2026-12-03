@@ -75,6 +75,7 @@ use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
+use eventfull_time::Tick;
 use ww_self::{ApiBundleOwned, TypeOwned};
 use ww_tape::{ItemsOwned, TypeRefOwned};
 
@@ -85,7 +86,7 @@ pub use lane::{LaneDecoder, TOOLTIP_ITEMS_MAX};
 use media::{KeyDecoder, PacketDecoder};
 pub use media::{key_type, packet_type};
 pub use packet::{Direction, FieldMut, PACKET_FIELDS_MAX, Packet, PacketField};
-pub use tooltip::{Tooltip, TooltipItem};
+pub use tooltip::{RowMut, Tooltip, TooltipItem};
 
 /// An item type's identity: the crate defining it and its path in that crate, whatever bundle a track names it by.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -162,6 +163,18 @@ pub trait Decoder: Send + Sync {
     /// the payload's length and bytes, its text as the name.
     fn packet(&self, _payload: &[u8], _flags: u32, _out: &mut Packet) -> bool {
         false
+    }
+
+    /// Whether an item may show elsewhere than its start: [Self::shown_at] is asked for each item drawn alone. False
+    /// by default.
+    fn moves(&self) -> bool {
+        false
+    }
+
+    /// Where the item shows on its track's clock when that is not its start: a packet's presentation tick, where the
+    /// item starts at its decode tick. None, by default, draws it at its start.
+    fn shown_at(&self, _payload: &[u8], _flags: u32) -> Option<Tick> {
+        None
     }
 }
 
@@ -385,6 +398,19 @@ impl TrackDecoder {
             Chosen::Registered(d) => d.packets(),
             Chosen::Fields(_) => true,
             Chosen::Bytes => false,
+        }
+    }
+
+    /// Whether an item may show elsewhere than its start, as [Decoder::moves]; never for a fallback.
+    pub fn moves(&self) -> bool {
+        matches!(&self.0, Chosen::Registered(d) if d.moves())
+    }
+
+    /// Where an item shows when that is not its start, as [Decoder::shown_at]; None for every fallback.
+    pub fn shown_at(&self, payload: &[u8], flags: u32) -> Option<Tick> {
+        match &self.0 {
+            Chosen::Registered(d) => d.shown_at(payload, flags),
+            Chosen::Fields(_) | Chosen::Bytes => None,
         }
     }
 

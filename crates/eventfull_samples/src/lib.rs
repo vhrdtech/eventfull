@@ -22,6 +22,7 @@ use ww_version::{FullVersionOwned, VersionOwned};
 
 pub mod cache;
 pub mod can;
+pub mod media;
 pub mod series;
 pub mod store;
 
@@ -49,6 +50,8 @@ pub enum SampleError {
         /// The hours asked for.
         hours: f64,
     },
+    /// An item's bytes could not be written.
+    Bytes(shrink_wrap::Error),
 }
 
 impl std::fmt::Display for SampleError {
@@ -62,6 +65,7 @@ impl std::fmt::Display for SampleError {
                 write!(f, "{hours} hours: a long run is above 0 and at most {} hours", series::LONG_RUN_HOURS_MAX)
             }
             Self::Empty => write!(f, "a series run needs a stretch to start"),
+            Self::Bytes(e) => write!(f, "an item's bytes: {e}"),
         }
     }
 }
@@ -72,6 +76,7 @@ impl std::error::Error for SampleError {
             Self::Io(e) => Some(e),
             Self::Clock(e) => Some(e),
             Self::Store(e) => Some(e),
+            Self::Bytes(e) => Some(e),
             Self::Shape { .. } | Self::Empty | Self::Hours { .. } => None,
         }
     }
@@ -86,6 +91,12 @@ impl From<StoreError> for SampleError {
 impl From<ClockError> for SampleError {
     fn from(e: ClockError) -> Self {
         Self::Clock(e)
+    }
+}
+
+impl From<shrink_wrap::Error> for SampleError {
+    fn from(e: shrink_wrap::Error) -> Self {
+        Self::Bytes(e)
     }
 }
 

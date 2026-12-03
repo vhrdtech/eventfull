@@ -1,15 +1,17 @@
 //! The decoders of `eventfull_core`'s own media items (TL-124): a packet track's [Packet]s and its keys track's
 //! [Key]s, registered in every [Decoders](super::Decoders) by default.
 //!
-//! A packet reads as its frame type and size, `IDR 12.3 kB`, coloured by its frame type; a key as its frame type and
-//! the item it names. A payload that does not decode shows no label, and says so in its tooltip.
+//! A packet reads as its frame type and size, `IDR 12.3 kB`, coloured by its frame type, and shows at its frame's
+//! presentation tick, not at its start, the decode tick; a key as its frame type and the item it names. A payload that does not decode shows no label, and says so in its tooltip.
 
 use std::fmt;
 
 use eventfull_core::{FrameType, KEY_PATH, Key, PACKET_PATH, Packet, StreamMedia};
+use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 
 use super::{Decoder, ItemType, Tooltip};
+use crate::card::{Mark, Size, size_fill_permille};
 use crate::texts::Texts;
 
 /// The item type of a packet track.
@@ -48,22 +50,6 @@ fn frame_category(t: FrameType) -> Option<u8> {
     }
 }
 
-/// A size in bytes as a label shows it: `916 B`, `12.3 kB`, `4.1 MB`, rounded down to a tenth.
-struct Size(usize);
-
-impl fmt::Display for Size {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let n = self.0;
-        let (unit, scale) = match n {
-            0..1_000 => return write!(f, "{n} B"),
-            1_000..1_000_000 => ("kB", 100),
-            _ => ("MB", 100_000),
-        };
-        let tenths = n / scale;
-        write!(f, "{}.{} {unit}", tenths / 10, tenths % 10)
-    }
-}
-
 /// A packet's bytes, its padding left out.
 fn payload_len(p: &Packet<'_>) -> usize {
     p.padded.len().saturating_sub(eventfull_core::PACKET_PADDING)
@@ -76,7 +62,7 @@ pub(crate) struct PacketDecoder;
 impl Decoder for PacketDecoder {
     fn labels(&self, payload: &[u8], _flags: u32, out: &mut Texts) {
         let Ok(p) = Packet::from_ww_bytes(payload) else { return };
-        let size = Size(payload_len(&p));
+        let size = Size(payload_len(&p) as u64);
         match p.frame_type {
             FrameType::Sound | FrameType::Other => out.list_fmt(format_args!("{size}")),
             t => {
@@ -90,23 +76,36 @@ impl Decoder for PacketDecoder {
         Packet::from_ww_bytes(payload).ok().and_then(|p| frame_category(p.frame_type))
     }
 
+    fn moves(&self) -> bool {
+        true
+    }
+
+    /// A packet starts at its decode tick and shows at its frame's presentation tick: drawn there, a keyframe's key
+    /// sits on its packet.
+    fn shown_at(&self, payload: &[u8], _flags: u32) -> Option<Tick> {
+        Packet::from_ww_bytes(payload).ok().and_then(|p| p.frame)
+    }
+
     fn tooltip(&self, payload: &[u8], _flags: u32, out: &mut Tooltip) {
         let p = match Packet::from_ww_bytes(payload) {
             Ok(p) => p,
             Err(e) => return out.line("packet", format_args!("does not decode: {e:?}")),
         };
-        out.line("frame type", format_args!("{}", frame_name(p.frame_type)));
-        out.line("size", format_args!("{} bytes", payload_len(&p)));
-        out.line("pts", format_args!("{}", Stamp(p.pts)));
-        out.line("dts", format_args!("{}", Stamp(p.dts)));
-        out.line("duration", format_args!("{}", p.duration));
-        if let Some(frame) = p.frame {
-            out.line("frame", format_args!("tick {}", frame.0));
-        }
+        let mark = frame_mark(p.frame_type);
+        out.title(format_args!("{} frame", frame_name(p.frame_type)), mark);
+        out.heading("Frame");
+        out.row("type", format_args!("{}", frame_name(p.frame_type))).mark(mark);
+        let bytes = payload_len(&p) as u64;
+        let size = Size(bytes);
+        out.row("size", format_args!("{}", size.value()))
+            .unit(size.unit())
+            .mark(Mark::Bar { fill_permille: size_fill_permille(bytes) });
         out.line("keyframe", format_args!("{}", if p.keyframe { "yes" } else { "no" }));
-        if let Some(group) = p.group {
-            out.line("group", format_args!("item {group}"));
-        }
+        out.heading("Stamps");
+        out.row("pts", format_args!("{}", Stamp(p.pts))).unit("ticks");
+        out.row("dts", format_args!("{}", Stamp(p.dts))).unit("ticks");
+        out.row("duration", format_args!("{}", p.duration)).unit("ticks");
+        out.heading("Stream");
         match &p.setup {
             Some(setup) => {
                 let params = &setup.params;
@@ -115,10 +114,18 @@ impl Decoder for PacketDecoder {
             }
             None => out.line("setup", format_args!("item {}", p.setup_item)),
         }
+        if let Some(group) = p.group {
+            out.line("group", format_args!("from item {group}"));
+        }
         if !p.side_data.is_empty() {
             out.line("side data", format_args!("{}", p.side_data.len()));
         }
     }
+}
+
+/// The mark of a frame type: its colour category's swatch, where it has one.
+fn frame_mark(t: FrameType) -> Mark {
+    frame_category(t).map_or(Mark::None, Mark::Category)
 }
 
 /// A timestamp, or `none`.
@@ -164,8 +171,10 @@ impl Decoder for KeyDecoder {
     fn tooltip(&self, payload: &[u8], _flags: u32, out: &mut Tooltip) {
         match Key::from_ww_bytes(payload) {
             Ok(k) => {
-                out.line("frame type", format_args!("{}", frame_name(k.frame_type)));
-                out.line("item", format_args!("{}", k.item));
+                let mark = frame_mark(k.frame_type);
+                out.title(format_args!("{} key", frame_name(k.frame_type)), mark);
+                out.row("frame type", format_args!("{}", frame_name(k.frame_type))).mark(mark);
+                out.line("packet", format_args!("item {}", k.item));
             }
             Err(e) => out.line("key", format_args!("does not decode: {e:?}")),
         }

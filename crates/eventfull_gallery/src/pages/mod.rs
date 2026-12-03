@@ -1,15 +1,18 @@
 //! The pages. Each module registers its own page with `inventory::submit!`; a new page is a new module here.
 
 mod events;
+mod lane_info;
 mod live;
 pub mod media;
 mod overlay;
+mod packet_time;
 mod packets;
 mod panel;
 mod ruler;
 mod series;
 mod store;
 mod theme;
+mod tooltips;
 mod transport;
 mod video;
 mod view_model;
