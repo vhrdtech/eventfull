@@ -1226,92 +1226,903 @@ the storage.
 
 ## Timeline widget (`TL`)
 
-- ✅ **TL-10 egui 0.33 -> 0.36**: bumped `egui` in `[workspace.dependencies]` (part of vhrd_egui PLT-1
-  one-egui-version). Only API change needed was dropping `ui.visuals_mut().clip_rect_margin = 0.0` (the field
-  was removed in 0.36; it's zero by default since 0.36's `Window` margin rework, so no visual change)
-  (`lib.rs`). Also cleaned up the pre-existing clippy backlog in both crates since clippy now runs against this
-  bump too (see CORE-11), including some `eventfull_timeline`-local warnings (too-many-arguments, a redundant
-  closure, a collapsible `if`, an identity op, two more let-and-returns, a needless borrow, an unneeded `..`
-  pattern) that weren't previously tracked here.
-
-- ✅ **TL-11 kittest-suite**: headless egui_kittest tests of the painters in `crates/eventfull_timeline/tests/ui/`:
-  ruler, event and series lanes, overlay and theme, laid out by `eventfull_view` over `eventfull_samples` runs, checked
-  by pixels read back and image snapshots on a CPU rasteriser. The suite on the legacy `TimelineView` (pan, zoom, lanes,
-  hooks, segmented groups, float plot, hover dimming, three snapshots) is removed with it; the assembled widget gets
-  a new suite in widget-on-store (P2555#14nov-2105d).
-- ✅ **TL-13 random-lane-order**: fixed in the legacy widget, which drew host-ordered lanes; it is removed. Lanes from
-  track identities in a stable order come with widget-on-store (P2555#14nov-2105d).
-- ✅ **TL-92 widget-on-store**: the timeline over a store (P2555#14nov-2105d): `eventfull_timeline::widget::Timeline`
-  keeps the track catalogue (CORE-111) and lays out the visible lanes on a worker thread, two draw lists taking turns,
-  while a frame draws the last one finished (`widget/worker.rs`). Lanes are rebuilt only when the catalogue's version
-  or the layout moves; the scroll keeps the first lane in view by its track. Lane bodies go through the surface seam
-  (`surface.rs`, `SurfaceProvider`); texts over them stay on egui's painter. A warm pan allocates nothing on the
-  worker. Hovering a mark lists its first 16 items (start, end, flags) in a tooltip, read on the worker. Items are
-  decoded by `Timeline::set_decoders` (TL-90): labels through the lane's `look`, a lone item's colour category, and
-  tooltip lines; each track's decoder is chosen once per epoch. Event lanes read from a `BinCache` per track kept on
-  the worker across epochs (TL-91). The worker measures labels from its own glyph widths, never waiting on egui's
-  context lock (`widget/glyphs.rs`). Input: primary drag pans, right-drag zooms, double-click fits the run. Tests:
-  `tests/ui/widget.rs`. The GPU provider is TL-95. The hovered mark is its lane's focus (`Surface::focus`): the
-  provider veils the lane outside it in the background colour, and its other labels fade (`surface::dimmed`). A lane
-  group on a clock without a map to the view's (TL-23) is laid out on its own axis: the view's span and its offset
-  from the run's start (`Frame::run`), counted from the group's first item, kept once found (`worker.rs`,
-  `own_axes`). Its comb row draws that clock's own time (`ruler::own_comb`), its head names the clock. A series of a run
-  being written is read from the run's files as far as they hold it, and followed in place at each change
-  (`reads.rs`, `followed_track`, CORE-113): a track whose chain changed takes its new samples, one whose chain was
-  read again whole is opened again. The first frame's bin build runs under a budget per list (TL-94).
-  - Bench `eventfull_benchmarks widget` (gpd-omarchy, load 2.3, 24 Nov 2026), p95 of a pan frame, UI and worker list:
+- ✅ **TL-10 egui-upgrade**
+  - `egui` 0.36 in `[workspace.dependencies]`, one version for eventfull, IOWeaver and RockFace (vhrd_egui PLT-1
+    one-egui-version).
+  - The bump from 0.33 dropped `ui.visuals_mut().clip_rect_margin = 0.0`: 0.36 removed the field, its margin is zero
+    by default.
+  - Refs: CORE-11.
+- ✅ **TL-11 kittest-suite**
+  - Headless egui_kittest tests of the painters and the widget, laid out by `eventfull_view` over `eventfull_samples`
+    runs, checked by pixels read back and image snapshots on a CPU rasteriser (llvmpipe through
+    `eventfull_headless::cpu_harness` and `gpu_harness`).
+  - Where: `crates/eventfull_timeline/tests/ui/` (edit, ruler, theme, transport, widget, window) and
+    `crates/eventfull_gpu/tests/it/` (lane bodies with their texts: events, series, packets, pictures, overlay,
+    dropped, window); snapshots in each crate's `tests/snapshots/`.
+  - Refs: TL-92, TL-95.
+- ✅ **TL-13 random-lane-order**
+  - Lanes come in a stable order: layout position, then track path, then track id (`eventfull_view::lanes`,
+    `ordered`), never the order a host or the store hands tracks in.
+  - Tested: `eventfull_view` `tests/it/lanes.rs` (`identity_order_and_default_groups`,
+    `layout_orders_pins_hides_folds_and_groups`).
+- 🚧 **TL-15 pan-zoom-controls**
+  - Pointer: the wheel scrolls lanes or time, Ctrl+wheel and pinch zoom about the pointer, middle-drag pans, right-drag
+    zooms, double-click fits the run (TL-119). The overview's box pans and zooms (TL-146); the width button zooms to a
+    standard width (TL-139).
+  - Commands with default keys: `view.fit_all` (Home), `view.zoom_in` (W), `view.zoom_out` (S),
+    `view.zoom_to_selection` (Z), `view.go_to` (`eventfull_view::command`, IX-12). The ruler is the time strip (TL-47).
+  - Open: the widget binds no key to the view commands; the host maps keys (IX-11). Zoom buttons.
+  - Source: IOWeaver TL-2, N#158, launch.
+- 🚧 **TL-16 resize-tracks**
+  - The user resizes a lane: a drag on its lower edge in the heads sets `LaneDef::across_px`, a double-click resets it
+    (TL-135).
+  - Open: a changed layout for tracks with richer data as a lane grows (TRK-5 height presets).
+  - Source: IOWeaver TL-3, N#159, launch.
+- ✅ **TL-17 track-side-panel**
+  - The window's heads column lists each track's head next to its lane: name, the host's note on hover (TL-134), the
+    info button, the resize edge (TL-135). With time down the heads sit in a band over the lane columns.
+  - Where: `eventfull_view::arrange` (header column 232, 170 or 128 points by width), `eventfull_timeline`
+    `widget/heads.rs`, `window/`.
+  - Refs: TL-85.
+  - Source: IOWeaver TL-1, N#36.
+- 📋 **TL-18 reorder-tracks**
+  - Reorder lanes by drag and drop. Lanes already follow the layout's position first (TL-13); nothing drags them.
+  - Source: IOWeaver TL-1, N#36.
+- ✅ **TL-19 track-groups**
+  - Collapsible groups of tracks: by path prefix and from the layout, folded or open (`eventfull_view::lanes`). A
+    folded group is one summary lane (command `lanes.fold`, `lanes.unfold`).
+  - The window draws group heads; a click on one folds or unfolds it (`eventfull_timeline::window`). With time down
+    the outermost groups sit on the group tier over their columns.
+  - Tested: `eventfull_view` `tests/it/lanes.rs`, `tests/it/arrange.rs`; `eventfull_gallery` `tests/it/window.rs`
+    (`a_group_head_folds_and_unfolds`).
+  - Open: inner open groups have no head with time down (TL-86).
+  - Source: IOWeaver TL-1, N#36.
+- 🚧 **TL-20 analog-track**
+  - Plots of numeric tracks. Series lanes draw min-max columns, lines with sample dots, a linear or log value axis with
+    autoscale and a range rule (TL-45). Several series share one lane (TL-97).
+  - Open: other plot kinds (enum states, angle arrows and 2D orientation, FFT), a "quick graph" button on any numeric
+    value, a plot on a separate canvas, styling.
+  - Source: IOWeaver TL-4 and VIEW-8, N#161, N#50, N#36; RockFace TL-9, RF N#134, N#133, N#154, N#171, N#173, N#177;
+    journal 1 Jun 2024.
+- ✅ **TL-21 overview-track**
+  - The window's overview strip shows the run with the visible window as a box. A drag inside the box pans, a drag of
+    either end moves that end (a zoom about the other), a click beside it centres the window there.
+  - Where: `eventfull_timeline/src/window/overview.rs` (`OVERVIEW_LABEL`), `eventfull_view::arrange`.
+  - Tested: `eventfull_timeline` `tests/ui/window.rs`
+    (`the_overview_box_pans_on_a_drag_and_zooms_on_a_drag_of_either_end`).
+  - Open: what the strip draws is TL-51.
+  - Refs: TL-146.
+  - Source: IOWeaver TL-5, N#164.
+- 🚧 **TL-22 time-modes-indicator**
+  - Time shown as human-readable time, ms or ns. The ruler shows wall time and offsets from the cursor, the window
+    start or a pinned tick (`eventfull_view::ruler::OffsetReference`, S26; TL-47).
+  - Open: an indicator with T+hh:mm:ss.zzz since the capture start, M+ since a marker, and the clock since the last
+    reboot.
+  - Source: IOWeaver TL-1, N#36.
+- 🚧 **TL-23 clock-domain-ui**
+  - Each clock with no map path to the view's reference clock gets a lane group of its own (`eventfull_view::lanes`).
+    The widget lays it out on that clock's own axis from its first item, under a comb row of its own time, its head
+    naming the clock (TL-92).
+  - Open: a separator with drag handles between clock domains, no dragging a track out of its domain, the tracks on
+    one clock highlighted.
+  - Refs: CORE-28.
+  - Source: N#36.
+- 🚧 **TL-24 comments-annotations**
+  - User items pinned to an instant or a range (notes, flags, labels, grades) and drawings (strokes, rectangles,
+    ellipses, arrows) are built (API-5, MRK-1).
+  - Open: colours on events, jumping between comments, measurements, text boxes, overlays that pick a place not
+    colliding with others.
+  - Source: IOWeaver TL-7 and TL-8, N#78, N#127, N#66.
+- ✅ **TL-25 user-event-injection**
+  - The user drops an event on the timeline by click or key, to help find causes: a marker, note, flag, label or grade
+    by its edit key, a span by Alt-drag (API-5).
+  - Where: `eventfull_timeline` `widget/edit.rs`.
+  - Tested: `eventfull_timeline` `tests/ui/edit.rs`.
+  - Source: IOWeaver TL-9, N#95.
+- 📋 **TL-26 capture-ranges**
+  - Draw a track's active ranges, capture / no-capture and error ranges, and connect / disconnect as cut ends of the
+    track.
+  - The data exists: a track's gaps (`Gap` entries, `Store::gaps`, CORE-136). Lanes mark dropped stretches (TL-78).
+  - Open: lanes draw no gap, error range or cut end.
+  - Source: N#66, N#36; RockFace SRC-1, RF N#181.
+- 🚧 **TL-27 jump-navigation**
+  - Commands `nav.next_item` (N), `nav.previous_item` (Shift+N), `nav.next_error` (E), `nav.previous_error`
+    (Shift+E) select the item and bring it into view; `view.go_to` puts the cursor on a tick (`eventfull_view::command`,
+    IX-12).
+  - Open: first / last, buttons, a toast saying how far the jump went, jump here from a list view or a search. Also by
+    kind: a similar event, the same kind, transaction, id or length, the next event on a different track.
+  - Source: N#36 "Navigation"; IOWeaver ANA-5, N#121; N#86, N#88, N#64.
+- 📋 **TL-28 highlight-and-dim**
+  - Dim parts of a track or whole tracks, highlight single events, groups and time ranges, driven by search results or
+    a decoder's results in another track; blink on a search result.
+  - Hover dimming exists (TL-92, `Surface::focus`).
+  - Source: N#36 "Highlight"; IOWeaver ANA-6, N#124.
+- 📋 **TL-29 rollback-slider**
+  - A handle sets a virtual end of the capture and hides everything after it, with pause and resume, and a switch back
+    to real time. Needs the data processing behind it.
+  - Source: N#36 "Rollback"; IOWeaver TL-10, N#133, for CAN.
+- 🚧 **TL-30 density-view**
+  - A group of events draws its density: a histogram, a bar per `BIN_PX` (2 points), or a block shaded by the log of
+    its count (`eventfull_view::events::GroupGlyph`, saved per lane). Heights follow the lane's `CountScale`.
+  - Packet groups draw a density bar per 2 points (TL-99).
+  - Open: a density mode on the vertical axis like a chart; spreading a clump out when zoomed in or when there is
+    room; a clump drawn as a candle where decoded numbers exist.
+  - Source: IOWeaver TL-13, N#97, N#36; journal 1 Jun 2024.
+- 🚧 **TL-31 transpose-waterfall**
+  - Time runs down with lanes as columns (`Orientation::Vertical`, TL-85), columns with heads and resize edges
+    (TL-135).
+  - Open: a table mode that removes the gaps between events (list mode, E16).
+  - Source: IOWeaver TL-11, N#160, N#36.
+- 📋 **TL-32 striping**
+  - Alternating stripes in the timeline.
+  - Source: IOWeaver TL-12, N#63.
+- 📋 **TL-33 timing-overlay**
+  - Timing requirements drawn on top of a track's signals.
+  - Source: IOWeaver TL-1, N#36.
+- 🚧 **TL-34 debug-overlay**
+  - The debug overlay shows piece and chunk lines, the summary level that answered each column, bytes read and held,
+    and unread or damaged stretches (TL-68, TL-76).
+  - Open: overlapping events in another colour and their count, the number of elements in view, the hovered track's
+    stats.
+  - Refs: CORE-32.
+  - Source: N#36 "Debug" and "Performance"; RockFace `main_window/status_bar.rs:27` TODO.
+- 🚧 **TL-35 hover-snapping**
+  - Hover takes the nearest mark within `HOVER_REACH_PX` (3 points; `eventfull_timeline` `widget/mod.rs`). A lone item
+    narrower than 3 points is a diamond of 4 points half size (`INSTANT_HALF_PX`). A group's tooltip lists its first
+    16 items (TL-92).
+  - Open: a wider hover reach when nothing else is near, a scroll area for a group's items, no tooltip when more than a
+    few events overlap.
+  - Source: N#66, N#36.
+- 💡 **TL-37 phosphor-glow**
+  - Float tracks drawn like an oscilloscope's phosphor.
+  - Source: IOWeaver TL-16, N#163; EF sub-tracker.
+- 🚧 **TL-38 media-tracks**
+  - Pictures, video frames, a 3D orientation view (a rotating model) and stack traces as track content.
+  - Video: the host implements `eventfull_view::frames::FrameSource`, a `FrameIndex` (`index()`) and pictures, full
+    size or thumbnails; eventfull decodes nothing. `FixedRate` (`eventfull_picture`) answers the index for a constant
+    rate exactly (60000/1001 fps on a 1 ns clock).
+  - `PictureLane` lays frames out at zoom, a tile per power of two of frames so a pan keeps them, by keys zoomed out
+    (TL-130). `FrameView` shows the cursor's frame and holds the last picture while the next decodes.
+  - `eventfull_gpu::GpuPictures` uploads a picture's planes once per `Arc` and converts BT.601, BT.709 or BT.2020,
+    limited or full range, in WGSL; gray and RGB too (TL-108). It refuses without wgpu (`NoWgpu`). Painters:
+    `paint_frame_view`, `paint_picture_lane`.
+  - The source's clock must be the view's: a single asset's media clock is the run's clock. Video as store tracks:
+    TL-124, TL-125.
+  - Tested: `eventfull_view` `tests/it/frames.rs`; `eventfull_gpu` `tests/it/pictures.rs` (colours read back,
+    snapshots on llvmpipe, play on a manual clock); gallery pages Video and Media.
+  - Open: the picture lane as a lane of the timeline widget over a packet track (hosts draw it beside the timeline),
+    the media clock and its map, thumbnails as results, jumping from a frame to the source file, 3D orientation,
+    stack traces.
+  - Refs: P2555#30nov-1937, P2555#13nov-1920d.
+  - Source: N#36.
+- 🚧 **TL-39 builtin-track-renderers**
+  - Ready-made rendering for the kinds every app has, so each app doesn't write its own. Items without a decoder show
+    their fields by name, else their text, else hex (`eventfull_view::decode`, TL-90). Packet and key items of media
+    tracks decode by default (`decode/media.rs`).
+  - Open: bytes of a stream (USART), log lines with level and module, state transitions (CORE-45), notes at a time.
+    Protocol frames (CAN, I2C) stay with the app's decoders.
+  - Source: N#36 list of track kinds; RockFace LOG-8 plain-text track, RF N#120.
+- 🚧 **TL-40 colour-by-event-type**
+  - A lone item's mark takes a colour category from its payload (`Decoder::category`, TL-90) or from its flags
+    (`FlagTable::with_category`, `CategoryBits`). Errors and warnings propagate up through a group's flags (CORE-4).
+  - Open: groups carry no category (`eventfull_view/src/events/merge.rs`).
+  - Source: N#36 "Color coding".
+- 💡 **TL-41 hdr-charts**
+  - HDR output for charts and FFTs.
+  - Source: N#143.
+- 🚧 **TL-42 aggregation-glyphs**
+  - One visual language for "this is several events, zoom in": a minimum width, a pattern, and the count printed in
+    place of the name. A merged bubble lists the first values and the count.
+  - The representative is the longest or most severe (CORE-54). Errors never merge into normal events; a lone event
+    never disappears (1 px minimum). The collapse decision does not flicker at the screen edges; a double-click on a
+    group zooms to fit it.
+  - Event lanes: `eventfull_view::events` merges store segments under 3 px when one neighbour is under 4 px
+    (`MERGE_GAP_PX`, `MERGE_NARROW_PX`).
+  - Errors go in their own pass, drawn on top. A store group whose flags hold an error is an error mark on its pixel,
+    labelled by the names of its error bits ("CRC, form", `FlagTable`). It is counted only where its items were read,
+    while the normal glyph under it counts its items.
+  - Wide groups get a density histogram on a grid of ticks fixed by the scale, a block or a hatch (OQ1, a setting).
+  - Heights rise by the log of the count, one item lowest, a step each decade up to the lane's `CountScale` (S31: 10^4,
+    10^6 the default, 10^9). It is saved in `LaneDef::scale`; a count past it draws full with a chevron
+    (`GroupMark::over`).
+  - Panning never changes what is shown of the same items. Groups never cross a cell line: aligned blocks of the item
+    tree whose starts lie within `CELL_PX` (256 pt). A lane reads every cell it meets whole, so a group the edge cuts
+    counts the whole group.
+  - The merge and glyph rules run in ticks. A glyph and its label are laid out whole and cut by the lane's edge
+    (`Mark::reach`, `Label::reach`). Labels are placed within their cell from the cell alone. A long burst shows as
+    several groups, one per cell.
+  - A frame finds the cells from the item tree and makes one `EventReads::segments` call over them at a point's ticks.
+    It is bounded by `SEGMENTS_PER_PX_MAX` and `EDGE_SEGMENTS_MAX` and reads the payloads of the items it labels.
+  - `eventfull_timeline::events` paints it in both orientations; the gallery shows it on its Event lane page.
+  - Where: `eventfull_view/src/events/` (`mod.rs`, `merge.rs`, `cells.rs`), `eventfull_timeline/src/events.rs`.
+  - Tested: eventfull_view `tests/it/events.rs` `a_pan_never_changes_a_glyph_or_its_label`.
+  - Open: holds; a double-click on a group to zoom to fit it.
+  - Seen in: Tracy, Perfetto, Saleae, Vampir, vis-timeline. *expected*
+  - Refs: supersedes the ad-hoc part of TL-30 and TL-3; E3 frame 2.
+- 🚧 **TL-43 label-fitting**
+  - The decoder offers several label lengths ("0x123 [8] 01 02..", "0x123", "123"). The widget draws the longest that
+    fits, more detail as the event gets wider. The full text is always on hover.
+  - Event lanes fit the decoder's longest label (`Decoder::labels`, longest first) clear of the lane's edges, the next
+    glyph and the labels placed before it. Error labels go first and win; an error with no room still shows its shortest
+    label on a backing.
+  - Where: `eventfull_view/src/events/labels.rs`, `src/decode/mod.rs`.
+  - Open: one key cycling the amount of text on the canvas: none, labels, labels and values.
+  - Seen in: Tracy name shortening, Sonic Visualiser; Perfetto #142 is the complaint. *expected*
+  - Refs: CORE-59.
+- 🚧 **TL-44 instant-glyphs-and-holds**
+  - A zero-duration event is a fixed-size diamond or triangle whatever the zoom, filled when several coincide. An
+    unchanged value between two samples is a hold bar.
+  - Instants are diamonds of 4 px half size, 5 px for errors (`INSTANT_HALF_PX`, `INSTANT_ERROR_HALF_PX`), for an item
+    drawn narrower than `INSTANT_BELOW_PX` (3 px).
+  - Where: `eventfull_view/src/events/mod.rs`, `src/events/merge.rs`.
+  - Open: hold bars.
+  - Seen in: Blender dope sheet, Godot, Tracy messages. *expected*
+  - Refs: settles the minimum-width question of TL-35 and TL-9.
+- 🚧 **TL-45 analog-drawing-rules**
+  - Per pixel column a min-max line with an inner mean or RMS band. Zoomed in, a line with a dot per sample once samples
+    are about 4 px apart. The dots say "these are real samples".
+  - Hover reads min, mean and max of the bucket when zoomed out. Step or linear interpolation, and a gap policy: connect
+    never, always, or under a threshold.
+  - A Y range that follows the visible window or is locked, log scale, reference lines. Off-scale values hidden, clipped
+    or overlapping.
+  - The value axis in the header is the control: drag pans, wheel zooms, double-click autoscales, right-click picks
+    units. Tracks with the same unit share a scale unless unlinked. Stack and fit commands, a normalised overlay, a
+    derivative view, a min and max band.
+  - Series lanes: `eventfull_view::series` folds the summary level of at most a point's samples into min-max columns
+    with a mean. It draws a line through the samples with a dot each from 6 px apart (`DOTS_FROM_PX`). A restart is a
+    cut.
+  - Reads are bounded by `NODES_PER_PX_MAX` and `RAW_SAMPLES_PER_PX_MAX`. Columns lie on one grid from sample 0, a power
+    of two wide, half a point to a point (`column_width`). The store's (`ChainReader::series_columns`) serve zoomed out;
+    below the coarsest summary node the same are folded from samples.
+  - So a pan never changes a column, and a coarser column is the finer ones under it.
+  - NaN and infinite samples stay out of envelopes, lines and ranges: they are counted and marked at the lane's edge
+    (`EdgeMark`). Each lane clips what it draws and marks samples past its range.
+  - A growing track's range follows `RangeRule`, a setting: widen with a mark where it widened (the default), or fixed.
+    Channels overlay or get a lane each (S5).
+  - The value at the cursor is the sample on its tick, or the two it lies between, marked, written exactly
+    (`CursorValue`). The value under the pointer reads the same way (TL-131).
+  - The value axis is one per lane over every stretch, linear or log (`ValueScale`, saved in `LaneDef::values`). Lanes
+    sharing a scale share a `ValueAxisState`.
+  - Log is symmetric about zero, linear within its floor, so zero and negative values stay on the axis. The floor is the
+    decade under the smallest magnitude away from zero of any scale's data, 1 to `LOG_DECADES_MAX` (6) decades under the
+    top.
+  - Log ticks are decades with SI prefixes, every second, fifth or tenth labelled when crowded.
+  - A change of the track's scale is a dashed mark saying what a count is worth before and after
+    (`SeriesLane::rescales`). An example is an autoranging meter going from mA to µA, with or without a restart.
+  - The lane's head is the axis' control (`value_axis_control`): double-click fits the range to the window's data on
+    either scale. Right-click opens linear, log, fit and whole track; L toggles linear and log.
+  - `eventfull_timeline::series` paints it in both orientations; the gallery's Series lane page shows it live.
+  - Where: `eventfull_view/src/series/` (`mod.rs`, `scale.rs`, `range.rs`, `cursor.rs`),
+    `eventfull_timeline/src/series.rs`.
+  - Tested: eventfull_view `tests/it/series.rs`; eventfull_gallery `tests/it/series.rs`; eventfull_gpu `autorange_*`
+    snapshots.
+  - Open: a bucket's min, mean and max on hover zoomed out; an RMS band; step interpolation and a gap policy; reference
+    lines. Drag and wheel on the axis; units on right-click; a scale shared by unit. Stack and fit commands, a
+    normalised overlay, a derivative view.
+  - Seen in: Audacity, Joulescope, Vivado, iZotope RX, Vampir, Grafana, asammdf, After Effects. *expected*
+  - Refs: the drawing side of TL-20; data from CORE-50; E4 frame 4.
+- 📋 **TL-46 state-track-rules**
+  - Value to label and colour maps, and thresholds that turn a number into named states. Equal consecutive values merge.
+  - A hold or timeout policy: a state stops being drawn when no update came for too long. An "unknown" look, pending
+    states, a light background for a lifetime.
+  - Labels that can be hidden to compress lanes.
+  - Seen in: Grafana state timeline, Foxglove State Transitions, SystemView. *expected*
+  - Refs: details for TL-39 and CORE-45.
+- 🚧 **TL-47 ruler-design**
+  - Two tiers: a coarse row that stays readable ("12:03:14", "T+5 s") over a fine row of offsets ("+250 ms"). The
+    leftmost label is the absolute time of the window and ticks are offsets from it.
+  - Digit grouping for full precision ("1:23 456,789,012 ns"); the largest unit that needs no fractions; hover shows the
+    exact time.
+  - Several rulers stacked (since capture start, wall clock, since a marker, device uptime, sample or event index), each
+    with a unit menu on right-click. Named zoom presets in 1-2-5 steps on keys.
+  - Built: `eventfull_view::ruler` lays out the ruler along a `TimeAxis` in three styles (S2 in `Layout`): A instrument
+    scale (the default), B vernier, C compact.
+  - Wall time and offsets from the cursor are two scales on one ladder, with tick life and labels fitted per
+    orientation, the prefix shown once. The cursor flag shows the tick in full, exact where its decimal ends. The
+    selection shows its exact Δ and rate; markers show; a second clock's comb goes through its map.
+  - Offsets count from the cursor else the window start, from the window start, or from a pinned tick (S26,
+    `ViewState`). While playing, they count from where play began (TL-141).
+  - Time is exact: each clock's `Grid` holds its ticks and every ladder step down to its tick (attoseconds at most). A
+    rounded text starts with "~".
+  - Above a day, clocks on the Unix epoch read UTC dates, without leap seconds. "18 Nov 2026" is the default and ISO the
+    S29 setting's other value (`RulerInput::date`). Steps are 2, 5, 10 and 15 days from each month's first, then months
+    and years.
+  - Labels and landmarks fade over `LABEL_FADE_PX` (24 pt) toward the ends and toward what takes their room. The edge
+    label cross-fades with the last tick label: panning never pops a label.
+  - The ruler has its own size (S30, an app setting: `RulerSize` 85, 100, 115, 125, 150 %; `LabelFit::scale`,
+    `Theme::ruler_sized`). Text, combs and thickness grow together, rounded to whole points.
+  - A device comb through a map of many segments keeps one level along the axis, that of its most compressed segment,
+    and names only real jumps. `ClockComb::rates` gives each segment's rate in ppm.
+  - `eventfull_timeline::ruler` paints it with time across or down, with the A B C switch in its head cell. The head
+    names the first wall label's time in full, decimal zeros dropped (`head_time`), never cut.
+  - The head text uses the tick font where the label font is too wide, then lines broken at a space or before the
+    decimal point. In a short head it sits beside the switch.
+  - Where: `eventfull_view/src/ruler/`, `eventfull_timeline/src/ruler.rs`.
+  - Tested: eventfull_view `tests/it/ruler.rs`; eventfull_timeline `tests/ui/ruler.rs` (`the_head_shows_the_full_time`);
+    bench `eventfull_benchmarks ruler`.
+  - Open: hover readout of the exact time; stacked rulers; zoom presets on keys (TL-139 gives a menu of standard widths
+    in decades).
+  - Seen in: Tracy, Surfer, GTKWave, Pro Tools, Gantt timescales, SystemView. *expected*
+  - Refs: the "proper time strip" of TL-15 and the cure for TL-7; E2 frame 12.
+- 💡 **TL-48 anchored-period-grid**
+  - Besides the adaptive 1-2-5 grid, a grid with a user period and phase, taken from a marker pair or an event. It
+    shows the bit time of a bus or a 10 ms frame, with cycle numbers on the ruler.
+  - With snapping (IX-6) it gives "step one bit at a time".
+  - Seen in: Ableton's tempo grid, Surfer clock highlighting, GTKWave ruler marks. *differentiator*
+- 💡 **TL-49 cycle-ruler**
+  - For periodic systems (a control loop tick, CAN SYNC, a sample period), a lane under the ruler has one cell per
+    cycle. Its label shrinks with width, and separators are projected over all tracks.
+  - An overview bar per cycle: height is duration, colour is against the target (under half, under, over, far over).
+    The maximum wins when cycles merge; a click goes to the worst one. The overrun part is painted on the timeline.
+  - Seen in: Tracy frame sets and frame-time graph, Trace Compass periodic marker sets. *differentiator*
+  - Refs: TL-32, CORE-36.
+- 🚧 **TL-50 gap-collapse**
+  - A view rule "fold idle time longer than T on all visible tracks to N px". Each break is a torn column labelled with
+    the hidden duration; a click expands one, and a toggle restores true time.
+  - Rulers and measurements keep reporting real time, and a list of bursts with their timestamps comes with it. While
+    the view sits in a long empty span and true time is kept, a "Skip 4.2 s idle" pill jumps to the next activity.
+    Never silent, never changes data.
+  - Built: `eventfull_view::TimeAxis` folds idle stretches into `FOLD_ALONG_PX` (22) point bands (`IdleMode::Folded`,
+    the default, S4, in `ViewState`); the ruler marks folds and skip pills. The axis takes idle stretches as `Spans`
+    (sorted, apart), found by bisection.
+  - A fold never draws the true time left more than `FOLD_STRETCH_MAX` (8) times as wide. A fold closes over
+    `FOLD_RAMP_PX` as its stretch comes into view, and the limits leave the last fold partly open
+    (`FoldOptions::closed`). So the scale beside a fold moves with the pan and never jumps; a partly open fold keeps
+    its ticks, faded.
+  - Where: `eventfull_view/src/axis.rs`; `eventfull_timeline/src/ruler.rs` (skip pills).
+  - Open: finding idle stretches (the widget passes `NO_SPANS`), click to expand, the toggle and the list of bursts.
+  - Seen in: rerun's zigzag cuts, vis-timeline `hiddenDates`, Descript, chart axis breaks, R&S history.
+    *differentiator*
+  - Refs: TL-26, TL-31.
+- 🚧 **TL-51 overview-content**
+  - The overview strip (TL-21) draws density or a min / max envelope of a chosen track and the worst flag per column.
+    It also shows markers and chapters, search hits as ticks, capture gaps and loaded ranges, and the cursor.
+  - Click centres, drag moves, drag an edge zooms, double-click fits. A few pixels high it is a zoom scrollbar with
+    draggable ends; tall, a fully interactive second timeline; for 50+ tracks, a 2D minimap with tracks as rows.
+  - The top peaks get a label ("burst: 4.2k frames/s", "first error") and jump on click. Hovering shows a small card
+    with a miniature of that window, the time and the highest-priority events there. A stacked histogram by severity
+    or kind is one of its layers.
+  - Built: the strip shows the window's box; a drag inside it pans, a drag of either end moves that end, a click beside
+    it centres the window there (`eventfull_timeline/src/window/overview.rs`). Content comes from the host through
+    `LaneContent::overview`.
+  - Tested: `eventfull_timeline` `tests/ui/window.rs`
+    `the_overview_box_pans_on_a_drag_and_zooms_on_a_drag_of_either_end`,
+    `time_running_down_the_overview_box_drags_along_its_height`.
+  - Open: no content is drawn yet (`LaneContent::overview` draws nothing by default, no host fills it); double-click to
+    fit, peak labels, the hover card and the layers.
+  - Seen in: lnav, Wireshark's scrollbar, klogg, YouTube "most replayed", Premiere, iZotope RX, Kibana, DaVinci
+    Resolve's cut page, Pro Tools Universe. *expected* for the strip, *differentiator* for the layers.
+- 💡 **TL-52 event-link-arrows**
+  - Arrows between linked events (CORE-52) across tracks, drawn only for the hovered or selected event, so the view
+    does not fill with lines. Follow a link forward or backward by key.
+  - "Show chain" highlights a whole causal chain and dims the rest; a click locks the highlight so the view can be
+    panned. The user can draw a link between two events as an annotation.
+  - A sequence-chart view (a line per endpoint, an arrow per event) and the critical path of a chain.
+  - Seen in: Perfetto, Trace Compass, Tracy, Gantt dependencies, Wireshark flow graph, Chrome annotations, Grafana
+    Tempo. *differentiator*
+  - Refs: TBL-1 "races" is the same data in the table.
+- 📋 **TL-53 colour-rules-and-modes**
+  - The user switches the colour mode per track at run time: by kind (hash of the kind key), by flags, by duration, by
+    a numeric field with a scale. Each mode has a legend, and severity wins a merge.
+  - On top, user rules: an ordered list of (name, filter expression, colours), first match wins. Each rule can be
+    switched off, imported and exported, and the event says which rule coloured it.
+  - Ctrl+1..9 colours the selected kind for the session.
+  - Seen in: Wireshark colouring rules, Tracy, Vampir, Ellisys, klogg. *expected*
+  - Refs: TL-40, CORE-24.
+- 💡 **TL-54 semantic-zoom**
+  - Zoomed out, a group shows rate, throughput or error ratio, not only a count, and an explicit mark says "more here
+    than drawn".
+  - Seen in: Ellisys Instant Timing, Trace Compass, lnav. *differentiator*
+  - Refs: TL-42.
+- 🚧 **TL-55 tooltip-rules**
+  - Tooltips show after a short delay, flip at the screen edges, and can be pinned to stay open and copied from.
+    Duration and delta to the previous event of the kind are always present.
+  - Built: every tooltip of the context shows after `TOOLTIP_DELAY_S` (0.2 s, `theme::install_tooltip_delay`);
+    tooltips are cards (`eventfull_timeline::card`, TL-144).
+  - Open: pinning and copying, and the duration and delta to the previous event of the kind.
+  - Seen in: vis-timeline, Trace Compass, Ellisys. *expected*
+  - Refs: TL-35, TL-14.
+- 💡 **TL-56 timing-violations**
+  - An expected period with tolerance, or a timeout, per kind, optionally learned from the data.
+  - Late, early and missing events are marked (a missing one as a gap marker), counted in the error overview (AX-10)
+    and reachable with "next violation". The rule behind TL-33.
+  - Seen in: Ellisys, SavvyCAN's sniffer. *differentiator*
+- 💡 **TL-57 hide-boring**
+  - Fields and events the decoder marks as boring (a valid CRC, reserved bits, polls and empty packets) are hidden by
+    default and shown automatically when they are wrong.
+  - Seen in: Ellisys. *delight*
+  - Refs: needs CORE-59.
+- 💡 **TL-58 alternate-axes**
+  - Switch the whole view between device time, host receive time and plain event order with equal spacing.
+  - Seen in: rerun, Foxglove, SavvyCAN, SystemView. *differentiator*
+  - Refs: needs CORE-58.
+- 🚧 **TL-59 themes-and-accessibility**
+  - Palettes for colour-blind users, UI scale, a black-and-white mode for print, the overview window and selection
+    readable in both themes, high-DPI.
+  - Built: `eventfull_timeline::theme` holds one `Theme` with a light and a dark value per colour token, the sizes, and
+    JetBrains Mono NL and IBM Plex Sans bundled (`src/theme/`). Text inks reach 4.5:1 on bg and surface.
+    `Theme::text_scaled` scales the four text sizes for an app's text size setting.
+  - Tested: `eventfull_timeline` `tests/ui/theme.rs`.
+  - Open: colour-blind and print palettes.
+  - Seen in: Surfer's Petroff themes, GTKWave; the Pro Tools overview is unreadable in dark mode. *expected*
+- 📋 **TL-60 smooth-feel**
+  - Animated zoom and reveal, so the eye keeps its place.
+  - While new data is computed, the last result is drawn stretched and a small "still computing" mark shows.
+  - A drag needs a few pixels before it starts. Handles have distinct hit zones, cursors and hover states.
+  - Seen in: Perfetto, Tracy, Sonic Visualiser; Audacity's manual warns about its own ambiguous label handles.
+    *expected*
+- 💡 **TL-61 export-view-image**
+  - The timeline as an image, for a report or a bug.
+  - Seen in: Trace Compass PNG, Wireshark graphs, PCAN Plotter; rerun #2305. *delight*
+- 💡 **TL-62 log-text-details**
+  - Several saved searches at once, each with its own colour; the matched text highlighted inside the line; a severity
+    threshold filter.
+  - A thin marker lane of log messages on a track, with two-way hover to the log table.
+  - Seen in: Chipmunk, lnav, klogg, Tracy messages. *expected*
+  - Refs: details for TL-39 and TL-28.
+- ✅ **TL-63 ui-gallery**
+  - `eventfull_gallery`: a native window to look at the UI elements live instead of at snapshots, opened by
+    `eventfull-scenarios` (`just scenarios`, SCN-2).
+  - A left list of pages, each registered by itself with `inventory` (`PageEntry`), one per element variant with its
+    story (TL-115).
+  - A top bar of switches every page honours: light or dark, time across or down, UI zoom (100, 125, 150, 200 % of the
+    display's native scale, from the first frame, pixels per point beside it), text size. It shows the build badge
+    (`ve_basics::build_info_label`).
+  - Frame times: last, median and worst of the last 240 frame intervals and CPU times, refreshed 10 times a second
+    (`frames.rs`), with a switch to repaint continuously.
+  - Switches, page and window size are kept between runs (eframe storage).
+  - Where: `crates/eventfull_gallery/src/` (`gallery.rs`, `registry.rs`, `frames.rs`, `pages/`).
+  - Tested: `pages/theme.rs` unit tests (the 1 px grid and checkerboard at fractional scales), `tests/it/pages.rs`,
+    `tests/it/snapshots.rs`.
+- ✅ **TL-64 ruler-level-flip**
+  - The ruler's labelled wall level follows from the scale and the room only, never from where the window sits. So it
+    holds while panning a short ruler, where 500 ms and 1 s flipped.
+  - The scale is the span over the length. The label sample is the longest label of windows across the boundaries of
+    every rung up to `CROSSING_SPANS_MAX` (20) spans, at boundaries of no longer rung. The windows sit near both ends of
+    the clock's ticks, where growing counts (hours since a free origin, years) are widest.
+  - `RulerLayout::wall_level` names the level.
+  - Where: `eventfull_view/src/ruler/mod.rs` (`label_level`).
+  - Tested: `eventfull_view` `tests/it/ruler.rs` `the_labelled_level_holds_while_panning`,
+    `the_labelled_level_holds_anywhere_on_the_clock`.
+- 🐛 **TL-65 event-lane-cost**
+  - An event lane's first frame on a new reader misses its 2 ms budget for 2000 points. That happens between about
+    100 and 2000 items a point: cold 2.8 ms at 100, 12 ms at 500, 47 ms at 2000. Warm frames take 0.4 to 0.8 ms.
+  - Cold, the store's segments read parses every chunk of the window (P2555#19nov-0709); the lane adds 0.1 to 0.3 ms to
+    the store's read. The lane makes one segments read a frame and finds errors from the groups' flags.
+  - Zoomed out, the store's overview segments read no chunk: whole blocks of `LEAF_ITEMS` or more. A chunk known from
+    its directory alone is hatched as unknown and labelled "flags unread" or "?" (`Mark::flags_known`, `group_texts`).
+    A count from chunks no read has checked is "unchecked" (`Mark::unread`, `Mark::checked`).
+  - Bug: `eventfull_benchmarks event-lane` (120 M frames; build-1, 19 Nov 2026, store 0.12.30, load 4 to 7), cold
+    windows of 100 to 2000 items a point. No `#[ignore]` test holds it.
+  - Refs: TL-91 and TL-94 (from 4 items a point a lane reads the view's bins, their first build spread by a budget).
+- ✅ **TL-66 gpu-lanes-measure**
+  - `eventfull_benchmarks gpu-lanes` draws 1, 10 and 100 series and event lanes, and dense event scenes, through
+    `eventfull_gpu`'s `GpuLanes` headless on ve_gpu's harness, one pixel a point. Texts go through egui's painter.
+  - Per frame it times egui's frame, tessellation, uploads and prepare, and the encoded render pass, with GPU time from
+    timestamps where the adapter has them. It counts bytes written, draw calls and shape instances. A case is the
+    median of 60 frames after 5 warm ones.
+  - Its first measurements (Radeon 890M, 19 Nov 2026) compared egui's shapes, one egui mesh and wgpu directly: 100
+    series lanes took 478, 129 and 13 ms a frame. They led to the GPU lane bodies (TL-95).
+  - Where: `eventfull_benchmarks/src/gpu_lanes/` (`scene.rs`: the cases, `Kind::Dense`).
+  - Tested: `gpu_lanes::tests::a_frame_draws_every_kind_of_lane`.
+  - Refs: tpm `prj/P2555-eventfull/design/wgpu-rows.md` (numbers, llvmpipe, the recommendation).
+- ✅ **TL-67 value-map-parse-per-call**
+  - `ValueMap::new` parses the axis' bounds to `f64` once (`ValueMap::bounds`), so `ValueMap::across`, called per
+    column and sample, parses nothing: 1 ns a call instead of 91 ns.
+  - Where: `eventfull_view/src/series/scale.rs`.
+  - Tested: `series::scale::tests::across_parses_no_bounds`.
+- ✅ **TL-68 debug-overlay**
+  - A switchable overlay over event and series lanes shows what the store did to draw them. It comes from the store's
+    explain (CORE-94) and the lane's own layout, never a read of its own. Both orientations.
+  - It draws chunk lines, piece changes stronger, and the cell or column grid. A strip names the level that answered
+    each cell or column: items, sums of 16 or 128, item tree, entry; series level and node group. A strip and wash
+    mark unread, lost and damaged stretches.
+  - No overlay text covers the lane's data. The lane's facts (layout time, parses, bytes read, pieces, kept bytes, cold
+    or warm; chunks, stretches, levels) make a one-line readout strip beside the lane. The chunk and bands under the
+    pointer give a hover readout (items, bytes, ratio, codec, place). Lines too dense to draw and lists cut short are
+    counted in the facts.
+  - `OverlaySettings` (off by default; boundaries, levels, timings and damage switch alone) is saved with the layout as
+    `Layout::overlay` and switched by command `view.debug_overlay`.
+  - Where: `eventfull_view::overlay` (`layout`, `events`, `series`, `hover`); `eventfull_timeline::overlay` (`paint`,
+    `readout_strip`, `paint_readout`); gallery element Debug overlay (`pages/overlay.rs`): frame 2's event lane at
+    several zooms, frame 4's phase currents zoomed out and in.
+  - Tested: `eventfull_view` `tests/it/overlay.rs` (the overlay changes no read count of the lane, cold and warm, three
+    zooms), `tests/it/commands.rs` `the_debug_overlay_is_a_layout_setting`; `eventfull_gpu` `tests/it/overlay.rs`
+    (snapshots `overlay_{h,v}_{light,dark}`, `off_draws_nothing_and_reads_nothing`); gallery `tests/it/overlay.rs`.
+  - Refs: TL-65 (seen with it: frame 2's whole-run lane parses all 21 chunks cold).
+- ✅ **TL-69 self-perf-tracks**
+  - eventfull's own performance is recorded as ordinary tracks and shown under the app's lanes on the same axis, so a
+    hitch lines up with what the data did (`eventfull_selfperf`).
+  - Producer: `SelfPerf::attach(&mut RunWriter, &Settings, host)` declares its clock and five tracks in a run the app
+    lends it, with the regular calls (CORE-101), and keeps only their handles. It creates no run, writes no file and
+    does not ask what kind of run it was lent. `close` seals and gives the handles back; the app finishes the run.
+  - `tracks()` names the track ids; `counts()` the flushes, points, hitches, cut points, refused frames and writes.
+  - Input: one `Frame` a frame to `SelfPerf::frame`: the UI pass's ticks, layout time, cache and group sums bytes,
+    items ingested, the slowest lane.
+  - Tracks, sampled and held on a 1 ms grid: `selfperf.frame` (UI pass, interval, layout, the recorder's own time),
+    `selfperf.store` (read and parse time, CORE-95), `selfperf.memory` (resident, caches, group sums),
+    `selfperf.ingest` (items a second). `selfperf.hitch` events mark a pass over budget or a late frame, naming the
+    slowest lane.
+  - Clock: the host clock (`HOST`, key 0x4057, 1 GHz, a tick a nanosecond of `CLOCK_MONOTONIC`), read through the
+    `Host` port. `SystemHost` serves an app, `ManualHost` tests, where the same frames give the same run bytes.
+  - Bounds: warm frames allocate nothing. One call fills at most `Settings::frame_points_max` points, the rest counted
+    as cut; frames out of order are counted and left out. A write the store refuses is counted and stops the recorder.
+  - Off by default: `SelfPerf::off()`, no run lent, declares and counts nothing. The gallery's Self-performance switch
+    makes a run in memory (CORE-98) bounded by the `self_perf_bound_mib` setting, 32 MiB by default, a new one each
+    time it goes on. It shows what the run holds of the bound and what was dropped; the Live page follows its chain.
+  - Where: `crates/eventfull_selfperf/src/` (`lib.rs`, `tracks.rs`, `host.rs`, `memory.rs`).
+  - Tested: `eventfull_selfperf` `tests/it/record.rs`, the gallery's `tests/it/live.rs`; bench `eventfull_benchmarks
+    selfperf`, numbers in its README.
+  - Refs: tpm P2555#19nov-1515.
+- ✅ **TL-70 point-columns-vanish**
+  - An envelope column a point long always fills at least one pixel, so a flat stretch shows its band, not only its
+    mean line.
+  - ve_gpu's `Batch::columns` folds the columns of one pixel into one band column, at least a pixel high about its
+    middle and reaching to the next.
+  - Where: `eventfull_gpu/src/series.rs` (`envelope`); ve_gpu `batch/columns.rs` (`fold`).
+  - Tested: `eventfull_gpu` snapshots `frame4_cursor_h_light`, `frame4_off_range_h_light`; ve_gpu
+    `a_band_spans_the_mapped_values_in_whole_pixels`.
+- ✅ **TL-72 cut-text-tooltips**
+  - A text drawn shorter than it is shows its full form on hover. Painters fit texts with `cut::fit` and answer each
+    cut text as a `Cut`; `cut::show` gives each a tooltip and gives its shown text to assistive technology.
+  - Cut: a ruler head's clock name, a second clock's name and relation (`ruler::paint_clock_head`), a lane head's name,
+    an event label the lane's edge cuts. Vertical heads are as wide as the ruler, so names there are cut. A ruler
+    head's time is never cut (TL-47).
+  - Where: `eventfull_timeline/src/cut.rs`, `ruler.rs`, `events.rs`.
+  - Tested: gallery `tests/it/cut.rs` `every_cut_text_on_the_rulers_shows_its_full_form` (every ruler page).
+- ✅ **TL-73 dead-ruler-switch**
+  - Only `ruler::show_head` and `ruler::show_head_follow`, which take the style to set, draw the A B C switch;
+    `paint_head` draws none. So an app cannot draw a switch that does nothing.
+  - The gallery's lane pages keep the style their switch picks.
+  - Tested: gallery `tests/it/cut.rs` `a_lane_page_switch_picks_the_ruler_style`.
+- ✅ **TL-74 hatch-per-renderer**
+  - A hatch covers whole pixels, so a GPU (RADV) and the CPU rasteriser draw it alike and event lane snapshots match on
+    every PC.
+  - `draw::hatch` draws ve_gpu's `Hatch`: lines at 45 degrees every 4 points, in bands of whole pixels a pixel wide for
+    each point. Its phase comes from the whole glyph (`hatch_anchor`), so a glyph the lane's edge cuts keeps its hatch
+    on a pan.
+  - A hatched group's own lines rise (`Slant::Rising`); unknown (unread, past the read bound) falls across them
+    (`Slant::Falling`).
+  - Where: `eventfull_gpu/src/draw.rs`; ve_gpu `Batch::hatch`.
+  - Tested: `eventfull_gpu` `draw::tests::a_hatch_anchor_moves_with_its_glyph`; the event lane snapshots of
+    `eventfull_gpu/tests/snapshots`.
+- ✅ **TL-75 snapshots-per-host**
+  - Snapshot tests render on a CPU rasteriser only, so they pass alike on every PC. A GPU (RADV) rounds blending and
+    edge coverage otherwise: `frame4_series_h_light`, `_h_dark` and `frame2_unread_flags_h_dark`, `_v_dark` differed.
+  - `eventfull_headless::cpu_harness` and `gpu_harness` take llvmpipe first, else another CPU adapter such as
+    lavapipe, and fail without one. llvmpipe and lavapipe draw every snapshot alike.
+  - `.config/nextest.toml` sets `LIBGL_ALWAYS_SOFTWARE=1` for the rendering crates' tests alone: `eventfull_timeline`,
+    `eventfull_gpu`, `eventfull_gallery`, `eventfull_book_shots`, `eventfull_scenarios_ui`.
+  - Where: `crates/eventfull_headless/src/lib.rs`.
+- ✅ **TL-76 overlay-styles**
+  - The debug overlay (TL-68) has three styles, `OverlayStyle` in `OverlaySettings`: facts, layout and memory. Saved
+    with the layout, set by command `view.debug_overlay_style`. The facts stay in the readout in every style.
+  - Layout, chunk band: under the lane on its time axis, a box per chunk, or per chunks starting in one point merged
+    and counted, with the pieces over it. A box is filled by its mean bytes over the track's largest chunk, so its
+    height does not move with pan and zoom. RAM, disk and damaged are filled, unread outlined.
+  - Layout, pyramid band: a lane per summary level, coarsest on top; tree levels with one block in view fold into one
+    lane. A box per block is filled by the share held, merged boxes dotted, a bar when read this frame. The level that
+    answered is marked and two lanes thick.
+  - Memory: the running total of bytes held along the lane, against a fixed scale of the track's held bytes.
+  - Names and scales sit in the lane's head, the legend in the readout strip; hovering a box gives its numbers. Each
+    part switches alone (`chunks`, `pieces`, `pyramid`, `memory`).
+  - Built from the explain (CORE-96) at a column a point and the lane's own reads (`EventLane::read`, series read
+    stamps), never a read of its own. Boxes sit on whole points; a block the lane cannot place is counted in its
+    caption. Both orientations.
+  - Where: `eventfull_view::overlay::LaneBands` (`overlay/lane.rs`); `eventfull_timeline::overlay` (`split_lane`,
+    `paint_lane`, `paint_lane_head`, `lane_hover`), sizes `Sizes::overlay_*_px`, colour `Colors::held`. Gallery element
+    Debug overlay: style and part switches, bands under each lane.
+  - Tested: `eventfull_view` `tests/it/overlay_styles.rs` (exact boxes, levels, states, memory against the reads'
+    counters; a run of 1 200 000 frames covered whole with merged boxes counted; the answering tree level on its own
+    lane; fill stable across zooms; no read in any style; a one point pan moves the bands one point),
+    `tests/it/commands.rs` `the_debug_overlay_style_is_a_layout_setting`; `eventfull_gpu` `tests/it/overlay.rs`
+    (snapshots `overlay_{layout,memory}_{h,v}_{light,dark}` with the long run,
+    `lane_hover_reads_the_box_under_the_pointer`); gallery `tests/it/overlay.rs`
+    `the_styles_switch_and_the_bands_follow_pans_and_zooms`.
+- ✅ **TL-77 ruler-head-cuts**
+  - A ruler head cuts a text only where it is wider than the cell (`HeadPlan` in `ruler.rs`: one room and one font for
+    the cut and the painter). A clock name that does not fit beside the switch sends the switch to the foot.
+  - `ruler::head_need` is the head's least length along the axis for its texts: its name, the head's time (TL-47) and
+    the longest prefix the clock's labels leave out. Past the head's time it does not change on a pan or zoom.
+  - The gallery's heads grow to it (`panel::HeadFit`): 140 to 320 pt across (200 on the ruler page), 40 (64) to 120 pt
+    down. A vertical head is as wide as its ruler and cuts what is wider.
+  - Captions are clipped to their cell, so a wrapped one never covers a head's hover.
+  - Tested: gallery `tests/it/cut.rs` `no_ruler_head_cuts_a_text_that_fits` (every ruler page, style, size,
+    orientation, window and zoom).
+- ✅ **TL-78 dropped-stretch-lanes**
+  - Event and series lanes over a run kept in memory mark what its bound dropped (CORE-98). `EventLane::dropped` and
+    `SeriesLane::dropped` are a `DroppedMark`: from the axis' start to the start of the last item dropped
+    (`Dropped::last_tick_dropped`), with the number of items dropped.
+  - Its end is open, as that item may run past its start: the stripe fades out over its last `DROPPED_OPEN_END_PX` (8)
+    points, unhatched. Time the run still holds is never marked, also for a track whose items were all dropped.
+  - It is drawn hatched on the stripe colour across the lane, named "N dropped" where the text fits, never as empty or
+    zero.
+  - The marks come from `ChainReader::dropped` and `EventReads::dropped`, so any lane over any memory run shows them;
+    the gallery's Live page uses them.
+  - Where: `eventfull_view/src/dropped.rs`; `eventfull_gpu/src/events.rs` (`dropped`); `eventfull_timeline`
+    `events::dropped_text`.
+  - Tested: `eventfull_view` `tests/it/dropped.rs`, `eventfull_gpu` `tests/it/dropped.rs` (pixels; a quiet track wholly
+    dropped), on `eventfull_samples` `LiveSeries::in_memory` and `second_without_events`.
+- ✅ **TL-79 book-shots**
+  - The ww_tape book's data figures are eventfull screenshots, so they never drift from how eventfull looks
+    (`eventfull_book_shots`).
+  - example_drive records the drive's hour at full rate; `ChainReader::from_bytes` reads its pieces as ww_tape wrote
+    them. Each shot stacks panels of a compact ruler over the `mode`, `can0` and `phase_a` lanes, drawn by the
+    timeline's painters and `eventfull_gpu`. Shots are 880 points wide at two pixels a point, in the light and the
+    dark theme.
+  - Shots: `drive-hour`, `fault` (40 ms and 6 ms up to minute 52) and `summary-zoom` (the hour, the second before the
+    trip, 4 ms at the peak). `rf-minute` draws the RF capture's `iq` at 1/100 of its rate (`rf.rs`), I and Q apart
+    (TL-82): the minute, 200 ms and 3 ms around the burst at 7.3 s. Windows leave each label room to show whole.
+  - They render on the CPU rasteriser (`eventfull_headless::gpu_harness`) as lossless PNG at best compression.
+    `just book-shots` writes them and `shots/manifest.toml` (the ww_tape commit of Cargo.lock) to
+    `crates/eventfull_book_shots/shots/`; ww_tape's book copies them.
+  - Tested: `tests/it/shots.rs`: each shot renders twice to equal bytes, under 400 KB, and within 60 pixels of the
+    committed shot; the manifest names the ww_tape commit built.
+  - Open: the log and temp lanes (CORE-109, TL-39), autorange on a log axis (TL-45), damage once lanes show lost data
+    (TL-81).
+- ✅ **TL-80 flags-unread-without-flags**
+  - A group read from chunk directory entries alone, on a track whose definition has no flags, has its flags known, so
+    it is neither hatched nor labelled "flags unread". Such tapes come from a writer that keeps no item tree, as
+    example_drive's `can0`.
+  - `Segment::Entries` carries `flags`: 0 where the definition has none, None only where the track carries flags
+    (`EventReads::with_flags`).
+  - Where: `eventfull_store/src/read/segments.rs`.
+  - Tested: `eventfull_store` `tests/it/segments.rs` `entries_of_a_track_without_flags_have_them_known`.
+- 📋 **TL-81 lost-data-in-lanes**
+  - Event and series lanes mark stretches whose chunks are lost or damaged, as a reader sees a damaged tape (ww_tape's
+    damage page: a flipped bit loses a second of `phase_a`).
+  - Open: only the debug overlay (TL-68) shows lost and damaged washes. The book's damage shot waits for it (TL-79).
+- ✅ **TL-82 complex-series-lanes**
+  - A series lane draws a complex element (`ComplexI16`, `ComplexF32`) as two values per channel, I and Q, in lanes of
+    their own by default (`Channels::Auto`), named `I` and `Q`.
+  - Zoomed out it draws from the per-component minimum, maximum and sum the summaries keep, zoomed in from the samples.
+    `SeriesTrack::channels` counts the values.
+  - Where: `eventfull_view/src/series/read.rs` (`node_values`), `series/mod.rs`.
+  - Tested: `eventfull_view` `tests/it/complex.rs`.
+- ✅ **TL-83 band-column-moire**
+  - An envelope's band covers every pixel once at any scale. So it shows no stripes where the store's columns lie 0.5
+    to 1 point apart; partial-alpha columns overlapping in turn drew light stripes every 13 to 26 points.
+  - ve_gpu's `Batch::columns` folds the columns in one pixel into one band column of whole pixels, each reaching to
+    the next one's pixel.
+  - Where: `eventfull_gpu/src/series.rs` (`envelope`); ve_gpu `batch/columns.rs` (`fold`).
+  - Tested: ve_gpu `a_band_spans_the_mapped_values_in_whole_pixels`; `eventfull_gpu` snapshots
+    `frame4_cursor_h_light_2x`, `frame4_series_v_dark_2x`.
+- ✅ **TL-84 envelope-edge-lines**
+  - An envelope's band has its extremes drawn as lines, 1 point wide at 0.8 of the channel's colour (`EDGE_PX`,
+    `EDGE_ALPHA`). A short burst one column wide stands out of the band as a spike, not a faint hairline (the book's
+    `rf-minute` shot: five 2 ms bursts in a minute).
+  - Where: `eventfull_gpu/src/series.rs` (`envelope`, ve_gpu `ColumnStyle::edge`).
+  - Tested: ve_gpu `edges_and_mean_follow_the_columns`; book shot `rf-minute`.
+- 🚧 **TL-85 window-arrangement**
+  - The window's parts with time across (frame 1) or down (frame v01), one arrangement for both orientations.
+  - Layout: `eventfull_view::arrange::arrange` places the window's parts in screen points from its top left (`Area`).
+    The parts: the overview strip and its head cell, the ruler and its head, the marker column (marker lane across),
+    lane heads, lane bodies and the readout bar.
+  - Across: the header column (232, 170 or 128 points by width) left of the rows. Down: the ruler (160, 150 or 76
+    points by style) and the marker column sit on the left, the overview down the right edge. The head band sits over
+    the columns: group tier 22, track tier 54, or 66 over a lane with a value axis.
+  - Slots: every lane, group lane and clock comb in order across (`Slot`), scrolled across and held to the content
+    (`Scroll`), with the counts past either edge for the "+N lanes" chips. Across, every group has its row. Down, the
+    outermost groups sit on the group tier over their columns and a folded group is a 30 point column. A lane group on
+    a clock without a map starts with its comb (TL-23). Lanes of default size grow to fill the window across, at most
+    `GROW_MAX` (4) times (TL-147).
+  - Settings in `Layout::arrangement` (`WindowSettings`): orientation (S1, `Orientation` a wire type), the overview
+    down the side or on top (S11), the marker column by width, names or numbers (S12). The narrow ruler (S3,
+    `NarrowRuler`) is the app's: compact under 900 points when set.
+  - Input: `Arrangement::hit` names the part, slot or group head under a point. `arrange::wheel` maps the wheel to the
+    lanes across or to time, its axes turned with the window (TL-119). `arrange::readout` gives the readout bar's
+    fields (cursor, selection, its extent and rate, the host's own), dropped by priority to the bar's length. The
+    view's width is the width button at its right end (TL-139).
+  - Painter: `eventfull_timeline::window::show` paints the chrome over an arrangement and takes the frame's input.
+    The overview's head cell holds the name and the orientation switch (TL-146); the ruler has its A B C head. Then
+    the marker column, group and lane heads, cursor and selection across the lanes, and the overview strip with the
+    window's box. Last the readout bar, the "+N lanes" chips and the scroll bar.
+  - Lanes come from the host through `LaneContent` (`head`, `bodies`, `body`, `overview`), so packet lanes (E14) and
+    list mode (E16) fill the same slots. Sizes come from the theme (`window::sizes`).
+  - Gallery: page Window (group Assembly) shows frame v01's window over the CAN and phase samples, turned by its
+    overview head's switch or the gallery's, with switches for S3, S11 and S12.
+  - Tested: `eventfull_view` `tests/it/arrange.rs`; `eventfull_timeline` `tests/ui/window.rs`; `eventfull_gallery`
+    `tests/it/window.rs`; `eventfull_gpu` `tests/it/window.rs`, snapshots `v01_window_{wide,narrow}_{light,dark}` and
+    `frame1_window_wide_{light,dark}` with event and series lanes.
+  - Open (E7): the readout's item counts and selected item. The marker lane's content: a click places a marker, a
+    drag moves it; until then the lane takes no room without a marker (TL-146). The overview's content (TL-51). Inner
+    open groups' heads with time down (TL-86).
+  - Refs: tpm P2555#18nov-1722, element E13 and the arrangement part of E7.
+- 📋 **TL-86 vertical-inner-group-heads**
+  - With time down, an open group inside another has a head of its own, as stacked tiers or a prefix in the track
+    tier.
+  - Open: today its columns sit under the outer group's tier (`eventfull_view/src/arrange/place.rs`). Nested group
+    heads come with nested lanes and path groups (E8).
+- ✅ **TL-87 lane-layout-allocs**
+  - A warm frame's lane layout and its store reads allocate nothing, at every zoom and in both orientations.
+  - Store: a chain reader keeps the chunks its reads parse in a `ChunkCache`, keyed by run, chain, files, piece and
+    offset. So the readers of one run share one parsed copy, a decoder's and the UI's. Readers a store opens use the
+    store's cache (`StoreOptions::chunk_cache_bytes`). A hit allocates nothing (`read/kept.rs`).
+  - The process' cache (`ChunkCache::process`) serves `RunReader::open`, readers of a run kept in memory, and readers
+    of pieces of no known run under a place of their own. Its budget is `CHUNK_CACHE_BYTES_DEFAULT` (64 MiB) until
+    `set_budget`. A limit drops only the cache's copies, never a run's data.
+  - `EventReads` keeps no parsed chunks or budget of its own: its chunks go to its reader's `ChunkCache`, whose least
+    recently used go first past its budget. Residency's RAM is what the cache keeps; `EventReads::without_cache` reads
+    with none.
+  - A verify and a strict check read the backing and keep nothing. Pieces given as bytes (`PieceBytes`) are parsed in
+    place, not copied. `ChainReader::visit_samples` decodes each chunk's part into the caller's buffer.
+  - `eventfull_view::Texts` holds a lane's texts in one buffer kept across frames.
+  - Series lane: `series::layout_into` refills a kept `SeriesLane`. Columns, points and ticks are flat lists named by
+    ranges, texts in its `Texts`, the layout's buffers in a private scratch. The store reads into kept values
+    (`series_columns_into`, `series_visit_into`).
+  - The store's grid stays the largest power of two at or under a point's samples, from sample 0. The layout folds the
+    grid's neighbouring columns whose middles fall in one point into one (`read::Columns`): min of mins, max of maxes,
+    the mean of all their samples. Column sums are taken in stored steps and scaled once per scale, so a pan by whole
+    points moves no column and no mean.
+  - Event lane: `events::layout_into` lays a lane out again into the `EventLane` it keeps, its room kept: bars and texts
+    in lane-owned buffers (`EventLane::bins`, `EventLane::text`). The decoder writes into `Texts`; the store's segment
+    walk and scans hold their buffers in place.
+  - Where: `eventfull_store/src/live.rs` (`ChunkCache`), `read/kept.rs`; `eventfull_view/src/texts.rs`, `series/`,
+    `events/`.
+  - Tested: `eventfull_view` `tests/it/event_allocs.rs`, `tests/it/series_allocs.rs`; benches `event-lane` (120 M
+    events), `series-lane` (10 h of 3 channels at 48 kHz).
+  - Open: a run kept in memory copies a chunk's block once per parse until ww_tape freezes closed pieces
+    (`TODO(TL-87)` in `eventfull_store/src/sources.rs`, P2646#23nov-1608).
+  - Refs: tpm P2555#23nov-2000; TL-88 (what egui's painting still allocates).
+- 📋 **TL-89 summary-blocks-in-cache**
+  - Decoded series summary blocks are kept in the store's `ChunkCache` too, one budget for every decoded block.
+  - Open: they are kept per chain reader, up to `SERIES_BLOCKS_KEPT` (32 MiB) each, outside the `ChunkCache`
+    (`SeriesBlocks` in `eventfull_store/src/read/series_summaries.rs`). So the RAM of many runs read at once grows by
+    32 MiB a chain reader, while parsed chunks share one budget.
+  - Refs: tpm P2555#24nov-1211.
+- ✅ **TL-90 decoders-by-item-type**
+  - What a lane shows of an item comes from a decoder registered for its type (`eventfull_view::decode`).
+  - `Decoders` keys decoders by `ItemType`: the crate and the type path a track's `TypeRef` names, not its bundle's
+    ApiHash. So a store an older build wrote, whose tracks name an older bundle, decodes too (by wire_weaver's
+    evolution rules).
+  - An app's `Decoder` gives an item's labels longest first (`labels`), its colour category from the payload (TL-40),
+    its tooltip lines, and whether its items read as packets.
+  - No decoder: the type's fields by name, decoded by `ww_self`'s dynamic decoder (W1). The bundle is the one the run
+    carries (`Decoders::for_track_in`), else one given to `Decoders::add_bundle` with the track's hash, else the newest
+    given of the type's crate. Else UTF-8 text, else hex.
+  - `LaneDecoder` reads payloads in place by ordinal: `look` for `EventLaneInput`, `category`, and `tooltip` over an
+    item or a group's first `TOOLTIP_ITEMS_MAX` (16) items. `Send + Sync`; a warm call allocates nothing, except the
+    fields fallback, which builds a value tree per call.
+  - Where: `eventfull_view/src/decode/` (`mod.rs`, `lane.rs`, `fields.rs`, `fallback.rs`; `media.rs` for packet
+    tracks' items).
+  - Tested: `eventfull_view` `tests/it/decode.rs`, `src/decode/tests.rs`.
+  - Open: the store keeps a run's bundle hashes, not their bytes, so the host passes the bundles it knows (TL-93).
+  - Refs: tpm P2555#14nov-2105d.
+- ✅ **TL-91 view-bin-cache**
+  - The view cache of bins of an events track, part 2 of the rendering design: `eventfull_view::events::BinCache`.
+  - Bins of count, flags OR, first and last start, latest end and ordinals, on a global grid of the view's clock. Level
+    `shift` has bins of `2^shift` ticks, levels a factor of two apart; a frame takes the level of 2 to 4 bins a point
+    (`level_shift`). Kept sparse in tiles of `TILE_BINS` (256) bins, built only for what a frame asks.
+  - A tile is built from the nearest finer level kept (joined, the parts it lacks from the store), else from the store.
+    Items are walked under `WALK_BELOW_ITEMS_PER_BIN` (8192) a bin (`with_walk_below`), else a lower bound and
+    `EventReads::node` per bin holding items, which still decodes the bin's two end leaf blocks. Every bin is exact
+    whatever built it.
+  - Tiles unused past the timeout (`TIMEOUT_DEFAULT`, 10 s) go at `set_now` (time from the host); at most `TILES_MAX`
+    (4096) are kept, the request being served never cut. New items drop the tiles reaching past the last sealed item's
+    start (`EventReads::open_first`), dropped first items the tiles holding them. Another track or clock, or `clear`,
+    empties the cache.
+  - `events::layout_into(reads, input, Some(&mut cache), lane)` reads a window of at least `BINS_FROM_ITEMS_PER_PX` (4)
+    items a point from the bins, within `BINS_REACH_PX` (512) points past each edge. Sparser windows, and any store
+    error, read the store's segments.
+  - A frame keeps the level of 2 to 4 bins a point and reads the level of 1 to 2, joined from it and kept too.
+    Neighbouring bins without errors join in one histogram bar and one cell, as the merge would join them. A warm frame
+    over kept bins allocates nothing.
+  - On `eventfull_benchmarks view-bins` (build-1 at load 18, 24 Nov 2026): 100 lanes of 2000 points over a 10 M event
+    track at full zoom-out, labels on, one thread. A warm frame takes 11.2 ms median, within 16.7 ms, allocating
+    nothing; from the store's segments 43 ms. A pan by a tenth of the window builds no tile, 15 ms.
+  - Where: `eventfull_view/src/events/bins.rs`, `events/labels.rs` (each text measured once).
+  - Tested: `eventfull_view` `tests/it/bins.rs` against a naive model of counts, flags and extents per bin, for every
+    source; pan reuse, timeout, growth of a live run, a lane from bins against one from the store. Bench `view-bins`.
+  - Refs: tpm P2555 `time-storage.md`, E7 widget-on-store; TL-94 (the first build).
+- ✅ **TL-92 widget-on-store**
+  - `eventfull_timeline::widget::Timeline` draws a store in the window (TL-85): it keeps the track catalogue
+    (CORE-111) and lays out the visible lanes on a worker thread, two draw lists taking turns, while a frame draws the
+    last one finished.
+  - Lanes are rebuilt only when the catalogue's version or the layout moves; the scroll keeps the first lane in view
+    by its track. A warm pan allocates nothing on the worker. The first frame's bin build runs under a budget per list
+    (TL-94).
+  - Lane bodies go to a `SurfaceProvider` (`surface.rs`; on the GPU, TL-95); texts over them stay on egui's painter.
+    The worker measures labels from its own glyph widths, never waiting on egui's context lock (`widget/glyphs.rs`).
+  - Items are decoded by `Timeline::set_decoders` (TL-90): labels through the lane's `look`, a lone item's colour
+    category, tooltip lines; each track's decoder is chosen once per epoch. Event lanes read from a `BinCache` per
+    track kept on the worker across epochs (TL-91).
+  - Hover: the nearest mark within `HOVER_REACH_PX` (3 points) lists its first `TOOLTIP_ITEMS_MAX` (16) items in a
+    tooltip, read on the worker. The hovered mark is its lane's focus (`Surface::focus`): the provider veils the lane
+    outside it, and its other labels fade (`surface::dimmed`).
+  - A lane group on a clock without a map to the view's (TL-23) is laid out on its own axis: the view's span and its
+    offset from the run's start (`Frame::run`), counted from the group's first item (`widget/worker.rs`, `own_axes`).
+    Its comb row draws that clock's own time (`ruler::own_comb`); its head names the clock.
+  - A series of a run being written is read from the run's files as far as they hold them and followed in place at
+    each change (`widget/reads.rs`, CORE-113). A track whose chain changed takes its new samples; one whose chain was
+    read again whole is opened again.
+  - Input is the window's (TL-119): drag scrubs the cursor, middle-drag pans, right-drag zooms, double-click fits the
+    run.
+  - Measured (`eventfull_benchmarks widget`, gpd-omarchy, load 2.3, 24 Nov 2026), p95 of a pan frame, UI and worker:
     a 10 M event track 0.24 and 0.08 ms; a 10 h series, 3 channels at 48 kHz, 0.27 and 0.62 ms; 100 tracks of 100 k
-    events, all visible, 2.70 and 5.12 ms. All within 16.7 ms. First build: 10 M events 113 ms over 22 frames, 100
-    tracks 1.29 s over 35 frames; the series' first list 2.7 s (TL-98: 2.68 s on a 64 KiB-block store). UI frames allocate (egui's tessellation,
-    1.3k to 8.9k a frame); the worker's warm list allocates nothing (`tests/ui/widget.rs`).
-- 🚧 **TL-98 series-first-list**: the widget's first draw list over a 10 h series (3 i16 channels at 48 kHz) at full
-  zoom-out (`eventfull_benchmarks widget`, `CASE=series`); the lane stays empty until it is done.
-  - Profiled (samply, 24 Nov 2026): 98% was `ChainReader::open` of the series chain, three times a list. Summary
-    blocks of 2 KiB made 360 035 index entries an hour of samples beside 989 chunks; every open read and sorted them.
-  - Done: summary blocks up to `RunOptions::summary_block_bytes` (64 KiB; `write.rs`), 11 286 entries an hour;
-    `Store::described` of a closed run kept with the store's opened runs (`parts.rs`, `RunIndex::described`), two
-    opens a list. 10 h on gpd-omarchy (load 7 to 38): first list 5.47 s before, 2.68 s after; pan worker p95 2.56
-    ms before, 1.16 ms after.
-  - Open: 88% of what is left (4 h, build-1) is `ChainReader::series_timeline` reading every chunk's head for its
-    grid, one read a chunk (10 000 at 10 h). Index entries carry no grid or scale. Waits for ww_tape to mark in an
-    index entry where a grid starts (tpm P2646#24nov-1210); then the timeline comes from the index at open.
-- ✅ **TL-95 gpu-lane-bodies**: lane bodies are drawn on the GPU only, through wgpu (P2555#23nov-2029): `eventfull_gpu::GpuLanes`, the
-  `SurfaceProvider` on vhrd_egui's `ve_gpu::Batch`. An event lane's glyphs are rects, segments, diamonds, hatches and a gradient for a dropped
-  stretch's open end (`eventfull_gpu/src/events.rs`); a series lane's envelopes are range columns mapped to points on the CPU, so a log axis
-  draws as a linear one does, its traces and dashed lines segments, its rings rounded rects (`series.rs`). One batch a provider frame, one
-  paint callback; `surface::paint_lane` draws a lane on its own (gallery, book shots). Texts stay with `eventfull_timeline`'s egui painters
-  (`events::paint_texts`, `series::paint_over`), drawn after the bodies. Without a wgpu render state (eframe's glow) `GpuLanes::new` refuses
-  with `NoWgpu`, and the gallery says so. A warm frame allocates nothing in the provider (`tests/it/allocs.rs`). The lane-body snapshots
-  render on llvmpipe through `eventfull_headless::gpu_harness` (`crates/eventfull_gpu/tests/`): frame 2's match the egui pictures within
-  their tolerance; frame 1's within 0.6 % of pixels past 8 levels; frame 4's up to 2.3 % at 1x and 3.9 % at 2x, nearly all of it the 2 point
-  rings on samples (an exact circle against egui's polygon) and, before TL-96, the edges.
-- ✅ **TL-96 envelope-edges-hairline**: fixed: an envelope's edges were ve_gpu's one-pixel hairline at any scale, where egui's painter
-  drew them a point wide, so at 2 pixels a point they were half as thick. Now `EDGE_PX` (1 point) is the edges' stroke, drawn as egui
-  strokes a line by ve_gpu's column edges of a width (vhrd_egui GPU-7; `crates/eventfull_gpu/src/series.rs`). Snapshots `*_2x` and the
-  book shots refreshed.
-- ✅ **TL-97 overlay-lane-painting**: `Timeline` draws an overlay lane's layers (TRK-18) in its one rect, LP-6 of P2555 lane
-  placement (`widget/layers.rs`). A lane with a series draws every track over the whole lane: series as channels of one lane in
-  colours past the layers under them, on the union range of their value type (`Extents::merge`), a second type on its own range
-  with its scale at the lane's far edge; event tracks as bands (`eventfull_gpu` `events::bands`). Event tracks alone get a row
-  each, never interleaved. Each layer is a `Surface` of its own with its `surface::Layer`, more instances in the same paint
-  callback; only the host draws the zero lines and the cursor's line. The head lists a chip per track with its value at the
-  cursor (a series' first two channels, an event track's items there); a click makes a chip's track the one hover reads
-  (`Timeline::active_layer`, `set_active_layer`). Cursor values of series layers stack under each other's. A warm pan over an
-  overlay lane allocates nothing on the worker. Tests: `tests/ui/widget.rs` (rows, bands, shared and own ranges, chips, warm
-  pan), `eventfull_gpu` `lib.rs` (bands, zero line). Open: layers pinned to another run (TRK-19).
-- ✅ **TL-99 packet-rows**: with time down, an events track's items as packet rows and a selected row's inspector card
-  (tpm P2555#18nov-1722b, element E14, frame v02).
+    events, all visible, 2.70 and 5.12 ms.
+  - Measured first builds: 10 M events 113 ms over 22 frames, 100 tracks 1.29 s over 35 frames, the series' first
+    list 2.68 s (TL-98). UI frames allocate 1.3k to 8.9k a frame (egui's tessellation); the worker's warm list
+    allocates nothing.
+  - Where: `eventfull_timeline/src/widget/` (`mod.rs`, `worker.rs`, `reads.rs`, `glyphs.rs`).
+  - Tested: `eventfull_timeline` `tests/ui/widget.rs`; bench `eventfull_benchmarks widget`.
+- 📋 **TL-93 bundles-from-the-run**
+  - `ChainReader` gives the bytes of a run's `Describe::Bundle` records by hash, so `Decoders` reads the types of any
+    run, not only those whose bundle the host has (TL-90).
+  - Open: `Described` keeps only the bundles' hashes (`Described::bundles`), and no reader hands their bytes to
+    `Decoders::for_track_in`.
+- ✅ **TL-94 bins-first-build**
+  - A `BinCache` takes a build budget (`set_budget`), in items walked and bins searched at `SEARCH_BIN_COST`. So a
+    lane's first frame over a 10 M event track does not wait for bins built from every item, about 190 ms a lane.
+  - A tile is built whole once started, and none is started past the budget. A lane whose tiles are not all built draws
+    the store's segments and says `EventLane::bins_pending`.
+  - The widget's worker shares one budget over a list's lanes (`TimelineOptions::bin_build_cost`,
+    `BIN_BUILD_COST_PER_LIST`, 200 000) and lays the request out again while a lane is pending; `settled` waits for it.
+  - Where: `eventfull_view/src/events/bins.rs`; `eventfull_timeline/src/widget/worker.rs`.
+  - Tested: `eventfull_view` `tests/it/bins.rs` `a_budget_spreads_the_first_build_over_layouts`; `eventfull_timeline`
+    `tests/ui/widget.rs` `a_small_bin_budget_builds_over_several_lists`.
+- ✅ **TL-95 gpu-lane-bodies**
+  - Lane bodies are drawn on the GPU only, through wgpu: `eventfull_gpu::GpuLanes`, the `SurfaceProvider` on
+    vhrd_egui's `ve_gpu::Batch`, one batch a provider frame and one paint callback.
+  - An event lane's glyphs are rects, segments, diamonds, hatches and a gradient for a dropped stretch's open end
+    (`events.rs`). A series lane's envelopes are range columns mapped to points on the CPU, so a log axis draws as a
+    linear one does; traces and dashed lines are segments, rings rounded rects (`series.rs`).
+  - Texts stay with `eventfull_timeline`'s egui painters (`events::paint_texts`, `series::paint_over`), drawn after the
+    bodies. `surface::paint_lane` draws a lane on its own (gallery, book shots).
+  - Without a wgpu render state (eframe's glow) `GpuLanes::new` refuses with `NoWgpu`, and the gallery says so. A warm
+    frame allocates nothing in the provider.
+  - Where: `crates/eventfull_gpu/src/` (`lib.rs`, `events.rs`, `series.rs`, `packets.rs`, `draw.rs`).
+  - Tested: `eventfull_gpu` `tests/it/allocs.rs`; lane-body snapshots on llvmpipe through
+    `eventfull_headless::gpu_harness`. Against the egui pictures: frame 2 within tolerance, frame 1 within 0.6 % of
+    pixels past 8 levels, frame 4 up to 2.3 % at 1x and 3.9 % at 2x, nearly all the 2 point rings on samples.
+  - Refs: P2555#23nov-2029.
+- ✅ **TL-96 envelope-edges-hairline**
+  - An envelope's edges are a stroke of `EDGE_PX` (1 point) at any scale, drawn as egui draws a line, through ve_gpu's
+    column edges of a width; before, they were a one-pixel hairline, half as thick at 2 pixels a point.
+  - Where: `crates/eventfull_gpu/src/series.rs`.
+  - Tested: snapshots `*_2x` and the book shots.
+  - Refs: vhrd_egui GPU-7.
+- ✅ **TL-97 overlay-lane-painting**
+  - `Timeline` draws an overlay lane's layers (TRK-18) in its one rect. Each layer is a `Surface` of its own with its
+    `surface::Layer`, more instances in the same paint callback; only the host draws the zero lines and the cursor's
+    line.
+  - A lane with a series draws every track over the whole lane: series as channels in colours past the layers under
+    them, on the union range of their value type (`Extents::merge`). A second type gets its own range with its scale at
+    the lane's far edge; event tracks draw as bands (`eventfull_gpu` `events::bands`).
+  - Event tracks alone get a row each, never interleaved.
+  - The head lists a chip per track with its value at the cursor (a series' first two channels, an event track's items
+    there). A click makes a chip's track the one hover reads (`Timeline::active_layer`, `set_active_layer`). Cursor
+    values of series layers stack under each other's. A warm pan allocates nothing on the worker.
+  - Where: `eventfull_timeline/src/widget/layers.rs`.
+  - Tested: `eventfull_timeline` `tests/ui/widget.rs` (rows, bands, shared and own ranges, chips, warm pan),
+    `eventfull_gpu` `lib.rs` (bands, zero line).
+  - Open: layers pinned to another run (TRK-19).
+  - Refs: LP-6 of P2555 lane placement.
+- 🚧 **TL-98 series-first-list**
+  - The widget's first draw list over a 10 h series (3 i16 channels at 48 kHz) at full zoom-out
+    (`eventfull_benchmarks widget`, `CASE=series`); the lane stays empty until it is done.
+  - Summary blocks hold up to `RunOptions::summary_block_bytes` (`SUMMARY_BLOCK_BYTES_DEFAULT`, 64 KiB;
+    `eventfull_store/src/write.rs`): 11 286 index entries an hour of samples, where 2 KiB blocks made 360 035.
+  - A closed run's definitions are kept with the store's opened runs (`parts.rs`, `RunIndex::described`), two chain
+    opens a list. 10 h on gpd-omarchy: first list 2.68 s, pan worker p95 1.16 ms.
+  - Open: 88% of what is left (4 h, build-1) is `ChainReader::series_timeline` reading every chunk's head for its grid,
+    one read a chunk (10 000 at 10 h). Index entries carry no grid or scale. Waits for ww_tape to mark in an index
+    entry where a grid starts; then the timeline comes from the index at open.
+  - Refs: tpm P2646#24nov-1210.
+- ✅ **TL-99 packet-rows**
+  - With time down, an events track's items draw as packet rows, and a selected row opens an inspector card (element
+    E14, frame v02).
   - Decoding: `Decoder::packet` fills a kept `decode::Packet`: direction, id, length, name or note, fields with unit,
-    bit range (of the bytes shown raw) and raw value, and the data range shown raw. `Decoder::packets` says a track's
-    items read as packets. Without one, the fields fallback gives the type's name and its top-level fields; text and
-    hex give the length, the text and the bytes.
-  - Layout: `eventfull_view::packets::layout_into` reads, merges and bins as an event lane does, with the row rule
-    (S8, `RowRule::Line`: starts under 16 points apart merge, counted from each start) or the glyph rule
-    (`RowRule::Glyph`, a crowded row shows no texts). A row: tick, Δ, direction, id, length, decoded line cut to its
-    room, raw bytes (8, then `… +N B`); parts drop by width (raw under 520, fields under 240, Δ under 200, length under
-    160). A group: band, bracket, a density bar per 2 points, count, ids with counts read from its first 32 items,
-    warnings, `over` its length when tall; items on one tick say so. Errors are rows and groups of their own on top;
-    a normal row under one shows no texts, a group's line steps past it. A warm layout allocates nothing.
+    bit range and raw value, and the data range shown raw. `Decoder::packets` says a track's items read as packets.
+    Without one, the fields fallback gives the type's name and its top-level fields; text and hex give the length, the
+    text and the bytes.
+  - Layout: `eventfull_view::packets::layout_into` reads, merges and bins as an event lane does. The row rule merges
+    starts under `ROW_PX` (16 points) apart, counted from each start (S8, `RowRule::Line`); the glyph rule
+    (`RowRule::Glyph`) leaves a crowded row without texts.
+  - A row: tick, Δ, direction, id, length, decoded line cut to its room, raw bytes (8, then `… +N B`). Parts drop by
+    width: raw under `RAW_FROM_PX` (520), fields under 240, Δ under 200, length under 160.
+  - A group: band, bracket, a density bar per 2 points, count, ids with counts read from its first 32 items, warnings,
+    `over` its length when tall; items on one tick say so. Errors are rows and groups of their own on top; a normal row
+    under one shows no texts. A warm layout allocates nothing.
   - Card: under the selected row, over the rows below (S9's default); over the row at the lane's foot. Header with the
     exact time, a line per field (name, value, unit, bits, raw), the bit diagram of up to 16 data bytes coloured by
     field with each byte's hex, else hex lines of 16 bytes with offsets.
@@ -1319,953 +2130,723 @@ the storage.
     `LaneDef::rows` (S8).
   - Drawing: bodies on the GPU (`surface::Body::Packets`, `eventfull_gpu/src/packets.rs`), texts and the card on egui's
     painter (`eventfull_timeline/src/packets.rs`). The widget gives a packet lane a 384 point column
-    (`PACKET_COLUMN_PX`); a click selects a row and a second click lets go (`Timeline::selected`); hover reads the row.
-  - Gallery page "Packet rows" (`pages/packets.rs`). Decoders of the samples' CAN frames: `eventfull_sample_decoders`.
-  - Bench (`eventfull_benchmarks widget`, 10 M frame CAN track, a 384 x 960 point column): worker p95 0.23 ms at full
-    zoom-out, 0.27 ms in a 10 s window, 0.32 ms in a 5 ms one (rows apart), against 2 ms; UI p95 0.21 ms.
+    (`PACKET_COLUMN_PX`); a click selects a row, a second click lets go (`Timeline::selected`); hover reads the row.
+  - Gallery page "Packet rows" (`pages/packets.rs`); the samples' CAN decoders are in `eventfull_sample_decoders`.
+  - Measured (`eventfull_benchmarks widget`, 10 M frame CAN track, a 384 x 960 point column): worker p95 0.23 ms at
+    full zoom-out, 0.27 ms in a 10 s window, 0.32 ms in a 5 ms one, against 2 ms; UI p95 0.21 ms.
+  - Where: `eventfull_view/src/packets/`, `eventfull_view/src/decode/packet.rs`.
   - Tested: `eventfull_view` `tests/it/packets.rs`, `eventfull_gpu` `tests/it/packets.rs` (snapshots `v02_zooms_*`,
     `v02_card_*`), `eventfull_timeline` `tests/ui/widget.rs` (rows, selection, warm pan without allocations),
-    `eventfull_gallery` `tests/it/packets.rs`.
-  - Open: the focus veil is not drawn on packet lanes. S9's time-stretched inspector is TL-100.
-- 📋 **TL-100 time-stretched-inspector**: S9's alternative card for a selected packet row: the time axis stretched
-  open under the row so the card takes room in time instead of lying over the rows below.
-- ✅ **TL-63 ui-gallery**: a native window to look at the new UI elements live instead of at snapshots:
-  `eventfull_gallery`, opened by `eventfull-scenarios` (`just scenarios`; its own binary went in SCN-2). A left list of pages, each registered by
-  itself with `inventory` (`PageEntry`); a top bar of switches every page honours: light or dark, horizontal or
-  vertical time, UI zoom (100, 125, 150, 200 % of the display's native scale, applied from the first frame; the
-  pixels per point beside it), the build badge (version, SHA, debug or
-  release; `ve_basics::build_info_label`), and frame times (last, median, worst of the last 240 frame intervals and
-  CPU times, fixed-width, refreshed 10 times a second: `frames.rs`) with a switch to repaint continuously. Pages: Theme
-  (the swatch board, every font at its sizes, a 1 px grid and a 1 px checkerboard, checked by pixels read back at
-  1, 1.25, 1.5 and 2 pixels per point and at every zoom on native 1 and 2: `pages/theme.rs` tests), View model (two `ViewState`s linked by one `ViewContext`, driven by the mouse, printed in exact ticks) and
-  Ruler (TL-47 live, `pages/ruler/`): a ladder of twelve rungs from the wall scale alone through cursor, selection,
-  markers, the other styles, a mapped and an own-origin clock, folded and true-time idle and extreme clocks to a device
-  drifting through a map of 480 segments (its rate in ppm on a strip, magnified 1x, 100x or 10 000x); style, dates,
-  the ruler's size, the fade and the fold knobs apply to all, pan and zoom linked or each alone, only rungs in view laid out.
-  Switches, page and window size are kept between runs.
-  Since TL-115 the pages are one per element variant, each with its story.
-- ✅ **TL-115 gallery-stories**: every gallery page shows one element variant alone, under a story for an engineer new
-  to eventfull: the problem, what the page sets up, what to try, how the element solves it (`Story` on `PageEntry`,
-  drawn by `gallery.rs`; `tests/it/pages.rs` fails a page without one). The list nests group, element, then its pages
-  simplest first (one `order` per page). Ruler: a page per rung, rung 11 a page per extreme (`pages/ruler/pages.rs`);
-  event lane, series lane, packet rows and debug overlay: a page per panel; theme: swatches, fonts, pixel grid. A page
-  shows only the knobs its element takes. Text switch (1x, 1.15x default, 1.3x, 1.5x, kept as a percentage) scales
-  egui's text styles and the theme's four text sizes (`Theme::text_scaled`). Every page but Live is a kittest snapshot
-  below the switches (`tests/it/snapshots.rs`).
-- ✅ **TL-117 comb-pans-as-one**: a pan by part of a pixel moves a ruler's comb by the same whole device pixels:
-  ruler lines round relative to a point fixed to time (`TimeAxis::pan_anchor`) on the device pixel grid
-  (`eventfull_timeline::frame::PixelGrid`), not each to its own nearest point. Tested by
-  `tests/ui/ruler.rs` `a_sub_pixel_pan_moves_the_comb_as_one` at 1x and 1.25x. Ruler hairlines are whole device
-  pixels wide, 1 px up to 1.99x (`PixelGrid::width`; `ticks_are_whole_pixels_at_every_zoom`).
-- 🐛 **TL-116 fixed-card-line-pitch**: the packet card's field and hex lines are 17 and 18 points apart
-  (`eventfull_view::packets::card` `FIELD_LINE_PX`, `HEX_LINE_PX`), whatever the theme's label size; at the gallery's
-  1.3x and 1.5x text the lines overlap. The pitch should come from the theme's label size.
-
-Collected on 13 Oct 2026 from the consumers' trackers (see
-[Where the collected items come from](#where-the-collected-items-come-from)); none of it is started here unless
-the note says so.
-
-- 🚧 **TL-20 analog-track**: a quick plot of numeric tracks exists (Oct 2025, f32 only, see TL-8). Open: auto and
-  manual limits, scaling, styling, a plot on a track or on a separate canvas, other plot kinds (enum states, angle
-  arrows / 2D orientation, FFT), a "quick graph" button on any numeric value, several values on one chart
-  (IOWeaver TL-4 and VIEW-8, N#161, N#50, N#36; RockFace TL-9, RF N#134, N#133, N#154, N#171, N#173, N#177; journal
-  1 Jun 2024).
-- 📋 **TL-15 pan-zoom-controls**: drag pan and pointer-anchored zoom are in `ViewState` (`pan_px`, `zoom_about_px`); the widget binds them in widget-on-store. Open:
-  keyboard shortcuts, buttons, trackpad gestures and a proper time strip (IOWeaver TL-2, N#158, launch).
-- 📋 **TL-16 resize-tracks**: the user resizes a lane; plain scaling for most tracks, a changed layout for tracks
-  with richer data (IOWeaver TL-3, N#159, launch). Needs TL-6.
-- 📋 **TL-17 track-side-panel**: a side panel listing the tracks next to their lanes (IOWeaver TL-1, N#36).
-- 📋 **TL-18 reorder-tracks**: reorder lanes by drag and drop (IOWeaver TL-1, N#36). Needs a stable order first,
-  TL-13.
-- 🚧 **TL-19 track-groups**: collapsible groups of tracks (IOWeaver TL-1, N#36). Groups by path prefix and from
-  the layout, folded or open, in `eventfull_view::lanes` (`tests/it/lanes.rs`); drawing them waits for the widget.
-- 📋 **TL-21 overview-track**: a small track with handles over a longer time span, to see and move the visible
-  window (IOWeaver TL-5, N#164).
-- 📋 **TL-22 time-modes-indicator**: time shown as human-readable time, ms or ns; an indicator with T+hh:mm:ss.zzz
-  since the capture start, M+ since a marker, and the clock since the last reboot (IOWeaver TL-1, N#36).
-- 🚧 **TL-23 clock-domain-ui**: a horizontal separator with drag handles between clock domains, no dragging a
-  track out of its domain, show the time base of a track and highlight the tracks on the same clock (N#36). The
-  storage side is CORE-28. `eventfull_view::lanes` puts each clock with no map path to the view's reference clock
-  in a lane group of its own; the widget lays it out on that clock's own axis from its first item, under a comb row
-  of its own time (TL-92). Open: drag handles on the separator, the tracks on one clock highlighted.
-- 📋 **TL-24 comments-annotations**: a comment pinned to an instant or a range, colours on events, jump between
-  comments, measurements, text boxes and arrows; overlays pick a position that doesn't collide with others
-  (IOWeaver TL-7 and TL-8, N#78, N#127, N#66).
-- ✅ **TL-25 user-event-injection**: the user drops an event on the timeline by click or key, to help find causes
-  (IOWeaver TL-9, N#95). A marker, note, flag, label or grade by its edit key, a span by Alt-drag (API-5,
-  `eventfull_timeline` `widget/edit.rs`; kittest `tests/ui/edit.rs`).
-- 📋 **TL-26 capture-ranges**: draw the active ranges of a track, capture / no-capture and error ranges, and
-  connect / disconnect as cut ends of the track (N#66, N#36; RockFace SRC-1, RF N#181). The data is already there
-  (`set_active`, CORE-3; see CORE-14).
-- 📋 **TL-27 jump-navigation**: jump to the next / previous / first / last event by button and arrow keys, a
-  short toast saying how far the jump went, jump here from a list view or a search, Go To (N#36 "Navigation";
-  IOWeaver ANA-5, N#121). Also by kind: jump to a similar event (N#86), to the previous / next of the same kind
-  (N#88), of the same transaction, the same id or length, the next error, the next event on a different track
-  (N#64 "Buttons to go backwards/forwards").
-- 📋 **TL-28 highlight-and-dim**: dim parts of a track or whole tracks, highlight single events, groups and time
-  ranges, driven by search results or by a decoder's results in another track; blink on a search result (N#36
-  "Highlight"; IOWeaver ANA-6, N#124). Hover dimming is done (TL-92, `Surface::focus`).
-- 📋 **TL-29 rollback-slider**: a handle that sets a virtual end of the capture and hides everything after it,
-  with pause and resume, and a switch back to real time; needs the data processing behind it (N#36 "Rollback";
-  IOWeaver TL-10, N#133, for CAN).
-- 📋 **TL-30 density-view**: density of event clumps as a count, brightness, colour or a tiny histogram, and a
-  density mode on the vertical axis like a chart (IOWeaver TL-13, N#97, N#36). Or encode it into the vertical
-  line itself with dots or stripes, and spread the clump out when zoomed all the way in or when there is room;
-  where decoded numbers exist, draw the clump as a candle like on a trading chart (N#97; journal 1 Jun 2024).
-- 📋 **TL-31 transpose-waterfall**: tracks run from top to bottom (waterfall); a table mode that removes the gaps
-  between events; sub-track columns with headers and resize handles (IOWeaver TL-11, N#160, N#36).
-- 📋 **TL-32 striping**: alternating stripes in the timeline (IOWeaver TL-12, N#63).
-- 📋 **TL-33 timing-overlay**: timing requirements drawn on top of the signals of a track (IOWeaver TL-1, N#36).
-- 📋 **TL-34 debug-overlay**: piece ranges, data sizes, overlapping events in another colour and their count in
-  the track stats, the segmentation level in use and the number of elements in view, stats of the hovered track
-  (N#36 "Debug" and "Performance"; RockFace `main_window/status_bar.rs:27` TODO). Numbers from CORE-32.
-- 📋 **TL-35 hover-snapping**: widen the hover window when nothing else is around, snap better to single events
-  or raise their minimum width to 3-4 px, show some of the real data when hovering a group (in a scroll area),
-  and no tooltips at all when more than a few events overlap (N#66, N#36).
-- 📋 **TL-39 builtin-track-renderers**: ready-made rendering for the kinds every app has, so each app doesn't
-  write its own: bytes of a stream (USART), text and log lines with level and module, state transitions (CORE-45),
-  notes at a time. Protocol frames (CAN, I2C) stay with the app's decoders (N#36 list of track kinds; RockFace
-  LOG-8 plain-text track, RF N#120).
-- 🚧 **TL-40 colour-by-event-type**: ask a track for the colour or the type of an event, so a track can be
-  coloured by event kind and not only by flags (N#36 "Color coding"). Errors and warnings already propagate up
-  through the flags of a group (CORE-4). `Decoder::category` gives an item's category from its payload (TL-90); the
-  store widget sets it on lone items' marks (TL-92).
-- 💡 **TL-41 hdr-charts**: HDR output for charts and FFTs (N#143).
-- 💡 **TL-37 phosphor-glow**: float tracks drawn like an oscilloscope's phosphor (IOWeaver TL-16, N#163; EF
-  sub-tracker).
-- 🚧 **TL-38 media-tracks**: pictures, video frames, a 3D orientation view (a rotating model) and stack traces
-  as track content (N#36). Built, the video part's first piece (P2555#30nov-1937): the host implements
-  `eventfull_view::frames::FrameSource` (a frame index by ordinal with presentation spans and keyframe flags, and
-  decoded YUV pictures, full size or thumbnails); eventfull decodes nothing. `FixedRate` answers the index for a
-  constant rate, exactly (60000/1001 fps on a 1 ns clock). `PictureLane` lays frames out at zoom, a tile per power
-  of two of frames so a pan keeps them; `FrameView` shows the cursor's frame and holds the last picture while the
-  next decodes. `eventfull_gpu::GpuPictures` uploads I420 or NV12 planes once per picture `Arc`, converts BT.601 or
-  BT.709, limited or full range, in WGSL, and refuses without wgpu (`NoWgpu`); `paint_frame_view`,
-  `paint_picture_lane`. The source's clock must be the view's: a single asset's media clock is the run's clock.
-  Tested: eventfull_view `tests/it/frames.rs`; eventfull_gpu `tests/it/pictures.rs` (colours read back, snapshots on
-  llvmpipe, play on a manual clock read back from the frame's counter); gallery page Video. Not yet (P2555#13nov-1920d):
-  the frame index and video as store tracks, the picture lane as a lane of the timeline over such a track, the media
-  clock and its map, thumbnails as results, jumping from a frame to the source file.
-- 🚧 **TL-101 media-contracts**: the decoders' contracts, piece 1 of the decoders plan (P2555#30nov-2129), so a
-  crate that decodes or shows pictures needs neither the store nor the view. `eventfull_picture`: `Picture` and
-  its types moved from `eventfull_view::frames`, `PixelFormat` with `Gray`, `Rgb`, `Rgba`, `Matrix::Bt2020`,
-  `FrameRef`, `FixedRate`; `VideoRead` (frames of a span every frame or per slot of a `FrameRate`, in the source's
-  planes or scaled; `frame_at`, the frame-exact seek), `VideoInfo`, `HwDecode`. Ticks count the source's media
-  clock, 1 ns. no_std, pure Rust, builds for wasm32. `GpuPictures` draws BT.2020 (gray, RGB and RGBA: TL-108). Tested: eventfull_picture `tests/it/` (a `VideoRead` over generated frames), eventfull_gpu
-  `tests/it/pictures.rs`. `eventfull_sound`: `Sound` (interleaved f32, checked), `SoundShape`, `AudioInfo`;
-  `SoundRead` streams a span's sound resampled to a shape (`SoundStream`) and reads samples by index at the
-  stream's own rate, silent outside the sound. Tested: eventfull_sound `tests/it/` (a `SoundRead` over a ramp).
-- 🚧 **TL-102 ffmpeg-reader**: FFmpeg behind the media contracts, piece 2 of the decoders plan (P2555#30nov-2129b):
-  `eventfull_ffmpeg`, the one crate linking FFmpeg (`ffmpeg-next`, system libraries), its range reader moved from
-  zyablik's `zyablik_media` and made generic. `VideoReader` implements `VideoRead`: seek to the keyframe before a
-  span, stepping back further where the index points past it, and to the first byte of an MPEG-TS or MPEG-PS file for
-  a read from its start (a seek there by time lands after its first IDR picture), and back again where a seek lands
-  past the last keyframe and decodes nothing; every frame or one per slot of a rate; the decoder's
-  I420 or NV12, or scaled to I420, NV12, gray, RGB or RGBA through the filter graph with each frame's matrix and
-  range; frames lent without a copy (`Frames::next_frame`) or as pictures, one `Arc` per frame. Hardware decode on
-  VA-API or CUDA with a fallback, also where the device fails as it starts (TL-110), frames copied to memory;
-  `devices()` lists a device only where it decodes a probe clip (TL-110). `SoundReader` implements `SoundRead`:
-  resampled with a pre-roll, silence over gaps and outside the sound. `probe()`, `runtime()`, feature `synth`. No
-  `ffmpeg-next` type in the API. Tested: eventfull_ffmpeg `tests/it/` (zyablik's read cases: frame-exact seek by
-  stamped index, rates, scaling, the tone's phase over any span, a jump, VA-API against the CPU; the contracts).
-  Benchmark: eventfull_benchmarks `media-read` (1080p60 H.264, per device). The writers are TL-105, the frame index
-  TL-109.
-- 📋 **TL-103 windows-decode**: hardware decode on Windows: D3D11VA in `eventfull_ffmpeg`'s `hw.rs` (NVDEC through
-  CUDA as on Linux), a cross-build check with a pinned prebuilt FFmpeg, a run on a Windows PC (decoders plan piece
-  9). `HwDecode::D3d11va` opens no device until then (`TODO(TL-103)`).
-- 🚧 **TL-104 media-player**: the player, piece 6 of the decoders plan (P2555#30nov-2130c): `eventfull_player`, pure
-  Rust, generic over `VideoRead` and `SoundRead`. A picture reader, a sound reader and a thumbnail reader on threads,
-  bounded queues ahead of the playhead (`PlayerSettings`, each limit a named constant). The clock: the sound the device
-  heard, from its own record (`AudioOut::heard`, TL-118), else the wall clock times the speed (muted, no
-  sound, a lost device, a speed other than 1). Seek and scrub by generation. A scrub while paused shows a stand-in at
-  once (`OnScreen::stand_in`): the fast video's picture where it covers the tick, else the keyframe before it, standing
-  for the frames up to the tick. The exact frame decodes once the playhead stood still `scrub_settle_ms` (120 ms) on the
-  wall clock, so a drag decodes only stand-ins and the frame where it stops; `Player::settles_in` tells the host when
-  to repaint. The frame view replaces a stand-in with the frame's own picture (`FrameSource::full_picture`). The J/K/L ladder: muted above 1, keyframes only above `FAST_ABOVE` (a fast video there: TL-129), reverse by group of
-  pictures. `PlayerFrames` is the `FrameSource` (frame on screen, thumbnails); `Player::drive` puts the view's
-  playhead (`PlaySource::Host`). Tested: eventfull_player `tests/it/` (generated sources and `FakeAudioOut` on a
-  manual clock: the picture within one frame of the sound heard through play, pause, seek, scrub, every speed, mute,
-  a lost device, the end; no thread outlives the player; FFmpeg's synthetic recording frame-exact by stamp). The real
-  device is TL-106, the gallery's media page TL-107. A variable-rate source plays on TL-109's scanned index; the
-  extent and the readers follow an index that grows (`play.rs`, `synth.rs`). Not yet: reverse and fast play measured
-  on a real recording.
-- ✅ **TL-105 ffmpeg-write**: one read of a file into many outputs, piece 3 of the decoders plan
-  (P2555#30nov-2130), generic forms of zyablik's proxy writer. `eventfull_ffmpeg::Pump` reads a file once: packets
-  to `PacketSink`s, frames decoded on a device or the CPU (in memory either way) to `FrameSink`s, a cancel flag;
-  `Pumped` says where the video and sound end and where the video was decoded. Sinks: `Remux` (streams copied),
-  `VideoEncoder` (an encoder by name with options, a size, every frame or a rate, a GOP), `ImageWriter` (JPEG of
-  keyframes or every frame, named by ms), `RawVideo` (frames of a shape at a step), `RawSound` (f32 or s16),
-  `SoundEncoder` (FLAC or any encoder by name). At a rate, slot `i` holds the frame on screen at `i / rate` from
-  tick 0; sound starts at tick 0, silence over gaps. `FilterGraph` (a `-vf` spec over frames, times kept) and
-  `Filtered` (a sink behind a graph). No `ffmpeg-next` type in the API. Tested: eventfull_ffmpeg
-  `tests/it/write.rs` (zyablik's five proxies of the synth recording in one pump, read back: counts, sizes, scene
-  levels, the tone; a jump, each audio format, 96 kHz, cancel, a filter graph, VA-API against the CPU byte for
-  byte).
-- 🚧 **TL-106 audio-out**: the player's sound device, piece 7 of the decoders plan (P2555#30nov-2130d):
-  `eventfull_audio_out::CpalOut` implements `AudioOut` on cpal (ALSA on Linux, PipeWire through its ALSA plugin;
-  WASAPI; CoreAudio). It opens the default device or one by id (`output_devices`) in the device's own rate and
-  channels, f32 where offered, else converted. The play position: each callback's buffer and its playback timestamp
-  on a line of frames heard over time, nudged by each callback, restarted on a jump, never back; silence the feed
-  did not fill is not counted. A lost or changed device, a stream error or no callback for `STALL_MAX_S` is an
-  `AudioFault`; starting waits at most `START_WAIT_MAX`. The stream lives on its own thread. Tested:
-  `src/position.rs` (sound heard per generation, latency, jitter, jumps, silence, stalls on a given clock); `tests/it/device.rs` (the synth tone
-  through the player into the default device: the device is the clock, it keeps the wall's pace within 30 ms;
-  skipped with a note on a PC without a device); played from the gallery's media page (TL-107). Not yet: a run on Windows and a Mac (piece 9).
-- 🚧 **TL-107 gallery-media-page**: the gallery's Media page, piece 8 of the decoders plan (P2555#30nov-2130e):
-  `eventfull_gallery::pages::media`. A path field and Open (or drop a file on the window; `EVENTFULL_GALLERY_MEDIA`
-  opens one at start; no file picker: eframe has none without a new native dependency) opens a file through
-  `eventfull_ffmpeg` (VA-API, else the CPU) and `eventfull_player` on `eventfull_audio_out::CpalOut`, falling back to
-  no sound with a note. The frame view and the picture lane's thumbnails come from `PlayerFrames`; the timeline shows
-  the playhead `Player::drive` puts there (Space, J, K, L, follow by pages or centre, mute). A click or drag on the
-  picture strip seeks or scrubs. Tested: `tests/it/media.rs` (the synthetic recording with `FakeAudioOut`: the playhead
-  and the frame on screen move only as the sound is taken, a click on the strip seeks, a file that is no media says so);
-  by hand on gpd-omarchy (`--run-ignored only plays_a_long`): a 1 h 720p25 H.264 file played on PipeWire with the
-  tone heard on the sink's monitor, VA-API, picture and playhead in step, a click seeking. Not yet: the frame view and the thumbnails looked at by eye (no screenshot reached the session), variable-rate
-  files (the page plays them on the stream's average rate: it does not scan them into TL-109's index yet), a lane of the file's own tracks beside the strip.
-- ✅ **TL-118 one-sound-clock-record**: the player's clock on a sound device is the sound heard from the device's
-  own record (`AudioOut::heard`, `Heard`), counted per feed generation from the `Taken` that `SoundFeed::fill`
-  returns. It was the feed's samples taken less the device's latency, two records a callback changes one after the
-  other: a read in between put the clock one period ahead, the next one back by the period less the time passed
-  (0.625 ms on a 512-frame period read every 10 ms). The playhead is the furthest sample of the generation heard:
-  a device clock that steps back holds it until it passes it again, a stalled one holds it, a jump ahead moves it.
-  Tested: eventfull_player `tests/it/play.rs`
-  `a_buffer_the_device_took_but_did_not_book_moves_no_clock`, `a_device_clock_that_steps_back_or_stalls_holds_the_playhead`
-  (`FakeAudioOut::take`, `book`, `set_latency`);
-  eventfull_audio_out `src/position.rs` (generations); `tests/it/device.rs` 20 runs in a row under a build.
-- ✅ **TL-120 packets-out**: whole packets and stream parameters, caller sinks, a run from a keyframe: piece E3 of
-  zyablik's media on tape (P2555#1dec-0820c). Built: `Pump::open_source` demuxes a `MediaSource`, a file or a byte
-  stream (a pipe, or `MediaSource::segments` fed one segment after another). `SourcePacket` gives pts and dts as the
-  file has them and on the media clock, duration, `FrameType` (`Idr` from the H.264 or HEVC units, `I`, `P`, `B` from
-  FFmpeg's parser, `Sound`, `Other`), side data and its stream's `StreamParams` (codec, extradata, time base, picture
-  or sound, colour, as plain data). `PacketSink::stream` gets each stream's parameters before its first packet and
-  again where they change: in the container's parameters, or a picture size the parser reads from a new SPS. Tested:
-  eventfull_ffmpeg `tests/it/packets.rs` (the same packets and parameters from a file, a pipe and segments; IDR and
-  recovery-point keyframes in MPEG-TS and MP4; a size change between two parts fed as segments). Caller sinks:
-  `VideoEncoder`, `SoundEncoder` and `ImageWriter` hand `EncodedStream` parameters and `EncodedPacket`s (each with
-  its frame's start on the media clock) to a `PacketOut`, `RawVideo` hands `RawFrame`s to a `FrameOut`, `RawSound`
-  numbered samples and silence to a `SampleOut`; the file sinks are their default outs (`EncodedFile`, `JpegFiles`,
-  `RawVideoFile`, `RawSoundFile`). A `PacketOut` chooses where the codec's setup goes (`Setup`).
-  `VideoEncoderOptions::restart` opens a fresh encoder at every multiple of a length on the media clock. Tested:
-  `tests/it/outs.rs` (one pump into file and caller sinks, the same bytes). `Pump::run_from` reads a span from the
-  IDR at or before its start to a `SpanEnd` another thread may move; `FrameSink::span` tells each sink the span and
-  takes where it needs video until (a restarting encoder encodes the stretches starting in its span whole), and
-  `Pumped::until` says where the read stopped. Sound is placed on a grid of samples from tick 0, a fresh resampler
-  starting at the start of its period, with 1.25 s of preroll and 0.25 s of postroll, so spans joined anywhere write
-  what one `run` writes. Tested: `tests/it/from.rs` (spans joined at IDR pictures in MPEG-TS at 48 kHz and anywhere
-  in MP4 at 44.1 kHz equal one read: thumbnails, every frame, 16 kHz sound bit for bit, a restarting x264's packets;
-  an end moved during a read, also behind what was given).
-- ✅ **TL-121 packet-source**: decode from packets a caller holds, with no copy: piece E4 of zyablik's media on tape
-  (P2555#1dec-0821). A `PacketSource` gives packets in decode order with their streams' `StreamParams`, seeks through
-  its own index and says when it is still being written; `MediaSource::Packets` opens `Pump`, `VideoReader` and
-  `SoundReader` over one as over a file, hardware decode and fallback included. `PacketBytes` wraps any owner of the
-  padded bytes (a slice of a ww_tape `MappedTape` with its hold, an `Arc<[u8]>`) in a read-only FFmpeg buffer: the
-  decoder takes a reference, frame threads keep the owner alive, the last reference drops it. Parameters become
-  FFmpeg's codec parameters (`params_in.rs`); a change of them drains the decoder and opens it again. A growing source
-  is followed by the pump and read to its current end by the readers. `MemoryPackets` keeps a pump's packets as a
-  `PacketSink` and gives them back as a `MemorySource`. Tested: eventfull_ffmpeg `tests/it/held.rs` (the file's frames
-  bit for bit and its sound from MPEG-TS and MP4, also on NVDEC on alma-1b's GTX 1080 Ti; no packet's bytes allocated
-  again on the way to a 4-thread decoder; a seek from the keyframe the index names; a source waited for while written;
-  a size change between two parts), `src/held.rs` unit tests (padding, in place, owner dropped once); eventfull_player
-  `tests/it/synth.rs` (held packets play frame-exact against their sound). Not yet: VA-API not checked (no device on
-  alma-1b). The packet track and its `PacketSource` over `MappedTape`: TL-124.
-- ✅ **TL-123 mux-from-packets**: a container written from stream parameters and packets, stream copy: piece E5 of
-  zyablik's media on tape (P2555#1dec-0821b), for `zyablik export source`. `PacketMux::create` writes the header from
-  `StreamParams` (codec tags a container does not take reset, as FFmpeg's stream copy does); `packet` takes a
-  `HeldPacket` and hands its `PacketBytes` to the muxer by reference; the muxer's own bitstream filters convert
-  Annex B and ADTS where MP4 needs it and back. Decode timestamps that go back, or a pts before its dts, are refused with
-  `PacketsError::Timestamps` naming the packet and stream. A change of setup goes into MPEG-TS (new extradata as side
-  data) and is refused by MP4 (`PacketsError::Changed`). `PacketMux::copy` reads a `PacketSource` from the keyframe at
-  or before `from` to `to` (packets shown before `to` and the references they need), waits while the source grows, and
-  with `CopyStart::Zero` makes `from` the file's 0: MP4's edit list then plays from the frame on screen at `from`.
-  `Remux` writes through it. Tested: eventfull_ffmpeg `tests/it/mux.rs` (a file's packets into MP4 and MPEG-TS demux
-  to the same packets, bytes and times, and ffprobe reads both; MPEG-TS into MP4 and back keeps times, frame types and
-  frames; a span plays frame-exact in MP4 and from its keyframe in MPEG-TS; a source written in batches followed to its
-  end; timestamps going back refused by packet; a size change into MPEG-TS and refused by MP4; no Rust-side copy of
-  packet bytes, FFmpeg holding several by reference).
-- ✅ **TL-124 packet-track**: a stream's packets on tape, decoded in place: piece E6 of zyablik's media on tape
-  (P2555#1dec-0821c), crate `eventfull_packets` (the store never links FFmpeg). A packet track is an events track in a
-  stream file of its own, window 0, an `eventfull_core::Packet` an item: its start the decode tick, its frame id the
-  stream and its presentation tick (`Packet::frame`), its bytes padded for FFmpeg. The stream's setup (`StreamSetup`:
-  parameters and origin) rides on a writer's first packet and where parameters change; each packet names the item
-  carrying its setup and the IDR picture its group starts at. A video stream's keys track, in the project file, holds
-  a `Key` per keyframe at its presentation tick; `PacketWriter` pushes a key only once its packet's chunk is sealed.
-  `PacketTape` writes a pump's streams, `EncodedTape` an encoder's packets. `TapePackets` is a run's packet tracks as
-  a `PacketSource` in decode order across them: each packet a `PacketBytes` over the mapped stream file, a seek to the
-  IDR picture at or before a tick through the keys, a run followed while written (in the process or by a store open
-  to read). `Keys` merges the run's and its backfill run's keys minus cuts; `find_frame` resolves a frame id.
-  `Recovered` makes the two files agree after a stop: keys past the packets kept are cut (`Call::Cut`, frontier the
-  keys recorded then, `ProjectState::removed_late` for the backfill run's), and a resumed writer pushes the keys of
-  kept keyframes the keys track lost. eventfull_view decodes `Packet` and `Key` items by default (`decode/media.rs`):
-  `IDR 12.3 kB`, coloured by frame type, timestamps, group and setup in the tooltip. Tested: eventfull_packets
-  `tests/it/` (the demuxer's packets back from MPEG-TS and MP4, the file's frames and sound decoded from the tape, keys
-  resolving every frame id, seeks at IDR pictures, packets in the mapped file, followed in the process and from a
-  store open to read, resumed after a close and a stop equal to one write, keys agreeing with the packets kept for a
-  cut at every block boundary of both files, an encoder's packets); eventfull_view `tests/it/media.rs`.
-- ✅ **TL-125 packet-frame-index**: a video packet track's frame index read on demand from its keys
-  (P2555#2dec-0540), `eventfull_packets::TapeFrames`, a `FrameIndex` for the player. The index is the one a scan of
-  every packet gives (zyablik's `FrameIndexing`): each frame held by its presentation tick until a later packet
-  decodes after it or more than 32 are held, a packet without a frame skipped, a frame not after the last placed left
-  out (`place.rs`). `PacketWriter` runs that placement as it writes and gives a key an ordinal (`Key::ordinal`, core
-  wire `w1.2`) where a placement started afresh at its packet agrees with the whole one: a probe beside the writer's
-  placement until both hold the same frames, the same frames placed from the key's tick on; past 1024 packets, at a
-  gap or at `PacketWriter::finish` without an answer, none. A key is pushed once its probe's packets are sealed, so a
-  stop never keeps an ordinal the packets kept do not give. `TapeFrames` reads the frames between two such keys
-  alone, a few groups kept, the frames after the last one once and on while the run is written (`refresh`, `follow`);
-  `Recovered` replays from the last key with an ordinal, which gives the lost keys theirs and the resumed writer its
-  placement. A track whose first packets were dropped counts from its first packet kept. Tested: eventfull_packets
-  `tests/it/frames.rs` against `synth::scan`, the scan as zyablik has it (clean and faulty streams: no frame, late,
-  a tick twice, held past 32, crossing a key, leading a key; an MPEG-TS recording on tape; a run followed while
-  written, by `refresh` and by the thread; a writer stopped and resumed), `place.rs` unit tests. Differs from
-  zyablik's scan in one place: a frame's duration takes the time base of the setup in force, where zyablik's takes
-  1/30 s for every packet that does not carry the setup; only the last frame's span shows it. Measured
-  (`eventfull_benchmarks packet-index`, gpd-omarchy, 2 Dec 2026, page cache warm): one hour at 60 fps, 216000 packets
-  of 4096 bytes (915 MB), an IDR picture every 2 s: the scan of every packet 2149 ms, which a seek at a tick waits for
-  up to that tick; on demand, open 3.4 ms, open to the first frame 3.2 ms, open to a seek at the middle 2.7 ms, a seek
-  spread over the hour reading its group 76 us, a seek in a group kept 0.4 us.
-- 🚧 **TL-130 picture-lane-keys**: a picture lane that never reads on the UI's thread, and zoomed out tiles by keys
-  (P2644#2dec-1402). `FrameIndex` answers from memory: `poll_frame`, `poll_ordinal_at`, and its keys (`KeyRef`: frame 0
-  and the keyframes it places without a read; `keys_len`, `poll_key`, `poll_key_at`). `TapeFrames` answers them from
-  its anchors, kept groups (1280, least recently used dropped) and tail; a group they miss goes to its reader thread
-  (`start_reader`, a ready callback after each read, joined on drop), and the blocking calls read with a file of their
-  own outside the index's lock. `FrameSource` gives its `index()`; `PictureLane` asks only the `poll_` calls: zoomed
-  out to a key or more a tile it tiles at every 2^n-th key, placed from the keys, else by frames as before, the tiles
-  whose frames are read counted (`reading`). `FrameView` holds its picture while the cursor's frame is read;
-  `Player::extent` is taken from memory. Tested: eventfull_view `tests/it/frames.rs` (a source whose blocking calls
-  panic still lays out; key tiles keep their place under a pan; once read, the frames as from memory),
-  eventfull_packets `tests/it/frames.rs` (the poll calls read nothing; the reader reads what they miss). Measured
-  (`eventfull_benchmarks picture-lane`, build-1, 2 Dec 2026, page cache warm): four hours at 60 fps, an IDR picture
-  every 2 s, a 1500-point lane, an index opened anew: a window of 4 s by frames, first layout 31.8 us, its 5 groups
-  read in 3.6 ms, then 2.5 us; 600 s by keys, 8.4 us cold and 0.8 us warm; the whole video 7.8 us and 1.0 us, no
-  group read; no read on the calling thread. Before, on the real 4.4 h broadcast, a cold layout took 235 ms at 600 s
-  and 2.33 s whole.
-- 🐛 **TL-122 player-before-first-frame**: the player shows no frame at tick 0 of an MPEG-TS file, whose sound starts
-  21 ms before its first picture: `on_screen` is `None` until the clock reaches that picture. Seen with
-  eventfull_player `tests/it/synth.rs` on a `.ts` recording.
-- ✅ **TL-108 still-images**: stills without FFmpeg, piece 10 of the decoders plan (P2555#30nov-2130g):
-  `eventfull_image`, pure Rust (`image` with `png` and `jpeg` only: zune-jpeg decodes), builds for wasm32.
-  `decode_picture` (PNG or JPEG bytes as gray, RGB or RGBA; JPEG colour BT.601 full); `Stills` (`VideoRead` for a file
-  or a folder's PNG and JPEG in name order, each shown for a `hold`, decoded on demand and kept, `Scaled` shapes
-  scale and convert to every `PixelFormat`); `encode_jpeg(picture, quality)` in memory for gray, RGB and RGBA
-  (alpha dropped), what zyablik's face crops need. `GpuPictures` draws gray, RGB (uploaded as RGBA) and RGBA with alpha.
-  Tested: eventfull_image `tests/it/` (PNG and JPEG decode, JPEG round trip within 12 per channel, a folder read by
-  span, rate and shape), eventfull_gpu `tests/it/pictures.rs` (colours read back; a PNG and a JPEG in the frame view).
-- ✅ **TL-109 frame-index**: a video's frame index by a packet scan, piece 5 of the decoders plan
-  (P2555#30nov-2130b). `eventfull_ffmpeg::FrameScan` reads the video stream's packets without decoding: each frame's
-  start, keyframe flag and byte offset, put in presentation order. A frame is final once a packet decoded later has a
-  decode time past its start (else after `REORDER_FRAMES_MAX` frames). `ScannedIndex` answers `FrameIndex` while the
-  scan fills it. A file still being written grows the index: `read_on` meets the end, opens the file again, seeks back
-  to the last packet read and goes on; `finish` completes it. `scan(path)` indexes a closed file. `FrameIndex` moved to
-  `eventfull_picture` beside `FrameList` and `IndexedFrame`, the item of piece 15's frame index track
-  (`eventfull_core::media::Frame` plus its tick); the player takes any `FrameIndex`. Tested: eventfull_ffmpeg
-  `tests/it/index.rs` (a variable-rate recording in MP4 and MKV against its decoded frames' starts, spans and keyframe
-  flags; a jump; MPEG-TS and MKV indexed while they grow, equal to the whole file's index), eventfull_player
-  `tests/it/synth.rs` (a variable-rate recording frame-exact on its scanned index). Benchmark: eventfull_benchmarks
-  `frame-index` (a 4 h 720p variable-rate MP4, 648000 frames: 3.3 s on gpd-omarchy). Not yet: the index as a store track (piece 15,
-  P2555#13nov-1920d), the gallery's media page scanning the files it opens (TL-107).
-- ✅ **TL-110 vaapi-decode-probe**: a GPU decoder that opens but does not decode is not offered and not kept.
-  The case: VA-API's V4L2 request driver for Apple's AVD (Asahi Linux on an M1) opens and decodes a file from its
-  start, but fails ("cannot decode into the already-exported surface layout", `Input/output error`) at the first
-  picture of a fresh decode from a later keyframe of an H.264 stream with B-frames and container-held headers: every
-  seek, and a file cut at such a keyframe. `devices()` encodes a 16-frame clip with libx264 (B-frames, headers
-  apart) and counts a device only where its decode from the second keyframe gives the CPU's pictures
-  (`video/probe.rs`; without libx264 no GPU counts). A `VideoReader` whose device fails before its first frame
-  reopens on its fallback and starts the read again; a `Pump` whose device fails within its first 64 packets decodes
-  them again on the fallback, frames already given dropped. Either reports it once as a `Fallback`
-  (`VideoReader::take_fallback`, `Pumped::fallback`); a device that has given frames fails as before, no retry.
-  Tested: eventfull_ffmpeg `tests/it/read.rs` and `tests/it/write.rs` (a reader at a later keyframe, a pump of a
-  cut file: on the M1 both fall back with the CPU's frames; elsewhere nothing falls back).
-
-- ✅ **TL-114 ffmpeg-codec-name**: `VideoReader::codec` names the stream's codec as FFmpeg does (`h264`, `hevc`,
-  `av1`), so a caller can key what it learns about a decoder by codec. Tested: eventfull_ffmpeg `tests/it/read.rs`.
-
-- ✅ **TL-113 ffmpeg-threads**: a decode on every core. `VideoOptions::threads` (`DecodeThreads`) sets the CPU
-  decoder's threads: frame threads, slice threads or both, a count or one a core; one by default; a GPU's decoder
-  takes none, and the fallback keeps the setting. `Threaded` runs a frame sink on a thread of its own behind a
-  bounded queue; a frame goes to it by a new reference to the decoder's buffers (`share.rs`), never copied, and the
-  sink's error or panic comes back to the pump. `Pumped::decode_threads` reports what the decoder ran. Tested:
-  eventfull_ffmpeg `tests/it/write.rs` (zyablik's five proxies of a recording with B-frames byte for byte the same on
-  4, 3 frame, 3 slice and one-a-core threads, and with every sink threaded behind queues of 1 and 8; a threaded
-  sink's error and panic reach the pump). Benchmark: eventfull_benchmarks `media-read` on a 180 s 1080p60 H.264
-  file, 14 cores: 464 fps on one thread, 1822 fps on one a core (3.9x).
-- 🚧 **TL-136 pan-cost**: a pan of the timeline settles a frame after the last move wherever its lanes show few items a
-  point (P2644#2dec-2245). Below a leaf block of the item tree a lane's cell is cut in two where its halves stand
-  apart by more than a merge reaches and the block is sparse, under `BINS_FROM_ITEMS_PER_PX`: a sparse track zoomed in
-  reads about the items it shows, not the 2048 of a leaf block and their chunks, and a burst stays one group. On a
-  4.4 h broadcast with every lane in view, a pan at spans of 15 s to 8 min settles in 18 to 54 ms, from 120 to 330 ms.
-  Tested: eventfull_view `tests/it/events.rs` `a_sparse_track_zoomed_in_reads_about_what_it_shows`,
-  `a_pan_never_changes_a_glyph_or_its_label`, `frame2_zooms_around_the_error`. Open: at spans of 15 min to 2 h a pan
-  still takes 0.2 to 0.7 s; a keyframe or packet track's times come only from chunk bodies that hold its payloads,
-  more than the 64 MiB chunk cache keeps.
-- 🚧 **TL-132 zoom-cost**: a zoom step on a 4.4 h, 60 fps broadcast shows its picture lane in about 0.1 s
-  (P2644#2dec-2002b). A picture lane whose frame step reaches a key tiles by keys. A keyframe tile decodes its
-  keyframe alone (`VideoRead::keyframe_at`); the tiles of one group of pictures decode from one seek
-  (`VideoRead::frames_at`), the player's thumbnail reader batching them, and an exact read skips the non-reference
-  frames it never shows. `Timeline::lane_times` gives each lane's layout time to a host's benchmark. Tested:
-  eventfull_view `tests/it/frames.rs` `tiles_whose_frame_step_reaches_a_key_stand_for_keys`, eventfull_ffmpeg
-  `tests/it/read.rs` `a_keyframe_reads_alone_and_ticks_of_a_group_read_from_one_seek`, eventfull_player
-  `tests/it/play.rs` `thumbnails_of_a_group_decode_in_one_read_and_a_keyframe_alone`, eventfull_timeline
-  `tests/ui/widget.rs` `the_list_drawn_times_each_lane`. Open: a packet lane of the whole broadcast takes 7 s to
-  build its bins; tiles of single frames, at spans under 10 s, take 0.7 s.
-- ✅ **TL-131 series-hover**: a tooltip over a series lane gives the time under the pointer and each channel's value
-  there, written as the cursor's: exact with its unit, after the channel's name, both samples where it falls between
-  two (P2644#2dec-1403). The worker lays out the lane under the pointer with `SeriesLaneInput::hover`, the pointer's
-  tick of the view's clock; `SeriesLane::hover` holds the value and `Timeline::pointed_values` hands it to a host.
-  Tested: eventfull_view `tests/it/series.rs` `the_value_at_the_pointer_is_the_cursor_s_there`, eventfull_timeline
-  `tests/ui/widget.rs` `hovering_a_series_shows_each_channel_s_value` (the tooltip's lines in the window).
-- ✅ **TL-133 event-layers**: fixed, an events lane drew and counted only the items of the run the catalogue names for its track, the newest layer's: a track written a run per chunk lost every other chunk's items (P2644#2dec-1512). The worker lays an events lane out over the track's current layers. Each stretch of ticks a run owns (`TimelineTrack::coverage`) is an `EventLayer`: that run's reads and the ordinals of its items starting there, numbered on from one layer to the next (`eventfull_view::events::EventLayers`). `events::layout_layers_into` and `packets::layout_layers_into` lay a lane out over them, each layer's cells and segments apart, so a group never crosses a layer's edge. Hover, `LaneDecoder` and the packet card read through the same numbering. Each layer has a cache of bins, the layers spending one budget; a layer showing part of its run reads the store's segments. A layer of a run being written is taken again after each change, and a put ends the worker's epoch, so a new layer shows. A track no put shows is its run alone, as before. Tested: eventfull_view `tests/it/event_layers.rs` (every chunk run's items from bins and from segments, ordinals on across a chunk's edge, a layer cut short draws its own items, warm frames allocate nothing), eventfull_timeline `tests/ui/widget.rs` `a_track_of_chunk_runs_draws_every_runs_items`.
-- ✅ **TL-134 lane-notes**: resting the pointer on a lane's name shows what its host says of the track: `Timeline::set_lane_notes` takes a `LaneNotes`, a function of the track's facts, called only while that head is hovered (P2644#2dec-2042c). The tooltip gives the track's name, then the note. Each head of a track lane is a widget named by the track for assistive tools; `Timeline::head_rect` gives where it was drawn (`widget/heads.rs`). Tested: eventfull_timeline `tests/ui/widget.rs` `a_lane_s_name_shows_the_host_s_note` (a note shows on its head, none on a track without one, none off the heads).
-- ✅ **TL-135 lane-resize**: a drag on a lane's lower edge in the heads sets its size across the time axis, `LaneDef::across_px` of the layout, whole points from 16 to 800; with time down, the column's right edge (P2644#2dec-2042d). A double-click on the edge gives the lane back its default size. `TimelineResponse::resized` says each change, `done` on release, so a host keeps the size it ends at. The edge grabs 3 points either side and shows the resize pointer (`widget/heads.rs`). Tested: eventfull_timeline `tests/ui/widget.rs` `a_drag_on_a_lane_s_lower_edge_sets_its_size` (the layout, the lane on screen and the reports; the reset).
-- ✅ **TL-137 lane-name-fit**: a lane's name ends in `…` before the value axis' texts of a series lane, or at the head's edge, instead of running under them or past the head (`widget/mod.rs` `elide`, `series::value_axis_room`). Tested: `widget::elide_tests`.
-- ✅ **TL-138 lanes-behind**: the window shows a chip at each edge across with lanes past it: "+N lanes ⌃" at the top of the heads for the lanes scrolled past, "+N lanes ⌄" at the bottom for those still to come ("‹ +N lanes" and "+N lanes ›" with time down) (P2555#3dec-1011). A click scrolls a page that way, the lane the edge cut coming in whole (`Arrangement::page_back`, `page_on`). The UI says lanes, never rows or columns: a track is the data, a lane its drawn strip. Tested: eventfull_view `tests/it/arrange.rs` `a_page_back_ends_with_the_last_lane_the_near_edge_cuts_and_stops_at_the_start`, eventfull_timeline `tests/ui/window.rs` `the_near_chip_brings_back_the_lanes_scrolled_past` (both orientations); gallery page Lanes past both edges.
-- ✅ **TL-139 view-width**: a button at the readout bar's right end shows the window's width ("150 ms ⌃"); a click lists the standard widths, 1 µs to a week (`eventfull_view::VIEW_WIDTHS`), and picking one zooms to it about the cursor where the window shows it, else about its middle (`ViewState::set_span_s`) (P2555#3dec-1011b). Follow keeps the window through it. A width outside the view's limits is listed disabled, its tooltip naming the limit (`ViewState::shows_span`). The readout bar's "view" field is gone: the button shows it. `window::open_width_menu` opens the menu for a key or a host (`window/width.rs`). Tested: eventfull_view `tests/it/window.rs` `a_standard_width_zooms_about_the_cursor_else_the_middle`, eventfull_timeline `tests/ui/window.rs` `the_width_button_lists_standard_widths_and_zooms_about_the_cursor`, `a_width_the_view_does_not_show_is_listed_disabled_with_the_reason`; gallery page Standard view widths.
-- ✅ **TL-140 timeline-follow**: follow keeps the cursor at a set place on screen as playback or live data moves (P2555#3dec-1010). The window's ruler head has a follow button after the A B C switch: off, on (filled), or let go (accent outline) after the person's pan or drag; a click turns follow on, off, or takes the view back (`ruler::show_head_follow`, `FollowButton`). A triangle handle on the ruler's edge at the lanes marks the place, a fraction of the window (`Transport::follow_place`, default the middle); a drag along the ruler moves it and shows a dashed line across the lanes (`window/follow.rs`). `Follow::Place` replaces `Follow::Centre` and is the default. The host says which time to follow: the playhead through `ViewState::drive` while playing, or its own time, such as live data's newest tick, through `ViewState::follow_to`, playing or not. A zoom (`zoom_about_px`, `zoom`) and the width menu (TL-139) keep follow and, while follow moves the window, zoom about the handle; any pan or scrub of the person lets go while follow is on, paused too (Q170). Tested: eventfull_view `tests/it/transport.rs` (`follow_turns_pages_or_holds_the_playhead_at_its_place`, `the_follow_place_stops_at_the_edges_and_refuses_nan`, `a_hosts_follow_time_moves_the_window_playing_or_not_until_a_pan_lets_go`), eventfull_timeline `tests/ui/transport.rs` (`the_follow_button_turns_follow_off_and_takes_the_view_back_after_a_pan`, `a_drag_on_the_handle_moves_where_follow_holds_the_cursor`, `a_zoom_keeps_follow_about_the_handle`); gallery page Following the playhead.
-- ✅ **TL-141 offsets-from-play-start**: while the transport plays, offsets that count from the cursor (S26's default) count from where play began, so the offset comb holds still under the moving playhead instead of sliding across the page with it; zoomed in, that slide crossed a page per span and made the offsets unreadable (P2644#3dec-1003b). `ViewState::played_from` is the cursor when play started or the person last put it (a seek while playing starts it again; a speed change keeps it), none while paused; the timeline passes it as `RulerInput::played_from`, the layout's `reference` is then `Reference::PlayStart` and the head reads "offset from play start". A pinned reference and the window start stay as set. Tested: eventfull_view `tests/it/ruler.rs` `offsets_count_from_where_play_began_while_playing`, `tests/it/transport.rs` `the_view_keeps_where_play_began` (own clock and host playhead); eventfull_timeline `tests/ui/transport.rs` `the_offset_comb_holds_still_while_playing`.
-- ✅ **TL-142 packet-lane-time**: a packet lane draws each packet alone at its frame's presentation tick, so an IDR picture sits on its key in the keys lane; with B-frames it decodes frames before it shows (P2555#3dec-1028). `Decoder::moves` and `Decoder::shown_at` say where an item shows when that is not its start; `EventLaneInput::shown_at` moves each item drawn alone there before labels are placed, keeping its length; groups stay where their items start. The tooltip gives the presentation time first, the decode time under it. The lane's menu, a secondary click on its name (`widget/lane_menu.rs`), switches to decode order: `LaneDef::time`, `ItemTime::Shown` or `Start`, saved in the layout (wire `w1.3`); disabled, saying why, on a lane whose items show at their start. Stored items are unchanged. Packet rows with time down still draw at the decode tick. Gallery: "Packets on one clock" over `SampleStore::with_video`. Tested: eventfull_view `tests/it/media.rs` `packets_draw_at_their_presentation_ticks`, eventfull_timeline `tests/ui/widget.rs` `a_packet_sits_on_its_key_and_the_menu_draws_decode_order`.
-- ✅ **TL-143 lane-info**: an i button at the end of each lane's name opens a window with its track's full definition (P2555#3dec-1028b): kind and item type, label, dimensions, id and number; clock, rate, a series' period, scale and unit; items or samples, their first and last ticks, size on disk and chunks; each run with its state, items and span; the producer, commit and inputs of the run shown; the host's note and what wrote the run. The widget's worker writes an `eventfull_view::sheet::Sheet` for each open window (`track_sheet` over `RunFigures`, the chunk directory's sizes, nothing read a lane does not); `eventfull_timeline::card::sheet` draws it (`widget/info.rs`). A window first opens beside its button. `LaneNotes` now gives a `LaneNote`: `text`, whose first line shows on the name, and `written_by` rows for the window. The name's tooltip stays compact: name, kind and item type, the note's first line. `Timeline::toggle_info`, `info_open`, `info_button`, `sheet`. Gallery: "Lane info". Tested: eventfull_timeline `tests/ui/widget.rs` `the_i_button_opens_the_track_s_definition`, `a_lane_s_name_shows_the_host_s_note`.
-- ✅ **TL-144 rich-tooltips**: every tooltip and the info window draw as one card (P2555#3dec-1028c): a title with its colour swatch and the item's number, a line with its time, then rows of name and value in groups under headings, names dimmed, values in mono with their units dimmer, a swatch of a category's colour or a size bar beside a value. `eventfull_view::card` holds the shared shape (`Row`, `Mark`, `Size`, `size_fill_permille`: a step per doubling up to 16 MiB); `Tooltip` gains `title`, `heading` and `row(..).unit(..).mark(..)` in its kept buffer, so a warm hover still allocates nothing; `Sheet` rows are `SheetRow`s. `eventfull_timeline::card` draws them: `Card`, `items` (an item's card; a group's count and a row per item), `values` (a series lane), `summary` (a lane's name), `sheet`. Packets read as `IDR frame`: Frame (type, size in kB with a bar, keyframe), Stamps, Stream; keys, field decoders and the text and hex fallbacks give titles; the samples' CAN frames give the message, Frame and Signals with units. Gallery: "Item tooltips", each example before (plain lines) and after (the card). Tested: eventfull_view `tests/it/media.rs` `a_packet_track_reads_as_frame_types_and_sizes`, `decode::tests::tooltip_rows_carry_headings_units_and_marks`, eventfull_timeline `tests/ui/widget.rs` `a_hovered_packet_shows_its_card`.
-- ✅ **TL-145 shift-fast-wheel**: holding Shift makes the wheel scroll the lanes or pan time five times as far, on the axis it was turned on, in both orientations (P2555#3dec-1301b). Before, Shift turned the wheel sideways, as egui does by default: egui folds a Shift-held wheel into its x delta, so the window keeps the axis of the last raw wheel event and turns the delta back (`window::unshifted`); `arrange::Wheel::fast` and `FAST_WHEEL` scale it (`arrange/mod.rs`). The controls table in `window/mod.rs` and the Window gallery page say so. Tested: eventfull_view `tests/it/arrange.rs` (`the_wheel_scrolls_lanes_and_sideways_scrolls_time`, `the_wheels_axes_turn_with_the_window_when_time_runs_down`), eventfull_timeline `tests/ui/window.rs` `shift_keeps_the_wheels_axis_and_moves_five_times_as_far`.
-- ✅ **TL-146 viewer-layout**: the window wins vertical room and its overview takes the pointer (P2555#3dec-1259). The toolbar row is gone: the overview's head cell holds the name "eventfull" and the orientation switch, beside the strip on the top row, stacked over the strip where it runs down the side, which now starts beside the lanes (`arrange::Arrangement::overview_head`, `overview_down`, `Hit::OverviewHead`; `window/chrome.rs` `brand`). The project's title or source, such as zyablik's broadcast URL, is the name's tooltip. The overview's window box takes a drag: inside it pans, either end moves that end of the window (a zoom about the other), a click beside it centres the window there (`window/overview.rs`, `OVERVIEW_LABEL`). The marker lane or column takes no room while no marker exists (`arrange::Input::markers`); its content stays owed to E7. `theme::install_tooltip_delay` sets a context's tooltip delay to `TOOLTIP_DELAY_S`, 0.2 s; the gallery installs it. Tested: eventfull_view `tests/it/arrange.rs` (`without_a_marker_the_marker_lane_and_column_take_no_room` and the frames' parts); eventfull_timeline `tests/ui/window.rs` (`the_overview_box_pans_on_a_drag_and_zooms_on_a_drag_of_either_end`, `time_running_down_the_overview_box_drags_along_its_height`, `the_name_shares_the_overviews_row_and_its_tooltip_shows_the_title_soon`, `without_a_marker_the_ruler_sits_right_under_the_overview`); gallery page Before the first marker.
-- ✅ **TL-147 lane-sizes-per-orientation**: a lane keeps one size for time across and one for time down, each with its own default, and lanes of default size fill the window (P2555#3dec-1259b). `LaneDef::down_px` (wire w1.4) beside `across_px`, read and set through `LaneDef::size_px` and `set_size_px` by the layout's orientation; `lanes::build` takes the one for the way time runs. A drag on a lane's edge sets only that way's size and `LaneResize::orientation` tells the host which (zyablik keeps both under `zyablik.lanes`). The defaults stay per orientation (rows 32 or 72 points, columns 110 or 384); `LaneSize::grows` marks a default size, and the arrangement grows such lanes alike into the room left across, up to `arrange::GROW_MAX` (4) times and to whole points (`arrange/place.rs` `Placed::grow`). Tested: eventfull_view `tests/it/arrange.rs` `lanes_of_default_size_grow_to_fill_the_window_across`, `tests/it/layout.rs` round trip; eventfull_timeline `tests/ui/widget.rs` `a_lane_keeps_its_size_for_each_way_time_runs`; gallery page Lane sizes per orientation.
-- ✅ **TL-149 vertical-text**: with time down a packet row's decoded line wraps over the lines free before the next item instead of ending in "…" on one line (P2555#3dec-1301). It breaks after a field, else at a space, else on a char (`packets/text.rs` `wrap`), at most `WRAP_LINES_MAX` (8) lines past its first, kept clear of the next mark's line and of error rows (`Placing::free_lines`); only its last line is cut. Its first line keeps its place after the length; further lines start under the id, past Δ and the direction (`Row::more`, `more_at`, `last_line`). A row with a second line free shows its fields even where the column alone would drop them (below `FIELDS_FROM_PX`). Error rows wrap too, up to the next mark of either pass. A warning or error row's fill, the selected outline and the hit test cover every line; the card goes under the last. Event lanes' labels are unchanged: they choose among their decoder's shorter labels and never cut. Tested: eventfull_view `tests/it/packets.rs` `a_row_wraps_its_line_until_the_next_item`, `packets::text::tests::a_text_wraps_after_fields_then_spaces_then_chars`; eventfull_gpu `v02_*` snapshots; gallery page Text wrapped to the next row.
-- ✅ **TL-129 player-fast-video**: above 2 times the player shows every frame of a fast video, a low-rate proxy of the
-  same picture on the same clock, so fast play moves on evenly where the source alone shows one keyframe per stride
-  (P2644#2dec-1403). `FastVideo` in `PlayerInput`, or `Player::give_fast` later, in place of an earlier one; it reads
-  on a reader thread of its own (`ReaderKind::Fast`), forward and in reverse by group of pictures. Each of its
-  pictures stands for the source's frames its own frame spans (`OnScreen::last`, `OnScreen::stands_for`), so
-  `PlayerFrames` answers the frame view with it. Past the fast video's frames the player shows the source's keyframes,
-  and moves back to the fast video where the playhead crosses into it; at 1 and 2 times, on a seek and once paused it
-  shows the source. `PlayerSettings::fast_above` (was `keyframes_only_above`). Tested: eventfull_player
-  `tests/it/fast.rs` (every fast frame on screen at 4 and 8 times forward and back, standing for the clock's frame; the
-  source at 1 and 2 times; keyframes past the fast video's end and the fast video again on the way back; the source's
-  frame once paused and at the start; a fast video given later takes over and one given after it replaces it, the
-  earlier reader ending).
-- ✅ **TL-127 tape-seek-cost**: a seek of a run's packet tracks costs no look at the store where nothing changed for them
-  (P2644#1dec-0821c). `TapePackets` keeps each video lane's `Keys`, read at the first seek. A seek looks at the store
-  again only where its subscription shows a change of its tracks, a run or the project. A change of a keys track reads
-  only the keys added since (`Keys::read_on`); a run's or the project's change, which may be a cut, reads them whole at
-  the next seek. `TapeFrames::refresh` reads on the same way, so a followed capture reads each key once. Measured
-  (`eventfull_benchmarks packet-seek`, alma-1b, 2 Dec 2026), a seek to its first packet on a closed run at 60 fps with
-  an IDR picture every 2 s: one hour (1800 keys) median 4334 us before, 122 us after; six hours (10800 keys) 10117 us
-  before, 178 us after. Before, every seek took the store's snapshot for each lane and decoded every key. Tested:
-  eventfull_packets `tests/it/follow.rs` (keys read on at each of two stops of a written run equal the keys read whole;
-  seeks while it grows and after its close land where a seek of the closed run lands).
-- ✅ **TL-128 series-look**: a host names a series track's channels, gives its unit, how its channels share the lane
-  and its value scale, for numbers that carry none of their own (P2644#2dec-1403). `SeriesLook` per track label from
-  the host's function in `Decoders::set_series_looks`; the widget's worker applies it to `SeriesLaneInput` (`unit`, `names`,
-  `channels`, `value`). A lane of one channel is named by it, and the value at the cursor starts with it
-  (`low -31.7 dB`). Tested: eventfull_view `tests/it/series.rs` `channel_names_name_lanes_and_cursor_values`.
-- ✅ **TL-126 synth-closed-gop**: the synthetic recording's encoder closes every GOP by default (P2555#2dec-0723).
-  With B-frames and a container whose headers go in extradata (MP4, Matroska), libx264 left later keyframes as
-  open-GOP recovery points, not IDR pictures: only the file's first frame could start a decode. `eventfull_ffmpeg`'s
-  `H264Shape::closed_gop` sets `AV_CODEC_FLAG_CLOSED_GOP` (`Flags::set_flags` overwrites rather than ORs, so it is
-  combined with `GLOBAL_HEADER` in one call); `synth::WriteOptions::closed_gop` (default `true`) carries it to
-  `Recording`'s writer, `false` kept for callers that still want open GOP. Tested: eventfull_ffmpeg
-  `tests/it/packets.rs` (an MP4 file's keyframes all IDR by default; `closed_gop: false` keeps the old recovery-point
-  shape), `tests/it/from.rs` (a resume from a middle IDR picture in MP4 writes what a read from 0 writes);
-  eventfull_packets `tests/it/round_trip.rs` (the keys track lists an IDR at every GOP of an MP4 recording, and a
-  seek to each lands on it, not only the first).
-
-From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawing.
-
-- 📋 **TL-112 user-items-other-clocks**: user items anchored on a clock other than the view's reference clock are
-  not drawn or edited by the timeline: the time axis converts only its own clock. Needs the clock maps the lanes
-  use (`widget/edit.rs` `place_on`).
-- ✅ **TL-111 ffmpeg-render**: what a clip's render needs from one read of a file. `Pump::run_ranges` reads ranges
-  in their order, each sought to the keyframe before it (further back where the index points past it), and gives the
-  frame sinks the ranges back to back on an output clock from tick 0: the first frame is the one on screen at the
-  range's start, given from it; a frame across the end is given to the end; sound is cut to the sample, on the range's
-  grid of samples. `SoundGraph` runs FFmpeg's sound filters from an `-af` spec on the media clock;
-  `Filtered::with_sound` puts one before a sink. `SoundEdit` resamples the sound to a shape and lets a closure change
-  its samples (a mute, a tone) before the sink behind it. `Mux` writes encoded video and sound into one file, the
-  sound held until the first video frame (at most 10 s). `VideoEncoder` and `SoundEncoder` share the encoders with it.
-  Tested: eventfull_ffmpeg `tests/it/render.rs` (three ranges of a stamped recording with B-frames: stamps, times and
-  sample counts exact; sound only; a sound graph muting 1 s to 2 s; an edit's silence exact to the sample; a mux of
-  two ranges read back: stamps in order, the tone). Not yet: hardware encode through VA-API (frames uploaded to the
-  device).
-- 🚧 **TL-42 aggregation-glyphs**: one visual language for "this is several events, zoom in": a minimum width, a
-  pattern, and the count printed in place of the name; a merged bubble lists the first values and the count. The
-  representative is the longest or most severe (CORE-54); errors never merge into normal events; a lone event
-  never disappears (1 px minimum); the collapse decision doesn't flicker at the screen edges; double-click a
-  group zooms to fit it (Tracy, Perfetto, Saleae, Vampir, vis-timeline). Supersedes the ad-hoc part of TL-30 and
-  TL-3. *expected*
-  Event lanes (E3, frame 2): `eventfull_view::events` merges store segments under 3 px when one neighbour is under
-  4 px and draws errors in their own pass on top: a store group whose flags hold an error is an error mark on its
-  pixel, labelled by the names of the error bits in its flags ("CRC, form", `FlagTable`), counted only where its
-  items were read, while the normal glyph under it counts its items. Wide groups get a density
-  histogram on a grid of ticks fixed by the scale, a block or a hatch (OQ1, a setting). Heights rise by the
-  log of the count, one item lowest, a step each decade up to the lane's `CountScale` (S31: 10^4, 10^6 the pick,
-  10^9), saved in `LaneDef::scale`; a count past it draws full with a chevron (`GroupMark::over`). Panning never
-  changes what is shown of the same items: groups never cross a cell line (aligned blocks of the item tree whose
-  starts lie within `CELL_PX`, 256 pt, `events/cells.rs`), a lane reads every cell it meets whole, so a group the
-  edge cuts counts the whole group, the merge and glyph rules run in ticks, and a glyph and its label are laid out
-  whole and cut by the lane's edge (`Mark::reach`, `Label::reach`); labels are placed within their cell from the
-  cell alone (`a_pan_never_changes_a_glyph_or_its_label`). A long burst shows as several groups, one per cell. A
-  frame finds the cells from the item tree and makes one `EventReads::segments` call over them at a point's ticks,
-  bounded by `SEGMENTS_PER_PX_MAX` and `EDGE_SEGMENTS_MAX`, and reads the payloads of the items it labels.
-  `eventfull_timeline::events` paints it in both orientations; the gallery shows it on its Event lane page. Holds
-  and double-click to fit are not done.
-- 🚧 **TL-44 instant-glyphs-and-holds**: a zero-duration event is a fixed-size diamond or triangle whatever the
-  zoom, filled when several coincide; an unchanged value between two samples is a hold bar (Blender dope sheet,
-  Godot, Tracy messages). Settles the minimum-width question of TL-35 and TL-9. *expected*
-  Instants are diamonds of 4 px half size, 5 px for errors (`eventfull_view::events`); hold bars are not done.
-- 🚧 **TL-43 label-fitting**: the decoder offers several label lengths ("0x123 [8] 01 02..", "0x123", "123") and
-  the widget draws the longest that fits, more detail as the event gets wider; the full text is always on hover;
-  one key cycles the amount of text on the canvas: none, labels, labels and values (Tracy name shortening, Sonic
-  Visualiser; Perfetto #142 is the complaint). Needs CORE-59. *expected*
-  Event lanes fit the decoder's longest label clear of the edges, the next glyph and error labels, which win
-  (`eventfull_view::events`, `ItemLook`); the key cycling text amounts is not done.
-- 🚧 **TL-45 analog-drawing-rules**: per pixel column a min-max line with an inner mean or RMS band, then a line
-  with a dot per sample once samples are about 4 px apart (the dots say "these are real samples"); hover reads
-  min / mean / max of the bucket when zoomed out. Step or linear interpolation, a gap policy (connect never,
-  always, under a threshold), Y range that follows the visible window or is locked, log scale, reference lines,
-  off-scale values hidden, clipped or overlapping. The value axis in the header is the control: drag pans, wheel
-  zooms, double-click autoscales, right-click picks units; tracks with the same unit share a scale unless
-  unlinked. Stack and fit commands, a normalised overlay, a derivative view, a min / max band (Audacity,
-  Joulescope, Vivado, iZotope RX, Vampir, Grafana, asammdf, After Effects). The drawing side of TL-20; data from
-  CORE-50. *expected*
-  Series lanes (E4, frame 4): `eventfull_view::series` folds the summary level of at most a point's samples into
-  min-max columns with a mean, and draws a line through the samples with a dot each from 6 px apart. A restart is a
-  cut. Reads are bounded by `NODES_PER_PX_MAX` and
-  `RAW_SAMPLES_PER_PX_MAX`. Columns lie on one grid from sample 0, a power of two wide, half a point to a point
-  (`column_width`): the store's (`ChainReader::series_columns`) zoomed out, the same folded from samples below the
-  coarsest summary node, so a pan never changes a column and a coarser column is the finer ones under it. NaN and infinite samples stay out of envelopes, lines and ranges: they are counted and marked at the
-  lane's edge (`EdgeMark`). Each lane clips what it draws and marks samples past its range. A growing track's range
-  follows `RangeRule`, a setting: widen with a mark where it widened (the pick), or fixed. Channels overlay or get
-  a lane each (S5). The value at the cursor is the sample on its tick, or the two it lies between, marked, written
-  exactly (`CursorValue`). `eventfull_timeline::series` paints it in both orientations; the gallery's Series lane
-  page shows frame 4 live. The value axis is one per lane over every stretch, never flattened per scale: linear or log
-  (`ValueScale`, saved in `LaneDef::values`; lanes sharing a scale share a `ValueAxisState`). Log is symmetric about zero,
-  linear within its floor, so zero and negative values stay on the axis: the floor is the decade under the smallest
-  magnitude away from zero of any scale's data, 1 to `LOG_DECADES_MAX` (6) decades under the top; ticks are decades with
-  SI prefixes, every second, fifth or tenth labelled when crowded. A change of the track's scale (an autoranging meter
-  going from mA to µA, with or without a restart) is a dashed mark saying what a count is worth before and after
-  (`SeriesLane::rescales`). The lane's head is the axis' control (`value_axis_control`): double-click fits the range to
-  the window's data on either scale, right-click opens linear, log, fit and whole track, L toggles linear and log
-  (`tests/it/series.rs` in the gallery, `autorange_*` snapshots). Hover readout, drag and wheel on the axis, units on
-  right-click and the other rules are not done.
-- 📋 **TL-46 state-track-rules**: value to label and colour maps, thresholds that turn a number into named states,
-  equal consecutive values merged, a hold / timeout policy (a state stops being drawn when no update came for
-  too long), an "unknown" look, pending states, a light background for a lifetime, labels that can be hidden to
-  compress lanes (Grafana state timeline, Foxglove State Transitions, SystemView). Details for TL-39 and CORE-45.
-  *expected*
-- 🚧 **TL-47 ruler-design**: two tiers, a coarse row that stays readable ("12:03:14", "T+5 s") over a fine row of
-  offsets ("+250 ms"); the leftmost label is the absolute time of the window and ticks are offsets from it;
-  digit grouping for full precision ("1:23 456,789,012 ns"); the largest unit that needs no fractions; hover
-  shows the exact time; several rulers stacked (since capture start, wall clock, since a marker, device uptime,
-  sample or event index), each with a unit menu on right-click; named zoom presets in 1-2-5 steps on keys
-  (Tracy, Surfer, GTKWave, Pro Tools, Gantt timescales, SystemView). The "proper time strip" of TL-15 and the
-  cure for TL-7. *expected* Started (E2, frame 12): `eventfull_view::ruler` lays out the ruler along a `TimeAxis`
-  in three styles (A instrument scale, the default; B vernier; C compact; S2 in `Layout`): wall time and offsets
-  from the cursor as two scales on one ladder, tick life, labels fitted per orientation with the prefix shown
-  once, the cursor flag (the tick in full, exact where its decimal ends), the selection's exact Δ and rate, markers, and a second clock's comb through its map. Offsets
-  count from the cursor else the window start, the window start, or a pinned tick (S26, `ViewState`). Time is
-  exact: each clock's `Grid` holds its ticks and every ladder step down to its tick (attoseconds at most), and a
-  rounded text starts with "~"; above a day, clocks on the Unix epoch read UTC dates (no leap seconds; "18 Nov 2026" by default, ISO as
-  the S29 setting's other value, `RulerInput::date`), stepping 2,
-  5, 10 and 15 days from each month's first, then months and years. Layout
-  cost: `eventfull_benchmarks ruler`. Labels and landmarks fade with their position over `LABEL_FADE_PX` (24 pt) toward the ends and
-  toward what takes their room, and the edge label cross-fades with the last tick label: panning never pops a label. The ruler has
-  its own size (S30, an app setting: `RulerSize` 85, 100, 115, 125, 150 %, `LabelFit::scale`, `Theme::ruler_sized`): text, combs and
-  thickness grow together, rounded to whole points. A device comb through a map of many segments keeps one level along the axis, that of its
-  most compressed segment, and names only real jumps; `ClockComb::rates` gives each segment's rate in ppm. `eventfull_timeline::ruler` paints it with time across or down, with the A B C switch in its head cell
-  (`tests/ui/ruler.rs`). The head names the first wall label's time in full, decimal zeros dropped (`head_time`): in
-  the tick font where the label font is too wide, then over lines broken at a space or before the decimal point, beside
-  the switch in a short head; never cut (`the_head_shows_the_full_time`). Hover readout, stacked rulers and zoom
-  presets are not yet in it.
-- ✅ **TL-68 debug-overlay**: a switchable overlay over series and event lanes showing what the store did to draw
-  them, from the store's explain (CORE-94) and the lane's own layout, never a read of its own: chunk lines (piece
-  changes stronger); a strip of the level that answered each cell or column (items, sums of 16 or 128, item tree,
-  entry; series level and node group) and the cell or column grid; a strip and wash of unread, lost and damaged
-  stretches with their places. No overlay text covers the lane's data: the lane's facts (layout time, parses, bytes
-  read, pieces, kept bytes, cold or warm; chunks, stretches, levels) make a one-line readout strip beside the lane
-  (`overlay::readout_strip`, `paint_readout`), and the labels of the chunk and bands under the pointer (items, bytes,
-  ratio, codec, place) a hover readout (`overlay::hover`). Lines too dense to draw and lists cut short are counted in
-  the facts. `OverlaySettings` (off by default; boundaries, levels, timings, damage switch alone), saved
-  with the layout as `Layout::overlay` and switched by command `view.debug_overlay`,
-  `eventfull_view::overlay` (`layout`, `events`, `series`), `eventfull_timeline::overlay::paint`, both orientations.
-  Gallery page Debug overlay (`pages/overlay.rs`), frame 2 at three zooms and frame 4's phase currents. Tested:
-  `eventfull_view` `tests/it/overlay.rs` (the overlay changes no read count of the lane, cold and warm, three zooms),
-  `eventfull_timeline` `tests/ui/overlay.rs` (snapshots `overlay_{h,v}_{light,dark}`), gallery `tests/it/overlay.rs`.
-  Seen with it: frame 2's whole-run lane parses all 21 chunks cold (TL-65).
-- ✅ **TL-76 overlay-styles**: the debug overlay (TL-68) in three styles, `OverlayStyle` in `OverlaySettings` (saved with
-  the layout, command `view.debug_overlay_style`): facts, the first version; layout, under the lane on its time axis a
-  chunk band (a box per chunk, or per chunks starting in one point merged and counted, filled by its mean bytes over the
-  track's largest chunk, so a chunk's height does not move with pan and zoom; RAM, disk and damaged filled, unread
-  outlined) with the pieces over it, and a pyramid band (a lane per summary level, coarsest on top, tree levels with one
-  block in view folded into one lane; a box per block filled by the share held, merged boxes dotted, a bar when read
-  this frame, the level that answered marked and two lanes thick); memory, the running total of bytes held along the
-  lane against a fixed scale of the track's held bytes. Names and scales are in the lane's head (`paint_lane_head`), the
-  legend in the readout strip; the facts stay in the readout in every style; hovering a box gives its numbers. Built
-  from the explain (CORE-96) at a column a point and the lane's own reads (`EventLane::read`, series read stamps), never
-  a read of its own; boxes on whole points, a block the lane cannot place counted in its caption. Each part switches
-  alone (`chunks`, `pieces`, `pyramid`, `memory`). Layout: `eventfull_view::overlay::LaneBands` (`overlay/lane.rs`);
-  painter: `eventfull_timeline::overlay::split_lane`, `paint_lane`, `paint_lane_head`, `lane_hover`, sizes
-  `Sizes::overlay_*_px`, colour `Colors::held`; both orientations. Gallery page Debug overlay: style and part switches,
-  bands under each lane. Tested: `eventfull_view` `tests/it/overlay_styles.rs` (exact boxes, levels, states, memory
-  against the reads' counters; a run of 1 200 000 frames covered whole with merged boxes counted; the answering tree
-  level on its own lane; fill stable across zooms; no read in any style; a one point pan moves the bands one point),
-  `commands.rs` `the_debug_overlay_style_is_a_layout_setting`; `eventfull_timeline` `tests/ui/overlay.rs` (snapshots
-  `overlay_{layout,memory}_{h,v}_{light,dark}` with the long run, `lane_hover_reads_the_box_under_the_pointer`); gallery
-  `tests/it/overlay.rs` `the_styles_switch_and_the_bands_follow_pans_and_zooms`.
-- ✅ **TL-64 ruler-level-flip**: the labelled wall level flipped (500 ms and 1 s) while panning a short ruler. Where the
-  window sat entered three ways: the fit sampled the window's start, no step of the level, whose text can be longer;
-  the scale was the window's end minus its start, whose rounding moves with the pan; and a window across a coarser
-  boundary writes longer labels. The level now follows from the scale and the room only: the scale is the span over
-  the length, and the sample is the longest label of windows across the boundaries of every rung up to
-  `CROSSING_SPANS_MAX` (20) spans, at boundaries of no longer rung. `RulerLayout::wall_level` names it
-  (`the_labelled_level_holds_while_panning`).
-- 🐛 **TL-65 event-lane-cost**: an event lane's first frame on a new reader misses its 2 ms budget for 2000 points
-  between about 100 and 2000 items a point (`eventfull_benchmarks event-lane`, 19 Nov 2026, store 0.12.30, 120 M
-  frames, load 4 to 7; cold 2.8 ms at 100, 12 ms at 500, 47 ms at 2000). Warm frames take 0.4 to 0.8 ms, 0.7 ms at
-  2000 a point. Cold, the store's segments read parses every chunk of the window (P2555#19nov-0709); the lane adds
-  0.1 to 0.3 ms to the store's read. The lane makes one segments read a frame and finds errors from the
-  groups' flags. Zoomed out the store's overview segments read no chunk: whole blocks of `LEAF_ITEMS` or more; a chunk known from
-  its directory alone is hatched as unknown and labelled "flags unread" or "?" (`Mark::flags_known`, `group_texts`),
-  as is a count from chunks no read has checked, "unchecked" (`Mark::unread`, `Mark::checked`).
-- ✅ **TL-72 cut-text-tooltips**: a text drawn shorter than it is shows its full form on hover. Painters fit texts with
-  `cut::fit` and answer each cut text as a `Cut`; `cut::show` gives each a tooltip and its shown text to assistive
-  technology. Cut: a ruler head's clock name and prefix (the prefix's tooltip is `RulerLayout::prefix_full`, the
-  first label in full), a second clock's head, a lane head's name, an event label the lane's edge cuts. Vertical heads
-  are as wide as the ruler, so names there are cut. A head too short for the prefix above a switch at its foot
-  drops the prefix, which the wall labels name (`every_cut_text_on_the_rulers_shows_its_full_form`, every ruler page).
-- ✅ **TL-77 ruler-head-cuts**: ruler heads cut timestamps with an ellipsis although the cell had room. The head
-  put an ellipsis after every prefix, which since TL-72 reads as a cut, and cut a clock's name beside the switch.
-  Now a head cuts a text only where it is wider than the cell (`HeadPlan` in `ruler.rs`: one room and one font for
-  the cut and the painter). A name that does not fit beside the switch sends the switch to the foot.
-  `ruler::head_need` is the head's least length along the axis for its texts: its name and the longest prefix the
-  clock's labels leave out, so it does not change on a pan or zoom. The gallery's heads grow to it, 140 to 320 pt (200 on
-  the ruler page) across, 40 (64) to 120 pt down (`panel::HeadFit`); a vertical head is as wide as its ruler and
-  cuts what is wider. Captions are clipped to their cell, so a wrapped one no longer covers a head's hover
-  (`no_ruler_head_cuts_a_text_that_fits`: every ruler page, style, size, orientation, window and zoom).
-- ✅ **TL-73 dead-ruler-switch**: the ruler style switch was drawn on the gallery's lane pages but took no click.
-  Only `ruler::show_head`, which takes the style to set, draws the A B C switch; `paint_head` draws none, so an
-  app cannot draw a switch that does nothing. The lane pages keep the style (`a_lane_page_switch_picks_the_ruler_style`).
-- ✅ **TL-74 hatch-per-renderer**: a hatched glyph rasterised differently on a GPU (RADV) and on the software
-  renderer, so event lane snapshots failed on one PC: anti-aliased lines from fractional points under a scissor.
-  `events::hatch` fills bands of whole pixels as one unfeathered mesh, cut to the rect rounded to pixels, edges
-  clear of every pixel centre (`a_hatch_covers_whole_pixels`). The bands take their phase from the whole glyph, so a
-  glyph the lane's edge cuts keeps its hatch on a pan (`a_hatch_moves_with_its_glyph`). Unknown (unread, past the
-  read bound) leans the other way, across a hatched group's own lines. Since TL-95 the hatch is ve_gpu's, in WGSL, with the same
-  whole-pixel bands and phase (`eventfull_gpu/src/draw.rs`).
-  `event-lane` times whole warm frames since 19 Nov 2026: layout, the painter's egui frame and tessellation, without
-  the GPU (load 8 to 12): 0.3 to 0.9 ms up to 2000 items a point, but 3.8 to 5.4 ms at 5000, where 2560 marks a lane
-  take 1.6 to 2.8 ms to tessellate beside 1.8 ms of layout, and 0.8 to 3.9 ms at 50 000.
-- ✅ **TL-66 gpu-lanes-measure**: `eventfull_benchmarks gpu-lanes` draws series and event lanes headless three ways and
-  times each frame: through the painters' egui shapes, through egui with each envelope's columns as one mesh, and
-  through wgpu directly in an egui paint callback (`src/gpu_lanes/`: instanced columns and shapes, antialiasing in
-  `lanes.wgsl`, texts left to egui). On a Radeon 890M, 19 Nov 2026, a frame of 1, 10 and 100 series lanes takes 8.1,
-  50 and 478 ms through egui's shapes, 1.5, 16 and 129 ms as a mesh, 0.33, 1.3 and 13 ms direct; event lanes 0.19,
-  0.72, 6.9 ms against 0.13, 0.40, 2.9 ms. `gpu_lanes::tests` hold the pictures together: at most 1 % of pixels apart
-  for series, 0.5 % for events. The mesh path became the series painter (TL-71) and left the bench. Dense event
-  scenes (`Kind::Dense`) fill lanes to about 1000 egui shapes (histogram and hatched groups of a busy CAN bus) or
-  200 (rounded span bars); the event mesh path puts a lane's rect-like shapes in one mesh. On the Radeon, 50 lanes
-  of 1000 shapes take 10.0 ms through egui's shapes, 10.8 ms as a mesh and 3.8 ms direct; 50 lanes of 200 spans
-  7.9, 7.9 and 0.8 ms. Numbers, llvmpipe and the recommendation: tpm `prj/P2555-eventfull/design/wgpu-rows.md`.
-  Since TL-95 the bench times `eventfull_gpu`'s lanes on ve_gpu's headless harness alone; the egui paths left with the egui painters.
-- ✅ **TL-67 value-map-parse-per-call**: fixed. `ValueMap::across` wrote both range bounds as decimal text and parsed
-  them on every call, 91 ns a call; the series painter's three calls a column took 2.9 of a lane's 3.6 ms of shapes.
-  `ValueMap::new` parses them once (`ValueMap::bounds`): 1 ns a call, 0.44 ms of shapes a lane (`gpu-lanes`).
-- ✅ **TL-70 point-columns-vanish**: fixed. An envelope column a point long could vanish: the painter widens a
-  short column to a point, but egui pulls a segment's ends in a quarter pixel and rounds them to pixel centres, so a
-  point long segment could round to no length, which egui draws as nothing. A flat stretch showed only its mean
-  line (`frame4_cursor_h_light`, `frame4_off_range_h_light`). Such a column now fills its one pixel on every way of
-  drawing the band (`series::Band`): the quad covers the pixel, the strip keeps the column's direction so its caps
-  cover it, and the per-column segment path draws the pixel as a mesh, since egui turns a rect that thin back into
-  a segment (`series::tests::every_column_covers_a_pixel`).
-- ✅ **TL-71 series-envelope-mesh**: (the quads and strips gave way to TL-83's pixel rects; the mesh left with the egui painters, TL-95) a series lane's envelope band is one egui mesh (`series::Band`): a quad a
-  column where a column's stroke is a whole number of pixels wide (1, 2, 3 pixels a point, `series::quad`), else
-  egui's own feathered strip of eight vertices a column (1.25, 1.5 pixels a point, `series::strip`). Only egui
-  options the painter does not follow (no feathering, no rounding to pixels, a line under 0.9 of the feathering)
-  keep a line segment a column. The picture is the segments' pixel for pixel, but for TL-70's one-pixel columns: every series snapshot at 1, 1.5 and
-  2 pixels a point, both orientations (`frame4_cursor_h_light_2x`, `frame4_series_v_dark_2x`); the strips are
-  egui's tessellation vertex for vertex at 8 scales from 0.95 to 3.3, those columns aside (`series::tests`). One lane of `gpu-lanes`, 19 Nov 2026, Radeon 890M, load
-  8: shapes 0.28 ms, tessellation 0.74 ms, frame 2.0 ms; 8.1 ms before TL-67 and this.
-  `series-lane` times whole frames since: layout, painting and tessellation take at most 1.55 ms a lane against its
-  3 ms budget (10 h at 48 kHz, whole run, vertical overlay: 0.49 + 0.22 + 0.34 ms).
-- ✅ **TL-75 snapshots-per-host**: fixed. The snapshot tests drew on whatever adapter egui_kittest found: lavapipe
-  where Mesa's Vulkan CPU driver is installed (build-1), else the GPU (RADV on gpd-omarchy). A GPU rounds blending
-  and edge coverage otherwise, so `frame4_series_h_light` and `_h_dark` (envelope columns blended over each other)
-  and `frame2_unread_flags_h_dark` and `_v_dark` failed on gpd-omarchy. The harness takes a CPU rasteriser only,
-  llvmpipe first (`LIBGL_ALWAYS_SOFTWARE=1`, set for this crate's tests alone in `.config/nextest.toml`), and fails
-  without one (`tests/ui/main.rs`, `cpu_harness`). llvmpipe and lavapipe draw every snapshot alike.
-- ✅ **TL-78 dropped-stretch-lanes**: an event lane and a series lane over a run kept in memory mark what its bound
-  dropped (CORE-98): `EventLane::dropped` and `SeriesLane::dropped` are a `DroppedMark` (`eventfull_view` `dropped.rs`)
-  from the axis' start to the start of the last item dropped (`Dropped::last_tick_dropped`), with the number of items
-  dropped. Its end is open, as that item may run past its start: the stripe fades out over its last 8 points,
-  unhatched. Time the run still holds is never marked, also for a track whose items were all dropped. The painters
-  draw it hatched on the stripe colour across the lane, named "N dropped" where the text fits, never as empty or zero
-  (`eventfull_timeline` `events::dropped`). The marks come from `ChainReader::dropped` and `EventReads::dropped`, so
-  any lane over any memory run shows them; the gallery's Live page only uses them. Tested: eventfull_view
-  `tests/it/dropped.rs`, eventfull_timeline `tests/ui/dropped.rs` (pixels; a quiet track wholly dropped), on
-  `eventfull_samples` `LiveSeries::in_memory` and `second_without_events`.
-- ✅ **TL-79 book-shots**: the ww_tape book's data figures are eventfull screenshots, so they never drift from how
-  eventfull looks (`eventfull_book_shots`). example_drive records the drive's hour at full rate; `ChainReader::from_bytes`
-  reads its four pieces as ww_tape wrote them. Each shot stacks panels of a compact ruler over the `mode`, `can0` and
-  `phase_a` lanes, from the timeline's painters, 880 points wide at two pixels a point, in the light and the dark
-  theme: `drive-hour`, `fault` (40 ms and 6 ms up to minute 52) and `summary-zoom` (the hour, the second before the
-  trip, 4 ms at the peak). `rf-minute` draws the RF capture's `iq` at 1/100 of its rate (`rf.rs`), I and Q apart
-  (TL-82): the minute, 200 ms and 3 ms around the burst at 7.3 s. Windows leave each label room to show whole.
-  They render on the CPU rasteriser (`eventfull_headless`), lossless PNG at best compression, 68 to 321 KB each. `just book-shots` writes them
-  and `shots/manifest.toml` (the ww_tape commit of Cargo.lock) to `crates/eventfull_book_shots/shots/`, and ww_tape's
-  book copies them. Tested: `tests/it/shots.rs` renders each twice to equal bytes, under 400 KB, and against the
-  committed pixels; the manifest names the ww_tape commit built. Waiting: the log and temp lanes (CORE-109, TL-39),
-  autorange on a log axis (TL-45), damage once lanes show lost data (TL-81).
-- ✅ **TL-80 flags-unread-without-flags**: fixed. A `can0` group read from chunk directory entries alone (a tape
-  whose writer kept no item tree, as example_drive's) was labelled "flags unread" and hatched, though the track's
-  definition says it has no flags. `Segment::Entries` now carries `flags`: 0 where the definition has none
-  (`EventReads::with_flags`), None only where the track carries flags (`segments::entries_of_a_track_without_flags_have_them_known`).
-- 📋 **TL-81 lost-data-in-lanes**: event and series lanes mark stretches whose chunks are lost or damaged, as a reader
-  sees a damaged tape (ww_tape's damage page: a flipped bit loses a second of `phase_a`). Today only the debug
-  overlay (TL-68) shows lost and damaged washes. The book's damage shot waits for it (TL-79).
-- ✅ **TL-82 complex-series-lanes**: a series lane draws a complex element (`ComplexI16`, `ComplexF32`) as two
-  values per channel, I and Q, in lanes of their own by default (`Channels::Auto`), named `I` and `Q`. Zoomed out
-  from the per-component minimum, maximum and sum the summaries keep, zoomed in from the samples
-  (`series/read.rs` `node_values`; `SeriesTrack::channels` counts the values).
-- ✅ **TL-83 band-column-moire**: fixed. An envelope's band drew each column a point wide at partial alpha, but
-  the store's columns are 0.5 to 1 point apart, so neighbours overlapped once or twice in turn: at 2 pixels a point
-  the band showed light stripes every 13 to 26 points. The band is now one mesh of whole-pixel rects
-  (`series::pixels`): columns in one pixel fold together and each reaches to the next one's pixel, so every pixel
-  is covered once at any scale (`series::tests::each_band_pixel_is_covered_once`).
-- ✅ **TL-84 envelope-edge-lines**: an envelope's band has its extremes drawn as lines, 1 point wide at 0.8 of the
-  channel's colour (`series::envelope`). A short burst one column wide stands out of the band as a spike, where the
-  band alone showed it as a faint hairline (the book's `rf-minute` shot: five 2 ms bursts in a minute).
-- 🚧 **TL-85 window-arrangement**: the window's parts with time across (frame 1) or down (frame v01), one arrangement
-  for both orientations (tpm P2555#18nov-1722, element E13, and the arrangement part of E7).
-  - Layout: `eventfull_view::arrange::arrange` places the toolbar, readout bar, overview strip, ruler, marker column
-    (marker lane across), lane heads and lane bodies in screen points from the window's top left (`Area`). Across: the
-    header column (232, 170 or 128 points by width) left of the rows. Down: the ruler (160, 150 or 76 points by
-    style) and the marker column on the left, the head band over the columns (group tier 22, track tier 54, 66 over a
-    lane with a value axis), the overview down the right edge.
-  - Slots: every lane, group lane and clock comb in order across (`Slot`), scrolled across and held to the content
-    (`Scroll`), with the counts past either edge for the "+N lanes" chips. Across, every group has its row; down, the
-    outermost groups sit on the group tier over their columns and a folded group is a 30 point column. A lane group on
-    a clock without a map starts with its comb (TL-23). Inner open groups have no head down yet (TL-86).
-  - Settings in `Layout::arrangement` (`WindowSettings`): orientation (S1, `Orientation` now a wire type), the overview
-    down the side or on top (S11), the marker column by width, names or numbers (S12). The narrow ruler (S3,
-    `NarrowRuler`) is the app's: compact under 900 points when set.
-  - Input: `hit` names the part, slot or group head under a point with its along and across; `wheel` maps the wheel
-    to the lanes across and the wheel sideways or Shift+wheel to time, its axes turned with the window (frame v10, TL-119). `readout` gives the readout bar's fields
-    (cursor, selection, its extent and rate, the host's own), dropped by need to the bar's length; the view's width is the width button at its right end (TL-139).
-  - Painter: `eventfull_timeline::window::show` paints the chrome over an arrangement (the overview's head cell with
-    the name and the orientation switch (TL-146), ruler and its A B C head, marker column, group and lane heads, cursor and selection across the lanes,
-    overview strip with the window's box, readout bar, the "+N lanes" chips, the scroll bar) and takes the frame's
-    input: the switch, the ruler style, a group head's click to fold, the wheel, drags, a click for the cursor
-    (TL-119). Lanes come from the host through `LaneContent` (head, body, overview content), so packet lanes (E14) and
-    list mode (E16) fill the same slots. Sizes from the theme (`window::sizes`; vertical ones new in `Sizes`).
-  - Gallery: page Window (group Assembly) shows frame v01's window over the CAN and phase samples, turned by its
-    overview row's switch or the gallery's, with switches for S3, S11 and S12.
-  - Tested: `eventfull_view` `tests/it/arrange.rs`; `eventfull_gallery` `tests/it/window.rs`; `eventfull_timeline` `tests/ui/window.rs`, snapshots
-    `v01_window_{wide,narrow}_{light,dark}` and `frame1_window_wide_{light,dark}` with event and series lanes.
-  - E7 still owes: the readout's item counts and selected item, the marker lane's content (a click to place a
-    marker, a drag to move it; until then the lane takes no room without a marker, TL-146), the overview's content
-    (TL-51).
-- ✅ **TL-119 window-pointer-input**: the window's pointer as in a video editor, one table for both orientations
-  (`eventfull_timeline::window`'s module docs; frame v10's table in tpm P2555 `design/ui-prototype.md`).
-  - Wheel: over the lanes, the ruler, the marker column or the heads, a wheel turned up or down moves what it
-    scrolls up or down, a wheel turned sideways or with Shift held moves it sideways (`arrange::wheel`, `Wheel`'s
-    `orientation`). Time across: up and down scroll the lanes, sideways scrolls time. Time down: up and down scroll
-    time, sideways scrolls the lane columns. Ctrl+wheel and pinch zoom about the pointer. A delta both ways goes the
-    larger way only.
+    `eventfull_gallery` `tests/it/packets.rs`; bench `eventfull_benchmarks widget`.
+  - Open: the focus veil is not drawn on packet lanes (`eventfull_gpu` `packets::draw` takes no focus). S9's
+    time-stretched inspector is TL-100.
+  - Refs: tpm P2555#18nov-1722b.
+- 📋 **TL-100 time-stretched-inspector**
+  - S9's alternative card for a selected packet row: the time axis stretched open under the row, so the card takes
+    room in time instead of lying over the rows below.
+  - Refs: TL-99.
+- ✅ **TL-101 media-contracts**
+  - The decoders' contracts, so a crate that decodes or shows pictures needs neither the store nor the view. no_std,
+    pure Rust, builds for wasm32. Ticks count the source's media clock, 1 ns.
+  - `eventfull_picture`: `Picture`, `PixelFormat` (I420, NV12, `Gray`, `Rgb`, `Rgba`), `Matrix` (BT.601, BT.709,
+    BT.2020), `FrameRef`, `FrameIndex`, `FixedRate`. `VideoRead` gives frames of a span, every frame or per slot of a
+    `FrameRate`, in the source's planes or scaled; `frame_at` is the frame-exact seek. `VideoInfo`, `HwDecode`.
+  - `eventfull_sound`: `Sound` (interleaved f32, checked), `SoundShape`, `AudioInfo`. `SoundRead` streams a span's
+    sound resampled to a shape (`SoundStream`) and reads samples by index at the stream's own rate, silent outside the
+    sound.
+  - Where: `crates/eventfull_picture/src/` (`picture.rs`, `index.rs`, `read.rs`), `crates/eventfull_sound/src/`
+    (`sound.rs`, `read.rs`).
+  - Tested: `eventfull_picture` `tests/it/` (a `VideoRead` over generated frames), `eventfull_sound` `tests/it/` (a
+    `SoundRead` over a ramp), `eventfull_gpu` `tests/it/pictures.rs`.
+  - Refs: decoders plan piece 1, P2555#30nov-2129.
+- ✅ **TL-102 ffmpeg-reader**
+  - `eventfull_ffmpeg`, the one crate linking FFmpeg (`ffmpeg-next`, system libraries), behind the media contracts. No
+    `ffmpeg-next` type in its API.
+  - `VideoReader` implements `VideoRead`: a seek to the keyframe before a span, stepping back further where the index
+    points past it. A read from the start of an MPEG-TS or MPEG-PS file seeks to its first byte; a seek past the last
+    keyframe that decodes nothing steps back again.
+  - Frames: every one or one per slot of a rate; the decoder's I420 or NV12, or scaled to I420, NV12, gray, RGB or RGBA
+    through the filter graph with each frame's matrix and range. Lent without a copy (`Frames::next_frame`) or as
+    pictures, one `Arc` per frame.
+  - Hardware decode on VA-API or CUDA (`hw.rs`) with a fallback, also where the device fails as it starts; frames
+    copied to memory. `devices()` lists a device only where it decodes a probe clip (TL-110).
+  - `SoundReader` implements `SoundRead`: resampled with a pre-roll, silence over gaps and outside the sound.
+    `probe()`, `runtime()`; feature `synth`, a synthetic recording for tests and benches.
+  - Where: `crates/eventfull_ffmpeg/src/` (`source.rs`, `video/`, `sound/`, `hw.rs`).
+  - Tested: `eventfull_ffmpeg` `tests/it/` (`read.rs`, `contracts.rs`: frame-exact seek by stamped index, rates,
+    scaling, the tone's phase over any span, a jump, VA-API against the CPU). Bench `eventfull_benchmarks media-read`
+    (1080p60 H.264, per device).
+  - Open: decode on Windows is TL-103.
+  - Refs: decoders plan piece 2, P2555#30nov-2129b; writers TL-105, frame index TL-109.
+- 📋 **TL-103 windows-decode**
+  - Hardware decode on Windows: D3D11VA in `eventfull_ffmpeg`'s `hw.rs` (NVDEC through CUDA as on Linux), a
+    cross-build check with a pinned prebuilt FFmpeg, a run on a Windows PC.
+  - `HwDecode::D3d11va` opens no device until then (`TODO(TL-103)` in `hw.rs`).
+  - Refs: decoders plan piece 9.
+- 🚧 **TL-104 media-player**
+  - `eventfull_player`, pure Rust, generic over `VideoRead` and `SoundRead`: a picture reader, a sound reader and a
+    thumbnail reader on threads, bounded queues ahead of the playhead (`PlayerSettings`, each limit a named
+    constant).
+  - The clock: the sound the device heard, from its own record (`AudioOut::heard`, TL-118). Else the wall clock times
+    the speed: muted, no sound, a lost device, a speed other than 1.
+  - Seek and scrub by generation. A scrub while paused shows a stand-in at once (`OnScreen::stand_in`): the fast
+    video's picture where it covers the tick, else the keyframe before it.
+  - The exact frame decodes once the playhead stood still `scrub_settle_ms` (120 ms) on the wall clock, so a drag
+    decodes only stand-ins and the frame where it stops. `Player::settles_in` tells the host when to repaint; the frame
+    view swaps a stand-in for the frame's own picture (`FrameSource::full_picture`).
+  - The J/K/L ladder: muted above 1, keyframes only above `FAST_ABOVE` (a fast video there: TL-129), reverse by group
+    of pictures.
+  - `PlayerFrames` is the `FrameSource` (frame on screen, thumbnails); `Player::drive` puts the view's playhead
+    (`PlaySource::Host`). A variable-rate source plays on TL-109's scanned index; the extent and the readers follow an
+    index that grows.
+  - Where: `crates/eventfull_player/src/` (`player.rs`, `readers.rs`, `audio.rs`, `frames.rs`, `settings.rs`,
+    `fake.rs`).
+  - Tested: `eventfull_player` `tests/it/` (`play.rs`, `synth.rs`, `fast.rs`; generated sources and `FakeAudioOut` on
+    a manual clock). The picture stays within one frame of the sound heard through play, pause, seek, scrub, every
+    speed, mute, a lost device and the end; no thread outlives the player; FFmpeg's synthetic recording plays
+    frame-exact by stamp.
+  - Open: reverse and fast play measured on a real recording.
+  - Refs: decoders plan piece 6, P2555#30nov-2130c; real device TL-106, gallery media page TL-107, TL-122.
+- ✅ **TL-105 ffmpeg-write**
+  - One read of a file into many outputs: `eventfull_ffmpeg::Pump` reads a file once, packets to `PacketSink`s, frames
+    decoded on a device or the CPU to `FrameSink`s, with a cancel flag. `Pumped` says where the video and sound end and
+    where the video was decoded.
+  - Sinks: `Remux` (streams copied), `VideoEncoder` (an encoder by name with options, a size, every frame or a rate, a
+    GOP), `ImageWriter` (JPEG of keyframes or every frame, named by ms), `RawVideo` (frames of a shape at a step),
+    `RawSound` (f32 or s16), `SoundEncoder` (FLAC or any encoder by name).
+  - At a rate, slot `i` holds the frame on screen at `i / rate` from tick 0; sound starts at tick 0, silence over gaps.
+  - `FilterGraph` runs a `-vf` spec over frames, times kept; `Filtered` is a sink behind a graph. No `ffmpeg-next` type
+    in the API.
+  - Where: `crates/eventfull_ffmpeg/src/` (`pump/`, `sinks/`, `filter.rs`).
+  - Tested: `eventfull_ffmpeg` `tests/it/write.rs` (five proxies of the synth recording in one pump, read back:
+    counts, sizes, scene levels, the tone; a jump, each audio format, 96 kHz, cancel, a filter graph, VA-API against
+    the CPU byte for byte).
+  - Refs: decoders plan piece 3, P2555#30nov-2130.
+- 🚧 **TL-106 audio-out**
+  - `eventfull_audio_out::CpalOut` implements the player's `AudioOut` on cpal: ALSA on Linux (PipeWire through its ALSA
+    plugin), WASAPI, CoreAudio.
+  - It opens the default device or one by id (`output_devices`) at the device's own rate and channels. Samples go out as
+    f32 where the device takes it, else converted.
+  - The play position puts each callback's buffer and its playback timestamp on a line of frames heard over time. Each
+    callback nudges the line, a jump restarts it, and it never goes back. Silence the feed did not fill is not counted.
+  - A lost or changed device, a stream error, or no callback for `STALL_MAX_S` (2 s) is an `AudioFault`. Starting waits
+    at most `START_WAIT_MAX` (5 s). The stream lives on its own thread.
+  - Where: `eventfull_audio_out/src/device.rs`, `src/position.rs`.
+  - Tested: `src/position.rs` unit tests (sound heard per generation, latency, jitter, jumps, silence, stalls on a given
+    clock); `tests/it/device.rs` `the_synth_tone_plays_on_the_default_device_as_the_clock` (the synth tone through the
+    player: the device is the clock and keeps the wall's pace within 30 ms; skipped with a note on a PC without a
+    device); played from the gallery's Media page (TL-107).
+  - Open: a run on Windows and on a Mac (piece 9 of the decoders plan).
+  - Refs: P2555#30nov-2130d (piece 7 of the decoders plan).
+- 🚧 **TL-107 gallery-media-page**
+  - The gallery's Media page plays a file with sound. A path field and Open, a file dropped on the window, or
+    `EVENTFULL_GALLERY_MEDIA` at start opens it. There is no file picker: eframe has none without a new native
+    dependency.
+  - It decodes through `eventfull_ffmpeg` (VA-API, else the CPU) and plays with `eventfull_player` on
+    `eventfull_audio_out::CpalOut`. Without a sound device it plays silent with a note.
+  - The frame view and the picture lane's thumbnails come from `PlayerFrames`. The timeline shows the playhead
+    `Player::drive` puts there: Space, J, K, L, follow, mute.
+  - A click or a drag on the picture strip seeks or scrubs.
+  - Where: `eventfull_gallery/src/pages/media.rs`.
+  - Tested: `eventfull_gallery/tests/it/media.rs` on the synthetic recording with `FakeAudioOut`:
+    `the_playhead_follows_the_sound_the_player_hears`, `a_click_on_the_media_lane_seeks_and_the_frame_follows`,
+    `a_file_that_is_not_media_says_so`. By hand, the ignored `plays_a_long_recording_on_this_pcs_device`: a 1 h 720p25
+    H.264 file on PipeWire on gpd-omarchy, VA-API, picture and playhead in step, a click seeking.
+  - Open: the frame view and the thumbnails checked by eye. Variable-rate files play on the stream's average rate: the
+    page does not scan them into TL-109's index. No lane of the file's own tracks beside the strip.
+  - Refs: P2555#30nov-2130e (piece 8 of the decoders plan).
+- ✅ **TL-108 still-images**
+  - `eventfull_image` decodes stills without FFmpeg, in pure Rust, and builds for wasm32. It uses `image` with `png` and
+    `jpeg` only; zune-jpeg decodes.
+  - `decode_picture` gives PNG or JPEG bytes as gray, RGB or RGBA; JPEG colour is BT.601 full range.
+  - `Stills` is a `VideoRead` for a file or a folder's PNG and JPEG files in name order, each shown for a `hold`. Stills
+    decode on demand and are kept; `FrameShape::Scaled` scales and converts to every `PixelFormat`.
+  - `encode_jpeg(picture, quality)` encodes gray, RGB and RGBA (alpha dropped) in memory, as zyablik's face crops need.
+  - `GpuPictures` draws gray, RGB (uploaded as RGBA) and RGBA with alpha.
+  - Where: `eventfull_image/src/` (`decode.rs`, `stills.rs`, `shape.rs`, `encode.rs`); `eventfull_gpu/src/pictures/`.
+  - Tested: eventfull_image `tests/it/` (PNG and JPEG decode, JPEG round trip within 12 per channel, a folder read by
+    span, rate and shape); eventfull_gpu `tests/it/pictures.rs` (colours read back; a PNG and a JPEG in the frame view).
+  - Refs: P2555#30nov-2130g (piece 10 of the decoders plan).
+- ✅ **TL-109 frame-index**
+  - `eventfull_ffmpeg::FrameScan` builds a video's frame index from its packets without decoding: each frame's start,
+    keyframe flag and byte offset, in presentation order.
+  - A frame is final once a packet decoded later has a decode time past its start, else after `REORDER_FRAMES_MAX` (32)
+    frames.
+  - `ScannedIndex` answers `FrameIndex` while the scan fills it. For a file still being written, `read_on` meets the
+    end, opens the file again, seeks back to the last packet read and goes on. `finish` completes the index;
+    `scan(path)` indexes a closed file.
+  - `FrameIndex` lives in `eventfull_picture` beside `FrameList` and `IndexedFrame`, the item of a frame index track
+    (`eventfull_core::media::Frame` plus its tick). The player takes any `FrameIndex`.
+  - Where: `eventfull_ffmpeg/src/index.rs`, `eventfull_picture/src/index.rs`.
+  - Tested: eventfull_ffmpeg `tests/it/index.rs` (a variable-rate recording in MP4 and MKV against its decoded frames'
+    starts, spans and keyframe flags; a jump; MPEG-TS and MKV indexed while they grow, equal to the whole file's index);
+    eventfull_player `tests/it/synth.rs` (a variable-rate recording frame-exact on its scanned index); bench
+    `eventfull_benchmarks frame-index` (a 4 h 720p variable-rate MP4, 648000 frames: 3.3 s on gpd-omarchy).
+  - Open: the index as a store track (piece 15, P2555#13nov-1920d); the gallery's Media page scanning the files it opens
+    (TL-107).
+  - Refs: P2555#30nov-2130b (piece 5 of the decoders plan).
+- ✅ **TL-110 vaapi-decode-probe**
+  - A GPU decoder that opens but does not decode is not offered and not kept.
+  - The case: VA-API's V4L2 request driver for Apple's AVD (Asahi Linux on an M1) decodes a file from its start. It
+    fails ("cannot decode into the already-exported surface layout", `Input/output error`) at the first picture of a
+    fresh decode from a later keyframe. That takes an H.264 stream with B-frames and container-held headers: every seek,
+    and a file cut at such a keyframe.
+  - `devices()` encodes a 16-frame clip with libx264 (B-frames, headers apart). A device counts only where its decode
+    from the second keyframe gives the CPU's pictures; without libx264 no GPU counts.
+  - A `VideoReader` whose device fails before its first frame reopens on its fallback and starts the read again. A
+    `Pump` whose device fails within its first 64 packets decodes them again on the fallback, frames already given
+    dropped.
+  - Either reports it once as a `Fallback` (`VideoReader::take_fallback`, `Pumped::fallback`). A device that has given
+    frames fails as before, with no retry.
+  - Where: `eventfull_ffmpeg/src/video/probe.rs`, `src/video/mod.rs`, `src/pump/mod.rs`.
+  - Tested: eventfull_ffmpeg `tests/it/read.rs` and `tests/it/write.rs` (a reader at a later keyframe, a pump of a cut
+    file: on the M1 both fall back with the CPU's frames; elsewhere nothing falls back).
+- ✅ **TL-111 ffmpeg-render**
+  - What a clip's render needs comes from one read of a file.
+  - `Pump::run_ranges` reads ranges in their order, each sought to the keyframe before it, further back where the index
+    points past it. It gives the frame sinks the ranges back to back on an output clock from tick 0.
+  - The first frame of a range is the one on screen at its start, given from there. A frame across the end is given to
+    the end. Sound is cut to the sample, on the range's grid of samples.
+  - `SoundGraph` runs FFmpeg's sound filters from an `-af` spec on the media clock; `Filtered::with_sound` puts one
+    before a sink. `SoundEdit` resamples the sound to a shape and lets a closure change its samples (a mute, a tone)
+    before the sink behind it.
+  - `Mux` writes encoded video and sound into one file, the sound held until the first video frame (at most 10 s).
+    `VideoEncoder` and `SoundEncoder` share the encoders with it.
+  - Where: `eventfull_ffmpeg/src/pump/mod.rs`, `src/filter.rs`, `src/sinks/` (`filtered.rs`, `edit.rs`, `mux.rs`).
+  - Tested: eventfull_ffmpeg `tests/it/render.rs` (three ranges of a stamped recording with B-frames: stamps, times and
+    sample counts exact; sound only; a sound graph muting 1 s to 2 s; an edit's silence exact to the sample; a mux of
+    two ranges read back: stamps in order, the tone).
+  - Open: hardware encode through VA-API (frames uploaded to the device).
+- 📋 **TL-112 user-items-other-clocks**
+  - The timeline does not draw or edit user items anchored on a clock other than the view's reference clock. The time
+    axis converts only its own clock.
+  - Where: `eventfull_timeline/src/widget/edit.rs` `place_on`.
+  - Open: the clock maps the lanes use, applied to user items.
+- ✅ **TL-113 ffmpeg-threads**
+  - `VideoOptions::threads` (`DecodeThreads`) sets the CPU decoder's threads: frame threads, slice threads or both, a
+    count or one a core. One by default (`DecodeThreads::ONE`); a GPU's decoder takes none, and the fallback keeps the
+    setting.
+  - `Threaded` runs a frame sink on a thread of its own behind a bounded queue. A frame goes to it by a new reference to
+    the decoder's buffers (`share.rs`), never copied. The sink's error or panic comes back to the pump.
+  - `Pumped::decode_threads` reports what the decoder ran.
+  - Measured (`eventfull_benchmarks media-read`, a 180 s 1080p60 H.264 file, 14 cores): 464 fps on one thread, 1822 fps
+    on one a core (3.9x).
+  - Where: `eventfull_ffmpeg/src/video/mod.rs`, `src/sinks/threaded.rs`, `src/share.rs`.
+  - Tested: eventfull_ffmpeg `tests/it/write.rs` (zyablik's five proxies of a recording with B-frames byte for byte the
+    same on 4, 3 frame, 3 slice and one-a-core threads, and with every sink threaded behind queues of 1 and 8; a
+    threaded sink's error and panic reach the pump).
+- ✅ **TL-114 ffmpeg-codec-name**
+  - `VideoReader::codec` names the stream's codec as FFmpeg does (`h264`, `hevc`, `av1`), so a caller can key what it
+    learns about a decoder by codec.
+  - Where: `eventfull_ffmpeg/src/video/mod.rs`.
+  - Tested: eventfull_ffmpeg `tests/it/read.rs`.
+- ✅ **TL-115 gallery-stories**
+  - Every gallery page shows one element variant alone, under a story for an engineer new to eventfull: the problem,
+    what the page sets up, what to try, how the element solves it (`Story` on `PageEntry`, drawn by `gallery.rs`).
+  - The list nests group, element, then its pages simplest first (`PageEntry::order`). Ruler: a page per rung, the
+    extreme clocks a page each (`pages/ruler/pages.rs`); event lane, series lane, packet rows and debug overlay: a page
+    per panel; theme: swatches, fonts, pixel grid.
+  - A page shows only the knobs its element takes. The text switch (1x, 1.15x default, 1.3x, 1.5x, kept as a
+    percentage) scales egui's text styles and the theme's four text sizes (`Theme::text_scaled`).
+  - Tested: `eventfull_gallery` `tests/it/pages.rs` (`every_page_tells_its_story`), `tests/it/snapshots.rs` (every
+    page but Live a kittest snapshot below the switches).
+- 🐛 **TL-116 fixed-card-line-pitch**
+  - The packet card's field and hex lines are a fixed 17 and 18 points apart, whatever the theme's label size. The
+    pitch should come from the theme's label size.
+  - Where: `eventfull_view/src/packets/card.rs` (`FIELD_LINE_PX`, `HEX_LINE_PX`).
+  - Bug: at the gallery's 1.3x and 1.5x text the card's lines overlap. No ignored test yet.
+- ✅ **TL-117 comb-pans-as-one**
+  - A pan by part of a pixel moves a ruler's comb by the same whole device pixels: ruler lines round relative to a
+    point fixed to time (`TimeAxis::pan_anchor`) on the device pixel grid (`eventfull_timeline::frame::PixelGrid`), not
+    each to its own nearest point.
+  - Ruler hairlines are whole device pixels wide, 1 px up to 1.99x (`PixelGrid::width`).
+  - Tested: `eventfull_timeline` `tests/ui/ruler.rs` (`a_sub_pixel_pan_moves_the_comb_as_one` at 1x and 1.25x,
+    `ticks_are_whole_pixels_at_every_zoom`).
+- ✅ **TL-118 one-sound-clock-record**
+  - The player's clock on a sound device is the sound heard, read from the device's one record (`AudioOut::heard`,
+    `Heard`). It is counted per feed generation from the `Taken` that `SoundFeed::fill` returns.
+  - The playhead is the furthest sample of the generation heard. A device clock that steps back or stalls holds it; a
+    jump ahead moves it.
+  - Where: `eventfull_player/src/audio.rs`, `src/player.rs`.
+  - Tested: eventfull_player `tests/it/play.rs` `a_buffer_the_device_took_but_did_not_book_moves_no_clock`,
+    `a_device_clock_that_steps_back_or_stalls_holds_the_playhead` (`FakeAudioOut::take`, `book`, `set_latency`);
+    eventfull_audio_out `src/position.rs` (generations), `tests/it/device.rs` 20 runs in a row under a build.
+- ✅ **TL-119 window-pointer-input**
+  - The window's pointer works as in a video editor, one table for both orientations (`eventfull_timeline::window`'s
+    module docs; frame v10's table in tpm P2555 `design/ui-prototype.md`).
+  - Wheel: over the lanes, the ruler, the marker column or the heads, a wheel turned up or down moves what it scrolls
+    up or down. A wheel turned sideways moves it sideways (`arrange::wheel`, `Wheel::orientation`). Time across: up
+    and down scroll the lanes, sideways scrolls time. Time down: up and down scroll time, sideways scrolls the lane
+    columns.
+  - Shift moves either `FAST_WHEEL` (5) times as far (TL-145). Ctrl+wheel and pinch zoom about the pointer. A delta
+    both ways goes the larger way only.
   - Cursor: a primary drag on the lanes, the ruler or the marker column moves the cursor continuously (a scrub), as
-    does a click on the ruler; a drag from within 4 points of the cursor's line keeps its distance, and the pointer
-    turns to a resize arrow over the line. Each move is `CursorBy::Pointer`, so a host's player seeks with it.
+    does a click on the ruler. A drag from within 4 points of the cursor's line keeps its distance, and the pointer
+    turns to a resize arrow over the line. Each move is `CursorBy::Pointer`, so a host's player seeks with it;
     `ViewState::scrub` lets follow go of the window, as a pan does (IX-14).
-  - Pan: a middle-drag on the lanes or the ruler, the wheel along time (sideways or Shift+wheel with time across,
-    up and down with time down). Right-drag zooms and a
-    double-click fits the run, as before. A plain drag's meaning as a setting is IX-11.
+  - Pan: a middle-drag on the lanes or the ruler, or the wheel along time. Right-drag zooms and a double-click fits the
+    run. A plain drag's meaning as a setting is IX-11.
   - The "+N lanes ⌄" ("+N lanes ›" with time down) chip is a button: a click scrolls a page on, the first lane the far
-    edge cuts at the near edge (`Arrangement::page_on`); hover outlines it and its tooltip says what it does. Its
-    twin at the near edge brings back the lanes scrolled past (TL-138). The
-    scroll bar takes a drag on a 12 point strip along the lanes' edge and thickens while hovered.
-  - Fixed: the widget's lane anchor undid every scroll the window asked for, so Shift+wheel never moved the lanes in
-    an app. With time down the wheel turned up or down scrolled the lane columns sideways and the wheel sideways
-    scrolled time up and down; its axes now turn with the window.
-  - Tested: `eventfull_timeline` `tests/ui/window.rs` (wheel in both orientations, scrub, line grab, middle-drag, chip,
-    scroll bar through the widget); `eventfull_view` `tests/it/arrange.rs` (the wheel table in both orientations, a
-    page on).
-- 📋 **TL-86 vertical-inner-group-heads**: with time down, an open group inside another has no head of its own: its
-  columns sit under the outer group's tier. Nested group heads, as stacked tiers or a prefix in the track tier, come
-  with nested lanes and path groups (E8).
-- ✅ **TL-87 lane-layout-allocs**: a warm frame's lane layout and its store reads allocate nothing (tpm
-  P2555#23nov-2000). Measured before: an event lane's worst warm frame 22 163 allocations, 8.2 MiB, of which layout
-  1390; a series lane's 6787, 21.5 MiB, of which layout about 6800 and 4 MiB, and a raw window of 4 samples 2 MiB a
-  frame from a 1 MiB chunk read again.
-  - Store: a chain reader keeps the chunks its reads parse in a `ChunkCache`, keyed by run, chain, files, piece and
-    offset, so the readers of one run share one parsed copy (a decoder's and the UI's). Readers a store opens use the
-    store's cache (`StoreOptions::chunk_cache_bytes`); `RunReader::open` and readers of a run kept in memory use the
-    process' cache (`ChunkCache::process`, 64 MiB until `set_budget`), and so do readers of pieces of no known
-    run, under a place of their own. A limit drops only the cache's copies, never a run's data. A hit allocates
-    nothing (`read/kept.rs`).
-  - A verify and a strict check read the backing and keep nothing. Pieces given as bytes (`PieceBytes`) are parsed in
-    place, not copied; a run kept in memory still copies a block once per parse until ww_tape freezes closed pieces
-    (P2646#23nov-1608). `ChainReader::visit_samples` decodes each chunk's part into the caller's buffer.
-  - `eventfull_view::Texts`: a lane's texts in one buffer kept across frames.
-  - Series lane: `series::layout_into` refills a kept `SeriesLane`. Columns, points and ticks are flat lists named by
-    ranges, texts in its `Texts`, the layout's buffers in a private scratch. The store reads into kept values
-    (`series_columns_into`, `series_visit_into`). The store's grid stays the largest power of two at or under a
-    point's samples, from sample 0; the layout folds the grid's neighbouring columns whose middles fall in one point
-    into one (`read::Columns`): one column a point, min of mins, max of maxes, the mean of all their samples, and a
-    pan by whole points moves no column. The band reaches each column to the next, so it has no gap at 2 pixels a
-    point. Column sums are taken in stored steps and scaled once per scale, so a pan never moves a column's mean.
-  - Event lane: `events::layout_into` lays a lane out again into the `EventLane` it keeps, its room kept: bars and
-    texts in lane-owned buffers (`EventLane::bins`, `EventLane::text`), the decoder writes into `Texts`, the store's
-    segment walk and scans hold their buffers in place. A warm layout with its store reads allocates nothing at any
-    zoom (`tests/it/event_allocs.rs`); before, 783 to 1609 allocations a layout and up to 1259 a store read on the
-    `event-lane` bench of 12 M events.
-  - `EventReads` keeps no parsed chunks or budget of its own: the chunks it parses go to its reader's `ChunkCache`
-    and are looked up there, so the reads of a run share one copy and the cache's least recently used go first past
-    its budget. A reader of pieces of no known run keeps them in the process' cache under its own verdict table's
-    number. Residency's RAM is what the cache keeps; `EventReads::without_cache` reads with none. On the bench, 2000
-    and 5000 items a point now allocate nothing warm too (4 and 12 before, the reads' own 64 MiB spent).
-  - After, on the benches (`event-lane` 120 M events, `series-lane` 10 h of 3 channels at 48 kHz): a warm layout
-    and its store read allocate nothing at every zoom, both orientations. What a warm frame still allocates is egui's
-    painting and tessellation (TL-88): event lane 98 to 20 888, series lane 43 to 80 (6787 before). Tested by
-    `tests/it/event_allocs.rs` and `tests/it/series_allocs.rs`.
-- 📋 **TL-89 summary-blocks-in-cache** (tpm P2555#24nov-1211): decoded series summary blocks are kept per chain reader, up to
-  `SERIES_BLOCKS_KEPT` (32 MiB) each, outside the store's `ChunkCache`. So the RAM of many runs read at once grows by
-  32 MiB a chain reader, while parsed chunks share one budget. Keep them in the `ChunkCache` too, one budget for
-  every decoded block (`read/series_summaries.rs`, `SeriesBlocks`).
-- ✅ **TL-90 decoders-by-item-type**: what a lane shows of an item comes from a decoder registered for its type
-  (`eventfull_view::decode`, tpm P2555#14nov-2105d). Replaces the legacy `BinaryFormat` and `user_type_id` hooks (TL-2,
-  TL-4).
-  - `Decoders` keys decoders by `ItemType`: the crate id and the type path a track's `TypeRef` names, not its bundle's
-    ApiHash, so a store an older build wrote, whose tracks name an older bundle, decodes too (by wire_weaver's
-    evolution rules). An app's `Decoder` gives an item's labels longest first, its colour category from the payload
-    (TL-40) and tooltip lines.
-  - No decoder: the type's fields by name, decoded by `ww_self`'s dynamic decoder from the bundle the run carries
-    (`Decoders::for_track_in`, TL-93), else a bundle given to `Decoders::add_bundle` with the track's hash, else the
-    newest given of the type's crate (W1; ww_self had it, nothing new in eventfull). Else UTF-8 text, else hex.
-  - `LaneDecoder` reads payloads in place by ordinal: `look` for `EventLaneInput`, `category`, and `tooltip` over an
-    item or a group's first 16 items (`TOOLTIP_ITEMS_MAX`). `Send + Sync`; a warm call allocates nothing, except the
-    fields fallback, which builds a value tree per call.
-  - Gap: the store keeps a run's bundle hashes, not their bytes, so the host passes the bundles it knows. Keeping the
-    bytes of `Describe::Bundle` in `Described` would let the fallback read any run's types (TL-93).
-- 📋 **TL-93 bundles-from-the-run**: `Described` drops the bytes of a run's `Describe::Bundle` records and keeps only
-  their hashes. Keep the bytes and give them by hash from `ChainReader`, so `Decoders` reads the types of any run, not
-  only those whose bundle the host has (TL-90).
-- ✅ **TL-91 view-bin-cache**: the view cache of bins of an events track, part 2 of the rendering design (tpm
-  P2555 `time-storage.md`, E7 widget-on-store). `eventfull_view::events::BinCache` (`events/bins.rs`).
-  - Bins of count, flags OR, first and last start, latest end and ordinals, on a global grid of the view's clock:
-    level `shift` has bins of `2^shift` ticks, levels a factor of two apart, a frame at the level of 2 to 4 bins a
-    point (`level_shift`). Kept sparse in tiles of 256 bins, built only for what a frame asks.
-  - A tile is built from the nearest finer level kept (joined, the parts it lacks from the store), else from the
-    store: items walked under 8192 a bin (`with_walk_below`), else a lower bound and `EventReads::node` per bin
-    holding items, which still decodes the bin's two end leaf blocks. Every bin is exact whatever built it.
-  - Tiles unused past the timeout go at `set_now` (time from the host); at most `TILES_MAX` kept, the request being
-    served never cut. New items drop the tiles reaching past the last sealed item's start (`EventReads::open_first`),
-    dropped first items the tiles holding them; another track or clock, or `clear`, empties the cache.
-  - `events::layout_into(reads, input, Some(&mut cache), lane)` reads a window of at least 4 items a point from
-    the bins, within 512 points past each edge; sparser windows, and any store error, read the store's segments as
-    before. A frame keeps the level of 2 to 4 bins a point and reads the level of 1 to 2, joined from it and kept
-    too; neighbouring bins without errors in one histogram bar and one cell are joined, as the merge would join
-    them. A warm frame over kept bins allocates nothing.
-  - Tested: `eventfull_view` `tests/it/bins.rs` against a naive model of counts, flags and extents per bin, for every
-    source; pan reuse, timeout, growth of a live run, a lane from bins against one from the store.
-  - Bench `eventfull_benchmarks view-bins` (build-1 at load 18, 24 Nov 2026): 100 lanes of 2000 points over a 10 M
-    event track at full zoom-out, labels on, one thread: a warm frame 11.2 ms median (11.1 ms thread CPU), within
-    16.7 ms, allocating nothing; from the store's segments 43 ms. A pan by a tenth of the window builds no tile, 15 ms.
-    Labels were half of it until each text was measured once (`labels.rs`).
-  - The first frame builds every tile from the items: 19 s for the 100 lanes, the chunks parsed and walked (TL-94).
-- ✅ **TL-94 bins-first-build**: a lane's first frame over a 10 M event track built its bins from every item, about
-  190 ms a lane on `view-bins`, where the store's overview reads tree nodes only. Now a `BinCache` takes a build
-  budget (`set_budget`, in items walked and bins searched at `SEARCH_BIN_COST`): a tile is built whole once started,
-  none is started past the budget, and a lane whose tiles are not all built draws the store's segments and says
-  `EventLane::bins_pending`. The widget's worker shares one budget over a list's lanes (`TimelineOptions::
-  bin_build_cost`, `BIN_BUILD_COST_PER_LIST`) and lays the request out again while a lane is pending; `settled`
-  waits for it. Tested: `eventfull_view` `tests/it/bins.rs` `a_budget_spreads_the_first_build_over_layouts`,
-  `tests/ui/widget.rs` `a_small_bin_budget_builds_over_several_lists`.
-- ✅ **TL-69 self-perf-tracks**: eventfull's own performance recorded as ordinary tracks and shown under the app's
-  lanes on the same axis, so a hitch lines up with what the data did (`eventfull_selfperf`, tpm P2555#19nov-1515).
-  - Producer: `SelfPerf::attach(&mut RunWriter, &Settings, host)` declares its clock and five tracks in a run the app
-    lends it, with the regular calls (CORE-101), and keeps only their handles. It creates no run, writes no file and
-    does not ask what kind of run it was lent. `close` seals and gives the handles back; the app finishes the run.
-    `tracks()` names the track ids; `counts()` the flushes, points, hitches, cut points, refused frames and writes.
-  - Input: one `Frame` a frame to `SelfPerf::frame`: the UI pass's ticks, layout time, cache and group sums bytes,
-    items ingested, the slowest lane.
-  - Tracks: `selfperf.frame` (UI pass, interval, layout, the recorder's own time), `selfperf.store` (read and parse
-    time, CORE-95), `selfperf.memory` (resident, caches, group sums), `selfperf.ingest` (items a second), sampled and
-    held on a 1 ms grid; `selfperf.hitch` events for a pass over budget or a late frame, naming the slowest lane.
-  - Clock: the host clock (key 0x4057, 1 GHz, a tick a nanosecond of `CLOCK_MONOTONIC`), read through the `Host`
-    port: `SystemHost` in an app, `ManualHost` in tests, where the same frames give the same run bytes.
-  - Bounds: warm frames allocate nothing; one call fills at most `frame_points_max` points, the rest counted as cut;
-    frames out of order are counted and left out; a write the store refuses is counted and stops the recorder. Cost:
-    the `eventfull_benchmarks selfperf` bench, numbers in its README.
-  - Off by default: `SelfPerf::off()`, no run lent, declares and counts nothing. The gallery's Self-performance switch
-    makes a run in memory (CORE-98) bounded by the `self_perf_bound_mib` setting, 32 MiB by default, a new one each
-    time it goes on, and shows what it holds of the bound and what was dropped. The Live page follows its chain.
-  - Tested: `eventfull_selfperf` `tests/it/record.rs`, the gallery's `tests/it/live.rs`.
-- 📋 **TL-51 overview-content**: what the overview (TL-21) draws and does: density or a min / max envelope of a
-  chosen track, the worst flag per column, markers and chapters, search hits as ticks, capture gaps and loaded
-  ranges, the cursor; click centres, drag moves, drag an edge zooms, double-click fits. It can be a zoom
-  scrollbar with draggable ends when a few pixels high, a fully interactive second timeline when tall (DaVinci
-  Resolve's cut page), or a 2D minimap with tracks as rows for 50+ tracks (Pro Tools Universe). The top peaks get
-  a label ("burst: 4.2k frames/s", "first error") and jump on click; hovering shows a small card with a miniature
-  of that window, the time and the highest-priority events there; a stacked histogram by severity or kind is one
-  of its layers (lnav, Wireshark's scrollbar, klogg, YouTube "most replayed", Premiere, iZotope RX, Kibana).
-  *expected* for the strip, *differentiator* for the layers
-- 📋 **TL-53 colour-rules-and-modes**: the user switches the colour mode per track at run time: by kind (hash of
-  the kind key), by flags, by duration, by a numeric field with a scale, with a legend and with severity winning
-  a merge. On top, user rules: an ordered list of (name, filter expression, colours), first match wins, each can
-  be switched off, imported and exported, and the event says which rule coloured it; Ctrl+1..9 colours the
-  selected kind for the session (Wireshark colouring rules, Tracy, Vampir, Ellisys, klogg). Builds on TL-40 and
-  CORE-24. *expected*
-- 📋 **TL-55 tooltip-rules**: a delay, flipping at the screen edges, pin a tooltip to keep it open and copy from
-  it, duration and delta to the previous event of the kind always present (vis-timeline, Trace Compass, Ellisys).
-  With TL-35 and TL-14. *expected*
-- 🚧 **TL-59 themes-and-accessibility**: palettes for colour-blind users, UI scale, a black-and-white mode for
-  print, the overview window and selection readable in both themes, high-DPI (Surfer's Petroff themes, GTKWave;
-  the Pro Tools overview is unreadable in dark mode). *expected* Started: `eventfull_timeline::theme` holds one
-  `Theme` with a light and a dark value per colour token, the sizes, and JetBrains Mono NL and IBM Plex Sans
-  bundled (`src/theme/`); text inks reach 4.5:1 on bg and surface (`tests/ui/theme.rs`). Colour-blind and print
-  palettes are not yet in it.
-- 📋 **TL-60 smooth-feel**: animated zoom and reveal so the eye keeps its place; while new data is computed the
-  last result is drawn stretched and a small "still computing" mark shows; a drag needs a few pixels before it
-  starts; handles have distinct hit zones, cursors and hover states (Perfetto, Tracy, Sonic Visualiser; Audacity's
-  manual warns about its own ambiguous label handles). *expected*
-- 🚧 **TL-50 gap-collapse**: a view rule "fold idle time longer than T on all visible tracks to N px". Each break is
-  a torn column labelled with the hidden duration, a click expands one, a toggle restores true time, rulers and
-  measurements keep reporting real time, and a list of bursts with their timestamps comes with it. While the
-  view sits in a long empty span and true time is kept, a "Skip 4.2 s idle" pill jumps to the next activity.
-  Never silent, never changes data (rerun's zigzag cuts, vis-timeline `hiddenDates`, Descript, chart axis
-  breaks, R&S history). Related: TL-26, TL-31. *differentiator* Started: `eventfull_view::TimeAxis` folds idle
-  stretches into 22 point bands (`IdleMode::Folded`, the default, S4, in `ViewState`) and the ruler marks folds
-  and skip pills. A fold never draws the true time left more than `FOLD_STRETCH_MAX` (8) times as wide, and the
-  axis takes idle stretches as `Spans` (sorted, apart), found by bisection. A fold closes over `FOLD_RAMP_PX` as its stretch comes into view
-  and the limits leave the last fold partly open (`Fold::closed`, `FoldOptions`), so the scale beside a fold moves with the pan and never
-  jumps; a partly open fold keeps its ticks, faded. Finding idle stretches, click to expand and the toggle wait for the window assembly (E7).
-- 💡 **TL-52 event-link-arrows**: arrows between linked events (CORE-52) across tracks, drawn only for the hovered
-  or selected event so the view doesn't fill with lines; follow a link forward or backward by key; "show chain"
-  highlights a whole causal chain and dims the rest; a click locks the highlight so the view can be panned; the
-  user can draw a link between two events as an annotation; a sequence-chart view (a line per endpoint, an arrow
-  per event) and the critical path of a chain (Perfetto, Trace Compass, Tracy, Gantt dependencies, Wireshark flow
-  graph, Chrome annotations, Grafana Tempo). TBL-1 "races" is the same data in the table. *differentiator*
-- 💡 **TL-49 cycle-ruler**: for periodic systems (a control loop tick, CAN SYNC, a sample period) a lane under the
-  ruler with one cell per cycle, whose label shrinks with width, separators projected over all tracks, and an
-  overview bar per cycle: height is duration, colour is against the target (under half, under, over, far over),
-  the maximum wins when cycles merge, a click goes to the worst one; the overrun part is painted on the timeline
-  (Tracy frame sets and frame-time graph, Trace Compass periodic marker sets). Related: TL-32, CORE-36.
-  *differentiator*
-- 💡 **TL-48 anchored-period-grid**: besides the adaptive 1-2-5 grid, a grid with a user period and phase taken
-  from a marker pair or an event: the bit time of a bus, a 10 ms frame, with cycle numbers on the ruler; with
-  snapping (IX-6) it gives "step one bit at a time" (Ableton's tempo grid, Surfer clock highlighting, GTKWave
-  ruler marks). *differentiator*
-- 💡 **TL-56 timing-violations**: an expected period with tolerance, or a timeout, per kind, optionally learned
-  from the data; late, early and missing events are marked (a missing one as a gap marker), counted in the error
-  overview (AX-10) and reachable with "next violation" (Ellisys, SavvyCAN's sniffer). The rule behind TL-33.
-  *differentiator*
-- 💡 **TL-54 semantic-zoom**: zoomed out, a group shows rate, throughput or error ratio and not only a count, and
-  an explicit mark says "more here than drawn" (Ellisys Instant Timing, Trace Compass, lnav). With TL-42.
-  *differentiator*
-- 💡 **TL-58 alternate-axes**: switch the whole view between device time, host receive time and plain event order
-  with equal spacing (rerun, Foxglove, SavvyCAN, SystemView). Needs CORE-58. *differentiator*
-- 💡 **TL-62 log-text-details**: several saved searches at once, each with its own colour; the matched text
-  highlighted inside the line; a severity threshold filter; a thin marker lane of log messages on a track with
-  two-way hover to the log table (Chipmunk, lnav, klogg, Tracy messages). Details for TL-39 and TL-28. *expected*
-- 💡 **TL-57 hide-boring**: fields and events the decoder marks as boring (a valid CRC, reserved bits, polls and
-  empty packets) are hidden by default and shown automatically when they are wrong (Ellisys). Needs CORE-59.
-  *delight*
-- 💡 **TL-61 export-view-image**: the timeline as an image, for a report or a bug (Trace Compass PNG, Wireshark
-  graphs, PCAN Plotter; rerun #2305). *delight*
+    edge cuts at the near edge (`Arrangement::page_on`). Hover outlines it and its tooltip says what it does. Its twin
+    at the near edge brings back the lanes scrolled past (`Arrangement::page_back`, TL-138).
+  - The scroll bar takes a drag on a 12 point strip along the lanes' edge and thickens while hovered.
+  - Where: `eventfull_view/src/arrange/mod.rs` (`wheel`, `Wheel`, `page_on`), `eventfull_timeline/src/window/`.
+  - Tested: `eventfull_timeline` `tests/ui/window.rs` (wheel and Shift in both orientations, scrub, line grab,
+    middle-drag, chips, scroll bar through the widget); `eventfull_view` `tests/it/arrange.rs` (the wheel table in both
+    orientations, a page on and back).
+- ✅ **TL-120 packets-out**
+  - `Pump::open_source` demuxes a `MediaSource`: a file or a byte stream (a pipe, or `MediaSource::segments` fed one
+    segment after another).
+  - A `SourcePacket` gives pts and dts as the file has them and on the media clock, its duration, side data and its
+    stream's `StreamParams`. Its `FrameType` is `Idr` from the H.264 or HEVC units; `I`, `P`, `B` from FFmpeg's parser;
+    else `Unknown`, `Sound` or `Other`.
+  - `StreamParams` holds codec, extradata, time base, picture or sound shape and colour as plain data.
+    `PacketSink::stream` gets them before a stream's first packet and again where they change, a picture size from a new
+    SPS included.
+  - Caller sinks: `VideoEncoder`, `SoundEncoder` and `ImageWriter` hand `EncodedStream` parameters and `EncodedPacket`s,
+    each with its frame's start on the media clock, to a `PacketOut`. `RawVideo` hands `RawFrame`s to a `FrameOut`;
+    `RawSound` hands numbered samples and silence to a `SampleOut`.
+  - The file sinks are their default outs: `EncodedFile`, `JpegFiles`, `RawVideoFile`, `RawSoundFile`. A `PacketOut`
+    chooses where the codec's setup goes (`Setup`). `VideoEncoderOptions::restart` opens a fresh encoder at every
+    multiple of a length on the media clock.
+  - `Pump::run_from` reads a span from the IDR picture at or before its start to a `SpanEnd` another thread may move.
+    `FrameSink::span` tells each sink the span and takes how far it needs video. A restarting encoder encodes the
+    stretches starting in its span whole; `Pumped::until` says where the read stopped.
+  - Sound is placed on a grid of samples from tick 0, with 1.25 s of preroll and 0.25 s of postroll. A fresh resampler
+    starts at the start of its period, so spans joined anywhere write what one `run` writes.
+  - Where: `eventfull_ffmpeg/src/pump/` (`packets.rs`, `from.rs`), `src/feed.rs`, `src/params.rs`, `src/sinks/`
+    (`out.rs`).
+  - Tested: eventfull_ffmpeg `tests/it/packets.rs` (the same packets and parameters from a file, a pipe and segments;
+    IDR and recovery-point keyframes in MPEG-TS and MP4; a size change between two parts fed as segments);
+    `tests/it/outs.rs` (one pump into file and caller sinks, the same bytes); `tests/it/from.rs` (spans joined at IDR
+    pictures in MPEG-TS at 48 kHz and anywhere in MP4 at 44.1 kHz equal one read: thumbnails, every frame, 16 kHz sound
+    bit for bit, a restarting x264's packets; an end moved during a read, also behind what was given).
+  - Refs: P2555#1dec-0820c (piece E3 of zyablik's media on tape).
+- ✅ **TL-121 packet-source**
+  - A `PacketSource` gives packets in decode order with their streams' `StreamParams`, seeks through its own index and
+    says when it is still being written.
+  - `MediaSource::Packets` opens `Pump`, `VideoReader` and `SoundReader` over one as over a file, hardware decode and
+    fallback included. The pump follows a growing source; the readers read it to its current end.
+  - `PacketBytes` wraps any owner of the padded bytes in a read-only FFmpeg buffer, with no copy. An owner is a slice of
+    a ww_tape `MappedTape` with its hold, or an `Arc<[u8]>`. The decoder takes a reference, frame threads keep the owner
+    alive, the last reference drops it.
+  - Parameters become FFmpeg's codec parameters (`params_in.rs`); a change of them drains the decoder and opens it
+    again.
+  - `MemoryPackets` keeps a pump's packets as a `PacketSink` and gives them back as a `MemorySource`.
+  - Where: `eventfull_ffmpeg/src/packet_source.rs`, `src/held.rs`, `src/params_in.rs`, `src/memory.rs`.
+  - Tested: eventfull_ffmpeg `tests/it/held.rs` (the file's frames bit for bit and its sound from MPEG-TS and MP4, also
+    on NVDEC on alma-1b's GTX 1080 Ti; no packet's bytes allocated again on the way to a 4-thread decoder; a seek from
+    the keyframe the index names; a source waited for while written; a size change between two parts); `src/held.rs`
+    unit tests (padding, in place, owner dropped once); eventfull_player `tests/it/synth.rs` (held packets play
+    frame-exact against their sound).
+  - Open: VA-API decode from held packets not checked (no device on alma-1b).
+  - Refs: P2555#1dec-0821 (piece E4 of zyablik's media on tape); the packet track and its `PacketSource` over
+    `MappedTape`: TL-124.
+- 🐛 **TL-122 player-before-first-frame**
+  - The player shows no frame at tick 0 of an MPEG-TS file whose sound starts 21 ms before its first picture.
+  - Bug: `Player::on_screen` is `None` until the clock reaches that picture. Seen with eventfull_player
+    `tests/it/synth.rs` on a `.ts` recording; no ignored test reproduces it yet.
+- ✅ **TL-123 mux-from-packets**
+  - `PacketMux::create` writes a container's header from `StreamParams`, a stream copy. Codec tags a container does not
+    take are reset, as FFmpeg's stream copy does.
+  - `PacketMux::packet` takes a `HeldPacket` and hands its `PacketBytes` to the muxer by reference. The muxer's own
+    bitstream filters convert Annex B and ADTS where MP4 needs it and back.
+  - Decode timestamps that go back, or a pts before its dts, are refused with `PacketsError::Timestamps` naming the
+    packet and stream. A change of setup goes into MPEG-TS as new extradata side data; MP4 refuses it
+    (`PacketsError::Changed`).
+  - `PacketMux::copy` reads a `PacketSource` from the keyframe at or before `from` to `to`: the packets shown before
+    `to` and the references they need. It waits while the source grows. With `CopyStart::Zero`, `from` is the file's 0
+    and MP4's edit list plays from the frame on screen there.
+  - `Remux` writes through it; `zyablik export source` uses it.
+  - Where: `eventfull_ffmpeg/src/sinks/packet_mux.rs`, `src/sinks/remux.rs`.
+  - Tested: eventfull_ffmpeg `tests/it/mux.rs` (a file's packets into MP4 and MPEG-TS demux to the same packets, bytes
+    and times, and ffprobe reads both; MPEG-TS into MP4 and back keeps times, frame types and frames; a span plays
+    frame-exact in MP4 and from its keyframe in MPEG-TS; a source written in batches followed to its end; timestamps
+    going back refused by packet; a size change into MPEG-TS and refused by MP4; no Rust-side copy of packet bytes,
+    FFmpeg holding several by reference).
+  - Refs: P2555#1dec-0821b (piece E5 of zyablik's media on tape).
+- ✅ **TL-124 packet-track**
+  - Crate `eventfull_packets` keeps a stream's packets on tape, decoded in place; the store never links FFmpeg.
+  - A packet track is an events track in a stream file of its own, window 0, an `eventfull_core::Packet` per item. Its
+    start is the decode tick, its frame id the stream and its presentation tick (`Packet::frame`). Its bytes are padded
+    for FFmpeg.
+  - The stream's setup (`StreamSetup`: parameters and origin) rides on a writer's first packet and where parameters
+    change. Each packet names the item carrying its setup and the IDR picture its group starts at.
+  - A video stream's keys track, in the project file, holds a `Key` per keyframe at its presentation tick.
+    `PacketWriter` pushes a key only once its packet's chunk is sealed.
+  - Writing: `PacketTape` writes a pump's streams, `EncodedTape` an encoder's packets.
+  - Reading: `TapePackets` is a run's packet tracks as a `PacketSource` in decode order across them, each packet a
+    `PacketBytes` over the mapped stream file. A seek goes through the keys to the IDR picture at or before a tick. A
+    run is followed while written, in the process or by a store open to read.
+  - `Keys` merges the run's and its backfill run's keys minus cuts; `find_frame` resolves a frame id.
+  - Recovery: `Recovered` makes the two files agree after a stop. Keys past the packets kept are cut (`Call::Cut`,
+    frontier the keys recorded then; `ProjectState::removed_late` for the backfill run's). A resumed writer pushes the
+    keys of kept keyframes the keys track lost.
+  - eventfull_view decodes `Packet` and `Key` items by default (`decode/media.rs`): `IDR 12.3 kB`, coloured by frame
+    type, timestamps, group and setup in the tooltip.
+  - Where: `eventfull_packets/src/` (`defs.rs`, `write.rs`, `read.rs`, `keys.rs`, `source.rs`, `recover.rs`);
+    `eventfull_core/src/media.rs`; `eventfull_view/src/decode/media.rs`.
+  - Tested: eventfull_packets `tests/it/` (the demuxer's packets back from MPEG-TS and MP4, the file's frames and sound
+    decoded from the tape, keys resolving every frame id, seeks at IDR pictures, packets in the mapped file, followed in
+    the process and from a store open to read, resumed after a close and a stop equal to one write, keys agreeing with
+    the packets kept for a cut at every block boundary of both files, an encoder's packets); eventfull_view
+    `tests/it/media.rs`.
+  - Refs: P2555#1dec-0821c (piece E6 of zyablik's media on tape).
+- ✅ **TL-125 packet-frame-index**
+  - `eventfull_packets::TapeFrames` reads a video packet track's frame index on demand from its keys: a `FrameIndex` for
+    the player.
+  - The index is the one a scan of every packet gives, as zyablik's frame indexing has it. Each frame is held by its
+    presentation tick until a later packet decodes after it, or more than 32 are held (`REORDER_FRAMES_MAX`). A packet
+    without a frame is skipped; a frame not after the last placed is left out.
+  - `PacketWriter` runs that placement as it writes. It gives a key an ordinal (`Key::ordinal`, core wire `w1.2`) where
+    a placement started afresh at its packet agrees with the whole one.
+  - A probe runs beside the writer's placement until both hold the same frames from the key's tick on. Past 1024 packets
+    (`PROBE_PACKETS_MAX`), at a gap, or at `PacketWriter::finish` without an answer, the key gets none. A key is pushed
+    once its probe's packets are sealed, so a stop never keeps an ordinal the kept packets do not give.
+  - `TapeFrames` reads the frames between two such keys alone, keeping a few groups. It reads the frames after the last
+    key once, and on while the run is written (`refresh`, `follow`).
+  - `Recovered` replays from the last key with an ordinal, which gives the lost keys theirs and the resumed writer its
+    placement. A track whose first packets were dropped counts from its first packet kept.
+  - A frame's duration takes the time base of the setup in force; zyablik's scan takes 1/30 s for every packet without
+    the setup. Only the last frame's span shows the difference.
+  - Measured (`eventfull_benchmarks packet-index`, gpd-omarchy, page cache warm): one hour at 60 fps, 216000 packets of
+    4096 bytes (915 MB), an IDR picture every 2 s. The scan of every packet takes 2149 ms, which a seek waits for up to
+    its tick. On demand: open 3.4 ms, to the first frame 3.2 ms, to a seek at the middle 2.7 ms. A seek reading its
+    group takes 76 us, in a kept group 0.4 us.
+  - Where: `eventfull_packets/src/frames/`, `src/place.rs`.
+  - Tested: eventfull_packets `tests/it/frames.rs` against `synth::scan`, the scan as zyablik has it (clean and faulty
+    streams: no frame, late, a tick twice, held past 32, crossing a key, leading a key; an MPEG-TS recording on tape; a
+    run followed while written, by `refresh` and by the thread; a writer stopped and resumed); `place.rs` unit tests;
+    bench `packet-index`.
+  - Refs: P2555#2dec-0540.
+- ✅ **TL-126 synth-closed-gop**
+  - The synthetic recording's encoder closes every GOP by default, so every keyframe of an MP4 or Matroska recording
+    with B-frames is an IDR picture. Open-GOP recovery points let only the file's first frame start a decode.
+  - `H264Shape::closed_gop` sets `codec::Flags::CLOSED_GOP`, combined with `GLOBAL_HEADER` in one `set_flags` call,
+    which overwrites rather than ORs.
+  - `synth::WriteOptions::closed_gop` (default `true`) carries it to `Recording`'s writer; `false` keeps the open-GOP
+    shape for callers that want it.
+  - Where: `eventfull_ffmpeg/src/video/probe.rs`, `src/synth.rs`.
+  - Tested: eventfull_ffmpeg `tests/it/packets.rs` `closed_gop_keeps_an_idr_at_every_keyframe_of_an_mp4_file`
+    (`closed_gop: false` keeps the recovery points); `tests/it/from.rs`
+    `a_span_from_a_middle_idr_picture_writes_what_one_read_writes`; eventfull_packets `tests/it/round_trip.rs` (the keys
+    track lists an IDR at every GOP of an MP4 recording, and a seek to each lands on it).
+  - Refs: P2555#2dec-0723.
+- ✅ **TL-127 tape-seek-cost**
+  - A seek of a run's packet tracks costs no look at the store where nothing changed for them.
+  - `TapePackets` keeps each video lane's `Keys`, read at the first seek. A seek looks at the store again only where its
+    subscription shows a change of its tracks, a run or the project.
+  - A change of a keys track reads only the keys added since (`Keys::read_on`). A run's or the project's change, which
+    may be a cut, reads them whole at the next seek. `TapeFrames::refresh` reads on the same way, so a followed capture
+    reads each key once.
+  - Measured (`eventfull_benchmarks packet-seek`, alma-1b): a seek to its first packet on a closed run at 60 fps, an IDR
+    picture every 2 s. One hour (1800 keys): median 122 us, from 4334 us. Six hours (10800 keys): 178 us, from 10117 us.
+  - Where: `eventfull_packets/src/source.rs`, `src/keys.rs`.
+  - Tested: eventfull_packets `tests/it/follow.rs` (keys read on at each of two stops of a written run equal the keys
+    read whole; seeks while it grows and after its close land where a seek of the closed run lands).
+  - Refs: P2644#1dec-0821c.
+- ✅ **TL-128 series-look**
+  - A host names a series track's channels for numbers that carry none of their own. It also gives their unit, how they
+    share the lane and their value scale.
+  - A `SeriesLook` per track label comes from the host's function in `Decoders::set_series_looks`. The widget's worker
+    applies it to `SeriesLaneInput` (`unit`, `names`, `channels`, `value`).
+  - A lane of one channel is named by it, and the value at the cursor starts with it (`low -31.7 dB`).
+  - Where: `eventfull_view/src/series/mod.rs`, `src/decode/mod.rs`.
+  - Tested: eventfull_view `tests/it/series.rs` `channel_names_name_lanes_and_cursor_values`.
+  - Refs: P2644#2dec-1403.
+- ✅ **TL-129 player-fast-video**
+  - Above 2 times the player shows every frame of a fast video: a low-rate proxy of the same picture on the same clock.
+    Fast play then moves on evenly, where the source alone shows one keyframe per stride.
+  - `FastVideo` comes in `PlayerInput`, or later through `Player::give_fast`, in place of an earlier one. It reads on a
+    reader thread of its own (`ReaderKind::Fast`), forward and in reverse by group of pictures.
+  - Each of its pictures stands for the source's frames its own frame spans (`OnScreen::last`, `OnScreen::stands_for`),
+    so `PlayerFrames` answers the frame view with it.
+  - Past the fast video's frames the player shows the source's keyframes, and moves back to the fast video where the
+    playhead crosses into it. At 1 and 2 times, on a seek and once paused it shows the source.
+  - The threshold is `PlayerSettings::fast_above`.
+  - Where: `eventfull_player/src/player.rs`, `src/readers.rs`, `src/shared.rs`.
+  - Tested: eventfull_player `tests/it/fast.rs` (every fast frame on screen at 4 and 8 times forward and back, standing
+    for the clock's frame; the source at 1 and 2 times; keyframes past the fast video's end and the fast video again on
+    the way back; the source's frame once paused and at the start; a fast video given later takes over and one given
+    after it replaces it, the earlier reader ending).
+  - Refs: P2644#2dec-1403.
+- 🚧 **TL-130 picture-lane-keys**
+  - A picture lane never reads on the UI's thread, and zoomed out it tiles by keys.
+  - `FrameIndex` answers from memory: `poll_frame`, `poll_ordinal_at`, and its keys (`KeyRef`: frame 0 and the keyframes
+    it places without a read; `keys_len`, `poll_key`, `poll_key_at`).
+  - `TapeFrames` answers them from its anchors, kept groups (1280, least recently used dropped) and tail. A group they
+    miss goes to its reader thread (`start_reader`, a ready callback after each read, joined on drop). The blocking
+    calls read with a file of their own outside the index's lock.
+  - `FrameSource` gives its `index()`; `PictureLane` asks only the `poll_` calls. Zoomed out to a key or more a tile, it
+    tiles at every 2^n-th key, placed from the keys; else by frames. Tiles whose frames are being read are counted
+    (`reading`).
+  - `FrameView` holds its picture while the cursor's frame is read; `Player::extent` is taken from memory.
+  - Measured (`eventfull_benchmarks picture-lane`, build-1, page cache warm): four hours at 60 fps, an IDR picture every
+    2 s, a 1500-point lane, an index opened anew. A window of 4 s by frames: first layout 31.8 us, then 2.5 us; its 5
+    groups read in 3.6 ms. 600 s by keys: 8.4 us cold, 0.8 us warm. The whole video: 7.8 us and 1.0 us, no group read.
+  - Where: `eventfull_picture/src/index.rs`, `eventfull_packets/src/frames/`, `eventfull_view/src/frames/` (`lane.rs`,
+    `view.rs`).
+  - Tested: eventfull_view `tests/it/frames.rs` (a source whose blocking calls panic still lays out; key tiles keep
+    their place under a pan; once read, the frames as from memory); eventfull_packets `tests/it/frames.rs` (the poll
+    calls read nothing; the reader reads what they miss).
+  - Open: the window on a long broadcast a job is writing: playback without stalls and under 1 GB (P2644#2dec-1402).
+  - Refs: P2644#2dec-1402.
+- ✅ **TL-131 series-hover**
+  - A tooltip over a series lane gives the time under the pointer and each channel's value there, written as the
+    cursor's. Each value is exact with its unit, after the channel's name; both samples show where the pointer falls
+    between two.
+  - The worker lays out the lane under the pointer with `SeriesLaneInput::hover`, the pointer's tick of the view's
+    clock. `SeriesLane::hover` holds the value; `Timeline::pointed_values` hands it to a host.
+  - Where: `eventfull_view/src/series/mod.rs`, `eventfull_timeline/src/widget/mod.rs`.
+  - Tested: eventfull_view `tests/it/series.rs` `the_value_at_the_pointer_is_the_cursor_s_there`; eventfull_timeline
+    `tests/ui/widget.rs` `hovering_a_series_shows_each_channel_s_value` (the tooltip's lines in the window).
+  - Refs: P2644#2dec-1403.
+- 🚧 **TL-132 zoom-cost**
+  - A zoom step on a 4.4 h, 60 fps broadcast shows its picture lane in about 0.1 s.
+  - A picture lane whose frame step reaches a key tiles by keys. A keyframe tile decodes its keyframe alone
+    (`VideoRead::keyframe_at`).
+  - The tiles of one group of pictures decode from one seek (`VideoRead::frames_at`), the player's thumbnail reader
+    batching them. An exact read skips the non-reference frames it never shows.
+  - `Timeline::lane_times` gives each lane's layout time to a host's benchmark.
+  - Where: `eventfull_view/src/frames/lane.rs`, `eventfull_picture/src/read.rs`, `eventfull_ffmpeg/src/video/`,
+    `eventfull_player/src/readers.rs`.
+  - Tested: eventfull_view `tests/it/frames.rs` `tiles_whose_frame_step_reaches_a_key_stand_for_keys`; eventfull_ffmpeg
+    `tests/it/read.rs` `a_keyframe_reads_alone_and_ticks_of_a_group_read_from_one_seek`; eventfull_player
+    `tests/it/play.rs` `thumbnails_of_a_group_decode_in_one_read_and_a_keyframe_alone`; eventfull_timeline
+    `tests/ui/widget.rs` `the_list_drawn_times_each_lane`.
+  - Open: a packet lane of the whole broadcast takes 7 s to build its bins. Tiles of single frames, at spans under 10 s,
+    take 0.7 s.
+  - Refs: P2644#2dec-2002b.
+- ✅ **TL-133 event-layers**
+  - An events lane draws and counts the items of every current layer of its track. A track written a run per chunk shows
+    every chunk's items, not only the newest layer's run.
+  - Each stretch of ticks a run owns (`TimelineTrack::coverage`) is an `EventLayer`: that run's reads and the ordinals
+    of its items starting there. Ordinals number on from one layer to the next (`eventfull_view::events::EventLayers`).
+  - `events::layout_layers_into` and `packets::layout_layers_into` lay a lane out over the layers, each layer's cells
+    and segments apart, so a group never crosses a layer's edge. Hover, `LaneDecoder` and the packet card read through
+    the same numbering.
+  - Each layer has a cache of bins, the layers spending one budget. A layer showing part of its run reads the store's
+    segments.
+  - A layer of a run being written is taken again after each change, and a put ends the worker's epoch, so a new layer
+    shows. A track no put shows is its run alone.
+  - Where: `eventfull_view/src/events/layers.rs`, `eventfull_timeline/src/widget/layers.rs`.
+  - Tested: eventfull_view `tests/it/event_layers.rs` (every chunk run's items from bins and from segments, ordinals on
+    across a chunk's edge, a layer cut short draws its own items, warm frames allocate nothing); eventfull_timeline
+    `tests/ui/widget.rs` `a_track_of_chunk_runs_draws_every_runs_items`.
+  - Refs: P2644#2dec-1512.
+- ✅ **TL-134 lane-notes**
+  - Resting the pointer on a lane's name shows what its host says of the track. `Timeline::set_lane_notes` takes
+    `LaneNotes`, a function of the track's facts, called only while that head is hovered.
+  - The tooltip gives the track's name, kind and item type, then the note's first line (`LaneNote`, TL-143).
+  - Each head of a track lane is a widget named by the track for assistive tools; `Timeline::head_rect` gives where it
+    was drawn.
+  - Where: `eventfull_timeline/src/widget/heads.rs`.
+  - Tested: eventfull_timeline `tests/ui/widget.rs` `a_lane_s_name_shows_the_host_s_note` (a note shows on its head,
+    none on a track without one, none off the heads).
+  - Refs: P2644#2dec-2042c.
+- ✅ **TL-135 lane-resize**
+  - A drag on a lane's lower edge in the heads sets its size across the time axis in whole points from 16 to 800
+    (`LANE_ACROSS_MIN_PX`, `LANE_ACROSS_MAX_PX`). With time down it is the column's right edge; each way keeps its own
+    size (TL-147).
+  - A double-click on the edge gives the lane back its default size.
+  - `TimelineResponse::resized` reports each change as a `LaneResize`, `done` on release, so a host keeps the size it
+    ends at.
+  - The edge grabs 3 points either side and shows the resize pointer.
+  - Where: `eventfull_timeline/src/widget/heads.rs`.
+  - Tested: eventfull_timeline `tests/ui/widget.rs` `a_drag_on_a_lane_s_lower_edge_sets_its_size` (the layout, the lane
+    on screen and the reports; the reset).
+  - Refs: P2644#2dec-2042d.
+- 🚧 **TL-136 pan-cost**
+  - A pan of the timeline settles a frame after the last move wherever its lanes show few items a point.
+  - Below a leaf block of the item tree, a lane's cell is cut in two where the block is sparse (under
+    `BINS_FROM_ITEMS_PER_PX`). The cut falls where its halves stand apart by more than a merge reaches. A sparse track
+    zoomed in then reads about the items it shows, not the 2048 of a leaf block and their chunks. A burst stays one
+    group.
+  - On a 4.4 h broadcast with every lane in view, a pan at spans of 15 s to 8 min settles in 18 to 54 ms. It took 120 to
+    330 ms before.
+  - Where: `eventfull_view/src/events/cells.rs`.
+  - Tested: eventfull_view `tests/it/events.rs` `a_sparse_track_zoomed_in_reads_about_what_it_shows`,
+    `a_pan_never_changes_a_glyph_or_its_label`, `frame2_zooms_around_the_error`.
+  - Open: at spans of 15 min to 2 h a pan still takes 0.2 to 0.7 s. A keyframe or packet track's times come only from
+    chunk bodies that hold its payloads, more than the 64 MiB chunk cache keeps.
+  - Refs: P2644#2dec-2245.
+- ✅ **TL-137 lane-name-fit**
+  - A lane's name ends in `…` at the head's edge, or before a series lane's value axis texts. It never runs under them
+    or past the head.
+  - Where: `eventfull_timeline/src/widget/mod.rs` `elide`, `eventfull_timeline/src/series.rs` `value_axis_room`.
+  - Tested: eventfull_timeline `widget::elide_tests`.
+- ✅ **TL-138 lanes-behind**
+  - The window shows a chip at each edge across with lanes past it. "+N lanes ⌃" at the top of the heads counts the
+    lanes scrolled past. "+N lanes ⌄" at the bottom counts those still to come. With time down they read "‹ +N lanes"
+    and "+N lanes ›".
+  - A click scrolls a page that way, the lane the edge cut coming in whole (`Arrangement::page_back`, `page_on`).
+  - The UI says lanes, never rows or columns: a track is the data, a lane its drawn strip.
+  - Where: `eventfull_view/src/arrange/mod.rs`, `eventfull_timeline/src/window/`.
+  - Tested: eventfull_view `tests/it/arrange.rs`
+    `a_page_back_ends_with_the_last_lane_the_near_edge_cuts_and_stops_at_the_start`; eventfull_timeline
+    `tests/ui/window.rs` `the_near_chip_brings_back_the_lanes_scrolled_past` (both orientations); gallery page Lanes
+    past both edges.
+  - Refs: P2555#3dec-1011.
+- ✅ **TL-139 view-width**
+  - A button at the readout bar's right end shows the window's width ("150 ms ⌃"). A click lists the standard widths, 1
+    µs to a week (`eventfull_view::VIEW_WIDTHS`).
+  - Picking one zooms to it about the cursor where the window shows it, else about its middle (`ViewState::set_span_s`).
+    Follow keeps the window through it.
+  - A width outside the view's limits is listed disabled, its tooltip naming the limit (`ViewState::shows_span`).
+  - The readout bar has no "view" field: the button shows the width. `eventfull_timeline::window::open_width_menu` opens
+    the menu for a key or a host.
+  - Where: `eventfull_view/src/width.rs`, `eventfull_timeline/src/window/width.rs`.
+  - Tested: eventfull_view `tests/it/window.rs` `a_standard_width_zooms_about_the_cursor_else_the_middle`;
+    eventfull_timeline `tests/ui/window.rs` `the_width_button_lists_standard_widths_and_zooms_about_the_cursor`,
+    `a_width_the_view_does_not_show_is_listed_disabled_with_the_reason`; gallery page Standard view widths.
+  - Refs: P2555#3dec-1011b.
+- ✅ **TL-140 timeline-follow**
+  - Follow keeps the cursor at a set place on screen as playback or live data moves. `Follow::Place` is the default;
+    `Follow::Page` turns pages.
+  - The window's ruler head has a follow button after the A B C switch. It shows off, on (filled), or let go (accent
+    outline) after the person's pan or drag. A click turns follow on, off, or takes the view back
+    (`ruler::show_head_follow`, `FollowButton`).
+  - A triangle handle on the ruler's edge at the lanes marks the place, a fraction of the window
+    (`Transport::follow_place`, default the middle). A drag along the ruler moves it and shows a dashed line across the
+    lanes.
+  - The host says which time to follow: the playhead through `ViewState::drive` while playing, or its own time through
+    `ViewState::follow_to`, playing or not. Its own time may be live data's newest tick.
+  - A zoom (`zoom_about_px`, `zoom`) and the width menu (TL-139) keep follow; while follow moves the window, they zoom
+    about the handle. Any pan or scrub of the person lets go while follow is on, paused too.
+  - Where: `eventfull_view/src/transport.rs`, `src/state.rs`; `eventfull_timeline/src/ruler.rs`, `src/window/follow.rs`.
+  - Tested: eventfull_view `tests/it/transport.rs` `follow_turns_pages_or_holds_the_playhead_at_its_place`,
+    `the_follow_place_stops_at_the_edges_and_refuses_nan`,
+    `a_hosts_follow_time_moves_the_window_playing_or_not_until_a_pan_lets_go`; eventfull_timeline
+    `tests/ui/transport.rs` `the_follow_button_turns_follow_off_and_takes_the_view_back_after_a_pan`,
+    `a_drag_on_the_handle_moves_where_follow_holds_the_cursor`, `a_zoom_keeps_follow_about_the_handle`; gallery page
+    Following the playhead.
+  - Refs: P2555#3dec-1010, Q170.
+- ✅ **TL-141 offsets-from-play-start**
+  - While the transport plays, offsets that count from the cursor (S26's default) count from where play began. The
+    offset comb then holds still under the moving playhead instead of sliding a page per span.
+  - `ViewState::played_from` is the cursor when play started or the person last put it, none while paused. A seek while
+    playing starts it again; a speed change keeps it.
+  - The timeline passes it as `RulerInput::played_from`; the layout's `reference` is then `Reference::PlayStart` and the
+    head reads "offset from play start". A pinned reference and the window start stay as set.
+  - Where: `eventfull_view/src/state.rs`, `src/ruler/mod.rs`.
+  - Tested: eventfull_view `tests/it/ruler.rs` `offsets_count_from_where_play_began_while_playing`,
+    `tests/it/transport.rs` `the_view_keeps_where_play_began` (own clock and host playhead); eventfull_timeline
+    `tests/ui/transport.rs` `the_offset_comb_holds_still_while_playing`.
+  - Refs: P2644#3dec-1003b.
+- ✅ **TL-142 packet-lane-time**
+  - A packet lane draws each packet alone at its frame's presentation tick, so an IDR picture sits on its key in the
+    keys lane. With B-frames it decodes frames before it shows them.
+  - `Decoder::moves` and `Decoder::shown_at` say where an item shows when that is not its start.
+    `EventLaneInput::shown_at` moves each item drawn alone there before labels are placed, keeping its length; groups
+    stay where their items start.
+  - The tooltip gives the presentation time first, the decode time under it. Stored items are unchanged.
+  - The lane's menu, a secondary click on its name, switches to decode order: `LaneDef::time` (`ItemTime::Shown` or
+    `Start`), saved in the layout (wire `w1.3`). It is disabled, saying why, on a lane whose items show at their start.
+  - Packet rows with time down still draw at the decode tick.
+  - Where: `eventfull_view/src/decode/media.rs`, `src/events/mod.rs`; `eventfull_timeline/src/widget/lane_menu.rs`.
+  - Tested: eventfull_view `tests/it/media.rs` `packets_draw_at_their_presentation_ticks`; eventfull_timeline
+    `tests/ui/widget.rs` `a_packet_sits_on_its_key_and_the_menu_draws_decode_order`; gallery page Packets on one clock
+    (over `SampleStore::with_video`).
+  - Refs: P2555#3dec-1028.
+- ✅ **TL-143 lane-info**
+  - An i button at the end of each lane's name opens a window with its track's full definition. It lists kind and item
+    type, label, dimensions, id and number.
+  - It also shows clock, rate, a series' period, scale and unit; items or samples, their first and last ticks, size on
+    disk and chunks. Then each run with its state, items and span; the shown run's producer, commit and inputs; the
+    host's note and what wrote the run.
+  - The widget's worker writes an `eventfull_view::sheet::Sheet` for each open window: `track_sheet` over `RunFigures`
+    and the chunk directory's sizes, reading nothing a lane does not. `eventfull_timeline::card::sheet` draws it. A
+    window first opens beside its button.
+  - `LaneNotes` gives a `LaneNote`: `text`, whose first line shows on the name, and `written_by` rows for the window.
+    The name's tooltip stays compact: name, kind and item type, the note's first line.
+  - API: `Timeline::toggle_info`, `info_open`, `info_button`, `sheet`.
+  - Where: `eventfull_view/src/sheet.rs`, `eventfull_timeline/src/widget/info.rs`, `src/card.rs`.
+  - Tested: eventfull_timeline `tests/ui/widget.rs` `the_i_button_opens_the_track_s_definition`,
+    `a_lane_s_name_shows_the_host_s_note`; gallery page Lane info.
+  - Refs: P2555#3dec-1028b.
+- ✅ **TL-144 rich-tooltips**
+  - Every tooltip and the info window draw as one card. A title carries its colour swatch and the item's number, a line
+    its time. Rows of name and value follow in groups under headings.
+  - Names are dimmed, values in mono with their units dimmer. A swatch of a category's colour or a size bar may stand
+    beside a value.
+  - `eventfull_view::card` holds the shared shape: `Row`, `Mark`, `Size`, `size_fill_permille` (a step per doubling up
+    to 16 MiB). `Tooltip` gains `title`, `heading` and `row(..).unit(..).mark(..)` in its kept buffer, so a warm hover
+    still allocates nothing. `Sheet` rows are `SheetRow`s.
+  - `eventfull_timeline::card` draws them: `Card`, `items` (an item's card; a group's count and a row per item),
+    `values` (a series lane), `summary` (a lane's name), `sheet`.
+  - Packets read as `IDR frame` with Frame (type, size in kB with a bar, keyframe), Stamps and Stream groups. Keys,
+    field decoders and the text and hex fallbacks give titles. The samples' CAN frames give the message, Frame and
+    Signals with units.
+  - Where: `eventfull_view/src/card.rs`, `src/decode/tooltip.rs`; `eventfull_timeline/src/card.rs`.
+  - Tested: eventfull_view `tests/it/media.rs` `a_packet_track_reads_as_frame_types_and_sizes`,
+    `decode::tests::tooltip_rows_carry_headings_units_and_marks`; eventfull_timeline `tests/ui/widget.rs`
+    `a_hovered_packet_shows_its_card`; gallery page Item tooltips (each example as plain lines and as the card).
+  - Refs: P2555#3dec-1028c.
+- ✅ **TL-145 shift-fast-wheel**
+  - Holding Shift makes the wheel scroll the lanes or pan time five times as far, on the axis it was turned on, in both
+    orientations.
+  - egui folds a Shift-held wheel into its x delta. The window keeps the axis of the last raw wheel event and turns the
+    delta back (`window::unshifted`).
+  - `arrange::Wheel::fast` and `FAST_WHEEL` scale it. The controls table in `window/mod.rs` and the Window gallery page
+    say so.
+  - Where: `eventfull_view/src/arrange/mod.rs`, `eventfull_timeline/src/window/mod.rs`.
+  - Tested: eventfull_view `tests/it/arrange.rs` `the_wheel_scrolls_lanes_and_sideways_scrolls_time`,
+    `the_wheels_axes_turn_with_the_window_when_time_runs_down`; eventfull_timeline `tests/ui/window.rs`
+    `shift_keeps_the_wheels_axis_and_moves_five_times_as_far`.
+  - Refs: P2555#3dec-1301b.
+- ✅ **TL-146 viewer-layout**
+  - The window has no toolbar row. The overview's head cell holds the name "eventfull" and the orientation switch,
+    beside the strip on the top row (`arrange::Arrangement::overview_head`, `Hit::OverviewHead`; `window/chrome.rs`
+    `brand`).
+  - Where the overview runs down the side (`overview_down`), the head stacks over the strip, which starts beside the
+    lanes.
+  - The project's title or source, such as zyablik's broadcast URL, is the name's tooltip.
+  - The overview's window box takes a drag: inside it pans, either end moves that end of the window (a zoom about the
+    other). A click beside it centres the window there (`window/overview.rs`, `OVERVIEW_LABEL`).
+  - The marker lane or column takes no room while no marker exists (`arrange::Input::markers`).
+  - `theme::install_tooltip_delay` sets a context's tooltip delay to `TOOLTIP_DELAY_S`, 0.2 s; the gallery installs it.
+  - Where: `eventfull_view/src/arrange/`; `eventfull_timeline/src/window/` (`chrome.rs`, `overview.rs`),
+    `src/theme/mod.rs`.
+  - Tested: eventfull_view `tests/it/arrange.rs` (`without_a_marker_the_marker_lane_and_column_take_no_room` and the
+    frames' parts); eventfull_timeline `tests/ui/window.rs`
+    `the_overview_box_pans_on_a_drag_and_zooms_on_a_drag_of_either_end`,
+    `time_running_down_the_overview_box_drags_along_its_height`,
+    `the_name_shares_the_overviews_row_and_its_tooltip_shows_the_title_soon`,
+    `without_a_marker_the_ruler_sits_right_under_the_overview`; gallery page Before the first marker.
+  - Open: the marker lane's content (E7).
+  - Refs: P2555#3dec-1259.
+- ✅ **TL-147 lane-sizes-per-orientation**
+  - A lane keeps one size for time across and one for time down, each with its own default, and lanes of default size
+    fill the window.
+  - `LaneDef::down_px` (wire `w1.4`) sits beside `across_px`, read and set through `LaneDef::size_px` and `set_size_px`
+    by the layout's orientation. `lanes::build` takes the one for the way time runs.
+  - A drag on a lane's edge sets only that way's size; `LaneResize::orientation` tells the host which. zyablik keeps
+    both under `zyablik.lanes`.
+  - The defaults stay per orientation: rows 32 or 72 points, columns 110 or 384. `LaneSize::grows` marks a default size.
+    The arrangement grows such lanes alike into the room left across, up to `arrange::GROW_MAX` (4) times and to whole
+    points (`Placed::grow`).
+  - Where: `eventfull_view/src/layout.rs`, `src/arrange/place.rs`; `eventfull_timeline/src/widget/heads.rs`.
+  - Tested: eventfull_view `tests/it/arrange.rs` `lanes_of_default_size_grow_to_fill_the_window_across`,
+    `tests/it/layout.rs` round trip; eventfull_timeline `tests/ui/widget.rs`
+    `a_lane_keeps_its_size_for_each_way_time_runs`; gallery page Lane sizes per orientation.
+  - Refs: P2555#3dec-1259b.
+- ✅ **TL-149 vertical-text**
+  - With time down, a packet row's decoded line wraps over the lines free before the next item instead of ending in "…"
+    on one line.
+  - It breaks after a field, else at a space, else on a char (`packets/text.rs` `wrap`). It takes at most
+    `WRAP_LINES_MAX` (8) lines past its first, kept clear of the next mark's line and of error rows
+    (`Placing::free_lines`). Only its last line is cut.
+  - Its first line keeps its place after the length; further lines start under the id, past Δ and the direction
+    (`Row::more`, `more_at`, `last_line`). A row with a second line free shows its fields even where the column alone
+    would drop them (below `FIELDS_FROM_PX`).
+  - Error rows wrap too, up to the next mark of either pass. A warning or error row's fill, the selected outline and the
+    hit test cover every line; the card goes under the last.
+  - Event lanes' labels are unchanged: they choose among their decoder's shorter labels and never cut.
+  - Where: `eventfull_view/src/packets/` (`mod.rs`, `text.rs`), `eventfull_timeline/src/packets.rs`.
+  - Tested: eventfull_view `tests/it/packets.rs` `a_row_wraps_its_line_until_the_next_item`,
+    `packets::text::tests::a_text_wraps_after_fields_then_spaces_then_chars`; eventfull_gpu `v02_*` snapshots; gallery
+    page Text wrapped to the next row.
+  - Refs: P2555#3dec-1301.
 
 ## Interaction (`IX`)
 
@@ -2889,6 +3470,9 @@ They use the timeline but know a protocol, a device or an app's UI, so they are 
 
 ## Dropped and superseded
 
+- ❌ **TL-71 series-envelope-mesh**: the egui mesh of quads and strips (`series::Band`, `series::quad`, `series::strip`)
+  left with the egui painters; replaced by GPU lane bodies (TL-95): `eventfull_gpu/src/series.rs` over ve_gpu
+  `Batch::columns`.
 - ❌ **TL-88 egui-lane-body-painters**: lane bodies drawn as egui shapes and tessellated by egui go with drawing them on the GPU directly (P2555#23nov-2029); their per-frame allocations (the hatch's bands, meshes grown without a reserve, the tessellator's output) are left as they are until then.
 - ❌ **CORE-1 Track**: removed with `eventfull_legacy`; events tracks of the store (CORE-19). Host-time pushes: P2555#20nov-0714.
 - ❌ **CORE-2 Track queries**: removed with `eventfull_legacy`; `EventReads` by range and ordinal, `ItemRef`.
