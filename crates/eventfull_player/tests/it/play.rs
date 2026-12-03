@@ -161,24 +161,59 @@ fn play_pause_and_seek_follow_the_sound() {
     assert!(r.player.position() > Tick(2 * S), "play goes on from a seek while playing");
 }
 
+/// Seconds a scrub waits on the wall clock before its exact frame decodes.
+fn settle_s() -> f64 {
+    f64::from(PlayerSettings::default().scrub_settle_ms) / 1000.0
+}
+
+/// Updates until the frame on screen stands for `ordinal`; the wall clock stays where it is.
+fn until_shown(r: &mut Rig, ordinal: u64) -> OnScreen {
+    loop {
+        if let Some(f) = r.player.update().filter(|f| f.stands_for(ordinal)) {
+            return f.clone();
+        }
+        r.repainted.recv_timeout(WAIT).expect("a picture arrives");
+    }
+}
+
 #[test]
-fn a_scrub_shows_the_keyframe_first_and_the_latest_wins() {
+fn a_scrub_previews_the_keyframe_and_decodes_the_frame_once_still() {
     let mut r = rig(false);
     r.clear_decoded();
     r.player.scrub(at(219));
-    assert!(r.player.wait_ready(WAIT));
-    assert_eq!(r.shown().ordinal, 219);
-    let d = r.decoded();
-    assert_eq!(d.first(), Some(&210), "the keyframe before decodes first: {d:?}");
-    assert_eq!(d.last(), Some(&219), "then the exact frame: {d:?}");
+    let preview = until_shown(&mut r, 219);
+    assert_eq!((preview.ordinal, preview.last, preview.stand_in), (210, 219, true), "the keyframe before stands in");
+    assert_eq!(r.decoded(), [210], "the exact frame waits for the playhead to stand still");
+    let frames = r.player.frames();
+    let full = frames.full_picture(219).expect("a picture for the frame view");
+    assert!(full.stand_in, "the frame view shows the keyframe as a stand-in");
 
-    for o in [40, 77, 101, 126] {
-        r.player.scrub(at(o));
-    }
+    r.wall.step(settle_s());
     assert!(r.player.wait_ready(WAIT));
-    assert_eq!(r.shown().ordinal, 126, "the latest scrub wins");
+    let exact = r.shown();
+    assert_eq!((exact.ordinal, exact.stand_in), (219, false));
+    assert_eq!(r.decoded(), [210, 219], "then the exact frame, once");
+    assert!(!frames.full_picture(219).expect("its picture").stand_in);
+}
+
+#[test]
+fn a_drag_decodes_only_previews_and_the_frame_where_it_stops() {
+    let mut r = rig(false);
+    r.clear_decoded();
+    for o in (40..=126).step_by(3) {
+        r.player.scrub(at(o));
+        // a 60th of a second between two moves of the hand, far below the settle
+        r.wall.step(1.0 / 60.0);
+        r.player.update();
+    }
+    assert!(r.player.settles_in().is_some(), "the last scrub's frame waits");
+    r.wall.step(settle_s());
+    assert!(r.player.wait_ready(WAIT));
+    assert_eq!(r.shown().ordinal, 124, "the latest scrub wins");
+    let exact: Vec<u64> = r.decoded().into_iter().filter(|o| o % GOP != 0).collect();
+    assert_eq!(exact, [124], "the drag decodes one frame that is not a keyframe");
     r.steps(5);
-    assert_eq!(r.shown().ordinal, 126, "and stays");
+    assert_eq!(r.shown().ordinal, 124, "and stays");
 }
 
 #[test]

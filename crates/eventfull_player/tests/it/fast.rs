@@ -289,3 +289,30 @@ fn the_fast_video_stops_at_the_start_in_reverse() {
     let shown = r.shown();
     assert_eq!((shown.ordinal, shown.fast), (0, false), "the video's first frame");
 }
+
+#[test]
+fn a_drag_shows_the_fast_video_and_decodes_the_video_once_where_it_stops() {
+    let mut r = rig(Some(PROXY_FRAMES));
+    r.clear();
+    let settle_s = f64::from(PlayerSettings::default().scrub_settle_ms) / 1000.0;
+    let mut previews = 0;
+    for o in (20..=250).step_by(10) {
+        let t = r.index.frame(o).expect("inside").span.start();
+        r.player.scrub(t);
+        let deadline = Instant::now() + WAIT;
+        // the fast video's picture shows without the wall clock moving
+        while !r.player.update().is_some_and(|f| f.fast && f.stands_for(o)) {
+            assert!(Instant::now() < deadline, "the fast video's picture for frame {o}");
+            std::thread::yield_now();
+        }
+        previews += 1;
+        r.wall.step(1.0 / 60.0);
+    }
+    assert_eq!(Rig::decoded(&r.log), Vec::<u64>::new(), "while it drags, no frame of the video decodes");
+    r.wall.step(settle_s);
+    assert!(r.player.wait_ready(WAIT));
+    let shown = r.shown();
+    assert_eq!((shown.ordinal, shown.fast, shown.stand_in), (250, false, false), "the frame where it stopped");
+    assert_eq!(Rig::decoded(&r.log), [250], "the video decodes one frame for the whole drag");
+    assert_eq!(previews, 24);
+}

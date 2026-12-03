@@ -103,6 +103,15 @@ enum TimeBase {
     Wall { from: Tick, from_s: f64, times: i8 },
 }
 
+/// A scrub's exact frame, waiting for the playhead to stand still.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Settle {
+    /// Where the scrub put the playhead.
+    at: Tick,
+    /// The wall clock's time of the scrub.
+    since_s: f64,
+}
+
 /// What the picture readers decode, as the player last ordered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -140,6 +149,8 @@ pub struct Player {
     fault: Option<AudioFault>,
     /// The playhead the player last put into a view.
     driven: Option<Tick>,
+    /// The last scrub while paused, whose exact frame is not ordered yet.
+    settle: Option<Settle>,
 }
 
 impl Player {
@@ -198,6 +209,7 @@ impl Player {
             renewed: false,
             fault: None,
             driven: None,
+            settle: None,
         };
         let job = || PictureJob {
             shared: Arc::clone(&shared),
@@ -329,6 +341,7 @@ impl Player {
     pub fn play(&mut self, speed: Speed) {
         let t = self.position();
         self.speed = Some(speed);
+        self.settle = None;
         let mode = self.mode_of(speed, t);
         if self.mode != mode {
             self.order_play(t, mode);
@@ -376,7 +389,7 @@ impl Player {
         self.quiet();
         if matches!(self.mode, Mode::Play { pace: Pace::Fast | Pace::Keyframes { .. }, .. }) {
             self.mode = Mode::Exact;
-            self.shared.order_pictures(PictureOrder::Exact { at: t, preview: false });
+            self.shared.order_pictures(PictureOrder::Exact { at: t });
         }
     }
 
@@ -385,8 +398,10 @@ impl Player {
         self.jump(t, false);
     }
 
-    /// Moves the playhead to `t` while the person drags it: paused, the keyframe before shows first while the exact
-    /// frame decodes, the latest request wins. While playing it is a seek.
+    /// Moves the playhead to `t` while the person drags it. Paused, a preview shows at once: the fast video's picture
+    /// where it covers `t`, else the keyframe before it. The exact frame decodes once the playhead stood still for
+    /// [PlayerSettings::scrub_settle_ms] by the wall clock, taken by an [Player::update] after that; the latest scrub
+    /// wins. While playing it is a seek.
     pub fn scrub(&mut self, t: Tick) {
         self.jump(t, self.speed.is_none());
     }
@@ -399,8 +414,47 @@ impl Player {
             self.start_clock(t);
         } else {
             self.mode = Mode::Exact;
-            self.shared.order_pictures(PictureOrder::Exact { at: t, preview });
             self.base = TimeBase::Still(t);
+            if preview {
+                let fast = self.fast_covers(t);
+                self.shared.order_pictures(PictureOrder::Preview { at: t, fast });
+                self.settle = Some(Settle { at: t, since_s: self.wall.now_s() });
+            } else {
+                self.settle = None;
+                self.shared.order_pictures(PictureOrder::Exact { at: t });
+            }
+        }
+    }
+
+    /// How long until a scrub's exact frame is ordered, by the wall clock: none when none waits. A host repaints
+    /// after it, so the [Player::update] that orders it runs.
+    pub fn settles_in(&self) -> Option<Duration> {
+        let s = self.settle?;
+        let left = self.settle_s() - (self.wall.now_s() - s.since_s) - SETTLE_SLACK_S;
+        Some(Duration::try_from_secs_f64(left).unwrap_or(Duration::ZERO))
+    }
+
+    fn settle_s(&self) -> f64 {
+        f64::from(self.settings.scrub_settle_ms) / 1000.0
+    }
+
+    /// Orders the exact frame of the last scrub once the playhead stood still long enough, unless the preview is it.
+    fn settle_scrub(&mut self) {
+        let Some(s) = self.settle else { return };
+        if self.speed.is_some() {
+            self.settle = None;
+            return;
+        }
+        if self.wall.now_s() - s.since_s + SETTLE_SLACK_S < self.settle_s() {
+            return;
+        }
+        self.settle = None;
+        let o = self.index.ordinal_at(s.at);
+        let p = self.shared.pictures();
+        let exact = o.is_some_and(|o| p.queue.back().is_some_and(|f| !f.stand_in && f.stands_for(o)));
+        drop(p);
+        if !exact {
+            self.shared.order_pictures(PictureOrder::Exact { at: s.at });
         }
     }
 
@@ -497,6 +551,7 @@ impl Player {
     pub fn update(&mut self) -> Option<&OnScreen> {
         let t = self.position();
         self.shared.playhead.store(t.0, Ordering::Release);
+        self.settle_scrub();
         if let (Some(speed), Mode::Play { pace: Pace::Fast | Pace::Keyframes { .. }, .. }) = (self.speed, self.mode) {
             let mode = self.mode_of(speed, t);
             if mode != self.mode {
@@ -545,9 +600,10 @@ impl Player {
         self.shown.as_ref()
     }
 
-    /// Whether the frame on screen is the one at the playhead `t`: the reader has decoded past it, or has finished.
+    /// Whether the frame on screen is the one at the playhead `t`: the reader has decoded past it, or has finished and
+    /// no scrub's exact frame waits to be ordered.
     fn ready(&self, p: &Pictures, t: Tick) -> bool {
-        p.done
+        self.settle.is_none() && p.done
             || match self.mode {
                 Mode::Exact => false,
                 Mode::Play { reverse: false, .. } => p.queue.back().is_some_and(|f| f.start > t),
@@ -556,7 +612,8 @@ impl Player {
     }
 
     /// Updates until the frame on screen is the one at the playhead or `timeout` passes: whether it is. For tests and
-    /// offline renders on a manual clock, where the readers must keep up whatever the machine's load.
+    /// offline renders on a manual clock, where the readers must keep up whatever the machine's load. After a scrub
+    /// that waits for the wall clock to pass [PlayerSettings::scrub_settle_ms]: a manual clock is moved on first.
     ///
     /// # Panics
     ///
@@ -576,6 +633,8 @@ impl Player {
             let Some(left) = deadline.checked_duration_since(Instant::now()) else {
                 return false;
             };
+            // a scrub's exact frame is ordered by an update once the wall clock passed its settle
+            let left = self.settles_in().map_or(left, |s| s.min(left).max(SETTLE_POLL));
             // checked and waited under one guard: a frame pushed after the check wakes the wait
             let waited = self.shared.pushed.wait_timeout(p, left).expect("the picture queue's lock is not poisoned");
             drop(waited);
@@ -628,6 +687,13 @@ impl Drop for Player {
         }
     }
 }
+
+/// Seconds a scrub's settle may fall short by and still be over: the wall clock's seconds are floats, which round,
+/// and a tick is a nanosecond.
+const SETTLE_SLACK_S: f64 = 1e-9;
+
+/// The least a wait for a scrub's settle sleeps between two looks at the wall clock.
+const SETTLE_POLL: Duration = Duration::from_millis(1);
 
 fn check(s: &PlayerSettings) -> Result<(), PlayerError> {
     let zero = [

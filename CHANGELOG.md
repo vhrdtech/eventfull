@@ -31,6 +31,18 @@ All crates share one version (`[workspace.package]`). History before the split i
 - With time down, a packet row's text wraps up to the next item, cut only on its last line (TL-149).
 - Breaking: `packets::Row` has new fields `more` and `more_at` (TL-149).
 
+### Changed
+
+- A paused scrub shows the fast video's picture or the keyframe before at once, the exact frame once still (TL-104).
+- `OnScreen::stand_in` and `Shown::stand_in` are new fields: a struct literal of either must name them (TL-104).
+
+### Added
+
+- `PlayerSettings::scrub_settle_ms`, `Player::settles_in` and `FrameSource::full_picture` (TL-104).
+
+### Fixed
+
+- A scrub's keyframe preview shows in the frame view, which held the old picture until the exact frame decoded (TL-104).
 ## [0.54.0] - 2026-12-03
 
 ### Changed

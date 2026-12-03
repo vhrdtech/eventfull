@@ -7,7 +7,7 @@ use std::task::Poll;
 
 use eventfull_picture::{FixedRate, FrameIndex, FrameRef, KeyRef, Picture, PixelFormat, Plane, YuvColour};
 use eventfull_time::{ClockKey, Period, Ratio64, SeriesTiming, Tick};
-use eventfull_view::frames::{FrameSource, FrameView, FramesError, PictureLane, PictureLaneInput, PictureSize};
+use eventfull_view::frames::{FrameSource, FrameView, FramesError, FullPicture, PictureLane, PictureLaneInput, PictureSize};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport};
 
 use crate::{ns, view};
@@ -205,6 +205,53 @@ fn a_source_on_another_clock_is_refused() {
     };
     let refused = PictureLane::default().layout(&Other(Video::new(0, (1, 1), 1)), &input);
     assert_eq!(refused, Err(FramesError::Clock { view: ClockKey(1), source: ClockKey(9) }));
+}
+
+/// A video whose frames show a stand-in until their own picture is given.
+struct Previewed {
+    video: Video,
+    own: Mutex<Option<Arc<Picture>>>,
+}
+
+impl FrameSource for Previewed {
+    fn clock(&self) -> ClockKey {
+        self.video.clock()
+    }
+    fn index(&self) -> &dyn FrameIndex {
+        self.video.index()
+    }
+    fn size(&self) -> [u32; 2] {
+        self.video.size()
+    }
+    fn picture(&self, ordinal: u64, size: PictureSize) -> Option<Arc<Picture>> {
+        self.full_picture(ordinal).filter(|_| size == PictureSize::Full).map(|f| f.picture)
+    }
+    fn full_picture(&self, ordinal: u64) -> Option<FullPicture> {
+        let own = self.own.lock().expect("lock").clone();
+        let stand_in = own.is_none();
+        let picture = own.or_else(|| self.video.picture(ordinal, PictureSize::Full))?;
+        Some(FullPicture { picture, stand_in })
+    }
+}
+
+#[test]
+fn the_frame_view_replaces_a_stand_in_with_the_frames_own_picture() {
+    let source = Previewed {
+        video: Video::new(0, (40_000_000, 1), 100),
+        own: Mutex::new(None),
+    };
+    let mut fv = FrameView::new();
+    let s = fv.update(&source, Some(Tick(45_000_000))).expect("the stand-in");
+    assert_eq!((s.frame.ordinal, s.current, s.stand_in), (1, true, true));
+    let stand_in = Arc::clone(&s.picture);
+    let s = fv.update(&source, Some(Tick(45_000_000))).expect("still the stand-in");
+    assert!(s.stand_in && Arc::ptr_eq(&s.picture, &stand_in), "asked again, the same stand-in");
+    *source.own.lock().expect("lock") = Some(picture());
+    let s = fv.update(&source, Some(Tick(45_000_000))).expect("its own picture");
+    assert!(!s.stand_in && !Arc::ptr_eq(&s.picture, &stand_in), "the frame's own picture replaces it");
+    source.video.asked();
+    fv.update(&source, Some(Tick(46_000_000)));
+    assert!(source.video.asked().is_empty(), "the frame's own picture asks nothing again");
 }
 
 #[test]

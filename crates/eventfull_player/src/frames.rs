@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use eventfull_picture::{FrameIndex, Picture};
 use eventfull_time::ClockKey;
-use eventfull_view::frames::{FrameSource, PictureSize};
+use eventfull_view::frames::{FrameSource, FullPicture, PictureSize};
 
 use crate::readers::thumb_shape;
 use crate::settings::PlayerSettings;
@@ -71,12 +71,22 @@ impl FrameSource for PlayerFrames {
 
     fn picture(&self, ordinal: u64, size: PictureSize) -> Option<Arc<Picture>> {
         match size {
-            PictureSize::Full => {
-                let p = self.shared.pictures();
-                let on_screen = p.on_screen.iter().chain(p.queue.iter());
-                on_screen.filter(|f| f.stands_for(ordinal)).map(|f| Arc::clone(&f.picture)).next()
-            }
+            PictureSize::Full => self.full_picture(ordinal).map(|f| f.picture),
             PictureSize::Thumb { height_px } => self.thumb(ordinal, height_px),
         }
+    }
+
+    /// The frame on screen or decoded ahead that stands for `ordinal`, the video's own frame before a stand-in.
+    fn full_picture(&self, ordinal: u64) -> Option<FullPicture> {
+        let p = self.shared.pictures();
+        let held = p.on_screen.iter().chain(p.queue.iter()).filter(|f| f.stands_for(ordinal));
+        let mut stand_in = None;
+        for f in held {
+            if !f.stand_in {
+                return Some(FullPicture { picture: Arc::clone(&f.picture), stand_in: false });
+            }
+            stand_in = Some(f);
+        }
+        stand_in.map(|f| FullPicture { picture: Arc::clone(&f.picture), stand_in: true })
     }
 }
