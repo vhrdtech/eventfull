@@ -1,9 +1,0 @@
-# Session-local: eventfull on the wire_weaver branch s/03dec2026-pan-chunk-bodies. Never committed.
-[patch."https://github.com/vhrdtech/wire_weaver"]
-wire_weaver_core = { path = "/home/roman/wt/pan-chunk-bodies/wire_weaver/wire_weaver_core" }
-wire_weaver_derive = { path = "/home/roman/wt/pan-chunk-bodies/wire_weaver/wire_weaver_derive" }
-wire_weaver_evolution = { path = "/home/roman/wt/pan-chunk-bodies/wire_weaver/wire_weaver_evolution" }
-ww_api = { path = "/home/roman/wt/pan-chunk-bodies/wire_weaver/ww_api" }
-ww_lz4 = { path = "/home/roman/wt/pan-chunk-bodies/wire_weaver/ww_lz4" }
-ww_self = { path = "/home/roman/wt/pan-chunk-bodies/wire_weaver/ww_self" }
-ww_snapshots = { path = "/home/roman/wt/pan-chunk-bodies/wire_weaver/ww_snapshots" }
