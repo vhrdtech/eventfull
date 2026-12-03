@@ -1,5 +1,5 @@
 //! Follow in the window (TL-140): the button after the ruler's A B C switch turns it on and off and shows when a pan
-//! or zoom let go; the triangle handle on the ruler's edge at the lanes marks where the followed time stands, and a
+//! or drag let go; the triangle handle on the ruler's edge at the lanes marks where the followed time stands, and a
 //! drag along the ruler moves it ([Transport::set_follow_place](eventfull_view::Transport::set_follow_place)).
 
 use egui::{Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2};

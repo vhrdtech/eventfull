@@ -264,16 +264,24 @@ impl ViewState {
 
     /// Zooms in by `factor` (out below 1) about `along_px` points along the axis from the start edge, which stays put.
     ///
-    /// A zoom is the person's: follow, while on, lets go (TL-140).
+    /// A zoom keeps follow (TL-140): while follow moves the window ([Follow::Place], playing or to a host's follow
+    /// time), the zoom is about the follow handle instead, so the followed time stays where it stands.
     pub fn zoom_about_px(&mut self, along_px: f64, factor: f64, vp: Viewport) -> Result<(), WindowError> {
-        self.transport.let_go();
-        self.zoom_about_s(self.window.seconds_at_px(along_px, vp), factor)
+        let about_s = self.follow_about_s().unwrap_or_else(|| self.window.seconds_at_px(along_px, vp));
+        self.zoom_about_s(about_s, factor)
     }
 
-    /// Zooms in by `factor` (out below 1) about the middle; follow, while on, lets go, as for [Self::zoom_about_px].
+    /// Zooms in by `factor` (out below 1) about the middle, or about the follow handle as for [Self::zoom_about_px].
     pub fn zoom(&mut self, factor: f64) -> Result<(), WindowError> {
-        self.transport.let_go();
-        self.zoom_about_s(self.window.center_s(), factor)
+        let about_s = self.follow_about_s().unwrap_or_else(|| self.window.center_s());
+        self.zoom_about_s(about_s, factor)
+    }
+
+    /// The follow handle's place in the window's seconds while follow moves the window to it ([Follow::Place]): a
+    /// zoom holds it still.
+    fn follow_about_s(&self) -> Option<f64> {
+        let place = self.transport.moves() && self.transport.follow() == Follow::Place;
+        place.then(|| self.window.start_s() + self.transport.follow_place() * self.window.span_s())
     }
 
     /// Zooms by `factor` about `about_s`, the factor cut so the span lands inside the limits: a clamp after the
@@ -289,8 +297,8 @@ impl ViewState {
         self.set_window(self.window.zoomed(about_s, self.window.span_s() / span)?)
     }
 
-    /// Shows `span_s` seconds (a width of the window's menu, TL-139) about the cursor where the window shows it, else
-    /// about its middle. Unlike a zoom of the person's, follow keeps the window.
+    /// Shows `span_s` seconds (a width of the window's menu, TL-139) about the follow handle while follow moves the
+    /// window to it, else about the cursor where the window shows it, else about its middle. Follow keeps the window.
     ///
     /// # Errors
     ///
@@ -303,11 +311,12 @@ impl ViewState {
             return Err(WindowError::SpanOutside);
         }
         let w = self.window;
-        let about_s = self
-            .cursor
-            .and_then(|c| w.seconds_of(&self.clock, c).ok())
-            .filter(|s| (w.start_s()..=w.end_s()).contains(s))
-            .unwrap_or_else(|| w.center_s());
+        let about_s = self.follow_about_s().unwrap_or_else(|| {
+            self.cursor
+                .and_then(|c| w.seconds_of(&self.clock, c).ok())
+                .filter(|s| (w.start_s()..=w.end_s()).contains(s))
+                .unwrap_or_else(|| w.center_s())
+        });
         self.set_window(w.zoomed(about_s, w.span_s() / span_s)?)
     }
 
@@ -511,6 +520,7 @@ impl ViewState {
         if !self.transport.holds() {
             return Ok(());
         }
+        self.transport.hosted = true;
         self.keep_in_view(t)
     }
 
