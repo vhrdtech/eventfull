@@ -4,13 +4,8 @@ This file is the single source of truth for what eventfull does, what is broken 
 and AI agents alike. [CHANGELOG.md](CHANGELOG.md) records what changed and when; this file records the current
 state.
 
-Split out of [IOWeaver](https://github.com/vhrdtech/io_weaver) on 7 Oct 2026, with git history
-(`crates/eventfull_core`, `crates/eventfull_timeline`). This repo already existed (Aug 2024 - Apr 2025, as a
-standalone prototype) before IOWeaver absorbed it by squashed `git subtree add`; that older history has been
-grafted back on as real ancestry (`git replace --graft` + `git filter-repo`), so `git log` now traces continuously
-from the original prototype through the IOWeaver years to today. Status below was set by reading the code at the
-split commit, not by re-auditing every function; treat items without a bug marker as "believed working, used daily
-by IOWeaver" rather than "verified here".
+Split out of [IOWeaver](https://github.com/vhrdtech/io_weaver) on 7 Oct 2026, with git history. Every entry was
+checked against the code on 3 Dec 2026.
 
 ## How to use this file
 
@@ -25,15 +20,19 @@ by IOWeaver" rather than "verified here".
 - **IDs** (`CORE-1`, `TL-1`) are stable: never renumber or reuse one. New items take the next free number of
   their area. Use the ID in commit messages, CHANGELOG entries and code `TODO`s (`// TODO(CORE-3): ...`).
 - **Target**: no tag means not scheduled.
-- Items are grouped by area. Each area lists what works first, then open items by priority.
-- When finishing work, update the item in the same commit: mark it ✅, add a pointer (module, function) and move
-  it up to the done items of its area. Don't delete done items. Items that turn out obsolete go to
-  [Dropped and superseded](#dropped-and-superseded) with a one-line reason.
+- **Entries** are grouped by area and sorted by ID. Each is a heading line (status, ID, slug), then a short list:
+  what it does, then `Where:`, `Tested:`, `Bug:`, `Open:`, `Seen in:`, `Source:` and `Refs:` where they apply.
+- When finishing work, update the entry in the same commit: mark it ✅ and name the code and tests. Don't delete done
+  entries. Entries that turn out obsolete go to [Dropped and superseded](#dropped-and-superseded) with a one-line
+  reason.
 - A bug you find but don't fix gets an entry (🐛 on the feature, or a new item) with what triggers it.
 - Small code-level gaps stay as `TODO` comments; only those that limit users or block a feature get an item.
 - Items that came from the [survey of other tools](#survey-of-other-timelines-13-oct-2026) end with a class in
   italics: *expected* (users will assume it is there), *differentiator* (few tools do it well) or *delight* (not
-  expected, liked once seen), and name the tools it was seen in. *Expected* ones are 📋, the rest 💡 until picked.
+  expected, liked once seen), and name the tools it was seen in (`Seen in:`). *Expected* ones are 📋, the rest 💡
+  until picked.
+- Entries with a `Source:` were collected on 13 Oct 2026 from the consumers' trackers (see
+  [Where the collected items come from](#where-the-collected-items-come-from)).
 
 ## Crates
 
@@ -44,10 +43,21 @@ by IOWeaver" rather than "verified here".
 | `eventfull_picture` | The picture contract of decoders: pictures in checked planes (I420, NV12, gray, RGB, RGBA), YUV colour, a frame index, `VideoRead`. no_std, builds for WASM. |
 | `eventfull_sound` | The sound contract of decoders: interleaved sound buffers, their shape, audio stream info, `SoundRead`. no_std, builds for WASM. |
 | `eventfull_ffmpeg` | FFmpeg behind the media contracts (native, the one crate linking it): `VideoRead` and `SoundRead` over any file, frames and sound of any range, hardware decode on VA-API and CUDA, a probe. |
-| `eventfull_store` | Runs on disk: a producer run as a folder of ww_tape piece chains, written deterministically, read back by range, recovered after a crash, salvaged after damage. |
+| `eventfull_image` | Still pictures: PNG and JPEG decoded to pictures, a still or a folder of stills as a `VideoRead`, JPEG encoding. Pure Rust, builds for WASM. |
+| `eventfull_packets` | Media packets on tape: the packet track, its keyframe index, FFmpeg's packet source over its mapped file. |
+| `eventfull_player` | A media player: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse. |
+| `eventfull_audio_out` | Sound out for the player through cpal: the device's play position as the player's clock, a lost device. |
+| `eventfull_store` | Runs in one project file (or in memory) through ww_tape, high-rate tracks in stream files of their own: written deterministically, read back by range, followed by another process, recovered after a crash, salvaged after damage. |
+| `eventfull_async` | Runtime-neutral futures and streams over a store: wait for changes and for items without blocking a thread. |
 | `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, lanes, commands and edit intents. |
 | `eventfull_datagen` | Seeded synthetic workloads (bursty traffic, jittered and exact periods, frames, sparse events, spans) for tests, demos and benches. No dependencies. |
 | `eventfull_samples` | Seeded sample runs written to a store in a scratch folder: an events track of any items on a clock of choice, frame 2's CAN run and a decoder naming its frames. |
+| `eventfull_sample_decoders` | Decoders of the samples' tracks: CAN frames as labels, colour categories and packets; generated video as a frame source. |
+| `eventfull_selfperf` | eventfull's own frame times, store read times, memory and ingest rate recorded as tracks of a run. |
+| `eventfull_evolution` | The wire_weaver evolution check of the saved data, and the save of its snapshots at a release. |
+| `eventfull_store_ops` | Tests only: a store's operations as data, a naive model, a check of a memory and a file store against it; the fuzz corpus. |
+| `eventfull_testalloc` | Tests only: a counting global allocator, per thread. |
+| `eventfull_testfork` | Tests only (unix): a child forked and held at a chosen point, to force the races a fork opens. |
 | `eventfull_benchmarks` | Benchmarks of event time codecs, live append, SIMD bit layouts and lane rendering on generated and real workloads, the lane and store read benches also counting allocations and bytes allocated per frame, warm and cold (`allocs.rs`, a counting global allocator in this binary only; binary, not published). |
 | `eventfull_headless` | egui_kittest harnesses on a CPU rasteriser, so a rendered picture is the same on every PC. |
 | `eventfull_book_shots` | The ww_tape book's data figures: eventfull lanes over ww_tape's example_drive hour, rendered headless to PNG (binary `eventfull-book-shots`, not published). |
@@ -58,7 +68,8 @@ by IOWeaver" rather than "verified here".
 | `eventfull_scenarios_args` | The clap arguments both scenario binaries share: size, seed, scratch, scenario names. |
 | `eventfull_scenarios_run` | Binary `eventfull-scenarios-run`: the scenarios headless, Markdown tables and a JSON report, no egui (not published). |
 | `eventfull_scenarios_app` | Binary `eventfull-scenarios`: the scenarios in a window (not published). |
-| `eventfull_timeline` | egui painters of the timeline: ruler, event and series lanes, debug overlay, text cuts, theme. The assembled widget over the store comes with widget-on-store (P2555#14nov-2105d). |
+| `eventfull_timeline` | egui painters of the timeline (ruler, lane texts, packet card, debug overlay, text cuts, theme) and the widget over a store (`widget/`); lane bodies go to a `SurfaceProvider`. |
+| `eventfull_gpu` | The lane bodies drawn on the GPU: a surface provider on ve_gpu's wgpu batch; pictures as YUV textures. |
 
 ## Core storage (`CORE`)
 
@@ -4190,10 +4201,14 @@ They use the timeline but know a protocol, a device or an app's UI, so they are 
 - ❌ **TL-71 series-envelope-mesh**: the egui mesh of quads and strips (`series::Band`, `series::quad`, `series::strip`)
   left with the egui painters; replaced by GPU lane bodies (TL-95): `eventfull_gpu/src/series.rs` over ve_gpu
   `Batch::columns`.
-- ❌ **TL-88 egui-lane-body-painters**: lane bodies drawn as egui shapes and tessellated by egui go with drawing them on the GPU directly (P2555#23nov-2029); their per-frame allocations (the hatch's bands, meshes grown without a reserve, the tessellator's output) are left as they are until then.
-- ❌ **CORE-1 Track**: removed with `eventfull_legacy`; events tracks of the store (CORE-19). Host-time pushes: P2555#20nov-0714.
+- ❌ **TL-88 egui-lane-body-painters**: lane bodies drawn as egui shapes and tessellated by egui go with drawing them on
+  the GPU directly (P2555#23nov-2029); their per-frame allocations (the hatch's bands, meshes grown without a reserve,
+  the tessellator's output) are left as they are until then.
+- ❌ **CORE-1 Track**: removed with `eventfull_legacy`; events tracks of the store (CORE-19). Host-time pushes:
+  P2555#20nov-0714.
 - ❌ **CORE-2 Track queries**: removed with `eventfull_legacy`; `EventReads` by range and ordinal, `ItemRef`.
-- ❌ **CORE-3 Track mutation**: removed with `eventfull_legacy`. Growing spans: P2555#20nov-0714b; timeshift as a map segment (P2555#14nov-2105).
+- ❌ **CORE-3 Track mutation**: removed with `eventfull_legacy`. Growing spans: P2555#20nov-0714b; timeshift as a map
+  segment (P2555#14nov-2105).
 - ❌ **CORE-8 Event generator**: removed with `eventfull_legacy`; `eventfull_datagen` and `eventfull_samples`.
 - ❌ **CORE-9 Ty and BinaryFormat**: removed with `eventfull_legacy`; item types are wire_weaver types (CORE-63).
 - ❌ **CORE-10 Instant/Duration**: removed with `eventfull_legacy`; `eventfull_time` (CORE-62).
@@ -4201,10 +4216,13 @@ They use the timeline but know a protocol, a device or an app's UI, so they are 
 - ❌ **CORE-12 Count with saturating_add**: `TrackStats` is gone with `eventfull_legacy`.
 - ❌ **CORE-13 Lazy stats**: `TrackStats` is gone with `eventfull_legacy`.
 - ❌ **CORE-14 timeshift and active_ranges**: both gone with `eventfull_legacy`; capture state is P2555#20nov-0714c.
-- ❌ **CORE-40 events-vanish-briefly**: the legacy `Track` it was seen on is removed; recheck once RockFace runs on the store (P2555#20nov-0744).
-- ❌ **TL-1 TimelineView**: the legacy widget is removed with `eventfull_legacy`; the assembled widget over the store is widget-on-store (P2555#14nov-2105d).
+- ❌ **CORE-40 events-vanish-briefly**: the legacy `Track` it was seen on is removed; recheck once RockFace runs on the
+  store (P2555#20nov-0744).
+- ❌ **TL-1 TimelineView**: the legacy widget is removed with `eventfull_legacy`; the assembled widget over the store is
+  widget-on-store (P2555#14nov-2105d).
 - ❌ **TL-2 Pluggable per-protocol rendering**: removed with the legacy widget; decoders keyed by item type are TL-90.
-- ❌ **TL-3 Hover and tooltips for event groups**: removed with the legacy widget; item and group tooltips are named on widget-on-store.
+- ❌ **TL-3 Hover and tooltips for event groups**: removed with the legacy widget; item and group tooltips are named on
+  widget-on-store.
 - ❌ **TL-4 User-type-id based decoders**: removed with the legacy widget; decoders by item type are TL-90.
 - ❌ **TL-5 Skip painting tracks outside the visible rect**: legacy widget removed.
 - ❌ **TL-6 Un-hardcode lane height**: legacy widget removed; lanes have their own size (eventfull_view lanes).
@@ -4213,23 +4231,24 @@ They use the timeline but know a protocol, a device or an app's UI, so they are 
 - ❌ **TL-9 Delta events as a directional marker**: legacy widget removed; instant glyphs (TL-44).
 - ❌ **TL-12 double-click-reset-dead**: legacy widget removed; double-click fits is named on widget-on-store.
 - ❌ **TL-14 stacked-group-tooltips**: legacy widget removed; tooltips are named on widget-on-store.
-- ❌ **TL-36 bottom-track-hidden**: legacy widget removed; a scroll area reaching the bottom lane is named on widget-on-store.
+- ❌ **TL-36 bottom-track-hidden**: legacy widget removed; a scroll area reaching the bottom lane is named on
+  widget-on-store.
 
 - ❌ **CORE-5 SharedTrack / Timeline**: superseded by the store (`eventfull_store`, CORE-19). The `Arc<RwLock<Track>>`
-  wrapper and `Timeline`, a synced map of tracks shared between a producer task and the UI, are removed with tokio
-  from `eventfull_legacy`; a `Track` is plain data its owner shares, and `TimelineView::ui` takes `&Track`s.
-- ❌ **CORE-6 TrackSink / dispatcher**: superseded by the store (`eventfull_store`, CORE-19). The channel-based
-  handle that submitted events to a `SharedTrack` from another thread through a tokio dispatcher task is removed.
+  wrapper and `Timeline`, a synced map of tracks shared between a producer task and the UI, are removed with tokio from
+  `eventfull_legacy`; a `Track` is plain data its owner shares, and `TimelineView::ui` takes `&Track`s.
+- ❌ **CORE-6 TrackSink / dispatcher**: superseded by the store (`eventfull_store`, CORE-19). The channel-based handle
+  that submitted events to a `SharedTrack` from another thread through a tokio dispatcher task is removed.
 - ❌ **CORE-16 `recv_many` for the dispatcher channel**: the dispatcher is gone (CORE-6).
 - ❌ **CORE-17 start-from-ignored**: the async `event_generator` loop that ignored `Settings::start_from` is removed;
   `Generator` (CORE-8) starts at `start_from`.
 
-- ❌ **CORE-21 runtime-user-types**: superseded by CORE-63. Item types are wire_weaver types from API bundles,
-  named by a `TypeRef` (bundle hash, crate version, type path), so a file carries its own types.
+- ❌ **CORE-21 runtime-user-types**: superseded by CORE-63. Item types are wire_weaver types from API bundles, named by a
+  `TypeRef` (bundle hash, crate version, type path), so a file carries its own types.
 
-- ❌ **eventfull_table**: a `cargo new --lib` stub (unimplemented, commented out of the old repo's own workspace)
-  from the pre-IOWeaver prototype, reachable in git history (`crates/eventfull_table` at the `cde206f` graft
-  point) but not carried forward as a current crate.
-- 💡 **basic_timeline_view example**: the pre-IOWeaver prototype's `examples/basic_timeline_view`
-  (`eframe` demo app) targets the removed `Timeline`/`TimelineView` API. Reachable in
-  git history at the same graft point; porting it forward to a current example is an idea, not scheduled.
+- ❌ **eventfull_table**: a `cargo new --lib` stub (unimplemented, commented out of the old repo's own workspace) from
+  the pre-IOWeaver prototype, reachable in git history (`crates/eventfull_table` at the `cde206f` graft point) but not
+  carried forward as a current crate.
+- 💡 **basic_timeline_view example**: the pre-IOWeaver prototype's `examples/basic_timeline_view` (`eframe` demo app)
+  targets the removed `Timeline`/`TimelineView` API. Reachable in git history at the same graft point; porting it
+  forward to a current example is an idea, not scheduled.
