@@ -12,6 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- Packets draw at their presentation time, a keyframe on its key; the lane's menu switches to decode order (TL-142).
+
+### Changed
+
+- `EventLaneInput` takes `shown_at` and `LaneDef` the saved `time` (wire `w1.3`); callers add both fields (TL-142).
+
 ## [0.51.0] - 2026-12-03
 
 ### Changed

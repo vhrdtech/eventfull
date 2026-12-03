@@ -52,6 +52,7 @@ fn lanes(ui: &Ui, live: &LiveSeries, theme: &Theme) -> Option<(f64, f64)> {
             width: &width,
             line_px: 14.0,
             look: &look,
+            shown_at: None,
             explain: false,
         },
     )

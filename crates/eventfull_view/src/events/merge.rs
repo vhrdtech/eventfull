@@ -164,6 +164,22 @@ pub(super) fn passes(
     }
 }
 
+/// Moves each item alone of `pass` to where `shown_at` says it shows, keeping its length, then puts each cell's
+/// glyphs back in order of their starts: labels are placed in that order. Sorted in place, it allocates nothing.
+pub(super) fn show_at(pass: &mut [Merged], shown_at: &dyn Fn(u64) -> Option<Tick>) {
+    for m in pass.iter_mut() {
+        if let Some(t) = m.single.and_then(shown_at) {
+            let length = m.end.saturating_sub(m.start);
+            m.start = t.0;
+            m.last = t.0;
+            m.end = t.0.saturating_add(length);
+        }
+    }
+    for cell in pass.chunk_by_mut(|a, b| a.cell == b.cell) {
+        cell.sort_unstable_by_key(|m| (m.start, m.first));
+    }
+}
+
 /// The glyph of `m`, laid out whole along the axis by `along` (past the lane's edges too), then held to a lane `len`
 /// long: the glyph's size and shape come from its ticks and `tpp`, the ticks of a point, before it is held.
 pub(super) fn mark(

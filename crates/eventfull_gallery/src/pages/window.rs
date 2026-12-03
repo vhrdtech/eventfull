@@ -326,6 +326,7 @@ impl Samples<'_> {
             width: &width,
             line_px: events::line_px(self.theme),
             look: &look,
+            shown_at: None,
             explain: false,
         };
         if let Ok(lane) = eventfull_view::events::layout(&reads, &input) {

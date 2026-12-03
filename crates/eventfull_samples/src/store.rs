@@ -100,7 +100,12 @@ struct Extras {
     device_clock: bool,
     /// CAN frames as `can::item` writes them, typed.
     packets: bool,
+    /// A video stream's packet track and keys track.
+    video: bool,
 }
+
+/// Frames of `src.video` of [SampleStore::with_video]: ten seconds at 30 a second.
+pub const VIDEO_FRAMES: u64 = 300;
 
 /// How far `can1.frames` of [SampleStore::with_packets] reaches, ns: two seconds.
 pub const PACKETS_SPAN_NS: i64 = 2_000_000_000;
@@ -169,6 +174,17 @@ impl SampleStore {
     /// The scratch folder or the store refused.
     pub fn with_packets(seed: u64) -> Result<Self, SampleError> {
         Self::build(seed, Extras { packets: true, ..Extras::default() }, None)
+    }
+
+    /// [Self::new] with a video stream's tracks in [Self::more]: `src.video`, [VIDEO_FRAMES] packets with B-frames in
+    /// decode order (`media::video_packets`), and `src.video.keys`, a key at each IDR picture's
+    /// presentation tick (TL-142).
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn with_video(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, Extras { video: true, ..Extras::default() }, None)
     }
 
     /// [Self::new] with `dev0.events`: [DEVICE_ITEMS] items [DEVICE_STEP_TICKS] apart from tick [DEVICE_FIRST_TICK] of
@@ -260,6 +276,21 @@ impl SampleStore {
             }
             drop(t);
             more_tracks.push(track_def_id(&d));
+        }
+        if extras.video {
+            let packets = crate::media::packets_def("src.video", number, 8);
+            let keys = crate::media::keys_def("src.video.keys", number, 9);
+            let mut p = w.add_events_track(&packets)?;
+            let mut k = w.add_events_track(&keys)?;
+            for (item, v) in crate::media::video_packets(VIDEO_FRAMES)?.iter().enumerate() {
+                let end = Tick(v.start.0 + crate::media::VIDEO_FRAME_NS);
+                p.push(v.start, end, 0, &v.payload)?;
+                if v.frame_type == eventfull_core::FrameType::Idr {
+                    k.push(v.shown, v.shown, 0, &crate::media::key_payload(w.id(), item as u64, v.frame_type)?)?;
+                }
+            }
+            drop((p, k));
+            more_tracks.extend([track_def_id(&packets), track_def_id(&keys)]);
         }
         let run = w.id();
         w.close(CloseAs::Closed)?;

@@ -14,6 +14,7 @@
 mod edit;
 mod glyphs;
 mod heads;
+mod lane_menu;
 mod layers;
 mod reads;
 mod transport;
@@ -34,7 +35,7 @@ use eventfull_view::{
 
 pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
-use eventfull_view::events::Mark;
+use eventfull_view::events::{ItemTime, Mark};
 use eventfull_view::packets::{LaneLook, RowRule};
 pub use heads::{LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneNotes, LaneResize};
 use layers::{Chip, Drawn, Part};
@@ -546,7 +547,14 @@ impl Timeline {
             edit = e.frame(ui, &scene).or(edit);
         }
         self.chip_clicks(ui);
-        let resized = self.heads.frame(ui, (rect.min, &a), (theme, &self.shown.tracks, self.notes.as_ref()), layout);
+        let lanes = &self.shown.lanes;
+        let moves = |t: TrackId| match lanes.get(&t) {
+            Some(LaneBody::Events(lane)) => Some(lane.moves),
+            _ => None,
+        };
+        let resized = self
+            .heads
+            .frame(ui, (rect.min, &a), (theme, &self.shown.tracks, self.notes.as_ref(), &moves), layout);
         let mut click = None;
         if let Some(Hit::Lane { slot, along, .. }) = w.clicked {
             let track = a.slots.get(slot).and_then(Slot::track).map(|t| self.active_layer(t));
@@ -733,6 +741,7 @@ impl Timeline {
                     clock,
                     look: def.map_or(LaneLook::Auto, |d| d.look),
                     rows: def.map_or(RowRule::Line, |d| d.rows),
+                    time: def.map_or(ItemTime::Shown, |d| d.time),
                 }
             }));
         }
@@ -782,19 +791,28 @@ fn tooltip(ui: &mut Ui, theme: &Theme, clock: &eventfull_time::Clock, h: &worker
         ui.label(egui::RichText::new(format!("{count} items")).font(theme.label_font()).strong());
     }
     let at = |t: i64| tick_text(clock, Tick(t));
-    for it in &h.items {
-        let end = if it.end == it.start {
-            String::new()
+    let span = |start: i64, end: i64| {
+        if end == start {
+            at(start)
         } else {
-            format!(" .. {}", at(it.end))
-        };
+            format!("{} .. {}", at(start), at(end))
+        }
+    };
+    for (i, it) in h.items.iter().enumerate() {
         let flags = if it.flags == 0 {
             String::new()
         } else {
             format!("  flags {:#x}", it.flags)
         };
-        let line = format!("#{}  {}{end}{flags}", it.ordinal, at(it.start));
+        // an item drawn where it shows (a packet at its presentation tick) says so first, its start after
+        let shown = h.shown.get(i).copied().flatten().filter(|s| s.0 != it.start);
+        let from = shown.map_or(it.start, |s| s.0);
+        let line = format!("#{}  {}{flags}", it.ordinal, span(from, from.saturating_add(it.end.saturating_sub(it.start))));
         ui.label(egui::RichText::new(line).font(theme.tick_font()).color(theme.colors.ink));
+        if shown.is_some() {
+            let line = format!("    decoded  {}", span(it.start, it.end));
+            ui.label(egui::RichText::new(line).font(theme.tick_font()).color(theme.colors.ink2));
+        }
         for d in h.tooltip.items().filter(|d| d.ordinal() == it.ordinal) {
             for (name, value) in d.lines() {
                 let line = format!("    {name}  {value}");

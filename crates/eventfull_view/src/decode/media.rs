@@ -1,12 +1,13 @@
 //! The decoders of `eventfull_core`'s own media items (TL-124): a packet track's [Packet]s and its keys track's
 //! [Key]s, registered in every [Decoders](super::Decoders) by default.
 //!
-//! A packet reads as its frame type and size, `IDR 12.3 kB`, coloured by its frame type; a key as its frame type and
-//! the item it names. A payload that does not decode shows no label, and says so in its tooltip.
+//! A packet reads as its frame type and size, `IDR 12.3 kB`, coloured by its frame type, and shows at its frame's
+//! presentation tick, not at its start, the decode tick; a key as its frame type and the item it names. A payload that does not decode shows no label, and says so in its tooltip.
 
 use std::fmt;
 
 use eventfull_core::{FrameType, KEY_PATH, Key, PACKET_PATH, Packet, StreamMedia};
+use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 
 use super::{Decoder, ItemType, Tooltip};
@@ -88,6 +89,16 @@ impl Decoder for PacketDecoder {
 
     fn category(&self, payload: &[u8], _flags: u32) -> Option<u8> {
         Packet::from_ww_bytes(payload).ok().and_then(|p| frame_category(p.frame_type))
+    }
+
+    fn moves(&self) -> bool {
+        true
+    }
+
+    /// A packet starts at its decode tick and shows at its frame's presentation tick: drawn there, a keyframe's key
+    /// sits on its packet.
+    fn shown_at(&self, payload: &[u8], _flags: u32) -> Option<Tick> {
+        Packet::from_ww_bytes(payload).ok().and_then(|p| p.frame)
     }
 
     fn tooltip(&self, payload: &[u8], _flags: u32, out: &mut Tooltip) {

@@ -986,3 +986,55 @@ fn a_series_of_chunk_runs_draws_no_seam() {
     assert!(lane.seams.is_empty() && lane.cuts.is_empty(), "no seam or cut: {:?} {:?}", lane.seams, lane.cuts);
     assert_eq!(lane.envelopes.len(), 1, "one envelope over the chunks");
 }
+
+/// The glyph of item `ordinal` in the events lane of `track`, as last laid out.
+fn mark_of(h: &Harness<'_, State>, track: TrackId, ordinal: u64) -> eventfull_view::events::Mark {
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Events(lane)) = t.body(track) else {
+        panic!("{track:?} laid out: {:?}", t.lane_error(track))
+    };
+    lane.marks
+        .iter()
+        .find(|m| m.ordinals.start == ordinal && m.count == 1)
+        .cloned()
+        .expect("the item alone")
+}
+
+/// A packet lane draws each packet at its presentation tick, so an IDR picture sits on its key in the keys lane; the
+/// tooltip gives its decode time; the lane's menu switches it to decode order (TL-142).
+#[test]
+fn a_packet_sits_on_its_key_and_the_menu_draws_decode_order() {
+    use eventfull_samples::media::VIDEO_FRAME_NS;
+    let mut h = harness_of(state_of(SampleStore::with_video(3).expect("sample store")), crate::alloc::count_this_thread);
+    settle(&mut h, 8);
+    let [video, keys] = h.state().sample.more[..] else {
+        panic!("the video's two tracks")
+    };
+    // the second group's IDR picture: packet 30, decoded at frame 30, shown a frame later, its key the keys' second
+    let idr = mark_of(&h, video, 30);
+    let key = mark_of(&h, keys, 1);
+    assert_eq!(idr.start, Tick(31 * VIDEO_FRAME_NS), "at its presentation tick");
+    assert_eq!(idr.start, key.start, "on its key's tick");
+    // a span from its tick, the key's diamond centred on it
+    assert!((idr.reach.0 - f64::midpoint(key.reach.0, key.reach.1)).abs() < 0.5, "drawn from its key");
+
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let rect = t.lane_rect(video).expect("the video on screen");
+    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+    h.hover_at(egui::pos2(rect.min.x + f64::midpoint(idr.along0, idr.along1) as f32, rect.center().y));
+    until(&mut h, "the hovered packet", |s| {
+        s.timeline.as_ref().is_some_and(|t| t.hovered().is_some_and(|(_, o, _)| o.start == 30))
+    });
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("decoded").is_some(), "the tooltip gives the decode time");
+
+    let head = h.state().timeline.as_ref().and_then(|t| t.head_rect(video)).expect("the video's head");
+    drag(&mut h, head.center(), egui::Vec2::ZERO, egui::PointerButton::Secondary);
+    h.run_steps(2);
+    h.get_by_label("decode order").click();
+    h.run_steps(2);
+    let time = h.state().layout.lane(video).map(|d| d.time);
+    assert_eq!(time, Some(eventfull_view::events::ItemTime::Start), "kept in the layout");
+    settle(&mut h, 8);
+    assert_eq!(mark_of(&h, video, 30).start, Tick(30 * VIDEO_FRAME_NS), "in decode order, at its decode tick");
+}

@@ -33,6 +33,7 @@ fn event_lane(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis) -> EventLan
         width: &|t: &str| t.len() as f64 * 6.6,
         line_px: 14.0,
         look: &none,
+        shown_at: None,
         explain: true,
     };
     events::layout(reads, &input).expect("a lane")
