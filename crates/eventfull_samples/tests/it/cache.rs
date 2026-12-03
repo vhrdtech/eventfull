@@ -49,6 +49,14 @@ fn cache_child() {
         generators();
         return;
     }
+    if mode == "copy" {
+        // held in a static, as the tests hold their runs: nothing of it drops before the process ends
+        static COPY: std::sync::OnceLock<eventfull_samples::EventsRun> = std::sync::OnceLock::new();
+        let run = eventfull_samples::can::frame2_run(2).expect("frame 2's run");
+        let copy = COPY.get_or_init(|| run.copied().expect("the copy"));
+        println!("ITEMS {}", copy.len());
+        return;
+    }
     let dir = cache::folder(&key(), |dir| {
         if mode == "hang" {
             std::fs::write(dir.join("part0"), b"half")?;
@@ -255,4 +263,24 @@ fn cached_runs_are_what_the_generators_write_now() {
             "{name}: the cached run differs from a fresh write; bump cache::GENERATION when a generator changes"
         );
     }
+}
+
+/// A process that copies a run leaves nothing in the temporary folder beside the cache, and the copy is made once:
+/// the next process finds it.
+#[test]
+fn copied_leaves_nothing_in_the_temp_dir() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    for _ in 0..2 {
+        let out = spawn(tmp.path(), "copy").wait_with_output().expect("the child's output");
+        assert!(out.status.success(), "the child failed: {}", String::from_utf8_lossy(&out.stdout));
+    }
+    let top: Vec<String> = std::fs::read_dir(tmp.path())
+        .expect("the temp dir")
+        .map(|e| e.expect("an entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(top, [cache::CACHE_DIR], "only the cache is in the temp dir");
+    let names = runs(&generation(tmp.path()));
+    let copies: Vec<&String> = names.iter().filter(|n| n.ends_with(cache::COPY_SUFFIX)).collect();
+    assert_eq!(copies.len(), 1, "one copy, made once: {names:?}");
+    assert!(names.iter().all(|n| !n.starts_with(".tmp-")), "no temporary sibling is left: {names:?}");
 }

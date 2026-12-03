@@ -1601,6 +1601,11 @@ steps; the same steps run in a window or headless with a report. Plan: tpm P2555
   - Where: `crates/eventfull_benchmarks/src/` (`codec.rs`, `simd.rs`, `render.rs`); tpm P2555 `design/time-storage.md`.
   - Tested: unit tests of every codec, layout and renderer.
 
+- ✅ **BUILD-7 samples-copy-shared**
+  - `EventsRun::copied` keeps one copy per cached run in the samples cache (`<run>-copy`, made once, renamed whole);
+    the cache keeps `GENERATIONS_KEPT` generations, others go after a day unused.
+  - Where: `eventfull_samples/src/cache.rs` (`copy_folder`, `prune`); P2555#3dec-1543.
+  - Tested: `eventfull_samples/tests/it/cache.rs` `copied_leaves_nothing_in_the_temp_dir`.
 ## Event table (`TBL`)
 
 A second view of the same tracks: events as rows. The prototype's `eventfull_table` crate was an empty stub and

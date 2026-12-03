@@ -12,7 +12,8 @@
 //! marks its generation's folder as in use (the time of its [LAST_USED] file) and removes the folders of other
 //! generations and versions not used for [GENERATION_STALE_S], so sessions and gates on other versions keep theirs
 //! while they run, and temporary siblings older than [TEMP_STALE_S] (left by a process killed while writing); an
-//! error doing so is returned, never dropped.
+//! error doing so is returned, never dropped. Beyond the [GENERATIONS_KEPT] most recently used generations, the
+//! others go once unused. A run's copy ([copy_folder]) is made the same way, in a folder beside the run's.
 
 use std::fs;
 use std::io;
@@ -38,6 +39,11 @@ pub const TEMP_STALE_S: u64 = 3600;
 pub const GENERATION_STALE_S: u64 = 86_400;
 /// The file in a generation's folder whose modification time is when a process last began to use it.
 pub const LAST_USED: &str = "LAST-USED";
+/// The end of the name of a run's copy folder ([copy_folder]).
+pub const COPY_SUFFIX: &str = "-copy";
+/// How many generations the cache keeps at least, the current one included: the most recently used ones. The others
+/// go once unused for [GENERATION_STALE_S].
+pub const GENERATIONS_KEPT: usize = 1;
 /// The start of a temporary sibling's name.
 const TEMP_PREFIX: &str = ".tmp-";
 
@@ -156,13 +162,16 @@ pub fn folder(key: &Key, write: impl FnOnce(&Path) -> Result<(), SampleError>) -
     let generation = generation_dir()?;
     fs::create_dir_all(&generation)?;
     prune_once(&generation)?;
-    let target = generation.join(key.folder_name());
+    made_once(&generation, &key.folder_name(), write)
+}
+
+/// The folder `name` in `generation`: found whole, or written by `write` into a temporary sibling and renamed into place.
+fn made_once(generation: &Path, name: &str, write: impl FnOnce(&Path) -> Result<(), SampleError>) -> Result<PathBuf, SampleError> {
+    let target = generation.join(name);
     if is_whole(&target) {
         return Ok(target);
     }
-    let temp = tempfile::Builder::new()
-        .prefix(&format!("{TEMP_PREFIX}{}-", key.folder_name()))
-        .tempdir_in(&generation)?;
+    let temp = tempfile::Builder::new().prefix(&format!("{TEMP_PREFIX}{name}-")).tempdir_in(generation)?;
     write(temp.path())?;
     fs::File::create(temp.path().join(COMPLETE))?.sync_all()?;
     match fs::rename(temp.path(), &target) {
@@ -181,6 +190,21 @@ pub fn folder(key: &Key, write: impl FnOnce(&Path) -> Result<(), SampleError>) -
             Ok(target)
         }
     }
+}
+
+/// The folder of the copy of the cached run in `run_dir`, beside it.
+///
+/// Found whole, or made by `write` (given an empty folder) once, atomically, and shared by every process. Never a
+/// temporary folder a process keeps.
+pub fn copy_folder(run_dir: &Path, write: impl FnOnce(&Path) -> Result<(), SampleError>) -> Result<PathBuf, SampleError> {
+    let generation = run_dir
+        .parent()
+        .ok_or_else(|| SampleError::Io(io::Error::other("a cached run's folder has no parent")))?;
+    let name = run_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| SampleError::Io(io::Error::other("a cached run's folder has no name")))?;
+    made_once(generation, &format!("{name}{COPY_SUFFIX}"), write)
 }
 
 /// Whether `dir` is a whole cached run: its [COMPLETE] mark is there.
@@ -234,17 +258,24 @@ pub fn prune(generation: &Path, temp_stale: Duration, generation_stale: Duration
     let Some(root) = generation.parent() else { return Ok(()) };
     let now = SystemTime::now();
     let older = |t: SystemTime, age: Duration| now.duration_since(t).is_ok_and(|a| a > age);
+    let mut others = Vec::new();
     for entry in fs::read_dir(root)? {
         let path = entry?.path();
         if path == generation || !path.is_dir() {
             continue;
         }
         match last_used(&path) {
-            Ok(t) if older(t, generation_stale) => remove(&path).map_err(|e| at(&path, &e))?,
-            Ok(_) => {}
+            Ok(t) => others.push((t, path)),
             // removed by another process meanwhile
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(at(&path, &e)),
+        }
+    }
+    // the most recently used stay, the current generation counted among them
+    others.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (t, path) in others.into_iter().skip(GENERATIONS_KEPT.saturating_sub(1)) {
+        if older(t, generation_stale) {
+            remove(&path).map_err(|e| at(&path, &e))?;
         }
     }
     for entry in fs::read_dir(generation)? {

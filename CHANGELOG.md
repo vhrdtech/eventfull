@@ -22,6 +22,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Item times of large chunks read without their payloads, kept apart in the chunk cache (CORE-149).
 - The timeline decodes each sealed item's payload once for its labels and colour, not on every layout (TL-148).
 - Takes ww_tape 0.19.0 for its chunk prefix read; consumers move their ww_tape with it (CORE-149).
+### Fixed
+
+- `EventsRun::copied` shares its copy in the samples cache, no temp dir per process; old cache generations are pruned (BUILD-7).
 
 ## [0.55.0] - 2026-12-03
 
