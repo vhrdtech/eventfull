@@ -17,7 +17,6 @@ use shrink_wrap::prelude::*;
 /// The design's sizes per orientation (the theme's `Sizes::DEFAULT`).
 fn sizes(o: Orientation) -> Sizes {
     Sizes {
-        toolbar: 36.0,
         readout: 28.0,
         overview: 28.0,
         ruler: match o {
@@ -83,6 +82,10 @@ fn lane_size(o: Orientation) -> impl Fn(TrackId, Option<u16>) -> LaneSize {
 }
 
 fn arranged(o: Orientation, size: [f32; 2], scroll: f32, settings: WindowSettings) -> Arrangement {
+    arranged_markers(o, size, scroll, settings, true)
+}
+
+fn arranged_markers(o: Orientation, size: [f32; 2], scroll: f32, settings: WindowSettings, markers: bool) -> Arrangement {
     let sizes = sizes(o);
     let lanes = lanes(true);
     let lane = lane_size(o);
@@ -95,6 +98,7 @@ fn arranged(o: Orientation, size: [f32; 2], scroll: f32, settings: WindowSetting
         lanes: &lanes,
         lane: &lane,
         scroll,
+        markers,
     })
 }
 
@@ -104,7 +108,6 @@ fn v01(size: [f32; 2]) -> Arrangement {
 
 fn fixed(a: &Arrangement) -> Vec<(&'static str, Area)> {
     vec![
-        ("toolbar", a.toolbar),
         ("readout", a.readout),
         ("overview_head", a.overview_head),
         ("overview", a.overview),
@@ -133,17 +136,17 @@ fn assert_tiles(a: &Arrangement, size: [f32; 2]) {
 fn v01_wide_puts_the_ruler_left_the_head_band_on_top_and_the_overview_right() {
     let a = v01([1600.0, 1000.0]);
     assert_tiles(&a, [1600.0, 1000.0]);
-    assert_eq!(a.toolbar, Area::new(0.0, 0.0, 1600.0, 36.0));
     assert_eq!(a.readout, Area::new(0.0, 972.0, 1600.0, 1000.0));
-    assert_eq!(a.overview, Area::new(1572.0, 36.0, 1600.0, 972.0), "28 px down the right edge");
-    assert!(a.overview_head.is_empty());
     // phase has a value axis: the track tier grows to 66, the band to 22 + 66
-    assert_eq!(a.ruler_head, Area::new(0.0, 36.0, 160.0, 124.0));
-    assert_eq!(a.ruler, Area::new(0.0, 124.0, 160.0, 972.0), "style A is 160 px wide");
+    assert_eq!(a.overview, Area::new(1572.0, 88.0, 1600.0, 972.0), "28 px down the right edge, beside the lanes");
+    assert_eq!(a.overview_head, Area::new(1572.0, 0.0, 1600.0, 88.0), "its head cell beside the head band");
+    assert!(a.overview_down);
+    assert_eq!(a.ruler_head, Area::new(0.0, 0.0, 160.0, 88.0));
+    assert_eq!(a.ruler, Area::new(0.0, 88.0, 160.0, 972.0), "style A is 160 px wide");
     assert!(a.marker_names, "names from 1000 px on");
-    assert_eq!(a.markers, Area::new(160.0, 124.0, 236.0, 972.0), "the marker column is 76 px with names");
-    assert_eq!(a.body, Area::new(236.0, 124.0, 1572.0, 972.0));
-    assert_eq!(a.along_len(), 848.0);
+    assert_eq!(a.markers, Area::new(160.0, 88.0, 236.0, 972.0), "the marker column is 76 px with names");
+    assert_eq!(a.body, Area::new(236.0, 88.0, 1572.0, 972.0));
+    assert_eq!(a.along_len(), 884.0);
 }
 
 #[test]
@@ -206,10 +209,12 @@ fn frame1_stacks_overview_markers_and_ruler_over_rows_beside_the_header() {
     let size = [1600.0, 900.0];
     let a = arranged(Orientation::Horizontal, size, 0.0, WindowSettings::default());
     assert_tiles(&a, size);
-    assert_eq!(a.overview, Area::new(232.0, 36.0, 1600.0, 64.0));
-    assert_eq!(a.markers, Area::new(232.0, 64.0, 1600.0, 88.0));
-    assert_eq!(a.ruler, Area::new(232.0, 88.0, 1600.0, 140.0), "style A is 52 px tall");
-    assert_eq!(a.heads, Area::new(0.0, 140.0, 232.0, 872.0));
+    assert_eq!(a.overview_head, Area::new(0.0, 0.0, 232.0, 28.0), "the name and the switch, on the overview's row");
+    assert_eq!(a.overview, Area::new(232.0, 0.0, 1600.0, 28.0));
+    assert!(!a.overview_down);
+    assert_eq!(a.markers, Area::new(232.0, 28.0, 1600.0, 52.0));
+    assert_eq!(a.ruler, Area::new(232.0, 52.0, 1600.0, 104.0), "style A is 52 px tall");
+    assert_eq!(a.heads, Area::new(0.0, 104.0, 232.0, 872.0));
     assert_eq!(a.along_len(), 1368.0);
     // across, every group has a row of its own, open or folded
     let rows: Vec<f32> = a.slots.iter().map(|s| s.body.height()).collect();
@@ -234,6 +239,7 @@ fn narrow_windows_take_the_narrow_header_and_compact_ruler_when_set() {
         lanes: &lanes,
         lane: &lane,
         scroll: 0.0,
+        markers: true,
     };
     let a = arrange(&input(720.0, NarrowRuler::AsSet));
     assert_eq!((a.ruler_style, a.ruler.height(), a.heads.width()), (RulerStyle::Vernier, 48.0, 170.0));
@@ -254,13 +260,29 @@ fn the_overview_moves_on_top_and_the_marker_column_follows_its_setting() {
     };
     let a = arranged(Orientation::Vertical, [1600.0, 1000.0], 0.0, settings);
     assert_tiles(&a, [1600.0, 1000.0]);
-    assert_eq!(a.overview, Area::new(184.0, 36.0, 1600.0, 64.0));
-    assert_eq!(a.overview_head, Area::new(0.0, 36.0, 184.0, 64.0));
+    assert_eq!(a.overview, Area::new(184.0, 0.0, 1600.0, 28.0));
+    assert_eq!(a.overview_head, Area::new(0.0, 0.0, 184.0, 28.0));
+    assert!(!a.overview_down);
     assert_eq!(a.body.x1, 1600.0);
     assert!(!a.marker_names);
     let settings = WindowSettings { markers: MarkerColumn::Names, ..WindowSettings::default() };
     let a = arranged(Orientation::Vertical, [720.0, 1000.0], 0.0, settings);
     assert_eq!(a.markers.width(), 76.0);
+}
+
+#[test]
+fn without_a_marker_the_marker_lane_and_column_take_no_room() {
+    let size = [1600.0, 900.0];
+    let a = arranged_markers(Orientation::Horizontal, size, 0.0, WindowSettings::default(), false);
+    assert_tiles(&a, size);
+    assert!(a.markers.is_empty() && a.markers_head.is_empty(), "no marker lane: {:?}", a.markers);
+    assert_eq!(a.ruler, Area::new(232.0, 28.0, 1600.0, 80.0), "the ruler right under the overview");
+    let size = [1600.0, 1000.0];
+    let a = arranged_markers(Orientation::Vertical, size, 0.0, WindowSettings::default(), false);
+    assert_tiles(&a, size);
+    assert!(a.markers.is_empty(), "no marker column: {:?}", a.markers);
+    assert_eq!(a.body.x0, 160.0, "the lanes right beside the ruler");
+    assert_eq!(a.hit(10.0, 188.0), Some(Hit::Ruler(100.0)));
 }
 
 #[test]
@@ -333,25 +355,26 @@ fn a_page_back_ends_with_the_last_lane_the_near_edge_cuts_and_stops_at_the_start
 #[test]
 fn hit_testing_finds_every_part() {
     let a = v01([1600.0, 1000.0]);
-    assert_eq!(a.hit(10.0, 10.0), Some(Hit::Toolbar));
+    assert_eq!(a.hit(1590.0, 10.0), Some(Hit::OverviewHead));
     assert_eq!(a.hit(10.0, 990.0), Some(Hit::Readout));
-    assert_eq!(a.hit(1590.0, 136.0), Some(Hit::Overview(100.0)));
-    assert_eq!(a.hit(10.0, 50.0), Some(Hit::RulerHead));
-    assert_eq!(a.hit(10.0, 224.0), Some(Hit::Ruler(100.0)));
-    assert_eq!(a.hit(200.0, 50.0), Some(Hit::MarkersHead));
-    assert_eq!(a.hit(200.0, 324.0), Some(Hit::Markers(200.0)));
-    assert_eq!(a.hit(240.0, 40.0), Some(Hit::GroupHead(0)));
-    assert_eq!(a.hit(240.0, 100.0), Some(Hit::GroupHead(1)), "the folded can1's column head");
-    assert_eq!(a.hit(280.0, 100.0), Some(Hit::Head(1)));
-    assert_eq!(a.hit(286.0, 224.0), Some(Hit::Lane { slot: 1, along: 100.0, across: 20.0 }));
+    assert_eq!(a.hit(1590.0, 188.0), Some(Hit::Overview(100.0)));
+    assert_eq!(a.hit(10.0, 14.0), Some(Hit::RulerHead));
+    assert_eq!(a.hit(10.0, 188.0), Some(Hit::Ruler(100.0)));
+    assert_eq!(a.hit(200.0, 14.0), Some(Hit::MarkersHead));
+    assert_eq!(a.hit(200.0, 288.0), Some(Hit::Markers(200.0)));
+    assert_eq!(a.hit(240.0, 4.0), Some(Hit::GroupHead(0)));
+    assert_eq!(a.hit(240.0, 64.0), Some(Hit::GroupHead(1)), "the folded can1's column head");
+    assert_eq!(a.hit(280.0, 64.0), Some(Hit::Head(1)));
+    assert_eq!(a.hit(286.0, 188.0), Some(Hit::Lane { slot: 1, along: 100.0, across: 20.0 }));
 }
 
 #[test]
 fn hit_testing_turns_with_the_window() {
     let h = arranged(Orientation::Horizontal, [1600.0, 900.0], 0.0, WindowSettings::default());
-    assert_eq!(h.hit(332.0, 160.0), Some(Hit::Lane { slot: 1, along: 100.0, across: 0.0 }));
-    assert_eq!(h.hit(332.0, 100.0), Some(Hit::Ruler(100.0)));
-    assert_eq!(h.hit(10.0, 150.0), Some(Hit::GroupHead(0)));
+    assert_eq!(h.hit(332.0, 124.0), Some(Hit::Lane { slot: 1, along: 100.0, across: 0.0 }));
+    assert_eq!(h.hit(332.0, 64.0), Some(Hit::Ruler(100.0)));
+    assert_eq!(h.hit(10.0, 114.0), Some(Hit::GroupHead(0)));
+    assert_eq!(h.hit(10.0, 10.0), Some(Hit::OverviewHead));
     assert_eq!(h.hit(-1.0, 150.0), None);
 }
 

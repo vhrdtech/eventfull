@@ -20,7 +20,7 @@ use crate::cpu_harness;
 
 const SETTLE: Duration = Duration::from_secs(30);
 /// Short, so the five lanes overflow the window.
-const SIZE: [f32; 2] = [1000.0, 340.0];
+const SIZE: [f32; 2] = [1000.0, 280.0];
 const RUN_NS: i64 = 10_000_000_000;
 
 struct State {
@@ -46,6 +46,7 @@ fn harness(o: Orientation, size: [f32; 2]) -> Harness<'static, State> {
     let theme = Theme::of(eventfull_timeline::theme::Mode::Light);
     let mut h = cpu_harness().with_size(vec2(size[0], size[1])).with_step_dt(1.0 / 60.0).build_ui_state(
         move |ui, s: &mut State| {
+            eventfull_timeline::theme::install_tooltip_delay(ui.ctx());
             if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
                 return;
             }
@@ -54,7 +55,7 @@ fn harness(o: Orientation, size: [f32; 2]) -> Harness<'static, State> {
                 .get_or_insert_with(|| Timeline::new(Arc::clone(&s.sample.store), ui.ctx(), &s.view).expect("timeline"));
             let rect = Rect::from_min_size(ui.min_rect().min, vec2(size[0], size[1]));
             let frame = Frame {
-                title: "window",
+                title: "https://example.org/window.wwt",
                 clock_name: "host · 1 ns",
                 markers: &[],
                 run: TickSpan::new(Tick(0), Tick(RUN_NS)),
@@ -489,4 +490,85 @@ fn a_width_the_view_does_not_show_is_listed_disabled_with_the_reason() {
         h.query_by_label_contains("Shorter than this view's shortest width, 1 ms").is_some(),
         "its tooltip says why"
     );
+}
+
+/// The overview strip's rect.
+fn strip(h: &Harness<'_, State>) -> Rect {
+    h.get_by_label(eventfull_timeline::window::OVERVIEW_LABEL).rect()
+}
+
+fn span_s(h: &Harness<'_, State>) -> f64 {
+    h.state().view.window().span_s()
+}
+
+#[test]
+fn the_overview_box_pans_on_a_drag_and_zooms_on_a_drag_of_either_end() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    // the run is 10 s, the window 0 to 4 s: the box covers the strip's first 40 %
+    let run_s = RUN_NS as f64 / 1e9;
+    let r = strip(&h);
+    let at = |f: f32| pos2(r.left() + r.width() * f, r.center().y);
+    let near = |a: f64, b: f64, what: &str| assert!((a - b).abs() < 0.05, "{what}: {a} against {b}");
+    near(start_s(&h), 0.0, "starts at the run's start");
+    drag(&mut h, PointerButton::Primary, at(0.2), &[at(0.25), at(0.3)]);
+    near(start_s(&h), 0.1 * run_s, "a drag inside the box pans by the strip's tenth of the run");
+    near(span_s(&h), 4.0, "and keeps the window's width");
+    // the box now covers 10 % to 50 %
+    drag(&mut h, PointerButton::Primary, at(0.5), &[at(0.6), at(0.7)]);
+    near(start_s(&h), 1.0, "a drag of the end keeps the start");
+    near(span_s(&h), 6.0, "and moves the end to the pointer");
+    drag(&mut h, PointerButton::Primary, at(0.1), &[at(0.05), at(0.0)]);
+    near(start_s(&h), 0.0, "a drag of the start moves the start");
+    near(span_s(&h), 7.0, "and keeps the end");
+    drag(&mut h, PointerButton::Primary, at(0.9), &[]);
+    near(start_s(&h) + span_s(&h) / 2.0, 9.0, "a click beside the box centres the window there");
+    assert_eq!(cursor_ns(&h), None, "the overview leaves the cursor");
+}
+
+#[test]
+fn time_running_down_the_overview_box_drags_along_its_height() {
+    let mut h = harness(Orientation::Vertical, [SIZE[1], SIZE[0]]);
+    let r = strip(&h);
+    assert!(r.height() > r.width(), "the strip runs down the right edge: {r:?}");
+    let at = |f: f32| pos2(r.center().x, r.top() + r.height() * f);
+    drag(&mut h, PointerButton::Primary, at(0.2), &[at(0.25), at(0.3)]);
+    assert!((start_s(&h) - 1.0).abs() < 0.05, "a drag down the box pans to later: {}", start_s(&h));
+}
+
+#[test]
+fn the_name_shares_the_overviews_row_and_its_tooltip_shows_the_title_soon() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    let name = h.get_by_label("eventfull").rect();
+    let switch = h.get_by_label("time across").rect();
+    let r = strip(&h);
+    assert!(
+        name.top() >= r.top() - 1.0 && name.bottom() <= r.bottom() + 1.0,
+        "the name on the overview's row: {name:?} {r:?}"
+    );
+    assert!(switch.top() >= r.top() - 1.0 && switch.bottom() <= r.bottom() + 1.0, "the switch too: {switch:?}");
+    assert!(
+        switch.right() <= r.left() && name.right() <= switch.left(),
+        "both in the head cell, left of the strip"
+    );
+    // the harness's panel puts the timeline 8 points in
+    assert!((r.top() - 8.0).abs() <= 1.0, "nothing above the overview's row: {r:?}");
+    h.hover_at(name.center());
+    // 0.25 s: past the timeline's 0.2 s, short of egui's 0.5 s
+    for _ in 0..15 {
+        h.step();
+    }
+    assert!(
+        h.query_by_label("https://example.org/window.wwt").is_some(),
+        "the title shows in the name's tooltip"
+    );
+}
+
+#[test]
+fn without_a_marker_the_ruler_sits_right_under_the_overview() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    let r = strip(&h);
+    h.event(Event::PointerMoved(pos2(r.center().x, r.bottom() + 4.0)));
+    h.step();
+    let hover = h.state().responses.last().and_then(|x| x.window.hover);
+    assert!(matches!(hover, Some(Hit::Ruler(_))), "no marker lane between: {hover:?}");
 }

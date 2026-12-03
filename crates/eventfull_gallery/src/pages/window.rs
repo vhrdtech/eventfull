@@ -1,5 +1,5 @@
 //! The window page (E13, frames 1 and v01): the window's arrangement with real lanes, time across or down, turned by
-//! its toolbar's switch or the gallery's. Its switches: the overview's place (S11), the marker column (S12) and the
+//! the switch on its overview's row or the gallery's. Its switches: the overview's place (S11), the marker column (S12) and the
 //! narrow ruler (S3). Wheel: the lanes across, time with time down; wheel sideways: the other; Shift: five times as far;
 //! Ctrl+wheel: zoom; a click puts the cursor; a group's head folds it.
 
@@ -36,13 +36,14 @@ inventory::submit! {
         story: Story {
             problem: "A protocol analyser shows ten tracks at once: CAN frames, motor phase currents, power events, a log. \
                       On a wide monitor time should run across; on a tall one, or beside code, time running down fits \
-                      better. Rebuilding the layout by hand for each case loses the toolbar, overview and markers.",
-            setup: "The whole window over frame 2's CAN run and frame 4's phase currents: toolbar, overview, ruler, \
+                      better. Rebuilding the layout by hand for each case loses the overview, the ruler and markers.",
+            setup: "The whole window over frame 2's CAN run and frame 4's phase currents: overview, ruler, \
                     marker column and ten real lanes in groups, 150 ms around a CRC error burst, with a cursor and a \
                     23.5 ms selection.",
-            try_it: "Turn the window with its toolbar's switch or the gallery's orientation switch: every part moves to \
+            try_it: "Turn the window with the switch on the overview's row or the gallery's orientation switch: every part moves to \
                      its place. The wheel scrolls the lanes (time, with time down), the wheel sideways the other way, \
-                     Shift either five times as far, Ctrl and the wheel zoom; click a group's head to fold it.",
+                     Shift either five times as far, Ctrl and the wheel zoom; click a group's head to fold it. Drag \
+                     the overview's box to pan, either of its ends to zoom.",
             solution: "The window's arrangement is computed from one layout (eventfull_view) for either orientation, \
                        with switches for the overview's place, the marker column and the narrow ruler. The same lanes \
                        and painters serve both.",
@@ -117,6 +118,29 @@ inventory::submit! {
     }
 }
 
+inventory::submit! {
+    PageEntry {
+        name: "Before the first marker",
+        group: "Assembly",
+        element: "Window",
+        order: 604,
+        story: Story {
+            problem: "On a laptop every row of height is time not shown. A toolbar row that holds only a name and two \
+                      buttons, and a marker lane that stays empty until someone drops a marker, take two rows from the \
+                      lanes.",
+            setup: "The window page's run and lanes with no marker: the name and the orientation switch sit in the \
+                    overview's head cell, the ruler right under the overview.",
+            try_it: "Rest the pointer on the name: the project's title or source shows after 0.2 s. Drag the overview's \
+                     box to pan, drag either of its ends to move that end of the window, click beside it to centre \
+                     the window there.",
+            solution: "The arrangement has no toolbar: the overview's head cell holds the name and the switch, stacked \
+                       over the strip when it runs down the side. The marker lane or column takes no room while no \
+                       marker exists (TL-146).",
+        },
+        make: || Box::new(WindowPage::new(Variant::NoMarkers)),
+    }
+}
+
 /// The place the Following page holds the cursor at.
 const FOLLOW_PLACE: f64 = 0.7;
 /// How fast the Following page plays, times real time: 150 ms of the run cross the window in 3 s.
@@ -143,6 +167,8 @@ enum Variant {
     WidthMenu,
     /// Follow at [FOLLOW_PLACE], the cursor there, a Play switch.
     Following,
+    /// No marker: no marker lane.
+    NoMarkers,
 }
 
 /// How far the Scrolled page starts scrolled across, in points.
@@ -195,6 +221,8 @@ struct WindowPage {
     open_width_menu: bool,
     /// The page plays the cursor (Following); its clock.
     play: Option<SlowClock>,
+    /// Whether the page has markers.
+    markers: bool,
     /// The gallery's orientation last frame: when it turns, the window follows.
     global: Option<Orientation>,
     error: Option<String>,
@@ -230,6 +258,7 @@ impl WindowPage {
             narrow_ruler: NarrowRuler::AsSet,
             open_width_menu: variant == Variant::WidthMenu,
             play: (variant == Variant::Following).then(SlowClock::default),
+            markers: variant != Variant::NoMarkers,
             global: None,
             error: None,
         }
@@ -241,8 +270,8 @@ impl WindowPage {
                 "wheel: lanes, time down: time · sideways: the other · Shift: 5× as far · Ctrl+wheel: zoom · click: cursor · a group's \
                  head folds it",
             )
-                .font(theme.ui_font())
-                .color(theme.colors.ink2),
+            .font(theme.ui_font())
+            .color(theme.colors.ink2),
         );
         let a = &mut self.layout.arrangement;
         ui.horizontal_wrapped(|ui| {
@@ -300,22 +329,24 @@ impl WindowPage {
             lanes: &lanes,
             lane: &lane,
             scroll: self.scroll,
+            markers: self.markers,
         });
         self.scroll = a.scroll.offset;
         let Some(vp) = Viewport::new(f64::from(a.along_len())) else {
             return Ok(());
         };
         let axis = TimeAxis::new(view.clock(), view.window(), vp, NO_SPANS, IdleMode::Folded).map_err(|e| e.to_string())?;
-        let markers = [
+        let all = [
             Marker { tick: Tick(14_385_200_000), number: 1, name: "ramp start" },
             Marker { tick: Tick(CURSOR_NS), number: 2, name: "CRC burst" },
         ];
+        let markers = if self.markers { &all[..] } else { &[] };
         let input = WindowInput {
             arrangement: &a,
             axis: &axis,
             title: "bench-17.wwt",
             clock_name: "host · 1 ns",
-            markers: &markers,
+            markers,
             data: NO_SPANS,
             idle: NO_SPANS,
             run: TickSpan::new(Tick(0), Tick(RUN_NS)),

@@ -596,6 +596,7 @@ impl Gallery {
             ctx.request_repaint();
         }
         let fonts_bound = theme::install_fonts(&ctx);
+        theme::install_tooltip_delay(&ctx);
         let render_state = self.render_state.as_ref();
         let lanes = self
             .lanes

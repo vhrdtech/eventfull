@@ -7,10 +7,10 @@ use super::{Area, Arrangement, GroupHead, Input, OverviewPlace, Scroll, Slot, Sl
 
 /// The parts that do not scroll.
 pub(super) struct Fixed {
-    pub toolbar: Area,
     pub readout: Area,
     pub overview_head: Area,
     pub overview: Area,
+    pub overview_down: bool,
     pub ruler_head: Area,
     pub ruler: Area,
     pub markers_head: Area,
@@ -46,7 +46,8 @@ pub(super) struct Placed {
     pub tall_head: bool,
 }
 
-/// Time across: toolbar, overview, marker lane and ruler stacked on top, the header column left of the lanes.
+/// Time across: overview, marker lane (while a marker exists) and ruler stacked on top, the header column left of the
+/// lanes.
 pub(super) fn across_frame(input: &Input, ruler_px: f32) -> Fixed {
     let s = input.sizes;
     let [w, h] = input.size;
@@ -57,21 +58,21 @@ pub(super) fn across_frame(input: &Input, ruler_px: f32) -> Fixed {
     } else {
         s.header[2]
     };
-    let mut y = s.toolbar;
+    let mut y = 0.0;
     let mut band = |thick: f32| {
         let (y0, y1) = (y, y + thick);
         y = y1;
         (Area::new(0.0, y0, header, y1), Area::new(header, y0, w, y1))
     };
     let (overview_head, overview) = band(s.overview);
-    let (markers_head, markers) = band(s.marker_lane);
+    let (markers_head, markers) = band(if input.markers { s.marker_lane } else { 0.0 });
     let (ruler_head, ruler) = band(ruler_px);
     let bottom = (h - s.readout).max(y);
     Fixed {
-        toolbar: Area::new(0.0, 0.0, w, s.toolbar),
         readout: Area::new(0.0, bottom, w, h),
         overview_head,
         overview,
+        overview_down: false,
         ruler_head,
         ruler,
         markers_head,
@@ -81,28 +82,33 @@ pub(super) fn across_frame(input: &Input, ruler_px: f32) -> Fixed {
     }
 }
 
-/// Time down: the ruler and the marker column on the left, the head band over the lanes, the overview strip down the
-/// right edge or across the top; `head_band` is the band's height.
+/// Time down: the ruler and the marker column (while a marker exists) on the left, the head band over the lanes, the
+/// overview strip down the right edge beside the lanes, its head cell beside the band, or across the top; `head_band`
+/// is the band's height.
 pub(super) fn down_frame(input: &Input, ruler_px: f32, marker_px: f32, head_band: f32) -> Fixed {
     let s = input.sizes;
     let [w, h] = input.size;
-    let bottom = (h - s.readout).max(s.toolbar);
+    let bottom = (h - s.readout).max(0.0);
     let fixed_w = ruler_px + marker_px;
-    let (overview_head, overview, top, right) = match input.settings.overview.known() {
-        OverviewPlace::Top => (
-            Area::new(0.0, s.toolbar, fixed_w, s.toolbar + s.overview),
-            Area::new(fixed_w, s.toolbar, w, s.toolbar + s.overview),
-            s.toolbar + s.overview,
-            w,
-        ),
-        _ => (Area::default(), Area::new(w - s.overview, s.toolbar, w, bottom), s.toolbar, w - s.overview),
+    let top = match input.settings.overview.known() {
+        OverviewPlace::Top => s.overview,
+        _ => 0.0,
     };
     let lanes_top = (top + head_band).min(bottom);
+    let (overview_head, overview, right, overview_down) = match input.settings.overview.known() {
+        OverviewPlace::Top => (Area::new(0.0, 0.0, fixed_w, s.overview), Area::new(fixed_w, 0.0, w, s.overview), w, false),
+        _ => (
+            Area::new(w - s.overview, 0.0, w, lanes_top),
+            Area::new(w - s.overview, lanes_top, w, bottom),
+            w - s.overview,
+            true,
+        ),
+    };
     Fixed {
-        toolbar: Area::new(0.0, 0.0, w, s.toolbar),
         readout: Area::new(0.0, bottom, w, h),
         overview_head,
         overview,
+        overview_down,
         ruler_head: Area::new(0.0, top, ruler_px, lanes_top),
         ruler: Area::new(0.0, lanes_top, ruler_px, bottom),
         markers_head: Area::new(ruler_px, top, fixed_w, lanes_top),

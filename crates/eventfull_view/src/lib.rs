@@ -8,8 +8,8 @@
 //!   lanes, groups, the depth limit, the reference clock and the zoom; [Layouts] holds named ones.
 //! - [lanes]: the ordered lane list from track identities and a layout, in identity order, grouped by path prefix,
 //!   with a lane group per clock that has no map path to the reference clock (TL-23).
-//! - [arrange]: where a window's parts sit with time across or down (E7, E13): toolbar, ruler, marker column, lane
-//!   heads and bodies, overview strip and readout bar, the lanes scrolled across, hit testing and the wheel.
+//! - [arrange]: where a window's parts sit with time across or down (E7, E13): overview strip, ruler, marker column, lane
+//!   heads and bodies, readout bar, the lanes scrolled across, hit testing and the wheel.
 //! - [Command]: view commands by stable id with typed arguments (IX-12), listed in [COMMANDS] for a palette.
 //! - [TimeAxis]: the window as pieces of true time and folded idle stretches, in points along the axis, with no
 //!   direction: painters map along and across by [Orientation].

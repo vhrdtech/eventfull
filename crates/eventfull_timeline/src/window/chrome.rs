@@ -16,8 +16,9 @@ use crate::theme::Theme;
 const PAD_PX: f32 = 8.0;
 /// Indent per group depth in the header column.
 const INDENT_PX: f32 = 12.0;
-/// The toolbar switch's cells.
+/// The orientation switch's cells side by side, and stacked in the head cell over an overview down the side.
 const SWITCH_CELL_PX: (f32, f32) = (32.0, 20.0);
+const SWITCH_STACKED_PX: (f32, f32) = (22.0, 20.0);
 /// Gap between readout fields, and between a field's label and value.
 const READOUT_GAP_PX: f32 = 24.0;
 const LABEL_GAP_PX: f32 = 6.0;
@@ -95,11 +96,15 @@ pub(super) fn marks(painter: &Painter, origin: Pos2, theme: &Theme, a: &Arrangem
     }
 }
 
-/// The marker column (or lane): a numbered box per marker, its name beside it when the column shows names.
+/// The marker column (or lane): a numbered box per marker, its name beside it when the column shows names; nothing
+/// while no marker exists, the arrangement giving it no room.
 pub(super) fn markers(painter: &Painter, origin: Pos2, theme: &Theme, input: &WindowInput, view: &ViewState) {
     let a = input.arrangement;
     let c = &theme.colors;
     let area = rect(origin, a.markers);
+    if !area.is_positive() {
+        return;
+    }
     painter.rect_filled(area, 0.0, c.surface);
     divider(painter, theme, area, a.orientation);
     let head = rect(origin, a.markers_head);
@@ -235,20 +240,10 @@ pub(super) fn overview(
     let c = &theme.colors;
     let strip = rect(origin, a.overview);
     painter.rect_filled(strip, 0.0, c.surface);
-    let head = rect(origin, a.overview_head);
-    if head.is_positive() {
-        painter.rect_filled(head, 0.0, c.surface);
-        painter.text(head.left_center() + vec2(PAD_PX, 0.0), Align2::LEFT_CENTER, "overview", theme.ui_font(), c.ink3);
-    }
-    // down the right edge, it runs along its height and its name is written down its top
-    let down = a.orientation == Orientation::Vertical && !head.is_positive();
+    // down the right edge, it runs along its height
+    let down = a.overview_down;
     let clip = painter.with_clip_rect(strip);
     content.overview(&clip, strip, if down { Orientation::Vertical } else { Orientation::Horizontal });
-    if down {
-        let galley = painter.layout_no_wrap("overview".to_owned(), theme.ui_font(), c.ink3);
-        let at = pos2(strip.center().x + galley.size().y / 2.0, strip.top() + 6.0);
-        painter.add(TextShape::new(at, galley, c.ink3).with_angle(FRAC_PI_2));
-    }
     if let Some(run) = input.run
         && let Some(b) = window_box(strip, down, view, run)
     {
@@ -268,7 +263,7 @@ pub(super) fn overview(
 }
 
 /// The view's window as a box over `strip`, which shows `run`; at least 3 points long.
-fn window_box(strip: Rect, down: bool, view: &ViewState, run: eventfull_time::TickSpan) -> Option<Rect> {
+pub(super) fn window_box(strip: Rect, down: bool, view: &ViewState, run: eventfull_time::TickSpan) -> Option<Rect> {
     let w = view.window();
     let (r0, r1) = (w.seconds_of(view.clock(), run.start()).ok()?, w.seconds_of(view.clock(), run.end()).ok()?);
     if r1 <= r0 {
@@ -285,20 +280,52 @@ fn window_box(strip: Rect, down: bool, view: &ViewState, run: eventfull_time::Ti
     })
 }
 
-/// The toolbar: the name, the project's title and the orientation switch (S1); the orientation picked, if any.
-pub(super) fn toolbar(ui: &Ui, painter: &Painter, origin: Pos2, theme: &Theme, a: &Arrangement, title: &str) -> Option<Orientation> {
+/// The overview's head cell: the window's name, `title` its tooltip, and the orientation switch (S1); the orientation
+/// picked, if any.
+///
+/// Beside the strip across the top the name and the switch sit in a row, the name left out where the cell is too
+/// narrow for both; over the strip down the side the switch's cells are stacked under the name's mark.
+pub(super) fn brand(ui: &Ui, painter: &Painter, origin: Pos2, theme: &Theme, a: &Arrangement, title: &str) -> Option<Orientation> {
     let c = &theme.colors;
-    let bar = rect(origin, a.toolbar);
-    painter.rect_filled(bar, 0.0, c.surface);
-    painter.line_segment(
-        [pos2(bar.left(), bar.bottom() - 0.5), pos2(bar.right(), bar.bottom() - 0.5)],
-        Stroke::new(theme.sizes.hairline_px, c.line),
-    );
-    let mid = bar.center().y;
-    painter.rect_filled(Rect::from_min_size(pos2(bar.left() + 12.0, mid - 7.0), vec2(3.0, 14.0)), 0.0, c.accent);
-    let name = painter.text(pos2(bar.left() + 20.0, mid), Align2::LEFT_CENTER, "eventfull", theme.caption_font(), c.ink);
-    let title = painter.text(pos2(name.right() + 18.0, mid), Align2::LEFT_CENTER, title, theme.label_font(), c.ink2);
-    let x0 = title.right() + 24.0;
+    let cell = rect(origin, a.overview_head);
+    if !cell.is_positive() {
+        return None;
+    }
+    painter.rect_filled(cell, 0.0, c.surface);
+    let (mark, cells) = if a.overview_down {
+        let mark = Rect::from_center_size(pos2(cell.center().x, cell.top() + 9.0), vec2(14.0, 3.0));
+        let size = vec2(SWITCH_STACKED_PX.0, SWITCH_STACKED_PX.1);
+        let first = pos2(cell.center().x - size.x / 2.0, mark.bottom() + 7.0);
+        let cells = [
+            Rect::from_min_size(first, size),
+            Rect::from_min_size(first + vec2(0.0, size.y + 2.0), size),
+        ];
+        (mark, cells)
+    } else {
+        let mid = cell.center().y;
+        let size = vec2(SWITCH_CELL_PX.0, SWITCH_CELL_PX.1);
+        let first = pos2(cell.right() - PAD_PX - 2.0 * size.x, mid - size.y / 2.0);
+        let cells = [
+            Rect::from_min_size(first, size),
+            Rect::from_min_size(first + vec2(size.x, 0.0), size),
+        ];
+        (Rect::from_min_size(pos2(cell.left() + 12.0, mid - 7.0), vec2(3.0, 14.0)), cells)
+    };
+    painter.rect_filled(mark, 0.0, c.accent);
+    let mut name = mark;
+    if !a.overview_down {
+        let galley = painter.layout_no_wrap("eventfull".to_owned(), theme.caption_font(), c.ink);
+        let at = pos2(mark.right() + 5.0, cell.center().y - galley.size().y / 2.0);
+        if at.x + galley.size().x + PAD_PX <= cells[0].left() {
+            name = name.union(Rect::from_min_size(at, galley.size()));
+            painter.galley(at, galley, c.ink);
+        }
+    }
+    let resp = ui.interact(name.expand(3.0), ui.id().with("eventfull-name"), Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "eventfull"));
+    if !title.is_empty() {
+        resp.on_hover_text(title);
+    }
     let mut picked = None;
     for (k, (o, glyph, what)) in [
         (Orientation::Horizontal, "⟶", "time across"),
@@ -307,19 +334,23 @@ pub(super) fn toolbar(ui: &Ui, painter: &Painter, origin: Pos2, theme: &Theme, a
     .into_iter()
     .enumerate()
     {
-        let cell = Rect::from_min_size(
-            pos2(x0 + k as f32 * SWITCH_CELL_PX.0, mid - SWITCH_CELL_PX.1 / 2.0),
-            vec2(SWITCH_CELL_PX.0, SWITCH_CELL_PX.1),
-        );
+        let Some(&r) = cells.get(k) else { continue };
         let on = a.orientation == o;
         let (fill, ink) = if on { (c.ink, c.bg) } else { (c.bg, c.ink3) };
-        painter.rect(cell, 2.0, fill, Stroke::new(theme.sizes.hairline_px, c.line), egui::StrokeKind::Inside);
-        painter.text(cell.center(), Align2::CENTER_CENTER, glyph, theme.ui_font(), ink);
-        let resp = ui.interact(cell, ui.id().with(("eventfull-orientation", k)), Sense::click()).on_hover_text(what);
+        painter.rect(r, 2.0, fill, Stroke::new(theme.sizes.hairline_px, c.line), egui::StrokeKind::Inside);
+        painter.text(r.center(), Align2::CENTER_CENTER, glyph, theme.ui_font(), ink);
+        let resp = ui.interact(r, ui.id().with(("eventfull-orientation", k)), Sense::click()).on_hover_text(what);
         resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, what));
         if resp.clicked() && !on {
             picked = Some(o);
         }
+    }
+    let edge = Stroke::new(theme.sizes.hairline_px, c.line);
+    if a.overview_down {
+        painter.line_segment([pos2(cell.left() + 0.5, cell.top()), pos2(cell.left() + 0.5, cell.bottom())], edge);
+        painter.line_segment([pos2(cell.left(), cell.bottom() - 0.5), pos2(cell.right(), cell.bottom() - 0.5)], edge);
+    } else {
+        painter.line_segment([pos2(cell.left(), cell.bottom() - 0.5), pos2(cell.right(), cell.bottom() - 0.5)], edge);
     }
     picked
 }

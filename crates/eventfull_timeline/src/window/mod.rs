@@ -1,7 +1,8 @@
 //! The window's chrome over an [Arrangement], with time running across or down.
 //!
-//! Toolbar with the orientation switch, ruler, marker column, lane and group heads, cursor and selection across the
-//! lanes, overview strip, readout bar, the "+N lanes" chips and the scroll bar.
+//! Overview strip with the window's name and orientation switch in its head cell, ruler, marker column (while a marker
+//! exists), lane and group heads, cursor and selection across the lanes, readout bar, the "+N lanes" chips and the
+//! scroll bar.
 //!
 //! The lanes themselves come from the host through [LaneContent]: an event, series or packet lane paints its head and
 //! body into the rects the arrangement gives it, in the window's orientation. [show] paints and takes the input of one
@@ -27,12 +28,17 @@
 //! | The width button, a width in its menu | zooms to that width about the cursor, else the middle | same |
 //! | The follow button after A B C | turns follow on or off, or takes the view back after a pan let go | same |
 //! | Drag on follow's handle (the ruler's triangle) | moves the place follow holds the cursor at | same |
+//! | Drag on the overview's window box | pans time | same |
+//! | Drag on either end of the overview's box | moves that end of the window: a zoom about the other | same |
+//! | Click on the overview beside its box | centres the window there | same |
 
 mod chrome;
 mod follow;
+mod overview;
 mod width;
 
 pub use follow::HANDLE_LABEL as FOLLOW_HANDLE_LABEL;
+pub use overview::OVERVIEW_LABEL;
 pub use width::{WIDTH_LABEL, open_menu as open_width_menu};
 
 use egui::{Painter, PointerButton, Pos2, Rect, Sense, Ui, pos2};
@@ -79,7 +85,7 @@ pub struct WindowInput<'a> {
     pub arrangement: &'a Arrangement,
     /// The time axis along the lanes, as long as [Arrangement::along_len].
     pub axis: &'a TimeAxis,
-    /// The project's name in the toolbar.
+    /// The project's name or source, such as a URL: the tooltip of the window's name in the overview's head cell.
     pub title: &'a str,
     /// The reference clock's name in the ruler's head ("host · 1 ns").
     pub clock_name: &'a str,
@@ -100,7 +106,7 @@ pub struct WindowInput<'a> {
 pub struct WindowResponse {
     /// The ruler as laid out this frame.
     pub ruler: RulerLayout,
-    /// The toolbar's switch picked this orientation (S1).
+    /// The orientation switch in the overview's head cell picked this orientation (S1).
     pub orientation: Option<Orientation>,
     /// The ruler's head picked this style (S2).
     pub ruler_style: Option<RulerStyle>,
@@ -128,7 +134,6 @@ pub fn sizes(theme: &Theme, o: Orientation) -> arrange::Sizes {
         Orientation::Vertical => (s.clock_comb_down_px, s.group_column_px),
     };
     arrange::Sizes {
-        toolbar: s.toolbar_px,
         readout: s.readout_px,
         overview: s.overview_px,
         ruler: [
@@ -167,7 +172,7 @@ pub fn show(
     let a = input.arrangement;
     let r = |x: Area| rect(origin, x);
     let painter = ui.painter().clone();
-    painter.rect_filled(r(Area::new(0.0, 0.0, a.toolbar.x1, a.readout.y1)), 0.0, theme.colors.bg);
+    painter.rect_filled(r(Area::new(0.0, 0.0, a.readout.x1, a.readout.y1)), 0.0, theme.colors.bg);
     let ruler_layout = lay_out_ruler(&painter, theme, view, input);
     chrome::lanes(&painter, origin, theme, input, content);
     chrome::markers(&painter, origin, theme, input, view);
@@ -184,7 +189,8 @@ pub fn show(
     }
     let picked_style = head.style.then_some(style);
     chrome::overview(&painter, origin, theme, input, view, content);
-    let orientation = chrome::toolbar(ui, &painter, origin, theme, a, input.title);
+    overview::drag(ui, origin, view, input)?;
+    let orientation = chrome::brand(ui, &painter, origin, theme, a, input.title);
     let width_button = width::place(&painter, theme, r(a.readout), view);
     chrome::readout(&painter, origin, theme, view, input, width_button.left());
     let hover = ui.input(|i| i.pointer.hover_pos()).and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));

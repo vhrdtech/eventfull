@@ -1,4 +1,4 @@
-//! The Window page: the toolbar's switch turns the window, the gallery's switch turns it back, and a group's head
+//! The Window page: the switch on the overview's row turns the window, the gallery's switch turns it back, and a group's head
 //! folds the group.
 
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -13,13 +13,13 @@ fn page(orientation: Orientation) -> H {
     h
 }
 
-/// Whether the toolbar's cell `label` is the one on.
+/// Whether the switch's cell `label` is the one on.
 fn on(h: &H, label: &str) -> bool {
     h.get_by_label(label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
 }
 
 #[test]
-fn the_toolbar_switch_turns_the_window() {
+fn the_switch_on_the_overviews_row_turns_the_window() {
     let mut h = page(Orientation::Vertical);
     assert!(on(&h, "time down"), "the page starts as the gallery's switch says");
     h.get_by_label("time across").click();
