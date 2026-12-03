@@ -137,14 +137,20 @@ impl EventsRun {
         self.reader.event_reads(self.track)
     }
 
-    /// The run copied into a scratch folder of its own, deleted with it, and opened there. Nothing this process
-    /// keeps of the [cache]'s copy, such as the verdicts its writer recorded when this process wrote it, is the
-    /// copy's: it reads the same whether the cache held the run or this process wrote it.
+    /// The run copied into a folder of the [cache] beside the run's, made once and atomically and shared by every
+    /// process, and opened there. Nothing this process keeps of the cache's run, such as the verdicts its writer
+    /// recorded when this process wrote it, is the copy's: it reads the same whether the cache held the run or this
+    /// process wrote it. Only a run of the cache has a copy: a scratch run's is an error.
     pub fn copied(&self) -> Result<Self, SampleError> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().to_path_buf();
-        std::fs::copy(&self.project, path.join(cache::PROJECT_FILE))?;
-        open_events(&path, self.clock.clone(), Some(dir))
+        if self._dir.is_some() {
+            return Err(SampleError::Io(std::io::Error::other("only a run of the samples cache has a cached copy")));
+        }
+        let run_dir = self.project.parent().ok_or(SampleError::Empty)?;
+        let path = cache::copy_folder(run_dir, |dir| {
+            std::fs::copy(&self.project, dir.join(cache::PROJECT_FILE))?;
+            Ok(())
+        })?;
+        open_events(&path, self.clock.clone(), None)
     }
 
     /// A new reader of the run, nothing read yet: what a frame after opening the run reads through, cold.

@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- `EventsRun::copied` shares its copy in the samples cache, no temp dir per process; old cache generations are pruned (BUILD-7).
+
 ## [0.55.0] - 2026-12-03
 
 ### Added

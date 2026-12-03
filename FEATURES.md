@@ -2727,7 +2727,7 @@ steps; the same steps run in a window or headless with a report. Plan: tpm P2555
   run among it (`can.rs`); `eventfull_samples` writes each run once into a cache every process shares, keyed by
   generator, parameters, `GENERATION`, version and the writer's print (a small run's bytes as the linked store writes
   them, so a ww_tape format change gets fresh runs), renamed into place whole and opened read-only (`cache.rs`);
-  another version's folder is removed only after a day unused (`LAST-USED` mark, `GENERATION_STALE_S`).
+  another version's folder is removed once unused for an hour, beyond the `GENERATIONS_KEPT` most recent (`LAST-USED` mark, `GENERATION_STALE_S`).
   Taken from the P2555 time-storage bench.
 - ✅ **BUILD-6 time-storage-benchmarks**: `eventfull_benchmarks`, the bench behind tpm P2555 `design/time-storage.md`:
   candidate start-tick codecs (raw, fixed-width, frame of reference, linear frame of reference, delta and
@@ -2739,6 +2739,7 @@ steps; the same steps run in a window or headless with a report. Plan: tpm P2555
   layout with pshufb byte gathers and vpsrlvd shifts (`crates/eventfull_benchmarks/src/simd_avx2.rs`).
   On aarch64, `simd` also times hand-written NEON kernels of both layouts (unpack and decode to i64 ticks, widths
   1..=32), each checked against the scalar decode (`src/simd_neon.rs`).
+- ✅ **BUILD-7 samples-copy-shared**: `EventsRun::copied` keeps its copy in the samples cache beside the run (`<run>-copy`, made once, renamed into place whole), never in a temp dir a static holds: a process left 14 MB of `/tmp` per test run before (`crates/eventfull_samples/src/cache.rs` `copy_folder`; test `copied_leaves_nothing_in_the_temp_dir`).
 
 ## Event table (`TBL`)
 
