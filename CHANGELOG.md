@@ -24,6 +24,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A scrub's keyframe preview now shows in the frame view; before, the view held the old picture until the exact frame decoded (TL-104).
+
 ## [0.52.0] - 2026-12-03
 
 ### Added
