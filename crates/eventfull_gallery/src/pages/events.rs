@@ -478,6 +478,7 @@ fn lane(
         width: &width,
         line_px: events::line_px(theme),
         look: &item_look,
+        shown_at: None,
         explain: false,
     };
     eventfull_view::events::layout(&reads, &input).map_err(|e| e.to_string())

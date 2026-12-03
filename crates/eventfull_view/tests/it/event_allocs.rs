@@ -38,6 +38,7 @@ fn lay_out(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, look: Look<'_>
         width: &width,
         line_px: LINE_PX,
         look: &decoder,
+        shown_at: None,
         explain: look.explain,
     };
     let before = crate::alloc::count();

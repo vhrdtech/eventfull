@@ -399,6 +399,7 @@ fn event_lane(
         glyph: GroupGlyph::default(),
         scale: CountScale::default(),
         labels: false,
+        shown_at: None,
         explain: false,
         width: &width,
         line_px: events::line_px(theme),

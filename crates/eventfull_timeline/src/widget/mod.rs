@@ -14,6 +14,8 @@
 mod edit;
 mod glyphs;
 mod heads;
+mod info;
+mod lane_menu;
 mod layers;
 mod reads;
 mod transport;
@@ -34,15 +36,16 @@ use eventfull_view::{
 
 pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
-use eventfull_view::events::Mark;
+use eventfull_view::events::{ItemTime, Mark};
 use eventfull_view::packets::{LaneLook, RowRule};
-pub use heads::{LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneNotes, LaneResize};
+pub use heads::{LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneNote, LaneNotes, LaneResize};
 use layers::{Chip, Drawn, Part};
 pub use reads::LaneError;
 pub use transport::{Click, CursorMove};
 pub use worker::BIN_BUILD_COST_PER_LIST;
 use worker::{DrawList, HoverAsk, LaneAsk, LaneBody, Request, Worker};
 
+use crate::card::ItemsCard;
 use crate::surface::{Body, Surface, SurfaceProvider};
 use crate::theme::Theme;
 use crate::window::{self, LaneContent, Marker, WindowInput};
@@ -154,6 +157,10 @@ pub struct Timeline {
     parts: Vec<Part>,
     /// The chips on screen: the lane's host, the chip's track and where it is.
     chips: Vec<(TrackId, TrackId, Rect)>,
+    /// The i buttons on the lanes' names on screen, by track (TL-143).
+    info_buttons: Vec<(TrackId, Rect)>,
+    /// The info windows open.
+    info: info::InfoWindows,
     /// A chip's value, kept for its room.
     readout: String,
     /// The selected item: its packet row grows its card.
@@ -209,6 +216,7 @@ impl Timeline {
                 pointed: None,
                 decoders: worker::DecodersRef::default(),
                 selected: None,
+                info: Vec::new(),
             },
             scroll: 0.0,
             anchor: None,
@@ -217,6 +225,8 @@ impl Timeline {
             active: BTreeMap::new(),
             parts: Vec::new(),
             chips: Vec::new(),
+            info_buttons: Vec::new(),
+            info: info::InfoWindows::default(),
             readout: String::new(),
             selected: None,
             play_clock: Arc::new(SystemPlayClock::new()),
@@ -297,6 +307,28 @@ impl Timeline {
     /// the track carries, as its host knows it. None shows no note.
     pub fn set_lane_notes(&mut self, notes: Option<LaneNotes>) {
         self.notes = notes;
+    }
+
+    /// Opens the info window of `track`'s lane, or closes it when open (TL-143): what the i button on its name does.
+    pub fn toggle_info(&mut self, track: TrackId) {
+        self.info.toggle(track);
+    }
+
+    /// The tracks whose info windows are open, in the order opened.
+    pub fn info_open(&self) -> &[TrackId] {
+        self.info.open()
+    }
+
+    /// Where the i button on `track`'s lane name was drawn last frame; None when its head was not drawn or had no
+    /// room for it.
+    pub fn info_button(&self, track: TrackId) -> Option<Rect> {
+        self.info_buttons.iter().find(|(t, _)| *t == track).map(|(_, r)| *r)
+    }
+
+    /// The sheet of `track`'s open info window, as the worker last wrote it, without the host's note; None while
+    /// its window is closed or not read yet.
+    pub fn sheet(&self, track: TrackId) -> Option<&eventfull_view::sheet::Sheet> {
+        self.shown.info.iter().find(|(t, _)| *t == track).and_then(|(_, s)| s.as_ref().ok())
     }
 
     /// The lanes as last built.
@@ -512,6 +544,7 @@ impl Timeline {
         };
         let cursor = view.cursor().and_then(|t| axis.seconds_of(view.clock(), t)).and_then(|s| axis.along_at(s));
         self.chips.clear();
+        self.info_buttons.clear();
         let mut content = Content {
             theme,
             list: &self.shown,
@@ -521,6 +554,8 @@ impl Timeline {
             active: &self.active,
             parts: &mut self.parts,
             chips: &mut self.chips,
+            info_buttons: &mut self.info_buttons,
+            info_open: self.info.open(),
             readout: &mut self.readout,
             cursor,
             focus: self.request.hover.as_ref().map(|h| (h.track, h.ordinals.start, h.ordinals.end)),
@@ -546,7 +581,17 @@ impl Timeline {
             edit = e.frame(ui, &scene).or(edit);
         }
         self.chip_clicks(ui);
-        let resized = self.heads.frame(ui, (rect.min, &a), (theme, &self.shown.tracks, self.notes.as_ref()), layout);
+        let lanes = &self.shown.lanes;
+        let moves = |t: TrackId| match lanes.get(&t) {
+            Some(LaneBody::Events(lane)) => Some(lane.moves),
+            _ => None,
+        };
+        let notes = self.notes.as_ref();
+        let resized = self
+            .heads
+            .frame(ui, (rect.min, &a), (theme, &self.shown.tracks, notes, &moves), &self.shown.kinds, layout);
+        let sheets = (self.shown.info.as_slice(), self.notes.as_ref());
+        self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, sheets);
         let mut click = None;
         if let Some(Hit::Lane { slot, along, .. }) = w.clicked {
             let track = a.slots.get(slot).and_then(Slot::track).map(|t| self.active_layer(t));
@@ -582,9 +627,21 @@ impl Timeline {
         };
         let h = &self.shown.hovered;
         if h.ask.is_some() && h.ask == self.request.hover && !h.items.is_empty() {
-            area.on_hover_ui_at_pointer(|ui| tooltip(ui, theme, view.clock(), h));
+            let count = h.ask.as_ref().map_or(0, |a| a.ordinals.end - a.ordinals.start);
+            let card = ItemsCard {
+                clock: view.clock(),
+                count,
+                items: &h.items,
+                shown: &h.shown,
+                tooltip: &h.tooltip,
+            };
+            area.on_hover_ui_at_pointer(|ui| crate::card::items(ui, theme, &card));
         } else if let Some((_, tick, values)) = self.pointed_values() {
-            area.on_hover_ui_at_pointer(|ui| values_tooltip(ui, theme, (view.clock(), tick), values));
+            let time = view
+                .clock()
+                .display(tick, Rounding::NearestEven)
+                .map_or_else(|| tick.0.to_string(), |s| s.to_string());
+            area.on_hover_ui_at_pointer(|ui| crate::card::values(ui, theme, &time, values));
         }
         Ok(TimelineResponse {
             window: w,
@@ -707,6 +764,8 @@ impl Timeline {
             r.clock.clone_from(view.clock());
         }
         r.hover = hover;
+        r.info.clear();
+        r.info.extend_from_slice(self.info.open());
         r.window = view.window();
         r.origin = run.map(|s| s.start());
         r.along_px = f64::from(a.along_len());
@@ -733,6 +792,7 @@ impl Timeline {
                     clock,
                     look: def.map_or(LaneLook::Auto, |d| d.look),
                     rows: def.map_or(RowRule::Line, |d| d.rows),
+                    time: def.map_or(ItemTime::Shown, |d| d.time),
                 }
             }));
         }
@@ -772,59 +832,6 @@ impl Timeline {
 
 /// How far along from a mark the pointer still hovers it, in points.
 const HOVER_REACH_PX: f64 = 3.0;
-
-/// The tooltip of the items under the pointer: each item's start, length and flags, with each item's decoded lines, at most
-/// [TOOLTIP_ITEMS_MAX](eventfull_view::decode::TOOLTIP_ITEMS_MAX).
-fn tooltip(ui: &mut Ui, theme: &Theme, clock: &eventfull_time::Clock, h: &worker::Hovered) {
-    let Some(ask) = &h.ask else { return };
-    let count = ask.ordinals.end - ask.ordinals.start;
-    if count > 1 {
-        ui.label(egui::RichText::new(format!("{count} items")).font(theme.label_font()).strong());
-    }
-    let at = |t: i64| tick_text(clock, Tick(t));
-    for it in &h.items {
-        let end = if it.end == it.start {
-            String::new()
-        } else {
-            format!(" .. {}", at(it.end))
-        };
-        let flags = if it.flags == 0 {
-            String::new()
-        } else {
-            format!("  flags {:#x}", it.flags)
-        };
-        let line = format!("#{}  {}{end}{flags}", it.ordinal, at(it.start));
-        ui.label(egui::RichText::new(line).font(theme.tick_font()).color(theme.colors.ink));
-        for d in h.tooltip.items().filter(|d| d.ordinal() == it.ordinal) {
-            for (name, value) in d.lines() {
-                let line = format!("    {name}  {value}");
-                ui.label(egui::RichText::new(line).font(theme.tick_font()).color(theme.colors.ink2));
-            }
-        }
-    }
-    let shown = h.items.len() as u64;
-    if count > shown {
-        ui.label(
-            // spirit-level: allow(ui-more-count) expires=2027-06-30 a hover tooltip cannot be opened, and the worker reads at most TOOLTIP_ITEMS_MAX items per hover
-            egui::RichText::new(format!("and {} more", count - shown))
-                .font(theme.tick_font())
-                .color(theme.colors.ink3),
-        );
-    }
-}
-
-/// The tooltip of the series lane under the pointer (TL-131): the time at `tick`, then each channel's value there.
-fn values_tooltip<'v>(ui: &mut Ui, theme: &Theme, (clock, tick): (&eventfull_time::Clock, Tick), values: impl Iterator<Item = &'v str>) {
-    ui.label(egui::RichText::new(tick_text(clock, tick)).font(theme.tick_font()).color(theme.colors.ink));
-    for v in values {
-        ui.label(egui::RichText::new(v).font(theme.tick_font()).color(theme.colors.ink2));
-    }
-}
-
-/// Tick `t` as `clock` writes it, else its number.
-fn tick_text(clock: &eventfull_time::Clock, t: Tick) -> String {
-    clock.display(t, Rounding::NearestEven).map_or_else(|| t.0.to_string(), |s| s.to_string())
-}
 
 /// The first track's lane at or past `offset` across, and how far into it `offset` lies: what keeps the lanes in place
 /// while the list changes.
@@ -869,6 +876,10 @@ struct Content<'a, 'p> {
     parts: &'a mut Vec<Part>,
     /// The chips painted: the lane's host, the chip's track and where it is.
     chips: &'a mut Vec<(TrackId, TrackId, Rect)>,
+    /// The i buttons painted, by track.
+    info_buttons: &'a mut Vec<(TrackId, Rect)>,
+    /// The tracks whose info windows are open: their buttons are drawn lit.
+    info_open: &'a [TrackId],
     /// A chip's value.
     readout: &'a mut String,
     /// The cursor along the axis, when it lies on it.
@@ -986,7 +997,13 @@ impl LaneContent for Content<'_, '_> {
             .filter(|_| o == Orientation::Horizontal)
             .map_or(0.0, |l| series::value_axis_room(painter, self.theme, l));
         let at: Pos2 = rect.left_top() + vec2(8.0 + indent, 6.0);
-        let room = (rect.right() - axis - 4.0 - at.x).max(0.0);
+        // the i button at the end of the name's room, before the value axis' texts (TL-143)
+        let button = info::button_rect(rect, rect.right() - axis - 4.0);
+        let drawn = button.left() > at.x;
+        if drawn {
+            info::paint_button(painter, self.theme, button, self.info_open.contains(&t));
+        }
+        let room = (button.left() - 4.0 - at.x).max(0.0);
         let text = elide(painter, &format!("{glyph} {name}"), &self.theme.label_font(), room);
         let named = painter.text(at, Align2::LEFT_TOP, text, self.theme.label_font(), self.theme.colors.ink);
         if let Some(lane) = lane {
@@ -994,6 +1011,9 @@ impl LaneContent for Content<'_, '_> {
         }
         if self.parts.len() > 1 {
             self.paint_chips(painter, t, named, rect);
+        }
+        if drawn {
+            self.info_buttons.push((t, button));
         }
     }
 

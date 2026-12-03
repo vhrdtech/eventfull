@@ -44,6 +44,7 @@ fn event_lane(live: &LiveSeries, axis: &TimeAxis) -> events::EventLane {
         width: &width,
         line_px: 14.0,
         look: &look,
+        shown_at: None,
         explain: false,
     };
     events::layout(&reads, &input).expect("a lane")
