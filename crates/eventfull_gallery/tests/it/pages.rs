@@ -6,7 +6,7 @@ use eventfull_gallery::{Orientation, Scale, Settings, TextSize, ThemeChoice, ent
 use crate::gallery;
 
 /// The pages there are, in list order: group, element, title. A new page adds its line here.
-const EXPECTED: [(&str, &str, &str); 57] = [
+const EXPECTED: [(&str, &str, &str); 58] = [
     ("Foundations", "Theme", "Colour tokens"),
     ("Foundations", "Theme", "Fonts and text sizes"),
     ("Foundations", "Theme", "Pixel grid"),
@@ -45,6 +45,7 @@ const EXPECTED: [(&str, &str, &str); 57] = [
     ("Elements", "Packet rows", "Rows a line apart"),
     ("Elements", "Packet rows", "Bursts as row groups"),
     ("Elements", "Packet rows", "The whole run as density"),
+    ("Elements", "Packet rows", "Text wrapped to the next row"),
     ("Elements", "Debug overlay", "Overlay on single frames"),
     ("Elements", "Debug overlay", "Overlay where frames merge"),
     ("Elements", "Debug overlay", "Overlay on the whole run"),

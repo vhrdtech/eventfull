@@ -28,6 +28,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Lanes of default size grow to fill the window across, up to four times their size (TL-147).
 - Breaking: `LaneResize::orientation` and `LaneSize::grows` are new fields (TL-147).
 - Breaking: `arrange::Input::markers` is new; `Sizes::toolbar`, `Arrangement::toolbar`, `Hit::Toolbar` and `theme::Sizes::toolbar_px` are gone (TL-146).
+- With time down, a packet row's text wraps up to the next item, cut only on its last line (TL-149).
+- Breaking: `packets::Row` has new fields `more` and `more_at` (TL-149).
 
 ## [0.53.0] - 2026-12-03
 

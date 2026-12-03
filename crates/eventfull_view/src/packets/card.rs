@@ -138,13 +138,13 @@ impl Card {
     }
 }
 
-/// Lays out into `card` the card of item `ordinal`, whose row's line is at `line`, in a lane `len` long; false when
-/// the item does not read.
+/// Lays out into `card` the card of item `ordinal`, whose row's first and last lines are at `lines`, in a lane `len`
+/// long; false when the item does not read.
 pub(super) fn layout(
     reads: EventLayers<'_, '_>,
     decoder: &TrackDecoder,
     (input, len): (&PacketLaneInput<'_>, f64),
-    (ordinal, line): (u64, f64),
+    (ordinal, (first, last)): (u64, (f64, f64)),
     (texts, packet, card): (&mut Texts, &mut Packet, &mut Card),
 ) -> Result<bool, EventLaneError> {
     card.clear();
@@ -193,8 +193,8 @@ pub(super) fn layout(
     })?;
     let Some(height) = read else { return Ok(false) };
     // under the row, over the rows below; over the row when there is no room under it
-    let below = line + ROW_PX / 2.0 + CARD_GAP_PX;
-    let above = line - ROW_PX / 2.0 - CARD_GAP_PX - height;
+    let below = last + ROW_PX / 2.0 + CARD_GAP_PX;
+    let above = first - ROW_PX / 2.0 - CARD_GAP_PX - height;
     let top = if below + height > len && above >= 0.0 { above } else { below };
     card.along = (top, top + height);
     shift(card, top);

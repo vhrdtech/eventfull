@@ -2,7 +2,8 @@
 //!
 //! A row is one line [ROW_PX] along: a tick at the item's exact time on the column's edge, Δ to the previous item, the
 //! direction, the id, the length, the decoded line (the message name, then `field=value unit` pairs) and the raw bytes
-//! at the far edge. A column drops parts as it narrows ([Parts::for_width]). Rows nearer than one line merge into a
+//! at the far edge. A column drops parts as it narrows ([Parts::for_width]). Where the next item starts lines further
+//! on, the decoded line wraps over them, fields included ([WRAP_LINES_MAX]), and is cut only on its last line. Rows nearer than one line merge into a
 //! group (S8, [RowRule]), counted from each row's start: a band over the group's extent with a density bar per
 //! [BIN_PX](crate::events::BIN_PX), its count, its ids with their counts and its warnings. Errors never merge into it
 //! (TL-42): they are rows of their own on top, merging only with errors, and a group's line steps past them. Items on
@@ -28,7 +29,7 @@ use crate::events::{
     BinCache, Checked, CountScale, EventLane, EventLaneError, EventLaneInput, EventLayer, EventLayers, FlagTable, Glyph, GroupGlyph, Mark,
     Severity, merge,
 };
-use crate::texts::{Text, Texts};
+use crate::texts::{Text, TextList, Texts};
 
 pub use card::{BitCell, Card, CardField, Placed};
 pub use text::{ELLIPSIS, ROW_BYTES_MAX};
@@ -83,6 +84,8 @@ pub const LEN_PX: f64 = 30.0;
 pub const PART_GAP_PX: f64 = 6.0;
 /// The least room a decoded line is drawn in, in points.
 pub const LINE_MIN_PX: f64 = 20.0;
+/// Lines a row's decoded line wraps over at most past its first, where the next item leaves them free.
+pub const WRAP_LINES_MAX: usize = 8;
 /// A group's density bars reach at most this far across, in points.
 pub const BARS_PX: f64 = 44.0;
 /// Where a group's count starts across, in points: past its bars.
@@ -158,12 +161,24 @@ pub struct Row {
     pub len: Text,
     /// ... where its length starts across.
     pub len_at: f64,
-    /// Its decoded line, cut to its room, and where it starts across.
+    /// Its decoded line's first line, cut to its room where it does not wrap, and where it starts across.
     pub text: Text,
+    /// ... its further lines, each [ROW_PX] past the one before, from [Self::more_at] across.
+    pub more: TextList,
+    /// ... where its further lines start across: under its id, past Δ and the direction.
+    pub more_at: f64,
     /// ... where its decoded line starts across.
     pub text_at: f64,
     /// Its raw bytes, right-aligned to the column's far edge less [TEXT_FROM_PX].
     pub raw: Text,
+}
+
+impl Row {
+    /// The middle of its last line along: [Self::line] unless its decoded line wraps.
+    #[expect(clippy::cast_precision_loss, reason = "at most WRAP_LINES_MAX lines")]
+    pub fn last_line(&self) -> f64 {
+        self.line + self.more.len() as f64 * ROW_PX
+    }
 }
 
 /// Rows merged into one band: their items started less than a line apart.
@@ -277,6 +292,11 @@ impl PacketLane {
         self.texts.get(t)
     }
 
+    /// The texts of list `l` of a row of this lane: its wrapped lines ([Row::more]).
+    pub fn text_list(&self, l: TextList) -> impl ExactSizeIterator<Item = &str> + '_ {
+        self.texts.list(l)
+    }
+
     /// The bars of `group`, a group of this lane.
     pub fn bars(&self, group: &Group) -> &[f64] {
         self.bars.get(group.bars.clone()).unwrap_or_default()
@@ -295,7 +315,7 @@ impl PacketLane {
     /// The items under `along`: an error row's or group's first, then a row's, then a group's band.
     pub fn at(&self, along: f64) -> Option<Range<u64>> {
         let half = ROW_PX / 2.0;
-        let row = |r: &&Row| (along - r.line).abs() <= half;
+        let row = |r: &&Row| along >= r.line - half && along <= r.last_line() + half;
         let group = |g: &&Group| along >= g.along0 && along <= g.along1;
         let one = |o: u64| o..o + 1;
         self.rows
@@ -376,8 +396,8 @@ fn layout_by(
     if let Some(sel) = input.selected
         && let Some(row) = rows.iter().find(|r| r.ordinal == sel)
     {
-        let line = row.line;
-        *has_card = card::layout(layers, decoder, (input, at.len), (sel, line), (texts, &mut scratch.packet, card))?;
+        let lines = (row.line, row.last_line());
+        *has_card = card::layout(layers, decoder, (input, at.len), (sel, lines), (texts, &mut scratch.packet, card))?;
     }
     Ok(())
 }
@@ -462,18 +482,24 @@ impl Placing<'_, '_> {
                 let line = self.inside(start_along(m));
                 let covered = scratch.taken.iter().any(|e| crowds(line, *e));
                 let shown = !(covered || crowded && next - start_along(m) < ROW_PX);
+                let more = if shown { self.free_lines(line, next, &scratch.taken) } else { 0 };
                 if shown {
                     scratch.taken.push(line);
                 }
-                rows.push(self.row(m, (line, shown, false), texts, &mut scratch.packet)?);
+                rows.push(self.row(m, (line, shown, false), more, texts, &mut scratch.packet)?);
             } else {
                 groups.push(self.group(m, (events, next), false, (texts, scratch, bars))?);
             }
         }
-        for m in errors {
+        for (k, m) in errors.iter().enumerate() {
             if is_row(m) {
-                let line = self.inside(start_along(m));
-                rows.push(self.row(m, (line, true, true), texts, &mut scratch.packet)?);
+                let at = start_along(m);
+                let line = self.inside(at);
+                // the next mark of either pass
+                let next_error = errors.get(k + 1).map_or(f64::INFINITY, start_along);
+                let next_normal = normal.get(normal.partition_point(|n| start_along(n) <= at)).map_or(f64::INFINITY, start_along);
+                let more = self.free_lines(line, next_error.min(next_normal), &scratch.taken);
+                rows.push(self.row(m, (line, true, true), more, texts, &mut scratch.packet)?);
             } else {
                 groups.push(self.group(m, (events, f64::INFINITY), true, (texts, scratch, bars))?);
             }
@@ -487,11 +513,27 @@ impl Placing<'_, '_> {
         along.clamp(half, (self.len - half).max(half))
     }
 
-    /// The row of `m`, its line at `line`, its texts laid out when `shown`.
+    /// Lines free past a row's line at `line` before the next mark, which starts at `next` along: inside the lane,
+    /// clear of the lines `taken` and of the next mark's line, at most [WRAP_LINES_MAX].
+    fn free_lines(&self, line: f64, next: f64, taken: &[f64]) -> usize {
+        let half = ROW_PX / 2.0;
+        let next_line = if next.is_finite() { self.inside(next) } else { f64::INFINITY };
+        (1..=WRAP_LINES_MAX)
+            .take_while(|k| {
+                #[expect(clippy::cast_precision_loss, reason = "at most WRAP_LINES_MAX lines")]
+                let y = line + *k as f64 * ROW_PX;
+                y + half <= self.len + LINE_SLACK_PX && y < next_line && !crowds(y, next_line) && !taken.iter().any(|e| crowds(y, *e))
+            })
+            .count()
+    }
+
+    /// The row of `m`, its line at `line`, its texts laid out when `shown`, its decoded line wrapped over `more` lines
+    /// past its first.
     fn row(
         &self,
         m: &Mark,
         (line, shown, error): (f64, bool, bool),
+        more: usize,
         texts: &mut Texts,
         packet: &mut Packet,
     ) -> Result<Row, EventLaneError> {
@@ -515,6 +557,8 @@ impl Placing<'_, '_> {
             len: Text::EMPTY,
             len_at: 0.0,
             text: Text::EMPTY,
+            more: TextList::EMPTY,
+            more_at: 0.0,
             text_at: 0.0,
             raw: Text::EMPTY,
         };
@@ -543,7 +587,8 @@ impl Placing<'_, '_> {
                 row.raw = texts.push_fmt(format_args!("{}", text::RowBytes(data)));
                 raw_room = w(texts.get(row.raw)) + 2.0 * TEXT_FROM_PX;
             }
-            line_text = texts.push_fmt(format_args!("{}", text::Line { packet, fields: parts.fields }));
+            let fields = parts.fields || more > 0;
+            line_text = texts.push_fmt(format_args!("{}", text::Line { packet, fields }));
         })?;
         row.direction_at = cx;
         cx += DIR_PX;
@@ -555,8 +600,10 @@ impl Placing<'_, '_> {
         }
         let room = input.across_px - TEXT_FROM_PX - raw_room - cx;
         if room > LINE_MIN_PX {
-            row.text = text::fit(texts, line_text, room, w);
+            let rest = input.across_px - TEXT_FROM_PX - row.id_at;
+            (row.text, row.more) = text::wrap(texts, line_text, (room, rest), more, w);
             row.text_at = cx;
+            row.more_at = row.id_at;
         }
         Ok(row)
     }

@@ -89,6 +89,12 @@ impl Texts {
         Text { from, to: self.bytes.len() }
     }
 
+    /// The bytes `range` of text `t`, held to `t`: a part of it, not copied. A part not on char boundaries reads empty.
+    pub fn part(&self, t: Text, range: Range<usize>) -> Text {
+        let to = t.from.saturating_add(range.end).min(t.to);
+        Text { from: t.from.saturating_add(range.start).min(to), to }
+    }
+
     /// The text `t`; empty for a text of another buffer or one cleared since.
     pub fn get(&self, t: Text) -> &str {
         self.bytes.get(t.from..t.to).unwrap_or_default()
