@@ -35,8 +35,8 @@ pub const CACHE_DIR: &str = "eventfull-samples";
 pub const COMPLETE: &str = "COMPLETE";
 /// A temporary sibling this old is left by a process that ended while writing, in seconds.
 pub const TEMP_STALE_S: u64 = 3600;
-/// A generation's folder whose [LAST_USED] mark is this old is no longer used by any process, in seconds: an hour.
-pub const GENERATION_STALE_S: u64 = 3600;
+/// A generation's folder whose [LAST_USED] mark is this old is no longer used by any process, in seconds: a day.
+pub const GENERATION_STALE_S: u64 = 86_400;
 /// The file in a generation's folder whose modification time is when a process last began to use it.
 pub const LAST_USED: &str = "LAST-USED";
 /// The end of the name of a run's copy folder ([copy_folder]).
