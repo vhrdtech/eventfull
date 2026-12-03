@@ -351,7 +351,8 @@ fn a_drag_on_the_handle_moves_where_follow_holds_the_cursor() {
 }
 
 /// TL-141: zoomed in and playing, the offset comb holds still while the playhead crosses the page: its offsets count
-/// from where play began. Paused, they count from the cursor again.
+/// from where play began. Paused, they count from the cursor again. Follow turns pages here: the default follow
+/// place (TL-140) scrolls the page, and the comb with it.
 #[test]
 fn the_offset_comb_holds_still_while_playing() {
     use eventfull_view::ruler::{Reference, Scale};
@@ -361,6 +362,7 @@ fn the_offset_comb_holds_still_while_playing() {
     };
     let mut h = harness((0.0, 2.0));
     settle(&mut h);
+    h.state_mut().view.transport_mut().set_follow(Follow::Page);
     h.state_mut().view.set_cursor(Some(Tick(S / 5)));
     h.key_press(Key::L);
     tick(&mut h);
