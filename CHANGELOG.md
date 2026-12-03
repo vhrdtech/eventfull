@@ -21,7 +21,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Item times of large chunks read without their payloads, kept apart in the chunk cache (CORE-149).
 - The timeline decodes each sealed item's payload once for its labels and colour, not on every layout (TL-148).
-- Breaking: ww_tape 0.19.0; eventfull_core and eventfull_view move to wire w2.0, refusing files of wire w1 (CORE-149).
+- Takes ww_tape 0.19.0 for its chunk prefix read; consumers move their ww_tape with it (CORE-149).
 
 ## [0.54.0] - 2026-12-03
 

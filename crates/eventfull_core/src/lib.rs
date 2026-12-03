@@ -20,7 +20,7 @@
 //! Item types come from wire_weaver bundles, named by a [TypeRef]; there is no value type model of eventfull's own.
 //! The crate does no I/O.
 //!
-//! The types are saved data, on wire_weaver's wire version [VERSION] (`w2.0`): they change only as wire_weaver's
+//! The types are saved data, on wire_weaver's wire version [VERSION] (`w1.2`): they change only as wire_weaver's
 //! evolution rules allow, which `just lint` checks against the snapshots saved in `api_snapshots/`. [SNAPSHOT_BUNDLE]
 //! is the crate's API bundle, taken from the snapshot of the crate's version, and [SNAPSHOT_API_HASH] its hash, which
 //! [type_ref]s to this crate's types name. Every piece of a file the store writes names [VERSION] in a [FileFormat]
@@ -109,7 +109,7 @@ pub use ww_tape::{GridDefOwned, ItemsOwned, TrackKindOwned};
 pub use ww_version::{FullVersion, Version, WireVersion};
 
 /// Wire version of this crate's types, as `[package.metadata.wire_weaver]` declares it.
-pub const VERSION: WireVersion = WireVersion::new(2, 0);
+pub const VERSION: WireVersion = WireVersion::new(1, 2);
 
 // SNAPSHOT_BUNDLE, this crate's API bundle from its saved snapshot (what a file's describe carries so a reader knows
 // eventfull's types without this crate), and SNAPSHOT_API_HASH, its ApiHash, as `ww_tape`'s `Describe::Bundle` and

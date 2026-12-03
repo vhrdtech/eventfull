@@ -12,7 +12,7 @@ publish = false
 # Wire version of the saved layout: w1, saved data. A change follows wire_weaver's evolution rules and bumps it
 # (AGENTS.md); `just lint` checks it against api_snapshots/
 [package.metadata.wire_weaver]
-wire = "w2.0"
+wire = "w1.3"
 
 [dependencies]
 eventfull_core = { workspace = true }
