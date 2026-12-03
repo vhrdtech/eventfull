@@ -12,6 +12,19 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- A scrub while paused shows the fast video's picture or the keyframe before at once; the exact frame decodes once the playhead stands still (TL-104).
+- `OnScreen::stand_in` and `Shown::stand_in` are new fields: a struct literal of either must name them (TL-104).
+
+### Added
+
+- `PlayerSettings::scrub_settle_ms`, `Player::settles_in` and `FrameSource::full_picture` (TL-104).
+
+### Fixed
+
+- A scrub's keyframe preview now shows in the frame view; before, the view held the old picture until the exact frame decoded (TL-104).
+
 ## [0.51.0] - 2026-12-03
 
 ### Changed

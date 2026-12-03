@@ -1477,8 +1477,11 @@ the note says so.
   Rust, generic over `VideoRead` and `SoundRead`. A picture reader, a sound reader and a thumbnail reader on threads,
   bounded queues ahead of the playhead (`PlayerSettings`, each limit a named constant). The clock: the sound the device
   heard, from its own record (`AudioOut::heard`, TL-118), else the wall clock times the speed (muted, no
-  sound, a lost device, a speed other than 1). Seek and scrub by generation; a scrub shows the keyframe first, the
-  latest wins. The J/K/L ladder: muted above 1, keyframes only above `FAST_ABOVE` (a fast video there: TL-129), reverse by group of
+  sound, a lost device, a speed other than 1). Seek and scrub by generation. A scrub while paused shows a stand-in at
+  once (`OnScreen::stand_in`): the fast video's picture where it covers the tick, else the keyframe before it, standing
+  for the frames up to the tick. The exact frame decodes once the playhead stood still `scrub_settle_ms` (120 ms) on the
+  wall clock, so a drag decodes only stand-ins and the frame where it stops; `Player::settles_in` tells the host when
+  to repaint. The frame view replaces a stand-in with the frame's own picture (`FrameSource::full_picture`). The J/K/L ladder: muted above 1, keyframes only above `FAST_ABOVE` (a fast video there: TL-129), reverse by group of
   pictures. `PlayerFrames` is the `FrameSource` (frame on screen, thumbnails); `Player::drive` puts the view's
   playhead (`PlaySource::Host`). Tested: eventfull_player `tests/it/` (generated sources and `FakeAudioOut` on a
   manual clock: the picture within one frame of the sound heard through play, pause, seek, scrub, every speed, mute,

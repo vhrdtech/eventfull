@@ -64,7 +64,8 @@ pub(crate) fn picture_thread<V: VideoRead>(mut video: V, job: &PictureJob) {
         }
         let ran = match order {
             PictureOrder::Idle => Ok(()),
-            PictureOrder::Exact { at, preview } => job.exact(&mut video, generation, at, preview),
+            PictureOrder::Exact { at } => job.exact(&mut video, generation, at),
+            PictureOrder::Preview { at, fast: _ } => job.preview(&mut video, generation, at),
             PictureOrder::Play { from, reverse: false, pace: Pace::Every | Pace::Fast } => job.forward(&mut video, generation, from),
             PictureOrder::Play { from, reverse: true, pace: Pace::Every | Pace::Fast } => job.backward(&mut video, generation, from),
             PictureOrder::Play { from, reverse, pace: Pace::Keyframes { stride } } => {
@@ -110,6 +111,7 @@ impl PictureJob {
                 start: f.start,
                 keyframe: f.keyframe,
                 fast: false,
+                stand_in: false,
                 picture: f.picture,
             };
             return Some((own, shown));
@@ -130,6 +132,7 @@ impl PictureJob {
             start: f.start,
             keyframe: false,
             fast: true,
+            stand_in: true,
             picture: f.picture,
         };
         Some((own, shown))
@@ -158,34 +161,33 @@ impl PictureJob {
         Ok(())
     }
 
-    fn is_current(&self, generation: u64) -> bool {
-        let p = self.shared.pictures();
-        self.serves(&p, generation)
-    }
-
     fn decode_at<V: VideoRead>(&self, video: &mut V, ordinal: u64) -> Result<Option<OnScreen>, Halt> {
         let Some(f) = self.index.frame(ordinal) else { return Ok(None) };
         Ok(video.frame_at(f.span.start(), FrameShape::Planes).map_err(cause)?.and_then(|f| self.on_screen(f)))
     }
 
-    /// The frame at `at`, the keyframe before it first with `preview`.
-    fn exact<V: VideoRead>(&self, video: &mut V, generation: u64, at: Tick, preview: bool) -> Result<(), Halt> {
-        let Some(o) = self.index.ordinal_at(at) else { return Ok(()) };
-        if preview {
-            let k = keyframe_at_or_before(&*self.index, o, self.settings.keyframe_search_frames_max);
-            if k != o
-                && let Some(f) = self.decode_at(video, k)?
-            {
-                self.push(generation, f)?;
-            }
-        }
-        if !self.is_current(generation) {
-            return Err(Halt::Stale);
-        }
+    /// The frame at `at`.
+    fn exact<V: VideoRead>(&self, video: &mut V, generation: u64, at: Tick) -> Result<(), Halt> {
         match video.frame_at(at, FrameShape::Planes).map_err(cause)?.and_then(|f| self.on_screen(f)) {
             Some(f) => self.push(generation, f),
             None => Ok(()),
         }
+    }
+
+    /// A stand-in for the frame at `at`: the fast video's picture there for the fast video's reader, else the
+    /// keyframe before it, standing for the frames from it through the one at `at`.
+    fn preview<V: VideoRead>(&self, video: &mut V, generation: u64, at: Tick) -> Result<(), Halt> {
+        if self.fast.is_some() {
+            return self.exact(video, generation, at);
+        }
+        let Some(o) = self.index.ordinal_at(at) else { return Ok(()) };
+        let k = keyframe_at_or_before(&*self.index, o, self.settings.keyframe_search_frames_max);
+        let Some(mut f) = self.decode_at(video, k)? else { return Ok(()) };
+        if f.ordinal < o {
+            f.last = o;
+            f.stand_in = true;
+        }
+        self.push(generation, f)
     }
 
     /// Every frame on from `from` to the file's end, each once the index holds it: an index that grows while this
