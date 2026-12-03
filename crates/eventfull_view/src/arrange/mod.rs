@@ -111,7 +111,12 @@ pub struct LaneSize {
     pub across: f32,
     /// Its head carries a value axis: the track tier grows to its taller size.
     pub tall_head: bool,
+    /// A default size, no person's: it grows into the room the lanes leave across, so they fill the window (TL-147).
+    pub grows: bool,
 }
+
+/// How many times its size a lane of default size grows at most to fill the window across (TL-147).
+pub const GROW_MAX: f32 = 4.0;
 
 /// What an arrangement is made from.
 #[derive(Clone, Copy)]

@@ -3,7 +3,7 @@
 use crate::axis::Orientation;
 use crate::lanes::Entry;
 
-use super::{Area, Arrangement, GroupHead, Input, OverviewPlace, Scroll, Slot, SlotKind, TINY_UNDER_PX, WIDE_FROM_PX};
+use super::{Area, Arrangement, GROW_MAX, GroupHead, Input, OverviewPlace, Scroll, Slot, SlotKind, TINY_UNDER_PX, WIDE_FROM_PX};
 
 /// The parts that do not scroll.
 pub(super) struct Fixed {
@@ -28,6 +28,8 @@ struct Pending {
     across1: f32,
     /// A folded group's column takes both tiers of the head band.
     whole_head: bool,
+    /// A lane of default size, which grows into spare room.
+    grows: bool,
 }
 
 /// A group head before it is placed: its slots.
@@ -143,6 +145,9 @@ pub(super) fn slots(input: &Input) -> Placed {
                         top = None;
                     }
                     out.push(SlotKind::Track(*track), g, *depth, size.across, false);
+                    if let Some(p) = out.slots.last_mut() {
+                        p.grows = size.grows;
+                    }
                 }
                 Entry::Group { key, label, depth, collapsed, members } => {
                     let kind = SlotKind::Group {
@@ -219,14 +224,36 @@ impl Placed {
             across0,
             across1: self.content,
             whole_head,
+            grows: false,
         });
+    }
+
+    /// Grows the lanes of default size to share the room `view` leaves across, each at most [GROW_MAX] times its size
+    /// and to whole points, so the lanes fill the window without overflowing it.
+    fn grow(&mut self, view: f32) {
+        let spare = view - self.content;
+        let growing: f32 = self.slots.iter().filter(|p| p.grows).map(|p| p.across1 - p.across0).sum();
+        if spare <= 0.0 || growing <= 0.0 {
+            return;
+        }
+        let factor = ((growing + spare) / growing).min(GROW_MAX);
+        let mut at = 0.0;
+        for p in &mut self.slots {
+            let size = p.across1 - p.across0;
+            let size = if p.grows { (size * factor).floor() } else { size };
+            p.across0 = at;
+            at += size;
+            p.across1 = at;
+        }
+        self.content = at;
     }
 }
 
-/// Places the slots on screen, scrolled, and counts those past either edge.
-pub(super) fn finish(out: &mut Arrangement, placed: Placed, input: &Input) {
+/// Places the slots on screen, grown to fill the window and scrolled, and counts those past either edge.
+pub(super) fn finish(out: &mut Arrangement, mut placed: Placed, input: &Input) {
     let vertical = out.orientation == Orientation::Vertical;
     let view = if vertical { out.body.width() } else { out.body.height() };
+    placed.grow(view);
     let max = (placed.content - view).max(0.0);
     let offset = if input.scroll.is_finite() {
         input.scroll.clamp(0.0, max)

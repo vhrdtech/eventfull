@@ -16,6 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Drag the overview's window box to pan, either end to zoom; a click beside it centres the window (TL-146).
 - `theme::install_tooltip_delay` makes tooltips show after 0.2 s (TL-146).
+- A lane keeps a size for time across and one for time down: `LaneDef::down_px`, layout wire w1.4 (TL-147).
 
 ### Changed
 
@@ -24,6 +25,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The name and orientation switch sit in the overview's head cell; the toolbar row is gone (TL-146).
 - The window's title shows as the name's tooltip, not in a row of its own (TL-146).
 - The marker lane or column takes no room while no marker exists (TL-146).
+- Lanes of default size grow to fill the window across, up to four times their size (TL-147).
+- Breaking: `LaneResize::orientation` and `LaneSize::grows` are new fields (TL-147).
 - Breaking: `arrange::Input::markers` is new; `Sizes::toolbar`, `Arrangement::toolbar`, `Hit::Toolbar` and `theme::Sizes::toolbar_px` are gone (TL-146).
 
 ## [0.53.0] - 2026-12-03

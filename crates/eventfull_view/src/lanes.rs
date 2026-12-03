@@ -137,7 +137,8 @@ pub enum Entry {
         track: TrackId,
         /// Groups and hang levels around this lane; hang levels count up to [INDENT_MAX].
         depth: u8,
-        /// Size across the time axis in points, from the layout; none is the widget's default.
+        /// Size across the time axis in points, from the layout for the way its time runs ([LaneDef::size_px]); none
+        /// is the widget's default.
         across_px: Option<u16>,
         /// The lane this one hangs under; none for a lane placed by the layout or its path.
         under: Option<Under>,
@@ -376,7 +377,7 @@ impl Emit<'_, '_> {
         out.push(Entry::Track {
             track: t.id,
             depth,
-            across_px: self.cx.def(t.id).and_then(|l| l.across_px),
+            across_px: self.cx.def(t.id).and_then(|l| l.size_px(self.cx.layout.arrangement.orientation)),
             under: hang.under,
             fold,
             over: self.overlays.layers.get(&t.id).cloned().unwrap_or_default(),

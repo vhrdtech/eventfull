@@ -859,7 +859,11 @@ fn lane_size(
         (Orientation::Vertical, _) if packets => PACKET_COLUMN_PX,
         (Orientation::Vertical, _) => LANE_COLUMN_PX,
     };
-    LaneSize { across: px.map_or(kind, f32::from), tall_head: series }
+    LaneSize {
+        across: px.map_or(kind, f32::from),
+        tall_head: series,
+        grows: px.is_none(),
+    }
 }
 
 /// The lanes of a frame, drawn from the worker's list.

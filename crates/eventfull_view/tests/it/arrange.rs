@@ -6,8 +6,8 @@
 use eventfull_core::TrackId;
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::arrange::{
-    Area, Arrangement, Hit, Input, LaneSize, MarkerColumn, NarrowRuler, OverviewPlace, ReadoutField, Sizes, SlotKind, Wheel, WheelAction,
-    WindowSettings, arrange, readout, view_width, wheel,
+    self, Area, Arrangement, Hit, Input, LaneSize, MarkerColumn, NarrowRuler, OverviewPlace, ReadoutField, Sizes, SlotKind, Wheel,
+    WheelAction, WindowSettings, arrange, readout, view_width, wheel,
 };
 use eventfull_view::lanes::{Lanes, TrackInfo, build};
 use eventfull_view::ruler::RulerStyle;
@@ -77,7 +77,7 @@ fn lane_size(o: Orientation) -> impl Fn(TrackId, Option<u16>) -> LaneSize {
             (Orientation::Horizontal, 5) => 136.0,
             (Orientation::Horizontal, _) => 32.0,
         };
-        LaneSize { across, tall_head: t.0 == 5 }
+        LaneSize { across, tall_head: t.0 == 5, grows: false }
     }
 }
 
@@ -283,6 +283,44 @@ fn without_a_marker_the_marker_lane_and_column_take_no_room() {
     assert!(a.markers.is_empty(), "no marker column: {:?}", a.markers);
     assert_eq!(a.body.x0, 160.0, "the lanes right beside the ruler");
     assert_eq!(a.hit(10.0, 188.0), Some(Hit::Ruler(100.0)));
+}
+
+#[test]
+fn lanes_of_default_size_grow_to_fill_the_window_across() {
+    let o = Orientation::Vertical;
+    let sizes = sizes(o);
+    let lanes = lanes(true);
+    let input = |grows: bool, w: f32| {
+        let lane = move |t: TrackId, px: Option<u16>| LaneSize {
+            across: 110.0,
+            tall_head: false,
+            grows: grows && t.0 != 9 && px.is_none(),
+        };
+        arrange(&Input {
+            settings: WindowSettings { orientation: o, ..WindowSettings::default() },
+            ruler_style: RulerStyle::Instrument,
+            narrow_ruler: NarrowRuler::AsSet,
+            size: [w, 1000.0],
+            sizes: &sizes,
+            lanes: &lanes,
+            lane: &lane,
+            scroll: 0.0,
+            markers: true,
+        })
+    };
+    let fixed = input(false, 2400.0);
+    assert!(fixed.scroll.content < fixed.scroll.view, "room to spare: {:?}", fixed.scroll);
+    let grown = input(true, 2400.0);
+    assert!(grown.scroll.content <= grown.scroll.view, "no overflow: {:?}", grown.scroll);
+    assert!(grown.scroll.view - grown.scroll.content < 9.0, "filled to whole points: {:?}", grown.scroll);
+    let width = |a: &Arrangement, id: u64| a.slots.iter().find(|s| s.track() == Some(TrackId(id))).map(|s| s.body.width());
+    assert!(width(&grown, 1) > Some(110.0), "a default column grows: {:?}", width(&grown, 1));
+    assert_eq!(width(&grown, 9), Some(110.0), "a set size stays");
+    assert_eq!(grown.slots[0].body.width(), 30.0, "a folded group's column stays");
+    let wide = input(true, 20_000.0);
+    assert_eq!(width(&wide, 1), Some(110.0 * arrange::GROW_MAX), "at most GROW_MAX times its size");
+    let narrow = input(true, 720.0);
+    assert_eq!(width(&narrow, 1), Some(110.0), "lanes that overflow do not grow");
 }
 
 #[test]

@@ -318,7 +318,7 @@ impl WindowPage {
         let lane = |t: TrackId, _: Option<u16>| {
             let (k, _, px) = kind(t).unwrap_or((Kind::Can(false), "", [32.0, 110.0]));
             let across = if o == Orientation::Horizontal { px[0] } else { px[1] };
-            LaneSize { across, tall_head: matches!(k, Kind::Phase(_)) }
+            LaneSize { across, tall_head: matches!(k, Kind::Phase(_)), grows: false }
         };
         let a = arrange::arrange(&Input {
             settings: self.layout.arrangement,
