@@ -849,6 +849,11 @@ impl Directory {
         self.find(chunks, |seg| seg.known() as usize == CELLS, |v| v == Verdict::Unverified)
     }
 
+    /// The first chunk of `chunks` no read checked whole yet ([Verdict::checked_whole]): what a strict check reads.
+    pub(crate) fn first_unchecked_whole(&self, chunks: Range<usize>) -> Option<usize> {
+        self.find(chunks, |seg| seg.whole() as usize == CELLS, |v| !v.checked_whole())
+    }
+
     /// The first chunk of `chunks` some read checked, whatever it found.
     pub(crate) fn first_verified(&self, chunks: Range<usize>) -> Option<usize> {
         self.find(chunks, |seg| seg.known() == 0, |v| v != Verdict::Unverified)
@@ -885,6 +890,7 @@ impl Directory {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Tally {
     pub unverified: usize,
+    /// Intact, or times intact
     pub intact: usize,
     /// Failed, salvaged or damaged
     pub bad: usize,
@@ -900,7 +906,7 @@ impl Directory {
         let mut t = Tally::default();
         let mut one = |v: Verdict| match v {
             Verdict::Unverified => t.unverified += 1,
-            Verdict::Intact => t.intact += 1,
+            Verdict::TimesIntact | Verdict::Intact => t.intact += 1,
             Verdict::Pruned => t.pruned += 1,
             _ => t.bad += 1,
         };

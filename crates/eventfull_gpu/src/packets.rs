@@ -5,7 +5,7 @@
 use egui::{Color32, Stroke};
 use eventfull_timeline::frame::Frame;
 use eventfull_timeline::theme::{CATEGORIES, Colors, Theme};
-use eventfull_view::events::{BIN_PX, Checked, Severity};
+use eventfull_view::events::{BIN_PX, Severity};
 use eventfull_view::packets::{BARS_PX, Group, PacketLane, ROW_PX, Row, TICK_PX};
 use ve_gpu::Batch;
 
@@ -117,7 +117,7 @@ fn group(b: &mut Batch, (f, ppp): (&Frame, f32), theme: &Theme, lane: &PacketLan
     if g.severity == Severity::Warning || !lane.text(g.warnings).is_empty() {
         fill(b, f.rect(g.along0, g.along1, SIDE_PX, SIDE_PX + WARN_STRIP_PX), 0.0, c.warn);
     }
-    if g.checked != Checked::Read {
+    if g.unknown {
         hatch(b, r, hatch_anchor(f, (g.along0, g.along1), (0.0, w), ppp), Slant::Falling, c.ink4, ppp);
     }
 }

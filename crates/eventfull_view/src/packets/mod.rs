@@ -26,8 +26,8 @@ use crate::axis::{Orientation, TimeAxis};
 use crate::decode::{Direction, Packet, TrackDecoder};
 use crate::digits::Grouped;
 use crate::events::{
-    BinCache, Checked, CountScale, EventLane, EventLaneError, EventLaneInput, EventLayer, EventLayers, FlagTable, Glyph, GroupGlyph, Mark,
-    Severity, merge,
+    BinCache, CountScale, EventLane, EventLaneError, EventLaneInput, EventLayer, EventLayers, FlagTable, Glyph, GroupGlyph, Mark, Severity,
+    merge,
 };
 use crate::texts::{Text, TextList, Texts};
 
@@ -208,8 +208,8 @@ pub struct Group {
     pub severity: Severity,
     /// In the errors' pass: errors merged only with errors, drawn over everything else.
     pub error: bool,
-    /// How far its items were read.
-    pub checked: Checked,
+    /// Drawn as unknown: some items' flags unread where flags change what is drawn ([Mark::unknown]).
+    pub unknown: bool,
     /// Its density bars in the lane's ([PacketLane::bars]), one per [BIN_PX](crate::events::BIN_PX) from `bars_from`,
     /// each a share of [BARS_PX].
     pub bars: Range<usize>,
@@ -683,7 +683,7 @@ impl Placing<'_, '_> {
             flags: m.flags,
             severity: m.severity,
             error,
-            checked: m.checked(),
+            unknown: m.unknown,
             bars: bars_range,
             bars_from,
             count_text: Text::EMPTY,

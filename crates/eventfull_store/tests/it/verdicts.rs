@@ -457,3 +457,42 @@ fn the_kept_sums_stay_under_the_store_setting() {
     assert!(reads.segments(all(), 2_560).expect("segments").all(|g| g.is_ok()));
     assert!(reads.parses() > 0, "sums gone: the chunks read");
 }
+
+/// A chunk given whole from its directory entry ([eventfull_store::Segment::Entries]) carries the flags of the sums
+/// kept of it, as a group from the item tree does: a run read through the store that wrote it, bursts of a chunk each,
+/// one item flagged, a window far wider than a burst. Once a read of the times keeps the sums, as a zoom in does, its
+/// flags are known, never unread (P2555#3dec-1944).
+#[test]
+fn a_whole_chunk_carries_the_flags_of_its_kept_sums() {
+    const BURST: i64 = 4096;
+    let root = tempfile::tempdir().expect("scratch");
+    let s = store(root.path(), 1);
+    let mut w = common::W::<StoreWriter>::new(s.begin_run(&common::run_record(41), options(BURST as u32, 0)).expect("begin"));
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let def = common::track(1, 1, "rx", "a", eventfull_core::EventsDef { ends: eventfull_core::Ends::Instants, flags: true });
+    w.add_events_track(&def).expect("track");
+    let flagged = 3 * BURST + 5;
+    for i in 0..8 * BURST {
+        let t = Tick(i / BURST * 400_000_000 + i % BURST * 1_000);
+        w.push(1, t, t, u32::from(i == flagged) << 2, &i.to_le_bytes()).expect("push");
+    }
+    let id = w.close(CloseAs::Closed).expect("close").id;
+    let r = s.read_run(id).expect("read");
+    let reads = r.events.event_reads(track_id()).expect("reads");
+    let all = TickSpan::new(Tick(-1), Tick(4_000_000_000)).expect("span");
+    let whole = || -> Vec<(u64, Option<u32>)> {
+        let segs = reads.segments(all, 7_000_000).expect("segments");
+        segs.map(|s| s.expect("a segment"))
+            .filter(|s| matches!(s, eventfull_store::Segment::Entries { .. }))
+            .map(|s| (s.ordinals().start, s.flags()))
+            .collect()
+    };
+    assert_eq!(whole().len(), 8, "every chunk whole from its entry: {:?}", whole());
+    assert_eq!(reads.iter_times(0..8 * BURST as u64).filter(|t| t.is_err()).count(), 0, "times read");
+    let flagged_chunk = 3 * BURST as u64;
+    let after = whole();
+    assert_eq!(after.len(), 8, "{after:?}");
+    for (first, flags) in after {
+        assert_eq!(flags, Some(if first == flagged_chunk { 4 } else { 0 }), "the chunk from {first}");
+    }
+}

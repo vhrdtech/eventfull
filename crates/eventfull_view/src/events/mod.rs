@@ -211,6 +211,12 @@ impl FlagTable {
         u8::try_from((flags >> c.shift) & mask).ok()
     }
 
+    /// Whether flags change how an item or a group is drawn: bits of a severity, or colour categories. Where none
+    /// does, a mark whose flags are unread draws as one whose flags were read.
+    pub fn draws_flags(&self) -> bool {
+        self.masks.error | self.masks.warning != 0 || self.category.is_some()
+    }
+
     /// The bits of each severity.
     pub fn masks(&self) -> FlagMasks {
         self.masks
@@ -390,8 +396,11 @@ pub struct Mark {
     /// ([eventfull_store::Segment::Entries]), has none, and is drawn without them.
     pub flags_known: bool,
     /// Chunks of its items no read has checked: their count and flags come from the stored item tree, unverified
-    /// ([eventfull_store::EventSummary::unread]). Drawn as unknown, as unread flags are.
+    /// ([eventfull_store::EventSummary::unread]). Drawn as any mark; its card says so ([Mark::checked]).
     pub unread: u32,
+    /// Drawn as unknown, hatched across with "?" by its count: some items' flags unread on a track whose flags
+    /// change what is drawn ([FlagTable::draws_flags]), so an error or a warning may hide in it.
+    pub unknown: bool,
     /// The worst of them.
     pub severity: Severity,
     /// The colour category its flags hold ([FlagTable::with_category]), for an item alone.
@@ -400,7 +409,8 @@ pub struct Mark {
     pub glyph: Glyph,
 }
 
-/// How far a mark's items were read: what its glyph and label say of it.
+/// How far a mark's items were read: what its card says of it. Its glyph and label show only unread flags that change
+/// what is drawn ([Mark::unknown]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Checked {
     /// Every item read and checked.

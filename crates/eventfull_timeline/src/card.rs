@@ -11,6 +11,7 @@ use eventfull_store::ItemTimes;
 use eventfull_time::{Clock, Rounding, Tick};
 use eventfull_view::card::{Mark, Row};
 use eventfull_view::decode::Tooltip;
+use eventfull_view::events::Checked;
 use eventfull_view::sheet::Sheet;
 
 use crate::theme::{CATEGORIES, Theme};
@@ -205,10 +206,16 @@ pub struct ItemsCard<'a> {
     pub shown: &'a [Option<Tick>],
     /// Their decoded rows.
     pub tooltip: &'a Tooltip,
+    /// How far the mark under the pointer was read when it was laid out.
+    pub checked: Checked,
+    /// Chunks of its items no read had checked then.
+    pub unread: u32,
 }
 
-/// The card of the items under the pointer: a lone item's title, time and decoded groups; a group's count, then a row
-/// per item listed, its time and its title, and how many more it holds.
+/// The card of the items under the pointer.
+///
+/// A lone item's title, time and decoded groups; a group's count, how far it was read, then a row per item listed, its
+/// time and its title, and how many more it holds.
 pub fn items(ui: &mut Ui, theme: &Theme, card: &ItemsCard<'_>) {
     let mut c = Card::new(ui, theme);
     match card.items {
@@ -217,6 +224,9 @@ pub fn items(ui: &mut Ui, theme: &Theme, card: &ItemsCard<'_>) {
             c.title(&format!("{} items", card.count), Mark::None, "");
             if let (Some(first), Some(last)) = (listed.first(), listed.last()) {
                 c.line(&span(card.clock, shown_at(card, 0, first), shown_at(card, listed.len() - 1, last)));
+            }
+            if let Some(read) = read_note(card.checked, card.unread) {
+                c.note(&read);
             }
             let times: Vec<String> = listed.iter().enumerate().map(|(i, it)| tick_text(card.clock, shown_at(card, i, it))).collect();
             let titles: Vec<(String, Mark)> = listed.iter().map(|it| title(card.tooltip, it.ordinal)).collect();
@@ -253,6 +263,16 @@ fn item(c: &mut Card<'_>, card: &ItemsCard<'_>, it: &ItemTimes) {
     }
 }
 
+/// What a group's card says of how far it was read: none once every chunk under it was checked.
+fn read_note(checked: Checked, unread: u32) -> Option<String> {
+    match (checked, unread) {
+        (Checked::Read, _) => None,
+        (Checked::Unchecked, 1) => Some("unchecked: counted from 1 chunk no read has checked".to_owned()),
+        (Checked::Unchecked, n) => Some(format!("unchecked: counted from {n} chunks no read has checked")),
+        (Checked::FlagsUnread, _) => Some("flags unread: known from the chunk index alone".to_owned()),
+    }
+}
+
 /// The title item `ordinal`'s decoder gave, else its first row's value, else `item`.
 fn title(tooltip: &Tooltip, ordinal: u64) -> (String, Mark) {
     let d = tooltip.items().find(|d| d.ordinal() == ordinal);
@@ -279,4 +299,29 @@ fn span(clock: &Clock, start: i64, end: i64) -> String {
 /// Tick `t` as `clock` writes it, else its number.
 fn tick_text(clock: &Clock, t: i64) -> String {
     clock.display(Tick(t), Rounding::NearestEven).map_or_else(|| t.to_string(), |s| s.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use eventfull_view::events::Checked;
+
+    use super::read_note;
+
+    /// A group's card says how far it was read, and nothing once every chunk under it was checked.
+    #[test]
+    fn a_group_card_says_how_far_it_was_read() {
+        assert_eq!(read_note(Checked::Read, 0), None);
+        assert_eq!(
+            read_note(Checked::Unchecked, 1).as_deref(),
+            Some("unchecked: counted from 1 chunk no read has checked")
+        );
+        assert_eq!(
+            read_note(Checked::Unchecked, 3).as_deref(),
+            Some("unchecked: counted from 3 chunks no read has checked")
+        );
+        assert_eq!(
+            read_note(Checked::FlagsUnread, 1).as_deref(),
+            Some("flags unread: known from the chunk index alone")
+        );
+    }
 }

@@ -1128,6 +1128,12 @@ impl<'a> EventReads<'a> {
         self.first_unreadable(ci..ci + 1).is_some()
     }
 
+    /// The OR of the flags of chunk `ci`'s items, from the sums kept of its blocks of 128 items; None when none are
+    /// kept.
+    pub(super) fn kept_flags(&self, ci: usize) -> Option<u32> {
+        self.dir.group_sums(ci).map(|s| s.groups.iter().fold(0, |f, g| f | g.flags))
+    }
+
     /// Chunks of `chunks` no read checked yet.
     pub(super) fn unverified_in(&self, chunks: Range<usize>) -> usize {
         self.dir.unverified(chunks)
@@ -1633,10 +1639,10 @@ impl<'a> EventReads<'a> {
     }
 
     /// The sums kept apart of chunk `ci`'s blocks of 128 items, served while its verdict answers items: its damage once
-    /// a read found it bad, as its body would give. Strict checks read a chunk no read checked yet first, as they do
-    /// under leaf nodes: None for one. None for the open items.
+    /// a read found it bad, as its body would give. Strict checks read a chunk no read checked whole yet first, as
+    /// they do under leaf nodes: None for one. None for the open items.
     fn kept_sums(&self, ci: usize) -> Result<Option<Arc<ChunkSums>>, StoreError> {
-        if ci >= self.dir.len() || (self.checks() == ChunkChecks::Strict && self.dir.verdict(ci) == Verdict::Unverified) {
+        if ci >= self.dir.len() || (self.checks() == ChunkChecks::Strict && !self.dir.verdict(ci).checked_whole()) {
             return Ok(None);
         }
         let slot = self.sums.slot(ci);
@@ -1670,12 +1676,12 @@ impl<'a> EventReads<'a> {
         first..past.max(first)
     }
 
-    /// Check each chunk of `chunks` no read checked yet, and for a salvaging read each one failed that no salvage
-    /// tried, keeping none; the number checked.
+    /// Check each chunk of `chunks` no read checked whole yet, and for a salvaging read each one failed that no
+    /// salvage tried, keeping none; the number checked.
     fn check_unverified(&self, chunks: Range<usize>) -> Result<usize, StoreError> {
         let mut checked = 0;
         let mut at = chunks.start;
-        while let Some(ci) = self.dir.first_unverified(at..chunks.end) {
+        while let Some(ci) = self.dir.first_unchecked_whole(at..chunks.end) {
             self.check_only(ci, false)?;
             checked += 1;
             at = ci + 1;

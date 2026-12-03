@@ -12,6 +12,22 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- Gallery page "Groups over unchecked chunks": a run just opened beside one whose times were read (CORE-151).
+
+### Changed
+
+- `Verdict::TimesIntact`, between unverified and intact: exhaustive matches on `Verdict` add the arm (CORE-151).
+- Groups over unchecked chunks draw as any group; their card says "unchecked" (`ItemsCard::checked`, `unread`) (CORE-151).
+- "Flags unread" is hatched only where the track's flags are drawn (`Mark::unknown`, `FlagTable::draws_flags`) (CORE-151).
+- `group_texts` takes whether the mark is unknown; packet `Group::checked` becomes `unknown` (CORE-151).
+
+### Fixed
+
+- Event groups no longer stay unchecked after a times-only read: it records the chunk's times as checked (CORE-151).
+- A whole chunk's segment carries the flags of its kept sums, no longer "flags unread" after a read (CORE-151).
+
 ## [0.56.0] - 2026-12-03
 
 ### Added

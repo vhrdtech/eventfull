@@ -10,6 +10,7 @@ use eventfull_time::{Clock, Tick};
 use eventfull_timeline::card::{self, ItemsCard};
 use eventfull_timeline::theme::Theme;
 use eventfull_view::decode::{Decoders, Tooltip, TrackDecoder, packet_type};
+use eventfull_view::events::Checked;
 
 use crate::{Globals, Page, PageEntry, Story};
 
@@ -162,6 +163,8 @@ fn example(ui: &mut Ui, theme: &Theme, clock: &Clock, e: &Example) {
             items: &e.items,
             shown: &e.shown,
             tooltip: &e.tooltip,
+            checked: Checked::Read,
+            unread: 0,
         };
         Frame::popup(ui.style()).show(ui, |ui| card::items(ui, theme, &input));
     });

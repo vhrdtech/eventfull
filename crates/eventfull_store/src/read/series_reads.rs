@@ -315,11 +315,11 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
         next >= span.end
     }
 
-    /// Check each chunk of `chunks` no read checked yet, and in a salvaging read each one failed that no salvage
+    /// Check each chunk of `chunks` no read checked whole yet, and in a salvaging read each one failed that no salvage
     /// tried.
     fn check_unverified(&self, chunks: Range<usize>) -> Result<(), StoreError> {
         let mut at = chunks.start;
-        while let Some(ci) = self.dir.first_unverified(at..chunks.end) {
+        while let Some(ci) = self.dir.first_unchecked_whole(at..chunks.end) {
             self.check_only(ci)?;
             at = ci + 1;
         }

@@ -137,6 +137,7 @@ mod tests {
             flags: 0,
             flags_known: true,
             unread: 0,
+            unknown: false,
             severity: Severity::Normal,
             category: None,
             glyph: Glyph::Span,

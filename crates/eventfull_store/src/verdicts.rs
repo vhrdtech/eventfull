@@ -15,15 +15,17 @@
 //! fails its check is dropped and the backing read once more, and only the backing's own bytes are found bad. A read
 //! that could not be made (a file that won't open, an I/O error) says nothing of the bytes.
 //!
-//! Verdicts only move forward, each by one atomic step: unverified, intact, failed, salvaged, damaged. Only a
-//! salvaging read tells salvaged from damaged; a read that doesn't salvage finds a bad block failed. A damaged
-//! verdict is final for the life of the table, whatever a later read of the same bytes finds. Damaged bytes stay in
+//! Verdicts only move forward, each by one atomic step: unverified, times intact, intact, failed, salvaged, damaged.
+//! A read of an events chunk's times alone checks its head and time columns, not its payloads: times intact. An
+//! overview counts it read, since what a count or a node says of it comes from what that read checked; a strict check
+//! still reads it whole. Only a salvaging read tells salvaged from damaged; a read that doesn't salvage finds a bad
+//! block failed. A damaged verdict is final for the life of the table, whatever a later read of the same bytes finds. Damaged bytes stay in
 //! the file as they are: the store never repairs, rewrites, truncates or drops a damaged chunk; it reports it and
 //! reads around it. What a read answers of a chunk follows from its verdict and the read's mode alone
 //! (`Verdict::answer`), so the order of reads never changes an answer. An overview counts unread every chunk still
 //! unverified, a chunk this process wrote too: the writer knew its items, not the bytes its backing holds.
 //!
-//! A strict check reads only the chunks still unverified. A verify is a check now: it reads again every chunk of its
+//! A strict check reads only the chunks no read checked whole yet. A verify is a check now: it reads again every chunk of its
 //! range whose verdict doesn't answer damage already, an intact one too, from the backing whatever a cache keeps, so
 //! bytes that went bad after a good read move their verdict forward to failed, and every read answers damage from
 //! then on.
@@ -77,18 +79,21 @@ pub(crate) const CELLS: usize = 64;
 pub enum Verdict {
     /// No read checked them yet.
     Unverified = 0,
+    /// Their head and the segments of their time columns passed their check, against the chunk's entry and their
+    /// CRCs; no read checked their payloads yet. Counts and summaries hold; a strict check reads the chunk whole.
+    TimesIntact = 1,
     /// They passed their check: the block's CRCs, its head against the chunk's entry, its columns.
-    Intact = 1,
+    Intact = 2,
     /// They failed their check, and no salvaging read tried them yet.
-    Failed = 2,
+    Failed = 3,
     /// They failed their check and a salvaging read took what it could.
-    Salvaged = 3,
+    Salvaged = 4,
     /// They failed their check and a salvaging read found nothing to take.
-    Damaged = 4,
+    Damaged = 5,
     /// Their payload was pruned ([Store::prune_track](crate::Store::prune_track)): the chunk is read from its track's
     /// head, which keeps its head and no payload. Every read of its items answers damage, and no read fetches it; it is
     /// not bad: its summaries hold.
-    Pruned = 5,
+    Pruned = 6,
 }
 
 /// What a read answers of a chunk, from its verdict (`Verdict::answer`).
@@ -103,11 +108,12 @@ pub(crate) enum Answer {
 impl Verdict {
     fn from_u8(v: u8) -> Self {
         match v {
-            1 => Self::Intact,
-            2 => Self::Failed,
-            3 => Self::Salvaged,
-            4 => Self::Damaged,
-            5 => Self::Pruned,
+            1 => Self::TimesIntact,
+            2 => Self::Intact,
+            3 => Self::Failed,
+            4 => Self::Salvaged,
+            5 => Self::Damaged,
+            6 => Self::Pruned,
             _ => Self::Unverified,
         }
     }
@@ -115,6 +121,11 @@ impl Verdict {
     /// Whether its bytes failed their check: failed, salvaged or damaged. A pruned chunk is not bad.
     pub fn is_bad(self) -> bool {
         matches!(self, Self::Failed | Self::Salvaged | Self::Damaged)
+    }
+
+    /// Whether a read checked the chunk's bytes whole, whatever it found: what a strict check asks before it reads.
+    pub fn checked_whole(self) -> bool {
+        self > Self::TimesIntact
     }
 
     /// Whether a salvaging read gives the chunk's damage too: damaged.
@@ -159,7 +170,7 @@ impl ChunkVerdict {
     pub fn record(&self, run: RunId) -> Option<ChunkVerdictRecord> {
         let verdict = match self.verdict {
             // not a check of stored bytes: what was there is gone
-            Verdict::Unverified | Verdict::Pruned => return None,
+            Verdict::Unverified | Verdict::TimesIntact | Verdict::Pruned => return None,
             Verdict::Intact => ChunkVerdictKind::Intact,
             Verdict::Failed => ChunkVerdictKind::Failed,
             Verdict::Salvaged => ChunkVerdictKind::Salvaged,
@@ -516,6 +527,8 @@ pub(crate) struct Cells {
     cells: [AtomicU8; CELLS],
     /// Verdicts past unverified
     known: AtomicU32,
+    /// Verdicts past times intact: chunks a read checked whole
+    whole: AtomicU32,
     /// Verdicts failed, salvaged or damaged
     bad: AtomicU32,
     /// Verdicts damaged
@@ -531,6 +544,7 @@ impl Default for Cells {
         Self {
             cells: std::array::from_fn(|_| AtomicU8::new(Verdict::Unverified as u8)),
             known: AtomicU32::new(0),
+            whole: AtomicU32::new(0),
             bad: AtomicU32::new(0),
             damaged: AtomicU32::new(0),
             pruned: AtomicU32::new(0),
@@ -558,6 +572,9 @@ impl Cells {
         if prev == Verdict::Unverified {
             self.known.fetch_add(1, Ordering::AcqRel);
         }
+        if !prev.checked_whole() && v.checked_whole() {
+            self.whole.fetch_add(1, Ordering::AcqRel);
+        }
         if !prev.is_bad() && v.is_bad() {
             self.bad.fetch_add(1, Ordering::AcqRel);
         }
@@ -583,6 +600,11 @@ impl Cells {
     /// Cells checked by some read.
     pub(crate) fn known(&self) -> u32 {
         self.known.load(Ordering::Acquire)
+    }
+
+    /// Cells a read checked whole: past times intact.
+    pub(crate) fn whole(&self) -> u32 {
+        self.whole.load(Ordering::Acquire)
     }
 
     /// Cells failed, salvaged or damaged.
@@ -888,6 +910,11 @@ mod tests {
         t.cell(20).advance(Verdict::Failed);
         t.cell(20).advance(Verdict::Intact);
         assert_eq!((first.known(), first.bad(), first.damaged()), (3, 3, 1), "each cell counted once");
+        t.cell(30).advance(Verdict::TimesIntact);
+        assert_eq!((first.known(), first.whole()), (4, 3), "times intact: checked, not whole");
+        t.cell(30).advance(Verdict::Intact);
+        t.cell(30).advance(Verdict::TimesIntact);
+        assert_eq!((first.known(), first.whole(), t.cell(30).get()), (4, 4, Verdict::Intact), "read whole after");
         let mut whole = Vec::new();
         by_segment(&segs, 0, 3..CELLS + 2, |_, r, w| {
             whole.push((r, w));
@@ -908,6 +935,7 @@ mod tests {
         use Answer::{Damage, Read};
         let all = [
             Verdict::Unverified,
+            Verdict::TimesIntact,
             Verdict::Intact,
             Verdict::Failed,
             Verdict::Salvaged,
@@ -915,8 +943,8 @@ mod tests {
         ];
         let prefix: Vec<_> = all.iter().map(|v| v.answer(false)).collect();
         let salvage: Vec<_> = all.iter().map(|v| v.answer(true)).collect();
-        assert_eq!(prefix, [Read, Read, Damage, Damage, Damage]);
-        assert_eq!(salvage, [Read, Read, Read, Read, Damage]);
+        assert_eq!(prefix, [Read, Read, Read, Damage, Damage, Damage]);
+        assert_eq!(salvage, [Read, Read, Read, Read, Read, Damage]);
     }
 
     /// Chunks seen out of order of first item still get one cell each.

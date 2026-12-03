@@ -9,9 +9,7 @@ use crate::digits::Grouped;
 use crate::texts::{Text, TextList, Texts};
 
 use super::merge;
-use super::{
-    COUNT_INSIDE_KEEP_PX, Checked, EDGE_PAD_PX, EventLaneInput, Glyph, LABEL_GAP_PX, LABEL_REACH_PX, Label, LabelKind, Mark, Severity,
-};
+use super::{COUNT_INSIDE_KEEP_PX, EDGE_PAD_PX, EventLaneInput, Glyph, LABEL_GAP_PX, LABEL_REACH_PX, Label, LabelKind, Mark, Severity};
 
 /// A count of 1000 or more in thousands or millions: "23k", "~2.3k"; `~` when rounded.
 struct Compact(u64);
@@ -72,15 +70,13 @@ pub fn count_texts(count: u64, out: &mut Texts) {
 
 /// Lists a group's count texts in `out`, longest first: the count of the whole group wherever the window cuts it.
 ///
-/// Marked "flags unread" when some of its items' flags are unknown ("×4 096 · flags unread", "×4 096 ?", ..., "?"),
-/// "unchecked" when some of its chunks were counted with no read checking them ("×4 096 · unchecked", ..., "?").
-pub fn group_texts(count: u64, checked: Checked, out: &mut Texts) {
-    let why = match checked {
-        Checked::Read => return count_texts(count, out),
-        Checked::Unchecked => "unchecked",
-        Checked::FlagsUnread => "flags unread",
-    };
-    out.list_fmt(format_args!("×{} \u{b7} {why}", Grouped(count)));
+/// Marked "flags unread" when it is drawn as `unknown` ([Mark::unknown](super::Mark::unknown)): "×4 096 · flags
+/// unread", "×4 096 ?", ..., "?".
+pub fn group_texts(count: u64, unknown: bool, out: &mut Texts) {
+    if !unknown {
+        return count_texts(count, out);
+    }
+    out.list_fmt(format_args!("×{} \u{b7} flags unread", Grouped(count)));
     count_variants(count, " ?", out);
     out.list_str("?");
 }
@@ -297,7 +293,7 @@ fn texts(m: &Mark, input: &EventLaneInput<'_>, room: bool, out: &mut Texts) -> (
             LabelKind::Count
         }
         Glyph::Group(_) => {
-            group_texts(m.count, m.checked(), out);
+            group_texts(m.count, m.unknown, out);
             LabelKind::Count
         }
         _ if room => {

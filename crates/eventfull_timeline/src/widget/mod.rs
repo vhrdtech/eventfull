@@ -36,7 +36,7 @@ use eventfull_view::{
 
 pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
-use eventfull_view::events::{ItemTime, Mark};
+use eventfull_view::events::{Checked, ItemTime, Mark};
 use eventfull_view::packets::{LaneLook, RowRule};
 pub use heads::{LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneNote, LaneNotes, LaneResize};
 use layers::{Chip, Drawn, Part};
@@ -628,12 +628,18 @@ impl Timeline {
         let h = &self.shown.hovered;
         if h.ask.is_some() && h.ask == self.request.hover && !h.items.is_empty() {
             let count = h.ask.as_ref().map_or(0, |a| a.ordinals.end - a.ordinals.start);
+            let mark = h.ask.as_ref().and_then(|a| match self.shown.lanes.get(&a.track) {
+                Some(LaneBody::Events(lane)) => lane.marks.iter().find(|m| m.ordinals == a.ordinals),
+                _ => None,
+            });
             let card = ItemsCard {
                 clock: view.clock(),
                 count,
                 items: &h.items,
                 shown: &h.shown,
                 tooltip: &h.tooltip,
+                checked: mark.map_or(Checked::Read, Mark::checked),
+                unread: mark.map_or(0, |m| m.unread),
             };
             area.on_hover_ui_at_pointer(|ui| crate::card::items(ui, theme, &card));
         } else if let Some((_, tick, values)) = self.pointed_values() {

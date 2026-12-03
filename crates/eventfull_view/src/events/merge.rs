@@ -235,6 +235,7 @@ pub(super) fn mark(
         flags: m.flags,
         flags_known: m.flags_known,
         unread: m.unread,
+        unknown: !m.flags_known && input.flags.draws_flags(),
         severity,
         category: if m.single.is_some() { category } else { None },
         glyph,

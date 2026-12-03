@@ -8,8 +8,10 @@
 //! Taken either way they are kept apart for the reads after this one. A prefix that doesn't read, or that holds most
 //! of the block, sends the read to the body through the one check, which finds what is wrong.
 //!
-//! Times kept apart answer as the chunk's verdict does on each read, as the body would. Strict checks read a chunk
-//! no read checked yet whole first, as they do under leaf nodes.
+//! Times kept apart answer as the chunk's verdict does on each read, as the body would. Times read from a prefix,
+//! or taken from those kept apart, move the chunk's verdict to times intact: what a count or a node says of it comes
+//! from what was checked, so an overview no longer counts it unread. Strict checks read a chunk no read checked whole
+//! yet whole first, as they do under leaf nodes.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -76,12 +78,13 @@ impl EventReads<'_> {
             return self.chunk(i).map(|p| Timed::Body(p.0));
         }
         let kept = self.kept.as_ref().and_then(|k| Some((&k.cache, (k.key)(self.dir.given(i))?)));
-        let unchecked = self.checks() == ChunkChecks::Strict && self.dir.verdict(i) == Verdict::Unverified;
+        let unchecked = self.checks() == ChunkChecks::Strict && !self.dir.verdict(i).checked_whole();
         if !unchecked {
             if let Some((cache, key)) = &kept
                 && let Some(t) = cache.times(key)
             {
                 self.readable(i)?;
+                self.dir.record(i, Verdict::TimesIntact);
                 return Ok(Timed::Apart(t));
             }
             let held = kept.as_ref().is_some_and(|(cache, key)| cache.peek(key).is_some());
@@ -126,6 +129,7 @@ impl EventReads<'_> {
         self.bytes_read.fetch_add(n as u64, Ordering::Relaxed);
         let times = ChunkTimes::from_prefix(&buf).filter(|t| head_matches(&t.head(), self.track, e) && t.times().len() as u64 == e.count);
         if let Some(t) = &times {
+            self.dir.record(i, Verdict::TimesIntact);
             // the first read of a chunk keeps its sums of 128 items apart, as a body's first parse does
             self.dir.keep_group_sums(i, || t.block_sums(e.first_item).map(BlockSums::chunk_sums));
         }

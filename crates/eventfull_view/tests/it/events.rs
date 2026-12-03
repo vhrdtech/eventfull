@@ -147,16 +147,16 @@ fn error_label_texts() {
     assert_eq!(listed(|t| error_texts(30, false, [] as [&str; 0], t)), ["errors", "err", "!"], "no bit named");
 }
 
-/// A group's count, marked where its flags were not read or no read has checked it.
+/// A group's count, marked only where it is drawn as unknown: flags unread that change what is drawn.
 #[test]
 fn group_label_texts() {
     assert_eq!(
-        listed(|t| group_texts(23_430, Checked::Read, t)),
+        listed(|t| group_texts(23_430, false, t)),
         listed(|t| count_texts(23_430, t)),
         "a whole group's count"
     );
     assert_eq!(
-        listed(|t| group_texts(4_096, Checked::FlagsUnread, t)),
+        listed(|t| group_texts(4_096, true, t)),
         [
             "×4\u{202F}096 \u{b7} flags unread",
             "×4\u{202F}096 ?",
@@ -166,17 +166,15 @@ fn group_label_texts() {
         ],
         "a chunk whose flags were not read"
     );
-    assert_eq!(
-        listed(|t| group_texts(4_096, Checked::Unchecked, t)),
-        [
-            "×4\u{202F}096 \u{b7} unchecked",
-            "×4\u{202F}096 ?",
-            "4\u{202F}096 ?",
-            "~4.1k ?",
-            "?"
-        ],
-        "a count from chunks no read has checked"
-    );
+}
+
+/// Unread flags change what is drawn only where the track's flags mean a severity or a colour category.
+#[test]
+fn unread_flags_matter_where_flags_are_drawn() {
+    assert!(can().draws_flags(), "the CAN samples' errors, warnings and categories");
+    assert!(!FlagTable::default().draws_flags(), "a track whose flags mean nothing drawn");
+    let named = FlagTable::named(&[(3, "seen")], FlagMasks::default()).expect("a bit");
+    assert!(!named.draws_flags(), "a named bit of no severity");
 }
 
 /// Frame 2, zoom 1, 2 min visible: the two busy stretches as groups of the cell grid, warnings ORed in, the 35 heartbeats
@@ -885,12 +883,13 @@ fn group_heights_rise_at_every_decade() {
     }
 }
 
-/// A glyph counted from chunks no read has checked says so: on a run its store wrote and no read has checked, in
-/// both orientations on a store of its own, the overview's groups are counted over unread chunks, and every such mark
-/// is drawn as unknown and labelled "unchecked" or "?", never with a bare count. The mapping of a chunk known from its
-/// directory alone, whose flags are unread, is pinned on a mark made by hand.
+/// A glyph counted from chunks no read has checked is drawn as any count (P2555#3dec-1944): on a run its store wrote
+/// and no read has checked, in both orientations on a store of its own, the overview's groups are counted over unread
+/// chunks; each says so through [Mark::checked] for its card, and none is drawn as unknown or labelled other than by
+/// its bare count. The mapping of a chunk known from its directory alone, whose flags are unread, is pinned on a mark
+/// made by hand.
 #[test]
-fn a_count_from_unchecked_chunks_is_marked() {
+fn a_count_from_unchecked_chunks_is_drawn_as_any() {
     let c = eventfull_samples::clock(ClockKey(7), Magnitude::ratio(KHZ, 1), "c").expect("a clock");
     let item = |i: i64| Item {
         start: Tick(i),
@@ -924,11 +923,16 @@ fn a_count_from_unchecked_chunks_is_marked() {
         let unread = r.marks.iter().filter(|m| m.unread > 0).count();
         assert!(unread > 0, "{o:?}: marks over unread chunks: {}", show(&r));
         let mut labelled = 0;
-        for m in r.marks.iter().filter(|m| m.unread > 0) {
-            assert_eq!(m.checked(), if m.flags_known { Checked::Unchecked } else { Checked::FlagsUnread }, "{o:?}: {m:?}");
+        for m in r
+            .marks
+            .iter()
+            .filter(|m| m.unread > 0 && matches!(m.glyph, Glyph::Group(_)) && m.severity != Severity::Error)
+        {
+            assert_eq!(m.checked(), Checked::Unchecked, "{o:?}: {m:?}");
+            assert!(!m.unknown, "{o:?}: drawn as any group: {m:?}");
             let bare = listed(|t| count_texts(m.count, t));
             let named = r.labels.iter().filter(|l| l.ordinals == m.ordinals);
-            assert!(named.clone().all(|l| !bare.iter().any(|b| b == r.text(l))), "{o:?}: {m:?}");
+            assert!(named.clone().all(|l| bare.iter().any(|b| b == r.text(l))), "{o:?}: {m:?}");
             labelled += named.count();
         }
         assert!(labelled > 0, "{o:?}: labels on marks over unread chunks: {}", show(&r));
@@ -944,6 +948,7 @@ fn a_count_from_unchecked_chunks_is_marked() {
         flags: 0,
         flags_known,
         unread,
+        unknown: !flags_known,
         severity: Severity::Normal,
         category: None,
         glyph: Glyph::Span,

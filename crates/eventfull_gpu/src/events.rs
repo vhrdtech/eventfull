@@ -7,7 +7,7 @@ use eventfull_timeline::events::{dropped_solid_end, over_at};
 use eventfull_timeline::frame::Frame;
 use eventfull_timeline::surface::{FOCUS_DIM_ALPHA, dimmed};
 use eventfull_timeline::theme::{CATEGORIES, Colors, Theme};
-use eventfull_view::events::{BIN_PX, Checked, EventLane, Glyph, GroupMark, GroupShape, Mark, Severity};
+use eventfull_view::events::{BIN_PX, EventLane, Glyph, GroupMark, GroupShape, Mark, Severity};
 use eventfull_view::{DroppedMark, Orientation};
 use ve_gpu::Batch;
 
@@ -188,9 +188,9 @@ fn group(b: &mut Batch, (f, ppp): (&Frame, f32), theme: &Theme, m: &Mark, (g, bi
     if g.over {
         over(b, f, fg, m, band);
     }
-    // items whose flags were not read may hold errors, and chunks no read checked may not hold what the tree says:
-    // hatched as unknown, as the lane past its read bound is, across the slant of a hatched group's own hatch
-    if m.checked() != Checked::Read {
+    // items whose flags were not read may hold errors: hatched as unknown, as the lane past its read bound is, across
+    // the slant of a hatched group's own hatch
+    if m.unknown {
         hatch(b, r, anchor, Slant::Falling, theme.colors.ink4, ppp);
         rect(b, r, corner, Color32::TRANSPARENT, Stroke::new(theme.sizes.hairline_px, theme.colors.ink4));
     }
