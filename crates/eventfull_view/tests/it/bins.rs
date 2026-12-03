@@ -245,6 +245,7 @@ fn input<'a>(
         width: &width,
         line_px: LINE_PX,
         look,
+        shown_at: None,
         explain: false,
     }
 }
