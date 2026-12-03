@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.52.0] - 2026-12-03
+
 ### Added
 
 - A "+N lanes" chip at the near edge brings back the lanes scrolled past, a page at a time (TL-138).
