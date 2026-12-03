@@ -19,6 +19,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - Event groups no longer stay unchecked after a times-only read: it records the chunk's times as checked (CORE-151).
+- A whole chunk's segment carries the flags of its kept sums, no longer "flags unread" after a read (CORE-151).
 
 ## [0.56.0] - 2026-12-03
 

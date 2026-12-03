@@ -43,8 +43,9 @@
 //!   strict agree everywhere except inside the leaf blocks at the range's ends, where the overview may cut finer
 //!   because it reads no chunk outside the range.
 //! - A chunk no leaf node covers (the item tree did not read) is given whole as a [Segment::Entries], from its
-//!   directory entry, its flags unknown and nothing read, when the entry spans less than a window or the chunk holds
-//!   no item of the range. Else it is read as zoomed in.
+//!   directory entry, nothing read, when the entry spans less than a window or the chunk holds no item of the range;
+//!   its flags those of the sums kept of it (a read of the chunk keeps them), else unknown. Else it is read as zoomed
+//!   in.
 //!
 //! Chunks are judged as [EventReads::node] judges them: unchecked ones counted unread, a chunk a read found bad read
 //! again for its items. A block over a chunk a read found damaged is cut finer, as a wide one is, so damage outside the
@@ -59,7 +60,8 @@
 //! checks or zoomed in each such item alone, zoomed out the blocks or chunk entries holding one. Then
 //! the segments of the range, in order. A segment is at most a window wide but often narrower, up to the blocks'
 //! halving: the view merges adjacent segments whose gap is under its threshold (the prototype's 3 px) into one drawn
-//! group and draws their counts as the group's density histogram. A [Segment::Entries] is drawn without flags.
+//! group and draws their counts as the group's density histogram. A [Segment::Entries] whose flags are unknown is drawn
+//! without them.
 //!
 //! Cost: the segments are found from the largest block on, a block cut in two when it is too wide. A block of 2048
 //! items or more is judged from the directory's leaf nodes and [Pyramid](super::pyramid::Pyramid) without reading a
@@ -112,9 +114,9 @@ pub enum Segment {
         unread: u32,
     },
     /// The items of a chunk no leaf node covers, known from its directory entry alone, unread: `count` items with
-    /// ordinals in `first..past`, from the chunk's first start to its latest end. `flags` is None where the track
-    /// carries flags, which no entry gives, and 0 where its definition says it has none. `unread` is 1 when no read
-    /// checked the chunk yet.
+    /// ordinals in `first..past`, from the chunk's first start to its latest end. `flags` is 0 where the track's
+    /// definition says it has none; else the OR of the sums kept of the whole chunk, None where none are kept or the
+    /// segment is a part of it. `unread` is 1 when no read checked the chunk yet.
     Entries {
         first: u64,
         past: u64,
@@ -141,7 +143,8 @@ impl Segment {
         }
     }
 
-    /// The OR of its items' flags; None when they are unknown ([Segment::Entries] of a track that carries flags).
+    /// The OR of its items' flags; None when they are unknown ([Segment::Entries] of a track that carries flags, no
+    /// sums kept of its chunk).
     pub fn flags(&self) -> Option<u32> {
         match *self {
             Self::Single { flags, .. } | Self::Group { flags, .. } => Some(flags),
@@ -931,7 +934,8 @@ impl Segments<'_, '_> {
     }
 
     /// Chunk unit `ci` from ordinal `from` on, as its directory entry says: nothing for a chunk a read found damaged
-    /// that holds no item of the range, its damage for one that does.
+    /// that holds no item of the range, its damage for one that does. A whole chunk's flags come from the sums kept
+    /// of it; a part's are unknown on a track that carries flags.
     fn unit(&self, ci: usize, from: u64) -> Result<Option<Segment>, StoreError> {
         let reads = self.reads;
         let e = reads.chunk_entry(ci).expect("a unit is a chunk");
@@ -943,13 +947,18 @@ impl Segments<'_, '_> {
             };
         }
         let first = from.max(e.first_item);
+        let flags = match (reads.flagged(), first == e.first_item) {
+            (false, _) => Some(0),
+            (true, true) => reads.kept_flags(ci),
+            (true, false) => None,
+        };
         Ok(Some(Segment::Entries {
             first,
             past: e.end_item(),
             count: e.end_item() - first,
             start: e.first_tick,
             end: e.latest_end.max(e.last_tick),
-            flags: if reads.flagged() { None } else { Some(0) },
+            flags,
             unread: u32::try_from(reads.unverified_in(ci..ci + 1)).expect("one chunk"),
         }))
     }

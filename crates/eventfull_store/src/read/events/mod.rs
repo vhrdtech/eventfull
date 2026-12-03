@@ -1128,6 +1128,12 @@ impl<'a> EventReads<'a> {
         self.first_unreadable(ci..ci + 1).is_some()
     }
 
+    /// The OR of the flags of chunk `ci`'s items, from the sums kept of its blocks of 128 items; None when none are
+    /// kept.
+    pub(super) fn kept_flags(&self, ci: usize) -> Option<u32> {
+        self.dir.group_sums(ci).map(|s| s.groups.iter().fold(0, |f, g| f | g.flags))
+    }
+
     /// Chunks of `chunks` no read checked yet.
     pub(super) fn unverified_in(&self, chunks: Range<usize>) -> usize {
         self.dir.unverified(chunks)
