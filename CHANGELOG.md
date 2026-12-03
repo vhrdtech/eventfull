@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.56.0] - 2026-12-03
+
 ### Added
 
 - `ChunkCache::set_times_budget` and `StoreOptions::chunk_times_bytes` bound the times kept apart (CORE-149).
