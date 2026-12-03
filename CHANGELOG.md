@@ -15,6 +15,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - `Verdict::TimesIntact`, between unverified and intact: exhaustive matches on `Verdict` add the arm (CORE-151).
+- Groups over unchecked chunks draw as any group; their card says "unchecked" (`ItemsCard::checked`, `unread`) (CORE-151).
+- "Flags unread" is hatched only where the track's flags are drawn (`Mark::unknown`, `FlagTable::draws_flags`) (CORE-151).
+- `group_texts` takes whether the mark is unknown; packet `Group::checked` becomes `unknown` (CORE-151).
 
 ### Fixed
 

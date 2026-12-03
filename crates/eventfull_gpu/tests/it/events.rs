@@ -165,6 +165,7 @@ fn flags_unread(lane: &mut EventLane) {
     let mut texts = Texts::default();
     for m in normal.iter_mut().filter(|m| matches!(m.glyph, Glyph::Group(_))) {
         m.flags_known = false;
+        m.unknown = true;
         count_texts(m.count, &mut texts);
     }
     let counts = texts.list_since(0);

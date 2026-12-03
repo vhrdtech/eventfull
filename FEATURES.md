@@ -629,12 +629,13 @@ checked against the code on 3 Dec 2026.
   - Open: no test of the old-layout refusal (fixture `tests/fixtures/v0_12_17` unused); salvage dedup by first item
     only.
 - ✅ **CORE-151 unchecked-label**
-  - A read of item times alone moves a chunk's verdict to `Verdict::TimesIntact`: counts and nodes no longer call it
-    unread; strict checks still read it whole.
-  - Where: `eventfull_store/src/verdicts.rs`, `read/events/timed.rs`, `read/directory.rs` (`first_unchecked_whole`);
-    P2555#3dec-1944.
-  - Tested: `eventfull_store/tests/it/times_apart.rs` `a_times_read_leaves_no_chunk_unread`;
-    `verdicts::tests::counts_follow_cells`.
+  - A times-only read records `Verdict::TimesIntact`; a whole chunk's segment takes the flags of its kept sums. Groups
+    over unchecked chunks draw as any, the card says "unchecked"; "flags unread" is hatched only where flags are drawn.
+  - Where: `eventfull_store/src/verdicts.rs`, `read/events/timed.rs`, `read/segments.rs` (`unit`); `eventfull_view`
+    `Mark::unknown`, `FlagTable::draws_flags`; `eventfull_timeline/src/card.rs`; gallery page; P2555#3dec-1944.
+  - Tested: store `times_apart::a_times_read_leaves_no_chunk_unread`,
+    `verdicts::a_whole_chunk_carries_the_flags_of_its_kept_sums`; view `a_count_from_unchecked_chunks_is_drawn_as_any`;
+    card `a_group_card_says_how_far_it_was_read`; gallery snapshot `page_groups_over_unchecked_chunks.png`.
 
 ## Timeline widget (`TL`)
 
