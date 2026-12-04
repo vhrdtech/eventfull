@@ -249,10 +249,8 @@ fn open_reply_resolve_reopen_and_edit() {
 #[test]
 fn batch_resolve_three_undo_one_then_delete_all() {
     let mut s = state();
-    let roots: Vec<EntryRef> = (1_i64..)
-        .zip(["one", "two", "three", "four"])
-        .map(|(k, text)| s.thread(BO, 100 * k, text, false))
-        .collect();
+    let roots = [(1, "one"), (2, "two"), (3, "three"), (4, "four")].map(|(k, text)| s.thread(BO, 100 * k, text, false));
+    let [one, two, _, four] = roots;
     let mut h = harness(s);
     let disabled = h.get_by_label("Resolve selected (0)");
     assert!(disabled.accesskit_node().is_disabled(), "nothing ticked");
@@ -260,7 +258,7 @@ fn batch_resolve_three_undo_one_then_delete_all() {
         h.get_by_label(title).click();
         h.run();
     }
-    assert_eq!(h.state().panel.ticked().collect::<Vec<_>>(), [roots[0], roots[1], roots[3]]);
+    assert_eq!(h.state().panel.ticked().collect::<Vec<_>>(), [one, two, four]);
     let before = h.state().store().project().version();
     h.get_by_label("Resolve selected (3)").click();
     h.run();
@@ -269,11 +267,11 @@ fn batch_resolve_three_undo_one_then_delete_all() {
     let resolved = |h: &Harness<'_, State>| -> Vec<EntryRef> {
         h.state().comments.threads().iter().filter(|t| t.thread().is_resolved()).map(|t| t.root()).collect()
     };
-    assert_eq!(resolved(&h), [roots[0], roots[1], roots[3]]);
+    assert_eq!(resolved(&h), [one, two, four]);
 
     h.get_by_label("Undo").click();
     h.run();
-    assert_eq!(resolved(&h), [roots[0], roots[1]], "one undo takes back one thread");
+    assert_eq!(resolved(&h), [one, two], "one undo takes back one thread");
 
     h.get_by_label("all shown").click();
     h.run();

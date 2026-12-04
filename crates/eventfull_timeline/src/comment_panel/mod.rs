@@ -22,6 +22,8 @@ use crate::theme::Theme;
 
 /// The share of the panel's height the thread list takes while a thread is open.
 const LIST_SHARE: f32 = 0.45;
+/// The width of a filter's control.
+const CONTROL_PX: f32 = 200.0;
 /// Rows a text box shows before it scrolls.
 const TEXT_ROWS: usize = 3;
 
@@ -227,41 +229,58 @@ impl CommentPanel {
         });
     }
 
+    /// The filters as a grid: a label and its control a row each, so a narrow panel stays as wide as its room.
     fn filters(&mut self, ui: &mut Ui, theme: &Theme, tracks: Option<&Tracks>) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("State").font(theme.ui_font()).color(theme.colors.ink2));
-            ui.selectable_value(&mut self.state, StateChoice::All, "All");
-            ui.selectable_value(&mut self.state, StateChoice::Open, "Open");
-            ui.selectable_value(&mut self.state, StateChoice::Resolved, "Resolved");
-        });
-        ui.horizontal_wrapped(|ui| {
+        let label = |ui: &mut Ui, text: &str| ui.label(RichText::new(text).font(theme.ui_font()).color(theme.colors.ink2));
+        egui::Grid::new("comment-panel-filters").num_columns(2).show(ui, |ui| {
+            label(ui, "State");
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.state, StateChoice::All, "All");
+                ui.selectable_value(&mut self.state, StateChoice::Open, "Open");
+                ui.selectable_value(&mut self.state, StateChoice::Resolved, "Resolved");
+            });
+            ui.end_row();
+
+            let l = label(ui, "Author");
             let name = |a: Option<ActorId>| a.and_then(|a| self.authors.get(&a).cloned()).unwrap_or_else(|| "anyone".to_owned());
-            ComboBox::from_label("Author").selected_text(name(self.author)).show_ui(ui, |ui| {
+            let combo = ComboBox::from_id_salt("comment-panel-author").width(CONTROL_PX).selected_text(name(self.author));
+            let r = combo.show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.author, None, "anyone");
                 for (id, n) in &self.authors {
                     ui.selectable_value(&mut self.author, Some(*id), n);
                 }
             });
+            r.response.labelled_by(l.id);
+            ui.end_row();
+
+            let l = label(ui, "Tag");
             let tag = self.tag.as_ref().map_or_else(|| "any".to_owned(), |t| format!("#{t}"));
-            ComboBox::from_label("Tag").selected_text(tag).show_ui(ui, |ui| {
+            let r = ComboBox::from_id_salt("comment-panel-tag").width(CONTROL_PX).selected_text(tag).show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.tag, None, "any");
                 for t in &self.tags {
                     ui.selectable_value(&mut self.tag, Some(t.clone()), format!("#{t}"));
                 }
             });
-            ComboBox::from_label("Scope").selected_text(scope_text(self.scope, tracks)).show_ui(ui, |ui| {
-                for s in [ScopeChoice::Everywhere, ScopeChoice::Selection]
-                    .into_iter()
-                    .chain(self.scopes.iter().map(|t| ScopeChoice::Track(*t)))
-                {
+            r.response.labelled_by(l.id);
+            ui.end_row();
+
+            let l = label(ui, "Scope");
+            let combo = ComboBox::from_id_salt("comment-panel-scope")
+                .width(CONTROL_PX)
+                .selected_text(scope_text(self.scope, tracks));
+            let r = combo.show_ui(ui, |ui| {
+                let tracks_seen = self.scopes.iter().map(|t| ScopeChoice::Track(*t));
+                for s in [ScopeChoice::Everywhere, ScopeChoice::Selection].into_iter().chain(tracks_seen) {
                     ui.selectable_value(&mut self.scope, s, scope_text(s, tracks));
                 }
             });
-        });
-        ui.horizontal(|ui| {
-            let label = ui.label(RichText::new("Search").font(theme.ui_font()).color(theme.colors.ink2));
-            ui.add(TextEdit::singleline(&mut self.search).hint_text("text of any post").desired_width(f32::INFINITY))
-                .labelled_by(label.id);
+            r.response.labelled_by(l.id);
+            ui.end_row();
+
+            let l = label(ui, "Search");
+            ui.add(TextEdit::singleline(&mut self.search).hint_text("text of any post").desired_width(CONTROL_PX))
+                .labelled_by(l.id);
+            ui.end_row();
         });
     }
 
@@ -323,7 +342,10 @@ impl CommentPanel {
                         self.ticked.remove(&root);
                     }
                 }
-                let row = ui.selectable_label(focused == Some(root), row_text(t, &title, act.view, theme));
+                let job = row_text(t, &title, act.view, theme);
+                // one line cut at the panel's edge: a row as wide as its text would widen the panel past its room
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                let row = ui.selectable_label(focused == Some(root), job);
                 if row.clicked() {
                     open = Some(root);
                 }

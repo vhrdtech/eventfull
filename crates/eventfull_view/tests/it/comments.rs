@@ -598,16 +598,17 @@ fn batch_resolve_and_delete_one_entry_per_thread() {
     let (_dir, store) = store();
     let env = Env::new();
     let mut ana = Host::new(ANA);
-    let roots: Vec<EntryRef> = [100, 200, 300].iter().map(|t| ana.thread(&store, &env, &at(*t), "look")).collect();
+    let roots = [100, 200, 300].map(|t| ana.thread(&store, &env, &at(t), "look"));
+    let [first, second, third] = roots;
     ana.refresh(&store, &env);
-    ana.comments.set_state(roots[2], ThreadState::Resolved, &mut ana.editor, &store).expect("resolved");
-    ana.reply(&store, roots[0], "a reply");
+    ana.comments.set_state(third, ThreadState::Resolved, &mut ana.editor, &store).expect("resolved");
+    ana.reply(&store, first, "a reply");
     ana.refresh(&store, &env);
 
     let before = store.project().version();
     let batch = ana.comments.set_state_all(&roots, ThreadState::Resolved, &mut ana.editor, &store);
-    assert_eq!(batch.done.iter().map(|d| d.0).collect::<Vec<_>>(), roots[..2]);
-    assert_eq!(batch.skipped, [roots[2]], "already resolved");
+    assert_eq!(batch.done.iter().map(|d| d.0).collect::<Vec<_>>(), [first, second]);
+    assert_eq!(batch.skipped, [third], "already resolved");
     assert!(batch.failed.is_empty());
     assert_eq!(batch.summary("resolved"), "2 resolved · 1 already so");
     assert_eq!(store.project().version(), before + 2, "one entry per thread");
@@ -617,13 +618,13 @@ fn batch_resolve_and_delete_one_entry_per_thread() {
     ana.comments.undo(&mut ana.editor, &store).expect("undone");
     ana.refresh(&store, &env);
     let open: Vec<EntryRef> = ana.comments.threads().iter().filter(|t| !t.thread().is_resolved()).map(|t| t.root()).collect();
-    assert_eq!(open, [roots[1]], "one undo takes back the newest thread's resolve alone");
+    assert_eq!(open, [second], "one undo takes back the newest thread's resolve alone");
 
-    let batch = ana.comments.delete_all(&roots[..2], &mut ana.editor, &store);
+    let batch = ana.comments.delete_all(&[first, second], &mut ana.editor, &store);
     assert_eq!(batch.done.len(), 2);
     ana.refresh(&store, &env);
-    assert_eq!(ana.roots(), [roots[2]]);
-    assert!(store.project().thread(roots[0]).is_none(), "gone with its reply");
+    assert_eq!(ana.roots(), [third]);
+    assert!(store.project().thread(first).is_none(), "gone with its reply");
 }
 
 /// Opening a thread from the panel focuses it and puts the cursor at its start, the window moved to show it only

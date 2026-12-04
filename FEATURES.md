@@ -1590,7 +1590,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     every earlier version (`Store::post_history`), delete, reply, resolve and reopen. Ticked threads take a batch
     resolve, reopen or delete, one entry each, so an undo takes back one thread.
   - Where: `eventfull_timeline/src/comment_panel/`, `eventfull_view/src/comments/panel.rs`,
-    `eventfull_store/src/threads.rs` (`post_history`).
+    `eventfull_store/src/threads.rs` (`post_history`); the gallery's Comments panel page (`pages/comments.rs`).
   - Tested: `eventfull_timeline/tests/ui/comment_panel.rs` (filter, open, reply, resolve, reopen, edit and history;
     batch resolve of three, one undone, delete all), `eventfull_view/tests/it/comments.rs`,
     `eventfull_store/tests/it/threads.rs` (`a_posts_history_lists_each_version_in_force`).

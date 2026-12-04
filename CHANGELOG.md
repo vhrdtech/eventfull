@@ -16,8 +16,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `Store::post_history`: every version of a comment in force, with author and wall time (MRK-4).
 - `CommentView::open_thread`, `set_state_all`, `delete_all`: open a thread at its place; batch actions, one entry each (MRK-4).
-- `comment_panel::CommentPanel`: the comments panel beside the timeline: thread list with filters, thread view with
-  replies, edit history, resolve and reopen, batch resolve, reopen and delete (MRK-4).
+- `comment_panel::CommentPanel`: comment threads beside the timeline, filtered, replied to, resolved in batches (MRK-4).
+- The gallery's Comments panel page: the timeline over the sample store with the panel beside it (MRK-4).
 
 ## [0.59.0] - 2026-12-05
 
