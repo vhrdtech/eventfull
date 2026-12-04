@@ -49,8 +49,8 @@ use crate::{Text, TextList, Texts};
 pub use cursor::{CursorSample, CursorValue, value_text};
 pub use range::{RangeRule, Widening};
 pub use scale::{
-    Extents, LOG_DECADES_MAX, ROUND_SLACK, ROUND_TENTHS, Round, ValueAxis, ValueMap, ValueRange, ValueScale, decade_text, round_up,
-    worth_text,
+    Extents, LANE_DIGITS, LOG_DECADES_MAX, LaneDigits, ROUND_SLACK, ROUND_TENTHS, Round, ValueAxis, ValueMap, ValueRange, ValueScale,
+    decade_text, round_up, worth_text,
 };
 pub use wrap::Wrap;
 
@@ -983,23 +983,27 @@ fn lanes(out: &mut Vec<Lane>, texts: &mut Texts, across_px: f64, (channels, part
 }
 
 /// The value ticks of `map` into `out`, their texts into `texts`: on a linear axis its upper bound with `unit`, zero
-/// inside it, its lower bound; on a log axis [log_ticks], labels `gap_px` apart at least.
+/// inside it, its lower bound, with a unit in the lane's prefix ([LaneDigits]); on a log axis [log_ticks], labels `gap_px` apart at least.
 fn ticks(out: &mut Vec<ValueTick>, texts: &mut Texts, map: &ValueMap, unit: &str, gap_px: f64) {
     if let Some(floor) = map.axis().log_floor {
         return log_ticks(out, texts, map, (floor, gap_px), unit);
     }
     let r = map.range();
-    out.push(ValueTick {
-        across: map.across(r.hi.value()),
-        text: texts.push_fmt(format_args!("{}{}", r.hi.shown(), scale::Unit(unit))),
-    });
+    let (hi, lo) = if unit.is_empty() {
+        (texts.push_fmt(format_args!("{}", r.hi.shown())), texts.push_fmt(format_args!("{}", r.lo.shown())))
+    } else {
+        // the bounds in the lane's prefix, the upper with the prefixed unit: "250 mm", "−250"
+        let d = LaneDigits::of_range(r);
+        (
+            texts.push_fmt(format_args!("{}{}", d.round_shown(r.hi), d.unit_shown(unit))),
+            texts.push_fmt(format_args!("{}", d.round_shown(r.lo))),
+        )
+    };
+    out.push(ValueTick { across: map.across(r.hi.value()), text: hi });
     if r.lo.value() < 0.0 && r.hi.value() > 0.0 {
         out.push(ValueTick { across: map.across(0.0), text: texts.push("0") });
     }
-    out.push(ValueTick {
-        across: map.across(r.lo.value()),
-        text: texts.push_fmt(format_args!("{}", r.lo.shown())),
-    });
+    out.push(ValueTick { across: map.across(r.lo.value()), text: lo });
 }
 
 /// Room between labelled decades of a log axis, in points: decades closer than this are ticked, every few labelled.
@@ -1255,7 +1259,7 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             chains,
             track,
             at,
-            (input.unit, input.names),
+            (input.unit, input.names, value_axis),
             (&mut out.texts, &mut scratch.values, &mut scratch.raw),
         )?;
         Ok(Some(CursorValue { tick: t, along: a, at: at.0, texts }))

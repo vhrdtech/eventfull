@@ -8,12 +8,11 @@ use eventfull_samples::ns_clock;
 use eventfull_samples::series::{COARSE_BASE_SHIFT, COARSE_RATE_HZ, COARSE_SPAN_S, GROWING_HALF, LiveSeries, SeriesRun, growing_count};
 use eventfull_time::Tick;
 use eventfull_view::series::{
-    self, Channels, CursorSample, Extents, LOG_DECADES_MAX, NODES_PER_PX_MAX, Off, RAW_SAMPLES_PER_PX_MAX, RangeRule, Round, SeriesLane,
-    SeriesLaneInput, SeriesTrack, TracePoint, ValueAxisState, ValueMap, ValueRange, ValueScale, decade_text, round_up, value_text,
+    self, Channels, CursorSample, Extents, LOG_DECADES_MAX, LaneDigits, NODES_PER_PX_MAX, Off, RAW_SAMPLES_PER_PX_MAX, RangeRule, Round,
+    SeriesLane, SeriesLaneInput, SeriesTrack, TracePoint, ValueAxisState, ValueMap, ValueRange, ValueScale, decade_text, round_up,
 };
 use eventfull_view::{Orientation, TextList, TimeAxis};
 use exact_units::Magnitude;
-use ww_tape::Element;
 
 use crate::series_runs::{axis, clock_runs, coarse, mic, phase};
 
@@ -72,7 +71,7 @@ fn round_bounds() {
         "far from zero: steps of half the span"
     );
     assert_eq!(around(1000.0, 1010.0), ("1000".into(), "1010".into()));
-    assert_eq!(ValueRange::around(-0.29, 0.3).text("A"), "\u{b1}0.3 A");
+    assert_eq!(ValueRange::around(-0.29, 0.3).text("A"), "\u{b1}300 mA", "with a unit in its prefix");
     assert_eq!(ValueRange::around(1.0, 4.4).text(""), "0 to 5");
 }
 
@@ -746,15 +745,16 @@ fn lane_at(run: &(SeriesRun, SeriesTrack), a: &TimeAxis, t: i64) -> SeriesLane {
     series::layout(run.0.chain(), &run.1, &input).expect("a lane")
 }
 
-/// The value at the cursor: the sample on its tick exactly, written exactly; between two samples both, marked as
-/// between; in a restart's gap no data; off the axis none.
+/// The value at the cursor: the sample on its tick exactly, in the lane's prefix and digits (TL-45); between two
+/// samples both, marked as between; in a restart's gap no data; off the axis none.
 #[test]
 fn the_value_at_the_cursor_is_a_sample_or_between_two() {
     let p = phase();
     let a = axis(p.0.clock(), 14.4512, 0.003, PANEL_PX);
     let zoomed = layout_lane(p, &a, Orientation::Horizontal, Channels::Overlay, "A");
-    let milli = Magnitude::ratio(1, 1000);
-    let text = |q: &TracePoint| value_text(Element::I16, (q.value * 1000.0).round(), milli, "A");
+    let digits = LaneDigits::of_range(zoomed.axis.expect("an axis").range);
+    assert_eq!(digits, LaneDigits { exp10: 0, decimals: 1 }, "±12 A: three digits at the bound");
+    let text = |q: &TracePoint| digits.value_text(q.value, "A");
     let on = |k: usize| zoomed.traces.iter().map(|t| *zoomed.points_of(t).get(k).expect("a point")).collect::<Vec<_>>();
     let (q, next) = (on(10), on(11));
     let first = *q.first().expect("channel 0");
@@ -764,7 +764,11 @@ fn the_value_at_the_cursor_is_a_sample_or_between_two() {
     let texts = strings(&r, c.texts);
     assert_eq!(texts, q.iter().map(text).collect::<Vec<_>>());
     assert!((c.along - first.along).abs() < 1e-9);
-    assert!(texts.iter().all(|t| t.ends_with(" A") && !t.contains('~')), "{texts:?}");
+    assert_eq!(
+        texts,
+        ["\u{2212}1.9 A", "4.4 A", "\u{2212}2.7 A"],
+        "−1.851 A, 4.396 A and −2.665 A to the lane's digits"
+    );
     let r = lane_at(p, &a, first.tick + 1);
     let c = r.cursor.clone().expect("on the axis");
     assert_eq!(c.at, CursorSample::Between(first.index, first.index + 1));
@@ -925,8 +929,8 @@ fn thickest(r: &SeriesLane, lo: f64, hi: f64) -> f64 {
 fn an_autoranging_meter_keeps_one_axis_linear_or_log() {
     let asleep = |r: &SeriesLane| thickest(r, PANEL_PX * 0.45, PANEL_PX * 0.65);
     let linear = autorange_lane(&ValueAxisState::default(), (0.0, 20.0));
-    assert_eq!(linear.axis.map(|a| a.text("A")).as_deref(), Some("0 to 0.02 A"));
-    assert_eq!(tick_texts(&linear), [["0.02 A", "0"]]);
+    assert_eq!(linear.axis.map(|a| a.text("A")).as_deref(), Some("0 to 20 mA"));
+    assert_eq!(tick_texts(&linear), [["20 mA", "0"]]);
     assert!(asleep(&linear) < 1.0, "linear, asleep is flat: {}", asleep(&linear));
     let log = autorange_lane(&ValueAxisState { scale: ValueScale::Log, fitted: None }, (0.0, 20.0));
     let axis = log.axis.expect("an axis");
@@ -956,7 +960,7 @@ fn autoscale_fits_the_window_on_both_scales() {
     let asleep = autorange_lane(&value, (9.0, 4.0));
     value.autoscale(&asleep);
     let fitted = autorange_lane(&value, (9.0, 4.0));
-    assert_eq!(fitted.axis.map(|a| a.text("A")).as_deref(), Some("0 to 0.00005 A"));
+    assert_eq!(fitted.axis.map(|a| a.text("A")).as_deref(), Some("0 to 50 \u{b5}A"));
     assert!(thickest(&fitted, 0.0, PANEL_PX) > LANE_PX / 3.0, "the asleep swing fills the lane");
     value.toggle();
     let log = autorange_lane(&value, (9.0, 4.0));

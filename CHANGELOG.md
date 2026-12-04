@@ -24,10 +24,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_samples::xy::PoseStore` and `eventfull_datagen::pose`: runs of a robot driving figure-eights (TL-150).
 - `eventfull_timeline::xy::XyView`: the XY view, its cursor, skim and selection linked to the timeline (TL-150).
 - Gallery page "Path beside the timeline", example `xy_view` and bench `xy-view`: three figure-eight runs (TL-150).
+- `LaneDigits`: a series lane with a unit writes values in one SI prefix with three significant digits (TL-45).
 
 ### Changed
 
 - `SeriesLaneInput` has a `wrap` field and `Trace` has `from_edge` and `to_edge`: struct literals add them (TL-20).
+- A lane with a unit writes cursor values, ticks and ranges in SI prefixes: "700 mm/s" (TL-45).
 - `Shared` gains the field `skim`: a struct literal of it adds the field (IX-1).
 ### Fixed
 
