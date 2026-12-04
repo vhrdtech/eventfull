@@ -1,5 +1,5 @@
 //! The series lane pages (frame 4's Zoomed out, Zoomed in, Change of scale and N channels panels, then panels of NaN,
-//! of a track grown past its range and of an autoranging meter, a page each): the channels switch changes the lane,
+//! of a track grown past its range, of an autoranging meter and of a heading that wraps, a page each): the channels switch changes the lane,
 //! the range switch the grown track, the pointer pans and zooms it, and every lane is read whole.
 
 use egui::{Pos2, pos2};
@@ -10,7 +10,7 @@ use crate::panel::{H, click, drag_back, label, span_s, window};
 use crate::{WINDOW, gallery};
 
 /// The pages, and the panel's name in its status line.
-const PAGES: [(&str, &str); 7] = [
+const PAGES: [(&str, &str); 8] = [
     ("Samples up close", "in"),
     ("Envelope from summaries", "out"),
     ("One lane per channel", "lanes"),
@@ -18,6 +18,7 @@ const PAGES: [(&str, &str); 7] = [
     ("NaN and infinities", "nan"),
     ("Grown past its range", "grown"),
     ("Autoranging meter", "autorange"),
+    ("A heading that wraps", "heading"),
 ];
 
 /// The page of panel `panel`.

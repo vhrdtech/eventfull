@@ -678,7 +678,7 @@ checked against the code on 3 Dec 2026.
   - Series lanes plot numeric tracks: min-max columns, lines with sample dots, linear or log axis, autoscale (TL-45);
     several series share a lane (TL-97). Angles that wrap (`Wrap`, from the host's `SeriesLook::wrap`) draw on their
     range: a line or band across an end goes on from the other edge, columns unwrapped, wide summary nodes read below.
-  - Where: `eventfull_view/src/series/wrap.rs`, `read.rs`; `eventfull_gpu/src/series.rs`.
+  - Where: `eventfull_view/src/series/wrap.rs`, `read.rs`; `eventfull_gpu/src/series.rs`; gallery "A heading that wraps".
   - Tested: `eventfull_view` `series::wrap::tests`, `tests/it/series_wrap.rs`; `eventfull_gpu` `angle_*` snapshots.
   - Open: enum-state, 2D orientation (TL-150) and FFT plots; an unwrapped heading mode; the wrap read from the track's
     exact_units unit (TL-45 units); a quick-graph button on any value; a separate canvas; styling.

@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - Series lanes of angles: `SeriesLook::wrap` (`Wrap`) draws no line or band across the lane where values wrap (TL-20).
+- Gallery page "A heading that wraps": a robot's heading at ±π, zoomed in and out (TL-20).
 
 ### Changed
 
