@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.60.0] - 2026-12-05
+
 ### Added
 
 - `Project::put_items`: many user items in one entry, one undo, each with a credited author (MRK-5).
