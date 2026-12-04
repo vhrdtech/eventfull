@@ -1,7 +1,8 @@
 //! The series lane pages (E4, frame 4), a page per panel, each a compact ruler over a series lane read from a real
 //! store run: the phase currents zoomed out and zoomed in, the microphone's change of scale after a restart, and the
 //! phase currents in lanes; then panels past frame 4: samples that are not finite numbers, a track that grew past its
-//! range, and an autoranging current meter that switches from milliamperes to microamperes while its device sleeps.
+//! range, an autoranging current meter that switches from milliamperes to microamperes while its device sleeps, and
+//! a robot's heading that wraps at ±π.
 //! The page's switches: how channels are drawn (S5), each panel as frame 4 draws it by default, and, on the growing
 //! track's page, how its range follows its samples. The lane's head is its value axis' control: double-click fits it
 //! to the window, right-click opens its menu, L toggles linear and log.
@@ -9,12 +10,12 @@
 use std::sync::OnceLock;
 
 use egui::{RichText, Ui, UiBuilder};
-use eventfull_datagen::series::FRAME4_SPAN_S;
-use eventfull_samples::series::{SeriesRun, autorange_run, frame4_mic_run, frame4_phase_run, growing_runs, non_finite_run};
+use eventfull_datagen::series::{FRAME4_SPAN_S, HEADING_SPAN_S};
+use eventfull_samples::series::{SeriesRun, autorange_run, frame4_mic_run, frame4_phase_run, growing_runs, heading_run, non_finite_run};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::series;
 use eventfull_view::ruler::RulerStyle;
-use eventfull_view::series::{Channels, Off, RangeRule, SeriesLane, SeriesLaneInput, SeriesTrack, ValueAxisState};
+use eventfull_view::series::{Channels, Off, RangeRule, SeriesLane, SeriesLaneInput, SeriesTrack, ValueAxisState, Wrap};
 use eventfull_view::{ViewState, Window, WindowError};
 
 use super::panel::{Bands, HeadFit, caption_ui, head_limits, ruler_band, scroll, secs};
@@ -161,6 +162,28 @@ inventory::submit! {
     }
 }
 
+inventory::submit! {
+    PageEntry {
+        name: "A heading that wraps",
+        group: GROUP,
+        element: ELEMENT,
+        order: 307,
+        story: Story {
+            problem: "A robot's heading is reported from -π to π. Each time it turns past π it comes back at -π, and a \
+                      plot of the plain numbers draws a line across the whole lane there. Zoomed out, a column that \
+                      holds such a wrap fills the lane, as if the robot had spun.",
+            setup: "A heading over 40 s at 1 kHz: a slow turn, a wobble across π, a fast spin, then quarter-turn \
+                    corners. The track's look says it wraps from -π to π.",
+            try_it: "Zoom in on the wobble after 8 s with Ctrl and the wheel: the line goes to one edge and on from the \
+                     other. Zoom out until summaries answer: only the spin fills whole columns.",
+            solution: "The lane unwraps samples and summary nodes as it folds them into columns, and draws a column \
+                       across the wrap as two pieces, one at each edge. A summary node wider than half a turn is read \
+                       from below, so no column guesses which side of the wrap its samples lie on.",
+        },
+        make: || Box::new(SeriesPage::new("heading")),
+    }
+}
+
 /// The seed of frame 4's phase currents.
 const SEED: u64 = 4;
 /// The lane's thickness: frame 4's 72 points across, a column of three lanes in vertical.
@@ -179,6 +202,7 @@ struct Samples {
     /// The growing track opened on its first half and refreshed on the whole run, by each rule.
     grown_widen: Track,
     grown_fixed: Track,
+    heading: Track,
 }
 
 fn samples() -> &'static Result<Samples, String> {
@@ -189,6 +213,7 @@ fn samples() -> &'static Result<Samples, String> {
         let mic = frame4_mic_run().map_err(|e| format!("frame 4's microphone run: {e}"))?;
         let non_finite = non_finite_run().map_err(|e| format!("the run with NaN: {e}"))?;
         let autorange = autorange_run(SEED).map_err(|e| format!("the autoranging meter's run: {e}"))?;
+        let heading = heading_run().map_err(|e| format!("the heading's run: {e}"))?;
         let grown = |rule: RangeRule| -> Result<Track, String> {
             let [first, whole] = growing_runs().map_err(|e| format!("the growing runs: {e}"))?;
             let mut t = SeriesTrack::open_with(first.chain(), first.track(), rule).map_err(|e| e.to_string())?;
@@ -202,6 +227,7 @@ fn samples() -> &'static Result<Samples, String> {
             autorange: open(autorange)?,
             grown_widen: grown(RangeRule::Widen)?,
             grown_fixed: grown(RangeRule::Fixed)?,
+            heading: open(heading)?,
         })
     })
 }
@@ -214,6 +240,7 @@ enum Data {
     NonFinite,
     Grown,
     Autorange,
+    Heading,
 }
 
 impl Data {
@@ -224,6 +251,7 @@ impl Data {
             (Self::Mic, _) => &s.mic,
             (Self::NonFinite, _) => &s.non_finite,
             (Self::Autorange, _) => &s.autorange,
+            (Self::Heading, _) => &s.heading,
             (Self::Grown, RangeRule::Widen | RangeRule::Unknown(_)) => &s.grown_widen,
             (Self::Grown, RangeRule::Fixed) => &s.grown_fixed,
         }
@@ -236,6 +264,15 @@ impl Data {
             Self::Mic => ("mic.level", ""),
             Self::NonFinite | Self::Grown => ("v", "V"),
             Self::Autorange => ("supply.current", "A"),
+            Self::Heading => ("pose.yaw", "rad"),
+        }
+    }
+
+    /// The range its values wrap in: the heading's, as its look would say.
+    fn wrap(self) -> Option<Wrap> {
+        match self {
+            Self::Heading => Some(Wrap::PlusMinusPi),
+            _ => None,
         }
     }
 }
@@ -243,8 +280,8 @@ impl Data {
 /// A panel of frame 4: its name, caption, run, window start and span in seconds, and channels as the frame draws them.
 type PanelDef = (&'static str, &'static str, Data, (f64, f64), Channels);
 
-/// Frame 4's panels, then three past it.
-const PANELS: [PanelDef; 7] = [
+/// Frame 4's panels, then four past it.
+const PANELS: [PanelDef; 8] = [
     ("out", "Zoomed out: envelope from summaries", Data::Phase, (0.0, FRAME4_SPAN_S), Channels::Overlay),
     ("in", "Zoomed in: samples", Data::Phase, (14.4512, 0.003), Channels::Overlay),
     ("scale", "Change of scale", Data::Mic, (0.0, 0.09), Channels::Auto),
@@ -262,6 +299,13 @@ const PANELS: [PanelDef; 7] = [
         "Autoranging meter: mA awake, µA asleep, one axis (L in the head: linear or log)",
         Data::Autorange,
         (0.0, 20.0),
+        Channels::Overlay,
+    ),
+    (
+        "heading",
+        "A heading from \u{2212}\u{3c0} to \u{3c0}: no line across the lane where it wraps",
+        Data::Heading,
+        (0.0, HEADING_SPAN_S),
         Channels::Overlay,
     ),
 ];
@@ -333,7 +377,11 @@ impl Panel {
                     .as_ref()
                     .map_or_else(String::new, |c| format!(" · cursor {}", r.list(c.texts).collect::<Vec<_>>().join(" | ")));
                 let fitted = if self.value.fitted.is_some() { ", fitted" } else { "" };
-                let axis = format!("{}{fitted}", r.axis.map_or_else(String::new, |a| a.text(self.data.name_unit().1)));
+                let unit = self.data.name_unit().1;
+                let axis = match self.data.wrap() {
+                    Some(w) => format!("{} to {} {unit}, wraps", w.bound_texts().0, w.bound_texts().1),
+                    None => format!("{}{fitted}", r.axis.map_or_else(String::new, |a| a.text(unit))),
+                };
                 format!(
                     "{lanes} · {axis} · {level} · {} nodes · {} samples read{marks}{cursor}{stop}",
                     r.nodes_read, r.samples_read
@@ -527,6 +575,7 @@ fn show_panel(
         value: &panel.value,
         cursor: view.cursor(),
         hover: None,
+        wrap: panel.data.wrap(),
     };
     let lane = eventfull_view::series::layout(run.chain(), track, &input).map_err(|e| e.to_string());
     if let Ok(r) = &lane {

@@ -29,6 +29,7 @@ mod series;
 mod series_allocs;
 mod series_layers;
 mod series_runs;
+mod series_wrap;
 mod transport;
 mod window;
 

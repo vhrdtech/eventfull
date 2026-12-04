@@ -34,6 +34,7 @@ fn layout_lane(run: &(SeriesRun, SeriesTrack), axis: &TimeAxis, o: Orientation, 
         value: &Default::default(),
         cursor: None,
         hover: None,
+        wrap: None,
     };
     series::layout(run.0.chain(), &run.1, &input).expect("a lane")
 }
@@ -215,6 +216,7 @@ fn frame4_lanes_and_overlay_both_orientations() {
             value: &Default::default(),
             cursor: None,
             hover: None,
+            wrap: None,
         };
         let overlay = series::layout(p.0.chain(), &p.1, &input).expect("a lane");
         assert_eq!(overlay.lanes.len(), 1);
@@ -256,6 +258,7 @@ fn lanes_hold_their_rules_over_random_windows() {
                 value: &Default::default(),
                 cursor: None,
                 hover: None,
+                wrap: None,
             };
             let r = series::layout(p.0.chain(), &p.1, &input).expect("a lane");
             let at = format!("clock {k}, {start} s + {span} s over {len:.0} {o:?} {ch:?}");
@@ -400,6 +403,7 @@ fn a_followed_lane_zoomed_out_draws_to_its_newest_samples() {
             value: &Default::default(),
             cursor: None,
             hover: None,
+            wrap: None,
         };
         let r = series::layout(&chain, &track, &input).expect("a lane");
         let last = r.columns.iter().map(|col| col.along).fold(f64::NEG_INFINITY, f64::max);
@@ -723,6 +727,7 @@ fn lane_at(run: &(SeriesRun, SeriesTrack), a: &TimeAxis, t: i64) -> SeriesLane {
         value: &Default::default(),
         cursor: Some(Tick(t)),
         hover: None,
+        wrap: None,
     };
     series::layout(run.0.chain(), &run.1, &input).expect("a lane")
 }
@@ -777,6 +782,7 @@ fn channel_names_name_lanes_and_cursor_values() {
         value: &value,
         cursor,
         hover: None,
+        wrap: None,
     };
     let lanes = series::layout(p.0.chain(), &p.1, &input(Channels::Lanes, None)).expect("a lane");
     let got: Vec<_> = lanes.lanes.iter().map(|l| lanes.name(l)).collect();
@@ -812,6 +818,7 @@ fn the_value_at_the_pointer_is_the_cursor_s_there() {
         value: &value,
         cursor,
         hover,
+        wrap: None,
     };
     let (at, elsewhere) = (Tick(14_452_000_001), Tick(14_452_500_000));
     let alone = lane_at(p, &a, at.0);
@@ -881,6 +888,7 @@ fn autorange_lane(value: &ValueAxisState, (start_s, span_s): (f64, f64)) -> Seri
         value,
         cursor: None,
         hover: None,
+        wrap: None,
     };
     series::layout(p.0.chain(), &p.1, &input).expect("a lane")
 }
