@@ -21,6 +21,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_view::xy`: a run's path from x, y and heading series, traced within a point budget (TL-150).
 - `eventfull_samples::xy::PoseStore` and `eventfull_datagen::pose`: runs of a robot driving figure-eights (TL-150).
 - `eventfull_timeline::xy::XyView`: the XY view, its cursor, skim and selection linked to the timeline (TL-150).
+- Gallery page "Path beside the timeline", example `xy_view` and bench `xy-view`: three figure-eight runs (TL-150).
 
 ### Changed
 

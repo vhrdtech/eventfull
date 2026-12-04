@@ -5,6 +5,7 @@ binary `eventfull-scenarios` (crate `eventfull_scenarios_app`) opens it, with th
 
 ```sh
 just scenarios               # cargo run -p eventfull_scenarios_app --profile deploy
+cargo run --release -p eventfull_gallery --example xy_view   # the window on the XY view's page
 ```
 
 ## The window
@@ -36,7 +37,7 @@ Each page shows one variant of one element. The list (`tests/it/pages.rs` `EXPEC
 - Elements: Ruler (a page per rung of the ladder, rung 11 a page per extreme), Event lane (five zooms of a CAN run and
   the group glyph board), Series lane (samples, envelope, lanes per channel, change of scale, NaN, a grown range, an
   autoranging meter), Packet rows (five zooms), Debug overlay (three event lane zooms, series samples and summaries).
-- Assembly: Window, Store, Transport, Video, Media. Live: the live stream. Scenarios (from `eventfull_scenarios_ui`).
+- Assembly: Window, Store, Transport, Video, XY view (a path beside the timeline), Media. Live: the live stream. Scenarios (from `eventfull_scenarios_ui`).
 
 ## Adding a page
 

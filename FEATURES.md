@@ -1270,15 +1270,19 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/packets/` (`mod.rs`, `text.rs`), `eventfull_timeline/src/packets.rs`; P2555#3dec-1301.
   - Tested: `eventfull_view/tests/it/packets.rs` `a_row_wraps_its_line_until_the_next_item`; `eventfull_gpu` `v02_*`
     snapshots.
-- 🚧 **TL-150 xy-view**
+- ✅ **TL-150 xy-view**
   - A spatial view beside the timeline: a path from two series (x, y) with optional heading, over a host-drawn background.
     Cursor, skim and selection link both ways through `ViewContext` (API-1, IX-1): a click or a drag on the path puts
-    the cursor, the selection draws its stretch, other runs draw as ghosts. Each path draws within a point budget.
+    the cursor, the selection draws its stretch, other runs draw as ghosts. Each path draws at most 16 384 points a
+    frame: three 1 h runs at 1 kHz take 4.3 ms a frame (`eventfull_benchmarks` README, XY view).
   - Where: `eventfull_view/src/xy/` (`XyPath`, `XyTransform`, `read_path`, `runs_with`); `eventfull_timeline/src/xy.rs`
-    (`XyView`); `eventfull_samples/src/xy.rs`.
-  - Tested: `eventfull_view/tests/it/xy.rs`; kittest `eventfull_timeline/tests/ui/xy.rs`.
-  - Open: a gallery page; first consumer gripandgo (micromouse pose over the maze). Covers TL-20's open 2D orientation
-    plot.
+    (`XyView`); `eventfull_samples/src/xy.rs`; gallery page "Path beside the timeline", example `xy_view`; bench
+    `xy-view`.
+  - Tested: `eventfull_view/tests/it/xy.rs`; kittest `eventfull_timeline/tests/ui/xy.rs`; the gallery's page snapshot.
+  - Open: a run being written reads its closed frames only, not the open ones; series on another clock than the
+    context's are refused (`XyError::OtherClock`) until clock maps reach the view; ghosts line up by tick, not by run
+    start or distance (TL-153); no range selection made on the path itself; timed geometry is TL-152. First consumer
+    gripandgo (micromouse pose over the maze). Covers TL-20's open 2D orientation plot.
 - ✅ **TL-154 speed-sound**
   - Forward play above real time plays the sound at its own pitch: WSOLA in pure Rust, 40 ms frames, a 10 ms seek.
   - The sound clock counts the samples heard times the speed, so the picture keeps to the sound; backward has none.
