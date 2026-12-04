@@ -4,6 +4,7 @@ edition = "2024"
 version = "0.57.2"
 rust-version = "1.99"
 repository = "https://github.com/vhrdtech/eventfull"
+license = "MIT OR Apache-2.0"
 include = [
     # "../../Cargo.lock", # So that users can pass `--locked` to `cargo install x`
     "**/*.rs",

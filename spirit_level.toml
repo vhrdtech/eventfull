@@ -23,16 +23,6 @@ allow = [
 reason = "native windowing (winit, wgpu) and wire_weaver_core's pest stack guard need them; ffmpeg-sys-next links the system FFmpeg in eventfull_ffmpeg only, its bindings made by bindgen through clang-sys, the libraries found by pkg-config (vcpkg on Windows); alsa-sys links the system ALSA library in eventfull_audio_out only, through cpal, on Linux (owner, 30 Nov 2026: cpal approved); each named with its reason in AGENTS.md"
 expires = "2027-03-31"
 
-[lints.workspace-inheritance]
-keys = ["edition", "rust-version", "repository"]
-reason = "owner, 20 Nov 2026: no licence chosen yet, so license is not inherited; the other keys are"
-expires = "2027-03-31"
-
-[lints.package-license]
-level = "allow"
-reason = "owner, 20 Nov 2026: no licence chosen yet"
-expires = "2027-03-31"
-
 [lints.abbreviation-first-use]
 known = [
     "ALSA",
@@ -77,6 +67,7 @@ known = [
     "YAML",
     "KB",     # kilobyte
     "MB",     # megabyte
+    "MIT",    # the MIT licence
     "GB",     # gigabyte
     "VM",     # virtual machine
     "GUI",    # graphical user interface
