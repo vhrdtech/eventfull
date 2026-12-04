@@ -26,6 +26,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A held readout rings its sample's dots and shows its age faintly: "12 ms ago" (TRK-2).
 - A gear in the timeline's head opens view settings; the cursor snaps to a track's samples or a period (TL-156).
 - `Layout::cursor_snap` (wire w2.1), `CursorSnap` and the command `view.cursor_snap` (TL-156, IX-12).
+- A lane's edge dragged past either end of the lanes scrolls them while held there (TL-135).
 
 ### Changed
 

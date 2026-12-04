@@ -608,10 +608,7 @@ impl Timeline {
         // egui counts a widget hovered only above the topmost one that takes clicks or drags: the window's lanes
         let area = ui.allocate_rect(rect, Sense::hover());
         content.finish(ui.painter());
-        if (self.scroll - a.scroll.offset).abs() > f32::EPSILON {
-            // the window scrolled the lanes: the next frame keeps the lane now at the near edge there
-            self.anchor = anchor_at(&a, self.scroll);
-        }
+        self.keep_scroll(&a);
         if let Some(e) = &mut self.editing {
             let scene = edit::Scene {
                 store: &self.store,
@@ -636,9 +633,14 @@ impl Timeline {
             _ => None,
         };
         let notes = self.notes.as_ref();
-        let resized = self
-            .heads
-            .frame(ui, (rect.min, &a), (theme, &self.shown.tracks, notes, &moves), &self.shown.kinds, layout);
+        let resized = self.heads.frame(
+            ui,
+            (rect.min, &a, &mut self.scroll),
+            (theme, &self.shown.tracks, notes, &moves),
+            &self.shown.kinds,
+            layout,
+        );
+        self.keep_scroll(&a);
         let sheets = (self.shown.info.as_slice(), self.notes.as_ref());
         self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, sheets);
         let click = w.clicked.as_ref().and_then(|hit| self.lane_click(ui, view, (&a, hit), before));
@@ -824,6 +826,14 @@ impl Timeline {
             scroll: self.scroll,
             markers: !frame.markers.is_empty(),
         })
+    }
+
+    /// Where the window, or a lane's edge dragged past an end of the lanes, scrolled them from `a`'s scroll: the next
+    /// frame keeps the lane now at the near edge there.
+    fn keep_scroll(&mut self, a: &Arrangement) {
+        if (self.scroll - a.scroll.offset).abs() > f32::EPSILON {
+            self.anchor = anchor_at(a, self.scroll);
+        }
     }
 
     /// Asks the worker for the visible lanes of `a`.

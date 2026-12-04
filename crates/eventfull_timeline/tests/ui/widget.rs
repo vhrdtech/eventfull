@@ -70,7 +70,7 @@ pub(crate) struct State {
     pub(crate) layout: LayoutOwned,
     recorder: Recorder,
     /// Each lane size a frame set, in order.
-    resized: Vec<LaneResize>,
+    pub(crate) resized: Vec<LaneResize>,
     /// Each conversion of the selection a frame finished, in order, or why it failed.
     pub(crate) converted: Vec<Result<(), String>>,
     /// Each click on a lane, in order, and each move of the cursor.
