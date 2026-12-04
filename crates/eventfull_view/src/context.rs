@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use eventfull_core::ItemRef;
 use eventfull_time::{ClockKey, Tick};
 
-use crate::state::Selection;
+use crate::selection::Selection;
 use crate::window::{Window, WindowError};
 
 /// One view linked to a context, numbered by the context when it links.

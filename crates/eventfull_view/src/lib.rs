@@ -59,6 +59,7 @@ mod layout;
 pub mod overlay;
 pub mod packets;
 pub mod ruler;
+mod selection;
 pub mod series;
 pub mod sheet;
 mod spans;
@@ -91,8 +92,9 @@ pub use layout::{
     ClockMatch, ClockRef, ClockRefOwned, DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, LaneDef, LayerRef, Layout,
     LayoutOwned, Layouts, LayoutsOwned, NEST_DEFAULT, OverlayDef, OverlayDefOwned, SavedWindow,
 };
+pub use selection::Selection;
 pub use spans::{NO_SPANS, Spans};
-pub use state::{LinkError, Selection, ViewState};
+pub use state::{LinkError, ViewState};
 pub use texts::{Text, TextList, Texts};
 pub use transport::{
     CursorBy, FOLLOW_PAGE_LEAD, FOLLOW_PLACE_DEFAULT, Follow, ManualPlayClock, PlayClock, PlaySource, SPEED_LIMIT, SPEED_TOP_DEFAULT,

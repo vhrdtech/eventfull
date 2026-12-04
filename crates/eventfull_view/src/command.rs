@@ -8,7 +8,8 @@ use eventfull_time::{Tick, TickSpan};
 use crate::lanes::TrackInfo;
 use crate::layout::{GroupKeyOwned, LayoutOwned};
 use crate::overlay::OverlayStyle;
-use crate::state::{Selection, ViewState};
+use crate::selection::Selection;
+use crate::state::ViewState;
 use crate::window::WindowError;
 
 /// The kind of one argument of a command.
