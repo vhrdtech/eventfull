@@ -33,7 +33,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `SeriesLaneInput` has a `digits` field; `LaneDigits::of_range` and `of_value` take digits and unit (TL-45).
 - Breaking: `Decoder::labels`, `tooltip` and `packet` take the lane's digits; IOWeaver and RockFace decoders add it (TL-90).
 - Packet sizes and the samples' CAN signal values follow the lane's digits: a tooltip reads "12.34 kB" (TL-45).
-- A narrow range far from zero writes decimals over its span: 1000.1 to 1000.3 reads "1000.100", not "1000" (TL-45).
+- A narrow range far from zero writes decimals over its span: 1000.1 to 1000.3 reads "1000.100" (TL-45).
 - Breaking: `SeriesLaneInput` has a `digits_from` field (TL-45).
 - Breaking: `ArgKind` and `CommandArg` have `Digits` and `DigitsFrom`; a host's exhaustive match adds them (IX-12).
 - The cursor between two samples holds the last one, one value, where it wrote both: steady on live runs (TRK-2).
