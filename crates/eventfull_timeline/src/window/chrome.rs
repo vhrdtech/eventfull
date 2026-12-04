@@ -6,7 +6,7 @@ use egui::epaint::TextShape;
 use egui::{Align2, Color32, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use eventfull_view::arrange::{Arrangement, GroupHead, SlotKind, readout as readout_fields};
 use eventfull_view::ruler::RulerLayout;
-use eventfull_view::{GroupKeyOwned, Orientation, ViewState};
+use eventfull_view::{GroupKeyOwned, Orientation, Selection, ViewState};
 
 use super::{LaneContent, WindowInput, rect};
 use crate::cut;
@@ -74,7 +74,7 @@ fn along_span(o: Orientation, body: Rect, along0: f32, along1: f32) -> Rect {
 }
 
 /// The selection's wash with dashed edges and the cursor's line, over the lanes and the marker column.
-pub(super) fn marks(painter: &Painter, origin: Pos2, theme: &Theme, a: &Arrangement, ruler: &RulerLayout) {
+pub(super) fn marks(painter: &Painter, origin: Pos2, theme: &Theme, (a, selection): (&Arrangement, &Selection), ruler: &RulerLayout) {
     let c = &theme.colors;
     let o = a.orientation;
     for part in [a.body, a.markers] {
@@ -82,18 +82,32 @@ pub(super) fn marks(painter: &Painter, origin: Pos2, theme: &Theme, a: &Arrangem
         let clip = painter.with_clip_rect(body);
         if let Some(sel) = &ruler.selection {
             let (a0, a1) = (sel.along0 as f32, sel.along1 as f32);
-            clip.rect_filled(along_span(o, body, a0, a1), 0.0, c.accent_wash);
-            for edge in [a0, a1] {
-                let line = across_line(o, body, edge.round() + 0.5);
-                let stroke = Stroke::new(theme.sizes.hairline_px, c.accent);
-                clip.extend(egui::Shape::dashed_line(&line, stroke, DASH_PX.0, DASH_PX.1));
-            }
+            let stroke = Stroke::new(theme.sizes.hairline_px, c.accent);
+            washed(origin, (a, selection), (part == a.markers, body), |across| {
+                clip.rect_filled(along_span(o, across, a0, a1), 0.0, c.accent_wash);
+                for edge in [a0, a1] {
+                    let line = across_line(o, across, edge.round() + 0.5);
+                    clip.extend(egui::Shape::dashed_line(&line, stroke, DASH_PX.0, DASH_PX.1));
+                }
+            });
         }
         if let Some(flag) = &ruler.cursor {
             let line = across_line(o, body, (flag.along as f32).round() + 0.5);
             clip.line_segment(line, Stroke::new(theme.sizes.hairline_px, c.accent));
         }
     }
+}
+
+/// Calls `each` where the selected range washes `body`: all of it for the marker column (`markers`) or a range over every track, else
+/// the body of each visible lane showing a track it covers.
+fn washed(origin: Pos2, (a, selection): (&Arrangement, &Selection), (markers, body): (bool, Rect), mut each: impl FnMut(Rect)) {
+    if markers || selection.tracks().is_none() {
+        each(body);
+        return;
+    }
+    a.visible_slots()
+        .filter(|(_, s)| s.tracks().iter().any(|t| selection.covers(*t)))
+        .for_each(|(_, s)| each(rect(origin, s.body)));
 }
 
 /// The marker column (or lane): a numbered box per marker, its name beside it when the column shows names; nothing

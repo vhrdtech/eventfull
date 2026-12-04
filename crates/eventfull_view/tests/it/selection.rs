@@ -30,16 +30,16 @@ fn a_range_on_some_tracks_covers_only_them() {
 #[test]
 fn shift_extends_the_range_by_its_nearer_end_and_adds_the_track() {
     let s = Selection::range_on(span(100, 200), [TrackId(1)]);
-    let later = s.extended_to(Tick(260), Tick(0), TrackId(2));
+    let later = s.extended_to(Tick(260), Tick(0), [TrackId(2)]);
     assert_eq!(later.range(), Some(span(100, 260)), "the end nearer 260 moves");
     assert_eq!(later.tracks(), Some(&[TrackId(1), TrackId(2)][..]));
-    let earlier = later.extended_to(Tick(120), Tick(0), TrackId(1));
+    let earlier = later.extended_to(Tick(120), Tick(0), [TrackId(1)]);
     assert_eq!(earlier.range(), Some(span(120, 260)), "the start is nearer 120");
-    let fresh = Selection::item(item(5, 1)).extended_to(Tick(40), Tick(90), TrackId(5));
+    let fresh = Selection::item(item(5, 1)).extended_to(Tick(40), Tick(90), [TrackId(5)]);
     assert_eq!(fresh.range(), Some(span(40, 90)), "no range: from the anchor");
     assert_eq!(fresh.tracks(), Some(&[TrackId(5)][..]));
     assert_eq!(fresh.items(), &[item(5, 1)], "the items stay");
-    let every = Selection::range_only(span(0, 10)).extended_to(Tick(30), Tick(0), TrackId(4));
+    let every = Selection::range_only(span(0, 10)).extended_to(Tick(30), Tick(0), [TrackId(4)]);
     assert_eq!(every.tracks(), None, "a range over every track stays over every track");
 }
 
@@ -53,7 +53,7 @@ fn items_are_added_toggled_and_kept_sorted() {
 
 #[test]
 fn items_become_a_range_on_their_tracks_and_back() {
-    let spans = |i: &ItemRef| Some(span(i.ordinal.cast_signed() * 10, i.ordinal.cast_signed() * 10 + 5));
+    let spans = |i: &ItemRef| Ok(span(i.ordinal.cast_signed() * 10, i.ordinal.cast_signed() * 10 + 5));
     let s = Selection::new([item(1, 2), item(1, 3), item(1, 4), item(2, 7)], None);
     let r = s.items_as_range(spans).expect("spans known");
     assert_eq!(r.range(), Some(span(20, 75)), "the hull of the items' spans");
@@ -61,7 +61,7 @@ fn items_become_a_range_on_their_tracks_and_back() {
     assert_eq!(r.items(), &[], "the items let go");
     let every = [TrackId(1), TrackId(2), TrackId(3)];
     let back = r
-        .range_as_items(&every, |t, sp, _| {
+        .range_as_items(every, |t, sp, _| {
             assert_eq!(sp, span(20, 75));
             let n = if t == TrackId(1) { 2..8 } else { 7..8 };
             Ok(n.map(|o| item(t.0, o)).collect())
@@ -70,9 +70,9 @@ fn items_become_a_range_on_their_tracks_and_back() {
     assert_eq!(back.items().len(), 7, "track 3 is not asked");
     assert_eq!(back.range(), None);
     assert!(matches!(Selection::default().items_as_range(spans), Err(SelectionError::NoItems)));
-    let unknown = Selection::item(item(9, 9)).items_as_range(|_| None);
+    let unknown = Selection::item(item(9, 9)).items_as_range(|i| Err(SelectionError::Unknown(*i)));
     assert!(matches!(unknown, Err(SelectionError::Unknown(i)) if i == item(9, 9)));
-    let many = Selection::range_only(span(0, 1)).range_as_items(&every, |t, _, room| Ok((0..=room as u64).map(|o| item(t.0, o)).collect()));
+    let many = Selection::range_only(span(0, 1)).range_as_items(every, |t, _, room| Ok((0..=room as u64).map(|o| item(t.0, o)).collect()));
     assert!(matches!(many, Err(SelectionError::TooManyItems { max: SELECTION_ITEMS_MAX })));
 }
 
@@ -88,8 +88,10 @@ fn a_track_s_items_in_a_span_and_an_item_s_span_read_from_the_store() {
     let within = span(first.start().0, last.start().0);
     let got = eventfull_view::items_in(layers, within, 1000).expect("reads").expect("fits");
     assert_eq!(got.start, 10, "from the first item starting in the span");
-    assert!(got.end >= 20, "to the last: {got:?}");
-    assert!(eventfull_view::span_of(layers, got.end - 1).expect("reads").expect("item").start() < last.start());
+    assert!(got.end > 20, "to the last, at the span's end: {got:?}");
+    assert_eq!(eventfull_view::span_of(layers, got.end - 1).expect("reads").expect("item").start(), last.start());
+    let after = eventfull_view::span_of(layers, got.end).expect("reads").expect("an item after");
+    assert!(after.start() > last.start(), "and none after it");
     assert_eq!(eventfull_view::items_in(layers, within, 3).expect("reads"), None, "more than the most");
 }
 

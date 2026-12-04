@@ -113,7 +113,7 @@ impl StorePage {
 
     fn controls(&mut self, ui: &mut Ui, theme: &Theme) {
         ui.label(
-            RichText::new("wheel: time · drag: pan · right-drag: zoom · double-click: fit · hover a mark: its items")
+            RichText::new("wheel: time · drag: select · Shift: extend · Ctrl+drag: scrub · middle-drag: pan · right-drag: zoom · double-click: fit · hover a mark: its items")
                 .font(theme.ui_font())
                 .color(theme.colors.ink2),
         );

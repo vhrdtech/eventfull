@@ -11,6 +11,7 @@
 //! A lane's head shows the host's note on its track while the pointer rests on the name (TL-134); a drag on its lower
 //! edge sets its size in the layout, and a double-click there resets it (TL-135).
 
+mod convert;
 mod edit;
 mod glyphs;
 mod heads;
@@ -19,6 +20,7 @@ mod jump;
 mod lane_menu;
 mod layers;
 mod reads;
+mod select;
 mod transport;
 mod worker;
 
@@ -26,13 +28,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use egui::{Align2, Painter, Pos2, Rect, Sense, Shape, Ui, layers::ShapeIdx, vec2};
-use eventfull_core::TrackId;
+use eventfull_core::{ItemRef, TrackId};
 use eventfull_store::{ItemTimes, Store, TrackFacts, TrackShape, Tracks};
 use eventfull_time::{ClockKey, Rounding, Tick, TickSpan};
 use eventfull_view::arrange::{self, Arrangement, Hit, Input, LaneSize, NarrowRuler, Slot, SlotKind};
 use eventfull_view::lanes::{Lanes, TrackInfo};
 use eventfull_view::{
-    CursorBy, LayoutOwned, NO_SPANS, Orientation, PlayClock, SystemPlayClock, TimeAxis, ViewState, Viewport, WindowError,
+    CursorBy, LayoutOwned, NO_SPANS, Orientation, PlayClock, SelectionError, SystemPlayClock, TimeAxis, ViewState, Viewport, WindowError,
 };
 
 pub use edit::{EditEvent, paint_drawing, paint_on_picture};
@@ -50,7 +52,7 @@ use worker::{DrawList, HoverAsk, LaneAsk, LaneBody, Request, Worker};
 use crate::card::ItemsCard;
 use crate::surface::{Body, Surface, SurfaceProvider};
 use crate::theme::Theme;
-use crate::window::{self, LaneContent, Marker, WindowInput};
+use crate::window::{self, LaneContent, LaneDrag, Marker, WindowInput};
 use crate::{events, series};
 
 /// A lane's width with time running down, unless the layout sets one.
@@ -132,6 +134,9 @@ pub struct TimelineResponse {
     /// A drag or a double-click on a lane's lower edge changed its size in the layout this frame (TL-135): a host
     /// keeps it once [LaneResize::done].
     pub resized: Option<LaneResize>,
+    /// The worker finished turning the selection into a range or into items ([Timeline::selection_to_range],
+    /// [Timeline::selection_to_items]) this frame: done, or why not (IX-2).
+    pub converted: Option<Result<(), SelectionError>>,
 }
 
 /// The timeline widget over a store: keep it between frames.
@@ -167,6 +172,10 @@ pub struct Timeline {
     readout: String,
     /// The selected item: its packet row grows its card.
     selected: Option<(TrackId, u64)>,
+    /// What a plain drag on the lanes does (IX-2).
+    lane_drag: LaneDrag,
+    /// The item a Shift-click selects on from: the last one clicked alone or with Ctrl.
+    anchor_item: Option<ItemRef>,
     /// The seconds the playhead moves by on the view's own clock.
     play_clock: Arc<dyn PlayClock>,
     /// Whether the widget takes the transport keys.
@@ -220,6 +229,7 @@ impl Timeline {
                 selected: None,
                 info: Vec::new(),
                 jump: None,
+                convert: None,
             },
             scroll: 0.0,
             anchor: None,
@@ -232,6 +242,8 @@ impl Timeline {
             info: info::InfoWindows::default(),
             readout: String::new(),
             selected: None,
+            lane_drag: LaneDrag::default(),
+            anchor_item: None,
             play_clock: Arc::new(SystemPlayClock::new()),
             transport_keys: true,
             store,
@@ -437,6 +449,16 @@ impl Timeline {
         self.selected = selected;
     }
 
+    /// What a plain primary drag on the lanes does: select a range, the default, or scrub; Ctrl-drag does the other.
+    pub fn lane_drag(&self) -> LaneDrag {
+        self.lane_drag
+    }
+
+    /// Makes a plain primary drag on the lanes select a range or scrub the cursor from the next frame on.
+    pub fn set_lane_drag(&mut self, lane_drag: LaneDrag) {
+        self.lane_drag = lane_drag;
+    }
+
     /// The tracks of `host`'s lane the pointer reads: its active layer, else the host (TRK-18).
     pub fn active_layer(&self, host: TrackId) -> TrackId {
         self.active.get(&host).copied().unwrap_or(host)
@@ -503,6 +525,7 @@ impl Timeline {
         self.worker.take(&mut self.shown);
         let first = view.cursor();
         let linked = view.sync();
+        let converted = self.take_converted(view);
         let transport_changed = self.transport_keys && transport::keys(ui, view);
         let mut edit = self.edit_keys(ui, view);
         let played = view.advance(&*self.play_clock, frame.run)?;
@@ -546,6 +569,7 @@ impl Timeline {
             idle: NO_SPANS,
             run: frame.run,
             readout: &[],
+            lane_drag: (!self.edit_takes_drags(ui)).then_some(self.lane_drag),
         };
         let cursor = view.cursor().and_then(|t| axis.seconds_of(view.clock(), t)).and_then(|s| axis.along_at(s));
         self.chips.clear();
@@ -565,6 +589,7 @@ impl Timeline {
             cursor,
             focus: self.request.hover.as_ref().map(|h| (h.track, h.ordinals.start, h.ordinals.end)),
         };
+        let before = view.cursor();
         let w = window::show(ui, rect.min, theme, view, &input, &mut content, &mut self.scroll)?;
         // egui counts a widget hovered only above the topmost one that takes clicks or drags: the window's lanes
         let area = ui.allocate_rect(rect, Sense::hover());
@@ -602,14 +627,7 @@ impl Timeline {
             .frame(ui, (rect.min, &a), (theme, &self.shown.tracks, notes, &moves), &self.shown.kinds, layout);
         let sheets = (self.shown.info.as_slice(), self.notes.as_ref());
         self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, sheets);
-        let mut click = None;
-        if let Some(Hit::Lane { slot, along, .. }) = w.clicked {
-            let track = a.slots.get(slot).and_then(Slot::track).map(|t| self.active_layer(t));
-            if let Some(track) = track {
-                self.click(track, f64::from(along));
-            }
-            click = view.cursor().map(|tick| Click { tick, track });
-        }
+        let click = w.clicked.as_ref().and_then(|hit| self.lane_click(ui, view, (&a, hit), before));
         let by = if click.is_some() || w.scrubbed {
             Some(CursorBy::Pointer)
         } else if played {
@@ -667,7 +685,26 @@ impl Timeline {
             transport_changed,
             edit,
             resized,
+            converted,
         })
+    }
+
+    /// A click on a lane: its packet row and its items selected, and where the cursor went; `before` is where the
+    /// cursor was.
+    fn lane_click(&mut self, ui: &Ui, view: &mut ViewState, (a, hit): (&Arrangement, &Hit), before: Option<Tick>) -> Option<Click> {
+        let Hit::Lane { slot, along, .. } = *hit else { return None };
+        let track = a.slots.get(slot).and_then(Slot::track).map(|t| self.active_layer(t));
+        if let Some(track) = track {
+            self.click(track, f64::from(along));
+        }
+        let tick = view.cursor()?;
+        self.select_click(ui, view, (a, hit), (tick, before));
+        Some(Click { tick, track })
+    }
+
+    /// Whether editing takes a plain drag on the lanes this frame: a drawing tool is picked, or Alt draws a span.
+    fn edit_takes_drags(&self, ui: &Ui) -> bool {
+        self.editing.as_ref().is_some_and(|e| e.editor.tool().is_some() || ui.input(|i| i.modifiers.alt))
     }
 
     /// The edit keys pressed this frame, run at the target the view and the hovered item give.

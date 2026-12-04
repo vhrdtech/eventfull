@@ -8,6 +8,7 @@
 mod edit;
 mod jump;
 mod ruler;
+mod selection;
 mod theme;
 mod transport;
 mod widget;

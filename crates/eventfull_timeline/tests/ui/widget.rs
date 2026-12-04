@@ -67,6 +67,8 @@ pub(crate) struct State {
     recorder: Recorder,
     /// Each lane size a frame set, in order.
     resized: Vec<LaneResize>,
+    /// Each conversion of the selection a frame finished, in order, or why it failed.
+    pub(crate) converted: Vec<Result<(), String>>,
 }
 
 fn state(seed: u64) -> State {
@@ -84,10 +86,11 @@ pub(crate) fn state_of(sample: SampleStore) -> State {
         layout: LayoutOwned::new("widget"),
         recorder: Recorder::default(),
         resized: Vec::new(),
+        converted: Vec::new(),
     }
 }
 
-fn harness(seed: u64) -> Harness<'static, State> {
+pub(crate) fn harness(seed: u64) -> Harness<'static, State> {
     harness_with(seed, crate::alloc::count_this_thread)
 }
 
@@ -124,6 +127,7 @@ fn harness_with_options(state: State, options: TimelineOptions) -> Harness<'stat
                 .show(ui, rect, &theme, &mut s.view, &mut s.layout, &frame, Some(&mut s.recorder))
                 .expect("a frame");
             s.resized.extend(r.resized);
+            s.converted.extend(r.converted.map(|c| c.map_err(|e| e.to_string())));
         },
         state,
     )
@@ -143,7 +147,7 @@ pub(crate) fn settle(h: &mut Harness<'_, State>, max: usize) {
 }
 
 /// Steps until `done` holds, waiting for the worker's next list between frames.
-fn until(h: &mut Harness<'_, State>, what: &str, done: impl Fn(&State) -> bool) {
+pub(crate) fn until(h: &mut Harness<'_, State>, what: &str, done: impl Fn(&State) -> bool) {
     for _ in 0..100 {
         h.step();
         if done(h.state()) {

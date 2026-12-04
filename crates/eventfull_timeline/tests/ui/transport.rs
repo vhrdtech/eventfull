@@ -185,14 +185,17 @@ fn keys_step_the_speed_and_a_drag_leaves_follow() {
         pos,
         button: egui::PointerButton::Primary,
         pressed,
-        modifiers: egui::Modifiers::NONE,
+        modifiers: egui::Modifiers::COMMAND,
     };
+    // Ctrl-drag scrubs on the lanes, where a plain drag selects
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::COMMAND));
     h.event(egui::Event::PointerMoved(lane.center()));
     h.event(press(lane.center(), true));
     tick(&mut h);
     h.event(egui::Event::PointerMoved(lane.center() + vec2(-200.0, 0.0)));
     tick(&mut h);
     h.event(press(lane.center() + vec2(-200.0, 0.0), false));
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
     tick(&mut h);
     assert!(h.state().view.transport().is_detached(), "a drag leaves follow");
     let w = h.state().view.window();

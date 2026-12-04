@@ -45,7 +45,7 @@ pub enum SelectionError {
     /// This track counts another clock than the view's, so its ticks are not the range's.
     OtherClock(TrackId),
     /// This track's items did not read.
-    Read(TrackId, Arc<StoreError>),
+    Read(TrackId, Arc<dyn core::error::Error + Send + Sync>),
 }
 
 impl fmt::Display for SelectionError {
@@ -96,15 +96,7 @@ impl Selection {
 
     /// A range alone over `tracks`; no tracks select nothing.
     pub fn range_on(range: TickSpan, tracks: impl IntoIterator<Item = TrackId>) -> Self {
-        let tracks = sorted(tracks);
-        if tracks.is_empty() {
-            return Self::default();
-        }
-        Self {
-            items: Arc::new([]),
-            range: Some(range),
-            tracks: Some(tracks.into()),
-        }
+        Self::default().with_range_on(range, tracks)
     }
 
     /// The selected items, sorted.
@@ -131,6 +123,26 @@ impl Selection {
     /// a range.
     pub fn covered<'a>(&'a self, every: &'a [TrackId]) -> impl Iterator<Item = TrackId> + 'a {
         every.iter().copied().filter(|t| self.covers(*t))
+    }
+
+    /// This selection's items and `range` over every track.
+    #[must_use]
+    pub fn with_range(&self, range: TickSpan) -> Self {
+        Self { items: Arc::clone(&self.items), range: Some(range), tracks: None }
+    }
+
+    /// This selection's items and `range` over `tracks`; no tracks leave the items alone.
+    #[must_use]
+    pub fn with_range_on(&self, range: TickSpan, tracks: impl IntoIterator<Item = TrackId>) -> Self {
+        let tracks = sorted(tracks);
+        if tracks.is_empty() {
+            return Self { items: Arc::clone(&self.items), range: None, tracks: None };
+        }
+        Self {
+            items: Arc::clone(&self.items),
+            range: Some(range),
+            tracks: Some(tracks.into()),
+        }
     }
 
     /// This selection and `items`, the range kept.
@@ -161,10 +173,10 @@ impl Selection {
         }
     }
 
-    /// The range stretched to `to` by its nearer end, `track` joining the tracks it covers; without a range, the range
-    /// from `anchor` to `to` over `track` alone. The items stay.
+    /// The range stretched to `to` by its nearer end, `tracks` joining the tracks it covers; without a range, the range
+    /// from `anchor` to `to` over `tracks` alone. The items stay.
     #[must_use]
-    pub fn extended_to(&self, to: Tick, anchor: Tick, track: TrackId) -> Self {
+    pub fn extended_to(&self, to: Tick, anchor: Tick, tracks: impl IntoIterator<Item = TrackId>) -> Self {
         let (range, tracks) = match self.range {
             Some(r) => {
                 let keep = if to.0.abs_diff(r.start().0) <= to.0.abs_diff(r.end().0) {
@@ -172,27 +184,29 @@ impl Selection {
                 } else {
                     r.start()
                 };
-                let tracks = self.tracks.as_deref().map(|t| sorted(t.iter().copied().chain([track])).into());
-                (span_between(keep, to), tracks)
+                let Some(own) = self.tracks.as_deref() else {
+                    return self.with_range(span_between(keep, to));
+                };
+                (span_between(keep, to), sorted(own.iter().copied().chain(tracks)))
             }
-            None => (span_between(anchor, to), Some(Arc::from([track]))),
+            None => (span_between(anchor, to), sorted(tracks)),
         };
-        Self { items: Arc::clone(&self.items), range: Some(range), tracks }
+        self.with_range_on(range, tracks)
     }
 
     /// The items as one range: the hull of their spans and the range, over their tracks and the range's. A range over
-    /// every track stays over every track. `span_of` gives an item's span on the reference clock.
+    /// every track stays over every track. `span_of` reads an item's span on the reference clock.
     ///
     /// # Errors
     ///
-    /// No item selected, or one whose span `span_of` does not know.
-    pub fn items_as_range(&self, mut span_of: impl FnMut(&ItemRef) -> Option<TickSpan>) -> Result<Self, SelectionError> {
+    /// No item selected, or what `span_of` refuses.
+    pub fn items_as_range(&self, mut span_of: impl FnMut(&ItemRef) -> Result<TickSpan, SelectionError>) -> Result<Self, SelectionError> {
         if self.items.is_empty() {
             return Err(SelectionError::NoItems);
         }
         let mut hull = self.range;
         for item in self.items.iter() {
-            let s = span_of(item).ok_or(SelectionError::Unknown(*item))?;
+            let s = span_of(item)?;
             hull = Some(hull.map_or(s, |h| h.hull(s)));
         }
         let tracks = match (self.range, self.tracks.as_deref()) {
@@ -210,12 +224,12 @@ impl Selection {
     /// refuses.
     pub fn range_as_items(
         &self,
-        every: &[TrackId],
+        every: impl IntoIterator<Item = TrackId>,
         mut items_on: impl FnMut(TrackId, TickSpan, usize) -> Result<Vec<ItemRef>, SelectionError>,
     ) -> Result<Self, SelectionError> {
         let range = self.range.ok_or(SelectionError::NoRange)?;
         let mut items: Vec<ItemRef> = self.items.to_vec();
-        for track in self.covered(every) {
+        for track in every.into_iter().filter(|t| self.covers(*t)) {
             let room = SELECTION_ITEMS_MAX.saturating_sub(items.len());
             items.extend(items_on(track, range, room)?);
             if items.len() > SELECTION_ITEMS_MAX {
@@ -250,18 +264,14 @@ fn span_between(a: Tick, b: Tick) -> TickSpan {
     TickSpan::new(a.min(b), a.max(b)).expect("the earlier tick comes first")
 }
 
-/// The ordinals of the items of `reads` that start in `span` (at its tick, for an instant); none when they are more
-/// than `max`.
+/// The ordinals of the items of `reads` that start in `span`, both its ends included, so the range
+/// [Selection::items_as_range] makes of items gives them back; none when they are more than `max`.
 ///
 /// # Errors
 ///
 /// The items' starts do not read.
 pub fn items_in(reads: EventLayers<'_, '_>, span: TickSpan, max: usize) -> Result<Option<Range<u64>>, StoreError> {
-    let end = if span.is_instant() {
-        span.end().0.saturating_add(1)
-    } else {
-        span.end().0
-    };
+    let end = span.end().0.saturating_add(1);
     let first = reads.lower_bound(span.start().0)?;
     let last = reads.lower_bound(end)?.max(first);
     let fits = usize::try_from(last - first).is_ok_and(|n| n <= max);

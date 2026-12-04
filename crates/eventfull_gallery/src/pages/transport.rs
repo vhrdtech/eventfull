@@ -148,7 +148,7 @@ impl TransportPage {
 /// The transport's buttons, follow and the source of time, and a line of what plays and where the cursor is.
 pub(super) fn controls(ui: &mut Ui, theme: &Theme, view: &mut ViewState, heard: Option<&str>) {
     ui.label(
-        RichText::new("Space: play or pause · L: one times faster · J: one times slower, then backward · K: pause · click: seek · drag: leaves follow")
+        RichText::new("Space: play or pause · L: one times faster · J: one times slower, then backward · K: pause · click: seek · Ctrl+drag: scrub, leaves follow")
             .font(theme.ui_font())
             .color(theme.colors.ink2),
     );

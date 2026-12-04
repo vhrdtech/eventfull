@@ -1,0 +1,98 @@
+//! A selection turned from items into a range and back on the worker, which reads the items' times (IX-2).
+
+use std::sync::Arc;
+
+use eventfull_core::{ItemRef, TrackId};
+use eventfull_store::{Store, TrackShape, Tracks};
+use eventfull_time::{ClockKey, TickSpan};
+use eventfull_view::events::EventLayers;
+use eventfull_view::{Selection, SelectionError};
+
+use super::reads::{LaneError, Readers};
+
+/// The form a selection is to take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConvertTo {
+    /// Its items become a range over their tracks.
+    Range,
+    /// Its range becomes the items starting in it.
+    Items,
+}
+
+/// A selection to turn into another form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ConvertAsk {
+    /// The selection as it was asked.
+    pub from: Selection,
+    /// What it is to become.
+    pub to: ConvertTo,
+}
+
+/// A conversion the worker did.
+#[derive(Debug, Clone)]
+pub(crate) struct Converted {
+    /// What was asked.
+    pub ask: ConvertAsk,
+    /// The selection it became, or why it did not.
+    pub result: Result<Selection, SelectionError>,
+}
+
+/// A track's read failure as a selection's.
+fn read(track: TrackId) -> impl FnOnce(LaneError) -> SelectionError {
+    move |e| SelectionError::Read(track, Arc::new(e))
+}
+
+/// Does what `ask` asks over `tracks` on the reference clock `main`, unless `done` already answers it.
+pub(crate) fn convert(
+    store: &Store,
+    (readers, tracks): (&mut Readers, &Tracks),
+    (ask, main): (Option<&ConvertAsk>, ClockKey),
+    done: &mut Option<Converted>,
+) {
+    let Some(ask) = ask else {
+        *done = None;
+        return;
+    };
+    if done.as_ref().is_some_and(|d| d.ask == *ask) {
+        return;
+    }
+    let result = match ask.to {
+        ConvertTo::Range => ask.from.items_as_range(|item| {
+            let facts = tracks.get(item.track).ok_or(SelectionError::Unknown(*item))?;
+            if facts.clock != main {
+                return Err(SelectionError::OtherClock(item.track));
+            }
+            if !matches!(facts.kind, TrackShape::Events { .. }) {
+                return Err(SelectionError::Unknown(*item));
+            }
+            let layers = readers.reads(store, facts).map_err(read(item.track))?;
+            eventfull_view::span_of(EventLayers::Many(layers), item.ordinal)
+                .map_err(|e| read(item.track)(LaneError::Store(e)))?
+                .ok_or(SelectionError::Unknown(*item))
+        }),
+        ConvertTo::Items => {
+            // a range over every track passes over tracks on other clocks; one naming such a track is refused
+            let every = ask.from.tracks().is_none();
+            let ids = tracks.facts().map(|f| f.id);
+            ask.from.range_as_items(ids, |track, span: TickSpan, room| {
+                let Some(facts) = tracks.get(track).filter(|f| matches!(f.kind, TrackShape::Events { .. })) else {
+                    return Ok(Vec::new());
+                };
+                if facts.clock != main {
+                    return if every {
+                        Ok(Vec::new())
+                    } else {
+                        Err(SelectionError::OtherClock(track))
+                    };
+                }
+                let layers = readers.reads(store, facts).map_err(read(track))?;
+                let run = facts.run;
+                let ordinals = eventfull_view::items_in(EventLayers::Many(layers), span, room)
+                    .map_err(|e| read(track)(LaneError::Store(e)))?
+                    .ok_or(SelectionError::TooManyItems { max: eventfull_view::SELECTION_ITEMS_MAX })?;
+                Ok(ordinals.map(|ordinal| ItemRef { run, track, ordinal }).collect())
+            })
+        }
+    };
+    *done = Some(Converted { ask: ask.clone(), result });
+}

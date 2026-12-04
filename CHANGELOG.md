@@ -16,6 +16,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `Selection::range_on` selects a range on some tracks only; `covers` and `tracks` read the scope (IX-2).
 - `Selection` adds, toggles and extends items and ranges, and turns items into a range and back (IX-2).
+- A drag on the timeline's lanes selects a range on the tracks it crosses; Shift extends it (IX-2).
+- A click selects a mark's items, Shift-click the run, Ctrl-click toggles them (IX-2).
+- `Timeline::selection_to_range` and `selection_to_items` convert the selection on the worker (IX-2).
+- `LaneDrag` and `Timeline::set_lane_drag` set what a plain lane drag does (TL-119).
+
+### Changed
+
+- **Breaking:** a plain lane drag selects; Ctrl-drag or the ruler scrubs (TL-119, IX-2).
+- **Breaking:** `WindowInput::lane_drag` is new; `Selection::extended_to` and the conversions take new arguments (IX-2).
+- `items_in` includes items starting at the span's end, so a run's range gives it back (IX-2).
 
 ## [0.57.2] - 2026-12-04
 

@@ -1111,7 +1111,7 @@ checked against the code on 3 Dec 2026.
   - The window's wheel, drags and clicks work as in a video editor, one table for both orientations (`arrange::wheel`).
   - Where: `eventfull_view/src/arrange/mod.rs`, `eventfull_timeline/src/window/`; P2555 `design/ui-prototype.md`.
   - Tested: `eventfull_timeline/tests/ui/window.rs`; `eventfull_view/tests/it/arrange.rs`.
-  - Open: a plain drag's meaning as a setting (IX-11).
+  - A plain drag on the lanes selects (IX-2) or scrubs, as `Timeline::set_lane_drag` sets; Ctrl does the other.
 - ✅ **TL-120 packets-out**
   - `Pump::open_source` demuxes a file, pipe or segments into `SourcePacket`s with `StreamParams`; `Pump::run_from`
     reads spans.
@@ -1301,20 +1301,28 @@ nothing of how the user works with it. There was no cursor, no selection and no 
 that model; the new viewer starts here.
 
 - 🚧 **IX-1 cursor-and-skimmer**
-  - A click on a lane or the ruler parks the cursor, a drag scrubs it (TL-119); `ViewContext` shares it (API-1).
+  - A click on a lane or the ruler parks the cursor; a drag on the ruler or the cursor's line, or a Ctrl-drag on the
+    lanes, scrubs it (TL-119); `ViewContext` shares it (API-1).
   - Where: `eventfull_view/src/state.rs`, `context.rs`; `eventfull_timeline/src/window/mod.rs`.
   - Tested: `eventfull_timeline/tests/ui/window.rs`
-    (`a_drag_on_the_ruler_or_the_lanes_moves_the_cursor_and_the_player_hears`), `eventfull_view/tests/it/context.rs`.
+    (`a_drag_on_the_ruler_or_a_ctrl_drag_on_the_lanes_moves_the_cursor_and_the_player_hears`),
+    `eventfull_view/tests/it/context.rs`.
   - Open: the skimmer following the pointer, its time and delta to the cursor, side views previewing it.
 - 🚧 **IX-2 selection-model**
   - `Selection` holds items and a range, the hover apart (`ViewState::hover`); linked views share both.
   - A range covers every track or only some (`Selection::range_on`, `covers`); Shift's extension moves the nearer end.
   - Items turn into a range over their tracks and back (`items_as_range`, `range_as_items`), at most
-    `SELECTION_ITEMS_MAX` items.
-  - Where: `eventfull_view/src/selection.rs`, `state.rs`, `context.rs`, `command.rs`.
-  - Tested: `eventfull_view/tests/it/selection.rs`, `tests/it/context.rs`, `tests/it/commands.rs`.
-  - Open: click and drag selection in the widget (a click selects only a packet row or user item), select by kind or
-    instant.
+    `SELECTION_ITEMS_MAX` items; the widget reads their times on its worker (`Timeline::selection_to_range`,
+    `selection_to_items`).
+  - In the widget a drag on the lanes selects a range on the tracks it crosses, Shift extends it, Ctrl (Cmd) scrubs
+    instead (`LaneDrag`, `Timeline::set_lane_drag`); a click selects a mark's items, Shift the run from the last one
+    clicked, Ctrl toggles them; the wash covers only the tracks of the range.
+  - Where: `eventfull_view/src/selection.rs`, `state.rs`, `context.rs`, `command.rs`;
+    `eventfull_timeline/src/window/select.rs`, `src/widget/select.rs`, `src/widget/convert.rs`.
+  - Tested: `eventfull_view/tests/it/selection.rs`, `tests/it/context.rs`, `tests/it/commands.rs`;
+    `eventfull_timeline/tests/ui/selection.rs`.
+  - Open: select by kind or instant; palette commands for the conversions; an outline on selected marks. A layered
+    track's `ItemRef` holds the lane's ordinal, not its source run's.
 - 🚧 **IX-3 selection-readout**
   - `arrange::readout` lays out the readout bar: cursor, selection ends, Δ, rate, host fields, dropped to fit.
   - Where: `eventfull_view/src/arrange/readout.rs`, `eventfull_timeline/src/window/chrome.rs`.
