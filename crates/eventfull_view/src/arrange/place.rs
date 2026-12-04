@@ -30,6 +30,8 @@ struct Pending {
     whole_head: bool,
     /// A lane of default size, which grows into spare room.
     grows: bool,
+    /// A track's lane: its default size, which it counts at while the room is shared.
+    default_across: Option<f32>,
 }
 
 /// A group head before it is placed: its slots.
@@ -147,6 +149,7 @@ pub(super) fn slots(input: &Input) -> Placed {
                     out.push(SlotKind::Track(*track), g, *depth, size.across, false);
                     if let Some(p) = out.slots.last_mut() {
                         p.grows = size.grows;
+                        p.default_across = Some(size.default_across);
                     }
                 }
                 Entry::Group { key, label, depth, collapsed, members } => {
@@ -225,14 +228,18 @@ impl Placed {
             across1: self.content,
             whole_head,
             grows: false,
+            default_across: None,
         });
     }
 
     /// Grows the lanes of default size to share the room `view` leaves across, each at most [GROW_MAX] times its size
-    /// and to whole points, so the lanes fill the window without overflowing it.
+    /// and to whole points, so the lanes fill the window without overflowing it. A lane a person sized counts at its
+    /// default size, as if it grew too: its own size moves no other lane, and the lanes may overflow or leave room.
     fn grow(&mut self, view: f32) {
-        let spare = view - self.content;
-        let growing: f32 = self.slots.iter().filter(|p| p.grows).map(|p| p.across1 - p.across0).sum();
+        let lanes = || self.slots.iter().filter_map(|p| p.default_across.map(|d| (p, d)));
+        let sized: f32 = lanes().filter(|(p, _)| !p.grows).map(|(p, d)| p.across1 - p.across0 - d).sum();
+        let spare = view - (self.content - sized);
+        let growing: f32 = lanes().map(|(_, d)| d).sum();
         if spare <= 0.0 || growing <= 0.0 {
             return;
         }

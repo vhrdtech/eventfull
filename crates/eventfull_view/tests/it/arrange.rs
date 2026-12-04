@@ -77,7 +77,12 @@ fn lane_size(o: Orientation) -> impl Fn(TrackId, Option<u16>) -> LaneSize {
             (Orientation::Horizontal, 5) => 136.0,
             (Orientation::Horizontal, _) => 32.0,
         };
-        LaneSize { across, tall_head: t.0 == 5, grows: false }
+        LaneSize {
+            across,
+            tall_head: t.0 == 5,
+            grows: false,
+            default_across: across,
+        }
     }
 }
 
@@ -285,16 +290,23 @@ fn without_a_marker_the_marker_lane_and_column_take_no_room() {
     assert_eq!(a.hit(10.0, 188.0), Some(Hit::Ruler(100.0)));
 }
 
+/// Lanes of default size grow to fill the window across; a lane a person sized keeps its size and moves no other lane
+/// (TL-135, TL-147).
 #[test]
 fn lanes_of_default_size_grow_to_fill_the_window_across() {
     let o = Orientation::Vertical;
     let sizes = sizes(o);
     let lanes = lanes(true);
-    let input = |grows: bool, w: f32| {
-        let lane = move |t: TrackId, px: Option<u16>| LaneSize {
-            across: 110.0,
-            tall_head: false,
-            grows: grows && t.0 != 9 && px.is_none(),
+    // track 9 sized by a person at `nine` points
+    let input = |grows: bool, w: f32, nine: Option<f32>| {
+        let lane = move |t: TrackId, _: Option<u16>| {
+            let set = nine.filter(|_| t.0 == 9);
+            LaneSize {
+                across: set.unwrap_or(110.0),
+                tall_head: false,
+                grows: grows && set.is_none(),
+                default_across: 110.0,
+            }
         };
         arrange(&Input {
             settings: WindowSettings { orientation: o, ..WindowSettings::default() },
@@ -308,18 +320,33 @@ fn lanes_of_default_size_grow_to_fill_the_window_across() {
             markers: true,
         })
     };
-    let fixed = input(false, 2400.0);
+    let fixed = input(false, 2400.0, None);
     assert!(fixed.scroll.content < fixed.scroll.view, "room to spare: {:?}", fixed.scroll);
-    let grown = input(true, 2400.0);
+    let grown = input(true, 2400.0, None);
     assert!(grown.scroll.content <= grown.scroll.view, "no overflow: {:?}", grown.scroll);
     assert!(grown.scroll.view - grown.scroll.content < 9.0, "filled to whole points: {:?}", grown.scroll);
     let width = |a: &Arrangement, id: u64| a.slots.iter().find(|s| s.track() == Some(TrackId(id))).map(|s| s.body.width());
     assert!(width(&grown, 1) > Some(110.0), "a default column grows: {:?}", width(&grown, 1));
-    assert_eq!(width(&grown, 9), Some(110.0), "a set size stays");
     assert_eq!(grown.slots[0].body.width(), 30.0, "a folded group's column stays");
-    let wide = input(true, 20_000.0);
+    for nine in [40.0, 400.0] {
+        let sized = input(true, 2400.0, Some(nine));
+        assert_eq!(width(&sized, 9), Some(nine), "a set size stays");
+        let others = |a: &Arrangement| -> Vec<(f32, f32)> {
+            a.slots
+                .iter()
+                .filter(|s| s.track() != Some(TrackId(9)))
+                .map(|s| (s.across1 - s.across0, s.body.x0))
+                .collect()
+        };
+        let before = |a: &Arrangement| a.slots.iter().take_while(|s| s.track() != Some(TrackId(9))).count();
+        let n = before(&grown);
+        assert_eq!(others(&sized).get(..n), others(&grown).get(..n), "the lanes before it stay where they were");
+        let sizes = |a: &Arrangement| -> Vec<f32> { others(a).iter().map(|x| x.0).collect() };
+        assert_eq!(sizes(&sized), sizes(&grown), "a set size of {nine} moves no other lane");
+    }
+    let wide = input(true, 20_000.0, None);
     assert_eq!(width(&wide, 1), Some(110.0 * arrange::GROW_MAX), "at most GROW_MAX times its size");
-    let narrow = input(true, 720.0);
+    let narrow = input(true, 720.0, None);
     assert_eq!(width(&narrow, 1), Some(110.0), "lanes that overflow do not grow");
 }
 

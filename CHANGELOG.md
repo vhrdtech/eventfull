@@ -38,6 +38,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `ArgKind` and `CommandArg` have `Digits` and `DigitsFrom`; a host's exhaustive match adds them (IX-12).
 - The cursor between two samples holds the last one, one value, where it wrote both: steady on live runs (TRK-2).
 - Breaking: `SeriesLaneInput::readout`, `CursorValue::held`, `ArgKind::CursorReadout` and `CommandArg::CursorReadout` are new (TRK-2).
+- Breaking: `LaneSize` has a `default_across` field, the lane's size by its kind (TL-147).
+
+### Fixed
+
+- A resized, shown or detached lane keeps its place; the layout's lane list orders nothing (TL-13, TL-135).
+- Resizing a lane no longer shrinks or grows the other lanes; its edge follows the pointer (TL-135, TL-147).
 
 ## [0.58.0] - 2026-12-04
 

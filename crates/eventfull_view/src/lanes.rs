@@ -176,7 +176,7 @@ pub struct Lanes {
 /// has a map path to `to`. A track listed twice counts once.
 pub fn build(tracks: &[TrackInfo], layout: &LayoutOwned, reference: ClockKey, has_path: impl Fn(ClockKey, ClockKey) -> bool) -> Lanes {
     let cx = Cx::new(layout);
-    let order = ordered(tracks, &cx);
+    let order = ordered(tracks);
 
     let mut lanes = Lanes::default();
     let mut mapped: BTreeMap<ClockKey, bool> = BTreeMap::new();
@@ -201,10 +201,10 @@ pub fn build(tracks: &[TrackInfo], layout: &LayoutOwned, reference: ClockKey, ha
     lanes
 }
 
-/// `tracks` in lane order, each once: layout position, then path, then id.
-fn ordered<'t>(tracks: &'t [TrackInfo], cx: &Cx) -> Vec<&'t TrackInfo> {
+/// `tracks` in lane order, each once: path, then id. A lane's settings in the layout never move it.
+fn ordered(tracks: &[TrackInfo]) -> Vec<&TrackInfo> {
     let mut order: Vec<&TrackInfo> = tracks.iter().collect();
-    order.sort_by(|a, b| (cx.position(a.id), &a.path, a.id).cmp(&(cx.position(b.id), &b.path, b.id)));
+    order.sort_by(|a, b| (&a.path, a.id).cmp(&(&b.path, b.id)));
     let mut seen = BTreeSet::new();
     order.retain(|t| seen.insert(t.id));
     order
@@ -531,10 +531,10 @@ pub fn add_layer(
     let (layers, hinted) = {
         let cx = Cx::new(layout);
         let axis = |c: ClockKey| if c == reference || has_path(c, reference) { reference } else { c };
-        let shown: BTreeMap<TrackId, &TrackInfo> = ordered(tracks, &cx).into_iter().filter(|t| !cx.hidden(t)).map(|t| (t.id, t)).collect();
+        let shown: BTreeMap<TrackId, &TrackInfo> = ordered(tracks).into_iter().filter(|t| !cx.hidden(t)).map(|t| (t.id, t)).collect();
         let h = *shown.get(&host).ok_or(LayerRefused::Host(host))?;
         let on_axis = axis(h.clock);
-        let group: Vec<&TrackInfo> = ordered(tracks, &cx)
+        let group: Vec<&TrackInfo> = ordered(tracks)
             .into_iter()
             .filter(|t| shown.contains_key(&t.id) && axis(t.clock) == on_axis)
             .collect();
@@ -561,7 +561,7 @@ pub fn add_layer(
 pub fn remove_layer(layout: &mut LayoutOwned, tracks: &[TrackInfo], host: TrackId, layer: LayerRef) -> bool {
     let (layers, hinted) = {
         let cx = Cx::new(layout);
-        let order = ordered(tracks, &cx);
+        let order = ordered(tracks);
         let hinted = hinted(&order, &cx, host);
         let mut layers = layout.overlay_of(host).map_or_else(|| hinted.clone(), |o| o.layers.clone());
         let before = layers.len();
@@ -695,8 +695,8 @@ fn shared(a: &[String], b: &[String]) -> usize {
 /// The layout with its lane settings and group membership by track.
 struct Cx<'a> {
     layout: &'a LayoutOwned,
-    /// Each track's first lane setting and its place in the layout's order
-    defs: BTreeMap<TrackId, (usize, LaneDef)>,
+    /// Each track's first lane setting
+    defs: BTreeMap<TrackId, LaneDef>,
     /// The first group a person made that names each track
     groups: BTreeMap<TrackId, usize>,
 }
@@ -704,8 +704,8 @@ struct Cx<'a> {
 impl<'a> Cx<'a> {
     fn new(layout: &'a LayoutOwned) -> Self {
         let mut defs = BTreeMap::new();
-        for (i, l) in layout.lanes.iter().enumerate() {
-            defs.entry(l.track).or_insert((i, *l));
+        for l in &layout.lanes {
+            defs.entry(l.track).or_insert(*l);
         }
         let mut groups = BTreeMap::new();
         for (i, g) in layout.groups.iter().enumerate() {
@@ -717,11 +717,7 @@ impl<'a> Cx<'a> {
     }
 
     fn def(&self, track: TrackId) -> Option<&LaneDef> {
-        self.defs.get(&track).map(|(_, l)| l)
-    }
-
-    fn position(&self, track: TrackId) -> usize {
-        self.defs.get(&track).map_or(usize::MAX, |(i, _)| *i)
+        self.defs.get(&track)
     }
 
     /// The person's lane setting wins over the producer's hint.
