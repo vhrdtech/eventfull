@@ -1272,6 +1272,19 @@ checked against the code on 3 Dec 2026.
   - Cursor, hover and selection link both ways through `ViewContext` (API-1): the selection highlights its stretch of
     path, a click on the path moves the cursor; several runs as ghost layers.
   - Open: everything; first consumer gripandgo (micromouse pose over the maze). Covers TL-20's open 2D orientation plot.
+- 📋 **TL-151 grid-snapshots**
+  - A track of 2D grid snapshots: cells with a value, a colour and edge flags, shown as a picture lane and, at the
+    cursor, as a full grid beside the timeline; a step through changes.
+  - Open: everything; the payload as a wire_weaver item (CORE) rather than a picture. First consumer gripandgo (a
+    solver's wall map and flood-fill distances over a run).
+- 📋 **TL-152 xy-geometry**
+  - Timed geometry in the XY view (TL-150): points, segments and polylines with a style, shown for the cursor's time
+    or a selection; the timeline lane shows when they exist.
+  - Open: everything; first consumer gripandgo (rangefinder rays, collision points).
+- 📋 **TL-153 series-axis**
+  - The horizontal axis follows a monotonic series instead of time (distance along a path, cell index), so runs at
+    different speeds line up; cursor and selection map back to time.
+  - Open: everything; first consumer gripandgo (runs compared by distance travelled).
 
 ## Interaction (`IX`)
 
