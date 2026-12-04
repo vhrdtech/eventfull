@@ -42,6 +42,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- Degrees, standard gravity, percent and other units without prefixes write plain decimals: "0.000000 °", not "−23.9 n°" (TL-45).
 - A resized, shown or detached lane keeps its place; the layout's lane list orders nothing (TL-13, TL-135).
 - Resizing a lane no longer shrinks or grows the other lanes; its edge follows the pointer (TL-135, TL-147).
 - Breaking: `eventfull_view::{BUNDLE, API_HASH}` are `SOURCE_BUNDLE` and `SOURCE_API_HASH`, made in rustc by `source_bundle!`; no build script (API-2).

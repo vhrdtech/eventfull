@@ -15,6 +15,8 @@ use crate::axis::Orientation;
 use crate::digits::{MinusSign, StackText};
 use crate::ruler::MINUS;
 
+use super::units::takes_prefix;
+
 /// Mantissas of a round bound, in tenths: 1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8 and 10 times a power of ten.
 pub const ROUND_TENTHS: [i64; 11] = [10, 12, 15, 20, 25, 30, 40, 50, 60, 80, 100];
 /// Mantissas of a round step between bounds, in tenths: 1, 2, 2.5 and 5 times a power of ten.
@@ -347,8 +349,10 @@ const PREFIXES: [&str; 13] = ["a", "f", "p", "n", "\u{b5}", "m", "", "k", "M", "
 /// Where the empty prefix sits in [PREFIXES].
 const PREFIX_ONE: i32 = 6;
 
-/// Ten to `exp10` with `unit`, an SI prefix taking the thousands: "100 mA", "10 µA", "1 kV". Without a unit,
-/// plain decimals from 0.001 to 1000, else "1e−6".
+/// Ten to `exp10` with `unit`, an SI prefix taking the thousands: "100 mA", "10 µA", "1 kV".
+///
+/// Without a unit, or with one that takes no prefix ([super::takes_prefix]), plain decimals from 0.001 to 1000, else
+/// "1e−6": "0.01 °", "1e−6 °".
 pub fn decade_text(exp10: i32, unit: &str) -> String {
     decade_shown(exp10, unit).to_string()
 }
@@ -356,13 +360,14 @@ pub fn decade_text(exp10: i32, unit: &str) -> String {
 /// [decade_text], written straight into a formatter.
 pub(crate) fn decade_shown(exp10: i32, unit: &str) -> impl fmt::Display + '_ {
     fmt::from_fn(move |f| {
-        if unit.is_empty() {
-            return if (-3..=3).contains(&exp10) {
-                write!(f, "{}", Round { mantissa: 1, exp10 }.shown())
+        if !takes_prefix(unit) {
+            if (-3..=3).contains(&exp10) {
+                write!(f, "{}", Round { mantissa: 1, exp10 }.shown())?;
             } else {
                 f.write_str("1e")?;
-                write!(MinusSign::new(f), "{exp10}")
-            };
+                write!(MinusSign::new(f), "{exp10}")?;
+            }
+            return write!(f, "{}", Unit(unit));
         }
         let k = exp10.div_euclid(3).clamp(-PREFIX_ONE, PREFIX_ONE);
         let rest = exp10 - 3 * k;
@@ -480,6 +485,9 @@ const LANE_DECIMALS_MAX: usize = 20;
 /// Decades a lane without a unit writes in plain decimals, from 0.001 to under a million; past them it writes a
 /// power of ten by thousands after the digits: "561e−9".
 const PLAIN_DECADES: std::ops::RangeInclusive<i32> = -3..=5;
+/// The lowest decade a lane in a unit without prefixes ([super::takes_prefix]) counts its digits from: under a range
+/// this small it writes the decimals of 0.001, and values below them read as 0 ("0.00000 °"), never as noise.
+const UNPREFIXED_DECADE_MIN: i32 = -3;
 
 /// How a lane writes its values: one SI prefix for the whole lane and a fixed count of decimals (TL-45).
 ///
@@ -512,6 +520,11 @@ impl LaneDigits {
             return bound;
         }
         let Some(e) = range.hi.decade_below(range.lo) else { return bound };
+        let e = if unit.is_empty() || takes_prefix(unit) {
+            e
+        } else {
+            e.max(UNPREFIXED_DECADE_MIN)
+        };
         let span = usize::try_from(i32::from(digits) - 1 - (e - bound.exp10)).unwrap_or(0).min(LANE_DECIMALS_MAX);
         Self { decimals: bound.decimals.max(span), ..bound }
     }
@@ -522,11 +535,16 @@ impl LaneDigits {
         Self::of_decade(if v.is_finite() && v != 0.0 { decade_down(v.abs()) } else { None }, digits, unit)
     }
 
-    /// The digits of values whose leading digit is at ten to `decade`; None as values near 1.
+    /// The digits of values whose leading digit is at ten to `decade`; None as values near 1. A unit without prefixes
+    /// ([super::takes_prefix]) writes plain decimals, counted from [UNPREFIXED_DECADE_MIN] at the least.
     fn of_decade(decade: Option<i32>, digits: u8, unit: &str) -> Self {
         let e = decade.unwrap_or(0);
         let k = if unit.is_empty() && PLAIN_DECADES.contains(&e) {
             0
+        } else if !unit.is_empty() && !takes_prefix(unit) {
+            let e = e.max(UNPREFIXED_DECADE_MIN);
+            let decimals = usize::try_from(i32::from(digits) - 1 - e).unwrap_or(0).min(LANE_DECIMALS_MAX);
+            return Self { exp10: 0, decimals };
         } else {
             e.div_euclid(3).clamp(-PREFIX_ONE, PREFIX_ONE)
         };
@@ -931,6 +949,32 @@ mod tests {
         // a log axis: each value in its own prefix
         assert_eq!(LaneDigits::of_value(0.000_045_6, 3, "A").value_text(0.000_045_6, "A"), "45.6 \u{b5}A");
         assert_eq!(LaneDigits::of_value(0.0, 3, "A").value_text(0.0, "A"), "0.00 A");
+    }
+
+    /// TL-45: degrees, standard gravity and percent take no prefix: a lane writes plain decimals, and a value under
+    /// the lane's resolution reads as 0, never "−23.9 n°" or "242 mg".
+    #[test]
+    fn a_unit_without_prefixes_writes_plain_decimals() {
+        let of = |lo, hi, digits, unit| LaneDigits::of_range(range(lo, hi), digits, unit);
+        // a slip angle of noise: ±100 n° writes the decimals of 0.001 ° at the most
+        let noise = of((-1, -7), (1, -7), 4, "\u{b0}");
+        assert_eq!(noise, LaneDigits { exp10: 0, decimals: 6 });
+        assert_eq!(noise.value_text(-23.9e-9, "\u{b0}"), "0.000000 \u{b0}");
+        assert_eq!(noise.value_text(-0.000_012_34, "\u{b0}"), "\u{2212}0.000012 \u{b0}");
+        assert_eq!(of((-25, 0), (25, 0), 4, "\u{b0}").value_text(-23.94, "\u{b0}"), "\u{2212}23.94 \u{b0}");
+        assert_eq!(of((-5, -1), (5, -1), 3, "g").value_text(0.2424, "g"), "0.242 g");
+        assert_eq!(of((0, 0), (15, 2), 3, "%").value_text(1234.0, "%"), "1234 %");
+        assert_eq!(of((0, 0), (1, 0), 3, "\u{b0}/s").value_text(0.5, "\u{b0}/s"), "0.50 \u{b0}/s");
+        // over a narrow span too
+        let span = LaneDigits::of_lane(range((10_000_001, -7), (10_000_002, -7)), (3, DigitsFrom::Span), "\u{b0}");
+        assert_eq!(span.value_text(1.000_000_15, "\u{b0}"), "1.00000 \u{b0}");
+        assert_eq!(LaneDigits::of_value(4.56e-8, 3, "\u{b0}").value_text(4.56e-8, "\u{b0}"), "0.00000 \u{b0}");
+        // ticks and ranges: exact, without a prefix
+        assert_eq!(decade_text(-9, "\u{b0}"), "1e\u{2212}9 \u{b0}");
+        assert_eq!(decade_text(-2, "g"), "0.01 g");
+        assert_eq!(range((-1, -7), (1, -7)).text("\u{b0}"), "\u{b1}0.0000001 \u{b0}");
+        // a unit that takes them still does
+        assert_eq!(of((-5, -1), (5, -1), 3, "m/s\u{b2}").value_text(0.2424, "m/s\u{b2}"), "242 mm/s\u{b2}");
     }
 
     /// TL-45: a range's bounds are written exactly, in its prefix; without a unit as plain decimals.

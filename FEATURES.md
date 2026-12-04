@@ -791,17 +791,20 @@ checked against the code on 3 Dec 2026.
     `ValueScale`, `RangeRule` and `CursorValue`.
   - A lane with a unit writes its cursor value, linear ticks and range texts in one SI prefix from its range's larger
     bound (`LaneDigits`): "700 mm/s", "0.12 mm". A log axis prefixes each value. Ticks and ranges stay exact.
+  - A unit without prefixes (`takes_prefix`: degrees, `g` as standard gravity, %, levels, units already prefixed, and
+    those exact_units marks) writes plain decimals, from 0.001 at the finest: noise reads "0.00000 °", never "n°".
   - Each lane's significant digits are a setting (`LaneDef::digits`, `Digits`): 3 unless set, the cursor readout one
     more; its menu steps them. Floats without a unit and decoded fields' floats round too; integers stay exact.
   - Where a lane counts them is a setting too (`LaneDef::digits_from`, `DigitsFrom`): over the range's span by
     default, so 1000.1 to 1000.3 reads "1000.100", or at the larger bound ("1000"); set from the lane menu.
   - Between two samples the cursor holds the last by default, one value in its digits (TRK-2).
-  - Where: `eventfull_view/src/series/` (`mod.rs`, `scale.rs`, `range.rs`, `cursor.rs`), `src/decode/fields.rs`,
+  - Where: `eventfull_view/src/series/` (`mod.rs`, `scale.rs`, `units.rs`, `range.rs`, `cursor.rs`), `src/decode/fields.rs`,
     `eventfull_timeline/src/series.rs`, `src/widget/lane_menu.rs`; CHANGELOG TL-45; data CORE-50.
   - Tested: `eventfull_view/tests/it/series.rs` (`a_lanes_digits_set_what_its_cursor_writes`), `tests/it/layout.rs`
     (`lane_digits_read_across_their_version`, `lane_digits_from_and_readout_read_across_their_version`),
     `tests/it/series.rs` (`a_narrow_range_counts_its_digits_over_its_span`), `eventfull_gallery/tests/it/series.rs`; `eventfull_gpu` `autorange_*`;
-    `series::scale::tests`, `decode::tests::fields_write_floats_to_the_lanes_digits`; `eventfull_timeline/tests/ui/widget.rs`
+    `series::scale::tests` (`a_unit_without_prefixes_writes_plain_decimals`), `series::units::tests`,
+    `decode::tests::fields_write_floats_to_the_lanes_digits`; `eventfull_timeline/tests/ui/widget.rs`
     `the_lane_menu_sets_the_digits_of_its_values`.
   - Open: hover min, mean and max; RMS band; step interpolation; gap policy; reference lines; axis drag and wheel;
     the unit read from the track's exact_units type; scales shared by unit; stack and fit; normalised overlay;

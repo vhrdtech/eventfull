@@ -34,6 +34,7 @@ mod cursor;
 mod range;
 pub(crate) mod read;
 mod scale;
+mod units;
 mod wrap;
 
 use std::num::NonZeroU64;
@@ -57,6 +58,7 @@ pub use scale::{
     Digits, DigitsFrom, Extents, LOG_DECADES_MAX, LaneDigits, ROUND_SLACK, ROUND_TENTHS, Round, ValueAxis, ValueMap, ValueRange,
     ValueScale, decade_text, round_up, worth_text,
 };
+pub use units::{UNPREFIXED, takes_prefix};
 pub use wrap::Wrap;
 
 /// More samples than this per point draw as an envelope, fewer as a line through each sample.
