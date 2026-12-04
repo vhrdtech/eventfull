@@ -144,7 +144,7 @@ fn a_manual_clock_plays_the_playhead_and_follow_turns_the_page() {
 }
 
 #[test]
-fn keys_run_the_ladder_and_a_drag_leaves_follow() {
+fn keys_step_the_speed_and_a_drag_leaves_follow() {
     let mut h = harness((0.0, 4.0));
     settle(&mut h);
     let speed = |h: &Harness<'_, State>| h.state().view.transport().playing().map(Speed::times);
@@ -153,13 +153,16 @@ fn keys_run_the_ladder_and_a_drag_leaves_follow() {
     assert_eq!(speed(&h), Some(1), "L plays forward; without a cursor from the window's start");
     h.key_press(Key::L);
     tick(&mut h);
-    assert_eq!(speed(&h), Some(2), "L again doubles");
+    assert_eq!(speed(&h), Some(2), "L again: one times faster");
     let before = cursor_s(&h);
     tick(&mut h);
     assert!((cursor_s(&h) - before - 2.0 * FRAME_S).abs() < 1e-9, "twice real time");
     h.key_press(Key::J);
     tick(&mut h);
-    assert_eq!(speed(&h), Some(-1), "J plays back");
+    assert_eq!(speed(&h), Some(1), "J: one times slower");
+    h.key_press(Key::J);
+    tick(&mut h);
+    assert_eq!(speed(&h), Some(-1), "J from real time plays back");
     h.key_press(Key::K);
     let r = tick(&mut h);
     assert!(r.transport_changed);

@@ -12,6 +12,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Transport::set_top_speed` and `top_speed` bound the speed steps; `SPEED_TOP_DEFAULT` is 8 (IX-22).
+
+### Changed
+
+- L and J step the speed one times each way, J through real time into backward; no press doubles (IX-22).
+- `Speed::new` takes any times but 0 and -128; `SPEED_MAX` is gone, `Speed::magnitude` is new (IX-22).
+
 ## [0.57.1] - 2026-12-04
 
 ### Added

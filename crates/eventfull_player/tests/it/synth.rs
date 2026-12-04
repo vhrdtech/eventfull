@@ -120,7 +120,7 @@ fn plays_frame_exact(video: VideoReader, sound: SoundReader) {
         check(&mut player, false);
     }
     player.seek(Tick(S));
-    player.play(Speed::new(8).expect("a rung"));
+    player.play(Speed::new(8).expect("a speed"));
     for _ in 0..30 {
         wall.step(1.0 / 120.0);
         check(&mut player, true);

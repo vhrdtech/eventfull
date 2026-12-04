@@ -1342,7 +1342,8 @@ that model; the new viewer starts here.
     (`the_follow_button_turns_follow_off_and_takes_the_view_back_after_a_pan`).
   - Open: a fit state, End to re-attach, freezing while typing, a trigger driving the view (CORE-43).
 - 🚧 **IX-15 replay-transport**
-  - `Transport` in `ViewState` plays the cursor by a `PlayClock` times the speed; Space, J, K, L as `transport.*`.
+  - `Transport` in `ViewState` plays the cursor by a `PlayClock` times the speed; Space, J, K, L as `transport.*`
+    (speed steps: IX-22).
   - Where: `eventfull_view/src/transport.rs`, `state.rs`; `eventfull_timeline/src/widget/transport.rs`.
   - Tested: `eventfull_view/tests/it/transport.rs`, `eventfull_timeline/tests/ui/transport.rs`; gallery page Transport.
   - Open: stepping, looping the selection, stop conditions, event-paced play (CORE-55).
@@ -1362,6 +1363,12 @@ that model; the new viewer starts here.
   - Where: `eventfull_view/src/transport.rs`, `state.rs`; `eventfull_timeline/src/widget/transport.rs`.
   - Tested: `eventfull_timeline/tests/ui/transport.rs` (`the_host_drives_the_playhead_and_hears_of_clicks`),
     `eventfull_view/tests/it/transport.rs` (`the_host_drives_the_playhead_and_follow_keeps_it_in_view`).
+- ✅ **IX-22 shuttle-speed**
+  - L steps the speed one times faster, J one times slower, through real time into backward; K pauses, play starts at 1.
+  - `Transport::set_top_speed` bounds the steps (`SPEED_TOP_DEFAULT` 8, at most `SPEED_LIMIT` 127).
+  - Where: `eventfull_view/src/transport.rs`; `eventfull_timeline/src/widget/transport.rs`; gallery page Transport.
+  - Tested: `eventfull_view/tests/it/transport.rs` (`l_and_j_step_one_times_each_way_and_k_pauses`,
+    `the_top_speed_bounds_the_steps_and_slows_faster_play`).
 
 ## Tracks and layout (`TRK`)
 

@@ -127,7 +127,7 @@ fn above_two_times_every_frame_of_the_fast_video_shows() {
     for (times, from) in [(4, S), (8, S), (-4, 9 * S), (-8, 9 * S)] {
         r.seek(Tick(from));
         r.clear();
-        r.player.play(Speed::new(times).expect("a rung"));
+        r.player.play(Speed::new(times).expect("a speed"));
         let mut seen = BTreeSet::new();
         for _ in 0..60 {
             r.step();
@@ -147,7 +147,7 @@ fn at_one_and_two_times_the_video_plays() {
     for (times, from) in [(1, S), (2, S), (-1, 9 * S), (-2, 9 * S)] {
         r.seek(Tick(from));
         r.clear();
-        r.player.play(Speed::new(times).expect("a rung"));
+        r.player.play(Speed::new(times).expect("a speed"));
         for _ in 0..30 {
             r.step();
             let (want, shown) = (r.want(), r.shown());
@@ -169,7 +169,7 @@ fn past_the_fast_videos_end_the_keyframes_show_and_back() {
     let end = Tick(5 * S);
     r.seek(Tick(4 * S));
     r.clear();
-    r.player.play(Speed::new(8).expect("a rung"));
+    r.player.play(Speed::new(8).expect("a speed"));
     for _ in 0..30 {
         r.step();
         if r.player.position() < end {
@@ -187,7 +187,7 @@ fn past_the_fast_videos_end_the_keyframes_show_and_back() {
     let d = Rig::decoded(&r.log);
     assert!(!d.is_empty() && d.iter().all(|o| o % GOP == 0), "keyframes only: {d:?}");
 
-    r.player.play(Speed::new(-8).expect("a rung"));
+    r.player.play(Speed::new(-8).expect("a speed"));
     for _ in 0..30 {
         r.step();
     }
@@ -198,7 +198,7 @@ fn past_the_fast_videos_end_the_keyframes_show_and_back() {
 #[test]
 fn a_pause_after_fast_play_shows_the_videos_frame() {
     let mut r = rig(Some(PROXY_FRAMES));
-    r.player.play(Speed::new(8).expect("a rung"));
+    r.player.play(Speed::new(8).expect("a speed"));
     for _ in 0..20 {
         r.step();
     }
@@ -215,7 +215,7 @@ fn a_pause_after_fast_play_shows_the_videos_frame() {
 fn the_frame_source_gives_the_fast_picture_for_each_frame_it_stands_for() {
     let mut r = rig(Some(PROXY_FRAMES));
     let frames = r.player.frames();
-    r.player.play(Speed::new(4).expect("a rung"));
+    r.player.play(Speed::new(4).expect("a speed"));
     for _ in 0..20 {
         r.step();
     }
@@ -245,7 +245,7 @@ fn await_dropped(log: &Log, count: u32) {
 #[test]
 fn a_fast_video_given_later_takes_over_and_replaces_the_one_before() {
     let mut r = rig(None);
-    r.player.play(Speed::new(8).expect("a rung"));
+    r.player.play(Speed::new(8).expect("a speed"));
     for _ in 0..10 {
         r.step();
     }
@@ -280,7 +280,7 @@ fn a_fast_video_given_later_takes_over_and_replaces_the_one_before() {
 fn the_fast_video_stops_at_the_start_in_reverse() {
     let mut r = rig(Some(PROXY_FRAMES));
     r.seek(Tick(S));
-    r.player.play(Speed::new(-8).expect("a rung"));
+    r.player.play(Speed::new(-8).expect("a speed"));
     for _ in 0..40 {
         r.step();
     }

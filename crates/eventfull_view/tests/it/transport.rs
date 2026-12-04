@@ -1,8 +1,9 @@
-//! The replay transport (IX-15) and the host's playhead (IX-21): the ladder, the own clock, stops, follow, detach.
+//! The replay transport (IX-15, IX-22) and the host's playhead (IX-21): the speed steps, the own clock, stops, follow, detach.
 
 use eventfull_time::Tick;
 use eventfull_view::{
-    COMMANDS, Command, CommandHistory, Follow, LayoutOwned, ManualPlayClock, PlaySource, Speed, ViewContext, Viewport, apply,
+    COMMANDS, Command, CommandHistory, Follow, LayoutOwned, ManualPlayClock, PlaySource, SPEED_LIMIT, SPEED_TOP_DEFAULT, Speed,
+    TopSpeedError, ViewContext, Viewport, apply,
 };
 
 use crate::{close, span, view};
@@ -14,30 +15,59 @@ fn speed(v: &eventfull_view::ViewState) -> Option<i8> {
 }
 
 #[test]
-fn the_ladder_climbs_each_way_and_k_pauses() {
+fn l_and_j_step_one_times_each_way_and_k_pauses() {
     let mut v = view(0.0, 10.0);
     let t = v.transport_mut();
     t.forward();
-    assert_eq!(t.playing(), Some(Speed::FORWARD));
-    for want in [2, 4, 8, 8] {
+    assert_eq!(t.playing(), Some(Speed::FORWARD), "L from paused plays in real time");
+    for want in [2, 3, 4, 5, 6, 7, 8, 8] {
         t.forward();
-        assert_eq!(t.playing().map(Speed::times), Some(want), "L climbs to 8 and stays");
+        assert_eq!(t.playing().map(Speed::times), Some(want), "L steps one times up to the top, 8, and stays");
     }
-    t.reverse();
-    assert_eq!(t.playing(), Some(Speed::REVERSE), "J while forward plays back in real time");
-    t.reverse();
-    assert_eq!(t.playing().map(Speed::times), Some(-2));
+    for want in [7, 6, 5, 4, 3, 2, 1, -1, -2, -3] {
+        t.reverse();
+        assert_eq!(t.playing().map(Speed::times), Some(want), "J steps one times down, past 0 to backward");
+    }
     t.forward();
-    assert_eq!(t.playing(), Some(Speed::FORWARD), "L while backward plays forward in real time");
+    assert_eq!(t.playing().map(Speed::times), Some(-2), "L while backward slows it one times");
     t.pause();
     assert_eq!(t.playing(), None);
+    t.forward();
+    assert_eq!(t.playing(), Some(Speed::FORWARD), "after K, L plays in real time");
+    t.pause();
+    t.reverse();
+    assert_eq!(t.playing(), Some(Speed::REVERSE), "after K, J plays back in real time");
+    t.pause();
     t.play_pause();
     assert_eq!(t.playing(), Some(Speed::FORWARD), "Space plays forward");
     t.play_pause();
     assert_eq!(t.playing(), None, "Space pauses");
-    assert_eq!(Speed::new(4).map(Speed::times), Some(4));
-    assert!(Speed::new(3).is_none() && Speed::new(16).is_none() && Speed::new(0).is_none(), "rungs only");
-    assert_eq!(Speed::new(-8).map(Speed::times), Some(-8));
+}
+
+#[test]
+fn a_speed_is_any_times_but_0_up_to_the_limit() {
+    assert_eq!(Speed::new(3).map(Speed::times), Some(3));
+    assert_eq!(Speed::new(-100).map(Speed::magnitude), Some(100));
+    assert!(Speed::new(0).is_none(), "no speed 0");
+    assert!(Speed::new(i8::MIN).is_none(), "none past the limit");
+}
+
+#[test]
+fn the_top_speed_bounds_the_steps_and_slows_faster_play() {
+    let mut v = view(0.0, 10.0);
+    let t = v.transport_mut();
+    assert_eq!(t.top_speed(), SPEED_TOP_DEFAULT);
+    t.set_top_speed(3).expect("a top in range");
+    for _ in 0..5 {
+        t.reverse();
+    }
+    assert_eq!(t.playing().map(Speed::times), Some(-3), "J stops at the top backward too");
+    t.set_top_speed(2).expect("a top in range");
+    assert_eq!(t.playing().map(Speed::times), Some(-2), "play past a lowered top goes on at it, the same way");
+    assert_eq!(t.set_top_speed(0), Err(TopSpeedError(0)));
+    assert_eq!(t.set_top_speed(SPEED_LIMIT + 1), Err(TopSpeedError(SPEED_LIMIT + 1)));
+    assert_eq!(t.top_speed(), 2, "a refused top leaves the top");
+    t.set_top_speed(SPEED_LIMIT).expect("the limit is a top");
 }
 
 #[test]
@@ -60,6 +90,7 @@ fn the_own_clock_moves_the_playhead_by_its_seconds_times_the_speed() {
     clock.step(0.25);
     v.advance(&clock, None).expect("advance");
     assert_eq!(v.cursor(), Some(Tick(2 * S)), "twice real time from where the speed changed");
+    v.transport_mut().reverse();
     v.transport_mut().reverse();
     v.advance(&clock, None).expect("advance");
     clock.step(1.0);
@@ -94,7 +125,7 @@ fn play_stops_at_the_runs_end_and_starts_again_from_its_start() {
     let clock = ManualPlayClock::new();
     let run = span(0, 2 * S);
     v.set_cursor(Some(Tick(S)));
-    v.transport_mut().play(Speed::new(2).expect("rung"));
+    v.transport_mut().play(Speed::new(2).expect("a speed"));
     v.advance(&clock, Some(run)).expect("advance");
     clock.step(1.0);
     v.advance(&clock, Some(run)).expect("advance");
@@ -321,7 +352,9 @@ fn transport_commands_run_on_the_view() {
     run(Command::PlayForward, &mut v);
     assert_eq!(speed(&v), Some(2));
     run(Command::PlayReverse, &mut v);
-    assert_eq!(speed(&v), Some(-1));
+    assert_eq!(speed(&v), Some(1), "J: one times slower");
+    run(Command::PlayReverse, &mut v);
+    assert_eq!(speed(&v), Some(-1), "J from real time: backward");
     run(Command::Pause, &mut v);
     assert_eq!(speed(&v), None);
     run(Command::PlayPause, &mut v);

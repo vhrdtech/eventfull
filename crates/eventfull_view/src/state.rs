@@ -448,7 +448,7 @@ impl ViewState {
         &self.transport
     }
 
-    /// Changes the replay transport: play, pause, the J / K / L ladder, follow.
+    /// Changes the replay transport: play, pause, the J / K / L speed steps, follow.
     pub fn transport_mut(&mut self) -> &mut Transport {
         &mut self.transport
     }
