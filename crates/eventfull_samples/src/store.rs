@@ -78,6 +78,11 @@ impl LiveSeries {
         Ok(())
     }
 
+    /// The run being written.
+    pub fn run(&self) -> RunId {
+        self.writer.id()
+    }
+
     /// Pushes `n` more samples of the phase's triangle and leaves them open: readers in this process see them as the
     /// writer's open frames until a seal.
     ///

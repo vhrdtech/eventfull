@@ -650,6 +650,20 @@ fn a_line_breaks_at_a_non_finite_sample() {
     assert_eq!(texts(&zoomed, Off::NotANumber), [["3 NaN", "3"]]);
 }
 
+/// A track of open frames only, nothing sealed, takes its range from its samples, not from its value type's.
+#[test]
+fn a_track_of_open_frames_takes_its_range_from_its_samples() {
+    let sample = eventfull_samples::store::SampleStore::new(3).expect("a store");
+    let mut live = sample.live_series("motor.open", eventfull_store::SeriesChain::Shared).expect("a live run");
+    live.push_open(500).expect("a push");
+    let held = sample.store.read_run(live.run()).expect("the run");
+    let track = SeriesTrack::open(held.chain_of(live.track), live.track).expect("a track");
+    // the triangle from -1000 to 1000 counts of 1e-3, not the i16's +-32.767
+    assert_eq!(track.extents().whole(), Some((-1.0, 1.0)), "the triangle's range");
+    drop(held);
+    live.close().expect("a close");
+}
+
 /// The growing track opened on its first half by `rule`, its whole run, and the track refreshed on it.
 fn grown(rule: RangeRule) -> (SeriesRun, SeriesTrack, bool) {
     let [first, whole] = eventfull_samples::series::growing_runs().expect("the runs");

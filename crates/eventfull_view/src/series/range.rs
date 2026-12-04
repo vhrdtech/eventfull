@@ -84,11 +84,12 @@ impl SeriesTrack {
             let st = &ls.stretch;
             let part = st.first_item.get().max(seen)..st.end_item.get();
             let levels = self.levels_of(ls.source);
-            let (lo, hi) = match levels.len().checked_sub(1) {
-                Some(top) => stretch_extent(chain, (self.track, self.element), st, part.clone(), (levels, top))?,
-                None if open => super::element_extent(self.element, st.grid.scale.to_f64()),
-                None => continue,
-            };
+            // without summaries (open frames, nothing sealed) the samples are read one by one: at most a chunk's
+            let top = levels.len().saturating_sub(1);
+            let (mut lo, mut hi) = stretch_extent(chain, (self.track, self.element), st, part.clone(), (levels, top))?;
+            if open && lo > hi {
+                (lo, hi) = super::element_extent(self.element, st.grid.scale.to_f64());
+            }
             if open {
                 self.extents.add(st.grid.scale, lo, hi);
                 continue;

@@ -33,6 +33,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - A run's series written to its shared chain show in their lanes while the run is written (TL-92).
 - The timeline draws a live run's series up to the last sample pushed, not the last sealed chunk (TL-92).
+- A live series lane with nothing sealed yet ranges to its samples, not its value type's whole range (TL-92).
 
 ## [0.57.2] - 2026-12-04
 
