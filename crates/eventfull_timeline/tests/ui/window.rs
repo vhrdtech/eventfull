@@ -1,5 +1,6 @@
 //! The window's pointer input through the timeline (TL-118), as a person gives it: the wheel scrolls the lanes and the
-//! wheel sideways scrolls time, Shift five times as far (TL-145), a drag moves the cursor, a middle-drag pans, the "+N lanes" chips and the scroll bar
+//! wheel sideways scrolls time, Shift scrolls time and Alt scrolls faster (TL-145), a drag moves the cursor, a
+//! middle-drag pans, the "+N lanes" chips and the scroll bar
 //! bring the lanes past either edge in.
 
 use std::sync::Arc;
@@ -198,47 +199,104 @@ fn first_edge(h: &Harness<'_, State>, o: Orientation) -> f32 {
     if o == Orientation::Horizontal { r.top() } else { r.left() }
 }
 
-#[test]
-fn shift_keeps_the_wheels_axis_and_moves_five_times_as_far() {
-    for o in [Orientation::Horizontal, Orientation::Vertical] {
-        let size = if o == Orientation::Horizontal { SIZE } else { [SIZE[1], SIZE[0]] };
-        let mut h = harness(o, size);
-        let lane = shown(&h).first().map(|x| x.1).expect("lanes on screen");
-        // the wheel along the lanes' stack: up and down with time across, sideways with time down
-        let across = if o == Orientation::Horizontal {
-            vec2(0.0, -4.0)
-        } else {
-            vec2(-4.0, 0.0)
-        };
-        let along = if o == Orientation::Horizontal {
-            vec2(-4.0, 0.0)
-        } else {
-            vec2(0.0, -4.0)
-        };
-        let (t0, e0) = (start_s(&h), first_edge(&h, o));
-        wheel(&mut h, lane.center(), across, Modifiers::NONE);
-        let plain = e0 - first_edge(&h, o);
-        assert_eq!(start_s(&h), t0, "{o:?}: the wheel across leaves time");
-        let e1 = first_edge(&h, o);
-        wheel(&mut h, lane.center(), across, Modifiers::SHIFT);
-        let fast = e1 - first_edge(&h, o);
-        assert_eq!(start_s(&h), t0, "{o:?}: Shift keeps the wheel's axis, leaving time");
-        assert!(
-            plain > 0.0 && (fast - 5.0 * plain).abs() < 0.5,
-            "{o:?}: Shift scrolls the lanes five times as far: {plain} then {fast}"
-        );
-        let e2 = first_edge(&h, o);
-        wheel(&mut h, lane.center(), along, Modifiers::NONE);
-        let t1 = start_s(&h);
-        wheel(&mut h, lane.center(), along, Modifiers::SHIFT);
-        let t2 = start_s(&h);
-        assert_eq!(first_edge(&h, o), e2, "{o:?}: the wheel along time leaves the lanes, with Shift too");
-        let (plain, fast) = (t1 - t0, t2 - t1);
-        assert!(
-            plain > 0.0 && (fast / plain - 5.0).abs() < 0.01,
-            "{o:?}: Shift pans time five times as far: {plain} then {fast}"
-        );
+/// A window in `o` with lanes past its far edge, and the middle of its first lane.
+fn wheeled(o: Orientation) -> (Harness<'static, State>, Pos2) {
+    let size = if o == Orientation::Horizontal { SIZE } else { [SIZE[1], SIZE[0]] };
+    let h = harness(o, size);
+    let at = shown(&h).first().map(|x| x.1.center()).expect("lanes on screen");
+    (h, at)
+}
+
+/// A turn of 4 points along the lanes' stack (up and down with time across) or along time. Small enough that egui does
+/// not smooth it.
+fn turn(o: Orientation, along_time: bool) -> Vec2 {
+    if along_time == (o == Orientation::Horizontal) {
+        vec2(-4.0, 0.0)
+    } else {
+        vec2(0.0, -4.0)
     }
+}
+
+/// What one wheel event did: seconds of time and points of lanes scrolled.
+fn scrolled(h: &mut Harness<'_, State>, o: Orientation, at: Pos2, delta: Vec2, modifiers: Modifiers) -> (f64, f32) {
+    let (t, e) = (start_s(h), first_edge(h, o));
+    wheel(h, at, delta, modifiers);
+    (start_s(h) - t, e - first_edge(h, o))
+}
+
+#[test]
+fn shift_turns_either_wheel_along_time() {
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        let (mut h, at) = wheeled(o);
+        let (plain, _) = scrolled(&mut h, o, at, turn(o, true), Modifiers::NONE);
+        assert!(plain > 0.0, "{o:?}: the wheel along time pans: {plain}");
+        for along_time in [false, true] {
+            let (t, lanes) = scrolled(&mut h, o, at, turn(o, along_time), Modifiers::SHIFT);
+            assert_eq!(lanes, 0.0, "{o:?} {along_time}: Shift leaves the lanes");
+            assert!((t / plain - 1.0).abs() < 0.01, "{o:?} {along_time}: Shift pans as far: {t} for {plain}");
+        }
+    }
+}
+
+#[test]
+fn alt_keeps_the_wheels_axis_and_moves_five_times_as_far() {
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        let (mut h, at) = wheeled(o);
+        let (_, plain) = scrolled(&mut h, o, at, turn(o, false), Modifiers::NONE);
+        let (t, fast) = scrolled(&mut h, o, at, turn(o, false), Modifiers::ALT);
+        assert_eq!(t, 0.0, "{o:?}: Alt keeps the wheel across, leaving time");
+        assert!(plain > 0.0 && (fast - 5.0 * plain).abs() < 0.5, "{o:?}: lanes {plain} then {fast}");
+        let (plain, _) = scrolled(&mut h, o, at, turn(o, true), Modifiers::NONE);
+        let (fast, lanes) = scrolled(&mut h, o, at, turn(o, true), Modifiers::ALT);
+        assert_eq!(lanes, 0.0, "{o:?}: Alt keeps the wheel along time, leaving the lanes");
+        assert!(plain > 0.0 && (fast / plain - 5.0).abs() < 0.01, "{o:?}: time {plain} then {fast}");
+    }
+}
+
+#[test]
+fn alt_shift_turns_either_wheel_along_time_five_times_as_far() {
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        let (mut h, at) = wheeled(o);
+        let (plain, _) = scrolled(&mut h, o, at, turn(o, true), Modifiers::NONE);
+        for along_time in [false, true] {
+            let (t, lanes) = scrolled(&mut h, o, at, turn(o, along_time), Modifiers::ALT | Modifiers::SHIFT);
+            assert_eq!(lanes, 0.0, "{o:?} {along_time}: the lanes stay");
+            assert!(plain > 0.0 && (t / plain - 5.0).abs() < 0.01, "{o:?} {along_time}: {t} for {plain}");
+        }
+    }
+}
+
+#[test]
+fn ctrl_wheel_zooms_and_scrolls_nothing() {
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        let (mut h, at) = wheeled(o);
+        let (span, edge) = (span_s(&h), first_edge(&h, o));
+        wheel(&mut h, at, vec2(0.0, 60.0), Modifiers::COMMAND);
+        assert!(span_s(&h) < span, "{o:?}: the wheel up zooms in: {} from {span}", span_s(&h));
+        assert_eq!(first_edge(&h, o), edge, "{o:?}: and leaves the lanes");
+    }
+}
+
+#[test]
+fn a_smoothed_wheel_keeps_its_modifiers_after_their_release() {
+    // a notch egui spreads over frames, Shift let go right after it
+    let o = Orientation::Vertical;
+    let (mut h, at) = wheeled(o);
+    let edge = first_edge(&h, o);
+    let t = start_s(&h);
+    h.event(Event::PointerMoved(at));
+    h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+    h.event(Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta: vec2(0.0, -60.0),
+        phase: TouchPhase::Move,
+        modifiers: Modifiers::SHIFT,
+    });
+    h.step();
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    settle_wheel(&mut h);
+    assert!(start_s(&h) > t, "time panned");
+    assert_eq!(first_edge(&h, o), edge, "and the tail left the lane columns");
 }
 
 #[test]
