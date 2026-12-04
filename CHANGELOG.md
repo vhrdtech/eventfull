@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.57.2] - 2026-12-04
+
 ### Added
 
 - Sound plays at every forward speed at its own pitch, stretched by WSOLA, in sync with the picture (TL-154).
