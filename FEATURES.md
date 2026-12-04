@@ -1348,6 +1348,19 @@ checked against the code on 3 Dec 2026.
   - Tested: `snap.rs` `a_period_snaps_to_its_nearest_multiple`; `tests/it/snap.rs`; `tests/it/commands.rs`
     `the_cursor_snap_is_set_by_command`; kittest `tests/ui/settings.rs` and its `view_settings` snapshot.
   - Open: the snap applies to clicks and cursor drags, not to the hover line; a track on another clock does not snap.
+- ✅ **TL-157 fixed-width-numbers**
+  - A series lane writes its numbers at their natural width (the default) or at a fixed width (`LaneDef::width`, wire
+    w2.1): the integer digits of the range's bound of the larger magnitude in the lane's one prefix, a sign slot, and
+    the lane's decimals. Figure spaces (U+2007, the default) or leading zeros fill the unused digits.
+  - It applies to the value ticks, the value at the cursor and the tooltip under the pointer; a log axis keeps the
+    bound's prefix too. A value past the bound takes the room it needs.
+  - Set in the lane menu ("Number width") or by command `lanes.number_width` (IX-12).
+  - Where: `eventfull_view/src/series/scale.rs` (`NumberWidth`, `Padding`, `FixedWidth`), `series/cursor.rs`,
+    `series/mod.rs` (`ticks`); `eventfull_timeline/src/widget/lane_menu.rs`.
+  - Tested: `scale.rs` `a_fixed_width_number_keeps_its_digits_in_place`, `..._past_its_bound_takes_its_room`;
+    `tests/it/series.rs` `a_fixed_width_lane_writes_its_numbers_at_one_width`; `tests/it/commands.rs`; kittest
+    `the_lane_menu_sets_the_width_of_its_numbers` and its `lane_menu_width` snapshot.
+  - Open: an events lane's labels and tooltips come from its decoder, which writes them at their natural width.
 
 ## Interaction (`IX`)
 
@@ -1418,8 +1431,8 @@ that model; the new viewer starts here.
 - 🚧 **IX-12 command-registry**
   - View commands by stable id and typed arguments (`Command`, `CommandArg`) in `COMMANDS`, run by `apply` on a
     `CommandEnv`; layout undo through `CommandHistory`; edit commands in `EDIT_COMMANDS`.
-  - A command takes up to two arguments: `lanes.set_digits`, `lanes.digits_from` and `lanes.cursor_readout` a track
-    and a value (TL-45, TRK-2).
+  - A command takes up to two arguments: `lanes.set_digits`, `lanes.digits_from`, `lanes.cursor_readout` and
+    `lanes.number_width` a track and a value (TL-45, TRK-2, TL-157).
   - Where: `eventfull_view/src/command.rs`, `edit/keys.rs`.
   - Tested: `eventfull_view/tests/it/commands.rs` (`lane_digits_are_set_by_command`), `tests/it/transport.rs` (`transport_commands_run_on_the_view`).
   - Open: a `CommandEnv` over a store, command keys in the widget, a palette, macros, a start-up set, remote control.

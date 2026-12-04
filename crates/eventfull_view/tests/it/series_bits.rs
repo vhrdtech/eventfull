@@ -51,6 +51,7 @@ fn lane_reading(start_s: f64, span_s: f64, len_px: f64, (cursor_s, readout): (Op
     let input = SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
+        width: eventfull_view::series::NumberWidth::Natural,
         end: None,
         readout,
         axis: &a,

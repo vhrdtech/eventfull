@@ -455,6 +455,7 @@ impl LaneContent for Samples<'_> {
                 let input = SeriesLaneInput {
                     digits: eventfull_view::series::Digits::DEFAULT,
                     digits_from: eventfull_view::series::DigitsFrom::Span,
+                    width: eventfull_view::series::NumberWidth::Natural,
                     readout: eventfull_view::series::CursorReadout::Held,
                     end: None,
                     axis,

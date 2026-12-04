@@ -20,7 +20,9 @@ use eventfull_view::events::{
 };
 use eventfull_view::jump::Neighbours;
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
-use eventfull_view::series::{Channels, CursorReadout, Digits, DigitsFrom, Extents, SeriesLane, SeriesLaneInput, ValueAxisState};
+use eventfull_view::series::{
+    Channels, CursorReadout, Digits, DigitsFrom, Extents, NumberWidth, SeriesLane, SeriesLaneInput, ValueAxisState,
+};
 use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
@@ -59,6 +61,8 @@ pub(crate) struct LaneAsk {
     pub digits_from: DigitsFrom,
     /// What a series lane writes at the cursor between two samples (TRK-2).
     pub readout: CursorReadout,
+    /// How wide a series lane writes its numbers (TL-157).
+    pub width: NumberWidth,
 }
 
 /// A shared value range of a request: an overlay lane's host and which of its two ranges.
@@ -747,6 +751,7 @@ fn lay_out_lane(
                 digits: ask.digits,
                 digits_from: ask.digits_from,
                 readout: ask.readout,
+                width: ask.width,
                 // the run's end counts the view's clock, which a lane on a clock of its own cannot read
                 end: c.r.end.filter(|_| main),
                 axis,

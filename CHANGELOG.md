@@ -27,6 +27,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A gear in the timeline's head opens view settings; the cursor snaps to a track's samples or a period (TL-156).
 - `Layout::cursor_snap` (wire w2.1), `CursorSnap` and the command `view.cursor_snap` (TL-156, IX-12).
 - A lane's edge dragged past either end of the lanes scrolls them while held there (TL-135).
+- `LaneDef::width` (wire w2.1), `NumberWidth`: fixed-width series numbers, padded by figure spaces or zeros (TL-157).
+- The lane menu and the command `lanes.number_width` set a lane's number width (TL-157, IX-12).
 
 ### Changed
 
@@ -42,6 +44,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The cursor between two samples holds the last one, one value, where it wrote both: steady on live runs (TRK-2).
 - Breaking: `SeriesLaneInput::readout`, `CursorValue::held`, `ArgKind::CursorReadout` and `CommandArg::CursorReadout` are new (TRK-2).
 - Breaking: `WindowInput::settings`, `WindowResponse::settings`, `ArgKind::CursorSnap` and `CommandArg::CursorSnap` are new (TL-156).
+- Breaking: `SeriesLaneInput::width`, `ArgKind::NumberWidth` and `CommandArg::NumberWidth` are new (TL-157).
 - Breaking: `LaneSize` has a `default_across` field, the lane's size by its kind (TL-147).
 - Breaking: `SeriesLaneInput::end` and `CursorSample::Past` are new; a host's exhaustive match adds `Past` (TRK-2).
 

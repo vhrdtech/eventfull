@@ -6,7 +6,7 @@ use eventfull_core::{RunId, TrackId};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick};
 use eventfull_view::events::{CountScale, GroupGlyph, ItemTime};
 use eventfull_view::packets::{LaneLook, RowRule};
-use eventfull_view::series::{Channels, CursorReadout, Digits, DigitsFrom, RangeRule, ValueScale};
+use eventfull_view::series::{Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, Padding, RangeRule, ValueScale};
 use eventfull_view::snap::CursorSnap;
 use eventfull_view::{
     ClockMatch, ClockRefOwned, GroupDefOwned, GroupKeyOwned, LaneDef, LayerRef, LayoutOwned, LayoutsOwned, OverlayDefOwned, SavedWindow,
@@ -55,6 +55,7 @@ fn layout(name: &str) -> LayoutOwned {
     l.overlay.on = true;
     l.overlay.levels = false;
     l.cursor_snap = CursorSnap::Samples { track: TrackId(3) };
+    l.lane_mut(TrackId(4)).width = NumberWidth::Fixed { padding: Padding::Zeros };
     l
 }
 
@@ -149,8 +150,9 @@ struct LaneDefDigits {
     digits: Option<u8>,
 }
 
-/// A lane saved before its digits' counting (TL-45) and its cursor readout (TRK-2) reads with their defaults, over
-/// the span and held; one set otherwise keeps them, and reads where they were not known yet as the same lane.
+/// A lane saved before its digits' counting (TL-45), its cursor readout (TRK-2) and its width (TL-157) reads with
+/// their defaults, over the span, held and natural; one set otherwise keeps them, and reads where they were not known
+/// yet as the same lane.
 #[test]
 fn lane_digits_from_and_readout_read_across_their_version() {
     let before = LaneDefDigits {
@@ -178,14 +180,16 @@ fn lane_digits_from_and_readout_read_across_their_version() {
     );
     let new = LaneDef::new(TrackId(5));
     assert_eq!((new.digits_from, new.cursor_readout), (DigitsFrom::Span, CursorReadout::Held));
+    assert_eq!(read.width, NumberWidth::Natural, "unset: natural");
     let bound = LaneDef {
         digits_from: DigitsFrom::Bound,
         cursor_readout: CursorReadout::Interpolated,
+        width: NumberWidth::Fixed { padding: Padding::FigureSpace },
         ..read
     };
     let bytes = bound.to_ww_bytes_owned().expect("encodes");
     assert_eq!(LaneDef::from_ww_bytes_owned(&bytes).expect("reads"), bound);
-    assert_eq!(LaneDefDigits::from_ww_bytes_owned(&bytes).expect("reads"), before, "both left out");
+    assert_eq!(LaneDefDigits::from_ww_bytes_owned(&bytes).expect("reads"), before, "all three left out");
 }
 
 #[test]

@@ -55,8 +55,8 @@ pub use bits::{BIT_ROW_GAP_PX, BIT_ROW_MAX_PX, BitRun};
 pub use cursor::{CursorReadout, CursorSample, CursorValue, HeldSample, value_text};
 pub use range::{RangeRule, Widening};
 pub use scale::{
-    Digits, DigitsFrom, Extents, LOG_DECADES_MAX, LaneDigits, ROUND_SLACK, ROUND_TENTHS, Round, ValueAxis, ValueMap, ValueRange,
-    ValueScale, decade_text, round_up, worth_text,
+    Digits, DigitsFrom, Extents, FIGURE_SPACE, FixedWidth, LOG_DECADES_MAX, LaneDigits, NumberWidth, Padding, ROUND_SLACK, ROUND_TENTHS,
+    Round, ValueAxis, ValueMap, ValueRange, ValueScale, decade_text, round_up, worth_text,
 };
 pub use units::{UNPREFIXED, takes_prefix};
 pub use wrap::Wrap;
@@ -470,6 +470,9 @@ pub struct SeriesLaneInput<'a> {
     pub digits: Digits,
     /// Where the lane counts its digits: at its range's larger bound, or over its span ([crate::LaneDef::digits_from]).
     pub digits_from: DigitsFrom,
+    /// How wide its numbers are: natural, or fixed by its range's bound ([crate::LaneDef::width]): the value ticks, the
+    /// value at the cursor and under the pointer.
+    pub width: NumberWidth,
     /// What the value at the cursor and under the pointer writes between two samples ([crate::LaneDef::cursor_readout]).
     pub readout: CursorReadout,
     /// Where the run ends on the track's clock, a live run's newest tick: from the track's last sample up to it, the
@@ -1006,25 +1009,27 @@ fn lanes(out: &mut Vec<Lane>, texts: &mut Texts, across_px: f64, (channels, part
 }
 
 /// The value ticks of `map` into `out`, their texts into `texts`: on a linear axis its upper bound with `unit`, zero
-/// inside it, its lower bound, with a unit in the lane's prefix ([LaneDigits]); on a log axis [log_ticks], labels `gap_px` apart at least.
-fn ticks(out: &mut Vec<ValueTick>, texts: &mut Texts, map: &ValueMap, unit: &str, gap_px: f64) {
+/// inside it, its lower bound, with a unit in the lane's prefix ([LaneDigits]), as wide as `width` says; on a log axis
+/// [log_ticks], labels `gap_px` apart at least.
+fn ticks(out: &mut Vec<ValueTick>, texts: &mut Texts, map: &ValueMap, (unit, width): (&str, NumberWidth), gap_px: f64) {
     if let Some(floor) = map.axis().log_floor {
         return log_ticks(out, texts, map, (floor, gap_px), unit);
     }
     let r = map.range();
-    let (hi, lo) = if unit.is_empty() {
-        (texts.push_fmt(format_args!("{}", r.hi.shown())), texts.push_fmt(format_args!("{}", r.lo.shown())))
+    // without a unit the bounds are plain decimals, in no prefix
+    let d = if unit.is_empty() {
+        LaneDigits { exp10: 0, decimals: 0 }
     } else {
-        // the bounds in the lane's prefix, the upper with the prefixed unit: "250 mm", "−250"; round, written exactly
-        let d = LaneDigits::of_range(r, Digits::DEFAULT.get(), unit);
-        (
-            texts.push_fmt(format_args!("{}{}", d.round_shown(r.hi), d.unit_shown(unit))),
-            texts.push_fmt(format_args!("{}", d.round_shown(r.lo))),
-        )
+        LaneDigits::of_range(r, Digits::DEFAULT.get(), unit)
     };
+    let w = FixedWidth::of_lane(r, d, width);
+    // the bounds in the lane's prefix, the upper with the prefixed unit: "250 mm", "−250"; round, written exactly
+    let hi = texts.push_fmt(format_args!("{}{}", d.round_fixed_shown(r.hi, w), d.unit_shown(unit)));
+    let lo = texts.push_fmt(format_args!("{}", d.round_fixed_shown(r.lo, w)));
     out.push(ValueTick { across: map.across(r.hi.value()), text: hi });
     if r.lo.value() < 0.0 && r.hi.value() > 0.0 {
-        out.push(ValueTick { across: map.across(0.0), text: texts.push("0") });
+        let zero = texts.push_fmt(format_args!("{}", d.round_fixed_shown(Round::ZERO, w)));
+        out.push(ValueTick { across: map.across(0.0), text: zero });
     }
     out.push(ValueTick { across: map.across(r.lo.value()), text: lo });
 }
@@ -1272,7 +1277,7 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             chains,
             track,
             (t.0, at.0, at.1, input.readout),
-            (input.unit, input.names, value_axis, (input.digits, input.digits_from)),
+            (input.unit, input.names, value_axis, (input.digits, input.digits_from, input.width)),
             (&mut out.texts, &mut scratch.values, &mut scratch.raw),
         )?;
         let held = held.map(|(index, tick)| {
@@ -1315,7 +1320,7 @@ fn value_ticks(out: &mut SeriesLane, value_axis: ValueAxis, input: &SeriesLaneIn
             let from = out.ticks.len();
             match input.wrap {
                 Some(w) => wrap_ticks(&mut out.ticks, &mut out.texts, map, w, input.unit),
-                None => ticks(&mut out.ticks, &mut out.texts, map, input.unit, log_gap),
+                None => ticks(&mut out.ticks, &mut out.texts, map, (input.unit, input.width), log_gap),
             }
             l.ticks = from..out.ticks.len();
         }

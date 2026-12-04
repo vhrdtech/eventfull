@@ -1333,17 +1333,8 @@ fn the_pointer_gives_its_time_and_another_view_skim_draws_a_line() {
 /// more decimal, kept in the layout; "default" takes it back.
 #[test]
 fn the_lane_menu_sets_the_digits_of_its_values() {
-    use eventfull_view::decode::Decoders;
-    use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, SeriesLook};
-    let mut h = harness(3);
-    h.step();
-    let mut decoders = Decoders::default();
-    let look = std::sync::Arc::new(SeriesLook { unit: "A".to_owned(), ..SeriesLook::default() });
-    decoders.set_series_looks(std::sync::Arc::new(move |_: &str| Some(std::sync::Arc::clone(&look))));
-    h.state_mut().timeline.as_mut().expect("timeline").set_decoders(std::sync::Arc::new(decoders));
-    h.state_mut().view.set_cursor(Some(Tick(RUN_NS / 3)));
-    settle(&mut h, 8);
-    let phase = h.state().sample.tracks[2];
+    use eventfull_view::series::{CursorReadout, Digits, DigitsFrom};
+    let (mut h, phase) = amperes();
     let decimals = |h: &Harness<'_, State>| {
         let t = h.state().timeline.as_ref().expect("timeline");
         let Some(Body::Series(lane)) = t.body(phase) else {
@@ -1357,9 +1348,7 @@ fn the_lane_menu_sets_the_digits_of_its_values() {
         first.trim_end_matches(" A").split_once('.').map_or(0, |(_, d)| d.len())
     };
     let before = decimals(&h);
-    let head = h.state().timeline.as_ref().and_then(|t| t.head_rect(phase)).expect("the phase's head");
-    drag(&mut h, head.center(), egui::Vec2::ZERO, egui::PointerButton::Secondary);
-    h.run_steps(2);
+    open_menu(&mut h, phase);
     h.get_by_label("+").click();
     h.run_steps(2);
     assert_eq!(h.state().layout.lane(phase).map(|d| d.digits()), Digits::DEFAULT.more(), "kept in the layout");
@@ -1393,4 +1382,62 @@ fn the_lane_menu_sets_the_digits_of_its_values() {
         h.run_steps(2);
         assert_eq!(readout(&h), Some(want), "{label}");
     }
+}
+
+/// The harness over the sample store, its series in amperes and the cursor on them; the phase's track.
+fn amperes() -> (Harness<'static, State>, TrackId) {
+    use eventfull_view::decode::Decoders;
+    use eventfull_view::series::SeriesLook;
+    let mut h = harness(3);
+    h.step();
+    let mut decoders = Decoders::default();
+    let look = std::sync::Arc::new(SeriesLook { unit: "A".to_owned(), ..SeriesLook::default() });
+    decoders.set_series_looks(std::sync::Arc::new(move |_: &str| Some(std::sync::Arc::clone(&look))));
+    h.state_mut().timeline.as_mut().expect("timeline").set_decoders(std::sync::Arc::new(decoders));
+    h.state_mut().view.set_cursor(Some(Tick(RUN_NS / 3)));
+    settle(&mut h, 8);
+    let phase = h.state().sample.tracks[2];
+    (h, phase)
+}
+
+/// Opens the menu of `track`'s lane with a secondary click on its head.
+fn open_menu(h: &mut Harness<'_, State>, track: TrackId) {
+    let head = h.state().timeline.as_ref().and_then(|t| t.head_rect(track)).expect("the lane's head");
+    drag(h, head.center(), egui::Vec2::ZERO, egui::PointerButton::Secondary);
+    h.run_steps(2);
+}
+
+/// A lane's menu sets how wide its numbers are (TL-157): natural by default, fixed with zeros or figure spaces, kept
+/// in the layout; fixed writes each channel's value at the cursor at one width.
+#[test]
+fn the_lane_menu_sets_the_width_of_its_numbers() {
+    use eventfull_view::series::{NumberWidth, Padding};
+    let (mut h, phase) = amperes();
+    open_menu(&mut h, phase);
+    let width = |h: &Harness<'_, State>| h.state().layout.lane(phase).map_or(NumberWidth::Natural, |d| d.width);
+    assert_eq!(width(&h), NumberWidth::Natural, "natural by default");
+    for (label, want) in [
+        ("fixed, zeros", NumberWidth::Fixed { padding: Padding::Zeros }),
+        ("fixed, spaces", NumberWidth::Fixed { padding: Padding::FigureSpace }),
+    ] {
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        assert_eq!(width(&h), want, "{label}");
+    }
+    h.snapshot_options("lane_menu_width", &egui_kittest::SnapshotOptions::new().threshold(1.0).max_failed_pixels(400));
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Series(lane)) = t.body(phase) else {
+        panic!("phase laid out")
+    };
+    let c = lane.cursor.as_ref().expect("the cursor on the lane");
+    let counts: Vec<usize> = lane.list(c.texts).map(|v| v.chars().count()).collect();
+    assert!(
+        counts.windows(2).all(|w| w.first() == w.last()),
+        "one width: {:?}",
+        lane.list(c.texts).collect::<Vec<_>>()
+    );
+    h.get_by_label("natural").click();
+    h.run_steps(2);
+    assert_eq!(width(&h), NumberWidth::Natural);
 }

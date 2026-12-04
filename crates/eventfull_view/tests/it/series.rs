@@ -8,9 +8,9 @@ use eventfull_samples::ns_clock;
 use eventfull_samples::series::{COARSE_BASE_SHIFT, COARSE_RATE_HZ, COARSE_SPAN_S, GROWING_HALF, LiveSeries, SeriesRun, growing_count};
 use eventfull_time::Tick;
 use eventfull_view::series::{
-    self, Channels, CursorReadout, CursorSample, Digits, DigitsFrom, Extents, LOG_DECADES_MAX, LaneDigits, NODES_PER_PX_MAX, Off,
-    RAW_SAMPLES_PER_PX_MAX, RangeRule, Round, SeriesLane, SeriesLaneInput, SeriesTrack, TracePoint, ValueAxisState, ValueMap, ValueRange,
-    ValueScale, decade_text, round_up,
+    self, Channels, CursorReadout, CursorSample, Digits, DigitsFrom, Extents, FIGURE_SPACE, LOG_DECADES_MAX, LaneDigits, NODES_PER_PX_MAX,
+    NumberWidth, Off, Padding, RAW_SAMPLES_PER_PX_MAX, RangeRule, Round, SeriesLane, SeriesLaneInput, SeriesTrack, TracePoint,
+    ValueAxisState, ValueMap, ValueRange, ValueScale, decade_text, round_up,
 };
 use eventfull_view::{Orientation, TextList, TimeAxis};
 use exact_units::Magnitude;
@@ -26,6 +26,7 @@ fn layout_lane(run: &(SeriesRun, SeriesTrack), axis: &TimeAxis, o: Orientation, 
     let input = SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
+        width: eventfull_view::series::NumberWidth::Natural,
         readout: eventfull_view::series::CursorReadout::Held,
         end: None,
         axis,
@@ -212,6 +213,7 @@ fn frame4_lanes_and_overlay_both_orientations() {
         let input = SeriesLaneInput {
             digits: eventfull_view::series::Digits::DEFAULT,
             digits_from: eventfull_view::series::DigitsFrom::Span,
+            width: eventfull_view::series::NumberWidth::Natural,
             readout: eventfull_view::series::CursorReadout::Held,
             end: None,
             axis: &a,
@@ -258,6 +260,7 @@ fn lanes_hold_their_rules_over_random_windows() {
             let input = SeriesLaneInput {
                 digits: eventfull_view::series::Digits::DEFAULT,
                 digits_from: eventfull_view::series::DigitsFrom::Span,
+                width: eventfull_view::series::NumberWidth::Natural,
                 readout: eventfull_view::series::CursorReadout::Held,
                 end: None,
                 axis: &a,
@@ -407,6 +410,7 @@ fn a_followed_lane_zoomed_out_draws_to_its_newest_samples() {
         let input = SeriesLaneInput {
             digits: eventfull_view::series::Digits::DEFAULT,
             digits_from: eventfull_view::series::DigitsFrom::Span,
+            width: eventfull_view::series::NumberWidth::Natural,
             readout: eventfull_view::series::CursorReadout::Held,
             end: None,
             axis: &axis(&c, 0.0, f64::from(SECONDS), len),
@@ -837,9 +841,20 @@ fn lane_ending(
     (t, readout, end): (i64, CursorReadout, Option<i64>),
     ((digits, from), unit): ((Digits, DigitsFrom), &str),
 ) -> SeriesLane {
+    lane_wide(run, a, (t, readout, end), ((digits, from, NumberWidth::Natural), unit))
+}
+
+/// [lane_ending] with its numbers as wide as `width` says.
+fn lane_wide(
+    run: &(SeriesRun, SeriesTrack),
+    a: &TimeAxis,
+    (t, readout, end): (i64, CursorReadout, Option<i64>),
+    ((digits, from, width), unit): ((Digits, DigitsFrom, NumberWidth), &str),
+) -> SeriesLane {
     let input = SeriesLaneInput {
         digits,
         digits_from: from,
+        width,
         readout,
         end: end.map(Tick),
         axis: a,
@@ -945,6 +960,42 @@ fn the_cursor_between_samples_reads_as_the_lane_says() {
     assert_eq!((exact, h.map(|h| h.0), age), (held, Some(first.index), None), "on its tick: no age");
 }
 
+/// A lane with fixed-width numbers writes the value at the cursor and its value ticks as wide as its range's bound,
+/// with a sign slot, in figure spaces or zeros; natural numbers take the room each needs (TL-157).
+#[test]
+fn a_fixed_width_lane_writes_its_numbers_at_one_width() {
+    const F: char = FIGURE_SPACE;
+    let p = phase();
+    let a = axis(p.0.clock(), 14.4512, 0.003, PANEL_PX);
+    let zoomed = layout_lane(p, &a, Orientation::Horizontal, Channels::Overlay, "A");
+    let first = *zoomed.traces.first().and_then(|t| zoomed.points_of(t).get(10)).expect("a point");
+    let read = |width| {
+        let r = lane_wide(p, &a, (first.tick, CursorReadout::Held, None), ((Digits::DEFAULT, DigitsFrom::Span, width), "A"));
+        let c = r.cursor.clone().expect("on the axis");
+        let ticks: Vec<String> = r.ticks.iter().map(|k| r.text(k.text).to_owned()).collect();
+        (strings(&r, c.texts), ticks)
+    };
+    let (natural, ticks) = read(NumberWidth::Natural);
+    assert_eq!(
+        (natural, ticks),
+        (strs(&["\u{2212}1.85 A", "4.40 A", "\u{2212}2.67 A"]), strs(&["12 A", "0", "\u{2212}12"]))
+    );
+    let (spaces, ticks) = read(NumberWidth::Fixed { padding: Padding::FigureSpace });
+    assert_eq!(
+        spaces,
+        [format!("{F}\u{2212}1.85 A"), format!("{F}{F}4.40 A"), format!("{F}\u{2212}2.67 A")],
+        "±12 A: two digits"
+    );
+    assert_eq!(ticks, [format!("{F}12 A"), format!("{F}{F}0"), "\u{2212}12".to_owned()]);
+    let (zeros, ticks) = read(NumberWidth::Fixed { padding: Padding::Zeros });
+    assert_eq!(zeros, ["\u{2212}01.85 A".to_owned(), format!("{F}04.40 A"), "\u{2212}02.67 A".to_owned()]);
+    assert_eq!(ticks, [format!("{F}12 A"), format!("{F}00"), "\u{2212}12".to_owned()]);
+}
+
+fn strs(s: &[&str]) -> Vec<String> {
+    s.iter().map(|&s| s.to_owned()).collect()
+}
+
 /// Past a track's last sample the cursor holds it, whatever the readout, up to the run's end, a live run's newest tick;
 /// past the run's end, before the first sample and in a restart's gap there is no data (TRK-2).
 #[test]
@@ -1017,6 +1068,7 @@ fn channel_names_name_lanes_and_cursor_values() {
     let input = |channels, cursor| SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
+        width: eventfull_view::series::NumberWidth::Natural,
         readout: eventfull_view::series::CursorReadout::Held,
         end: None,
         axis: &a,
@@ -1057,6 +1109,7 @@ fn the_value_at_the_pointer_is_the_cursor_s_there() {
     let input = |cursor, hover| SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
+        width: eventfull_view::series::NumberWidth::Natural,
         end: None,
         // as `lane_at` writes it
         readout: CursorReadout::Neighbours,
@@ -1132,6 +1185,7 @@ fn autorange_lane(value: &ValueAxisState, (start_s, span_s): (f64, f64)) -> Seri
     let input = SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
+        width: eventfull_view::series::NumberWidth::Natural,
         readout: eventfull_view::series::CursorReadout::Held,
         end: None,
         axis: &a,
