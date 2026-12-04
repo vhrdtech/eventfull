@@ -1,4 +1,5 @@
 //! A selection turned from items into a range and back on the worker, which reads the items' times (IX-2).
+//! The spans of the items a comment is anchored to are read here too (MRK-5).
 
 use std::sync::Arc;
 
@@ -95,4 +96,27 @@ pub(crate) fn convert(
         }
     };
     *done = Some(Converted { ask: ask.clone(), result });
+}
+
+/// Reads the span of each of `items` on its track's clock into `done`, unless `done` already answers them: what a
+/// comment's anchors on items are placed by (MRK-5). An item of a track that is no events track, or that does not
+/// read, has none.
+pub(crate) fn item_spans(
+    store: &Store,
+    (readers, tracks): (&mut Readers, &Tracks),
+    items: &[ItemRef],
+    done: &mut Vec<(ItemRef, Option<TickSpan>)>,
+) {
+    if done.len() == items.len() && done.iter().zip(items).all(|((d, _), i)| d == i) {
+        return;
+    }
+    done.clear();
+    for item in items {
+        let span = tracks
+            .get(item.track)
+            .filter(|f| matches!(f.kind, TrackShape::Events { .. }))
+            .and_then(|facts| readers.reads(store, facts).ok())
+            .and_then(|layers| eventfull_view::span_of(EventLayers::Many(layers), item.ordinal).ok().flatten());
+        done.push((*item, span));
+    }
 }

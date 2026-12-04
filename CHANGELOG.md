@@ -12,6 +12,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- The timeline's commentary lane: thread marks and count marks, a focused thread's card and lit anchors, a composer
+  opened by C on the selection, jumps by keys; the gallery's Commentary lane page (MRK-5).
+
+### Changed
+
+- Breaking: `UserPayload::Comment` is new; exhaustive matches add it (MRK-5).
+- Breaking: `arrange::Input::comments`, `Arrangement::comments_head` and `Arrangement::comments` are new, and `Hit`
+  gains `CommentsHead` and `Comments`; hosts that build `Input` or match `Hit` exhaustively update (MRK-5).
+
 ## [0.59.0] - 2026-12-05
 
 ### Added

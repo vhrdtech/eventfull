@@ -16,6 +16,8 @@ pub(super) struct Fixed {
     pub ruler: Area,
     pub markers_head: Area,
     pub markers: Area,
+    pub comments_head: Area,
+    pub comments: Area,
     pub heads: Area,
     pub body: Area,
 }
@@ -51,8 +53,8 @@ pub(super) struct Placed {
     pub tall_head: bool,
 }
 
-/// Time across: overview, marker lane (while a marker exists) and ruler stacked on top, the header column left of the
-/// lanes.
+/// Time across: overview, marker lane (while a marker exists), ruler and commentary lane (while shown) stacked on top, the
+/// header column left of the lanes.
 pub(super) fn across_frame(input: &Input, ruler_px: f32) -> Fixed {
     let s = input.sizes;
     let [w, h] = input.size;
@@ -72,6 +74,7 @@ pub(super) fn across_frame(input: &Input, ruler_px: f32) -> Fixed {
     let (brand, overview) = band(s.overview);
     let (markers_head, markers) = band(if input.markers { s.marker_lane } else { 0.0 });
     let (ruler_head, ruler) = band(ruler_px);
+    let (comments_head, comments) = band(input.comments.max(0.0));
     let bottom = (h - s.readout).max(y);
     Fixed {
         readout: Area::new(0.0, bottom, w, h),
@@ -83,19 +86,22 @@ pub(super) fn across_frame(input: &Input, ruler_px: f32) -> Fixed {
         ruler,
         markers_head,
         markers,
+        comments_head,
+        comments,
         heads: Area::new(0.0, y, header, bottom),
         body: Area::new(header, y, w, bottom),
     }
 }
 
-/// Time down: the ruler and the marker column (while a marker exists) on the left, the head band over the lanes, the
+/// Time down: the ruler, the marker column (while a marker exists) and the commentary lane (while shown) on the left, the head band over the lanes, the
 /// overview strip down the right edge beside the lanes, its head cell beside the band, or across the top; `head_band`
 /// is the band's height.
-pub(super) fn down_frame(input: &Input, ruler_px: f32, marker_px: f32, head_band: f32) -> Fixed {
+pub(super) fn down_frame(input: &Input, (ruler_px, marker_px): (f32, f32), head_band: f32) -> Fixed {
     let s = input.sizes;
     let [w, h] = input.size;
     let bottom = (h - s.readout).max(0.0);
-    let fixed_w = ruler_px + marker_px;
+    let comments_x = ruler_px + marker_px;
+    let fixed_w = comments_x + input.comments.max(0.0);
     let top = match input.settings.overview.known() {
         OverviewPlace::Top => s.overview,
         _ => 0.0,
@@ -122,8 +128,10 @@ pub(super) fn down_frame(input: &Input, ruler_px: f32, marker_px: f32, head_band
         overview_down,
         ruler_head: Area::new(0.0, heads_top, ruler_px, lanes_top),
         ruler: Area::new(0.0, lanes_top, ruler_px, bottom),
-        markers_head: Area::new(ruler_px, heads_top, fixed_w, lanes_top),
-        markers: Area::new(ruler_px, lanes_top, fixed_w, bottom),
+        markers_head: Area::new(ruler_px, heads_top, comments_x, lanes_top),
+        markers: Area::new(ruler_px, lanes_top, comments_x, bottom),
+        comments_head: Area::new(comments_x, heads_top, fixed_w, lanes_top),
+        comments: Area::new(comments_x, lanes_top, fixed_w, bottom),
         heads: Area::new(fixed_w, top, right, lanes_top),
         body: Area::new(fixed_w, lanes_top, right, bottom),
     }

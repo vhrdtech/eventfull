@@ -128,6 +128,7 @@ fn arranged(o: Orientation, size: [f32; 2], theme: &Theme, scroll: f32) -> Arran
         lane: &lane,
         scroll,
         markers: true,
+        comments: 0.0,
     })
 }
 

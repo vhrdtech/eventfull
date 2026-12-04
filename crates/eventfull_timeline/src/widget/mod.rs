@@ -11,6 +11,7 @@
 //! A lane's head shows the host's note on its track while the pointer rests on the name (TL-134); a drag on its lower
 //! edge sets its size in the layout, and a double-click there resets it (TL-135).
 
+mod comments;
 mod convert;
 mod edit;
 mod glyphs;
@@ -196,6 +197,8 @@ pub struct Timeline {
     skimmed: Option<Tick>,
     /// Snaps of the cursor to a track's samples on their way through the worker (TL-156).
     snapping: settings::Snapping,
+    /// The commentary lane, while comments are on (MRK-5).
+    comments: Option<comments::Commenting>,
 }
 
 impl Timeline {
@@ -239,6 +242,7 @@ impl Timeline {
                 info: Vec::new(),
                 jump: None,
                 convert: None,
+                spans: Vec::new(),
                 snap: None,
             },
             scroll: 0.0,
@@ -262,6 +266,7 @@ impl Timeline {
             heads: heads::Heads::default(),
             skimmed: None,
             snapping: settings::Snapping::default(),
+            comments: None,
         })
     }
 
@@ -310,6 +315,34 @@ impl Timeline {
             )));
         };
         e.editor.run(&self.store, action)
+    }
+
+    /// Shows the commentary lane over `comments` from the next frame on (MRK-5): a row of threads under the ruler (beside
+    /// it when time runs down), the focused thread's anchors lit on their lanes, its card, and the composer the edit
+    /// key C opens on the selection. Posting needs an editor ([Self::set_editor]); without one the threads are read
+    /// only. None removes the lane.
+    pub fn set_comments(&mut self, comments: Option<eventfull_view::comments::CommentView>) {
+        self.comments = comments.map(comments::Commenting::new);
+    }
+
+    /// The comment view, while the commentary lane is on.
+    pub fn comments(&self) -> Option<&eventfull_view::comments::CommentView> {
+        self.comments.as_ref().map(|c| &c.view)
+    }
+
+    /// The comment view, to focus a thread or open a composer from the host.
+    pub fn comments_mut(&mut self) -> Option<&mut eventfull_view::comments::CommentView> {
+        self.comments.as_mut().map(|c| &mut c.view)
+    }
+
+    /// Where the commentary lane was on screen last frame.
+    pub fn comment_lane_rect(&self) -> Option<Rect> {
+        self.comments.as_ref()?.lane_rect()
+    }
+
+    /// Where the mark holding the thread of `root` was drawn last frame: its own, or the count mark it joined.
+    pub fn comment_mark_rect(&self, root: eventfull_core::EntryRef) -> Option<Rect> {
+        self.comments.as_ref()?.mark_rect(root)
     }
 
     /// Where user item `id` was drawn last frame, and the area that takes a press on it.
@@ -539,7 +572,7 @@ impl Timeline {
         let linked = view.sync();
         let converted = self.take_converted(view);
         let transport_changed = self.transport_keys && transport::keys(ui, view);
-        let mut edit = self.edit_keys(ui, view);
+        let mut edit = self.keys(ui, view);
         let played = view.advance(&*self.play_clock, frame.run)?;
         self.upkeep(layout, view.clock().key());
         let o = layout.arrangement.orientation;
@@ -549,13 +582,14 @@ impl Timeline {
         let shown = &self.shown.lanes;
         let packets = |t: TrackId| matches!(shown.get(&t), Some(LaneBody::Packets(_)));
         let lane = |t: TrackId, px: Option<u16>| lane_size(theme, (&tracks, t, overlays.get(&t)), (px, packets(t)), o);
-        let mut a = self.arrange(layout, frame, (rect, &sizes), &lane);
+        let comments_px = self.comments.as_ref().map_or(0.0, |_| comments::lane_px(theme));
+        let mut a = self.arrange(layout, frame, (rect, &sizes, comments_px), &lane);
         if let Some((track, into)) = self.anchor
             && let Some(s) = a.slots.iter().find(|s| s.track() == Some(track))
             && (s.across0 + into - a.scroll.offset).abs() > f32::EPSILON
         {
             self.scroll = s.across0 + into;
-            a = self.arrange(layout, frame, (rect, &sizes), &lane);
+            a = self.arrange(layout, frame, (rect, &sizes, comments_px), &lane);
         }
         self.layers = overlays;
         self.scroll = a.scroll.offset;
@@ -564,6 +598,9 @@ impl Timeline {
             return Err(WindowError::NotPositive);
         };
         let axis = TimeAxis::new(view.clock(), view.window(), vp, NO_SPANS, eventfull_view::IdleMode::Folded)?;
+        if let Some(c) = &mut self.comments {
+            c.lay_out(&axis, view);
+        }
         self.bodies.clear();
         self.bodies
             .extend(a.visible_slots().filter_map(|(_, s)| s.track().map(|t| (t, window::rect(rect.min, s.body)))));
@@ -609,18 +646,7 @@ impl Timeline {
         let area = ui.allocate_rect(rect, Sense::hover());
         content.finish(ui.painter());
         self.keep_scroll(&a);
-        if let Some(e) = &mut self.editing {
-            let scene = edit::Scene {
-                store: &self.store,
-                theme,
-                view,
-                axis: &axis,
-                o,
-                bodies: &self.bodies,
-                lanes: &self.shown.lanes,
-            };
-            edit = e.frame(ui, &scene).or(edit);
-        }
+        edit = self.edit_frames(ui, (theme, o), view, (rect.min, &a, &axis)).or(edit);
         self.chip_clicks(ui);
         let name = jump_lane.and_then(|l| self.shown.tracks.get(l.track)).map_or("", |f| f.display.as_str());
         if jump::frame(ui, (theme, name), view, o, jump_lane.as_ref(), self.shown.jump.as_ref())? {
@@ -666,44 +692,12 @@ impl Timeline {
         if view.transport().playing().is_some() {
             ui.ctx().request_repaint();
         }
-        if let Some(o) = w.orientation {
-            layout.arrangement.orientation = o;
-        }
-        if let Some(s) = w.ruler_style {
-            layout.ruler_style = s;
-        }
-        if let Some(key) = &w.toggled {
-            let folded = layout.is_collapsed(key);
-            layout.set_collapsed(key, !folded);
-        }
+        switches(&w, layout);
         let hovered = match &w.hover {
             Some(Hit::Lane { slot, .. } | Hit::Head(slot)) => a.slots.get(*slot).and_then(Slot::track),
             _ => None,
         };
-        let h = &self.shown.hovered;
-        if h.ask.is_some() && h.ask == self.request.hover && !h.items.is_empty() {
-            let count = h.ask.as_ref().map_or(0, |a| a.ordinals.end - a.ordinals.start);
-            let mark = h.ask.as_ref().and_then(|a| match self.shown.lanes.get(&a.track) {
-                Some(LaneBody::Events(lane)) => lane.marks.iter().find(|m| m.ordinals == a.ordinals),
-                _ => None,
-            });
-            let card = ItemsCard {
-                clock: view.clock(),
-                count,
-                items: &h.items,
-                shown: &h.shown,
-                tooltip: &h.tooltip,
-                checked: mark.map_or(Checked::Read, Mark::checked),
-                unread: mark.map_or(0, |m| m.unread),
-            };
-            area.on_hover_ui_at_pointer(|ui| crate::card::items(ui, theme, &card));
-        } else if let Some((_, tick, values)) = self.pointed_values() {
-            let time = view
-                .clock()
-                .display(tick, Rounding::NearestEven)
-                .map_or_else(|| tick.0.to_string(), |s| s.to_string());
-            area.on_hover_ui_at_pointer(|ui| crate::card::values(ui, theme, &time, values));
-        }
+        self.hover_card(&area, theme, view);
         Ok(TimelineResponse {
             window: w,
             hovered,
@@ -735,21 +729,118 @@ impl Timeline {
     }
 
     /// The edit keys pressed this frame, run at the target the view and the hovered item give.
+    /// The comment keys, then the edit keys, then the comments' upkeep: what this frame's keys edited.
+    fn keys(&mut self, ui: &Ui, view: &mut ViewState) -> Option<EditEvent> {
+        if let Some(c) = &mut self.comments {
+            c.keys(ui, view, self.editing.as_ref());
+        }
+        let edit = self.edit_keys(ui, view);
+        self.comment_upkeep(ui, view);
+        edit
+    }
+
+    /// The edit tools' frame over the lanes, then the comment lane's: what they edited.
+    fn edit_frames(
+        &mut self,
+        ui: &mut Ui,
+        (theme, o): (&Theme, Orientation),
+        view: &mut ViewState,
+        (origin, a, axis): (Pos2, &Arrangement, &TimeAxis),
+    ) -> Option<EditEvent> {
+        let mut edit = None;
+        if let Some(e) = &mut self.editing {
+            let scene = edit::Scene {
+                store: &self.store,
+                theme,
+                view,
+                axis,
+                o,
+                bodies: &self.bodies,
+                lanes: &self.shown.lanes,
+                focused: self.comments.as_ref().and_then(|c| c.view.focused()),
+            };
+            edit = e.frame(ui, &scene);
+        }
+        self.comment_frame(ui, (theme, o), view, (origin, a, axis)).or(edit)
+    }
+
+    /// The card under the pointer: the hovered items once the worker read them, else the series values pointed at.
+    fn hover_card(&self, area: &egui::Response, theme: &Theme, view: &ViewState) {
+        let h = &self.shown.hovered;
+        if h.ask.is_some() && h.ask == self.request.hover && !h.items.is_empty() {
+            let count = h.ask.as_ref().map_or(0, |a| a.ordinals.end - a.ordinals.start);
+            let mark = h.ask.as_ref().and_then(|a| match self.shown.lanes.get(&a.track) {
+                Some(LaneBody::Events(lane)) => lane.marks.iter().find(|m| m.ordinals == a.ordinals),
+                _ => None,
+            });
+            let card = ItemsCard {
+                clock: view.clock(),
+                count,
+                items: &h.items,
+                shown: &h.shown,
+                tooltip: &h.tooltip,
+                checked: mark.map_or(Checked::Read, Mark::checked),
+                unread: mark.map_or(0, |m| m.unread),
+            };
+            area.clone().on_hover_ui_at_pointer(|ui| crate::card::items(ui, theme, &card));
+        } else if let Some((_, tick, values)) = self.pointed_values() {
+            let time = view
+                .clock()
+                .display(tick, Rounding::NearestEven)
+                .map_or_else(|| tick.0.to_string(), |s| s.to_string());
+            area.clone().on_hover_ui_at_pointer(|ui| crate::card::values(ui, theme, &time, values));
+        }
+    }
+
     fn edit_keys(&mut self, ui: &Ui, view: &ViewState) -> Option<EditEvent> {
         let e = self.editing.as_mut()?;
         e.editor.set_clock(view.clock().key());
         e.editor.refresh(&self.store);
-        let h = &self.shown.hovered;
-        // the read answers the pointer as it is now, not where it was
-        let now = h.ask.is_some() && h.ask == self.request.hover;
-        let hovered = h
-            .ask
-            .as_ref()
-            .filter(|_| now)
-            .zip(h.items.first())
-            .and_then(|(a, i)| Some((a.track, self.shown.tracks.get(a.track)?.run, i)));
-        let target = edit::target(view, hovered);
+        let target = edit::target(view, hovered_item(&self.shown, &self.request));
         e.keys(ui, &self.store, &target)
+    }
+
+    /// The comments' upkeep before the lanes are arranged: the threads read again, the composer opened that the
+    /// comment key asked for, once the worker read the spans of the items it anchors.
+    fn comment_upkeep(&mut self, ui: &Ui, view: &mut ViewState) {
+        let Some(c) = &mut self.comments else { return };
+        c.refresh(&self.store, view, &self.shown.tracks);
+        if let Some(e) = &mut self.editing
+            && core::mem::take(&mut e.compose_asked)
+        {
+            let hovered = hovered_item(&self.shown, &self.request).map(|(track, run, i)| ItemRef { run, track, ordinal: i.ordinal });
+            c.compose(view, hovered);
+        }
+        c.take_spans(view, &self.shown.tracks, &self.shown.spans);
+        self.request.spans.clear();
+        self.request.spans.extend_from_slice(c.spans_asked());
+        if c.is_waiting() {
+            // the next frame sends the items to the worker, whose answer asks for the one after
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// The commentary lane, the focused thread's anchors, its card and the composer: what their clicks and keys edited.
+    fn comment_frame(
+        &mut self,
+        ui: &mut Ui,
+        (theme, o): (&Theme, Orientation),
+        view: &mut ViewState,
+        (min, a, axis): (Pos2, &Arrangement, &TimeAxis),
+    ) -> Option<EditEvent> {
+        let c = self.comments.as_mut()?;
+        let scene = comments::LaneScene {
+            theme,
+            o,
+            lane: window::rect(min, a.comments),
+            head: window::rect(min, a.comments_head),
+            axis,
+            bodies: &self.bodies,
+            editing: self.editing.as_ref(),
+        };
+        c.paint(ui, view, &scene);
+        let cards = comments::CardScene { theme, o, store: &self.store, tracks: &self.shown.tracks };
+        c.cards(ui, view, &cards, self.editing.as_mut())
     }
 
     /// A click at `along` on `track`'s packet lane selects the row there, or lets go of it when it was selected.
@@ -812,7 +903,7 @@ impl Timeline {
         &self,
         layout: &LayoutOwned,
         frame: &Frame<'_>,
-        (rect, sizes): (Rect, &arrange::Sizes),
+        (rect, sizes, comments): (Rect, &arrange::Sizes, f32),
         lane: &dyn Fn(TrackId, Option<u16>) -> LaneSize,
     ) -> Arrangement {
         arrange::arrange(&Input {
@@ -825,6 +916,7 @@ impl Timeline {
             lane,
             scroll: self.scroll,
             markers: !frame.markers.is_empty(),
+            comments,
         })
     }
 
@@ -933,7 +1025,7 @@ impl Timeline {
                 .get(slot)
                 .filter(|s| self.lanes.groups.get(s.lane_group).is_none_or(|g| g.main))
                 .map(|_| along),
-            Some(&(Hit::Ruler(along) | Hit::Markers(along))) => Some(along),
+            Some(&(Hit::Ruler(along) | Hit::Markers(along) | Hit::Comments { along, .. })) => Some(along),
             _ => None,
         };
         let at = along.and_then(|x| view.window().tick_at(view.clock(), axis.seconds_at(f64::from(x)), Rounding::NearestEven).ok());
@@ -1074,6 +1166,29 @@ impl Content<'_, '_> {
             painter.set(idx, shape);
         }
     }
+}
+
+/// The window's switches clicked this frame into `layout`: the orientation, the ruler style, a group folded or opened.
+fn switches(w: &window::WindowResponse, layout: &mut LayoutOwned) {
+    if let Some(o) = w.orientation {
+        layout.arrangement.orientation = o;
+    }
+    if let Some(s) = w.ruler_style {
+        layout.ruler_style = s;
+    }
+    if let Some(key) = &w.toggled {
+        let folded = layout.is_collapsed(key);
+        layout.set_collapsed(key, !folded);
+    }
+}
+
+/// The item under the pointer as the worker read it: its track, its run and its times; none while the read answers
+/// where the pointer was, not where it is.
+fn hovered_item<'a>(shown: &'a DrawList, request: &Request) -> Option<(TrackId, eventfull_core::RunId, &'a ItemTimes)> {
+    let h = &shown.hovered;
+    let now = h.ask.is_some() && h.ask == request.hover;
+    let (ask, item) = h.ask.as_ref().filter(|_| now).zip(h.items.first())?;
+    Some((ask.track, shown.tracks.get(ask.track)?.run, item))
 }
 
 /// `text` cut to `room` points wide with a trailing "…", or whole where it fits.

@@ -11,9 +11,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use egui::{Context, FontId};
-use eventfull_core::{RunId, TrackId};
+use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_store::{Catalogue, ItemTimes, Store, Subscription, TrackFacts, TrackShape, Tracks};
-use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick, TickSpan};
 use eventfull_view::decode::{DecoderKind, Decoders, ItemLooks, LaneDecoder, TOOLTIP_ITEMS_MAX, Tooltip};
 use eventfull_view::events::{
     BinCache, CountScale, EventLane, EventLaneInput, EventLayers, FlagTable, GroupGlyph, ItemTime, StateLaneInput,
@@ -108,6 +108,8 @@ pub(crate) struct Request {
     pub jump: Option<TrackId>,
     /// A selection to turn into another form (IX-2).
     pub convert: Option<ConvertAsk>,
+    /// Items whose spans on their tracks' clocks a comment's anchors need, sorted (MRK-5).
+    pub spans: Vec<ItemRef>,
     /// A tick the pointer gave the cursor and the track whose nearest sample or item it snaps to (TL-156).
     pub snap: Option<SnapAsk>,
 }
@@ -170,6 +172,9 @@ impl Request {
         self.info.clone_from(&other.info);
         self.jump = other.jump;
         self.convert.clone_from(&other.convert);
+        if self.spans != other.spans {
+            self.spans.clone_from(&other.spans);
+        }
         self.snap = other.snap;
     }
 }
@@ -217,6 +222,8 @@ pub(crate) struct DrawList {
     pub jump: Option<Jump>,
     /// The selection the request asked to convert, converted (IX-2).
     pub converted: Option<Converted>,
+    /// The spans of the items the request named, in its order: none for an item that did not read (MRK-5).
+    pub spans: Vec<(ItemRef, Option<TickSpan>)>,
     /// The snap the request asked for and where it goes: the nearest sample or item, none where the track has none
     /// on the view's clock (TL-156).
     pub snapped: Option<(SnapAsk, Option<Tick>)>,
@@ -257,6 +264,7 @@ impl DrawList {
             kinds: BTreeMap::new(),
             jump: None,
             converted: None,
+            spans: Vec::new(),
             snapped: None,
         }
     }
@@ -574,6 +582,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         bins.retain(|t, _| tracks.get(*t).is_some());
     }
     convert::convert(store, (readers, tracks), (r.convert.as_ref(), r.clock.key()), &mut list.converted);
+    convert::item_spans(store, (readers, tracks), &r.spans, &mut list.spans);
     for b in bins.values_mut() {
         b.caches.iter_mut().for_each(|c| c.set_now(now));
     }

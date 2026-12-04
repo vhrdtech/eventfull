@@ -270,6 +270,8 @@ pub struct Sizes {
     pub lane_large_px: f32,
     /// One lane of nested items under a parent.
     pub lane_nested_px: f32,
+    /// One row of the commentary lane (MRK-5).
+    pub comment_row_px: f32,
     /// A hairline: grid, separators, outlines.
     pub hairline_px: f32,
     /// An emphasised line.
@@ -325,6 +327,7 @@ impl Sizes {
         lane_medium_px: 32.0,
         lane_large_px: 72.0,
         lane_nested_px: 18.0,
+        comment_row_px: 18.0,
         hairline_px: 1.0,
         emphasis_px: 1.5,
         selection_px: 2.0,

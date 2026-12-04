@@ -1,6 +1,6 @@
 //! A user item's payload read as one of eventfull_core's types, or left to the application.
 
-use eventfull_core::{DrawingOwned, GradeOwned, LabelOwned, MarkerKind, MarkerOwned, TypedItemOwned};
+use eventfull_core::{CommentOwned, DrawingOwned, GradeOwned, LabelOwned, MarkerKind, MarkerOwned, TypedItemOwned};
 use shrink_wrap::prelude::DeserializeShrinkWrapOwned;
 
 /// What a user item is, as far as eventfull knows its type.
@@ -14,6 +14,8 @@ pub enum UserPayload {
     Grade(GradeOwned),
     /// A stroke or a shape.
     Drawing(DrawingOwned),
+    /// A comment of a thread (MRK-5): the commentary lane draws it, not the edit layer.
+    Comment(CommentOwned),
     /// An application's own type, or bytes that don't decode as the type they name.
     Other,
 }
@@ -30,18 +32,20 @@ impl UserPayload {
             "Label" => LabelOwned::from_ww_bytes_owned(bytes).map(Self::Label),
             "Grade" => GradeOwned::from_ww_bytes_owned(bytes).map(Self::Grade),
             "Drawing" => DrawingOwned::from_ww_bytes_owned(bytes).map(Self::Drawing),
+            "Comment" => CommentOwned::from_ww_bytes_owned(bytes).map(Self::Comment),
             _ => return Self::Other,
         };
         read.unwrap_or(Self::Other)
     }
 
-    /// The text a person edits in place: a marker's name, a label's text, a grade's note.
+    /// The text a person edits in place: a marker's name, a label's text, a grade's note; a comment is edited in the
+    /// composer.
     pub fn text(&self) -> Option<&str> {
         match self {
             Self::Marker(m) => Some(&m.name),
             Self::Label(l) => Some(&l.text),
             Self::Grade(g) => Some(&g.note),
-            Self::Drawing(_) | Self::Other => None,
+            Self::Drawing(_) | Self::Comment(_) | Self::Other => None,
         }
     }
 
@@ -52,7 +56,7 @@ impl UserPayload {
             Self::Marker(m) => text.clone_into(&mut m.name),
             Self::Label(l) => text.clone_into(&mut l.text),
             Self::Grade(g) => text.clone_into(&mut g.note),
-            Self::Drawing(_) | Self::Other => return None,
+            Self::Drawing(_) | Self::Comment(_) | Self::Other => return None,
         }
         Some(p)
     }
@@ -73,6 +77,7 @@ impl UserPayload {
             Self::Label(l) => crate::typed("Label", l)?,
             Self::Grade(g) => crate::typed("Grade", g)?,
             Self::Drawing(d) => crate::typed("Drawing", d)?,
+            Self::Comment(c) => crate::typed("Comment", c)?,
             Self::Other => return Ok(None),
         }))
     }

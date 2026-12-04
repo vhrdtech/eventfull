@@ -60,6 +60,8 @@ pub(super) struct Editing {
     row: Option<(Rect, Option<TrackId>)>,
     /// The text edit is to take the focus this frame.
     focus: bool,
+    /// The comment key was pressed this frame: the timeline opens the composer (MRK-5).
+    pub(super) compose_asked: bool,
 }
 
 /// What one frame of editing reads from the timeline.
@@ -72,6 +74,8 @@ pub(super) struct Scene<'a> {
     /// The body of each lane on screen.
     pub(super) bodies: &'a [(TrackId, Rect)],
     pub(super) lanes: &'a BTreeMap<TrackId, LaneBody>,
+    /// The root of the focused comment thread, whose drawings are drawn (MRK-5).
+    pub(super) focused: Option<EntryRef>,
 }
 
 impl Editing {
@@ -84,6 +88,7 @@ impl Editing {
             rects: Vec::new(),
             row: None,
             focus: false,
+            compose_asked: false,
         }
     }
 
@@ -106,17 +111,18 @@ impl Editing {
             .bindings()
             .iter()
             .filter_map(|(c, cmd)| {
-                let mut m = Modifiers::NONE;
-                m.command = c.command;
-                m.shift = c.shift;
-                m.alt = c.alt;
-                Some((m, Key::from_name(&c.key)?, *cmd))
+                let (m, k) = super::comments::chord_keys(c)?;
+                Some((m, k, *cmd))
             })
             .collect();
         bound.sort_by_key(|(m, ..)| core::cmp::Reverse(u8::from(m.command) + u8::from(m.shift) + u8::from(m.alt)));
         let (_, _, command) = bound.into_iter().find(|(m, k, _)| ui.ctx().input_mut(|i| i.consume_key(*m, *k)))?;
         if let EditCommand::Host(id) = command {
             return Some(EditEvent::Host(id));
+        }
+        if command == EditCommand::Comment {
+            self.compose_asked = true;
+            return None;
         }
         let r = self.editor.command(store, command, target);
         self.focus = self.editor.renaming().is_some();
@@ -132,7 +138,7 @@ impl Editing {
         let mut event = None;
         let items: Vec<ShownItem> = self.editor.items().to_vec();
         let conflicted: Vec<EntryRef> = self.editor.conflicts().iter().map(Conflict::item).collect();
-        for shown in &items {
+        for shown in items.iter().filter(|i| drawn(i, s.focused)) {
             let Some(anchor) = shown.item.anchor() else {
                 continue;
             };
@@ -189,7 +195,7 @@ impl Editing {
             .editor
             .items()
             .iter()
-            .filter(|i| Some(i.item.id) != dragged)
+            .filter(|i| Some(i.item.id) != dragged && drawn(i, s.focused))
             .filter_map(|i| i.item.anchor().filter(|a| a.clock == view_clock))
         {
             let (t0, t1) = match anchor.place {
@@ -443,6 +449,12 @@ pub(super) fn target(view: &ViewState, hovered: Option<(TrackId, eventfull_core:
     Target { cursor: view.cursor(), range: view.selection().range(), item }
 }
 
+/// Whether the items layer draws `shown`: not a comment, which the commentary lane draws, and nothing of a comment
+/// thread's but the focused one's (MRK-5).
+fn drawn(shown: &ShownItem, focused: Option<EntryRef>) -> bool {
+    !matches!(shown.payload, UserPayload::Comment(_)) && shown.item.parent.is_none_or(|p| Some(p) == focused)
+}
+
 /// The row an item is drawn on and where it is along it; none when it is not on screen or not on the view's clock.
 fn place_on(s: &Scene<'_>, place: &Place, track: Option<TrackId>, clock: eventfull_core::ClockKey) -> Option<(Rect, f64, f64)> {
     if clock != s.view.clock().key() {
@@ -463,12 +475,17 @@ fn along_range(s: &Scene<'_>, place: &Place) -> Option<(f64, f64)> {
         Place::Span(sp) => (sp.start(), sp.end()),
         Place::Unknown(_) => return None,
     };
-    let s0 = s.axis.seconds_of(s.view.clock(), t0)?;
-    let s1 = s.axis.seconds_of(s.view.clock(), t1)?;
-    if s1 < s.axis.start_s() || s0 > s.axis.end_s() {
+    span_along(s.axis, s.view.clock(), t0, t1)
+}
+
+/// Where ticks `t0` to `t1` of `clock` lie along `axis`, held to it; none when they lie wholly off one end.
+pub(super) fn span_along(axis: &TimeAxis, clock: &eventfull_time::Clock, t0: Tick, t1: Tick) -> Option<(f64, f64)> {
+    let s0 = axis.seconds_of(clock, t0)?;
+    let s1 = axis.seconds_of(clock, t1)?;
+    if s1 < axis.start_s() || s0 > axis.end_s() {
         return None;
     }
-    Some((s.axis.along_clamped(s0), s.axis.along_clamped(s1)))
+    Some((axis.along_clamped(s0), axis.along_clamped(s1)))
 }
 
 /// Points along the axis at tick `t` of the view's clock, held to it.
@@ -507,6 +524,7 @@ fn item_label(shown: &ShownItem) -> String {
         UserPayload::Label(l) => format!("label {}", l.text),
         UserPayload::Grade(g) => format!("grade {:+}", g.score),
         UserPayload::Drawing(_) => "drawing".to_owned(),
+        UserPayload::Comment(_) => "comment".to_owned(),
         UserPayload::Other => "user item".to_owned(),
     }
 }
@@ -537,6 +555,7 @@ fn colour_of(theme: &Theme, payload: &UserPayload) -> Color32 {
         UserPayload::Grade(g) if g.score > 0 => c.accent,
         UserPayload::Grade(g) if g.score < 0 => c.error,
         UserPayload::Drawing(d) => own(d.colour).unwrap_or(c.accent),
+        UserPayload::Comment(_) => c.accent,
         UserPayload::Grade(_) | UserPayload::Other => c.ink3,
     }
 }

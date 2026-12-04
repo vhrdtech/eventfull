@@ -142,6 +142,9 @@ pub struct Input<'a> {
     pub scroll: f32,
     /// Whether any marker exists: without one the marker lane or column takes no room (E7).
     pub markers: bool,
+    /// Points across time of the commentary lane (MRK-5): under the ruler when time runs across, beside the marker
+    /// column when it runs down; 0 for none.
+    pub comments: f32,
 }
 
 /// A rectangle in screen points from the window's top left corner; empty when a side is not above zero.
@@ -312,6 +315,10 @@ pub struct Arrangement {
     pub markers_head: Area,
     /// The marker column, or the marker lane.
     pub markers: Area,
+    /// The commentary lane's head cell (MRK-5); empty without the lane.
+    pub comments_head: Area,
+    /// The commentary lane, along time beside the ruler; empty without it.
+    pub comments: Area,
     /// Where the lanes' heads sit: the header column, or the head band.
     pub heads: Area,
     /// Where the lanes' bodies sit.
@@ -347,6 +354,15 @@ pub enum Hit {
     MarkersHead,
     /// The marker column, at points along time.
     Markers(f32),
+    /// The commentary lane's head cell.
+    CommentsHead,
+    /// The commentary lane, at points along time and across from its start.
+    Comments {
+        /// Points along time from the lanes' start.
+        along: f32,
+        /// Points across from the lane's start.
+        across: f32,
+    },
     /// A group's head, an index into [Arrangement::groups].
     GroupHead(usize),
     /// A slot's head, an index into [Arrangement::slots].
@@ -376,6 +392,14 @@ impl Arrangement {
         match self.orientation {
             Orientation::Horizontal => x - self.body.x0,
             Orientation::Vertical => y - self.body.y0,
+        }
+    }
+
+    /// Points across the commentary lane from its start at `(x, y)`.
+    fn comments_across(&self, x: f32, y: f32) -> f32 {
+        match self.orientation {
+            Orientation::Horizontal => y - self.comments.y0,
+            Orientation::Vertical => x - self.comments.x0,
         }
     }
 
@@ -436,6 +460,8 @@ impl Arrangement {
             (self.ruler, Some(Hit::Ruler(along))),
             (self.markers_head, Some(Hit::MarkersHead)),
             (self.markers, Some(Hit::Markers(along))),
+            (self.comments_head, Some(Hit::CommentsHead)),
+            (self.comments, Some(Hit::Comments { along, across: self.comments_across(x, y) })),
         ];
         if let Some((_, hit)) = fixed.iter().find(|(a, _)| a.contains(x, y)) {
             return *hit;
@@ -500,7 +526,7 @@ pub fn arrange(input: &Input) -> Arrangement {
                 (true, false) => s.marker_column.0,
             };
             let track_tier = if placed.tall_head { s.track_tier.1 } else { s.track_tier.0 };
-            place::down_frame(input, ruler_px, marker_px, s.group_tier + track_tier)
+            place::down_frame(input, (ruler_px, marker_px), s.group_tier + track_tier)
         }
     };
     let mut out = Arrangement {
@@ -516,6 +542,8 @@ pub fn arrange(input: &Input) -> Arrangement {
         ruler: fixed.ruler,
         markers_head: fixed.markers_head,
         markers: fixed.markers,
+        comments_head: fixed.comments_head,
+        comments: fixed.comments,
         heads: fixed.heads,
         body: fixed.body,
         slots: Vec::new(),
