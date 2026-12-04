@@ -119,7 +119,7 @@ ve_gpu = { git = "https://github.com/vhrdtech/vhrd_egui", default-features = fal
 [profile.dev]
 opt-level = 1 # Make debug builds run faster
 debug = false
-# debug info in .dwo files next to the objects, not packed into every test binary (tpm area/ops/build-speed.md row 1)
+# debug info in .dwo files next to the objects, not packed into every test binary
 split-debuginfo = "unpacked"
 
 [profile.release]

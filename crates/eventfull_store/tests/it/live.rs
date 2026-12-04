@@ -629,7 +629,7 @@ fn a_live_snapshot_shows_a_state_tracks_items() {
 
 /// A live track's chunks keep their sums of 128 items apart from their bodies from the seal: a cut of blocks between
 /// 128 and 2048 items over a window larger than the chunk cache parses no chunk, the first frame too, and cuts as a
-/// reader of the files does (P2555#19nov-1104).
+/// reader of the files does (CORE-91).
 #[test]
 fn a_live_cut_of_128_item_blocks_parses_no_chunk() {
     let root = tempfile::tempdir().expect("scratch");

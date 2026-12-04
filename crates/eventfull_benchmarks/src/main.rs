@@ -1,5 +1,5 @@
 //! Benchmarks of event time representations: candidate codecs for the start ticks of a sealed chunk, measured on
-//! generated and real workloads (design and results: tpm `prj/P2555-eventfull/design/time-storage.md`).
+//! generated and real workloads.
 //!
 //! - `run DATA_DIR [--quick] [WORKLOAD]`: bytes per event and operation times of every codec, per workload
 //!   (`CHUNK=N` sets the chunk size, default 4096). Real captures in DATA_DIR are used when present, else skipped.

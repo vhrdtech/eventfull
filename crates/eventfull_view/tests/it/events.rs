@@ -883,7 +883,7 @@ fn group_heights_rise_at_every_decade() {
     }
 }
 
-/// A glyph counted from chunks no read has checked is drawn as any count (P2555#3dec-1944): on a run its store wrote
+/// A glyph counted from chunks no read has checked is drawn as any count (CORE-151): on a run its store wrote
 /// and no read has checked, in both orientations on a store of its own, the overview's groups are counted over unread
 /// chunks; each says so through [Mark::checked] for its card, and none is drawn as unknown or labelled other than by
 /// its bare count. The mapping of a chunk known from its directory alone, whose flags are unread, is pinned on a mark

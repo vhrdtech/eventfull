@@ -1,6 +1,5 @@
 //! What a call into the store can block on, and for how long: the latency of every push of an event and of a series
-//! batch, of a reader's snapshot and read beside a writer, and of a reader woken for new items (design: tpm
-//! `prj/P2555-eventfull/design/async-handles.md`).
+//! batch, of a reader's snapshot and read beside a writer, and of a reader woken for new items.
 //!
 //! Every push is timed alone, so the seals, syncs, piece cuts and live log writes that happen inside some of them are
 //! in the tail. A case prints the 50th, 99th, 99.9th and 99.99th percentile, the longest push, how many took longer

@@ -1,6 +1,6 @@
 //! The sums of each chunk's ordinal-aligned blocks of [GROUP](ww_tape::bitpack::GROUP) items ([GroupSum]), kept
 //! apart from the chunk bodies, so a cut of the segments between 128 and 2048 items a block reads no chunk body, warm
-//! or cold, whatever the chunk cache holds (P2555#19nov-1104).
+//! or cold, whatever the chunk cache holds (CORE-91).
 //!
 //! One store per verdict table ([VerdictTable](crate::verdicts::VerdictTable)), so every reader of a run root shares
 //! it, by track and verdict cell. A chunk's sums come from its items: the writer's when it seals the chunk, or the first

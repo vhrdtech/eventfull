@@ -227,7 +227,7 @@ its `series_columns` read alone.
 
 In a 1 h run the 36 s window reads level 0 at about 13 nodes a point (27 008 nodes).
 
-Before P2555#19nov-0757 it took 3.7 to 3.9 ms of the lane and 4.8 ms of `series_summaries` alone. After it, 0.70 ms of the
+Before CORE-50 it took 3.7 to 3.9 ms of the lane and 4.8 ms of `series_summaries` alone. After it, 0.70 ms of the
 lane and 0.36 ms of the store (build-1, load 7).
 
 A case over budget fails the run.
@@ -251,7 +251,7 @@ ms:
 | 2^24 | level 1 | 2 050 / 2 050 | 0.29 | 7.3 |
 | whole run | level 2 | 2 642 / 1 324 | 0.22 | 5.2 |
 
-Before P2555#19nov-0757 a column folded its 1 to 8 nodes one by one. That took warm 2.2 to 2.3 ms at 2^20 and 2^24
+Before CORE-50 a column folded its 1 to 8 nodes one by one. That took warm 2.2 to 2.3 ms at 2^20 and 2^24
 (16 392 nodes), cold 15 to 17 ms.
 
 A cold read decodes every node of the 2 KB summary blocks under the window once, about 2.5 µs a block. Its cost follows

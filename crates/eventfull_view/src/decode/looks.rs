@@ -1,5 +1,5 @@
 //! A lane's item looks kept from one layout to the next: each sealed item's labels, colour category and shown place,
-//! decoded from one read of its payload (P2555#2dec-2351).
+//! decoded from one read of its payload (TL-148).
 //!
 //! A lane laid out again, a frame of a drag, labels the same items again. Without these, each label, category and
 //! shown place reads and decodes the item's payload anew: three reads an item a frame, a whole JPEG or video packet

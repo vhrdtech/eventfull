@@ -13,7 +13,7 @@
 //! range asked for: the caller clips them. A column holds 1 to 8 nodes. The reader keeps each decoded summary block's
 //! nodes merged in aligned groups of 2, 4 and 8 node numbers, as a level of that fan-out would hold them
 //! ([ChannelStats::merge]), and a column folds the group of its width where whole blocks lie in the range: about one
-//! group a column, whatever the range's length, once the blocks are decoded (P2555#19nov-0757). A column's sums are
+//! group a column, whatever the range's length, once the blocks are decoded (CORE-50). A column's sums are
 //! taken in stored units and scaled once per scale, so for integer samples a group and its nodes one by one sum to the
 //! same bits; float sums may differ in the last bits. Its minimum, maximum, counts and flags are the same. Where a chunk was found bad or the read salvages, the
 //! nodes come one by one, so a node lost is lost alone. The nodes and what they say come as [SeriesReads::summaries]

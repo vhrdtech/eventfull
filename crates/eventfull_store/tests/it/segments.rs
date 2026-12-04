@@ -1,7 +1,6 @@
-//! Segments for drawing (P2555#17nov-2314b) against a naive model, live and finished, with a test per defect of
-//! the removed legacy engine's segmentation (S1 to S12 of tpm prj/P2555-eventfull/design/ram-store.md, section 4), and the
-//! invariants of the cut on aligned blocks (P2555#19nov-0008): nesting across windows, pan invariance, every group
-//! narrower than its window, and a cost bounded by the columns.
+//! Segments for drawing (CORE-4) against a naive model, live and finished, with a test per defect of the removed
+//! legacy engine's segmentation, and the invariants of the cut on aligned blocks (CORE-81): nesting across windows, pan
+//! invariance, every group narrower than its window, and a cost bounded by the columns.
 
 use eventfull_core::{Ends, EventsDef};
 use eventfull_store::describe::track_def_id;

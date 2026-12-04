@@ -1,4 +1,4 @@
-//! Explains (P2555#19nov-1515b): the chunks of a range, their state and codec, the unread and damaged stretches, from
+//! Explains (CORE-94): the chunks of a range, their state and codec, the unread and damaged stretches, from
 //! what reads found, reading nothing and counting nothing.
 
 use eventfull_store::{

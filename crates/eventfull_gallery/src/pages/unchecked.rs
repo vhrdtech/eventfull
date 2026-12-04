@@ -1,4 +1,4 @@
-//! The unchecked groups page (P2555#3dec-1944): bursts of large items in two runs of their own store each, one just
+//! The unchecked groups page (CORE-151): bursts of large items in two runs of their own store each, one just
 //! opened, the other after a read of every item's times as a zoom in takes them; each lane's widest group's card
 //! beside. A group counted from chunks no read has checked is drawn as any group; its card says so.
 

@@ -8,9 +8,6 @@ renders them (`eventfull_timeline`).
 It was split out of [IOWeaver](https://github.com/vhrdtech/io_weaver) on 7 Oct 2026 (history kept) because a second
 app, RockFace, needed the same storage and timeline. Both apps depend on this repo by git; see *Consumers*.
 
-Design of the store, file format and time rework (P2555): tpm `prj/P2555-eventfull/design/` (`architecture.md`,
-`architecture-review.md`, `time-storage.md`); the tasks there link to it.
-
 ## FEATURES.md is the source of truth
 
 [FEATURES.md](FEATURES.md) lists every feature with its status, every known bug, and what is planned, with
@@ -106,7 +103,7 @@ just deploy      # refuses on local changes, git pull --ff-only, build, test
 
 Before declaring a change done: `just lint` and `just test` are green.
 
-Build defaults (tpm area/ops/build-speed.md): `split-debuginfo = "unpacked"` in `[profile.dev]` (test inherits it),
+Build defaults: `split-debuginfo = "unpacked"` in `[profile.dev]` (test inherits it),
 and `[profile.deploy]` (release plus incremental) for `install`/`deploy`.
 
 CI: `.github/workflows/ci.yml` runs the same `just lint` and `just test`, but is **manual-only** (`workflow_dispatch`): no

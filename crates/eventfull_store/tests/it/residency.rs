@@ -1,4 +1,4 @@
-//! Residency reads (P2555#18nov-2042): per column of a range, the chunks held in RAM, on disk and checked, on disk
+//! Residency reads (CORE-80): per column of a range, the chunks held in RAM, on disk and checked, on disk
 //! and unread, and found bad, from what reads found and what caches and reads hold, reading nothing.
 
 use crate::common;
