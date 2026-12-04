@@ -990,9 +990,11 @@ checked against the code on 3 Dec 2026.
   - Open: kept per chain reader up to `SERIES_BLOCKS_KEPT` (32 MiB) each, outside the cache.
 - ✅ **TL-90 decoders-by-item-type**
   - `Decoders` picks a lane's `Decoder` by `ItemType`; else fields by name (`ww_self`), UTF-8 text or hex.
-  - The fields fallback writes floats to the lane's digits (`TrackDecoder::with_digits`, TL-45); registered decoders write their own.
+  - Every decoder writes floats to the lane's digits (`TrackDecoder::with_digits`, TL-45): `Decoder` calls take them,
+    `decode::float` writes one; media sizes and the samples' CAN signals follow.
   - Where: `eventfull_view/src/decode/` (`lane.rs`, `fields.rs`, `fallback.rs`, `media.rs`).
-  - Tested: `eventfull_view` `tests/it/decode.rs`, `src/decode/tests.rs`.
+  - Tested: `eventfull_view` `tests/it/decode.rs`, `src/decode/tests.rs` (`registered_decoders_get_the_lanes_digits`);
+    `eventfull_sample_decoders` `signals_follow_the_lanes_digits`.
   - Open: the host passes the bundles it knows (TL-93).
 - ✅ **TL-91 view-bin-cache**
   - `events::BinCache` keeps sparse tiles of exact event bins per level, so dense lanes draw from bins.

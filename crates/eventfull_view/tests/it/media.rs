@@ -135,7 +135,8 @@ fn a_packet_track_reads_as_frame_types_and_sizes() {
     packet_tooltips(&lane);
 }
 
-/// The tooltip of the first packet, an IDR picture, and of packet 13: titled, grouped, sized in kB with a bar.
+/// The tooltip of the first packet, an IDR picture, and of packet 13: titled, grouped, sized in kB to the readout's
+/// four digits with a bar.
 fn packet_tooltips(lane: &LaneDecoder<'_, '_>) {
     let mut tip = Tooltip::default();
     lane.tooltip(0..1, &mut tip).expect("reads");
@@ -144,7 +145,7 @@ fn packet_tooltips(lane: &LaneDecoder<'_, '_>) {
     let lines: Vec<(&str, &str)> = item.lines().collect();
     for want in [
         ("type", "IDR"),
-        ("size", "12.3"),
+        ("size", "12.34"),
         ("pts", "0"),
         ("keyframe", "yes"),
         ("group", "from item 0"),

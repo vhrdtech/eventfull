@@ -147,13 +147,13 @@ fn type_without_its_bundle_falls_back_to_bytes() {
 fn registered_decoder_wins_over_the_fallbacks() {
     struct Fixed;
     impl Decoder for Fixed {
-        fn labels(&self, _: &[u8], flags: u32, out: &mut Texts) {
+        fn labels(&self, _: &[u8], flags: u32, _: u8, out: &mut Texts) {
             out.list_fmt(format_args!("fixed {flags}"));
         }
         fn category(&self, payload: &[u8], _: u32) -> Option<u8> {
             payload.first().copied()
         }
-        fn tooltip(&self, payload: &[u8], _: u32, out: &mut Tooltip) {
+        fn tooltip(&self, payload: &[u8], _: u32, _: u8, out: &mut Tooltip) {
             out.line("len", format_args!("{}", payload.len()));
         }
     }
@@ -174,10 +174,10 @@ fn registered_decoder_wins_over_the_fallbacks() {
 fn registered_decoder_reads_a_type_an_older_bundle_names() {
     struct Fixed;
     impl Decoder for Fixed {
-        fn labels(&self, _: &[u8], _: u32, out: &mut Texts) {
+        fn labels(&self, _: &[u8], _: u32, _: u8, out: &mut Texts) {
             out.list_str("fixed");
         }
-        fn tooltip(&self, _: &[u8], _: u32, _: &mut Tooltip) {}
+        fn tooltip(&self, _: &[u8], _: u32, _: u8, _: &mut Tooltip) {}
     }
     let mut decoders = Decoders::default();
     let added = decoders.add_bundle(eventfull_core::SNAPSHOT_BUNDLE).expect("eventfull_core's bundle");
@@ -378,4 +378,50 @@ fn fields_write_floats_to_the_lanes_digits() {
     let six = decoder.clone().with_digits(Digits::new(6).expect("in range"));
     assert_eq!(first(&six), "Sensor grip=0.561234 count=1234567 slip=\u{2212}12.346e\u{2212}6");
     assert_eq!(tooltip(&six, &payload).first(), Some(&("grip".to_owned(), "0.5612345".to_owned())));
+}
+
+/// A registered decoder gets the lane's digits in each call, as the fields fallback does: labels its digits, tooltips
+/// and packets its readout's (TL-90, TL-45).
+#[test]
+fn registered_decoders_get_the_lanes_digits() {
+    struct Grip;
+    impl Decoder for Grip {
+        fn labels(&self, _: &[u8], _: u32, digits: u8, out: &mut Texts) {
+            out.list_fmt(format_args!("grip {}", float(0.561_234_5, digits)));
+        }
+        fn tooltip(&self, _: &[u8], _: u32, digits: u8, out: &mut Tooltip) {
+            out.line("grip", format_args!("{}", float(0.561_234_5, digits)));
+        }
+        fn packet(&self, _: &[u8], _: u32, digits: u8, out: &mut Packet) -> bool {
+            out.field("grip", format_args!("{}", float(0.561_234_5, digits)), "");
+            true
+        }
+    }
+    let ty = ItemType::new("sensors", "Grip");
+    let mut decoders = Decoders::default();
+    decoders.register(ty.clone(), Arc::new(Grip));
+    let packet = |d: &TrackDecoder| {
+        let mut p = Packet::default();
+        d.packet(&[], 0, &mut p);
+        p.fields().next().map(|f| f.value.to_owned())
+    };
+    let d = decoders.for_type(Some(&ty));
+    assert_eq!(labels(&d, &[]), ["grip 0.561"], "3 digits by default");
+    assert_eq!(tooltip(&d, &[]), pairs(&[("grip", "0.5612")]), "a tooltip one more");
+    assert_eq!(packet(&d).as_deref(), Some("0.5612"), "a packet one more");
+    let six = d.with_digits(Digits::new(6).expect("in range"));
+    assert_eq!(labels(&six, &[]), ["grip 0.561234"]);
+    assert_eq!(tooltip(&six, &[]), pairs(&[("grip", "0.5612345")]));
+    assert_eq!(packet(&six).as_deref(), Some("0.5612345"));
+}
+
+/// [float] writes significant digits with trailing zeros dropped, a power of ten by thousands past plain decimals.
+#[test]
+fn float_writes_significant_digits() {
+    let f = |x: f64, d: u8| float(x, d).to_string();
+    assert_eq!(
+        [f(0.561_234, 3), f(1.0, 3), f(-1.234_6e-5, 3), f(1_234_567.0, 3)],
+        ["0.561", "1", "\u{2212}12.3e\u{2212}6", "1.23e6"]
+    );
+    assert_eq!([f(f64::NAN, 3), f(f64::NEG_INFINITY, 3), f(0.0, 2)], ["NaN", "\u{2212}inf", "0"]);
 }

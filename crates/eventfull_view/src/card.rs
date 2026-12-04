@@ -48,7 +48,8 @@ pub fn size_fill_permille(bytes: u64) -> u16 {
     u16::try_from(bits * 1000 / SIZE_BAR_BITS_MAX).unwrap_or(1000)
 }
 
-/// A size in bytes as a value and its unit: `916 B`, `12.3 kB`, `4.1 MB`, `2.0 GB`, rounded down to a tenth.
+/// A size in bytes as a value and its unit: `916 B`, `12.3 kB`, `4.1 MB`, `2.0 GB`, rounded down to a tenth; or to
+/// significant digits ([Size::value_to]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Size(pub u64);
 
@@ -58,17 +59,24 @@ impl Size {
         self.scale().0
     }
 
-    /// Its value without the unit, written by [fmt::Display] as `12.3`.
+    /// Its value without the unit, written by [fmt::Display] as `12.3`: rounded down to a tenth.
     pub fn value(self) -> SizeValue {
-        SizeValue(self)
+        SizeValue { size: self, digits: None }
     }
 
-    fn scale(self) -> (&'static str, u64) {
+    /// Its value without the unit to `digits` significant digits, a lane's (TL-45), rounded down: with 3, `12.3`,
+    /// `4.19`; with 4, `12.34`. Bytes, and the digits left of the point, are written whole.
+    pub fn value_to(self, digits: u8) -> SizeValue {
+        SizeValue { size: self, digits: Some(digits) }
+    }
+
+    /// Its unit, the bytes in one and their decimal digits.
+    fn scale(self) -> (&'static str, u64, u32) {
         match self.0 {
-            0..1_000 => ("B", 0),
-            1_000..1_000_000 => ("kB", 100),
-            1_000_000..1_000_000_000 => ("MB", 100_000),
-            _ => ("GB", 100_000_000),
+            0..1_000 => ("B", 1, 0),
+            1_000..1_000_000 => ("kB", 1_000, 3),
+            1_000_000..1_000_000_000 => ("MB", 1_000_000, 6),
+            _ => ("GB", 1_000_000_000, 9),
         }
     }
 }
@@ -79,20 +87,29 @@ impl fmt::Display for Size {
     }
 }
 
-/// A [Size]'s value without its unit.
+/// A [Size]'s value without its unit: to a tenth, or to significant digits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SizeValue(Size);
+pub struct SizeValue {
+    size: Size,
+    /// Significant digits; None for a tenth.
+    digits: Option<u8>,
+}
 
 impl fmt::Display for SizeValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let n = self.0.0;
-        match self.0.scale() {
-            (_, 0) => write!(f, "{n}"),
-            (_, scale) => {
-                let tenths = n / scale;
-                write!(f, "{}.{}", tenths / 10, tenths % 10)
-            }
+        let n = self.size.0;
+        let (_, one, places) = self.size.scale();
+        let whole = n / one;
+        let decimals = match self.digits {
+            _ if places == 0 => 0,
+            None => 1,
+            Some(d) => u32::from(d).saturating_sub(whole.checked_ilog10().map_or(1, |l| l + 1)).min(places),
+        };
+        if decimals == 0 {
+            return write!(f, "{whole}");
         }
+        let part = (n % one) / 10u64.pow(places - decimals);
+        write!(f, "{whole}.{part:0w$}", w = decimals as usize)
     }
 }
 
@@ -105,6 +122,15 @@ mod tests {
         let shown: Vec<String> = [916, 12_345, 4_199_999, 2_000_000_000].map(|n| Size(n).to_string()).to_vec();
         assert_eq!(shown, ["916 B", "12.3 kB", "4.1 MB", "2.0 GB"]);
         assert_eq!((Size(12_345).value().to_string(), Size(12_345).unit()), ("12.3".to_owned(), "kB"));
+    }
+
+    /// TL-45: a size takes a lane's significant digits, rounded down; bytes and whole units stay whole.
+    #[test]
+    fn sizes_read_to_a_lanes_digits() {
+        let to = |n: u64, d: u8| Size(n).value_to(d).to_string();
+        assert_eq!([to(916, 3), to(12_345, 3), to(4_199_999, 3), to(2_000_000_000, 3)], ["916", "12.3", "4.19", "2.00"]);
+        assert_eq!([to(12_345, 4), to(12_345, 9), to(123_456, 2), to(999, 1)], ["12.34", "12.345", "123", "999"]);
+        assert_eq!(to(1_234_567_890_123, 3), "1234", "a size past a thousand GB is whole GB");
     }
 
     #[test]

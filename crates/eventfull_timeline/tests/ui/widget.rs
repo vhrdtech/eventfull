@@ -698,13 +698,13 @@ fn a_lane_keeps_its_size_for_each_way_time_runs() {
 struct CanError;
 
 impl eventfull_view::decode::Decoder for CanError {
-    fn labels(&self, payload: &[u8], _flags: u32, out: &mut eventfull_view::Texts) {
+    fn labels(&self, payload: &[u8], _flags: u32, _digits: u8, out: &mut eventfull_view::Texts) {
         out.list_fmt(format_args!("error {}", String::from_utf8_lossy(payload)));
     }
     fn category(&self, _payload: &[u8], _flags: u32) -> Option<u8> {
         Some(3)
     }
-    fn tooltip(&self, payload: &[u8], _flags: u32, out: &mut eventfull_view::decode::Tooltip) {
+    fn tooltip(&self, payload: &[u8], _flags: u32, _digits: u8, out: &mut eventfull_view::decode::Tooltip) {
         out.line("kind", format_args!("{}", String::from_utf8_lossy(payload)));
     }
 }
@@ -1161,7 +1161,7 @@ fn a_packet_sits_on_its_key_and_the_menu_draws_decode_order() {
 }
 
 /// Hovering a packet shows its card: titled by its frame type, its rows grouped under headings, its size in kB with
-/// its unit apart (TL-144).
+/// its unit apart (TL-144), to the lane's readout digits (TL-45).
 #[test]
 fn a_hovered_packet_shows_its_card() {
     let mut h = harness_of(state_of(SampleStore::with_video(3).expect("sample store")), crate::alloc::count_this_thread);
@@ -1175,9 +1175,11 @@ fn a_hovered_packet_shows_its_card() {
         s.timeline.as_ref().is_some_and(|t| t.hovered().is_some_and(|(_, o, _)| o.start == 30))
     });
     h.run_steps(2);
-    for label in ["IDR frame", "#30", "Frame", "Stamps", "Stream", "24.0", "kB", "decoded"] {
+    for label in ["IDR frame", "#30", "Frame", "Stamps", "Stream", "kB", "decoded"] {
         assert!(h.query_by_label(label).is_some(), "{label} on the card");
     }
+    let size = (0..10).map(|d| format!("24.0{d}")).find(|s| h.query_by_label(s).is_some());
+    assert!(size.is_some(), "its size to the readout's four digits (TL-45)");
 }
 
 /// The sample video's sheet: its kind and items, its size on disk with a bar, its producer and its one run.

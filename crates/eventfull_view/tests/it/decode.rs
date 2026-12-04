@@ -17,7 +17,7 @@ use crate::events::{LANE_PX, LINE_PX, PANEL_PX, axis, can, frame2, width};
 struct CanFrames;
 
 impl Decoder for CanFrames {
-    fn labels(&self, payload: &[u8], _flags: u32, out: &mut Texts) {
+    fn labels(&self, payload: &[u8], _flags: u32, _digits: u8, out: &mut Texts) {
         write_labels(payload, |a| out.list_fmt(a));
     }
 
@@ -25,7 +25,7 @@ impl Decoder for CanFrames {
         Some(write_labels(payload, |_| {}))
     }
 
-    fn tooltip(&self, payload: &[u8], _flags: u32, out: &mut Tooltip) {
+    fn tooltip(&self, payload: &[u8], _flags: u32, _digits: u8, out: &mut Tooltip) {
         let mut first = true;
         write_labels(payload, |a| {
             if first {
@@ -176,9 +176,9 @@ fn warm_labels_and_tooltips_allocate_nothing() {
 struct Counted(AtomicUsize);
 
 impl Decoder for Counted {
-    fn labels(&self, payload: &[u8], flags: u32, out: &mut Texts) {
+    fn labels(&self, payload: &[u8], flags: u32, digits: u8, out: &mut Texts) {
         self.0.fetch_add(1, Ordering::Relaxed);
-        CanFrames.labels(payload, flags, out);
+        CanFrames.labels(payload, flags, digits, out);
     }
 
     fn category(&self, payload: &[u8], flags: u32) -> Option<u8> {
@@ -186,8 +186,8 @@ impl Decoder for Counted {
         CanFrames.category(payload, flags)
     }
 
-    fn tooltip(&self, payload: &[u8], flags: u32, out: &mut Tooltip) {
-        CanFrames.tooltip(payload, flags, out);
+    fn tooltip(&self, payload: &[u8], flags: u32, digits: u8, out: &mut Tooltip) {
+        CanFrames.tooltip(payload, flags, digits, out);
     }
 }
 

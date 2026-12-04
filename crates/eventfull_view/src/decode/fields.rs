@@ -9,8 +9,6 @@ use ww_self::{ApiBundleOwned, FieldsValueOwned, NumericBaseType, TypeOwned, Valu
 use super::fallback::{Hex, LABEL_CHARS_MAX};
 use super::packet::Packet;
 use super::tooltip::Tooltip;
-use crate::digits::StackText;
-use crate::series::LaneDigits;
 use crate::texts::Texts;
 
 /// Lines of fields in a tooltip; more are counted in a last line.
@@ -318,8 +316,8 @@ impl fmt::Display for Braced<'_> {
     }
 }
 
-/// A number: integers exact, floats to `digits` significant digits with trailing zeros dropped ([LaneDigits::of_value]):
-/// "0.561", "1", "561e−9".
+/// A number: integers exact, floats to `digits` significant digits as [super::float] writes them: "0.561", "1",
+/// "561e−9".
 struct Number {
     int: Option<i128>,
     float: f64,
@@ -328,20 +326,10 @@ struct Number {
 
 impl fmt::Display for Number {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(i) = self.int {
-            return write!(f, "{i}");
+        match self.int {
+            Some(i) => write!(f, "{i}"),
+            None => write!(f, "{}", super::float(self.float, self.digits)),
         }
-        let x = self.float;
-        let mut t = StackText::<64>::new();
-        write!(t, "{}", LaneDigits::of_value(x, self.digits, "").value_shown(x, ""))?;
-        let text = t.as_str();
-        let (digits, power) = text.split_at(text.find('e').unwrap_or(text.len()));
-        let digits = if digits.contains('.') {
-            digits.trim_end_matches('0').trim_end_matches('.')
-        } else {
-            digits
-        };
-        write!(f, "{digits}{power}")
     }
 }
 
