@@ -1241,10 +1241,13 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/card.rs`, `src/decode/tooltip.rs`; `eventfull_timeline/src/card.rs`; P2555#3dec-1028c.
   - Tested: `eventfull_view/tests/it/media.rs`; `eventfull_timeline/tests/ui/widget.rs`
     `a_hovered_packet_shows_its_card`.
-- ✅ **TL-145 shift-fast-wheel**
-  - Shift makes the wheel go `FAST_WHEEL` (5) times as far on its own axis (`window::unshifted`, `Wheel::fast`).
-  - Where: `eventfull_view/src/arrange/mod.rs`, `eventfull_timeline/src/window/mod.rs`; P2555#3dec-1301b.
-  - Tested: `eventfull_timeline/tests/ui/window.rs` `shift_keeps_the_wheels_axis_and_moves_five_times_as_far`.
+- ✅ **TL-145 wheel-modifiers**
+  - Shift+wheel scrolls time; Alt goes `FAST_WHEEL` (5) times as far; Alt+Shift both; Ctrl zooms.
+  - Where: `eventfull_view/src/arrange/mod.rs` (`Wheel::along`, `Wheel::fast`), `eventfull_timeline/src/window/mod.rs`
+    (`Turn` undoes egui's Alt fold); P2555#3dec-1301b.
+  - Tested: `eventfull_timeline/tests/ui/window.rs` (`shift_turns_either_wheel_along_time`, `alt_*`);
+    `eventfull_view/tests/it/arrange.rs`.
+  - Open: with time down, a mouse without a sideways wheel scrolls lane columns by the chips and scroll bar only.
 - ✅ **TL-146 viewer-layout**
   - No toolbar row: name and orientation switch sit in the overview's head; the overview box pans and zooms on a drag.
   - Where: `eventfull_view/src/arrange/`; `eventfull_timeline/src/window/` (`chrome.rs`, `overview.rs`);

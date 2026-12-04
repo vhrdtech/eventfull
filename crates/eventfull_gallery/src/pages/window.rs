@@ -1,7 +1,7 @@
 //! The window page (E13, frames 1 and v01): the window's arrangement with real lanes, time across or down, turned by
 //! the switch on its overview's row or the gallery's. Its switches: the overview's place (S11), the marker column (S12) and the
-//! narrow ruler (S3). Wheel: the lanes across, time with time down; wheel sideways: the other; Shift: five times as far;
-//! Ctrl+wheel: zoom; a click puts the cursor; a group's head folds it.
+//! narrow ruler (S3). Wheel: the lanes across, time with time down; wheel sideways: the other; Shift: time; Alt: five times
+//! as far; Ctrl+wheel: zoom; a click puts the cursor; a group's head folds it.
 
 use std::collections::BTreeMap;
 
@@ -42,7 +42,7 @@ inventory::submit! {
                     23.5 ms selection.",
             try_it: "Turn the window with the switch on the overview's row or the gallery's orientation switch: every part moves to \
                      its place. The wheel scrolls the lanes (time, with time down), the wheel sideways the other way, \
-                     Shift either five times as far, Ctrl and the wheel zoom; click a group's head to fold it. Drag \
+                     Shift and either scroll time, Alt scrolls five times as far, Ctrl and the wheel zoom; click a group's head to fold it. Drag \
                      the overview's box to pan, either of its ends to zoom.",
             solution: "The window's arrangement is computed from one layout (eventfull_view) for either orientation, \
                        with switches for the overview's place, the marker column and the narrow ruler. The same lanes \
@@ -267,8 +267,8 @@ impl WindowPage {
     fn controls(&mut self, ui: &mut Ui, theme: &Theme) {
         ui.label(
             RichText::new(
-                "wheel: lanes, time down: time · sideways: the other · Shift: 5× as far · Ctrl+wheel: zoom · click: cursor · a group's \
-                 head folds it",
+                "wheel: lanes, time down: time · sideways: the other · Shift: time · Alt: 5× as far · Ctrl+wheel: zoom · click: cursor · \
+                 a group's head folds it",
             )
             .font(theme.ui_font())
             .color(theme.colors.ink2),

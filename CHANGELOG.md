@@ -12,6 +12,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- Shift+wheel scrolls time; Alt+wheel is the 5× fast scroll, Alt+Shift both (TL-145).
+- Breaking: `arrange::Wheel` has a new `along` field (Shift); `fast` is now Alt (TL-145).
+
 ## [0.57.2] - 2026-12-04
 
 ### Added
