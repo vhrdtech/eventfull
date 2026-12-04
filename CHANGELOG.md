@@ -20,6 +20,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - `SeriesLaneInput` has a `wrap` field and `Trace` has `from_edge` and `to_edge`: struct literals add them (TL-20).
+
 ## [0.57.2] - 2026-12-04
 
 ### Added
