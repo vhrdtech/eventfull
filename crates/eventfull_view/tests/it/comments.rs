@@ -590,3 +590,63 @@ fn the_lane_stacks_overlaps_and_counts_the_rest() {
 fn tags_of_a_text() {
     assert_eq!(tags_of("#a b#c (#d-e) #a #f_g! #"), ["a", "d-e", "f_g"]);
 }
+
+/// The comments panel's batch (MRK-4): a resolve over three threads changes the two open ones, one entry each, and
+/// skips the resolved one; one undo reopens one thread alone; a delete over two takes each with its replies.
+#[test]
+fn batch_resolve_and_delete_one_entry_per_thread() {
+    let (_dir, store) = store();
+    let env = Env::new();
+    let mut ana = Host::new(ANA);
+    let roots = [100, 200, 300].map(|t| ana.thread(&store, &env, &at(t), "look"));
+    let [first, second, third] = roots;
+    ana.refresh(&store, &env);
+    ana.comments.set_state(third, ThreadState::Resolved, &mut ana.editor, &store).expect("resolved");
+    ana.reply(&store, first, "a reply");
+    ana.refresh(&store, &env);
+
+    let before = store.project().version();
+    let batch = ana.comments.set_state_all(&roots, ThreadState::Resolved, &mut ana.editor, &store);
+    assert_eq!(batch.done.iter().map(|d| d.0).collect::<Vec<_>>(), [first, second]);
+    assert_eq!(batch.skipped, [third], "already resolved");
+    assert!(batch.failed.is_empty());
+    assert_eq!(batch.summary("resolved"), "2 resolved · 1 already so");
+    assert_eq!(store.project().version(), before + 2, "one entry per thread");
+    ana.refresh(&store, &env);
+    assert!(ana.comments.threads().iter().all(|t| t.thread().is_resolved()));
+
+    ana.comments.undo(&mut ana.editor, &store).expect("undone");
+    ana.refresh(&store, &env);
+    let open: Vec<EntryRef> = ana.comments.threads().iter().filter(|t| !t.thread().is_resolved()).map(|t| t.root()).collect();
+    assert_eq!(open, [second], "one undo takes back the newest thread's resolve alone");
+
+    let batch = ana.comments.delete_all(&[first, second], &mut ana.editor, &store);
+    assert_eq!(batch.done.len(), 2);
+    ana.refresh(&store, &env);
+    assert_eq!(ana.roots(), [third]);
+    assert!(store.project().thread(first).is_none(), "gone with its reply");
+}
+
+/// Opening a thread from the panel focuses it and puts the cursor at its start, the window moved to show it only
+/// when it was out of view; a thread about the whole project is focused alone.
+#[test]
+fn opening_a_thread_focuses_it_and_brings_the_view_to_it() {
+    let (_dir, store) = store();
+    let env = Env::new();
+    let mut ana = Host::new(ANA);
+    let near = ana.thread(&store, &env, &at(5_000), "near");
+    let far = ana.thread(&store, &env, &at(3 * S), "far");
+    ana.refresh(&store, &env);
+    let mut v = view(0.0, 1.0);
+
+    ana.comments.open_thread(near, &mut v).expect("opened");
+    assert_eq!((ana.comments.focused(), v.cursor()), (Some(near), Some(Tick(5_000))));
+    assert_eq!(v.visible().expect("visible").start(), Tick(0), "in view: the window stays");
+
+    ana.comments.open_thread(far, &mut v).expect("opened");
+    assert_eq!((ana.comments.focused(), v.cursor()), (Some(far), Some(Tick(3 * S))));
+    assert!(v.visible().expect("visible").contains(Tick(3 * S)), "brought into view");
+
+    let missing = ana.reply(&store, near, "a reply is no thread");
+    assert!(matches!(ana.comments.open_thread(missing, &mut v), Err(CommentError::NoThread(_))));
+}

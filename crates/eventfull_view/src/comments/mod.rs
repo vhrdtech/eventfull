@@ -11,6 +11,7 @@
 
 mod compose;
 mod focus;
+mod panel;
 mod place;
 
 use core::fmt;
@@ -21,6 +22,7 @@ use eventfull_time::TickSpan;
 
 pub use compose::{CommentLimit, Draft, DraftOf, tags_of};
 pub use focus::{COMMENT_COMMANDS, CommentCommand, Lit, OffScreen};
+pub use panel::{Batch, author_name, first_line, state_change, thread_time, wall_text};
 pub use place::{LaneLayout, LaneMark, MARK_GAP_PX, MARK_MIN_PX};
 
 use crate::edit::{EditError, Editor};

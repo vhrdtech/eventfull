@@ -1,173 +1,174 @@
-//! The commentary lane page (MRK-5): threads by several people under the ruler, stacked where they overlap and grouped
-//! where the rows run out, one resolved, one about the whole project, one focused with its anchors lit on two lanes.
+//! The comments panel page (MRK-4): the timeline over the sample store with the comments panel beside it, four threads
+//! by two people, one resolved, one open in the panel.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use egui::{RichText, Sense, Ui, UiBuilder};
-use eventfull_core::{Actor, ActorId, AnchorOwned, CommentOwned, EntryRef, OnOwned, Place, ThreadState, TrackId};
+use eventfull_core::{Actor, ActorDefOwned, ActorId, ActorKind, CallOwned, ClockKey, EntryRef, ItemRef, ThreadState, TrackId};
 use eventfull_samples::store::SampleStore;
-use eventfull_time::{AxisAnchor, ClockKey, Tick, TickSpan};
-use eventfull_timeline::surface::SurfaceProvider;
+use eventfull_store::Store;
+use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_timeline::comment_panel::{CommentPanel, PanelContext};
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
-use eventfull_view::comments::CommentView;
-use eventfull_view::edit::{EditAction, Editor};
-use eventfull_view::{EditIntent, LayoutOwned, ViewState, Window};
+use eventfull_view::comments::{AnchorEnv, CommentError, CommentView};
+use eventfull_view::edit::Editor;
+use eventfull_view::{LayoutOwned, Selection, ViewState, Window};
 
-use super::ruler::view_orientation;
 use crate::{Globals, Page, PageEntry, Story};
 
 inventory::submit! {
     PageEntry {
-        name: "Commentary lane",
+        name: "Comments panel",
         group: "Assembly",
-        element: "Commentary lane",
-        order: 965,
+        element: "Comments",
+        order: 990,
         story: Story {
-            problem: "A finding in a recording is worth little once its finder has moved on: what was seen, where, and \
-                      what the others answered must stay beside the data, findable later.",
-            setup: "A store of CAN frames and a motor's phase with threads by ana, ben and an agent: two overlapping, \
-                    three crowded into one stretch, one resolved, one about the whole project. The thread on two \
-                    lanes is focused.",
-            try_it: "Rest on a mark: the thread. Click a mark to focus it, its anchors lit on their lanes; click a \
-                     crowded mark to part it. Select a stretch and press C to post a thread; Ctrl+Enter posts. \
-                     Alt+N and Alt+Shift+N step between threads, Alt+A between the focused thread's anchors, Escape \
-                     lets go. Zoom in: an anchor out of the window is counted at the lane's end.",
-            solution: "Threads are user items in the project: a post is one edit, undone with Ctrl+Z. The comment view \
-                       reads them from the store, places each on the view's clock, and lays the lane out in rows with \
-                       count marks; the widget paints it and lights the focused thread's anchors on their lanes.",
+            problem: "A capture reviewed by several people gathers dozens of comment threads across hours of data. On \
+                      the timeline alone a person cannot see which are still open, who asked what, or close the ten \
+                      that one fix answered without hunting each one down.",
+            setup: "The timeline over the sample store with the comments panel beside it. Ana and Bo left four \
+                    threads on the CAN, error and phase tracks; one is resolved, Bo's clipping thread is open below the \
+                    list. The panel acts as Ana.",
+            try_it: "Filter by state, author, tag or a track, or search the text. Click a row: the thread opens and the \
+                     timeline's cursor jumps to it. Reply, resolve and reopen; edit a post and unfold its history. Tick \
+                     threads and resolve or delete them together, then Undo takes back one thread at a time.",
+            solution: "The panel draws the host's CommentView, the same threads, filter and focus the commentary lane \
+                       reads, so a thread opened in either is open in both. Every change goes through the host's Editor \
+                       as one entry; a batch is one entry per thread, so one undo takes back one thread.",
         },
         make: || Box::new(CommentsPage::new()),
     }
 }
 
 /// The seed of the sample store.
-const SEED: u64 = 17;
-/// The window shown first, its start and span in seconds.
-const WINDOW_S: (f64, f64) = (0.0, 2.0);
-/// The run a double-click fits, ns.
-const RUN_NS: i64 = 2_000_000_000;
-/// The people of the sample threads, and the person at the page.
+const SEED: u64 = 7;
+/// The run's end on the host's clock, and the window shown first.
+const RUN_END: Tick = Tick(2_000_000_000);
+/// How long a stretch each thread is about, on the host's clock: 40 ms.
+const NOTE_SPAN: Tick = Tick(40_000_000);
+/// The panel's width beside the timeline.
+const PANEL_PX: f32 = 380.0;
 const ANA: Actor = Actor { id: ActorId(1), session: 1 };
-const BEN: Actor = Actor { id: ActorId(2), session: 1 };
-const AGENT: Actor = Actor { id: ActorId(3), session: 1 };
-const YOU: Actor = Actor { id: ActorId(4), session: 1 };
+const BO: Actor = Actor { id: ActorId(2), session: 2 };
+
+/// Every sample track counts the view's clock, nanoseconds of the host.
+struct OneClock(ClockKey);
+
+impl AnchorEnv for OneClock {
+    fn track_clock(&self, _track: TrackId) -> Option<ClockKey> {
+        Some(self.0)
+    }
+
+    fn map(&self, _span: TickSpan, _from: ClockKey, _to: ClockKey) -> Option<TickSpan> {
+        None
+    }
+
+    fn item_span(&self, _item: &ItemRef) -> Option<TickSpan> {
+        None
+    }
+}
+
+/// The sample store with its threads, and what the panel works on.
+struct Scene {
+    sample: SampleStore,
+    comments: CommentView,
+    editor: Editor,
+    view: ViewState,
+    env: OneClock,
+    /// The thread open when the page first shows.
+    first: Option<EntryRef>,
+}
 
 struct CommentsPage {
-    sample: Result<SampleStore, String>,
+    scene: Result<Scene, String>,
     timeline: Option<Result<Timeline, String>>,
-    view: Option<ViewState>,
     layout: LayoutOwned,
-    /// The thread focused once the timeline has read it.
-    focus: Option<EntryRef>,
-    /// The gallery's orientation last frame: when it turns, the window follows.
-    global: Option<eventfull_view::Orientation>,
+    panel: CommentPanel,
     error: Option<String>,
-}
-
-/// A span from `a` to `b` seconds.
-fn secs(a: f64, b: f64) -> Option<TickSpan> {
-    let ns = |s: f64| Tick((s * 1e9).round() as i64);
-    TickSpan::new(ns(a), ns(b))
-}
-
-/// What the sample threads are written with: the store, the clock and an editor per person.
-struct Writer<'a> {
-    sample: &'a SampleStore,
-    clock: ClockKey,
-}
-
-impl Writer<'_> {
-    /// Posts `text` by `who` on `anchors` (track or time, seconds); a reply to `parent` when given.
-    fn post(&self, who: Actor, parent: Option<EntryRef>, text: &str, anchors: &[(Option<TrackId>, f64, f64)]) -> Result<EntryRef, String> {
-        let anchors = anchors
-            .iter()
-            .map(|&(track, a, b)| {
-                let span = secs(a, b).ok_or("an empty span")?;
-                let on = track.map_or(OnOwned::Time, OnOwned::Track);
-                Ok(AnchorOwned { clock: self.clock, place: Place::Span(span), on })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let comment = CommentOwned { text: text.to_owned(), tags: Vec::new(), state: None };
-        self.run(who, EditIntent::Post { anchors, parent, comment })
-    }
-
-    /// Resolves the thread of `root` as `who`.
-    fn resolve(&self, who: Actor, root: EntryRef) -> Result<EntryRef, String> {
-        let comment = CommentOwned {
-            text: String::new(),
-            tags: Vec::new(),
-            state: Some(ThreadState::Resolved),
-        };
-        self.run(who, EditIntent::Post { anchors: Vec::new(), parent: Some(root), comment })
-    }
-
-    fn run(&self, who: Actor, intent: EditIntent) -> Result<EntryRef, String> {
-        let mut editor = Editor::new(who, self.clock);
-        editor.run(&self.sample.store, EditAction::Intent(intent)).map_err(|e| e.to_string())
-    }
-}
-
-/// Writes the sample threads; the root of the one to focus.
-fn threads(sample: &SampleStore, clock: ClockKey) -> Result<EntryRef, String> {
-    let w = Writer { sample, clock };
-    let [frames, errors, phase] = sample.tracks;
-    let (f, e, p) = (Some(frames), Some(errors), Some(phase));
-    let spike = w.post(ANA, None, "Bus load spikes here", &[(f, 0.30, 0.45)])?;
-    w.post(BEN, Some(spike), "Matches the motor's start", &[])?;
-    w.post(ANA, Some(spike), "Then the start-up burst is expected", &[])?;
-    w.post(BEN, None, "Phase current overshoots", &[(p, 0.40, 0.55)])?;
-    w.post(AGENT, None, "CRC errors in a burst", &[(e, 1.20, 1.30)])?;
-    w.post(AGENT, None, "Retransmits follow each error", &[(f, 1.22, 1.35)])?;
-    w.post(BEN, None, "Check the bus termination", &[(None, 1.25, 1.32)])?;
-    let glitch = w.post(ANA, None, "Glitch at power-on", &[(None, 0.05, 0.10)])?;
-    w.post(BEN, Some(glitch), "Gone after the new firmware", &[])?;
-    w.resolve(BEN, glitch)?;
-    w.post(ANA, None, "Recorded on bench 2 with the old harness", &[])?;
-    w.post(
-        AGENT,
-        None,
-        "The same fault twice: an error frame, then the current dips",
-        &[(e, 0.95, 1.00), (p, 1.45, 1.50)],
-    )
 }
 
 impl CommentsPage {
     fn new() -> Self {
-        let view = eventfull_samples::ns_clock().ok().and_then(|clock| {
-            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), WINDOW_S.0, WINDOW_S.1).ok()?;
-            ViewState::new(clock, w).ok()
-        });
-        let sample = SampleStore::new(SEED).map_err(|e| e.to_string());
-        let focus = match (&sample, &view) {
-            (Ok(s), Some(v)) => threads(s, v.clock().key()),
-            _ => Err("no sample store".to_owned()),
-        };
-        let (focus, error) = match focus {
-            Ok(f) => (Some(f), None),
-            Err(e) => (None, Some(e)),
-        };
         Self {
-            sample,
+            scene: scene().map_err(|e| e.to_string()),
             timeline: None,
-            view,
             layout: LayoutOwned::new("comments"),
-            focus,
-            global: None,
-            error,
+            panel: CommentPanel::new(),
+            error: None,
         }
     }
+}
 
-    fn controls(&self, ui: &mut Ui, g: &Globals) {
-        ui.label(
-            RichText::new("click a mark: focus · select and press C: comment · Alt+N: next thread · Alt+A: next anchor")
-                .font(g.theme.ui_font())
-                .color(g.theme.colors.ink2),
-        );
-        if let Some(e) = &self.error {
-            ui.label(RichText::new(e).color(g.theme.colors.error));
-        }
+/// The sample store, Ana and Bo named, their four threads.
+fn scene() -> Result<Scene, Box<dyn std::error::Error>> {
+    let sample = SampleStore::new(SEED)?;
+    for (actor, name) in [(ANA, "Ana"), (BO, "Bo")] {
+        let def = ActorDefOwned { id: actor.id, name: name.into(), kind: ActorKind::Person };
+        sample.store.call_as(actor, CallOwned::DefineActor(def))?;
+    }
+    let clock = eventfull_samples::ns_clock()?;
+    let key = clock.key();
+    let view = ViewState::new(clock, Window::new(AxisAnchor::new(key, Tick(0)), 0.0, 2.0)?)?;
+    let env = OneClock(key);
+    let clipped = Poster { store: &sample.store, view: &view, env: &env }.threads(sample.tracks)?;
+    Ok(Scene {
+        comments: CommentView::new(key),
+        editor: Editor::new(ANA, key),
+        view,
+        env,
+        first: Some(clipped),
+        sample,
+    })
+}
+
+/// Posts the page's threads as their authors.
+struct Poster<'a> {
+    store: &'a Store,
+    view: &'a ViewState,
+    env: &'a OneClock,
+}
+
+impl Poster<'_> {
+    /// The four threads on the CAN, error and phase tracks; Bo's clipping thread, the one open first.
+    fn threads(&self, [can, errors, phase]: [TrackId; 3]) -> Result<EntryRef, CommentError> {
+        self.post(ANA, Tick(180_000_000), can, "Spike on the bus right after power-up #can")?;
+        let burst = self.post(BO, Tick(620_000_000), errors, "Error burst: stuff bits or a bad termination? #can")?;
+        self.reply(ANA, burst, "Termination; the scope shows ringing.", None)?;
+        self.reply(BO, burst, "Fixed with the 120 ohm on the far end.", Some(ThreadState::Resolved))?;
+        let clipped = self.post(BO, Tick(1_240_000_000), phase, "Phase current clips at the top #rf")?;
+        self.reply(ANA, clipped, "The gain stage saturates above 9 A.", None)?;
+        self.post(ANA, Tick(1_700_000_000), phase, "Does the ripple match the PWM period?")?;
+        Ok(clipped)
+    }
+
+    /// A thread by `actor` on `track`, [NOTE_SPAN] from `start`.
+    fn post(&self, actor: Actor, start: Tick, track: TrackId, text: &str) -> Result<EntryRef, CommentError> {
+        let span = TickSpan::new(start, Tick(start.0 + NOTE_SPAN.0)).ok_or(CommentError::NothingToAnchor)?;
+        let mut v = self.view.clone();
+        v.select(Selection::range_on(span, [track]));
+        let key = self.view.clock().key();
+        let mut comments = CommentView::new(key);
+        comments.compose(&v, self.env)?.text = text.to_owned();
+        comments.post(&mut Editor::new(actor, key), self.store)
+    }
+
+    /// A reply by `actor` to the thread of `root`, changing its state to `state`.
+    fn reply(&self, actor: Actor, root: EntryRef, text: &str, state: Option<ThreadState>) -> Result<EntryRef, CommentError> {
+        let key = self.view.clock().key();
+        let mut comments = CommentView::new(key);
+        comments.refresh(self.store, None, self.env)?;
+        let d = comments.compose_reply(root)?;
+        d.text = text.to_owned();
+        d.state = state;
+        comments.post(&mut Editor::new(actor, key), self.store)
+    }
+}
+
+impl Scene {
+    fn store(&self) -> &Arc<Store> {
+        &self.sample.store
     }
 }
 
@@ -177,45 +178,50 @@ impl Page for CommentsPage {
     }
 
     fn ui(&mut self, ui: &mut Ui, g: &Globals) {
-        let global = view_orientation(g.orientation);
-        if self.global != Some(global) {
-            self.layout.arrangement.orientation = global;
-            self.global = Some(global);
-        }
-        self.controls(ui, g);
-        let (Ok(sample), Some(view)) = (&self.sample, self.view.as_mut()) else {
-            ui.label("No sample store.");
-            return;
-        };
-        let timeline = self.timeline.get_or_insert_with(|| {
-            let mut t = Timeline::new(Arc::clone(&sample.store), ui.ctx(), view).map_err(|e| e.to_string())?;
-            t.set_editor(Some(Editor::new(YOU, view.clock().key())));
-            for (who, name) in [(ANA, "ana"), (BEN, "ben"), (AGENT, "agent"), (YOU, "you")] {
-                t.set_actor_name(who.id, name);
+        let scene = match &mut self.scene {
+            Ok(s) => s,
+            Err(e) => {
+                ui.label(RichText::new(format!("No sample store: {e}")).color(g.theme.colors.error));
+                return;
             }
-            t.set_comments(Some(CommentView::new(view.clock().key())));
-            Ok(t)
-        });
-        let Ok(timeline) = timeline else { return };
-        // the timeline reads the threads in its first frame; the focus waits for it
-        if let Some(root) = self.focus
-            && let Some(c) = timeline.comments_mut()
-            && c.focus(root).is_ok()
-        {
-            self.focus = None;
+        };
+        if let Some(e) = &self.error {
+            ui.label(RichText::new(e).color(g.theme.colors.error));
         }
+        let timeline = self
+            .timeline
+            .get_or_insert_with(|| Timeline::new(Arc::clone(scene.store()), ui.ctx(), &scene.view).map_err(|e| e.to_string()));
+        let Ok(timeline) = timeline else { return };
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        let split = (rect.right() - PANEL_PX).max(rect.left());
+        let (left, right) = (rect.with_max_x(split), rect.with_min_x(split));
         let frame = Frame {
-            title: "comments",
+            title: "sample store",
             clock_name: "host · 1 ns",
             markers: &[],
-            run: TickSpan::new(Tick(0), Tick(RUN_NS)),
+            run: TickSpan::new(Tick(0), RUN_END),
             narrow_ruler: NarrowRuler::AsSet,
         };
-        let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
-        let mut provider = g.lanes.as_ref().map(|l| l.borrow_mut());
-        let provider = provider.as_deref_mut().map(|l| l as &mut dyn SurfaceProvider);
-        let r = timeline.show(&mut child, rect, &g.theme, view, &mut self.layout, &frame, provider);
-        self.error = r.err().map(|e| e.to_string());
+        let mut lanes = ui.new_child(UiBuilder::new().max_rect(left));
+        self.error = timeline
+            .show(&mut lanes, left, &g.theme, &mut scene.view, &mut self.layout, &frame, None)
+            .err()
+            .map(|e| e.to_string());
+        let mut side = ui.new_child(UiBuilder::new().max_rect(right.shrink2(egui::vec2(8.0, 0.0))));
+        let cx = PanelContext {
+            store: &scene.sample.store,
+            comments: &mut scene.comments,
+            editor: &mut scene.editor,
+            view: &mut scene.view,
+            env: &scene.env,
+            tracks: Some(timeline.tracks()),
+        };
+        self.panel.show(&mut side, &g.theme, cx);
+        // the first thread opens once the panel has read the threads
+        if let Some(first) = scene.first.take()
+            && let Err(e) = scene.comments.focus(first)
+        {
+            self.error = Some(e.to_string());
+        }
     }
 }

@@ -383,3 +383,41 @@ fn a_thousand_threads_reopen_as_a_prefix_after_a_cut_at_any_byte() {
     assert!(reopened >= 2, "the whole file and some cuts reopen");
     assert!(partial >= 1, "some cut keeps part of the threads");
 }
+
+/// Ana posts and edits twice, Bo edits once: the history lists each version in force with its author, an undone edit
+/// left out until its redo, and the newest version is the post as it reads.
+#[test]
+fn a_posts_history_lists_each_version_in_force() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = open(&common::project_path(dir.path()));
+    define(&store, ANA, "Ana");
+    define(&store, BO, "Bo");
+    let a = root(&store, ANA, vec![time_at(40)], &comment("first", &[], None));
+    let edit = |actor: Actor, text: &str| {
+        let mut item = store.project().user_items().into_iter().find(|(i, _)| i.id == a).expect("the root").0;
+        item.payload = typed("Comment", comment(text, &[], None).to_ww_bytes_owned().expect("encodes"));
+        store.call_as(actor, CallOwned::PutItem(item)).expect("edited")
+    };
+    let second = edit(ANA, "second");
+    let third = edit(BO, "third");
+    let texts = |store: &Store| -> Vec<(EntryRef, String, Option<String>)> {
+        let h = store.post_history(a);
+        h.into_iter().map(|r| (r.version, r.comment.text, r.by.name)).collect()
+    };
+    let named = |v: EntryRef, t: &str, n: &str| (v, t.to_owned(), Some(n.to_owned()));
+    assert_eq!(
+        texts(&store),
+        [
+            named(a, "first", "Ana"),
+            named(second, "second", "Ana"),
+            named(third, "third", "Bo")
+        ]
+    );
+
+    store.undo_as(BO).expect("Bo's edit undone");
+    assert_eq!(texts(&store), [named(a, "first", "Ana"), named(second, "second", "Ana")]);
+    assert_eq!(thread(&store, a).root.comment.text, "second");
+    store.redo_as(BO).expect("redone");
+    assert_eq!(texts(&store).last(), Some(&named(third, "third", "Bo")));
+    assert!(store.post_history(second).is_empty(), "an edit's entry is no post");
+}

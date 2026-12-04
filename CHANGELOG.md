@@ -14,14 +14,23 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
-- The timeline's commentary lane: thread marks and count marks, a focused thread's card and lit anchors, a composer
-  opened by C on the selection, jumps by keys; the gallery's Commentary lane page (MRK-5).
+- The timeline's commentary lane: thread marks, a focused thread's card, lit anchors, a composer on C (MRK-5).
+- The gallery's Commentary lane page (MRK-5).
 
 ### Changed
 
 - Breaking: `UserPayload::Comment` is new; exhaustive matches add it (MRK-5).
-- Breaking: `arrange::Input::comments`, `Arrangement::comments_head` and `Arrangement::comments` are new, and `Hit`
-  gains `CommentsHead` and `Comments`; hosts that build `Input` or match `Hit` exhaustively update (MRK-5).
+- Breaking: `arrange::Input::comments` and `Arrangement::comments_head`, `comments` are new (MRK-5).
+- Breaking: `Hit::CommentsHead` and `Hit::Comments` are new; exhaustive matches add them (MRK-5).
+
+## [0.59.1] - 2026-12-05
+
+### Added
+
+- `Store::post_history`: every version of a comment in force, with author and wall time (MRK-4).
+- `CommentView::open_thread`, `set_state_all`, `delete_all`: open a thread at its place; batch actions, one entry each (MRK-4).
+- `comment_panel::CommentPanel`: comment threads beside the timeline, filtered, replied to, resolved in batches (MRK-4).
+- The gallery's Comments panel page: the timeline over the sample store with the panel beside it (MRK-4).
 
 ## [0.59.0] - 2026-12-05
 
