@@ -1325,6 +1325,9 @@ checked against the code on 3 Dec 2026.
   - Tested: `stretch.rs` unit tests (period, level, channels, chunking); `tests/it/play.rs`
     `sound_faster_than_real_time_is_heard_at_the_clock`,
     `each_speed_keeps_the_picture_on_the_clock_and_forward_the_sound`.
+- 🐛 **TL-158 path-page-timing**
+  - The gallery's "Path beside the timeline" page prints the measured path time (`eventfull_gallery/src/pages/xy.rs`),
+    so `snapshots::every_page_as_a_snapshot` fails when a loaded PC changes the digits.
 - 📋 **TL-151 grid-snapshots**
   - A track of 2D grid snapshots: cells with a value, a colour and edge flags, shown as a picture lane and, at the
     cursor, as a full grid beside the timeline; a step through changes.
