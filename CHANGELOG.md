@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.58.0] - 2026-12-04
+
 ### Added
 
 - Comment payload with tags and resolve state; replies by a user item's `parent`, one level deep (MRK-5).
