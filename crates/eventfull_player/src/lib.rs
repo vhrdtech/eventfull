@@ -7,15 +7,16 @@
 //!   the device's [SoundFeed] ([PlayerSettings::sound_ahead_ms]), the thumbnail reader decodes the picture lane's
 //!   tiles while the picture reader is not short of frames.
 //! - The clock: while sound plays, the samples the [AudioOut] device took from the feed minus its latency, the
-//!   sample heard by now; without sound (none, muted, a failed device, a speed other than forward at 1) the wall
-//!   clock times the speed.
+//!   sample heard by now times the speed; without sound (none, muted, a failed device, backward) the wall clock times
+//!   the speed.
 //! - [Player::seek] and [Player::scrub] start a new generation: both queues empty and the readers drop what they
 //!   were decoding. A seek shows the frame at its tick exactly. A scrub while paused shows a preview at once: the fast
 //!   video's picture where it covers the tick, else the keyframe before it. The exact frame decodes once the playhead
 //!   stood still for [PlayerSettings::scrub_settle_ms] on the wall clock, so a drag decodes only previews and the
 //!   frame where it stops; the latest scrub wins. A preview is a stand-in ([OnScreen::stand_in]) that the exact
 //!   frame replaces.
-//! - Speeds are `eventfull_view`'s J / K / L ladder: above 1 the sound is muted. Past [PlayerSettings::fast_above]
+//! - Speeds are `eventfull_view`'s J / K / L steps. Forward above 1 the sound plays faster at its own pitch, time
+//!   stretched by WSOLA ([PlayerSettings::stretch_frame_ms]); backward plays no sound. Past [PlayerSettings::fast_above]
 //!   every frame of the [FastVideo] shows where it covers the playhead, a proxy at a low rate on its own reader
 //!   thread, so fast play moves on evenly; elsewhere only the video's keyframes decode, never behind the playhead.
 //!   Pausing after fast play shows the video's frame at the playhead. Reverse decodes a group of pictures forward from
@@ -37,6 +38,7 @@ mod player;
 mod readers;
 mod settings;
 mod shared;
+mod stretch;
 
 pub use audio::{AudioFault, AudioOut, Heard, SoundFeed, Taken};
 #[cfg(feature = "fake")]
@@ -46,7 +48,7 @@ pub use index::fixed_rate_of;
 pub use player::{FastVideo, Player, PlayerError, PlayerInput};
 pub use settings::{
     FAST_ABOVE, KEYFRAME_SEARCH_FRAMES_MAX, PICTURES_AHEAD, PlayerSettings, REVERSE_GROUP_FRAMES_MAX, REVERSE_GROUP_FRAMES_MIN,
-    SCRUB_SETTLE_MS, SOUND_AHEAD_MS, SOUND_CHUNK_SAMPLES, THUMB_REQUESTS_MAX, THUMBS_KEPT_MAX,
+    SCRUB_SETTLE_MS, SOUND_AHEAD_MS, SOUND_CHUNK_SAMPLES, STRETCH_FRAME_MS, STRETCH_SEEK_MS, THUMB_REQUESTS_MAX, THUMBS_KEPT_MAX,
 };
 pub use shared::{OnScreen, ReaderFault, ReaderKind, Repaint};
 

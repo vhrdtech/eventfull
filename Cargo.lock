@@ -1347,6 +1347,7 @@ dependencies = [
  "eventfull_time",
  "eventfull_view",
  "exact_units",
+ "libm",
  "tempfile",
 ]
 

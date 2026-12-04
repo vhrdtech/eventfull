@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- Sound plays at every forward speed at its own pitch, stretched by WSOLA, in sync with the picture (TL-151).
+- `PlayerSettings::stretch_frame_ms` and `stretch_seek_ms` tune the stretch (TL-151).
 - `Transport::set_top_speed` and `top_speed` bound the speed steps; `SPEED_TOP_DEFAULT` is 8 (IX-22).
 
 ### Changed

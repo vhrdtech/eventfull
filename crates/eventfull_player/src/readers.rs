@@ -13,6 +13,7 @@ use eventfull_time::{Tick, TickSpan};
 use crate::index::{extent_of, keyframe_at_or_after, keyframe_at_or_before};
 use crate::settings::PlayerSettings;
 use crate::shared::{OnScreen, Pace, PictureOrder, Pictures, ReaderFault, ReaderKind, Shared};
+use crate::stretch::Stretch;
 
 type Cause = Arc<dyn std::error::Error + Send + Sync>;
 
@@ -335,12 +336,14 @@ impl PictureJob {
 }
 
 /// The sound reader: fills the feed from each order's tick until the sound ends or a newer order comes.
-pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: SoundShape, chunk: usize) {
+pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: SoundShape, settings: PlayerSettings) {
     let Some(feed) = &shared.feed else { return };
-    let mut buf = vec![0.0; chunk.max(1) * usize::from(shape.channels.get())];
+    let channels = usize::from(shape.channels.get());
+    let mut buf = vec![0.0; settings.sound_chunk_samples.max(1) * channels];
+    let mut out = Vec::new();
     let mut done = None;
     loop {
-        let (generation, from) = {
+        let (generation, from, times) = {
             let s = shared.sound();
             let s = shared
                 .sound_order
@@ -349,10 +352,15 @@ pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: S
             if s.stopped {
                 return;
             }
-            (s.generation, s.from)
+            (s.generation, s.from, s.times)
         };
         done = Some(generation);
         let Some(from) = from else { continue };
+        // above real time the sound is made shorter at its own pitch; at real time it plays as read
+        let mut stretch = (times > 1).then(|| {
+            let hop = samples_of(shape, settings.stretch_frame_ms / 2).max(1);
+            Stretch::new(channels, times, hop, samples_of(shape, settings.stretch_seek_ms))
+        });
         let ran = (|| {
             // to the sound's end: the clock stops at the extent, which grows with the index
             let Some(span) = TickSpan::new(from, OPEN_END.max(from)) else {
@@ -362,9 +370,24 @@ pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: S
             loop {
                 let n = stream.read(&mut buf).map_err(cause)?;
                 let Some(values) = buf.get(..n).filter(|v| !v.is_empty()) else {
+                    if let Some(s) = &mut stretch {
+                        out.clear();
+                        s.finish(&mut out);
+                        if !feed.push(generation, &out) {
+                            return Err(Halt::Stale);
+                        }
+                    }
                     return Ok(());
                 };
-                if !feed.push(generation, values) {
+                let values = match &mut stretch {
+                    Some(s) => {
+                        out.clear();
+                        s.push(values, &mut out);
+                        &out[..]
+                    }
+                    None => values,
+                };
+                if !values.is_empty() && !feed.push(generation, values) {
                     return Err(Halt::Stale);
                 }
             }
@@ -378,6 +401,11 @@ pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: S
             }
         }
     }
+}
+
+/// Samples of `ms` milliseconds at `shape`'s rate.
+fn samples_of(shape: SoundShape, ms: u32) -> usize {
+    usize::try_from(u64::from(shape.rate.get()) * u64::from(ms) / 1000).unwrap_or(usize::MAX)
 }
 
 /// The thumbnail reader: decodes the newest request while the picture reader is not short of frames, with the other

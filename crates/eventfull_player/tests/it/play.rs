@@ -1,5 +1,5 @@
 //! The player over generated sources, a fake sound device and a manual wall clock: the picture against the clock and
-//! the clock against the sound heard, through play, pause, seek, scrub, every speed of the ladder, mute, a lost
+//! the clock against the sound heard, through play, pause, seek, scrub, speeds forward with sound and back, mute, a lost
 //! device, the end; the frame source; driving a view; no thread left after the player.
 
 use std::sync::Arc;
@@ -217,10 +217,10 @@ fn a_drag_decodes_only_previews_and_the_frame_where_it_stops() {
 }
 
 #[test]
-fn each_speed_of_the_ladder_keeps_the_picture_on_the_clock() {
+fn each_speed_keeps_the_picture_on_the_clock_and_forward_the_sound() {
     let mut r = rig(false);
-    for times in [1, 2, 4, 8, -1, -2, -4, -8] {
-        let speed = Speed::new(times).expect("a rung");
+    for times in [1, 2, 3, 4, 8, -1, -2, -3, -8] {
+        let speed = Speed::new(times).expect("a speed");
         r.player.pause();
         r.player.seek(Tick(5 * S));
         assert!(r.player.wait_ready(WAIT));
@@ -229,15 +229,48 @@ fn each_speed_of_the_ladder_keeps_the_picture_on_the_clock() {
         let from = r.player.position();
         r.steps(36);
         let t = r.player.position();
-        assert_eq!(r.player.on_sound_clock(), times == 1, "muted at {times}x");
+        assert_eq!(r.player.on_sound_clock(), times > 0, "sound forward at {times}x, none backward");
         let moved = (t.0 - from.0) as f64 / S as f64;
         let want = 36.0 * STEP_S * f64::from(times);
-        let lag = if times == 1 { LATENCY as f64 / f64::from(RATE) } else { 0.0 };
+        // the device's latency, each sample of it `times` of the source
+        let lag = if times > 0 {
+            LATENCY as f64 / f64::from(RATE) * f64::from(times)
+        } else {
+            0.0
+        };
         assert!((moved - want + lag).abs() < 1e-6, "{times}x moved {moved} s, want {want}");
         if times.unsigned_abs() > PlayerSettings::default().fast_above {
             let d = r.decoded();
             assert!(d.iter().all(|o| o % GOP == 0), "keyframes only at {times}x: {d:?}");
         }
+    }
+}
+
+/// TL-151: above real time the device hears sound all along, and the sound heard is the source's at the clock, within
+/// the stretch's seek window and half a frame.
+#[test]
+fn sound_faster_than_real_time_is_heard_at_the_clock() {
+    let mut r = rig(false);
+    let settings = PlayerSettings::default();
+    let near = i64::from(settings.stretch_seek_ms + settings.stretch_frame_ms / 2) * S / 1000;
+    for times in [2, 3, 5] {
+        r.player.pause();
+        r.player.seek(Tick(2 * S));
+        assert!(r.player.wait_ready(WAIT));
+        r.player.play(Speed::new(times).expect("a speed"));
+        r.out.clear_played();
+        let mut heard = 0;
+        for _ in 0..60 {
+            r.wall.step(STEP_S);
+            heard += r.out.play(STEP_SAMPLES);
+            assert!(r.player.wait_ready(WAIT), "the picture reader caught up");
+        }
+        assert_eq!(heard, 60 * STEP_SAMPLES, "{times}x: every sample the device took is sound");
+        let t = r.player.position();
+        let played = r.out.played();
+        let at_clock = played[played.len() - LATENCY as usize];
+        let sound = value_tick(at_clock).0;
+        assert!((sound - t.0).abs() <= near, "{times}x: the sound heard at {sound} is the clock's {}", t.0);
     }
 }
 
@@ -326,7 +359,7 @@ fn play_stops_at_the_end_with_the_last_frame() {
     r.steps(120);
     assert_eq!(r.player.speed(), None, "paused at the end");
     assert_eq!(r.shown().ordinal, FRAMES - 1);
-    r.player.play(Speed::new(-8).expect("a rung"));
+    r.player.play(Speed::new(-8).expect("a speed"));
     r.steps(160);
     assert_eq!(r.player.speed(), None, "paused at the start");
     assert_eq!(r.shown().ordinal, 0);
@@ -420,7 +453,7 @@ fn the_player_drives_a_view_as_its_host() {
     assert_eq!(r.shown().ordinal, 90, "a click seeks");
     view.transport_mut().forward();
     r.player.drive(&mut view).expect("driven");
-    assert_eq!(r.player.speed().map(Speed::times), Some(2), "L climbs the ladder");
+    assert_eq!(r.player.speed().map(Speed::times), Some(2), "L steps one times faster");
     view.transport_mut().pause();
     r.player.drive(&mut view).expect("driven");
     assert_eq!(r.player.speed(), None, "K pauses");

@@ -1,5 +1,5 @@
 //! The player's limits: how far each reader decodes ahead, when the fast video or only keyframes show, how large a
-//! reverse group is, how long a scrub settles.
+//! reverse group is, how long a scrub settles, how sound plays faster at its own pitch.
 
 /// Full-size pictures the picture reader decodes ahead of the playhead.
 pub const PICTURES_AHEAD: usize = 8;
@@ -24,6 +24,14 @@ pub const THUMB_REQUESTS_MAX: usize = 64;
 /// and the frame where it stops decodes once.
 pub const SCRUB_SETTLE_MS: u32 = 120;
 
+/// Milliseconds of a frame of the sound played faster than real time (TL-151).
+///
+/// One frame of the source is taken each `times` half frames and laid half over the next. Longer frames carry pitch
+/// better and blur quick sounds more.
+pub const STRETCH_FRAME_MS: u32 = 40;
+/// Milliseconds a frame of the sound played faster may move either way to match the frame before it in phase.
+pub const STRETCH_SEEK_MS: u32 = 10;
+
 /// The player's limits, each defaulting to its constant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlayerSettings {
@@ -47,6 +55,10 @@ pub struct PlayerSettings {
     pub thumb_requests_max: usize,
     /// [SCRUB_SETTLE_MS].
     pub scrub_settle_ms: u32,
+    /// [STRETCH_FRAME_MS].
+    pub stretch_frame_ms: u32,
+    /// [STRETCH_SEEK_MS].
+    pub stretch_seek_ms: u32,
 }
 
 impl Default for PlayerSettings {
@@ -62,6 +74,8 @@ impl Default for PlayerSettings {
             thumbs_kept_max: THUMBS_KEPT_MAX,
             thumb_requests_max: THUMB_REQUESTS_MAX,
             scrub_settle_ms: SCRUB_SETTLE_MS,
+            stretch_frame_ms: STRETCH_FRAME_MS,
+            stretch_seek_ms: STRETCH_SEEK_MS,
         }
     }
 }
