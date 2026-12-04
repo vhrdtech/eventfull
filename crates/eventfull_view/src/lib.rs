@@ -36,9 +36,9 @@
 //!   of boxes, the sample under the pointer, and world to screen.
 //!
 //! The saved layout is on wire_weaver's wire version [VERSION] (`w2.1`): it changes only as wire_weaver's evolution
-//! rules allow, which `just lint` checks against the snapshots saved in `api_snapshots/`. [BUNDLE] is the layout
-//! types' API bundle, made from the source at build time, and [API_HASH] its hash: a layout file can carry both, so a
-//! reader knows which layout it holds.
+//! rules allow, which `just lint` checks against the snapshots saved in `api_snapshots/`. [SOURCE_BUNDLE] is the
+//! layout types' API bundle, made from the source when the crate compiles, and [SOURCE_API_HASH] its hash: a layout
+//! file can carry both, so a reader knows which layout it holds.
 
 #![warn(missing_docs)]
 
@@ -75,12 +75,10 @@ pub mod xy;
 /// Wire version of the saved layout's types, as `[package.metadata.wire_weaver]` declares it.
 pub const VERSION: eventfull_core::WireVersion = eventfull_core::WireVersion::new(2, 1);
 
-/// The saved layout's API bundle (`ww_self` `ApiBundle`) in shrink_wrap, made from this crate's source when it is built,
-/// with every definition in-line.
-pub const BUNDLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bundle.bin"));
-
-/// ApiHash of [BUNDLE] (`ww_self::signature::api_hash`).
-pub const API_HASH: [u8; 8] = include!(concat!(env!("OUT_DIR"), "/api_hash.rs"));
+// SOURCE_BUNDLE, the saved layout's API bundle made from the source as `ww api save` reads it, with every other
+// crate's definition in-line, and SOURCE_API_HASH, its ApiHash. Taken from the source, not from the saved snapshot,
+// so a build between two releases names the layout it writes; tests/it/evolution.rs checks both against the source.
+ww_api::source_bundle!();
 
 pub use axis::{
     FOLD_ALONG_PX, FOLD_MIN_PX, FOLD_RAMP_PX, FOLD_SHARE_MAX, FOLD_STRETCH_MAX, Fold, FoldOptions, IdleMode, Orientation, Piece, TimeAxis,

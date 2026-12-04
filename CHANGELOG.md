@@ -25,6 +25,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The cursor writes one digit more than the lane: ±12 A reads "4.40 A", not "4.4 A" (TL-45).
 - Floats without a unit and decoded fields' floats round to the lane's digits: "0.561", "561e−9" (TL-45).
 - Breaking: `SeriesLaneInput` has a `digits` field; `LaneDigits::of_range` and `of_value` take digits and unit (TL-45).
+- Breaking: `eventfull_view::{BUNDLE, API_HASH}` are `SOURCE_BUNDLE` and `SOURCE_API_HASH`, made in rustc by `source_bundle!`; no build script (API-2).
 
 ## [0.58.0] - 2026-12-04
 
