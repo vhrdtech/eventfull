@@ -86,10 +86,12 @@ impl Heads {
             let shown = head.intersect(area);
             if shown.is_positive() {
                 let resp = note(ui, (theme, shown), (track, tracks.get(track), kinds.get(&track).map(String::as_str)), notes);
-                // a secondary click opens the menu; the head takes no clicks, so chips and buttons over it keep theirs
+                // a secondary click opens the menu; the head takes no clicks, so chips and buttons over it keep theirs.
+                // A click inside leaves it open, so the digits step more than once; a choice of time closes it.
                 let open = resp.hovered() && ui.input(|i| i.pointer.secondary_clicked());
                 Popup::menu(&resp)
                     .open_memory(open.then_some(SetOpenCommand::Bool(true)))
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .at_pointer_fixed()
                     .show(|ui| lane_menu::show(ui, (track, tracks.get(track)), moves(track), layout));
             }

@@ -134,6 +134,7 @@ fn series_lanes() -> Res<Vec<SeriesLane>> {
     ] {
         let axis = axis(clock, window)?;
         let input = SeriesLaneInput {
+            digits: eventfull_view::series::Digits::DEFAULT,
             axis: &axis,
             clock,
             orientation: Orientation::Horizontal,

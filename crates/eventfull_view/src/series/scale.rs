@@ -204,7 +204,7 @@ impl ValueRange {
     }
 
     /// The range in words with its unit, in the prefix of [LaneDigits::of_range]: "±12 A", "0 to 5 V", "±250 mm",
-    /// "−3 to 9".
+    /// "−3 to 9". The bounds are round, written exactly.
     pub fn text(&self, unit: &str) -> String {
         self.shown(unit).to_string()
     }
@@ -219,8 +219,8 @@ impl ValueRange {
                     write!(f, "{} to {}", self.lo.shown(), self.hi.shown())
                 };
             }
-            // with a unit, the bounds in the lane's prefix: "±250 mm"
-            let d = LaneDigits::of_range(self);
+            // with a unit, the bounds in the lane's prefix: "±250 mm"; exact, whatever digits the lane writes
+            let d = LaneDigits::of_range(self, Digits::DEFAULT.get(), unit);
             if self.symmetric() {
                 write!(f, "\u{b1}{}", d.round_shown(self.hi))?;
             } else {
@@ -380,7 +380,7 @@ pub fn worth_text(scale: Magnitude, unit: &str) -> String {
 /// [worth_text], written straight into a formatter.
 pub(crate) fn worth_shown(scale: Magnitude, unit: &str) -> impl fmt::Display + '_ {
     fmt::from_fn(move |f| {
-        let one = super::cursor::value_shown(ww_tape::Element::I32, 1.0, scale, unit);
+        let one = super::cursor::value_shown(ww_tape::Element::I32, 1.0, scale, unit, Digits::DEFAULT.readout());
         if unit.is_empty() {
             return write!(f, "{one}");
         }
@@ -400,16 +400,69 @@ pub(crate) fn worth_shown(scale: Magnitude, unit: &str) -> impl fmt::Display + '
     })
 }
 
-/// Significant digits a lane with a unit writes its values with, counted at its range's larger bound (TL-45).
-pub const LANE_DIGITS: i32 = 3;
-/// The most decimals a lane writes, where the prefixes run out under a tiny range.
-const LANE_DECIMALS_MAX: usize = 6;
+/// How many significant digits a lane writes its values with (TL-45), saved per lane ([crate::LaneDef::digits]).
+///
+/// Texts read at a glance, an event lane's labels, take this many. A readout, the value at the cursor, a tooltip or a
+/// packet's fields, takes one more ([Self::readout]), so nearby samples differ: on a range of ±12 A, 3 digits write
+/// 0.1 A steps and the readout 0.01 A. A series lane counts them at its range's larger bound, a decoded field at its
+/// own value. Value ticks and range texts are round numbers, written exactly in the lane's prefix: rounded, a label
+/// would name another value than the one it marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Digits(u8);
 
-/// How a lane with a unit writes its values: one SI prefix for the whole lane and a fixed count of decimals (TL-45).
+impl Digits {
+    /// The digits of a lane that sets none: 3, its readout 4.
+    pub const DEFAULT: Self = Self(3);
+    /// The fewest a lane may set.
+    pub const MIN: u8 = 1;
+    /// The most a lane may set: past 15, an `f64` holds no more decimal digits.
+    pub const MAX: u8 = 15;
+
+    /// `n` digits; None outside [Self::MIN] to [Self::MAX].
+    pub const fn new(n: u8) -> Option<Self> {
+        if n >= Self::MIN && n <= Self::MAX { Some(Self(n)) } else { None }
+    }
+
+    /// How many: [Self::MIN] to [Self::MAX].
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+
+    /// The digits of a readout: one more.
+    pub const fn readout(self) -> u8 {
+        self.0 + 1
+    }
+
+    /// One more, up to [Self::MAX]; None past it.
+    pub const fn more(self) -> Option<Self> {
+        Self::new(self.0 + 1)
+    }
+
+    /// One fewer, down to [Self::MIN]; None past it.
+    pub const fn fewer(self) -> Option<Self> {
+        Self::new(self.0.saturating_sub(1))
+    }
+}
+
+impl Default for Digits {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// The most decimals a lane writes, where the prefixes run out under a tiny range.
+const LANE_DECIMALS_MAX: usize = 20;
+/// Decades a lane without a unit writes in plain decimals, from 0.001 to under a million; past them it writes a
+/// power of ten by thousands after the digits: "561e−9".
+const PLAIN_DECADES: std::ops::RangeInclusive<i32> = -3..=5;
+
+/// How a lane writes its values: one SI prefix for the whole lane and a fixed count of decimals (TL-45).
 ///
 /// The prefix and the decimals come from the larger magnitude of the range's bounds, the way [decade_text] picks a
-/// prefix, with [LANE_DIGITS] significant digits there. A value read at the cursor then keeps its width as it changes:
-/// on a range of ±1 m/s, "0.70 m/s" and "0.71 m/s"; on ±800 mm/s, "700 mm/s"; on 0 to 1 mm, "0.12 mm".
+/// prefix, with the significant digits asked for there ([Digits]). A value read at the cursor then keeps its width as
+/// it changes: with 3 digits, on a range of ±1 m/s, "0.70 m/s" and "0.71 m/s"; on ±800 mm/s, "700 mm/s"; on 0 to
+/// 1 mm, "0.12 mm". Without a unit there is no prefix: values from 0.001 to under a million are plain decimals,
+/// others carry a power of ten by thousands: "0.561", "561e−9".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LaneDigits {
     /// The prefix's power of ten: a multiple of 3 from −18 (atto) to 18 (exa).
@@ -419,22 +472,27 @@ pub struct LaneDigits {
 }
 
 impl LaneDigits {
-    /// The digits of a lane over `range`: from its bound of the larger magnitude; a range of zeros as values near 1.
-    pub fn of_range(range: ValueRange) -> Self {
-        Self::of_decade(range.lo.decade().max(range.hi.decade()))
+    /// The digits of a lane over `range` writing `digits` significant digits, with `unit` or none: from its bound of
+    /// the larger magnitude; a range of zeros as values near 1.
+    pub fn of_range(range: ValueRange, digits: u8, unit: &str) -> Self {
+        Self::of_decade(range.lo.decade().max(range.hi.decade()), digits, unit)
     }
 
-    /// The digits of values near `v`, for a log axis, whose values span decades: [LANE_DIGITS] significant digits of
-    /// `v` itself; zero and a value that is not finite as values near 1.
-    pub fn of_value(v: f64) -> Self {
-        Self::of_decade(if v.is_finite() && v != 0.0 { decade_down(v.abs()) } else { None })
+    /// The digits of values near `v` writing `digits` significant digits, with `unit` or none: for a log axis or a
+    /// decoded field, whose values span decades; zero and a value that is not finite as values near 1.
+    pub fn of_value(v: f64, digits: u8, unit: &str) -> Self {
+        Self::of_decade(if v.is_finite() && v != 0.0 { decade_down(v.abs()) } else { None }, digits, unit)
     }
 
     /// The digits of values whose leading digit is at ten to `decade`; None as values near 1.
-    fn of_decade(decade: Option<i32>) -> Self {
+    fn of_decade(decade: Option<i32>, digits: u8, unit: &str) -> Self {
         let e = decade.unwrap_or(0);
-        let k = e.div_euclid(3).clamp(-PREFIX_ONE, PREFIX_ONE);
-        let decimals = usize::try_from(LANE_DIGITS - 1 - (e - 3 * k)).unwrap_or(0).min(LANE_DECIMALS_MAX);
+        let k = if unit.is_empty() && PLAIN_DECADES.contains(&e) {
+            0
+        } else {
+            e.div_euclid(3).clamp(-PREFIX_ONE, PREFIX_ONE)
+        };
+        let decimals = usize::try_from(i32::from(digits) - 1 - (e - 3 * k)).unwrap_or(0).min(LANE_DECIMALS_MAX);
         Self { exp10: 3 * k, decimals }
     }
 
@@ -447,7 +505,8 @@ impl LaneDigits {
             .unwrap_or("")
     }
 
-    /// `v`, in the unit, with the prefix, the decimals and `unit`: "700 mm/s", "−0.12 mm"; NaN and infinities by name.
+    /// `v`, in the unit, with the prefix, the decimals and `unit`: "700 mm/s", "−0.12 mm"; without a unit "0.561",
+    /// "561e−9"; NaN and infinities by name.
     pub fn value_text(self, v: f64, unit: &str) -> String {
         self.value_shown(v, unit).to_string()
     }
@@ -455,26 +514,38 @@ impl LaneDigits {
     /// [Self::value_text], written straight into a formatter.
     pub(crate) fn value_shown(self, v: f64, unit: &str) -> impl fmt::Display + '_ {
         fmt::from_fn(move |f| {
-            if v.is_nan() {
-                f.write_str("NaN")?;
-            } else if v.is_infinite() {
-                f.write_str(if v > 0.0 { "+inf" } else { "\u{2212}inf" })?;
-            } else {
-                // a power of ten up to 10^18 is exact in f64: one rounding, in the multiplication or the division
-                let x = if self.exp10 <= 0 {
-                    v * 10f64.powi(-self.exp10)
+            if v.is_nan() || v.is_infinite() {
+                f.write_str(if v.is_nan() {
+                    "NaN"
+                } else if v > 0.0 {
+                    "+inf"
                 } else {
-                    v / 10f64.powi(self.exp10)
-                };
-                let d = self.decimals;
-                // a value that rounds to zero is written without a sign
-                let x = if (x * 10f64.powi(i32::try_from(d).unwrap_or(0))).round() == 0.0 {
-                    0.0
+                    "\u{2212}inf"
+                })?;
+                // no power of ten after a name
+                return if unit.is_empty() {
+                    Ok(())
                 } else {
-                    x
+                    write!(f, "{}", self.unit_shown(unit))
                 };
-                write!(MinusSign::new(f), "{x:.d$}")?;
             }
+            // a power of ten up to 10^18 is exact in f64: one rounding, in the multiplication or the division
+            let x = if self.exp10 <= 0 {
+                v * 10f64.powi(-self.exp10)
+            } else {
+                v / 10f64.powi(self.exp10)
+            };
+            let d = self.decimals;
+            // a value that rounds to zero is written without a sign, and without a unit without a power of ten
+            if (x * 10f64.powi(i32::try_from(d).unwrap_or(0))).round() == 0.0 {
+                write!(f, "{:.d$}", 0.0)?;
+                return if unit.is_empty() {
+                    Ok(())
+                } else {
+                    write!(f, "{}", self.unit_shown(unit))
+                };
+            }
+            write!(MinusSign::new(f), "{x:.d$}")?;
             write!(f, "{}", self.unit_shown(unit))
         })
     }
@@ -484,14 +555,12 @@ impl LaneDigits {
         Round { mantissa: r.mantissa, exp10: r.exp10 - self.exp10 }.shown()
     }
 
-    /// `unit` with the prefix after a space: " mm/s"; nothing without a unit.
+    /// `unit` with the prefix after a space: " mm/s"; without a unit the power of ten, "e−9", or nothing.
     pub(crate) fn unit_shown(self, unit: &str) -> impl fmt::Display + '_ {
-        fmt::from_fn(move |f| {
-            if unit.is_empty() {
-                Ok(())
-            } else {
-                write!(f, " {}{unit}", self.prefix())
-            }
+        fmt::from_fn(move |f| match (unit.is_empty(), self.exp10) {
+            (true, 0) => Ok(()),
+            (true, e) => write!(MinusSign::new(f), "e{e}"),
+            (false, _) => write!(f, " {}{unit}", self.prefix()),
         })
     }
 }
@@ -723,11 +792,12 @@ mod tests {
         }
     }
 
-    /// TL-45: a lane picks one prefix from its larger bound and writes [LANE_DIGITS] significant digits there.
+    /// TL-45: a lane picks one prefix from its larger bound and writes its digits there, 3 by default.
     #[test]
     fn a_lane_writes_values_in_one_prefix_and_steady_digits() {
+        let three = Digits::DEFAULT.get();
         // ±800 mm/s: millimetres, no decimals
-        let mm = LaneDigits::of_range(range((-8, -1), (8, -1)));
+        let mm = LaneDigits::of_range(range((-8, -1), (8, -1)), three, "m/s");
         assert_eq!(mm, LaneDigits { exp10: -3, decimals: 0 });
         assert_eq!(mm.value_text(0.7, "m/s"), "700 mm/s");
         assert_eq!(mm.value_text(0.701_234, "m/s"), "701 mm/s");
@@ -735,21 +805,59 @@ mod tests {
         assert_eq!(mm.value_text(-0.0123, "m/s"), "\u{2212}12 mm/s");
         assert_eq!(mm.value_text(f64::NAN, "m/s"), "NaN mm/s");
         // ±1 m/s: no prefix, two decimals
-        let one = LaneDigits::of_range(range((-10, -1), (10, -1)));
+        let one = LaneDigits::of_range(range((-10, -1), (10, -1)), three, "m/s");
         assert_eq!(one.value_text(0.7, "m/s"), "0.70 m/s");
         assert_eq!(one.value_text(0.712_9, "m/s"), "0.71 m/s");
+        // the readout, one digit more
+        let readout = LaneDigits::of_range(range((-10, -1), (10, -1)), Digits::DEFAULT.readout(), "m/s");
+        assert_eq!(readout.value_text(0.712_9, "m/s"), "0.713 m/s");
+    }
+
+    /// TL-45: the digits are a lane's setting: from [Digits::MIN] to [Digits::MAX], 3 unless set, the readout one
+    /// more.
+    #[test]
+    fn the_digits_default_to_three_and_the_readout_to_four() {
+        assert_eq!((Digits::default().get(), Digits::default().readout()), (3, 4));
+        assert_eq!(Digits::new(0), None);
+        assert_eq!(Digits::new(Digits::MAX + 1), None);
+        assert_eq!(Digits::new(1).and_then(Digits::fewer), None);
+        assert_eq!(Digits::new(Digits::MAX).and_then(Digits::more), None);
+        assert_eq!(Digits::DEFAULT.more().map(Digits::get), Some(4));
+        // ±12 A with 5 digits: 0.001 A steps, the readout 0.0001 A
+        let five = Digits::new(5).expect("in range");
+        let d = LaneDigits::of_range(range((-12, 0), (12, 0)), five.get(), "A");
+        assert_eq!(d.value_text(4.371_234, "A"), "4.371 A");
+        let r = LaneDigits::of_range(range((-12, 0), (12, 0)), five.readout(), "A");
+        assert_eq!(r.value_text(4.371_234, "A"), "4.3712 A");
+    }
+
+    /// TL-45: a lane without a unit writes plain decimals from 0.001 to under a million, else a power of ten by
+    /// thousands, with as many digits as one with a unit.
+    #[test]
+    fn a_lane_without_a_unit_rounds_its_values_too() {
+        let unit = LaneDigits::of_range(range((0, 0), (1, 0)), 4, "");
+        assert_eq!(unit.value_text(0.561_033_4, ""), "0.561");
+        assert_eq!(unit.value_text(-0.000_02, ""), "0.000", "a zero has no sign");
+        assert_eq!(unit.value_text(f64::INFINITY, ""), "+inf");
+        let tiny = LaneDigits::of_range(range((-5, -7), (5, -7)), 4, "");
+        assert_eq!(tiny, LaneDigits { exp10: -9, decimals: 1 });
+        assert_eq!(tiny.value_text(-4.012_3e-7, ""), "\u{2212}401.2e\u{2212}9");
+        assert_eq!(LaneDigits::of_range(range((0, 0), (25, 5)), 3, "").value_text(1_234_567.0, ""), "1.23e6");
+        assert_eq!(LaneDigits::of_range(range((0, 0), (25, 3)), 3, "").value_text(1234.6, ""), "1235");
+        assert_eq!(LaneDigits::of_value(0.012_345, 3, "").value_text(0.012_345, ""), "0.0123");
     }
 
     /// TL-45: the larger bound picks the prefix, angles and every other unit alike; a range of zeros reads as near 1.
     #[test]
     fn the_larger_bound_picks_the_prefix() {
-        assert_eq!(LaneDigits::of_range(range((0, 0), (1, -3))).value_text(0.000_123, "m"), "0.12 mm");
-        assert_eq!(LaneDigits::of_range(range((-25, -3), (25, -3))).value_text(0.012_34, "rad"), "12.3 mrad");
-        assert_eq!(LaneDigits::of_range(range((0, 0), (15, 2))).value_text(1234.0, "Hz"), "1.23 kHz");
-        assert_eq!(LaneDigits::of_range(range((0, 0), (0, 0))).value_text(0.5, "V"), "0.50 V");
+        let of = |lo, hi, unit| LaneDigits::of_range(range(lo, hi), 3, unit);
+        assert_eq!(of((0, 0), (1, -3), "m").value_text(0.000_123, "m"), "0.12 mm");
+        assert_eq!(of((-25, -3), (25, -3), "rad").value_text(0.012_34, "rad"), "12.3 mrad");
+        assert_eq!(of((0, 0), (15, 2), "Hz").value_text(1234.0, "Hz"), "1.23 kHz");
+        assert_eq!(of((0, 0), (0, 0), "V").value_text(0.5, "V"), "0.50 V");
         // a log axis: each value in its own prefix
-        assert_eq!(LaneDigits::of_value(0.000_045_6).value_text(0.000_045_6, "A"), "45.6 \u{b5}A");
-        assert_eq!(LaneDigits::of_value(0.0).value_text(0.0, "A"), "0.00 A");
+        assert_eq!(LaneDigits::of_value(0.000_045_6, 3, "A").value_text(0.000_045_6, "A"), "45.6 \u{b5}A");
+        assert_eq!(LaneDigits::of_value(0.0, 3, "A").value_text(0.0, "A"), "0.00 A");
     }
 
     /// TL-45: a range's bounds are written exactly, in its prefix; without a unit as plain decimals.

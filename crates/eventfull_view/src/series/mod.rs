@@ -54,7 +54,7 @@ pub use bits::{BIT_ROW_GAP_PX, BIT_ROW_MAX_PX, BitRun};
 pub use cursor::{CursorSample, CursorValue, value_text};
 pub use range::{RangeRule, Widening};
 pub use scale::{
-    Extents, LANE_DIGITS, LOG_DECADES_MAX, LaneDigits, ROUND_SLACK, ROUND_TENTHS, Round, ValueAxis, ValueMap, ValueRange, ValueScale,
+    Digits, Extents, LOG_DECADES_MAX, LaneDigits, ROUND_SLACK, ROUND_TENTHS, Round, ValueAxis, ValueMap, ValueRange, ValueScale,
     decade_text, round_up, worth_text,
 };
 pub use wrap::Wrap;
@@ -463,6 +463,9 @@ pub struct SeriesLaneInput<'a> {
     pub hover: Option<Tick>,
     /// The range the values wrap in, for a series of angles: the lane draws on it, whatever `value` says.
     pub wrap: Option<Wrap>,
+    /// The lane's significant digits ([crate::LaneDef::digits]): the value at the cursor and under the pointer takes
+    /// one more ([Digits::readout]).
+    pub digits: Digits,
 }
 
 /// A value tick on a lane's axis.
@@ -1003,8 +1006,8 @@ fn ticks(out: &mut Vec<ValueTick>, texts: &mut Texts, map: &ValueMap, unit: &str
     let (hi, lo) = if unit.is_empty() {
         (texts.push_fmt(format_args!("{}", r.hi.shown())), texts.push_fmt(format_args!("{}", r.lo.shown())))
     } else {
-        // the bounds in the lane's prefix, the upper with the prefixed unit: "250 mm", "−250"
-        let d = LaneDigits::of_range(r);
+        // the bounds in the lane's prefix, the upper with the prefixed unit: "250 mm", "−250"; round, written exactly
+        let d = LaneDigits::of_range(r, Digits::DEFAULT.get(), unit);
         (
             texts.push_fmt(format_args!("{}{}", d.round_shown(r.hi), d.unit_shown(unit))),
             texts.push_fmt(format_args!("{}", d.round_shown(r.lo))),
@@ -1260,7 +1263,7 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             chains,
             track,
             at,
-            (input.unit, input.names, value_axis),
+            (input.unit, input.names, value_axis, input.digits),
             (&mut out.texts, &mut scratch.values, &mut scratch.raw),
         )?;
         Ok(Some(CursorValue { tick: t, along: a, at: at.0, texts }))

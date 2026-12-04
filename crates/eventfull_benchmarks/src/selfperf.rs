@@ -193,6 +193,7 @@ fn show<P: PieceSources + Clone>(
         });
         let track = SeriesTrack::open(&chain, id)?;
         let input = SeriesLaneInput {
+            digits: eventfull_view::series::Digits::DEFAULT,
             axis: &axis,
             clock: &clock,
             orientation: Orientation::Horizontal,

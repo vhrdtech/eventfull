@@ -330,3 +330,52 @@ fn fields_of_a_generic_type_decode() {
     let got = labels(&decoder, &reading(&bytes));
     assert_eq!(got, ["Reading level={value=false} on=true", "Reading level={value=false}", "Reading"]);
 }
+
+/// A crate whose item has float and integer fields, walked from source into a bundle.
+fn sensor_bundle() -> Vec<u8> {
+    let dir = tempfile::tempdir().expect("a scratch directory");
+    let manifest = "[package]\nname = \"sensor_item\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    std::fs::write(dir.path().join("Cargo.toml"), manifest).expect("writes the manifest");
+    std::fs::create_dir(dir.path().join("src")).expect("makes src");
+    let source = "use ww_api::prelude::*;\n\
+        #[derive_shrink_wrap(owned)]\npub struct Sensor { pub grip: f32, pub count: u32, pub slip: f64 }\n";
+    std::fs::write(dir.path().join("src/lib.rs"), source).expect("writes the source");
+    let bundle = wire_weaver_core::load_crate(dir.path()).expect("walks the crate");
+    ww_self::snapshot::encode(&bundle).expect("encodes")
+}
+
+/// The item of [sensor_bundle], encoded the same way.
+#[shrink_wrap::prelude::derive_shrink_wrap(owned)]
+struct Sensor {
+    grip: f32,
+    count: u32,
+    slip: f64,
+}
+
+/// The fields fallback writes floats to the lane's digits, labels to its digits and tooltips to its readout's;
+/// integers stay exact (TL-45).
+#[test]
+fn fields_write_floats_to_the_lanes_digits() {
+    let bytes = sensor_bundle();
+    let mut d = Decoders::default();
+    let added = d.add_bundle(&bytes).expect("the crate's bundle");
+    let t = TypeRefOwned {
+        bundle: added.hash.to_vec(),
+        krate: d.newest.get(&added.krate).and_then(|b| b.ext_crates.first()).expect("taken").clone(),
+        path: "Sensor".to_owned(),
+    };
+    let decoder = d.for_track(&ItemsOwned::ShrinkWrap(t));
+    assert_eq!((decoder.kind(), decoder.digits()), (DecoderKind::Fields, Digits::DEFAULT));
+    let payload = Sensor { grip: 0.561_234_5, count: 1_234_567, slip: -1.234_6e-5 }
+        .to_ww_bytes_owned()
+        .expect("encodes");
+    let first = |d: &TrackDecoder| labels(d, &payload).into_iter().next().expect("a label");
+    assert_eq!(first(&decoder), "Sensor grip=0.561 count=1234567 slip=\u{2212}12.3e\u{2212}6");
+    assert_eq!(
+        tooltip(&decoder, &payload),
+        pairs(&[("grip", "0.5612"), ("count", "1234567"), ("slip", "\u{2212}12.35e\u{2212}6")])
+    );
+    let six = decoder.clone().with_digits(Digits::new(6).expect("in range"));
+    assert_eq!(first(&six), "Sensor grip=0.561234 count=1234567 slip=\u{2212}12.346e\u{2212}6");
+    assert_eq!(tooltip(&six, &payload).first(), Some(&("grip".to_owned(), "0.5612345".to_owned())));
+}

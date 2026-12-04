@@ -207,6 +207,7 @@ impl Samples<'_> {
         ((run, track), channels, unit): (&(SeriesRun, SeriesTrack), Channels, &str),
     ) {
         let input = SeriesLaneInput {
+            digits: eventfull_view::series::Digits::DEFAULT,
             axis,
             clock: run.clock(),
             orientation: o,

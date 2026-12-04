@@ -1,6 +1,6 @@
 //! A series lane's value at the cursor (E4): the sample at the cursor's tick exactly, or the two samples it lies
-//! between, marked as such. A lane with a unit writes values in its prefix and digits ([LaneDigits], TL-45), so the
-//! readout keeps its width; one without writes them exactly, or with "~" and four significant digits.
+//! between, marked as such. A lane writes values in its prefix and its readout's digits ([LaneDigits], TL-45), so the
+//! readout keeps its width; an integer on a lane without a unit is written exactly, or with "~" and those digits.
 
 use std::fmt::{self, Write as _};
 
@@ -9,13 +9,10 @@ use eventfull_time::Tick;
 use exact_units::Magnitude;
 use ww_tape::{Element, SeriesStretch};
 
-use super::scale::{LaneDigits, ValueAxis};
+use super::scale::{Digits, LaneDigits, ValueAxis};
 use super::{SeriesChains, SeriesTrack, read};
 use crate::digits::{MinusSign, StackText};
 use crate::{TextList, Texts};
-
-/// Significant digits of a value that is not written exactly.
-const APPROX_DIGITS: usize = 4;
 
 /// Where the cursor falls among a track's samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,12 +74,12 @@ pub(super) fn locate(track: &SeriesTrack, t: i64) -> (CursorSample, Option<&Laye
 
 /// The texts of `track`'s value at `at` in stretch `s`, read from its source's chain in `chains`, per channel, with `unit`,
 /// after the channel's name in `names` where it has one, into `texts`: two samples read at most, into `values` through
-/// `raw`.
+/// `raw`. Values take the readout of the lane's `digits`; an integer on a lane without a unit is written exactly.
 pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     chains: &C,
     track: &SeriesTrack,
     (at, s): (CursorSample, Option<&LayerStretch>),
-    (unit, names, axis): (&str, &[String], ValueAxis),
+    (unit, names, axis, digits): (&str, &[String], ValueAxis, Digits),
     (texts, values, raw): (&mut Texts, &mut Vec<f64>, &mut read::RawBufs),
 ) -> Result<TextList, StoreError> {
     let channels = track.channels.max(1);
@@ -104,16 +101,22 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     };
     values.clear();
     read::visit_raw(chain, (track.track, track.element), range, raw, &mut |_, part| values.extend_from_slice(part))?;
-    let lane = LaneDigits::of_range(axis.range);
+    let readout = digits.readout();
+    let lane = LaneDigits::of_range(axis.range, readout, unit);
     let scale = s.grid.scale;
+    let float = matches!(track.element.scalar(), Element::F32 | Element::F64);
     let text = |v: f64| {
         fmt::from_fn(move |f| {
-            if unit.is_empty() || track.element == Element::Bool {
-                return write!(f, "{}", value_shown(track.element, v, scale, ""));
+            if track.element.scalar() == Element::Bool || (unit.is_empty() && !float) {
+                return write!(f, "{}", value_shown(track.element, v, scale, "", readout));
             }
-            // with a unit, in the lane's prefix and digits; on a log axis each value in its own
+            // in the lane's prefix and digits; on a log axis each value in its own
             let x = v * scale.to_f64();
-            let digits = if axis.log_floor.is_some() { LaneDigits::of_value(x) } else { lane };
+            let digits = if axis.log_floor.is_some() {
+                LaneDigits::of_value(x, readout, unit)
+            } else {
+                lane
+            };
             write!(f, "{}", digits.value_shown(x, unit))
         })
     };
@@ -128,23 +131,24 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     Ok(texts.list_since(start))
 }
 
-/// Sample value `v` as read (a count for an integer element) times `scale`, with `unit`: exact where its decimal ends,
-/// else "~" and `APPROX_DIGITS` significant digits; NaN and infinities by name.
+/// Sample value `v` as read (a count for an integer element) times `scale`, with `unit`, exact where it can be.
 ///
-/// A float sample at scale 1 is written in the shortest form that reads back as the same float.
+/// A value whose decimal does not end is written with "~" and the significant digits of a readout by default
+/// ([Digits::readout]); NaN and infinities by name. A float sample at scale 1 is written in the shortest form that
+/// reads back as the same float.
 pub fn value_text(element: Element, v: f64, scale: Magnitude, unit: &str) -> String {
-    value_shown(element, v, scale, unit).to_string()
+    value_shown(element, v, scale, unit, Digits::DEFAULT.readout()).to_string()
 }
 
-/// [value_text], written straight into a formatter.
-pub(crate) fn value_shown(element: Element, v: f64, scale: Magnitude, unit: &str) -> impl fmt::Display + '_ {
+/// [value_text], written straight into a formatter, a value not written exactly with `approx` significant digits.
+pub(crate) fn value_shown(element: Element, v: f64, scale: Magnitude, unit: &str, approx: u8) -> impl fmt::Display + '_ {
     fmt::from_fn(move |f| {
-        write_number(f, element, v, scale)?;
+        write_number(f, (element, v, scale), approx)?;
         write!(f, "{}", super::scale::Unit(unit))
     })
 }
 
-fn write_number(f: &mut fmt::Formatter<'_>, element: Element, v: f64, scale: Magnitude) -> fmt::Result {
+fn write_number(f: &mut fmt::Formatter<'_>, (element, v, scale): (Element, f64, Magnitude), approx: u8) -> fmt::Result {
     let element = element.scalar();
     if element == Element::Bool {
         return f.write_str(if v == 0.0 { "false" } else { "true" });
@@ -172,7 +176,7 @@ fn write_number(f: &mut fmt::Formatter<'_>, element: Element, v: f64, scale: Mag
         write!(f, "{d}")
     } else {
         f.write_char('~')?;
-        write_significant(&mut MinusSign::new(f), v * scale.to_f64(), APPROX_DIGITS)
+        write_significant(&mut MinusSign::new(f), v * scale.to_f64(), usize::from(approx))
     }
 }
 

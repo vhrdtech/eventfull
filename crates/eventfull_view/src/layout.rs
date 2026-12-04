@@ -11,7 +11,7 @@ use crate::events::{CountScale, GroupGlyph, ItemTime};
 use crate::overlay::OverlaySettings;
 use crate::packets::{LaneLook, RowRule};
 use crate::ruler::RulerStyle;
-use crate::series::{Channels, RangeRule, ValueScale};
+use crate::series::{Channels, Digits, RangeRule, ValueScale};
 
 /// Group nesting depth of a new layout: path prefixes deeper than this do not make groups.
 pub const DEPTH_DEFAULT: u8 = 4;
@@ -159,6 +159,12 @@ pub struct LaneDef {
     #[default = None]
     #[since = "w1.4"]
     pub down_px: Option<u16>,
+    /// Significant digits the lane writes its values with, its readout one more ([Digits]); none, or a count outside
+    /// [Digits::MIN] to [Digits::MAX], is [Digits::DEFAULT] (TL-45). Read and set by [Self::digits] and
+    /// [Self::set_digits].
+    #[default = None]
+    #[since = "w2.1"]
+    pub digits: Option<u8>,
 }
 
 /// A lane with other tracks drawn over it (TRK-18): its host track and the layers, bottom first.
@@ -245,7 +251,18 @@ impl LaneDef {
             rows: RowRule::Line,
             time: ItemTime::Shown,
             down_px: None,
+            digits: None,
         }
+    }
+
+    /// The significant digits it writes its values with: as set, else [Digits::DEFAULT].
+    pub fn digits(&self) -> Digits {
+        self.digits.and_then(Digits::new).unwrap_or_default()
+    }
+
+    /// Sets the significant digits it writes its values with; none gives it [Digits::DEFAULT], also when it changes.
+    pub fn set_digits(&mut self, digits: Option<Digits>) {
+        self.digits = digits.map(Digits::get);
     }
 
     /// Its size across the time axis in points while time runs as `o` says: [Self::across_px] or [Self::down_px].

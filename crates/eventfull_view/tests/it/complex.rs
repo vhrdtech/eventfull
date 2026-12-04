@@ -50,6 +50,7 @@ fn layout_lane(c: &Capture, start_s: f64, span_s: f64, channels: Channels) -> Se
     let w = Window::new(AxisAnchor::new(c.clock.key(), Tick(0)), start_s, span_s).expect("a window");
     let axis = TimeAxis::new(&c.clock, w, Viewport::new(PANEL_PX).expect("positive"), NO_SPANS, IdleMode::TrueTime).expect("an axis");
     let input = SeriesLaneInput {
+        digits: eventfull_view::series::Digits::DEFAULT,
         axis: &axis,
         clock: &c.clock,
         orientation: Orientation::Horizontal,

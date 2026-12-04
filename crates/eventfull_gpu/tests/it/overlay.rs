@@ -172,6 +172,7 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
             let (run, track) = phase();
             let a = axis(run.clock(), (start, span), len);
             let input = SeriesLaneInput {
+                digits: eventfull_view::series::Digits::DEFAULT,
                 axis: &a,
                 clock: run.clock(),
                 orientation: o,

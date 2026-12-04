@@ -15,10 +15,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `LaneDigits`: a series lane with a unit writes values in one SI prefix with three significant digits (TL-45).
+- `LaneDef::digits` (wire w2.1) and `Digits`: a lane's significant digits, 3 by default, the readout 4 (TL-45).
+- The lane menu steps a lane's value digits and resets them; it stays open on inside clicks (TL-45).
+- `TrackDecoder::with_digits`: the fields fallback writes floats to the lane's digits (TL-45).
 
 ### Changed
 
 - A lane with a unit writes cursor values, ticks and ranges in SI prefixes: "700 mm/s" (TL-45).
+- The cursor writes one digit more than the lane: ±12 A reads "4.40 A", not "4.4 A" (TL-45).
+- Floats without a unit and decoded fields' floats round to the lane's digits: "0.561", "561e−9" (TL-45).
+- Breaking: `SeriesLaneInput` has a `digits` field; `LaneDigits::of_range` and `of_value` take digits and unit (TL-45).
 
 ## [0.58.0] - 2026-12-04
 

@@ -55,6 +55,7 @@ fn series_lane(live: &LiveSeries, axis: &TimeAxis) -> series::SeriesLane {
     let t = *live.series().first().expect("a series");
     let track = SeriesTrack::open(&r, t).expect("a track");
     let input = SeriesLaneInput {
+        digits: eventfull_view::series::Digits::DEFAULT,
         axis,
         clock: &eventfull_samples::ns_clock().expect("the clock"),
         orientation: Orientation::Horizontal,

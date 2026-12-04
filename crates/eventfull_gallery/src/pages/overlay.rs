@@ -528,6 +528,7 @@ fn series_lane(
     settings: OverlaySettings,
 ) -> Result<LaneOverlay, String> {
     let input = SeriesLaneInput {
+        digits: eventfull_view::series::Digits::DEFAULT,
         axis: &band.axis,
         clock: &band.clock,
         orientation: vo,

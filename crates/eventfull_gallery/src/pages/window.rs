@@ -447,6 +447,7 @@ impl LaneContent for Samples<'_> {
             Kind::Phase(channels) => {
                 let (run, track) = self.phase;
                 let input = SeriesLaneInput {
+                    digits: eventfull_view::series::Digits::DEFAULT,
                     axis,
                     clock: run.clock(),
                     orientation: o,

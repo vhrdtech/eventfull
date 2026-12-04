@@ -80,7 +80,7 @@ use eventfull_time::Tick;
 use ww_self::{ApiBundleOwned, TypeOwned};
 use ww_tape::{ItemsOwned, TypeRefOwned};
 
-use crate::series::SeriesLook;
+use crate::series::{Digits, SeriesLook};
 use crate::texts::Texts;
 
 pub use lane::{LaneDecoder, TOOLTIP_ITEMS_MAX};
@@ -299,14 +299,14 @@ impl Decoders {
     /// that bundle, exact for an item of any age, before any bundle given.
     pub fn for_track_in(&self, items: &ItemsOwned, run_bundle: Option<&Arc<ApiBundleOwned>>) -> TrackDecoder {
         let (ItemsOwned::ShrinkWrap(ty) | ItemsOwned::WireWeaver { item: Some(ty), .. }) = items else {
-            return TrackDecoder(Chosen::Bytes);
+            return TrackDecoder::of(Chosen::Bytes);
         };
         if let Some(d) = self.by_type.get(&ItemType::from(ty)) {
-            return TrackDecoder(Chosen::Registered(Arc::clone(d)));
+            return TrackDecoder::of(Chosen::Registered(Arc::clone(d)));
         }
         match self.fields_of(ty, run_bundle) {
-            Some(f) => TrackDecoder(Chosen::Fields(f)),
-            None => TrackDecoder(Chosen::Bytes),
+            Some(f) => TrackDecoder::of(Chosen::Fields(f)),
+            None => TrackDecoder::of(Chosen::Bytes),
         }
     }
 
@@ -314,8 +314,8 @@ impl Decoders {
     /// text or hex. The fields fallback needs [Self::for_track].
     pub fn for_type(&self, ty: Option<&ItemType>) -> TrackDecoder {
         match ty.and_then(|t| self.by_type.get(t)) {
-            Some(d) => TrackDecoder(Chosen::Registered(Arc::clone(d))),
-            None => TrackDecoder(Chosen::Bytes),
+            Some(d) => TrackDecoder::of(Chosen::Registered(Arc::clone(d))),
+            None => TrackDecoder::of(Chosen::Bytes),
         }
     }
 
@@ -335,8 +335,14 @@ impl Decoders {
 }
 
 /// How one track's items are decoded: chosen by [Decoders::for_track], cheap to clone, `Send + Sync`.
+///
+/// The fields fallback writes floats to the lane's significant digits ([Self::with_digits]): labels to its digits,
+/// tooltips and packets to its readout's. A registered decoder writes its own texts.
 #[derive(Clone)]
-pub struct TrackDecoder(Chosen);
+pub struct TrackDecoder {
+    chosen: Chosen,
+    digits: Digits,
+}
 
 #[derive(Clone)]
 enum Chosen {
@@ -363,9 +369,25 @@ impl fmt::Debug for TrackDecoder {
 }
 
 impl TrackDecoder {
+    fn of(chosen: Chosen) -> Self {
+        Self { chosen, digits: Digits::DEFAULT }
+    }
+
+    /// The decoder writing floats of the fields fallback to `digits`, a lane's ([crate::LaneDef::digits]).
+    #[must_use]
+    pub fn with_digits(mut self, digits: Digits) -> Self {
+        self.digits = digits;
+        self
+    }
+
+    /// The significant digits the fields fallback writes floats to: [Digits::DEFAULT] unless set.
+    pub fn digits(&self) -> Digits {
+        self.digits
+    }
+
     /// Which way it decodes.
     pub fn kind(&self) -> DecoderKind {
-        match &self.0 {
+        match &self.chosen {
             Chosen::Registered(_) => DecoderKind::Registered,
             Chosen::Fields(_) => DecoderKind::Fields,
             Chosen::Bytes => DecoderKind::Bytes,
@@ -374,10 +396,10 @@ impl TrackDecoder {
 
     /// Lists an item's labels into `out`, longest first, as [Decoder::labels].
     pub fn labels(&self, payload: &[u8], flags: u32, out: &mut Texts) {
-        match &self.0 {
+        match &self.chosen {
             Chosen::Registered(d) => d.labels(payload, flags, out),
             Chosen::Fields(f) => {
-                if !f.labels(payload, out) {
+                if !f.labels(payload, self.digits.get(), out) {
                     fallback::labels(payload, out);
                 }
             }
@@ -387,7 +409,7 @@ impl TrackDecoder {
 
     /// An item's colour category, as [Decoder::category]; None for every fallback.
     pub fn category(&self, payload: &[u8], flags: u32) -> Option<u8> {
-        match &self.0 {
+        match &self.chosen {
             Chosen::Registered(d) => d.category(payload, flags),
             Chosen::Fields(_) | Chosen::Bytes => None,
         }
@@ -396,7 +418,7 @@ impl TrackDecoder {
     /// Whether its items read as packets, as [Decoder::packets]: a registered decoder says; the fields fallback does;
     /// text and hex do not.
     pub fn packets(&self) -> bool {
-        match &self.0 {
+        match &self.chosen {
             Chosen::Registered(d) => d.packets(),
             Chosen::Fields(_) => true,
             Chosen::Bytes => false,
@@ -405,12 +427,12 @@ impl TrackDecoder {
 
     /// Whether an item may show elsewhere than its start, as [Decoder::moves]; never for a fallback.
     pub fn moves(&self) -> bool {
-        matches!(&self.0, Chosen::Registered(d) if d.moves())
+        matches!(&self.chosen, Chosen::Registered(d) if d.moves())
     }
 
     /// Where an item shows when that is not its start, as [Decoder::shown_at]; None for every fallback.
     pub fn shown_at(&self, payload: &[u8], flags: u32) -> Option<Tick> {
-        match &self.0 {
+        match &self.chosen {
             Chosen::Registered(d) => d.shown_at(payload, flags),
             Chosen::Fields(_) | Chosen::Bytes => None,
         }
@@ -420,9 +442,9 @@ impl TrackDecoder {
     /// bytes fallback's.
     pub fn packet(&self, payload: &[u8], flags: u32, out: &mut Packet) {
         out.clear();
-        let done = match &self.0 {
+        let done = match &self.chosen {
             Chosen::Registered(d) => d.packet(payload, flags, out),
-            Chosen::Fields(f) => f.packet(payload, out),
+            Chosen::Fields(f) => f.packet(payload, self.digits.readout(), out),
             Chosen::Bytes => false,
         };
         if !done {
@@ -433,10 +455,10 @@ impl TrackDecoder {
 
     /// Adds an item's tooltip lines to `out`, as [Decoder::tooltip].
     pub fn tooltip(&self, payload: &[u8], flags: u32, out: &mut Tooltip) {
-        match &self.0 {
+        match &self.chosen {
             Chosen::Registered(d) => d.tooltip(payload, flags, out),
             Chosen::Fields(f) => {
-                if !f.tooltip(payload, out) {
+                if !f.tooltip(payload, self.digits.readout(), out) {
                     fallback::tooltip(payload, out);
                 }
             }

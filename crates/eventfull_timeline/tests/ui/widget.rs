@@ -1279,3 +1279,46 @@ fn the_pointer_gives_its_time_and_another_view_skim_draws_a_line() {
         "only at its time: {changed:?} for {line}"
     );
 }
+
+/// A lane's menu sets the digits it writes its values with (TL-45): one more writes the value at the cursor to one
+/// more decimal, kept in the layout; "default" takes it back.
+#[test]
+fn the_lane_menu_sets_the_digits_of_its_values() {
+    use eventfull_view::decode::Decoders;
+    use eventfull_view::series::{Digits, SeriesLook};
+    let mut h = harness(3);
+    h.step();
+    let mut decoders = Decoders::default();
+    let look = std::sync::Arc::new(SeriesLook { unit: "A".to_owned(), ..SeriesLook::default() });
+    decoders.set_series_looks(std::sync::Arc::new(move |_: &str| Some(std::sync::Arc::clone(&look))));
+    h.state_mut().timeline.as_mut().expect("timeline").set_decoders(std::sync::Arc::new(decoders));
+    h.state_mut().view.set_cursor(Some(Tick(RUN_NS / 3)));
+    settle(&mut h, 8);
+    let phase = h.state().sample.tracks[2];
+    let decimals = |h: &Harness<'_, State>| {
+        let t = h.state().timeline.as_ref().expect("timeline");
+        let Some(Body::Series(lane)) = t.body(phase) else {
+            panic!("phase laid out: {:?}", t.lane_error(phase))
+        };
+        let c = lane.cursor.as_ref().expect("the cursor on the lane");
+        // a channel's value, or the first of the two samples the cursor lies between
+        let text = lane.list(c.texts).next().expect("a channel's value");
+        let first = text.split(" \u{2026} ").next().unwrap_or(text);
+        assert!(first.ends_with(" A"), "in amperes: {text}");
+        first.trim_end_matches(" A").split_once('.').map_or(0, |(_, d)| d.len())
+    };
+    let before = decimals(&h);
+    let head = h.state().timeline.as_ref().and_then(|t| t.head_rect(phase)).expect("the phase's head");
+    drag(&mut h, head.center(), egui::Vec2::ZERO, egui::PointerButton::Secondary);
+    h.run_steps(2);
+    h.get_by_label("+").click();
+    h.run_steps(2);
+    assert_eq!(h.state().layout.lane(phase).map(|d| d.digits()), Digits::DEFAULT.more(), "kept in the layout");
+    settle(&mut h, 8);
+    assert_eq!(decimals(&h), before + 1, "one more decimal at the cursor");
+    h.get_by_label("default").click();
+    h.run_steps(2);
+    assert_eq!(h.state().layout.lane(phase).and_then(|d| d.digits), None, "back to the default");
+    settle(&mut h, 8);
+    assert_eq!(decimals(&h), before);
+}

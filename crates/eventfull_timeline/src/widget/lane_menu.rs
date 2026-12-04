@@ -2,12 +2,15 @@
 //!
 //! Where an events lane draws an item alone (TL-142): where it shows, a packet at its presentation time, or at its
 //! start, the packets in decode order. A lane whose items show at their start has the choice disabled, saying why.
+//!
+//! How many significant digits any lane writes its values with (TL-45): one fewer, one more, or back to the default.
 
-use egui::Ui;
+use egui::{Button, Ui};
 use eventfull_core::TrackId;
 use eventfull_store::{TrackFacts, TrackShape};
-use eventfull_view::LayoutOwned;
 use eventfull_view::events::ItemTime;
+use eventfull_view::series::Digits;
+use eventfull_view::{LaneDef, LayoutOwned};
 
 /// What the menu knows of a lane besides its track: whether its items may show elsewhere than their start, as last
 /// laid out; None before its first layout or for a lane that is not an events lane.
@@ -36,5 +39,46 @@ pub(super) fn show(ui: &mut Ui, (track, facts): (TrackId, Option<&TrackFacts>), 
     if chosen != time {
         layout.lane_mut(track).time = chosen;
         ui.close();
+    }
+    ui.separator();
+    digits(ui, track, layout);
+}
+
+/// The significant digits of `track`'s lane (TL-45), written into `layout`; the menu stays open for the next step.
+fn digits(ui: &mut Ui, track: TrackId, layout: &mut LayoutOwned) {
+    let def = layout.lane(track);
+    let now = def.map_or(Digits::DEFAULT, LaneDef::digits);
+    let set = def.is_some_and(|d| d.digits.is_some());
+    ui.label("Value digits").on_hover_text(
+        "Significant digits of the lane's values: its labels and decoded fields take this many, the value at the cursor and \
+         tooltips one more. Ticks and ranges are round numbers, written exactly.",
+    );
+    let mut chosen = None;
+    ui.horizontal(|ui| {
+        let fewer = ui
+            .add_enabled(now.fewer().is_some(), Button::new("\u{2212}"))
+            .on_hover_text("One digit fewer")
+            .on_disabled_hover_text(format!("{} digit is the fewest: one more enables it.", Digits::MIN));
+        if fewer.clicked() {
+            chosen = now.fewer().map(Some);
+        }
+        ui.label(format!("{}, {} at the cursor", now.get(), now.readout()));
+        let more = ui
+            .add_enabled(now.more().is_some(), Button::new("+"))
+            .on_hover_text("One digit more")
+            .on_disabled_hover_text(format!("{} digits are the most an f64 holds: one fewer enables it.", Digits::MAX));
+        if more.clicked() {
+            chosen = now.more().map(Some);
+        }
+        let reset = ui
+            .add_enabled(set, Button::new("default"))
+            .on_hover_text(format!("Back to {} digits, the default", Digits::DEFAULT.get()))
+            .on_disabled_hover_text("The lane writes the default digits: a step with − or + enables it.");
+        if reset.clicked() {
+            chosen = Some(None);
+        }
+    });
+    if let Some(d) = chosen {
+        layout.lane_mut(track).set_digits(d);
     }
 }

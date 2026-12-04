@@ -4,8 +4,9 @@ use core::fmt::Debug;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick};
-use eventfull_view::events::GroupGlyph;
-use eventfull_view::series::{Channels, RangeRule, ValueScale};
+use eventfull_view::events::{CountScale, GroupGlyph, ItemTime};
+use eventfull_view::packets::{LaneLook, RowRule};
+use eventfull_view::series::{Channels, Digits, RangeRule, ValueScale};
 use eventfull_view::{
     ClockMatch, ClockRefOwned, GroupDefOwned, GroupKeyOwned, LaneDef, LayerRef, LayoutOwned, LayoutsOwned, OverlayDefOwned, SavedWindow,
     ViewState, Window, WindowError,
@@ -38,6 +39,7 @@ fn layout(name: &str) -> LayoutOwned {
     l.lane_mut(TrackId(4)).glyph = GroupGlyph::Hatched;
     l.lane_mut(TrackId(4)).range = RangeRule::Fixed;
     l.lane_mut(TrackId(4)).values = ValueScale::Log;
+    l.lane_mut(TrackId(4)).set_digits(Digits::new(5));
     l.groups.push(GroupDefOwned { name: "power".into(), members: vec![TrackId(7), TrackId(8)] });
     l.set_collapsed(&GroupKeyOwned::Path { segments: vec!["link[1]".into(), "rx".into()] }, true);
     l.set_collapsed(&GroupKeyOwned::User { name: "power".into(), clock: None }, true);
@@ -59,6 +61,66 @@ fn layout_round_trips() {
     rt(&layout("debug"));
     rt(&LayoutOwned::new("empty"));
     rt(&LaneDef::new(TrackId(u64::MAX)));
+}
+
+/// [LaneDef] as wire w2.0 saved it, before [LaneDef::digits]: what layouts saved before it hold.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
+struct LaneDefBefore {
+    track: TrackId,
+    across_px: Option<u16>,
+    hidden: bool,
+    pinned: bool,
+    detach: bool,
+    channels: Channels,
+    glyph: GroupGlyph,
+    range: RangeRule,
+    scale: CountScale,
+    values: ValueScale,
+    look: LaneLook,
+    rows: RowRule,
+    time: ItemTime,
+    down_px: Option<u16>,
+}
+
+/// A lane saved before its digits (TL-45) reads with the default; one with digits reads where they were not known
+/// yet, the same lane otherwise; a saved count outside the range reads as the default.
+#[test]
+fn lane_digits_read_across_their_version() {
+    let before = LaneDefBefore {
+        track: TrackId(4),
+        across_px: Some(48),
+        hidden: false,
+        pinned: true,
+        detach: false,
+        channels: Channels::Lanes,
+        glyph: GroupGlyph::Hatched,
+        range: RangeRule::Fixed,
+        scale: CountScale::To1G,
+        values: ValueScale::Log,
+        look: LaneLook::Packets,
+        rows: RowRule::Glyph,
+        time: ItemTime::Start,
+        down_px: Some(140),
+    };
+    let old = before.to_ww_bytes_owned().expect("encodes");
+    let read = LaneDef::from_ww_bytes_owned(&old).expect("reads");
+    assert_eq!((read.digits, read.digits()), (None, Digits::DEFAULT), "unset: the default");
+    assert_eq!((read.track, read.down_px, read.time), (TrackId(4), Some(140), ItemTime::Start));
+    let mut set = read;
+    set.set_digits(Digits::new(6));
+    assert_eq!(set.digits().get(), 6);
+    let bytes = set.to_ww_bytes_owned().expect("encodes");
+    assert_eq!(LaneDefBefore::from_ww_bytes_owned(&bytes).expect("reads"), before, "digits left out");
+    assert_eq!(LaneDef::from_ww_bytes_owned(&bytes).expect("reads"), set);
+    for out in [0, Digits::MAX + 1, u8::MAX] {
+        let odd = LaneDef { digits: Some(out), ..set };
+        assert_eq!(
+            LaneDef::from_ww_bytes_owned(&odd.to_ww_bytes_owned().expect("encodes")).expect("reads").digits(),
+            Digits::DEFAULT
+        );
+    }
+    set.set_digits(None);
+    assert_eq!(set.digits, None, "back to the default");
 }
 
 #[test]
