@@ -53,6 +53,18 @@ pub struct Post {
     pub edited: Option<Edited>,
 }
 
+/// One version of a post: what an entry in force put.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Revision {
+    /// The entry that put it: the post's id for the first version.
+    pub version: EntryRef,
+    pub comment: CommentOwned,
+    /// The actor of that entry.
+    pub by: Author,
+    /// The wall time of that entry.
+    pub wall: Tick,
+}
+
 /// A thread as the project holds it now.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Thread {
@@ -151,6 +163,25 @@ impl ProjectFile {
     /// The name of actor `id` its newest definition gives; none for an actor never defined.
     pub fn actor_name(&self, id: ActorId) -> Option<String> {
         self.inner().with_model(|m| m.actor_name(id).map(str::to_owned))
+    }
+
+    /// Every version of comment `id` in force, oldest first, the newest the post as it reads now: the entry that posted
+    /// it, then each edit not undone. Empty for an id that holds no comment now.
+    pub fn post_history(&self, id: EntryRef) -> Vec<Revision> {
+        self.inner().with_model(|m| {
+            if !m.state.items.get(&id).is_some_and(|i| i.comment().is_some()) {
+                return Vec::new();
+            }
+            let puts = m.item_entries(id).iter().copied().filter(|at| m.in_force(*at));
+            puts.filter_map(|at| match m.call_of(at) {
+                Some(eventfull_core::CallOwned::PutItem(item)) if item.id == id => {
+                    let comment = decoded(item)?;
+                    Some(Revision { version: at, comment, by: author(m, at), wall: wall(m, at) })
+                }
+                _ => None,
+            })
+            .collect()
+        })
     }
 }
 
@@ -392,6 +423,11 @@ impl Store {
     /// The thread whose root is `root`, each anchor resolved on the timeline as of now ([Timeline::thread]).
     pub fn thread(&self, root: EntryRef, view: Option<ViewClock<'_>>) -> Result<Option<ResolvedThread>, StoreError> {
         self.timeline()?.thread(root, view)
+    }
+
+    /// Every version of comment `id` in force, oldest first ([ProjectFile::post_history]).
+    pub fn post_history(&self, id: EntryRef) -> Vec<Revision> {
+        self.project().post_history(id)
     }
 
     /// The name of actor `id` its newest definition gives ([ProjectFile::actor_name]).
