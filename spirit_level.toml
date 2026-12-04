@@ -89,6 +89,50 @@ known = [
 ]
 reason = "the defaults, then units, bus terms and product names, each with its long form; prose keeps the short form (owner, 21 Nov 2026)"
 
+[lints.clippy-build]
+level = "deny"
+reason = "just lint runs rustfmt and clippy through spl, with no separate cargo fmt or cargo clippy step"
+
+[lints.clippy-cargo]
+level = "deny"
+reason = "just lint runs rustfmt and clippy through spl, with no separate cargo fmt or cargo clippy step"
+
+[lints.clippy-complexity]
+level = "deny"
+reason = "just lint runs rustfmt and clippy through spl, with no separate cargo fmt or cargo clippy step"
+
+[lints.clippy-correctness]
+level = "deny"
+reason = "just lint runs rustfmt and clippy through spl, with no separate cargo fmt or cargo clippy step"
+
+[lints.clippy-nursery]
+level = "deny"
+reason = "just lint runs rustfmt and clippy through spl, with no separate cargo fmt or cargo clippy step"
+
+[lints.clippy-pedantic]
+level = "deny"
+reason = "just lint runs rustfmt and clippy through spl, with no separate cargo fmt or cargo clippy step"
+
+[lints.clippy-perf]
+level = "deny"
+reason = "just lint runs rustfmt and clippy through spl, with no separate cargo fmt or cargo clippy step"
+
+[lints.clippy-restriction]
+level = "deny"
+reason = "just lint runs rustfmt and clippy through spl, with no separate cargo fmt or cargo clippy step"
+
+[lints.clippy-style]
+level = "deny"
+reason = "just lint runs rustfmt and clippy through spl, with no separate cargo fmt or cargo clippy step"
+
+[lints.clippy-suspicious]
+level = "deny"
+reason = "just lint runs rustfmt and clippy through spl, with no separate cargo fmt or cargo clippy step"
+
+[lints.rustfmt-unformatted]
+level = "deny"
+reason = "just lint runs rustfmt and clippy through spl, with no separate cargo fmt or cargo clippy step"
+
 [lints.commit-body-lines]
 after = "2482292e8d709f5b59a1189cdba79cf546cc1376"
 reason = "history up to main's tip of 24 Nov 2026 is pushed and cannot be rewritten"

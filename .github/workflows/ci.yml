@@ -51,7 +51,7 @@ jobs:
           tool: cargo-nextest,cargo-deny@0.21.0,cargo-machete@0.10.1,typos@1.52.2,taplo@0.10.0,cargo-semver-checks@0.51.0,cargo-fuzz
       # spl, spirit_level's CLI, at its 0.10.2 release
       - run: cargo install --locked --git https://github.com/romixlab/spirit_level --rev 09e364c6fd3baa636f227c4d8175964701edbe24 spirit_level_cli
-      # cargo fmt --check, clippy -D warnings, spl check, the evolution check of saved data
+      # spl check (rustfmt and clippy among its lints), the evolution check of saved data
       - run: just lint
       # nextest (unit tests and the kittest suite), the doctests, a short fuzz run
       - run: just test
