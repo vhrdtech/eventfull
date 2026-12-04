@@ -335,15 +335,30 @@ impl ViewState {
     /// Selects `item`, which covers `span`, puts the cursor at its start and brings it into view: centred at the
     /// current zoom, or fitted when it is longer than the window.
     pub fn focus(&mut self, item: ItemRef, span: TickSpan) -> Result<(), WindowError> {
-        let at_item = Window::of_ticks(&self.clock, span).ok();
-        match at_item {
-            Some(w) if w.span_s() > self.window.span_s() * (1.0 - 2.0 * self.settings.fit_margin()) => self.fit(span)?,
-            Some(w) => self.set_window(w.with_span(self.window.span_s())?)?,
-            None => self.centre_on(span.start())?,
-        }
+        self.bring(span)?;
         self.select(Selection::item(item));
         self.set_cursor(Some(span.start()));
         Ok(())
+    }
+
+    /// Puts the cursor at the start of `span` and brings it into view when the window does not hold it whole: centred
+    /// at the current zoom, or fitted when it is longer than the window. A span in view leaves the window as it is.
+    pub fn reveal(&mut self, span: TickSpan) -> Result<(), WindowError> {
+        let visible = self.visible()?;
+        if visible.start() > span.start() || visible.end() < span.end() {
+            self.bring(span)?;
+        }
+        self.set_cursor(Some(span.start()));
+        Ok(())
+    }
+
+    /// Centres the window on `span` at the current zoom, or fits it when it is longer than the window.
+    fn bring(&mut self, span: TickSpan) -> Result<(), WindowError> {
+        match Window::of_ticks(&self.clock, span).ok() {
+            Some(w) if w.span_s() > self.window.span_s() * (1.0 - 2.0 * self.settings.fit_margin()) => self.fit(span),
+            Some(w) => self.set_window(w.with_span(self.window.span_s())?),
+            None => self.centre_on(span.start()),
+        }
     }
 
     /// The tick at `along_px` points along the axis from the start edge, rounded by `r`.

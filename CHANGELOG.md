@@ -12,6 +12,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `comments::CommentView`: comment threads read, filtered, placed on the view's clock and laid out in rows (MRK-5).
+- A focused thread lights its anchors per lane; jumps to the next thread or anchor (`CommentCommand`) (MRK-5).
+- The composer anchors a new thread to the selection, hover or cursor; post, reply, edit, resolve as one entry (MRK-5).
+- `ViewState::reveal`: brings a span into view only when it is not, the cursor at its start (MRK-5).
+
+### Changed
+
+- `EditIntent::Post` and `EditCommand::Comment` (key C): exhaustive matches on either must add the variant (MRK-5).
+
 ## [0.58.2] - 2026-12-05
 
 ### Added

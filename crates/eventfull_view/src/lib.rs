@@ -31,6 +31,9 @@
 //! - [frames]: video frames from the host (TL-38): the [FrameSource](frames::FrameSource) seam, YUV pictures, the
 //!   picture lane of frames at zoom and the frame view at the cursor.
 //! - [jump]: where a lane's previous and next data lie outside the window (TL-27), for its jump buttons.
+//! - [comments]: comment threads (MRK-5) read from the store, filtered, placed in rows on the commentary lane, one
+//!   focused with its anchors lit on their lanes, jumps between threads and anchors, and the composer's draft posted
+//!   through the [Editor](edit::Editor).
 //! - [EditIntent]: an edit a person makes in a view, turned into an `eventfull_core` [Entry](eventfull_core::Entry).
 //! - [xy]: the XY view's model (TL-150): a path from x and y series with its heading, drawn at any zoom from a hierarchy
 //!   of boxes, the sample under the pointer, and world to screen.
@@ -46,6 +49,7 @@ pub mod arrange;
 mod axis;
 pub mod card;
 mod command;
+pub mod comments;
 mod context;
 pub mod decode;
 mod digits;

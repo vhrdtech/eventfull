@@ -6,8 +6,8 @@
 use core::fmt;
 
 use eventfull_core::{
-    Actor, AnchorOwned, CallOwned, DeleteItem, DrawOn, DrawingOwned, EntryOwned, EntryRef, GradeOwned, ItemRef, LabelOwned, MarkerOwned,
-    OnOwned, OpenId, Place, SNAPSHOT_API_HASH, Tick, TickSpan, TypeRefOwned, TypedItemOwned, UserItemOwned, crate_version,
+    Actor, AnchorOwned, CallOwned, CommentOwned, DeleteItem, DrawOn, DrawingOwned, EntryOwned, EntryRef, GradeOwned, ItemRef, LabelOwned,
+    MarkerOwned, OnOwned, OpenId, Place, SNAPSHOT_API_HASH, Tick, TickSpan, TypeRefOwned, TypedItemOwned, UserItemOwned, crate_version,
 };
 use shrink_wrap::prelude::{SerializeShrinkWrapOwned, ShrinkWrapError};
 
@@ -66,6 +66,15 @@ pub enum EditIntent {
         payload: TypedItemOwned,
         /// The derived item.
         based_on: ItemRef,
+    },
+    /// A new comment (MRK-5): a thread's root on `anchors`, or a reply to the root `parent` names.
+    Post {
+        /// What a root is about; empty for a reply.
+        anchors: Vec<AnchorOwned>,
+        /// The thread's root, for a reply.
+        parent: Option<EntryRef>,
+        /// Its text, tags and change of the thread's state.
+        comment: CommentOwned,
     },
     /// `item` put again as `with`, the same item edited: a new name, note, colour, grade or shape, or another
     /// actor's version a person picks in a conflict.
@@ -224,6 +233,16 @@ impl EditIntent {
                 };
                 (CallOwned::PutItem(item), vec![CallOwned::DeleteItem(DeleteItem { id })])
             }
+            Self::Post { anchors, parent, comment } => {
+                let item = UserItemOwned {
+                    id,
+                    anchors: anchors.clone(),
+                    parent: *parent,
+                    payload: typed("Comment", comment)?,
+                    based_on: None,
+                };
+                (CallOwned::PutItem(item), vec![CallOwned::DeleteItem(DeleteItem { id })])
+            }
             Self::Replace { item, with, .. } => {
                 if with.id != item.id {
                     return Err(IntentError::OtherItem);
@@ -281,7 +300,7 @@ fn replaced(old: &UserItemOwned, new: UserItemOwned) -> (CallOwned, Vec<CallOwne
     (CallOwned::PutItem(new), vec![CallOwned::PutItem(old.clone())])
 }
 
-/// `value`, a type of eventfull_core at `path` (`Marker`, `Label`, `Grade`, `Drawing`), as a typed item.
+/// `value`, a type of eventfull_core at `path` (`Marker`, `Label`, `Grade`, `Drawing`, `Comment`), as a typed item.
 ///
 /// # Errors
 ///

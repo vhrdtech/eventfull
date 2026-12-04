@@ -1543,10 +1543,21 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     delete takes its replies in one entry, undone whole. `DefineActor` names an actor. Limits refuse with `Refusal::User`.
   - The store reads threads with replies, drawings, authors' names, edits and state, filtered by state, author, tag,
     text or track and run (`ProjectFile::threads`, `Store::threads`).
-  - Where: `eventfull_core/src/user.rs`, `eventfull_core/src/model.rs`, `eventfull_store/src/threads.rs`.
+  - The view model (`CommentView`): threads read on a project change, filtered also by a selection, each anchor placed
+    on the view's clock through the host's maps (`AnchorEnv`). The lane's layout stacks overlapping threads in rows and
+    groups the rest into count marks.
+  - One thread is focused: its anchors lit per lane, those off screen counted. Next and previous thread or anchor move
+    the cursor (`CommentCommand`). The composer anchors a new thread to the
+    selection, the hovered item or the cursor, merging item anchors past `ANCHORS_MAX`. Posts, replies, edits,
+    resolves, deletes, attach and detach go through the `Editor`, each one entry; a stale edit is a conflict.
+  - Where: `eventfull_core/src/user.rs`, `eventfull_core/src/model.rs`, `eventfull_store/src/threads.rs`,
+    `eventfull_view/src/comments/`.
   - Tested: `eventfull_core/tests/it/thread.rs`, `eventfull_store/tests/it/threads.rs` (cascade delete undone over
-    a reopen, 1000 threads cut at seeded bytes).
-  - Open: the commentary lane, the thread panel, Markdown export (P2555 commentary-track design).
+    a reopen, 1000 threads cut at seeded bytes), `eventfull_view/tests/it/comments.rs` (a host creates on a
+    selection, replies, resolves, filters, focuses, jumps and undoes; 500 overlapping threads in 3 rows).
+  - Open: the commentary lane's painter and the thread panel (P2555 commentary-track design), `[n]` links and
+    `@name` mentions in the text, a re-anchor action, user lanes as saved filters (MRK-3), a focus shared by linked
+    views, Markdown export.
 - 🚧 **MRK-6 time-references**
   - The ruler's offset scale counts from a pinned tick (`OffsetReference::Pinned`), else the cursor or window start.
   - Where: `eventfull_view/src/ruler/mod.rs`.

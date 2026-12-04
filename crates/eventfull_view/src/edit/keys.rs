@@ -29,6 +29,8 @@ pub enum EditCommand {
     DrawRect,
     /// A drag, a drawing tool or a text edit dropped.
     Cancel,
+    /// The composer opened on the target for a new comment thread (MRK-5); the widget opens it, no call is made.
+    Comment,
     /// A host's own command, by its stable id: the widget reports it and the host makes its edit (a review's decision).
     Host(&'static str),
 }
@@ -64,6 +66,7 @@ pub const EDIT_COMMANDS: &[EditCommandSpec] = &[
     spec(EditCommand::DrawStroke, "edit.draw_stroke", "Draw a stroke", Some("D")),
     spec(EditCommand::DrawRect, "edit.draw_rect", "Draw a rectangle", Some("R")),
     spec(EditCommand::Cancel, "edit.cancel", "Cancel edit", Some("Escape")),
+    spec(EditCommand::Comment, "edit.comment", "Comment", Some("C")),
 ];
 
 const fn spec(command: EditCommand, id: &'static str, title: &'static str, key: Option<&'static str>) -> EditCommandSpec {

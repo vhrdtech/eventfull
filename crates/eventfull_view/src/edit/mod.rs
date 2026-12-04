@@ -377,7 +377,8 @@ impl Editor {
     }
 
     /// What `command` does at `target`, run: an edit made, a tool or a text edit started, a drag dropped. Ok(None)
-    /// for a command that made no call, and for a host's own command, which the host runs.
+    /// for a command that made no call, for [EditCommand::Comment], whose composer the widget opens
+    /// ([CommentView::compose](crate::comments::CommentView::compose)), and for a host's own command, which the host runs.
     ///
     /// # Errors
     ///
@@ -428,7 +429,7 @@ impl Editor {
                 self.renaming = None;
                 None
             }
-            EditCommand::Host(_) => None,
+            EditCommand::Comment | EditCommand::Host(_) => None,
         };
         let Some(intent) = intent else {
             return Ok(None);

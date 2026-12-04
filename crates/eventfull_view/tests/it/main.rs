@@ -3,6 +3,7 @@
 mod arrange;
 mod bins;
 mod commands;
+mod comments;
 mod complex;
 mod context;
 mod decode;
