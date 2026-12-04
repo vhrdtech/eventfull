@@ -5,6 +5,7 @@
 //! After an intended visual change: `just snapshots` and commit the PNG files under `tests/snapshots/`.
 #![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 
+mod comment_panel;
 mod edit;
 mod jump;
 mod resize;

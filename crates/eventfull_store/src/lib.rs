@@ -103,7 +103,7 @@ pub use sources::{
 pub use store::{Aborted, Change, Follow, HeldRelations, HeldRun, Store, StoreOptions, StoreSnapshot, StoreWriter, Subscription};
 pub use straighten::Straightened;
 pub use threads::{
-    AnchorState, Author, Edited, GoneWhy, Openness, Post, Resolution, ResolvedThread, Scope, Thread, ThreadFilter, ViewClock,
+    AnchorState, Author, Edited, GoneWhy, Openness, Post, Resolution, ResolvedThread, Revision, Scope, Thread, ThreadFilter, ViewClock,
 };
 pub use timeline::{
     Batch, Covered, Cursor, Hole, HoleWhy, LayerView, Missing, Owner, Timeline, TimelineItem, TimelineItems, TimelineTrack, TrackState,

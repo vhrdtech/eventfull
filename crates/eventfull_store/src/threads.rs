@@ -10,8 +10,8 @@
 //! gone. Mapping the place to a view's clock is the view's; [ViewClock] only tells whether a map exists.
 
 use eventfull_core::{
-    ActorId, AnchorOwned, CommentOwned, EntryRef, ItemRef, OnOwned, Place, ProjectModel, RunId, ThreadState, Tick, TickSpan, TrackId,
-    UserItemOwned,
+    ActorId, AnchorOwned, CallOwned, CommentOwned, EntryRef, ItemRef, OnOwned, Place, ProjectModel, RunId, ThreadState, Tick, TickSpan,
+    TrackId, UserItemOwned,
 };
 use eventfull_time::ClockKey;
 
@@ -63,6 +63,18 @@ impl Post {
     pub fn byline(&self) -> Option<&str> {
         self.credit.as_deref().or(self.author.name.as_deref())
     }
+}
+
+/// One version of a post: what an entry in force put.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Revision {
+    /// The entry that put it: the post's id for the first version.
+    pub version: EntryRef,
+    pub comment: CommentOwned,
+    /// The actor of that entry.
+    pub by: Author,
+    /// The wall time of that entry.
+    pub wall: Tick,
 }
 
 /// A thread as the project holds it now.
@@ -165,6 +177,31 @@ impl ProjectFile {
     /// The name of actor `id` its newest definition gives; none for an actor never defined.
     pub fn actor_name(&self, id: ActorId) -> Option<String> {
         self.inner().with_model(|m| m.actor_name(id).map(str::to_owned))
+    }
+
+    /// Every version of comment `id` in force, oldest first, the newest the post as it reads now: the entry that posted
+    /// it, then each edit not undone. Empty for an id that holds no comment now.
+    pub fn post_history(&self, id: EntryRef) -> Vec<Revision> {
+        self.inner().with_model(|m| {
+            if m.state.items.get(&id).is_none_or(|i| i.comment().is_none()) {
+                return Vec::new();
+            }
+            let puts = m.item_entries(id).iter().copied().filter(|at| m.in_force(*at));
+            puts.filter_map(|at| {
+                let comment = decoded(put_by(m.call_of(at)?, id)?)?;
+                Some(Revision { version: at, comment, by: author(m, at), wall: wall(m, at) })
+            })
+            .collect()
+        })
+    }
+}
+
+/// Item `id` as `call` puts it; none for a call that puts it not.
+fn put_by(call: &CallOwned, id: EntryRef) -> Option<&UserItemOwned> {
+    match call {
+        CallOwned::PutItem(item) => (item.id == id).then_some(item),
+        CallOwned::PutItems(batch) => batch.items.iter().map(|n| &n.item).find(|item| item.id == id),
+        _ => None,
     }
 }
 
@@ -409,6 +446,11 @@ impl Store {
     /// The thread whose root is `root`, each anchor resolved on the timeline as of now ([Timeline::thread]).
     pub fn thread(&self, root: EntryRef, view: Option<ViewClock<'_>>) -> Result<Option<ResolvedThread>, StoreError> {
         self.timeline()?.thread(root, view)
+    }
+
+    /// Every version of comment `id` in force, oldest first ([ProjectFile::post_history]).
+    pub fn post_history(&self, id: EntryRef) -> Vec<Revision> {
+        self.project().post_history(id)
     }
 
     /// The name of actor `id` its newest definition gives ([ProjectFile::actor_name]).

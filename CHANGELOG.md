@@ -23,6 +23,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** core wire `w2.1` and view wire `w2.3`: new `Call::PutItems`, `UserRefusal::ForeignId`, `Limit::Items` (MRK-5).
 - **Breaking:** `Post` gains `made` and `credit`; threads and replies order by their posting entry (MRK-5).
 - One project entry takes up to 4 MiB, from 64 KiB (MRK-5).
+- The comments panel names an imported comment's credited author, in posts and history (MRK-4).
+
+## [0.59.1] - 2026-12-05
+
+### Added
+
+- `Store::post_history`: every version of a comment in force, with author and wall time (MRK-4).
+- `CommentView::open_thread`, `set_state_all`, `delete_all`: open a thread at its place; batch actions, one entry each (MRK-4).
+- `comment_panel::CommentPanel`: comment threads beside the timeline, filtered, replied to, resolved in batches (MRK-4).
+- The gallery's Comments panel page: the timeline over the sample store with the panel beside it (MRK-4).
 
 ## [0.59.0] - 2026-12-05
 

@@ -3,6 +3,7 @@
 use eventfull_core::{AnchorOwned, OnOwned, PUT_ITEMS_MAX, Place, TAGS_MAX, TEXT_BYTES_MAX, ThreadState, Tick};
 use eventfull_export::{CSV_BYTES_MAX, CSV_COLUMNS_MAX, ImportError, RowError, Skipped, import_csv, read_csv};
 use eventfull_store::{Store, StoreOptions, Thread, ThreadFilter};
+use eventfull_view::comments::post_author;
 use eventfull_view::edit::Editor;
 
 use crate::sample::{self, ANA, BO, HOST, INA, csv_of, host_clock, post, span};
@@ -86,6 +87,16 @@ fn an_imported_comment_edits_in_the_composer() {
     let thread = store.project().threads(&ThreadFilter::default()).remove(0);
     let reply = thread.replies.first().expect("one reply");
     assert_eq!((reply.comment.text.as_str(), reply.byline()), ("edited", Some("Di")), "the credit stays");
+
+    let history = store.post_history(reply.id);
+    let versions: Vec<_> = history.iter().map(|r| (r.version, r.comment.text.as_str())).collect();
+    assert_eq!(
+        versions.iter().map(|v| v.1).collect::<Vec<_>>(),
+        ["second", "edited"],
+        "the imported version is in the history"
+    );
+    assert_eq!(versions.first().map(|v| v.0), Some(reply.made));
+    assert_eq!(post_author(reply), "Di", "the comments panel names the credit");
 }
 
 /// Threads on tracks and items stay out, with their replies; a CSV of a few columns reads.
