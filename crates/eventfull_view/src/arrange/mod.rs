@@ -7,7 +7,7 @@
 //! nothing else changes. Lanes sit side by side across the time axis: rows under a header column when time runs
 //! across, columns under a head band when it runs down. The wheel's two axes turn with the window: a wheel turned along
 //! the lanes' stack scrolls them across, one turned along time (sideways when time runs across) scrolls time; Shift
-//! makes either faster ([wheel]).
+//! scrolls time with either, Alt scrolls faster ([wheel]).
 //!
 //! The arrangement speaks in screen points from the window's top left corner ([Area]): it is the one place where
 //! orientation turns along and across into x and y. Lanes keep their own along and across coordinates for their
@@ -520,7 +520,9 @@ pub struct Wheel {
     pub dx: f32,
     /// Delta down the screen, positive down.
     pub dy: f32,
-    /// Shift held: the wheel moves [FAST_WHEEL] times as far (TL-145).
+    /// Shift held: either delta scrolls time (TL-145).
+    pub along: bool,
+    /// Alt held: the wheel moves [FAST_WHEEL] times as far (TL-145).
     pub fast: bool,
     /// Ctrl (Cmd) held: the widget zooms instead.
     pub zoom: bool,
@@ -537,18 +539,21 @@ pub enum WheelAction {
     Across(f32),
 }
 
-/// How many times as far the wheel moves with Shift held (TL-145).
+/// How many times as far the wheel moves with Alt held (TL-145).
 pub const FAST_WHEEL: f32 = 5.0;
 
-/// What `w` does: the wheel scrolls the lanes and the wheel sideways scrolls time, with the wheel's axes turned as the
-/// window is; Shift moves either [FAST_WHEEL] times as far.
+/// What the wheel event `w` does to a view.
+///
+/// The wheel scrolls the lanes and the wheel sideways scrolls time, with the wheel's axes turned as the window is.
+/// Shift scrolls time whichever way the wheel turned, so a mouse without a sideways wheel reaches it. Alt moves
+/// [FAST_WHEEL] times as far.
 ///
 /// A wheel turned up or down moves what it scrolls up or down on screen, a wheel turned sideways (a tilt, a touchpad
 /// swiped across) moves it sideways. Time across ([Orientation::Horizontal]): up and down scroll the
 /// lanes, down showing lanes further on; sideways scrolls time, right and down being later. Time down
 /// ([Orientation::Vertical]): up and down scroll time, down being later; sideways scrolls the lane columns, right
-/// showing lanes further on. None with Ctrl held, which zooms, or with no delta. A delta both ways goes the larger way
-/// only.
+/// showing lanes further on. With Shift, down and right are later in both. None with Ctrl held, which zooms, or with no
+/// delta. A delta both ways goes the larger way only.
 pub fn wheel(w: Wheel) -> Option<WheelAction> {
     if w.zoom {
         return None;
@@ -559,10 +564,11 @@ pub fn wheel(w: Wheel) -> Option<WheelAction> {
         return None;
     }
     // egui reports the content's motion: a wheel turned down moves content up, a negative dy
-    let along_time = match w.orientation {
-        Orientation::Horizontal => sideways,
-        Orientation::Vertical => !sideways,
-    };
+    let along_time = w.along
+        || match w.orientation {
+            Orientation::Horizontal => sideways,
+            Orientation::Vertical => !sideways,
+        };
     let d = if w.fast { d * FAST_WHEEL } else { d };
     Some(if along_time {
         WheelAction::Time(-d)

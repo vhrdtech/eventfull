@@ -34,6 +34,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `UserItem.anchor` became `anchors` (0 to 64) and `parent`; `Anchor`'s track, item and field became `On` (MRK-7).
 - Breaking: `eventfull_core` and `eventfull_view` moved to wire line w2.0; w1 projects and layouts are refused (MRK-7).
 - Breaking: `Gesture::grab` returns `None` for an item without anchors; `IntentError::NoAnchor` added (MRK-7).
+- Shift+wheel scrolls time; Alt+wheel is the 5× fast scroll, Alt+Shift both (TL-145).
+- Breaking: `arrange::Wheel` has a new `along` field (Shift); `fast` is now Alt (TL-145).
 - `SeriesLaneInput` has a `wrap` field and `Trace` has `from_edge` and `to_edge`: struct literals add them (TL-20).
 - `Shared` gains the field `skim`: a struct literal of it adds the field (IX-1).
 

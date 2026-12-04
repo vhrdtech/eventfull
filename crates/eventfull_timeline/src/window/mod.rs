@@ -16,7 +16,9 @@
 //! |---|---|---|
 //! | Wheel | scrolls the lanes across | scrolls time |
 //! | Wheel sideways | scrolls time | scrolls the lane columns across |
-//! | Shift+wheel | the same, five times as far | same |
+//! | Shift+wheel | scrolls time | same |
+//! | Alt+wheel | the wheel's own scroll, five times as far | same |
+//! | Alt+Shift+wheel | scrolls time five times as far | same |
 //! | Ctrl+wheel, pinch | zooms time about the pointer | same |
 //! | Click on a lane | puts the cursor there | same |
 //! | Drag on the lanes or the ruler, or from the cursor's line | drags the cursor (a scrub) | same |
@@ -323,11 +325,13 @@ fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arran
     if zoom != 1.0 && timed.contains(p) {
         view.zoom_about_px(f64::from(a.along_at(p.x - origin.x, p.y - origin.y)), f64::from(zoom), vp)?;
     }
-    let delta = unshifted(ui, delta, mods.shift);
+    let turn = last_turn(ui);
+    let delta = turn.own_axis(delta);
     match arrange::wheel(Wheel {
         dx: delta.x,
         dy: delta.y,
-        fast: mods.shift,
+        along: turn.modifiers.shift,
+        fast: turn.modifiers.alt,
         zoom: mods.command,
         orientation: a.orientation,
     }) {
@@ -338,27 +342,44 @@ fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arran
     Ok(())
 }
 
-/// The wheel's `delta` on the axis it was turned on.
+/// The last wheel event: the axis it was turned on and the modifiers held then.
 ///
-/// egui turns a wheel with Shift held sideways, folding its delta into x; the window keeps the axis, Shift only makes it
-/// faster. The axis of the last wheel event is kept, since egui's smoothing spreads one event over later frames.
-fn unshifted(ui: &Ui, delta: egui::Vec2, shift: bool) -> egui::Vec2 {
-    let key = ui.id().with("eventfull-window-wheel-up-down");
+/// Kept across frames, since egui's smoothing spreads one event over later ones, also past the modifier's release.
+#[derive(Debug, Clone, Copy, Default)]
+struct Turn {
+    sideways: bool,
+    modifiers: egui::Modifiers,
+}
+
+impl Turn {
+    /// `delta` on the axis the wheel was turned on.
+    ///
+    /// egui folds a wheel with Alt held onto y, and one with Shift held onto x (with both, neither). Shift scrolls time
+    /// from either axis, so only Alt's fold of a sideways wheel is undone.
+    fn own_axis(self, delta: egui::Vec2) -> egui::Vec2 {
+        if self.modifiers.alt && !self.modifiers.shift && self.sideways && delta.x == 0.0 {
+            egui::vec2(delta.y, 0.0)
+        } else {
+            delta
+        }
+    }
+}
+
+/// This frame's last wheel event, else the one kept from before.
+fn last_turn(ui: &Ui) -> Turn {
+    let key = ui.id().with("eventfull-window-wheel-turn");
     let turned = ui.input(|i| {
         i.raw.events.iter().rev().find_map(|e| match e {
-            egui::Event::MouseWheel { delta, .. } => Some(delta.y.abs() > delta.x.abs()),
+            egui::Event::MouseWheel { delta, modifiers, .. } => {
+                Some(Turn { sideways: delta.x.abs() > delta.y.abs(), modifiers: *modifiers })
+            }
             _ => None,
         })
     });
-    if let Some(up_down) = turned {
-        ui.data_mut(|d| d.insert_temp(key, up_down));
+    if let Some(turn) = turned {
+        ui.data_mut(|d| d.insert_temp(key, turn));
     }
-    let up_down = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
-    if shift && up_down && delta.y == 0.0 {
-        egui::vec2(0.0, delta.x)
-    } else {
-        delta
-    }
+    ui.data(|d| d.get_temp::<Turn>(key)).unwrap_or_default()
 }
 
 /// Drags the cursor (a scrub); whether it moved.
