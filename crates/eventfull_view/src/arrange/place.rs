@@ -8,6 +8,7 @@ use super::{Area, Arrangement, GROW_MAX, GroupHead, Input, OverviewPlace, Scroll
 /// The parts that do not scroll.
 pub(super) struct Fixed {
     pub readout: Area,
+    pub brand: Area,
     pub overview_head: Area,
     pub overview: Area,
     pub overview_down: bool,
@@ -66,13 +67,14 @@ pub(super) fn across_frame(input: &Input, ruler_px: f32) -> Fixed {
         y = y1;
         (Area::new(0.0, y0, header, y1), Area::new(header, y0, w, y1))
     };
-    let (overview_head, overview) = band(s.overview);
+    let (brand, overview) = band(s.overview);
     let (markers_head, markers) = band(if input.markers { s.marker_lane } else { 0.0 });
     let (ruler_head, ruler) = band(ruler_px);
     let bottom = (h - s.readout).max(y);
     Fixed {
         readout: Area::new(0.0, bottom, w, h),
-        overview_head,
+        brand,
+        overview_head: Area::default(),
         overview,
         overview_down: false,
         ruler_head,
@@ -97,8 +99,11 @@ pub(super) fn down_frame(input: &Input, ruler_px: f32, marker_px: f32, head_band
         _ => 0.0,
     };
     let lanes_top = (top + head_band).min(bottom);
+    // the brand cell sits at the top left in both orientations: on the overview's row, or over the ruler's and the
+    // marker column's heads where the overview runs down the side
+    let brand = Area::new(0.0, 0.0, fixed_w, s.overview.min(lanes_top));
     let (overview_head, overview, right, overview_down) = match input.settings.overview.known() {
-        OverviewPlace::Top => (Area::new(0.0, 0.0, fixed_w, s.overview), Area::new(fixed_w, 0.0, w, s.overview), w, false),
+        OverviewPlace::Top => (Area::default(), Area::new(fixed_w, 0.0, w, s.overview), w, false),
         _ => (
             Area::new(w - s.overview, 0.0, w, lanes_top),
             Area::new(w - s.overview, lanes_top, w, bottom),
@@ -106,14 +111,16 @@ pub(super) fn down_frame(input: &Input, ruler_px: f32, marker_px: f32, head_band
             true,
         ),
     };
+    let heads_top = brand.y1;
     Fixed {
         readout: Area::new(0.0, bottom, w, h),
+        brand,
         overview_head,
         overview,
         overview_down,
-        ruler_head: Area::new(0.0, top, ruler_px, lanes_top),
+        ruler_head: Area::new(0.0, heads_top, ruler_px, lanes_top),
         ruler: Area::new(0.0, lanes_top, ruler_px, bottom),
-        markers_head: Area::new(ruler_px, top, fixed_w, lanes_top),
+        markers_head: Area::new(ruler_px, heads_top, fixed_w, lanes_top),
         markers: Area::new(ruler_px, lanes_top, fixed_w, bottom),
         heads: Area::new(fixed_w, top, right, lanes_top),
         body: Area::new(fixed_w, lanes_top, right, bottom),

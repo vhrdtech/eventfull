@@ -16,9 +16,8 @@ use crate::theme::Theme;
 const PAD_PX: f32 = 8.0;
 /// Indent per group depth in the header column.
 const INDENT_PX: f32 = 12.0;
-/// The orientation switch's cells side by side, and stacked in the head cell over an overview down the side.
+/// The orientation switch's cells, side by side.
 const SWITCH_CELL_PX: (f32, f32) = (32.0, 20.0);
-const SWITCH_STACKED_PX: (f32, f32) = (22.0, 20.0);
 /// Gap between readout fields, and between a field's label and value.
 const READOUT_GAP_PX: f32 = 24.0;
 const LABEL_GAP_PX: f32 = 6.0;
@@ -313,46 +312,40 @@ pub(super) fn window_box(strip: Rect, down: bool, view: &ViewState, run: eventfu
     })
 }
 
-/// The overview's head cell: the window's name, `title` its tooltip, and the orientation switch (S1); the orientation
-/// picked, if any.
+/// The brand cell at the top left: the orientation switch (S1) and the window's name, `title` its tooltip; the
+/// orientation picked, if any. Over an overview down the side, its head cell stays blank.
 ///
-/// Beside the strip across the top the name and the switch sit in a row, the name left out where the cell is too
-/// narrow for both; over the strip down the side the switch's cells are stacked under the name's mark.
+/// The switch comes first, at the cell's left edge, so it sits on the same points in both orientations; the name
+/// follows, left out where the cell is too narrow for it.
 pub(super) fn brand(ui: &Ui, painter: &Painter, origin: Pos2, theme: &Theme, a: &Arrangement, title: &str) -> Option<Orientation> {
     let c = &theme.colors;
-    let cell = rect(origin, a.overview_head);
+    let edge = Stroke::new(theme.sizes.hairline_px, c.line);
+    let head = rect(origin, a.overview_head);
+    if head.is_positive() {
+        painter.rect_filled(head, 0.0, c.surface);
+        painter.line_segment([pos2(head.left() + 0.5, head.top()), pos2(head.left() + 0.5, head.bottom())], edge);
+        painter.line_segment([pos2(head.left(), head.bottom() - 0.5), pos2(head.right(), head.bottom() - 0.5)], edge);
+    }
+    let cell = rect(origin, a.brand);
     if !cell.is_positive() {
         return None;
     }
     painter.rect_filled(cell, 0.0, c.surface);
-    let (mark, cells) = if a.overview_down {
-        let mark = Rect::from_center_size(pos2(cell.center().x, cell.top() + 9.0), vec2(14.0, 3.0));
-        let size = vec2(SWITCH_STACKED_PX.0, SWITCH_STACKED_PX.1);
-        let first = pos2(cell.center().x - size.x / 2.0, mark.bottom() + 7.0);
-        let cells = [
-            Rect::from_min_size(first, size),
-            Rect::from_min_size(first + vec2(0.0, size.y + 2.0), size),
-        ];
-        (mark, cells)
-    } else {
-        let mid = cell.center().y;
-        let size = vec2(SWITCH_CELL_PX.0, SWITCH_CELL_PX.1);
-        let first = pos2(cell.right() - PAD_PX - 2.0 * size.x, mid - size.y / 2.0);
-        let cells = [
-            Rect::from_min_size(first, size),
-            Rect::from_min_size(first + vec2(size.x, 0.0), size),
-        ];
-        (Rect::from_min_size(pos2(cell.left() + 12.0, mid - 7.0), vec2(3.0, 14.0)), cells)
-    };
+    let mid = cell.center().y;
+    let size = vec2(SWITCH_CELL_PX.0, SWITCH_CELL_PX.1);
+    let first = pos2(cell.left() + PAD_PX, mid - size.y / 2.0);
+    let cells = [
+        Rect::from_min_size(first, size),
+        Rect::from_min_size(first + vec2(size.x, 0.0), size),
+    ];
+    let mark = Rect::from_min_size(pos2(cells[1].right() + 12.0, mid - 7.0), vec2(3.0, 14.0));
     painter.rect_filled(mark, 0.0, c.accent);
     let mut name = mark;
-    if !a.overview_down {
-        let galley = painter.layout_no_wrap("eventfull".to_owned(), theme.caption_font(), c.ink);
-        let at = pos2(mark.right() + 5.0, cell.center().y - galley.size().y / 2.0);
-        if at.x + galley.size().x + PAD_PX <= cells[0].left() {
-            name = name.union(Rect::from_min_size(at, galley.size()));
-            painter.galley(at, galley, c.ink);
-        }
+    let galley = painter.layout_no_wrap("eventfull".to_owned(), theme.caption_font(), c.ink);
+    let at = pos2(mark.right() + 5.0, mid - galley.size().y / 2.0);
+    if at.x + galley.size().x + PAD_PX <= cell.right() {
+        name = name.union(Rect::from_min_size(at, galley.size()));
+        painter.galley(at, galley, c.ink);
     }
     let resp = ui.interact(name.expand(3.0), ui.id().with("eventfull-name"), Sense::hover());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "eventfull"));
@@ -378,13 +371,7 @@ pub(super) fn brand(ui: &Ui, painter: &Painter, origin: Pos2, theme: &Theme, a: 
             picked = Some(o);
         }
     }
-    let edge = Stroke::new(theme.sizes.hairline_px, c.line);
-    if a.overview_down {
-        painter.line_segment([pos2(cell.left() + 0.5, cell.top()), pos2(cell.left() + 0.5, cell.bottom())], edge);
-        painter.line_segment([pos2(cell.left(), cell.bottom() - 0.5), pos2(cell.right(), cell.bottom() - 0.5)], edge);
-    } else {
-        painter.line_segment([pos2(cell.left(), cell.bottom() - 0.5), pos2(cell.right(), cell.bottom() - 0.5)], edge);
-    }
+    painter.line_segment([pos2(cell.left(), cell.bottom() - 0.5), pos2(cell.right(), cell.bottom() - 0.5)], edge);
     picked
 }
 

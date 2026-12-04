@@ -19,10 +19,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - A lane with a unit writes cursor values, ticks and ranges in SI prefixes: "700 mm/s" (TL-45).
+- `Arrangement::brand` and `Hit::Brand` hold the switch and name; `overview_head` is only the side strip's blank head (TL-146).
 - `ViewState::set_following` and `toggle_following` replace `Transport::set_following`; `Transport::holds` is public (IX-14).
 
 ### Fixed
 
+- The orientation switch stays at the top left when time runs down, on the same points as across (TL-146).
 - The follow button brings a paused playhead back into view at once after a pan let go (IX-14).
 
 ## [0.58.0] - 2026-12-04

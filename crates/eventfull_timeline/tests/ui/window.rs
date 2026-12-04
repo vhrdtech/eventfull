@@ -616,10 +616,8 @@ fn the_name_shares_the_overviews_row_and_its_tooltip_shows_the_title_soon() {
         "the name on the overview's row: {name:?} {r:?}"
     );
     assert!(switch.top() >= r.top() - 1.0 && switch.bottom() <= r.bottom() + 1.0, "the switch too: {switch:?}");
-    assert!(
-        switch.right() <= r.left() && name.right() <= switch.left(),
-        "both in the head cell, left of the strip"
-    );
+    assert!(name.right() <= r.left(), "the name in the brand cell, left of the strip: {name:?}");
+    assert!(switch.right() <= name.left(), "the switch first, before the name: {switch:?} {name:?}");
     // the harness's panel puts the timeline 8 points in
     assert!((r.top() - 8.0).abs() <= 1.0, "nothing above the overview's row: {r:?}");
     h.hover_at(name.center());
@@ -641,4 +639,23 @@ fn without_a_marker_the_ruler_sits_right_under_the_overview() {
     h.step();
     let hover = h.state().responses.last().and_then(|x| x.window.hover);
     assert!(matches!(hover, Some(Hit::Ruler(_))), "no marker lane between: {hover:?}");
+}
+
+/// The orientation switch stays where it was: a click on "time down" turns the window, and both cells of the switch
+/// sit on the same points as before, under the pointer that clicked.
+#[test]
+fn the_orientation_switch_stays_in_place_when_time_turns() {
+    let size = [800.0, 600.0];
+    let mut h = harness(Orientation::Horizontal, size);
+    let cells = |h: &Harness<'_, State>| (h.get_by_label("time across").rect(), h.get_by_label("time down").rect());
+    let across = cells(&h);
+    h.get_by_label("time down").click();
+    h.run_steps(2);
+    assert_eq!(h.state().layout.arrangement.orientation, Orientation::Vertical, "the click turns time down");
+    let down = cells(&h);
+    assert_eq!(down, across, "the switch sits where it sat with time across");
+    h.get_by_label("time across").click();
+    h.run_steps(2);
+    assert_eq!(h.state().layout.arrangement.orientation, Orientation::Horizontal, "and back across");
+    assert_eq!(cells(&h), across, "the switch is back where it was");
 }

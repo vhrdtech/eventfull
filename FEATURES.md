@@ -1252,7 +1252,8 @@ checked against the code on 3 Dec 2026.
     `eventfull_view/tests/it/arrange.rs`.
   - Open: with time down, a mouse without a sideways wheel scrolls lane columns by the chips and scroll bar only.
 - ✅ **TL-146 viewer-layout**
-  - No toolbar row: name and orientation switch sit in the overview's head; the overview box pans and zooms on a drag.
+  - No toolbar row: the brand cell at the top left holds the orientation switch, then the name, on the same points in
+    both orientations; the overview box pans and zooms on a drag.
   - Where: `eventfull_view/src/arrange/`; `eventfull_timeline/src/window/` (`chrome.rs`, `overview.rs`).
   - Tested: `eventfull_view/tests/it/arrange.rs`; `eventfull_timeline/tests/ui/window.rs`.
   - Open: the marker lane's content (E7).
