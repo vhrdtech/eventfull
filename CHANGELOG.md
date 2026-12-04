@@ -18,12 +18,34 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `DefineActor` call names an actor; the model keeps the names (MRK-5).
 - Deleting a user item deletes its replies in one entry; its undo puts each back (MRK-5).
 - `Refusal::User`: missing or nested parent, over a limit, malformed comment (MRK-5).
+- `Store::open_series` gives a run's open frames; `Store::read_run` takes them for a run this process writes.
+- Licence: every crate is MIT OR Apache-2.0, with `LICENSE-MIT` and `LICENSE-APACHE` at the root.
+- Series lanes of angles: `SeriesLook::wrap` (`Wrap`) draws no line or band across the lane where values wrap (TL-20).
+- Gallery page "A heading that wraps": a robot's heading at ±π, zoomed in and out (TL-20).
+- The skimmer: `Shared::skim` and `ViewState::set_skim` share the time under the pointer; the timeline draws another view's (IX-1).
+- `ViewLink`: a view without a time window links to a `ViewContext` itself (API-1).
+- `eventfull_view::xy`: a run's path from x, y and heading series, traced within a point budget (TL-150).
+- `eventfull_samples::xy::PoseStore` and `eventfull_datagen::pose`: runs of a robot driving figure-eights (TL-150).
+- `eventfull_timeline::xy::XyView`: the XY view, its cursor, skim and selection linked to the timeline (TL-150).
+- Gallery page "Path beside the timeline", example `xy_view` and bench `xy-view`: three figure-eight runs (TL-150).
 
 ### Changed
 
 - Breaking: `UserItem.anchor` became `anchors` (0 to 64) and `parent`; `Anchor`'s track, item and field became `On` (MRK-7).
 - Breaking: `eventfull_core` and `eventfull_view` moved to wire line w2.0; w1 projects and layouts are refused (MRK-7).
 - Breaking: `Gesture::grab` returns `None` for an item without anchors; `IntentError::NoAnchor` added (MRK-7).
+- `SeriesLaneInput` has a `wrap` field and `Trace` has `from_edge` and `to_edge`: struct literals add them (TL-20).
+- `Shared` gains the field `skim`: a struct literal of it adds the field (IX-1).
+
+### Fixed
+
+- A run's series written to its shared chain show in their lanes while the run is written (TL-92).
+- The timeline draws a live run's series up to the last sample pushed, not the last sealed chunk (TL-92).
+- A live series lane with nothing sealed yet ranges to its samples, not its value type's whole range (TL-92).
+
+### Fixed
+
+- A new project directory on a freed inode (ext4, XFS) no longer takes the removed project's chunk verdicts (CORE-152).
 
 ## [0.57.2] - 2026-12-04
 
@@ -2063,7 +2085,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
-- `just test --changed` runs only the workspace crates changed against main and their dependents (`tpm test changed`, nextest's `rdeps()`); plain `just test` runs everything, as `just test-all` does (tpm ops#22oct-2049).
+- `just test --changed` runs only the workspace crates changed against main and their dependents (nextest's `rdeps()`); plain `just test` runs everything, as `just test-all` does.
 
 ## [0.3.1] - 2026-10-22
 

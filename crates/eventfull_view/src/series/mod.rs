@@ -19,14 +19,18 @@
 //! raw samples per point, and [STRETCHES_PER_PX_MAX] stretches; past a bound the lane says where it stopped
 //! ([SeriesLane::truncated_at]).
 //!
+//! A series of angles that wraps ([Wrap]) draws on the wrap's range: a line and an envelope that pass one end go on from
+//! the other, never across the lane ([Wrap] says how its columns are folded from summaries).
+//!
 //! Channels share one lane (overlay) or get one lane each (lanes): a setting per lane (S5), lanes from
 //! [LANES_FROM_CHANNELS] channels by default. The layout answers along the axis and across the lane, higher values
 //! up a horizontal lane and to the right in a vertical one; a painter maps both by [Orientation].
 
 mod cursor;
 mod range;
-mod read;
+pub(crate) mod read;
 mod scale;
+mod wrap;
 
 use std::num::NonZeroU64;
 use std::ops::Range;
@@ -48,6 +52,7 @@ pub use scale::{
     Extents, LOG_DECADES_MAX, ROUND_SLACK, ROUND_TENTHS, Round, ValueAxis, ValueMap, ValueRange, ValueScale, decade_text, round_up,
     worth_text,
 };
+pub use wrap::Wrap;
 
 /// More samples than this per point draw as an envelope, fewer as a line through each sample.
 pub const ENVELOPE_FROM_SAMPLES_PER_PX: f64 = 1.0;
@@ -361,7 +366,7 @@ fn stretch_extent<P: PieceSources>(
 ) -> Result<(f64, f64), StoreError> {
     let parts = parts_of(element);
     let mut pieces = read::Pieces::default();
-    pieces.reset(parts);
+    pieces.reset(parts, f64::INFINITY);
     read::pieces(
         chain,
         track,
@@ -453,6 +458,8 @@ pub struct SeriesLaneInput<'a> {
     /// The tick under the pointer, whose value the lane gives as the cursor's when it lies on the axis: a host's
     /// tooltip of each channel's value there.
     pub hover: Option<Tick>,
+    /// The range the values wrap in, for a series of angles: the lane draws on it, whatever `value` says.
+    pub wrap: Option<Wrap>,
 }
 
 /// A value tick on a lane's axis.
@@ -535,6 +542,20 @@ pub struct Trace {
     /// Its samples in [SeriesLane::points] ([SeriesLane::points_of]), from the last at or before the window to the
     /// first after it.
     pub points: Range<usize>,
+    /// Where it comes in from the lane's edge before its first sample: a wrapping series' line on from the other end of
+    /// its range ([Wrap]).
+    pub from_edge: Option<WrapEnd>,
+    /// Where it goes out to the lane's edge after its last sample, to go on from the other end.
+    pub to_edge: Option<WrapEnd>,
+}
+
+/// Where a wrapping series' line meets an end of its range, between two samples.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WrapEnd {
+    /// Along the axis.
+    pub along: f64,
+    /// The end's value, in the unit.
+    pub value: f64,
 }
 
 /// What a mark at a lane's edge stands for.
@@ -633,6 +654,8 @@ pub struct SeriesLook {
     pub channels: Channels,
     /// The value axis a lane starts with: its scale.
     pub value: ValueAxisState,
+    /// The range the values wrap in, for angles: a heading from −π to π. None for values that do not wrap.
+    pub wrap: Option<Wrap>,
 }
 
 /// A lane's value axis as a person set it from its head: how values are spaced, and the data its range was fitted to.
@@ -775,7 +798,8 @@ impl SeriesLane {
 
     /// Adds the channels folded for one stretch ([Scratch::chans]) whose values are worth `scale`: their edge marks,
     /// then their columns as envelopes or their points as traces, one per run, in a lane each when the lane has more.
-    fn add_chans(&mut self, scale: ww_tape::Magnitude, envelope: bool, len: f64) {
+    /// A wrapping series' lines are split where they cross an end of its range.
+    fn add_chans(&mut self, scale: ww_tape::Magnitude, (envelope, wrap): (bool, Option<Wrap>), len: f64) {
         let Self {
             lanes,
             marks,
@@ -819,9 +843,23 @@ impl SeriesLane {
                     seen.add(scale, p.value, p.value);
                 }
                 for run in chan.runs(chan.points.len()) {
-                    let from = points.len();
-                    points.extend_from_slice(chan.points.get(run).unwrap_or_default());
-                    traces.push(Trace { channel: c, lane, map, points: from..points.len() });
+                    let part = chan.points.get(run).unwrap_or_default();
+                    let mut add = |r: Range<usize>, from_edge, to_edge| {
+                        let from = points.len();
+                        points.extend_from_slice(part.get(r).unwrap_or_default());
+                        traces.push(Trace {
+                            channel: c,
+                            lane,
+                            map,
+                            points: from..points.len(),
+                            from_edge,
+                            to_edge,
+                        });
+                    };
+                    match wrap {
+                        Some(w) => w.split_line(part, add),
+                        None => add(0..part.len(), None, None),
+                    }
                 }
             }
         }
@@ -1001,6 +1039,20 @@ fn log_ticks(out: &mut Vec<ValueTick>, texts: &mut Texts, map: &ValueMap, (floor
     }
 }
 
+/// The value ticks of `map` for a series wrapping in `wrap` into `out`, their texts into `texts`: the range's upper
+/// bound with `unit`, zero inside it, its lower bound.
+fn wrap_ticks(out: &mut Vec<ValueTick>, texts: &mut Texts, map: &ValueMap, wrap: Wrap, unit: &str) {
+    let (lo, hi) = wrap.bound_texts();
+    out.push(ValueTick {
+        across: map.across(wrap.hi()),
+        text: texts.push_fmt(format_args!("{hi}{}", scale::Unit(unit))),
+    });
+    if wrap.lo() < 0.0 {
+        out.push(ValueTick { across: map.across(0.0), text: texts.push("0") });
+    }
+    out.push(ValueTick { across: map.across(wrap.lo()), text: texts.push(lo) });
+}
+
 /// A bound from the lane's length: `per_px` of a thing per point.
 fn budget(len_px: f64, per_px: f64) -> usize {
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a bound from a drawn length")]
@@ -1079,7 +1131,12 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         let sample_s = p_num as f64 / p_den as f64 * aff.per_tick;
         axis.s_per_px() / sample_s
     });
-    let value_axis = input.value.axis(track);
+    let value_axis = input.wrap.map_or_else(|| input.value.axis(track), Wrap::axis);
+    // a wrapping series' values all lie on its axis: none is past it
+    let fit = match input.wrap {
+        Some(_) => (f64::NEG_INFINITY, f64::INFINITY),
+        None => value_axis.fit_bounds(),
+    };
     out.axis = Some(value_axis);
     scratch.maps.clear();
     let map_of = |l: &Lane| ValueMap::new(value_axis, (l.across0, l.across1), VALUE_PAD_PX, input.orientation);
@@ -1091,7 +1148,10 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     for (l, map) in out.lanes.iter_mut().zip(&scratch.maps) {
         if l.across1 - l.across0 >= ticks_min {
             let from = out.ticks.len();
-            ticks(&mut out.ticks, &mut out.texts, map, input.unit, log_gap);
+            match input.wrap {
+                Some(w) => wrap_ticks(&mut out.ticks, &mut out.texts, map, w, input.unit),
+                None => ticks(&mut out.ticks, &mut out.texts, map, input.unit, log_gap),
+            }
             l.ticks = from..out.ticks.len();
         }
     }
@@ -1148,7 +1208,7 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
                 chain,
                 (track, track.levels_of(ls.source)),
                 (s, v.range.clone(), width),
-                (level_of(ls.source), value_axis.fit_bounds()),
+                (level_of(ls.source), fit, input.wrap),
                 (&at, len),
                 (&mut reads, !to_next),
                 scratch,
@@ -1160,7 +1220,7 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             }
         } else {
             let r = reads.clip_raw(v.range.clone(), &at);
-            let mut lines = read::Lines::new(&mut scratch.chans, (s.grid.scale.to_f64(), value_axis.fit_bounds()), &at, len);
+            let mut lines = read::Lines::new(&mut scratch.chans, (s.grid.scale.to_f64(), fit), &at, len).wrapping(input.wrap);
             let ch = track.channels.max(1);
             let mut took = 0;
             read::visit_raw(chain, (track.track, track.element), r, &mut scratch.raw, &mut |first, values| {
@@ -1170,7 +1230,7 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             reads.took_raw(took);
         }
         if !to_next {
-            out.add_chans(s.grid.scale, envelope, len);
+            out.add_chans(s.grid.scale, (envelope, input.wrap), len);
         }
     }
     out.nodes_read = reads.nodes;
@@ -1178,7 +1238,7 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     let scratch = &mut out.scratch;
     let first = scratch.visible.first().map(|v| v.stretch);
     cuts((&mut out.cuts, &mut out.seams), stretches, (&along, len), first);
-    if input.value.fitted.is_none() {
+    if input.value.fitted.is_none() && input.wrap.is_none() {
         widenings((&mut out.widenings, &mut out.texts), track, input.value.scale, (&along, len), input.unit);
     }
     rescales((&mut out.rescales, &mut out.texts), stretches, (&along, len), input.unit);
@@ -1280,12 +1340,14 @@ type At<'a> = &'a dyn Fn(u64) -> Option<(f64, i64)>;
 /// what `reads` has left, into the scratch's channels ([read::Chan]). A node falls in the column of its middle
 /// sample; values outside `fit` are marked. The channels' runs end with the stretch where `ends` says so, else the
 /// next stretch's columns continue them. Returns the level that answered: the store's column read's, nodes one by
-/// one (group 0) where it fell back to summary reads, or samples; and the samples a column of the grid drawn holds.
+/// one (group 0) where it fell back to summary reads, or samples; and the samples a column of the grid drawn holds. A
+/// wrapping series' columns are folded unwrapped ([Wrap]): a node or column wider than [Wrap::span_max] is
+/// read from below.
 fn fold_stretch<P: PieceSources>(
     chain: &ChainReader<P>,
     (track, levels): (&SeriesTrack, &[(u8, u64)]),
     (s, range, width): (&ww_tape::SeriesStretch, Range<u64>, NonZeroU64),
-    (level, fit): (Option<usize>, (f64, f64)),
+    (level, fit, wrap): (Option<usize>, (f64, f64), Option<Wrap>),
     (at, len_px): (At<'_>, f64),
     (reads, ends): (&mut Reads, bool),
     scratch: &mut Scratch,
@@ -1296,7 +1358,7 @@ fn fold_stretch<P: PieceSources>(
     let whole = grid.whole(range);
     let range = whole.start..whole.end.min(s.end_item.get());
     let Scratch { pieces, chans, block, raw, columns: column_read, summary, .. } = scratch;
-    pieces.reset(track.parts);
+    pieces.reset(track.parts, wrap.map_or(f64::INFINITY, Wrap::span_max));
     let mut answered = Answered::Samples;
     match level {
         Some(i) => {
@@ -1324,7 +1386,7 @@ fn fold_stretch<P: PieceSources>(
         None => pieces.raw_range(range),
     }
     pieces.sort();
-    let mut cols = read::Columns::new((grid, true), len_px, (chans, block), &along, fit);
+    let mut cols = read::Columns::new((grid, true), len_px, (chans, block), &along, fit).wrapping(wrap);
     let scale = s.grid.scale.to_f64();
     for p in pieces.in_order() {
         match p {

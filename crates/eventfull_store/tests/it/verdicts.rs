@@ -461,7 +461,7 @@ fn the_kept_sums_stay_under_the_store_setting() {
 /// A chunk given whole from its directory entry ([eventfull_store::Segment::Entries]) carries the flags of the sums
 /// kept of it, as a group from the item tree does: a run read through the store that wrote it, bursts of a chunk each,
 /// one item flagged, a window far wider than a burst. Once a read of the times keeps the sums, as a zoom in does, its
-/// flags are known, never unread (P2555#3dec-1944).
+/// flags are known, never unread (CORE-151).
 #[test]
 fn a_whole_chunk_carries_the_flags_of_its_kept_sums() {
     const BURST: i64 = 4096;

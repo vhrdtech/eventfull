@@ -352,7 +352,7 @@ pub(crate) fn is_time_column(kind: ColumnKind) -> bool {
 
 /// An events chunk's head and times without its payloads: its time columns, checked, copied into a block of their own
 /// and parsed there. Made from a chunk's checked body, or read from a prefix of its block without its payload bytes,
-/// and kept apart from the bodies, so a read of item times needs no payload (P2555#2dec-2351).
+/// and kept apart from the bodies, so a read of item times needs no payload (CORE-149).
 #[derive(Debug)]
 pub(crate) struct ChunkTimes(ParsedChunk);
 

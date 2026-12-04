@@ -65,6 +65,7 @@ fn series_lane(live: &LiveSeries, axis: &TimeAxis) -> series::SeriesLane {
         value: &Default::default(),
         cursor: None,
         hover: None,
+        wrap: None,
     };
     series::layout(&r, &track, &input).expect("a lane")
 }

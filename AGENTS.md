@@ -8,9 +8,6 @@ renders them (`eventfull_timeline`).
 It was split out of [IOWeaver](https://github.com/vhrdtech/io_weaver) on 7 Oct 2026 (history kept) because a second
 app, RockFace, needed the same storage and timeline. Both apps depend on this repo by git; see *Consumers*.
 
-Design of the store, file format and time rework (P2555): tpm `prj/P2555-eventfull/design/` (`architecture.md`,
-`architecture-review.md`, `time-storage.md`); the tasks there link to it.
-
 ## FEATURES.md is the source of truth
 
 [FEATURES.md](FEATURES.md) lists every feature with its status, every known bug, and what is planned, with
@@ -57,7 +54,7 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
 - `crates/eventfull_async/` — futures and a stream over the store's `poll_*` methods, on any executor; no runtime (tokio only in tests).
 - `crates/eventfull_view/` — the view model, no egui:
   - `state.rs`, `window.rs`, `context.rs` (API-1), `layout.rs` (API-2, wire `w1.0`), `lanes.rs`, `command.rs` (IX-12), `intent.rs` (edits into ops), `jump.rs` (where a lane's jumps go, TL-27). `axis.rs` (the time axis: pieces, folds), `exact.rs` (exact time: grids, instants, the calendar), `spans.rs` (sorted stretches).
-  - `ruler/` (the ruler's layout: ladder, texts, the second clock's comb), `events/` (an event lane's layout: cells, store reads, merge rule, labels). `series/` (a series lane's layout: envelopes, lines, cuts, value ranges). `packets/` (packet rows with time down, groups, the inspector card; TL-99). `decode/` (decoders by item type, fallbacks by field name, text, hex; tooltips; packets; `media.rs` packet tracks' items, registered by default). `frames/` (video from the host, TL-38: `FrameSource` over `eventfull_picture`'s pictures, the picture lane, the frame view).
+  - `ruler/` (the ruler's layout: ladder, texts, the second clock's comb), `events/` (an event lane's layout: cells, store reads, merge rule, labels). `series/` (a series lane's layout: envelopes, lines, cuts, value ranges; `wrap.rs` angles that wrap). `packets/` (packet rows with time down, groups, the inspector card; TL-99). `decode/` (decoders by item type, fallbacks by field name, text, hex; tooltips; packets; `media.rs` packet tracks' items, registered by default). `frames/` (video from the host, TL-38: `FrameSource` over `eventfull_picture`'s pictures, the picture lane, the frame view).
 - `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans, CAN, video frames), libm only. `crates/eventfull_samples/` writes them to a closed store run for the gallery, tests and benches, once each into a cache every process shares (`cache.rs`). `crates/eventfull_sample_decoders/`: the samples' CAN decoders and generated video as a `FrameSource`, for tests, the gallery and benches.
 - `crates/eventfull_selfperf/` — own performance as tracks of a run the app lends (TL-69): `lib.rs` (`SelfPerf::attach`, the grid fill, hitches), `tracks.rs`, `host.rs` (the host clock, the `Host` port: `SystemHost`, `ManualHost`), `memory.rs` (resident set). Off by default; warm frames allocate nothing.
 - `crates/eventfull_store_ops/` — tests only: a store's operations as data, a naive model, `check` on a memory store and a file store (CORE-129); `seeds/` the fuzz corpus, replayed as a test. `fuzz/`: the cargo-fuzz target `store-ops` (`just fuzz-store-ops`; `just test` runs `just fuzz-smoke`), its own workspace on the nightly the justfile pins. `crates/eventfull_testfork/` — tests only (unix): `HeldChild`, a child forked and held at a chosen point holding the parent's descriptors. It forces the races a fork opens with `unsafe` (fork, pipe, `_exit`). `crates/eventfull_testalloc/`: tests only, the counting allocator of the test binaries.
@@ -91,13 +88,14 @@ is a breaking change: say so in the CHANGELOG and, if practical, open the matchi
   appended, nothing renamed, retyped, reordered or removed without a new wire line. Bump the wire revision and mark
   what is new `#[since = "wL.N"]`. Never write a reader of an older shape: a file of another line is refused, not converted.
 - Each piece of a project or stream file names its format, `eventfull_core::VERSION` (`FileFormat`); a reader refuses a newer revision.
+- Before a saved type lands or changes, review each field for growth: could it become several (make it a list), need a parent, an id or an author (add an optional field), an enum need more variants, a number lack its unit. Adding at the end is additive; turning one into many is a new major line (eventfull's `w2.0` break: one anchor per user item had to become a list). Planned: converters that rewrite the previous line's files on open, and a wire_weaver scout that lists the fields that may need to grow when a new major line appears.
 - `just lint` checks each change against `api_snapshots/` (`eventfull_evolution`) and keeps main's snapshots as they are.
 
 ## Commands
 
 ```sh
 just test        # cargo nextest run (unit tests + the kittest suite), then cargo test --doc
-just lint        # fmt --check, clippy -D warnings, spl check, the evolution check of saved data; checks only, never edits
+just lint        # spl check (rustfmt and clippy among its lints), the evolution check of saved data; checks only, never edits
 cargo fmt --all  # fixes formatting, max_width 140 (rustfmt.toml)
 just scenarios   # the window: the scenarios and the UI elements' pages; `just scenarios-run` the scenarios headless, with a report
 just snapshots   # refresh the kittest image snapshots after an intended visual change, then commit the PNG files
@@ -107,11 +105,11 @@ just deploy      # refuses on local changes, git pull --ff-only, build, test
 
 Before declaring a change done: `just lint` and `just test` are green.
 
-Build defaults (tpm area/ops/build-speed.md): `split-debuginfo = "unpacked"` in `[profile.dev]` (test inherits it),
+Build defaults: `split-debuginfo = "unpacked"` in `[profile.dev]` (test inherits it),
 and `[profile.deploy]` (release plus incremental) for `install`/`deploy`.
 
-CI: `.github/workflows/ci.yml` runs the same `just lint` and `just test`, but is **manual-only** (`workflow_dispatch`): no
-paid GitHub plan for Actions on this private repo, so the checks run locally. Keep the recipes a superset of the workflow.
+CI: `.github/workflows/ci.yml` runs the same `just lint` and `just test` on every push to main and every pull request.
+It runs in an Arch Linux container for FFmpeg 9. Keep the recipes a superset of the workflow.
 
 ## Code conventions
 

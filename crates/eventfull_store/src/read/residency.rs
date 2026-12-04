@@ -1,4 +1,4 @@
-//! What of a track is where, for a view's thin strip along it (P2555#18nov-2042): per column of a range, its chunks
+//! What of a track is where, for a view's thin strip along it (CORE-80): per column of a range, its chunks
 //! held in RAM, on disk and checked, on disk and not yet read, pruned, and found bad. A residency read reads nothing: it
 //! answers from the chunk directory, the verdict table every read records in, and what a cache, the reads or a
 //! memory backing hold, so it agrees with what reads report and moves as they and evictions happen.

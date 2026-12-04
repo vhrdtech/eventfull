@@ -1,4 +1,4 @@
-//! What a read stands on, for a debug overlay and for tests (P2555#19nov-1515b): the chunks of a range with their
+//! What a read stands on, for a debug overlay and for tests (CORE-94): the chunks of a range with their
 //! places, items, bytes, state and the bytes they hold in memory; the stretches of it that are unread, lost or
 //! damaged; the blocks of each summary level over it with what is held of them and when a read last took them
 //! (CORE-96); and which store level a segment or a column was answered from. An explain reads nothing: it answers

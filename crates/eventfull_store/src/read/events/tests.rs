@@ -789,7 +789,7 @@ fn a_snapshot_node_reads_chunks_only_outside_whole_leaf_nodes() {
 
 /// Count and node read at most the two chunks at the range's ends, never one between, and equal the item-by-item
 /// answer: in an overview, and in a strict read once the range is checked. Over a range from one chunk's first
-/// item to another's, count reads no chunk (P2555#19nov-0157).
+/// item to another's, count reads no chunk (CORE-86).
 #[test]
 fn count_and_node_read_only_the_end_chunks() {
     const ITEMS: u64 = 20_000;
@@ -1079,7 +1079,7 @@ fn a_lost_last_chunk_is_never_a_smaller_count() {
 
 /// A window whose chunks exceed what the reads may keep parsed: a cut of blocks between 128 and 2048 items parses
 /// the chunks the first frame, which keeps their sums of 128 items apart; every later frame parses none, and cuts
-/// the same segments (P2555#19nov-1104).
+/// the same segments (CORE-91).
 #[test]
 fn a_cut_of_128_item_blocks_parses_no_chunk_after_the_first_frame() {
     let root = tempfile::tempdir().expect("scratch");

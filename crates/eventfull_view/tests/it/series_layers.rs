@@ -41,6 +41,7 @@ fn lane(t: &TimelineTrack, clock: &Clock, (start_s, span_s): (f64, f64)) -> (Ser
         value: &value,
         cursor: None,
         hover: None,
+        wrap: None,
     };
     let mut out = SeriesLane::default();
     series::layout_into(chains.as_slice(), &track, &input, &mut out).expect("a lane");

@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{
-    ChainReader, Change, Described, HeldRun, ProjectPieces, SeriesMerge, Store, StoreError, StoreSnapshot, Timeline, TimelineTrack,
-    TrackFacts, TrackShape, Tracks,
+    ChainReader, Change, Described, HeldRun, OpenSeries, ProjectPieces, SeriesMerge, Store, StoreError, StoreSnapshot, Timeline,
+    TimelineTrack, TrackFacts, TrackShape, Tracks,
 };
 use eventfull_time::{Tick, TickSpan};
 use eventfull_view::decode::{Decoders, TrackDecoder};
@@ -226,27 +226,35 @@ impl<'r> Readers<'r> {
         }
     }
 
-    /// Lets go of what new items made stale: the runs being written. Their series chains read on from where they
-    /// were: a track whose chain changed takes its new samples, its layers merged again; one whose chain was read
-    /// again whole, or would not read on, is opened again on next use.
-    pub(crate) fn changed(&mut self) {
+    /// Lets go of what new items made stale: the runs being written. Their series chains, the shared one and each
+    /// track's own, read on from where they were: a track whose chain changed takes its new samples, its layers merged
+    /// again; one whose chain was read again whole, or would not read on, is opened again on next use.
+    pub(crate) fn changed(&mut self, store: &Store) {
         self.snapshot = None;
         for t in self.events.values_mut() {
             t.stale |= !t.live.is_empty();
         }
         let mut gone = Vec::new();
         let mut stale = Vec::new();
+        let mut shared_stale = Vec::new();
         for (run, held) in &mut self.followed {
-            for (track, chain) in &mut held.streams {
-                match chain.refresh() {
-                    Ok(r) if r.reopened || r.described => stale.push(*track),
-                    Ok(r) if !r.tracks.contains(track) => {}
-                    Ok(_) => {}
-                    Err(_) => {
-                        gone.push(*run);
-                        stale.push(*track);
-                    }
-                }
+            // the writer's open frames, taken before the chains: a seal between leaves no frame out
+            let open = store.open_series(*run);
+            let r = refresh_run(held, open);
+            if r.gone {
+                gone.push(*run);
+            }
+            if r.shared_stale {
+                shared_stale.push(*run);
+            }
+            stale.extend(r.stale);
+        }
+        for (track, s) in &self.series {
+            if let Some(run) = s.live
+                && (gone.contains(&run) || shared_stale.contains(&run))
+                && self.followed.get(&run).is_none_or(|h| !h.streams.contains_key(track))
+            {
+                stale.push(*track);
             }
         }
         for run in gone {
@@ -468,8 +476,8 @@ impl<'r> Readers<'r> {
     /// The chain of `facts`' series track in its run alone: followed while written, else as the epoch opened it.
     fn alone(&self, facts: &TrackFacts) -> Option<&ChainReader<ProjectPieces>> {
         match self.followed.get(&facts.run) {
-            Some(held) => held.streams.get(&facts.id),
-            None => self.runs.open.get(&facts.run)?.streams.get(&facts.id),
+            Some(held) => Some(held.chain_of(facts.id)),
+            None => Some(self.runs.open.get(&facts.run)?.chain_of(facts.id)),
         }
     }
 
@@ -538,7 +546,7 @@ impl Series {
     /// Takes the new samples of `run`, followed in `followed`: its layers merged again with its newer stretches.
     fn refresh(&mut self, followed: &BTreeMap<RunId, HeldRun>, run: RunId, track: TrackId) -> Result<(), LaneError> {
         self.blocks_fresh = false;
-        let chain = followed.get(&run).and_then(|h| h.streams.get(&track)).ok_or(LaneError::NotReadable)?;
+        let chain = followed.get(&run).map(|h| h.chain_of(track)).ok_or(LaneError::NotReadable)?;
         if self.merge.sources.is_empty() {
             self.track.refresh(chain)?;
             return Ok(());
@@ -550,6 +558,39 @@ impl Series {
     }
 }
 
+/// What a refresh of a followed run's chains found.
+struct RunRefresh {
+    /// A chain would not read on: the run is let go.
+    gone: bool,
+    /// The shared chain was read again whole or got new definitions: its series open again.
+    shared_stale: bool,
+    /// Tracks of chains of their own read again whole, new definitions or failed: they open again.
+    stale: Vec<TrackId>,
+}
+
+/// Reads `held`'s chains on, the shared one and each track's own, then gives it the writer's `open` frames.
+fn refresh_run(held: &mut HeldRun, open: Option<BTreeMap<TrackId, OpenSeries>>) -> RunRefresh {
+    let mut r = RunRefresh { gone: false, shared_stale: false, stale: Vec::new() };
+    match held.events.refresh() {
+        Ok(f) => r.shared_stale = f.reopened || f.described,
+        Err(_) => r.gone = true,
+    }
+    for (track, chain) in &mut held.streams {
+        match chain.refresh() {
+            Ok(f) if f.reopened || f.described => r.stale.push(*track),
+            Ok(_) => {}
+            Err(_) => {
+                r.gone = true;
+                r.stale.push(*track);
+            }
+        }
+    }
+    if let Some(open) = open {
+        held.set_open_series(open);
+    }
+    r
+}
+
 /// The merge of `layers`, the run `live` taken as followed in `followed` now.
 fn merged(
     layers: &TimelineTrack,
@@ -557,7 +598,7 @@ fn merged(
     live: Option<RunId>,
     track: TrackId,
 ) -> Result<SeriesMerge, LaneError> {
-    let Some((run, chain)) = live.and_then(|r| Some((r, followed.get(&r)?.streams.get(&track)?))) else {
+    let Some((run, chain)) = live.and_then(|r| Some((r, followed.get(&r)?.chain_of(track)))) else {
         return Ok(layers.series_merge()?);
     };
     let (fresh, _) = chain.series_timeline(track)?;
@@ -576,7 +617,7 @@ impl SeriesChains<ProjectPieces> for LayerChains<'_> {
     fn chain(&self, source: usize) -> Option<&ChainReader<ProjectPieces>> {
         let run = self.merge.sources.get(source)?.run;
         match self.followed.get(&run) {
-            Some(held) => held.streams.get(&self.track),
+            Some(held) => Some(held.chain_of(self.track)),
             None => self.layers.series_chain(run),
         }
     }
