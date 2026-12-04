@@ -18,6 +18,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # One run reports every failing test, not only the first
+  NEXTEST_NO_FAIL_FAST: 1
 
 jobs:
   check:
