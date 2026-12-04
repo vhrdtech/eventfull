@@ -217,6 +217,7 @@ impl Samples<'_> {
             value: &ValueAxisState::default(),
             cursor: self.cursor,
             hover: None,
+            wrap: None,
         };
         let lane = eventfull_view::series::layout(run.chain(), track, &input).expect("a series lane");
         crate::paint_series(painter, rect, o, self.theme, &lane);

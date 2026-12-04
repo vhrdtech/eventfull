@@ -144,7 +144,7 @@ fn first_beyond<P: PieceSources>(
 ) -> Result<Option<u64>, StoreError> {
     let beyond = |v: f64| v.is_finite() && (v < lo || v > hi);
     let mut pieces = read::Pieces::default();
-    pieces.reset(track.parts);
+    pieces.reset(track.parts, f64::INFINITY);
     match at {
         Some(i) => {
             let stretch = s.first_item.get()..s.end_item.get();

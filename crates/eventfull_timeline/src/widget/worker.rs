@@ -716,6 +716,7 @@ fn lay_out_lane(
                 value: value.or(look.as_ref().map(|l| &l.value)).unwrap_or(c.value),
                 cursor,
                 hover,
+                wrap: look.as_ref().and_then(|l| l.wrap),
             };
             readers.series(store, facts, &input, lane)
         }

@@ -12,7 +12,7 @@ use eventfull_store::{Answered, ChainReader, ColumnStats, LayerStretch, NodeView
 use exact_units::Ratio64;
 use ww_tape::{Element, Sample, SeriesStretch};
 
-use super::{Column, Off, TracePoint};
+use super::{Column, Off, TracePoint, Wrap};
 
 /// A stretch's samples inside the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +77,8 @@ pub(super) struct Acc {
     off: [u64; 3],
     /// Whether nodes past the range were folded in, by [Off] as an index: their samples past it are not counted.
     unsure: [bool; 3],
+    /// A wrapping series' first value folded, unwrapped: the turn the column is entered from. NaN before one.
+    first: f64,
 }
 
 impl Default for Acc {
@@ -93,6 +95,7 @@ impl Acc {
         n: 0.0,
         off: [0; 3],
         unsure: [false; 3],
+        first: f64::NAN,
     };
 
     fn add(&mut self, (min, max, sum, n): (f64, f64, f64, f64)) {
@@ -228,6 +231,10 @@ pub(super) struct Chan {
     ends: Vec<usize>,
     /// Its samples left out.
     pub marks: Vec<OffRun>,
+    /// A wrapping series' last values folded, unwrapped: the next sample or node moves by whole turns next to them.
+    unwrapped: Option<(f64, f64)>,
+    /// The turn of a wrapping series' last column drawn: a column piece of another turn starts another run.
+    turn: Option<i64>,
 }
 
 impl Chan {
@@ -241,13 +248,34 @@ impl Chan {
             c.points.clear();
             c.ends.clear();
             c.marks.clear();
+            (c.unwrapped, c.turn) = (None, None);
         }
+    }
+
+    /// Values `min` to `max` of a wrapping series moved by whole turns next to the values folded before them, which
+    /// they become; the sum of `n` values moved with them.
+    fn follow(&mut self, w: Wrap, (min, max, sum, n): (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+        let shift = self.unwrapped.map_or(0.0, |before| w.shift((min, max), before));
+        self.unwrapped = Some((min + shift, max + shift));
+        (min + shift, max + shift, sum + shift * n, n)
     }
 
     /// Ends the run being made at `len` items: what comes next starts another.
     fn end_run(&mut self, len: usize) {
         if self.ends.last().map_or(len > 0, |e| len > *e) {
             self.ends.push(len);
+        }
+    }
+
+    /// Adds the column `a` folded of a series wrapping in `w`, unwrapped, at `along` over samples `first` to `last`: its
+    /// pieces within the range ([Wrap::split]), a piece in another turn than the column before starting another run.
+    fn push_pieces(&mut self, w: Wrap, a: &Acc, (along, first, last): (f64, u64, u64)) {
+        for p in w.split((a.min, a.max), a.sum / a.n, a.first).into_iter().flatten() {
+            if self.turn.is_some_and(|t| t != p.turn) {
+                self.end_run(self.columns.len());
+            }
+            self.columns.push(Column { along, min: p.min, max: p.max, mean: p.mean, first, last });
+            self.turn = Some(p.turn);
         }
     }
 
@@ -277,6 +305,8 @@ pub(super) struct Columns<'a> {
     chans: &'a mut [Chan],
     /// A block's statistics per channel while folding it.
     block: &'a mut Vec<Acc>,
+    /// The range a series of angles wraps in: its values fold unwrapped ([Chan::follow]).
+    wrap: Option<Wrap>,
 }
 
 impl<'a> Columns<'a> {
@@ -289,7 +319,24 @@ impl<'a> Columns<'a> {
         along: &'a dyn Fn(u64) -> Option<f64>,
         range: (f64, f64),
     ) -> Self {
-        Columns { grid, len_px, range, along, per_point, at: None, chans, block }
+        Columns {
+            grid,
+            len_px,
+            range,
+            along,
+            per_point,
+            at: None,
+            chans,
+            block,
+            wrap: None,
+        }
+    }
+
+    /// The columns of a series that wraps in `wrap`, when it does: each column is folded unwrapped and drawn in pieces
+    /// within the range ([Wrap::split]); its nodes span at most [Wrap::span_max].
+    pub fn wrapping(mut self, wrap: Option<Wrap>) -> Self {
+        self.wrap = wrap;
+        self
     }
 
     /// Adds statistics of channel `c` over samples `first` to `last`: their minimum, maximum, sum and count. They
@@ -298,7 +345,12 @@ impl<'a> Columns<'a> {
         let j = self.grid.of(first + (last - first) / 2);
         self.enter(j, (first, last));
         let (lo, hi) = self.range;
-        if let Some(a) = self.chans.get_mut(c).map(|c| &mut c.acc) {
+        if let Some(ch) = self.chans.get_mut(c) {
+            let stats = self.wrap.map_or(stats, |w| ch.follow(w, stats));
+            let a = &mut ch.acc;
+            if a.first.is_nan() {
+                a.first = stats.0;
+            }
             a.add(stats);
             const { assert!(Off::Above as usize == 0, "the order of Off") };
             const { assert!(Off::Below as usize == 1, "the order of Off") };
@@ -346,15 +398,31 @@ impl<'a> Columns<'a> {
             self.block.clear();
             self.block.resize(ch, Acc::EMPTY);
             for sample in block.get(i * ch..e * ch).unwrap_or_default().chunks_exact(ch) {
-                for (s, &x) in self.block.iter_mut().zip(sample) {
-                    s.sample(x, (scale, self.range));
+                for ((s, &x), c) in self.block.iter_mut().zip(sample).zip(self.chans.iter_mut()) {
+                    match self.wrap {
+                        // a wrapping series' sample is wrapped, then unwrapped next to the one before, in the unit
+                        Some(w) if x.is_finite() => {
+                            let v = w.wrap(x * scale);
+                            let (u, ..) = c.follow(w, (v, v, v, 1.0));
+                            s.sample(u, (1.0, (f64::NEG_INFINITY, f64::INFINITY)));
+                            if s.first.is_nan() {
+                                s.first = u;
+                            }
+                        }
+                        _ => s.sample(x, (scale, self.range)),
+                    }
                 }
             }
             self.enter(j, (index, first + e as u64 - 1));
+            // a wrapping series' block is in the unit already
+            let k = if self.wrap.is_some() { 1.0 } else { scale };
             for (s, c) in self.block.iter().zip(self.chans.iter_mut()) {
                 let a = &mut c.acc;
                 if s.n > 0.0 {
-                    a.add((s.min * scale, s.max * scale, s.sum * scale, s.n));
+                    if a.first.is_nan() {
+                        a.first = s.first;
+                    }
+                    a.add((s.min * k, s.max * k, s.sum * k, s.n));
                 }
                 for (o, n) in a.off.iter_mut().zip(s.off) {
                     *o += n;
@@ -369,6 +437,7 @@ impl<'a> Columns<'a> {
         self.close_column();
         for c in self.chans.iter_mut() {
             c.end_run(c.columns.len());
+            (c.unwrapped, c.turn) = (None, None);
         }
     }
 
@@ -384,11 +453,15 @@ impl<'a> Columns<'a> {
             (Some(a), Some(b)) => Some(f64::midpoint(a, b)).filter(|x| *x >= 0.0 && *x <= self.len_px),
             _ => None,
         };
+        let wrap = self.wrap;
         for c in self.chans.iter_mut() {
             let a = c.acc;
             if let Some(along) = place {
                 if a.n > 0.0 {
-                    c.columns.push(Column { along, min: a.min, max: a.max, mean: a.sum / a.n, first, last });
+                    match wrap {
+                        Some(w) => c.push_pieces(w, &a, (along, first, last)),
+                        None => c.columns.push(Column { along, min: a.min, max: a.max, mean: a.sum / a.n, first, last }),
+                    }
                 } else {
                     // a column of no number breaks the channel's line
                     c.end_run(c.columns.len());
@@ -473,6 +546,8 @@ pub(super) struct Lines<'a> {
     pub range: (f64, f64),
     pub along: &'a dyn Fn(u64) -> Option<(f64, i64)>,
     pub len_px: f64,
+    /// The range a series of angles wraps in: each value is drawn wrapped into it.
+    wrap: Option<Wrap>,
     /// The sample after the last part's.
     next: Option<u64>,
 }
@@ -485,7 +560,13 @@ impl<'a> Lines<'a> {
         along: &'a dyn Fn(u64) -> Option<(f64, i64)>,
         len_px: f64,
     ) -> Self {
-        Self { chans, scale, range, along, len_px, next: None }
+        Self { chans, scale, range, along, len_px, wrap: None, next: None }
+    }
+
+    /// The lines of a series that wraps in `wrap`, when it does: each value wrapped into its range.
+    pub fn wrapping(mut self, wrap: Option<Wrap>) -> Self {
+        self.wrap = wrap;
+        self
     }
 
     /// Adds samples from sample `first` on, every channel of each in turn.
@@ -502,7 +583,7 @@ impl<'a> Lines<'a> {
                 let inside = (0.0..=self.len_px).contains(&a);
                 for (&v, c) in sample.iter().zip(self.chans.iter_mut()) {
                     if v.is_finite() {
-                        let value = v * self.scale;
+                        let value = self.wrap.map_or(v * self.scale, |w| w.wrap(v * self.scale));
                         if inside && value > hi {
                             mark(&mut c.marks, (Off::Above, Some(1)), a, (index, index));
                         } else if inside && value < lo {
@@ -557,6 +638,8 @@ pub(super) struct NodeAt {
 pub(super) struct Pieces {
     /// Parts of a value: 2 for a complex element, else 1.
     parts: usize,
+    /// The widest span of values a node or column is taken whole with; a wider one is read from below.
+    span_max: f64,
     /// The store's columns: their samples and their statistics in [Self::stats].
     columns: Vec<(Range<u64>, Range<usize>)>,
     /// Nodes: where they lie, and their statistics in [Self::stats].
@@ -571,9 +654,11 @@ pub(super) struct Pieces {
 }
 
 impl Pieces {
-    /// No pieces, for a track whose values have `parts` parts; the room kept.
-    pub fn reset(&mut self, parts: usize) {
+    /// No pieces, for a track whose values have `parts` parts, each node or column spanning at most `span_max` taken
+    /// whole: a wrapping series' [Wrap::span_max], else infinity; the room kept.
+    pub fn reset(&mut self, parts: usize, span_max: f64) {
         self.parts = parts;
+        self.span_max = span_max;
         self.columns.clear();
         self.nodes.clear();
         self.stats.clear();
@@ -607,10 +692,10 @@ impl Pieces {
     }
 }
 
-/// Whether every statistic of `n`'s first `parts` parts is a finite number: the store leaves NaN out of a node's
-/// minimum and maximum but not its sum, and keeps infinities.
-fn finite(n: &NodeView<'_>, parts: usize) -> bool {
-    node_values(n, parts).all(|(a, b, sum)| a.is_finite() && b.is_finite() && sum.is_finite())
+/// Whether every statistic of `n`'s first `parts` parts is a finite number, its minimum at most `span_max` under its
+/// maximum: the store leaves NaN out of a node's minimum and maximum but not its sum, and keeps infinities.
+fn finite(n: &NodeView<'_>, parts: usize, span_max: f64) -> bool {
+    node_values(n, parts).all(|(a, b, sum)| a.is_finite() && b.is_finite() && sum.is_finite() && b - a <= span_max)
 }
 
 /// The minimum, maximum and sum of each value of node `n`, in the unit: each channel's first `parts` parts in turn
@@ -653,7 +738,7 @@ pub(super) fn column_pieces<P: PieceSources>(
     };
     let size = levels.get(at).map_or(1, |(_, n)| (*n).max(1));
     out.raw.extend(read.uncovered.iter().filter_map(|part| within(part, (&range, stretch))));
-    let parts = out.parts;
+    let (parts, span_max) = (out.parts, out.span_max);
     let values = |c: &ColumnStats| c.min.into_iter().zip(c.max).zip(c.sum).take(parts).map(|((a, b), sum)| (a, b, sum));
     let mut nodes = 0;
     for (j, span) in read.spans.iter().enumerate() {
@@ -662,7 +747,8 @@ pub(super) fn column_pieces<P: PieceSources>(
         }
         let inside = span.start >= stretch.start && span.end <= stretch.end;
         let stats = || (0..read.channels).filter_map(|c| read.get(j, c));
-        let finite = stats().all(|c| c.samples > 0 && values(c).all(|(a, b, sum)| a.is_finite() && b.is_finite() && sum.is_finite()));
+        let finite = stats()
+            .all(|c| c.samples > 0 && values(c).all(|(a, b, sum)| a.is_finite() && b.is_finite() && sum.is_finite() && b - a <= span_max));
         nodes += usize::try_from((span.end - span.start).div_ceil(size)).unwrap_or(usize::MAX);
         if inside && finite && stats().count() == read.channels {
             let from = out.stats.len();
@@ -713,18 +799,19 @@ fn read_work<P: PieceSources>(
             out.raw.push(range);
             continue;
         };
-        let Pieces { parts, nodes: list, stats, raw, work, .. } = out;
+        let Pieces { parts, span_max, nodes: list, stats, raw, work, .. } = out;
         chain.series_visit_into(track, *level, range.clone(), summary, |n| {
             nodes += 1;
             let end = n.first_item + n.items;
             let inside = n.first_item >= stretch.start && end <= stretch.end;
-            if inside && finite(n, *parts) {
+            if inside && finite(n, *parts, *span_max) {
                 let from = stats.len();
                 stats.extend(node_values(n, *parts));
                 list.push((NodeAt { first: n.first_item, items: n.items, level: n.level }, from..stats.len()));
                 return;
             }
-            // a node over NaN or an infinity is read whole from below: its samples are counted one by one
+            // a node over NaN or an infinity is read whole from below: its samples are counted one by one; so is a
+            // wrapping series' node wider than half a turn, whose side of the wrap its statistics cannot say
             let part = if inside {
                 n.first_item..end
             } else {
