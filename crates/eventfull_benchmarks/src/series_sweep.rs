@@ -1,4 +1,4 @@
-//! The store's series columns over every octave of window, warm and cold (P2555#19nov-0757, store read budget 1 ms).
+//! The store's series columns over every octave of window, warm and cold (CORE-50, store read budget 1 ms).
 //!
 //! The track is frame 4's phase currents without a restart (`eventfull_samples::series::long_phase_run`): three `i16`
 //! channels at 48 kHz for [HOURS_DEFAULT] hours unless the command line asks for another length. Windows of `2^k`

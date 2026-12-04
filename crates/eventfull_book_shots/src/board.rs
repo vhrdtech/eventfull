@@ -163,6 +163,7 @@ fn paint_panel(
                     value: &ValueAxisState::default(),
                     cursor: None,
                     hover: None,
+                    wrap: None,
                 };
                 let laid = eventfull_view::series::layout(reader, track, &input).map_err(|e| BoardError::Lane(format!("{e:?}")))?;
                 if let Some(at) = laid.truncated_at {

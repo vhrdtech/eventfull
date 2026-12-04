@@ -4,7 +4,7 @@
 //! of rate and of scale, N channels B); the `_v_` ones are the same lanes with time running down, as `v05-series-*`.
 //! `frame4_off_range_*` adds panels frame 4 does not draw: samples a lane cannot draw, marked at its edge;
 //! `frame4_cursor_*` the value at the cursor; `autorange_*` an autoranging meter's range switch on a linear and a log
-//! axis (TL-45).
+//! axis (TL-45); `angle_*` a heading that wraps at ±π (TL-20).
 //! The texts on them are pinned by eventfull_view's tests; these show the looks.
 
 use crate::{gpu_harness, with_lanes};
@@ -12,13 +12,13 @@ use std::sync::OnceLock;
 
 use egui::{Align2, LayerId, Painter, Rect, Ui, pos2, vec2};
 use egui_kittest::SnapshotOptions;
-use eventfull_datagen::series::FRAME4_SPAN_S;
-use eventfull_samples::series::{SeriesRun, autorange_run, frame4_mic_run, frame4_phase_run, growing_runs, non_finite_run};
+use eventfull_datagen::series::{FRAME4_SPAN_S, HEADING_PARTS_S, HEADING_SPAN_S};
+use eventfull_samples::series::{SeriesRun, autorange_run, frame4_mic_run, frame4_phase_run, growing_runs, heading_run, non_finite_run};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{ruler, series};
 use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle, fmt_dur};
-use eventfull_view::series::{Channels, RangeRule, SeriesLaneInput, SeriesTrack, ValueAxisState, ValueScale};
+use eventfull_view::series::{Channels, RangeRule, SeriesLaneInput, SeriesTrack, ValueAxisState, ValueScale, Wrap};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 /// The header cell, along a horizontal lane and above a vertical one.
@@ -76,6 +76,11 @@ fn autorange() -> &'static Track {
     RUN.get_or_init(|| open(autorange_run(4).expect("the autoranging meter's run")))
 }
 
+fn yaw() -> &'static Track {
+    static RUN: OnceLock<Track> = OnceLock::new();
+    RUN.get_or_init(|| open(heading_run().expect("the heading's run")))
+}
+
 fn non_finite() -> &'static Track {
     static RUN: OnceLock<Track> = OnceLock::new();
     RUN.get_or_init(|| open(non_finite_run().expect("a run with NaN and infinities")))
@@ -93,6 +98,8 @@ pub(crate) struct Panel {
     cursor_s: Option<f64>,
     /// How the value axis spaces values.
     scale: ValueScale,
+    /// The range the values wrap in, for angles.
+    wrap: Option<Wrap>,
 }
 
 pub(crate) const PANELS: [Panel; 4] = [
@@ -105,6 +112,7 @@ pub(crate) const PANELS: [Panel; 4] = [
         channels: Channels::Overlay,
         cursor_s: None,
         scale: ValueScale::Linear,
+        wrap: None,
     },
     Panel {
         caption: "Zoomed in: samples",
@@ -115,6 +123,7 @@ pub(crate) const PANELS: [Panel; 4] = [
         channels: Channels::Overlay,
         cursor_s: None,
         scale: ValueScale::Linear,
+        wrap: None,
     },
     Panel {
         caption: "Change of scale",
@@ -125,6 +134,7 @@ pub(crate) const PANELS: [Panel; 4] = [
         channels: Channels::Auto,
         cursor_s: None,
         scale: ValueScale::Linear,
+        wrap: None,
     },
     Panel {
         caption: "N channels: one lane per channel",
@@ -135,6 +145,7 @@ pub(crate) const PANELS: [Panel; 4] = [
         channels: Channels::Auto,
         cursor_s: None,
         scale: ValueScale::Linear,
+        wrap: None,
     },
 ];
 
@@ -149,6 +160,7 @@ const OFF_RANGE_PANELS: [Panel; 4] = [
         channels: Channels::Overlay,
         cursor_s: None,
         scale: ValueScale::Linear,
+        wrap: None,
     },
     Panel {
         caption: "Zoomed in: the line breaks at NaN",
@@ -159,6 +171,7 @@ const OFF_RANGE_PANELS: [Panel; 4] = [
         channels: Channels::Overlay,
         cursor_s: None,
         scale: ValueScale::Linear,
+        wrap: None,
     },
     Panel {
         caption: "Growing past its range, fixed: clipped and marked",
@@ -169,6 +182,7 @@ const OFF_RANGE_PANELS: [Panel; 4] = [
         channels: Channels::Overlay,
         cursor_s: None,
         scale: ValueScale::Linear,
+        wrap: None,
     },
     Panel {
         caption: "Growing past its range, widen: marked where it widened",
@@ -179,6 +193,7 @@ const OFF_RANGE_PANELS: [Panel; 4] = [
         channels: Channels::Overlay,
         cursor_s: None,
         scale: ValueScale::Linear,
+        wrap: None,
     },
 ];
 
@@ -193,6 +208,7 @@ const CURSOR_PANELS: [Panel; 3] = [
         channels: Channels::Overlay,
         cursor_s: Some(14.452_51),
         scale: ValueScale::Linear,
+        wrap: None,
     },
     Panel {
         caption: "Zoomed out, a lane each: the sample under the cursor",
@@ -203,6 +219,7 @@ const CURSOR_PANELS: [Panel; 3] = [
         channels: Channels::Auto,
         cursor_s: Some(3.0),
         scale: ValueScale::Linear,
+        wrap: None,
     },
     Panel {
         caption: "On NaN",
@@ -213,6 +230,7 @@ const CURSOR_PANELS: [Panel; 3] = [
         channels: Channels::Overlay,
         cursor_s: Some(15.5),
         scale: ValueScale::Linear,
+        wrap: None,
     },
 ];
 
@@ -228,6 +246,7 @@ const AUTORANGE_PANELS: [Panel; 3] = [
         channels: Channels::Overlay,
         cursor_s: None,
         scale: ValueScale::Linear,
+        wrap: None,
     },
     Panel {
         caption: "Autoranging meter, log: asleep a few decades down",
@@ -238,6 +257,7 @@ const AUTORANGE_PANELS: [Panel; 3] = [
         channels: Channels::Overlay,
         cursor_s: None,
         scale: ValueScale::Log,
+        wrap: None,
     },
     Panel {
         caption: "Log, zoomed in on the switch to microamperes",
@@ -248,6 +268,44 @@ const AUTORANGE_PANELS: [Panel; 3] = [
         channels: Channels::Overlay,
         cursor_s: None,
         scale: ValueScale::Log,
+        wrap: None,
+    },
+];
+
+/// TL-20: a robot's heading from −π to π, zoomed out, at its wobble across π, and zoomed in on a wrap.
+const ANGLE_PANELS: [Panel; 3] = [
+    Panel {
+        caption: "Heading: a turn, a wobble across \u{3c0}, a spin, corners",
+        track: yaw,
+        name: "pose.yaw",
+        unit: "rad",
+        window_s: (0.0, HEADING_SPAN_S),
+        channels: Channels::Overlay,
+        cursor_s: None,
+        scale: ValueScale::Linear,
+        wrap: Some(Wrap::PlusMinusPi),
+    },
+    Panel {
+        caption: "Wobbling across \u{3c0}: the band goes on from the other edge",
+        track: yaw,
+        name: "pose.yaw",
+        unit: "rad",
+        window_s: (HEADING_PARTS_S[0], 2.0),
+        channels: Channels::Overlay,
+        cursor_s: None,
+        scale: ValueScale::Linear,
+        wrap: Some(Wrap::PlusMinusPi),
+    },
+    Panel {
+        caption: "Zoomed in: the line goes to the edge and on from the other",
+        track: yaw,
+        name: "pose.yaw",
+        unit: "rad",
+        window_s: (HEADING_PARTS_S[0], 0.4),
+        channels: Channels::Overlay,
+        cursor_s: None,
+        scale: ValueScale::Linear,
+        wrap: Some(Wrap::PlusMinusPi),
     },
 ];
 
@@ -311,6 +369,7 @@ fn panel(ui: &Ui, p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2
         value: &ValueAxisState { scale: panel.scale, fitted: None },
         cursor: panel.cursor_s.map(|s| Tick((s * 1e9).round() as i64)),
         hover: None,
+        wrap: panel.wrap,
     };
     let lane = eventfull_view::series::layout(run.chain(), track, &input).expect("a lane");
     assert!(lane.truncated_at.is_none(), "{}: read whole", panel.caption);
@@ -433,4 +492,14 @@ fn autorange_h_light_2x() {
 #[test]
 fn autorange_v_dark_2x() {
     snapshot_at(2.0, &Theme::DARK, Orientation::Vertical, "autorange_v_dark_2x", &AUTORANGE_PANELS);
+}
+
+#[test]
+fn angle_h_light() {
+    snapshot(&Theme::LIGHT, Orientation::Horizontal, "angle_h_light", &ANGLE_PANELS);
+}
+
+#[test]
+fn angle_v_dark() {
+    snapshot(&Theme::DARK, Orientation::Vertical, "angle_v_dark", &ANGLE_PANELS);
 }

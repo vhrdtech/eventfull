@@ -1,8 +1,8 @@
 //! The window's chrome over an [Arrangement], with time running across or down.
 //!
 //! Overview strip with the window's name and orientation switch in its head cell, ruler, marker column (while a marker
-//! exists), lane and group heads, cursor and selection across the lanes, readout bar, the "+N lanes" chips and the
-//! scroll bar.
+//! exists), lane and group heads, cursor and selection across the lanes, the skimmer of another linked view's pointer
+//! (IX-1), readout bar, the "+N lanes" chips and the scroll bar.
 //!
 //! The lanes themselves come from the host through [LaneContent]: an event, series or packet lane paints its head and
 //! body into the rects the arrangement gives it, in the window's orientation. [show] paints and takes the input of one
@@ -186,6 +186,7 @@ pub fn show(
     chrome::lanes(&painter, origin, theme, input, content);
     chrome::markers(&painter, origin, theme, input, view);
     chrome::marks(&painter, origin, theme, (a, view.selection()), &ruler_layout);
+    chrome::skim(&painter, origin, theme, input, view);
     let toggled = chrome::heads(ui, &painter, origin, theme, a, content);
     ruler::paint(&painter, r(a.ruler), theme, &ruler_layout);
     let mut style = ruler_layout.style;

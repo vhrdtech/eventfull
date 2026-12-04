@@ -4,6 +4,7 @@
 //! - [can]: frame 2's CAN run of the UI design and a decoder that names its frames.
 //! - [series]: frame 4's phase currents and microphone level, and a long run of the currents for the bench.
 //! - [store]: a store holding a closed run and runs being written, for the timeline over a store.
+//! - [xy]: runs of a robot's pose driving figure-eights, for the XY view (TL-150).
 //!
 //! The gallery draws them; view tests and benches read them through the real store, so what they test is what the
 //! widget will read. Each run is written once into a [cache] every process shares and opened read-only.
@@ -25,6 +26,7 @@ pub mod can;
 pub mod media;
 pub mod series;
 pub mod store;
+pub mod xy;
 
 /// The key of the clock [ns_clock] makes.
 pub const HOST: ClockKey = ClockKey(0x4057);

@@ -32,6 +32,8 @@
 //!   picture lane of frames at zoom and the frame view at the cursor.
 //! - [jump]: where a lane's previous and next data lie outside the window (TL-27), for its jump buttons.
 //! - [EditIntent]: an edit a person makes in a view, turned into an `eventfull_core` [Entry](eventfull_core::Entry).
+//! - [xy]: the XY view's model (TL-150): a path from x and y series with its heading, drawn at any zoom from a hierarchy
+//!   of boxes, the sample under the pointer, and world to screen.
 //!
 //! The saved layout is on wire_weaver's wire version [VERSION] (`w1.4`): it changes only as wire_weaver's evolution
 //! rules allow, which `just lint` checks against the snapshots saved in `api_snapshots/`. [BUNDLE] is the layout
@@ -68,6 +70,7 @@ mod texts;
 mod transport;
 mod width;
 mod window;
+pub mod xy;
 
 /// Wire version of the saved layout's types, as `[package.metadata.wire_weaver]` declares it.
 pub const VERSION: eventfull_core::WireVersion = eventfull_core::WireVersion::new(1, 4);
@@ -85,7 +88,7 @@ pub use axis::{
 pub use command::{
     ArgKind, COMMANDS, Command, CommandArg, CommandEnv, CommandError, CommandHistory, CommandSpec, Direction, HISTORY_MAX, apply,
 };
-pub use context::{Hover, Shared, ViewContext, ViewId};
+pub use context::{Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
 pub use dropped::DroppedMark;
 pub use intent::{EditIntent, EntryStamp, IntentError, ItemVersion, typed};
 pub use layout::{

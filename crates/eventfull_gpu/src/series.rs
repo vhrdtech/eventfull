@@ -12,7 +12,7 @@ use eventfull_timeline::series::{channel_colour, edge_bar};
 use eventfull_timeline::surface::Layer;
 use eventfull_timeline::theme::Theme;
 use eventfull_view::Orientation;
-use eventfull_view::series::{Column as LaneColumn, CursorSample, Envelope, SeriesLane, Trace};
+use eventfull_view::series::{Column as LaneColumn, CursorSample, Envelope, SeriesLane, Trace, WrapEnd};
 use ve_gpu::{Batch, Column, ColumnStyle, RectStyle};
 
 use crate::draw::{self, dashed, fill, line};
@@ -143,7 +143,8 @@ fn envelope(b: &mut Batch, (f, ppp): (&Frame, f32), colour: Color32, (e, columns
     );
 }
 
-/// A trace through the samples, a ring on each when the lane asks for them.
+/// A trace through the samples, a ring on each when the lane asks for them; a wrapping series' trace from and to the
+/// lane's edges where it wraps.
 fn trace(b: &mut Batch, f: &Frame, (theme, c): (&Theme, Color32), t: &Trace, drawn: &SeriesLane) {
     let at = |k: usize| drawn.points_of(t).get(k).map(|p| f.pt(p.along, t.map.across(p.value) as f32));
     let n = drawn.points_of(t).len();
@@ -152,6 +153,13 @@ fn trace(b: &mut Batch, f: &Frame, (theme, c): (&Theme, Color32), t: &Trace, dra
         if let (Some(p), Some(q)) = (at(k - 1), at(k)) {
             line(b, [p, q], stroke);
         }
+    }
+    let edge = |e: &WrapEnd| f.pt(e.along, t.map.across(e.value) as f32);
+    if let (Some(e), Some(p)) = (&t.from_edge, at(0)) {
+        line(b, [edge(e), p], stroke);
+    }
+    if let (Some(e), Some(p)) = (&t.to_edge, n.checked_sub(1).and_then(at)) {
+        line(b, [p, edge(e)], stroke);
     }
     if drawn.dots {
         for p in (0..n).filter_map(at) {

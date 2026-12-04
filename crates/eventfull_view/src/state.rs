@@ -6,7 +6,7 @@ use eventfull_core::ItemRef;
 use eventfull_time::{AxisAnchor, Clock, ClockKey, Rounding, Tick, TickSpan};
 
 use crate::axis::IdleMode;
-use crate::context::{Hover, Shared, ViewContext, ViewId};
+use crate::context::{Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
 use crate::layout::{ClockMatch, ClockRefOwned, LayoutOwned, SavedWindow};
 use crate::ruler::OffsetReference;
 use crate::selection::Selection;
@@ -48,35 +48,16 @@ pub struct ViewState {
     window: Window,
     cursor: Option<Tick>,
     hover: Option<ItemRef>,
+    /// The time under the pointer: this view's own, or another's as the context shares it.
+    skim: Option<Skim>,
     selection: Selection,
     pinned: bool,
     idle: IdleMode,
     offsets: OffsetReference,
     transport: Transport,
-    link: Option<Link>,
-}
-
-#[derive(Debug)]
-struct Link {
-    ctx: ViewContext,
-    /// The context version this view has taken in.
-    seen: u64,
-    /// This view's number in the context.
-    id: ViewId,
-}
-
-impl Clone for Link {
-    /// A copy is another view: it gets its own number, so it never clears the hover of the view it was copied from.
-    fn clone(&self) -> Self {
-        Self { ctx: self.ctx.clone(), seen: self.seen, id: self.ctx.join() }
-    }
-}
-
-impl Drop for Link {
-    /// A view that unlinks or goes away takes its hover with it.
-    fn drop(&mut self) {
-        self.ctx.leave(self.id);
-    }
+    /// A copy is another view with a number of its own; a view that unlinks or goes away takes its hover and skim
+    /// with it.
+    link: Option<ViewLink>,
 }
 
 impl ViewState {
@@ -88,6 +69,7 @@ impl ViewState {
             settings: ViewSettings::default(),
             cursor: None,
             hover: None,
+            skim: None,
             selection: Selection::default(),
             pinned: false,
             idle: IdleMode::Folded,
@@ -122,6 +104,18 @@ impl ViewState {
     /// The item under the pointer.
     pub fn hover(&self) -> Option<ItemRef> {
         self.hover
+    }
+
+    /// The time under the pointer, in this view or, linked, in any view of its context (IX-1).
+    pub fn skim(&self) -> Option<Tick> {
+        self.skim.map(|s| s.at)
+    }
+
+    /// The time under the pointer in another view of its context, or as the host set it: what this view shows as the
+    /// skimmer, its own pointer being where it points already.
+    pub fn skim_elsewhere(&self) -> Option<Tick> {
+        let own = self.link.as_ref()?.id();
+        self.skim.filter(|s| s.by != Some(own)).map(|s| s.at)
     }
 
     /// The selection.
@@ -162,7 +156,7 @@ impl ViewState {
 
     /// The context this view is linked to.
     pub fn context(&self) -> Option<&ViewContext> {
-        self.link.as_ref().map(|l| &l.ctx)
+        self.link.as_ref().map(ViewLink::context)
     }
 
     /// Changes the navigation settings; the window keeps inside the new limits. Refused, changing nothing, when the
@@ -499,21 +493,21 @@ impl ViewState {
     /// Linked, the context keeps who hovers: `None` clears the shared hover only when this view set it, so a view
     /// the pointer is not over never clears another's, and shows it after.
     pub fn set_hover(&mut self, hover: Option<ItemRef>) {
-        self.hover = hover;
-        let Some(id) = self.link.as_ref().map(|l| l.id) else { return };
-        let mut shared = hover;
-        self.push(|s| {
-            match hover {
-                Some(item) => s.hover = Some(Hover { item, by: Some(id) }),
-                None => {
-                    if s.hover.is_some_and(|h| h.by == Some(id)) {
-                        s.hover = None;
-                    }
-                }
-            }
-            shared = s.hover.map(|h| h.item);
-        });
-        self.hover = shared;
+        self.hover = match &mut self.link {
+            Some(l) => l.set_hover(hover),
+            None => hover,
+        };
+    }
+
+    /// Sets the time under the pointer as the pointer moves over the view, None as it leaves (IX-1).
+    ///
+    /// Linked, the context keeps who skims, as for [Self::set_hover]: `None` clears the shared skim only when this view
+    /// set it.
+    pub fn set_skim(&mut self, at: Option<Tick>) {
+        self.skim = match &mut self.link {
+            Some(l) => l.set_skim(at),
+            None => at.map(|at| Skim { at, by: None }),
+        };
     }
 
     /// Drops the selected and the hovered item `keep` refuses, here and, linked, in the context: the host's hook after
@@ -546,7 +540,7 @@ impl ViewState {
             && !pinned
             && let Some(l) = &self.link
         {
-            if let Some(w) = l.ctx.get().1.window {
+            if let Some(w) = l.context().get().1.window {
                 self.take_window(w);
             } else {
                 let w = self.window;
@@ -561,9 +555,9 @@ impl ViewState {
         if ctx.clock() != self.clock.key() {
             return Err(LinkError::ClockMismatch { view: self.clock.key(), context: ctx.clock() });
         }
-        let (version, shared) = ctx.get();
-        let id = ctx.join();
-        self.link = Some(Link { ctx: ctx.clone(), seen: version, id });
+        let (link, version, shared) = ViewLink::joined(ctx);
+        let id = link.id();
+        self.link = Some(link);
         if version == 0 {
             let mine = self.shared(id);
             self.push(|s| *s = mine);
@@ -586,14 +580,10 @@ impl ViewState {
     /// Takes in what others changed in the context since the last call; true when anything did, so the widget
     /// repaints.
     pub fn sync(&mut self) -> bool {
-        let Some(l) = &self.link else { return false };
-        let Some((version, shared)) = l.ctx.since(l.seen) else {
+        let Some(shared) = self.link.as_mut().and_then(ViewLink::take) else {
             return false;
         };
         self.adopt(shared);
-        if let Some(l) = &mut self.link {
-            l.seen = version;
-        }
         true
     }
 
@@ -603,6 +593,7 @@ impl ViewState {
         }
         self.cursor = s.cursor;
         self.hover = s.hover.map(|h| h.item);
+        self.skim = s.skim;
         self.selection = s.selection;
         if !self.pinned
             && let Some(w) = s.window
@@ -623,16 +614,15 @@ impl ViewState {
         Shared {
             cursor: self.cursor,
             hover: self.hover.map(|item| Hover { item, by: Some(id) }),
+            skim: self.skim.map(|s| Skim { at: s.at, by: Some(id) }),
             selection: self.selection.clone(),
             window: (!self.pinned).then_some(self.window),
         }
     }
 
     fn push(&mut self, f: impl FnOnce(&mut Shared)) {
-        let Some(l) = &mut self.link else { return };
-        let (version, current) = l.ctx.push(l.seen, f);
-        if current {
-            l.seen = version;
+        if let Some(l) = &mut self.link {
+            l.push(f);
         }
     }
 }

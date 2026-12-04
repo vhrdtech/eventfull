@@ -1,4 +1,4 @@
-//! Item times read apart from the payloads (P2555#2dec-2351): a read of times fetches a large chunk's head and the
+//! Item times read apart from the payloads (CORE-149): a read of times fetches a large chunk's head and the
 //! payload segment of its time columns, never its payload bytes past that segment, and keeps the times apart from the
 //! chunk bodies in the chunk cache.
 
@@ -160,7 +160,7 @@ fn rotten_chunks_answer_as_their_verdicts() {
 }
 
 /// A read of times alone checks what it counts from: the head and time columns of each chunk, so the count of the
-/// chunks under a node no read checked drops to 0 without a payload read (P2555#3dec-1944). Strict checks still read
+/// chunks under a node no read checked drops to 0 without a payload read (CORE-151). Strict checks still read
 /// each chunk whole: a times check is no check of its payloads. One rotten in its time segment still answers damage.
 #[test]
 fn a_times_read_leaves_no_chunk_unread() {

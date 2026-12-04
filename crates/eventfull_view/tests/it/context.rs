@@ -245,3 +245,67 @@ fn retain_on_an_unlinked_view() {
     assert_eq!(a.selection().items(), &[item(3, 2)]);
     assert_eq!(a.hover(), None);
 }
+
+/// The time under one view's pointer reaches the others (IX-1); only the view that set it clears it, and a view sees
+/// its own apart from another's.
+#[test]
+fn the_skim_belongs_to_the_view_that_set_it() {
+    let ctx = ViewContext::new(ClockKey(1));
+    let mut a = view(0.0, 1.0);
+    let mut b = view(0.0, 1.0);
+    a.link(&ctx).expect("same clock");
+    b.link(&ctx).expect("same clock");
+    a.set_skim(Some(Tick(5)));
+    assert!(b.sync());
+    assert_eq!(b.skim(), Some(Tick(5)));
+    assert_eq!(b.skim_elsewhere(), Some(Tick(5)), "a's pointer, shown by b");
+    assert_eq!(a.skim_elsewhere(), None, "a's own pointer is where it points");
+
+    let v = ctx.version();
+    b.set_skim(None);
+    assert_eq!(ctx.version(), v, "b leaving clears nothing it did not set");
+    a.set_skim(None);
+    assert!(b.sync());
+    assert_eq!(b.skim(), None);
+
+    a.set_skim(Some(Tick(9)));
+    drop(a);
+    assert!(b.sync());
+    assert_eq!(b.skim(), None, "a view going away takes its skim with it");
+
+    ctx.update(|s| s.skim = Some(eventfull_view::Skim { at: Tick(3), by: None })).expect("updates");
+    assert!(b.sync());
+    assert_eq!(b.skim_elsewhere(), Some(Tick(3)), "the host's skim shows in every view");
+}
+
+/// A view without a time window links through a `ViewLink` of its own: it takes in what views change and pushes its
+/// cursor and skim back.
+#[test]
+fn a_view_link_takes_and_pushes() {
+    use eventfull_view::ViewLink;
+    let ctx = ViewContext::new(ClockKey(1));
+    let mut timeline = view(0.0, 1.0);
+    timeline.link(&ctx).expect("same clock");
+    let mut xy = ViewLink::new(&ctx);
+    assert!(xy.take().is_none(), "linked with the state as it is");
+
+    timeline.set_cursor(Some(Tick(70)));
+    let shared = xy.take().expect("a change");
+    assert_eq!(shared.cursor, Some(Tick(70)));
+
+    xy.push(|s| s.cursor = Some(Tick(80)));
+    assert!(xy.take().is_none(), "its own change is taken in");
+    assert_eq!(xy.set_skim(Some(Tick(81))).map(|s| s.at), Some(Tick(81)));
+    assert!(timeline.sync());
+    assert_eq!(timeline.cursor(), Some(Tick(80)));
+    assert_eq!(timeline.skim_elsewhere(), Some(Tick(81)));
+
+    let copy = xy.clone();
+    assert_ne!(copy.id(), xy.id(), "a copy is another view");
+    drop(copy);
+    assert!(!timeline.sync(), "a copy leaving changes nothing");
+    assert_eq!(timeline.skim(), Some(Tick(81)), "the original's skim stays");
+    drop(xy);
+    assert!(timeline.sync());
+    assert_eq!(timeline.skim(), None, "the link going away takes its skim");
+}

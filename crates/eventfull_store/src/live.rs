@@ -1717,7 +1717,7 @@ impl LiveRun {
 /// Apart from the chunks it keeps their times: an events chunk's head and time columns without its payloads, read
 /// from a prefix of its block or taken from its body, under a budget of their own
 /// ([Self::times_budget_bytes]). A read of item times takes them and no body, so chunks of large payloads, which
-/// their budget holds few of, are not read again for their times (P2555#2dec-2351).
+/// their budget holds few of, are not read again for their times (CORE-149).
 #[derive(Debug)]
 pub struct ChunkCache {
     budget_bytes: AtomicUsize,

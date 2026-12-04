@@ -7,7 +7,9 @@ use egui::{Rect, Shape, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use eventfull_core::TrackId;
-use eventfull_samples::store::SampleStore;
+use eventfull_samples::SampleError;
+use eventfull_samples::store::{LiveSeries, SampleStore};
+use eventfull_store::SeriesChain;
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
 use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
@@ -346,16 +348,38 @@ fn series_reach(t: &Timeline, track: TrackId) -> Option<f64> {
 /// A series of a run being written is read from its files and followed as they grow (TL-92).
 #[test]
 fn a_series_being_written_grows_in_its_lane() {
+    grows_in_its_lane("motor.live", SeriesChain::Own);
+}
+
+/// A series written to its run's shared chain is followed as one in its own chain is.
+#[test]
+fn a_series_in_the_shared_chain_grows_in_its_lane() {
+    grows_in_its_lane("motor.shared", SeriesChain::Shared);
+}
+
+/// A series' open frames, pushed and not sealed, show in its lane while the run is written.
+#[test]
+fn a_series_s_open_frames_grow_in_its_lane() {
+    grows_open("motor.open", SeriesChain::Shared, LiveSeries::push_open);
+}
+
+/// Pushes half a second of `label` into `chain` twice, sealed, and waits for its lane to reach further each time.
+fn grows_in_its_lane(label: &str, chain: SeriesChain) {
+    grows_open(label, chain, LiveSeries::push);
+}
+
+/// Pushes half a second of `label` into `chain` twice through `push` and waits for its lane to reach further each time.
+fn grows_open(label: &str, chain: SeriesChain, push: fn(&mut LiveSeries, usize) -> Result<(), SampleError>) {
     let mut h = harness(7);
     settle(&mut h, 8);
-    let mut live = h.state().sample.live_series("motor.live").expect("live run");
+    let mut live = h.state().sample.live_series(label, chain).expect("live run");
     let track = live.track;
-    live.push(5_000).expect("push");
+    push(&mut live, 5_000).expect("push");
     until(&mut h, "the first half second", |s| {
         s.timeline.as_ref().and_then(|t| series_reach(t, track)).is_some()
     });
     let first = h.state().timeline.as_ref().and_then(|t| series_reach(t, track)).expect("drawn");
-    live.push(5_000).expect("push");
+    push(&mut live, 5_000).expect("push");
     until(&mut h, "the second half second", |s| {
         s.timeline.as_ref().and_then(|t| series_reach(t, track)).is_some_and(|r| r > first + 100.0)
     });
@@ -1171,4 +1195,52 @@ fn the_i_button_opens_the_track_s_definition() {
     h.get_by_label("info on src.video").click();
     h.run_steps(2);
     assert!(h.state().timeline.as_ref().expect("timeline").info_open().is_empty(), "a second click closes it");
+}
+
+/// The pointer over the lanes gives the view the time under it (IX-1), and leaving the window clears it; a skim another
+/// view of the context gives draws a dashed line across the lanes at its time, and nowhere else.
+#[test]
+fn the_pointer_gives_its_time_and_another_view_skim_draws_a_line() {
+    let mut h = harness(14);
+    let ctx = eventfull_view::ViewContext::new(h.state().view.clock().key());
+    h.state_mut().view.link(&ctx).expect("same clock");
+    settle(&mut h, 8);
+    let phase = h.state().sample.tracks[2];
+    let body = h.state().timeline.as_ref().and_then(|t| t.lane_rect(phase)).expect("phase on screen");
+    let at = egui::pos2(body.left() + body.width() * 0.3, body.center().y);
+    h.hover_at(at);
+    h.run_steps(2);
+    let vp = eventfull_view::Viewport::new(f64::from(body.width())).expect("positive");
+    let along = f64::from(at.x - body.left());
+    let want = h.state().view.tick_at_px(along, vp, eventfull_time::Rounding::NearestEven).expect("tick");
+    let skim = h.state().view.skim().expect("a skim under the pointer");
+    assert!((skim.0 - want.0).abs() <= 1, "{skim:?} under the pointer, {want:?} wanted");
+    assert_eq!(ctx.get().1.skim.map(|s| s.at), Some(skim), "shared through the context");
+    assert_eq!(h.state().view.skim_elsewhere(), None, "its own pointer draws no line");
+
+    h.hover_at(egui::pos2(SIZE[0] + 50.0, SIZE[1] + 50.0));
+    h.run_steps(2);
+    assert_eq!(ctx.get().1.skim, None, "leaving the window clears it");
+    let before = h.render().expect("render");
+
+    let x = body.left() + body.width() * 0.6;
+    let t = h
+        .state()
+        .view
+        .tick_at_px(f64::from(x - body.left()), vp, eventfull_time::Rounding::NearestEven)
+        .expect("tick");
+    ctx.update(|s| s.skim = Some(eventfull_view::Skim { at: t, by: None })).expect("updates");
+    h.run_steps(2);
+    let after = h.render().expect("render");
+    let ppp = h.ctx.pixels_per_point();
+    let (y0, y1) = ((body.top() * ppp) as u32 + 2, (body.bottom() * ppp) as u32 - 2);
+    let changed: Vec<u32> = (0..after.width())
+        .filter(|&px| (y0..y1).any(|py| after.get_pixel(px, py) != before.get_pixel(px, py)))
+        .collect();
+    let line = x * ppp;
+    assert!(!changed.is_empty(), "the host's skim draws a line");
+    assert!(
+        changed.iter().all(|&px| (px as f32 - line).abs() <= 2.0 * ppp),
+        "only at its time: {changed:?} for {line}"
+    );
 }

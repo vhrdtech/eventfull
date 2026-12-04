@@ -188,6 +188,8 @@ pub struct Timeline {
     notes: Option<LaneNotes>,
     /// The track lanes' heads on screen and the drag on an edge (TL-135).
     heads: heads::Heads,
+    /// The time under the pointer this widget last gave its view (IX-1).
+    skimmed: Option<Tick>,
 }
 
 impl Timeline {
@@ -250,6 +252,7 @@ impl Timeline {
             editing: None,
             notes: None,
             heads: heads::Heads::default(),
+            skimmed: None,
         })
     }
 
@@ -556,6 +559,7 @@ impl Timeline {
         self.bodies
             .extend(a.visible_slots().filter_map(|(_, s)| s.track().map(|t| (t, window::rect(rect.min, s.body)))));
         let pointer = ui.input(|i| i.pointer.hover_pos()).and_then(|p| a.hit(p.x - rect.min.x, p.y - rect.min.y));
+        self.skim(ui, view, (&a, &axis), pointer.as_ref());
         let jump_lane = pointer.as_ref().and_then(|p| self.jump_lane(&a, rect.min, p));
         self.request.jump = jump_lane.filter(|l| l.main).map(|l| l.track);
         self.ask((&a, &axis), (view, frame.run, layout), theme, pointer.as_ref());
@@ -882,6 +886,26 @@ impl Timeline {
             main: self.lanes.groups.get(s.lane_group).is_none_or(|g| g.main),
             series: matches!(self.shown.tracks.get(track).map(|f| &f.kind), Some(TrackShape::Series { .. })),
         })
+    }
+
+    /// Gives the view the time under the pointer over the main lanes, the ruler or the marker column, None elsewhere
+    /// (IX-1). A change asks for another frame, so a linked view drawn before this one in the frame shows it.
+    fn skim(&mut self, ui: &Ui, view: &mut ViewState, (a, axis): (&Arrangement, &TimeAxis), hit: Option<&Hit>) {
+        let along = match hit {
+            Some(&Hit::Lane { slot, along, .. }) => a
+                .slots
+                .get(slot)
+                .filter(|s| self.lanes.groups.get(s.lane_group).is_none_or(|g| g.main))
+                .map(|_| along),
+            Some(&(Hit::Ruler(along) | Hit::Markers(along))) => Some(along),
+            _ => None,
+        };
+        let at = along.and_then(|x| view.window().tick_at(view.clock(), axis.seconds_at(f64::from(x)), Rounding::NearestEven).ok());
+        if at != self.skimmed {
+            self.skimmed = at;
+            view.set_skim(at);
+            ui.ctx().request_repaint();
+        }
     }
 
     /// The series lane under `hit`, the layer its pointer reads, and the tick of the view's clock there.

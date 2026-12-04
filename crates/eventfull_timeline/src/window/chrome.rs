@@ -110,6 +110,25 @@ fn washed(origin: Pos2, (a, selection): (&Arrangement, &Selection), (markers, bo
         .for_each(|(_, s)| each(rect(origin, s.body)));
 }
 
+/// The skimmer another view's pointer gives (IX-1): a dashed line across the lanes and the marker column at the time
+/// it points at, such as the XY view's point under the pointer (TL-150).
+pub(super) fn skim(painter: &Painter, origin: Pos2, theme: &Theme, input: &WindowInput, view: &ViewState) {
+    let a = input.arrangement;
+    let Some(along) = view
+        .skim_elsewhere()
+        .and_then(|t| input.axis.seconds_of(view.clock(), t))
+        .and_then(|s| input.axis.along_at(s))
+    else {
+        return;
+    };
+    let stroke = Stroke::new(theme.sizes.hairline_px, theme.colors.ink2);
+    for part in [a.body, a.markers] {
+        let body = rect(origin, part);
+        let line = across_line(a.orientation, body, (along as f32).round() + 0.5);
+        painter.with_clip_rect(body).extend(egui::Shape::dashed_line(&line, stroke, DASH_PX.0, DASH_PX.1));
+    }
+}
+
 /// The marker column (or lane): a numbered box per marker, its name beside it when the column shows names; nothing
 /// while no marker exists, the arrangement giving it no room.
 pub(super) fn markers(painter: &Painter, origin: Pos2, theme: &Theme, input: &WindowInput, view: &ViewState) {

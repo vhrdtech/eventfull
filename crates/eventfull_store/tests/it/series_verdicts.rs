@@ -732,7 +732,7 @@ fn a_multi_channel_chunk_gone_bad_is_found_by_every_read() {
     assert_eq!(reads.verify(0..2000).expect("verify").damaged, vec![bad]);
 }
 
-/// P2555#18nov-2042: a series' residency, one column per chunk: unread until a read, on disk and checked after one
+/// CORE-80: a series' residency, one column per chunk: unread until a read, on disk and checked after one
 /// (no cache keeps series chunks), damaged once found, for every reader; all in RAM when the pieces are in memory.
 /// Each change of verdicts moves the version.
 #[test]

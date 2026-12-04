@@ -153,3 +153,51 @@ pub fn autorange_current(seed: u64) -> Vec<Stretch> {
         part(wake..at(AUTORANGE_SPAN_S), None, AUTORANGE_MILLI_PER_COUNT),
     ]
 }
+
+/// The heading's rate, samples a second.
+pub const HEADING_RATE_HZ: u32 = 1000;
+/// Its run length, seconds.
+pub const HEADING_SPAN_S: f64 = 40.0;
+/// Where its parts start, seconds: a hold at the wrap with a wobble across it, a spin, then corners.
+pub const HEADING_PARTS_S: [f64; 3] = [8.0, 16.0, 24.0];
+/// How far the heading wobbles either side of π in its hold, radians, twice a second.
+pub const HEADING_WOBBLE_RAD: f64 = 0.6;
+/// The spin's rate, radians a second: about two turns a second, clockwise.
+const HEADING_SPIN_RAD_PER_S: f64 = -12.0;
+/// A corner's turn, radians, and how long it takes and how long each corner holds, seconds.
+const CORNER_RAD: f64 = core::f64::consts::FRAC_PI_2;
+const CORNER_TURN_S: f64 = 0.3;
+const CORNER_EVERY_S: f64 = 2.0;
+
+/// A robot's heading at `t` seconds, unwrapped radians: a slow turn up to π, a hold there wobbling across it, a fast
+/// spin, then a quarter turn every 2 s.
+fn heading_unwrapped(t: f64) -> f64 {
+    let pi = core::f64::consts::PI;
+    let [hold, spin, corners] = HEADING_PARTS_S;
+    let at_hold = 3.0 * pi;
+    if t < hold {
+        return at_hold + 0.8 * (t - hold);
+    }
+    if t < spin {
+        return at_hold + HEADING_WOBBLE_RAD * libm::sin(2.0 * TAU * (t - hold));
+    }
+    let at_corners = at_hold + HEADING_SPIN_RAD_PER_S * (corners - spin);
+    if t < corners {
+        return at_hold + HEADING_SPIN_RAD_PER_S * (t - spin);
+    }
+    let k = libm::floor((t - corners) / CORNER_EVERY_S);
+    let x = ((t - corners - k * CORNER_EVERY_S) / CORNER_TURN_S).min(1.0);
+    at_corners + CORNER_RAD * (k + x * x * (3.0 - 2.0 * x))
+}
+
+/// [HEADING_SPAN_S] of the heading at [HEADING_RATE_HZ], wrapped into −π to π as a heading sensor reports it.
+pub fn heading() -> Vec<f32> {
+    let pi = core::f64::consts::PI;
+    let n = libm::round(HEADING_SPAN_S * f64::from(HEADING_RATE_HZ)) as usize;
+    (0..n)
+        .map(|i| {
+            let u = heading_unwrapped(i as f64 / f64::from(HEADING_RATE_HZ));
+            (u - TAU * libm::floor((u + pi) / TAU)) as f32
+        })
+        .collect()
+}
