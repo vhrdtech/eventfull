@@ -650,10 +650,11 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_timeline/tests/ui/`, `eventfull_gpu/tests/it/`, snapshots in each `tests/snapshots/`; TL-92,
     TL-95.
 - ✅ **TL-13 random-lane-order**
-  - Lanes come in a stable order: layout position, track path, track id; never the host's or store's order.
+  - Lanes come in a stable order: track path, then track id; never the host's or store's order.
+  - A lane's settings in the layout (size, hidden, digits) never move it.
   - Where: `eventfull_view/src/lanes.rs` (`ordered`).
   - Tested: `eventfull_view/tests/it/lanes.rs` (`identity_order_and_default_groups`,
-    `layout_orders_pins_hides_folds_and_groups`).
+    `layout_sizes_pins_hides_folds_and_groups`).
 - 🚧 **TL-15 pan-zoom-controls**
   - Wheel scrolls, Ctrl+wheel and pinch zoom, middle-drag pans, right-drag zooms, double-click fits (TL-119); overview
     box (TL-146); width button (TL-139).
@@ -668,7 +669,7 @@ checked against the code on 3 Dec 2026.
     (TL-135); a band with time down (TL-85).
   - Where: `eventfull_view::arrange`, `eventfull_timeline/src/widget/heads.rs`, `eventfull_timeline/src/window/`.
 - 📋 **TL-18 reorder-tracks**
-  - Will reorder lanes by drag and drop; lanes already follow the layout's position (TL-13).
+  - Will reorder lanes by drag and drop; the layout keeps no lane order yet (TL-13).
 - ✅ **TL-19 track-groups**
   - Collapsible groups by path prefix and layout; a folded group is one summary lane (`lanes.fold`, `lanes.unfold`), a
     head click toggles it.
@@ -1203,8 +1204,9 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_lane_s_name_shows_the_host_s_note`.
 - ✅ **TL-135 lane-resize**
   - A drag on a lane's edge in the heads sets its size, 16 to 800 points; `TimelineResponse::resized` reports it.
+  - The lane keeps its place in the order and in its group.
   - Where: `eventfull_timeline/src/widget/heads.rs`.
-  - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_drag_on_a_lane_s_lower_edge_sets_its_size`.
+  - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_drag_on_a_lane_s_lower_edge_sets_its_size`; `tests/ui/resize.rs`.
 - 🚧 **TL-136 pan-cost**
   - A pan settles a frame after the last move where lanes show few items a point; sparse cells split below a leaf block.
   - Where: `eventfull_view/src/events/cells.rs`.

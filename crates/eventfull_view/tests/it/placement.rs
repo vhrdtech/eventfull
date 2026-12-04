@@ -148,7 +148,7 @@ fn detach_and_by_path_place_by_the_path() {
     let mut layout = LayoutOwned::new("x");
     assert_eq!(main_lines(&tracks(), &layout), ["0:1[+]", "1:2s1", "0:3"]);
     layout.lane_mut(TrackId(2)).detach = true;
-    assert_eq!(main_lines(&tracks(), &layout), ["0:2", "0:1", "0:3"], "a lane def keeps its place in the order");
+    assert_eq!(main_lines(&tracks(), &layout), ["0:1", "0:2", "0:3"], "a detached lane takes its place by its path");
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn a_hidden_hint_starts_hidden_until_the_layout_says_otherwise() {
     let l = lanes(&tracks, &layout);
     assert_eq!((lines(&l), l.hidden), (vec![vec!["0:1".to_owned()]], vec![TrackId(2)]));
     layout.lane_mut(TrackId(2)).hidden = false;
-    assert_eq!(main_lines(&tracks, &layout), ["0:2", "0:1"]);
+    assert_eq!(main_lines(&tracks, &layout), ["0:1", "0:2"], "shown in its place by path");
 }
 
 #[test]

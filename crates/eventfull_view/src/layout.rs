@@ -28,7 +28,7 @@ pub struct Layout<'i> {
     pub reference: Option<ClockRef<'i>>,
     /// The visible window on the reference clock, as the view held it; none leaves the view where it is.
     pub window: Option<SavedWindow>,
-    /// Lanes a person has placed or changed, in display order; tracks not listed follow in identity order.
+    /// Lanes a person has changed, the first for a track counts; their order places no lane: lanes follow path and id.
     pub lanes: RefVec<'i, LaneDef>,
     /// Groups a person made, in order; a track sits in the first that names it.
     pub groups: RefVec<'i, GroupDef<'i>>,

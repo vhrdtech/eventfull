@@ -67,7 +67,7 @@ pub(crate) struct State {
     pub(crate) sample: SampleStore,
     pub(crate) timeline: Option<Timeline>,
     pub(crate) view: ViewState,
-    layout: LayoutOwned,
+    pub(crate) layout: LayoutOwned,
     recorder: Recorder,
     /// Each lane size a frame set, in order.
     resized: Vec<LaneResize>,

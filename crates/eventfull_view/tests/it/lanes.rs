@@ -75,8 +75,9 @@ fn input_order_never_changes_lanes() {
     assert_eq!(build(&shuffled, &layout, ClockKey(1), has_path), first, "a track listed twice counts once");
 }
 
+/// The layout pins, hides, folds and groups lanes; a lane's size leaves it in its place (`tx` after `rx`).
 #[test]
-fn layout_orders_pins_hides_folds_and_groups() {
+fn layout_sizes_pins_hides_folds_and_groups() {
     let mut layout = LayoutOwned::new("x");
     layout.lane_mut(TrackId(50)).across_px = Some(40);
     layout.lane_mut(TrackId(40)).pinned = true;
@@ -87,7 +88,7 @@ fn layout_orders_pins_hides_folds_and_groups() {
     assert_eq!(
         lines(&lanes),
         [
-            vec!["pin:0:40", "0+mine", "1:20", "0+link[1]", "1+tx", "2:50", "1-rx"],
+            vec!["pin:0:40", "0+mine", "1:20", "0+link[1]", "1-rx", "1+tx", "2:50"],
             vec!["0+mine", "1:30"]
         ]
     );

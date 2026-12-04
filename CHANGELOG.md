@@ -26,6 +26,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Floats without a unit and decoded fields' floats round to the lane's digits: "0.561", "561e−9" (TL-45).
 - Breaking: `SeriesLaneInput` has a `digits` field; `LaneDigits::of_range` and `of_value` take digits and unit (TL-45).
 
+### Fixed
+
+- A resized, shown or detached lane keeps its place; the layout's lane list orders nothing (TL-13, TL-135).
+
 ## [0.58.0] - 2026-12-04
 
 ### Added
