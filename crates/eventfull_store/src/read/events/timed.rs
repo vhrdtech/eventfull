@@ -1,5 +1,5 @@
 //! A chunk's times for the reads that take no payload: kept apart from its body ([ChunkTimes]), read from a prefix
-//! of its block, or taken from its body (P2555#2dec-2351).
+//! of its block, or taken from its body (CORE-149).
 //!
 //! Only a chunk of [TIMES_PREFIX_FROM_BYTES] or more is read for its times apart from its body: a smaller block costs
 //! about what its head and first segment do, and the chunk cache holds many of them. Such a chunk's times come from

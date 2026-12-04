@@ -1,5 +1,5 @@
 //! Segments of an events track for drawing at a zoom level: an item alone, or a run of items too close together to
-//! tell apart, with its count and flags. The port of the removed legacy engine's segmentation (P2555#17nov-2314b) onto
+//! tell apart, with its count and flags. The port of the removed legacy engine's segmentation (CORE-4) onto
 //! [EventReads]: no levels kept beside the track, any window, the same answer for a live snapshot and a finished
 //! run however the items are split into chunks.
 //!

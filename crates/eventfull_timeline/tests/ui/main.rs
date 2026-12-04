@@ -12,6 +12,7 @@ mod theme;
 mod transport;
 mod widget;
 mod window;
+mod xy;
 
 pub use eventfull_headless::cpu_harness;
 

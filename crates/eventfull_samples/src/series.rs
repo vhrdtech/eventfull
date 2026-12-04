@@ -248,6 +248,18 @@ pub fn non_finite_run() -> Result<SeriesRun, SampleError> {
     floats_run(ns_clock()?, "v", 1, 1000, &v)
 }
 
+/// A robot's heading as `pose.yaw`, radians from −π to π at 1 kHz: a slow turn, a wobble across the wrap, a fast
+/// spin and corners ([eventfull_datagen::series::heading]).
+pub fn heading_run() -> Result<SeriesRun, SampleError> {
+    floats_run(
+        ns_clock()?,
+        "pose.yaw",
+        1,
+        eventfull_datagen::series::HEADING_RATE_HZ,
+        &eventfull_datagen::series::heading(),
+    )
+}
+
 /// Samples in each of [growing_runs]' halves.
 pub const GROWING_HALF: usize = 10_000;
 

@@ -1,0 +1,499 @@
+//! The XY view (TL-150): a path in the plane beside the timeline, over a background the host draws, linked to the
+//! timeline through a [ViewContext].
+//!
+//! The path comes from two series, x and y, with an optional heading (`eventfull_view::xy`); other runs of the same
+//! series draw dimmed as ghosts. The view and the timeline share the cursor, the skim and the selection both ways:
+//!
+//! | Input | Does |
+//! |---|---|
+//! | Pointer near the path | marks the sample under it and shares its time as the skim: the timeline draws a line there |
+//! | Click on the path | puts the cursor at the nearest sample's time |
+//! | Drag along the path | scrubs the cursor, keeping to the branch it came along where the path crosses itself |
+//! | Drag off the path, middle-drag, right-drag | pans |
+//! | Wheel, pinch | zooms about the pointer |
+//! | Double-click off the path, the Fit button | fits the paths in the view |
+//!
+//! From the context it draws the cursor as the pose there (a heading arrow, or a dot without one), each ghost where it
+//! was at the same tick, the skim another view gives as a ring, and the selected range as its stretch of path. A frame
+//! draws each path from [XyPath::trace]: its points grow with the path's length on screen and stop at
+//! [POINTS_MAX] per path, never every sample.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use egui::{Align2, Color32, Painter, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, UiBuilder, pos2, vec2};
+use eventfull_time::Tick;
+use eventfull_view::xy::{Bounds, Trace, TraceView, XyPath, XyTransform, YAxis};
+use eventfull_view::{Shared, ViewContext, ViewLink};
+
+use crate::theme::Theme;
+
+/// How near the path the pointer marks, clicks or drags a sample, in points.
+pub const REACH_PX: f32 = 8.0;
+/// The least distance between the points a path is drawn with, in points.
+pub const STEP_PX: f64 = 1.0;
+/// The most points one path draws in a frame before it draws at a coarser step.
+pub const POINTS_MAX: usize = 16_384;
+/// A trace at a kept step with fewer than this share of [POINTS_MAX] points starts again at [STEP_PX].
+const COARSE_SHARE: usize = 4;
+/// Points of wheel scroll that zoom by a factor of e.
+const WHEEL_ZOOM_PX: f32 = 200.0;
+/// The Fit button's size and its distance from the view's corner.
+const FIT_SIZE_PX: [f32; 2] = [36.0, 20.0];
+const FIT_PAD_PX: f32 = 6.0;
+/// The pose's arrow: from its point to its tip, and half its base.
+const ARROW_PX: (f32, f32) = (11.0, 5.0);
+/// The radius of a pose without a heading, and of the skim's ring.
+const DOT_PX: f32 = 4.0;
+const RING_PX: f32 = 6.0;
+/// The widths of a path, of a ghost and of the selected stretch.
+const PATH_PX: f32 = 1.5;
+const GHOST_PX: f32 = 1.0;
+const SELECTION_PX: f32 = 3.0;
+
+/// The host's drawing under the paths: it paints the world through the frame's transform.
+pub type Background<'a> = &'a mut dyn FnMut(&Painter, &XyFrame);
+
+/// One run's path as the view draws it.
+#[derive(Debug, Clone)]
+pub struct XyLayer {
+    /// The run's name, for the legend.
+    pub name: String,
+    /// The path.
+    pub path: Arc<XyPath>,
+}
+
+/// Where a frame draws: the view's rect and its transform, for the host's background.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct XyFrame {
+    /// The view on screen.
+    pub rect: Rect,
+    /// World to screen, from the view's centre.
+    pub transform: XyTransform,
+}
+
+impl XyFrame {
+    /// The screen point of world point `p`.
+    pub fn to_screen(&self, p: [f64; 2]) -> Pos2 {
+        let s = self.transform.to_screen(p);
+        self.rect.center() + vec2(s[0] as f32, s[1] as f32)
+    }
+
+    /// The world point at screen point `p`.
+    pub fn to_world(&self, p: Pos2) -> [f64; 2] {
+        let d = p - self.rect.center();
+        self.transform.to_world([f64::from(d.x), f64::from(d.y)])
+    }
+
+    /// The world the view shows.
+    pub fn visible(&self) -> Bounds {
+        self.transform.visible([f64::from(self.rect.width()), f64::from(self.rect.height())])
+    }
+}
+
+/// What the paths of the last frame cost.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct XyCost {
+    /// Points drawn, every path together.
+    pub points: usize,
+    /// The coarsest step a path drew at, in points.
+    pub step_px: f64,
+    /// The time the traces and their shapes took on the UI thread, before egui tessellates them.
+    pub took: Duration,
+}
+
+/// What one frame of the view did.
+#[derive(Debug, Clone)]
+pub struct XyResponse {
+    /// The view's response.
+    pub response: Response,
+    /// The cursor the view put this frame, by a click or a drag on the path.
+    pub cursor_moved: Option<Tick>,
+    /// The sample of the current path under the pointer.
+    pub hovered: Option<usize>,
+}
+
+/// One layer's trace, kept between frames with the step and the scale it was drawn at.
+#[derive(Debug, Default)]
+struct Traced {
+    trace: Trace,
+    step_px: f64,
+    px_per_unit: f64,
+}
+
+impl Traced {
+    /// Traces samples `range` of `path`; the step drawn at.
+    ///
+    /// At the last frame's scale it starts at the last frame's step, so a pan of a long path traces once, not once per
+    /// step tried; a trace with fewer than a [COARSE_SHARE] of [POINTS_MAX] points there was coarser than it needs and
+    /// starts again at [STEP_PX].
+    fn trace(&mut self, path: &XyPath, view: &TraceView, range: core::ops::Range<usize>) -> f64 {
+        let scale = view.transform.px_per_unit();
+        let hint = if scale == self.px_per_unit {
+            self.step_px.max(STEP_PX)
+        } else {
+            STEP_PX
+        };
+        let mut step = path.trace(&TraceView { step_px: hint, ..*view }, range.clone(), &mut self.trace);
+        if hint > STEP_PX && self.trace.len() < POINTS_MAX / COARSE_SHARE {
+            step = path.trace(view, range, &mut self.trace);
+        }
+        self.step_px = step;
+        self.px_per_unit = scale;
+        step
+    }
+}
+
+/// What a drag on the view does, decided where it starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drag {
+    /// Scrubs the cursor along the path, from this sample.
+    Scrub(usize),
+    /// Pans the view.
+    Pan,
+}
+
+/// The XY view: keep it between frames.
+#[derive(Debug)]
+pub struct XyView {
+    link: ViewLink,
+    /// The state of the context as last taken in.
+    shared: Shared,
+    path: Option<XyLayer>,
+    ghosts: Vec<XyLayer>,
+    y_axis: YAxis,
+    /// None until the first frame with a path fits it.
+    transform: Option<XyTransform>,
+    /// The traces kept for their room and their step: the path, the selected stretch, then each ghost.
+    traces: Vec<Traced>,
+    /// The time under the pointer this view last gave the context.
+    skimmed: Option<Tick>,
+    drag: Option<Drag>,
+    cost: XyCost,
+}
+
+impl XyView {
+    /// A view linked to `ctx`, with no path yet; world y runs up.
+    pub fn new(ctx: &ViewContext) -> Self {
+        let link = ViewLink::new(ctx);
+        let shared = ctx.get().1;
+        Self {
+            link,
+            shared,
+            path: None,
+            ghosts: Vec::new(),
+            y_axis: YAxis::Up,
+            transform: None,
+            traces: Vec::new(),
+            skimmed: None,
+            drag: None,
+            cost: XyCost::default(),
+        }
+    }
+
+    /// Shows `path` as the current run's, or none; a view that showed none fits it at its next frame.
+    pub fn set_path(&mut self, path: Option<XyLayer>) {
+        if self.path.is_none() {
+            self.transform = None;
+        }
+        self.path = path;
+        self.drag = None;
+    }
+
+    /// Shows `ghosts`, other runs' paths, dimmed under the current one.
+    pub fn set_ghosts(&mut self, ghosts: Vec<XyLayer>) {
+        self.ghosts = ghosts;
+    }
+
+    /// The current run's path.
+    pub fn path(&self) -> Option<&XyLayer> {
+        self.path.as_ref()
+    }
+
+    /// The ghosts.
+    pub fn ghosts(&self) -> &[XyLayer] {
+        &self.ghosts
+    }
+
+    /// Makes world y run up or down on screen from the next frame on, and fits the paths again.
+    pub fn set_y_axis(&mut self, y: YAxis) {
+        if y != self.y_axis {
+            self.y_axis = y;
+            self.transform = None;
+        }
+    }
+
+    /// World to screen as last shown; None before a frame with a path.
+    pub fn transform(&self) -> Option<XyTransform> {
+        self.transform
+    }
+
+    /// Shows the world through `t` from the next frame on.
+    pub fn set_transform(&mut self, t: XyTransform) {
+        self.transform = Some(t);
+    }
+
+    /// Fits the paths in the view at the next frame.
+    pub fn fit(&mut self) {
+        self.transform = None;
+    }
+
+    /// What the paths of the last frame cost.
+    pub fn cost(&self) -> XyCost {
+        self.cost
+    }
+
+    /// The context's state as the view last took it in.
+    pub fn shared(&self) -> &Shared {
+        &self.shared
+    }
+
+    /// The rectangle holding every path.
+    fn bounds(&self) -> Option<Bounds> {
+        self.path.iter().chain(&self.ghosts).filter_map(|l| l.path.bounds()).reduce(Bounds::union)
+    }
+
+    /// Shows the view in `rect` and takes this frame's input; `background` draws the host's world under the paths, such
+    /// as a maze, through the frame's transform.
+    pub fn show(&mut self, ui: &mut Ui, rect: Rect, theme: &Theme, background: Option<Background<'_>>) -> XyResponse {
+        if let Some(s) = self.link.take() {
+            self.shared = s;
+        }
+        let response = ui.allocate_rect(rect, Sense::click_and_drag());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "XY view"));
+        let size = [f64::from(rect.width()), f64::from(rect.height())];
+        let fitted = self.bounds().and_then(|b| XyTransform::fit(b, size, self.y_axis));
+        let transform = self.transform.or(fitted).unwrap_or_else(|| default_transform(self.y_axis));
+        let mut frame = XyFrame { rect, transform };
+        let (cursor_moved, hovered) = self.input(ui, &response, &mut frame, fitted);
+        self.transform = Some(frame.transform);
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, theme.colors.bg);
+        if let Some(draw) = background {
+            draw(&painter, &frame);
+        }
+        self.paint(&painter, theme, &frame);
+        self.fit_button(ui, theme, rect);
+        XyResponse { response, cursor_moved, hovered }
+    }
+
+    /// The pointer's work this frame: zoom, pan, a click or a drag on the path, and the skim; the cursor put and the
+    /// sample under the pointer.
+    fn input(&mut self, ui: &Ui, response: &Response, frame: &mut XyFrame, fitted: Option<XyTransform>) -> (Option<Tick>, Option<usize>) {
+        if let Some(p) = response.hover_pos() {
+            zoom(ui, frame, p);
+        }
+        let path = self.path.as_ref().map(|l| Arc::clone(&l.path));
+        let reach = f64::from(REACH_PX) / frame.transform.px_per_unit();
+        let near = |at: Pos2, frame: &XyFrame| path.as_ref().and_then(|p| p.nearest(frame.to_world(at), reach));
+        let mut put = self.drag_on(ui, response, frame, path.as_deref());
+        let clicked = response.clicked().then(|| response.interact_pointer_pos()).flatten();
+        if let Some(i) = clicked.and_then(|p| near(p, frame)) {
+            put = Some(i);
+        } else if response.double_clicked()
+            && let Some(t) = fitted
+        {
+            frame.transform = t;
+        }
+        let moved = put.and_then(|i| path.as_ref()?.tick(i)).filter(|t| self.shared.cursor != Some(*t));
+        if let Some(t) = moved {
+            self.link.push(|s| s.cursor = Some(t));
+            self.shared.cursor = Some(t);
+            ui.ctx().request_repaint();
+        }
+        let hovered = match self.drag {
+            Some(Drag::Scrub(i)) => Some(i),
+            Some(Drag::Pan) => None,
+            None => response.hover_pos().and_then(|p| near(p, frame)),
+        };
+        self.skim(ui, hovered.and_then(|i| path.as_ref()?.tick(i)));
+        (moved, hovered)
+    }
+
+    /// A drag: one starting on `path` with the primary button scrubs along it, any other pans; the sample a scrub is at.
+    fn drag_on(&mut self, ui: &Ui, response: &Response, frame: &mut XyFrame, path: Option<&XyPath>) -> Option<usize> {
+        let reach = f64::from(REACH_PX) / frame.transform.px_per_unit();
+        if response.drag_started() {
+            let from = ui.input(|i| i.pointer.press_origin()).and_then(|p| path?.nearest(frame.to_world(p), reach));
+            self.drag = match from {
+                Some(i) if response.dragged_by(PointerButton::Primary) => Some(Drag::Scrub(i)),
+                _ => Some(Drag::Pan),
+            };
+        }
+        if !response.dragged() {
+            self.drag = None;
+            return None;
+        }
+        match self.drag? {
+            Drag::Pan => {
+                let d = response.drag_delta();
+                frame.transform = frame.transform.panned_px([f64::from(d.x), f64::from(d.y)]);
+                None
+            }
+            Drag::Scrub(from) => {
+                let p = response.interact_pointer_pos()?;
+                let i = path?.nearest_along(frame.to_world(p), reach, from)?;
+                self.drag = Some(Drag::Scrub(i));
+                Some(i)
+            }
+        }
+    }
+
+    /// Gives the context the time under the pointer, None as it leaves the path; a change asks for another frame, so
+    /// a view drawn before this one shows it.
+    fn skim(&mut self, ui: &Ui, at: Option<Tick>) {
+        if at == self.skimmed {
+            return;
+        }
+        self.skimmed = at;
+        self.shared.skim = self.link.set_skim(at);
+        // spirit-level: allow(egui-repaint-every-frame) only when the skim changed, returned above otherwise
+        ui.ctx().request_repaint();
+    }
+
+    /// The ghosts, the path, the selected stretch and the marks: the cursor's pose, the ghosts' at its tick, the skim.
+    fn paint(&mut self, painter: &Painter, theme: &Theme, frame: &XyFrame) {
+        let start = Instant::now();
+        let c = &theme.colors;
+        let view = TraceView {
+            transform: frame.transform,
+            size_px: [f64::from(frame.rect.width()), f64::from(frame.rect.height())],
+            step_px: STEP_PX,
+            points_max: POINTS_MAX,
+        };
+        let layers = 2 + self.ghosts.len();
+        self.traces.resize_with(layers, Traced::default);
+        let mut cost = XyCost::default();
+        let mut draw = |t: &mut Traced, path: &XyPath, range: core::ops::Range<usize>, stroke: Stroke| {
+            let step = t.trace(path, &view, range);
+            cost.points += t.trace.len();
+            cost.step_px = cost.step_px.max(step);
+            polylines(painter, frame.rect.center(), &t.trace, stroke);
+        };
+        let (mine, ghosts) = self.traces.split_at_mut(2);
+        for (g, trace) in self.ghosts.iter().zip(ghosts.iter_mut()) {
+            draw(trace, &g.path, 0..g.path.len(), Stroke::new(GHOST_PX, c.ink4));
+        }
+        if let Some(l) = &self.path {
+            let [path_trace, selection_trace] = mine else { return };
+            draw(path_trace, &l.path, 0..l.path.len(), Stroke::new(PATH_PX, c.ink2));
+            if let Some(span) = self.shared.selection.range() {
+                let r = l.path.samples_in(span);
+                if !r.is_empty() {
+                    draw(selection_trace, &l.path, r, Stroke::new(SELECTION_PX, c.accent));
+                }
+            }
+        }
+        cost.took = start.elapsed();
+        self.cost = cost;
+        self.marks(painter, theme, frame);
+    }
+
+    /// The ghosts' poses and the cursor's at its tick, and the skim's ring.
+    fn marks(&self, painter: &Painter, theme: &Theme, frame: &XyFrame) {
+        let c = &theme.colors;
+        if let Some(t) = self.shared.cursor {
+            for g in &self.ghosts {
+                pose(painter, frame, (&g.path, g.path.sample_at(t)), (c.ink4, c.bg));
+            }
+        }
+        let Some(l) = &self.path else { return };
+        if let Some(i) = self.shared.skim.and_then(|s| l.path.sample_at(s.at))
+            && let Some(p) = l.path.point(i)
+        {
+            painter.circle_stroke(frame.to_screen(p), RING_PX, Stroke::new(theme.sizes.emphasis_px, c.ink));
+        }
+        if let Some(t) = self.shared.cursor {
+            pose(painter, frame, (&l.path, l.path.sample_at(t)), (c.accent, c.bg));
+        }
+        if !self.ghosts.is_empty() {
+            self.legend(painter, theme, frame.rect);
+        }
+    }
+
+    /// The runs' names at the lower left: the current run's, then the ghosts'.
+    fn legend(&self, painter: &Painter, theme: &Theme, rect: Rect) {
+        let c = &theme.colors;
+        let font = theme.caption_font();
+        let mut at = rect.left_bottom() + vec2(FIT_PAD_PX, -FIT_PAD_PX);
+        let rows = self
+            .ghosts
+            .iter()
+            .rev()
+            .map(|g| (g.name.as_str(), c.ink4))
+            .chain(self.path.iter().map(|l| (l.name.as_str(), c.ink2)));
+        for (name, color) in rows {
+            let r = painter.text(at + vec2(14.0, 0.0), Align2::LEFT_BOTTOM, name, font.clone(), c.ink2);
+            painter.line_segment([pos2(at.x, r.center().y), pos2(at.x + 10.0, r.center().y)], Stroke::new(2.0, color));
+            at.y = r.top() - 2.0;
+        }
+    }
+
+    /// The Fit button at the upper right; disabled, saying why, while no path is shown.
+    fn fit_button(&mut self, ui: &mut Ui, theme: &Theme, rect: Rect) {
+        let at = Rect::from_min_size(
+            pos2(rect.right() - FIT_PAD_PX - FIT_SIZE_PX[0], rect.top() + FIT_PAD_PX),
+            vec2(FIT_SIZE_PX[0], FIT_SIZE_PX[1]),
+        );
+        let can = self.bounds().is_some();
+        let mut child = ui.new_child(UiBuilder::new().max_rect(at));
+        let button = egui::Button::new(egui::RichText::new("Fit").font(theme.ui_font())).min_size(at.size());
+        let r = child
+            .add_enabled(can, button)
+            .on_hover_text("Fit the paths in the view (double-click off the path)")
+            .on_disabled_hover_text("No path to fit: the view shows no samples");
+        if r.clicked() {
+            self.transform = None;
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+/// The wheel and a pinch zoom about the pointer at `p`.
+fn zoom(ui: &Ui, frame: &mut XyFrame, p: Pos2) {
+    let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
+    let factor = f64::from(pinch) * f64::from((scroll.y / WHEEL_ZOOM_PX).exp());
+    if factor != 1.0 {
+        let d = p - frame.rect.center();
+        frame.transform = frame.transform.zoomed_about([f64::from(d.x), f64::from(d.y)], factor);
+    }
+}
+
+/// One point per world unit about the origin: the view before any path.
+fn default_transform(y: YAxis) -> XyTransform {
+    XyTransform::new([0.0, 0.0], 1.0, y).expect("finite numbers")
+}
+
+/// Draws the polylines of `trace` about `center` with `stroke`; a polyline of one point as a dot.
+fn polylines(painter: &Painter, center: Pos2, trace: &Trace, stroke: Stroke) {
+    for line in trace.polylines() {
+        let points: Vec<Pos2> = line.iter().map(|p| center + vec2(p[0], p[1])).collect();
+        match points.as_slice() {
+            [one] => {
+                painter.circle_filled(*one, stroke.width, stroke.color);
+            }
+            _ => {
+                painter.add(Shape::line(points, stroke));
+            }
+        }
+    }
+}
+
+/// The pose of sample `i` of `path`: an arrow along its heading, or a dot without one, filled `fill` with an `edge`.
+fn pose(painter: &Painter, frame: &XyFrame, (path, i): (&XyPath, Option<usize>), (fill, edge): (Color32, Color32)) {
+    let Some((i, p)) = i.and_then(|i| Some((i, path.point(i)?))) else {
+        return;
+    };
+    let at = frame.to_screen(p);
+    let Some(h) = path.heading(i) else {
+        painter.circle(at, DOT_PX, fill, Stroke::new(1.0, edge));
+        return;
+    };
+    let [dx, dy] = frame.transform.direction(h);
+    let d = vec2(dx as f32, dy as f32);
+    let n = vec2(-d.y, d.x);
+    let (tip, half) = ARROW_PX;
+    let back = at - d * (tip * 0.45);
+    let points = vec![at + d * tip, back + n * half, back - n * half];
+    painter.add(Shape::convex_polygon(points, fill, Stroke::new(1.0, edge)));
+}

@@ -744,7 +744,7 @@ const SWEEP_ITEMS: i64 = 100_000_000;
 /// The segments of a 100 M item busy bus over ranges holding 1 to 50 000 items per column, at 1600 and 2000 columns,
 /// with overview and strict checks: reads kept across frames (warm) and new reads per frame (cold), and the chunks a
 /// cold frame parses. SWEEP_BUDGET (bytes) bounds the process' chunk cache the reads keep parsed chunks in, below the window's chunks: the store's
-/// sums of 128 items, kept apart, then answer the cut (P2555#19nov-1104).
+/// sums of 128 items, kept apart, then answer the cut (CORE-91).
 fn sweep(scratch: &str) -> Res<()> {
     let n = SWEEP_ITEMS;
     let mut spans = def(1);

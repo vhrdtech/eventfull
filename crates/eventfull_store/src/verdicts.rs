@@ -3,8 +3,8 @@
 //! The table is kept for the process's life and shared by every store of the project, every reader by the index
 //! opened on one of its runs, every snapshot and opened run, across a live run's hand-over to its file.
 //!
-//! A project file is known by its device and inode, so a symlink or a bind mount to it shares its table. A salvaging
-//! reader and a reader of pieces given as bytes keep a table of their own.
+//! A project file is known by its device, inode and birth time, so a symlink or a bind mount to it shares its table and
+//! a new file on a freed inode does not. A salvaging reader and a reader of pieces given as bytes keep a table of their own.
 //!
 //! Series summary blocks have verdicts of their own in the same table, by track, level and first sample, under the
 //! same rules; they are not chunk verdicts and [VerdictTable::run] leaves them out.
@@ -310,12 +310,17 @@ struct Chains {
     next: u64,
 }
 
-/// Which project file a table is of: its device and inode where the system has them, which a bind mount or a symlink
-/// to the file shares and a file made again in its place most often does not; else its canonical path.
+/// Which project file a table is of: its device, inode and birth time where the system has them, which a bind mount,
+/// a symlink or a rename keeps; else its canonical path. The birth time tells a removed file from a new one on its
+/// inode, which ext4 and XFS hand out again at once (CORE-152); a file system without one keys by inode alone.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum RootKey {
     #[cfg(unix)]
-    Inode { dev: u64, ino: u64 },
+    Inode {
+        dev: u64,
+        ino: u64,
+        born: Option<std::time::SystemTime>,
+    },
     #[cfg(not(unix))]
     Path(std::path::PathBuf),
 }
@@ -326,7 +331,7 @@ impl RootKey {
         {
             use std::os::unix::fs::MetadataExt;
             let m = std::fs::metadata(root)?;
-            Ok(Self::Inode { dev: m.dev(), ino: m.ino() })
+            Ok(Self::Inode { dev: m.dev(), ino: m.ino(), born: m.created().ok() })
         }
         #[cfg(not(unix))]
         {
@@ -1002,6 +1007,24 @@ mod tests {
         assert!(!Arc::ptr_eq(&t, &VerdictTable::of_project(&root)), "the folder at the path is another one");
         assert!(!Arc::ptr_eq(&t, &VerdictTable::of_project(&moved)), "the moved folder's table went with its path");
         assert!(Arc::ptr_eq(&VerdictTable::of_project(&root), &VerdictTable::of_project(&root)));
+    }
+
+    #[cfg(unix)]
+    /// A root removed and another made at another path is another root, also when the new folder takes the removed
+    /// one's inode, as ext4 and XFS hand it out again at once (CORE-152). Btrfs and tmpfs never do, so there the
+    /// test passes either way.
+    #[test]
+    fn a_root_on_a_freed_inode_is_another_root() {
+        use std::os::unix::fs::MetadataExt;
+        let base = tempfile::tempdir().expect("scratch");
+        let (old, new) = (base.path().join("old"), base.path().join("new"));
+        std::fs::create_dir(&old).expect("mk");
+        let ino = std::fs::metadata(&old).expect("stat").ino();
+        let t = VerdictTable::of_project(&old);
+        std::fs::remove_dir(&old).expect("rm");
+        std::fs::create_dir(&new).expect("mk");
+        let reused = std::fs::metadata(&new).expect("stat").ino() == ino;
+        assert!(!Arc::ptr_eq(&t, &VerdictTable::of_project(&new)), "a new folder, inode taken again: {reused}");
     }
 
     #[cfg(unix)]

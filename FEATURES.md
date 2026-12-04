@@ -73,12 +73,12 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-4 segmentation**
   - `EventReads::segments` groups items too close to tell apart into nested aligned blocks, so lanes draw bounded
     segments; `ChunkChecks::Overview` reads no chunk (CORE-81).
-  - Where: `eventfull_store/src/read/segments.rs`; P2555#17nov-2314b, `prj/P2555-eventfull/design/ram-store.md`.
+  - Where: `eventfull_store/src/read/segments.rs`.
   - Tested: `eventfull_store/tests/it/segments.rs` (proptest against a naive model, cases S1 to S12).
 - ✅ **CORE-7 repeating-sequences**
   - `RepeatFinder` finds repeated runs in a track's items, batch and live alike; held payload bounded by
     `history_bytes_max`.
-  - Where: `eventfull_store/src/repeating.rs`; P2555#17nov-2314c, `ram-store.md` §4.
+  - Where: `eventfull_store/src/repeating.rs`.
   - Tested: unit tests in `repeating.rs` (R1 to R10); `eventfull_store/tests/it/repeating.rs`; bench `repeating`.
   - Open: writing the result as a derived unsaved run (waits for RS3).
 - ✅ **CORE-15 repeats-compare-flags**
@@ -141,7 +141,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-36 periodic-data-tracks**
   - `SeriesWriter` takes fixed-rate frames in batches (`push_samples`, `push_flagged`), seals 1 MiB chunks, feeds
     summaries.
-  - Where: `eventfull_store/src/series_writer.rs`, `series.rs`; P2555#13nov-1920b, wire_weaver STD-133.
+  - Where: `eventfull_store/src/series_writer.rs`, `series.rs`; wire_weaver STD-133.
   - Tested: `tests/it/fixed_rate.rs`; bench `series-ingest`.
   - Open: no direct I/O, no sync off the writing thread; sealed chunks not handed to live readers in place.
 - 💡 **CORE-37 expression-tracks**
@@ -180,7 +180,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-50 bucket-downsampling**
   - `ChainReader::series_summaries` reads min, mean, max nodes per level; `series_columns` folds them into exact nested
     columns.
-  - Where: `eventfull_store/src/read/series_summaries.rs`, `read/series_columns.rs`; P2555#19nov-0130, P2555#19nov-0757.
+  - Where: `eventfull_store/src/read/series_summaries.rs`, `read/series_columns.rs`.
   - Tested: `tests/it/fixed_rate.rs`, `tests/it/series_verdicts.rs`
     (`float_columns_fold_infinities_and_nan_as_the_nodes_hold_them`); bench `series-sweep`.
 - ✅ **CORE-51 sync-track**
@@ -272,7 +272,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-72 store-on-ww-tape-writer**
   - eventfull_store writes through ww_tape: the project file by one `TapeMux` (CORE-121), each stream file as a
     `PieceChain`.
-  - Where: `eventfull_store/src/chain.rs`, `project/resume.rs` (recovery at open); P2555#16nov-1143, `project-file.md`.
+  - Where: `eventfull_store/src/chain.rs`, `project/resume.rs` (recovery at open).
   - Tested: `tests/it/recover.rs`, `tests/it/chains.rs`.
 - ✅ **CORE-73 provisional-item-names**
   - An open item gets a `ProvisionalItem`, a sealed one an `ItemRef`; `Store::resolve` finds a provisional again.
@@ -281,7 +281,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-74 tape-format-1**
   - eventfull_store on ww_tape format 1: definitions go before the data that needs them; state tracks
     (`TrackRepeat::State`).
-  - Where: `eventfull_store/src/chain.rs`, `read/mod.rs`; P2555#17nov-1455.
+  - Where: `eventfull_store/src/chain.rs`, `read/mod.rs`.
   - Tested: `tests/it/chains.rs`, `tests/it/recover.rs`.
 - 🐛 **CORE-75 live-hammer-append-slower**
   - `eventfull_benchmarks store-live`: one writer's append time against v0.12.1.
@@ -293,36 +293,33 @@ checked against the code on 3 Dec 2026.
   - Tested: `tests/it/series.rs`, `tests/it/fixed_rate.rs`.
 - ✅ **CORE-77 packed-event-reads**
   - `EventReads` queries an events track on its packed chunk bytes: lower bound, get, counts, scan, summary nodes.
-  - Where: `eventfull_store/src/read/events/mod.rs`, `read/event_tree.rs`; P2555#13nov-1920c.
+  - Where: `eventfull_store/src/read/events/mod.rs`, `read/event_tree.rs`.
   - Tested: `tests/it/event_reads.rs`, `read/events/tests.rs`; bench `event-reads`.
 - ✅ **CORE-79 store-read-path**
   - `ChunkCache` of `ParsedChunk`s, the chunk directory, one chunk check, and a `VerdictTable` per project file behind
     every read.
-  - Where: `eventfull_store/src/read/chunk.rs`, `read/directory.rs`, `read/check.rs`, `verdicts.rs`; P2555#18nov-0015b,
-    P2555#18nov-1114.
+  - Where: `eventfull_store/src/read/chunk.rs`, `read/directory.rs`, `read/check.rs`, `verdicts.rs`.
   - Tested: `tests/it/damage.rs`, `tests/it/verdicts.rs`, `tests/it/series_verdicts.rs`; benches `read-path`,
     `series-read`.
   - Open: no parsed cache on `ChainReader` for a closed run; mid-chunk payloads looked up item by item.
 - ✅ **CORE-80 residency-read**
   - `EventReads::residency` and `SeriesReads::residency` give per column the chunks in RAM, on disk, unread or bad.
-  - Where: `eventfull_store/src/read/residency.rs`; P2555#18nov-2042.
+  - Where: `eventfull_store/src/read/residency.rs`.
   - Tested: `tests/it/residency.rs`, `tests/it/series_verdicts.rs` (`series_residency_shows_what_reads_found`).
 - ✅ **CORE-81 segments-from-summaries**
   - `EventReads::segments` answers zoomed out from block summaries, reading no chunk; cuts nest across windows.
-  - Where: `eventfull_store/src/read/segments.rs`, `read/pyramid.rs`, `read/chunk.rs`; P2555#19nov-0008,
-    P2555#19nov-0442.
+  - Where: `eventfull_store/src/read/segments.rs`, `read/pyramid.rs`, `read/chunk.rs`.
   - Tested: `tests/it/segments.rs`, `read/events/tests.rs`, `live.rs` (`the_cache_counts_block_sums`).
 - ✅ **CORE-82 open-chunk-reparse-check**
   - The open items' read path is inlined again (`ItemsIter::next`, `open_item`), back near v0.12.17's per-item cost.
   - Where: `eventfull_store/src/read/events/mod.rs`; bench `read-path`.
 - ✅ **CORE-83 relation-contract**
   - eventfull_core's relation types: `InputCheckpoint` (`OpenRead`, `RangeHashed`), `LineageOff`, `RunRecord::aliases`.
-  - Where: `eventfull_core`; `prj/P2555-eventfull/design/relations-format.md`; store side CORE-85, CORE-87.
+  - Where: `eventfull_core`; store side CORE-85, CORE-87.
   - Tested: `eventfull_core/tests/it/round_trip.rs` (`input_checkpoints`, `a_run_record_reads_across_its_aliases`).
   - Open: late notices, a store runtime type (R3).
 - ✅ **CORE-84 fork-held-locks**
   - A forked child holds no project lock: ww_tape_fs locks by the kernel's lock on the open file (CORE-121).
-  - Where: P2555#18nov-2253.
   - Tested: `tests/it/recover.rs` (`a_child_forked_without_exec_holds_no_project_lock`, `a_project_has_no_lock_file`).
 - ✅ **CORE-85 final-items**
   - An open item is final once W later items exist (`EventsOptions::window`); earlier starts go to the backfill run.
@@ -331,7 +328,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-86 count-over-lost-chunk**
   - `EventReads::count` gives lost chunks' ordinals apart from held items, and damage past the last chunk as
     `tail_damage`.
-  - Where: `eventfull_store/src/read/directory.rs` (`gaps_in`), `ChainReader::lost_tail`; P2555#19nov-0157.
+  - Where: `eventfull_store/src/read/directory.rs` (`gaps_in`), `ChainReader::lost_tail`.
   - Tested: `read::events::tests` (`a_lost_chunk_is_never_a_smaller_count`), `tests/it/salvage.rs`,
     `tests/it/recover.rs`.
 - ✅ **CORE-87 input-lineage**
@@ -356,13 +353,13 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-91 group-sums-apart**
   - Sums of 128-item blocks are kept apart from chunk bodies under `StoreOptions::group_sums_bytes_max`; cuts read no
     body.
-  - Where: `eventfull_store/src/read/group_sums.rs`; P2555#19nov-1104.
+  - Where: `eventfull_store/src/read/group_sums.rs`.
   - Tested: `read::group_sums::tests`, `tests/it/live.rs`, `tests/it/verdicts.rs`; bench `read-path` `sweep`.
 - 🚧 **CORE-92 async-handles**
   - Reader half: `Subscription::poll_changed` and `poll_items`; `eventfull_async` wraps them as futures and a stream.
-  - Where: `eventfull_store/src/notify.rs`, `crates/eventfull_async/`; `prj/P2555-eventfull/design/async-handles.md`.
+  - Where: `eventfull_store/src/notify.rs`, `crates/eventfull_async/`.
   - Tested: `eventfull_async` `tests/it`, `store::tests`, `notify::tests`; bench `blocking`.
-  - Open: the writer half with `try_push` (P2555#19nov-1314); a cursor stream (P2555#19nov-1315).
+  - Open: the writer half with `try_push`; a cursor stream.
 - ✅ **CORE-93 hub-raise-per-subscriber**
   - A hub raise while every subscriber's flag is up costs one atomic load: the hub counts clear flags.
   - Where: `eventfull_store/src/notify.rs`.
@@ -382,7 +379,7 @@ checked against the code on 3 Dec 2026.
   - Tested: `tests/it/explain.rs` (`an_explain_gives_the_summary_levels_and_the_bytes_held`), `series_verdicts.rs`.
 - ✅ **CORE-97 chain-refresh**
   - `ChainReader::refresh` follows a chain still being written, in place; cost does not grow with the run.
-  - Where: `eventfull_store/src/read/refresh.rs`, `sources.rs`; P2555#19nov-1515.
+  - Where: `eventfull_store/src/read/refresh.rs`, `sources.rs`.
   - Tested: `tests/it/refresh.rs`, eventfull_view `tests/it/follow.rs`, `read::directory::tests`.
 - ✅ **CORE-98 memory-run**
   - A run in a memory project bounded by bytes (`MemoryBound`), oldest pieces dropped, for self-performance (TL-69).
@@ -392,7 +389,7 @@ checked against the code on 3 Dec 2026.
 - 🐛 **CORE-99 memory-run-piece-entries**
   - A run in memory grows by about 0.7 KB per piece dropped, past its bound.
   - Bug: ww_tape's `PieceChain` keeps a `ChainPiece` per finished piece and cannot let it go. No ignored test.
-  - Where: `eventfull_store/src/project/memory.rs`; P2646#20nov-1222.
+  - Where: `eventfull_store/src/project/memory.rs`.
 - 📋 **CORE-100 memory-run-cut-cost**
   - A refresh of a memory run will cost tens of microseconds at a cut or drop, not hundreds.
   - Open: ww_tape opening a piece without its definitions or by hash; frees off the follow.
@@ -409,7 +406,7 @@ checked against the code on 3 Dec 2026.
   - Open: `InputRead::last_close` is never written (`store.rs` `finished_before`).
 - ✅ **CORE-105 no-finished-state**
   - A run is only closed (`RunWriter::close(CloseAs)`), never finished; `Store::reopen` and `reopen_in` write on.
-  - Where: `eventfull_store/src/write.rs`, `project/resume.rs`, `store.rs`; P2555 removed-ranges.
+  - Where: `eventfull_store/src/write.rs`, `project/resume.rs`, `store.rs`.
   - Tested: `tests/it/reopen.rs`, `runs.rs`, `follow.rs`.
 - 🐛 **CORE-106 reopened-series-codec**
   - A reopened series in the shared chain takes `default_codec`, not its chunks' codec.
@@ -437,12 +434,12 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-111 track-catalogue**
   - `Catalogue` gives `TrackFacts` per track a view shows (label, path, dimensions, clock, kind, relations, hints), from
     the newest defining layer.
-  - Where: `eventfull_store/src/catalogue.rs`; LP-1 of P2555 lane placement.
+  - Where: `eventfull_store/src/catalogue.rs`.
   - Tested: `tests/it/catalogue.rs`.
 - ✅ **CORE-112 producer-hints**
   - `RunWriter::hint` gives a track `TrackHints` (place, shown, size class) before it is added, written as a
     `HintedTrack` describe item; read by `TrackFacts::hints`.
-  - Where: `eventfull_core/src/hints.rs`, `eventfull_store/src/describe.rs`; LP-2 of P2555 lane placement.
+  - Where: `eventfull_core/src/hints.rs`, `eventfull_store/src/describe.rs`.
   - Tested: `tests/it/catalogue.rs`, `round_trip.rs`.
 - ✅ **CORE-113 live-series-changes**
   - A series track written in this process has a version (`LiveRun::series_changed`); `Store::subscribe` reports it as
@@ -478,8 +475,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-121 project-file**
   - A project is one file `<name>.wwt` written by one `TapeMux` (`ProjectFile`): entries, runs, recovery, reopen, follow
     by readers.
-  - Where: `eventfull_store/src/project/`, `write.rs`, `follow.rs`, `layout.rs`; tpm
-    `prj/P2555-eventfull/design/project-file.md`.
+  - Where: `eventfull_store/src/project/`, `write.rs`, `follow.rs`, `layout.rs`.
   - Tested: `project/tests.rs`; `tests/it/project.rs`, `recover.rs`, `reopen.rs`, `follow.rs`, `procs.rs`.
   - Open: CORE-122, CORE-123, CORE-132.
 - 📋 **CORE-122 recovery-relation-breaks**
@@ -499,8 +495,7 @@ checked against the code on 3 Dec 2026.
   - Tested: `tests/it/store.rs` `an_undone_put_goes_and_a_redo_brings_it_back`.
 - ✅ **CORE-125 user-layer**
   - Markers, labels, pins and map segments as `Project` calls; undo, redo and revert one stack; `CallHook` vets calls.
-  - Where: `eventfull_core/src/model.rs`, `layers.rs`; `eventfull_store/src/project/hook.rs`; tpm `project-file.md`,
-    piece E.
+  - Where: `eventfull_core/src/model.rs`, `layers.rs`; `eventfull_store/src/project/hook.rs`.
   - Tested: `eventfull_core/tests/it/undo.rs`, `eventfull_store/tests/it/user_layer.rs`, `timeline.rs`
     `a_pin_shows_its_run_over_the_puts`.
   - Open: the widget's edits, drawings, conflicts in place and `based_on` copies are API-5.
@@ -590,7 +585,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-143 series-chunk-seams**
   - Abutting series runs join (`LayerStretch::joins`); `TimelineTrack::series_merge` marks a seam only where a layer
     cuts a run.
-  - Where: `eventfull_store/src/timeline_series.rs`; P2644#2dec-1513b.
+  - Where: `eventfull_store/src/timeline_series.rs`.
   - Tested: eventfull_view `tests/it/series_layers.rs` `chunk_runs_join_with_no_seam`, eventfull_timeline
     `tests/ui/widget.rs` `a_series_of_chunk_runs_draws_no_seam`.
 - ✅ **CORE-144 compact-follower-flake**
@@ -613,14 +608,14 @@ checked against the code on 3 Dec 2026.
   - Tested: `follow::a_catalogue_refreshed_while_runs_are_appended_stays_flat`.
 - ✅ **CORE-148 record-before-began**
   - A run's describe items, its record among them, go into the project file before its `Began` entry.
-  - Where: `eventfull_store/src/project/mod.rs` (`ProjectInner::begin`); P2644#3dec-0428.
+  - Where: `eventfull_store/src/project/mod.rs` (`ProjectInner::begin`).
   - Tested: `eventfull_store/tests/it/recover.rs`
     `a_project_of_many_runs_killed_at_every_block_keeps_every_whole_entry`; `eventfull_packets/tests/it/recover.rs`.
 - ✅ **CORE-149 times-apart**
   - A read of item times takes no payload: chunks of 128 KiB or more give their head and time columns alone, from the
     times the `ChunkCache` keeps apart (32 MiB budget) or a checked prefix of the block (ww_tape READ-9).
   - Where: `eventfull_store/src/read/events/timed.rs` (`ChunkTimes`), `ChunkCache::times_budget_bytes`,
-    `StoreOptions::chunk_times_bytes`; P2555#2dec-2351.
+    `StoreOptions::chunk_times_bytes`.
   - Tested: `eventfull_store/tests/it/times_apart.rs` (bytes fetched, both budgets, rotten segments, strict checks).
 - ✅ **CORE-150 tape-layout-change**
   - eventfull_store on ww_tape's TAPE-7, TAPE-8 and TAPE-9 layout; an older chain is refused (`Refused::OtherLayout`).
@@ -632,10 +627,17 @@ checked against the code on 3 Dec 2026.
   - A times-only read records `Verdict::TimesIntact`; a whole chunk's segment takes the flags of its kept sums. Groups
     over unchecked chunks draw as any, the card says "unchecked"; "flags unread" is hatched only where flags are drawn.
   - Where: `eventfull_store/src/verdicts.rs`, `read/events/timed.rs`, `read/segments.rs` (`unit`); `eventfull_view`
-    `Mark::unknown`, `FlagTable::draws_flags`; `eventfull_timeline/src/card.rs`; gallery page; P2555#3dec-1944.
+    `Mark::unknown`, `FlagTable::draws_flags`; `eventfull_timeline/src/card.rs`; gallery page.
   - Tested: store `times_apart::a_times_read_leaves_no_chunk_unread`,
     `verdicts::a_whole_chunk_carries_the_flags_of_its_kept_sums`; view `a_count_from_unchecked_chunks_is_drawn_as_any`;
     card `a_group_card_says_how_far_it_was_read`; gallery snapshot `page_groups_over_unchecked_chunks.png`.
+- ✅ **CORE-152 freed-inode-verdicts** (bug, fixed)
+  - A project directory made on the inode of a removed one (ext4 and XFS hand it out again at once) took the removed
+    directory's verdict table, and its snapshot reads were refused with `EntriesDiffer`. The table's key now holds the
+    directory's birth time beside its device and inode.
+  - Where: `eventfull_store/src/verdicts.rs` (`RootKey`).
+  - Tested: `verdicts::a_root_on_a_freed_inode_is_another_root`; on ext4 (CI) the store's snapshot tests, eight of
+    which failed before.
 
 ## Timeline widget (`TL`)
 
@@ -676,9 +678,12 @@ checked against the code on 3 Dec 2026.
   - Open: inner open groups have no head with time down (TL-86).
 - 🚧 **TL-20 analog-track**
   - Series lanes plot numeric tracks: min-max columns, lines with sample dots, linear or log axis, autoscale (TL-45);
-    several series share a lane (TL-97).
-  - Open: enum-state, angle, 2D orientation and FFT plots; a quick-graph button on any value; a separate canvas;
-    styling.
+    several series share a lane (TL-97). Angles that wrap (`Wrap`, from the host's `SeriesLook::wrap`) draw on their
+    range: a line or band across an end goes on from the other edge, columns unwrapped, wide summary nodes read below.
+  - Where: `eventfull_view/src/series/wrap.rs`, `read.rs`; `eventfull_gpu/src/series.rs`; gallery "A heading that wraps".
+  - Tested: `eventfull_view` `series::wrap::tests`, `tests/it/series_wrap.rs`; `eventfull_gpu` `angle_*` snapshots.
+  - Open: enum-state, 2D orientation (TL-150) and FFT plots; an unwrapped heading mode; the wrap read from the track's
+    exact_units unit (TL-45 units); a quick-graph button on any value; a separate canvas; styling.
 - ✅ **TL-21 overview-track**
   - The overview strip shows the run with the window as a box: a drag pans, an end drag zooms, a click beside centres.
   - Where: `eventfull_timeline/src/window/overview.rs` (`OVERVIEW_LABEL`), `eventfull_view::arrange`; TL-146.
@@ -748,7 +753,7 @@ checked against the code on 3 Dec 2026.
 - 🚧 **TL-38 media-tracks**
   - Video from a host's `FrameSource` (`FrameIndex`, `FixedRate`): `PictureLane` lays frames out at zoom (TL-130),
     `FrameView` shows the cursor's frame; `GpuPictures` converts YUV in WGSL.
-  - Where: `eventfull_view/src/frames/`, `eventfull_gpu/src/pictures/` (TL-108); P2555#30nov-1937, P2555#13nov-1920d.
+  - Where: `eventfull_view/src/frames/`, `eventfull_gpu/src/pictures/` (TL-108).
   - Tested: `eventfull_view/tests/it/frames.rs`, `eventfull_gpu/tests/it/pictures.rs`; gallery pages Video and Media.
   - Open: the picture lane in the widget over a packet track (TL-124, TL-125), the media clock's map, thumbnails as
     results, jump to the source file, 3D orientation, stack traces.
@@ -866,13 +871,13 @@ checked against the code on 3 Dec 2026.
     `the_labelled_level_holds_anywhere_on_the_clock`.
 - 🐛 **TL-65 event-lane-cost**
   - An event lane's cold first frame misses its 2 ms budget between about 100 and 2000 items a point.
-  - Where: store segments read (P2555#19nov-0709); `Mark::flags_known`, `Mark::checked` in the event lane.
+  - Where: store segments read; `Mark::flags_known`, `Mark::checked` in the event lane.
   - Bug: cold windows of 100 to 2000 items a point in `eventfull_benchmarks event-lane`; no `#[ignore]` test.
   - Open: TL-91 and TL-94 cover 4 items a point and up.
 - ✅ **TL-66 gpu-lanes-measure**
   - `eventfull_benchmarks gpu-lanes` times series, event and dense lanes through `GpuLanes`: frame, uploads, render
     pass, GPU time.
-  - Where: `eventfull_benchmarks/src/gpu_lanes/`; design `prj/P2555-eventfull/design/wgpu-rows.md`; led to TL-95.
+  - Where: `eventfull_benchmarks/src/gpu_lanes/`; led to TL-95.
   - Tested: `gpu_lanes::tests::a_frame_draws_every_kind_of_lane`.
 - ✅ **TL-67 value-map-parse-per-call**
   - `ValueMap::new` parses the axis bounds once (`ValueMap::bounds`), so `ValueMap::across` parses nothing per call.
@@ -887,7 +892,7 @@ checked against the code on 3 Dec 2026.
     gallery `tests/it/overlay.rs`.
 - ✅ **TL-69 self-perf-tracks**
   - `SelfPerf::attach` records eventfull's own frame, store, memory, ingest and hitch tracks in a run the app lends.
-  - Where: `crates/eventfull_selfperf/src/` (`lib.rs`, `tracks.rs`, `host.rs`, `memory.rs`); P2555#19nov-1515.
+  - Where: `crates/eventfull_selfperf/src/` (`lib.rs`, `tracks.rs`, `host.rs`, `memory.rs`).
   - Tested: `eventfull_selfperf` `tests/it/record.rs`, gallery `tests/it/live.rs`; bench `selfperf`.
 - ✅ **TL-70 point-columns-vanish**
   - An envelope column a point long always fills at least one pixel; ve_gpu's `Batch::columns` folds a pixel's columns.
@@ -951,7 +956,7 @@ checked against the code on 3 Dec 2026.
 - 🚧 **TL-85 window-arrangement**
   - `arrange::arrange` places the window's parts for time across or down; `window::show` paints chrome; lanes via
     `LaneContent`.
-  - Where: `eventfull_view::arrange`, `eventfull_timeline::window`; settings `Layout::arrangement`; P2555#18nov-1722.
+  - Where: `eventfull_view::arrange`, `eventfull_timeline::window`; settings `Layout::arrangement`.
   - Tested: `eventfull_view` `tests/it/arrange.rs`; `eventfull_timeline` `tests/ui/window.rs`; `eventfull_gpu`
     `tests/it/window.rs`.
   - Open: readout item counts and selection; marker lane content; overview content (TL-51); inner group heads (TL-86).
@@ -962,18 +967,17 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-87 lane-layout-allocs**
   - Warm lane layouts and store reads allocate nothing: shared `ChunkCache`, kept `Texts`, `layout_into` refilling kept
     lanes.
-  - Where: `eventfull_store/src/live.rs`, `read/kept.rs`; `eventfull_view/src/texts.rs`, `series/`, `events/`;
-    P2555#23nov-2000.
+  - Where: `eventfull_store/src/live.rs`, `read/kept.rs`; `eventfull_view/src/texts.rs`, `series/`, `events/`.
   - Tested: `eventfull_view` `tests/it/event_allocs.rs`, `tests/it/series_allocs.rs`; benches `event-lane`,
     `series-lane`.
-  - Open: memory runs copy a chunk's block per parse (`TODO(TL-87)` in `sources.rs`, P2646#23nov-1608); egui is TL-88.
+  - Open: memory runs copy a chunk's block per parse (`TODO(TL-87)` in `sources.rs`); egui is TL-88.
 - 📋 **TL-89 summary-blocks-in-cache**
   - Decoded series summary blocks will share the store's `ChunkCache` budget.
-  - Where: `SeriesBlocks` in `eventfull_store/src/read/series_summaries.rs`; P2555#24nov-1211.
+  - Where: `SeriesBlocks` in `eventfull_store/src/read/series_summaries.rs`.
   - Open: kept per chain reader up to `SERIES_BLOCKS_KEPT` (32 MiB) each, outside the cache.
 - ✅ **TL-90 decoders-by-item-type**
   - `Decoders` picks a lane's `Decoder` by `ItemType`; else fields by name (`ww_self`), UTF-8 text or hex.
-  - Where: `eventfull_view/src/decode/` (`lane.rs`, `fields.rs`, `fallback.rs`, `media.rs`); P2555#14nov-2105d.
+  - Where: `eventfull_view/src/decode/` (`lane.rs`, `fields.rs`, `fallback.rs`, `media.rs`).
   - Tested: `eventfull_view` `tests/it/decode.rs`, `src/decode/tests.rs`.
   - Open: the host passes the bundles it knows (TL-93).
 - ✅ **TL-91 view-bin-cache**
@@ -995,7 +999,7 @@ checked against the code on 3 Dec 2026.
     `a_small_bin_budget_builds_over_several_lists`.
 - ✅ **TL-95 gpu-lane-bodies**
   - `eventfull_gpu::GpuLanes`, a `SurfaceProvider` on `ve_gpu::Batch`, draws lane bodies on wgpu; texts stay egui.
-  - Where: `crates/eventfull_gpu/src/` (`lib.rs`, `events.rs`, `series.rs`, `packets.rs`, `draw.rs`); P2555#23nov-2029.
+  - Where: `crates/eventfull_gpu/src/` (`lib.rs`, `events.rs`, `series.rs`, `packets.rs`, `draw.rs`).
   - Tested: `eventfull_gpu` `tests/it/allocs.rs`; lane-body snapshots on llvmpipe.
 - ✅ **TL-96 envelope-edges-hairline**
   - An envelope's edges are a stroke of `EDGE_PX` (1 point) at any scale, not a one-pixel hairline.
@@ -1003,17 +1007,17 @@ checked against the code on 3 Dec 2026.
   - Tested: snapshots `*_2x` and the book shots.
 - ✅ **TL-97 overlay-lane-painting**
   - `Timeline` draws an overlay lane's layers (TRK-18) in one rect, with per-track chips (`Timeline::active_layer`).
-  - Where: `eventfull_timeline/src/widget/layers.rs`; LP-6 of P2555 lane placement.
+  - Where: `eventfull_timeline/src/widget/layers.rs`.
   - Tested: `eventfull_timeline` `tests/ui/widget.rs`; `eventfull_gpu` `lib.rs`.
   - Open: layers pinned to another run (TRK-19).
 - 🚧 **TL-98 series-first-list**
   - The widget's first list over a 10 h series at full zoom-out; 64 KiB summary blocks, kept definitions cut it.
-  - Where: `eventfull_store/src/write.rs`, `parts.rs`; P2646#24nov-1210.
+  - Where: `eventfull_store/src/write.rs`, `parts.rs`.
   - Open: `ChainReader::series_timeline` reads every chunk's head; waits for ww_tape grid marks in index entries.
 - ✅ **TL-99 packet-rows**
   - With time down, events draw as packet rows (`packets::layout_into`, `Decoder::packet`); a selected row opens an
     inspector card.
-  - Where: `eventfull_view/src/packets/`, `decode/packet.rs`; `eventfull_gpu/src/packets.rs`; P2555#18nov-1722b.
+  - Where: `eventfull_view/src/packets/`, `decode/packet.rs`; `eventfull_gpu/src/packets.rs`.
   - Tested: `eventfull_view` `tests/it/packets.rs`, `eventfull_gpu` `tests/it/packets.rs`, `eventfull_timeline`
     `tests/ui/widget.rs`; bench `widget`.
   - Open: no focus veil on packet lanes; time-stretched inspector is TL-100.
@@ -1022,12 +1026,12 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-101 media-contracts**
   - no_std decoder contracts: `eventfull_picture` (`Picture`, `FrameIndex`, `VideoRead`) and `eventfull_sound` (`Sound`,
     `SoundRead`).
-  - Where: `crates/eventfull_picture/src/`, `crates/eventfull_sound/src/`; P2555#30nov-2129.
+  - Where: `crates/eventfull_picture/src/`, `crates/eventfull_sound/src/`.
   - Tested: `eventfull_picture` `tests/it/`, `eventfull_sound` `tests/it/`, `eventfull_gpu` `tests/it/pictures.rs`.
 - ✅ **TL-102 ffmpeg-reader**
   - `eventfull_ffmpeg`: `VideoReader` and `SoundReader` implement the media contracts over FFmpeg, with VA-API or CUDA
     decode.
-  - Where: `crates/eventfull_ffmpeg/src/` (`source.rs`, `video/`, `sound/`, `hw.rs`); P2555#30nov-2129b.
+  - Where: `crates/eventfull_ffmpeg/src/` (`source.rs`, `video/`, `sound/`, `hw.rs`).
   - Tested: `eventfull_ffmpeg` `tests/it/` (`read.rs`, `contracts.rs`); bench `media-read`.
   - Open: Windows decode (TL-103).
 - 📋 **TL-103 windows-decode**
@@ -1037,36 +1041,36 @@ checked against the code on 3 Dec 2026.
 - 🚧 **TL-104 media-player**
   - `eventfull_player`: plays any `VideoRead` and `SoundRead` on reader threads, clocked by the sound heard; seek,
     scrub, J/K/L; sound at every forward speed (TL-154).
-  - Where: `crates/eventfull_player/src/` (`player.rs`, `readers.rs`, `audio.rs`, `frames.rs`); P2555#30nov-2130c.
+  - Where: `crates/eventfull_player/src/` (`player.rs`, `readers.rs`, `audio.rs`, `frames.rs`).
   - Tested: `eventfull_player` `tests/it/` (`play.rs`, `synth.rs`, `fast.rs`).
   - Open: reverse and fast play measured on a real recording.
 - ✅ **TL-105 ffmpeg-write**
   - `eventfull_ffmpeg::Pump` reads a file once into `PacketSink`s and `FrameSink`s: remux, encoders, JPEG, raw video and
     sound, `FilterGraph` filters.
-  - Where: `eventfull_ffmpeg/src/` (`pump/`, `sinks/`, `filter.rs`); P2555#30nov-2130.
+  - Where: `eventfull_ffmpeg/src/` (`pump/`, `sinks/`, `filter.rs`).
   - Tested: `eventfull_ffmpeg/tests/it/write.rs`.
 - 🚧 **TL-106 audio-out**
   - `eventfull_audio_out::CpalOut` implements the player's `AudioOut` on cpal; device faults are `AudioFault`s.
-  - Where: `eventfull_audio_out/src/device.rs`, `src/position.rs`; P2555#30nov-2130d.
+  - Where: `eventfull_audio_out/src/device.rs`, `src/position.rs`.
   - Tested: `eventfull_audio_out/src/position.rs` unit tests; `tests/it/device.rs`
     `the_synth_tone_plays_on_the_default_device_as_the_clock`.
   - Open: a run on Windows and on a Mac.
 - 🚧 **TL-107 gallery-media-page**
   - The gallery's Media page plays a file with sound through `eventfull_ffmpeg`, `eventfull_player` and `CpalOut`.
-  - Where: `eventfull_gallery/src/pages/media.rs`; P2555#30nov-2130e.
+  - Where: `eventfull_gallery/src/pages/media.rs`.
   - Tested: `eventfull_gallery/tests/it/media.rs` `the_playhead_follows_the_sound_the_player_hears`,
     `a_click_on_the_media_lane_seeks_and_the_frame_follows`; ignored `plays_a_long_recording_on_this_pcs_device`.
   - Open: frame view and thumbnails checked by eye; no TL-109 index for variable-rate files; no lanes of its tracks.
 - ✅ **TL-108 still-images**
   - `eventfull_image` decodes PNG and JPEG in pure Rust (`decode_picture`, `Stills`) and encodes JPEG; `GpuPictures`
     draws stills.
-  - Where: `eventfull_image/src/`; `eventfull_gpu/src/pictures/`; P2555#30nov-2130g.
+  - Where: `eventfull_image/src/`; `eventfull_gpu/src/pictures/`.
   - Tested: `eventfull_image/tests/it/`; `eventfull_gpu/tests/it/pictures.rs`.
 - ✅ **TL-109 frame-index**
   - `eventfull_ffmpeg::FrameScan` builds a video's `FrameIndex` from its packets without decoding, also as it grows.
-  - Where: `eventfull_ffmpeg/src/index.rs`, `eventfull_picture/src/index.rs`; P2555#30nov-2130b.
+  - Where: `eventfull_ffmpeg/src/index.rs`, `eventfull_picture/src/index.rs`.
   - Tested: `eventfull_ffmpeg/tests/it/index.rs`; `eventfull_player/tests/it/synth.rs`; bench `frame-index`.
-  - Open: the index as a store track (P2555#13nov-1920d); the Media page scanning its files (TL-107).
+  - Open: the index as a store track; the Media page scanning its files (TL-107).
 - ✅ **TL-110 vaapi-decode-probe**
   - `devices()` offers a GPU decoder only if it decodes from a later keyframe; an early failure falls back (`Fallback`).
   - Where: `eventfull_ffmpeg/src/video/probe.rs`, `src/video/mod.rs`, `src/pump/mod.rs`.
@@ -1109,17 +1113,17 @@ checked against the code on 3 Dec 2026.
     `eventfull_audio_out/src/position.rs`.
 - ✅ **TL-119 window-pointer-input**
   - The window's wheel, drags and clicks work as in a video editor, one table for both orientations (`arrange::wheel`).
-  - Where: `eventfull_view/src/arrange/mod.rs`, `eventfull_timeline/src/window/`; P2555 `design/ui-prototype.md`.
+  - Where: `eventfull_view/src/arrange/mod.rs`, `eventfull_timeline/src/window/`.
   - Tested: `eventfull_timeline/tests/ui/window.rs`; `eventfull_view/tests/it/arrange.rs`.
   - Open: a plain drag's meaning as a setting (IX-11).
 - ✅ **TL-120 packets-out**
   - `Pump::open_source` demuxes a file, pipe or segments into `SourcePacket`s with `StreamParams`; `Pump::run_from`
     reads spans.
-  - Where: `eventfull_ffmpeg/src/pump/` (`packets.rs`, `from.rs`), `src/feed.rs`, `src/params.rs`; P2555#1dec-0820c.
+  - Where: `eventfull_ffmpeg/src/pump/` (`packets.rs`, `from.rs`), `src/feed.rs`, `src/params.rs`.
   - Tested: `eventfull_ffmpeg/tests/it/packets.rs`, `tests/it/outs.rs`, `tests/it/from.rs`.
 - ✅ **TL-121 packet-source**
   - A `PacketSource` feeds `Pump` and the readers a caller's packets; `PacketBytes` passes bytes uncopied.
-  - Where: `eventfull_ffmpeg/src/packet_source.rs`, `src/held.rs`, `src/params_in.rs`, `src/memory.rs`; P2555#1dec-0821.
+  - Where: `eventfull_ffmpeg/src/packet_source.rs`, `src/held.rs`, `src/params_in.rs`, `src/memory.rs`.
   - Tested: `eventfull_ffmpeg/tests/it/held.rs`, `src/held.rs` unit tests; `eventfull_player/tests/it/synth.rs`.
   - Open: VA-API decode from held packets not checked.
 - 🐛 **TL-122 player-before-first-frame**
@@ -1128,71 +1132,68 @@ checked against the code on 3 Dec 2026.
   - Bug: a `.ts` recording whose sound leads by 21 ms, seen in `eventfull_player/tests/it/synth.rs`. No ignored test.
 - ✅ **TL-123 mux-from-packets**
   - `PacketMux` writes a container from `StreamParams` and held packets, by reference; `PacketMux::copy` copies a span.
-  - Where: `eventfull_ffmpeg/src/sinks/packet_mux.rs`, `src/sinks/remux.rs`; P2555#1dec-0821b.
+  - Where: `eventfull_ffmpeg/src/sinks/packet_mux.rs`, `src/sinks/remux.rs`.
   - Tested: `eventfull_ffmpeg/tests/it/mux.rs`.
 - ✅ **TL-124 packet-track**
   - `eventfull_packets` keeps a stream's packets on tape (`PacketWriter`, `TapePackets`, `Keys`, `Recovered`); no FFmpeg
     in the store.
-  - Where: `eventfull_packets/src/`; `eventfull_core/src/media.rs`; `eventfull_view/src/decode/media.rs`;
-    P2555#1dec-0821c.
+  - Where: `eventfull_packets/src/`; `eventfull_core/src/media.rs`; `eventfull_view/src/decode/media.rs`.
   - Tested: `eventfull_packets/tests/it/`; `eventfull_view/tests/it/media.rs`.
 - ✅ **TL-125 packet-frame-index**
   - `TapeFrames` reads a packet track's `FrameIndex` on demand from its keys, which carry ordinals (`Key::ordinal`).
-  - Where: `eventfull_packets/src/frames/`, `src/place.rs`; P2555#2dec-0540.
+  - Where: `eventfull_packets/src/frames/`, `src/place.rs`.
   - Tested: `eventfull_packets/tests/it/frames.rs`, `place.rs` unit tests; bench `packet-index`.
 - ✅ **TL-126 synth-closed-gop**
   - The synthetic recording closes every GOP by default (`synth::WriteOptions::closed_gop`), so keyframes are IDRs.
-  - Where: `eventfull_ffmpeg/src/video/probe.rs`, `src/synth.rs`; P2555#2dec-0723.
+  - Where: `eventfull_ffmpeg/src/video/probe.rs`, `src/synth.rs`.
   - Tested: `eventfull_ffmpeg/tests/it/packets.rs` `closed_gop_keeps_an_idr_at_every_keyframe_of_an_mp4_file`;
     `eventfull_packets/tests/it/round_trip.rs`.
 - ✅ **TL-127 tape-seek-cost**
   - `TapePackets` keeps each lane's `Keys` and rereads the store only on a change; `Keys::read_on` reads added keys.
-  - Where: `eventfull_packets/src/source.rs`, `src/keys.rs`; P2644#1dec-0821c.
+  - Where: `eventfull_packets/src/source.rs`, `src/keys.rs`.
   - Tested: `eventfull_packets/tests/it/follow.rs`; bench `packet-seek`.
 - ✅ **TL-128 series-look**
   - A host's `SeriesLook` (`Decoders::set_series_looks`) names a series track's channels, unit, sharing and value scale.
-  - Where: `eventfull_view/src/series/mod.rs`, `src/decode/mod.rs`; P2644#2dec-1403.
+  - Where: `eventfull_view/src/series/mod.rs`, `src/decode/mod.rs`.
   - Tested: `eventfull_view/tests/it/series.rs` `channel_names_name_lanes_and_cursor_values`.
 - ✅ **TL-129 player-fast-video**
   - Above 2x the player shows every frame of a `FastVideo` proxy, on its own reader thread
     (`PlayerSettings::fast_above`).
-  - Where: `eventfull_player/src/player.rs`, `src/readers.rs`, `src/shared.rs`; P2644#2dec-1403.
+  - Where: `eventfull_player/src/player.rs`, `src/readers.rs`, `src/shared.rs`.
   - Tested: `eventfull_player/tests/it/fast.rs`.
 - 🚧 **TL-130 picture-lane-keys**
   - `PictureLane` never reads on the UI thread: `FrameIndex`'s `poll_` calls answer from memory; it tiles by keys.
-  - Where: `eventfull_picture/src/index.rs`, `eventfull_packets/src/frames/`, `eventfull_view/src/frames/`;
-    P2644#2dec-1402.
+  - Where: `eventfull_picture/src/index.rs`, `eventfull_packets/src/frames/`, `eventfull_view/src/frames/`.
   - Tested: `eventfull_view/tests/it/frames.rs`; `eventfull_packets/tests/it/frames.rs`; bench `picture-lane`.
   - Open: a window on a long broadcast being written, played without stalls and under 1 GB.
 - ✅ **TL-131 series-hover**
   - A series lane's tooltip gives the pointer's time and each channel's value (`SeriesLane::hover`,
     `Timeline::pointed_values`).
-  - Where: `eventfull_view/src/series/mod.rs`, `eventfull_timeline/src/widget/mod.rs`; P2644#2dec-1403.
+  - Where: `eventfull_view/src/series/mod.rs`, `eventfull_timeline/src/widget/mod.rs`.
   - Tested: `eventfull_view/tests/it/series.rs`; `eventfull_timeline/tests/ui/widget.rs`
     `hovering_a_series_shows_each_channel_s_value`.
 - 🚧 **TL-132 zoom-cost**
   - A zoom step on a 4.4 h broadcast shows its picture lane in about 0.1 s (`VideoRead::keyframe_at`, `frames_at`).
-  - Where: `eventfull_view/src/frames/lane.rs`, `eventfull_picture/src/read.rs`, `eventfull_player/src/readers.rs`;
-    P2644#2dec-2002b.
+  - Where: `eventfull_view/src/frames/lane.rs`, `eventfull_picture/src/read.rs`, `eventfull_player/src/readers.rs`.
   - Tested: `eventfull_view/tests/it/frames.rs` `tiles_whose_frame_step_reaches_a_key_stand_for_keys`;
     `eventfull_ffmpeg/tests/it/read.rs`; `eventfull_timeline/tests/ui/widget.rs` `the_list_drawn_times_each_lane`.
   - Open: a packet lane of the whole broadcast takes 7 s to bin; single-frame tiles under 10 s take 0.7 s.
 - ✅ **TL-133 event-layers**
   - An events lane draws every current layer of its track (`EventLayers`, `layout_layers_into`).
-  - Where: `eventfull_view/src/events/layers.rs`, `eventfull_timeline/src/widget/layers.rs`; P2644#2dec-1512.
+  - Where: `eventfull_view/src/events/layers.rs`, `eventfull_timeline/src/widget/layers.rs`.
   - Tested: `eventfull_view/tests/it/event_layers.rs`; `eventfull_timeline/tests/ui/widget.rs`
     `a_track_of_chunk_runs_draws_every_runs_items`.
 - ✅ **TL-134 lane-notes**
   - Hovering a lane's name shows the host's note (`Timeline::set_lane_notes`, `LaneNotes`).
-  - Where: `eventfull_timeline/src/widget/heads.rs`; P2644#2dec-2042c.
+  - Where: `eventfull_timeline/src/widget/heads.rs`.
   - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_lane_s_name_shows_the_host_s_note`.
 - ✅ **TL-135 lane-resize**
   - A drag on a lane's edge in the heads sets its size, 16 to 800 points; `TimelineResponse::resized` reports it.
-  - Where: `eventfull_timeline/src/widget/heads.rs`; P2644#2dec-2042d.
+  - Where: `eventfull_timeline/src/widget/heads.rs`.
   - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_drag_on_a_lane_s_lower_edge_sets_its_size`.
 - 🚧 **TL-136 pan-cost**
   - A pan settles a frame after the last move where lanes show few items a point; sparse cells split below a leaf block.
-  - Where: `eventfull_view/src/events/cells.rs`; P2644#2dec-2245.
+  - Where: `eventfull_view/src/events/cells.rs`.
   - Tested: `eventfull_view/tests/it/events.rs` `a_sparse_track_zoomed_in_reads_about_what_it_shows`,
     `a_pan_never_changes_a_glyph_or_its_label`.
   - Open: spans of 15 min to 2 h still take 0.2 to 0.7 s; packet tracks overrun the 64 MiB chunk cache.
@@ -1203,78 +1204,82 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-138 lanes-behind**
   - "+N lanes" chips at both edges across count lanes past them; a click pages that way (`Arrangement::page_back`,
     `page_on`).
-  - Where: `eventfull_view/src/arrange/mod.rs`, `eventfull_timeline/src/window/`; P2555#3dec-1011.
+  - Where: `eventfull_view/src/arrange/mod.rs`, `eventfull_timeline/src/window/`.
   - Tested: `eventfull_view/tests/it/arrange.rs`; `eventfull_timeline/tests/ui/window.rs`
     `the_near_chip_brings_back_the_lanes_scrolled_past`.
 - ✅ **TL-139 view-width**
   - The readout bar's width button lists standard widths (`VIEW_WIDTHS`); a pick zooms about the cursor
     (`ViewState::set_span_s`).
-  - Where: `eventfull_view/src/width.rs`, `eventfull_timeline/src/window/width.rs`; P2555#3dec-1011b.
+  - Where: `eventfull_view/src/width.rs`, `eventfull_timeline/src/window/width.rs`.
   - Tested: `eventfull_view/tests/it/window.rs`; `eventfull_timeline/tests/ui/window.rs`
     `the_width_button_lists_standard_widths_and_zooms_about_the_cursor`.
 - ✅ **TL-140 timeline-follow**
   - Follow holds the cursor at a place on screen (`Follow::Place`, `Follow::Page`), with a ruler button and a handle.
-  - Where: `eventfull_view/src/transport.rs`, `src/state.rs`; `eventfull_timeline/src/ruler.rs`, `src/window/follow.rs`;
-    P2555#3dec-1010.
+  - Where: `eventfull_view/src/transport.rs`, `src/state.rs`; `eventfull_timeline/src/ruler.rs`, `src/window/follow.rs`.
   - Tested: `eventfull_view/tests/it/transport.rs`; `eventfull_timeline/tests/ui/transport.rs`
     `a_zoom_keeps_follow_about_the_handle`.
 - ✅ **TL-141 offsets-from-play-start**
   - While playing, cursor offsets count from where play began (`ViewState::played_from`, `Reference::PlayStart`).
-  - Where: `eventfull_view/src/state.rs`, `src/ruler/mod.rs`; P2644#3dec-1003b.
+  - Where: `eventfull_view/src/state.rs`, `src/ruler/mod.rs`.
   - Tested: `eventfull_view/tests/it/ruler.rs` `offsets_count_from_where_play_began_while_playing`;
     `eventfull_timeline/tests/ui/transport.rs` `the_offset_comb_holds_still_while_playing`.
 - ✅ **TL-142 packet-lane-time**
   - A packet lane draws each packet at its presentation tick (`Decoder::shown_at`); the menu offers decode order.
-  - Where: `eventfull_view/src/decode/media.rs`, `src/events/mod.rs`; `eventfull_timeline/src/widget/lane_menu.rs`;
-    P2555#3dec-1028.
+  - Where: `eventfull_view/src/decode/media.rs`, `src/events/mod.rs`; `eventfull_timeline/src/widget/lane_menu.rs`.
   - Tested: `eventfull_view/tests/it/media.rs` `packets_draw_at_their_presentation_ticks`;
     `eventfull_timeline/tests/ui/widget.rs`.
   - Open: packet rows with time down still draw at the decode tick.
 - ✅ **TL-143 lane-info**
   - An i button on a lane's name opens its track's full definition, a `Sheet` from `track_sheet`
     (`Timeline::toggle_info`).
-  - Where: `eventfull_view/src/sheet.rs`, `eventfull_timeline/src/widget/info.rs`, `src/card.rs`; P2555#3dec-1028b.
+  - Where: `eventfull_view/src/sheet.rs`, `eventfull_timeline/src/widget/info.rs`, `src/card.rs`.
   - Tested: `eventfull_timeline/tests/ui/widget.rs` `the_i_button_opens_the_track_s_definition`.
 - ✅ **TL-144 rich-tooltips**
   - Every tooltip and the info window draw as one card: title, time, grouped rows with units and marks
     (`eventfull_view::card`).
-  - Where: `eventfull_view/src/card.rs`, `src/decode/tooltip.rs`; `eventfull_timeline/src/card.rs`; P2555#3dec-1028c.
+  - Where: `eventfull_view/src/card.rs`, `src/decode/tooltip.rs`; `eventfull_timeline/src/card.rs`.
   - Tested: `eventfull_view/tests/it/media.rs`; `eventfull_timeline/tests/ui/widget.rs`
     `a_hovered_packet_shows_its_card`.
 - ✅ **TL-145 wheel-modifiers**
   - Shift+wheel scrolls time; Alt goes `FAST_WHEEL` (5) times as far; Alt+Shift both; Ctrl zooms.
   - Where: `eventfull_view/src/arrange/mod.rs` (`Wheel::along`, `Wheel::fast`), `eventfull_timeline/src/window/mod.rs`
-    (`Turn` undoes egui's Alt fold); P2555#3dec-1301b.
+    (`Turn` undoes egui's Alt fold).
   - Tested: `eventfull_timeline/tests/ui/window.rs` (`shift_turns_either_wheel_along_time`, `alt_*`);
     `eventfull_view/tests/it/arrange.rs`.
   - Open: with time down, a mouse without a sideways wheel scrolls lane columns by the chips and scroll bar only.
 - ✅ **TL-146 viewer-layout**
   - No toolbar row: name and orientation switch sit in the overview's head; the overview box pans and zooms on a drag.
-  - Where: `eventfull_view/src/arrange/`; `eventfull_timeline/src/window/` (`chrome.rs`, `overview.rs`);
-    P2555#3dec-1259.
+  - Where: `eventfull_view/src/arrange/`; `eventfull_timeline/src/window/` (`chrome.rs`, `overview.rs`).
   - Tested: `eventfull_view/tests/it/arrange.rs`; `eventfull_timeline/tests/ui/window.rs`.
   - Open: the marker lane's content (E7).
 - ✅ **TL-147 lane-sizes-per-orientation**
   - A lane keeps one size per orientation (`LaneDef::down_px`, `across_px`); default-size lanes grow to fill the window.
-  - Where: `eventfull_view/src/layout.rs`, `src/arrange/place.rs`; `eventfull_timeline/src/widget/heads.rs`;
-    P2555#3dec-1259b.
+  - Where: `eventfull_view/src/layout.rs`, `src/arrange/place.rs`; `eventfull_timeline/src/widget/heads.rs`.
   - Tested: `eventfull_view/tests/it/arrange.rs`, `tests/it/layout.rs`; `eventfull_timeline/tests/ui/widget.rs`
     `a_lane_keeps_its_size_for_each_way_time_runs`.
 - ✅ **TL-148 kept-looks**
   - An event lane decodes each sealed item's labels, colour category and shown place once and keeps them across layouts.
   - Where: `eventfull_view/src/decode/looks.rs` (`ItemLooks`, two generations of `LOOKS_ITEMS_MAX` 4096),
-    `LaneDecoder::with_looks`; the timeline worker keeps one per lane; P2555#2dec-2351.
+    `LaneDecoder::with_looks`; the timeline worker keeps one per lane.
   - Tested: `eventfull_view/tests/it/decode.rs` `kept_looks_decode_each_item_once`.
 - ✅ **TL-149 vertical-text**
   - With time down, a packet row's line wraps over the free lines before the next item (`packets/text.rs` `wrap`).
-  - Where: `eventfull_view/src/packets/` (`mod.rs`, `text.rs`), `eventfull_timeline/src/packets.rs`; P2555#3dec-1301.
+  - Where: `eventfull_view/src/packets/` (`mod.rs`, `text.rs`), `eventfull_timeline/src/packets.rs`.
   - Tested: `eventfull_view/tests/it/packets.rs` `a_row_wraps_its_line_until_the_next_item`; `eventfull_gpu` `v02_*`
     snapshots.
-- 📋 **TL-150 xy-view**
+- ✅ **TL-150 xy-view**
   - A spatial view beside the timeline: a path from two series (x, y) with optional heading, over a host-drawn background.
-  - Cursor, hover and selection link both ways through `ViewContext` (API-1): the selection highlights its stretch of
-    path, a click on the path moves the cursor; several runs as ghost layers.
-  - Open: everything; first consumer gripandgo (micromouse pose over the maze). Covers TL-20's open 2D orientation plot.
+    Cursor, skim and selection link both ways through `ViewContext` (API-1, IX-1): a click or a drag on the path puts
+    the cursor, the selection draws its stretch, other runs draw as ghosts. Each path draws at most 16 384 points a
+    frame: three 1 h runs at 1 kHz take 4.3 ms a frame (`eventfull_benchmarks` README, XY view).
+  - Where: `eventfull_view/src/xy/` (`XyPath`, `XyTransform`, `read_path`, `runs_with`); `eventfull_timeline/src/xy.rs`
+    (`XyView`); `eventfull_samples/src/xy.rs`; gallery page "Path beside the timeline", example `xy_view`; bench
+    `xy-view`.
+  - Tested: `eventfull_view/tests/it/xy.rs`; kittest `eventfull_timeline/tests/ui/xy.rs`; the gallery's page snapshot.
+  - Open: a run being written reads its closed frames only, not the open ones; series on another clock than the
+    context's are refused (`XyError::OtherClock`) until clock maps reach the view; ghosts line up by tick, not by run
+    start or distance (TL-153); no range selection made on the path itself; timed geometry is TL-152. First consumer
+    gripandgo (micromouse pose over the maze). Covers TL-20's open 2D orientation plot.
 - ✅ **TL-154 speed-sound**
   - Forward play above real time plays the sound at its own pitch: WSOLA in pure Rust, 40 ms frames, a 10 ms seek.
   - The sound clock counts the samples heard times the speed, so the picture keeps to the sound; backward has none.
@@ -1304,11 +1309,14 @@ nothing of how the user works with it. There was no cursor, no selection and no 
 that model; the new viewer starts here.
 
 - 🚧 **IX-1 cursor-and-skimmer**
-  - A click on a lane or the ruler parks the cursor, a drag scrubs it (TL-119); `ViewContext` shares it (API-1).
-  - Where: `eventfull_view/src/state.rs`, `context.rs`; `eventfull_timeline/src/window/mod.rs`.
+  - A click on a lane or the ruler parks the cursor, a drag scrubs it (TL-119); `ViewContext` shares it (API-1). The
+    time under the pointer is shared as the skim (`Shared::skim`); the timeline draws another view's as a dashed line.
+  - Where: `eventfull_view/src/state.rs`, `context.rs`; `eventfull_timeline/src/window/mod.rs`, `window/chrome.rs`
+    (`skim`), `widget/mod.rs`.
   - Tested: `eventfull_timeline/tests/ui/window.rs`
-    (`a_drag_on_the_ruler_or_the_lanes_moves_the_cursor_and_the_player_hears`), `eventfull_view/tests/it/context.rs`.
-  - Open: the skimmer following the pointer, its time and delta to the cursor, side views previewing it.
+    (`a_drag_on_the_ruler_or_the_lanes_moves_the_cursor_and_the_player_hears`), `tests/ui/widget.rs`
+    (`the_pointer_gives_its_time_and_another_view_skim_draws_a_line`), `eventfull_view/tests/it/context.rs`.
+  - Open: the skimmer at the timeline's own pointer, its time and delta to the cursor.
 - 🚧 **IX-2 selection-model**
   - `Selection` holds items and a range, the hover apart (`ViewState::hover`); linked views share both.
   - Where: `eventfull_view/src/state.rs`, `context.rs`, `command.rs`.
@@ -1353,7 +1361,7 @@ that model; the new viewer starts here.
 - 🚧 **IX-12 command-registry**
   - View commands by stable id and typed arguments (`Command`, `CommandArg`) in `COMMANDS`, run by `apply` on a
     `CommandEnv`; layout undo through `CommandHistory`; edit commands in `EDIT_COMMANDS`.
-  - Where: `eventfull_view/src/command.rs`, `edit/keys.rs`; P2555#18nov-0936.
+  - Where: `eventfull_view/src/command.rs`, `edit/keys.rs`.
   - Tested: `eventfull_view/tests/it/commands.rs`, `tests/it/transport.rs` (`transport_commands_run_on_the_view`).
   - Open: a `CommandEnv` over a store, command keys in the widget, a palette, macros, a start-up set, remote control.
 - 💡 **IX-13 ruler-as-control**
@@ -1448,12 +1456,12 @@ that model; the new viewer starts here.
 - ✅ **TRK-17 lane-placement-rules**
   - Lanes are placed by layout, hints, relations, path, then id (`TrackInfo::from(&TrackFacts)`); children nest, derived
     tracks hang under their source, a cycle breaks at its lowest id.
-  - Where: `eventfull_view/src/lanes.rs`; LP-3 of P2555 lane placement.
+  - Where: `eventfull_view/src/lanes.rs`.
   - Tested: `eventfull_view/tests/it/placement.rs`.
 - ✅ **TRK-18 overlay-lanes**
   - `Entry::Track::over` lists layers drawn over a host; `Layout::overlays` (`OverlayDef`, `LayerRef`) replaces `Over`
     hints. Refused past `LAYERS_MAX` (8) or a third value type; painting is TL-97.
-  - Where: `eventfull_view/src/lanes.rs`, `layout.rs`; LP-4 of P2555 lane placement.
+  - Where: `eventfull_view/src/lanes.rs`, `layout.rs`.
   - Tested: `eventfull_view/tests/it/overlays.rs`.
 - 📋 **TRK-19 pinned-run-layers**
   - A layer pinned to another run (`LayerRef::run`) will be read in that run; today it is not drawn (TL-97).
@@ -1544,14 +1552,14 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
 ## Widget API (`API`)
 
 - 🚧 **API-1 view-context**
-  - `ViewContext` shares cursor, hover, selection and window between views; `ViewState` links, pins and syncs to it.
-  - Where: `eventfull_view/src/context.rs`, `state.rs`; `eventfull_timeline/src/widget/mod.rs`; P2555#14nov-2105d,
-    P2555#18nov-0935b.
+  - `ViewContext` shares cursor, hover, skim, selection and window between views; `ViewState` links, pins and syncs to
+    it, a view without a time window through a `ViewLink` of its own (TL-150).
+  - Where: `eventfull_view/src/context.rs`, `state.rs`; `eventfull_timeline/src/widget/mod.rs`.
   - Tested: `eventfull_view/tests/it/context.rs`; kittest `eventfull_timeline/tests/ui/transport.rs`.
   - Open: the widget's hover and selection through the context; stacked views aligned to the pixel; a table and plots.
 - 🚧 **API-2 view-state**
   - `Layout` and named `Layouts` save lanes (`LaneDef`), groups, overlays, the reference clock (`ClockRef`), the window.
-  - Where: `eventfull_view/src/layout.rs`, `state.rs`, `build.rs`; wire `w1.4` (CORE-135); P2555#18nov-0936b.
+  - Where: `eventfull_view/src/layout.rs`, `state.rs`, `build.rs`; wire `w1.4` (CORE-135).
   - Tested: `eventfull_view/tests/it/layout.rs`; `tests/it/evolution.rs` (`version_and_bundle_follow_the_source`).
   - Open: formats, colour rules, markers and selections in the layout; picking a layout by a capture's content.
 - 🚧 **API-3 navigation-and-events**
@@ -1565,15 +1573,14 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Open: a short string for a view (window, layout, selection) and its parsing back.
 - ✅ **API-5 editable-user-items**
   - `Editor` runs `EditIntent`s on user items via the store per actor: undo, `CallHook` veto, snapping, conflicts.
-  - Where: `eventfull_view/src/intent.rs`, `src/edit/`; `eventfull_timeline/src/widget/edit.rs`; CORE-125;
-    P2555#18nov-0935c.
+  - Where: `eventfull_view/src/intent.rs`, `src/edit/`; `eventfull_timeline/src/widget/edit.rs`; CORE-125.
   - Tested: `eventfull_view/tests/it/edit.rs`; kittest `eventfull_timeline/tests/ui/edit.rs`.
-  - Open: an agent's op from a CLI (P2555#14nov-2106); items on other clocks (TL-112); background ranges.
+  - Open: an agent's op from a CLI; items on other clocks (TL-112); background ranges.
 
 ## Scenarios (`SCN`)
 
 One app, `eventfull-scenarios`, is eventfull's demo, benchmark and end-to-end test runner. A scenario is a story in
-steps; the same steps run in a window or headless with a report. Plan: tpm P2555 `design/scenarios.md`.
+steps; the same steps run in a window or headless with a report.
 
 - ✅ **SCN-1 scenario-frame**
   - A `Scenario`'s steps run in order (`run`, or a `Worker` thread), timed, with metrics and checks as report tables.
@@ -1598,29 +1605,21 @@ steps; the same steps run in a window or headless with a report. Plan: tpm P2555
   - Tested: `eventfull_scenarios/tests/it/main.rs` (`every_scenario_passes_at_test_size`).
 - 📋 **SCN-6 live-follow**
   - A capture up to 10 Gbit/s written live, read by another process at frame rate; reports rate, lag and drops.
-  - Where: P2555#15nov-1306b.
 - 📋 **SCN-7 motor-zoom**
   - An hour of three phase currents at 48 kHz zoomed in octaves to samples; layout time per zoom, cold and warm.
-  - Where: P2555#30nov-1913.
 - 📋 **SCN-8 picture-grid**
   - A picture track beside events, scrubbed and zoomed to thumbnails.
-  - Where: P2555#30nov-1913d.
   - Open: waits for TL-38.
 - 📋 **SCN-9 bus-scale**
   - 100 CAN tracks of up to 100M frames, panned and zoomed at full zoom-out; from the `widget` and `view-bins` benches.
-  - Where: P2555#30nov-1913b.
 - 📋 **SCN-10 report-upload**
   - Sends the headless report to a results server.
-  - Where: P2555#30nov-1913f.
 - 📋 **SCN-11 headless-frames**
   - The window binary draws the scenario page headless after each step; UI and worker time per frame as metrics.
-  - Where: P2555#30nov-1913c.
 - 📋 **SCN-12 store-read-benches**
   - Moves `eventfull_benchmarks`' store and read benches into scenarios; codec and SIMD microbenchmarks stay.
-  - Where: P2555#30nov-2040.
 - 📋 **SCN-13 lane-render-benches**
   - Moves `eventfull_benchmarks`' lane benches into scenarios: layout headless, painting through SCN-11.
-  - Where: P2555#30nov-2040b.
 
 ## Build and CI (`BUILD`)
 
@@ -1633,25 +1632,23 @@ steps; the same steps run in a window or headless with a report. Plan: tpm P2555
   - Open: the job lacks FFmpeg and ALSA development files, the pinned nightly and cargo-fuzz for `fuzz-smoke`.
 - 🚧 **BUILD-3 core-test-depth**
   - Property tests compare segments and the store's operations against naive models (CORE-129).
-  - Where: P2555#13oct-1537e.
   - Tested: `eventfull_store/tests/it/segments.rs` (`segments_match_a_naive_model`);
     `eventfull_store_ops/tests/it/model.rs`.
   - Open: Criterion benches on millions of events with a regression check; current benches report numbers only.
 - 📋 **BUILD-4 cd-and-downstream-check**
   - Rustdoc built and checked; a check that IOWeaver and RockFace still build against `main`.
-  - Where: P2555#13oct-1537f.
 - ✅ **BUILD-5 synthetic-workloads**
   - `eventfull_datagen` makes seeded event, span, CAN, series and video workloads; `eventfull_samples` caches each run.
-  - Where: `crates/eventfull_datagen/src/`; `crates/eventfull_samples/src/cache.rs`; P2555 time-storage bench.
+  - Where: `crates/eventfull_datagen/src/`; `crates/eventfull_samples/src/cache.rs`.
   - Tested: `eventfull_datagen/tests/it/main.rs`; `eventfull_samples/tests/it/cache.rs`.
 - ✅ **BUILD-6 time-storage-benchmarks**
   - `eventfull_benchmarks` times start-tick codecs, SIMD bit layouts (AVX-512, AVX2, NEON) and per-pixel lane rendering.
-  - Where: `crates/eventfull_benchmarks/src/` (`codec.rs`, `simd.rs`, `render.rs`); tpm P2555 `design/time-storage.md`.
+  - Where: `crates/eventfull_benchmarks/src/` (`codec.rs`, `simd.rs`, `render.rs`).
   - Tested: unit tests of every codec, layout and renderer.
 - ✅ **BUILD-7 samples-copy-shared**
   - `EventsRun::copied` keeps one copy per cached run in the samples cache (`<run>-copy`, made once, renamed whole);
     the cache keeps `GENERATIONS_KEPT` generations, others go after a day unused.
-  - Where: `eventfull_samples/src/cache.rs` (`copy_folder`, `prune`); P2555#3dec-1543.
+  - Where: `eventfull_samples/src/cache.rs` (`copy_folder`, `prune`).
   - Tested: `eventfull_samples/tests/it/cache.rs` `copied_leaves_nothing_in_the_temp_dir`.
 
 ## Event table (`TBL`)
@@ -1718,9 +1715,7 @@ Rules for the new viewer, each from complaints found in the survey:
 ## Where the collected items come from
 
 On 13 Oct 2026 the storage and timeline items of the consumers' trackers were collected here: IOWeaver and
-RockFace `FEATURES.md` and their Notion trackers (tpm `prj/P2482-ioweaver/notion-tracker.md`,
-`prj/P2536-rockface/notion-tracker.md`), the EF sub-tracker (tpm `prj/P2555-eventfull/notion-tracker.md`) and the
-journal of 1 Jun 2024. The apps' own lines should point to the entry here.
+RockFace `FEATURES.md`, their other trackers and the journal of 1 Jun 2024. The apps' own lines should point to the entry here.
 
 ### Related items that stay in the apps
 
@@ -1730,12 +1725,12 @@ They use the timeline but know a protocol, a device or an app's UI, so they are 
   needs nothing from this repo yet), DEC-2 (I2C, CAN); RockFace TL-1 (target state, probe, RTT, defmt tracks), TL-2
   (defmt timestamps and timeshift), TL-7 (split the defmt track), TL-8 (tracks per MCU).
 - Reset detection: IOWeaver TL-6; RockFace TL-3, TL-5, TL-6, TL-11.
-- Other views fed from tracks: count view (IOWeaver VIEW-3, N#42), bus load (VIEW-5, N#98), register viewer
-  (VIEW-7, N#29), widget grid, gauges and LEDs (N#41, N#99-N#102, N#134), hex and ASCII viewers (VIEW-11, VIEW-12),
-  rerun for 3D data and pictures (N#51). The event table and the track overview are tracked here as TBL-1 and
+- Other views fed from tracks: count view (IOWeaver VIEW-3), bus load (VIEW-5), register viewer
+  (VIEW-7), widget grid, gauges and LEDs, hex and ASCII viewers (VIEW-11, VIEW-12),
+  rerun for 3D data and pictures. The event table and the track overview are tracked here as TBL-1 and
   TBL-2, the plot as TL-20.
 - Search and analysis: the engines are here (CORE-24, CORE-41, CORE-43, CORE-46, CORE-47, CORE-38); the app keeps
-  what knows a protocol, such as register extractors for I2C, DBC for CAN (N#109) and the UI around them.
+  what knows a protocol, such as register extractors for I2C, DBC for CAN and the UI around them.
 - Recording and replay: IOWeaver DEV-17 (recorded-but-not-pulled data on the timeline), TX-7 (replay onto the
   timeline).
 
@@ -1761,24 +1756,22 @@ They use the timeline but know a protocol, a device or an app's UI, so they are 
   left with the egui painters; replaced by GPU lane bodies (TL-95): `eventfull_gpu/src/series.rs` over ve_gpu
   `Batch::columns`.
 - ❌ **TL-88 egui-lane-body-painters**: lane bodies drawn as egui shapes and tessellated by egui go with drawing them on
-  the GPU directly (P2555#23nov-2029); their per-frame allocations (the hatch's bands, meshes grown without a reserve,
+  the GPU directly; their per-frame allocations (the hatch's bands, meshes grown without a reserve,
   the tessellator's output) are left as they are until then.
-- ❌ **CORE-1 Track**: removed with `eventfull_legacy`; events tracks of the store (CORE-19). Host-time pushes:
-  P2555#20nov-0714.
+- ❌ **CORE-1 Track**: removed with `eventfull_legacy`; events tracks of the store (CORE-19).
 - ❌ **CORE-2 Track queries**: removed with `eventfull_legacy`; `EventReads` by range and ordinal, `ItemRef`.
-- ❌ **CORE-3 Track mutation**: removed with `eventfull_legacy`. Growing spans: P2555#20nov-0714b; timeshift as a map
-  segment (P2555#14nov-2105).
+- ❌ **CORE-3 Track mutation**: removed with `eventfull_legacy`.
 - ❌ **CORE-8 Event generator**: removed with `eventfull_legacy`; `eventfull_datagen` and `eventfull_samples`.
 - ❌ **CORE-9 Ty and BinaryFormat**: removed with `eventfull_legacy`; item types are wire_weaver types (CORE-63).
 - ❌ **CORE-10 Instant/Duration**: removed with `eventfull_legacy`; `eventfull_time` (CORE-62).
 - ❌ **CORE-18 fill-track generator**: removed with `eventfull_legacy` and the tests that used it.
 - ❌ **CORE-12 Count with saturating_add**: `TrackStats` is gone with `eventfull_legacy`.
 - ❌ **CORE-13 Lazy stats**: `TrackStats` is gone with `eventfull_legacy`.
-- ❌ **CORE-14 timeshift and active_ranges**: both gone with `eventfull_legacy`; capture state is P2555#20nov-0714c.
+- ❌ **CORE-14 timeshift and active_ranges**: both gone with `eventfull_legacy`.
 - ❌ **CORE-40 events-vanish-briefly**: the legacy `Track` it was seen on is removed; recheck once RockFace runs on the
-  store (P2555#20nov-0744).
+  store.
 - ❌ **TL-1 TimelineView**: the legacy widget is removed with `eventfull_legacy`; the assembled widget over the store is
-  widget-on-store (P2555#14nov-2105d).
+  widget-on-store.
 - ❌ **TL-2 Pluggable per-protocol rendering**: removed with the legacy widget; decoders keyed by item type are TL-90.
 - ❌ **TL-3 Hover and tooltips for event groups**: removed with the legacy widget; item and group tooltips are named on
   widget-on-store.

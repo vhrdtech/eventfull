@@ -470,7 +470,7 @@ fn epoch(store: &Store, ctx: &Context, shared: &Shared, st: &mut State, (runs, r
         };
         if changed {
             let changes = st.sub.take();
-            readers.changed();
+            readers.changed(store);
             // a failed snapshot leaves the catalogue as it was; the next change tries again
             let moved = st.catalogue.refresh(store, &changes).unwrap_or(false);
             if moved || runs.touched(&changes) {
@@ -716,6 +716,7 @@ fn lay_out_lane(
                 value: value.or(look.as_ref().map(|l| &l.value)).unwrap_or(c.value),
                 cursor,
                 hover,
+                wrap: look.as_ref().and_then(|l| l.wrap),
             };
             readers.series(store, facts, &input, lane)
         }

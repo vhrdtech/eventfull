@@ -581,7 +581,7 @@ fn painted_texts(run: impl FnMut(&Ui)) -> Vec<(String, Rect, Rect)> {
     panic!("the theme's fonts did not install");
 }
 
-/// P2555#21nov-1158: the head names the first wall label's time in full, never cut to "00:" or "00:01:40.": at the
+/// TL-77: the head names the first wall label's time in full, never cut to "00:" or "00:01:40.": at the
 /// gallery's head (140 points at least, grown to [ruler::head_need], live with its switch), at the book shots' (120
 /// points, painted alone, on device clocks without a date), and time down at the ruler's own thickness, as long as
 /// it needs or, wide, 40 points short, for every style, zoom and clock.

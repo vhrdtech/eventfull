@@ -21,10 +21,6 @@ allow = [
     "Zlib",
 ]
 
-[licenses.private]
-# The workspace's own crates are unpublished and carry no licence yet.
-ignore = true
-
 [[licenses.exceptions]]
 # egui_kittest's image diff (dify) prints with colored; tests only, never in a consumer's build.
 crate = "colored"

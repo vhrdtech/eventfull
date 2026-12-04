@@ -202,7 +202,7 @@ impl PieceSources for MemoryChain {
     }
 
     // TODO(TL-87): borrow a closed piece's bytes (in_place) once ww_tape freezes it into one Arc<[u8]>
-    // (P2646#23nov-1608); until then a chunk's block is copied before its parse.
+    // Until then a chunk's block is copied before its parse.
 
     fn in_memory(&self) -> bool {
         true

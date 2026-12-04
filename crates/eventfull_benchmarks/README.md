@@ -22,6 +22,7 @@ cargo run --release -p eventfull_benchmarks -- blocking SCRATCH
 cargo run --release -p eventfull_benchmarks -- summary-kernel
 cargo run --release -p eventfull_benchmarks -- selfperf /tmp
 cargo run --release -p eventfull_benchmarks -- ruler
+cargo run --release -p eventfull_benchmarks -- xy-view
 TMPDIR=SCRATCH cargo run --release -p eventfull_benchmarks -- event-lane [EVENTS]
 TMPDIR=SCRATCH cargo run --release -p eventfull_benchmarks -- view-bins [EVENTS [LANES]]
 cargo run --release -p eventfull_benchmarks -- widget SCRATCH [EVENTS [HOURS]]
@@ -179,6 +180,27 @@ on the UI thread; the worker's warm list allocates nothing (`eventfull_timeline`
 - each style in both orientations at the five zooms of frame 12 on a 2000 point ruler
 - a true-time window over 100 000 idle and data stretches
 
+## XY view
+
+`xy-view` times the XY view (`eventfull_timeline::xy`, TL-150) headless in an 800 x 600 point egui context. It draws
+three runs of a figure-eight at 1 kHz, the current one and two ghosts, with the cursor and a 2 s selection. Each frame
+counts the view, its trace and the tessellation; the paths column is the trace and shapes alone. The 10 min runs are
+written to a store in `TMPDIR` (about 22 MB) and read back with `read_path`; the 1 h runs are built in memory.
+
+Measured on m1-omarchy (Apple M1, 10 cores), 4 Dec 2026, median ms over 200 frames:
+
+| Runs | Case | Points | Paths | Frame | p95 |
+|---|---|---|---|---|---|
+| 3 x 10 min | fitted | 36 283 | 1.39 | 2.14 | 2.89 |
+| 3 x 10 min | panning | 36 283 | 1.34 | 2.05 | 2.79 |
+| 3 x 10 min | zoomed 20 x | 37 136 | 0.64 | 1.49 | 1.92 |
+| 3 x 1 h | fitted | 31 984 | 3.62 | 4.26 | 6.01 |
+| 3 x 1 h | panning | 31 984 | 3.62 | 4.27 | 4.77 |
+| 3 x 1 h | zoomed 1000 x | 22 428 | 1.01 | 1.50 | 1.96 |
+
+A path draws at most 16 384 points a frame however long it is: fitted, the hour's laps draw at a coarser step. Reading
+a 10 min run takes 25 ms.
+
 ## Series lane
 
 `series-lane SCRATCH [HOURS]` times the series lane's layout (eventfull_view, frame 4) on a 2000 point lane over frame 4's
@@ -205,7 +227,7 @@ its `series_columns` read alone.
 
 In a 1 h run the 36 s window reads level 0 at about 13 nodes a point (27 008 nodes).
 
-Before P2555#19nov-0757 it took 3.7 to 3.9 ms of the lane and 4.8 ms of `series_summaries` alone. After it, 0.70 ms of the
+Before CORE-50 it took 3.7 to 3.9 ms of the lane and 4.8 ms of `series_summaries` alone. After it, 0.70 ms of the
 lane and 0.36 ms of the store (build-1, load 7).
 
 A case over budget fails the run.
@@ -229,7 +251,7 @@ ms:
 | 2^24 | level 1 | 2 050 / 2 050 | 0.29 | 7.3 |
 | whole run | level 2 | 2 642 / 1 324 | 0.22 | 5.2 |
 
-Before P2555#19nov-0757 a column folded its 1 to 8 nodes one by one. That took warm 2.2 to 2.3 ms at 2^20 and 2^24
+Before CORE-50 a column folded its 1 to 8 nodes one by one. That took warm 2.2 to 2.3 ms at 2^20 and 2^24
 (16 392 nodes), cold 15 to 17 ms.
 
 A cold read decodes every node of the 2 KB summary blocks under the window once, about 2.5 µs a block. Its cost follows

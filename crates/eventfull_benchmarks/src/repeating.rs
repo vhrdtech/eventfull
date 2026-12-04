@@ -1,4 +1,4 @@
-//! The repeat finder's time (P2555#19nov-1722): the two 10 M item workloads of the store's tests, timed here against
+//! The repeat finder's time (CORE-7): the two 10 M item workloads of the store's tests, timed here against
 //! their budgets, since the tests bound the finder's work by its steps, not by the clock.
 //!
 //! - R9: a repeat of three payloads over 10 M items at depth 4, budget [R9_BUDGET_S].

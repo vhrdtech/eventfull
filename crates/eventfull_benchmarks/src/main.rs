@@ -1,5 +1,5 @@
 //! Benchmarks of event time representations: candidate codecs for the start ticks of a sealed chunk, measured on
-//! generated and real workloads (design and results: tpm `prj/P2555-eventfull/design/time-storage.md`).
+//! generated and real workloads.
 //!
 //! - `run DATA_DIR [--quick] [WORKLOAD]`: bytes per event and operation times of every codec, per workload
 //!   (`CHUNK=N` sets the chunk size, default 4096). Real captures in DATA_DIR are used when present, else skipped.
@@ -96,6 +96,7 @@ mod timing;
 mod track;
 mod view_bins;
 mod widget;
+mod xy_view;
 
 use codec::{
     Codec, Delta128, DeltaVar, Dod128, DodVar, Durations, EliasFano, Fixed, For128, Lin64, Lin128, Lin256, LinC128, LinC256, Raw, end_sizes,
@@ -450,6 +451,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             gpu_lanes::run(pick, frames, save)?;
         }
         Some("ruler") => ruler::run()?,
+        Some("xy-view") => xy_view::run()?,
         Some("event-lane") => event_lane::run(args.get(2).map(|s| s.parse()).transpose()?)?,
         Some("view-bins") => view_bins::run(args.get(2).map(|s| s.parse()).transpose()?, args.get(3).map(|s| s.parse()).transpose()?)?,
         Some("widget") => widget::run(
