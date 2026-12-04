@@ -246,7 +246,7 @@ fn each_speed_keeps_the_picture_on_the_clock_and_forward_the_sound() {
     }
 }
 
-/// TL-151: above real time the device hears sound all along, and the sound heard is the source's at the clock, within
+/// TL-154: above real time the device hears sound all along, and the sound heard is the source's at the clock, within
 /// the stretch's seek window and half a frame.
 #[test]
 fn sound_faster_than_real_time_is_heard_at_the_clock() {

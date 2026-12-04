@@ -1,4 +1,4 @@
-//! Sound played faster at its own pitch (TL-151): WSOLA, waveform-similarity overlap-add.
+//! Sound played faster at its own pitch (TL-154): WSOLA, waveform-similarity overlap-add.
 //!
 //! Sound played `times` faster by taking every `times`-th sample rises in pitch, as a tape run fast does. WSOLA keeps
 //! the pitch: it cuts the sound into short frames, takes one frame of the source each `times` half frames, and lays the

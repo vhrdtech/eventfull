@@ -1036,7 +1036,7 @@ checked against the code on 3 Dec 2026.
   - Open: `HwDecode::D3d11va` opens no device.
 - 🚧 **TL-104 media-player**
   - `eventfull_player`: plays any `VideoRead` and `SoundRead` on reader threads, clocked by the sound heard; seek,
-    scrub, J/K/L; sound at every forward speed (TL-151).
+    scrub, J/K/L; sound at every forward speed (TL-154).
   - Where: `crates/eventfull_player/src/` (`player.rs`, `readers.rs`, `audio.rs`, `frames.rs`); P2555#30nov-2130c.
   - Tested: `eventfull_player` `tests/it/` (`play.rs`, `synth.rs`, `fast.rs`).
   - Open: reverse and fast play measured on a real recording.
@@ -1272,7 +1272,7 @@ checked against the code on 3 Dec 2026.
   - Cursor, hover and selection link both ways through `ViewContext` (API-1): the selection highlights its stretch of
     path, a click on the path moves the cursor; several runs as ghost layers.
   - Open: everything; first consumer gripandgo (micromouse pose over the maze). Covers TL-20's open 2D orientation plot.
-- ✅ **TL-151 speed-sound**
+- ✅ **TL-154 speed-sound**
   - Forward play above real time plays the sound at its own pitch: WSOLA in pure Rust, 40 ms frames, a 10 ms seek.
   - The sound clock counts the samples heard times the speed, so the picture keeps to the sound; backward has none.
   - Where: `eventfull_player/src/stretch.rs`, `readers.rs`, `player.rs`; `PlayerSettings::stretch_frame_ms`,

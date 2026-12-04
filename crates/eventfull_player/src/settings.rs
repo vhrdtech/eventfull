@@ -24,7 +24,7 @@ pub const THUMB_REQUESTS_MAX: usize = 64;
 /// and the frame where it stops decodes once.
 pub const SCRUB_SETTLE_MS: u32 = 120;
 
-/// Milliseconds of a frame of the sound played faster than real time (TL-151).
+/// Milliseconds of a frame of the sound played faster than real time (TL-154).
 ///
 /// One frame of the source is taken each `times` half frames and laid half over the next. Longer frames carry pitch
 /// better and blur quick sounds more.

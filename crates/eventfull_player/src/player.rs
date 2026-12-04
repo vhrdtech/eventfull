@@ -338,7 +338,7 @@ impl Player {
     }
 
     /// Plays at `speed` from the playhead: forward on the sound device's clock, the sound at its own pitch at any speed
-    /// (TL-151); backward without sound on the wall clock. Past [PlayerSettings::fast_above] the fast video where it
+    /// (TL-154); backward without sound on the wall clock. Past [PlayerSettings::fast_above] the fast video where it
     /// covers the playhead, else keyframes only.
     pub fn play(&mut self, speed: Speed) {
         let t = self.position();
