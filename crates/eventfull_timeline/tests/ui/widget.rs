@@ -20,7 +20,7 @@ use eventfull_view::{LayoutOwned, ViewState, Window};
 use crate::cpu_harness;
 
 /// How long a test waits for the worker before it fails.
-const SETTLE: Duration = Duration::from_secs(30);
+pub(crate) const SETTLE: Duration = Duration::from_secs(30);
 const SIZE: [f32; 2] = [1200.0, 700.0];
 /// The run the overview and a double-click fit to.
 const RUN_NS: i64 = 2_000_000_000;
@@ -59,10 +59,10 @@ impl SurfaceProvider for Recorder {
     }
 }
 
-struct State {
-    sample: SampleStore,
-    timeline: Option<Timeline>,
-    view: ViewState,
+pub(crate) struct State {
+    pub(crate) sample: SampleStore,
+    pub(crate) timeline: Option<Timeline>,
+    pub(crate) view: ViewState,
     layout: LayoutOwned,
     recorder: Recorder,
     /// Each lane size a frame set, in order.
@@ -73,7 +73,7 @@ fn state(seed: u64) -> State {
     state_of(SampleStore::new(seed).expect("sample store"))
 }
 
-fn state_of(sample: SampleStore) -> State {
+pub(crate) fn state_of(sample: SampleStore) -> State {
     let clock = eventfull_samples::ns_clock().expect("clock");
     let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, 2.0).expect("window");
     let view = ViewState::new(clock, window).expect("view");
@@ -97,7 +97,7 @@ fn harness_with(seed: u64, start: fn()) -> Harness<'static, State> {
 }
 
 /// The harness over `state`, its worker running `start` first.
-fn harness_of(state: State, start: fn()) -> Harness<'static, State> {
+pub(crate) fn harness_of(state: State, start: fn()) -> Harness<'static, State> {
     harness_with_options(state, TimelineOptions { worker_start: Some(start), ..TimelineOptions::default() })
 }
 
@@ -130,7 +130,7 @@ fn harness_with_options(state: State, options: TimelineOptions) -> Harness<'stat
 }
 
 /// Steps until the timeline's list answers the frame's request, at most `max` frames.
-fn settle(h: &mut Harness<'_, State>, max: usize) {
+pub(crate) fn settle(h: &mut Harness<'_, State>, max: usize) {
     for _ in 0..max {
         h.step();
         let Some(t) = h.state_mut().timeline.as_mut() else { continue };
@@ -466,7 +466,7 @@ fn the_hovered_mark_is_its_lane_s_focus() {
 }
 
 /// Presses `button` at `at`, moves by `by`, releases it, a frame for each.
-fn drag(h: &mut Harness<'_, State>, at: egui::Pos2, by: egui::Vec2, button: egui::PointerButton) {
+pub(crate) fn drag(h: &mut Harness<'_, State>, at: egui::Pos2, by: egui::Vec2, button: egui::PointerButton) {
     let press = |pos, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
     h.event(egui::Event::PointerMoved(at));
     h.event(press(at, true));

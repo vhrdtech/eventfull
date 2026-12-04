@@ -16,6 +16,7 @@ use eventfull_store::{Catalogue, ItemTimes, Store, Subscription, TrackFacts, Tra
 use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick};
 use eventfull_view::decode::{DecoderKind, Decoders, ItemLooks, LaneDecoder, TOOLTIP_ITEMS_MAX, Tooltip};
 use eventfull_view::events::{BinCache, CountScale, EventLane, EventLaneInput, EventLayers, FlagTable, GroupGlyph, ItemTime};
+use eventfull_view::jump::Neighbours;
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
 use eventfull_view::series::{Channels, Extents, SeriesLane, SeriesLaneInput, ValueAxisState};
 use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
@@ -86,6 +87,8 @@ pub(crate) struct Request {
     pub selected: Option<(TrackId, u64)>,
     /// The tracks whose info windows are open: each gets its sheet (TL-143).
     pub info: Vec<TrackId>,
+    /// The track of the lane under the pointer on the view's axis, for where its jump buttons go (TL-27).
+    pub jump: Option<TrackId>,
 }
 
 /// Decoders compared by identity: a request changes when they are replaced.
@@ -143,6 +146,7 @@ impl Request {
         }
         self.selected = other.selected;
         self.info.clone_from(&other.info);
+        self.jump = other.jump;
     }
 }
 
@@ -185,6 +189,19 @@ pub(crate) struct DrawList {
     pub info: Vec<super::info::TrackSheet>,
     /// Each laid out track's kind and item type, `packets · eventfull_core Packet`, kept until the catalogue drops it.
     pub kinds: BTreeMap<TrackId, String>,
+    /// Where the jumps of the lane the request named go (TL-27).
+    pub jump: Option<Jump>,
+}
+
+/// Where the jumps of a lane go from a window (TL-27), as the worker read them.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Jump {
+    /// The lane's track.
+    pub track: TrackId,
+    /// The window they were read from.
+    pub window: Window,
+    /// The ticks they go to, or why the track did not read.
+    pub ends: Result<Neighbours, String>,
 }
 
 /// A lane group's clock without a map to the view's, and the window its lanes were laid out over (TL-23).
@@ -209,6 +226,7 @@ impl DrawList {
             lane_times: Vec::new(),
             info: Vec::new(),
             kinds: BTreeMap::new(),
+            jump: None,
         }
     }
 }
@@ -517,6 +535,7 @@ struct Lanes<'a> {
 fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>, r: &Request, list: &mut DrawList) {
     let Lanes { tracks, axis, bins, glyphs, ranges, own, budget, now } = lanes;
     list.pending = false;
+    list.jump = None;
     if !Arc::ptr_eq(&list.tracks, tracks) {
         list.tracks = Arc::clone(tracks);
         list.lanes.retain(|t, _| tracks.get(*t).is_some());
@@ -577,6 +596,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         }
     }
     hover(store, (readers, tracks), r, &mut list.hovered);
+    list.jump = jump(store, (readers, tracks), r);
     list.info.clear();
     for &t in &r.info {
         let Some(facts) = tracks.get(t) else { continue };
@@ -637,6 +657,19 @@ fn hover(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Request,
     }
     // lines that do not read are left out; the items' times still show
     lane.tooltip(ask.ordinals.clone(), &mut out.tooltip).ok();
+}
+
+/// Where the jumps of the lane `r` names go from its window; none when it names none or its window has no ticks.
+fn jump(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Request) -> Option<Jump> {
+    let track = r.jump?;
+    let facts = tracks.get(track)?;
+    let window = r.window.visible(&r.clock).ok()?;
+    let ends = if facts.clock == r.clock.key() {
+        readers.neighbours(store, facts, window).map_err(|e| e.to_string())
+    } else {
+        Err("the track counts another clock than the view's".to_owned())
+    };
+    Some(Jump { track, window: r.window, ends })
 }
 
 /// Lays out the lane of `facts`, `across_px` thick, into `body`; a series on the shared range `value` draws its

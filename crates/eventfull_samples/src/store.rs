@@ -425,6 +425,39 @@ impl SampleStore {
         track.ok_or(SampleError::Empty)
     }
 
+    /// Writes series track `label` as one closed run of stretches with gaps between them: for each `(start, n)`, `n`
+    /// samples every `period_ns` from tick `start`. The run is put over its ticks, first sample to last.
+    ///
+    /// # Errors
+    ///
+    /// No stretch, or the store refused: one starting within a period of the one before.
+    pub fn gapped_series(&self, label: &str, period_ns: u64, stretches: &[(i64, usize)]) -> Result<TrackId, SampleError> {
+        let (Some(&(first, _)), Some(&(last, n))) = (stretches.first(), stretches.last()) else {
+            return Err(SampleError::Empty);
+        };
+        let (mut w, number) = self.chunk_run(label, 0)?;
+        let period = Ratio64::new(period_ns, 1).ok_or(SampleError::Empty)?;
+        let d = crate::series::def(label, number, (1, Element::I16), period, Magnitude::pow10(-3))?;
+        let mut s = w.add_series_track(&d, Tick(first), None, SeriesChain::Own)?;
+        for &(start, n) in stretches {
+            s.gap(Tick(start))?;
+            let samples: Vec<i16> = (0..n).map(triangle).collect();
+            s.push_samples(&samples)?;
+        }
+        drop(s);
+        let run = w.id();
+        w.close(CloseAs::Closed)?;
+        let end = i64::try_from(n)
+            .ok()
+            .and_then(|n| n.checked_mul(i64::try_from(period_ns).ok()?))
+            .map(|d| last.saturating_add(d));
+        let span = end.and_then(|e| eventfull_time::TickSpan::new(Tick(first), Tick(e))).ok_or(SampleError::Empty)?;
+        let id = track_def_id(&d);
+        self.store
+            .put(run, &[id], Some(eventfull_core::ClockSpan { clock: crate::HOST, span }), Aborted::Refuse)?;
+        Ok(id)
+    }
+
     /// A run for chunk `k` of track `label`, and its clock's number.
     fn chunk_run(&self, label: &str, k: u32) -> Result<(StoreWriter, u32), SampleError> {
         let mut r = record();

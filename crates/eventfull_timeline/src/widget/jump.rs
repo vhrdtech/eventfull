@@ -1,0 +1,185 @@
+//! A lane's jump buttons and keys (TL-27): while the pointer is near a lane's start or end along the axis, a button
+//! there moves the view to the track's previous or next data outside the window, the zoom kept; `[` and `]` do the
+//! same for the lane under the pointer. A button with nowhere to go shows disabled and its tooltip says why.
+
+use egui::{CursorIcon, Key, Pos2, Rect, Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2};
+use eventfull_core::TrackId;
+use eventfull_time::{Rounding, Tick};
+use eventfull_view::{Orientation, ViewState, WindowError};
+
+use super::worker::Jump;
+use crate::theme::Theme;
+
+/// How near a lane's start or end along the axis the pointer shows its button there, in points.
+pub const JUMP_REACH_PX: f32 = 48.0;
+/// A jump button's size, in points: a square this wide.
+const BUTTON_PX: f32 = 18.0;
+/// Between a jump button and its lane's end, in points.
+const INSET_PX: f32 = 4.0;
+
+/// The previous or the next jump.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum End {
+    /// Back in time, at the lane's start.
+    Before,
+    /// On in time, at the lane's end.
+    After,
+}
+
+/// The lane under the pointer, as its jumps need it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct JumpLane {
+    /// The track its pointer reads: an overlay's active layer.
+    pub track: TrackId,
+    /// Its body on screen.
+    pub body: Rect,
+    /// It lies on the view's axis, not in a lane group on a clock of its own.
+    pub main: bool,
+    /// It draws a series: its jumps go between stretches after gaps.
+    pub series: bool,
+}
+
+/// One frame of the jumps of `lane`, from where the worker found them (`answer`): its buttons near the pointer, and
+/// `[` and `]`. True when the view moved.
+///
+/// # Errors
+///
+/// A window the view refuses to move to.
+pub(super) fn frame(
+    ui: &Ui,
+    (theme, name): (&Theme, &str),
+    view: &mut ViewState,
+    o: Orientation,
+    lane: Option<&JumpLane>,
+    answer: Option<&Jump>,
+) -> Result<bool, WindowError> {
+    let Some(lane) = lane else { return Ok(false) };
+    let mut go = None;
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    // a text field taking the keyboard keeps the keys
+    let keys = !ui.ctx().egui_wants_keyboard_input();
+    for end in [End::Before, End::After] {
+        let target = target(lane, answer, view, end);
+        if keys && keyed(ui, end) {
+            go = target.as_ref().ok().copied().or(go);
+        }
+        if !pointer.is_some_and(|p| near(lane.body, o, end, p)) {
+            continue;
+        }
+        let r = button_rect(lane.body, o, end);
+        let id = ui.id().with(("eventfull-lane-jump", lane.track.0, end == End::After));
+        let resp = ui.interact(r, id, Sense::click());
+        let enabled = target.is_ok();
+        let what = noun(lane.series, end);
+        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, format!("{what} on {name}")));
+        if enabled && resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        paint(ui, theme, r, o, end, (enabled, resp.hovered()));
+        let tip = match &target {
+            Ok(t) => {
+                let at = view.clock().display(*t, Rounding::NearestEven).map_or_else(|| t.0.to_string(), |s| s.to_string());
+                let key = if end == End::Before { "[" } else { "]" };
+                format!("{what} at {at} ({key})")
+            }
+            Err(why) => why.clone(),
+        };
+        if resp.on_hover_text(tip).clicked()
+            && let Ok(t) = target
+        {
+            go = Some(t);
+        }
+    }
+    match go {
+        Some(t) => view.centre_on(t).map(|()| true),
+        None => Ok(false),
+    }
+}
+
+/// Whether the jump key of `end` was pressed this frame.
+fn keyed(ui: &Ui, end: End) -> bool {
+    let key = match end {
+        End::Before => Key::OpenBracket,
+        End::After => Key::CloseBracket,
+    };
+    ui.input(|i| i.key_pressed(key))
+}
+
+/// What the jump of `end` goes to on a lane: an item, or a stretch after a gap.
+fn noun(series: bool, end: End) -> &'static str {
+    match (series, end) {
+        (false, End::Before) => "Previous item",
+        (false, End::After) => "Next item",
+        (true, End::Before) => "Previous stretch",
+        (true, End::After) => "Next stretch",
+    }
+}
+
+/// Where the jump of `end` on `lane` goes from the view's window, or why it goes nowhere.
+fn target(lane: &JumpLane, answer: Option<&Jump>, view: &ViewState, end: End) -> Result<Tick, String> {
+    if !lane.main {
+        return Err("No jumps: this lane counts a clock of its own".to_owned());
+    }
+    let Some(j) = answer.filter(|j| j.track == lane.track && j.window == view.window()) else {
+        return Err("Looking for this track's data around the view…".to_owned());
+    };
+    let n = j.ends.as_ref().map_err(|e| format!("No jumps: {e}"))?;
+    let (to, none) = match (end, lane.series) {
+        (End::Before, false) => (n.before, "No item starts before the view on this track"),
+        (End::After, false) => (n.after, "No item starts after the view on this track"),
+        (End::Before, true) => (n.before, "No stretch of samples ends before the view on this track"),
+        (End::After, true) => (n.after, "No stretch of samples starts after a gap past the view on this track"),
+    };
+    to.ok_or_else(|| none.to_owned())
+}
+
+/// Whether `p` lies in `body` within [JUMP_REACH_PX] of its `end` along the axis.
+fn near(body: Rect, o: Orientation, end: End, p: Pos2) -> bool {
+    if !body.contains(p) {
+        return false;
+    }
+    let (along, lo, hi) = match o {
+        Orientation::Horizontal => (p.x, body.left(), body.right()),
+        Orientation::Vertical => (p.y, body.top(), body.bottom()),
+    };
+    match end {
+        End::Before => along - lo <= JUMP_REACH_PX,
+        End::After => hi - along <= JUMP_REACH_PX,
+    }
+}
+
+/// The box of the jump button of `end` in a lane's `body`: inset from that end, centred across.
+pub(super) fn button_rect(body: Rect, o: Orientation, end: End) -> Rect {
+    let c = body.center();
+    let half = BUTTON_PX / 2.0;
+    let centre = match (o, end) {
+        (Orientation::Horizontal, End::Before) => pos2(body.left() + INSET_PX + half, c.y),
+        (Orientation::Horizontal, End::After) => pos2(body.right() - INSET_PX - half, c.y),
+        (Orientation::Vertical, End::Before) => pos2(c.x, body.top() + INSET_PX + half),
+        (Orientation::Vertical, End::After) => pos2(c.x, body.bottom() - INSET_PX - half),
+    };
+    Rect::from_center_size(centre, vec2(BUTTON_PX, BUTTON_PX))
+}
+
+/// Paints a jump button in `r`: a raised square with a chevron towards its end, faint while it goes nowhere and dark
+/// while the pointer is over it.
+fn paint(ui: &Ui, theme: &Theme, r: Rect, o: Orientation, end: End, (enabled, hovered): (bool, bool)) {
+    let c = &theme.colors;
+    let line = theme.sizes.hairline_px;
+    let ink = match (enabled, hovered) {
+        (false, _) => c.ink4,
+        (true, true) => c.ink,
+        (true, false) => c.ink2,
+    };
+    let painter = ui.painter();
+    painter.rect(r, 3.0, c.raised, Stroke::new(line, c.line), egui::StrokeKind::Inside);
+    let s = BUTTON_PX / 6.0;
+    let sign = if end == End::Before { -1.0 } else { 1.0 };
+    let (tip, wing) = match o {
+        Orientation::Horizontal => (vec2(sign * s, 0.0), vec2(0.0, s * 1.6)),
+        Orientation::Vertical => (vec2(0.0, sign * s), vec2(s * 1.6, 0.0)),
+    };
+    let m = r.center();
+    let points = vec![m - tip - wing, m + tip, m - tip + wing];
+    painter.add(Shape::line(points, Stroke::new(1.5, ink)));
+}

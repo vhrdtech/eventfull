@@ -24,7 +24,8 @@ use eventfull_store::{
 };
 use eventfull_time::{Tick, TickSpan};
 use eventfull_view::decode::{Decoders, TrackDecoder};
-use eventfull_view::events::{EventLaneError, EventLayer};
+use eventfull_view::events::{EventLaneError, EventLayer, EventLayers};
+use eventfull_view::jump::{Neighbours, event_neighbours, series_blocks, series_neighbours};
 use eventfull_view::series::{Extents, RangeRule, SeriesChains, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
 use eventfull_view::sheet::RunFigures;
 
@@ -425,6 +426,20 @@ impl<'r> Readers<'r> {
         self.series_of(store, facts).ok()?.track.first_tick()
     }
 
+    /// Where the jumps of `facts`' lane go from `window` (TL-27): the items nearest it, or a series' blocks between gaps.
+    pub(crate) fn neighbours(&mut self, store: &Store, facts: &TrackFacts, window: TickSpan) -> Result<Neighbours, LaneError> {
+        if matches!(facts.kind, TrackShape::Series { .. }) {
+            let s = self.series_of(store, facts)?;
+            if !s.blocks_fresh {
+                series_blocks(s.track.stretches(), &mut s.blocks);
+                s.blocks_fresh = true;
+            }
+            return Ok(series_neighbours(s.track.stretches(), &s.blocks, window));
+        }
+        let layers = self.reads(store, facts)?;
+        Ok(event_neighbours(EventLayers::Many(layers), window)?)
+    }
+
     /// Lays out `facts`' series track into `lane`.
     pub(crate) fn series(
         &mut self,
@@ -495,7 +510,14 @@ impl<'r> Readers<'r> {
             };
             SeriesTrack::open_merged(&chains, facts.id, &merge, RangeRule::default())?
         };
-        Ok(Series { layers, merge, live, track })
+        Ok(Series {
+            layers,
+            merge,
+            live,
+            track,
+            blocks: Vec::new(),
+            blocks_fresh: false,
+        })
     }
 }
 
@@ -506,11 +528,16 @@ struct Series {
     /// The run being written it follows.
     live: Option<RunId>,
     track: SeriesTrack,
+    /// Where its blocks between gaps start in its stretches (TL-27), while [Self::blocks_fresh].
+    blocks: Vec<usize>,
+    /// The blocks were found from its stretches as they are.
+    blocks_fresh: bool,
 }
 
 impl Series {
     /// Takes the new samples of `run`, followed in `followed`: its layers merged again with its newer stretches.
     fn refresh(&mut self, followed: &BTreeMap<RunId, HeldRun>, run: RunId, track: TrackId) -> Result<(), LaneError> {
+        self.blocks_fresh = false;
         let chain = followed.get(&run).and_then(|h| h.streams.get(&track)).ok_or(LaneError::NotReadable)?;
         if self.merge.sources.is_empty() {
             self.track.refresh(chain)?;

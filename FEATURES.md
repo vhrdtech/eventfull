@@ -709,9 +709,12 @@ checked against the code on 3 Dec 2026.
   - Open: lanes draw no gap, error range or cut end; only dropped stretches show (TL-78).
 - 🚧 **TL-27 jump-navigation**
   - Commands `nav.next_item`, `nav.previous_item`, `nav.next_error`, `nav.previous_error` select the item and show it;
-    `view.go_to` moves the cursor.
-  - Where: `eventfull_view::command` (IX-12).
-  - Open: first / last, buttons, a distance toast, jumps from a list or search, jumps by kind, id, length or track.
+    `view.go_to` moves the cursor. Buttons near a lane's ends and `[` / `]` over a lane centre the track's previous or
+    next item outside the window (series: stretch after a gap), the zoom kept; disabled ones say why.
+  - Where: `eventfull_view::command` (IX-12), `eventfull_view/src/jump.rs`, `eventfull_timeline/src/widget/jump.rs`.
+  - Tested: `eventfull_view/tests/it/jump.rs`, `eventfull_timeline/tests/ui/jump.rs`.
+  - Open: first / last, a distance toast, jumps from a list or search, jumps by kind, id, length; lanes on a clock of
+    their own.
 - 📋 **TL-28 highlight-and-dim**
   - Will dim tracks or parts and highlight events, groups and ranges from search or decoder results; blink on a hit.
   - Open: only hover dimming exists (TL-92, `Surface::focus`).
@@ -1301,7 +1304,7 @@ that model; the new viewer starts here.
   - Open: snapping the cursor, selection and measure ends; markers and grid lines as targets; guide, badge, lock mark.
 - 📋 **IX-7 edge-stepping**
   - Tab moves the cursor to the next event edge on focused tracks, Shift+Tab extends the selection to it.
-  - Open: edges, focused tracks, Tab, lane-end buttons; steps by item exist as `nav.*` commands (IX-12). See TL-27.
+  - Open: edges, focused tracks, Tab; steps by item exist as `nav.*` commands (IX-12) and lane-end buttons. See TL-27.
 - 🚧 **IX-8 zoom-gestures**
   - Ctrl+wheel and pinch zoom about the pointer, a right-drag zooms, a double-click fits the run (TL-119); `view.*`
     commands fit, zoom and go to.
@@ -1313,7 +1316,8 @@ that model; the new viewer starts here.
   - Back and forward through views (Alt+Left/Right), pushed on discrete jumps; a breadcrumb for step-ins.
 - 📋 **IX-10 keyboard-map**
   - A full keyboard map (W/S zoom, A/D pan, F, 0, Ctrl+F find); `?` lists the keys.
-  - Open: the widget binds only transport and edit keys (`EDIT_COMMANDS`), not the `CommandSpec::key` defaults.
+  - Open: the widget binds only transport, edit and lane jump (`[` / `]`, TL-27) keys, not the `CommandSpec::key`
+    defaults.
 - 📋 **IX-11 input-mapping**
   - A host-replaceable table maps context, button, modifiers and gesture to commands, with presets per tool family.
   - Open: the pointer table (fixed, TL-119); keys only today (`Timeline::set_edit_keys`, `set_transport_keys`).

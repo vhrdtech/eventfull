@@ -15,6 +15,7 @@ mod edit;
 mod glyphs;
 mod heads;
 mod info;
+mod jump;
 mod lane_menu;
 mod layers;
 mod reads;
@@ -39,6 +40,7 @@ use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::{Checked, ItemTime, Mark};
 use eventfull_view::packets::{LaneLook, RowRule};
 pub use heads::{LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneNote, LaneNotes, LaneResize};
+pub use jump::JUMP_REACH_PX;
 use layers::{Chip, Drawn, Part};
 pub use reads::LaneError;
 pub use transport::{Click, CursorMove};
@@ -217,6 +219,7 @@ impl Timeline {
                 decoders: worker::DecodersRef::default(),
                 selected: None,
                 info: Vec::new(),
+                jump: None,
             },
             scroll: 0.0,
             anchor: None,
@@ -530,6 +533,8 @@ impl Timeline {
         self.bodies
             .extend(a.visible_slots().filter_map(|(_, s)| s.track().map(|t| (t, window::rect(rect.min, s.body)))));
         let pointer = ui.input(|i| i.pointer.hover_pos()).and_then(|p| a.hit(p.x - rect.min.x, p.y - rect.min.y));
+        let jump_lane = pointer.as_ref().and_then(|p| self.jump_lane(&a, rect.min, p));
+        self.request.jump = jump_lane.filter(|l| l.main).map(|l| l.track);
         self.ask((&a, &axis), (view, frame.run, layout), theme, pointer.as_ref());
         let input = WindowInput {
             arrangement: &a,
@@ -581,6 +586,11 @@ impl Timeline {
             edit = e.frame(ui, &scene).or(edit);
         }
         self.chip_clicks(ui);
+        let name = jump_lane.and_then(|l| self.shown.tracks.get(l.track)).map_or("", |f| f.display.as_str());
+        if jump::frame(ui, (theme, name), view, o, jump_lane.as_ref(), self.shown.jump.as_ref())? {
+            // this frame drew the window it left
+            ui.ctx().request_repaint();
+        }
         let lanes = &self.shown.lanes;
         let moves = |t: TrackId| match lanes.get(&t) {
             Some(LaneBody::Events(lane)) => Some(lane.moves),
@@ -822,6 +832,19 @@ impl Timeline {
         let gap = |m: &Mark| (m.along0 - along).max(along - m.along1).max(0.0);
         let m = lane.marks.iter().filter(|m| gap(m) <= HOVER_REACH_PX).min_by(|x, y| gap(x).total_cmp(&gap(y)))?;
         Some(HoverAsk { track, ordinals: m.ordinals.clone() })
+    }
+
+    /// The lane under `hit` as its jump buttons need it (TL-27), its body placed from `min`.
+    fn jump_lane(&self, a: &Arrangement, min: Pos2, hit: &Hit) -> Option<jump::JumpLane> {
+        let Hit::Lane { slot, .. } = *hit else { return None };
+        let s = a.slots.get(slot)?;
+        let track = self.active_layer(s.track()?);
+        Some(jump::JumpLane {
+            track,
+            body: window::rect(min, s.body),
+            main: self.lanes.groups.get(s.lane_group).is_none_or(|g| g.main),
+            series: matches!(self.shown.tracks.get(track).map(|f| &f.kind), Some(TrackShape::Series { .. })),
+        })
     }
 
     /// The series lane under `hit`, the layer its pointer reads, and the tick of the view's clock there.

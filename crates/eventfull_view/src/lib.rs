@@ -30,6 +30,7 @@
 //!   put by the host's player (IX-21).
 //! - [frames]: video frames from the host (TL-38): the [FrameSource](frames::FrameSource) seam, YUV pictures, the
 //!   picture lane of frames at zoom and the frame view at the cursor.
+//! - [jump]: where a lane's previous and next data lie outside the window (TL-27), for its jump buttons.
 //! - [EditIntent]: an edit a person makes in a view, turned into an `eventfull_core` [Entry](eventfull_core::Entry).
 //!
 //! The saved layout is on wire_weaver's wire version [VERSION] (`w1.4`): it changes only as wire_weaver's evolution
@@ -52,6 +53,7 @@ pub mod events;
 mod exact;
 pub mod frames;
 mod intent;
+pub mod jump;
 pub mod lanes;
 mod layout;
 pub mod overlay;

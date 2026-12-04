@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- Lane-end jump buttons and `[` / `]` keys: previous or next item, or series stretch after a gap (TL-27).
+
 ## [0.57.0] - 2026-12-03
 
 ### Added
