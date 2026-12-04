@@ -1,0 +1,115 @@
+//! A lane's size set by a drag on its lower edge (TL-135) among lanes in folding groups: the lane keeps its place in
+//! the order and in its group, whichever way time runs, beside a folded group and at the end of the list.
+
+use egui_kittest::Harness;
+use eventfull_core::TrackId;
+use eventfull_samples::store::SampleStore;
+use eventfull_timeline::widget::Timeline;
+use eventfull_view::lanes::Entry;
+use eventfull_view::{GroupKeyOwned, Orientation};
+
+use crate::widget::{State, drag, harness_of, settle, state_of};
+
+/// Items of each extra track.
+const ITEMS: u32 = 50;
+
+/// The sample store with four tracks in two groups, `sensors` and `solver`, and the harness over it, time running as
+/// `o` says; the tracks in path order.
+fn grouped(o: Orientation) -> (Harness<'static, State>, [TrackId; 4]) {
+    let sample = SampleStore::new(11).expect("sample store");
+    let tracks = ["sensors.ranges", "sensors.walls", "solver.phase", "solver.status"]
+        .map(|label| sample.chunk_events(label, 1, ITEMS).expect("an events track"));
+    let mut state = state_of(sample);
+    state.layout.arrangement.orientation = o;
+    let mut h = harness_of(state, crate::alloc::count_this_thread);
+    settle(&mut h, 8);
+    (h, tracks)
+}
+
+/// The lane list as lines: `+name` for an open group, `-name` for a folded one, a track's label for its lane.
+fn rows(t: &Timeline) -> Vec<String> {
+    t.lanes()
+        .groups
+        .iter()
+        .flat_map(|g| g.pinned.iter().chain(&g.entries))
+        .map(|e| match e {
+            Entry::Group { label, collapsed, .. } => format!("{}{label}", if *collapsed { '-' } else { '+' }),
+            Entry::Track { track, .. } => t.tracks().get(*track).map_or_else(|| format!("{track:?}"), |f| f.label.clone()),
+        })
+        .collect()
+}
+
+fn timeline<'h>(h: &'h Harness<'_, State>) -> &'h Timeline {
+    h.state().timeline.as_ref().expect("shown once")
+}
+
+/// The head of `track`'s lane on screen and its size across the time axis.
+fn lane(h: &Harness<'_, State>, track: TrackId, o: Orientation) -> (egui::Rect, f32) {
+    let t = timeline(h);
+    let head = t.head_rect(track).expect("the lane's head on screen");
+    let body = t.lane_rect(track).expect("the lane's body on screen");
+    (
+        head,
+        if o == Orientation::Horizontal {
+            body.height()
+        } else {
+            body.width()
+        },
+    )
+}
+
+/// Drags the lower edge of `track`'s lane by `by` points across the time axis, then checks that the lane list is
+/// still `want`, the lane's head starts where it did and the lane has its new size.
+fn resize(h: &mut Harness<'static, State>, (track, o): (TrackId, Orientation), by: f32, want: &[String]) {
+    let (head, size) = lane(h, track, o);
+    let (edge, step) = match o {
+        Orientation::Horizontal => (egui::pos2(head.center().x, head.bottom()), egui::vec2(0.0, by)),
+        Orientation::Vertical => (egui::pos2(head.right(), head.center().y), egui::vec2(by, 0.0)),
+    };
+    drag(h, edge, step, egui::PointerButton::Primary);
+    let kept = h.state().layout.lane(track).and_then(|d| d.size_px(o));
+    assert_eq!(kept, Some((size + by).round() as u16), "the size kept in the layout");
+    settle(h, 8);
+    assert_eq!(rows(timeline(h)), want, "the lanes keep their order and groups after a drag by {by}");
+    let (now, resized) = lane(h, track, o);
+    assert_eq!(now.min, head.min, "the lane's head stays where it was");
+    assert_eq!(resized, size + by, "the lane drawn at its new size");
+}
+
+/// The last lane of a group, dragged down then up, stays the last of its group, open, and in place: with time across
+/// and with time down.
+#[test]
+fn the_last_lane_of_a_group_keeps_its_place_while_resized() {
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        let (mut h, [_, walls, ..]) = grouped(o);
+        let want = rows(timeline(&h));
+        let at = want.iter().position(|r| r == "+sensors").expect("the sensors group");
+        assert_eq!(want.get(at + 2..at + 4), Some(&["sensors.walls".to_owned(), "+solver".to_owned()][..]), "{want:?}");
+        resize(&mut h, (walls, o), 30.0, &want);
+        resize(&mut h, (walls, o), -20.0, &want);
+    }
+}
+
+/// The last lane of a group above a folded group keeps its place; the folded group stays folded. Up first: the drag
+/// down takes its edge past the lanes' far end.
+#[test]
+fn a_lane_above_a_folded_group_keeps_its_place_while_resized() {
+    let (mut h, [_, walls, ..]) = grouped(Orientation::Horizontal);
+    let solver = GroupKeyOwned::Path { segments: vec!["solver".to_owned()] };
+    h.state_mut().layout.set_collapsed(&solver, true);
+    settle(&mut h, 8);
+    let want = rows(timeline(&h));
+    assert!(want.contains(&"-solver".to_owned()), "{want:?}");
+    resize(&mut h, (walls, Orientation::Horizontal), -20.0, &want);
+    resize(&mut h, (walls, Orientation::Horizontal), 30.0, &want);
+}
+
+/// The last lane of the list, at the end of the last group, keeps its place while resized; up first, as above.
+#[test]
+fn the_last_lane_of_the_list_keeps_its_place_while_resized() {
+    let (mut h, [.., status]) = grouped(Orientation::Horizontal);
+    let want = rows(timeline(&h));
+    assert_eq!(want.last().map(String::as_str), Some("solver.status"), "{want:?}");
+    resize(&mut h, (status, Orientation::Horizontal), -20.0, &want);
+    resize(&mut h, (status, Orientation::Horizontal), 30.0, &want);
+}

@@ -7,6 +7,7 @@
 
 mod edit;
 mod jump;
+mod resize;
 mod ruler;
 mod selection;
 mod theme;

@@ -55,7 +55,8 @@ inventory::submit! {
                      double-click on an edge gives that way back its default.",
             solution: "A lane's layout keeps a size for each way time runs (LaneDef across_px and down_px, wire w1.4), \
                        and the widget reports which one a drag set. Lanes of default size share the room the window \
-                       leaves across, up to four times their size (TL-147).",
+                       leaves across, up to four times their size (TL-147); a sized lane counts at its default size \
+                       there, so its size moves no other lane.",
         },
         make: || Box::new(StorePage::new(true)),
     }

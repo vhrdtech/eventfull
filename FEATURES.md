@@ -650,10 +650,11 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_timeline/tests/ui/`, `eventfull_gpu/tests/it/`, snapshots in each `tests/snapshots/`; TL-92,
     TL-95.
 - ✅ **TL-13 random-lane-order**
-  - Lanes come in a stable order: layout position, track path, track id; never the host's or store's order.
+  - Lanes come in a stable order: track path, then track id; never the host's or store's order.
+  - A lane's settings in the layout (size, hidden, digits) never move it.
   - Where: `eventfull_view/src/lanes.rs` (`ordered`).
   - Tested: `eventfull_view/tests/it/lanes.rs` (`identity_order_and_default_groups`,
-    `layout_orders_pins_hides_folds_and_groups`).
+    `layout_sizes_pins_hides_folds_and_groups`).
 - 🚧 **TL-15 pan-zoom-controls**
   - Wheel scrolls, Ctrl+wheel and pinch zoom, middle-drag pans, right-drag zooms, double-click fits (TL-119); overview
     box (TL-146); width button (TL-139).
@@ -668,7 +669,7 @@ checked against the code on 3 Dec 2026.
     (TL-135); a band with time down (TL-85).
   - Where: `eventfull_view::arrange`, `eventfull_timeline/src/widget/heads.rs`, `eventfull_timeline/src/window/`.
 - 📋 **TL-18 reorder-tracks**
-  - Will reorder lanes by drag and drop; lanes already follow the layout's position (TL-13).
+  - Will reorder lanes by drag and drop; the layout keeps no lane order yet (TL-13).
 - ✅ **TL-19 track-groups**
   - Collapsible groups by path prefix and layout; a folded group is one summary lane (`lanes.fold`, `lanes.unfold`), a
     head click toggles it.
@@ -1209,8 +1210,9 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_lane_s_name_shows_the_host_s_note`.
 - ✅ **TL-135 lane-resize**
   - A drag on a lane's edge in the heads sets its size, 16 to 800 points; `TimelineResponse::resized` reports it.
+  - The lane keeps its place in the order and in its group; the lanes before it stay where they are.
   - Where: `eventfull_timeline/src/widget/heads.rs`.
-  - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_drag_on_a_lane_s_lower_edge_sets_its_size`.
+  - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_drag_on_a_lane_s_lower_edge_sets_its_size`; `tests/ui/resize.rs`.
 - 🚧 **TL-136 pan-cost**
   - A pan settles a frame after the last move where lanes show few items a point; sparse cells split below a leaf block.
   - Where: `eventfull_view/src/events/cells.rs`.
@@ -1275,6 +1277,7 @@ checked against the code on 3 Dec 2026.
   - Open: the marker lane's content (E7).
 - ✅ **TL-147 lane-sizes-per-orientation**
   - A lane keeps one size per orientation (`LaneDef::down_px`, `across_px`); default-size lanes grow to fill the window.
+  - A lane with a set size counts at its default size while the others grow, so its size moves no other lane.
   - Where: `eventfull_view/src/layout.rs`, `src/arrange/place.rs`; `eventfull_timeline/src/widget/heads.rs`.
   - Tested: `eventfull_view/tests/it/arrange.rs`, `tests/it/layout.rs`; `eventfull_timeline/tests/ui/widget.rs`
     `a_lane_keeps_its_size_for_each_way_time_runs`.
@@ -1614,7 +1617,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Open: the widget's hover and selection through the context; stacked views aligned to the pixel; a table and plots.
 - 🚧 **API-2 view-state**
   - `Layout` and named `Layouts` save lanes (`LaneDef`), groups, overlays, the reference clock (`ClockRef`), the window.
-  - Where: `eventfull_view/src/layout.rs`, `state.rs`, `build.rs`; wire `w2.1` (CORE-135); `LaneDef::digits`, `digits_from` (TL-45), `cursor_readout` (TRK-2) w2.1.
+  - Where: `eventfull_view/src/layout.rs`, `state.rs`; the bundle by `source_bundle!` in `lib.rs`; wire `w2.1` (CORE-135); `LaneDef::digits`, `digits_from` (TL-45), `cursor_readout` (TRK-2) w2.1.
   - Tested: `eventfull_view/tests/it/layout.rs`; `tests/it/evolution.rs` (`version_and_bundle_follow_the_source`).
   - Open: formats, colour rules, markers and selections in the layout; picking a layout by a capture's content.
 - 🚧 **API-3 navigation-and-events**

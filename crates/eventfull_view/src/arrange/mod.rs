@@ -113,6 +113,9 @@ pub struct LaneSize {
     pub tall_head: bool,
     /// A default size, no person's: it grows into the room the lanes leave across, so they fill the window (TL-147).
     pub grows: bool,
+    /// Its default size by its kind. A lane a person sized counts at it while the lanes of default size share the room,
+    /// so its own size moves no other lane (TL-135).
+    pub default_across: f32,
 }
 
 /// How many times its size a lane of default size grows at most to fill the window across (TL-147).
