@@ -29,6 +29,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `SeriesLaneInput` has a `wrap` field and `Trace` has `from_edge` and `to_edge`: struct literals add them (TL-20).
 - `Shared` gains the field `skim`: a struct literal of it adds the field (IX-1).
 
+### Fixed
+
+- A new project directory on a freed inode (ext4, XFS) no longer takes the removed project's chunk verdicts (CORE-152).
+
 ## [0.57.2] - 2026-12-04
 
 ### Added

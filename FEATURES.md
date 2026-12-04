@@ -631,6 +631,13 @@ checked against the code on 3 Dec 2026.
   - Tested: store `times_apart::a_times_read_leaves_no_chunk_unread`,
     `verdicts::a_whole_chunk_carries_the_flags_of_its_kept_sums`; view `a_count_from_unchecked_chunks_is_drawn_as_any`;
     card `a_group_card_says_how_far_it_was_read`; gallery snapshot `page_groups_over_unchecked_chunks.png`.
+- ✅ **CORE-152 freed-inode-verdicts** (bug, fixed)
+  - A project directory made on the inode of a removed one (ext4 and XFS hand it out again at once) took the removed
+    directory's verdict table, and its snapshot reads were refused with `EntriesDiffer`. The table's key now holds the
+    directory's birth time beside its device and inode.
+  - Where: `eventfull_store/src/verdicts.rs` (`RootKey`).
+  - Tested: `verdicts::a_root_on_a_freed_inode_is_another_root`; on ext4 (CI) the store's snapshot tests, eight of
+    which failed before.
 
 ## Timeline widget (`TL`)
 

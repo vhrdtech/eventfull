@@ -106,8 +106,8 @@ Before declaring a change done: `just lint` and `just test` are green.
 Build defaults: `split-debuginfo = "unpacked"` in `[profile.dev]` (test inherits it),
 and `[profile.deploy]` (release plus incremental) for `install`/`deploy`.
 
-CI: `.github/workflows/ci.yml` runs the same `just lint` and `just test` on every push to main and every pull request,
-in an Arch Linux container (FFmpeg 9). Keep the recipes a superset of the workflow.
+CI: `.github/workflows/ci.yml` runs the same `just lint` and `just test` on every push to main and every pull request.
+It runs in an Arch Linux container for FFmpeg 9. Keep the recipes a superset of the workflow.
 
 ## Code conventions
 
