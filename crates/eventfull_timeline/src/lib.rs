@@ -4,6 +4,7 @@
 //! plane beside the timeline, linked to it (TL-150).
 
 pub mod card;
+pub mod comment_panel;
 pub mod cut;
 pub mod events;
 pub mod frame;

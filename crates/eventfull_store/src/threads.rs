@@ -169,7 +169,7 @@ impl ProjectFile {
     /// it, then each edit not undone. Empty for an id that holds no comment now.
     pub fn post_history(&self, id: EntryRef) -> Vec<Revision> {
         self.inner().with_model(|m| {
-            if !m.state.items.get(&id).is_some_and(|i| i.comment().is_some()) {
+            if m.state.items.get(&id).is_none_or(|i| i.comment().is_none()) {
                 return Vec::new();
             }
             let puts = m.item_entries(id).iter().copied().filter(|at| m.in_force(*at));

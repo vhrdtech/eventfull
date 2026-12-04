@@ -128,7 +128,7 @@ pub fn wall_text(wall: Tick) -> Option<String> {
     let minutes = i128::from(wall.0).div_euclid(NS_PER_MIN);
     let (days, minute) = (minutes.div_euclid(MIN_PER_DAY), minutes.rem_euclid(MIN_PER_DAY));
     let (y, m, d) = civil_from_days(days);
-    let month = usize::try_from(m - 1).ok().and_then(|i| MONTHS.get(i)).expect("a civil month is 1 to 12");
+    let month = MONTHS.get(usize::try_from(m - 1).ok()?)?;
     Some(format!("{d} {month} {y} {:02}:{:02}", minute / 60, minute % 60))
 }
 

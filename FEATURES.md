@@ -1582,8 +1582,20 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
 - 📋 **MRK-3 marker-lanes**
   - Several named, hideable marker lanes under the ruler, one the target for new markers.
   - Open: one lane shows the host's point markers (`MarkerColumn`); user markers (MRK-1) draw over lanes.
-- 📋 **MRK-4 marker-manager**
+- 🚧 **MRK-4 marker-manager**
   - A marker table with jump, filter, batch edit, and CSV or Markdown export and import.
+  - The comments panel (`comment_panel::CommentPanel`), a widget beside the timeline on the host's `CommentView`: the
+    thread list filtered by state, author, tag, text and scope (a track or the selection); a click focuses a thread
+    and brings the view to it. The thread view: anchors as chips that jump, posts with state changes inline, edit with
+    every earlier version (`Store::post_history`), delete, reply, resolve and reopen. Ticked threads take a batch
+    resolve, reopen or delete, one entry each, so an undo takes back one thread.
+  - Where: `eventfull_timeline/src/comment_panel/`, `eventfull_view/src/comments/panel.rs`,
+    `eventfull_store/src/threads.rs` (`post_history`).
+  - Tested: `eventfull_timeline/tests/ui/comment_panel.rs` (filter, open, reply, resolve, reopen, edit and history;
+    batch resolve of three, one undone, delete all), `eventfull_view/tests/it/comments.rs`,
+    `eventfull_store/tests/it/threads.rs` (`a_posts_history_lists_each_version_in_force`).
+  - Open: the panel in eventfull's own window, other user items (flags, notes, labels) in the table, batch edit of
+    tags, CSV or Markdown export and import.
 - 🚧 **MRK-5 comment-threads**
   - Comments with author, replies, resolved state and `#tags`; their drawings show only while focused (TL-24).
   - The core: `Comment { text, tags, state }` as a user item's payload, replies by `parent`, one level deep; a root's
@@ -1602,7 +1614,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Tested: `eventfull_core/tests/it/thread.rs`, `eventfull_store/tests/it/threads.rs` (cascade delete undone over
     a reopen, 1000 threads cut at seeded bytes), `eventfull_view/tests/it/comments.rs` (a host creates on a
     selection, replies, resolves, filters, focuses, jumps and undoes; 500 overlapping threads in 3 rows).
-  - Open: the commentary lane's painter and the thread panel (P2555 commentary-track design), `[n]` links and
+  - Open: the commentary lane's painter (the thread panel is MRK-4's), `[n]` links and
     `@name` mentions in the text, a re-anchor action, user lanes as saved filters (MRK-3), a focus shared by linked
     views, Markdown export.
 - 🚧 **MRK-6 time-references**
