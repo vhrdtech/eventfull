@@ -10,6 +10,7 @@ mod jump;
 mod resize;
 mod ruler;
 mod selection;
+mod settings;
 mod theme;
 mod transport;
 mod widget;

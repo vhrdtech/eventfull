@@ -21,6 +21,7 @@ mod lane_menu;
 mod layers;
 mod reads;
 mod select;
+mod settings;
 mod transport;
 mod worker;
 
@@ -47,6 +48,7 @@ pub use heads::{LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneNote, LaneNotes, Lan
 pub use jump::JUMP_REACH_PX;
 use layers::{Chip, Drawn, Part};
 pub use reads::LaneError;
+pub use settings::SETTINGS_LABEL;
 pub use transport::{Click, CursorMove};
 pub use worker::BIN_BUILD_COST_PER_LIST;
 use worker::{DrawList, HoverAsk, LaneAsk, LaneBody, Request, Worker};
@@ -192,6 +194,8 @@ pub struct Timeline {
     heads: heads::Heads,
     /// The time under the pointer this widget last gave its view (IX-1).
     skimmed: Option<Tick>,
+    /// Snaps of the cursor to a track's samples on their way through the worker (TL-156).
+    snapping: settings::Snapping,
 }
 
 impl Timeline {
@@ -235,6 +239,7 @@ impl Timeline {
                 info: Vec::new(),
                 jump: None,
                 convert: None,
+                snap: None,
             },
             scroll: 0.0,
             anchor: None,
@@ -256,6 +261,7 @@ impl Timeline {
             notes: None,
             heads: heads::Heads::default(),
             skimmed: None,
+            snapping: settings::Snapping::default(),
         })
     }
 
@@ -577,6 +583,7 @@ impl Timeline {
             run: frame.run,
             readout: &[],
             lane_drag: (!self.edit_takes_drags(ui)).then_some(self.lane_drag),
+            settings: true,
         };
         let cursor = view.cursor().and_then(|t| axis.seconds_of(view.clock(), t)).and_then(|s| axis.along_at(s));
         self.chips.clear();
@@ -635,7 +642,18 @@ impl Timeline {
         let sheets = (self.shown.info.as_slice(), self.notes.as_ref());
         self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, sheets);
         let click = w.clicked.as_ref().and_then(|hit| self.lane_click(ui, view, (&a, hit), before));
-        let by = if click.is_some() || w.scrubbed {
+        let pointed = (click.is_some() || w.scrubbed) && view.cursor() != before;
+        let snap = (&mut self.request.snap, self.shown.snapped);
+        let snapped = self.snapping.frame(view, layout.cursor_snap, (before, pointed), snap);
+        if snapped == settings::Snapped::Waiting {
+            // the next frame sends the snap to the worker, whose answer asks for the one after
+            ui.ctx().request_repaint();
+        }
+        if let Some(gear) = &w.settings {
+            settings::popover(gear, theme, layout, (&self.lanes, &self.shown.tracks));
+        }
+        // a snap that waits for the worker left the cursor where it was: it moves when the answer comes
+        let by = if snapped == settings::Snapped::Moved || (snapped == settings::Snapped::Not && (click.is_some() || w.scrubbed)) {
             Some(CursorBy::Pointer)
         } else if played {
             Some(CursorBy::Playhead)

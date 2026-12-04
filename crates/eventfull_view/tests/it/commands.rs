@@ -6,6 +6,7 @@ use eventfull_core::{ItemRef, TrackId};
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::lanes::TrackInfo;
 use eventfull_view::series::{CursorReadout, Digits, DigitsFrom};
+use eventfull_view::snap::CursorSnap;
 use eventfull_view::{
     ArgKind, COMMANDS, Command, CommandArg, CommandEnv, CommandError, CommandHistory, Direction, GroupKeyOwned, LaneDef, LayoutOwned,
     Selection, apply,
@@ -107,6 +108,7 @@ fn ids_are_unique_and_parse_back() {
         Command::DefaultLaneDigits(TrackId(4)),
         Command::SetLaneDigitsFrom(TrackId(4), DigitsFrom::Bound),
         Command::SetLaneReadout(TrackId(4), CursorReadout::Neighbours),
+        Command::SetCursorSnap(CursorSnap::Period { period_ns: 1_000_000 }),
     ];
     assert_eq!(samples.iter().map(Command::id).collect::<BTreeSet<_>>(), ids, "every listed command has a variant");
     for c in samples {
@@ -276,6 +278,27 @@ fn a_lanes_cursor_readout_is_set_by_command() {
             vec![CommandArg::Track(TrackId(3)), CommandArg::DigitsFrom(DigitsFrom::Bound)]
         ),
         Err(CommandError::Arguments { id: "lanes.cursor_readout" })
+    );
+}
+
+/// Where the pointer puts the cursor (TL-156) is free by default, set by a command and taken back by undo.
+#[test]
+fn the_cursor_snap_is_set_by_command() {
+    let env = Env::new();
+    let mut v = view(0.0, 1.0);
+    let mut layout = LayoutOwned::new("x");
+    let mut h = CommandHistory::new();
+    assert_eq!(layout.cursor_snap, CursorSnap::Free, "free by default");
+    let snap = CursorSnap::Samples { track: TrackId(3) };
+    let cmd = Command::from_id("view.cursor_snap", vec![CommandArg::CursorSnap(snap)]).expect("a command");
+    assert_eq!(cmd, Command::SetCursorSnap(snap));
+    apply(&cmd, &mut v, &mut layout, &mut h, &env).expect("sets the snap");
+    assert_eq!(layout.cursor_snap, snap);
+    apply(&Command::UndoLayout, &mut v, &mut layout, &mut h, &env).expect("undoes");
+    assert_eq!(layout.cursor_snap, CursorSnap::Free);
+    assert_eq!(
+        Command::from_id("view.cursor_snap", vec![CommandArg::Track(TrackId(3))]),
+        Err(CommandError::Arguments { id: "view.cursor_snap" })
     );
 }
 

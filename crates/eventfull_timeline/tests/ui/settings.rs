@@ -1,0 +1,89 @@
+//! The view settings (TL-156): the gear opens a popover that sets where the pointer puts the cursor, and a click
+//! snaps the cursor to a period's multiples or to a track's nearest item.
+
+use egui::PointerButton;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use eventfull_time::Tick;
+use eventfull_timeline::widget::SETTINGS_LABEL;
+use eventfull_view::CursorBy;
+use eventfull_view::snap::CursorSnap;
+
+use crate::widget::{State, harness, settle, until};
+
+/// Clicks at `share` of the first lane's length, in its middle across.
+fn click_lane(h: &mut Harness<'_, State>, share: f32) {
+    let track = h.state().sample.tracks[0];
+    let lane = h.state().timeline.as_ref().and_then(|t| t.lane_rect(track)).expect("a lane on screen");
+    let body = h.state().timeline.as_ref().and_then(|t| t.bodies_rect()).expect("bodies on screen");
+    let at = egui::pos2(body.min.x + body.width() * share, lane.center().y);
+    h.hover_at(at);
+    h.event(egui::Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    h.event(egui::Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+}
+
+#[test]
+fn the_gear_opens_the_view_settings() {
+    let mut h = harness(3);
+    settle(&mut h, 8);
+    assert_eq!(h.state().layout.cursor_snap, CursorSnap::Free, "free by default");
+    h.get_by_label(SETTINGS_LABEL).click();
+    h.run_steps(2);
+    h.get_by_label("Free");
+    h.get_by_label("Samples of");
+    h.get_by_label("Every").click();
+    h.run_steps(2);
+    assert_eq!(h.state().layout.cursor_snap, CursorSnap::Period { period_ns: 1_000_000 }, "1 ms to start with");
+    h.snapshot_options("view_settings", &egui_kittest::SnapshotOptions::new().threshold(1.0).max_failed_pixels(400));
+}
+
+#[test]
+fn a_click_snaps_the_cursor_to_a_period() {
+    let mut h = harness(3);
+    settle(&mut h, 8);
+    let period_ns = 100_000_000;
+    h.state_mut().layout.cursor_snap = CursorSnap::Period { period_ns };
+    click_lane(&mut h, 0.37);
+    let click = h.state().clicks.last().copied().expect("a click on the lane");
+    let cursor = h.state().view.cursor().expect("a cursor");
+    assert_eq!(cursor.0 % i64::try_from(period_ns).expect("small"), 0, "on a multiple: {cursor:?}");
+    assert!(cursor.0.abs_diff(click.tick.0) <= period_ns / 2, "the nearest: {cursor:?} from {click:?}");
+    assert_ne!(cursor, click.tick, "the click was not on a multiple");
+    let moved = h.state().moves.last().copied().expect("the cursor moved");
+    assert_eq!((moved.to, moved.by), (Some(cursor), CursorBy::Pointer), "the host hears the snapped tick");
+}
+
+#[test]
+fn a_click_snaps_the_cursor_to_a_track_s_nearest_item() {
+    let mut h = harness(3);
+    settle(&mut h, 8);
+    let track = h.state().sample.tracks[0];
+    let starts: Vec<i64> = {
+        let s = &h.state().sample;
+        let run = s.store.read_run(s.run).expect("the run reads");
+        let reads = run.chain_of(track).event_reads(track).expect("event reads");
+        reads.iter_times(0..reads.end_ordinal()).map(|t| t.expect("an item reads").start).collect()
+    };
+    h.state_mut().layout.cursor_snap = CursorSnap::Samples { track };
+    let before = h.state().view.cursor();
+    click_lane(&mut h, 0.41);
+    let click = h.state().clicks.last().copied().expect("a click on the lane");
+    let nearest = starts.iter().copied().min_by_key(|t| (t.abs_diff(click.tick.0), *t)).map(Tick);
+    assert_ne!(nearest, Some(click.tick), "the click was not on an item's start");
+    until(&mut h, "the snapped cursor", |s| s.view.cursor() != before);
+    assert_eq!(h.state().view.cursor(), nearest, "the nearest item's start from {click:?}");
+    let moved = h.state().moves.last().copied().expect("the cursor moved");
+    assert_eq!((moved.to, moved.by), (nearest, CursorBy::Pointer), "the host hears the snapped tick");
+}

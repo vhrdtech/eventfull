@@ -31,6 +31,7 @@
 //! - [frames]: video frames from the host (TL-38): the [FrameSource](frames::FrameSource) seam, YUV pictures, the
 //!   picture lane of frames at zoom and the frame view at the cursor.
 //! - [jump]: where a lane's previous and next data lie outside the window (TL-27), for its jump buttons.
+//! - [snap]: where the pointer puts the cursor (TL-156): on any tick, a track's samples or a period's multiples.
 //! - [EditIntent]: an edit a person makes in a view, turned into an `eventfull_core` [Entry](eventfull_core::Entry).
 //! - [xy]: the XY view's model (TL-150): a path from x and y series with its heading, drawn at any zoom from a hierarchy
 //!   of boxes, the sample under the pointer, and world to screen.
@@ -64,6 +65,7 @@ pub mod ruler;
 mod selection;
 pub mod series;
 pub mod sheet;
+pub mod snap;
 mod spans;
 mod state;
 mod texts;

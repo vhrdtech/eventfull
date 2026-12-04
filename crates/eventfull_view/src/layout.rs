@@ -12,6 +12,7 @@ use crate::overlay::OverlaySettings;
 use crate::packets::{LaneLook, RowRule};
 use crate::ruler::RulerStyle;
 use crate::series::{Channels, CursorReadout, Digits, DigitsFrom, RangeRule, ValueScale};
+use crate::snap::CursorSnap;
 
 /// Group nesting depth of a new layout: path prefixes deeper than this do not make groups.
 pub const DEPTH_DEFAULT: u8 = 4;
@@ -46,6 +47,10 @@ pub struct Layout<'i> {
     pub overlay: OverlaySettings,
     /// The window's arrangement: orientation, overview strip and marker column (S1, S11, S12).
     pub arrangement: WindowSettings,
+    /// Where the pointer puts the cursor: on any tick, on a track's samples or on a period's multiples (TL-156).
+    #[default = CursorSnap::Free]
+    #[since = "w2.1"]
+    pub cursor_snap: CursorSnap,
 }
 
 /// The reference clock a layout names: its key and what survives a restart of the device that counts it.
@@ -310,6 +315,7 @@ impl LayoutOwned {
             ruler_style: RulerStyle::Instrument,
             overlay: OverlaySettings::default(),
             arrangement: WindowSettings::default(),
+            cursor_snap: CursorSnap::Free,
         }
     }
 

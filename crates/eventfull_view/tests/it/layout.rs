@@ -7,6 +7,7 @@ use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick};
 use eventfull_view::events::{CountScale, GroupGlyph, ItemTime};
 use eventfull_view::packets::{LaneLook, RowRule};
 use eventfull_view::series::{Channels, CursorReadout, Digits, DigitsFrom, RangeRule, ValueScale};
+use eventfull_view::snap::CursorSnap;
 use eventfull_view::{
     ClockMatch, ClockRefOwned, GroupDefOwned, GroupKeyOwned, LaneDef, LayerRef, LayoutOwned, LayoutsOwned, OverlayDefOwned, SavedWindow,
     ViewState, Window, WindowError,
@@ -53,12 +54,16 @@ fn layout(name: &str) -> LayoutOwned {
     l.depth_max = 2;
     l.overlay.on = true;
     l.overlay.levels = false;
+    l.cursor_snap = CursorSnap::Samples { track: TrackId(3) };
     l
 }
 
 #[test]
 fn layout_round_trips() {
     rt(&layout("debug"));
+    let mut every_ms = layout("every ms");
+    every_ms.cursor_snap = CursorSnap::Period { period_ns: 1_000_000 };
+    rt(&every_ms);
     rt(&LayoutOwned::new("empty"));
     rt(&LaneDef::new(TrackId(u64::MAX)));
 }

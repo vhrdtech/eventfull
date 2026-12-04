@@ -36,6 +36,7 @@
 //! | Drag on the overview's window box | pans time | same |
 //! | Drag on either end of the overview's box | moves that end of the window: a zoom about the other | same |
 //! | Click on the overview beside its box | centres the window there | same |
+//! | The gear in the overview's head cell | opens the host's view settings (TL-156) | same |
 
 mod chrome;
 mod follow;
@@ -108,6 +109,9 @@ pub struct WindowInput<'a> {
     pub readout: &'a [ReadoutField],
     /// What a plain primary drag on the lanes does; none while something else takes it, such as a drawing tool.
     pub lane_drag: Option<LaneDrag>,
+    /// Whether the overview's head cell shows the settings gear; its click comes back in [WindowResponse::settings]
+    /// for the host's popover (TL-156).
+    pub settings: bool,
 }
 
 /// What one frame of a window did.
@@ -129,6 +133,9 @@ pub struct WindowResponse {
     pub scrubbed: bool,
     /// A drag on the lanes changed the view's selection this frame (IX-2).
     pub selected: bool,
+    /// The settings gear, where [WindowInput::settings] asked for it and the head cell had room: a host opens its
+    /// popover under it (TL-156).
+    pub settings: Option<egui::Response>,
 }
 
 /// An [Area] of the arrangement as a screen rect from `origin`.
@@ -202,7 +209,7 @@ pub fn show(
     let picked_style = head.style.then_some(style);
     chrome::overview(&painter, origin, theme, input, view, content);
     overview::drag(ui, origin, view, input)?;
-    let orientation = chrome::brand(ui, &painter, origin, theme, a, input.title);
+    let (orientation, settings) = chrome::brand(ui, &painter, (origin, theme), a, (input.title, input.settings));
     let width_button = width::place(&painter, theme, r(a.readout), view);
     chrome::readout(&painter, origin, theme, view, input, width_button.left());
     let hover = ui.input(|i| i.pointer.hover_pos()).and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
@@ -221,6 +228,7 @@ pub fn show(
         clicked,
         scrubbed: nav.scrubbed,
         selected: nav.selected,
+        settings,
     })
 }
 

@@ -1334,6 +1334,17 @@ checked against the code on 3 Dec 2026.
     digital lane".
   - Tested: `eventfull_view/tests/it/series_bits.rs`; the gallery's page snapshot.
   - Open: bits keep no summaries in ww_tape, so past 64 samples a point the lane stops at the raw read bound.
+- ✅ **TL-156 view-settings**
+  - A gear in the overview's head cell opens a popover of view settings that the layout saves.
+  - Its first setting is where the pointer puts the cursor (`Layout::cursor_snap`, wire w2.1): free by default, the
+    nearest sample or item start of a chosen track, or the nearest multiple of a period (1 µs to 1 s) from tick 0.
+  - A period snaps at once. A track snaps through the worker: the cursor moves when the worker answers.
+  - Keys, commands and the playhead never snap; command `view.cursor_snap` sets it (IX-12).
+  - No existing toggle moved into it: orientation, ruler style and follow stay where they are seen.
+  - Where: `eventfull_view/src/snap.rs`; `eventfull_timeline/src/widget/settings.rs`, `window/chrome.rs` (the gear).
+  - Tested: `snap.rs` `a_period_snaps_to_its_nearest_multiple`; `tests/it/snap.rs`; `tests/it/commands.rs`
+    `the_cursor_snap_is_set_by_command`; kittest `tests/ui/settings.rs` and its `view_settings` snapshot.
+  - Open: the snap applies to clicks and cursor drags, not to the hover line; a track on another clock does not snap.
 
 ## Interaction (`IX`)
 

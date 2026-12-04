@@ -24,6 +24,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Commands take a track and a value: `lanes.set_digits`, `lanes.default_digits`, `lanes.digits_from` (IX-12, TL-45).
 - `LaneDef::cursor_readout` (wire w2.1), `CursorReadout`: held, interpolated or neighbours between samples; menu and command (TRK-2).
 - A held readout rings its sample's dots and shows its age faintly: "12 ms ago" (TRK-2).
+- A gear in the timeline's head opens view settings; the cursor snaps to a track's samples or a period (TL-156).
+- `Layout::cursor_snap` (wire w2.1), `CursorSnap` and the command `view.cursor_snap` (TL-156, IX-12).
 
 ### Changed
 
@@ -38,6 +40,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `ArgKind` and `CommandArg` have `Digits` and `DigitsFrom`; a host's exhaustive match adds them (IX-12).
 - The cursor between two samples holds the last one, one value, where it wrote both: steady on live runs (TRK-2).
 - Breaking: `SeriesLaneInput::readout`, `CursorValue::held`, `ArgKind::CursorReadout` and `CommandArg::CursorReadout` are new (TRK-2).
+- Breaking: `WindowInput::settings`, `WindowResponse::settings`, `ArgKind::CursorSnap` and `CommandArg::CursorSnap` are new (TL-156).
 - Breaking: `LaneSize` has a `default_across` field, the lane's size by its kind (TL-147).
 - Breaking: `SeriesLaneInput::end` and `CursorSample::Past` are new; a host's exhaustive match adds `Past` (TRK-2).
 

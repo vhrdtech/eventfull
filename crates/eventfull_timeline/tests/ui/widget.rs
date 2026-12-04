@@ -14,7 +14,7 @@ use eventfull_store::SeriesChain;
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
 use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
-use eventfull_timeline::widget::{Frame, LaneNote, LaneResize, Timeline, TimelineOptions};
+use eventfull_timeline::widget::{Click, CursorMove, Frame, LaneNote, LaneResize, Timeline, TimelineOptions};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::card::Mark;
 use eventfull_view::events::Glyph;
@@ -73,6 +73,9 @@ pub(crate) struct State {
     resized: Vec<LaneResize>,
     /// Each conversion of the selection a frame finished, in order, or why it failed.
     pub(crate) converted: Vec<Result<(), String>>,
+    /// Each click on a lane, in order, and each move of the cursor.
+    pub(crate) clicks: Vec<Click>,
+    pub(crate) moves: Vec<CursorMove>,
 }
 
 fn state(seed: u64) -> State {
@@ -91,6 +94,8 @@ pub(crate) fn state_of(sample: SampleStore) -> State {
         recorder: Recorder::default(),
         resized: Vec::new(),
         converted: Vec::new(),
+        clicks: Vec::new(),
+        moves: Vec::new(),
     }
 }
 
@@ -132,6 +137,8 @@ fn harness_with_options(state: State, options: TimelineOptions) -> Harness<'stat
                 .expect("a frame");
             s.resized.extend(r.resized);
             s.converted.extend(r.converted.map(|c| c.map_err(|e| e.to_string())));
+            s.clicks.extend(r.click);
+            s.moves.extend(r.cursor_moved);
         },
         state,
     )
