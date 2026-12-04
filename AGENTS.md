@@ -87,6 +87,7 @@ is a breaking change: say so in the CHANGELOG and, if practical, open the matchi
   appended, nothing renamed, retyped, reordered or removed without a new wire line (`w2.0`). Bump the wire revision and mark
   what is new `#[since = "w1.N"]`. Never write a reader of an older shape: a file of another line is refused, not converted.
 - Each piece of a project or stream file names its format, `eventfull_core::VERSION` (`FileFormat`); a reader refuses a newer revision.
+- Before a saved type lands or changes, review each field for growth: could it become several (make it a list), need a parent, an id or an author (add an optional field), an enum need more variants, a number lack its unit. Adding at the end is additive; turning one into many is a new major line (eventfull's `w2.0` break: one anchor per user item had to become a list). Planned: converters that rewrite the previous line's files on open, and a wire_weaver scout that lists the fields that may need to grow when a new major line appears.
 - `just lint` checks each change against `api_snapshots/` (`eventfull_evolution`) and keeps main's snapshots as they are.
 
 ## Commands
