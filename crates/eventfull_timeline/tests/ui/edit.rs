@@ -123,7 +123,7 @@ fn made(h: &Harness<'_, State>) -> EntryRef {
 }
 
 fn place(h: &Harness<'_, State>, id: EntryRef) -> Option<Place> {
-    editor(h).item(id).map(|i| i.item.anchor.place)
+    editor(h).item(id).and_then(|i| i.item.anchor().map(|a| a.place))
 }
 
 fn text(h: &Harness<'_, State>, id: EntryRef) -> Option<String> {
@@ -260,9 +260,9 @@ fn a_span_resized_a_flag_and_a_grade() {
     h.hover_at(egui::pos2(l.left() + (mark.along0 + mark.along1) as f32 / 2.0, l.center().y));
     until(&mut h, "the hovered item read", |t| t.hovered().is_some_and(|(_, _, items)| !items.is_empty()));
     key(&mut h, Modifiers::NONE, Key::F);
-    let on_item = editor(&h).item(made(&h)).expect("there").item.anchor.clone();
-    assert_eq!(on_item.track, Some(frames), "a flag lands on the hovered item (MRK-1)");
-    let ordinal = on_item.item.map(|i| i.ordinal).expect("on the exact item");
+    let on_item = editor(&h).item(made(&h)).expect("there").item.anchor().expect("anchored").clone();
+    assert_eq!(on_item.on.track(), Some(frames), "a flag lands on the hovered item (MRK-1)");
+    let ordinal = on_item.on.item().map(|i| i.ordinal).expect("on the exact item");
     assert!(mark.ordinals.contains(&ordinal), "one of the mark's items: {ordinal} in {:?}", mark.ordinals);
 }
 
@@ -288,7 +288,7 @@ fn a_drawing_on_a_row() {
     drag(&mut h, egui::pos2(l.left() + 100.0, l.top() + 2.0), vec2(300.0, l.height() - 4.0), Modifiers::NONE);
     let id = made(&h);
     let shown = editor(&h).item(id).expect("drawn").clone();
-    assert_eq!(shown.item.anchor.track, Some(frames), "on the row drawn on");
+    assert_eq!(shown.item.anchor().and_then(|a| a.on.track()), Some(frames), "on the row drawn on");
     let UserPayload::Drawing(d) = &shown.payload else {
         panic!("a drawing: {:?}", shown.payload)
     };
@@ -411,14 +411,18 @@ fn an_agents_op_shows_in_a_running_view() {
     let anchor = AnchorOwned {
         clock,
         place: Place::At(Tick(RUN_NS / 2)),
-        track: None,
-        item: None,
-        field: String::new(),
+        on: eventfull_core::OnOwned::Time,
     };
     let id = store
         .call_made_as(AGENT, |_, next| {
             let payload = eventfull_view::typed("Marker", &marker)?;
-            Ok::<_, eventfull_view::IntentError>(CallOwned::PutItem(UserItemOwned { id: next, anchor, payload, based_on: None }))
+            Ok::<_, eventfull_view::IntentError>(CallOwned::PutItem(UserItemOwned {
+                id: next,
+                anchors: vec![anchor],
+                parent: None,
+                payload,
+                based_on: None,
+            }))
         })
         .expect("the agent's marker");
     h.step();

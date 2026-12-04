@@ -4,8 +4,8 @@
 use std::sync::{Arc, Mutex};
 
 use eventfull_core::{
-    Actor, ActorId, AnchorOwned, CallOwned, EntryRef, EventsDef, Place, ProjectRef, ProjectState, PutOwned, Refusal, RunId, RunOnly,
-    TrackId, TypedItemOwned, UserItemOwned,
+    Actor, ActorId, AnchorOwned, CallOwned, EntryRef, EventsDef, OnOwned, Place, ProjectRef, ProjectState, PutOwned, Refusal, RunId,
+    RunOnly, TrackId, TypedItemOwned, UserItemOwned,
 };
 use eventfull_store::{
     CallHook, CloseAs, HookVerdict, ProjectFile, ProjectOptions, Refused, RunOptions, RunWriter, StoreError, describe::track_def_id,
@@ -39,13 +39,8 @@ fn options(actor: u64) -> ProjectOptions {
 fn marker(project: &ProjectFile, n: u64, at: i64) -> UserItemOwned {
     UserItemOwned {
         id: EntryRef::Project(ProjectRef { project: project.id(), ordinal: 1000 + n }),
-        anchor: AnchorOwned {
-            clock: HOST,
-            place: Place::At(Tick(at)),
-            track: None,
-            item: None,
-            field: String::new(),
-        },
+        anchors: vec![AnchorOwned { clock: HOST, place: Place::At(Tick(at)), on: OnOwned::Time }],
+        parent: None,
         payload: TypedItemOwned {
             ty: eventfull_core::TypeRefOwned {
                 bundle: eventfull_core::SNAPSHOT_API_HASH.to_vec(),
@@ -151,11 +146,11 @@ impl CallHook for Snap {
     fn check(&self, call: &CallOwned, _actor: Actor, _state: &ProjectState) -> HookVerdict {
         self.seen.lock().expect("no panic").push(call.clone());
         match call {
-            CallOwned::PutItem(i) => match i.anchor.place {
-                Place::At(Tick(t)) if t < 0 => HookVerdict::Veto("before the start"),
-                Place::At(Tick(t)) => {
+            CallOwned::PutItem(i) => match i.anchor().map(|a| a.place) {
+                Some(Place::At(Tick(t))) if t < 0 => HookVerdict::Veto("before the start"),
+                Some(Place::At(Tick(t))) => {
                     let mut snapped = i.clone();
-                    snapped.anchor.place = Place::At(Tick((t + 5) / 10 * 10));
+                    snapped.anchors[0].place = Place::At(Tick((t + 5) / 10 * 10));
                     HookVerdict::Adjust(Box::new(CallOwned::PutItem(snapped)))
                 }
                 _ => HookVerdict::Accept,
@@ -177,7 +172,7 @@ fn a_hook_adjusts_and_vetoes_edits() {
     let (_, _) = run(&project, 1);
     let m = marker(&project, 1, 44);
     project.call(CallOwned::PutItem(m.clone())).expect("snapped");
-    assert_eq!(project.state().items[&m.id].anchor.place, Place::At(Tick(40)));
+    assert_eq!(project.state().items[&m.id].anchor().map(|a| a.place), Some(Place::At(Tick(40))));
     let early = marker(&project, 2, -3);
     let vetoed = project.call(CallOwned::PutItem(early.clone()));
     assert!(

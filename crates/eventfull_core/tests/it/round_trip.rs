@@ -71,18 +71,34 @@ pub(crate) fn marker() -> MarkerOwned {
     }
 }
 
+/// An anchor on one field of derived item 41 of run 1, across ticks 100 to 250.
+pub(crate) fn anchor() -> AnchorOwned {
+    AnchorOwned {
+        clock: ClockKey(2),
+        place: Place::Span(span(100, 250)),
+        on: OnOwned::Items {
+            first: ItemRef { run: run(1), track: identity().id(), ordinal: 41 },
+            count: 1,
+            field: "header.len".into(),
+        },
+    }
+}
+
+/// `item()` with one anchor at `place`, on time alone.
+pub(crate) fn item_at(place: Place) -> UserItemOwned {
+    UserItemOwned {
+        anchors: vec![AnchorOwned { place, on: OnOwned::Time, ..anchor() }],
+        ..item()
+    }
+}
+
 pub(crate) fn item() -> UserItemOwned {
     let id = EntryRef::Project(ProjectRef { project: ProjectId([3; 16]), ordinal: 3 });
     let marker = marker().to_ww_bytes_owned().expect("encodes");
     UserItemOwned {
         id,
-        anchor: AnchorOwned {
-            clock: ClockKey(2),
-            place: Place::Span(span(100, 250)),
-            track: Some(identity().id()),
-            item: Some(ItemRef { run: run(1), track: identity().id(), ordinal: 41 }),
-            field: "header.len".into(),
-        },
+        anchors: vec![anchor()],
+        parent: None,
         payload: typed("Marker", marker),
         based_on: Some(ItemRef { run: run(2), track: TrackId(5), ordinal: 0 }),
     }
@@ -340,7 +356,8 @@ fn media() {
 fn borrowed_reads_the_owned_bytes() {
     let bytes = item().to_ww_bytes_owned().expect("encodes");
     let read = UserItem::from_ww_bytes(&bytes).expect("decodes borrowed");
-    assert_eq!(read.anchor.field, "header.len");
+    let first = read.anchors.iter().next().expect("one anchor").expect("decodes");
+    assert!(matches!(first.on, On::Items { field: "header.len", .. }), "{:?}", first.on);
     assert_eq!(read.payload.ty.path, "Marker");
     let marker = Marker::from_ww_bytes(read.payload.value.as_slice()).expect("payload decodes");
     assert_eq!(marker.name, "clap");

@@ -133,7 +133,10 @@ impl Editing {
         let items: Vec<ShownItem> = self.editor.items().to_vec();
         let conflicted: Vec<EntryRef> = self.editor.conflicts().iter().map(Conflict::item).collect();
         for shown in &items {
-            let Some((row, a, b)) = place_on(s, &shown.item.anchor.place, shown.item.anchor.track, shown.item.anchor.clock) else {
+            let Some(anchor) = shown.item.anchor() else {
+                continue;
+            };
+            let Some((row, a, b)) = place_on(s, &anchor.place, anchor.on.track(), anchor.clock) else {
                 continue;
             };
             let frame = Frame { rect: row, o: s.o, k: 1.0, pixels: PixelGrid::POINTS };
@@ -182,13 +185,14 @@ impl Editing {
             _ => None,
         };
         let view_clock = s.view.clock().key();
-        for i in self
+        for anchor in self
             .editor
             .items()
             .iter()
-            .filter(|i| Some(i.item.id) != dragged && i.item.anchor.clock == view_clock)
+            .filter(|i| Some(i.item.id) != dragged)
+            .filter_map(|i| i.item.anchor().filter(|a| a.clock == view_clock))
         {
-            let (t0, t1) = match i.item.anchor.place {
+            let (t0, t1) = match anchor.place {
                 Place::At(t) => (t, t),
                 Place::Span(sp) => (sp.start(), sp.end()),
                 Place::Unknown(_) => continue,
@@ -210,7 +214,7 @@ impl Editing {
             egui::WidgetInfo::selected(egui::WidgetType::Button, true, self.editor.selected() == Some(shown.item.id), &label)
         });
         let mut handle = Handle::Body;
-        if matches!(shown.item.anchor.place, Place::Span(_)) && b - a >= f64::from(3.0 * HANDLE_PX) {
+        if shown.item.anchor().is_some_and(|a| matches!(a.place, Place::Span(_))) && b - a >= f64::from(3.0 * HANDLE_PX) {
             for (h, at) in [(Handle::Start, a), (Handle::End, b)] {
                 let r = frame.rect(at - f64::from(HANDLE_PX), at + f64::from(HANDLE_PX), 0.0, frame.thick());
                 let edge = ui.interact(r, id.with(h == Handle::Start), Sense::drag());
@@ -244,8 +248,11 @@ impl Editing {
             return;
         };
         self.editor.select(Some(shown.item.id));
-        self.editor.begin(Gesture::grab(shown.item.clone(), shown.version, handle, t));
-        self.row = Some((row, shown.item.anchor.track));
+        let Some(gesture) = Gesture::grab(shown.item.clone(), shown.version, handle, t) else {
+            return;
+        };
+        self.editor.begin(gesture);
+        self.row = Some((row, shown.item.anchor().and_then(|a| a.on.track())));
     }
 
     /// With a drawing tool, or Alt held, a drag on a lane body draws or drags out a span there.
@@ -269,13 +276,11 @@ impl Editing {
             let anchor = eventfull_core::AnchorOwned {
                 clock: s.view.clock().key(),
                 place: Place::At(t),
-                track: Some(track),
-                item: None,
-                field: String::new(),
+                on: eventfull_core::OnOwned::Track(track),
             };
             self.editor.begin(match tool {
                 Some(tool) => Gesture::draw(anchor, tool, t, across_fraction(s.o, body, p)),
-                None => Gesture::span(eventfull_core::AnchorOwned { track: None, ..anchor }, t),
+                None => Gesture::span(eventfull_core::AnchorOwned { on: eventfull_core::OnOwned::Time, ..anchor }, t),
             });
             self.row = Some((body, Some(track)));
         }
@@ -509,11 +514,11 @@ fn item_label(shown: &ShownItem) -> String {
 /// A version of an item in a conflict card: its text, else where it is.
 fn version_text(item: &eventfull_core::UserItemOwned) -> String {
     let payload = UserPayload::of(&item.payload);
-    match (payload.text(), item.anchor.place) {
+    match (payload.text(), item.anchor().map(|a| a.place)) {
         (Some(t), _) if !t.is_empty() => format!("\u{201c}{t}\u{201d}"),
-        (_, Place::At(t)) => format!("at {}", t.0),
-        (_, Place::Span(sp)) => format!("{}..{}", sp.start().0, sp.end().0),
-        (_, Place::Unknown(_)) => "this version".to_owned(),
+        (_, Some(Place::At(t))) => format!("at {}", t.0),
+        (_, Some(Place::Span(sp))) => format!("{}..{}", sp.start().0, sp.end().0),
+        (_, Some(Place::Unknown(_)) | None) => "this version".to_owned(),
     }
 }
 

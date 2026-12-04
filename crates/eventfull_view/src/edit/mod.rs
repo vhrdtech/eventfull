@@ -15,8 +15,8 @@ mod snap;
 use core::fmt;
 
 use eventfull_core::{
-    Actor, AnchorOwned, CallOwned, ClockKey, DeleteItem, EntryRef, GradeOwned, ItemRef, LabelOwned, MarkerKind, MarkerOwned, Place, Revert,
-    TickSpan, TrackId, UserItemOwned,
+    Actor, AnchorOwned, CallOwned, ClockKey, DeleteItem, EntryRef, GradeOwned, ItemRef, LabelOwned, MarkerKind, MarkerOwned, OnOwned,
+    Place, Revert, TickSpan, TrackId, UserItemOwned,
 };
 use eventfull_store::{CallMadeError, Store, StoreError};
 use eventfull_time::Tick;
@@ -108,9 +108,9 @@ pub struct Target {
 impl Target {
     /// The anchor on `clock` where an edit lands; none when there is no cursor, range or item.
     pub fn anchor(&self, clock: ClockKey) -> Option<AnchorOwned> {
-        let at = |place, track, item| AnchorOwned { clock, place, track, item, field: String::new() };
+        let at = |place, on| AnchorOwned { clock, place, on };
         if let Some(range) = self.range.filter(|r| !r.is_instant()) {
-            return Some(at(Place::Span(range), None, None));
+            return Some(at(Place::Span(range), OnOwned::Time));
         }
         if let Some((item, span)) = self.item {
             let place = if span.is_instant() {
@@ -118,9 +118,9 @@ impl Target {
             } else {
                 Place::Span(span)
             };
-            return Some(at(place, Some(item.track), Some(item)));
+            return Some(at(place, OnOwned::Items { first: item, count: 1, field: String::new() }));
         }
-        self.cursor.map(|t| at(Place::At(t), None, None))
+        self.cursor.map(|t| at(Place::At(t), OnOwned::Time))
     }
 }
 
@@ -441,9 +441,13 @@ impl Editor {
         Ok(Some(at))
     }
 
-    /// The items on `track`, or on time alone for none, placed on the editor's clock.
+    /// The items whose first anchor is on `track`, or on time alone for none, placed on the editor's clock.
     pub fn items_on(&self, track: Option<TrackId>) -> impl Iterator<Item = &ShownItem> {
         let clock = self.clock;
-        self.items.iter().filter(move |i| i.item.anchor.track == track && i.item.anchor.clock == clock)
+        let on = move |a: &AnchorOwned| match track {
+            Some(t) => a.on.track() == Some(t),
+            None => matches!(a.on, OnOwned::Time),
+        };
+        self.items.iter().filter(move |i| i.item.anchor().is_some_and(|a| on(a) && a.clock == clock))
     }
 }

@@ -6,4 +6,5 @@ mod evolution;
 mod layers;
 mod model;
 mod round_trip;
+mod thread;
 mod undo;

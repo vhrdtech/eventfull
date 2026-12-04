@@ -74,15 +74,16 @@ pub enum Gesture {
 }
 
 impl Gesture {
-    /// A drag of `item`, read at `read_at`, taken by `handle` at tick `at`. A tick item moves by any handle.
-    pub fn grab(item: UserItemOwned, read_at: ItemVersion, handle: Handle, at: Tick) -> Self {
-        match (item.anchor.place, handle) {
+    /// A drag of `item`, read at `read_at`, taken by `handle` at tick `at`: its first anchor moves, a tick item by any
+    /// handle. None for an item with no anchor.
+    pub fn grab(item: UserItemOwned, read_at: ItemVersion, handle: Handle, at: Tick) -> Option<Self> {
+        Some(match (item.anchor()?.place, handle) {
             (Place::Span(span), Handle::Start | Handle::End) => Self::Resize { item, read_at, handle, span },
             (place, _) => {
                 let grab = start_of(place).map_or(0, |start| at.0.saturating_sub(start.0));
                 Self::Move { grab, to: place, item, read_at }
             }
-        }
+        })
     }
 
     /// A drag out of a new marker span on `anchor`'s clock and track, from `at`.
@@ -98,9 +99,9 @@ impl Gesture {
     /// The drag is at tick `at` and fraction `y` across the row.
     pub fn drag(&mut self, at: Tick, y: f64) {
         match self {
-            Self::Move { item, grab, to, .. } => {
+            Self::Move { grab, to, .. } => {
                 let start = Tick(at.0.saturating_sub(*grab));
-                *to = match item.anchor.place {
+                *to = match *to {
                     Place::At(_) => Place::At(start),
                     Place::Span(s) => {
                         let len = s.end().0.saturating_sub(s.start().0);
@@ -148,9 +149,11 @@ impl Gesture {
     /// The edit the drag makes when let go; none when it changed nothing or drew nothing.
     pub fn finish(self) -> Option<EditIntent> {
         match self {
-            Self::Move { item, read_at, to, .. } => (to != item.anchor.place).then_some(EditIntent::Move { read_at, item, to }),
+            Self::Move { item, read_at, to, .. } => {
+                (Some(to) != item.anchor().map(|a| a.place)).then_some(EditIntent::Move { read_at, item, to })
+            }
             Self::Resize { item, read_at, span, .. } => {
-                (Place::Span(span) != item.anchor.place).then_some(EditIntent::Resize { read_at, item, span })
+                (Some(Place::Span(span)) != item.anchor().map(|a| a.place)).then_some(EditIntent::Resize { read_at, item, span })
             }
             Self::Span { mut anchor, from, to } => {
                 let span = TickSpan::new(from.min(to), from.max(to)).filter(|s| !s.is_instant())?;
