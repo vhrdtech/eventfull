@@ -404,8 +404,8 @@ pub(crate) fn worth_shown(scale: Magnitude, unit: &str) -> impl fmt::Display + '
 ///
 /// Texts read at a glance, an event lane's labels, take this many. A readout, the value at the cursor, a tooltip or a
 /// packet's fields, takes one more ([Self::readout]), so nearby samples differ: on a range of ±12 A, 3 digits write
-/// 0.1 A steps and the readout 0.01 A. A series lane counts them at its range's larger bound, a decoded field at its
-/// own value. Value ticks and range texts are round numbers, written exactly in the lane's prefix: rounded, a label
+/// 0.1 A steps and the readout 0.01 A. A series lane counts them at its range's larger bound, or over its span as
+/// [DigitsFrom] says; a decoded field at its own value. Value ticks and range texts are round numbers, written exactly in the lane's prefix: rounded, a label
 /// would name another value than the one it marks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Digits(u8);
@@ -450,6 +450,31 @@ impl Default for Digits {
     }
 }
 
+/// Where a series lane counts its significant digits (TL-45), saved per lane ([crate::LaneDef::digits_from]).
+///
+/// The prefix always comes from the range's larger bound; this says how many decimals follow. The two differ only on
+/// a range that keeps clear of zero, narrow against its bounds: on 1000.1 to 1000.3 with 3 digits, the bound writes
+/// "1000" for every sample, the span "1000.100".
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
+pub enum DigitsFrom {
+    /// At the range's larger bound, or over its span where that writes more decimals: every sample of a narrow range
+    /// far from zero tells apart. A range through zero spans at least its larger bound, so the bound decides.
+    #[default]
+    Span,
+    /// At the range's larger bound only: the value's size at a glance, as short as the lane's digits allow.
+    Bound,
+}
+
+impl DigitsFrom {
+    /// Its name in a menu: "range span", "larger bound".
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Span | Self::Unknown(_) => "range span",
+            Self::Bound => "larger bound",
+        }
+    }
+}
+
 /// The most decimals a lane writes, where the prefixes run out under a tiny range.
 const LANE_DECIMALS_MAX: usize = 20;
 /// Decades a lane without a unit writes in plain decimals, from 0.001 to under a million; past them it writes a
@@ -476,6 +501,19 @@ impl LaneDigits {
     /// the larger magnitude; a range of zeros as values near 1.
     pub fn of_range(range: ValueRange, digits: u8, unit: &str) -> Self {
         Self::of_decade(range.lo.decade().max(range.hi.decade()), digits, unit)
+    }
+
+    /// The digits of a lane over `range` writing `digits` significant digits, with `unit` or none, counted as `from`
+    /// says: the prefix of [Self::of_range]; its decimals, or those of `digits` over the range's span where they are
+    /// more ([DigitsFrom::Span]).
+    pub fn of_lane(range: ValueRange, (digits, from): (u8, DigitsFrom), unit: &str) -> Self {
+        let bound = Self::of_range(range, digits, unit);
+        if matches!(from, DigitsFrom::Bound) {
+            return bound;
+        }
+        let Some(e) = range.hi.decade_below(range.lo) else { return bound };
+        let span = usize::try_from(i32::from(digits) - 1 - (e - bound.exp10)).unwrap_or(0).min(LANE_DECIMALS_MAX);
+        Self { decimals: bound.decimals.max(span), ..bound }
     }
 
     /// The digits of values near `v` writing `digits` significant digits, with `unit` or none: for a log axis or a
@@ -570,6 +608,15 @@ impl Round {
     fn decade(self) -> Option<i32> {
         let m = self.mantissa.unsigned_abs();
         (m != 0).then(|| self.exp10.saturating_add_unsigned(m.ilog10()))
+    }
+
+    /// The power of ten of the leading digit of its distance above `lo`, exactly: −1 from 1000.1 to 1000.3; None when
+    /// it is not above `lo`, or past what an `i128` holds.
+    fn decade_below(self, lo: Self) -> Option<i32> {
+        let e = self.exp10.min(lo.exp10);
+        let at = |r: Self| i128::from(r.mantissa).checked_mul(10i128.checked_pow((r.exp10 - e).try_into().ok()?)?);
+        let d = at(self)?.checked_sub(at(lo)?)?;
+        (d > 0).then(|| e.saturating_add_unsigned(d.unsigned_abs().ilog10()))
     }
 }
 
@@ -845,6 +892,32 @@ mod tests {
         assert_eq!(LaneDigits::of_range(range((0, 0), (25, 5)), 3, "").value_text(1_234_567.0, ""), "1.23e6");
         assert_eq!(LaneDigits::of_range(range((0, 0), (25, 3)), 3, "").value_text(1234.6, ""), "1235");
         assert_eq!(LaneDigits::of_value(0.012_345, 3, "").value_text(0.012_345, ""), "0.0123");
+    }
+
+    /// TL-45: a narrow range far from zero counts its decimals over its span unless the lane counts them at the bound;
+    /// a range through zero, or wider than its bounds, reads the same either way. The prefix stays the bound's.
+    #[test]
+    fn a_narrow_range_counts_its_digits_over_its_span() {
+        let offset = range((10_001, -1), (10_003, -1));
+        let of = |r, from, unit| LaneDigits::of_lane(r, (3, from), unit);
+        assert_eq!(of(offset, DigitsFrom::Bound, "").value_text(1000.2344, ""), "1000");
+        assert_eq!(of(offset, DigitsFrom::Span, "").value_text(1000.2344, ""), "1000.234");
+        assert_eq!(
+            of(offset, DigitsFrom::Span, "V").value_text(1000.2344, "V"),
+            "1.000234 kV",
+            "kilovolts from the bound"
+        );
+        assert_eq!(DigitsFrom::default(), DigitsFrom::Span);
+        for wide in [
+            range((-12, 0), (12, 0)),
+            range((0, 0), (5, 0)),
+            range((-8, -1), (8, -1)),
+            range((0, 0), (0, 0)),
+        ] {
+            assert_eq!(of(wide, DigitsFrom::Span, "A"), of(wide, DigitsFrom::Bound, "A"), "{wide:?}");
+        }
+        assert_eq!(range((10_001, -1), (10_003, -1)).hi.decade_below(range((10_001, -1), (10_003, -1)).lo), Some(-1));
+        assert_eq!(Round { mantissa: 5, exp10: 0 }.decade_below(Round { mantissa: 5, exp10: 0 }), None, "no span");
     }
 
     /// TL-45: the larger bound picks the prefix, angles and every other unit alike; a range of zeros reads as near 1.

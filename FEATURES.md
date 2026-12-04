@@ -792,10 +792,13 @@ checked against the code on 3 Dec 2026.
     bound (`LaneDigits`): "700 mm/s", "0.12 mm". A log axis prefixes each value. Ticks and ranges stay exact.
   - Each lane's significant digits are a setting (`LaneDef::digits`, `Digits`): 3 unless set, the cursor readout one
     more; its menu steps them. Floats without a unit and decoded fields' floats round too; integers stay exact.
+  - Where a lane counts them is a setting too (`LaneDef::digits_from`, `DigitsFrom`): over the range's span by
+    default, so 1000.1 to 1000.3 reads "1000.100", or at the larger bound ("1000"); set from the lane menu.
   - Where: `eventfull_view/src/series/` (`mod.rs`, `scale.rs`, `range.rs`, `cursor.rs`), `src/decode/fields.rs`,
     `eventfull_timeline/src/series.rs`, `src/widget/lane_menu.rs`; CHANGELOG TL-45; data CORE-50.
   - Tested: `eventfull_view/tests/it/series.rs` (`a_lanes_digits_set_what_its_cursor_writes`), `tests/it/layout.rs`
-    (`lane_digits_read_across_their_version`), `eventfull_gallery/tests/it/series.rs`; `eventfull_gpu` `autorange_*`;
+    (`lane_digits_read_across_their_version`, `lane_digits_from_read_across_their_version`),
+    `tests/it/series.rs` (`a_narrow_range_counts_its_digits_over_its_span`), `eventfull_gallery/tests/it/series.rs`; `eventfull_gpu` `autorange_*`;
     `series::scale::tests`, `decode::tests::fields_write_floats_to_the_lanes_digits`; `eventfull_timeline/tests/ui/widget.rs`
     `the_lane_menu_sets_the_digits_of_its_values`.
   - Open: hover min, mean and max; RMS band; step interpolation; gap policy; reference lines; axis drag and wheel;
@@ -1599,7 +1602,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Open: the widget's hover and selection through the context; stacked views aligned to the pixel; a table and plots.
 - 🚧 **API-2 view-state**
   - `Layout` and named `Layouts` save lanes (`LaneDef`), groups, overlays, the reference clock (`ClockRef`), the window.
-  - Where: `eventfull_view/src/layout.rs`, `state.rs`, `build.rs`; wire `w2.1` (CORE-135); `LaneDef::digits` w2.1 (TL-45).
+  - Where: `eventfull_view/src/layout.rs`, `state.rs`, `build.rs`; wire `w2.1` (CORE-135); `LaneDef::digits`, `digits_from` w2.1 (TL-45).
   - Tested: `eventfull_view/tests/it/layout.rs`; `tests/it/evolution.rs` (`version_and_bundle_follow_the_source`).
   - Open: formats, colour rules, markers and selections in the layout; picking a layout by a capture's content.
 - 🚧 **API-3 navigation-and-events**

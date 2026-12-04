@@ -28,6 +28,7 @@ fn warm_allocations(case: &Case<'_>) -> (u64, SeriesLane) {
     let cursor = case.cursor_s.map(|s| Tick((s * 1e9) as i64));
     let input = SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
+        digits_from: eventfull_view::series::DigitsFrom::Span,
         axis: &a,
         clock: run.clock(),
         orientation: case.orientation,

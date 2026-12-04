@@ -349,6 +349,7 @@ fn perf_lane(
     let laid = if let Some((track, unit)) = &lane.series {
         let input = SeriesLaneInput {
             digits: eventfull_view::series::Digits::DEFAULT,
+            digits_from: eventfull_view::series::DigitsFrom::Span,
             axis: &band.axis,
             clock: &band.clock,
             orientation: vo,

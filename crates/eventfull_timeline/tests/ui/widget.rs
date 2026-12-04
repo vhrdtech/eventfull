@@ -1287,7 +1287,7 @@ fn the_pointer_gives_its_time_and_another_view_skim_draws_a_line() {
 #[test]
 fn the_lane_menu_sets_the_digits_of_its_values() {
     use eventfull_view::decode::Decoders;
-    use eventfull_view::series::{Digits, SeriesLook};
+    use eventfull_view::series::{Digits, DigitsFrom, SeriesLook};
     let mut h = harness(3);
     h.step();
     let mut decoders = Decoders::default();
@@ -1323,4 +1323,15 @@ fn the_lane_menu_sets_the_digits_of_its_values() {
     assert_eq!(h.state().layout.lane(phase).and_then(|d| d.digits), None, "back to the default");
     settle(&mut h, 8);
     assert_eq!(decimals(&h), before);
+    // where the digits are counted: over the span by default, the larger bound when chosen; ±12 A reads the same
+    let from = |h: &Harness<'_, State>| h.state().layout.lane(phase).map(|d| d.digits_from);
+    assert_eq!(from(&h), Some(DigitsFrom::Span), "the span by default");
+    h.get_by_label("larger bound").click();
+    h.run_steps(2);
+    assert_eq!(from(&h), Some(DigitsFrom::Bound), "kept in the layout");
+    settle(&mut h, 8);
+    assert_eq!(decimals(&h), before, "a range through zero counts the same at its bound");
+    h.get_by_label("range span").click();
+    h.run_steps(2);
+    assert_eq!(from(&h), Some(DigitsFrom::Span));
 }

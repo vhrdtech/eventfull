@@ -19,6 +19,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The lane menu steps a lane's value digits and resets them; it stays open on inside clicks (TL-45).
 - `TrackDecoder::with_digits`: the fields fallback writes floats to the lane's digits (TL-45).
 - `decode::float` writes a decoder's float to the lane's digits; `Size::value_to` a size (TL-90).
+- `LaneDef::digits_from` (wire w2.1) and `DigitsFrom`: a lane counts digits over its range's span (default) or bound (TL-45).
+- The lane menu chooses where a series lane counts its digits; `LaneDigits::of_lane` counts them so (TL-45).
 
 ### Changed
 
@@ -28,6 +30,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `SeriesLaneInput` has a `digits` field; `LaneDigits::of_range` and `of_value` take digits and unit (TL-45).
 - Breaking: `Decoder::labels`, `tooltip` and `packet` take the lane's digits; IOWeaver and RockFace decoders add it (TL-90).
 - Packet sizes and the samples' CAN signal values follow the lane's digits: a tooltip reads "12.34 kB" (TL-45).
+- A narrow range far from zero writes decimals over its span: 1000.1 to 1000.3 reads "1000.100", not "1000" (TL-45).
+- Breaking: `SeriesLaneInput` has a `digits_from` field (TL-45).
 
 ## [0.58.0] - 2026-12-04
 

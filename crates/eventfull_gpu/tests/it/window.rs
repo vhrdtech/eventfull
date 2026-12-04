@@ -208,6 +208,7 @@ impl Samples<'_> {
     ) {
         let input = SeriesLaneInput {
             digits: eventfull_view::series::Digits::DEFAULT,
+            digits_from: eventfull_view::series::DigitsFrom::Span,
             axis,
             clock: run.clock(),
             orientation: o,

@@ -613,6 +613,7 @@ fn show_panel(
     let (run, track) = panel.data.track(samples, range);
     let input = SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
+        digits_from: eventfull_view::series::DigitsFrom::Span,
         axis: &band.axis,
         clock: &band.clock,
         orientation: o,

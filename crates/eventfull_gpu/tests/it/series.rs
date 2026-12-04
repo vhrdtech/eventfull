@@ -360,6 +360,7 @@ fn panel(ui: &Ui, p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2
     p.text(head.left_top() + vec2(8.0, 6.0), Align2::LEFT_TOP, panel.name, theme.label_font(), theme.colors.ink);
     let input = SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
+        digits_from: eventfull_view::series::DigitsFrom::Span,
         axis: &axis,
         clock,
         orientation: o,

@@ -9,7 +9,7 @@ use eventfull_time::Tick;
 use exact_units::Magnitude;
 use ww_tape::{Element, SeriesStretch};
 
-use super::scale::{Digits, LaneDigits, ValueAxis};
+use super::scale::{Digits, DigitsFrom, LaneDigits, ValueAxis};
 use super::{SeriesChains, SeriesTrack, read};
 use crate::digits::{MinusSign, StackText};
 use crate::{TextList, Texts};
@@ -74,12 +74,13 @@ pub(super) fn locate(track: &SeriesTrack, t: i64) -> (CursorSample, Option<&Laye
 
 /// The texts of `track`'s value at `at` in stretch `s`, read from its source's chain in `chains`, per channel, with `unit`,
 /// after the channel's name in `names` where it has one, into `texts`: two samples read at most, into `values` through
-/// `raw`. Values take the readout of the lane's `digits`; an integer on a lane without a unit is written exactly.
+/// `raw`. Values take the readout of the lane's `digits`, counted as `from` says; an integer on a lane without a unit
+/// is written exactly.
 pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     chains: &C,
     track: &SeriesTrack,
     (at, s): (CursorSample, Option<&LayerStretch>),
-    (unit, names, axis, digits): (&str, &[String], ValueAxis, Digits),
+    (unit, names, axis, (digits, from)): (&str, &[String], ValueAxis, (Digits, DigitsFrom)),
     (texts, values, raw): (&mut Texts, &mut Vec<f64>, &mut read::RawBufs),
 ) -> Result<TextList, StoreError> {
     let channels = track.channels.max(1);
@@ -102,7 +103,7 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     values.clear();
     read::visit_raw(chain, (track.track, track.element), range, raw, &mut |_, part| values.extend_from_slice(part))?;
     let readout = digits.readout();
-    let lane = LaneDigits::of_range(axis.range, readout, unit);
+    let lane = LaneDigits::of_lane(axis.range, (readout, from), unit);
     let scale = s.grid.scale;
     let float = matches!(track.element.scalar(), Element::F32 | Element::F64);
     let text = |v: f64| {

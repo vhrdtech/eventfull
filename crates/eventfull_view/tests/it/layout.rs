@@ -6,7 +6,7 @@ use eventfull_core::{RunId, TrackId};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick};
 use eventfull_view::events::{CountScale, GroupGlyph, ItemTime};
 use eventfull_view::packets::{LaneLook, RowRule};
-use eventfull_view::series::{Channels, Digits, RangeRule, ValueScale};
+use eventfull_view::series::{Channels, Digits, DigitsFrom, RangeRule, ValueScale};
 use eventfull_view::{
     ClockMatch, ClockRefOwned, GroupDefOwned, GroupKeyOwned, LaneDef, LayerRef, LayoutOwned, LayoutsOwned, OverlayDefOwned, SavedWindow,
     ViewState, Window, WindowError,
@@ -121,6 +121,56 @@ fn lane_digits_read_across_their_version() {
     }
     set.set_digits(None);
     assert_eq!(set.digits, None, "back to the default");
+}
+
+/// [LaneDef] as wire w2.1 first saved it, with its digits and before [LaneDef::digits_from].
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
+struct LaneDefDigits {
+    track: TrackId,
+    across_px: Option<u16>,
+    hidden: bool,
+    pinned: bool,
+    detach: bool,
+    channels: Channels,
+    glyph: GroupGlyph,
+    range: RangeRule,
+    scale: CountScale,
+    values: ValueScale,
+    look: LaneLook,
+    rows: RowRule,
+    time: ItemTime,
+    down_px: Option<u16>,
+    digits: Option<u8>,
+}
+
+/// A lane saved before its digits' counting (TL-45) reads counting over the span, the default; one counting at the
+/// bound keeps it, and reads where the counting was not known yet as the same lane otherwise.
+#[test]
+fn lane_digits_from_read_across_their_version() {
+    let before = LaneDefDigits {
+        track: TrackId(5),
+        across_px: None,
+        hidden: false,
+        pinned: false,
+        detach: false,
+        channels: Channels::Auto,
+        glyph: GroupGlyph::Histogram,
+        range: RangeRule::Widen,
+        scale: CountScale::To1M,
+        values: ValueScale::Linear,
+        look: LaneLook::Auto,
+        rows: RowRule::Line,
+        time: ItemTime::Shown,
+        down_px: None,
+        digits: Some(5),
+    };
+    let read = LaneDef::from_ww_bytes_owned(&before.to_ww_bytes_owned().expect("encodes")).expect("reads");
+    assert_eq!((read.digits_from, read.digits().get()), (DigitsFrom::Span, 5), "unset: the span");
+    assert_eq!(LaneDef::new(TrackId(5)).digits_from, DigitsFrom::Span);
+    let bound = LaneDef { digits_from: DigitsFrom::Bound, ..read };
+    let bytes = bound.to_ww_bytes_owned().expect("encodes");
+    assert_eq!(LaneDef::from_ww_bytes_owned(&bytes).expect("reads"), bound);
+    assert_eq!(LaneDefDigits::from_ww_bytes_owned(&bytes).expect("reads"), before, "the counting left out");
 }
 
 #[test]

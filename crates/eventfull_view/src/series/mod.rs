@@ -54,8 +54,8 @@ pub use bits::{BIT_ROW_GAP_PX, BIT_ROW_MAX_PX, BitRun};
 pub use cursor::{CursorSample, CursorValue, value_text};
 pub use range::{RangeRule, Widening};
 pub use scale::{
-    Digits, Extents, LOG_DECADES_MAX, LaneDigits, ROUND_SLACK, ROUND_TENTHS, Round, ValueAxis, ValueMap, ValueRange, ValueScale,
-    decade_text, round_up, worth_text,
+    Digits, DigitsFrom, Extents, LOG_DECADES_MAX, LaneDigits, ROUND_SLACK, ROUND_TENTHS, Round, ValueAxis, ValueMap, ValueRange,
+    ValueScale, decade_text, round_up, worth_text,
 };
 pub use wrap::Wrap;
 
@@ -466,6 +466,8 @@ pub struct SeriesLaneInput<'a> {
     /// The lane's significant digits ([crate::LaneDef::digits]): the value at the cursor and under the pointer takes
     /// one more ([Digits::readout]).
     pub digits: Digits,
+    /// Where the lane counts its digits: at its range's larger bound, or over its span ([crate::LaneDef::digits_from]).
+    pub digits_from: DigitsFrom,
 }
 
 /// A value tick on a lane's axis.
@@ -1263,7 +1265,7 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             chains,
             track,
             at,
-            (input.unit, input.names, value_axis, input.digits),
+            (input.unit, input.names, value_axis, (input.digits, input.digits_from)),
             (&mut out.texts, &mut scratch.values, &mut scratch.raw),
         )?;
         Ok(Some(CursorValue { tick: t, along: a, at: at.0, texts }))

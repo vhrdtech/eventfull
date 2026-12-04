@@ -8,8 +8,9 @@ use eventfull_samples::ns_clock;
 use eventfull_samples::series::{COARSE_BASE_SHIFT, COARSE_RATE_HZ, COARSE_SPAN_S, GROWING_HALF, LiveSeries, SeriesRun, growing_count};
 use eventfull_time::Tick;
 use eventfull_view::series::{
-    self, Channels, CursorSample, Digits, Extents, LOG_DECADES_MAX, LaneDigits, NODES_PER_PX_MAX, Off, RAW_SAMPLES_PER_PX_MAX, RangeRule,
-    Round, SeriesLane, SeriesLaneInput, SeriesTrack, TracePoint, ValueAxisState, ValueMap, ValueRange, ValueScale, decade_text, round_up,
+    self, Channels, CursorSample, Digits, DigitsFrom, Extents, LOG_DECADES_MAX, LaneDigits, NODES_PER_PX_MAX, Off, RAW_SAMPLES_PER_PX_MAX,
+    RangeRule, Round, SeriesLane, SeriesLaneInput, SeriesTrack, TracePoint, ValueAxisState, ValueMap, ValueRange, ValueScale, decade_text,
+    round_up,
 };
 use eventfull_view::{Orientation, TextList, TimeAxis};
 use exact_units::Magnitude;
@@ -24,6 +25,7 @@ const LANE_PX: f64 = 72.0;
 fn layout_lane(run: &(SeriesRun, SeriesTrack), axis: &TimeAxis, o: Orientation, channels: Channels, unit: &str) -> SeriesLane {
     let input = SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
+        digits_from: eventfull_view::series::DigitsFrom::Span,
         axis,
         clock: run.0.clock(),
         orientation: o,
@@ -207,6 +209,7 @@ fn frame4_lanes_and_overlay_both_orientations() {
         );
         let input = SeriesLaneInput {
             digits: eventfull_view::series::Digits::DEFAULT,
+            digits_from: eventfull_view::series::DigitsFrom::Span,
             axis: &a,
             clock: p.0.clock(),
             orientation: o,
@@ -250,6 +253,7 @@ fn lanes_hold_their_rules_over_random_windows() {
             let a = axis(p.0.clock(), start, span, len);
             let input = SeriesLaneInput {
                 digits: eventfull_view::series::Digits::DEFAULT,
+                digits_from: eventfull_view::series::DigitsFrom::Span,
                 axis: &a,
                 clock: p.0.clock(),
                 orientation: o,
@@ -396,6 +400,7 @@ fn a_followed_lane_zoomed_out_draws_to_its_newest_samples() {
     for len in [20.0, 60.0, 100.0, 200.0, 400.0] {
         let input = SeriesLaneInput {
             digits: eventfull_view::series::Digits::DEFAULT,
+            digits_from: eventfull_view::series::DigitsFrom::Span,
             axis: &axis(&c, 0.0, f64::from(SECONDS), len),
             clock: &c,
             orientation: Orientation::Horizontal,
@@ -666,6 +671,38 @@ fn a_float_without_a_unit_is_written_to_the_lanes_digits() {
     );
 }
 
+/// 1 s of floats from 1000.1 to 1000.3 at 1 kHz: a narrow range far from zero.
+fn offset() -> &'static (SeriesRun, SeriesTrack) {
+    static RUN: OnceLock<(SeriesRun, SeriesTrack)> = OnceLock::new();
+    RUN.get_or_init(|| {
+        #[expect(clippy::cast_precision_loss, reason = "a sample index under 1000")]
+        let v: Vec<f32> = (0..1000).map(|i| 1000.1 + 0.2 * (i as f32 / 999.0)).collect();
+        let run = eventfull_samples::series::floats_run(ns_clock().expect("a clock"), "offset", 1, 1000, &v).expect("a run");
+        let track = SeriesTrack::open(run.chain(), run.track()).expect("a track");
+        (run, track)
+    })
+}
+
+/// A lane over a narrow range far from zero counts its digits over the span by default, so the cursor tells
+/// samples apart; counted at the larger bound, every sample reads "1000" (TL-45).
+#[test]
+fn a_narrow_range_counts_its_digits_over_its_span() {
+    let f = offset();
+    let a = axis(f.0.clock(), 0.4, 0.02, 1000.0);
+    let zoomed = layout_lane(f, &a, Orientation::Horizontal, Channels::Auto, "");
+    let q = *zoomed.traces.first().and_then(|t| zoomed.points_of(t).get(3)).expect("a point");
+    let at = |from| {
+        let r = lane_counted(f, &a, (q.tick, (Digits::DEFAULT, from), ""));
+        let c = r.cursor.clone().expect("on the axis");
+        strings(&r, c.texts).concat()
+    };
+    assert_eq!(at(DigitsFrom::Bound), "1000", "four digits at the bound 1000: no decimals");
+    let span = at(DigitsFrom::Span);
+    assert_eq!(span.split_once('.').map(|(_, d)| d.len()), Some(4), "{span}: four digits over a span of tenths");
+    assert!((span.parse::<f64>().expect("a number") - q.value).abs() <= 5e-5, "{span} {}", q.value);
+    assert_eq!(span, at(DigitsFrom::default()), "the span by default");
+}
+
 /// Zoomed in, the line breaks at a NaN sample, which is counted and marked.
 #[test]
 fn a_line_breaks_at_a_non_finite_sample() {
@@ -764,8 +801,14 @@ fn lane_at(run: &(SeriesRun, SeriesTrack), a: &TimeAxis, t: i64) -> SeriesLane {
 
 /// `run`'s lane over `a` with the cursor at `t`, writing `digits` with `unit`.
 fn lane_with(run: &(SeriesRun, SeriesTrack), a: &TimeAxis, (t, digits, unit): (i64, Digits, &str)) -> SeriesLane {
+    lane_counted(run, a, (t, (digits, DigitsFrom::Span), unit))
+}
+
+/// `run`'s lane over `a` with the cursor at `t`, writing `digits` counted as `from` says, with `unit`.
+fn lane_counted(run: &(SeriesRun, SeriesTrack), a: &TimeAxis, (t, (digits, from), unit): (i64, (Digits, DigitsFrom), &str)) -> SeriesLane {
     let input = SeriesLaneInput {
         digits,
+        digits_from: from,
         axis: a,
         clock: run.0.clock(),
         orientation: Orientation::Horizontal,
@@ -853,6 +896,7 @@ fn channel_names_name_lanes_and_cursor_values() {
     let value = ValueAxisState::default();
     let input = |channels, cursor| SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
+        digits_from: eventfull_view::series::DigitsFrom::Span,
         axis: &a,
         clock: p.0.clock(),
         orientation: Orientation::Horizontal,
@@ -890,6 +934,7 @@ fn the_value_at_the_pointer_is_the_cursor_s_there() {
     let value = ValueAxisState::default();
     let input = |cursor, hover| SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
+        digits_from: eventfull_view::series::DigitsFrom::Span,
         axis: &a,
         clock: p.0.clock(),
         orientation: Orientation::Horizontal,
@@ -961,6 +1006,7 @@ fn autorange_lane(value: &ValueAxisState, (start_s, span_s): (f64, f64)) -> Seri
     let a = axis(p.0.clock(), start_s, span_s, PANEL_PX);
     let input = SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
+        digits_from: eventfull_view::series::DigitsFrom::Span,
         axis: &a,
         clock: p.0.clock(),
         orientation: Orientation::Horizontal,

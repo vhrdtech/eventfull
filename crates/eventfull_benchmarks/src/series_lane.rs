@@ -80,6 +80,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
             for channels in [Channels::Overlay, Channels::Lanes] {
                 let input = SeriesLaneInput {
                     digits: eventfull_view::series::Digits::DEFAULT,
+                    digits_from: eventfull_view::series::DigitsFrom::Span,
                     axis: &axis,
                     clock,
                     orientation: o,
@@ -142,6 +143,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
             let fresh = run.reopen()?;
             let input = SeriesLaneInput {
                 digits: eventfull_view::series::Digits::DEFAULT,
+                digits_from: eventfull_view::series::DigitsFrom::Span,
                 axis: &axis,
                 clock,
                 orientation: Orientation::Horizontal,

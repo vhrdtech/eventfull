@@ -60,6 +60,7 @@ fn lanes(ui: &Ui, live: &LiveSeries, theme: &Theme) -> Option<(f64, f64)> {
     let track = SeriesTrack::open(&r, *live.series().first().expect("a series")).expect("a track");
     let input = SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
+        digits_from: eventfull_view::series::DigitsFrom::Span,
         axis: &axis,
         clock: &clock,
         orientation: Orientation::Horizontal,

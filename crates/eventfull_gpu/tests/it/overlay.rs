@@ -173,6 +173,7 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
             let a = axis(run.clock(), (start, span), len);
             let input = SeriesLaneInput {
                 digits: eventfull_view::series::Digits::DEFAULT,
+                digits_from: eventfull_view::series::DigitsFrom::Span,
                 axis: &a,
                 clock: run.clock(),
                 orientation: o,

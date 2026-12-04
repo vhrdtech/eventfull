@@ -43,6 +43,7 @@ fn lane(start_s: f64, span_s: f64, len_px: f64, cursor_s: Option<f64>) -> (Serie
     let names = ["slip".to_owned(), "wall".to_owned(), "on".to_owned()];
     let input = SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
+        digits_from: eventfull_view::series::DigitsFrom::Span,
         axis: &a,
         clock: run.clock(),
         orientation: Orientation::Horizontal,
