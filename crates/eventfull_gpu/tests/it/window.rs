@@ -115,6 +115,7 @@ fn arranged(o: Orientation, size: [f32; 2], theme: &Theme, scroll: f32) -> Arran
             across,
             tall_head: matches!(kind(t), Some((Kind::Phase(_), _))),
             grows: false,
+            default_across: across,
         }
     };
     arrange::arrange(&Input {

@@ -59,7 +59,7 @@ fn lane(h: &Harness<'_, State>, track: TrackId, o: Orientation) -> (egui::Rect, 
 }
 
 /// Drags the lower edge of `track`'s lane by `by` points across the time axis, then checks that the lane list is
-/// still `want` and the lane has its new size.
+/// still `want`, the lane's head starts where it did and the lane has its new size.
 fn resize(h: &mut Harness<'static, State>, (track, o): (TrackId, Orientation), by: f32, want: &[String]) {
     let (head, size) = lane(h, track, o);
     let (edge, step) = match o {
@@ -71,7 +71,8 @@ fn resize(h: &mut Harness<'static, State>, (track, o): (TrackId, Orientation), b
     assert_eq!(kept, Some((size + by).round() as u16), "the size kept in the layout");
     settle(h, 8);
     assert_eq!(rows(timeline(h)), want, "the lanes keep their order and groups after a drag by {by}");
-    let (_, resized) = lane(h, track, o);
+    let (now, resized) = lane(h, track, o);
+    assert_eq!(now.min, head.min, "the lane's head stays where it was");
     assert_eq!(resized, size + by, "the lane drawn at its new size");
 }
 
@@ -89,7 +90,8 @@ fn the_last_lane_of_a_group_keeps_its_place_while_resized() {
     }
 }
 
-/// The last lane of a group above a folded group keeps its place; the folded group stays folded.
+/// The last lane of a group above a folded group keeps its place; the folded group stays folded. Up first: the drag
+/// down takes its edge past the lanes' far end.
 #[test]
 fn a_lane_above_a_folded_group_keeps_its_place_while_resized() {
     let (mut h, [_, walls, ..]) = grouped(Orientation::Horizontal);
@@ -98,16 +100,16 @@ fn a_lane_above_a_folded_group_keeps_its_place_while_resized() {
     settle(&mut h, 8);
     let want = rows(timeline(&h));
     assert!(want.contains(&"-solver".to_owned()), "{want:?}");
-    resize(&mut h, (walls, Orientation::Horizontal), 30.0, &want);
     resize(&mut h, (walls, Orientation::Horizontal), -20.0, &want);
+    resize(&mut h, (walls, Orientation::Horizontal), 30.0, &want);
 }
 
-/// The last lane of the list, at the end of the last group, keeps its place while resized.
+/// The last lane of the list, at the end of the last group, keeps its place while resized; up first, as above.
 #[test]
 fn the_last_lane_of_the_list_keeps_its_place_while_resized() {
     let (mut h, [.., status]) = grouped(Orientation::Horizontal);
     let want = rows(timeline(&h));
     assert_eq!(want.last().map(String::as_str), Some("solver.status"), "{want:?}");
-    resize(&mut h, (status, Orientation::Horizontal), 30.0, &want);
     resize(&mut h, (status, Orientation::Horizontal), -20.0, &want);
+    resize(&mut h, (status, Orientation::Horizontal), 30.0, &want);
 }

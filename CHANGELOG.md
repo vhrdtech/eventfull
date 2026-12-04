@@ -25,10 +25,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The cursor writes one digit more than the lane: ±12 A reads "4.40 A", not "4.4 A" (TL-45).
 - Floats without a unit and decoded fields' floats round to the lane's digits: "0.561", "561e−9" (TL-45).
 - Breaking: `SeriesLaneInput` has a `digits` field; `LaneDigits::of_range` and `of_value` take digits and unit (TL-45).
+- Breaking: `LaneSize` has a `default_across` field, the lane's size by its kind (TL-147).
 
 ### Fixed
 
 - A resized, shown or detached lane keeps its place; the layout's lane list orders nothing (TL-13, TL-135).
+- Resizing a lane no longer shrinks or grows the other lanes; its edge follows the pointer (TL-135, TL-147).
 
 ## [0.58.0] - 2026-12-04
 

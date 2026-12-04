@@ -958,6 +958,7 @@ fn lane_size(
         across: px.map_or(kind, f32::from),
         tall_head: series,
         grows: px.is_none(),
+        default_across: kind,
     }
 }
 

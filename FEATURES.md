@@ -1204,7 +1204,7 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_lane_s_name_shows_the_host_s_note`.
 - ✅ **TL-135 lane-resize**
   - A drag on a lane's edge in the heads sets its size, 16 to 800 points; `TimelineResponse::resized` reports it.
-  - The lane keeps its place in the order and in its group.
+  - The lane keeps its place in the order and in its group; the lanes before it stay where they are.
   - Where: `eventfull_timeline/src/widget/heads.rs`.
   - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_drag_on_a_lane_s_lower_edge_sets_its_size`; `tests/ui/resize.rs`.
 - 🚧 **TL-136 pan-cost**
@@ -1270,6 +1270,7 @@ checked against the code on 3 Dec 2026.
   - Open: the marker lane's content (E7).
 - ✅ **TL-147 lane-sizes-per-orientation**
   - A lane keeps one size per orientation (`LaneDef::down_px`, `across_px`); default-size lanes grow to fill the window.
+  - A lane with a set size counts at its default size while the others grow, so its size moves no other lane.
   - Where: `eventfull_view/src/layout.rs`, `src/arrange/place.rs`; `eventfull_timeline/src/widget/heads.rs`.
   - Tested: `eventfull_view/tests/it/arrange.rs`, `tests/it/layout.rs`; `eventfull_timeline/tests/ui/widget.rs`
     `a_lane_keeps_its_size_for_each_way_time_runs`.
