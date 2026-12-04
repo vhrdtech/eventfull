@@ -330,21 +330,24 @@ impl Transport {
         self.follow_on
     }
 
-    /// Turns follow on, taking the view again, or off.
-    pub fn set_following(&mut self, on: bool) {
+    /// Turns follow on, taking the view again, or off; [ViewState::set_following](crate::ViewState::set_following)
+    /// also shows the playhead at once.
+    pub(crate) fn set_following(&mut self, on: bool) {
         self.follow_on = on;
         self.detached = false;
         self.hosted = false;
     }
 
-    /// Whether a pan or scrub by the person let go of follow until play starts again or [Self::set_following]
-    /// takes the view back (IX-14: the view never resumes moving on its own).
+    /// Whether a pan or scrub by the person let go of follow until play starts again or
+    /// [ViewState::set_following](crate::ViewState::set_following) takes the view back (IX-14: the view never resumes
+    /// moving on its own).
     pub fn is_detached(&self) -> bool {
         self.detached
     }
 
-    /// Whether follow moves the window to a host's follow time now: on and not let go, playing or not.
-    pub(crate) fn holds(&self) -> bool {
+    /// Whether follow holds the view: on and not let go, so it moves the window to a host's follow time now, playing
+    /// or not; a follow button shows it on.
+    pub fn holds(&self) -> bool {
         self.follow_on && !self.detached
     }
 

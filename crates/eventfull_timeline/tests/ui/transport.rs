@@ -334,6 +334,42 @@ fn the_follow_button_turns_follow_off_and_takes_the_view_back_after_a_pan() {
     );
 }
 
+/// Paused, a pan lets go of follow and takes the playhead off screen; the follow button brings it back at once, at
+/// follow's place, with no play needed.
+#[test]
+fn the_follow_button_brings_a_paused_playhead_back_into_view() {
+    let mut h = harness((0.0, 4.0));
+    settle(&mut h);
+    h.state_mut().view.set_cursor(Some(Tick(S)));
+    tick(&mut h);
+    let l = lane(&h);
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Middle,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // a middle-drag towards earlier time by most of the lanes' width shows later time: the cursor leaves the window
+    let to = l.center() - vec2(l.width() * 0.6, 0.0);
+    h.event(egui::Event::PointerMoved(l.center()));
+    h.event(press(l.center(), true));
+    tick(&mut h);
+    h.event(egui::Event::PointerMoved(to));
+    tick(&mut h);
+    h.event(press(to, false));
+    tick(&mut h);
+    let w = h.state().view.window();
+    assert!(h.state().view.transport().is_detached(), "a pan lets go");
+    assert!(w.start_s() > cursor_s(&h), "the cursor is off screen: {w:?}");
+    h.get_by_label(eventfull_timeline::ruler::FOLLOW_LABEL).click();
+    tick(&mut h);
+    tick(&mut h);
+    assert!(follow_on(&h), "the click takes the view back");
+    let w = h.state().view.window();
+    let at = (cursor_s(&h) - w.start_s()) / w.span_s();
+    assert!((at - 0.5).abs() < 1e-6, "the paused cursor at follow's place again: {at} in {w:?}");
+}
+
 #[test]
 fn a_drag_on_the_handle_moves_where_follow_holds_the_cursor() {
     let mut h = harness((0.0, 4.0));

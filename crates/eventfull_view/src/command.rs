@@ -367,7 +367,7 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         Command::Pause => view.transport_mut().pause(),
         Command::PlayForward => view.transport_mut().forward(),
         Command::PlayReverse => view.transport_mut().reverse(),
-        Command::FollowPlayhead(on) => view.transport_mut().set_following(*on),
+        Command::FollowPlayhead(on) => view.set_following(*on)?,
         Command::Fold(g) => {
             layout.set_collapsed(g, true);
         }

@@ -1382,10 +1382,11 @@ that model; the new viewer starts here.
   - A ruler drag scrolls and zooms in one gesture, double-click fits; today it scrubs the cursor (TL-119).
 - 🚧 **IX-14 follow-mode**
   - `ViewState::follow_to` holds live time at a place (`Follow::Place`) or turns pages (`Follow::Page`); a pan detaches
-    (TL-140).
+    (TL-140). `ViewState::set_following` and `toggle_following` take the view back with the playhead in view at once.
   - Where: `eventfull_view/src/transport.rs`, `state.rs`; `eventfull_timeline/src/window/follow.rs`, `ruler.rs`.
   - Tested: `eventfull_view/tests/it/transport.rs`, `eventfull_timeline/tests/ui/transport.rs`
-    (`the_follow_button_turns_follow_off_and_takes_the_view_back_after_a_pan`).
+    (`the_follow_button_turns_follow_off_and_takes_the_view_back_after_a_pan`,
+    `the_follow_button_brings_a_paused_playhead_back_into_view`).
   - Open: a fit state, End to re-attach, freezing while typing, a trigger driving the view (CORE-43).
 - 🚧 **IX-15 replay-transport**
   - `Transport` in `ViewState` plays the cursor by a `PlayClock` times the speed; Space, J, K, L as `transport.*`

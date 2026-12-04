@@ -29,11 +29,6 @@ pub(super) fn state(view: &ViewState) -> FollowButton {
     }
 }
 
-/// A click on the button in `state`: off turns follow on, on turns it off, let go takes the view back.
-pub(super) fn clicked(view: &mut ViewState, state: FollowButton) {
-    view.transport_mut().set_following(state != FollowButton::On);
-}
-
 /// The handle on the ruler's edge at the lanes, while follow holds the time at a place: painted, and a drag along the
 /// ruler moves the place.
 ///

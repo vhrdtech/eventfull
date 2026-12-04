@@ -19,6 +19,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - A lane with a unit writes cursor values, ticks and ranges in SI prefixes: "700 mm/s" (TL-45).
+- `ViewState::set_following` and `toggle_following` replace `Transport::set_following`; `Transport::holds` is public (IX-14).
+
+### Fixed
+
+- The follow button brings a paused playhead back into view at once after a pan let go (IX-14).
 
 ## [0.58.0] - 2026-12-04
 
