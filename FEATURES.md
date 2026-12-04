@@ -1615,7 +1615,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Open: the widget's hover and selection through the context; stacked views aligned to the pixel; a table and plots.
 - 🚧 **API-2 view-state**
   - `Layout` and named `Layouts` save lanes (`LaneDef`), groups, overlays, the reference clock (`ClockRef`), the window.
-  - Where: `eventfull_view/src/layout.rs`, `state.rs`, `build.rs`; wire `w2.1` (CORE-135); `LaneDef::digits`, `digits_from` (TL-45), `cursor_readout` (TRK-2) w2.1.
+  - Where: `eventfull_view/src/layout.rs`, `state.rs`; the bundle by `source_bundle!` in `lib.rs`; wire `w2.1` (CORE-135); `LaneDef::digits`, `digits_from` (TL-45), `cursor_readout` (TRK-2) w2.1.
   - Tested: `eventfull_view/tests/it/layout.rs`; `tests/it/evolution.rs` (`version_and_bundle_follow_the_source`).
   - Open: formats, colour rules, markers and selections in the layout; picking a layout by a capture's content.
 - 🚧 **API-3 navigation-and-events**
