@@ -1272,11 +1272,13 @@ checked against the code on 3 Dec 2026.
     snapshots.
 - 🚧 **TL-150 xy-view**
   - A spatial view beside the timeline: a path from two series (x, y) with optional heading, over a host-drawn background.
-    The model reads a run's path and traces it from a hierarchy of boxes within a point budget.
-  - Where: `eventfull_view/src/xy/` (`XyPath`, `XyTransform`, `read_path`, `runs_with`); `eventfull_samples/src/xy.rs`.
-  - Tested: `eventfull_view/tests/it/xy.rs`.
-  - Open: the widget linked through `ViewContext` (API-1); first consumer gripandgo (micromouse pose over the maze).
-    Covers TL-20's open 2D orientation plot.
+    Cursor, skim and selection link both ways through `ViewContext` (API-1, IX-1): a click or a drag on the path puts
+    the cursor, the selection draws its stretch, other runs draw as ghosts. Each path draws within a point budget.
+  - Where: `eventfull_view/src/xy/` (`XyPath`, `XyTransform`, `read_path`, `runs_with`); `eventfull_timeline/src/xy.rs`
+    (`XyView`); `eventfull_samples/src/xy.rs`.
+  - Tested: `eventfull_view/tests/it/xy.rs`; kittest `eventfull_timeline/tests/ui/xy.rs`.
+  - Open: a gallery page; first consumer gripandgo (micromouse pose over the maze). Covers TL-20's open 2D orientation
+    plot.
 - ✅ **TL-154 speed-sound**
   - Forward play above real time plays the sound at its own pitch: WSOLA in pure Rust, 40 ms frames, a 10 ms seek.
   - The sound clock counts the samples heard times the speed, so the picture keeps to the sound; backward has none.

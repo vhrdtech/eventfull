@@ -1,0 +1,243 @@
+//! The XY view (TL-150): a path in the plane linked to the timeline's view through a context, both ways.
+
+use std::sync::Arc;
+
+use egui::{Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPhase, pos2, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use eventfull_datagen::pose::figure_eight;
+use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_timeline::theme::{Mode, Theme};
+use eventfull_timeline::xy::{POINTS_MAX, XyFrame, XyLayer, XyView};
+use eventfull_view::xy::{XyPath, XyPathBuilder};
+use eventfull_view::{Selection, Skim, ViewContext, ViewState, Window};
+
+use crate::cpu_harness;
+
+const MS: i64 = 1_000_000;
+const SIZE: [f32; 2] = [640.0, 420.0];
+/// Samples of the path: three quarters of a lap, so no part of it crosses another lap.
+const SAMPLES: usize = 6000;
+
+struct State {
+    ctx: ViewContext,
+    xy: XyView,
+    /// The timeline's view, linked to the same context.
+    view: ViewState,
+    /// The frame the view last drew.
+    frame: Option<XyFrame>,
+}
+
+/// `n` poses of figure-eight `variant`, a millisecond apart.
+fn eight(variant: u32, n: usize) -> Arc<XyPath> {
+    let mut b = XyPathBuilder::new(true);
+    for k in 0..n {
+        let p = figure_eight(variant, k as u64);
+        b.push(tick(k), p.x_m, p.y_m, Some(p.heading_rad)).expect("ascending");
+    }
+    Arc::new(b.finish())
+}
+
+fn tick(k: usize) -> Tick {
+    Tick(i64::try_from(k).expect("a small index") * MS)
+}
+
+fn harness(path: Option<Arc<XyPath>>) -> Harness<'static, State> {
+    let clock = eventfull_samples::ns_clock().expect("clock");
+    let ctx = ViewContext::new(clock.key());
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, 6.0).expect("window");
+    let mut view = ViewState::new(clock, window).expect("view");
+    view.link(&ctx).expect("same clock");
+    let mut xy = XyView::new(&ctx);
+    xy.set_path(path.map(|path| XyLayer { name: "run".to_owned(), path }));
+    let theme = Theme::of(Mode::Light);
+    let state = State { ctx, xy, view, frame: None };
+    let mut h = cpu_harness().with_size(vec2(SIZE[0], SIZE[1])).with_step_dt(1.0 / 60.0).build_ui_state(
+        move |ui, s: &mut State| {
+            if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
+                return;
+            }
+            let rect = Rect::from_min_size(ui.min_rect().min, vec2(SIZE[0], SIZE[1]));
+            let mut seen = None;
+            let mut grid = |_: &egui::Painter, f: &XyFrame| seen = Some(*f);
+            s.xy.show(ui, rect, &theme, Some(&mut grid));
+            s.frame = seen;
+            s.view.sync();
+        },
+        state,
+    );
+    h.run_steps(3);
+    h
+}
+
+/// Where sample `i` of the view's path was drawn.
+fn at(h: &Harness<'_, State>, i: usize) -> Pos2 {
+    let s = h.state();
+    let p = s.xy.path().and_then(|l| l.path.point(i)).expect("a sample");
+    s.frame.expect("drawn").to_screen(p)
+}
+
+fn click(h: &mut Harness<'_, State>, p: Pos2) {
+    let press = |pressed| Event::PointerButton {
+        pos: p,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    h.event(Event::PointerMoved(p));
+    h.event(press(true));
+    h.step();
+    h.event(press(false));
+    h.run_steps(2);
+}
+
+fn drag(h: &mut Harness<'_, State>, button: PointerButton, from: Pos2, to: &[Pos2]) {
+    let press = |pos, pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+    h.event(Event::PointerMoved(from));
+    h.event(press(from, true));
+    h.step();
+    let mut last = from;
+    for &p in to {
+        h.event(Event::PointerMoved(p));
+        h.step();
+        last = p;
+    }
+    h.event(press(last, false));
+    h.run_steps(2);
+}
+
+#[test]
+fn a_click_on_the_path_puts_the_cursor_and_the_timeline_takes_it() {
+    let mut h = harness(Some(eight(0, SAMPLES)));
+    let p = at(&h, 1500);
+    click(&mut h, p);
+    assert_eq!(h.state().ctx.get().1.cursor, Some(tick(1500)), "the nearest sample's time");
+    assert_eq!(h.state().view.cursor(), Some(tick(1500)), "the timeline's view takes it");
+
+    click(&mut h, pos2(SIZE[0] - 20.0, SIZE[1] - 20.0));
+    assert_eq!(h.state().view.cursor(), Some(tick(1500)), "a click off the path leaves the cursor");
+
+    h.state_mut().view.set_cursor(Some(tick(4000)));
+    h.run_steps(2);
+    assert_eq!(h.state().xy.shared().cursor, Some(tick(4000)), "and back: the view shows the timeline's cursor");
+}
+
+#[test]
+fn the_pointer_marks_a_sample_and_another_view_skim_shows_as_a_ring() {
+    let mut h = harness(Some(eight(0, SAMPLES)));
+    h.hover_at(at(&h, 3000));
+    h.run_steps(2);
+    let skim = h.state().ctx.get().1.skim.expect("a skim");
+    assert_eq!(skim.at, tick(3000));
+    assert_eq!(h.state().view.skim_elsewhere(), Some(tick(3000)), "the timeline draws it");
+    h.hover_at(pos2(SIZE[0] - 10.0, 10.0 + SIZE[1] / 2.0));
+    h.run_steps(2);
+    assert_eq!(h.state().ctx.get().1.skim, None, "off the path, the skim goes");
+
+    let before = h.render().expect("render");
+    h.state().ctx.update(|s| s.skim = Some(Skim { at: tick(4500), by: None })).expect("updates");
+    h.run_steps(2);
+    let after = h.render().expect("render");
+    let ring = at(&h, 4500);
+    let ppp = h.ctx.pixels_per_point();
+    let changed: Vec<(u32, u32)> = (0..after.width())
+        .flat_map(|x| (0..after.height()).map(move |y| (x, y)))
+        .filter(|&(x, y)| after.get_pixel(x, y) != before.get_pixel(x, y))
+        .collect();
+    assert!(!changed.is_empty(), "the host's skim draws a ring");
+    let far = changed
+        .iter()
+        .filter(|&&(x, y)| (x as f32 / ppp - ring.x).hypot(y as f32 / ppp - ring.y) > 10.0)
+        .count();
+    assert_eq!(far, 0, "only at the sample of its time");
+}
+
+#[test]
+fn a_drag_along_the_path_scrubs_and_a_drag_off_it_pans() {
+    let mut h = harness(Some(eight(0, SAMPLES)));
+    let steps: Vec<Pos2> = (1..=10).map(|k| at(&h, 1000 + 30 * k)).collect();
+    let from = at(&h, 1000);
+    drag(&mut h, PointerButton::Primary, from, &steps);
+    let cursor = h.state().view.cursor().expect("a scrub puts the cursor");
+    assert!((cursor.0 - tick(1300).0).abs() <= MS, "{cursor:?} at sample 1300");
+
+    let before = h.state().xy.transform().expect("shown");
+    let empty = pos2(30.0, 30.0);
+    drag(&mut h, PointerButton::Primary, empty, &[empty + vec2(25.0, 10.0), empty + vec2(50.0, 20.0)]);
+    let after = h.state().xy.transform().expect("shown");
+    let moved = after.to_screen(before.center());
+    assert!(
+        (moved[0] - 50.0).abs() < 1.0 && (moved[1] - 20.0).abs() < 1.0,
+        "the world moves with the drag: {moved:?}"
+    );
+    assert_eq!(h.state().view.cursor(), Some(cursor), "a pan leaves the cursor");
+}
+
+#[test]
+fn the_wheel_zooms_about_the_pointer_and_fit_shows_the_path_again() {
+    let mut h = harness(Some(eight(0, SAMPLES)));
+    let fitted = h.state().xy.transform().expect("fitted");
+    let p = pos2(200.0, 150.0);
+    let world = h.state().frame.expect("drawn").to_world(p);
+    h.event(Event::PointerMoved(p));
+    h.event(Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta: vec2(0.0, 120.0),
+        phase: TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(40);
+    let zoomed = h.state().frame.expect("drawn");
+    assert!(zoomed.transform.px_per_unit() > fitted.px_per_unit() * 1.5, "zoomed in");
+    let stays = zoomed.to_screen(world);
+    assert!((stays - p).length() < 1.0, "the point under the pointer stays: {stays:?}");
+
+    h.get_by_label("Fit").click();
+    h.run_steps(2);
+    assert_eq!(h.state().xy.transform(), Some(fitted), "the Fit button fits the path again");
+}
+
+#[test]
+fn with_no_path_the_fit_button_is_disabled() {
+    let h = harness(None);
+    assert!(h.get_by_label("Fit").accesskit_node().is_disabled());
+}
+
+#[test]
+fn the_selection_draws_its_stretch_and_ghosts_their_paths() {
+    let mut h = harness(Some(eight(0, SAMPLES)));
+    let alone = h.state().xy.cost().points;
+    let span = TickSpan::new(tick(2000), tick(3000)).expect("ordered");
+    h.state_mut().view.select(Selection::range_only(span));
+    h.run_steps(2);
+    let with = h.state().xy.cost().points;
+    assert!(with > alone, "the selected stretch draws over the path: {with} after {alone}");
+    let accent = Theme::of(Mode::Light).colors.accent;
+    let img = h.render().expect("render");
+    let ppp = h.ctx.pixels_per_point();
+    let p = at(&h, 2500);
+    let lit = (-3..=3).flat_map(|dx| (-3..=3).map(move |dy| (dx, dy))).any(|(dx, dy)| {
+        let (x, y) = ((p.x * ppp) as i32 + dx, (p.y * ppp) as i32 + dy);
+        let c = img.get_pixel(x as u32, y as u32).0;
+        c[0].abs_diff(accent.r()) < 12 && c[1].abs_diff(accent.g()) < 12 && c[2].abs_diff(accent.b()) < 12
+    });
+    assert!(lit, "the stretch is drawn in the accent");
+
+    let ghosts = (1..=2).map(|v| XyLayer { name: format!("ghost {v}"), path: eight(v, SAMPLES) }).collect();
+    h.state_mut().xy.set_ghosts(ghosts);
+    h.run_steps(2);
+    assert!(h.state().xy.cost().points > with, "the ghosts draw too");
+}
+
+/// An hour at 1 kHz with two ghosts of the same length draws within the budget, every path at a coarser step.
+#[test]
+fn an_hour_at_1_khz_draws_within_the_budget() {
+    let n = 3_600_000;
+    let mut h = harness(Some(eight(0, n)));
+    let ghosts = (1..=2).map(|v| XyLayer { name: format!("ghost {v}"), path: eight(v, n) }).collect();
+    h.state_mut().xy.set_ghosts(ghosts);
+    h.run_steps(2);
+    let cost = h.state().xy.cost();
+    assert!(cost.points <= 3 * POINTS_MAX, "{} points", cost.points);
+    assert!(cost.step_px > 1.0, "a coarser step: {}", cost.step_px);
+}
