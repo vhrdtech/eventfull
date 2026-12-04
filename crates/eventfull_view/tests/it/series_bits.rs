@@ -45,6 +45,17 @@ fn lane(start_s: f64, span_s: f64, len_px: f64, cursor_s: Option<f64>) -> (Serie
 
 /// [lane], the cursor's value between two samples written as `readout` says.
 fn lane_reading(start_s: f64, span_s: f64, len_px: f64, (cursor_s, readout): (Option<f64>, CursorReadout)) -> (SeriesLane, TimeAxis) {
+    let cursor = cursor_s.map(|s| (s * 1e9) as i64);
+    lane_ending(start_s, span_s, len_px, (cursor, readout, None))
+}
+
+/// [lane_reading], the cursor at tick `cursor` and the run written up to tick `end`.
+fn lane_ending(
+    start_s: f64,
+    span_s: f64,
+    len_px: f64,
+    (cursor, readout, end): (Option<i64>, CursorReadout, Option<i64>),
+) -> (SeriesLane, TimeAxis) {
     let (run, track) = flags();
     let a = axis(run.clock(), start_s, span_s, len_px);
     let names = ["slip".to_owned(), "wall".to_owned(), "on".to_owned()];
@@ -52,7 +63,7 @@ fn lane_reading(start_s: f64, span_s: f64, len_px: f64, (cursor_s, readout): (Op
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
         width: eventfull_view::series::NumberWidth::Natural,
-        end: None,
+        end: end.map(Tick),
         readout,
         axis: &a,
         clock: run.clock(),
@@ -62,7 +73,7 @@ fn lane_reading(start_s: f64, span_s: f64, len_px: f64, (cursor_s, readout): (Op
         unit: "",
         names: &names,
         value: &Default::default(),
-        cursor: cursor_s.map(|s| Tick((s * 1e9) as i64)),
+        cursor: cursor.map(Tick),
         hover: None,
         wrap: None,
     };
@@ -139,4 +150,33 @@ fn bits_between_samples_read_one_value_held() {
         read(CursorReadout::Neighbours),
         ["slip true \u{2026} true", "wall false \u{2026} false", "on true \u{2026} true"]
     );
+}
+
+/// A lane of bits draws its last sample as far as the cursor holds it: one period past it, or up to the run's live
+/// edge where that is known; past either the cursor reads no data and nothing is drawn (TRK-2).
+#[test]
+fn the_last_bits_draw_as_far_as_the_cursor_holds_them() {
+    const MS: i64 = 1_000_000;
+    let last = 3999 * MS;
+    let at = |cursor: i64, end: Option<i64>| {
+        let (l, _) = lane_ending(3.9, 0.5, 1000.0, (Some(cursor), CursorReadout::Held, end));
+        let c = l.cursor.as_ref().expect("the cursor's values");
+        let texts: Vec<String> = l.list(c.texts).map(str::to_owned).collect();
+        let reach = runs(&l, 2).last().map(|r| r.along1).expect("always set");
+        (c.at, texts.last().cloned(), reach)
+    };
+    // 3.9 s to 4.4 s over 1000 points
+    #[expect(clippy::cast_precision_loss, reason = "ticks of a few seconds")]
+    let along = |t: i64| (t as f64 * 1e-9 - 3.9) * 2000.0;
+    let (on_it, text, reach) = at(last, None);
+    assert_eq!((on_it, text.as_deref()), (CursorSample::Exact(3999), Some("on true")), "on the last tick");
+    assert!((reach - along(last + MS)).abs() < 1e-3, "one period past it: {reach}");
+    assert_eq!(at(last + MS - 1, None).0, CursorSample::Past(3999), "held while drawn");
+    let (gone, text, ..) = at(last + MS, None);
+    assert_eq!((gone, text.as_deref()), (CursorSample::NoData, Some("on no data")), "where the bar ends");
+    let edge = last + 250 * MS;
+    let (held, text, reach) = at(edge, Some(edge));
+    assert_eq!((held, text.as_deref()), (CursorSample::Past(3999), Some("on true")), "on the live edge");
+    assert!((reach - along(edge)).abs() < 1e-3, "drawn to the live edge: {reach}");
+    assert_eq!(at(edge + 1, Some(edge)).0, CursorSample::NoData, "past the live edge");
 }

@@ -713,6 +713,13 @@ fn jump(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Request) 
     Some(Jump { track, window: r.window, ends })
 }
 
+/// How far the run of `facts` is written on the track's clock: the live edge its writer said
+/// ([Store::covered]), else the run's end the frame gives, which counts the view's clock and serves only a lane on
+/// it (`main`).
+fn run_end(store: &Store, c: &Common<'_>, (facts, main): (&TrackFacts, bool)) -> Option<Tick> {
+    store.covered(facts.run, facts.clock).or(c.r.end.filter(|_| main))
+}
+
 /// Lays out the lane of `facts`, `across_px` thick, into `body`; a series on the shared range `value` draws its
 /// channels in one lane; an events track with time down draws packet rows where `ask` or its decoder says so.
 fn lay_out_lane(
@@ -752,8 +759,7 @@ fn lay_out_lane(
                 digits_from: ask.digits_from,
                 readout: ask.readout,
                 width: ask.width,
-                // the run's end counts the view's clock, which a lane on a clock of its own cannot read
-                end: c.r.end.filter(|_| main),
+                end: run_end(store, c, (facts, main)),
                 axis,
                 clock,
                 orientation: c.r.orientation,
@@ -915,8 +921,7 @@ fn lay_out_states(
         line_px: c.r.font.1,
         look: &look,
         category: &category,
-        // the run's end counts the view's clock, which a lane on a clock of its own cannot read
-        end: c.r.end.filter(|_| core::ptr::eq(axis, c.main)),
+        end: run_end(store, c, (facts, core::ptr::eq(axis, c.main))),
     };
     eventfull_view::events::layout_states_into(EventLayers::Many(reads), &input, lane)?;
     Ok(())

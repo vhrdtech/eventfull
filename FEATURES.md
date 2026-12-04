@@ -638,7 +638,6 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/verdicts.rs` (`RootKey`).
   - Tested: `verdicts::a_root_on_a_freed_inode_is_another_root`; on ext4 (CI) the store's snapshot tests, eight of
     which failed before.
-
 - ✅ **CORE-153 live-edge**
   - A run's writer says how far it has written every track, per clock (`RunWriter::cover_to`): the run's live edge.
     It only moves on and raises subscribers when it moves; `Store::covered` and `LiveRun::covered` read it.
@@ -1492,15 +1491,18 @@ that model; the new viewer starts here.
   - Between two samples each lane writes as `LaneDef::cursor_readout` (`CursorReadout`) says: held by default, the
     last sample, its dot ringed and its age faint ("12 ms ago"); interpolated; or neighbours, "a … b". Bits hold.
     Set from the lane menu and `lanes.cursor_readout`.
-  - Past the track's last sample, up to the run's end (a live run's newest tick), the cursor and the pointer's
-    tooltip hold the last sample whatever the readout (`CursorSample::Past`); "no data" only in a restart's gap,
-    before the first sample and past the run's end.
+  - On a sample's tick the cursor takes that sample. Past the track's last sample the cursor and the pointer's
+    tooltip hold it whatever the readout (`CursorSample::Past`): up to the run's live edge (`Store::covered`,
+    CORE-153), else the frame's run end, else one period (`series::covered_to`). A lane of bits draws its last
+    sample as far. "no data" only in a restart's gap, before the first sample and past that coverage.
   - Where: `eventfull_view/src/series/cursor.rs`, `eventfull_timeline/src/series.rs`, `src/widget/layers.rs`,
     `src/widget/lane_menu.rs`.
   - Tested: `eventfull_view/tests/it/series.rs` (`the_value_at_the_cursor_is_a_sample_or_between_two`,
-    `the_cursor_between_samples_reads_as_the_lane_says`, `the_cursor_past_the_last_sample_holds_it_up_to_the_run_s_end`),
-    `eventfull_timeline/tests/ui/widget.rs` (`hovering_past_the_last_sample_holds_it_up_to_the_run_s_end`), `tests/it/series_bits.rs`
-    (`bits_between_samples_read_one_value_held`), `tests/it/layout.rs`, `tests/it/commands.rs`
+    `the_cursor_between_samples_reads_as_the_lane_says`, `the_cursor_past_the_last_sample_holds_it_up_to_the_run_s_end`,
+    `the_cursor_on_a_sample_s_tick_takes_that_sample`), `eventfull_timeline/tests/ui/widget.rs`
+    (`hovering_past_the_last_sample_holds_it_up_to_the_run_s_end`,
+    `a_live_series_holds_its_newest_sample_up_to_the_written_edge`), `tests/it/series_bits.rs`
+    (`bits_between_samples_read_one_value_held`, `the_last_bits_draw_as_far_as_the_cursor_holds_them`), `tests/it/layout.rs`, `tests/it/commands.rs`
     (`a_lanes_cursor_readout_is_set_by_command`); `eventfull_gpu` `frame4_cursor_*` snapshots.
   - Open: event tracks' last item (`EventReads::last_at_or_before`, CORE-55), a column for every track, copy.
 - 📋 **TRK-3 track-finder-and-filter**

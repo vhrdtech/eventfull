@@ -517,6 +517,44 @@ fn hovering_past_the_last_sample_holds_it_up_to_the_run_s_end() {
     assert_eq!(none, ["no data"], "nothing past the run's end");
 }
 
+/// A series of a run being written holds its newest sample up to the live edge its writer said, not to the frame's
+/// run end, and has no data past it (TRK-2).
+#[test]
+fn a_live_series_holds_its_newest_sample_up_to_the_written_edge() {
+    let mut h = harness(7);
+    settle(&mut h, 8);
+    let mut live = h.state().sample.live_series("motor.edge", SeriesChain::Own).expect("live run");
+    let track = live.track;
+    // samples to 0.4999 s, written up to 0.6 s; the frame says the run ends at 2 s
+    live.push(5_000).expect("push");
+    live.cover_to(Tick(600_000_000));
+    until(&mut h, "the live series", |s| s.timeline.as_ref().and_then(|t| series_reach(t, track)).is_some());
+    let rect = h.state().timeline.as_ref().and_then(|t| t.lane_rect(track)).expect("the live lane on screen");
+    let body = h.state().timeline.as_ref().and_then(Timeline::bodies_rect).expect("bodies on screen");
+    let mut read = |share: f32, before: Option<Tick>| {
+        h.hover_at(egui::pos2(body.min.x + body.width() * share, rect.center().y));
+        until(&mut h, "the values at the pointer", |s| {
+            s.timeline
+                .as_ref()
+                .and_then(Timeline::pointed_values)
+                .is_some_and(|(t, tick, _)| t == track && Some(tick) != before)
+        });
+        let t = h.state().timeline.as_ref().expect("timeline");
+        let (_, tick, values) = t.pointed_values().expect("pointed");
+        (tick, values.map(str::to_owned).collect::<Vec<_>>())
+    };
+    let (held_at, held) = read(0.275, None);
+    assert!(
+        held_at.0 > 500_000_000 && held_at.0 < 600_000_000,
+        "between the newest sample and the edge: {held_at:?}"
+    );
+    assert!(held.iter().all(|v| !v.contains("no data")), "held: {held:?}");
+    let (past, none) = read(0.325, Some(held_at));
+    assert!(past.0 > 600_000_000 && past.0 < RUN_NS, "past the edge, before the frame's end: {past:?}");
+    assert_eq!(none, ["no data"], "nothing past the written edge");
+    live.close().expect("close");
+}
+
 /// The hovered mark is the focus of its lane's body, so the provider dims the rest of that lane; no other lane has one,
 /// and moving off the lanes drops it.
 #[test]

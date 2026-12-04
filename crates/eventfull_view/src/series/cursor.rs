@@ -23,10 +23,10 @@ pub enum CursorSample {
     Exact(u64),
     /// Between two consecutive samples of one stretch.
     Between(u64, u64),
-    /// Past sample `0` with no sample after it to read: after the track's last sample up to the run's end, or before
-    /// a stretch that goes on from it without a gap. Every [CursorReadout] writes it held.
+    /// Past sample `0` with no sample after it to read: after the track's last sample up to its coverage
+    /// ([covered_to]), or before a stretch that goes on from it without a gap. Every [CursorReadout] writes it held.
     Past(u64),
-    /// In a restart's gap, before the first sample, or after the run's end: no value.
+    /// In a restart's gap, before the first sample, or past the last sample's coverage: no value.
     NoData,
 }
 
@@ -106,8 +106,19 @@ fn sample_at(s: &SeriesStretch, period: exact_units::Ratio64, t: i64) -> Option<
     Some((i, read::tick(s, period, i)? == t))
 }
 
-/// Where tick `t` falls among `track`'s samples, the run ending at `end` (a live run's newest tick; none ends it at
-/// the track's last sample).
+/// How far the last sample of a track's last stretch `ls` holds, and whether that tick is inside.
+///
+/// It holds to `end`, the run's live edge or end, inclusive, where there is one; else up to one period past it, as a
+/// sample holds until the next. The cursor's value and a lane of bits both use it ([CursorSample::Past],
+/// [super::BitRun]). None without samples.
+pub fn covered_to(ls: &LayerStretch, end: Option<i64>) -> Option<(i64, bool)> {
+    match end {
+        Some(e) => Some((e, true)),
+        None => ls.tick(ls.samples().end).map(|next| (next, false)),
+    }
+}
+
+/// Where tick `t` falls among `track`'s samples, the run's live edge or end at `end` ([covered_to]).
 pub(super) fn locate(track: &SeriesTrack, t: i64, end: Option<i64>) -> (CursorSample, Option<&LayerStretch>) {
     let stretches = track.stretches();
     for (k, ls) in stretches.iter().enumerate() {
@@ -124,7 +135,7 @@ pub(super) fn locate(track: &SeriesTrack, t: i64, end: Option<i64>) -> (CursorSa
         };
         let held = match stretches.get(k + 1) {
             Some(next) => !crate::jump::gap(ls, next) && next.first_tick().is_some_and(|f| t < f),
-            None => end.is_some_and(|e| t <= e),
+            None => covered_to(ls, end).is_some_and(|(to, inclusive)| t < to || (inclusive && t == to)),
         };
         if t > last && held {
             return (CursorSample::Past(i), Some(ls));

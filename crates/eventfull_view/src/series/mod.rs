@@ -52,7 +52,7 @@ use crate::dropped::DroppedMark;
 use crate::{Text, TextList, Texts};
 
 pub use bits::{BIT_ROW_GAP_PX, BIT_ROW_MAX_PX, BitRun};
-pub use cursor::{CursorReadout, CursorSample, CursorValue, HeldSample, value_text};
+pub use cursor::{CursorReadout, CursorSample, CursorValue, HeldSample, covered_to, value_text};
 pub use range::{RangeRule, Widening};
 pub use scale::{
     Digits, DigitsFrom, Extents, FIGURE_SPACE, FixedWidth, LOG_DECADES_MAX, LaneDigits, NumberWidth, Padding, ROUND_SLACK, ROUND_TENTHS,
@@ -1201,7 +1201,7 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     if digital {
         let group = if envelope { width.get() } else { 1 };
         out.column_samples = if envelope { group } else { 0 };
-        fold_bits(chains, track, group, (&along, &mut reads), out)?;
+        fold_bits(chains, track, (group, input.end.map(|e| e.0)), (&along, &mut reads), out)?;
     }
     for k in 0..out.scratch.visible.len() {
         if digital {
@@ -1334,17 +1334,27 @@ fn value_ticks(out: &mut SeriesLane, value_axis: ValueAxis, input: &SeriesLaneIn
 fn fold_bits<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     chains: &C,
     track: &SeriesTrack,
-    group: u64,
+    (group, end): (u64, Option<i64>),
     (along, reads): (&dyn Fn(i64) -> f64, &mut Reads),
     out: &mut SeriesLane,
 ) -> Result<(), SeriesLaneError> {
     let Scratch { visible, raw, bits: bufs, .. } = &mut out.scratch;
+    let last = track.stretches.len().checked_sub(1);
     for v in visible.iter() {
         let Some(ls) = track.stretches.get(v.stretch) else { continue };
         let chain = chain_of(chains, ls.source)?;
         let samples = ls.samples();
         let at = |i: u64| ls.tick(i).map(|t| (along(t), t));
-        let along_of = |i: u64| at(i).map(|(a, _)| a);
+        // the track's last sample holds to its coverage, as the cursor's value does
+        let end_at = (Some(v.stretch) == last).then(|| cursor::covered_to(ls, end)).flatten().map(|(to, _)| along(to));
+        let stretch_end = samples.end;
+        let along_of = |i: u64| {
+            if i == stretch_end && end_at.is_some() {
+                end_at
+            } else {
+                at(i).map(|(a, _)| a)
+            }
+        };
         let start = (v.range.start / group * group).max(samples.start);
         let end = v.range.end.div_ceil(group).saturating_mul(group).min(samples.end);
         let r = reads.clip_raw(start..end.max(start), &at);

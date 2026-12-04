@@ -996,8 +996,9 @@ fn strs(s: &[&str]) -> Vec<String> {
     s.iter().map(|&s| s.to_owned()).collect()
 }
 
-/// Past a track's last sample the cursor holds it, whatever the readout, up to the run's end, a live run's newest tick;
-/// past the run's end, before the first sample and in a restart's gap there is no data (TRK-2).
+/// Past a track's last sample the cursor holds it, whatever the readout, up to the run's end or live edge, inclusive;
+/// with neither known, for one period. Past that, before the first sample and in a restart's gap there is no data
+/// (TRK-2).
 #[test]
 fn the_cursor_past_the_last_sample_holds_it_up_to_the_run_s_end() {
     let p = phase();
@@ -1025,14 +1026,35 @@ fn the_cursor_past_the_last_sample_holds_it_up_to_the_run_s_end() {
     let none = vec!["no data".to_owned(); 3];
     let past = read(end + 1, CursorReadout::Held, Some(end));
     assert_eq!((past.0, past.1), (CursorSample::NoData, none.clone()), "past the run's end");
-    let unknown = read(tick + 1, CursorReadout::Held, None);
-    assert_eq!(
-        (unknown.0, unknown.1),
-        (CursorSample::NoData, none.clone()),
-        "no end known: nothing past the last sample"
-    );
+    let period = last.tick(index + 1).expect("one period past") - tick;
+    let unknown = read(tick + period - 1, CursorReadout::Held, None);
+    assert_eq!((unknown.0, unknown.1), (CursorSample::Past(index), on_it), "no end known: held for one period");
+    let unknown = read(tick + period, CursorReadout::Held, None);
+    assert_eq!((unknown.0, unknown.1), (CursorSample::NoData, none.clone()), "then no data");
     let gap = read(11_000_000_000, CursorReadout::Held, Some(end));
     assert_eq!((gap.0, gap.1), (CursorSample::NoData, none), "a restart's gap");
+}
+
+/// On a sample's tick the cursor takes that sample, its value and its ring: a sample holds from its own tick on. One
+/// tick before, it still holds the sample before (TRK-2).
+#[test]
+fn the_cursor_on_a_sample_s_tick_takes_that_sample() {
+    let p = phase();
+    let a = axis(p.0.clock(), 14.4512, 0.003, PANEL_PX);
+    let zoomed = layout_lane(p, &a, Orientation::Horizontal, Channels::Overlay, "A");
+    let points = zoomed.traces.first().map(|t| zoomed.points_of(t)).expect("a trace");
+    let (before, on) = (points.get(9).expect("a point"), points.get(10).expect("a point"));
+    let read = |t: i64| {
+        let r = lane_reading(p, &a, (t, CursorReadout::Held), ((Digits::DEFAULT, DigitsFrom::Span), "A"));
+        let c = r.cursor.clone().expect("on the axis");
+        (c.at, c.held.map(|h| h.index))
+    };
+    assert_eq!(read(on.tick), (CursorSample::Exact(on.index), Some(on.index)), "on its tick");
+    assert_eq!(
+        read(on.tick - 1),
+        (CursorSample::Between(before.index, on.index), Some(before.index)),
+        "one tick before: the sample before"
+    );
 }
 
 /// A lane's digits (TL-45) change what its cursor writes: one digit makes nearby samples alike, five tell them apart

@@ -52,6 +52,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - Past a track's last sample the cursor and tooltip hold it up to the run's end, not "no data" (TRK-2).
+- Live tracks hold their newest sample to the written edge; bits draw as far as the cursor reads (TRK-2).
 - Degrees, standard gravity, percent and other units without prefixes write plain decimals: "0.000000 °", not "−23.9 n°" (TL-45).
 - A resized, shown or detached lane keeps its place; the layout's lane list orders nothing (TL-13, TL-135).
 - Resizing a lane no longer shrinks or grows the other lanes; its edge follows the pointer (TL-135, TL-147).
