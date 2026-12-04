@@ -102,8 +102,8 @@ after = "2482292e8d709f5b59a1189cdba79cf546cc1376"
 reason = "history up to main's tip of 24 Nov 2026 is pushed and cannot be rewritten"
 
 [lints.fixes-tag]
-after = "009476dec01cf10e1b59c603734faf13843bfe5b"
-reason = "pushed history up to 009476dec01c (pan-cost, 2 Dec 2026) cannot be rewritten; it and next's 9e23a546 name a culprit by a mistyped hash"
+after = "378c1f299bd7fcb5f6564cf64dac62b36b8979ce"
+reason = "pushed history up to 378c1f299bd7 (4 Dec 2026) cannot be rewritten; it, 009476dec01c and next's 9e23a546 name a culprit by a mistyped hash"
 
 [lints.fix-without-test]
 after = "2482292e8d709f5b59a1189cdba79cf546cc1376"
