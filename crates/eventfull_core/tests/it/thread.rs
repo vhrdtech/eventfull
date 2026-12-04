@@ -238,3 +238,23 @@ fn a_malformed_comment_is_refused() {
     let marker = UserItemOwned { payload: typed("Marker", vec![0xff; 3]), ..comment(1, None, "") };
     put(&mut m, ACTOR, marker).expect("not a comment: not read");
 }
+
+/// A post's history: the entries that changed it in file order, its parent's delete among them, each with its wall
+/// time; an undo is not listed.
+#[test]
+fn an_items_entries_and_their_wall_times() {
+    let mut m = two_actors();
+    let wall = |m: &mut ProjectModel, t: i64, actor, call: CallOwned| m.apply(Tick(t), actor, &call).expect("applied").0;
+    let root = wall(&mut m, 10, ACTOR, CallOwned::PutItem(comment(1, None, "root")));
+    let made = wall(&mut m, 20, OTHER, CallOwned::PutItem(comment(2, Some(1), "reply")));
+    let edit = wall(&mut m, 30, OTHER, CallOwned::PutItem(comment(2, Some(1), "reply, edited")));
+    let delete = wall(&mut m, 40, ACTOR, CallOwned::DeleteItem(DeleteItem { id: id(1) }));
+    wall(&mut m, 50, ACTOR, CallOwned::Undo(Undo { of: delete }));
+    assert_eq!(m.item_entries(id(2)), [made, edit, delete]);
+    assert_eq!(m.item_entries(id(1)), [root, delete]);
+    assert_eq!(m.item_entries(id(9)), [], "never put");
+    assert_eq!(m.item_version(id(2)), Some(edit), "the delete is undone");
+    assert_eq!([made, edit, delete].map(|at| m.wall_of(at)), [Some(Tick(20)), Some(Tick(30)), Some(Tick(40))]);
+    assert_eq!(m.actor_of(edit), Some(OTHER.id));
+    assert_eq!(m.wall_of(id(9)), None);
+}

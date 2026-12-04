@@ -14,6 +14,39 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- A gear in the timeline's head opens view settings; the cursor snaps to a track's samples or a period (TL-156).
+- `Layout::cursor_snap` (wire w2.2), `CursorSnap` and the command `view.cursor_snap` (TL-156, IX-12).
+- A lane's edge dragged past either end of the lanes scrolls them while held there (TL-135).
+- `LaneDef::width` (wire w2.2), `NumberWidth`: fixed-width series numbers, padded by figure spaces or zeros (TL-157).
+- The lane menu and the command `lanes.number_width` set a lane's number width (TL-157, IX-12).
+- `RunWriter::cover_to` and `Store::covered`: a run's live edge per clock, where a live view puts its cursor (CORE-153).
+
+### Changed
+
+- Breaking: `WindowInput::settings`, `WindowResponse::settings`, `ArgKind::CursorSnap` and `CommandArg::CursorSnap` are new (TL-156).
+- Breaking: `SeriesLaneInput::width`, `ArgKind::NumberWidth` and `CommandArg::NumberWidth` are new (TL-157).
+- Breaking: `SeriesLaneInput::end` and `CursorSample::Past` are new; a host's exhaustive match adds `Past` (TRK-2).
+
+### Fixed
+
+- Past a track's last sample the cursor and tooltip hold it up to the run's end, not "no data" (TRK-2).
+- Live tracks hold their newest sample to the written edge; bits draw as far as the cursor reads (TRK-2).
+- The cursor's values keep one side of the cursor; they move before it only near the lanes' end (TRK-2).
+- Degrees, standard gravity, percent and other units without prefixes write plain decimals: "0.000000 °", not "−23.9 n°" (TL-45).
+
+## [0.58.2] - 2026-12-05
+
+### Added
+
+- `ProjectFile::threads`, `thread`: comment threads with replies, drawings, authors' names, edits and state; `ThreadFilter` (MRK-5).
+- `Timeline::resolve`: an anchor's span, track and items, else an older result, gone, or no map (MRK-7).
+- `Store::threads`, `Store::thread`: threads with every anchor resolved on the timeline as of now (MRK-5, MRK-7).
+- `ProjectModel::wall_of`, `item_entries`; `UserItemOwned::comment`, `is_comment` (MRK-5).
+
+## [0.58.1] - 2026-12-05
+
+### Added
+
 - `LaneDigits`: a series lane with a unit writes values in one SI prefix with three significant digits (TL-45).
 - `LaneDef::digits` (wire w2.1) and `Digits`: a lane's significant digits, 3 by default, the readout 4 (TL-45).
 - The lane menu steps a lane's value digits and resets them; it stays open on inside clicks (TL-45).
@@ -24,16 +57,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Commands take a track and a value: `lanes.set_digits`, `lanes.default_digits`, `lanes.digits_from` (IX-12, TL-45).
 - `LaneDef::cursor_readout` (wire w2.1), `CursorReadout`: held, interpolated or neighbours between samples; menu and command (TRK-2).
 - A held readout rings its sample's dots and shows its age faintly: "12 ms ago" (TRK-2).
-- A gear in the timeline's head opens view settings; the cursor snaps to a track's samples or a period (TL-156).
-- `Layout::cursor_snap` (wire w2.1), `CursorSnap` and the command `view.cursor_snap` (TL-156, IX-12).
-- A lane's edge dragged past either end of the lanes scrolls them while held there (TL-135).
-- `LaneDef::width` (wire w2.1), `NumberWidth`: fixed-width series numbers, padded by figure spaces or zeros (TL-157).
-- The lane menu and the command `lanes.number_width` set a lane's number width (TL-157, IX-12).
-- `RunWriter::cover_to` and `Store::covered`: a run's live edge per clock, where a live view puts its cursor (CORE-153).
 
 ### Changed
 
 - A lane with a unit writes cursor values, ticks and ranges in SI prefixes: "700 mm/s" (TL-45).
+- `Arrangement::brand` and `Hit::Brand` hold the switch and name; `overview_head` is only the side strip's blank head (TL-146).
+- `ViewState::set_following` and `toggle_following` replace `Transport::set_following`; `Transport::holds` is public (IX-14).
+
+### Fixed
+
+- The orientation switch stays at the top left when time runs down, on the same points as across (TL-146).
+- The follow button brings a paused playhead back into view at once after a pan let go (IX-14).
 - The cursor writes one digit more than the lane: ±12 A reads "4.40 A", not "4.4 A" (TL-45).
 - Floats without a unit and decoded fields' floats round to the lane's digits: "0.561", "561e−9" (TL-45).
 - Breaking: `SeriesLaneInput` has a `digits` field; `LaneDigits::of_range` and `of_value` take digits and unit (TL-45).
@@ -44,17 +78,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `ArgKind` and `CommandArg` have `Digits` and `DigitsFrom`; a host's exhaustive match adds them (IX-12).
 - The cursor between two samples holds the last one, one value, where it wrote both: steady on live runs (TRK-2).
 - Breaking: `SeriesLaneInput::readout`, `CursorValue::held`, `ArgKind::CursorReadout` and `CommandArg::CursorReadout` are new (TRK-2).
-- Breaking: `WindowInput::settings`, `WindowResponse::settings`, `ArgKind::CursorSnap` and `CommandArg::CursorSnap` are new (TL-156).
-- Breaking: `SeriesLaneInput::width`, `ArgKind::NumberWidth` and `CommandArg::NumberWidth` are new (TL-157).
 - Breaking: `LaneSize` has a `default_across` field, the lane's size by its kind (TL-147).
-- Breaking: `SeriesLaneInput::end` and `CursorSample::Past` are new; a host's exhaustive match adds `Past` (TRK-2).
 
 ### Fixed
 
-- Past a track's last sample the cursor and tooltip hold it up to the run's end, not "no data" (TRK-2).
-- Live tracks hold their newest sample to the written edge; bits draw as far as the cursor reads (TRK-2).
-- The cursor's values keep one side of the cursor; they move before it only near the lanes' end (TRK-2).
-- Degrees, standard gravity, percent and other units without prefixes write plain decimals: "0.000000 °", not "−23.9 n°" (TL-45).
 - A resized, shown or detached lane keeps its place; the layout's lane list orders nothing (TL-13, TL-135).
 - Resizing a lane no longer shrinks or grows the other lanes; its edge follows the pointer (TL-135, TL-147).
 - Breaking: `eventfull_view::{BUNDLE, API_HASH}` are `SOURCE_BUNDLE` and `SOURCE_API_HASH`, made in rustc by `source_bundle!`; no build script (API-2).

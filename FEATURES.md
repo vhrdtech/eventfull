@@ -1283,7 +1283,8 @@ checked against the code on 3 Dec 2026.
     `eventfull_view/tests/it/arrange.rs`.
   - Open: with time down, a mouse without a sideways wheel scrolls lane columns by the chips and scroll bar only.
 - ✅ **TL-146 viewer-layout**
-  - No toolbar row: name and orientation switch sit in the overview's head; the overview box pans and zooms on a drag.
+  - No toolbar row: the brand cell at the top left holds the orientation switch, then the name, on the same points in
+    both orientations; the overview box pans and zooms on a drag.
   - Where: `eventfull_view/src/arrange/`; `eventfull_timeline/src/window/` (`chrome.rs`, `overview.rs`).
   - Tested: `eventfull_view/tests/it/arrange.rs`; `eventfull_timeline/tests/ui/window.rs`.
   - Open: the marker lane's content (E7).
@@ -1346,7 +1347,7 @@ checked against the code on 3 Dec 2026.
   - Open: bits keep no summaries in ww_tape, so past 64 samples a point the lane stops at the raw read bound.
 - ✅ **TL-156 view-settings**
   - A gear in the overview's head cell opens a popover of view settings that the layout saves.
-  - Its first setting is where the pointer puts the cursor (`Layout::cursor_snap`, wire w2.1): free by default, the
+  - Its first setting is where the pointer puts the cursor (`Layout::cursor_snap`, wire w2.2): free by default, the
     nearest sample or item start of a chosen track, or the nearest multiple of a period (1 µs to 1 s) from tick 0.
   - A period snaps at once. A track snaps through the worker: the cursor moves when the worker answers.
   - Keys, commands and the playhead never snap; command `view.cursor_snap` sets it (IX-12).
@@ -1357,7 +1358,7 @@ checked against the code on 3 Dec 2026.
   - Open: the snap applies to clicks and cursor drags, not to the hover line; a track on another clock does not snap.
 - ✅ **TL-157 fixed-width-numbers**
   - A series lane writes its numbers at their natural width (the default) or at a fixed width (`LaneDef::width`, wire
-    w2.1): the integer digits of the range's bound of the larger magnitude in the lane's one prefix, a sign slot, and
+    w2.2): the integer digits of the range's bound of the larger magnitude in the lane's one prefix, a sign slot, and
     the lane's decimals. Figure spaces (U+2007, the default) or leading zeros fill the unused digits.
   - It applies to the value ticks, the value at the cursor and the tooltip under the pointer; a log axis keeps the
     bound's prefix too. A value past the bound takes the room it needs.
@@ -1447,10 +1448,11 @@ that model; the new viewer starts here.
   - A ruler drag scrolls and zooms in one gesture, double-click fits; today it scrubs the cursor (TL-119).
 - 🚧 **IX-14 follow-mode**
   - `ViewState::follow_to` holds live time at a place (`Follow::Place`) or turns pages (`Follow::Page`); a pan detaches
-    (TL-140).
+    (TL-140). `ViewState::set_following` and `toggle_following` take the view back with the playhead in view at once.
   - Where: `eventfull_view/src/transport.rs`, `state.rs`; `eventfull_timeline/src/window/follow.rs`, `ruler.rs`.
   - Tested: `eventfull_view/tests/it/transport.rs`, `eventfull_timeline/tests/ui/transport.rs`
-    (`the_follow_button_turns_follow_off_and_takes_the_view_back_after_a_pan`).
+    (`the_follow_button_turns_follow_off_and_takes_the_view_back_after_a_pan`,
+    `the_follow_button_brings_a_paused_playhead_back_into_view`).
   - Open: a fit state, End to re-attach, freezing while typing, a trigger driving the view (CORE-43).
 - 🚧 **IX-15 replay-transport**
   - `Transport` in `ViewState` plays the cursor by a `PlayClock` times the speed; Space, J, K, L as `transport.*`
@@ -1586,8 +1588,11 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Comments with author, replies, resolved state and `#tags`; their drawings show only while focused (TL-24).
   - The core: `Comment { text, tags, state }` as a user item's payload, replies by `parent`, one level deep; a root's
     delete takes its replies in one entry, undone whole. `DefineActor` names an actor. Limits refuse with `Refusal::User`.
-  - Where: `eventfull_core/src/user.rs`, `eventfull_core/src/model.rs`.
-  - Tested: `eventfull_core/tests/it/thread.rs`.
+  - The store reads threads with replies, drawings, authors' names, edits and state, filtered by state, author, tag,
+    text or track and run (`ProjectFile::threads`, `Store::threads`).
+  - Where: `eventfull_core/src/user.rs`, `eventfull_core/src/model.rs`, `eventfull_store/src/threads.rs`.
+  - Tested: `eventfull_core/tests/it/thread.rs`, `eventfull_store/tests/it/threads.rs` (cascade delete undone over
+    a reopen, 1000 threads cut at seeded bytes).
   - Open: the commentary lane, the thread panel, Markdown export (P2555 commentary-track design).
 - 🚧 **MRK-6 time-references**
   - The ruler's offset scale counts from a pinned tick (`OffsetReference::Pinned`), else the cursor or window start.
@@ -1597,9 +1602,12 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
 - 🚧 **MRK-7 annotation-anchors**
   - A user item has 0 to `ANCHORS_MAX` anchors; each sits on time, a track, a run of items with a field path, or another
     user item (`On`), on that thing's clock. Edits by key land on the hovered item; a move acts on the first anchor.
-  - Where: `eventfull_core/src/user.rs`, `eventfull_view/src/edit/mod.rs`.
+  - An anchor resolves on a timeline to its span, track and items, or says why not: an older result under a rerun,
+    gone (run deleted, removed or pruned, user item deleted), or no map to the view's clock (`Timeline::resolve`).
+  - Where: `eventfull_core/src/user.rs`, `eventfull_view/src/edit/mod.rs`, `eventfull_store/src/threads.rs`.
   - Tested: `eventfull_view/tests/it/edit.rs` (`flags_notes_labels_and_grades_land_on_the_target`),
-    `eventfull_core/tests/it/thread.rs` (`new_types_round_trip`).
+    `eventfull_core/tests/it/thread.rs` (`new_types_round_trip`),
+    `eventfull_store/tests/it/threads.rs` (`anchors_resolve_exact_then_older_result_gone_and_without_a_map`).
   - Open: an anchor on a value, a pin when zoomed out, attachments, the capture's own notes.
 - 💡 **MRK-8 tagging-panel**
   - Hotkey tag buttons with lead and lag put user events (TL-25) on a track per tag; feeds CORE-44.

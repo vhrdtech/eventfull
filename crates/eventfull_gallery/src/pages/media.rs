@@ -270,7 +270,7 @@ impl Session {
             Window::new(AxisAnchor::new(clock.key(), extent.start()), 0.0, WINDOW_S.min(span_s.max(0.001))).map_err(|e| e.to_string())?;
         let mut view = ViewState::new(clock, window).map_err(|e| e.to_string())?;
         view.set_cursor(Some(extent.start()));
-        view.transport_mut().set_following(true);
+        view.set_following(true).map_err(|e| e.to_string())?;
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let store = Store::open(&dir.path().join("media.project"), StoreOptions::deterministic()).map_err(|e| e.to_string())?;
         Ok(Self {
@@ -315,11 +315,14 @@ fn controls(ui: &mut Ui, theme: &eventfull_timeline::theme::Theme, s: &mut Sessi
             s.player.set_muted(muted);
         }
         ui.separator();
-        let t = s.view.transport_mut();
-        let mut following = t.is_following();
-        if ui.checkbox(&mut following, "follow").changed() {
-            t.set_following(following);
+        // on while follow holds the view: a let-go view shows it off, and a click takes the view back
+        let mut following = s.view.transport().holds();
+        if ui.checkbox(&mut following, "follow").changed()
+            && let Err(e) = s.view.set_following(following)
+        {
+            ui.label(format!("follow: {e}"));
         }
+        let t = s.view.transport_mut();
         let mut follow = t.follow();
         ui.radio_value(&mut follow, Follow::Page, "pages");
         ui.radio_value(&mut follow, Follow::Place, "at the handle");

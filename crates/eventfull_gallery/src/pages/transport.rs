@@ -168,10 +168,14 @@ pub(super) fn controls(ui: &mut Ui, theme: &Theme, view: &mut ViewState, heard: 
             t.forward();
         }
         ui.separator();
-        let mut following = t.is_following();
-        if ui.checkbox(&mut following, "follow").changed() {
-            t.set_following(following);
+        // on while follow holds the view: a let-go view shows it off, and a click takes the view back
+        let mut following = t.holds();
+        if ui.checkbox(&mut following, "follow").changed()
+            && let Err(e) = view.set_following(following)
+        {
+            ui.label(format!("follow: {e}"));
         }
+        let t = view.transport_mut();
         let mut follow = t.follow();
         ui.radio_value(&mut follow, Follow::Page, "pages");
         ui.radio_value(&mut follow, Follow::Place, "at the handle");
@@ -183,10 +187,13 @@ pub(super) fn controls(ui: &mut Ui, theme: &Theme, view: &mut ViewState, heard: 
         } else {
             back.on_disabled_hover_text("Follow has the view: a pan, zoom or drag lets go of it")
         };
-        if back.clicked() {
-            t.set_following(true);
+        if back.clicked()
+            && let Err(e) = view.set_following(true)
+        {
+            ui.label(format!("follow: {e}"));
         }
         ui.separator();
+        let t = view.transport_mut();
         let mut source = t.source();
         ui.radio_value(&mut source, PlaySource::Own, "own clock");
         ui.radio_value(&mut source, PlaySource::Host, "host player");

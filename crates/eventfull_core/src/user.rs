@@ -115,6 +115,18 @@ impl UserItemOwned {
     pub fn anchor(&self) -> Option<&AnchorOwned> {
         self.anchors.first()
     }
+
+    /// The [Comment] this item holds; none for another payload. A comment that does not decode is an error, and one
+    /// the [ProjectModel](crate::ProjectModel) refuses to put.
+    pub fn comment(&self) -> Option<Result<CommentOwned, ShrinkWrapError>> {
+        is_comment(&self.payload.ty).then(|| CommentOwned::from_ww_bytes_owned(&self.payload.value))
+    }
+}
+
+/// Whether a payload of type `ty` is eventfull's own [Comment].
+#[cfg(feature = "std")]
+pub fn is_comment(ty: &crate::TypeRefOwned) -> bool {
+    ty.krate.crate_id == env!("CARGO_PKG_NAME") && ty.path == "Comment"
 }
 
 /// A comment (MRK-5): a thread's root when it has no parent, else a reply to the root its parent names.

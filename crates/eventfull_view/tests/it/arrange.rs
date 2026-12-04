@@ -114,6 +114,7 @@ fn v01(size: [f32; 2]) -> Arrangement {
 fn fixed(a: &Arrangement) -> Vec<(&'static str, Area)> {
     vec![
         ("readout", a.readout),
+        ("brand", a.brand),
         ("overview_head", a.overview_head),
         ("overview", a.overview),
         ("ruler_head", a.ruler_head),
@@ -146,7 +147,8 @@ fn v01_wide_puts_the_ruler_left_the_head_band_on_top_and_the_overview_right() {
     assert_eq!(a.overview, Area::new(1572.0, 88.0, 1600.0, 972.0), "28 px down the right edge, beside the lanes");
     assert_eq!(a.overview_head, Area::new(1572.0, 0.0, 1600.0, 88.0), "its head cell beside the head band");
     assert!(a.overview_down);
-    assert_eq!(a.ruler_head, Area::new(0.0, 0.0, 160.0, 88.0));
+    assert_eq!(a.brand, Area::new(0.0, 0.0, 236.0, 28.0), "the brand cell top left, as with time across");
+    assert_eq!(a.ruler_head, Area::new(0.0, 28.0, 160.0, 88.0), "under the brand cell");
     assert_eq!(a.ruler, Area::new(0.0, 88.0, 160.0, 972.0), "style A is 160 px wide");
     assert!(a.marker_names, "names from 1000 px on");
     assert_eq!(a.markers, Area::new(160.0, 88.0, 236.0, 972.0), "the marker column is 76 px with names");
@@ -214,7 +216,8 @@ fn frame1_stacks_overview_markers_and_ruler_over_rows_beside_the_header() {
     let size = [1600.0, 900.0];
     let a = arranged(Orientation::Horizontal, size, 0.0, WindowSettings::default());
     assert_tiles(&a, size);
-    assert_eq!(a.overview_head, Area::new(0.0, 0.0, 232.0, 28.0), "the name and the switch, on the overview's row");
+    assert_eq!(a.brand, Area::new(0.0, 0.0, 232.0, 28.0), "the switch and the name, on the overview's row");
+    assert!(a.overview_head.is_empty(), "no head cell over the strip");
     assert_eq!(a.overview, Area::new(232.0, 0.0, 1600.0, 28.0));
     assert!(!a.overview_down);
     assert_eq!(a.markers, Area::new(232.0, 28.0, 1600.0, 52.0));
@@ -266,7 +269,8 @@ fn the_overview_moves_on_top_and_the_marker_column_follows_its_setting() {
     let a = arranged(Orientation::Vertical, [1600.0, 1000.0], 0.0, settings);
     assert_tiles(&a, [1600.0, 1000.0]);
     assert_eq!(a.overview, Area::new(184.0, 0.0, 1600.0, 28.0));
-    assert_eq!(a.overview_head, Area::new(0.0, 0.0, 184.0, 28.0));
+    assert_eq!(a.brand, Area::new(0.0, 0.0, 184.0, 28.0));
+    assert!(a.overview_head.is_empty());
     assert!(!a.overview_down);
     assert_eq!(a.body.x1, 1600.0);
     assert!(!a.marker_names);
@@ -421,11 +425,12 @@ fn a_page_back_ends_with_the_last_lane_the_near_edge_cuts_and_stops_at_the_start
 fn hit_testing_finds_every_part() {
     let a = v01([1600.0, 1000.0]);
     assert_eq!(a.hit(1590.0, 10.0), Some(Hit::OverviewHead));
+    assert_eq!(a.hit(10.0, 10.0), Some(Hit::Brand));
     assert_eq!(a.hit(10.0, 990.0), Some(Hit::Readout));
     assert_eq!(a.hit(1590.0, 188.0), Some(Hit::Overview(100.0)));
-    assert_eq!(a.hit(10.0, 14.0), Some(Hit::RulerHead));
+    assert_eq!(a.hit(10.0, 34.0), Some(Hit::RulerHead));
     assert_eq!(a.hit(10.0, 188.0), Some(Hit::Ruler(100.0)));
-    assert_eq!(a.hit(200.0, 14.0), Some(Hit::MarkersHead));
+    assert_eq!(a.hit(200.0, 34.0), Some(Hit::MarkersHead));
     assert_eq!(a.hit(200.0, 288.0), Some(Hit::Markers(200.0)));
     assert_eq!(a.hit(240.0, 4.0), Some(Hit::GroupHead(0)));
     assert_eq!(a.hit(240.0, 64.0), Some(Hit::GroupHead(1)), "the folded can1's column head");
@@ -439,7 +444,7 @@ fn hit_testing_turns_with_the_window() {
     assert_eq!(h.hit(332.0, 124.0), Some(Hit::Lane { slot: 1, along: 100.0, across: 0.0 }));
     assert_eq!(h.hit(332.0, 64.0), Some(Hit::Ruler(100.0)));
     assert_eq!(h.hit(10.0, 114.0), Some(Hit::GroupHead(0)));
-    assert_eq!(h.hit(10.0, 10.0), Some(Hit::OverviewHead));
+    assert_eq!(h.hit(10.0, 10.0), Some(Hit::Brand));
     assert_eq!(h.hit(-1.0, 150.0), None);
 }
 

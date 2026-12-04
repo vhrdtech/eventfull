@@ -216,7 +216,7 @@ fn a_hosts_follow_time_moves_the_window_playing_or_not_until_a_pan_lets_go() {
     let w = v.window();
     v.follow_to(Tick(11 * S)).expect("follow");
     assert_eq!(v.window(), w, "let go: the window stays where the person put it");
-    v.transport_mut().set_following(true);
+    v.set_following(true).expect("follow on");
     v.follow_to(Tick(11 * S)).expect("follow");
     assert!(close(v.window().start_s(), 11.0 - 1.8), "taken back: {:?}", v.window());
     v.zoom_about_px(100.0, 2.0, vp).expect("zoom");
@@ -227,7 +227,7 @@ fn a_hosts_follow_time_moves_the_window_playing_or_not_until_a_pan_lets_go() {
     assert!(close(v.window().start_s(), 11.0 - 1.8), "out about the handle too: {:?}", v.window());
     v.set_span_s(1.0).expect("a standard width");
     assert!(close(v.window().start_s(), 11.0 - 0.9), "a width about the handle: {:?}", v.window());
-    v.transport_mut().set_following(false);
+    v.set_following(false).expect("follow off");
     v.zoom(2.0).expect("zoom");
     assert!(!v.transport().is_detached(), "follow off: nothing to let go");
     v.follow_to(Tick(20 * S)).expect("follow");
@@ -285,7 +285,7 @@ fn the_host_drives_the_playhead_and_follow_keeps_it_in_view() {
     assert_eq!(v.cursor(), Some(Tick(9 * S)), "paused, the host still seeks");
     assert!(v.window().end_s() < 9.0, "paused, follow leaves the window");
     v.transport_mut().play(Speed::FORWARD);
-    v.transport_mut().set_following(false);
+    v.set_following(false).expect("follow off");
     v.drive(Tick(20 * S)).expect("drive");
     assert!(v.window().end_s() < 20.0, "follow off");
 }

@@ -29,8 +29,7 @@ use crate::ids::{RunId, TrackId};
 use crate::layers::Made;
 use crate::project::{Limit, Missing, Refusal, UserRefusal};
 use crate::user::{
-    ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDefOwned, ActorId, AnchorOwned, CommentOwned, OnOwned, TAG_BYTES_MAX, TAGS_MAX, TEXT_BYTES_MAX,
-    UserItemOwned,
+    ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDefOwned, ActorId, AnchorOwned, OnOwned, TAG_BYTES_MAX, TAGS_MAX, TEXT_BYTES_MAX, UserItemOwned,
 };
 
 /// What a project's calls have made of it: the part of a [ProjectModel] two models compare by.
@@ -186,6 +185,8 @@ struct EntryApplied {
     call: CallOwned,
     inverse: Vec<CallOwned>,
     actor: ActorId,
+    /// The wall time it was written at.
+    wall: Tick,
     /// Its place among all the project's entries, from 0.
     place: u64,
 }
@@ -273,6 +274,7 @@ impl ProjectModel {
                 call: call.clone(),
                 inverse: inverse.clone(),
                 actor: actor.id,
+                wall,
                 place,
             },
         );
@@ -349,6 +351,18 @@ impl ProjectModel {
     /// The actor who made entry `at`; none for an entry not applied.
     pub fn actor_of(&self, at: EntryRef) -> Option<ActorId> {
         self.entries.get(&at).map(|a| a.actor)
+    }
+
+    /// The wall time entry `at` was written at; none for an entry not applied.
+    pub fn wall_of(&self, at: EntryRef) -> Option<Tick> {
+        self.entries.get(&at).map(|a| a.wall)
+    }
+
+    /// The entries that changed user item `id`, in file order, whether in force or not: its puts and deletes, a
+    /// delete of its parent among them. Undos, redos and reverts are not listed; their entries name the ones they
+    /// take back. The first is the entry that made the item.
+    pub fn item_entries(&self, id: EntryRef) -> &[EntryRef] {
+        self.touched.get(&Subject::Item(id)).map_or(&[], Vec::as_slice)
     }
 
     /// The entry in force that took user item `id` away: its delete, or the undo or revert of the put that made it.
@@ -892,23 +906,16 @@ fn over(limit: Limit) -> Refusal {
     Refusal::User(UserRefusal::OverLimit(limit))
 }
 
-/// Whether a payload of type `ty` is eventfull's own [Comment](crate::Comment).
-fn is_comment(ty: &crate::TypeRefOwned) -> bool {
-    ty.krate.crate_id == env!("CARGO_PKG_NAME") && ty.path == "Comment"
-}
-
 /// The limits of a user item: its anchors, and a comment's text and tags.
 fn check_item(item: &UserItemOwned) -> Result<(), Refusal> {
     if item.anchors.len() > ANCHORS_MAX {
         return Err(over(Limit::Anchors));
     }
-    if !is_comment(&item.payload.ty) {
-        return Ok(());
-    }
-    use shrink_wrap::prelude::DeserializeShrinkWrapOwned;
     // a refusal is a wire value: the decode error's detail does not cross it
-    let Ok(comment) = CommentOwned::from_ww_bytes_owned(&item.payload.value) else {
-        return Err(Refusal::User(UserRefusal::Malformed));
+    let comment = match item.comment() {
+        None => return Ok(()),
+        Some(Ok(c)) => c,
+        Some(Err(_)) => return Err(Refusal::User(UserRefusal::Malformed)),
     };
     if comment.text.len() > TEXT_BYTES_MAX {
         return Err(over(Limit::TextBytes));

@@ -231,6 +231,11 @@ impl RunAt {
         }
     }
 
+    /// Whether `run` is this run or one of the backfill runs read with it.
+    pub(crate) fn holds(&self, run: RunId) -> bool {
+        self.run == run || self.sources.iter().any(|s| s.run() == run)
+    }
+
     /// Whether the run gives the track's items from chunks or a snapshot: an events track.
     pub(crate) fn has_sources(&self) -> bool {
         !self.sources.is_empty()
@@ -544,6 +549,11 @@ impl core::fmt::Debug for Timeline {
 impl Timeline {
     pub(crate) fn new(inner: Arc<Inner>, layers: Arc<BTreeMap<TrackId, Vec<Layer>>>) -> Self {
         Self { inner, layers, built: Mutex::default(), opened: Mutex::default() }
+    }
+
+    /// The store it reads.
+    pub(crate) fn store(&self) -> &Arc<Inner> {
+        &self.inner
     }
 
     /// The tracks with a current pointer, in order of id.

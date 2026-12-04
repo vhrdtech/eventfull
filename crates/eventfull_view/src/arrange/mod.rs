@@ -294,8 +294,11 @@ pub struct Arrangement {
     pub marker_names: bool,
     /// The readout bar, across the bottom.
     pub readout: Area,
-    /// The overview strip's head cell, holding the window's name and orientation switch: left of the strip on the top
-    /// row, over it where it runs down the side.
+    /// The brand cell at the window's top left corner in both orientations, holding the orientation switch and the
+    /// window's name: left of the overview strip on the top row, over the ruler's head where the strip runs down the
+    /// side.
+    pub brand: Area,
+    /// The overview strip's head cell over the strip where it runs down the side, blank; empty on the top row.
     pub overview_head: Area,
     /// The overview strip.
     pub overview: Area,
@@ -328,7 +331,9 @@ pub struct Arrangement {
 /// What a point of the window is over.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Hit {
-    /// The overview strip's head cell: the window's name and orientation switch.
+    /// The brand cell: the orientation switch and the window's name.
+    Brand,
+    /// The overview strip's head cell where it runs down the side.
     OverviewHead,
     /// The readout bar.
     Readout,
@@ -409,6 +414,9 @@ impl Arrangement {
     /// What `(x, y)` is over; none outside every part, or over a part with nothing in it.
     pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
         let along = self.along_at(x, y);
+        if self.brand.contains(x, y) {
+            return Some(Hit::Brand);
+        }
         if self.overview_head.contains(x, y) {
             return Some(Hit::OverviewHead);
         }
@@ -500,6 +508,7 @@ pub fn arrange(input: &Input) -> Arrangement {
         ruler_style,
         marker_names,
         readout: fixed.readout,
+        brand: fixed.brand,
         overview_head: fixed.overview_head,
         overview: fixed.overview,
         overview_down: fixed.overview_down,

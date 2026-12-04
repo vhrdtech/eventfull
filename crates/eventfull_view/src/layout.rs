@@ -49,7 +49,7 @@ pub struct Layout<'i> {
     pub arrangement: WindowSettings,
     /// Where the pointer puts the cursor: on any tick, on a track's samples or on a period's multiples (TL-156).
     #[default = CursorSnap::Free]
-    #[since = "w2.1"]
+    #[since = "w2.2"]
     pub cursor_snap: CursorSnap,
 }
 
@@ -183,7 +183,7 @@ pub struct LaneDef {
     /// How wide a series lane writes its numbers: as each value needs, or fixed by its range's bound with a sign slot
     /// and a padding ([NumberWidth], TL-157).
     #[default = NumberWidth::Natural]
-    #[since = "w2.1"]
+    #[since = "w2.2"]
     pub width: NumberWidth,
 }
 

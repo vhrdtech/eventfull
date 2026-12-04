@@ -385,9 +385,35 @@ impl ViewState {
         &self.transport
     }
 
-    /// Changes the replay transport: play, pause, the J / K / L speed steps, follow.
+    /// Changes the replay transport: play, pause, the J / K / L speed steps, how and where follow holds the playhead.
     pub fn transport_mut(&mut self) -> &mut Transport {
         &mut self.transport
+    }
+
+    /// Turns follow on, or off. On, where follow did not hold the view (off or let go), takes the view and shows the
+    /// playhead by follow's rule at once, paused too: a view taken back shows what it follows before play or the host
+    /// moves it. Where follow holds the view already, the window stays.
+    ///
+    /// # Errors
+    ///
+    /// The window could not move to the cursor; follow is on all the same.
+    pub fn set_following(&mut self, on: bool) -> Result<(), WindowError> {
+        let took = on && !self.transport.holds();
+        self.transport.set_following(on);
+        match self.cursor {
+            Some(t) if took => self.keep_in_view(t),
+            _ => Ok(()),
+        }
+    }
+
+    /// What a follow button does: turns follow off while it holds the view, else on, taking a let-go view back
+    /// ([Self::set_following]).
+    ///
+    /// # Errors
+    ///
+    /// As [Self::set_following].
+    pub fn toggle_following(&mut self) -> Result<(), WindowError> {
+        self.set_following(!self.transport.holds())
     }
 
     /// Moves the playhead by `clock` while playing on the view's own clock ([PlaySource::Own]), stopping at the ends of

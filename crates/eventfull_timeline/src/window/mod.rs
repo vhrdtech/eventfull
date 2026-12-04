@@ -202,7 +202,8 @@ pub fn show(
     let following = follow::state(view);
     let head = ruler::show_head_follow(ui, (&painter, r(a.ruler_head), theme), &ruler_layout, input.clock_name, &mut style, following);
     if head.follow {
-        follow::clicked(view, following);
+        // off turns follow on, on turns it off, let go takes the view back
+        view.toggle_following()?;
         // the button drew its old state this frame
         ui.ctx().request_repaint();
     }
