@@ -31,12 +31,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `SeriesLaneInput` has a `wrap` field and `Trace` has `from_edge` and `to_edge`: struct literals add them (TL-20).
 - A lane with a unit writes cursor values, ticks and ranges in SI prefixes: "700 mm/s" (TL-45).
 - `Shared` gains the field `skim`: a struct literal of it adds the field (IX-1).
+- `SeriesLane` gains `digital` and `bits`; `SeriesLaneError::Element` no longer names bits (TL-155).
 
 ### Fixed
 
 - A run's series written to its shared chain show in their lanes while the run is written (TL-92).
 - The timeline draws a live run's series up to the last sample pushed, not the last sealed chunk (TL-92).
 - A live series lane with nothing sealed yet ranges to its samples, not its value type's whole range (TL-92).
+- A series of bits draws as a digital lane, a row per channel, instead of refusing its samples (TL-155).
 - A new project directory on a freed inode (ext4, XFS) no longer takes the removed project's chunk verdicts (CORE-152).
 
 ## [0.57.2] - 2026-12-04

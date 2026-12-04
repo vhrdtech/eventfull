@@ -108,8 +108,8 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     let scale = s.grid.scale;
     let text = |v: f64| {
         fmt::from_fn(move |f| {
-            if unit.is_empty() {
-                return write!(f, "{}", value_shown(track.element, v, scale, unit));
+            if unit.is_empty() || track.element == Element::Bool {
+                return write!(f, "{}", value_shown(track.element, v, scale, ""));
             }
             // with a unit, in the lane's prefix and digits; on a log axis each value in its own
             let x = v * scale.to_f64();
@@ -146,6 +146,9 @@ pub(crate) fn value_shown(element: Element, v: f64, scale: Magnitude, unit: &str
 
 fn write_number(f: &mut fmt::Formatter<'_>, element: Element, v: f64, scale: Magnitude) -> fmt::Result {
     let element = element.scalar();
+    if element == Element::Bool {
+        return f.write_str(if v == 0.0 { "false" } else { "true" });
+    }
     if v.is_nan() {
         return f.write_str("NaN");
     }
@@ -263,5 +266,7 @@ mod tests {
         assert_eq!(value_text(Element::F32, f64::NAN, Magnitude::ratio(1, 1), "V"), "NaN V");
         assert_eq!(value_text(Element::F32, f64::INFINITY, Magnitude::ratio(1, 1), ""), "+inf");
         assert_eq!(value_text(Element::F32, f64::from(0.5f32), milli, "V"), "~0.0005 V");
+        assert_eq!(value_text(Element::Bool, 1.0, Magnitude::ratio(1, 1), ""), "true");
+        assert_eq!(value_text(Element::Bool, 0.0, Magnitude::ratio(1, 1), ""), "false");
     }
 }

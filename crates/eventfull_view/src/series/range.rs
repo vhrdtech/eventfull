@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use eventfull_store::{ChainReader, LayerStretch, PieceSources, SeriesMerge, StoreError, SummaryRead};
 use shrink_wrap::prelude::*;
-use ww_tape::SeriesStretch;
+use ww_tape::{Element, SeriesStretch};
 
 use super::{SeriesChains, SeriesLaneError, SeriesTrack, ValueAxis, ValueScale, read, stretch_extent};
 
@@ -86,7 +86,12 @@ impl SeriesTrack {
             let levels = self.levels_of(ls.source);
             // without summaries (open frames, nothing sealed) the samples are read one by one: at most a chunk's
             let top = levels.len().saturating_sub(1);
-            let (mut lo, mut hi) = stretch_extent(chain, (self.track, self.element), st, part.clone(), (levels, top))?;
+            // bits keep no summaries and always lie in 0 to 1: no read
+            let (mut lo, mut hi) = if self.element == Element::Bool {
+                (0.0, 1.0)
+            } else {
+                stretch_extent(chain, (self.track, self.element), st, part.clone(), (levels, top))?
+            };
             if open && lo > hi {
                 (lo, hi) = super::element_extent(self.element, st.grid.scale.to_f64());
             }

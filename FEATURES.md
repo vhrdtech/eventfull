@@ -1302,6 +1302,13 @@ checked against the code on 3 Dec 2026.
   - The horizontal axis follows a monotonic series instead of time (distance along a path, cell index), so runs at
     different speeds line up; cursor and selection map back to time.
   - Open: everything; first consumer gripandgo (runs compared by distance travelled).
+- ✅ **TL-155 bit-lanes**
+  - A series of bits is a digital lane: a thin named row per channel, filled where set; zoomed out, a group of samples
+    set and clear both is lighter. The cursor reads each bit as true or false.
+  - Where: `eventfull_view/src/series/bits.rs` (`BitRun`), `eventfull_gpu/src/series.rs`; gallery page "Bits as a
+    digital lane".
+  - Tested: `eventfull_view/tests/it/series_bits.rs`; the gallery's page snapshot.
+  - Open: bits keep no summaries in ww_tape, so past 64 samples a point the lane stops at the raw read bound.
 
 ## Interaction (`IX`)
 
