@@ -1,11 +1,12 @@
 name: CI
 
-# MANUAL ONLY, on purpose (user, 13 Oct 2026): there is no paid GitHub plan to run Actions on this private repo,
-# so the checks run locally with `just lint` and `just test` (the same commands as below). This file is kept ready:
-# to switch it on later, add `push` (branches: [main]) and `pull_request` to `on:`.
-# Modeled on wire_weaver's ci.yml, cut down to one Linux job to keep the minutes low.
+# The same checks as `just lint` and `just test`, on every push to main and every pull request.
+# They run in an Arch Linux container: eventfull_ffmpeg builds against FFmpeg 9, which Ubuntu's runners do not ship.
 
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 concurrency:
@@ -20,25 +21,36 @@ env:
 
 jobs:
   check:
-    name: fmt, clippy, tests
+    name: lint and tests
     runs-on: ubuntu-latest
+    container: archlinux:latest
     steps:
+      # git for the checkout and the evolution check's merge base; clang and FFmpeg for eventfull_ffmpeg's bindings;
+      # alsa-lib for cpal; mesa (llvmpipe) and vulkan-swrast (lavapipe) are the CPU rasterisers of the snapshot tests
+      - name: Install the system packages
+        run: >-
+          pacman -Syu --noconfirm --needed base-devel git clang pkgconf ffmpeg alsa-lib mesa vulkan-swrast
+          vulkan-icd-loader libxkbcommon wayland rustup just
       - uses: actions/checkout@v7
-      # The kittest UI tests render with wgpu: mesa's lavapipe is the software Vulkan renderer (no GPU on runners), found through
-      # the default Vulkan ICD path, nothing to configure
-      - name: Install the software renderer
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
-          components: rustfmt, clippy
+          fetch-depth: 0
+      # The container runs as root on a checkout the runner owns
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      # rust-toolchain.toml's toolchain; 1.99.0 is the MSRV toolchain of spl's cargo-msrv lint; the nightly of the fuzz
+      # recipes; the targets of spl's no_std and wasm lints
+      - name: Install the toolchains
+        run: |
+          rustup toolchain install
+          rustup target add thumbv7em-none-eabihf wasm32-unknown-unknown
+          rustup toolchain install 1.99.0 --profile minimal
+          rustup toolchain install nightly-2026-11-19 --profile minimal
+      # The versions `spl tools needed` tests
       - uses: taiki-e/install-action@v2
         with:
-          tool: just,cargo-nextest,cargo-deny@0.20.2,cargo-machete@0.9.2,typos@1.52.2,taplo@0.10.0
-      # spl, spirit_level's CLI, at its 0.7.5 commit; the tools above are the versions `spl tools needed` tests, and
-      # 1.99.0 is the MSRV toolchain its cargo-msrv lint builds with
-      - run: cargo install --locked --git https://github.com/romixlab/spirit_level --rev 99d6d1632be6c6474645092061bee0d5ec8fe19d spirit_level_cli
-      - run: rustup toolchain install 1.99.0 --profile minimal
-      # cargo fmt --check, clippy -D warnings, then spl check
+          tool: cargo-nextest,cargo-deny@0.21.0,cargo-machete@0.10.1,typos@1.52.2,taplo@0.10.0,cargo-semver-checks@0.51.0,cargo-fuzz
+      # spl, spirit_level's CLI, at its 0.10.2 release
+      - run: cargo install --locked --git https://github.com/romixlab/spirit_level --rev 09e364c6fd3baa636f227c4d8175964701edbe24 spirit_level_cli
+      # cargo fmt --check, clippy -D warnings, spl check, the evolution check of saved data
       - run: just lint
-      # nextest (unit tests and the kittest suite in crates/eventfull_timeline/tests/ui), then the doctests
+      # nextest (unit tests and the kittest suite), the doctests, a short fuzz run
       - run: just test
