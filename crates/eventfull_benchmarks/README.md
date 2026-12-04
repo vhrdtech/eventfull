@@ -22,6 +22,7 @@ cargo run --release -p eventfull_benchmarks -- blocking SCRATCH
 cargo run --release -p eventfull_benchmarks -- summary-kernel
 cargo run --release -p eventfull_benchmarks -- selfperf /tmp
 cargo run --release -p eventfull_benchmarks -- ruler
+cargo run --release -p eventfull_benchmarks -- xy-view
 TMPDIR=SCRATCH cargo run --release -p eventfull_benchmarks -- event-lane [EVENTS]
 TMPDIR=SCRATCH cargo run --release -p eventfull_benchmarks -- view-bins [EVENTS [LANES]]
 cargo run --release -p eventfull_benchmarks -- widget SCRATCH [EVENTS [HOURS]]
@@ -178,6 +179,27 @@ on the UI thread; the worker's warm list allocates nothing (`eventfull_timeline`
 
 - each style in both orientations at the five zooms of frame 12 on a 2000 point ruler
 - a true-time window over 100 000 idle and data stretches
+
+## XY view
+
+`xy-view` times the XY view (`eventfull_timeline::xy`, TL-150) headless in an 800 x 600 point egui context. It draws
+three runs of a figure-eight at 1 kHz, the current one and two ghosts, with the cursor and a 2 s selection. Each frame
+counts the view, its trace and the tessellation; the paths column is the trace and shapes alone. The 10 min runs are
+written to a store in `TMPDIR` (about 22 MB) and read back with `read_path`; the 1 h runs are built in memory.
+
+Measured on m1-omarchy (Apple M1, 10 cores), 4 Dec 2026, median ms over 200 frames:
+
+| Runs | Case | Points | Paths | Frame | p95 |
+|---|---|---|---|---|---|
+| 3 x 10 min | fitted | 36 283 | 1.39 | 2.14 | 2.89 |
+| 3 x 10 min | panning | 36 283 | 1.34 | 2.05 | 2.79 |
+| 3 x 10 min | zoomed 20 x | 37 136 | 0.64 | 1.49 | 1.92 |
+| 3 x 1 h | fitted | 31 984 | 3.62 | 4.26 | 6.01 |
+| 3 x 1 h | panning | 31 984 | 3.62 | 4.27 | 4.77 |
+| 3 x 1 h | zoomed 1000 x | 22 428 | 1.01 | 1.50 | 1.96 |
+
+A path draws at most 16 384 points a frame however long it is: fitted, the hour's laps draw at a coarser step. Reading
+a 10 min run takes 25 ms.
 
 ## Series lane
 

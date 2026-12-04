@@ -34,6 +34,8 @@ pub const REACH_PX: f32 = 8.0;
 pub const STEP_PX: f64 = 1.0;
 /// The most points one path draws in a frame before it draws at a coarser step.
 pub const POINTS_MAX: usize = 16_384;
+/// A trace at a kept step with fewer than this share of [POINTS_MAX] points starts again at [STEP_PX].
+const COARSE_SHARE: usize = 4;
 /// Points of wheel scroll that zoom by a factor of e.
 const WHEEL_ZOOM_PX: f32 = 200.0;
 /// The Fit button's size and its distance from the view's corner.
@@ -111,6 +113,37 @@ pub struct XyResponse {
     pub hovered: Option<usize>,
 }
 
+/// One layer's trace, kept between frames with the step and the scale it was drawn at.
+#[derive(Debug, Default)]
+struct Traced {
+    trace: Trace,
+    step_px: f64,
+    px_per_unit: f64,
+}
+
+impl Traced {
+    /// Traces samples `range` of `path`; the step drawn at.
+    ///
+    /// At the last frame's scale it starts at the last frame's step, so a pan of a long path traces once, not once per
+    /// step tried; a trace with fewer than a [COARSE_SHARE] of [POINTS_MAX] points there was coarser than it needs and
+    /// starts again at [STEP_PX].
+    fn trace(&mut self, path: &XyPath, view: &TraceView, range: core::ops::Range<usize>) -> f64 {
+        let scale = view.transform.px_per_unit();
+        let hint = if scale == self.px_per_unit {
+            self.step_px.max(STEP_PX)
+        } else {
+            STEP_PX
+        };
+        let mut step = path.trace(&TraceView { step_px: hint, ..*view }, range.clone(), &mut self.trace);
+        if hint > STEP_PX && self.trace.len() < POINTS_MAX / COARSE_SHARE {
+            step = path.trace(view, range, &mut self.trace);
+        }
+        self.step_px = step;
+        self.px_per_unit = scale;
+        step
+    }
+}
+
 /// What a drag on the view does, decided where it starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Drag {
@@ -131,8 +164,8 @@ pub struct XyView {
     y_axis: YAxis,
     /// None until the first frame with a path fits it.
     transform: Option<XyTransform>,
-    /// The traces kept for their room: the path, the selected stretch, then each ghost.
-    traces: Vec<Trace>,
+    /// The traces kept for their room and their step: the path, the selected stretch, then each ghost.
+    traces: Vec<Traced>,
     /// The time under the pointer this view last gave the context.
     skimmed: Option<Tick>,
     drag: Option<Drag>,
@@ -329,13 +362,13 @@ impl XyView {
             points_max: POINTS_MAX,
         };
         let layers = 2 + self.ghosts.len();
-        self.traces.resize_with(layers, Trace::default);
+        self.traces.resize_with(layers, Traced::default);
         let mut cost = XyCost::default();
-        let mut draw = |trace: &mut Trace, path: &XyPath, range: core::ops::Range<usize>, stroke: Stroke| {
-            let step = path.trace(&view, range, trace);
-            cost.points += trace.len();
+        let mut draw = |t: &mut Traced, path: &XyPath, range: core::ops::Range<usize>, stroke: Stroke| {
+            let step = t.trace(path, &view, range);
+            cost.points += t.trace.len();
             cost.step_px = cost.step_px.max(step);
-            polylines(painter, frame.rect.center(), trace, stroke);
+            polylines(painter, frame.rect.center(), &t.trace, stroke);
         };
         let (mine, ghosts) = self.traces.split_at_mut(2);
         for (g, trace) in self.ghosts.iter().zip(ghosts.iter_mut()) {

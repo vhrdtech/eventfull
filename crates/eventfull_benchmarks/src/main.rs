@@ -96,6 +96,7 @@ mod timing;
 mod track;
 mod view_bins;
 mod widget;
+mod xy_view;
 
 use codec::{
     Codec, Delta128, DeltaVar, Dod128, DodVar, Durations, EliasFano, Fixed, For128, Lin64, Lin128, Lin256, LinC128, LinC256, Raw, end_sizes,
@@ -450,6 +451,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             gpu_lanes::run(pick, frames, save)?;
         }
         Some("ruler") => ruler::run()?,
+        Some("xy-view") => xy_view::run()?,
         Some("event-lane") => event_lane::run(args.get(2).map(|s| s.parse()).transpose()?)?,
         Some("view-bins") => view_bins::run(args.get(2).map(|s| s.parse()).transpose()?, args.get(3).map(|s| s.parse()).transpose()?)?,
         Some("widget") => widget::run(
