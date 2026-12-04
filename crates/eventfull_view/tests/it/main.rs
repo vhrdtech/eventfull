@@ -31,6 +31,7 @@ mod series_bits;
 mod series_layers;
 mod series_runs;
 mod series_wrap;
+mod states;
 mod transport;
 mod window;
 mod xy;

@@ -476,6 +476,29 @@ impl SampleStore {
         Ok(id)
     }
 
+    /// Writes state events track `label` as one closed run of `items` (start tick, payload), each the track's state
+    /// from its start on, put over the first chunk's ticks ([CHUNK_NS] from tick 0).
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    pub fn state_events(&self, label: &str, items: &[(i64, &[u8])]) -> Result<TrackId, SampleError> {
+        let (mut w, number) = self.chunk_run(label, 0)?;
+        // a state record has a tick and an item: instants without flags
+        let d = ww_tape::TrackDefOwned {
+            repeat: ww_tape::TrackRepeat::STATE,
+            items: ww_tape::ItemsOwned::RawBytes,
+            kind: ww_tape::TrackKindOwned::Events(ww_tape::EventsDef::INSTANTS),
+            ..def(label, number)
+        };
+        let mut e = w.add_events_track(&d)?;
+        for (t, payload) in items {
+            e.push(Tick(*t), Tick(*t), 0, payload)?;
+        }
+        drop(e);
+        self.put_chunk(w, &d, 0)
+    }
+
     /// A run for chunk `k` of track `label`, and its clock's number.
     fn chunk_run(&self, label: &str, k: u32) -> Result<(StoreWriter, u32), SampleError> {
         let mut r = record();

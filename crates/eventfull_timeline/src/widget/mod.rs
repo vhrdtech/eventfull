@@ -210,6 +210,7 @@ impl Timeline {
                 clock: view.clock().clone(),
                 window: view.window(),
                 origin: None,
+                end: None,
                 along_px: 0.0,
                 orientation: Orientation::Horizontal,
                 cursor: None,
@@ -789,6 +790,7 @@ impl Timeline {
         r.info.extend_from_slice(self.info.open());
         r.window = view.window();
         r.origin = run.map(|s| s.start());
+        r.end = run.map(|s| s.end());
         r.along_px = f64::from(a.along_len());
         r.orientation = a.orientation;
         r.cursor = view.cursor();

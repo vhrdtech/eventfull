@@ -308,7 +308,8 @@ fn marks(lanes: &[EventLane]) -> String {
         for m in &r.marks {
             match &m.glyph {
                 Glyph::Instant { .. } => instants += 1,
-                Glyph::Span => spans += 1,
+                // a state's band is a span drawn across the band
+                Glyph::Span | Glyph::State { .. } => spans += 1,
                 Glyph::Group(g) => match g.shape {
                     GroupShape::Solid => solid += 1,
                     GroupShape::Histogram => histogram += 1,

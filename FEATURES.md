@@ -160,8 +160,8 @@ checked against the code on 3 Dec 2026.
 - 💡 **CORE-44 causality-analysis**
   - "Probably caused by / causes" with a confidence, learned from user events (TL-25) marked positive and negative.
 - 🚧 **CORE-45 state-tracks**
-  - State transitions are an events track with `TrackRepeat::State`, read with `ChainReader::state_at` (CORE-74); drawn
-    by TL-39.
+  - State transitions are an events track with `TrackRepeat::State`, read with `ChainReader::state_at` (CORE-74); the
+    timeline draws them as coloured bands (TL-46).
   - Open: the state decoder that reads input signals, such as power rails, as a state.
 - 📋 **CORE-46 structural-search**
   - Search for a sequence of events across tracks; extractors that know a protocol come from the app, the engine is
@@ -761,7 +761,7 @@ checked against the code on 3 Dec 2026.
   - Items without a decoder show fields by name, else text, else hex (`eventfull_view::decode`, TL-90); media packet and
     key items decode by default.
   - Where: `eventfull_view/src/decode/` (`media.rs`).
-  - Open: stream bytes (USART), log lines with level and module, state transitions (CORE-45), notes at a time.
+  - Open: stream bytes (USART), log lines with level and module, notes at a time. State tracks draw as bands (TL-46).
 - 🚧 **TL-40 colour-by-event-type**
   - A lone item's colour category comes from its payload (`Decoder::category`, TL-90) or flags
     (`FlagTable::with_category`); errors propagate up through groups (CORE-4).
@@ -797,9 +797,14 @@ checked against the code on 3 Dec 2026.
   - Open: hover min, mean and max; RMS band; step interpolation; gap policy; reference lines; axis drag and wheel;
     the unit read from the track's exact_units type; scales shared by unit; stack and fit; normalised overlay;
     derivative.
-- 📋 **TL-46 state-track-rules**
-  - Will map values to labels and colours and thresholds to named states, merging equal consecutive values.
-  - Open: a hold or timeout policy, an "unknown" look, pending states, hideable labels; details for TL-39 and CORE-45.
+- 🚧 **TL-46 state-track-rules**
+  - A state track draws each state as a band from its start to the next state's, named inside where it fits; equal
+    neighbours merge, and the last state runs to the run's end (a live run's newest tick). The colour comes from the
+    decoder's category (TL-40), else from the value's bytes. States starting within one point make one mixed mark,
+    so a frame reads a few items a point (`STATE_STEPS_PER_PX_MAX`).
+  - Where: `eventfull_view/src/events/states.rs`, `Glyph::State`; gallery page "States as bands".
+  - Open: value-to-label and value-to-colour maps, thresholds to named states, a hold or timeout policy, an "unknown"
+    look, pending states, hideable labels, a choice between bands and ticks per lane.
 - 🚧 **TL-47 ruler-design**
   - `eventfull_view::ruler` lays out exact wall time and offsets on one ladder along a `TimeAxis`: styles A B C (S2),
     UTC dates, fades, size (S30).

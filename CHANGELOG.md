@@ -25,6 +25,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_timeline::xy::XyView`: the XY view, its cursor, skim and selection linked to the timeline (TL-150).
 - Gallery page "Path beside the timeline", example `xy_view` and bench `xy-view`: three figure-eight runs (TL-150).
 - `LaneDigits`: a series lane with a unit writes values in one SI prefix with three significant digits (TL-45).
+- State tracks draw as coloured bands, each state to the next, named inside; gallery page "States as bands" (TL-46).
 
 ### Changed
 
@@ -32,6 +33,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A lane with a unit writes cursor values, ticks and ranges in SI prefixes: "700 mm/s" (TL-45).
 - `Shared` gains the field `skim`: a struct literal of it adds the field (IX-1).
 - `SeriesLane` gains `digital` and `bits`; `SeriesLaneError::Element` no longer names bits (TL-155).
+- `Glyph` gains `State`: an exhaustive match over glyphs adds it (TL-46).
 
 ### Fixed
 

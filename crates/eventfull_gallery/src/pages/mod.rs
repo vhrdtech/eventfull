@@ -10,6 +10,7 @@ mod packets;
 mod panel;
 mod ruler;
 mod series;
+mod states;
 mod store;
 mod theme;
 mod tooltips;

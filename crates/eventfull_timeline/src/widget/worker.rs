@@ -15,7 +15,9 @@ use eventfull_core::{RunId, TrackId};
 use eventfull_store::{Catalogue, ItemTimes, Store, Subscription, TrackFacts, TrackShape, Tracks};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick};
 use eventfull_view::decode::{DecoderKind, Decoders, ItemLooks, LaneDecoder, TOOLTIP_ITEMS_MAX, Tooltip};
-use eventfull_view::events::{BinCache, CountScale, EventLane, EventLaneInput, EventLayers, FlagTable, GroupGlyph, ItemTime};
+use eventfull_view::events::{
+    BinCache, CountScale, EventLane, EventLaneInput, EventLayers, FlagTable, GroupGlyph, ItemTime, StateLaneInput,
+};
 use eventfull_view::jump::Neighbours;
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
 use eventfull_view::series::{Channels, Extents, SeriesLane, SeriesLaneInput, ValueAxisState};
@@ -64,6 +66,9 @@ pub(crate) struct Request {
     /// Where the run starts on the view's clock: a lane group on a clock of its own has its first item there (TL-23).
     /// None puts it at the window's anchor.
     pub origin: Option<Tick>,
+    /// Where the run ends on the view's clock, a live run's newest tick: a state track's last state runs to it (TL-46).
+    /// None runs it to the window's end.
+    pub end: Option<Tick>,
     /// The lanes' length along the axis, in points.
     pub along_px: f64,
     /// Which way time runs.
@@ -131,6 +136,7 @@ impl Request {
         }
         self.window = other.window;
         self.origin = other.origin;
+        self.end = other.end;
         self.along_px = other.along_px;
         self.orientation = other.orientation;
         self.cursor = other.cursor;
@@ -687,6 +693,9 @@ fn lay_out_lane(
         TrackShape::Events { .. } if c.r.orientation == Orientation::Vertical && packets(store, readers, (c, facts), ask.look)? => {
             lay_out_packets(store, readers, (c, axis, clock), (facts, across_px, ask.rows), (body, bins, budget))
         }
+        TrackShape::Events { .. } if described.track_by_id(facts.id).is_some_and(|d| d.repeat.state().is_some()) => {
+            lay_out_states(store, readers, (c, axis, clock), (facts, across_px), body)
+        }
         TrackShape::Events { .. } => lay_out_events(store, readers, (c, axis, clock), (facts, across_px, ask.time), (body, bins, budget)),
         TrackShape::Series { .. } => {
             if !matches!(body, LaneBody::Series(_)) {
@@ -828,6 +837,44 @@ fn lay_out_events(
     }
     bins.entry(facts.id).or_default().looks = looks;
     laid?;
+    Ok(())
+}
+
+/// Lays out the lane of the state events track `facts`, `across_px` thick, into `body`: each state a band to the next
+/// state's start, the last to the run's end on the view's axis (TL-46).
+fn lay_out_states(
+    store: &Store,
+    readers: &mut Readers,
+    (c, axis, clock): (&Common<'_>, &TimeAxis, &Clock),
+    (facts, across_px): (&TrackFacts, f64),
+    body: &mut LaneBody,
+) -> Result<(), LaneError> {
+    if !matches!(body, LaneBody::Events(_)) {
+        *body = LaneBody::Events(Box::default());
+    }
+    let LaneBody::Events(lane) = body else {
+        unreachable!("set to an event lane above")
+    };
+    let decoder = readers.decoder(store, facts, &c.r.decoders.0)?;
+    let reads = readers.reads(store, facts)?;
+    let lane_decoder = LaneDecoder::new(&decoder, reads);
+    let look = |o: u64, f: u32, out: &mut eventfull_view::Texts| lane_decoder.look(o, f, out);
+    let registered = decoder.kind() == DecoderKind::Registered;
+    // a state's category from its payload where its decoder gives one (TL-40)
+    let category = |o: u64| lane_decoder.category(o).ok().flatten().filter(|_| registered);
+    let input = StateLaneInput {
+        axis,
+        clock,
+        across_px,
+        labels: c.r.labels,
+        width: c.width,
+        line_px: c.r.font.1,
+        look: &look,
+        category: &category,
+        // the run's end counts the view's clock, which a lane on a clock of its own cannot read
+        end: c.r.end.filter(|_| core::ptr::eq(axis, c.main)),
+    };
+    eventfull_view::events::layout_states_into(EventLayers::Many(reads), &input, lane)?;
     Ok(())
 }
 

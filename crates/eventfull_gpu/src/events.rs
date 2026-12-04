@@ -1,5 +1,6 @@
 //! An event lane's glyphs (E3, frame 2) into the batch, with time across or down: diamonds for lone items, rects
-//! for spans, a group's bar, block, hatch or density histogram, the hatch past the read bound, and a dropped stretch.
+//! for spans, a group's bar, block, hatch or density histogram, a state's band (TL-46), the hatch past the read bound,
+//! and a dropped stretch.
 //! Glyphs turn with the axis: a diamond stays a diamond, a bar runs along time.
 
 use egui::{Color32, Rect, Stroke};
@@ -150,6 +151,31 @@ fn mark(b: &mut Batch, (f, ppp): (&Frame, f32), theme: &Theme, (lane, m): (&Even
             }
         }
         Glyph::Group(g) => group(b, (f, ppp), theme, m, (g, lane.bins(g)), band),
+        Glyph::State { mixed } => state(b, f, theme, (m, *mixed), (fg, bg), band),
+    }
+}
+
+/// The least length of a state's band, in points: a state shorter than a point still shows.
+const STATE_MIN_PX: f64 = 1.0;
+/// ... and of a mark for several states within a point, which must stand out from a state's start line.
+const STATE_MIXED_MIN_PX: f64 = 2.0;
+/// The width of the line where a state starts, in points.
+const STATE_EDGE_PX: f32 = 1.5;
+
+/// A state in force: its band in its category's fill with a line in its colour where it starts; several states within
+/// a point are one mark in the ink colour.
+fn state(b: &mut Batch, f: &Frame, theme: &Theme, (m, mixed): (&Mark, bool), (fg, bg): (Color32, Color32), band: (f32, f32)) {
+    let along1 = m.along1.max(m.along0 + if mixed { STATE_MIXED_MIN_PX } else { STATE_MIN_PX });
+    let r = f.rect(m.along0, along1, band.0, band.1);
+    if mixed {
+        fill(b, r, 0.0, theme.colors.ink3);
+        return;
+    }
+    fill(b, r, 0.0, bg);
+    // the start, where the lane shows it
+    if m.reach.0 >= m.along0 {
+        let edge = f.rect(m.along0, m.along0 + f64::from(STATE_EDGE_PX), band.0, band.1);
+        fill(b, edge, 0.0, fg);
     }
 }
 
