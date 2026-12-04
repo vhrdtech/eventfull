@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.59.1] - 2026-12-05
+
 ### Added
 
 - `Store::post_history`: every version of a comment in force, with author and wall time (MRK-4).
