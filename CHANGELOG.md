@@ -35,6 +35,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The timeline draws a live run's series up to the last sample pushed, not the last sealed chunk (TL-92).
 - A live series lane with nothing sealed yet ranges to its samples, not its value type's whole range (TL-92).
 
+### Fixed
+
+- A new project directory on a freed inode (ext4, XFS) no longer takes the removed project's chunk verdicts (CORE-152).
+
 ## [0.57.2] - 2026-12-04
 
 ### Added

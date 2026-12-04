@@ -48,11 +48,10 @@ fuzz-smoke:
 fuzz-store-ops *args:
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} store-ops corpus ../crates/eventfull_store_ops/seeds {{ args }} -- -max_len=1024 {{ fuzz_limits }}
 
-# Checks only, never edits (`cargo fmt --all` fixes formatting, `spl check --fix` the exact spirit_level fixes): fmt,
-# clippy, spirit_level, then the evolution check of saved data, with the snapshots on main left as they are
+# Checks only, never edits (`cargo fmt --all` fixes formatting, `spl check --fix` the exact spirit_level fixes):
+# spirit_level (its lints run rustfmt and clippy too), then the evolution check of saved data, with the snapshots on
+# main left as they are
 lint:
-    cargo fmt --all --check
-    cargo clippy --workspace --all-targets -- -D warnings
     spl check
     cargo run -q -p eventfull_evolution -- check {{ saved_dirs }}
     git diff --exit-code --stat --diff-filter=MD "$(git merge-base origin/main HEAD)" -- {{ saved_snapshots }}

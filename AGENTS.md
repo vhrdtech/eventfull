@@ -93,7 +93,7 @@ is a breaking change: say so in the CHANGELOG and, if practical, open the matchi
 
 ```sh
 just test        # cargo nextest run (unit tests + the kittest suite), then cargo test --doc
-just lint        # fmt --check, clippy -D warnings, spl check, the evolution check of saved data; checks only, never edits
+just lint        # spl check (rustfmt and clippy among its lints), the evolution check of saved data; checks only, never edits
 cargo fmt --all  # fixes formatting, max_width 140 (rustfmt.toml)
 just scenarios   # the window: the scenarios and the UI elements' pages; `just scenarios-run` the scenarios headless, with a report
 just snapshots   # refresh the kittest image snapshots after an intended visual change, then commit the PNG files
@@ -106,8 +106,8 @@ Before declaring a change done: `just lint` and `just test` are green.
 Build defaults: `split-debuginfo = "unpacked"` in `[profile.dev]` (test inherits it),
 and `[profile.deploy]` (release plus incremental) for `install`/`deploy`.
 
-CI: `.github/workflows/ci.yml` runs the same `just lint` and `just test`, but is **manual-only** (`workflow_dispatch`): no
-paid GitHub plan for Actions on this private repo, so the checks run locally. Keep the recipes a superset of the workflow.
+CI: `.github/workflows/ci.yml` runs the same `just lint` and `just test` on every push to main and every pull request.
+It runs in an Arch Linux container for FFmpeg 9. Keep the recipes a superset of the workflow.
 
 ## Code conventions
 
