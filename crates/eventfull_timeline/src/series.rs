@@ -87,13 +87,14 @@ fn edge_marks(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane) {
 /// Opacity of the backing under a row of bits' name.
 const BIT_NAME_BACKING_ALPHA: f32 = 0.85;
 
-/// The name of row `l` of a lane of bits at the lane's far end, centred across the row, on a backing over its bits.
+/// The name of row `l` of a lane of bits at the lane's start, centred across the row, on a backing over its bits: the
+/// far end holds the cursor's values.
 fn bit_row_name(painter: &Painter, f: &Frame, theme: &Theme, l: &eventfull_view::series::Lane, name: &str) {
     let mid = f64::midpoint(l.across0, l.across1) as f32;
-    let at = f.pt(f.len() - f64::from(PILL_INSET_PX), mid);
+    let at = f.pt(f64::from(PILL_INSET_PX), mid);
     let align = match f.o {
-        Orientation::Horizontal => Align2::RIGHT_CENTER,
-        Orientation::Vertical => Align2::CENTER_BOTTOM,
+        Orientation::Horizontal => Align2::LEFT_CENTER,
+        Orientation::Vertical => Align2::CENTER_TOP,
     };
     let galley = painter.layout_no_wrap(name.to_owned(), theme.tick_font(), theme.colors.ink3);
     let r = align.anchor_size(at, galley.size());
