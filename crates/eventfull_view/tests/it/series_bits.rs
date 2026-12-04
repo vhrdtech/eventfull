@@ -6,7 +6,9 @@ use std::sync::OnceLock;
 use eventfull_samples::ns_clock;
 use eventfull_samples::series::{SeriesRun, bits_run};
 use eventfull_time::Tick;
-use eventfull_view::series::{self, BIT_ROW_MAX_PX, BitRun, Channels, SeriesLane, SeriesLaneInput, SeriesTrack};
+use eventfull_view::series::{
+    self, BIT_ROW_MAX_PX, BitRun, Channels, CursorReadout, CursorSample, SeriesLane, SeriesLaneInput, SeriesTrack,
+};
 use eventfull_view::{Orientation, TimeAxis};
 
 use crate::events::axis;
@@ -38,12 +40,18 @@ fn flags() -> &'static (SeriesRun, SeriesTrack) {
 
 /// The lane over `start_s` for `span_s` seconds, `len_px` long, the cursor at `cursor_s`.
 fn lane(start_s: f64, span_s: f64, len_px: f64, cursor_s: Option<f64>) -> (SeriesLane, TimeAxis) {
+    lane_reading(start_s, span_s, len_px, (cursor_s, CursorReadout::Held))
+}
+
+/// [lane], the cursor's value between two samples written as `readout` says.
+fn lane_reading(start_s: f64, span_s: f64, len_px: f64, (cursor_s, readout): (Option<f64>, CursorReadout)) -> (SeriesLane, TimeAxis) {
     let (run, track) = flags();
     let a = axis(run.clock(), start_s, span_s, len_px);
     let names = ["slip".to_owned(), "wall".to_owned(), "on".to_owned()];
     let input = SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
+        readout,
         axis: &a,
         clock: run.clock(),
         orientation: Orientation::Horizontal,
@@ -111,4 +119,22 @@ fn the_cursor_reads_bits_by_name() {
     let c = l.cursor.as_ref().expect("the cursor's values");
     let texts: Vec<&str> = l.list(c.texts).collect();
     assert_eq!(texts, ["slip true", "wall false", "on true"]);
+}
+
+/// Between two samples a bit reads one value under the held readout, the default, and the interpolated one, which
+/// has no line between bits to read; both under neighbours (TRK-2).
+#[test]
+fn bits_between_samples_read_one_value_held() {
+    let read = |readout| {
+        let (l, _) = lane_reading(0.9, 0.2, 1000.0, (Some(1.0505), readout));
+        let c = l.cursor.as_ref().expect("the cursor's values");
+        assert!(matches!(c.at, CursorSample::Between(..)), "between two samples: {:?}", c.at);
+        l.list(c.texts).map(str::to_owned).collect::<Vec<_>>()
+    };
+    assert_eq!(read(CursorReadout::Held), ["slip true", "wall false", "on true"]);
+    assert_eq!(read(CursorReadout::Interpolated), read(CursorReadout::Held), "bits hold");
+    assert_eq!(
+        read(CursorReadout::Neighbours),
+        ["slip true \u{2026} true", "wall false \u{2026} false", "on true \u{2026} true"]
+    );
 }

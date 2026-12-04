@@ -195,6 +195,7 @@ fn show<P: PieceSources + Clone>(
         let input = SeriesLaneInput {
             digits: eventfull_view::series::Digits::DEFAULT,
             digits_from: eventfull_view::series::DigitsFrom::Span,
+            readout: eventfull_view::series::CursorReadout::Held,
             axis: &axis,
             clock: &clock,
             orientation: Orientation::Horizontal,

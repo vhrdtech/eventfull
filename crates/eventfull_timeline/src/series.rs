@@ -207,9 +207,17 @@ fn edge_mark(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane, m:
     painter.galley(top_left, text, colour);
 }
 
+/// Radius of the ring about a held sample's dot, in points: outside the dot's own ring.
+const HELD_RING_PX: f32 = 4.5;
+
 /// Beside the cursor's line (the surface provider's), at the top of each lane, its channels' values in their colours,
-/// one under the other, on the side with more room.
+/// one under the other, on the side with more room. A held sample (TRK-2) has its dots ringed and its age faintly
+/// under the values, where it fits in the lane.
 fn cursor_value(painter: &Painter, f: &Frame, theme: &Theme, (drawn, c): (&SeriesLane, &CursorValue), layer: Layer) {
+    if let Some(h) = &c.held {
+        held_rings(painter, f, theme, drawn, (h.index, layer));
+    }
+    let age = c.held.and_then(|h| h.age).map(|t| drawn.text(t));
     let after = c.along <= f.len() / 2.0;
     let line = painter.ctx().fonts_mut(|f| f.row_height(&theme.tick_font()));
     let below = f32::from(layer.lines_from) * line;
@@ -244,7 +252,54 @@ fn cursor_value(painter: &Painter, f: &Frame, theme: &Theme, (drawn, c): (&Serie
                 Orientation::Vertical => down += if after { size.y } else { -size.y },
             }
         }
+        if let Some(age) = age {
+            held_age(painter, f, theme, (l, age), (c.along, after, across, down));
+        }
     }
+}
+
+/// A ring about the dot of sample `index` in each channel's trace, in the channel's colour.
+fn held_rings(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane, (index, layer): (u64, Layer)) {
+    for t in &drawn.traces {
+        let Some(p) = drawn.points_of(t).iter().find(|p| p.index == index) else {
+            continue;
+        };
+        let across = t.map.across(p.value);
+        if !across.is_finite() {
+            continue;
+        }
+        let colour = channel_colour(theme, usize::from(layer.colour_from) + t.channel);
+        painter.circle_stroke(f.pt(p.along, across as f32), HELD_RING_PX, Stroke::new(theme.sizes.hairline_px * 1.5, colour));
+    }
+}
+
+/// A held sample's `age`, faint, under lane `l`'s values beside the cursor at `along`, `across` and `down` from its
+/// start; left out where it would pass the lane's far edge.
+fn held_age(
+    painter: &Painter,
+    f: &Frame,
+    theme: &Theme,
+    (l, age): (&eventfull_view::series::Lane, &str),
+    (along, after, across, down): (f64, bool, f32, f32),
+) {
+    let g = painter.layout_no_wrap(age.to_owned(), theme.tick_font(), theme.colors.ink3);
+    let size = g.size();
+    let room = match f.o {
+        Orientation::Horizontal => across + size.y <= l.across1 as f32,
+        Orientation::Vertical => size.x + PILL_INSET_PX <= (l.across1 - l.across0) as f32,
+    };
+    if !room {
+        return;
+    }
+    let gap = f64::from(CURSOR_TEXT_GAP_PX);
+    let at = f.pt(if after { along + gap } else { along - gap }, across) + vec2(0.0, down);
+    let top_left = match (f.o, after) {
+        (_, true) => at,
+        (Orientation::Horizontal, false) => at - vec2(size.x, 0.0),
+        (Orientation::Vertical, false) => at - vec2(0.0, size.y),
+    };
+    painter.rect_filled(Rect::from_min_size(top_left, size).expand(1.0), theme.sizes.corner_px, theme.colors.bg);
+    painter.galley(top_left, g, theme.colors.ink3);
 }
 
 /// "no data" along a restart's gap, where it fits; the gap's dashed lines are the surface provider's.

@@ -361,6 +361,7 @@ fn panel(ui: &Ui, p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2
     let input = SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
+        readout: eventfull_view::series::CursorReadout::Held,
         axis: &axis,
         clock,
         orientation: o,

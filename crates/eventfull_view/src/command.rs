@@ -9,7 +9,7 @@ use crate::lanes::TrackInfo;
 use crate::layout::{GroupKeyOwned, LayoutOwned};
 use crate::overlay::OverlayStyle;
 use crate::selection::Selection;
-use crate::series::{Digits, DigitsFrom};
+use crate::series::{CursorReadout, Digits, DigitsFrom};
 use crate::state::ViewState;
 use crate::window::WindowError;
 
@@ -32,6 +32,8 @@ pub enum ArgKind {
     Digits,
     /// Where a series lane counts its digits (TL-45).
     DigitsFrom,
+    /// What a series lane writes at the cursor between two samples (TRK-2).
+    CursorReadout,
 }
 
 /// One argument value, as a palette or a script passes it.
@@ -53,6 +55,8 @@ pub enum CommandArg {
     Digits(Digits),
     /// Where a series lane counts its digits (TL-45).
     DigitsFrom(DigitsFrom),
+    /// What a series lane writes at the cursor between two samples (TRK-2).
+    CursorReadout(CursorReadout),
 }
 
 /// A command as a palette lists it.
@@ -209,6 +213,8 @@ commands! {
     DefaultLaneDigits(Track: TrackId, "track") => "lanes.default_digits", "Default lane digits", "Puts a track's lane back to the default significant digits.", None;
     /// Sets where a track's series lane counts its digits: over its range's span or at its larger bound (TL-45).
     SetLaneDigitsFrom(Track: TrackId, "track"; DigitsFrom: DigitsFrom, "from") => "lanes.digits_from", "Count lane digits over", "Counts a series lane's digits over its range's span, or at its larger bound.", None;
+    /// Sets what a track's series lane writes at the cursor between two samples (TRK-2).
+    SetLaneReadout(Track: TrackId, "track"; CursorReadout: CursorReadout, "readout") => "lanes.cursor_readout", "Lane cursor readout", "Writes the last sample, the line between the two, or both where the cursor lies between two samples.", None;
 }
 
 /// Which way to step.
@@ -401,6 +407,7 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         Command::SetLaneDigits(t, d) => layout.lane_mut(*t).set_digits(Some(*d)),
         Command::DefaultLaneDigits(t) => layout.lane_mut(*t).set_digits(None),
         Command::SetLaneDigitsFrom(t, from) => layout.lane_mut(*t).digits_from = *from,
+        Command::SetLaneReadout(t, r) => layout.lane_mut(*t).cursor_readout = *r,
         Command::PlayPause => view.transport_mut().play_pause(),
         Command::Pause => view.transport_mut().pause(),
         Command::PlayForward => view.transport_mut().forward(),

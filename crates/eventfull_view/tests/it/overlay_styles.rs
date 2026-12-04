@@ -52,6 +52,7 @@ fn series_frame((run, track): &(SeriesRun, SeriesTrack), a: &TimeAxis, settings:
     let input = SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
+        readout: eventfull_view::series::CursorReadout::Held,
         axis: a,
         clock: run.clock(),
         orientation: Orientation::Horizontal,
@@ -207,6 +208,7 @@ fn no_style_reads_anything() {
             let input = SeriesLaneInput {
                 digits: eventfull_view::series::Digits::DEFAULT,
                 digits_from: eventfull_view::series::DigitsFrom::Span,
+                readout: eventfull_view::series::CursorReadout::Held,
                 axis: &a,
                 clock: p.0.clock(),
                 orientation: Orientation::Horizontal,

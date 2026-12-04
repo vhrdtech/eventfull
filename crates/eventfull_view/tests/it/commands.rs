@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use eventfull_core::{ItemRef, TrackId};
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::lanes::TrackInfo;
-use eventfull_view::series::{Digits, DigitsFrom};
+use eventfull_view::series::{CursorReadout, Digits, DigitsFrom};
 use eventfull_view::{
     ArgKind, COMMANDS, Command, CommandArg, CommandEnv, CommandError, CommandHistory, Direction, GroupKeyOwned, LaneDef, LayoutOwned,
     Selection, apply,
@@ -106,6 +106,7 @@ fn ids_are_unique_and_parse_back() {
         Command::SetLaneDigits(TrackId(4), Digits::new(5).expect("in range")),
         Command::DefaultLaneDigits(TrackId(4)),
         Command::SetLaneDigitsFrom(TrackId(4), DigitsFrom::Bound),
+        Command::SetLaneReadout(TrackId(4), CursorReadout::Neighbours),
     ];
     assert_eq!(samples.iter().map(Command::id).collect::<BTreeSet<_>>(), ids, "every listed command has a variant");
     for c in samples {
@@ -249,6 +250,33 @@ fn lane_digits_are_set_by_command() {
     ] {
         assert_eq!(refused(args), Err(CommandError::Arguments { id: "lanes.set_digits" }));
     }
+}
+
+/// A lane's cursor readout (TRK-2) is set by a two-argument command, held by default, and taken back by undo.
+#[test]
+fn a_lanes_cursor_readout_is_set_by_command() {
+    let env = Env::new();
+    let mut v = view(0.0, 1.0);
+    let mut layout = LayoutOwned::new("x");
+    let mut h = CommandHistory::new();
+    let args = vec![
+        CommandArg::Track(TrackId(3)),
+        CommandArg::CursorReadout(CursorReadout::Interpolated),
+    ];
+    let cmd = Command::from_id("lanes.cursor_readout", args.clone()).expect("a command");
+    assert_eq!((cmd.args(), cmd.clone()), (args, Command::SetLaneReadout(TrackId(3), CursorReadout::Interpolated)));
+    assert_eq!(LaneDef::new(TrackId(3)).cursor_readout, CursorReadout::Held, "held by default");
+    apply(&cmd, &mut v, &mut layout, &mut h, &env).expect("sets the readout");
+    assert_eq!(layout.lane(TrackId(3)).map(|d| d.cursor_readout), Some(CursorReadout::Interpolated));
+    apply(&Command::UndoLayout, &mut v, &mut layout, &mut h, &env).expect("undoes");
+    assert_eq!(layout.lane(TrackId(3)).map(|d| d.cursor_readout), None, "no lane set before");
+    assert_eq!(
+        Command::from_id(
+            "lanes.cursor_readout",
+            vec![CommandArg::Track(TrackId(3)), CommandArg::DigitsFrom(DigitsFrom::Bound)]
+        ),
+        Err(CommandError::Arguments { id: "lanes.cursor_readout" })
+    );
 }
 
 #[test]

@@ -42,7 +42,7 @@ pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::{Checked, ItemTime, Mark};
 use eventfull_view::packets::{LaneLook, RowRule};
-use eventfull_view::series::{Digits, DigitsFrom};
+use eventfull_view::series::{CursorReadout, Digits, DigitsFrom};
 pub use heads::{LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneNote, LaneNotes, LaneResize};
 pub use jump::JUMP_REACH_PX;
 use layers::{Chip, Drawn, Part};
@@ -857,6 +857,7 @@ impl Timeline {
                     time: def.map_or(ItemTime::Shown, |d| d.time),
                     digits: def.map_or(Digits::DEFAULT, LaneDef::digits),
                     digits_from: def.map_or(DigitsFrom::Span, |d| d.digits_from),
+                    readout: def.map_or(CursorReadout::Held, |d| d.cursor_readout),
                 }
             }));
         }

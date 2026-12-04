@@ -794,10 +794,11 @@ checked against the code on 3 Dec 2026.
     more; its menu steps them. Floats without a unit and decoded fields' floats round too; integers stay exact.
   - Where a lane counts them is a setting too (`LaneDef::digits_from`, `DigitsFrom`): over the range's span by
     default, so 1000.1 to 1000.3 reads "1000.100", or at the larger bound ("1000"); set from the lane menu.
+  - Between two samples the cursor holds the last by default, one value in its digits (TRK-2).
   - Where: `eventfull_view/src/series/` (`mod.rs`, `scale.rs`, `range.rs`, `cursor.rs`), `src/decode/fields.rs`,
     `eventfull_timeline/src/series.rs`, `src/widget/lane_menu.rs`; CHANGELOG TL-45; data CORE-50.
   - Tested: `eventfull_view/tests/it/series.rs` (`a_lanes_digits_set_what_its_cursor_writes`), `tests/it/layout.rs`
-    (`lane_digits_read_across_their_version`, `lane_digits_from_read_across_their_version`),
+    (`lane_digits_read_across_their_version`, `lane_digits_from_and_readout_read_across_their_version`),
     `tests/it/series.rs` (`a_narrow_range_counts_its_digits_over_its_span`), `eventfull_gallery/tests/it/series.rs`; `eventfull_gpu` `autorange_*`;
     `series::scale::tests`, `decode::tests::fields_write_floats_to_the_lanes_digits`; `eventfull_timeline/tests/ui/widget.rs`
     `the_lane_menu_sets_the_digits_of_its_values`.
@@ -1397,7 +1398,8 @@ that model; the new viewer starts here.
 - 🚧 **IX-12 command-registry**
   - View commands by stable id and typed arguments (`Command`, `CommandArg`) in `COMMANDS`, run by `apply` on a
     `CommandEnv`; layout undo through `CommandHistory`; edit commands in `EDIT_COMMANDS`.
-  - A command takes up to two arguments: `lanes.set_digits` and `lanes.digits_from` a track and a value (TL-45).
+  - A command takes up to two arguments: `lanes.set_digits`, `lanes.digits_from` and `lanes.cursor_readout` a track
+    and a value (TL-45, TRK-2).
   - Where: `eventfull_view/src/command.rs`, `edit/keys.rs`.
   - Tested: `eventfull_view/tests/it/commands.rs` (`lane_digits_are_set_by_command`), `tests/it/transport.rs` (`transport_commands_run_on_the_view`).
   - Open: a `CommandEnv` over a store, command keys in the widget, a palette, macros, a start-up set, remote control.
@@ -1446,8 +1448,15 @@ that model; the new viewer starts here.
   - Open: switches in the lane menu (TL-142, digits TL-45); pin and hide exist (`LaneDef::pinned`, `hidden`, `lanes.*`).
 - 🚧 **TRK-2 value-at-cursor**
   - Series lanes draw each channel's value at the cursor (`series::CursorValue`); overlay chips give each layer's value.
-  - Where: `eventfull_view/src/series/cursor.rs`, `eventfull_timeline/src/widget/layers.rs`.
-  - Tested: `eventfull_view/tests/it/series.rs` (`the_value_at_the_cursor_is_a_sample_or_between_two`).
+  - Between two samples each lane writes as `LaneDef::cursor_readout` (`CursorReadout`) says: held by default, the
+    last sample, its dot ringed and its age faint ("12 ms ago"); interpolated; or neighbours, "a … b". Bits hold.
+    Set from the lane menu and `lanes.cursor_readout`.
+  - Where: `eventfull_view/src/series/cursor.rs`, `eventfull_timeline/src/series.rs`, `src/widget/layers.rs`,
+    `src/widget/lane_menu.rs`.
+  - Tested: `eventfull_view/tests/it/series.rs` (`the_value_at_the_cursor_is_a_sample_or_between_two`,
+    `the_cursor_between_samples_reads_as_the_lane_says`), `tests/it/series_bits.rs`
+    (`bits_between_samples_read_one_value_held`), `tests/it/layout.rs`, `tests/it/commands.rs`
+    (`a_lanes_cursor_readout_is_set_by_command`); `eventfull_gpu` `frame4_cursor_*` snapshots.
   - Open: event tracks' last item (`EventReads::last_at_or_before`, CORE-55), a column for every track, copy.
 - 📋 **TRK-3 track-finder-and-filter**
   - A fuzzy track finder, a filter box and chips; tracks empty at this zoom hide (IX-17).
@@ -1603,7 +1612,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Open: the widget's hover and selection through the context; stacked views aligned to the pixel; a table and plots.
 - 🚧 **API-2 view-state**
   - `Layout` and named `Layouts` save lanes (`LaneDef`), groups, overlays, the reference clock (`ClockRef`), the window.
-  - Where: `eventfull_view/src/layout.rs`, `state.rs`, `build.rs`; wire `w2.1` (CORE-135); `LaneDef::digits`, `digits_from` w2.1 (TL-45).
+  - Where: `eventfull_view/src/layout.rs`, `state.rs`, `build.rs`; wire `w2.1` (CORE-135); `LaneDef::digits`, `digits_from` (TL-45), `cursor_readout` (TRK-2) w2.1.
   - Tested: `eventfull_view/tests/it/layout.rs`; `tests/it/evolution.rs` (`version_and_bundle_follow_the_source`).
   - Open: formats, colour rules, markers and selections in the layout; picking a layout by a capture's content.
 - 🚧 **API-3 navigation-and-events**

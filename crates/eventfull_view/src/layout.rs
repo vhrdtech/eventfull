@@ -11,7 +11,7 @@ use crate::events::{CountScale, GroupGlyph, ItemTime};
 use crate::overlay::OverlaySettings;
 use crate::packets::{LaneLook, RowRule};
 use crate::ruler::RulerStyle;
-use crate::series::{Channels, Digits, DigitsFrom, RangeRule, ValueScale};
+use crate::series::{Channels, CursorReadout, Digits, DigitsFrom, RangeRule, ValueScale};
 
 /// Group nesting depth of a new layout: path prefixes deeper than this do not make groups.
 pub const DEPTH_DEFAULT: u8 = 4;
@@ -170,6 +170,11 @@ pub struct LaneDef {
     #[default = DigitsFrom::Span]
     #[since = "w2.1"]
     pub digits_from: DigitsFrom,
+    /// What a series lane writes at the cursor between two samples: the last sample held, the line between them,
+    /// or both ([CursorReadout], TRK-2).
+    #[default = CursorReadout::Held]
+    #[since = "w2.1"]
+    pub cursor_readout: CursorReadout,
 }
 
 /// A lane with other tracks drawn over it (TRK-18): its host track and the layers, bottom first.
@@ -258,6 +263,7 @@ impl LaneDef {
             down_px: None,
             digits: None,
             digits_from: DigitsFrom::Span,
+            cursor_readout: CursorReadout::Held,
         }
     }
 

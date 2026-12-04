@@ -155,6 +155,7 @@ fn paint_panel(
                 let input = SeriesLaneInput {
                     digits: eventfull_view::series::Digits::DEFAULT,
                     digits_from: eventfull_view::series::DigitsFrom::Span,
+                    readout: eventfull_view::series::CursorReadout::Held,
                     axis: &axis,
                     clock,
                     orientation: ORIENTATION,

@@ -1287,7 +1287,7 @@ fn the_pointer_gives_its_time_and_another_view_skim_draws_a_line() {
 #[test]
 fn the_lane_menu_sets_the_digits_of_its_values() {
     use eventfull_view::decode::Decoders;
-    use eventfull_view::series::{Digits, DigitsFrom, SeriesLook};
+    use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, SeriesLook};
     let mut h = harness(3);
     h.step();
     let mut decoders = Decoders::default();
@@ -1334,4 +1334,16 @@ fn the_lane_menu_sets_the_digits_of_its_values() {
     h.get_by_label("range span").click();
     h.run_steps(2);
     assert_eq!(from(&h), Some(DigitsFrom::Span));
+    // what the cursor writes between two samples (TRK-2): held by default, each choice kept in the layout
+    let readout = |h: &Harness<'_, State>| h.state().layout.lane(phase).map(|d| d.cursor_readout);
+    assert_eq!(readout(&h), Some(CursorReadout::Held), "held by default");
+    for (label, want) in [
+        ("interpolated", CursorReadout::Interpolated),
+        ("neighbours", CursorReadout::Neighbours),
+        ("held", CursorReadout::Held),
+    ] {
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        assert_eq!(readout(&h), Some(want), "{label}");
+    }
 }

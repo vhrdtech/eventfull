@@ -51,7 +51,7 @@ use crate::dropped::DroppedMark;
 use crate::{Text, TextList, Texts};
 
 pub use bits::{BIT_ROW_GAP_PX, BIT_ROW_MAX_PX, BitRun};
-pub use cursor::{CursorSample, CursorValue, value_text};
+pub use cursor::{CursorReadout, CursorSample, CursorValue, HeldSample, value_text};
 pub use range::{RangeRule, Widening};
 pub use scale::{
     Digits, DigitsFrom, Extents, LOG_DECADES_MAX, LaneDigits, ROUND_SLACK, ROUND_TENTHS, Round, ValueAxis, ValueMap, ValueRange,
@@ -468,6 +468,8 @@ pub struct SeriesLaneInput<'a> {
     pub digits: Digits,
     /// Where the lane counts its digits: at its range's larger bound, or over its span ([crate::LaneDef::digits_from]).
     pub digits_from: DigitsFrom,
+    /// What the value at the cursor and under the pointer writes between two samples ([crate::LaneDef::cursor_readout]).
+    pub readout: CursorReadout,
 }
 
 /// A value tick on a lane's axis.
@@ -1261,14 +1263,21 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         }
         let at = cursor::locate(track, t.0);
         let scratch = &mut out.scratch;
-        let texts = cursor::texts(
+        let (texts, held) = cursor::texts(
             chains,
             track,
-            at,
+            (t.0, at.0, at.1, input.readout),
             (input.unit, input.names, value_axis, (input.digits, input.digits_from)),
             (&mut out.texts, &mut scratch.values, &mut scratch.raw),
         )?;
-        Ok(Some(CursorValue { tick: t, along: a, at: at.0, texts }))
+        let held = held.map(|(index, tick)| {
+            let (per_s, den) = input.clock.ticks_per_second().parts();
+            #[expect(clippy::cast_precision_loss, reason = "a sample's age, shown to two digits")]
+            let age_s = (t.0 - tick) as f64 * den as f64 / per_s as f64;
+            let age = (tick < t.0).then(|| out.texts.push_fmt(format_args!("{}", cursor::age_shown(age_s))));
+            HeldSample { index, tick: Tick(tick), along: along(tick), age }
+        });
+        Ok(Some(CursorValue { tick: t, along: a, at: at.0, texts, held }))
     };
     out.cursor = value_at(input.cursor, out)?;
     out.hover = value_at(input.hover, out)?;

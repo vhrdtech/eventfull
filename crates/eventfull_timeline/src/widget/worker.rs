@@ -20,7 +20,7 @@ use eventfull_view::events::{
 };
 use eventfull_view::jump::Neighbours;
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
-use eventfull_view::series::{Channels, Digits, DigitsFrom, Extents, SeriesLane, SeriesLaneInput, ValueAxisState};
+use eventfull_view::series::{Channels, CursorReadout, Digits, DigitsFrom, Extents, SeriesLane, SeriesLaneInput, ValueAxisState};
 use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
@@ -56,6 +56,8 @@ pub(crate) struct LaneAsk {
     pub digits: Digits,
     /// Where a series lane counts them: at its range's larger bound, or over its span (TL-45).
     pub digits_from: DigitsFrom,
+    /// What a series lane writes at the cursor between two samples (TRK-2).
+    pub readout: CursorReadout,
 }
 
 /// A shared value range of a request: an overlay lane's host and which of its two ranges.
@@ -728,6 +730,7 @@ fn lay_out_lane(
             let input = SeriesLaneInput {
                 digits: ask.digits,
                 digits_from: ask.digits_from,
+                readout: ask.readout,
                 axis,
                 clock,
                 orientation: c.r.orientation,

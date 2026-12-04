@@ -5,12 +5,15 @@
 //!
 //! How many significant digits any lane writes its values with (TL-45): one fewer, one more, or back to the default;
 //! and where a series lane counts them, at its range's larger bound or over its span.
+//!
+//! What a series lane writes at the cursor between two samples (TRK-2): the last sample held, the line between them,
+//! or both.
 
 use egui::{Button, Ui};
 use eventfull_core::TrackId;
 use eventfull_store::{TrackFacts, TrackShape};
 use eventfull_view::events::ItemTime;
-use eventfull_view::series::{Digits, DigitsFrom};
+use eventfull_view::series::{CursorReadout, Digits, DigitsFrom};
 use eventfull_view::{LaneDef, LayoutOwned};
 
 /// What the menu knows of a lane besides its track: whether its items may show elsewhere than their start, as last
@@ -44,6 +47,8 @@ pub(super) fn show(ui: &mut Ui, (track, facts): (TrackId, Option<&TrackFacts>), 
     ui.separator();
     digits(ui, track, layout);
     digits_from(ui, (track, facts), layout);
+    ui.separator();
+    readout(ui, (track, facts), layout);
 }
 
 /// The significant digits of `track`'s lane (TL-45), written into `layout`; the menu stays open for the next step.
@@ -107,5 +112,33 @@ fn digits_from(ui: &mut Ui, (track, facts): (TrackId, Option<&TrackFacts>), layo
     .on_disabled_hover_text(why.unwrap_or_default());
     if chosen != now {
         layout.lane_mut(track).digits_from = chosen;
+    }
+}
+
+/// What `track`'s lane writes at the cursor between two samples (TRK-2), written into `layout`: a series lane's
+/// choice, the menu left open.
+fn readout(ui: &mut Ui, (track, facts): (TrackId, Option<&TrackFacts>), layout: &mut LayoutOwned) {
+    let why = match facts.map(|f| f.kind) {
+        Some(TrackShape::Series { .. }) => None,
+        Some(TrackShape::Events { .. }) => Some("An events lane has no value between its items."),
+        None => Some("The track is not in the catalogue."),
+    };
+    let now = layout.lane(track).map_or(CursorReadout::Held, |d| d.cursor_readout);
+    let mut chosen = now;
+    ui.label("Cursor between samples");
+    ui.add_enabled_ui(why.is_none(), |ui| {
+        ui.radio_value(&mut chosen, CursorReadout::Held, CursorReadout::Held.name()).on_hover_text(
+            "The last sample at or before the cursor, its dot ringed and its age beside it: one value, steady as the \
+             cursor crosses samples. The default.",
+        );
+        ui.radio_value(&mut chosen, CursorReadout::Interpolated, CursorReadout::Interpolated.name())
+            .on_hover_text("The line between the two samples at the cursor; bits hold.");
+        ui.radio_value(&mut chosen, CursorReadout::Neighbours, CursorReadout::Neighbours.name())
+            .on_hover_text("Both samples, the one before and the one after the cursor.");
+    })
+    .response
+    .on_disabled_hover_text(why.unwrap_or_default());
+    if chosen != now {
+        layout.lane_mut(track).cursor_readout = chosen;
     }
 }

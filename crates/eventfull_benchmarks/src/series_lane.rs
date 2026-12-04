@@ -81,6 +81,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
                 let input = SeriesLaneInput {
                     digits: eventfull_view::series::Digits::DEFAULT,
                     digits_from: eventfull_view::series::DigitsFrom::Span,
+                    readout: eventfull_view::series::CursorReadout::Held,
                     axis: &axis,
                     clock,
                     orientation: o,
@@ -144,6 +145,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
             let input = SeriesLaneInput {
                 digits: eventfull_view::series::Digits::DEFAULT,
                 digits_from: eventfull_view::series::DigitsFrom::Span,
+                readout: eventfull_view::series::CursorReadout::Held,
                 axis: &axis,
                 clock,
                 orientation: Orientation::Horizontal,

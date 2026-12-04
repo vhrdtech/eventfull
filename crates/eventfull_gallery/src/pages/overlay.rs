@@ -530,6 +530,7 @@ fn series_lane(
     let input = SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
+        readout: eventfull_view::series::CursorReadout::Held,
         axis: &band.axis,
         clock: &band.clock,
         orientation: vo,

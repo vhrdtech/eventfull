@@ -8,9 +8,9 @@ use eventfull_samples::ns_clock;
 use eventfull_samples::series::{COARSE_BASE_SHIFT, COARSE_RATE_HZ, COARSE_SPAN_S, GROWING_HALF, LiveSeries, SeriesRun, growing_count};
 use eventfull_time::Tick;
 use eventfull_view::series::{
-    self, Channels, CursorSample, Digits, DigitsFrom, Extents, LOG_DECADES_MAX, LaneDigits, NODES_PER_PX_MAX, Off, RAW_SAMPLES_PER_PX_MAX,
-    RangeRule, Round, SeriesLane, SeriesLaneInput, SeriesTrack, TracePoint, ValueAxisState, ValueMap, ValueRange, ValueScale, decade_text,
-    round_up,
+    self, Channels, CursorReadout, CursorSample, Digits, DigitsFrom, Extents, LOG_DECADES_MAX, LaneDigits, NODES_PER_PX_MAX, Off,
+    RAW_SAMPLES_PER_PX_MAX, RangeRule, Round, SeriesLane, SeriesLaneInput, SeriesTrack, TracePoint, ValueAxisState, ValueMap, ValueRange,
+    ValueScale, decade_text, round_up,
 };
 use eventfull_view::{Orientation, TextList, TimeAxis};
 use exact_units::Magnitude;
@@ -26,6 +26,7 @@ fn layout_lane(run: &(SeriesRun, SeriesTrack), axis: &TimeAxis, o: Orientation, 
     let input = SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
+        readout: eventfull_view::series::CursorReadout::Held,
         axis,
         clock: run.0.clock(),
         orientation: o,
@@ -210,6 +211,7 @@ fn frame4_lanes_and_overlay_both_orientations() {
         let input = SeriesLaneInput {
             digits: eventfull_view::series::Digits::DEFAULT,
             digits_from: eventfull_view::series::DigitsFrom::Span,
+            readout: eventfull_view::series::CursorReadout::Held,
             axis: &a,
             clock: p.0.clock(),
             orientation: o,
@@ -254,6 +256,7 @@ fn lanes_hold_their_rules_over_random_windows() {
             let input = SeriesLaneInput {
                 digits: eventfull_view::series::Digits::DEFAULT,
                 digits_from: eventfull_view::series::DigitsFrom::Span,
+                readout: eventfull_view::series::CursorReadout::Held,
                 axis: &a,
                 clock: p.0.clock(),
                 orientation: o,
@@ -401,6 +404,7 @@ fn a_followed_lane_zoomed_out_draws_to_its_newest_samples() {
         let input = SeriesLaneInput {
             digits: eventfull_view::series::Digits::DEFAULT,
             digits_from: eventfull_view::series::DigitsFrom::Span,
+            readout: eventfull_view::series::CursorReadout::Held,
             axis: &axis(&c, 0.0, f64::from(SECONDS), len),
             clock: &c,
             orientation: Orientation::Horizontal,
@@ -804,11 +808,24 @@ fn lane_with(run: &(SeriesRun, SeriesTrack), a: &TimeAxis, (t, digits, unit): (i
     lane_counted(run, a, (t, (digits, DigitsFrom::Span), unit))
 }
 
-/// `run`'s lane over `a` with the cursor at `t`, writing `digits` counted as `from` says, with `unit`.
+/// `run`'s lane over `a` with the cursor at `t`, writing `digits` counted as `from` says, with `unit`; both samples
+/// between two.
 fn lane_counted(run: &(SeriesRun, SeriesTrack), a: &TimeAxis, (t, (digits, from), unit): (i64, (Digits, DigitsFrom), &str)) -> SeriesLane {
+    lane_reading(run, a, (t, CursorReadout::Neighbours), ((digits, from), unit))
+}
+
+/// `run`'s lane over `a` with the cursor at `t` written as `readout` says, its `digits` counted as `from` says, with
+/// `unit`.
+fn lane_reading(
+    run: &(SeriesRun, SeriesTrack),
+    a: &TimeAxis,
+    (t, readout): (i64, CursorReadout),
+    ((digits, from), unit): ((Digits, DigitsFrom), &str),
+) -> SeriesLane {
     let input = SeriesLaneInput {
         digits,
         digits_from: from,
+        readout,
         axis: a,
         clock: run.0.clock(),
         orientation: Orientation::Horizontal,
@@ -864,6 +881,54 @@ fn the_value_at_the_cursor_is_a_sample_or_between_two() {
     assert_eq!(lane_at(p, &a, 1_000_000_000).cursor, None, "off the axis");
 }
 
+/// Between two samples the cursor writes one value under the held readout, the default: the last sample, its dot
+/// ringed and its age given; the line between them interpolated; or both, as neighbours. On a sample's tick each
+/// writes that sample, held with no age (TRK-2).
+#[test]
+fn the_cursor_between_samples_reads_as_the_lane_says() {
+    let p = phase();
+    let a = axis(p.0.clock(), 14.4512, 0.003, PANEL_PX);
+    let zoomed = layout_lane(p, &a, Orientation::Horizontal, Channels::Overlay, "A");
+    let digits = LaneDigits::of_range(zoomed.axis.expect("an axis").range, Digits::DEFAULT.readout(), "A");
+    let on = |k: usize| zoomed.traces.iter().map(|t| *zoomed.points_of(t).get(k).expect("a point")).collect::<Vec<_>>();
+    let (q, next) = (on(10), on(11));
+    let (first, second) = (*q.first().expect("channel 0"), *next.first().expect("channel 0"));
+    let mid = first.tick + (second.tick - first.tick) / 2;
+    let read = |t: i64, readout| {
+        let r = lane_reading(p, &a, (t, readout), ((Digits::DEFAULT, DigitsFrom::Span), "A"));
+        let c = r.cursor.clone().expect("on the axis");
+        let age = c.held.and_then(|h| h.age).map(|t| r.text(t).to_owned());
+        (strings(&r, c.texts), c.held.map(|h| (h.index, h.tick, h.along)), age)
+    };
+    let (held, h, age) = read(mid, CursorReadout::Held);
+    assert_eq!(held, q.iter().map(|x| digits.value_text(x.value, "A")).collect::<Vec<_>>(), "the last sample");
+    assert_eq!(h, Some((first.index, Tick(first.tick), first.along)), "its dot ringed");
+    let age_ns = mid - first.tick;
+    assert!(
+        age.as_deref().is_some_and(|t| t.ends_with(" ago") && t.contains("\u{b5}s")),
+        "{age:?}: {age_ns} ns ago"
+    );
+    assert_eq!(read(mid, CursorReadout::default()).0, held, "held by default");
+    let (lerp, h, _) = read(mid, CursorReadout::Interpolated);
+    #[expect(clippy::cast_precision_loss, reason = "ticks between two samples")]
+    let part = (mid - first.tick) as f64 / (second.tick - first.tick) as f64;
+    let want: Vec<String> = q
+        .iter()
+        .zip(&next)
+        .map(|(x, y)| digits.value_text(x.value + (y.value - x.value) * part, "A"))
+        .collect();
+    assert_eq!((lerp, h), (want, None), "on the line between, no sample held");
+    let (both, _, _) = read(mid, CursorReadout::Neighbours);
+    let want: Vec<String> = q
+        .iter()
+        .zip(&next)
+        .map(|(x, y)| format!("{} \u{2026} {}", digits.value_text(x.value, "A"), digits.value_text(y.value, "A")))
+        .collect();
+    assert_eq!(both, want, "today's both samples");
+    let (exact, h, age) = read(first.tick, CursorReadout::Held);
+    assert_eq!((exact, h.map(|h| h.0), age), (held, Some(first.index), None), "on its tick: no age");
+}
+
 /// A lane's digits (TL-45) change what its cursor writes: one digit makes nearby samples alike, five tell them apart
 /// to a milliampere and beyond; the ticks stay the round bounds.
 #[test]
@@ -897,6 +962,7 @@ fn channel_names_name_lanes_and_cursor_values() {
     let input = |channels, cursor| SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
+        readout: eventfull_view::series::CursorReadout::Held,
         axis: &a,
         clock: p.0.clock(),
         orientation: Orientation::Horizontal,
@@ -935,6 +1001,8 @@ fn the_value_at_the_pointer_is_the_cursor_s_there() {
     let input = |cursor, hover| SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
+        // as `lane_at` writes it
+        readout: CursorReadout::Neighbours,
         axis: &a,
         clock: p.0.clock(),
         orientation: Orientation::Horizontal,
@@ -1007,6 +1075,7 @@ fn autorange_lane(value: &ValueAxisState, (start_s, span_s): (f64, f64)) -> Seri
     let input = SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
+        readout: eventfull_view::series::CursorReadout::Held,
         axis: &a,
         clock: p.0.clock(),
         orientation: Orientation::Horizontal,
