@@ -237,7 +237,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-63 core-contract**
   - `eventfull_core` holds wire_weaver types only, no I/O: `TrackId`, `RunRecord`, `RunId`, the `Project` trait,
     `UserItem`s, media and hints types.
-  - Where: `crates/eventfull_core/src/`; saved data on wire `w1.2` (CORE-135), snapshots by `eventfull_evolution`.
+  - Where: `crates/eventfull_core/src/`; saved data on wire `w2.0` (CORE-135), snapshots by `eventfull_evolution`.
   - Tested: `eventfull_core/tests/it/round_trip.rs`, `evolution.rs`.
 - 🚧 **CORE-64 run-single-file**
   - The project file holds every run's events tracks and slow series; `SeriesChain::Shared` puts any series there
@@ -543,7 +543,7 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/compact.rs`, `project/compact.rs`, `layout.rs` (`compact_part`).
   - Tested: `tests/it/compact.rs`.
 - ✅ **CORE-135 saved-format-w1**
-  - Saved types on wire_weaver's w1 line; `eventfull-evolution check` in `just lint`; each piece names its `FileFormat`.
+  - Saved types on stable wire_weaver lines (w1, w2); `eventfull-evolution check` in `just lint`; each piece names its `FileFormat`.
   - Where: `crates/eventfull_evolution/`; `eventfull_store/src/chain.rs`, `project/mod.rs`, `describe.rs`
     (`format_refused`); AGENTS.md *Saved formats*.
   - Tested: `eventfull_store/tests/it/format.rs`; `eventfull_core/tests/it/evolution.rs`.
@@ -1483,17 +1483,24 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Open: one lane shows the host's point markers (`MarkerColumn`); user markers (MRK-1) draw over lanes.
 - 📋 **MRK-4 marker-manager**
   - A marker table with jump, filter, batch edit, and CSV or Markdown export and import.
-- 💡 **MRK-5 comment-threads**
+- 🚧 **MRK-5 comment-threads**
   - Comments with author, replies, resolved state and `#tags`; their drawings show only while focused (TL-24).
+  - The core: `Comment { text, tags, state }` as a user item's payload, replies by `parent`, one level deep; a root's
+    delete takes its replies in one entry, undone whole. `DefineActor` names an actor. Limits refuse with `Refusal::User`.
+  - Where: `eventfull_core/src/user.rs`, `eventfull_core/src/model.rs`.
+  - Tested: `eventfull_core/tests/it/thread.rs`.
+  - Open: the commentary lane, the thread panel, Markdown export (P2555 commentary-track design).
 - 🚧 **MRK-6 time-references**
   - The ruler's offset scale counts from a pinned tick (`OffsetReference::Pinned`), else the cursor or window start.
   - Where: `eventfull_view/src/ruler/mod.rs`.
   - Tested: `eventfull_view/tests/it/ruler.rs` (`offsets_reference_is_a_setting`).
   - Open: right-click to set, several references, table delta columns, saving them; extends TL-22.
 - 🚧 **MRK-7 annotation-anchors**
-  - `Anchor` names a track, item and field path on that thing's clock; edits by key land on the hovered item.
+  - A user item has 0 to `ANCHORS_MAX` anchors; each sits on time, a track, a run of items with a field path, or another
+    user item (`On`), on that thing's clock. Edits by key land on the hovered item; a move acts on the first anchor.
   - Where: `eventfull_core/src/user.rs`, `eventfull_view/src/edit/mod.rs`.
-  - Tested: `eventfull_view/tests/it/edit.rs` (`flags_notes_labels_and_grades_land_on_the_target`).
+  - Tested: `eventfull_view/tests/it/edit.rs` (`flags_notes_labels_and_grades_land_on_the_target`),
+    `eventfull_core/tests/it/thread.rs` (`new_types_round_trip`).
   - Open: an anchor on a value, a pin when zoomed out, attachments, the capture's own notes.
 - 💡 **MRK-8 tagging-panel**
   - Hotkey tag buttons with lead and lag put user events (TL-25) on a track per tag; feeds CORE-44.
@@ -1556,7 +1563,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Open: the widget's hover and selection through the context; stacked views aligned to the pixel; a table and plots.
 - 🚧 **API-2 view-state**
   - `Layout` and named `Layouts` save lanes (`LaneDef`), groups, overlays, the reference clock (`ClockRef`), the window.
-  - Where: `eventfull_view/src/layout.rs`, `state.rs`, `build.rs`; wire `w1.4` (CORE-135).
+  - Where: `eventfull_view/src/layout.rs`, `state.rs`, `build.rs`; wire `w2.0` (CORE-135).
   - Tested: `eventfull_view/tests/it/layout.rs`; `tests/it/evolution.rs` (`version_and_bundle_follow_the_source`).
   - Open: formats, colour rules, markers and selections in the layout; picking a layout by a capture's content.
 - 🚧 **API-3 navigation-and-events**

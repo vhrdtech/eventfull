@@ -7,7 +7,7 @@ use eventfull_core::*;
 use proptest::prelude::*;
 
 use crate::entries::{ACTOR, PROJECT, every_call};
-use crate::round_trip::{item, run, segment, span};
+use crate::round_trip::{item_at, run, segment, span};
 
 const TICKS: core::ops::Range<i64> = -2..14;
 const ORDINALS: [u64; 6] = [0, 3, 9, 20, 41, 90];
@@ -91,11 +91,7 @@ fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOwned {
         11 => CallOwned::Attach(AttachOwned { path: format!("f{c}.wwt"), file, run: r, tracks, extent: None }),
         12 => CallOwned::Relink(RelinkOwned { file, path: format!("g{c}.wwt") }),
         13 => CallOwned::Detach(Detach { file }),
-        14 => CallOwned::PutItem(UserItemOwned {
-            id: item_id,
-            anchor: AnchorOwned { place: Place::At(Tick(x.into())), ..item().anchor },
-            ..item()
-        }),
+        14 => CallOwned::PutItem(UserItemOwned { id: item_id, ..item_at(Place::At(Tick(x.into()))) }),
         15 => CallOwned::DeleteItem(DeleteItem { id: item_id }),
         16 => CallOwned::PutMapSegment(PutMapSegment {
             from: ClockKey(u64::from(b % 2)),

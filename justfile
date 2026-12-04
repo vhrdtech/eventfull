@@ -7,7 +7,7 @@ jobs := ""
 export CARGO_BUILD_JOBS := if jobs != "" { jobs } else { env_var_or_default('CARGO_BUILD_JOBS', num_cpus()) }
 export NEXTEST_TEST_THREADS := if jobs != "" { jobs } else { env_var_or_default('NEXTEST_TEST_THREADS', 'num-cpus') }
 
-# The crates of saved data, on wire_weaver's w1 line, each after the crates whose types it names
+# The crates of saved data, on stable wire_weaver lines, each after the crates whose types it names
 saved_crates := "eventfull_time eventfull_core eventfull_view"
 saved_dirs := prepend("crates/", saved_crates)
 # Their snapshots as git pathspecs, quoted so that git, not the shell, matches a snapshot gone from the tree

@@ -40,6 +40,36 @@ pub enum Refusal {
     MapOverlap { a0: Tick },
     /// Track `track` of the run is pruned: its data is gone.
     Pruned { run: RunId, track: TrackId },
+    /// A user item or an actor's definition breaks a rule of user items.
+    User(UserRefusal),
+}
+
+/// Why a user item or an actor's definition is refused.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum UserRefusal {
+    /// The parent named is not a user item the project holds: never put, or deleted.
+    ParentGone { parent: EntryRef },
+    /// The item would sit two levels deep: its parent has a parent, or it has children of its own.
+    Nested { parent: EntryRef },
+    /// A list or a text is longer than its limit.
+    OverLimit(Limit),
+    /// The payload names eventfull's [Comment](crate::Comment) but does not decode as one.
+    Malformed,
+}
+
+/// A limit of user items and actors.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum Limit {
+    /// [ANCHORS_MAX](crate::ANCHORS_MAX) anchors of one item.
+    Anchors,
+    /// [TEXT_BYTES_MAX](crate::TEXT_BYTES_MAX) bytes of a comment's text.
+    TextBytes,
+    /// [TAGS_MAX](crate::TAGS_MAX) tags of one comment.
+    Tags,
+    /// [TAG_BYTES_MAX](crate::TAG_BYTES_MAX) bytes of one tag.
+    TagBytes,
+    /// [ACTOR_NAME_BYTES_MAX](crate::ACTOR_NAME_BYTES_MAX) bytes of an actor's name.
+    ActorNameBytes,
 }
 
 /// What a refused call names that the project doesn't hold.

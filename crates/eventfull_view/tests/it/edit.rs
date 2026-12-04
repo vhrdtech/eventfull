@@ -2,7 +2,8 @@
 //! snapping; keys; conflicts picked in place and a delete reverted.
 
 use eventfull_core::{
-    Actor, ActorId, AnchorOwned, CallOwned, ClockKey, DeleteItem, EntryRef, GradeOwned, Place, ShapeOwned, Tick, TrackId, UserItemOwned,
+    Actor, ActorId, AnchorOwned, CallOwned, ClockKey, DeleteItem, EntryRef, GradeOwned, OnOwned, Place, ShapeOwned, Tick, TrackId,
+    UserItemOwned,
 };
 use eventfull_store::{CallHook, HookVerdict, Refused, Store, StoreError, StoreOptions};
 use eventfull_view::EditIntent;
@@ -27,7 +28,7 @@ fn at(t: i64) -> Target {
 }
 
 fn place(e: &Editor, id: EntryRef) -> Place {
-    e.item(id).expect("the item").item.anchor.place
+    e.item(id).expect("the item").item.anchor().expect("anchored").place
 }
 
 /// A marker made by its key is named in place, moved, resized, deleted, and each step undone and redone by the
@@ -83,9 +84,9 @@ fn flags_notes_labels_and_grades_land_on_the_target() {
     let item = item(3, 9);
     let on_item = Target { item: Some((item, span(100, 110))), ..at(7) };
     let note = e.command(&store, EditCommand::Note, &on_item).expect("made").expect("an entry");
-    let anchor = &e.item(note).expect("there").item.anchor;
+    let anchor = e.item(note).expect("there").item.anchor().expect("anchored");
     assert_eq!(
-        (anchor.place, anchor.track, anchor.item),
+        (anchor.place, anchor.on.track(), anchor.on.item()),
         (Place::Span(span(100, 110)), Some(TrackId(3)), Some(item))
     );
     let label = e.command(&store, EditCommand::Label, &on_item).expect("made").expect("an entry");
@@ -112,9 +113,7 @@ fn a_drawing_on_a_row() {
     let row = AnchorOwned {
         clock: CLOCK,
         place: Place::At(Tick(0)),
-        track: Some(TrackId(3)),
-        item: None,
-        field: String::new(),
+        on: OnOwned::Track(TrackId(3)),
     };
     e.begin(Gesture::draw(row.clone(), Tool::Stroke, Tick(100), 0.0));
     for (t, y) in [(150, 1.0), (200, 0.5)] {
@@ -123,8 +122,8 @@ fn a_drawing_on_a_row() {
     let id = e.finish(&store).expect("drawn").expect("an entry");
     assert_eq!(e.tool(), None, "a tool draws once");
     let shown = e.item(id).expect("there");
-    assert_eq!(shown.item.anchor.place, Place::Span(span(100, 200)));
-    assert_eq!(shown.item.anchor.track, Some(TrackId(3)));
+    let drawn = shown.item.anchor().expect("anchored");
+    assert_eq!((drawn.place, drawn.on.track()), (Place::Span(span(100, 200)), Some(TrackId(3))));
     let UserPayload::Drawing(d) = &shown.payload else {
         panic!("a drawing")
     };
@@ -243,7 +242,7 @@ fn a_hook_vetoes_an_edit() {
 /// A drag of item `id` by `handle` from the first tick to the second, let go.
 fn drag(e: &mut Editor, store: &Store, id: EntryRef, handle: Handle, (from, to): (i64, i64)) {
     let s = e.item(id).expect("there").clone();
-    e.begin(Gesture::grab(s.item, s.version, handle, Tick(from)));
+    e.begin(Gesture::grab(s.item, s.version, handle, Tick(from)).expect("anchored"));
     e.gesture_mut().expect("dragging").drag(Tick(to), 0.5);
     e.finish(store).expect("dragged").expect("an edit");
 }

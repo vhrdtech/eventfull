@@ -35,7 +35,7 @@
 //! - [xy]: the XY view's model (TL-150): a path from x and y series with its heading, drawn at any zoom from a hierarchy
 //!   of boxes, the sample under the pointer, and world to screen.
 //!
-//! The saved layout is on wire_weaver's wire version [VERSION] (`w1.4`): it changes only as wire_weaver's evolution
+//! The saved layout is on wire_weaver's wire version [VERSION] (`w2.0`): it changes only as wire_weaver's evolution
 //! rules allow, which `just lint` checks against the snapshots saved in `api_snapshots/`. [BUNDLE] is the layout
 //! types' API bundle, made from the source at build time, and [API_HASH] its hash: a layout file can carry both, so a
 //! reader knows which layout it holds.
@@ -72,7 +72,7 @@ mod window;
 pub mod xy;
 
 /// Wire version of the saved layout's types, as `[package.metadata.wire_weaver]` declares it.
-pub const VERSION: eventfull_core::WireVersion = eventfull_core::WireVersion::new(1, 4);
+pub const VERSION: eventfull_core::WireVersion = eventfull_core::WireVersion::new(2, 0);
 
 /// The saved layout's API bundle (`ww_self` `ApiBundle`) in shrink_wrap, made from this crate's source when it is built,
 /// with every definition in-line.

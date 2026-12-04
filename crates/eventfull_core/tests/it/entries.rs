@@ -95,6 +95,7 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
         CallOwned::Redo(Redo { of: project_entry }),
         CallOwned::Revert(Revert { of: project_entry }),
         CallOwned::Gap(Gap { run: run(1), track: TrackId(5), span: span(10, 20) }),
+        CallOwned::DefineActor(ActorDefOwned { id: ActorId(4), name: "Dana".into(), kind: ActorKind::Person }),
     ]
 }
 
@@ -138,6 +139,7 @@ fn method_of(call: &CallOwned) -> &'static str {
         CallOwned::Redo(_) => "redo",
         CallOwned::Revert(_) => "revert",
         CallOwned::Gap(_) => "gap",
+        CallOwned::DefineActor(_) => "define_actor",
         CallOwned::Unknown(_) => "",
     }
 }

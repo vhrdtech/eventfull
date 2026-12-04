@@ -11,8 +11,9 @@
 //!   ([Call::track]): a [Put] shows a run over tracks above the puts it names by [FactRef], a [Withdraw] takes one
 //!   back, a [Cut] removes stretches, [Call::Closed] ends a writer's session, a [PruneTrack] drops a track's data and
 //!   keeps its [TrackHead], a [Gap] says a track recorded nothing over a stretch.
-//! - User items: [UserItem]s placed by an [Anchor] on the clock of what they point at, with an optional exact
-//!   [ItemRef] (R3); [Marker], [Label], [Grade] and [Drawing] payloads.
+//! - User items: [UserItem]s placed by [Anchor]s on the clock of what they point at, each [On] a time, a track, a
+//!   range of items or another user item (R3), with an optional parent; [Marker], [Label], [Grade], [Drawing] and
+//!   [Comment] payloads. [ActorDef]s name the actors.
 //! - Hints: [TrackHints] a producer gives one of its tracks (place, shown, size class), a [HintedTrack] in its run.
 //! - Time: `eventfull_time`'s own types, which carry their wire form (re-exported here).
 //! - Media: [MediaRef], the [Frame] item of a frame index, and a packet track's [Packet] and [Key] items.
@@ -20,7 +21,7 @@
 //! Item types come from wire_weaver bundles, named by a [TypeRef]; there is no value type model of eventfull's own.
 //! The crate does no I/O.
 //!
-//! The types are saved data, on wire_weaver's wire version [VERSION] (`w1.2`): they change only as wire_weaver's
+//! The types are saved data, on wire_weaver's wire version [VERSION] (`w2.0`): they change only as wire_weaver's
 //! evolution rules allow, which `just lint` checks against the snapshots saved in `api_snapshots/`. [SNAPSHOT_BUNDLE]
 //! is the crate's API bundle, taken from the snapshot of the crate's version, and [SNAPSHOT_API_HASH] its hash, which
 //! [type_ref]s to this crate's types name. Every piece of a file the store writes names [VERSION] in a [FileFormat]
@@ -59,14 +60,15 @@ pub use media::{
     Frame, FrameType, KEY_PATH, Key, MediaRef, MediaStream, PACKET_PADDING, PACKET_PATH, Packet, Ratio32, SideData, SoundParams,
     StreamKind, StreamMedia, StreamParams, StreamSetup, VideoParams,
 };
-pub use project::{Missing, Refusal};
+pub use project::{Limit, Missing, Refusal, UserRefusal};
 pub use run::{
     ChainEntry, ChainRef, ChunkVerdictKind, ChunkVerdictRecord, Declared, FILE_FORMAT_PATH, FileFormat, InputCheckpoint, InputRead,
     LineageOff, LiveLogMark, OpenRead, OriginStretch, Producer, RangeHashed, RepeatedSequence, RunDescribe, RunRecord, StoreNote,
     TrackRead, Unfolded,
 };
 pub use user::{
-    ActorDef, ActorId, ActorKind, Anchor, Colour, DrawOn, Drawing, Grade, Label, Marker, MarkerKind, Place, Point, Shape, UserItem,
+    ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDef, ActorId, ActorKind, Anchor, Colour, Comment, DrawOn, Drawing, Grade, Label, Marker,
+    MarkerKind, On, Place, Point, Shape, TAG_BYTES_MAX, TAGS_MAX, TEXT_BYTES_MAX, ThreadState, UserItem,
 };
 
 #[cfg(feature = "std")]
@@ -95,7 +97,9 @@ pub use run::{
     ChainEntryOwned, DeclaredOwned, InputReadOwned, ProducerOwned, RepeatedSequenceOwned, RunDescribeOwned, RunRecordOwned, TrackReadOwned,
 };
 #[cfg(feature = "std")]
-pub use user::{ActorDefOwned, AnchorOwned, DrawingOwned, GradeOwned, LabelOwned, MarkerOwned, ShapeOwned, UserItemOwned};
+pub use user::{
+    ActorDefOwned, AnchorOwned, CommentOwned, DrawingOwned, GradeOwned, LabelOwned, MarkerOwned, OnOwned, ShapeOwned, UserItemOwned,
+};
 
 /// Track kinds as ww_tape defines them: events with ends and flags, or a fixed-rate series.
 pub use ww_tape::summary::SeriesSummarySpec;
@@ -109,7 +113,7 @@ pub use ww_tape::{GridDefOwned, ItemsOwned, TrackKindOwned};
 pub use ww_version::{FullVersion, Version, WireVersion};
 
 /// Wire version of this crate's types, as `[package.metadata.wire_weaver]` declares it.
-pub const VERSION: WireVersion = WireVersion::new(1, 2);
+pub const VERSION: WireVersion = WireVersion::new(2, 0);
 
 // SNAPSHOT_BUNDLE, this crate's API bundle from its saved snapshot (what a file's describe carries so a reader knows
 // eventfull's types without this crate), and SNAPSHOT_API_HASH, its ApiHash, as `ww_tape`'s `Describe::Bundle` and
@@ -232,4 +236,6 @@ pub trait Project {
     /// removed.
     #[since = "w1.1"]
     fn gap(gap: Gap) -> Result<EntryRef, Refusal>;
+    /// An actor's name and kind. Refused for a name longer than its limit.
+    fn define_actor(actor: ActorDef<'i>) -> Result<EntryRef, Refusal>;
 }

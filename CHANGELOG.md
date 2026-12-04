@@ -14,6 +14,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- Comment payload with tags and resolve state; replies by a user item's `parent`, one level deep (MRK-5).
+- `DefineActor` call names an actor; the model keeps the names (MRK-5).
+- Deleting a user item deletes its replies in one entry; its undo puts each back (MRK-5).
+- `Refusal::User`: missing or nested parent, over a limit, malformed comment (MRK-5).
 - `Store::open_series` gives a run's open frames; `Store::read_run` takes them for a run this process writes.
 - Licence: every crate is MIT OR Apache-2.0, with `LICENSE-MIT` and `LICENSE-APACHE` at the root.
 - Series lanes of angles: `SeriesLook::wrap` (`Wrap`) draws no line or band across the lane where values wrap (TL-20).
@@ -27,8 +31,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Breaking: `UserItem.anchor` became `anchors` (0 to 64) and `parent`; `Anchor`'s track, item and field became `On` (MRK-7).
+- Breaking: `eventfull_core` and `eventfull_view` moved to wire line w2.0; w1 projects and layouts are refused (MRK-7).
+- Breaking: `Gesture::grab` returns `None` for an item without anchors; `IntentError::NoAnchor` added (MRK-7).
 - `SeriesLaneInput` has a `wrap` field and `Trace` has `from_edge` and `to_edge`: struct literals add them (TL-20).
 - `Shared` gains the field `skim`: a struct literal of it adds the field (IX-1).
+
 ### Fixed
 
 - A run's series written to its shared chain show in their lanes while the run is written (TL-92).
