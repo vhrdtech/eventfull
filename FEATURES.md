@@ -1582,8 +1582,16 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
 - 📋 **MRK-3 marker-lanes**
   - Several named, hideable marker lanes under the ruler, one the target for new markers.
   - Open: one lane shows the host's point markers (`MarkerColumn`); user markers (MRK-1) draw over lanes.
-- 📋 **MRK-4 marker-manager**
+- 🚧 **MRK-4 marker-manager**
   - A marker table with jump, filter, batch edit, and CSV or Markdown export and import.
+  - Comment threads export through a view's filter: Markdown review notes (anchors as track names and times, items as
+    their decoders label them), CSV (a row per comment) and JSON through wire_weaver's JSON codec.
+  - CSV import: time-only rows (start, end, author, text, tags, state) become new threads by one entry, one undo.
+    Input is bounded (`CSV_BYTES_MAX`, `CSV_COLUMNS_MAX`, `PUT_ITEMS_MAX` rows); the CSV's author is the credit.
+  - Where: `eventfull_export/src/`.
+  - Tested: `eventfull_export/tests/it/` (golden files per form, a CSV round trip, one undo, limits, the largest
+    import over a reopen).
+  - Open: the marker table, markers' export, a CLI entry, import of item and track anchors.
 - 🚧 **MRK-5 comment-threads**
   - Comments with author, replies, resolved state and `#tags`; their drawings show only while focused (TL-24).
   - The core: `Comment { text, tags, state }` as a user item's payload, replies by `parent`, one level deep; a root's
@@ -1605,7 +1613,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     selection, replies, resolves, filters, focuses, jumps and undoes; 500 overlapping threads in 3 rows).
   - Open: the commentary lane's painter and the thread panel (P2555 commentary-track design), `[n]` links and
     `@name` mentions in the text, a re-anchor action, user lanes as saved filters (MRK-3), a focus shared by linked
-    views, Markdown export.
+    views.
 - 🚧 **MRK-6 time-references**
   - The ruler's offset scale counts from a pinned tick (`OffsetReference::Pinned`), else the cursor or window start.
   - Where: `eventfull_view/src/ruler/mod.rs`.

@@ -94,6 +94,7 @@ pub use command::{
 };
 pub use context::{Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
 pub use dropped::DroppedMark;
+pub use exact::civil_from_days;
 pub use intent::{EditIntent, EntryStamp, IntentError, ItemVersion, typed};
 pub use layout::{
     ClockMatch, ClockRef, ClockRefOwned, DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, LaneDef, LayerRef, Layout,

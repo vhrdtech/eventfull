@@ -51,6 +51,7 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   - `store.rs` (an open project: runs, puts, subscriptions).
   - `notify.rs` (the change hub), `livelog.rs` (slow tracks' open items as records), `timeline.rs` (the timeline: layers merged on read, track states), `timeline_series.rs` (a series track's layers merged). `merge.rs` (owners of ticks, the merge cursor), `parts.rs` (part streams, opened runs), `straighten.rs` (a run and its backfill runs as one ordered run).
   - `origin.rs` (origin tracks), `lineage.rs` (stale inputs, overlap join), `repeating.rs` (repeating sequences in a track's items), `verdicts.rs` (chunk verdicts, one table per project file), `head.rs` (a pruned track's head: its stream file without payloads), `threads.rs` (comment threads, anchors resolved). Uses ww_tape's API, never its byte layouts.
+- `crates/eventfull_export/` — comment threads as Markdown, CSV and JSON, and time-only threads from CSV (MRK-4); no egui.
 - `crates/eventfull_async/` — futures and a stream over the store's `poll_*` methods, on any executor; no runtime (tokio only in tests).
 - `crates/eventfull_view/` — the view model, no egui:
   - `state.rs`, `window.rs`, `context.rs` (API-1), `layout.rs` (API-2, wire `w1.0`), `lanes.rs`, `command.rs` (IX-12), `intent.rs` (edits into ops), `jump.rs` (where a lane's jumps go, TL-27). `axis.rs` (the time axis: pieces, folds), `exact.rs` (exact time: grids, instants, the calendar), `spans.rs` (sorted stretches).

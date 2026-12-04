@@ -15,6 +15,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `Project::put_items`: many user items in one entry, one undo, each with a credited author (MRK-5).
+- `eventfull_export`: comment threads as Markdown review notes, CSV or JSON, through a view's filter (MRK-4).
+- `eventfull_export::import_csv`: time-only CSV comments become new threads in one undoable entry (MRK-4).
 
 ### Changed
 

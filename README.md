@@ -27,6 +27,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_selfperf`](crates/eventfull_selfperf) | store | eventfull's own frame times, store read times, memory and ingest rate recorded as ordinary tracks of a run |
 | [`eventfull_store`](crates/eventfull_store) | store | eventfull runs on disk: folders of ww_tape piece chains, written, read back and recovered |
 | [`eventfull_packets`](crates/eventfull_packets) | tape | Media packets on tape: the packet track, its keyframe index, and FFmpeg's packet source over its mapped file |
+| [`eventfull_export`](crates/eventfull_export) | view | Comment threads of an eventfull project written as Markdown, CSV and JSON, and time-only threads read from CSV |
 | [`eventfull_player`](crates/eventfull_player) | view | A media player for eventfull: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse |
 | [`eventfull_view`](crates/eventfull_view) | view | The view model of eventfull without egui: view state, a shared view context, the saved layout, rows, commands and edit intents |
 | [`eventfull_gpu`](crates/eventfull_gpu) | ui | The timeline's lane bodies drawn on the GPU: a surface provider on ve_gpu's wgpu batch |

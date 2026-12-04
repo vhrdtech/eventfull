@@ -226,6 +226,7 @@ eventfull_store = { layer = "store" }
 eventfull_async = { layer = "store" }
 eventfull_packets = { layer = "tape" }
 eventfull_selfperf = { layer = "store" }
+eventfull_export = { layer = "view" }
 eventfull_view = { layer = "view" }
 eventfull_player = { layer = "view" }
 eventfull_audio_out = { layer = "devices" }
@@ -256,6 +257,7 @@ shrink_wrap = { git = "https://github.com/romixlab/shrink_wrap", role = "time" }
 wire_weaver_evolution = { git = "https://github.com/vhrdtech/wire_weaver", role = "time" }
 wire_weaver_core = { git = "https://github.com/vhrdtech/wire_weaver", role = "model" }
 ww_api = { git = "https://github.com/vhrdtech/wire_weaver", role = "model" }
+ww_json = { git = "https://github.com/vhrdtech/wire_weaver", role = "view" }
 ww_self = { git = "https://github.com/vhrdtech/wire_weaver", role = "model" }
 ww_version = { git = "https://github.com/vhrdtech/ww_base", role = "model" }
 ww_tape = { git = "https://github.com/vhrdtech/ww_tape", role = "model" }

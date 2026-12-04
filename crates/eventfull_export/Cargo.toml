@@ -1,0 +1,32 @@
+[package]
+name = "eventfull_export"
+description = "Comment threads of an eventfull project written as Markdown, CSV and JSON, and time-only threads read from CSV"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+csv = { workspace = true }
+eventfull_core = { workspace = true }
+eventfull_store = { workspace = true }
+eventfull_time = { workspace = true, features = ["shrink_wrap", "std"] }
+eventfull_view = { workspace = true }
+shrink_wrap = { workspace = true, features = ["std"] }
+# source_bundle!: the JSON export's types, described for wire_weaver's JSON codec
+ww_api = { workspace = true, features = ["std"] }
+ww_json = { workspace = true }
+ww_self = { workspace = true }
+ww_version = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+exact_units = { workspace = true }
+tempfile = { workspace = true }
+ww_tape = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,8 @@
+thread,author,time,state,tags,on,start_s,end_s,text
+1,Bo,1970-01-01T00:00:00Z,,can,items,1,2,'=late frame
+1,Ana,1970-01-01T00:00:00Z,resolved,,,,,"fixed, see ""v2"""
+2,Ana,1970-01-01T00:00:00Z,,rf;a\;b,time,1.5,,"Clipped here?
+The **scope** says so."
+2,Bo,1970-01-01T00:00:00Z,,,,,,"yes, at 1.5 s"
+3,Ana,1970-01-01T00:00:00Z,,,project,,,# Plan for the next capture
+4,Bo,1970-01-01T00:00:00Z,,,unplaced,,,device side

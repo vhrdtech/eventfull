@@ -237,7 +237,7 @@ dependencies = [
  "regex",
  "rustc-hash 2.1.3",
  "shlex",
- "syn 2.0.119",
+ "syn 3.0.6",
 ]
 
 [[package]]
@@ -751,6 +751,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "csv"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "52cd9d68cf7efc6ddfaaee42e7288d3a99d613d4b50f76ce9827ae0c6e14f938"
+dependencies = [
+ "csv-core",
+ "itoa",
+ "ryu",
+ "serde_core",
+]
+
+[[package]]
+name = "csv-core"
+version = "0.1.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "704a3c26996a80471189265814dbc2c257598b96b8a7feae2d31ace646bb9782"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "cursor-icon"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1092,7 +1113,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1217,6 +1238,25 @@ name = "eventfull_evolution"
 version = "0.59.0"
 dependencies = [
  "wire_weaver_evolution",
+]
+
+[[package]]
+name = "eventfull_export"
+version = "0.59.0"
+dependencies = [
+ "csv",
+ "eventfull_core",
+ "eventfull_store",
+ "eventfull_time",
+ "eventfull_view",
+ "exact_units",
+ "shrink_wrap",
+ "tempfile",
+ "ww_api",
+ "ww_json",
+ "ww_self",
+ "ww_tape",
+ "ww_version",
 ]
 
 [[package]]
@@ -3371,7 +3411,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3379,6 +3419,12 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "ryu"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "same-file"
@@ -3453,6 +3499,8 @@ version = "1.0.154"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
 dependencies = [
+ "foldhash",
+ "indexmap",
  "itoa",
  "memchr",
  "serde",
@@ -3713,10 +3761,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4445,7 +4493,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4797,6 +4845,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ww_json"
+version = "0.1.0"
+source = "git+https://github.com/vhrdtech/wire_weaver#2df40ace216378574ab1b0512e7867a1954c687c"
+dependencies = [
+ "serde_json",
+ "shrink_wrap",
+ "thiserror 2.0.21",
+ "toml_edit",
+ "ww_numeric",
+ "ww_quantity",
+ "ww_self",
+]
+
+[[package]]
 name = "ww_lz4"
 version = "0.1.0"
 source = "git+https://github.com/vhrdtech/wire_weaver#2df40ace216378574ab1b0512e7867a1954c687c"
@@ -4814,15 +4876,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "ww_quantity"
+version = "0.1.0"
+source = "git+https://github.com/vhrdtech/wire_weaver#2df40ace216378574ab1b0512e7867a1954c687c"
+dependencies = [
+ "shrink_wrap",
+ "ww_numeric",
+ "ww_self",
+ "ww_si",
+]
+
+[[package]]
 name = "ww_self"
 version = "0.3.0"
 source = "git+https://github.com/vhrdtech/wire_weaver#2df40ace216378574ab1b0512e7867a1954c687c"
 dependencies = [
  "anyhow",
  "exact_units",
+ "quote",
  "serde",
  "sha2",
  "shrink_wrap",
+ "syn 3.0.6",
  "ww_error",
  "ww_lz4",
  "ww_numeric",

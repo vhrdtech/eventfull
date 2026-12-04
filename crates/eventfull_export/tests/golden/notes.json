@@ -1,0 +1,214 @@
+{
+  "clock": 16471,
+  "clock_label": "host",
+  "threads": [
+    {
+      "resolved": true,
+      "anchors": [
+        {
+          "anchor": {
+            "clock": 16471,
+            "place": {
+              "Span": {
+                "start": 1000000000,
+                "end": 2000000000
+              }
+            },
+            "on": {
+              "Items": {
+                "first": {
+                  "run": {
+                    "record": "75eb0cdb64411db45e8c2771f955b1e7",
+                    "nonce": 0
+                  },
+                  "track": "17135595350212327074",
+                  "ordinal": 1
+                },
+                "count": 2,
+                "field": ""
+              }
+            }
+          },
+          "on_view": {
+            "start": 1000000000,
+            "end": 2000000000
+          },
+          "state": "exact"
+        },
+        {
+          "anchor": {
+            "clock": 16471,
+            "place": {
+              "Span": {
+                "start": 0,
+                "end": 3000000000
+              }
+            },
+            "on": {
+              "Track": "17135595350212327074"
+            }
+          },
+          "on_view": {
+            "start": 0,
+            "end": 3000000000
+          },
+          "state": "exact"
+        }
+      ],
+      "comments": [
+        {
+          "id": {
+            "Project": {
+              "project": "00000000000000000000000000000000",
+              "ordinal": 6
+            }
+          },
+          "actor": 2,
+          "author": "Bo",
+          "wall_ns": 0,
+          "edited_ns": null,
+          "comment": {
+            "text": "=late frame",
+            "tags": [
+              "can"
+            ],
+            "state": null
+          }
+        },
+        {
+          "id": {
+            "Project": {
+              "project": "00000000000000000000000000000000",
+              "ordinal": 8
+            }
+          },
+          "actor": 1,
+          "author": "Ana",
+          "wall_ns": 0,
+          "edited_ns": null,
+          "comment": {
+            "text": "fixed, see \"v2\"",
+            "tags": [],
+            "state": "Resolved"
+          }
+        }
+      ]
+    },
+    {
+      "resolved": false,
+      "anchors": [
+        {
+          "anchor": {
+            "clock": 16471,
+            "place": {
+              "At": 1500000000
+            },
+            "on": "Time"
+          },
+          "on_view": {
+            "start": 1500000000,
+            "end": 1500000000
+          },
+          "state": "exact"
+        }
+      ],
+      "comments": [
+        {
+          "id": {
+            "Project": {
+              "project": "00000000000000000000000000000000",
+              "ordinal": 5
+            }
+          },
+          "actor": 1,
+          "author": "Ana",
+          "wall_ns": 0,
+          "edited_ns": null,
+          "comment": {
+            "text": "Clipped here?\nThe **scope** says so.",
+            "tags": [
+              "rf",
+              "a;b"
+            ],
+            "state": null
+          }
+        },
+        {
+          "id": {
+            "Project": {
+              "project": "00000000000000000000000000000000",
+              "ordinal": 7
+            }
+          },
+          "actor": 2,
+          "author": "Bo",
+          "wall_ns": 0,
+          "edited_ns": null,
+          "comment": {
+            "text": "yes, at 1.5 s",
+            "tags": [],
+            "state": null
+          }
+        }
+      ]
+    },
+    {
+      "resolved": false,
+      "anchors": [],
+      "comments": [
+        {
+          "id": {
+            "Project": {
+              "project": "00000000000000000000000000000000",
+              "ordinal": 9
+            }
+          },
+          "actor": 1,
+          "author": "Ana",
+          "wall_ns": 0,
+          "edited_ns": null,
+          "comment": {
+            "text": "# Plan for the next capture",
+            "tags": [],
+            "state": null
+          }
+        }
+      ]
+    },
+    {
+      "resolved": false,
+      "anchors": [
+        {
+          "anchor": {
+            "clock": 3559,
+            "place": {
+              "At": 5
+            },
+            "on": "Time"
+          },
+          "on_view": null,
+          "state": "exact"
+        }
+      ],
+      "comments": [
+        {
+          "id": {
+            "Project": {
+              "project": "00000000000000000000000000000000",
+              "ordinal": 10
+            }
+          },
+          "actor": 2,
+          "author": "Bo",
+          "wall_ns": 0,
+          "edited_ns": null,
+          "comment": {
+            "text": "device side",
+            "tags": [],
+            "state": null
+          }
+        }
+      ]
+    }
+  ]
+}
