@@ -37,9 +37,10 @@ jobs:
       # The container runs as root on a checkout the runner owns
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       # rust-toolchain.toml's toolchain; 1.99.0 is the MSRV toolchain of spl's cargo-msrv lint; the nightly of the fuzz
-      # recipes; the targets of spl's no_std and wasm lints
+      # recipes; the targets of spl's no_std and wasm lints. Cargo's bin directory goes on PATH for spl
       - name: Install the toolchains
         run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           rustup toolchain install
           rustup target add thumbv7em-none-eabihf wasm32-unknown-unknown
           rustup toolchain install 1.99.0 --profile minimal
