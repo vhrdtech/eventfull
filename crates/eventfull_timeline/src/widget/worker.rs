@@ -20,13 +20,16 @@ use eventfull_view::events::{
 };
 use eventfull_view::jump::Neighbours;
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
-use eventfull_view::series::{Channels, CursorReadout, Digits, DigitsFrom, Extents, SeriesLane, SeriesLaneInput, ValueAxisState};
+use eventfull_view::series::{
+    Channels, CursorReadout, Digits, DigitsFrom, Extents, NumberWidth, SeriesLane, SeriesLaneInput, ValueAxisState,
+};
 use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 use super::convert::{self, ConvertAsk, Converted};
 use super::glyphs::Glyphs;
 use super::reads::{LaneError, Readers, Runs};
+use super::settings::SnapAsk;
 
 /// What one list may spend building bins from the store over all its lanes, in items walked (TL-94).
 ///
@@ -58,6 +61,8 @@ pub(crate) struct LaneAsk {
     pub digits_from: DigitsFrom,
     /// What a series lane writes at the cursor between two samples (TRK-2).
     pub readout: CursorReadout,
+    /// How wide a series lane writes its numbers (TL-157).
+    pub width: NumberWidth,
 }
 
 /// A shared value range of a request: an overlay lane's host and which of its two ranges.
@@ -103,6 +108,8 @@ pub(crate) struct Request {
     pub jump: Option<TrackId>,
     /// A selection to turn into another form (IX-2).
     pub convert: Option<ConvertAsk>,
+    /// A tick the pointer gave the cursor and the track whose nearest sample or item it snaps to (TL-156).
+    pub snap: Option<SnapAsk>,
 }
 
 /// Decoders compared by identity: a request changes when they are replaced.
@@ -163,6 +170,7 @@ impl Request {
         self.info.clone_from(&other.info);
         self.jump = other.jump;
         self.convert.clone_from(&other.convert);
+        self.snap = other.snap;
     }
 }
 
@@ -209,6 +217,9 @@ pub(crate) struct DrawList {
     pub jump: Option<Jump>,
     /// The selection the request asked to convert, converted (IX-2).
     pub converted: Option<Converted>,
+    /// The snap the request asked for and where it goes: the nearest sample or item, none where the track has none
+    /// on the view's clock (TL-156).
+    pub snapped: Option<(SnapAsk, Option<Tick>)>,
 }
 
 /// Where the jumps of a lane go from a window (TL-27), as the worker read them.
@@ -246,6 +257,7 @@ impl DrawList {
             kinds: BTreeMap::new(),
             jump: None,
             converted: None,
+            snapped: None,
         }
     }
 }
@@ -617,6 +629,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     }
     hover(store, (readers, tracks), r, &mut list.hovered);
     list.jump = jump(store, (readers, tracks), r);
+    list.snapped = r.snap.map(|ask| (ask, snap(store, (readers, tracks), &r.clock, ask)));
     list.info.clear();
     for &t in &r.info {
         let Some(facts) = tracks.get(t) else { continue };
@@ -680,6 +693,13 @@ fn hover(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Request,
     lane.tooltip(ask.ordinals.clone(), &mut out.tooltip).ok();
 }
 
+/// The sample or item start of `track` nearest `t` of `clock`, the view's; none when the track counts another clock,
+/// has none or does not read (TL-156).
+fn snap(store: &Store, (readers, tracks): (&mut Readers, &Tracks), clock: &Clock, (track, t, _): SnapAsk) -> Option<Tick> {
+    let facts = tracks.get(track).filter(|f| f.clock == clock.key())?;
+    readers.nearest(store, facts, t.0).ok().flatten()
+}
+
 /// Where the jumps of the lane `r` names go from its window; none when it names none or its window has no ticks.
 fn jump(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Request) -> Option<Jump> {
     let track = r.jump?;
@@ -691,6 +711,13 @@ fn jump(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Request) 
         Err("the track counts another clock than the view's".to_owned())
     };
     Some(Jump { track, window: r.window, ends })
+}
+
+/// How far the run of `facts` is written on the track's clock: the live edge its writer said
+/// ([Store::covered]), else the run's end the frame gives, which counts the view's clock and serves only a lane on
+/// it (`main`).
+fn run_end(store: &Store, c: &Common<'_>, (facts, main): (&TrackFacts, bool)) -> Option<Tick> {
+    store.covered(facts.run, facts.clock).or(c.r.end.filter(|_| main))
 }
 
 /// Lays out the lane of `facts`, `across_px` thick, into `body`; a series on the shared range `value` draws its
@@ -731,6 +758,8 @@ fn lay_out_lane(
                 digits: ask.digits,
                 digits_from: ask.digits_from,
                 readout: ask.readout,
+                width: ask.width,
+                end: run_end(store, c, (facts, main)),
                 axis,
                 clock,
                 orientation: c.r.orientation,
@@ -892,8 +921,7 @@ fn lay_out_states(
         line_px: c.r.font.1,
         look: &look,
         category: &category,
-        // the run's end counts the view's clock, which a lane on a clock of its own cannot read
-        end: c.r.end.filter(|_| core::ptr::eq(axis, c.main)),
+        end: run_end(store, c, (facts, core::ptr::eq(axis, c.main))),
     };
     eventfull_view::events::layout_states_into(EventLayers::Many(reads), &input, lane)?;
     Ok(())

@@ -14,7 +14,7 @@ use eventfull_store::SeriesChain;
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
 use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
-use eventfull_timeline::widget::{Frame, LaneNote, LaneResize, Timeline, TimelineOptions};
+use eventfull_timeline::widget::{Click, CursorMove, Frame, LaneNote, LaneResize, Timeline, TimelineOptions};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::card::Mark;
 use eventfull_view::events::Glyph;
@@ -70,9 +70,12 @@ pub(crate) struct State {
     pub(crate) layout: LayoutOwned,
     recorder: Recorder,
     /// Each lane size a frame set, in order.
-    resized: Vec<LaneResize>,
+    pub(crate) resized: Vec<LaneResize>,
     /// Each conversion of the selection a frame finished, in order, or why it failed.
     pub(crate) converted: Vec<Result<(), String>>,
+    /// Each click on a lane, in order, and each move of the cursor.
+    pub(crate) clicks: Vec<Click>,
+    pub(crate) moves: Vec<CursorMove>,
 }
 
 fn state(seed: u64) -> State {
@@ -91,6 +94,8 @@ pub(crate) fn state_of(sample: SampleStore) -> State {
         recorder: Recorder::default(),
         resized: Vec::new(),
         converted: Vec::new(),
+        clicks: Vec::new(),
+        moves: Vec::new(),
     }
 }
 
@@ -132,6 +137,8 @@ fn harness_with_options(state: State, options: TimelineOptions) -> Harness<'stat
                 .expect("a frame");
             s.resized.extend(r.resized);
             s.converted.extend(r.converted.map(|c| c.map_err(|e| e.to_string())));
+            s.clicks.extend(r.click);
+            s.moves.extend(r.cursor_moved);
         },
         state,
     )
@@ -468,6 +475,84 @@ fn hovering_a_series_shows_each_channel_s_value() {
     h.hover_at(egui::pos2(rect.min.x + 4.0, 4.0));
     h.step();
     assert!(h.state().timeline.as_ref().and_then(Timeline::pointed_values).is_none(), "off the lanes");
+}
+
+/// Past a series track's last sample the pointer reads that sample held up to the run's end, and "no data" only past
+/// the run's end (TRK-2).
+#[test]
+fn hovering_past_the_last_sample_holds_it_up_to_the_run_s_end() {
+    let mut state = state(3);
+    let clock = state.view.clock().clone();
+    // the phase's last sample is at 1.9999 s, the run ends at 2 s: a window of 200 µs around both
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 1.999_85, 0.000_2).expect("window");
+    state.view = ViewState::new(clock, window).expect("view");
+    let mut h = harness_of(state, crate::alloc::count_this_thread);
+    settle(&mut h, 8);
+    let phase = h.state().sample.tracks[2];
+    let rect = h.state().timeline.as_ref().and_then(|t| t.lane_rect(phase)).expect("phase on screen");
+    let body = h.state().timeline.as_ref().and_then(Timeline::bodies_rect).expect("bodies on screen");
+    let mut read = |share: f32, before: Option<Tick>| {
+        h.hover_at(egui::pos2(body.min.x + body.width() * share, rect.center().y));
+        until(&mut h, "the values at the pointer", |s| {
+            s.timeline
+                .as_ref()
+                .and_then(Timeline::pointed_values)
+                .is_some_and(|(t, tick, _)| t == phase && Some(tick) != before)
+        });
+        let t = h.state().timeline.as_ref().expect("timeline");
+        let (_, tick, values) = t.pointed_values().expect("pointed");
+        (tick, values.map(str::to_owned).collect::<Vec<_>>())
+    };
+    let last_ns = RUN_NS - 100_000;
+    let (on, last) = read(0.26, None);
+    let (past, held) = read(0.6, Some(on));
+    assert!(
+        on.0 > last_ns && past.0 > on.0 && past.0 < RUN_NS,
+        "between the last sample and the run's end: {on:?} {past:?}"
+    );
+    assert_eq!(held, last, "the last sample, held");
+    assert!(held.iter().all(|v| !v.contains("no data")), "{held:?}");
+    let (after, none) = read(0.9, Some(past));
+    assert!(after.0 > RUN_NS, "past the run's end: {after:?}");
+    assert_eq!(none, ["no data"], "nothing past the run's end");
+}
+
+/// A series of a run being written holds its newest sample up to the live edge its writer said, not to the frame's
+/// run end, and has no data past it (TRK-2).
+#[test]
+fn a_live_series_holds_its_newest_sample_up_to_the_written_edge() {
+    let mut h = harness(7);
+    settle(&mut h, 8);
+    let mut live = h.state().sample.live_series("motor.edge", SeriesChain::Own).expect("live run");
+    let track = live.track;
+    // samples to 0.4999 s, written up to 0.6 s; the frame says the run ends at 2 s
+    live.push(5_000).expect("push");
+    live.cover_to(Tick(600_000_000));
+    until(&mut h, "the live series", |s| s.timeline.as_ref().and_then(|t| series_reach(t, track)).is_some());
+    let rect = h.state().timeline.as_ref().and_then(|t| t.lane_rect(track)).expect("the live lane on screen");
+    let body = h.state().timeline.as_ref().and_then(Timeline::bodies_rect).expect("bodies on screen");
+    let mut read = |share: f32, before: Option<Tick>| {
+        h.hover_at(egui::pos2(body.min.x + body.width() * share, rect.center().y));
+        until(&mut h, "the values at the pointer", |s| {
+            s.timeline
+                .as_ref()
+                .and_then(Timeline::pointed_values)
+                .is_some_and(|(t, tick, _)| t == track && Some(tick) != before)
+        });
+        let t = h.state().timeline.as_ref().expect("timeline");
+        let (_, tick, values) = t.pointed_values().expect("pointed");
+        (tick, values.map(str::to_owned).collect::<Vec<_>>())
+    };
+    let (held_at, held) = read(0.275, None);
+    assert!(
+        held_at.0 > 500_000_000 && held_at.0 < 600_000_000,
+        "between the newest sample and the edge: {held_at:?}"
+    );
+    assert!(held.iter().all(|v| !v.contains("no data")), "held: {held:?}");
+    let (past, none) = read(0.325, Some(held_at));
+    assert!(past.0 > 600_000_000 && past.0 < RUN_NS, "past the edge, before the frame's end: {past:?}");
+    assert_eq!(none, ["no data"], "nothing past the written edge");
+    live.close().expect("close");
 }
 
 /// The hovered mark is the focus of its lane's body, so the provider dims the rest of that lane; no other lane has one,
@@ -1286,17 +1371,8 @@ fn the_pointer_gives_its_time_and_another_view_skim_draws_a_line() {
 /// more decimal, kept in the layout; "default" takes it back.
 #[test]
 fn the_lane_menu_sets_the_digits_of_its_values() {
-    use eventfull_view::decode::Decoders;
-    use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, SeriesLook};
-    let mut h = harness(3);
-    h.step();
-    let mut decoders = Decoders::default();
-    let look = std::sync::Arc::new(SeriesLook { unit: "A".to_owned(), ..SeriesLook::default() });
-    decoders.set_series_looks(std::sync::Arc::new(move |_: &str| Some(std::sync::Arc::clone(&look))));
-    h.state_mut().timeline.as_mut().expect("timeline").set_decoders(std::sync::Arc::new(decoders));
-    h.state_mut().view.set_cursor(Some(Tick(RUN_NS / 3)));
-    settle(&mut h, 8);
-    let phase = h.state().sample.tracks[2];
+    use eventfull_view::series::{CursorReadout, Digits, DigitsFrom};
+    let (mut h, phase) = amperes();
     let decimals = |h: &Harness<'_, State>| {
         let t = h.state().timeline.as_ref().expect("timeline");
         let Some(Body::Series(lane)) = t.body(phase) else {
@@ -1310,9 +1386,7 @@ fn the_lane_menu_sets_the_digits_of_its_values() {
         first.trim_end_matches(" A").split_once('.').map_or(0, |(_, d)| d.len())
     };
     let before = decimals(&h);
-    let head = h.state().timeline.as_ref().and_then(|t| t.head_rect(phase)).expect("the phase's head");
-    drag(&mut h, head.center(), egui::Vec2::ZERO, egui::PointerButton::Secondary);
-    h.run_steps(2);
+    open_menu(&mut h, phase);
     h.get_by_label("+").click();
     h.run_steps(2);
     assert_eq!(h.state().layout.lane(phase).map(|d| d.digits()), Digits::DEFAULT.more(), "kept in the layout");
@@ -1346,4 +1420,62 @@ fn the_lane_menu_sets_the_digits_of_its_values() {
         h.run_steps(2);
         assert_eq!(readout(&h), Some(want), "{label}");
     }
+}
+
+/// The harness over the sample store, its series in amperes and the cursor on them; the phase's track.
+fn amperes() -> (Harness<'static, State>, TrackId) {
+    use eventfull_view::decode::Decoders;
+    use eventfull_view::series::SeriesLook;
+    let mut h = harness(3);
+    h.step();
+    let mut decoders = Decoders::default();
+    let look = std::sync::Arc::new(SeriesLook { unit: "A".to_owned(), ..SeriesLook::default() });
+    decoders.set_series_looks(std::sync::Arc::new(move |_: &str| Some(std::sync::Arc::clone(&look))));
+    h.state_mut().timeline.as_mut().expect("timeline").set_decoders(std::sync::Arc::new(decoders));
+    h.state_mut().view.set_cursor(Some(Tick(RUN_NS / 3)));
+    settle(&mut h, 8);
+    let phase = h.state().sample.tracks[2];
+    (h, phase)
+}
+
+/// Opens the menu of `track`'s lane with a secondary click on its head.
+fn open_menu(h: &mut Harness<'_, State>, track: TrackId) {
+    let head = h.state().timeline.as_ref().and_then(|t| t.head_rect(track)).expect("the lane's head");
+    drag(h, head.center(), egui::Vec2::ZERO, egui::PointerButton::Secondary);
+    h.run_steps(2);
+}
+
+/// A lane's menu sets how wide its numbers are (TL-157): natural by default, fixed with zeros or figure spaces, kept
+/// in the layout; fixed writes each channel's value at the cursor at one width.
+#[test]
+fn the_lane_menu_sets_the_width_of_its_numbers() {
+    use eventfull_view::series::{NumberWidth, Padding};
+    let (mut h, phase) = amperes();
+    open_menu(&mut h, phase);
+    let width = |h: &Harness<'_, State>| h.state().layout.lane(phase).map_or(NumberWidth::Natural, |d| d.width);
+    assert_eq!(width(&h), NumberWidth::Natural, "natural by default");
+    for (label, want) in [
+        ("fixed, zeros", NumberWidth::Fixed { padding: Padding::Zeros }),
+        ("fixed, spaces", NumberWidth::Fixed { padding: Padding::FigureSpace }),
+    ] {
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        assert_eq!(width(&h), want, "{label}");
+    }
+    h.snapshot_options("lane_menu_width", &egui_kittest::SnapshotOptions::new().threshold(1.0).max_failed_pixels(400));
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Series(lane)) = t.body(phase) else {
+        panic!("phase laid out")
+    };
+    let c = lane.cursor.as_ref().expect("the cursor on the lane");
+    let counts: Vec<usize> = lane.list(c.texts).map(|v| v.chars().count()).collect();
+    assert!(
+        counts.windows(2).all(|w| w.first() == w.last()),
+        "one width: {:?}",
+        lane.list(c.texts).collect::<Vec<_>>()
+    );
+    h.get_by_label("natural").click();
+    h.run_steps(2);
+    assert_eq!(width(&h), NumberWidth::Natural);
 }

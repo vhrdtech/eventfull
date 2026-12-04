@@ -8,7 +8,7 @@ use eventfull_view::{CursorBy, ViewState};
 /// A click on a lane: where the cursor went and on which track's lane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Click {
-    /// The tick under the pointer, where the cursor now is.
+    /// The tick under the pointer: the cursor is there, or where the layout's snap puts it (TL-156).
     pub tick: Tick,
     /// The lane's track, the overlay layer the pointer reads where the lane draws several.
     pub track: Option<TrackId>,

@@ -1168,6 +1168,13 @@ impl RunWriter {
         Arc::clone(&self.shared.live)
     }
 
+    /// Says that every track of the run is written up to tick `t` of `clock`, its samples and items handed to their
+    /// writers: the run's live edge. Readers hold each track's newest sample up to it ([LiveRun::covered],
+    /// [crate::Store::covered]); a tick before the last one said changes nothing.
+    pub fn cover_to(&self, clock: &Clock, t: Tick) {
+        self.shared.live.cover_to(clock.key(), t.0);
+    }
+
     /// Add a clock; returns its number in the run's files, which [TrackDefOwned::clock] names. Refused when a
     /// clock with its key was added before. A backfill run made before gets it too.
     pub fn add_clock(&mut self, clock: &Clock) -> Result<u32, StoreError> {

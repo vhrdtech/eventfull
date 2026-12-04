@@ -638,6 +638,13 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/verdicts.rs` (`RootKey`).
   - Tested: `verdicts::a_root_on_a_freed_inode_is_another_root`; on ext4 (CI) the store's snapshot tests, eight of
     which failed before.
+- ✅ **CORE-153 live-edge**
+  - A run's writer says how far it has written every track, per clock (`RunWriter::cover_to`): the run's live edge.
+    It only moves on and raises subscribers when it moves; `Store::covered` and `LiveRun::covered` read it.
+  - Readers hold each track's newest sample up to it (TRK-2); a live view puts its cursor there.
+  - Where: `eventfull_store/src/live.rs`, `write.rs`, `store.rs`.
+  - Tested: `store::a_run_s_live_edge_is_what_its_writer_said` on both backings.
+  - Open: a run another process writes has none: the follower reads no live edge.
 
 ## Timeline widget (`TL`)
 
@@ -791,17 +798,20 @@ checked against the code on 3 Dec 2026.
     `ValueScale`, `RangeRule` and `CursorValue`.
   - A lane with a unit writes its cursor value, linear ticks and range texts in one SI prefix from its range's larger
     bound (`LaneDigits`): "700 mm/s", "0.12 mm". A log axis prefixes each value. Ticks and ranges stay exact.
+  - A unit without prefixes (`takes_prefix`: degrees, `g` as standard gravity, %, levels, units already prefixed, and
+    those exact_units marks) writes plain decimals, from 0.001 at the finest: noise reads "0.00000 °", never "n°".
   - Each lane's significant digits are a setting (`LaneDef::digits`, `Digits`): 3 unless set, the cursor readout one
     more; its menu steps them. Floats without a unit and decoded fields' floats round too; integers stay exact.
   - Where a lane counts them is a setting too (`LaneDef::digits_from`, `DigitsFrom`): over the range's span by
     default, so 1000.1 to 1000.3 reads "1000.100", or at the larger bound ("1000"); set from the lane menu.
   - Between two samples the cursor holds the last by default, one value in its digits (TRK-2).
-  - Where: `eventfull_view/src/series/` (`mod.rs`, `scale.rs`, `range.rs`, `cursor.rs`), `src/decode/fields.rs`,
+  - Where: `eventfull_view/src/series/` (`mod.rs`, `scale.rs`, `units.rs`, `range.rs`, `cursor.rs`), `src/decode/fields.rs`,
     `eventfull_timeline/src/series.rs`, `src/widget/lane_menu.rs`; CHANGELOG TL-45; data CORE-50.
   - Tested: `eventfull_view/tests/it/series.rs` (`a_lanes_digits_set_what_its_cursor_writes`), `tests/it/layout.rs`
     (`lane_digits_read_across_their_version`, `lane_digits_from_and_readout_read_across_their_version`),
     `tests/it/series.rs` (`a_narrow_range_counts_its_digits_over_its_span`), `eventfull_gallery/tests/it/series.rs`; `eventfull_gpu` `autorange_*`;
-    `series::scale::tests`, `decode::tests::fields_write_floats_to_the_lanes_digits`; `eventfull_timeline/tests/ui/widget.rs`
+    `series::scale::tests` (`a_unit_without_prefixes_writes_plain_decimals`), `series::units::tests`,
+    `decode::tests::fields_write_floats_to_the_lanes_digits`; `eventfull_timeline/tests/ui/widget.rs`
     `the_lane_menu_sets_the_digits_of_its_values`.
   - Open: hover min, mean and max; RMS band; step interpolation; gap policy; reference lines; axis drag and wheel;
     the unit read from the track's exact_units type; scales shared by unit; stack and fit; normalised overlay;
@@ -1211,8 +1221,11 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-135 lane-resize**
   - A drag on a lane's edge in the heads sets its size, 16 to 800 points; `TimelineResponse::resized` reports it.
   - The lane keeps its place in the order and in its group; the lanes before it stay where they are.
+  - An edge held past either end of the lanes' area scrolls them, faster the further past; the edge stays at the
+    pointer.
   - Where: `eventfull_timeline/src/widget/heads.rs`.
-  - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_drag_on_a_lane_s_lower_edge_sets_its_size`; `tests/ui/resize.rs`.
+  - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_drag_on_a_lane_s_lower_edge_sets_its_size`; `tests/ui/resize.rs`
+    (`a_drag_past_an_end_of_the_lanes_scrolls_them`).
 - 🚧 **TL-136 pan-cost**
   - A pan settles a frame after the last move where lanes show few items a point; sparse cells split below a leaf block.
   - Where: `eventfull_view/src/events/cells.rs`.
@@ -1332,6 +1345,30 @@ checked against the code on 3 Dec 2026.
     digital lane".
   - Tested: `eventfull_view/tests/it/series_bits.rs`; the gallery's page snapshot.
   - Open: bits keep no summaries in ww_tape, so past 64 samples a point the lane stops at the raw read bound.
+- ✅ **TL-156 view-settings**
+  - A gear in the overview's head cell opens a popover of view settings that the layout saves.
+  - Its first setting is where the pointer puts the cursor (`Layout::cursor_snap`, wire w2.2): free by default, the
+    nearest sample or item start of a chosen track, or the nearest multiple of a period (1 µs to 1 s) from tick 0.
+  - A period snaps at once. A track snaps through the worker: the cursor moves when the worker answers.
+  - Keys, commands and the playhead never snap; command `view.cursor_snap` sets it (IX-12).
+  - No existing toggle moved into it: orientation, ruler style and follow stay where they are seen.
+  - Where: `eventfull_view/src/snap.rs`; `eventfull_timeline/src/widget/settings.rs`, `window/chrome.rs` (the gear).
+  - Tested: `snap.rs` `a_period_snaps_to_its_nearest_multiple`; `tests/it/snap.rs`; `tests/it/commands.rs`
+    `the_cursor_snap_is_set_by_command`; kittest `tests/ui/settings.rs` and its `view_settings` snapshot.
+  - Open: the snap applies to clicks and cursor drags, not to the hover line; a track on another clock does not snap.
+- ✅ **TL-157 fixed-width-numbers**
+  - A series lane writes its numbers at their natural width (the default) or at a fixed width (`LaneDef::width`, wire
+    w2.2): the integer digits of the range's bound of the larger magnitude in the lane's one prefix, a sign slot, and
+    the lane's decimals. Figure spaces (U+2007, the default) or leading zeros fill the unused digits.
+  - It applies to the value ticks, the value at the cursor and the tooltip under the pointer; a log axis keeps the
+    bound's prefix too. A value past the bound takes the room it needs.
+  - Set in the lane menu ("Number width") or by command `lanes.number_width` (IX-12).
+  - Where: `eventfull_view/src/series/scale.rs` (`NumberWidth`, `Padding`, `FixedWidth`), `series/cursor.rs`,
+    `series/mod.rs` (`ticks`); `eventfull_timeline/src/widget/lane_menu.rs`.
+  - Tested: `scale.rs` `a_fixed_width_number_keeps_its_digits_in_place`, `..._past_its_bound_takes_its_room`;
+    `tests/it/series.rs` `a_fixed_width_lane_writes_its_numbers_at_one_width`; `tests/it/commands.rs`; kittest
+    `the_lane_menu_sets_the_width_of_its_numbers` and its `lane_menu_width` snapshot.
+  - Open: an events lane's labels and tooltips come from its decoder, which writes them at their natural width.
 
 ## Interaction (`IX`)
 
@@ -1402,8 +1439,8 @@ that model; the new viewer starts here.
 - 🚧 **IX-12 command-registry**
   - View commands by stable id and typed arguments (`Command`, `CommandArg`) in `COMMANDS`, run by `apply` on a
     `CommandEnv`; layout undo through `CommandHistory`; edit commands in `EDIT_COMMANDS`.
-  - A command takes up to two arguments: `lanes.set_digits`, `lanes.digits_from` and `lanes.cursor_readout` a track
-    and a value (TL-45, TRK-2).
+  - A command takes up to two arguments: `lanes.set_digits`, `lanes.digits_from`, `lanes.cursor_readout` and
+    `lanes.number_width` a track and a value (TL-45, TRK-2, TL-157).
   - Where: `eventfull_view/src/command.rs`, `edit/keys.rs`.
   - Tested: `eventfull_view/tests/it/commands.rs` (`lane_digits_are_set_by_command`), `tests/it/transport.rs` (`transport_commands_run_on_the_view`).
   - Open: a `CommandEnv` over a store, command keys in the widget, a palette, macros, a start-up set, remote control.
@@ -1456,11 +1493,21 @@ that model; the new viewer starts here.
   - Between two samples each lane writes as `LaneDef::cursor_readout` (`CursorReadout`) says: held by default, the
     last sample, its dot ringed and its age faint ("12 ms ago"); interpolated; or neighbours, "a … b". Bits hold.
     Set from the lane menu and `lanes.cursor_readout`.
+  - On a sample's tick the cursor takes that sample. Past the track's last sample the cursor and the pointer's
+    tooltip hold it whatever the readout (`CursorSample::Past`): up to the run's live edge (`Store::covered`,
+    CORE-153), else the frame's run end, else one period (`series::covered_to`). A lane of bits draws its last
+    sample as far. "no data" only in a restart's gap, before the first sample and past that coverage.
+  - The values keep one side of the cursor, sample, held or missing alike: after it, before it only near the lanes'
+    far end, back after with hysteresis.
   - Where: `eventfull_view/src/series/cursor.rs`, `eventfull_timeline/src/series.rs`, `src/widget/layers.rs`,
     `src/widget/lane_menu.rs`.
   - Tested: `eventfull_view/tests/it/series.rs` (`the_value_at_the_cursor_is_a_sample_or_between_two`,
-    `the_cursor_between_samples_reads_as_the_lane_says`), `tests/it/series_bits.rs`
-    (`bits_between_samples_read_one_value_held`), `tests/it/layout.rs`, `tests/it/commands.rs`
+    `the_cursor_between_samples_reads_as_the_lane_says`, `the_cursor_past_the_last_sample_holds_it_up_to_the_run_s_end`,
+    `the_cursor_on_a_sample_s_tick_takes_that_sample`), `eventfull_timeline/tests/ui/widget.rs`
+    (`hovering_past_the_last_sample_holds_it_up_to_the_run_s_end`,
+    `a_live_series_holds_its_newest_sample_up_to_the_written_edge`), `src/series.rs`
+    (`the_cursor_s_values_keep_one_side_and_flip_only_near_the_end`), `tests/it/series_bits.rs`
+    (`bits_between_samples_read_one_value_held`, `the_last_bits_draw_as_far_as_the_cursor_holds_them`), `tests/it/layout.rs`, `tests/it/commands.rs`
     (`a_lanes_cursor_readout_is_set_by_command`); `eventfull_gpu` `frame4_cursor_*` snapshots.
   - Open: event tracks' last item (`EventReads::last_at_or_before`, CORE-55), a column for every track, copy.
 - 📋 **TRK-3 track-finder-and-filter**

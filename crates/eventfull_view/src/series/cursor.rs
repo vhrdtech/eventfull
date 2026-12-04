@@ -11,7 +11,7 @@ use exact_units::Magnitude;
 use shrink_wrap::prelude::*;
 use ww_tape::{Element, SeriesStretch};
 
-use super::scale::{Digits, DigitsFrom, LaneDigits, ValueAxis};
+use super::scale::{Digits, DigitsFrom, FixedWidth, LaneDigits, NumberWidth, ValueAxis};
 use super::{SeriesChains, SeriesTrack, read};
 use crate::digits::{MinusSign, StackText};
 use crate::{Text, TextList, Texts};
@@ -23,7 +23,10 @@ pub enum CursorSample {
     Exact(u64),
     /// Between two consecutive samples of one stretch.
     Between(u64, u64),
-    /// In a restart's gap, or before the first sample or after the last: no value.
+    /// Past sample `0` with no sample after it to read: after the track's last sample up to its coverage
+    /// ([covered_to]), or before a stretch that goes on from it without a gap. Every [CursorReadout] writes it held.
+    Past(u64),
+    /// In a restart's gap, before the first sample, or past the last sample's coverage: no value.
     NoData,
 }
 
@@ -103,14 +106,39 @@ fn sample_at(s: &SeriesStretch, period: exact_units::Ratio64, t: i64) -> Option<
     Some((i, read::tick(s, period, i)? == t))
 }
 
-/// Where tick `t` falls among `track`'s samples.
-pub(super) fn locate(track: &SeriesTrack, t: i64) -> (CursorSample, Option<&LayerStretch>) {
-    for ls in track.stretches() {
+/// How far the last sample of a track's last stretch `ls` holds, and whether that tick is inside.
+///
+/// It holds to `end`, the run's live edge or end, inclusive, where there is one; else up to one period past it, as a
+/// sample holds until the next. The cursor's value and a lane of bits both use it ([CursorSample::Past],
+/// [super::BitRun]). None without samples.
+pub fn covered_to(ls: &LayerStretch, end: Option<i64>) -> Option<(i64, bool)> {
+    match end {
+        Some(e) => Some((e, true)),
+        None => ls.tick(ls.samples().end).map(|next| (next, false)),
+    }
+}
+
+/// Where tick `t` falls among `track`'s samples, the run's live edge or end at `end` ([covered_to]).
+pub(super) fn locate(track: &SeriesTrack, t: i64, end: Option<i64>) -> (CursorSample, Option<&LayerStretch>) {
+    let stretches = track.stretches();
+    for (k, ls) in stretches.iter().enumerate() {
         let s = &ls.stretch;
         match sample_at(s, ls.period, t) {
             Some((i, false)) if i + 1 < s.end_item.get() => return (CursorSample::Between(i, i + 1), Some(ls)),
             Some((i, _)) => return (CursorSample::Exact(i), Some(ls)),
             None => {}
+        }
+        // past this stretch's last sample: held up to the next stretch where it goes on without a gap, else up to the
+        // run's end after the last stretch
+        let (Some(last), Some(i)) = (ls.last_tick(), ls.samples().end.checked_sub(1)) else {
+            continue;
+        };
+        let held = match stretches.get(k + 1) {
+            Some(next) => !crate::jump::gap(ls, next) && next.first_tick().is_some_and(|f| t < f),
+            None => covered_to(ls, end).is_some_and(|(to, inclusive)| t < to || (inclusive && t == to)),
+        };
+        if t > last && held {
+            return (CursorSample::Past(i), Some(ls));
         }
     }
     (CursorSample::NoData, None)
@@ -125,7 +153,7 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     chains: &C,
     track: &SeriesTrack,
     (t, at, s, readout): (i64, CursorSample, Option<&LayerStretch>, CursorReadout),
-    (unit, names, axis, (digits, from)): (&str, &[String], ValueAxis, (Digits, DigitsFrom)),
+    (unit, names, axis, (digits, from, width)): (&str, &[String], ValueAxis, (Digits, DigitsFrom, NumberWidth)),
     (texts, values, raw): (&mut Texts, &mut Vec<f64>, &mut read::RawBufs),
 ) -> Result<(TextList, Option<(u64, i64)>), StoreError> {
     let channels = track.channels.max(1);
@@ -145,7 +173,7 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         r => r,
     };
     let (range, between) = match at {
-        CursorSample::Exact(i) => (i..i + 1, None),
+        CursorSample::Exact(i) | CursorSample::Past(i) => (i..i + 1, None),
         CursorSample::Between(a, _) if readout == CursorReadout::Held => (a..a + 1, None),
         CursorSample::Between(a, b) => (a..b + 1, Some((a, b))),
         CursorSample::NoData => return Ok(no_data(texts)),
@@ -154,8 +182,8 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         return Ok(no_data(texts));
     };
     let s = &ls.stretch;
-    let held = match readout {
-        CursorReadout::Held => read::tick(s, ls.period, range.start).map(|tick| (range.start, tick)),
+    let held = match (readout, at) {
+        (CursorReadout::Held, _) | (_, CursorSample::Past(_)) => read::tick(s, ls.period, range.start).map(|tick| (range.start, tick)),
         _ => None,
     };
     // where the cursor lies between the two samples, 0 to 1, for the line between them
@@ -168,21 +196,28 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     read::visit_raw(chain, (track.track, track.element), range, raw, &mut |_, part| values.extend_from_slice(part))?;
     let readout_digits = digits.readout();
     let lane = LaneDigits::of_lane(axis.range, (readout_digits, from), unit);
+    let fixed = FixedWidth::of_lane(axis.range, lane, width);
     let scale = s.grid.scale;
     let float = matches!(track.element.scalar(), Element::F32 | Element::F64);
+    // a count written exactly, in no prefix
+    let count_width = FixedWidth::of_lane(axis.range, LaneDigits { exp10: 0, decimals: 0 }, width);
     let text = |v: f64| {
         fmt::from_fn(move |f| {
-            if bits || (unit.is_empty() && !float) {
+            if bits {
                 return write!(f, "{}", value_shown(track.element, v, scale, "", readout_digits));
             }
-            // in the lane's prefix and digits; on a log axis each value in its own
+            if unit.is_empty() && !float {
+                let n = value_shown(track.element, v, scale, "", readout_digits);
+                return write!(f, "{}", FixedWidth::shown(count_width, n));
+            }
+            // in the lane's prefix and digits; on a log axis each value in its own, unless the width is fixed
             let x = v * scale.to_f64();
-            let digits = if axis.log_floor.is_some() {
+            let digits = if axis.log_floor.is_some() && fixed.is_none() {
                 LaneDigits::of_value(x, readout_digits, unit)
             } else {
                 lane
             };
-            write!(f, "{}", digits.value_shown(x, unit))
+            write!(f, "{}", digits.fixed_shown(x, unit, fixed))
         })
     };
     for c in 0..channels {

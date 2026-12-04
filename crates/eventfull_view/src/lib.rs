@@ -34,11 +34,12 @@
 //! - [comments]: comment threads (MRK-5) read from the store, filtered, placed in rows on the commentary lane, one
 //!   focused with its anchors lit on their lanes, jumps between threads and anchors, and the composer's draft posted
 //!   through the [Editor](edit::Editor).
+//! - [snap]: where the pointer puts the cursor (TL-156): on any tick, a track's samples or a period's multiples.
 //! - [EditIntent]: an edit a person makes in a view, turned into an `eventfull_core` [Entry](eventfull_core::Entry).
 //! - [xy]: the XY view's model (TL-150): a path from x and y series with its heading, drawn at any zoom from a hierarchy
 //!   of boxes, the sample under the pointer, and world to screen.
 //!
-//! The saved layout is on wire_weaver's wire version [VERSION] (`w2.1`): it changes only as wire_weaver's evolution
+//! The saved layout is on wire_weaver's wire version [VERSION] (`w2.2`): it changes only as wire_weaver's evolution
 //! rules allow, which `just lint` checks against the snapshots saved in `api_snapshots/`. [SOURCE_BUNDLE] is the
 //! layout types' API bundle, made from the source when the crate compiles, and [SOURCE_API_HASH] its hash: a layout
 //! file can carry both, so a reader knows which layout it holds.
@@ -68,6 +69,7 @@ pub mod ruler;
 mod selection;
 pub mod series;
 pub mod sheet;
+pub mod snap;
 mod spans;
 mod state;
 mod texts;
@@ -77,7 +79,7 @@ mod window;
 pub mod xy;
 
 /// Wire version of the saved layout's types, as `[package.metadata.wire_weaver]` declares it.
-pub const VERSION: eventfull_core::WireVersion = eventfull_core::WireVersion::new(2, 1);
+pub const VERSION: eventfull_core::WireVersion = eventfull_core::WireVersion::new(2, 2);
 
 // SOURCE_BUNDLE, the saved layout's API bundle made from the source as `ww api save` reads it, with every other
 // crate's definition in-line, and SOURCE_API_HASH, its ApiHash. Taken from the source, not from the saved snapshot,

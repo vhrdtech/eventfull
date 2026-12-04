@@ -11,7 +11,8 @@ use crate::events::{CountScale, GroupGlyph, ItemTime};
 use crate::overlay::OverlaySettings;
 use crate::packets::{LaneLook, RowRule};
 use crate::ruler::RulerStyle;
-use crate::series::{Channels, CursorReadout, Digits, DigitsFrom, RangeRule, ValueScale};
+use crate::series::{Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, RangeRule, ValueScale};
+use crate::snap::CursorSnap;
 
 /// Group nesting depth of a new layout: path prefixes deeper than this do not make groups.
 pub const DEPTH_DEFAULT: u8 = 4;
@@ -46,6 +47,10 @@ pub struct Layout<'i> {
     pub overlay: OverlaySettings,
     /// The window's arrangement: orientation, overview strip and marker column (S1, S11, S12).
     pub arrangement: WindowSettings,
+    /// Where the pointer puts the cursor: on any tick, on a track's samples or on a period's multiples (TL-156).
+    #[default = CursorSnap::Free]
+    #[since = "w2.2"]
+    pub cursor_snap: CursorSnap,
 }
 
 /// The reference clock a layout names: its key and what survives a restart of the device that counts it.
@@ -175,6 +180,11 @@ pub struct LaneDef {
     #[default = CursorReadout::Held]
     #[since = "w2.1"]
     pub cursor_readout: CursorReadout,
+    /// How wide a series lane writes its numbers: as each value needs, or fixed by its range's bound with a sign slot
+    /// and a padding ([NumberWidth], TL-157).
+    #[default = NumberWidth::Natural]
+    #[since = "w2.2"]
+    pub width: NumberWidth,
 }
 
 /// A lane with other tracks drawn over it (TRK-18): its host track and the layers, bottom first.
@@ -264,6 +274,7 @@ impl LaneDef {
             digits: None,
             digits_from: DigitsFrom::Span,
             cursor_readout: CursorReadout::Held,
+            width: NumberWidth::Natural,
         }
     }
 
@@ -310,6 +321,7 @@ impl LayoutOwned {
             ruler_style: RulerStyle::Instrument,
             overlay: OverlaySettings::default(),
             arrangement: WindowSettings::default(),
+            cursor_snap: CursorSnap::Free,
         }
     }
 

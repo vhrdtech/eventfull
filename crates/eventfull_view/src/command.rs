@@ -9,7 +9,8 @@ use crate::lanes::TrackInfo;
 use crate::layout::{GroupKeyOwned, LayoutOwned};
 use crate::overlay::OverlayStyle;
 use crate::selection::Selection;
-use crate::series::{CursorReadout, Digits, DigitsFrom};
+use crate::series::{CursorReadout, Digits, DigitsFrom, NumberWidth};
+use crate::snap::CursorSnap;
 use crate::state::ViewState;
 use crate::window::WindowError;
 
@@ -34,6 +35,10 @@ pub enum ArgKind {
     DigitsFrom,
     /// What a series lane writes at the cursor between two samples (TRK-2).
     CursorReadout,
+    /// Where the pointer puts the cursor (TL-156).
+    CursorSnap,
+    /// How wide a lane writes its numbers (TL-157).
+    NumberWidth,
 }
 
 /// One argument value, as a palette or a script passes it.
@@ -57,6 +62,10 @@ pub enum CommandArg {
     DigitsFrom(DigitsFrom),
     /// What a series lane writes at the cursor between two samples (TRK-2).
     CursorReadout(CursorReadout),
+    /// Where the pointer puts the cursor (TL-156).
+    CursorSnap(CursorSnap),
+    /// How wide a lane writes its numbers (TL-157).
+    NumberWidth(NumberWidth),
 }
 
 /// A command as a palette lists it.
@@ -189,7 +198,7 @@ commands! {
     Fold(Group: GroupKeyOwned, "group") => "lanes.fold", "Fold group", "Folds a group into one summary lane.", None;
     /// Unfolds a group.
     Unfold(Group: GroupKeyOwned, "group") => "lanes.unfold", "Unfold group", "Opens a folded group.", None;
-    /// Undoes the last layout command (pin, hide, show, fold, overlay, digits); the view's window and reference stay.
+    /// Undoes the last layout command (pin, hide, show, fold, overlay, digits, width, snap); the view's window and reference stay.
     UndoLayout => "layout.undo", "Undo layout change", "Takes back the last change a layout command made: pinned, hidden and folded lanes, lane digits and the overlay.", Some("Ctrl+Z");
     /// Does again a layout command that was undone.
     RedoLayout => "layout.redo", "Redo layout change", "Does again the layout change that was taken back.", Some("Ctrl+Shift+Z");
@@ -215,6 +224,10 @@ commands! {
     SetLaneDigitsFrom(Track: TrackId, "track"; DigitsFrom: DigitsFrom, "from") => "lanes.digits_from", "Count lane digits over", "Counts a series lane's digits over its range's span, or at its larger bound.", None;
     /// Sets what a track's series lane writes at the cursor between two samples (TRK-2).
     SetLaneReadout(Track: TrackId, "track"; CursorReadout: CursorReadout, "readout") => "lanes.cursor_readout", "Lane cursor readout", "Writes the last sample, the line between the two, or both where the cursor lies between two samples.", None;
+    /// Sets how wide a track's series lane writes its numbers: natural, or fixed with figure spaces or zeros (TL-157).
+    SetLaneWidth(Track: TrackId, "track"; NumberWidth: NumberWidth, "width") => "lanes.number_width", "Lane number width", "Writes a series lane's numbers as wide as each needs, or as wide as its range's bound with figure spaces or zeros.", None;
+    /// Sets where the pointer puts the cursor: on any tick, a track's samples or a period's multiples (TL-156).
+    SetCursorSnap(CursorSnap: CursorSnap, "snap") => "view.cursor_snap", "Cursor snap", "Puts the cursor where the pointer is, on the nearest sample of a track, or on the nearest multiple of a period.", None;
 }
 
 /// Which way to step.
@@ -408,6 +421,8 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         Command::DefaultLaneDigits(t) => layout.lane_mut(*t).set_digits(None),
         Command::SetLaneDigitsFrom(t, from) => layout.lane_mut(*t).digits_from = *from,
         Command::SetLaneReadout(t, r) => layout.lane_mut(*t).cursor_readout = *r,
+        Command::SetCursorSnap(snap) => layout.cursor_snap = *snap,
+        Command::SetLaneWidth(t, w) => layout.lane_mut(*t).width = *w,
         Command::PlayPause => view.transport_mut().play_pause(),
         Command::Pause => view.transport_mut().pause(),
         Command::PlayForward => view.transport_mut().forward(),

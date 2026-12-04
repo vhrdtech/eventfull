@@ -22,6 +22,25 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - `EditIntent::Post` and `EditCommand::Comment` (key C): exhaustive matches on either must add the variant (MRK-5).
+- A gear in the timeline's head opens view settings; the cursor snaps to a track's samples or a period (TL-156).
+- `Layout::cursor_snap` (wire w2.2), `CursorSnap` and the command `view.cursor_snap` (TL-156, IX-12).
+- A lane's edge dragged past either end of the lanes scrolls them while held there (TL-135).
+- `LaneDef::width` (wire w2.2), `NumberWidth`: fixed-width series numbers, padded by figure spaces or zeros (TL-157).
+- The lane menu and the command `lanes.number_width` set a lane's number width (TL-157, IX-12).
+- `RunWriter::cover_to` and `Store::covered`: a run's live edge per clock, where a live view puts its cursor (CORE-153).
+
+### Changed
+
+- Breaking: `WindowInput::settings`, `WindowResponse::settings`, `ArgKind::CursorSnap` and `CommandArg::CursorSnap` are new (TL-156).
+- Breaking: `SeriesLaneInput::width`, `ArgKind::NumberWidth` and `CommandArg::NumberWidth` are new (TL-157).
+- Breaking: `SeriesLaneInput::end` and `CursorSample::Past` are new; a host's exhaustive match adds `Past` (TRK-2).
+
+### Fixed
+
+- Past a track's last sample the cursor and tooltip hold it up to the run's end, not "no data" (TRK-2).
+- Live tracks hold their newest sample to the written edge; bits draw as far as the cursor reads (TRK-2).
+- The cursor's values keep one side of the cursor; they move before it only near the lanes' end (TRK-2).
+- Degrees, standard gravity, percent and other units without prefixes write plain decimals: "0.000000 °", not "−23.9 n°" (TL-45).
 
 ## [0.58.2] - 2026-12-05
 

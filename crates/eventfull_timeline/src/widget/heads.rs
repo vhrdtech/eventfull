@@ -1,6 +1,6 @@
 //! The lane heads' own input: a host's note on a track's lane, shown while the pointer rests on its name (TL-134), the
 //! lane's menu on a secondary click there (TL-142), and a drag on a lane's lower edge, which sets its size in the layout
-//! (TL-135).
+//! (TL-135). A drag past either end of the lanes' area scrolls the lanes, faster the further past it goes.
 
 use std::collections::BTreeMap;
 
@@ -41,6 +41,12 @@ pub const LANE_ACROSS_MIN_PX: u16 = 16;
 pub const LANE_ACROSS_MAX_PX: u16 = 800;
 /// Points either side of a lane's lower edge that grab it.
 const EDGE_GRAB_PX: f32 = 3.0;
+/// How fast a drag past an end of the lanes' area scrolls them: points a second for each point past it.
+const AUTO_SCROLL_PER_S: f32 = 8.0;
+/// The slowest it scrolls, in points a second, so a pointer just past the end still moves the lanes.
+const AUTO_SCROLL_MIN_PX_PER_S: f32 = 120.0;
+/// The longest frame the scroll counts, in seconds, so a stalled frame does not jump the lanes.
+const AUTO_SCROLL_DT_MAX_S: f32 = 0.1;
 
 /// A lane's size, set by a drag on its lower edge or reset by a double-click there (TL-135).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,19 +66,32 @@ pub struct LaneResize {
 pub(super) struct Heads {
     /// Where each head was last frame.
     pub(super) rects: Vec<(TrackId, Rect)>,
-    /// The lane whose edge is being dragged, its size and the pointer when the drag began.
-    drag: Option<(TrackId, f32, Pos2)>,
+    /// The lane whose edge is being dragged.
+    drag: Option<EdgeDrag>,
+}
+
+/// A drag on a lane's lower edge.
+#[derive(Debug, Clone, Copy)]
+struct EdgeDrag {
+    /// The lane's track.
+    track: TrackId,
+    /// Its size when the drag began.
+    from: f32,
+    /// The pointer when the drag began.
+    p0: Pos2,
+    /// How far the lanes were scrolled when the drag began: the lanes scrolled since move the edge with them.
+    scroll0: f32,
 }
 
 impl Heads {
     /// Takes the pointer over the heads of `a` drawn at `origin`: a note on the hovered name from `notes` under its
     /// track's kind from `kinds`, the lane's
     /// menu, told by `moves` whether a lane's items move, a drag or a double-click on a lane's lower edge; the menu and
-    /// the edge write into `layout`.
+    /// the edge write into `layout`. A drag on an edge past either end of the lanes' area moves `scroll`.
     pub(super) fn frame(
         &mut self,
         ui: &Ui,
-        (origin, a): (Pos2, &Arrangement),
+        (origin, a, scroll): (Pos2, &Arrangement, &mut f32),
         (theme, tracks, notes, moves): (&Theme, &Tracks, Option<&LaneNotes>, &dyn Fn(TrackId) -> lane_menu::Moves),
         kinds: &BTreeMap<TrackId, String>,
         layout: &mut LayoutOwned,
@@ -96,18 +115,24 @@ impl Heads {
                     .show(|ui| lane_menu::show(ui, (track, tracks.get(track)), moves(track), layout));
             }
         }
-        // the edges after every head, so the next lane's head does not cover the half of an edge inside it
+        // the edges after every head, so the next lane's head does not cover the half of an edge inside it; the
+        // dragged lane's edge also where the drag took it out of the lanes' area
         let mut resized = None;
-        for (_, slot) in a.visible_slots() {
+        let dragged = self.drag.map(|d| d.track);
+        for slot in &a.slots {
             let Some(track) = slot.track() else { continue };
-            let band = edge_band(a.orientation, window::rect(origin, slot.head)).intersect(area);
-            if !band.is_positive() {
+            let edge = edge_band(a.orientation, window::rect(origin, slot.head));
+            let band = if dragged == Some(track) { edge } else { edge.intersect(area) };
+            if !band.is_positive() || !(a.visible(slot) || dragged == Some(track)) {
                 continue;
             }
             let size = slot.across1 - slot.across0;
-            if let Some(r) = self.edge(ui, (a.orientation, band), (track, size), layout) {
+            if let Some(r) = self.edge(ui, (a.orientation, band), (track, size, a.scroll.offset), layout) {
                 resized = Some(r);
             }
+        }
+        if let Some(d) = self.drag {
+            *scroll = auto_scroll(ui, a.orientation, area, d.p0).map_or(*scroll, |by| a.clamp_scroll(*scroll + by));
         }
         resized
     }
@@ -118,7 +143,7 @@ impl Heads {
         &mut self,
         ui: &Ui,
         (o, band): (Orientation, Rect),
-        (track, size): (TrackId, f32),
+        (track, size, scrolled): (TrackId, f32, f32),
         layout: &mut LayoutOwned,
     ) -> Option<LaneResize> {
         let resp = ui.interact(band, ui.id().with(("eventfull-lane-edge", track.0)), Sense::click_and_drag());
@@ -134,21 +159,21 @@ impl Heads {
             return Some(LaneResize { track, orientation: o, across_px: None, done: true });
         }
         if resp.drag_started()
-            && let Some(p) = ui.input(|i| i.pointer.press_origin())
+            && let Some(p0) = ui.input(|i| i.pointer.press_origin())
         {
-            self.drag = Some((track, size, p));
+            self.drag = Some(EdgeDrag { track, from: size, p0, scroll0: scrolled });
         }
-        let (dragged, from, p0) = self.drag?;
+        let d = self.drag?;
         let done = resp.drag_stopped();
-        if dragged != track || !(resp.dragged() || done) {
+        if d.track != track || !(resp.dragged() || done) {
             return None;
         }
-        let p = ui.input(|i| i.pointer.latest_pos()).unwrap_or(p0);
+        let p = ui.input(|i| i.pointer.latest_pos()).unwrap_or(d.p0);
         let moved = match o {
-            Orientation::Horizontal => p.y - p0.y,
-            Orientation::Vertical => p.x - p0.x,
+            Orientation::Horizontal => p.y - d.p0.y,
+            Orientation::Vertical => p.x - d.p0.x,
         };
-        let px = across_px(from + moved);
+        let px = across_px(d.from + moved + scrolled - d.scroll0);
         if done {
             self.drag = None;
         }
@@ -186,6 +211,26 @@ fn edge_band(o: Orientation, head: Rect) -> Rect {
         Orientation::Horizontal => Rect::from_x_y_ranges(head.x_range(), (head.bottom() - EDGE_GRAB_PX)..=(head.bottom() + EDGE_GRAB_PX)),
         Orientation::Vertical => Rect::from_x_y_ranges((head.right() - EDGE_GRAB_PX)..=(head.right() + EDGE_GRAB_PX), head.y_range()),
     }
+}
+
+/// Points to scroll the lanes this frame while an edge is dragged with the pointer past an end of the lanes' `area`
+/// across the time axis; none while the pointer is inside it. Asks for the next frame, which scrolls on.
+fn auto_scroll(ui: &Ui, o: Orientation, area: Rect, p0: Pos2) -> Option<f32> {
+    let p = ui.input(|i| i.pointer.latest_pos()).unwrap_or(p0);
+    let (at, range) = match o {
+        Orientation::Horizontal => (p.y, area.y_range()),
+        Orientation::Vertical => (p.x, area.x_range()),
+    };
+    let past = if at < range.min {
+        at - range.min
+    } else if at > range.max {
+        at - range.max
+    } else {
+        return None;
+    };
+    let dt = ui.input(|i| i.stable_dt).min(AUTO_SCROLL_DT_MAX_S);
+    ui.ctx().request_repaint();
+    Some(past.signum() * (past.abs() * AUTO_SCROLL_PER_S).max(AUTO_SCROLL_MIN_PX_PER_S) * dt)
 }
 
 /// A dragged size as whole points, within [LANE_ACROSS_MIN_PX] and [LANE_ACROSS_MAX_PX].

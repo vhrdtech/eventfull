@@ -113,3 +113,51 @@ fn the_last_lane_of_the_list_keeps_its_place_while_resized() {
     resize(&mut h, (status, Orientation::Horizontal), -20.0, &want);
     resize(&mut h, (status, Orientation::Horizontal), 30.0, &want);
 }
+
+/// A drag on a lane's edge held past the lower end of the lanes scrolls them on, frame after frame, and the lane grows
+/// with the scroll so its edge stays at the pointer; held past the upper end, the lanes scroll back (TL-135).
+#[test]
+fn a_drag_past_an_end_of_the_lanes_scrolls_them() {
+    let o = Orientation::Horizontal;
+    let (mut h, [.., status]) = grouped(o);
+    let area = timeline(&h).bodies_rect().expect("lanes on screen");
+    let (head, size) = lane(&h, status, o);
+    let edge = egui::pos2(head.center().x, head.bottom());
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let top = |h: &Harness<'_, State>| timeline(h).head_rect(status).expect("the lane's head on screen").top();
+    h.event(egui::Event::PointerMoved(edge));
+    h.event(press(edge, true));
+    h.step();
+    let below = egui::pos2(edge.x, area.bottom() + 20.0);
+    h.event(egui::Event::PointerMoved(below));
+    h.step();
+    let top0 = top(&h);
+    for _ in 0..20 {
+        h.step();
+        assert!(h.ctx.has_requested_repaint(), "a frame past the end asks for the next");
+    }
+    let scrolled = top0 - top(&h);
+    assert!(scrolled > 10.0, "the lanes scrolled on: {scrolled}");
+    let kept = h.state().layout.lane(status).and_then(|d| d.size_px(o)).map(f32::from).expect("a size");
+    let want = size + (below.y - edge.y) + (head.top() - top(&h));
+    assert!((kept - want).abs() <= 1.0, "the edge at the pointer: {kept} for {want}");
+    let above = egui::pos2(edge.x, area.top() - 20.0);
+    h.event(egui::Event::PointerMoved(above));
+    h.step();
+    let top1 = top(&h);
+    for _ in 0..10 {
+        h.step();
+    }
+    assert!(top(&h) > top1 + 5.0, "the lanes scrolled back: {} after {top1}", top(&h));
+    h.event(press(above, false));
+    h.step();
+    assert!(h.state().resized.last().is_some_and(|r| r.done && r.track == status), "kept on release");
+    let still = top(&h);
+    h.run_steps(5);
+    assert_eq!(top(&h), still, "no scroll after the release");
+}

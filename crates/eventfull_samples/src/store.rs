@@ -9,7 +9,7 @@ use std::sync::Arc;
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{Aborted, CloseAs, EventsWriter, SeriesChain, Store, StoreOptions, StoreWriter};
-use eventfull_time::Tick;
+use eventfull_time::{Clock, Tick};
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::Element;
 
@@ -59,6 +59,7 @@ pub struct SampleStore {
 pub struct LiveSeries {
     series: eventfull_store::SeriesWriter,
     writer: StoreWriter,
+    clock: Clock,
     /// Its series track.
     pub track: TrackId,
     written: usize,
@@ -81,6 +82,11 @@ impl LiveSeries {
     /// The run being written.
     pub fn run(&self) -> RunId {
         self.writer.id()
+    }
+
+    /// Says the run is written up to tick `t`: its live edge ([eventfull_store::RunWriter::cover_to]).
+    pub fn cover_to(&self, t: Tick) {
+        self.writer.cover_to(&self.clock, t);
     }
 
     /// Pushes `n` more samples of the phase's triangle and leaves them open: readers in this process see them as the
@@ -356,7 +362,7 @@ impl SampleStore {
         let period = Ratio64::new(100_000, 1).ok_or(SampleError::Empty)?;
         let d = crate::series::def(label, number, (1, Element::I16), period, Magnitude::pow10(-3))?;
         let series = writer.add_series_track(&d, Tick(0), None, chain)?;
-        Ok(LiveSeries { series, writer, track: track_def_id(&d), written: 0 })
+        Ok(LiveSeries { series, writer, clock, track: track_def_id(&d), written: 0 })
     }
 
     /// Writes a rerun of the phase track's samples `first..first + n` as a closed run of its own, each the phase's

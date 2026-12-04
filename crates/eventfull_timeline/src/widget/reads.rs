@@ -448,6 +448,16 @@ impl<'r> Readers<'r> {
         Ok(event_neighbours(EventLayers::Many(layers), window)?)
     }
 
+    /// The sample or item start of `facts`' track nearest `t`, on the track's clock (TL-156); None without one.
+    pub(crate) fn nearest(&mut self, store: &Store, facts: &TrackFacts, t: i64) -> Result<Option<Tick>, LaneError> {
+        if matches!(facts.kind, TrackShape::Series { .. }) {
+            let s = self.series_of(store, facts)?;
+            return Ok(eventfull_view::snap::series_nearest(s.track.stretches(), t));
+        }
+        let layers = self.reads(store, facts)?;
+        Ok(eventfull_view::snap::event_nearest(EventLayers::Many(layers), t)?)
+    }
+
     /// Lays out `facts`' series track into `lane`.
     pub(crate) fn series(
         &mut self,

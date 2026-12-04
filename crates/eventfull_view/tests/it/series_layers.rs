@@ -33,7 +33,9 @@ fn lane(t: &TimelineTrack, clock: &Clock, (start_s, span_s): (f64, f64)) -> (Ser
     let input = SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
+        width: eventfull_view::series::NumberWidth::Natural,
         readout: eventfull_view::series::CursorReadout::Held,
+        end: None,
         axis: &a,
         clock,
         orientation: Orientation::Horizontal,

@@ -29,7 +29,9 @@ fn warm_allocations(case: &Case<'_>) -> (u64, SeriesLane) {
     let input = SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
+        width: eventfull_view::series::NumberWidth::Natural,
         readout: eventfull_view::series::CursorReadout::Held,
+        end: None,
         axis: &a,
         clock: run.clock(),
         orientation: case.orientation,

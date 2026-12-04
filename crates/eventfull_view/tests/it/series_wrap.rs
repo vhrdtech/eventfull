@@ -32,7 +32,9 @@ fn lane(start_s: f64, span_s: f64, len_px: f64, wrap: Option<Wrap>) -> (SeriesLa
     let input = SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
+        width: eventfull_view::series::NumberWidth::Natural,
         readout: eventfull_view::series::CursorReadout::Held,
+        end: None,
         axis: &a,
         clock: run.clock(),
         orientation: Orientation::Horizontal,

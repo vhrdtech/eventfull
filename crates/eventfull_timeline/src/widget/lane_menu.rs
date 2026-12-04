@@ -8,12 +8,15 @@
 //!
 //! What a series lane writes at the cursor between two samples (TRK-2): the last sample held, the line between them,
 //! or both.
+//!
+//! How wide a series lane writes its numbers (TL-157): as each value needs, or fixed by its range's bound, padded with
+//! figure spaces or zeros.
 
 use egui::{Button, Ui};
 use eventfull_core::TrackId;
 use eventfull_store::{TrackFacts, TrackShape};
 use eventfull_view::events::ItemTime;
-use eventfull_view::series::{CursorReadout, Digits, DigitsFrom};
+use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, Padding};
 use eventfull_view::{LaneDef, LayoutOwned};
 
 /// What the menu knows of a lane besides its track: whether its items may show elsewhere than their start, as last
@@ -47,6 +50,7 @@ pub(super) fn show(ui: &mut Ui, (track, facts): (TrackId, Option<&TrackFacts>), 
     ui.separator();
     digits(ui, track, layout);
     digits_from(ui, (track, facts), layout);
+    width(ui, (track, facts), layout);
     ui.separator();
     readout(ui, (track, facts), layout);
 }
@@ -112,6 +116,36 @@ fn digits_from(ui: &mut Ui, (track, facts): (TrackId, Option<&TrackFacts>), layo
     .on_disabled_hover_text(why.unwrap_or_default());
     if chosen != now {
         layout.lane_mut(track).digits_from = chosen;
+    }
+}
+
+/// How wide `track`'s lane writes its numbers (TL-157), written into `layout`: a series lane's choice, the menu left
+/// open.
+fn width(ui: &mut Ui, (track, facts): (TrackId, Option<&TrackFacts>), layout: &mut LayoutOwned) {
+    let why = match facts.map(|f| f.kind) {
+        Some(TrackShape::Series { .. }) => None,
+        Some(TrackShape::Events { .. }) => Some("An events lane's decoder writes its own labels."),
+        None => Some("The track is not in the catalogue."),
+    };
+    let now = layout.lane(track).map_or(NumberWidth::Natural, |d| d.width);
+    let mut chosen = now;
+    let spaces = NumberWidth::Fixed { padding: Padding::FigureSpace };
+    let zeros = NumberWidth::Fixed { padding: Padding::Zeros };
+    ui.label("Number width");
+    ui.add_enabled_ui(why.is_none(), |ui| {
+        ui.radio_value(&mut chosen, NumberWidth::Natural, NumberWidth::Natural.name())
+            .on_hover_text("As wide as each value needs. The default.");
+        ui.radio_value(&mut chosen, spaces, spaces.name()).on_hover_text(
+            "As wide as the range's bound needs, with a slot for the sign, unused digits as figure spaces: digits keep \
+             their place as the value changes.",
+        );
+        ui.radio_value(&mut chosen, zeros, zeros.name())
+            .on_hover_text("As wide as the range's bound needs, with a slot for the sign, unused digits as zeros: 007.50.");
+    })
+    .response
+    .on_disabled_hover_text(why.unwrap_or_default());
+    if chosen != now {
+        layout.lane_mut(track).width = chosen;
     }
 }
 

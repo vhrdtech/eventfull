@@ -222,3 +222,37 @@ fn an_undone_put_goes_and_a_redo_brings_it_back(b) {
     assert!(sub.take().iter().any(|c| matches!(c, Change::Project { .. })), "the redo is heard");
 }
 }
+
+on_both! {
+/// The writer says how far it has written every track: the run's live edge on a clock, which only moves on, raises
+/// subscribers when it moves and goes with the writer at the close.
+fn a_run_s_live_edge_is_what_its_writer_said(b) {
+    let root = common::At::new(b);
+    let store = open(&root);
+    let mut sub = store.subscribe();
+    let woken = Arc::new(AtomicUsize::new(0));
+    let n = Arc::clone(&woken);
+    sub.on_change(move || {
+        n.fetch_add(1, Ordering::Relaxed);
+    });
+    let mut w = begin(&store, 1, 4);
+    let id = w.id();
+    let host = common::clock(HOST, "host");
+    assert_eq!(store.covered(id, host.key()), None, "none said yet");
+    sub.take();
+    let before = woken.load(Ordering::Relaxed);
+    w.push(1, Tick(5), Tick(5), 0, b"x").expect("push");
+    sub.take();
+    w.cover_to(&host, Tick(12));
+    assert_eq!(store.covered(id, host.key()), Some(Tick(12)), "past the newest item: nothing newer comes up to it");
+    assert_eq!(w.live().covered(host.key()), Some(12));
+    assert!(woken.load(Ordering::Relaxed) > before + 1, "a move raises subscribers");
+    sub.take();
+    let moved = woken.load(Ordering::Relaxed);
+    w.cover_to(&host, Tick(9));
+    assert_eq!(store.covered(id, host.key()), Some(Tick(12)), "it never goes back");
+    assert_eq!(woken.load(Ordering::Relaxed), moved, "no move, no wake");
+    w.close(CloseAs::Closed).expect("close");
+    assert_eq!(store.covered(id, host.key()), None, "a closed run has no live edge");
+}
+}

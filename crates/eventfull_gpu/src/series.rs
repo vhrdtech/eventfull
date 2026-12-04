@@ -84,7 +84,7 @@ pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, (dra
         let stroke = Stroke::new(hair, theme.colors.accent);
         match c.at {
             CursorSample::Exact(_) => line(b, [p, q], stroke),
-            CursorSample::Between(..) | CursorSample::NoData => dashed(b, [p, q], stroke),
+            CursorSample::Between(..) | CursorSample::Past(_) | CursorSample::NoData => dashed(b, [p, q], stroke),
         }
     }
     if let Some(at) = drawn.truncated_at {

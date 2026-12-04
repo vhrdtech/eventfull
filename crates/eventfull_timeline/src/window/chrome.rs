@@ -312,12 +312,21 @@ pub(super) fn window_box(strip: Rect, down: bool, view: &ViewState, run: eventfu
     })
 }
 
-/// The brand cell at the top left: the orientation switch (S1) and the window's name, `title` its tooltip; the
-/// orientation picked, if any. Over an overview down the side, its head cell stays blank.
+/// The brand cell at the top left: the orientation switch (S1), the window's name, `title` its tooltip, and the gear.
+///
+/// Answers the orientation picked, if any, and the gear's response. Over an overview down the side, its head cell
+/// stays blank.
 ///
 /// The switch comes first, at the cell's left edge, so it sits on the same points in both orientations; the name
-/// follows, left out where the cell is too narrow for it.
-pub(super) fn brand(ui: &Ui, painter: &Painter, origin: Pos2, theme: &Theme, a: &Arrangement, title: &str) -> Option<Orientation> {
+/// follows, left out where the cell is too narrow for it; the settings gear, where asked for, sits at the cell's right
+/// end.
+pub(super) fn brand(
+    ui: &Ui,
+    painter: &Painter,
+    (origin, theme): (Pos2, &Theme),
+    a: &Arrangement,
+    (title, gear): (&str, bool),
+) -> (Option<Orientation>, Option<egui::Response>) {
     let c = &theme.colors;
     let edge = Stroke::new(theme.sizes.hairline_px, c.line);
     let head = rect(origin, a.overview_head);
@@ -328,7 +337,7 @@ pub(super) fn brand(ui: &Ui, painter: &Painter, origin: Pos2, theme: &Theme, a: 
     }
     let cell = rect(origin, a.brand);
     if !cell.is_positive() {
-        return None;
+        return (None, None);
     }
     painter.rect_filled(cell, 0.0, c.surface);
     let mid = cell.center().y;
@@ -340,10 +349,14 @@ pub(super) fn brand(ui: &Ui, painter: &Painter, origin: Pos2, theme: &Theme, a: 
     ];
     let mark = Rect::from_min_size(pos2(cells[1].right() + 12.0, mid - 7.0), vec2(3.0, 14.0));
     painter.rect_filled(mark, 0.0, c.accent);
+    // the settings gear at the cell's right end, where the cell has room for it after the switch
+    let gear = gear
+        .then(|| gear_rect(cell, cells))
+        .filter(|g| cell.contains_rect(*g) && g.left() >= cells[1].right() + GEAR_GAP_PX);
     let mut name = mark;
     let galley = painter.layout_no_wrap("eventfull".to_owned(), theme.caption_font(), c.ink);
     let at = pos2(mark.right() + 5.0, mid - galley.size().y / 2.0);
-    if at.x + galley.size().x + PAD_PX <= cell.right() {
+    if at.x + galley.size().x + PAD_PX <= gear.map_or(cell.right(), |g| g.left()) {
         name = name.union(Rect::from_min_size(at, galley.size()));
         painter.galley(at, galley, c.ink);
     }
@@ -372,8 +385,49 @@ pub(super) fn brand(ui: &Ui, painter: &Painter, origin: Pos2, theme: &Theme, a: 
         }
     }
     painter.line_segment([pos2(cell.left(), cell.bottom() - 0.5), pos2(cell.right(), cell.bottom() - 0.5)], edge);
-    picked
+    (picked, gear.map(|r| gear_button(ui, painter, theme, r)))
 }
+
+/// Gap between the settings gear and the orientation switch.
+const GEAR_GAP_PX: f32 = 4.0;
+
+/// Where the settings gear sits in the brand `cell`: a square as tall as the switch's `cells`, at the cell's right end.
+fn gear_rect(cell: Rect, cells: [Rect; 2]) -> Rect {
+    let side = cells[0].height();
+    Rect::from_min_size(pos2(cell.right() - PAD_PX - side, cells[0].top()), vec2(side, side)).intersect(cell)
+}
+
+/// The settings gear at `r`: a toothed wheel, lit while hovered or while its popover is open.
+fn gear_button(ui: &Ui, painter: &Painter, theme: &Theme, r: Rect) -> egui::Response {
+    let c = &theme.colors;
+    let resp = ui.interact(r, ui.id().with("eventfull-settings"), Sense::click()).on_hover_text("View settings");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, crate::widget::SETTINGS_LABEL));
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    let ink = if resp.hovered() || open { c.ink } else { c.ink3 };
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    painter.rect(
+        r,
+        2.0,
+        c.bg,
+        Stroke::new(theme.sizes.hairline_px, if open { c.accent } else { c.line }),
+        egui::StrokeKind::Inside,
+    );
+    let (centre, radius) = (r.center(), r.height().min(r.width()) * 0.22);
+    let stroke = Stroke::new(1.5, ink);
+    painter.circle_stroke(centre, radius, stroke);
+    for k in 0..GEAR_TEETH {
+        #[expect(clippy::cast_precision_loss, reason = "a tooth's place on the wheel")]
+        let angle = k as f32 * std::f32::consts::TAU / GEAR_TEETH as f32;
+        let dir = vec2(angle.cos(), angle.sin());
+        painter.line_segment([centre + dir * radius, centre + dir * radius * 1.6], stroke);
+    }
+    resp
+}
+
+/// The gear's teeth.
+const GEAR_TEETH: usize = 8;
 
 /// The readout bar: the view's fields and the host's, cut to end before `end` (the width button's left edge).
 pub(super) fn readout(painter: &Painter, origin: Pos2, theme: &Theme, view: &ViewState, input: &WindowInput, end: f32) {

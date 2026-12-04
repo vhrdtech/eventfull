@@ -357,6 +357,7 @@ impl WindowPage {
             run: TickSpan::new(Tick(0), Tick(RUN_NS)),
             readout: &[],
             lane_drag: Some(eventfull_timeline::window::LaneDrag::default()),
+            settings: false,
         };
         let mut content = Samples {
             theme,
@@ -454,7 +455,9 @@ impl LaneContent for Samples<'_> {
                 let input = SeriesLaneInput {
                     digits: eventfull_view::series::Digits::DEFAULT,
                     digits_from: eventfull_view::series::DigitsFrom::Span,
+                    width: eventfull_view::series::NumberWidth::Natural,
                     readout: eventfull_view::series::CursorReadout::Held,
+                    end: None,
                     axis,
                     clock: run.clock(),
                     orientation: o,

@@ -38,6 +38,12 @@ const EDGE_MARK_MIN_PX: f64 = 3.0;
 /// Between the cursor's line and its values, in points.
 const CURSOR_TEXT_GAP_PX: f32 = 4.0;
 
+/// The room the cursor's values need after the cursor, in the tick font's sizes: with less they go before it.
+const CURSOR_AFTER_ROOM_EM: f32 = 12.0;
+/// The room past [CURSOR_AFTER_ROOM_EM] the cursor must leave before its values go back after it, in the tick font's
+/// sizes: a cursor moving about one place keeps them on one side.
+const CURSOR_SIDE_HYSTERESIS_EM: f32 = 3.0;
+
 /// Between an edge mark's bar and its text, and between its text and the next mark, in points.
 const EDGE_TEXT_GAP_PX: f32 = 2.0;
 
@@ -210,15 +216,40 @@ fn edge_mark(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane, m:
 /// Radius of the ring about a held sample's dot, in points: outside the dot's own ring.
 const HELD_RING_PX: f32 = 4.5;
 
+/// Whether the cursor's values go after the cursor at `along`, else before it: after while the room to the lanes' far
+/// end is [CURSOR_AFTER_ROOM_EM], back after only past [CURSOR_SIDE_HYSTERESIS_EM] more.
+///
+/// One side for every lane and layer of one time axis, kept between frames, whether the value is a sample, held or
+/// missing: the values stay put while the cursor moves about one place.
+pub(crate) fn cursor_after(ctx: &egui::Context, f: &Frame, theme: &Theme, along: f64) -> bool {
+    let (a0, a1) = match f.o {
+        Orientation::Horizontal => (f.rect.min.x, f.rect.max.x),
+        Orientation::Vertical => (f.rect.min.y, f.rect.max.y),
+    };
+    let id = Id::new(("eventfull.cursor_after", a0.round() as i32, a1.round() as i32));
+    let em = theme.tick_font().size;
+    let room = (f.len() - along) as f32;
+    let was = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(true);
+    let after = if was {
+        room >= CURSOR_AFTER_ROOM_EM * em
+    } else {
+        room >= (CURSOR_AFTER_ROOM_EM + CURSOR_SIDE_HYSTERESIS_EM) * em
+    };
+    if after != was {
+        ctx.data_mut(|d| d.insert_temp(id, after));
+    }
+    after
+}
+
 /// Beside the cursor's line (the surface provider's), at the top of each lane, its channels' values in their colours,
-/// one under the other, on the side with more room. A held sample (TRK-2) has its dots ringed and its age faintly
-/// under the values, where it fits in the lane.
+/// one under the other, on the side [cursor_after] keeps. A held sample (TRK-2) has its dots ringed and its age
+/// faintly under the values, where it fits in the lane.
 fn cursor_value(painter: &Painter, f: &Frame, theme: &Theme, (drawn, c): (&SeriesLane, &CursorValue), layer: Layer) {
     if let Some(h) = &c.held {
         held_rings(painter, f, theme, drawn, (h.index, layer));
     }
     let age = c.held.and_then(|h| h.age).map(|t| drawn.text(t));
-    let after = c.along <= f.len() / 2.0;
+    let after = cursor_after(painter.ctx(), f, theme, c.along);
     let line = painter.ctx().fonts_mut(|f| f.row_height(&theme.tick_font()));
     let below = f32::from(layer.lines_from) * line;
     for l in &drawn.lanes {
@@ -498,5 +529,49 @@ fn edge_align(o: Orientation, align: Align2, a: f32, (a0, a1): (f32, f32)) -> Al
         (Orientation::Vertical, true, _) => Align2::LEFT_BOTTOM,
         (_, _, true) => Align2::RIGHT_BOTTOM,
         _ => align,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{Context, Rect, pos2};
+    use eventfull_view::Orientation;
+
+    use super::{CURSOR_AFTER_ROOM_EM, CURSOR_SIDE_HYSTERESIS_EM, cursor_after};
+    use crate::frame::{Frame, PixelGrid};
+    use crate::theme::{Mode, Theme};
+
+    /// The cursor's values stay after it until the lane's far end is near, then before it until the cursor has moved
+    /// back past the hysteresis; a cursor that moves about one place keeps them on one side.
+    #[test]
+    fn the_cursor_s_values_keep_one_side_and_flip_only_near_the_end() {
+        let ctx = Context::default();
+        let theme = Theme::of(Mode::Light);
+        let em = f64::from(theme.tick_font().size);
+        let f = Frame {
+            rect: Rect::from_min_max(pos2(0.0, 0.0), pos2(1000.0, 40.0)),
+            o: Orientation::Horizontal,
+            k: 1.0,
+            pixels: PixelGrid::POINTS,
+        };
+        let flip = 1000.0 - f64::from(CURSOR_AFTER_ROOM_EM) * em;
+        let back = 1000.0 - f64::from(CURSOR_AFTER_ROOM_EM + CURSOR_SIDE_HYSTERESIS_EM) * em;
+        let sides: Vec<bool> = [
+            10.0,
+            600.0,
+            flip - 1.0,
+            flip + 1.0,
+            flip - 1.0,
+            back + 1.0,
+            flip + 1.0,
+            back - 1.0,
+            flip - 1.0,
+        ]
+        .into_iter()
+        .map(|along| cursor_after(&ctx, &f, &theme, along))
+        .collect();
+        assert_eq!(sides, [true, true, true, false, false, false, false, true, true], "flip {flip}, back {back}");
+        let other = Frame { rect: Rect::from_min_max(pos2(0.0, 0.0), pos2(500.0, 40.0)), ..f };
+        assert!(cursor_after(&ctx, &other, &theme, 10.0), "another axis keeps its own side");
     }
 }
