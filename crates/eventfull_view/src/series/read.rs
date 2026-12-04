@@ -481,7 +481,7 @@ impl<'a> Columns<'a> {
 
 /// Typed buffers raw samples are decoded into, one per element, and the samples as f64: kept by the lane.
 #[derive(Debug, Default)]
-pub(super) struct RawBufs {
+pub(crate) struct RawBufs {
     i8: Vec<i8>,
     i16: Vec<i16>,
     i32: Vec<i32>,
@@ -497,7 +497,7 @@ pub(super) struct RawBufs {
 
 /// Raw samples `range` as f64, read from the track by its element, handed to `f` part by part in sample order: the
 /// first sample's index, and per sample each channel's parts in turn (I, Q).
-pub(super) fn visit_raw<P: PieceSources>(
+pub(crate) fn visit_raw<P: PieceSources>(
     chain: &ChainReader<P>,
     (track, element): (TrackId, Element),
     range: Range<u64>,

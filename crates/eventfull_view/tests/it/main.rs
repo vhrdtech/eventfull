@@ -32,6 +32,7 @@ mod series_runs;
 mod series_wrap;
 mod transport;
 mod window;
+mod xy;
 
 use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};

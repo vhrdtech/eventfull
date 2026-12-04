@@ -28,7 +28,7 @@
 
 mod cursor;
 mod range;
-mod read;
+pub(crate) mod read;
 mod scale;
 mod wrap;
 

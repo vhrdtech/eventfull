@@ -18,6 +18,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Gallery page "A heading that wraps": a robot's heading at ±π, zoomed in and out (TL-20).
 - The skimmer: `Shared::skim` and `ViewState::set_skim` share the time under the pointer; the timeline draws another view's (IX-1).
 - `ViewLink`: a view without a time window links to a `ViewContext` itself (API-1).
+- `eventfull_view::xy`: a run's path from x, y and heading series, traced within a point budget (TL-150).
+- `eventfull_samples::xy::PoseStore` and `eventfull_datagen::pose`: runs of a robot driving figure-eights (TL-150).
 
 ### Changed
 

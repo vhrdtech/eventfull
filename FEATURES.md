@@ -1270,11 +1270,13 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/packets/` (`mod.rs`, `text.rs`), `eventfull_timeline/src/packets.rs`; P2555#3dec-1301.
   - Tested: `eventfull_view/tests/it/packets.rs` `a_row_wraps_its_line_until_the_next_item`; `eventfull_gpu` `v02_*`
     snapshots.
-- 📋 **TL-150 xy-view**
+- 🚧 **TL-150 xy-view**
   - A spatial view beside the timeline: a path from two series (x, y) with optional heading, over a host-drawn background.
-  - Cursor, hover and selection link both ways through `ViewContext` (API-1): the selection highlights its stretch of
-    path, a click on the path moves the cursor; several runs as ghost layers.
-  - Open: everything; first consumer gripandgo (micromouse pose over the maze). Covers TL-20's open 2D orientation plot.
+    The model reads a run's path and traces it from a hierarchy of boxes within a point budget.
+  - Where: `eventfull_view/src/xy/` (`XyPath`, `XyTransform`, `read_path`, `runs_with`); `eventfull_samples/src/xy.rs`.
+  - Tested: `eventfull_view/tests/it/xy.rs`.
+  - Open: the widget linked through `ViewContext` (API-1); first consumer gripandgo (micromouse pose over the maze).
+    Covers TL-20's open 2D orientation plot.
 - ✅ **TL-154 speed-sound**
   - Forward play above real time plays the sound at its own pitch: WSOLA in pure Rust, 40 ms frames, a 10 ms seek.
   - The sound clock counts the samples heard times the speed, so the picture keeps to the sound; backward has none.
