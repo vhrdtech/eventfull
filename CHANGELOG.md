@@ -12,6 +12,19 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- Comment payload with tags and resolve state; replies by a user item's `parent`, one level deep (MRK-5).
+- `DefineActor` call names an actor; the model keeps the names (MRK-5).
+- Deleting a user item deletes its replies in one entry; its undo puts each back (MRK-5).
+- `Refusal::User`: missing or nested parent, over a limit, malformed comment (MRK-5).
+
+### Changed
+
+- Breaking: `UserItem.anchor` became `anchors` (0 to 64) and `parent`; `Anchor`'s track, item and field became `On` (MRK-7).
+- Breaking: `eventfull_core` and `eventfull_view` moved to wire line w2.0; w1 projects and layouts are refused (MRK-7).
+- Breaking: `Gesture::grab` returns `None` for an item without anchors; `IntentError::NoAnchor` added (MRK-7).
+
 ## [0.57.2] - 2026-12-04
 
 ### Added

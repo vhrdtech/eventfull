@@ -17,10 +17,11 @@ use ww_tape::TypedItemOwned;
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
 pub struct ActorId(pub u64);
 
-/// An actor's name and kind.
+/// An actor's name and kind, as [DefineActor](crate::Call::DefineActor) puts it on the project track.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct ActorDef<'i> {
     pub id: ActorId,
+    /// At most [ACTOR_NAME_BYTES_MAX] bytes.
     pub name: &'i str,
     pub kind: ActorKind,
 }
@@ -33,33 +34,108 @@ pub enum ActorKind {
     Tool,
 }
 
+/// Anchors one user item may have ([UserItem::anchors]).
+pub const ANCHORS_MAX: usize = 64;
+/// Bytes of a comment's text ([Comment::text]).
+pub const TEXT_BYTES_MAX: usize = 16 * 1024;
+/// Tags of one comment ([Comment::tags]).
+pub const TAGS_MAX: usize = 16;
+/// Bytes of one tag of a comment.
+pub const TAG_BYTES_MAX: usize = 48;
+/// Bytes of an actor's name ([ActorDef::name]).
+pub const ACTOR_NAME_BYTES_MAX: usize = 128;
+
 /// A user item: authoritative, apart from derived tracks, surviving any rerun.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
 pub struct UserItem<'i> {
     /// The entry that created it.
     pub id: EntryRef,
-    pub anchor: Anchor<'i>,
-    /// A [Marker], a [Label] or an application's own type.
+    /// Where it sits and what it is about: none for an item about the whole project, at most [ANCHORS_MAX].
+    pub anchors: RefVec<'i, Anchor<'i>>,
+    /// The item it belongs to: a reply's thread root, a drawing's comment. A parent has no parent of its own.
+    pub parent: Option<EntryRef>,
+    /// A [Marker], a [Label], a [Comment] or an application's own type.
     pub payload: TypedItem<'i>,
     /// The derived item this one was copied from for editing (Q5); the derived track stays as written.
     pub based_on: Option<ItemRef>,
 }
 
-/// Where a user item sits (MRK-7, R3).
+/// Where a user item sits and what it points at (MRK-7, R3).
 ///
 /// Always on the clock of the thing pointed at, never on a view's reference clock, so a better clock map moves the
-/// item with its data. With a track and an exact item, it still resolves by clock and track when that item's run
-/// is gone, and the view marks it.
+/// item with its data. It still resolves by clock and place when the items it names are gone, and the view marks it.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct Anchor<'i> {
     pub clock: ClockKey,
     pub place: Place,
-    /// The track the item is about; none for a mark on time alone.
-    pub track: Option<TrackId>,
-    /// The exact item, while its run exists; gc does not keep a run for it.
-    pub item: Option<ItemRef>,
-    /// A field of that item, by its path in the item's type (`header.len`); empty for the whole item.
-    pub field: &'i str,
+    pub on: On<'i>,
+}
+
+/// What an [Anchor] points at.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq), ww_repr = u4)]
+pub enum On<'i> {
+    /// A time alone, on every track.
+    Time,
+    /// A stretch of one track.
+    Track(TrackId),
+    /// `count` stored items of one track from `first`, while their run exists; gc does not keep a run for them.
+    Items {
+        first: ItemRef,
+        count: u64,
+        /// A field of those items, by its path in their type (`header.len`); empty for the whole item.
+        field: &'i str,
+    },
+    /// Another user item: a marker, a drawing.
+    User(EntryRef),
+}
+
+#[cfg(feature = "std")]
+impl OnOwned {
+    /// The track pointed at; none for a time alone or a user item.
+    pub fn track(&self) -> Option<TrackId> {
+        match self {
+            Self::Track(t) => Some(*t),
+            Self::Items { first, .. } => Some(first.track),
+            _ => None,
+        }
+    }
+
+    /// The first item pointed at; none but for [OnOwned::Items].
+    pub fn item(&self) -> Option<ItemRef> {
+        match self {
+            Self::Items { first, .. } => Some(*first),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl UserItemOwned {
+    /// The first anchor; none for an item about the whole project.
+    pub fn anchor(&self) -> Option<&AnchorOwned> {
+        self.anchors.first()
+    }
+}
+
+/// A comment (MRK-5): a thread's root when it has no parent, else a reply to the root its parent names.
+///
+/// A thread's state is the newest `state` set among its root and replies, in project-track order; its author is the
+/// actor of the entry that created the root.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Comment<'i> {
+    /// Plain text: `#tag`, `@name` and `[n]` (the thread's anchor n) are recognised; at most [TEXT_BYTES_MAX] bytes.
+    pub text: &'i str,
+    /// A root's tags, empty on a reply: at most [TAGS_MAX], each at most [TAG_BYTES_MAX] bytes.
+    pub tags: RefVec<'i, &'i str>,
+    /// A change of the thread's state made with this comment; none for a plain comment.
+    pub state: Option<ThreadState>,
+}
+
+/// A thread's state, as a comment changes it.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum ThreadState {
+    Resolved,
+    Reopened,
 }
 
 /// A tick or a span on the anchor's clock.

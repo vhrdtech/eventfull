@@ -39,7 +39,7 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   - `ids.rs` (track identity, run and item ids), `run.rs` (run record, `RunDescribe`, store notes), `media.rs`, `hints.rs` (a producer's hints for a track's lane).
   - `Project` trait in `lib.rs`, one call per change; `entry.rs` (`Entry`, `Call`), `project.rs` (refusals), `model.rs` (each call's effect and inverse), `user.rs` (user items, actors).
   - Time types are `eventfull_time`'s own; type refs, typed items, dimensions and track kinds are ww_tape's, both re-exported.
-  - No I/O. Saved data on wire `w1.2` (*Saved formats*); `own_snapshot!()` embeds the saved snapshot's bundle and its ApiHash.
+  - No I/O. Saved data on wire `w2.0` (*Saved formats*); `own_snapshot!()` embeds the saved snapshot's bundle and its ApiHash.
 - `crates/eventfull_time/` — the time types (CORE-62): `clock.rs`, `tick.rs`, `period.rs`, `map/` (clock maps, composition, inverse), `epoch.rs` (epoch chains, wide ticks), `axis.rs` (view anchor, f64 affines).
   - no_std with alloc on exact_units; keep it building for `wasm32-unknown-unknown`. Exact or refused: every rounding is named.
   - Feature `shrink_wrap` derives the wire forms on the types themselves (validate hooks keep the constructors' rules).
@@ -85,10 +85,11 @@ is a breaking change: say so in the CHANGELOG and, if practical, open the matchi
 ## Saved formats
 
 - The types of `eventfull_time`, `eventfull_core` and `eventfull_view` are saved data (project and stream files, layouts),
-  on wire_weaver's w1 line: `[package.metadata.wire_weaver]` and each crate's `VERSION`.
+  on a stable wire_weaver line (`eventfull_time` w1, `eventfull_core` and `eventfull_view` w2): `[package.metadata.wire_weaver]`
+  and each crate's `VERSION`.
 - They change only by wire_weaver's evolution rules (`docs/evolution/rules.md`): fields appended with `#[default]`, variants
-  appended, nothing renamed, retyped, reordered or removed without a new wire line (`w2.0`). Bump the wire revision and mark
-  what is new `#[since = "w1.N"]`. Never write a reader of an older shape: a file of another line is refused, not converted.
+  appended, nothing renamed, retyped, reordered or removed without a new wire line. Bump the wire revision and mark
+  what is new `#[since = "wL.N"]`. Never write a reader of an older shape: a file of another line is refused, not converted.
 - Each piece of a project or stream file names its format, `eventfull_core::VERSION` (`FileFormat`); a reader refuses a newer revision.
 - `just lint` checks each change against `api_snapshots/` (`eventfull_evolution`) and keeps main's snapshots as they are.
 

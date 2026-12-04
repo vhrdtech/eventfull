@@ -7,7 +7,7 @@ use core::fmt;
 
 use eventfull_core::{
     Actor, AnchorOwned, CallOwned, DeleteItem, DrawOn, DrawingOwned, EntryOwned, EntryRef, GradeOwned, ItemRef, LabelOwned, MarkerOwned,
-    OpenId, Place, SNAPSHOT_API_HASH, Tick, TickSpan, TypeRefOwned, TypedItemOwned, UserItemOwned, crate_version,
+    OnOwned, OpenId, Place, SNAPSHOT_API_HASH, Tick, TickSpan, TypeRefOwned, TypedItemOwned, UserItemOwned, crate_version,
 };
 use shrink_wrap::prelude::{SerializeShrinkWrapOwned, ShrinkWrapError};
 
@@ -77,8 +77,8 @@ pub enum EditIntent {
         /// The item as it is to be; its id is `item`'s.
         with: UserItemOwned,
     },
-    /// `item` moved to `to`, a place of the same kind and, for a span, the same length, on its anchor's clock.
-    /// It no longer sits on an exact derived item, so the anchor's `item` and `field` are dropped; its track stays.
+    /// `item` moved to `to`, a place of the same kind and, for a span, the same length, on its first anchor's clock.
+    /// It no longer sits on exact derived items, so an anchor on items becomes one on their track.
     Move {
         /// The version the item was read at.
         read_at: ItemVersion,
@@ -87,7 +87,7 @@ pub enum EditIntent {
         /// Where it goes.
         to: Place,
     },
-    /// A span item given a new span on its anchor's clock.
+    /// A span item given a new span on its first anchor's clock.
     Resize {
         /// The version the item was read at.
         read_at: ItemVersion,
@@ -147,6 +147,8 @@ pub enum IntentError {
     OtherItem,
     /// A drawing on a row anchored at a tick: its x runs across a span.
     RowNeedsSpan,
+    /// A move or a resize of an item with no anchor: it sits nowhere.
+    NoAnchor,
     /// The payload did not encode.
     Encode(ShrinkWrapError),
 }
@@ -162,6 +164,7 @@ impl fmt::Display for IntentError {
             Self::Gone { .. } => write!(f, "the item is gone"),
             Self::OtherItem => write!(f, "a replace keeps the item's id"),
             Self::RowNeedsSpan => write!(f, "a drawing on a row is anchored to a span"),
+            Self::NoAnchor => write!(f, "the item has no anchor to move"),
             Self::Encode(e) => write!(f, "encoding the payload: {e}"),
         }
     }
@@ -177,7 +180,7 @@ impl core::error::Error for IntentError {
 }
 
 impl EditIntent {
-    /// The call this intent makes and the calls that undo it; a new item takes the id `id`. `now` tells the version
+    /// The call this intent makes and the calls that undo it, a deleted item's children aside; a new item takes the id `id`. `now` tells the version
     /// an item has in the project now, none when it is gone; an edit of an item at another version is refused.
     pub fn call(&self, id: EntryRef, now: &dyn Fn(EntryRef) -> Option<ItemVersion>) -> Result<(CallOwned, Vec<CallOwned>), IntentError> {
         if let Self::Move { item, read_at, .. }
@@ -192,7 +195,13 @@ impl EditIntent {
             }
         }
         let created = |anchor: &AnchorOwned, payload: TypedItemOwned| {
-            let item = UserItemOwned { id, anchor: anchor.clone(), payload, based_on: None };
+            let item = UserItemOwned {
+                id,
+                anchors: vec![anchor.clone()],
+                parent: None,
+                payload,
+                based_on: None,
+            };
             (CallOwned::PutItem(item), vec![CallOwned::DeleteItem(DeleteItem { id })])
         };
         Ok(match self {
@@ -208,7 +217,8 @@ impl EditIntent {
             Self::CopyDerived { anchor, payload, based_on } => {
                 let item = UserItemOwned {
                     id,
-                    anchor: anchor.clone(),
+                    anchors: vec![anchor.clone()],
+                    parent: None,
                     payload: payload.clone(),
                     based_on: Some(*based_on),
                 };
@@ -221,30 +231,33 @@ impl EditIntent {
                 replaced(item, with.clone())
             }
             Self::Move { item, to, .. } => {
-                let same_kind = matches!((item.anchor.place, to), (Place::At(_), Place::At(_)) | (Place::Span(_), Place::Span(_)));
+                let from = item.anchor().ok_or(IntentError::NoAnchor)?.place;
+                let same_kind = matches!((from, to), (Place::At(_), Place::At(_)) | (Place::Span(_), Place::Span(_)));
                 if !same_kind {
                     return Err(IntentError::PlaceKind);
                 }
-                if let (Place::Span(from), Place::Span(to)) = (item.anchor.place, to)
+                if let (Place::Span(from), Place::Span(to)) = (from, to)
                     && from.len() != to.len()
                 {
                     return Err(IntentError::LengthChanged);
                 }
                 let mut moved = item.clone();
-                moved.anchor.place = *to;
-                moved.anchor.item = None;
-                moved.anchor.field.clear();
+                let anchor = moved.anchors.first_mut().ok_or(IntentError::NoAnchor)?;
+                anchor.place = *to;
+                if let OnOwned::Items { first, .. } = anchor.on {
+                    anchor.on = OnOwned::Track(first.track);
+                }
                 replaced(item, moved)
             }
             Self::Resize { item, span, .. } => {
-                if !matches!(item.anchor.place, Place::Span(_)) {
+                if !matches!(item.anchor().ok_or(IntentError::NoAnchor)?.place, Place::Span(_)) {
                     return Err(IntentError::NotASpan);
                 }
                 if span.is_instant() {
                     return Err(IntentError::Instant);
                 }
                 let mut resized = item.clone();
-                resized.anchor.place = Place::Span(*span);
+                resized.anchors.first_mut().ok_or(IntentError::NoAnchor)?.place = Place::Span(*span);
                 replaced(item, resized)
             }
             Self::Delete { item, .. } => (CallOwned::DeleteItem(DeleteItem { id: item.id }), vec![CallOwned::PutItem(item.clone())]),

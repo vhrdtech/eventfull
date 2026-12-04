@@ -12,9 +12,9 @@ use ww_version::FullVersion;
 use ww_version::FullVersionOwned;
 
 use crate::ids::{RunId, TrackId};
+use crate::user::{ActorDef, ActorId, UserItem};
 #[cfg(feature = "std")]
-use crate::user::UserItemOwned;
-use crate::user::{ActorId, UserItem};
+use crate::user::{ActorDefOwned, UserItemOwned};
 use eventfull_time::{ClockKey, ClockSpan, MapSegment, Tick, TickSpan};
 
 /// One project: 16 random bytes given when it is created, new for a project saved under another name.
@@ -200,6 +200,10 @@ pub enum Call<'i> {
     /// A track of a run recorded nothing over a stretch: its writer lost the source there.
     #[since = "w1.1"]
     Gap(Gap),
+
+    // A call about the project, on the project track
+    /// An actor's name and kind: put before its first entry in the project, and again when they change.
+    DefineActor(ActorDef<'i>),
 }
 
 /// A run and tracks of it: those it began with, or those added.
@@ -373,7 +377,7 @@ pub struct Detach {
     pub file: FileId,
 }
 
-/// A user item deleted, by its id.
+/// A user item deleted, by its id, with every item whose parent it is: their puts, in order, undo it.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
 pub struct DeleteItem {
     pub id: EntryRef,

@@ -9,6 +9,9 @@
 //! it is one of these, is in force again. An actor's undo takes back its newest edit in force
 //! ([ProjectModel::undo_next]), its redo its newest undo in force since its last edit ([ProjectModel::redo_next]).
 //! An entry is undone only while nothing in force after it changed what it changed ([Refusal::ChangedSince]).
+//!
+//! User items form threads one level deep: an item's parent has no parent of its own. A delete of an item takes its
+//! children with it in the same entry, and its inverse puts every one back.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::string::String;
@@ -24,8 +27,11 @@ use crate::entry::{
 };
 use crate::ids::{RunId, TrackId};
 use crate::layers::Made;
-use crate::project::{Missing, Refusal};
-use crate::user::{ActorId, UserItemOwned};
+use crate::project::{Limit, Missing, Refusal, UserRefusal};
+use crate::user::{
+    ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDefOwned, ActorId, AnchorOwned, CommentOwned, OnOwned, TAG_BYTES_MAX, TAGS_MAX, TEXT_BYTES_MAX,
+    UserItemOwned,
+};
 
 /// What a project's calls have made of it: the part of a [ProjectModel] two models compare by.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -46,6 +52,8 @@ pub struct ProjectState {
     pub files: BTreeMap<FileId, AttachOwned>,
     /// Mirrors by path, with their tracks (none for the whole file).
     pub mirrors: BTreeMap<String, Option<Vec<TrackId>>>,
+    /// Actors by id, as their newest definition names them.
+    pub actors: BTreeMap<ActorId, ActorDefOwned>,
 }
 
 /// One run of a [ProjectState].
@@ -109,9 +117,13 @@ pub struct CutState {
 }
 
 impl ProjectState {
-    /// The user items anchored to `track`, or to time alone when none, by id.
+    /// The user items with an anchor on `track`, or on time alone when none, by id.
     pub fn items_on(&self, track: Option<TrackId>) -> impl Iterator<Item = &UserItemOwned> {
-        self.items.values().filter(move |i| i.anchor.track == track)
+        let on = move |a: &AnchorOwned| match track {
+            Some(t) => a.on.track() == Some(t),
+            None => matches!(a.on, OnOwned::Time),
+        };
+        self.items.values().filter(move |i| i.anchors.iter().any(on))
     }
 
     /// The manual map segments from clock `from` to clock `to`, in order.
@@ -203,6 +215,8 @@ pub struct ProjectModel {
     applied: u64,
     /// An undo or a redo applies an entry's inverse: a put of a withdrawn put's tracks puts them back on that put.
     replaying: bool,
+    /// The user items whose parent each item is, for those that have any.
+    children: BTreeMap<EntryRef, BTreeSet<EntryRef>>,
 }
 
 /// The result of one call: the inverse, or a refusal.
@@ -224,6 +238,7 @@ impl ProjectModel {
             wall: Tick(0),
             applied: 0,
             replaying: false,
+            children: BTreeMap::new(),
         }
     }
 
@@ -244,7 +259,7 @@ impl ProjectModel {
             self.actor = actor_before;
         })?;
         if call.of().is_none() {
-            for s in subjects(at, call) {
+            for s in subjects(at, call, &inverse) {
                 self.touched.entry(s).or_default().push(at);
             }
         }
@@ -321,6 +336,16 @@ impl ProjectModel {
         self.writer(&Subject::Item(id))
     }
 
+    /// The user items whose parent `id` is, in id order: a thread's replies, a comment's drawings.
+    pub fn children(&self, id: EntryRef) -> impl Iterator<Item = EntryRef> + '_ {
+        self.children.get(&id).into_iter().flatten().copied()
+    }
+
+    /// The name of actor `id` its newest definition gives; none for an actor never defined.
+    pub fn actor_name(&self, id: ActorId) -> Option<&str> {
+        self.state.actors.get(&id).map(|a| a.name.as_str())
+    }
+
     /// The actor who made entry `at`; none for an entry not applied.
     pub fn actor_of(&self, at: EntryRef) -> Option<ActorId> {
         self.entries.get(&at).map(|a| a.actor)
@@ -339,7 +364,7 @@ impl ProjectModel {
             while let Some(of) = self.entries.get(&x).and_then(|a| a.call.of()) {
                 x = of;
             }
-            self.entries.get(&x).is_some_and(|e| subjects(x, &e.call).contains(&subject))
+            self.entries.get(&x).is_some_and(|e| subjects(x, &e.call, &e.inverse).contains(&subject))
         })
     }
 
@@ -692,16 +717,18 @@ impl ProjectModel {
             }
             _ => {}
         }
+        match call {
+            CallOwned::PutItem(item) => return Some(self.put_item(item)),
+            CallOwned::DeleteItem(DeleteItem { id }) => return Some(self.delete_item(*id)),
+            _ => {}
+        }
         let s = &mut self.state;
         Some(match call {
-            CallOwned::PutItem(item) => Ok(vec![match s.items.insert(item.id, item.clone()) {
-                Some(old) => CallOwned::PutItem(old),
-                None => CallOwned::DeleteItem(DeleteItem { id: item.id }),
-            }]),
-            CallOwned::DeleteItem(DeleteItem { id }) => match s.items.remove(id) {
-                Some(old) => Ok(vec![CallOwned::PutItem(old)]),
-                None => Err(Refusal::Missing(Missing::Entry(*id))),
-            },
+            CallOwned::DefineActor(a) if a.name.len() > ACTOR_NAME_BYTES_MAX => Err(over(Limit::ActorNameBytes)),
+            CallOwned::DefineActor(a) => {
+                s.actors.insert(a.id, a.clone());
+                Ok(Vec::new())
+            }
             CallOwned::PutMapSegment(p) => {
                 let key = (p.from, p.to, p.segment.a0());
                 Ok(vec![match s.segments.insert(key, p.segment) {
@@ -723,6 +750,52 @@ impl ProjectModel {
             }),
             _ => return None,
         })
+    }
+
+    /// A user item put, new or over the one with its id; a delete or the old item undoes it.
+    fn put_item(&mut self, item: &UserItemOwned) -> Applied {
+        check_item(item)?;
+        if let Some(parent) = item.parent {
+            let p = self.state.items.get(&parent).ok_or(Refusal::User(UserRefusal::ParentGone { parent }))?;
+            if p.parent.is_some() || parent == item.id || self.children.contains_key(&item.id) {
+                return Err(Refusal::User(UserRefusal::Nested { parent }));
+            }
+        }
+        let old = self.state.items.insert(item.id, item.clone());
+        if let Some(parent) = old.as_ref().and_then(|o| o.parent) {
+            self.unlink(parent, item.id);
+        }
+        if let Some(parent) = item.parent {
+            self.children.entry(parent).or_default().insert(item.id);
+        }
+        Ok(vec![match old {
+            Some(old) => CallOwned::PutItem(old),
+            None => CallOwned::DeleteItem(DeleteItem { id: item.id }),
+        }])
+    }
+
+    /// A user item deleted with its children; puts of it and then of each child undo it.
+    fn delete_item(&mut self, id: EntryRef) -> Applied {
+        let old = self.state.items.remove(&id).ok_or(Refusal::Missing(Missing::Entry(id)))?;
+        if let Some(parent) = old.parent {
+            self.unlink(parent, id);
+        }
+        let mut undo = vec![CallOwned::PutItem(old)];
+        for child in self.children.remove(&id).into_iter().flatten() {
+            let child = self.state.items.remove(&child).expect("the children index names only items the model holds");
+            undo.push(CallOwned::PutItem(child));
+        }
+        Ok(undo)
+    }
+
+    /// `child` no longer has `parent` as its parent.
+    fn unlink(&mut self, parent: EntryRef, child: EntryRef) {
+        if let Some(c) = self.children.get_mut(&parent) {
+            c.remove(&child);
+            if c.is_empty() {
+                self.children.remove(&parent);
+            }
+        }
     }
 
     /// Undo, redo and revert; none for another call. Each applies the named entry's inverse, and its own inverse is
@@ -764,7 +837,7 @@ impl ProjectModel {
         let Some(edit) = self.entries.get(&x) else {
             return Err(Refusal::Missing(Missing::Entry(x)));
         };
-        for s in subjects(x, &edit.call) {
+        for s in subjects(x, &edit.call, &edit.inverse) {
             let later = self.touched.get(&s).into_iter().flatten().rev().find(|at| self.in_force(**at));
             match later {
                 Some(by) if leaves && *by != x => return Err(Refusal::ChangedSince { of, by: *by }),
@@ -814,9 +887,44 @@ impl ProjectModel {
     }
 }
 
-/// What the entry at `at` making `call` changes; nothing for an undo, a redo or a revert, whose changes are those of
-/// the entry they name.
-fn subjects(at: EntryRef, call: &CallOwned) -> Vec<Subject> {
+/// The refusal of a list or a text longer than `limit`.
+fn over(limit: Limit) -> Refusal {
+    Refusal::User(UserRefusal::OverLimit(limit))
+}
+
+/// Whether a payload of type `ty` is eventfull's own [Comment](crate::Comment).
+fn is_comment(ty: &crate::TypeRefOwned) -> bool {
+    ty.krate.crate_id == env!("CARGO_PKG_NAME") && ty.path == "Comment"
+}
+
+/// The limits of a user item: its anchors, and a comment's text and tags.
+fn check_item(item: &UserItemOwned) -> Result<(), Refusal> {
+    if item.anchors.len() > ANCHORS_MAX {
+        return Err(over(Limit::Anchors));
+    }
+    if !is_comment(&item.payload.ty) {
+        return Ok(());
+    }
+    use shrink_wrap::prelude::DeserializeShrinkWrapOwned;
+    // a refusal is a wire value: the decode error's detail does not cross it
+    let Ok(comment) = CommentOwned::from_ww_bytes_owned(&item.payload.value) else {
+        return Err(Refusal::User(UserRefusal::Malformed));
+    };
+    if comment.text.len() > TEXT_BYTES_MAX {
+        return Err(over(Limit::TextBytes));
+    }
+    if comment.tags.len() > TAGS_MAX {
+        return Err(over(Limit::Tags));
+    }
+    if comment.tags.iter().any(|t| t.len() > TAG_BYTES_MAX) {
+        return Err(over(Limit::TagBytes));
+    }
+    Ok(())
+}
+
+/// What the entry at `at` making `call`, undone by `inverse`, changes; nothing for an undo, a redo or a revert, whose
+/// changes are those of the entry they name. A delete of a user item changes its children too, which its inverse puts.
+fn subjects(at: EntryRef, call: &CallOwned, inverse: &[CallOwned]) -> Vec<Subject> {
     let fact = |at: EntryRef| match at {
         EntryRef::Fact(f) => Some(f),
         EntryRef::Project(_) => None,
@@ -835,7 +943,13 @@ fn subjects(at: EntryRef, call: &CallOwned) -> Vec<Subject> {
         CallOwned::EndMirror(m) => vec![Subject::Mirror(m.path.clone())],
         CallOwned::MirrorFailed(m) => vec![Subject::Mirror(m.path.clone())],
         CallOwned::PutItem(i) => vec![Subject::Item(i.id)],
-        CallOwned::DeleteItem(d) => vec![Subject::Item(d.id)],
+        CallOwned::DeleteItem(d) => {
+            let children = inverse.iter().filter_map(|c| match c {
+                CallOwned::PutItem(i) if i.id != d.id => Some(Subject::Item(i.id)),
+                _ => None,
+            });
+            core::iter::once(Subject::Item(d.id)).chain(children).collect()
+        }
         CallOwned::PutMapSegment(p) => vec![Subject::Segment(p.from, p.to, p.segment.a0())],
         CallOwned::DropMapSegment(d) => vec![Subject::Segment(d.from, d.to, d.a0)],
         CallOwned::Pin(p) => vec![Subject::Pin(p.track, p.run)],

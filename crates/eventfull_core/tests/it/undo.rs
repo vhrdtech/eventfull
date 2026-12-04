@@ -8,7 +8,7 @@ use exact_units::Ratio64;
 use proptest::prelude::*;
 
 use crate::entries::{ACTOR, PROJECT};
-use crate::round_trip::{item, run, span};
+use crate::round_trip::{item_at, run, span};
 
 const OTHER: Actor = Actor { id: ActorId(2), session: 9 };
 const T: TrackId = TrackId(5);
@@ -33,8 +33,7 @@ fn put(r: u8) -> CallOwned {
 fn marker(n: u64, at: i64) -> UserItemOwned {
     UserItemOwned {
         id: EntryRef::Project(ProjectRef { project: PROJECT, ordinal: n }),
-        anchor: AnchorOwned { place: Place::At(Tick(at)), ..item().anchor },
-        ..item()
+        ..item_at(Place::At(Tick(at)))
     }
 }
 
@@ -253,9 +252,10 @@ fn manual_segments_override_a_map() {
 #[test]
 fn items_on_a_track() {
     let mut m = begun();
-    let on = |track: Option<TrackId>, n: u64| UserItemOwned {
-        anchor: AnchorOwned { track, ..marker(n, 0).anchor },
-        ..marker(n, 0)
+    let on = |track: Option<TrackId>, n: u64| {
+        let mut item = marker(n, 0);
+        item.anchors[0].on = track.map_or(OnOwned::Time, OnOwned::Track);
+        item
     };
     for (n, track) in [(1, Some(T)), (2, Some(TrackId(6))), (3, None), (4, Some(T))] {
         apply(&mut m, ACTOR, CallOwned::PutItem(on(track, n)));
