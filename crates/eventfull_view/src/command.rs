@@ -9,6 +9,7 @@ use crate::lanes::TrackInfo;
 use crate::layout::{GroupKeyOwned, LayoutOwned};
 use crate::overlay::OverlayStyle;
 use crate::selection::Selection;
+use crate::series::{CursorReadout, Digits, DigitsFrom};
 use crate::state::ViewState;
 use crate::window::WindowError;
 
@@ -27,6 +28,12 @@ pub enum ArgKind {
     Group,
     /// A debug overlay style.
     OverlayStyle,
+    /// A lane's significant digits (TL-45).
+    Digits,
+    /// Where a series lane counts its digits (TL-45).
+    DigitsFrom,
+    /// What a series lane writes at the cursor between two samples (TRK-2).
+    CursorReadout,
 }
 
 /// One argument value, as a palette or a script passes it.
@@ -44,6 +51,12 @@ pub enum CommandArg {
     Group(GroupKeyOwned),
     /// A debug overlay style.
     OverlayStyle(OverlayStyle),
+    /// A lane's significant digits (TL-45).
+    Digits(Digits),
+    /// Where a series lane counts its digits (TL-45).
+    DigitsFrom(DigitsFrom),
+    /// What a series lane writes at the cursor between two samples (TRK-2).
+    CursorReadout(CursorReadout),
 }
 
 /// A command as a palette lists it.
@@ -62,22 +75,30 @@ pub struct CommandSpec {
     pub args: &'static [(&'static str, ArgKind)],
 }
 
-/// The one table of view commands: each line gives the variant, its argument, its stable id, title, description and default key, and
-/// [Command], [COMMANDS], [Command::id], [Command::args] and [Command::from_id] are all made from it.
+/// The one table of view commands: each line gives the variant, its arguments (none, one, or two after a `;`), its
+/// stable id, title, description and default key, and [Command], [COMMANDS], [Command::id], [Command::args] and
+/// [Command::from_id] are all made from it.
 macro_rules! commands {
     ($(
         $(#[doc = $doc:literal])*
-        $variant:ident $( ( $kind:ident : $ty:ty, $arg:literal ) )? => $id:literal, $title:literal, $desc:literal, $key:expr;
+        $variant:ident $( ( $kind:ident : $ty:ty, $arg:literal $( ; $kind2:ident : $ty2:ty, $arg2:literal )? ) )?
+            => $id:literal, $title:literal, $desc:literal, $key:expr;
     )*) => {
         /// One view command with its arguments.
         #[derive(Debug, Clone, PartialEq, Eq)]
         pub enum Command {
-            $( $(#[doc = $doc])* $variant $( ($ty) )?, )*
+            $( $(#[doc = $doc])* $variant $( ($ty $(, $ty2)?) )?, )*
         }
 
         /// Every view command, in palette order.
         pub const COMMANDS: &[CommandSpec] = &[
-            $( CommandSpec { id: $id, title: $title, description: $desc, key: $key, args: &[ $( ($arg, ArgKind::$kind) )? ] }, )*
+            $( CommandSpec {
+                id: $id,
+                title: $title,
+                description: $desc,
+                key: $key,
+                args: &[ $( ($arg, ArgKind::$kind) $(, ($arg2, ArgKind::$kind2))? )? ],
+            }, )*
         ];
 
         impl Command {
@@ -91,8 +112,7 @@ macro_rules! commands {
             /// The arguments, in the order of the command's [CommandSpec].
             pub fn args(&self) -> Vec<CommandArg> {
                 match self {
-                    $( $( Command::$variant(v) => vec![CommandArg::$kind(v.clone())], )? )*
-                    _ => Vec::new(),
+                    $( commands!(@pattern $variant, [a, b] $(, $kind $(, $kind2)?)?) => commands!(@args [a, b] $(, $kind $(, $kind2)?)?), )*
                 }
             }
 
@@ -100,7 +120,7 @@ macro_rules! commands {
             pub fn from_id(id: &str, args: Vec<CommandArg>) -> Result<Command, CommandError> {
                 let mut args = args.into_iter();
                 let cmd = match id {
-                    $( $id => commands!(@build $variant, args $(, $kind)?).ok_or(CommandError::Arguments { id: $id })?, )*
+                    $( $id => commands!(@build $variant, args $(, $kind $(, $kind2)?)?).ok_or(CommandError::Arguments { id: $id })?, )*
                     _ => return Err(CommandError::UnknownId(id.to_owned())),
                 };
                 Ok(cmd)
@@ -119,6 +139,19 @@ macro_rules! commands {
             _ => None,
         }
     };
+    (@build $variant:ident, $args:ident, $kind:ident, $kind2:ident) => {
+        match ($args.next(), $args.next(), $args.next()) {
+            (Some(CommandArg::$kind(v)), Some(CommandArg::$kind2(w)), None) => Some(Command::$variant(v, w)),
+            _ => None,
+        }
+    };
+    // a variant's pattern binding its arguments to the names given, so its arm's expression sees them
+    (@pattern $variant:ident, [$a:ident, $b:ident]) => { Command::$variant };
+    (@pattern $variant:ident, [$a:ident, $b:ident], $kind:ident) => { Command::$variant($a) };
+    (@pattern $variant:ident, [$a:ident, $b:ident], $kind:ident, $kind2:ident) => { Command::$variant($a, $b) };
+    (@args [$a:ident, $b:ident]) => { Vec::new() };
+    (@args [$a:ident, $b:ident], $kind:ident) => { vec![CommandArg::$kind($a.clone())] };
+    (@args [$a:ident, $b:ident], $kind:ident, $kind2:ident) => { vec![CommandArg::$kind($a.clone()), CommandArg::$kind2($b.clone())] };
 }
 
 commands! {
@@ -156,8 +189,8 @@ commands! {
     Fold(Group: GroupKeyOwned, "group") => "lanes.fold", "Fold group", "Folds a group into one summary lane.", None;
     /// Unfolds a group.
     Unfold(Group: GroupKeyOwned, "group") => "lanes.unfold", "Unfold group", "Opens a folded group.", None;
-    /// Undoes the last layout command (pin, hide, show, fold, overlay); the view's window and reference stay.
-    UndoLayout => "layout.undo", "Undo layout change", "Takes back the last change a layout command made: pinned, hidden and folded lanes and the overlay.", Some("Ctrl+Z");
+    /// Undoes the last layout command (pin, hide, show, fold, overlay, digits); the view's window and reference stay.
+    UndoLayout => "layout.undo", "Undo layout change", "Takes back the last change a layout command made: pinned, hidden and folded lanes, lane digits and the overlay.", Some("Ctrl+Z");
     /// Does again a layout command that was undone.
     RedoLayout => "layout.redo", "Redo layout change", "Does again the layout change that was taken back.", Some("Ctrl+Shift+Z");
     /// Pauses while playing, else plays forward in real time (IX-15).
@@ -174,6 +207,14 @@ commands! {
     DebugOverlay(Bool: bool, "on") => "view.debug_overlay", "Debug overlay", "Draws the debug overlay over the lanes, or stops.", None;
     /// Sets the debug overlay's style (TL-76): facts, layout or memory; its parts as the layout keeps them.
     DebugOverlayStyle(OverlayStyle: OverlayStyle, "style") => "view.debug_overlay_style", "Debug overlay style", "Picks what the debug overlay shows: facts, layout or memory.", None;
+    /// Sets how many significant digits a track's lane writes its values with (TL-45).
+    SetLaneDigits(Track: TrackId, "track"; Digits: Digits, "digits") => "lanes.set_digits", "Set lane digits", "Sets how many significant digits a track's lane writes its values with, its cursor one more.", None;
+    /// Puts a track's lane back to the default significant digits (TL-45).
+    DefaultLaneDigits(Track: TrackId, "track") => "lanes.default_digits", "Default lane digits", "Puts a track's lane back to the default significant digits.", None;
+    /// Sets where a track's series lane counts its digits: over its range's span or at its larger bound (TL-45).
+    SetLaneDigitsFrom(Track: TrackId, "track"; DigitsFrom: DigitsFrom, "from") => "lanes.digits_from", "Count lane digits over", "Counts a series lane's digits over its range's span, or at its larger bound.", None;
+    /// Sets what a track's series lane writes at the cursor between two samples (TRK-2).
+    SetLaneReadout(Track: TrackId, "track"; CursorReadout: CursorReadout, "readout") => "lanes.cursor_readout", "Lane cursor readout", "Writes the last sample, the line between the two, or both where the cursor lies between two samples.", None;
 }
 
 /// Which way to step.
@@ -261,7 +302,7 @@ impl From<WindowError> for CommandError {
 
 /// Layout changes a person can take back: the layout as it was before each layout command that changed it.
 ///
-/// Only the layout commands are in it (pin, hide, show, fold, overlay); moving the window or the selection is not.
+/// Only the layout commands are in it (pin, hide, show, fold, overlay, digits); moving the window or the selection is not.
 /// A new change drops what was undone. [apply] records into it and runs [Command::UndoLayout] and
 /// [Command::RedoLayout] from it. Undoing puts back lanes, groups, folds and the overlay; the layout's reference
 /// clock and saved window are the view's and stay as they are.
@@ -363,6 +404,10 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         Command::ShowLane(t) => layout.lane_mut(*t).hidden = false,
         Command::DebugOverlay(on) => layout.overlay.on = *on,
         Command::DebugOverlayStyle(s) => layout.overlay.style = *s,
+        Command::SetLaneDigits(t, d) => layout.lane_mut(*t).set_digits(Some(*d)),
+        Command::DefaultLaneDigits(t) => layout.lane_mut(*t).set_digits(None),
+        Command::SetLaneDigitsFrom(t, from) => layout.lane_mut(*t).digits_from = *from,
+        Command::SetLaneReadout(t, r) => layout.lane_mut(*t).cursor_readout = *r,
         Command::PlayPause => view.transport_mut().play_pause(),
         Command::Pause => view.transport_mut().pause(),
         Command::PlayForward => view.transport_mut().forward(),

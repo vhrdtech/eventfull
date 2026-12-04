@@ -450,7 +450,7 @@ fn is_row(m: &Mark) -> bool {
 fn start_along(m: &Mark) -> f64 {
     match m.glyph {
         Glyph::Instant { .. } => f64::midpoint(m.reach.0, m.reach.1),
-        Glyph::Span | Glyph::Group(_) => m.reach.0,
+        Glyph::Span | Glyph::Group(_) | Glyph::State { .. } => m.reach.0,
     }
 }
 
@@ -665,7 +665,7 @@ impl Placing<'_, '_> {
                 bars.extend_from_slice(events.bins(g));
                 (from..bars.len(), g.bins_from)
             }
-            Glyph::Instant { .. } | Glyph::Span => (0..0, a0),
+            Glyph::Instant { .. } | Glyph::Span | Glyph::State { .. } => (0..0, a0),
         };
         let mut g = Group {
             along0,
@@ -678,7 +678,7 @@ impl Placing<'_, '_> {
             count: m.count,
             exact: match &m.glyph {
                 Glyph::Group(g) => g.exact,
-                Glyph::Instant { .. } | Glyph::Span => true,
+                Glyph::Instant { .. } | Glyph::Span | Glyph::State { .. } => true,
             },
             flags: m.flags,
             severity: m.severity,

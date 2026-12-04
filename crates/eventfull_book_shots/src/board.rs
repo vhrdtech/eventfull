@@ -153,6 +153,9 @@ fn paint_panel(
                     _ => (&tapes.hour.reader, &tapes.hour.phase_a, "A", Channels::Overlay),
                 };
                 let input = SeriesLaneInput {
+                    digits: eventfull_view::series::Digits::DEFAULT,
+                    digits_from: eventfull_view::series::DigitsFrom::Span,
+                    readout: eventfull_view::series::CursorReadout::Held,
                     axis: &axis,
                     clock,
                     orientation: ORIENTATION,

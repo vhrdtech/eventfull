@@ -15,10 +15,12 @@ use eventfull_core::{RunId, TrackId};
 use eventfull_store::{Catalogue, ItemTimes, Store, Subscription, TrackFacts, TrackShape, Tracks};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick};
 use eventfull_view::decode::{DecoderKind, Decoders, ItemLooks, LaneDecoder, TOOLTIP_ITEMS_MAX, Tooltip};
-use eventfull_view::events::{BinCache, CountScale, EventLane, EventLaneInput, EventLayers, FlagTable, GroupGlyph, ItemTime};
+use eventfull_view::events::{
+    BinCache, CountScale, EventLane, EventLaneInput, EventLayers, FlagTable, GroupGlyph, ItemTime, StateLaneInput,
+};
 use eventfull_view::jump::Neighbours;
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
-use eventfull_view::series::{Channels, Extents, SeriesLane, SeriesLaneInput, ValueAxisState};
+use eventfull_view::series::{Channels, CursorReadout, Digits, DigitsFrom, Extents, SeriesLane, SeriesLaneInput, ValueAxisState};
 use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
@@ -50,6 +52,12 @@ pub(crate) struct LaneAsk {
     pub rows: RowRule,
     /// Where its glyph lane draws an item alone: where it shows, or at its start (TL-142).
     pub time: ItemTime,
+    /// The significant digits it writes values with, its readout one more (TL-45).
+    pub digits: Digits,
+    /// Where a series lane counts them: at its range's larger bound, or over its span (TL-45).
+    pub digits_from: DigitsFrom,
+    /// What a series lane writes at the cursor between two samples (TRK-2).
+    pub readout: CursorReadout,
 }
 
 /// A shared value range of a request: an overlay lane's host and which of its two ranges.
@@ -65,6 +73,9 @@ pub(crate) struct Request {
     /// Where the run starts on the view's clock: a lane group on a clock of its own has its first item there (TL-23).
     /// None puts it at the window's anchor.
     pub origin: Option<Tick>,
+    /// Where the run ends on the view's clock, a live run's newest tick: a state track's last state runs to it (TL-46).
+    /// None runs it to the window's end.
+    pub end: Option<Tick>,
     /// The lanes' length along the axis, in points.
     pub along_px: f64,
     /// Which way time runs.
@@ -134,6 +145,7 @@ impl Request {
         }
         self.window = other.window;
         self.origin = other.origin;
+        self.end = other.end;
         self.along_px = other.along_px;
         self.orientation = other.orientation;
         self.cursor = other.cursor;
@@ -651,7 +663,8 @@ fn hover(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Request,
     out.ask.clone_from(&r.hover);
     let Some(ask) = &r.hover else { return };
     let Some(facts) = tracks.get(ask.track) else { return };
-    let Ok(decoder) = readers.decoder(store, facts, &r.decoders.0) else {
+    let digits = r.lanes.iter().find(|a| a.track == ask.track).map_or(Digits::DEFAULT, |a| a.digits);
+    let Ok(decoder) = readers.decoder(store, facts, &r.decoders.0).map(|d| d.with_digits(digits)) else {
         return;
     };
     let Ok(layers) = readers.reads(store, facts) else { return };
@@ -693,9 +706,14 @@ fn lay_out_lane(
     let clock = described.clocks.values().find(|k| k.key() == facts.clock).ok_or(LaneError::NoClock)?;
     match facts.kind {
         TrackShape::Events { .. } if c.r.orientation == Orientation::Vertical && packets(store, readers, (c, facts), ask.look)? => {
-            lay_out_packets(store, readers, (c, axis, clock), (facts, across_px, ask.rows), (body, bins, budget))
+            lay_out_packets(store, readers, (c, axis, clock), (facts, across_px, ask.rows, ask.digits), (body, bins, budget))
         }
-        TrackShape::Events { .. } => lay_out_events(store, readers, (c, axis, clock), (facts, across_px, ask.time), (body, bins, budget)),
+        TrackShape::Events { .. } if described.track_by_id(facts.id).is_some_and(|d| d.repeat.state().is_some()) => {
+            lay_out_states(store, readers, (c, axis, clock), (facts, across_px, ask.digits), body)
+        }
+        TrackShape::Events { .. } => {
+            lay_out_events(store, readers, (c, axis, clock), (facts, across_px, ask.time, ask.digits), (body, bins, budget))
+        }
         TrackShape::Series { .. } => {
             if !matches!(body, LaneBody::Series(_)) {
                 *body = LaneBody::Series(Box::default());
@@ -710,6 +728,9 @@ fn lay_out_lane(
             // the host's look of the track: its channels' names, unit, how they share the lane, its value scale
             let look = c.r.decoders.0.series_look(&facts.label);
             let input = SeriesLaneInput {
+                digits: ask.digits,
+                digits_from: ask.digits_from,
+                readout: ask.readout,
                 axis,
                 clock,
                 orientation: c.r.orientation,
@@ -740,12 +761,13 @@ fn packets(store: &Store, readers: &mut Readers, (c, facts): (&Common<'_>, &Trac
     })
 }
 
-/// Lays out the packet lane of the events track `facts`, `across_px` wide, its rows merged by `rows`, into `body`.
+/// Lays out the packet lane of the events track `facts`, `across_px` wide, its rows merged by `rows`, its fields'
+/// floats to `digits`, into `body`.
 fn lay_out_packets(
     store: &Store,
     readers: &mut Readers,
     (c, axis, clock): (&Common<'_>, &TimeAxis, &Clock),
-    (facts, across_px, rows): (&TrackFacts, f64, RowRule),
+    (facts, across_px, rows, digits): (&TrackFacts, f64, RowRule, Digits),
     (body, bins, budget): (&mut LaneBody, &mut BTreeMap<TrackId, LayerBins>, &mut u64),
 ) -> Result<(), LaneError> {
     if !matches!(body, LaneBody::Packets(_)) {
@@ -754,8 +776,8 @@ fn lay_out_packets(
     let LaneBody::Packets(lane) = body else {
         unreachable!("set to a packet lane above")
     };
-    let decoder = readers.decoder(store, facts, &c.r.decoders.0)?;
-    let runs = bins.entry(facts.id).or_default().sync(readers.layer_runs(facts), &c.r.decoders.0);
+    let decoder = readers.decoder(store, facts, &c.r.decoders.0)?.with_digits(digits);
+    let runs = bins.entry(facts.id).or_default().sync(readers.layer_runs(facts), (&c.r.decoders.0, digits));
     let reads = readers.reads(store, facts)?;
     let input = PacketLaneInput {
         axis,
@@ -784,12 +806,12 @@ fn lay_out_packets(
 }
 
 /// Lays out the glyph lane of the events track `facts`, `across_px` thick, into `body`, each item alone drawn where
-/// `time` says.
+/// `time` says, its labels' floats to `digits`.
 fn lay_out_events(
     store: &Store,
     readers: &mut Readers,
     (c, axis, clock): (&Common<'_>, &TimeAxis, &Clock),
-    (facts, across_px, time): (&TrackFacts, f64, ItemTime),
+    (facts, across_px, time, digits): (&TrackFacts, f64, ItemTime, Digits),
     (body, bins, budget): (&mut LaneBody, &mut BTreeMap<TrackId, LayerBins>, &mut u64),
 ) -> Result<(), LaneError> {
     if !matches!(body, LaneBody::Events(_)) {
@@ -798,8 +820,8 @@ fn lay_out_events(
     let LaneBody::Events(lane) = body else {
         unreachable!("set to an event lane above")
     };
-    let decoder = readers.decoder(store, facts, &c.r.decoders.0)?;
-    let runs = bins.entry(facts.id).or_default().sync(readers.layer_runs(facts), &c.r.decoders.0);
+    let decoder = readers.decoder(store, facts, &c.r.decoders.0)?.with_digits(digits);
+    let runs = bins.entry(facts.id).or_default().sync(readers.layer_runs(facts), (&c.r.decoders.0, digits));
     let reads = readers.reads(store, facts)?;
     // the lane's kept looks, out of its bins while the bins' caches are lent to the layout
     let looks = bins.entry(facts.id).or_default().take_looks();
@@ -839,6 +861,44 @@ fn lay_out_events(
     Ok(())
 }
 
+/// Lays out the lane of the state events track `facts`, `across_px` thick, into `body`: each state a band to the next
+/// state's start, the last to the run's end on the view's axis (TL-46); its labels' floats to `digits`.
+fn lay_out_states(
+    store: &Store,
+    readers: &mut Readers,
+    (c, axis, clock): (&Common<'_>, &TimeAxis, &Clock),
+    (facts, across_px, digits): (&TrackFacts, f64, Digits),
+    body: &mut LaneBody,
+) -> Result<(), LaneError> {
+    if !matches!(body, LaneBody::Events(_)) {
+        *body = LaneBody::Events(Box::default());
+    }
+    let LaneBody::Events(lane) = body else {
+        unreachable!("set to an event lane above")
+    };
+    let decoder = readers.decoder(store, facts, &c.r.decoders.0)?.with_digits(digits);
+    let reads = readers.reads(store, facts)?;
+    let lane_decoder = LaneDecoder::new(&decoder, reads);
+    let look = |o: u64, f: u32, out: &mut eventfull_view::Texts| lane_decoder.look(o, f, out);
+    let registered = decoder.kind() == DecoderKind::Registered;
+    // a state's category from its payload where its decoder gives one (TL-40)
+    let category = |o: u64| lane_decoder.category(o).ok().flatten().filter(|_| registered);
+    let input = StateLaneInput {
+        axis,
+        clock,
+        across_px,
+        labels: c.r.labels,
+        width: c.width,
+        line_px: c.r.font.1,
+        look: &look,
+        category: &category,
+        // the run's end counts the view's clock, which a lane on a clock of its own cannot read
+        end: c.r.end.filter(|_| core::ptr::eq(axis, c.main)),
+    };
+    eventfull_view::events::layout_states_into(EventLayers::Many(reads), &input, lane)?;
+    Ok(())
+}
+
 /// An events lane's bins: a cache per layer, each with the run it serves; and its items' looks, kept while its
 /// layers keep their runs and the decoders stay the same.
 #[derive(Default)]
@@ -848,15 +908,17 @@ pub(crate) struct LayerBins {
     looks: RefCell<ItemLooks>,
     /// The decoders the looks were decoded by.
     decoders: Weak<Decoders>,
+    /// The digits the looks' floats were written to.
+    digits: Digits,
 }
 
 impl LayerBins {
-    /// Takes the runs of the lane's layers, in order, and the decoders of the request: a cache whose layer's run
-    /// changed is emptied, one per layer kept; the looks are let go when any layer's run or the decoders changed.
-    /// Answers how many layers there are.
-    fn sync(&mut self, runs: impl Iterator<Item = RunId>, decoders: &Arc<Decoders>) -> usize {
+    /// Takes the runs of the lane's layers, in order, and the decoders of the request with the lane's digits: a cache
+    /// whose layer's run changed is emptied, one per layer kept; the looks are let go when any layer's run, the
+    /// decoders or the digits changed. Answers how many layers there are.
+    fn sync(&mut self, runs: impl Iterator<Item = RunId>, (decoders, digits): (&Arc<Decoders>, Digits)) -> usize {
         let mut n = 0;
-        let mut changed = !std::ptr::eq(self.decoders.as_ptr(), Arc::as_ptr(decoders));
+        let mut changed = !std::ptr::eq(self.decoders.as_ptr(), Arc::as_ptr(decoders)) || self.digits != digits;
         for run in runs {
             match self.runs.get_mut(n) {
                 Some(r) if *r == run => {}
@@ -880,6 +942,7 @@ impl LayerBins {
         if changed {
             self.looks.get_mut().clear();
             self.decoders = Arc::downgrade(decoders);
+            self.digits = digits;
         }
         n
     }

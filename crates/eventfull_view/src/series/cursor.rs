@@ -1,21 +1,20 @@
-//! A series lane's value at the cursor (E4): the sample at the cursor's tick exactly, or the two samples it lies
-//! between, marked as such. A lane with a unit writes values in its prefix and digits ([LaneDigits], TL-45), so the
-//! readout keeps its width; one without writes them exactly, or with "~" and four significant digits.
+//! A series lane's value at the cursor (E4): the sample at the cursor's tick exactly, or, between two samples, as the
+//! lane's [CursorReadout] says: the last sample held (the default), the line between them, or both. A lane writes
+//! values in its prefix and its readout's digits ([LaneDigits], TL-45), so the readout keeps its width; an integer on
+//! a lane without a unit is written exactly, or with "~" and those digits.
 
 use std::fmt::{self, Write as _};
 
 use eventfull_store::{LayerStretch, PieceSources, StoreError};
 use eventfull_time::Tick;
 use exact_units::Magnitude;
+use shrink_wrap::prelude::*;
 use ww_tape::{Element, SeriesStretch};
 
-use super::scale::{LaneDigits, ValueAxis};
+use super::scale::{Digits, DigitsFrom, LaneDigits, ValueAxis};
 use super::{SeriesChains, SeriesTrack, read};
 use crate::digits::{MinusSign, StackText};
-use crate::{TextList, Texts};
-
-/// Significant digits of a value that is not written exactly.
-const APPROX_DIGITS: usize = 4;
+use crate::{Text, TextList, Texts};
 
 /// Where the cursor falls among a track's samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +27,45 @@ pub enum CursorSample {
     NoData,
 }
 
+/// What a series lane writes at the cursor when it lies between two samples (TRK-2), saved per lane
+/// ([crate::LaneDef::cursor_readout]). On a sample's tick each writes that sample.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
+pub enum CursorReadout {
+    /// The last sample at or before the cursor: always one value, steady as the cursor crosses a live run's sample
+    /// grid; its dot is ringed and its age shown ([CursorValue::held]).
+    #[default]
+    Held,
+    /// The line between the two samples at the cursor's tick; bits, which have no line between, as held.
+    Interpolated,
+    /// Both samples: "0.474 m … 0.460 m".
+    Neighbours,
+}
+
+impl CursorReadout {
+    /// Its name in a menu: "held", "interpolated", "neighbours".
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Held | Self::Unknown(_) => "held",
+            Self::Interpolated => "interpolated",
+            Self::Neighbours => "neighbours",
+        }
+    }
+}
+
+/// The sample a held readout writes ([CursorReadout::Held]): the last at or before the cursor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeldSample {
+    /// Its index in the track: its point in each channel's trace ([super::TracePoint::index]), ringed.
+    pub index: u64,
+    /// Its tick.
+    pub tick: Tick,
+    /// Its tick along the axis.
+    pub along: f64,
+    /// How long before the cursor it was taken, "12 ms ago", shown faintly; none on the cursor's tick. In the lane's
+    /// texts ([super::SeriesLane::text]).
+    pub age: Option<Text>,
+}
+
 /// A series lane's value at the cursor, or at the pointer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CursorValue {
@@ -37,10 +75,13 @@ pub struct CursorValue {
     pub along: f64,
     /// Where it falls among the samples.
     pub at: CursorSample,
-    /// Per channel, its value with the unit: "1.234 A"; between samples both, "1.234 A \u{2026} 1.240 A"; "no data"
-    /// for every channel where there is none; each after the channel's name where the lane has one ("low 1.234 A").
-    /// In the lane's texts ([super::SeriesLane::list]).
+    /// Per channel, its value with the unit: "1.234 A"; between samples as the lane's [CursorReadout] says, both
+    /// under [CursorReadout::Neighbours], "1.234 A \u{2026} 1.240 A"; "no data" for every channel where there is none;
+    /// each after the channel's name where the lane has one ("low 1.234 A"). In the lane's texts
+    /// ([super::SeriesLane::list]).
     pub texts: TextList,
+    /// The sample written under [CursorReadout::Held]; none under the others or where there is no data.
+    pub held: Option<HeldSample>,
 }
 
 /// The sample of stretch `s` at or before tick `t`, and whether it lies on `t`; None before its first sample or
@@ -75,16 +116,18 @@ pub(super) fn locate(track: &SeriesTrack, t: i64) -> (CursorSample, Option<&Laye
     (CursorSample::NoData, None)
 }
 
-/// The texts of `track`'s value at `at` in stretch `s`, read from its source's chain in `chains`, per channel, with `unit`,
-/// after the channel's name in `names` where it has one, into `texts`: two samples read at most, into `values` through
-/// `raw`.
+/// The texts of `track`'s value at tick `t`, which falls `at` in stretch `s`, read from its source's chain in
+/// `chains`, per channel, with `unit`, after the channel's name in `names` where it has one, into `texts`: two samples
+/// read at most, into `values` through `raw`. Between two samples `readout` says what is written. Values take the
+/// readout of the lane's `digits`, counted as `from` says; an integer on a lane without a unit is written exactly.
+/// Answers the texts and, under [CursorReadout::Held], the held sample's index and tick.
 pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     chains: &C,
     track: &SeriesTrack,
-    (at, s): (CursorSample, Option<&LayerStretch>),
-    (unit, names, axis): (&str, &[String], ValueAxis),
+    (t, at, s, readout): (i64, CursorSample, Option<&LayerStretch>, CursorReadout),
+    (unit, names, axis, (digits, from)): (&str, &[String], ValueAxis, (Digits, DigitsFrom)),
     (texts, values, raw): (&mut Texts, &mut Vec<f64>, &mut read::RawBufs),
-) -> Result<TextList, StoreError> {
+) -> Result<(TextList, Option<(u64, i64)>), StoreError> {
     let channels = track.channels.max(1);
     let start = texts.list_start();
     let name = |c: usize| fmt::from_fn(move |f| names.get(c).map_or(Ok(()), |n| write!(f, "{n} ")));
@@ -92,60 +135,101 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         for c in 0..channels {
             texts.list_fmt(format_args!("{}no data", name(c)));
         }
-        texts.list_since(start)
+        (texts.list_since(start), None)
+    };
+    let bits = track.element.scalar() == Element::Bool;
+    // bits have no line between two samples: they hold
+    let readout = match readout {
+        CursorReadout::Interpolated if bits => CursorReadout::Held,
+        CursorReadout::Unknown(_) => CursorReadout::Held,
+        r => r,
     };
     let (range, between) = match at {
-        CursorSample::Exact(i) => (i..i + 1, false),
-        CursorSample::Between(a, b) => (a..b + 1, true),
+        CursorSample::Exact(i) => (i..i + 1, None),
+        CursorSample::Between(a, _) if readout == CursorReadout::Held => (a..a + 1, None),
+        CursorSample::Between(a, b) => (a..b + 1, Some((a, b))),
         CursorSample::NoData => return Ok(no_data(texts)),
     };
-    let Some((s, chain)) = s.and_then(|s| Some((&s.stretch, chains.chain(s.source)?))) else {
+    let Some((ls, chain)) = s.and_then(|s| Some((s, chains.chain(s.source)?))) else {
         return Ok(no_data(texts));
     };
+    let s = &ls.stretch;
+    let held = match readout {
+        CursorReadout::Held => read::tick(s, ls.period, range.start).map(|tick| (range.start, tick)),
+        _ => None,
+    };
+    // where the cursor lies between the two samples, 0 to 1, for the line between them
+    let part = between.and_then(|(a, b)| {
+        let (ta, tb) = (read::tick(s, ls.period, a)?, read::tick(s, ls.period, b)?);
+        #[expect(clippy::cast_precision_loss, reason = "a share of the ticks between two samples")]
+        (tb > ta).then(|| (t - ta) as f64 / (tb - ta) as f64)
+    });
     values.clear();
     read::visit_raw(chain, (track.track, track.element), range, raw, &mut |_, part| values.extend_from_slice(part))?;
-    let lane = LaneDigits::of_range(axis.range);
+    let readout_digits = digits.readout();
+    let lane = LaneDigits::of_lane(axis.range, (readout_digits, from), unit);
     let scale = s.grid.scale;
+    let float = matches!(track.element.scalar(), Element::F32 | Element::F64);
     let text = |v: f64| {
         fmt::from_fn(move |f| {
-            if unit.is_empty() {
-                return write!(f, "{}", value_shown(track.element, v, scale, unit));
+            if bits || (unit.is_empty() && !float) {
+                return write!(f, "{}", value_shown(track.element, v, scale, "", readout_digits));
             }
-            // with a unit, in the lane's prefix and digits; on a log axis each value in its own
+            // in the lane's prefix and digits; on a log axis each value in its own
             let x = v * scale.to_f64();
-            let digits = if axis.log_floor.is_some() { LaneDigits::of_value(x) } else { lane };
+            let digits = if axis.log_floor.is_some() {
+                LaneDigits::of_value(x, readout_digits, unit)
+            } else {
+                lane
+            };
             write!(f, "{}", digits.value_shown(x, unit))
         })
     };
     for c in 0..channels {
         let at = |k: usize| values.get(k * channels + c).copied();
-        match (at(0), at(1), between) {
-            (Some(a), _, false) => texts.list_fmt(format_args!("{}{}", name(c), text(a))),
-            (Some(a), Some(b), true) => texts.list_fmt(format_args!("{}{} \u{2026} {}", name(c), text(a), text(b))),
+        match (at(0), at(1), readout) {
+            (Some(a), None, _) => texts.list_fmt(format_args!("{}{}", name(c), text(a))),
+            (Some(a), Some(b), CursorReadout::Interpolated) => {
+                let v = part.map_or(a, |p| a + (b - a) * p);
+                texts.list_fmt(format_args!("{}{}", name(c), text(v)));
+            }
+            (Some(a), Some(b), _) => texts.list_fmt(format_args!("{}{} \u{2026} {}", name(c), text(a), text(b))),
             _ => texts.list_fmt(format_args!("{}no data", name(c))),
         }
     }
-    Ok(texts.list_since(start))
+    Ok((texts.list_since(start), held))
 }
 
-/// Sample value `v` as read (a count for an integer element) times `scale`, with `unit`: exact where its decimal ends,
-/// else "~" and `APPROX_DIGITS` significant digits; NaN and infinities by name.
+/// How long `age_s` seconds ago was, to two digits: "12 ms ago", "4.2 s ago".
+pub(super) fn age_shown(age_s: f64) -> impl fmt::Display {
+    fmt::from_fn(move |f| write!(f, "{} ago", LaneDigits::of_value(age_s, AGE_DIGITS, "s").value_shown(age_s, "s")))
+}
+
+/// Significant digits of a held sample's age.
+const AGE_DIGITS: u8 = 2;
+
+/// Sample value `v` as read (a count for an integer element) times `scale`, with `unit`, exact where it can be.
 ///
-/// A float sample at scale 1 is written in the shortest form that reads back as the same float.
+/// A value whose decimal does not end is written with "~" and the significant digits of a readout by default
+/// ([Digits::readout]); NaN and infinities by name. A float sample at scale 1 is written in the shortest form that
+/// reads back as the same float.
 pub fn value_text(element: Element, v: f64, scale: Magnitude, unit: &str) -> String {
-    value_shown(element, v, scale, unit).to_string()
+    value_shown(element, v, scale, unit, Digits::DEFAULT.readout()).to_string()
 }
 
-/// [value_text], written straight into a formatter.
-pub(crate) fn value_shown(element: Element, v: f64, scale: Magnitude, unit: &str) -> impl fmt::Display + '_ {
+/// [value_text], written straight into a formatter, a value not written exactly with `approx` significant digits.
+pub(crate) fn value_shown(element: Element, v: f64, scale: Magnitude, unit: &str, approx: u8) -> impl fmt::Display + '_ {
     fmt::from_fn(move |f| {
-        write_number(f, element, v, scale)?;
+        write_number(f, (element, v, scale), approx)?;
         write!(f, "{}", super::scale::Unit(unit))
     })
 }
 
-fn write_number(f: &mut fmt::Formatter<'_>, element: Element, v: f64, scale: Magnitude) -> fmt::Result {
+fn write_number(f: &mut fmt::Formatter<'_>, (element, v, scale): (Element, f64, Magnitude), approx: u8) -> fmt::Result {
     let element = element.scalar();
+    if element == Element::Bool {
+        return f.write_str(if v == 0.0 { "false" } else { "true" });
+    }
     if v.is_nan() {
         return f.write_str("NaN");
     }
@@ -163,13 +247,16 @@ fn write_number(f: &mut fmt::Formatter<'_>, element: Element, v: f64, scale: Mag
         return write!(MinusSign::new(f), "{v}");
     }
     // an integer count below 2^53 is exact in f64; its value is count * num / den
-    let exact = (!float && v.abs() < 9_007_199_254_740_992.0).then_some(()).and(scale.to_ratio());
+    // an interpolated count between two is no count: approximate
+    let exact = (!float && v.abs() < 9_007_199_254_740_992.0 && v.fract() == 0.0)
+        .then_some(())
+        .and(scale.to_ratio());
     #[expect(clippy::cast_possible_truncation, reason = "an integer count below 2^53, exact")]
     if let Some(d) = exact.and_then(|(n, d)| decimal(v as i128, (n, d))) {
         write!(f, "{d}")
     } else {
         f.write_char('~')?;
-        write_significant(&mut MinusSign::new(f), v * scale.to_f64(), APPROX_DIGITS)
+        write_significant(&mut MinusSign::new(f), v * scale.to_f64(), usize::from(approx))
     }
 }
 
@@ -263,5 +350,7 @@ mod tests {
         assert_eq!(value_text(Element::F32, f64::NAN, Magnitude::ratio(1, 1), "V"), "NaN V");
         assert_eq!(value_text(Element::F32, f64::INFINITY, Magnitude::ratio(1, 1), ""), "+inf");
         assert_eq!(value_text(Element::F32, f64::from(0.5f32), milli, "V"), "~0.0005 V");
+        assert_eq!(value_text(Element::Bool, 1.0, Magnitude::ratio(1, 1), ""), "true");
+        assert_eq!(value_text(Element::Bool, 0.0, Magnitude::ratio(1, 1), ""), "false");
     }
 }

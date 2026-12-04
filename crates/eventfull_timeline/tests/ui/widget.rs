@@ -1,6 +1,7 @@
 //! The timeline over a store (TL-92): lanes from the track catalogue, laid out on the worker, bodies handed to a
 //! surface provider, lanes kept while only items change.
 
+use std::ops::Range;
 use std::time::Duration;
 
 use egui::{Rect, Shape, vec2};
@@ -16,6 +17,7 @@ use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, LaneNote, LaneResize, Timeline, TimelineOptions};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::card::Mark;
+use eventfull_view::events::Glyph;
 use eventfull_view::lanes::Entry;
 use eventfull_view::{LayoutOwned, ViewState, Window};
 
@@ -696,13 +698,13 @@ fn a_lane_keeps_its_size_for_each_way_time_runs() {
 struct CanError;
 
 impl eventfull_view::decode::Decoder for CanError {
-    fn labels(&self, payload: &[u8], _flags: u32, out: &mut eventfull_view::Texts) {
+    fn labels(&self, payload: &[u8], _flags: u32, _digits: u8, out: &mut eventfull_view::Texts) {
         out.list_fmt(format_args!("error {}", String::from_utf8_lossy(payload)));
     }
     fn category(&self, _payload: &[u8], _flags: u32) -> Option<u8> {
         Some(3)
     }
-    fn tooltip(&self, payload: &[u8], _flags: u32, out: &mut eventfull_view::decode::Tooltip) {
+    fn tooltip(&self, payload: &[u8], _flags: u32, _digits: u8, out: &mut eventfull_view::decode::Tooltip) {
         out.line("kind", format_args!("{}", String::from_utf8_lossy(payload)));
     }
 }
@@ -1073,6 +1075,39 @@ fn a_series_of_chunk_runs_draws_no_seam() {
     assert_eq!(lane.envelopes.len(), 1, "one envelope over the chunks");
 }
 
+/// A state track draws each state as a band to the next state's start, the last to the run's end (TL-46).
+#[test]
+fn a_state_track_draws_its_states_as_bands() {
+    let sample = SampleStore::new(9).expect("sample store");
+    let ms = 1_000_000;
+    let items: [(i64, &[u8]); 4] = [(100 * ms, b"idle"), (300 * ms, b"run"), (500 * ms, b"run"), (700 * ms, b"done")];
+    let track = sample.state_events("robot.mode", &items).expect("a state track");
+    let mut h = harness_of(state_of(sample), crate::alloc::count_this_thread);
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Events(lane)) = t.body(track) else {
+        panic!("laid out: {:?}", t.lane_error(track))
+    };
+    let bands: Vec<(i64, i64, Range<u64>, bool)> = lane
+        .marks
+        .iter()
+        .map(|m| (m.start.0, m.end.0, m.ordinals.clone(), matches!(m.glyph, Glyph::State { mixed: false })))
+        .collect();
+    assert_eq!(
+        bands,
+        [
+            (100 * ms, 300 * ms, 0..1, true),
+            (300 * ms, 700 * ms, 1..2, true),
+            (700 * ms, RUN_NS, 2..3, true)
+        ],
+        "a band per state, the last to the run's end; the store keeps no put of an equal state"
+    );
+    let texts: Vec<&str> = lane.labels.iter().map(|l| lane.text(l)).collect();
+    assert_eq!(texts, ["idle", "run", "done"], "each band named inside it");
+    let colour = |k: usize| lane.marks.get(k).and_then(|m| m.category);
+    assert!(colour(0).is_some() && colour(0) != colour(1), "states of other values in other colours");
+}
+
 /// The glyph of item `ordinal` in the events lane of `track`, as last laid out.
 fn mark_of(h: &Harness<'_, State>, track: TrackId, ordinal: u64) -> eventfull_view::events::Mark {
     let t = h.state().timeline.as_ref().expect("timeline");
@@ -1126,7 +1161,7 @@ fn a_packet_sits_on_its_key_and_the_menu_draws_decode_order() {
 }
 
 /// Hovering a packet shows its card: titled by its frame type, its rows grouped under headings, its size in kB with
-/// its unit apart (TL-144).
+/// its unit apart (TL-144), to the lane's readout digits (TL-45).
 #[test]
 fn a_hovered_packet_shows_its_card() {
     let mut h = harness_of(state_of(SampleStore::with_video(3).expect("sample store")), crate::alloc::count_this_thread);
@@ -1140,9 +1175,11 @@ fn a_hovered_packet_shows_its_card() {
         s.timeline.as_ref().is_some_and(|t| t.hovered().is_some_and(|(_, o, _)| o.start == 30))
     });
     h.run_steps(2);
-    for label in ["IDR frame", "#30", "Frame", "Stamps", "Stream", "24.0", "kB", "decoded"] {
+    for label in ["IDR frame", "#30", "Frame", "Stamps", "Stream", "kB", "decoded"] {
         assert!(h.query_by_label(label).is_some(), "{label} on the card");
     }
+    let size = (0..10).map(|d| format!("24.0{d}")).find(|s| h.query_by_label(s).is_some());
+    assert!(size.is_some(), "its size to the readout's four digits (TL-45)");
 }
 
 /// The sample video's sheet: its kind and items, its size on disk with a bar, its producer and its one run.
@@ -1243,4 +1280,70 @@ fn the_pointer_gives_its_time_and_another_view_skim_draws_a_line() {
         changed.iter().all(|&px| (px as f32 - line).abs() <= 2.0 * ppp),
         "only at its time: {changed:?} for {line}"
     );
+}
+
+/// A lane's menu sets the digits it writes its values with (TL-45): one more writes the value at the cursor to one
+/// more decimal, kept in the layout; "default" takes it back.
+#[test]
+fn the_lane_menu_sets_the_digits_of_its_values() {
+    use eventfull_view::decode::Decoders;
+    use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, SeriesLook};
+    let mut h = harness(3);
+    h.step();
+    let mut decoders = Decoders::default();
+    let look = std::sync::Arc::new(SeriesLook { unit: "A".to_owned(), ..SeriesLook::default() });
+    decoders.set_series_looks(std::sync::Arc::new(move |_: &str| Some(std::sync::Arc::clone(&look))));
+    h.state_mut().timeline.as_mut().expect("timeline").set_decoders(std::sync::Arc::new(decoders));
+    h.state_mut().view.set_cursor(Some(Tick(RUN_NS / 3)));
+    settle(&mut h, 8);
+    let phase = h.state().sample.tracks[2];
+    let decimals = |h: &Harness<'_, State>| {
+        let t = h.state().timeline.as_ref().expect("timeline");
+        let Some(Body::Series(lane)) = t.body(phase) else {
+            panic!("phase laid out: {:?}", t.lane_error(phase))
+        };
+        let c = lane.cursor.as_ref().expect("the cursor on the lane");
+        // a channel's value, or the first of the two samples the cursor lies between
+        let text = lane.list(c.texts).next().expect("a channel's value");
+        let first = text.split(" \u{2026} ").next().unwrap_or(text);
+        assert!(first.ends_with(" A"), "in amperes: {text}");
+        first.trim_end_matches(" A").split_once('.').map_or(0, |(_, d)| d.len())
+    };
+    let before = decimals(&h);
+    let head = h.state().timeline.as_ref().and_then(|t| t.head_rect(phase)).expect("the phase's head");
+    drag(&mut h, head.center(), egui::Vec2::ZERO, egui::PointerButton::Secondary);
+    h.run_steps(2);
+    h.get_by_label("+").click();
+    h.run_steps(2);
+    assert_eq!(h.state().layout.lane(phase).map(|d| d.digits()), Digits::DEFAULT.more(), "kept in the layout");
+    settle(&mut h, 8);
+    assert_eq!(decimals(&h), before + 1, "one more decimal at the cursor");
+    h.get_by_label("default").click();
+    h.run_steps(2);
+    assert_eq!(h.state().layout.lane(phase).and_then(|d| d.digits), None, "back to the default");
+    settle(&mut h, 8);
+    assert_eq!(decimals(&h), before);
+    // where the digits are counted: over the span by default, the larger bound when chosen; ±12 A reads the same
+    let from = |h: &Harness<'_, State>| h.state().layout.lane(phase).map(|d| d.digits_from);
+    assert_eq!(from(&h), Some(DigitsFrom::Span), "the span by default");
+    h.get_by_label("larger bound").click();
+    h.run_steps(2);
+    assert_eq!(from(&h), Some(DigitsFrom::Bound), "kept in the layout");
+    settle(&mut h, 8);
+    assert_eq!(decimals(&h), before, "a range through zero counts the same at its bound");
+    h.get_by_label("range span").click();
+    h.run_steps(2);
+    assert_eq!(from(&h), Some(DigitsFrom::Span));
+    // what the cursor writes between two samples (TRK-2): held by default, each choice kept in the layout
+    let readout = |h: &Harness<'_, State>| h.state().layout.lane(phase).map(|d| d.cursor_readout);
+    assert_eq!(readout(&h), Some(CursorReadout::Held), "held by default");
+    for (label, want) in [
+        ("interpolated", CursorReadout::Interpolated),
+        ("neighbours", CursorReadout::Neighbours),
+        ("held", CursorReadout::Held),
+    ] {
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        assert_eq!(readout(&h), Some(want), "{label}");
+    }
 }

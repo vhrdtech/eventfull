@@ -94,6 +94,7 @@ fn show(r: &EventLane) -> String {
         let g = match &m.glyph {
             Glyph::Instant { .. } => "◆".to_owned(),
             Glyph::Span => "▬".to_owned(),
+            Glyph::State { mixed } => format!("state mixed {mixed}"),
             Glyph::Group(g) => format!("{:?}", g.shape),
         };
         push_fmt!(out, "{:?} {g} {:.1}..{:.1} ×{}\n", m.severity, m.along0, m.along1, m.count);
@@ -289,6 +290,7 @@ fn the_merge_rule() {
         .map(|m| match m.glyph {
             Glyph::Instant { .. } => ("instant", m.count),
             Glyph::Span => ("span", m.count),
+            Glyph::State { .. } => ("state", m.count),
             Glyph::Group(_) => ("group", m.count),
         })
         .collect();

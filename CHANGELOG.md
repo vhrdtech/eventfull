@@ -15,6 +15,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `LaneDigits`: a series lane with a unit writes values in one SI prefix with three significant digits (TL-45).
+- `LaneDef::digits` (wire w2.1) and `Digits`: a lane's significant digits, 3 by default, the readout 4 (TL-45).
+- The lane menu steps a lane's value digits and resets them; it stays open on inside clicks (TL-45).
+- `TrackDecoder::with_digits`: the fields fallback writes floats to the lane's digits (TL-45).
+- `decode::float` writes a decoder's float to the lane's digits; `Size::value_to` a size (TL-90).
+- `LaneDef::digits_from` (wire w2.1) and `DigitsFrom`: a lane counts digits over its range's span (default) or bound (TL-45).
+- The lane menu chooses where a series lane counts its digits; `LaneDigits::of_lane` counts them so (TL-45).
+- Commands take a track and a value: `lanes.set_digits`, `lanes.default_digits`, `lanes.digits_from` (IX-12, TL-45).
+- `LaneDef::cursor_readout` (wire w2.1), `CursorReadout`: held, interpolated or neighbours between samples; menu and command (TRK-2).
+- A held readout rings its sample's dots and shows its age faintly: "12 ms ago" (TRK-2).
 
 ### Changed
 
@@ -26,6 +35,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - The orientation switch stays at the top left when time runs down, on the same points as across (TL-146).
 - The follow button brings a paused playhead back into view at once after a pan let go (IX-14).
+- The cursor writes one digit more than the lane: ±12 A reads "4.40 A", not "4.4 A" (TL-45).
+- Floats without a unit and decoded fields' floats round to the lane's digits: "0.561", "561e−9" (TL-45).
+- Breaking: `SeriesLaneInput` has a `digits` field; `LaneDigits::of_range` and `of_value` take digits and unit (TL-45).
+- Breaking: `Decoder::labels`, `tooltip` and `packet` take the lane's digits; IOWeaver and RockFace decoders add it (TL-90).
+- Packet sizes and the samples' CAN signal values follow the lane's digits: a tooltip reads "12.34 kB" (TL-45).
+- A narrow range far from zero writes decimals over its span: 1000.1 to 1000.3 reads "1000.100" (TL-45).
+- Breaking: `SeriesLaneInput` has a `digits_from` field (TL-45).
+- Breaking: `ArgKind` and `CommandArg` have `Digits` and `DigitsFrom`; a host's exhaustive match adds them (IX-12).
+- The cursor between two samples holds the last one, one value, where it wrote both: steady on live runs (TRK-2).
+- Breaking: `SeriesLaneInput::readout`, `CursorValue::held`, `ArgKind::CursorReadout` and `CommandArg::CursorReadout` are new (TRK-2).
 
 ## [0.58.0] - 2026-12-04
 
@@ -51,6 +70,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A click selects a mark's items, Shift-click the run, Ctrl-click toggles them (IX-2).
 - `Timeline::selection_to_range` and `selection_to_items` convert the selection on the worker (IX-2).
 - `LaneDrag` and `Timeline::set_lane_drag` set what a plain lane drag does (TL-119).
+- `LaneDigits`: a series lane with a unit writes values in one SI prefix with three significant digits (TL-45).
+- State tracks draw as coloured bands, each state to the next, named inside; gallery page "States as bands" (TL-46).
 
 ### Changed
 
@@ -64,15 +85,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `arrange::Wheel` has a new `along` field (Shift); `fast` is now Alt (TL-145).
 - `SeriesLaneInput` has a `wrap` field and `Trace` has `from_edge` and `to_edge`: struct literals add them (TL-20).
 - `Shared` gains the field `skim`: a struct literal of it adds the field (IX-1).
+- `SeriesLane` gains `digital` and `bits`; `SeriesLaneError::Element` no longer names bits (TL-155).
+- `Glyph` gains `State`: an exhaustive match over glyphs adds it (TL-46).
 
 ### Fixed
 
 - A run's series written to its shared chain show in their lanes while the run is written (TL-92).
 - The timeline draws a live run's series up to the last sample pushed, not the last sealed chunk (TL-92).
 - A live series lane with nothing sealed yet ranges to its samples, not its value type's whole range (TL-92).
-
-### Fixed
-
+- A series of bits draws as a digital lane, a row per channel, instead of refusing its samples (TL-155).
 - A new project directory on a freed inode (ext4, XFS) no longer takes the removed project's chunk verdicts (CORE-152).
 
 ## [0.57.2] - 2026-12-04

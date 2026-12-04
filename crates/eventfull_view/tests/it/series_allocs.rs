@@ -27,6 +27,9 @@ fn warm_allocations(case: &Case<'_>) -> (u64, SeriesLane) {
     #[expect(clippy::cast_possible_truncation, reason = "a cursor tick of a 1 ns clock")]
     let cursor = case.cursor_s.map(|s| Tick((s * 1e9) as i64));
     let input = SeriesLaneInput {
+        digits: eventfull_view::series::Digits::DEFAULT,
+        digits_from: eventfull_view::series::DigitsFrom::Span,
+        readout: eventfull_view::series::CursorReadout::Held,
         axis: &a,
         clock: run.clock(),
         orientation: case.orientation,

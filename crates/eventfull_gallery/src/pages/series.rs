@@ -2,7 +2,7 @@
 //! store run: the phase currents zoomed out and zoomed in, the microphone's change of scale after a restart, and the
 //! phase currents in lanes; then panels past frame 4: samples that are not finite numbers, a track that grew past its
 //! range, an autoranging current meter that switches from milliamperes to microamperes while its device sleeps, and
-//! a robot's heading that wraps at ±π.
+//! a robot's heading that wraps at ±π, and a robot's state flags as bits.
 //! The page's switches: how channels are drawn (S5), each panel as frame 4 draws it by default, and, on the growing
 //! track's page, how its range follows its samples. The lane's head is its value axis' control: double-click fits it
 //! to the window, right-click opens its menu, L toggles linear and log.
@@ -11,7 +11,10 @@ use std::sync::OnceLock;
 
 use egui::{RichText, Ui, UiBuilder};
 use eventfull_datagen::series::{FRAME4_SPAN_S, HEADING_SPAN_S};
-use eventfull_samples::series::{SeriesRun, autorange_run, frame4_mic_run, frame4_phase_run, growing_runs, heading_run, non_finite_run};
+use eventfull_samples::series::{
+    FLAGS_NAMES, FLAGS_SPAN_S, SeriesRun, autorange_run, flags_run, frame4_mic_run, frame4_phase_run, growing_runs, heading_run,
+    non_finite_run,
+};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::series;
 use eventfull_view::ruler::RulerStyle;
@@ -184,6 +187,28 @@ inventory::submit! {
     }
 }
 
+inventory::submit! {
+    PageEntry {
+        name: "Bits as a digital lane",
+        group: GROUP,
+        element: ELEMENT,
+        order: 308,
+        story: Story {
+            problem: "A robot records its state flags as a series of bits: slipping, touching a wall, in the goal. A \
+                      line through ones and zeros reads poorly, and the lane refused bits outright.",
+            setup: "Three flags at 1 kHz over 20 s: slipping in a long stretch and chattering every 20 ms from 10 s, a \
+                    wall contact at 8 s, in the goal from 16 s.",
+            try_it: "Find the chatter from 10 s: zoomed out it is a lighter row, as a point holds set and clear \
+                     samples both. Zoom in with Ctrl and the wheel until each 20 ms burst stands alone. Click a row: the \
+                     cursor reads each flag as true or false.",
+            solution: "A series of bits draws as a digital lane: a thin row per channel, filled where set, empty where \
+                       clear. Bits keep no summaries; zoomed out the lane folds raw samples into groups on a grid fixed \
+                       by the zoom, so a pan never moves a group.",
+        },
+        make: || Box::new(SeriesPage::new("bits")),
+    }
+}
+
 /// The seed of frame 4's phase currents.
 const SEED: u64 = 4;
 /// The lane's thickness: frame 4's 72 points across, a column of three lanes in vertical.
@@ -203,6 +228,7 @@ struct Samples {
     grown_widen: Track,
     grown_fixed: Track,
     heading: Track,
+    flags: Track,
 }
 
 fn samples() -> &'static Result<Samples, String> {
@@ -214,6 +240,7 @@ fn samples() -> &'static Result<Samples, String> {
         let non_finite = non_finite_run().map_err(|e| format!("the run with NaN: {e}"))?;
         let autorange = autorange_run(SEED).map_err(|e| format!("the autoranging meter's run: {e}"))?;
         let heading = heading_run().map_err(|e| format!("the heading's run: {e}"))?;
+        let flags = flags_run().map_err(|e| format!("the flags' run: {e}"))?;
         let grown = |rule: RangeRule| -> Result<Track, String> {
             let [first, whole] = growing_runs().map_err(|e| format!("the growing runs: {e}"))?;
             let mut t = SeriesTrack::open_with(first.chain(), first.track(), rule).map_err(|e| e.to_string())?;
@@ -228,6 +255,7 @@ fn samples() -> &'static Result<Samples, String> {
             grown_widen: grown(RangeRule::Widen)?,
             grown_fixed: grown(RangeRule::Fixed)?,
             heading: open(heading)?,
+            flags: open(flags)?,
         })
     })
 }
@@ -241,6 +269,7 @@ enum Data {
     Grown,
     Autorange,
     Heading,
+    Flags,
 }
 
 impl Data {
@@ -252,6 +281,7 @@ impl Data {
             (Self::NonFinite, _) => &s.non_finite,
             (Self::Autorange, _) => &s.autorange,
             (Self::Heading, _) => &s.heading,
+            (Self::Flags, _) => &s.flags,
             (Self::Grown, RangeRule::Widen | RangeRule::Unknown(_)) => &s.grown_widen,
             (Self::Grown, RangeRule::Fixed) => &s.grown_fixed,
         }
@@ -265,6 +295,16 @@ impl Data {
             Self::NonFinite | Self::Grown => ("v", "V"),
             Self::Autorange => ("supply.current", "A"),
             Self::Heading => ("pose.yaw", "rad"),
+            Self::Flags => ("sensors.state", ""),
+        }
+    }
+
+    /// Its channels' names.
+    fn names(self) -> &'static [String] {
+        static FLAGS: OnceLock<Vec<String>> = OnceLock::new();
+        match self {
+            Self::Flags => FLAGS.get_or_init(|| FLAGS_NAMES.iter().map(|&n| n.to_owned()).collect()),
+            _ => &[],
         }
     }
 
@@ -280,8 +320,8 @@ impl Data {
 /// A panel of frame 4: its name, caption, run, window start and span in seconds, and channels as the frame draws them.
 type PanelDef = (&'static str, &'static str, Data, (f64, f64), Channels);
 
-/// Frame 4's panels, then four past it.
-const PANELS: [PanelDef; 8] = [
+/// Frame 4's panels, then five past it.
+const PANELS: [PanelDef; 9] = [
     ("out", "Zoomed out: envelope from summaries", Data::Phase, (0.0, FRAME4_SPAN_S), Channels::Overlay),
     ("in", "Zoomed in: samples", Data::Phase, (14.4512, 0.003), Channels::Overlay),
     ("scale", "Change of scale", Data::Mic, (0.0, 0.09), Channels::Auto),
@@ -307,6 +347,13 @@ const PANELS: [PanelDef; 8] = [
         Data::Heading,
         (0.0, HEADING_SPAN_S),
         Channels::Overlay,
+    ),
+    (
+        "bits",
+        "A robot's state flags as bits: a row each, filled where set, lighter where a point holds both",
+        Data::Flags,
+        (0.0, FLAGS_SPAN_S),
+        Channels::Auto,
     ),
 ];
 
@@ -565,13 +612,16 @@ fn show_panel(
     let (o, theme, painter) = (view_orientation(g.orientation), &g.theme, ui.painter());
     let (run, track) = panel.data.track(samples, range);
     let input = SeriesLaneInput {
+        digits: eventfull_view::series::Digits::DEFAULT,
+        digits_from: eventfull_view::series::DigitsFrom::Span,
+        readout: eventfull_view::series::CursorReadout::Held,
         axis: &band.axis,
         clock: &band.clock,
         orientation: o,
         across_px: f64::from(bands.lane_px),
         channels,
         unit,
-        names: &[],
+        names: panel.data.names(),
         value: &panel.value,
         cursor: view.cursor(),
         hover: None,

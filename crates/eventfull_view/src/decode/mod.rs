@@ -6,7 +6,8 @@
 //! store written by an older build names the same type by another hash, and the decoder still reads its items, as
 //! wire_weaver's evolution rules let a type read its older values. A decoder gives an item's labels, longest first,
 //! into the [Texts] an event lane keeps ([EventLaneInput::look](crate::events::EventLaneInput::look)); its colour
-//! category (TL-40); and its tooltip lines, name and value, into a [Tooltip].
+//! category (TL-40); and its tooltip lines, name and value, into a [Tooltip]. Each text takes the lane's significant
+//! digits (TL-45), to write its floats with: [float] writes one so.
 //!
 //! A type with no decoder falls back, in this order:
 //!
@@ -23,24 +24,25 @@
 //!
 //! ```
 //! use std::sync::Arc;
-//! use eventfull_view::decode::{Decoder, Decoders, ItemType, Tooltip};
+//! use eventfull_view::decode::{Decoder, Decoders, ItemType, Tooltip, float};
+//! use eventfull_view::series::Digits;
 //! use eventfull_view::Texts;
 //!
-//! /// Payload: a big-endian u16 temperature in tenths of a degree.
+//! /// Payload: a big-endian f32 temperature in degrees.
 //! struct Temperature;
 //!
 //! impl Decoder for Temperature {
-//!     fn labels(&self, payload: &[u8], _flags: u32, out: &mut Texts) {
-//!         if let [hi, lo] = payload {
-//!             let t = u16::from_be_bytes([*hi, *lo]);
-//!             out.list_fmt(format_args!("temperature {}.{} C", t / 10, t % 10));
-//!             out.list_fmt(format_args!("{}.{}", t / 10, t % 10));
+//!     fn labels(&self, payload: &[u8], _flags: u32, digits: u8, out: &mut Texts) {
+//!         if let Ok(b) = <[u8; 4]>::try_from(payload) {
+//!             let t = f64::from(f32::from_be_bytes(b));
+//!             out.list_fmt(format_args!("temperature {} C", float(t, digits)));
+//!             out.list_fmt(format_args!("{}", float(t, digits)));
 //!         }
 //!     }
 //!
-//!     fn tooltip(&self, payload: &[u8], _flags: u32, out: &mut Tooltip) {
-//!         if let [hi, lo] = payload {
-//!             out.line("tenths", format_args!("{}", u16::from_be_bytes([*hi, *lo])));
+//!     fn tooltip(&self, payload: &[u8], _flags: u32, digits: u8, out: &mut Tooltip) {
+//!         if let Ok(b) = <[u8; 4]>::try_from(payload) {
+//!             out.row("temperature", format_args!("{}", float(f64::from(f32::from_be_bytes(b)), digits))).unit("C");
 //!         }
 //!     }
 //! }
@@ -49,12 +51,19 @@
 //! let mut decoders = Decoders::default();
 //! decoders.register(ty.clone(), Arc::new(Temperature));
 //!
+//! let payload = 23.456_f32.to_be_bytes();
 //! let track = decoders.for_type(Some(&ty));
 //! let mut texts = Texts::default();
 //! let start = texts.list_start();
-//! track.labels(&[0x00, 0xEB], 0, &mut texts);
+//! track.labels(&payload, 0, &mut texts);
 //! let labels: Vec<&str> = texts.list(texts.list_since(start)).collect();
 //! assert_eq!(labels, ["temperature 23.5 C", "23.5"]);
+//!
+//! // a lane set to five digits
+//! let five = track.clone().with_digits(Digits::new(5).expect("in range"));
+//! let start = texts.list_start();
+//! five.labels(&payload, 0, &mut texts);
+//! assert_eq!(texts.list(texts.list_since(start)).next(), Some("temperature 23.456 C"));
 //!
 //! // a type nobody registered: text, else hex
 //! let other = decoders.for_type(None);
@@ -73,14 +82,15 @@ mod tooltip;
 
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::sync::Arc;
 
 use eventfull_time::Tick;
 use ww_self::{ApiBundleOwned, TypeOwned};
 use ww_tape::{ItemsOwned, TypeRefOwned};
 
-use crate::series::SeriesLook;
+use crate::digits::StackText;
+use crate::series::{Digits, LaneDigits, SeriesLook};
 use crate::texts::Texts;
 
 pub use lane::{LaneDecoder, TOOLTIP_ITEMS_MAX};
@@ -141,18 +151,23 @@ impl AddedBundle {
 ///
 /// Called on a lane's worker thread, often: write into the buffers given and keep any scratch in the decoder, so a
 /// warm frame allocates nothing.
+///
+/// The texts take the lane's significant digits ([crate::LaneDef::digits], TL-45) in `digits`: a label the lane's
+/// own, a tooltip and a packet one more ([Digits::readout]). A decoder writes its floats to them, by [float] or its
+/// own rule; integers, ids and bytes stay exact.
 pub trait Decoder: Send + Sync {
     /// Lists the item's labels into `out`, longest first: full, short, id (TL-43), each by [Texts::list_str] or
-    /// [Texts::list_fmt]. None fits: none is drawn.
-    fn labels(&self, payload: &[u8], flags: u32, out: &mut Texts);
+    /// [Texts::list_fmt], floats to `digits` significant digits. None fits: none is drawn.
+    fn labels(&self, payload: &[u8], flags: u32, digits: u8, out: &mut Texts);
 
     /// The item's colour category, 0 and up, from its payload (TL-40); None leaves the lane's colour.
     fn category(&self, _payload: &[u8], _flags: u32) -> Option<u8> {
         None
     }
 
-    /// Adds the item's tooltip lines to `out`, name and value, by [Tooltip::line].
-    fn tooltip(&self, payload: &[u8], flags: u32, out: &mut Tooltip);
+    /// Adds the item's tooltip lines to `out`, name and value, by [Tooltip::line], floats to `digits` significant
+    /// digits.
+    fn tooltip(&self, payload: &[u8], flags: u32, digits: u8, out: &mut Tooltip);
 
     /// Whether its items read as packets: a lane of [LaneLook::Auto](crate::packets::LaneLook::Auto) draws them as
     /// packet rows with time down. False by default.
@@ -162,8 +177,8 @@ pub trait Decoder: Send + Sync {
 
     /// Fills `out`, cleared, with the item as a packet (E14): direction, id, length, name or note, fields with their
     /// units, bit ranges and raw values, and the bytes shown raw. False, by default, leaves it to the bytes fallback:
-    /// the payload's length and bytes, its text as the name.
-    fn packet(&self, _payload: &[u8], _flags: u32, _out: &mut Packet) -> bool {
+    /// the payload's length and bytes, its text as the name. Floats to `digits` significant digits.
+    fn packet(&self, _payload: &[u8], _flags: u32, _digits: u8, _out: &mut Packet) -> bool {
         false
     }
 
@@ -178,6 +193,25 @@ pub trait Decoder: Send + Sync {
     fn shown_at(&self, _payload: &[u8], _flags: u32) -> Option<Tick> {
         None
     }
+}
+
+/// `x` to `digits` significant digits, for a [Decoder]'s texts.
+///
+/// Written the way a lane writes a float without a unit ([LaneDigits::of_value]), trailing zeros dropped: "0.561",
+/// "1", "−12.3e−6"; NaN and infinities by name.
+pub fn float(x: f64, digits: u8) -> impl fmt::Display {
+    fmt::from_fn(move |f| {
+        let mut t = StackText::<64>::new();
+        write!(t, "{}", LaneDigits::of_value(x, digits, "").value_shown(x, ""))?;
+        let text = t.as_str();
+        let (digits, power) = text.split_at(text.find('e').unwrap_or(text.len()));
+        let digits = if digits.contains('.') {
+            digits.trim_end_matches('0').trim_end_matches('.')
+        } else {
+            digits
+        };
+        write!(f, "{digits}{power}")
+    })
 }
 
 /// A host's looks of series tracks: the look of the track with a label, or none ([Decoders::set_series_looks]).
@@ -299,14 +333,14 @@ impl Decoders {
     /// that bundle, exact for an item of any age, before any bundle given.
     pub fn for_track_in(&self, items: &ItemsOwned, run_bundle: Option<&Arc<ApiBundleOwned>>) -> TrackDecoder {
         let (ItemsOwned::ShrinkWrap(ty) | ItemsOwned::WireWeaver { item: Some(ty), .. }) = items else {
-            return TrackDecoder(Chosen::Bytes);
+            return TrackDecoder::of(Chosen::Bytes);
         };
         if let Some(d) = self.by_type.get(&ItemType::from(ty)) {
-            return TrackDecoder(Chosen::Registered(Arc::clone(d)));
+            return TrackDecoder::of(Chosen::Registered(Arc::clone(d)));
         }
         match self.fields_of(ty, run_bundle) {
-            Some(f) => TrackDecoder(Chosen::Fields(f)),
-            None => TrackDecoder(Chosen::Bytes),
+            Some(f) => TrackDecoder::of(Chosen::Fields(f)),
+            None => TrackDecoder::of(Chosen::Bytes),
         }
     }
 
@@ -314,8 +348,8 @@ impl Decoders {
     /// text or hex. The fields fallback needs [Self::for_track].
     pub fn for_type(&self, ty: Option<&ItemType>) -> TrackDecoder {
         match ty.and_then(|t| self.by_type.get(t)) {
-            Some(d) => TrackDecoder(Chosen::Registered(Arc::clone(d))),
-            None => TrackDecoder(Chosen::Bytes),
+            Some(d) => TrackDecoder::of(Chosen::Registered(Arc::clone(d))),
+            None => TrackDecoder::of(Chosen::Bytes),
         }
     }
 
@@ -335,8 +369,14 @@ impl Decoders {
 }
 
 /// How one track's items are decoded: chosen by [Decoders::for_track], cheap to clone, `Send + Sync`.
+///
+/// Its texts write floats to the lane's significant digits ([Self::with_digits]): labels to its digits, tooltips and
+/// packets to its readout's, a registered decoder's ([Decoder]) and the fields fallback's alike.
 #[derive(Clone)]
-pub struct TrackDecoder(Chosen);
+pub struct TrackDecoder {
+    chosen: Chosen,
+    digits: Digits,
+}
 
 #[derive(Clone)]
 enum Chosen {
@@ -363,9 +403,25 @@ impl fmt::Debug for TrackDecoder {
 }
 
 impl TrackDecoder {
+    fn of(chosen: Chosen) -> Self {
+        Self { chosen, digits: Digits::DEFAULT }
+    }
+
+    /// The decoder writing floats to `digits`, a lane's ([crate::LaneDef::digits]).
+    #[must_use]
+    pub fn with_digits(mut self, digits: Digits) -> Self {
+        self.digits = digits;
+        self
+    }
+
+    /// The significant digits its labels write floats to: [Digits::DEFAULT] unless set.
+    pub fn digits(&self) -> Digits {
+        self.digits
+    }
+
     /// Which way it decodes.
     pub fn kind(&self) -> DecoderKind {
-        match &self.0 {
+        match &self.chosen {
             Chosen::Registered(_) => DecoderKind::Registered,
             Chosen::Fields(_) => DecoderKind::Fields,
             Chosen::Bytes => DecoderKind::Bytes,
@@ -374,10 +430,10 @@ impl TrackDecoder {
 
     /// Lists an item's labels into `out`, longest first, as [Decoder::labels].
     pub fn labels(&self, payload: &[u8], flags: u32, out: &mut Texts) {
-        match &self.0 {
-            Chosen::Registered(d) => d.labels(payload, flags, out),
+        match &self.chosen {
+            Chosen::Registered(d) => d.labels(payload, flags, self.digits.get(), out),
             Chosen::Fields(f) => {
-                if !f.labels(payload, out) {
+                if !f.labels(payload, self.digits.get(), out) {
                     fallback::labels(payload, out);
                 }
             }
@@ -387,7 +443,7 @@ impl TrackDecoder {
 
     /// An item's colour category, as [Decoder::category]; None for every fallback.
     pub fn category(&self, payload: &[u8], flags: u32) -> Option<u8> {
-        match &self.0 {
+        match &self.chosen {
             Chosen::Registered(d) => d.category(payload, flags),
             Chosen::Fields(_) | Chosen::Bytes => None,
         }
@@ -396,7 +452,7 @@ impl TrackDecoder {
     /// Whether its items read as packets, as [Decoder::packets]: a registered decoder says; the fields fallback does;
     /// text and hex do not.
     pub fn packets(&self) -> bool {
-        match &self.0 {
+        match &self.chosen {
             Chosen::Registered(d) => d.packets(),
             Chosen::Fields(_) => true,
             Chosen::Bytes => false,
@@ -405,12 +461,12 @@ impl TrackDecoder {
 
     /// Whether an item may show elsewhere than its start, as [Decoder::moves]; never for a fallback.
     pub fn moves(&self) -> bool {
-        matches!(&self.0, Chosen::Registered(d) if d.moves())
+        matches!(&self.chosen, Chosen::Registered(d) if d.moves())
     }
 
     /// Where an item shows when that is not its start, as [Decoder::shown_at]; None for every fallback.
     pub fn shown_at(&self, payload: &[u8], flags: u32) -> Option<Tick> {
-        match &self.0 {
+        match &self.chosen {
             Chosen::Registered(d) => d.shown_at(payload, flags),
             Chosen::Fields(_) | Chosen::Bytes => None,
         }
@@ -420,9 +476,9 @@ impl TrackDecoder {
     /// bytes fallback's.
     pub fn packet(&self, payload: &[u8], flags: u32, out: &mut Packet) {
         out.clear();
-        let done = match &self.0 {
-            Chosen::Registered(d) => d.packet(payload, flags, out),
-            Chosen::Fields(f) => f.packet(payload, out),
+        let done = match &self.chosen {
+            Chosen::Registered(d) => d.packet(payload, flags, self.digits.readout(), out),
+            Chosen::Fields(f) => f.packet(payload, self.digits.readout(), out),
             Chosen::Bytes => false,
         };
         if !done {
@@ -433,10 +489,10 @@ impl TrackDecoder {
 
     /// Adds an item's tooltip lines to `out`, as [Decoder::tooltip].
     pub fn tooltip(&self, payload: &[u8], flags: u32, out: &mut Tooltip) {
-        match &self.0 {
-            Chosen::Registered(d) => d.tooltip(payload, flags, out),
+        match &self.chosen {
+            Chosen::Registered(d) => d.tooltip(payload, flags, self.digits.readout(), out),
             Chosen::Fields(f) => {
-                if !f.tooltip(payload, out) {
+                if !f.tooltip(payload, self.digits.readout(), out) {
                     fallback::tooltip(payload, out);
                 }
             }

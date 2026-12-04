@@ -160,8 +160,8 @@ checked against the code on 3 Dec 2026.
 - 💡 **CORE-44 causality-analysis**
   - "Probably caused by / causes" with a confidence, learned from user events (TL-25) marked positive and negative.
 - 🚧 **CORE-45 state-tracks**
-  - State transitions are an events track with `TrackRepeat::State`, read with `ChainReader::state_at` (CORE-74); drawn
-    by TL-39.
+  - State transitions are an events track with `TrackRepeat::State`, read with `ChainReader::state_at` (CORE-74); the
+    timeline draws them as coloured bands (TL-46).
   - Open: the state decoder that reads input signals, such as power rails, as a state.
 - 📋 **CORE-46 structural-search**
   - Search for a sequence of events across tracks; extractors that know a protocol come from the app, the engine is
@@ -761,7 +761,7 @@ checked against the code on 3 Dec 2026.
   - Items without a decoder show fields by name, else text, else hex (`eventfull_view::decode`, TL-90); media packet and
     key items decode by default.
   - Where: `eventfull_view/src/decode/` (`media.rs`).
-  - Open: stream bytes (USART), log lines with level and module, state transitions (CORE-45), notes at a time.
+  - Open: stream bytes (USART), log lines with level and module, notes at a time. State tracks draw as bands (TL-46).
 - 🚧 **TL-40 colour-by-event-type**
   - A lone item's colour category comes from its payload (`Decoder::category`, TL-90) or flags
     (`FlagTable::with_category`); errors propagate up through groups (CORE-4).
@@ -789,17 +789,30 @@ checked against the code on 3 Dec 2026.
   - `eventfull_view::series` draws pan-stable min-max columns with a mean, sample lines with dots, a linear or log
     `ValueScale`, `RangeRule` and `CursorValue`.
   - A lane with a unit writes its cursor value, linear ticks and range texts in one SI prefix from its range's larger
-    bound, with three significant digits there (`LaneDigits`): "700 mm/s", "0.12 mm". A log axis prefixes each value.
-  - Where: `eventfull_view/src/series/` (`mod.rs`, `scale.rs`, `range.rs`, `cursor.rs`),
-    `eventfull_timeline/src/series.rs`; CHANGELOG TL-45; data CORE-50.
-  - Tested: `eventfull_view/tests/it/series.rs`, `eventfull_gallery/tests/it/series.rs`; `eventfull_gpu` `autorange_*`;
-    `series::scale::tests` (`a_lane_writes_values_in_one_prefix_and_steady_digits` and two more).
+    bound (`LaneDigits`): "700 mm/s", "0.12 mm". A log axis prefixes each value. Ticks and ranges stay exact.
+  - Each lane's significant digits are a setting (`LaneDef::digits`, `Digits`): 3 unless set, the cursor readout one
+    more; its menu steps them. Floats without a unit and decoded fields' floats round too; integers stay exact.
+  - Where a lane counts them is a setting too (`LaneDef::digits_from`, `DigitsFrom`): over the range's span by
+    default, so 1000.1 to 1000.3 reads "1000.100", or at the larger bound ("1000"); set from the lane menu.
+  - Between two samples the cursor holds the last by default, one value in its digits (TRK-2).
+  - Where: `eventfull_view/src/series/` (`mod.rs`, `scale.rs`, `range.rs`, `cursor.rs`), `src/decode/fields.rs`,
+    `eventfull_timeline/src/series.rs`, `src/widget/lane_menu.rs`; CHANGELOG TL-45; data CORE-50.
+  - Tested: `eventfull_view/tests/it/series.rs` (`a_lanes_digits_set_what_its_cursor_writes`), `tests/it/layout.rs`
+    (`lane_digits_read_across_their_version`, `lane_digits_from_and_readout_read_across_their_version`),
+    `tests/it/series.rs` (`a_narrow_range_counts_its_digits_over_its_span`), `eventfull_gallery/tests/it/series.rs`; `eventfull_gpu` `autorange_*`;
+    `series::scale::tests`, `decode::tests::fields_write_floats_to_the_lanes_digits`; `eventfull_timeline/tests/ui/widget.rs`
+    `the_lane_menu_sets_the_digits_of_its_values`.
   - Open: hover min, mean and max; RMS band; step interpolation; gap policy; reference lines; axis drag and wheel;
     the unit read from the track's exact_units type; scales shared by unit; stack and fit; normalised overlay;
     derivative.
-- 📋 **TL-46 state-track-rules**
-  - Will map values to labels and colours and thresholds to named states, merging equal consecutive values.
-  - Open: a hold or timeout policy, an "unknown" look, pending states, hideable labels; details for TL-39 and CORE-45.
+- 🚧 **TL-46 state-track-rules**
+  - A state track draws each state as a band from its start to the next state's, named inside where it fits; equal
+    neighbours merge, and the last state runs to the run's end (a live run's newest tick). The colour comes from the
+    decoder's category (TL-40), else from the value's bytes. States starting within one point make one mixed mark,
+    so a frame reads a few items a point (`STATE_STEPS_PER_PX_MAX`).
+  - Where: `eventfull_view/src/events/states.rs`, `Glyph::State`; gallery page "States as bands".
+  - Open: value-to-label and value-to-colour maps, thresholds to named states, a hold or timeout policy, an "unknown"
+    look, pending states, hideable labels, a choice between bands and ticks per lane.
 - 🚧 **TL-47 ruler-design**
   - `eventfull_view::ruler` lays out exact wall time and offsets on one ladder along a `TimeAxis`: styles A B C (S2),
     UTC dates, fades, size (S30).
@@ -981,8 +994,11 @@ checked against the code on 3 Dec 2026.
   - Open: kept per chain reader up to `SERIES_BLOCKS_KEPT` (32 MiB) each, outside the cache.
 - ✅ **TL-90 decoders-by-item-type**
   - `Decoders` picks a lane's `Decoder` by `ItemType`; else fields by name (`ww_self`), UTF-8 text or hex.
+  - Every decoder writes floats to the lane's digits (`TrackDecoder::with_digits`, TL-45): `Decoder` calls take them,
+    `decode::float` writes one; media sizes and the samples' CAN signals follow.
   - Where: `eventfull_view/src/decode/` (`lane.rs`, `fields.rs`, `fallback.rs`, `media.rs`).
-  - Tested: `eventfull_view` `tests/it/decode.rs`, `src/decode/tests.rs`.
+  - Tested: `eventfull_view` `tests/it/decode.rs`, `src/decode/tests.rs` (`registered_decoders_get_the_lanes_digits`);
+    `eventfull_sample_decoders` `signals_follow_the_lanes_digits`.
   - Open: the host passes the bundles it knows (TL-93).
 - ✅ **TL-91 view-bin-cache**
   - `events::BinCache` keeps sparse tiles of exact event bins per level, so dense lanes draw from bins.
@@ -1306,6 +1322,13 @@ checked against the code on 3 Dec 2026.
   - The horizontal axis follows a monotonic series instead of time (distance along a path, cell index), so runs at
     different speeds line up; cursor and selection map back to time.
   - Open: everything; first consumer gripandgo (runs compared by distance travelled).
+- ✅ **TL-155 bit-lanes**
+  - A series of bits is a digital lane: a thin named row per channel, filled where set; zoomed out, a group of samples
+    set and clear both is lighter. The cursor reads each bit as true or false.
+  - Where: `eventfull_view/src/series/bits.rs` (`BitRun`), `eventfull_gpu/src/series.rs`; gallery page "Bits as a
+    digital lane".
+  - Tested: `eventfull_view/tests/it/series_bits.rs`; the gallery's page snapshot.
+  - Open: bits keep no summaries in ww_tape, so past 64 samples a point the lane stops at the raw read bound.
 
 ## Interaction (`IX`)
 
@@ -1376,8 +1399,10 @@ that model; the new viewer starts here.
 - 🚧 **IX-12 command-registry**
   - View commands by stable id and typed arguments (`Command`, `CommandArg`) in `COMMANDS`, run by `apply` on a
     `CommandEnv`; layout undo through `CommandHistory`; edit commands in `EDIT_COMMANDS`.
+  - A command takes up to two arguments: `lanes.set_digits`, `lanes.digits_from` and `lanes.cursor_readout` a track
+    and a value (TL-45, TRK-2).
   - Where: `eventfull_view/src/command.rs`, `edit/keys.rs`.
-  - Tested: `eventfull_view/tests/it/commands.rs`, `tests/it/transport.rs` (`transport_commands_run_on_the_view`).
+  - Tested: `eventfull_view/tests/it/commands.rs` (`lane_digits_are_set_by_command`), `tests/it/transport.rs` (`transport_commands_run_on_the_view`).
   - Open: a `CommandEnv` over a store, command keys in the widget, a palette, macros, a start-up set, remote control.
 - 💡 **IX-13 ruler-as-control**
   - A ruler drag scrolls and zooms in one gesture, double-click fits; today it scrubs the cursor (TL-119).
@@ -1422,11 +1447,18 @@ that model; the new viewer starts here.
 
 - 📋 **TRK-1 header-switches**
   - Per-track solo, mute, shy, lock, pin in its own scroll area, rename with F2; extends TL-17.
-  - Open: switches in the lane menu (TL-142); pin and hide exist (`LaneDef::pinned`, `hidden`, `lanes.*`).
+  - Open: switches in the lane menu (TL-142, digits TL-45); pin and hide exist (`LaneDef::pinned`, `hidden`, `lanes.*`).
 - 🚧 **TRK-2 value-at-cursor**
   - Series lanes draw each channel's value at the cursor (`series::CursorValue`); overlay chips give each layer's value.
-  - Where: `eventfull_view/src/series/cursor.rs`, `eventfull_timeline/src/widget/layers.rs`.
-  - Tested: `eventfull_view/tests/it/series.rs` (`the_value_at_the_cursor_is_a_sample_or_between_two`).
+  - Between two samples each lane writes as `LaneDef::cursor_readout` (`CursorReadout`) says: held by default, the
+    last sample, its dot ringed and its age faint ("12 ms ago"); interpolated; or neighbours, "a … b". Bits hold.
+    Set from the lane menu and `lanes.cursor_readout`.
+  - Where: `eventfull_view/src/series/cursor.rs`, `eventfull_timeline/src/series.rs`, `src/widget/layers.rs`,
+    `src/widget/lane_menu.rs`.
+  - Tested: `eventfull_view/tests/it/series.rs` (`the_value_at_the_cursor_is_a_sample_or_between_two`,
+    `the_cursor_between_samples_reads_as_the_lane_says`), `tests/it/series_bits.rs`
+    (`bits_between_samples_read_one_value_held`), `tests/it/layout.rs`, `tests/it/commands.rs`
+    (`a_lanes_cursor_readout_is_set_by_command`); `eventfull_gpu` `frame4_cursor_*` snapshots.
   - Open: event tracks' last item (`EventReads::last_at_or_before`, CORE-55), a column for every track, copy.
 - 📋 **TRK-3 track-finder-and-filter**
   - A fuzzy track finder, a filter box and chips; tracks empty at this zoom hide (IX-17).
@@ -1582,7 +1614,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Open: the widget's hover and selection through the context; stacked views aligned to the pixel; a table and plots.
 - 🚧 **API-2 view-state**
   - `Layout` and named `Layouts` save lanes (`LaneDef`), groups, overlays, the reference clock (`ClockRef`), the window.
-  - Where: `eventfull_view/src/layout.rs`, `state.rs`, `build.rs`; wire `w2.0` (CORE-135).
+  - Where: `eventfull_view/src/layout.rs`, `state.rs`, `build.rs`; wire `w2.1` (CORE-135); `LaneDef::digits`, `digits_from` (TL-45), `cursor_readout` (TRK-2) w2.1.
   - Tested: `eventfull_view/tests/it/layout.rs`; `tests/it/evolution.rs` (`version_and_bundle_follow_the_source`).
   - Open: formats, colour rules, markers and selections in the layout; picking a layout by a capture's content.
 - 🚧 **API-3 navigation-and-events**

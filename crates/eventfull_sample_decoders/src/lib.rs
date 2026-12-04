@@ -2,7 +2,7 @@
 //!
 //! [CanFrames] reads `can0.frames` as the samples write it: labels longest first, a colour category by id, tooltip
 //! lines, and each frame as a packet (E14) with its message's name and signals, their units, bit ranges and raw
-//! values, and the data bytes shown raw. [decoders] registers it under [can_type]; a lane picks it by
+//! values, and the data bytes shown raw. Signal values take the lane's digits, at most their own decimals. [decoders] registers it under [can_type]; a lane picks it by
 //! [Decoders::for_type].
 //!
 //! `SampleStore::with_packets`' `can1.frames` names [can_type], so a timeline given [decoders] decodes it; a run of
@@ -19,7 +19,8 @@ use eventfull_datagen::can::Fault;
 use eventfull_samples::can::{DATA_FROM, Signal, frame_of, message, write_labels};
 use eventfull_view::Texts;
 use eventfull_view::card::Mark;
-use eventfull_view::decode::{Decoder, Decoders, Direction, ItemType, Packet, Tooltip, TrackDecoder};
+use eventfull_view::decode::{Decoder, Decoders, Direction, ItemType, Packet, Tooltip, TrackDecoder, float};
+use eventfull_view::series::LaneDigits;
 
 /// The item type the CAN samples' frames are registered under: the type `SampleStore::with_packets`' `can1.frames`
 /// names.
@@ -44,7 +45,7 @@ pub fn can() -> TrackDecoder {
 pub struct CanFrames;
 
 impl Decoder for CanFrames {
-    fn labels(&self, payload: &[u8], _flags: u32, out: &mut Texts) {
+    fn labels(&self, payload: &[u8], _flags: u32, _digits: u8, out: &mut Texts) {
         write_labels(payload, |a| out.list_fmt(a));
     }
 
@@ -52,7 +53,7 @@ impl Decoder for CanFrames {
         frame_of(payload).map(|f| eventfull_samples::can::category(f.id))
     }
 
-    fn tooltip(&self, payload: &[u8], _flags: u32, out: &mut Tooltip) {
+    fn tooltip(&self, payload: &[u8], _flags: u32, digits: u8, out: &mut Tooltip) {
         let Some(f) = frame_of(payload) else { return };
         let mark = Mark::Category(eventfull_samples::can::category(f.id));
         let m = message(f.id);
@@ -66,7 +67,7 @@ impl Decoder for CanFrames {
         let Some(m) = m else { return };
         out.heading("Signals");
         for s in m.signals.iter().filter(|s| s.raw(f.data).is_some()) {
-            out.row(s.name, format_args!("{}", Value(s, f.data))).unit(s.unit);
+            out.row(s.name, format_args!("{}", Value(s, f.data, digits))).unit(s.unit);
         }
     }
 
@@ -74,7 +75,7 @@ impl Decoder for CanFrames {
         true
     }
 
-    fn packet(&self, payload: &[u8], _flags: u32, out: &mut Packet) -> bool {
+    fn packet(&self, payload: &[u8], _flags: u32, digits: u8, out: &mut Packet) -> bool {
         let Some(f) = frame_of(payload) else { return false };
         out.set_id(format_args!("0x{:03X}", f.id));
         out.set_data(DATA_FROM..payload.len());
@@ -87,7 +88,7 @@ impl Decoder for CanFrames {
         out.set_name(format_args!("{}", m.name));
         out.set_direction(if m.tx { Direction::Tx } else { Direction::Rx });
         for s in m.signals.iter().filter(|s| s.raw(f.data).is_some()) {
-            out.field(s.name, format_args!("{}", Value(s, f.data)), s.unit)
+            out.field(s.name, format_args!("{}", Value(s, f.data, digits)), s.unit)
                 .bits(s.bit_range())
                 .raw(format_args!("{}", Raw(s, f.data)));
         }
@@ -95,12 +96,21 @@ impl Decoder for CanFrames {
     }
 }
 
-/// A signal's value in its data, written without allocating.
-struct Value<'a>(&'a Signal, &'a [u8]);
+/// A signal's value in its data to `.2` significant digits, a lane's (TL-45), with at most the signal's own decimals,
+/// written without allocating: `81.5`, `52.3`, `8.0`; `-` where the data is too short.
+struct Value<'a>(&'a Signal, &'a [u8], u8);
 
 impl fmt::Display for Value<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.write_value(self.1, f)
+        let Some(v) = self.0.value(self.1) else { return f.write_str("-") };
+        let lane = LaneDigits::of_value(v, self.2, "");
+        if lane.exp10 != 0 {
+            // past plain decimals: a power of ten after the digits
+            return write!(f, "{}", float(v, self.2));
+        }
+        // a finer decimal than the signal's scale gives would be noise of its float
+        let d = lane.decimals.min(self.0.decimals);
+        write!(f, "{v:.d$}")
     }
 }
 
@@ -116,6 +126,7 @@ impl fmt::Display for Raw<'_> {
 #[cfg(test)]
 mod tests {
     use eventfull_view::decode::Packet;
+    use eventfull_view::series::Digits;
 
     use super::can;
 
@@ -132,5 +143,23 @@ mod tests {
             ("soc", "81.5", "%", Some(0..8), "0xA3 \u{d7} 0.5")
         );
         assert_eq!(p.data(&payload), &payload[4..]);
+    }
+
+    /// TL-45: a signal's value takes the lane's digits, its readout's in a packet, never past the signal's decimals.
+    #[test]
+    fn signals_follow_the_lanes_digits() {
+        let payload = [0x23, 0x01, 0, 0, 0xA3, 0x6F, 0x14, 0xDE, 0x7F, 0x04, 0x00, 0x02];
+        let v = |d: Option<Digits>| {
+            let mut p = Packet::default();
+            d.map_or_else(can, |d| can().with_digits(d)).packet(&payload, 0, &mut p);
+            p.fields().nth(1).map(|f| (f.name.to_owned(), f.value.to_owned())).expect("v")
+        };
+        assert_eq!(v(None), ("v".to_owned(), "52.31".to_owned()), "3 digits, the readout 4");
+        assert_eq!(v(Digits::new(2)), ("v".to_owned(), "52.3".to_owned()));
+        assert_eq!(v(Digits::new(1)), ("v".to_owned(), "52".to_owned()));
+        assert_eq!(v(Digits::new(9)), ("v".to_owned(), "52.31".to_owned()), "never past the signal's 0.01 V");
+        let mut p = Packet::default();
+        can().packet(&[0x23, 0x01, 0, 0, 0x10], 0, &mut p);
+        assert_eq!(p.fields().next().map(|f| (f.name, f.value)), Some(("soc", "8.0")), "its own decimal kept");
     }
 }

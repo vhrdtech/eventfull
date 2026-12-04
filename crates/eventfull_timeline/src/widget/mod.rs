@@ -34,13 +34,15 @@ use eventfull_time::{ClockKey, Rounding, Tick, TickSpan};
 use eventfull_view::arrange::{self, Arrangement, Hit, Input, LaneSize, NarrowRuler, Slot, SlotKind};
 use eventfull_view::lanes::{Lanes, TrackInfo};
 use eventfull_view::{
-    CursorBy, LayoutOwned, NO_SPANS, Orientation, PlayClock, SelectionError, SystemPlayClock, TimeAxis, ViewState, Viewport, WindowError,
+    CursorBy, LaneDef, LayoutOwned, NO_SPANS, Orientation, PlayClock, SelectionError, SystemPlayClock, TimeAxis, ViewState, Viewport,
+    WindowError,
 };
 
 pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::{Checked, ItemTime, Mark};
 use eventfull_view::packets::{LaneLook, RowRule};
+use eventfull_view::series::{CursorReadout, Digits, DigitsFrom};
 pub use heads::{LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneNote, LaneNotes, LaneResize};
 pub use jump::JUMP_REACH_PX;
 use layers::{Chip, Drawn, Part};
@@ -219,6 +221,7 @@ impl Timeline {
                 clock: view.clock().clone(),
                 window: view.window(),
                 origin: None,
+                end: None,
                 along_px: 0.0,
                 orientation: Orientation::Horizontal,
                 cursor: None,
@@ -826,6 +829,7 @@ impl Timeline {
         r.info.extend_from_slice(self.info.open());
         r.window = view.window();
         r.origin = run.map(|s| s.start());
+        r.end = run.map(|s| s.end());
         r.along_px = f64::from(a.along_len());
         r.orientation = a.orientation;
         r.cursor = view.cursor();
@@ -851,6 +855,9 @@ impl Timeline {
                     look: def.map_or(LaneLook::Auto, |d| d.look),
                     rows: def.map_or(RowRule::Line, |d| d.rows),
                     time: def.map_or(ItemTime::Shown, |d| d.time),
+                    digits: def.map_or(Digits::DEFAULT, LaneDef::digits),
+                    digits_from: def.map_or(DigitsFrom::Span, |d| d.digits_from),
+                    readout: def.map_or(CursorReadout::Held, |d| d.cursor_readout),
                 }
             }));
         }

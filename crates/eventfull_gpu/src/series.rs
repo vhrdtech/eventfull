@@ -50,6 +50,9 @@ pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, (dra
             dashed(b, [f.pt(0.0, across), f.pt(f.len(), across)], Stroke::new(hair, theme.colors.grid));
         }
     }
+    if drawn.digital {
+        bits(b, f, theme, drawn, &colour);
+    }
     let shared = layer.count > 1 || drawn.lanes.iter().any(|l| l.channels.len() > 1);
     let alpha = if shared { BAND_SHARED_ALPHA } else { BAND_ALONE_ALPHA };
     // values past a lane's range are drawn up to its edge, never into the next lane
@@ -86,6 +89,26 @@ pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, (dra
     }
     if let Some(at) = drawn.truncated_at {
         fill(b, f.rect(at, f.len(), 0.0, thick), 0.0, theme.colors.stripe);
+    }
+}
+
+/// Opacity of a run of bits whose samples are set and clear both, zoomed out.
+const BITS_MIXED_ALPHA: f32 = 0.45;
+/// The least length of a run of bits, in points: a set bit still shows zoomed out.
+const BITS_MIN_PX: f64 = 1.0;
+
+/// A series of bits: each channel's row on the stripe colour, filled in its colour where set, lighter where its samples
+/// are set and clear both.
+fn bits(b: &mut Batch, f: &Frame, theme: &Theme, drawn: &SeriesLane, colour: &dyn Fn(usize) -> Color32) {
+    for l in &drawn.lanes {
+        fill(b, f.rect(0.0, f.len(), l.across0 as f32, l.across1 as f32), 0.0, theme.colors.stripe);
+    }
+    for r in &drawn.bits {
+        let Some(l) = drawn.lanes.get(r.lane) else { continue };
+        let c = colour(r.channel);
+        let c = if r.mixed { c.gamma_multiply(BITS_MIXED_ALPHA) } else { c };
+        let along1 = r.along1.max(r.along0 + BITS_MIN_PX);
+        fill(b, f.rect(r.along0, along1, l.across0 as f32, l.across1 as f32), 0.0, c);
     }
 }
 

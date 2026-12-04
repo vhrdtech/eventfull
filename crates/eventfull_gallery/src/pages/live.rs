@@ -348,6 +348,9 @@ fn perf_lane(
     painter.text(head.left_top() + vec2(8.0, 6.0), Align2::LEFT_TOP, lane.label, theme.label_font(), theme.colors.ink);
     let laid = if let Some((track, unit)) = &lane.series {
         let input = SeriesLaneInput {
+            digits: eventfull_view::series::Digits::DEFAULT,
+            digits_from: eventfull_view::series::DigitsFrom::Span,
+            readout: eventfull_view::series::CursorReadout::Held,
             axis: &band.axis,
             clock: &band.clock,
             orientation: vo,

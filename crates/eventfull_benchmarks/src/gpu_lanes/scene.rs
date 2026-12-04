@@ -134,6 +134,9 @@ fn series_lanes() -> Res<Vec<SeriesLane>> {
     ] {
         let axis = axis(clock, window)?;
         let input = SeriesLaneInput {
+            digits: eventfull_view::series::Digits::DEFAULT,
+            digits_from: eventfull_view::series::DigitsFrom::Span,
+            readout: eventfull_view::series::CursorReadout::Held,
             axis: &axis,
             clock,
             orientation: Orientation::Horizontal,
@@ -308,7 +311,8 @@ fn marks(lanes: &[EventLane]) -> String {
         for m in &r.marks {
             match &m.glyph {
                 Glyph::Instant { .. } => instants += 1,
-                Glyph::Span => spans += 1,
+                // a state's band is a span drawn across the band
+                Glyph::Span | Glyph::State { .. } => spans += 1,
                 Glyph::Group(g) => match g.shape {
                     GroupShape::Solid => solid += 1,
                     GroupShape::Histogram => histogram += 1,

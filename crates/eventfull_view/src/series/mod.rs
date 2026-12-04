@@ -19,6 +19,9 @@
 //! raw samples per point, and [STRETCHES_PER_PX_MAX] stretches; past a bound the lane says where it stopped
 //! ([SeriesLane::truncated_at]).
 //!
+//! A series of bits draws as a digital lane: a thin row per channel, filled where a bit is set ([BitRun]). Bits keep
+//! no summaries, so zoomed out its samples are read raw within the same bound, folded into groups of samples.
+//!
 //! A series of angles that wraps ([Wrap]) draws on the wrap's range: a line and an envelope that pass one end go on from
 //! the other, never across the lane ([Wrap] says how its columns are folded from summaries).
 //!
@@ -26,6 +29,7 @@
 //! [LANES_FROM_CHANNELS] channels by default. The layout answers along the axis and across the lane, higher values
 //! up a horizontal lane and to the right in a vertical one; a painter maps both by [Orientation].
 
+mod bits;
 mod cursor;
 mod range;
 pub(crate) mod read;
@@ -46,11 +50,12 @@ use crate::digits::Grouped;
 use crate::dropped::DroppedMark;
 use crate::{Text, TextList, Texts};
 
-pub use cursor::{CursorSample, CursorValue, value_text};
+pub use bits::{BIT_ROW_GAP_PX, BIT_ROW_MAX_PX, BitRun};
+pub use cursor::{CursorReadout, CursorSample, CursorValue, HeldSample, value_text};
 pub use range::{RangeRule, Widening};
 pub use scale::{
-    Extents, LANE_DIGITS, LOG_DECADES_MAX, LaneDigits, ROUND_SLACK, ROUND_TENTHS, Round, ValueAxis, ValueMap, ValueRange, ValueScale,
-    decade_text, round_up, worth_text,
+    Digits, DigitsFrom, Extents, LOG_DECADES_MAX, LaneDigits, ROUND_SLACK, ROUND_TENTHS, Round, ValueAxis, ValueMap, ValueRange,
+    ValueScale, decade_text, round_up, worth_text,
 };
 pub use wrap::Wrap;
 
@@ -111,7 +116,7 @@ pub enum SeriesLaneError {
     OtherClock,
     /// The track is not a series track of the chain.
     NotSeries,
-    /// Samples of this element are not drawn as a line: complex and bit samples.
+    /// Samples of this element are not drawn: past the channels a lane can hold.
     Element(Element),
     /// No chain was given for this source of the track's layers.
     NoSource(usize),
@@ -123,7 +128,7 @@ impl std::fmt::Display for SeriesLaneError {
             Self::Store(e) => write!(f, "store: {e}"),
             Self::OtherClock => write!(f, "the track's clock is not the axis' clock"),
             Self::NotSeries => write!(f, "not a series track of the chain"),
-            Self::Element(e) => write!(f, "{e:?} samples are not drawn as a line"),
+            Self::Element(e) => write!(f, "{e:?} samples are not drawn"),
             Self::NoSource(i) => write!(f, "no chain for source {i} of the track's layers"),
         }
     }
@@ -242,9 +247,6 @@ impl SeriesTrack {
             return Err(SeriesLaneError::NotSeries);
         };
         let element = element.element().ok_or(SeriesLaneError::NotSeries)?;
-        if element == Element::Bool {
-            return Err(SeriesLaneError::Element(element));
-        }
         let parts = parts_of(element);
         let channels = usize::try_from(s.channels.0)
             .ok()
@@ -429,6 +431,7 @@ fn element_extent(element: Element, scale: f64) -> (f64, f64) {
         Element::U8 => (0.0, f64::from(u8::MAX)),
         Element::U16 => (0.0, f64::from(u16::MAX)),
         Element::U32 => (0.0, f64::from(u32::MAX)),
+        Element::Bool => (0.0, 1.0),
         _ => (-1.0, 1.0),
     };
     (lo * scale, hi * scale)
@@ -460,6 +463,13 @@ pub struct SeriesLaneInput<'a> {
     pub hover: Option<Tick>,
     /// The range the values wrap in, for a series of angles: the lane draws on it, whatever `value` says.
     pub wrap: Option<Wrap>,
+    /// The lane's significant digits ([crate::LaneDef::digits]): the value at the cursor and under the pointer takes
+    /// one more ([Digits::readout]).
+    pub digits: Digits,
+    /// Where the lane counts its digits: at its range's larger bound, or over its span ([crate::LaneDef::digits_from]).
+    pub digits_from: DigitsFrom,
+    /// What the value at the cursor and under the pointer writes between two samples ([crate::LaneDef::cursor_readout]).
+    pub readout: CursorReadout,
 }
 
 /// A value tick on a lane's axis.
@@ -726,6 +736,10 @@ pub struct SeriesLane {
     pub points: Vec<TracePoint>,
     /// Whether each sample of a trace gets a dot.
     pub dots: bool,
+    /// A series of bits: a row per channel ([Self::lanes]), drawn from [Self::bits], not as envelopes or lines.
+    pub digital: bool,
+    /// Where a channel of bits is set, zoomed out also where it is set and clear both.
+    pub bits: Vec<BitRun>,
     /// Samples drawn as marks at a lane's edge: NaN and infinities, never folded into an envelope or a line, and
     /// values past the lane's range, drawn clipped.
     pub marks: Vec<EdgeMark>,
@@ -876,6 +890,8 @@ impl SeriesLane {
             traces,
             points,
             dots,
+            digital,
+            bits,
             marks,
             widenings,
             rescales,
@@ -901,6 +917,7 @@ impl SeriesLane {
         columns.clear();
         traces.clear();
         points.clear();
+        bits.clear();
         marks.clear();
         widenings.clear();
         rescales.clear();
@@ -908,7 +925,7 @@ impl SeriesLane {
         seams.clear();
         seen.clear();
         texts.clear();
-        (*dropped, *dots, *axis, *samples_per_px, *level) = (None, false, None, 0.0, None);
+        (*dropped, *dots, *digital, *axis, *samples_per_px, *level) = (None, false, false, None, 0.0, None);
         (*cursor, *hover) = (None, None);
         (*nodes_read, *samples_read, *column_samples, *answered, *truncated_at) = (0, 0, 0, None, None);
     }
@@ -926,6 +943,7 @@ struct Scratch {
     chans: Vec<read::Chan>,
     block: Vec<read::Acc>,
     raw: read::RawBufs,
+    bits: bits::FoldBufs,
     columns: SeriesColumns,
     summary: SummaryRead,
     /// The samples at the cursor.
@@ -992,8 +1010,8 @@ fn ticks(out: &mut Vec<ValueTick>, texts: &mut Texts, map: &ValueMap, unit: &str
     let (hi, lo) = if unit.is_empty() {
         (texts.push_fmt(format_args!("{}", r.hi.shown())), texts.push_fmt(format_args!("{}", r.lo.shown())))
     } else {
-        // the bounds in the lane's prefix, the upper with the prefixed unit: "250 mm", "−250"
-        let d = LaneDigits::of_range(r);
+        // the bounds in the lane's prefix, the upper with the prefixed unit: "250 mm", "−250"; round, written exactly
+        let d = LaneDigits::of_range(r, Digits::DEFAULT.get(), unit);
         (
             texts.push_fmt(format_args!("{}{}", d.round_shown(r.hi), d.unit_shown(unit))),
             texts.push_fmt(format_args!("{}", d.round_shown(r.lo))),
@@ -1112,8 +1130,8 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     let axis = input.axis;
     let aff = axis.anchor().same_clock(input.clock).ok_or(SeriesLaneError::OtherClock)?;
     let anchor = axis.anchor();
-    let each = track.lane_each(input.channels);
-    lanes(&mut out.lanes, &mut out.texts, input.across_px, (track.channels, track.parts, input.names), each);
+    let digital = track.element == Element::Bool;
+    lay_lanes(out, track, input, digital);
     let newest = track.levels.len().saturating_sub(1);
     out.dropped = chains.chain(newest).and_then(|c| crate::dropped::mark(c.dropped(track.track), axis, &aff));
     let (Some(lo), Some(hi)) = (
@@ -1142,27 +1160,9 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         None => value_axis.fit_bounds(),
     };
     out.axis = Some(value_axis);
-    scratch.maps.clear();
-    let map_of = |l: &Lane| ValueMap::new(value_axis, (l.across0, l.across1), VALUE_PAD_PX, input.orientation);
-    scratch.maps.extend(out.lanes.iter().map(map_of));
-    let (ticks_min, log_gap) = match input.orientation {
-        Orientation::Horizontal => (LANE_TICKS_MIN_PX, LOG_LABEL_GAP_PX),
-        Orientation::Vertical => (LANE_TICKS_MIN_V_PX, LOG_LABEL_GAP_V_PX),
-    };
-    for (l, map) in out.lanes.iter_mut().zip(&scratch.maps) {
-        if l.across1 - l.across0 >= ticks_min {
-            let from = out.ticks.len();
-            match input.wrap {
-                Some(w) => wrap_ticks(&mut out.ticks, &mut out.texts, map, w, input.unit),
-                None => ticks(&mut out.ticks, &mut out.texts, map, input.unit, log_gap),
-            }
-            l.ticks = from..out.ticks.len();
-        }
-    }
-    scratch.edges.clear();
-    scratch.edges.extend(out.lanes.iter().zip(&scratch.maps).map(|(l, m)| lane_edge(l, m)));
+    value_ticks(out, value_axis, input);
     let envelope = out.samples_per_px > ENVELOPE_FROM_SAMPLES_PER_PX;
-    out.dots = !envelope && 1.0 / out.samples_per_px >= DOTS_FROM_PX;
+    out.dots = !digital && !envelope && 1.0 / out.samples_per_px >= DOTS_FROM_PX;
     let width = column_width(out.samples_per_px);
     let past_raw = out.samples_per_px > RAW_SAMPLES_PER_PX_MAX;
     // a level whose nodes fit a column; where none does and the raw samples pass the bound, the finest level, its
@@ -1179,7 +1179,7 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     if let Some(s) = first {
         out.level = level_of(s.source).and_then(|i| track.levels_of(s.source).get(i)).map(|(l, _)| *l);
     }
-    if !envelope {
+    if !envelope || digital {
         out.answered = Some(Answered::Samples);
     }
     let mut reads = Reads {
@@ -1188,7 +1188,15 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         stop: cut_at.map(along),
         ..Reads::default()
     };
+    if digital {
+        let group = if envelope { width.get() } else { 1 };
+        out.column_samples = if envelope { group } else { 0 };
+        fold_bits(chains, track, group, (&along, &mut reads), out)?;
+    }
     for k in 0..out.scratch.visible.len() {
+        if digital {
+            break;
+        }
         let scratch = &mut out.scratch;
         let Some(v) = scratch.visible.get(k).cloned() else { continue };
         let Some(ls) = stretches.get(v.stretch) else { continue };
@@ -1255,17 +1263,91 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         }
         let at = cursor::locate(track, t.0);
         let scratch = &mut out.scratch;
-        let texts = cursor::texts(
+        let (texts, held) = cursor::texts(
             chains,
             track,
-            at,
-            (input.unit, input.names, value_axis),
+            (t.0, at.0, at.1, input.readout),
+            (input.unit, input.names, value_axis, (input.digits, input.digits_from)),
             (&mut out.texts, &mut scratch.values, &mut scratch.raw),
         )?;
-        Ok(Some(CursorValue { tick: t, along: a, at: at.0, texts }))
+        let held = held.map(|(index, tick)| {
+            let (per_s, den) = input.clock.ticks_per_second().parts();
+            #[expect(clippy::cast_precision_loss, reason = "a sample's age, shown to two digits")]
+            let age_s = (t.0 - tick) as f64 * den as f64 / per_s as f64;
+            let age = (tick < t.0).then(|| out.texts.push_fmt(format_args!("{}", cursor::age_shown(age_s))));
+            HeldSample { index, tick: Tick(tick), along: along(tick), age }
+        });
+        Ok(Some(CursorValue { tick: t, along: a, at: at.0, texts, held }))
     };
     out.cursor = value_at(input.cursor, out)?;
     out.hover = value_at(input.hover, out)?;
+    Ok(())
+}
+
+/// The lanes of `track` across `out`: a row per channel of bits where `digital`, else as the input's channels say.
+fn lay_lanes(out: &mut SeriesLane, track: &SeriesTrack, input: &SeriesLaneInput<'_>, digital: bool) {
+    if digital {
+        bits::rows(&mut out.lanes, &mut out.texts, input.across_px, (track.channels, input.names));
+    } else {
+        let each = track.lane_each(input.channels);
+        lanes(&mut out.lanes, &mut out.texts, input.across_px, (track.channels, track.parts, input.names), each);
+    }
+    out.digital = digital;
+}
+
+/// Each lane's value map on `value_axis`, its value ticks where it is thick enough and its edges, into `out`.
+fn value_ticks(out: &mut SeriesLane, value_axis: ValueAxis, input: &SeriesLaneInput<'_>) {
+    let scratch = &mut out.scratch;
+    scratch.maps.clear();
+    let map_of = |l: &Lane| ValueMap::new(value_axis, (l.across0, l.across1), VALUE_PAD_PX, input.orientation);
+    scratch.maps.extend(out.lanes.iter().map(map_of));
+    let (ticks_min, log_gap) = match input.orientation {
+        Orientation::Horizontal => (LANE_TICKS_MIN_PX, LOG_LABEL_GAP_PX),
+        Orientation::Vertical => (LANE_TICKS_MIN_V_PX, LOG_LABEL_GAP_V_PX),
+    };
+    for (l, map) in out.lanes.iter_mut().zip(&scratch.maps) {
+        if l.across1 - l.across0 >= ticks_min {
+            let from = out.ticks.len();
+            match input.wrap {
+                Some(w) => wrap_ticks(&mut out.ticks, &mut out.texts, map, w, input.unit),
+                None => ticks(&mut out.ticks, &mut out.texts, map, input.unit, log_gap),
+            }
+            l.ticks = from..out.ticks.len();
+        }
+    }
+    scratch.edges.clear();
+    scratch.edges.extend(out.lanes.iter().zip(&scratch.maps).map(|(l, m)| lane_edge(l, m)));
+}
+
+/// Folds the samples of every stretch `out` shows into its bits, `group` samples a group, within what `reads` has
+/// left: whole groups on the grid from sample 0, each sample holding until the next.
+fn fold_bits<P: PieceSources, C: SeriesChains<P> + ?Sized>(
+    chains: &C,
+    track: &SeriesTrack,
+    group: u64,
+    (along, reads): (&dyn Fn(i64) -> f64, &mut Reads),
+    out: &mut SeriesLane,
+) -> Result<(), SeriesLaneError> {
+    let Scratch { visible, raw, bits: bufs, .. } = &mut out.scratch;
+    for v in visible.iter() {
+        let Some(ls) = track.stretches.get(v.stretch) else { continue };
+        let chain = chain_of(chains, ls.source)?;
+        let samples = ls.samples();
+        let at = |i: u64| ls.tick(i).map(|t| (along(t), t));
+        let along_of = |i: u64| at(i).map(|(a, _)| a);
+        let start = (v.range.start / group * group).max(samples.start);
+        let end = v.range.end.div_ceil(group).saturating_mul(group).min(samples.end);
+        let r = reads.clip_raw(start..end.max(start), &at);
+        let mut fold = bits::Fold::new(bufs, &mut out.bits, (track.channels, group), samples, &along_of);
+        let mut took = 0;
+        let ch = track.channels.max(1);
+        read::visit_raw(chain, (track.track, track.element), r, raw, &mut |first, values| {
+            took += values.len() / ch;
+            fold.add(first, values);
+        })?;
+        fold.finish();
+        reads.took_raw(took);
+    }
     Ok(())
 }
 

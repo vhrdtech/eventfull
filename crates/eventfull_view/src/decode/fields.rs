@@ -45,9 +45,9 @@ impl Fields {
         }
     }
 
-    /// Lists the labels of `payload`: the name with every field, with the first field, the name alone. False when it
-    /// does not decode.
-    pub(super) fn labels(&self, payload: &[u8], out: &mut Texts) -> bool {
+    /// Lists the labels of `payload`: the name with every field, with the first field, the name alone; floats to `digits`
+    /// significant digits. False when it does not decode.
+    pub(super) fn labels(&self, payload: &[u8], digits: u8, out: &mut Texts) -> bool {
         let Some(v) = self.decode(payload) else {
             return false;
         };
@@ -63,18 +63,18 @@ impl Fields {
             None => 1,
         };
         if count > 0 {
-            out.list_fmt(format_args!("{}", Capped(LABEL_CHARS_MAX, Labelled { head, value: &v, first_only: false })));
+            out.list_fmt(format_args!("{}", Capped(LABEL_CHARS_MAX, Labelled { head, value: &v, first_only: false, digits })));
         }
         if count > 1 {
-            out.list_fmt(format_args!("{}", Capped(LABEL_CHARS_MAX, Labelled { head, value: &v, first_only: true })));
+            out.list_fmt(format_args!("{}", Capped(LABEL_CHARS_MAX, Labelled { head, value: &v, first_only: true, digits })));
         }
         out.list_str(head);
         true
     }
 
     /// Fills `out` with `payload` as a packet: the type's or variant's name, each top-level field by name with its
-    /// value on one line, the payload's length. False when it does not decode.
-    pub(super) fn packet(&self, payload: &[u8], out: &mut Packet) -> bool {
+    /// value on one line, floats to `digits` significant digits, the payload's length. False when it does not decode.
+    pub(super) fn packet(&self, payload: &[u8], digits: u8, out: &mut Packet) -> bool {
         let Some(v) = self.decode(payload) else {
             return false;
         };
@@ -88,30 +88,30 @@ impl Fields {
         match fields {
             Some(FieldsValueOwned::Named(f)) => {
                 for (name, x) in f {
-                    out.field(name, format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(x))), "");
+                    out.field(name, format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(x, digits))), "");
                 }
             }
             Some(FieldsValueOwned::Unnamed(f)) => {
                 for (k, x) in f.iter().enumerate() {
-                    out.field(&k.to_string(), format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(x))), "");
+                    out.field(&k.to_string(), format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(x, digits))), "");
                 }
             }
             Some(FieldsValueOwned::Unit) => {}
             None => {
-                out.field("value", format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(&v))), "");
+                out.field("value", format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(&v, digits))), "");
             }
         }
         true
     }
 
-    /// Adds the tooltip of `payload`: its type as the title, then each field by its dotted name. False when it does not
-    /// decode.
-    pub(super) fn tooltip(&self, payload: &[u8], out: &mut Tooltip) -> bool {
+    /// Adds the tooltip of `payload`: its type as the title, then each field by its dotted name, floats to `digits`
+    /// significant digits. False when it does not decode.
+    pub(super) fn tooltip(&self, payload: &[u8], digits: u8, out: &mut Tooltip) -> bool {
         let Some(v) = self.decode(payload) else {
             return false;
         };
         out.title(format_args!("{}", self.path), crate::card::Mark::None);
-        let mut walk = Walk { out, name: String::new(), lines: 0, skipped: 0 };
+        let mut walk = Walk { out, name: String::new(), lines: 0, skipped: 0, digits };
         walk.value(&v, 0);
         if walk.skipped > 0 {
             let n = walk.skipped;
@@ -127,6 +127,8 @@ struct Walk<'o> {
     name: String,
     lines: usize,
     skipped: usize,
+    /// Significant digits of a float.
+    digits: u8,
 }
 
 impl Walk<'_> {
@@ -138,7 +140,7 @@ impl Walk<'_> {
                 self.fields(fields, depth);
             }
             ValueOwned::Option(Some(inner)) if depth < DEPTH_MAX => self.value(inner, depth),
-            _ => self.leaf(format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(v)))),
+            _ => self.leaf(format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(v, self.digits)))),
         }
     }
 
@@ -182,11 +184,13 @@ impl Walk<'_> {
     }
 }
 
-/// `head` and a value's fields, `name=value` with spaces between, or its first field only.
+/// `head` and a value's fields, `name=value` with spaces between, or its first field only; floats to `digits`
+/// significant digits.
 struct Labelled<'v> {
     head: &'v str,
     value: &'v ValueOwned,
     first_only: bool,
+    digits: u8,
 }
 
 impl fmt::Display for Labelled<'_> {
@@ -195,60 +199,64 @@ impl fmt::Display for Labelled<'_> {
         let take = if self.first_only { 1 } else { usize::MAX };
         match self.value {
             ValueOwned::Struct { fields } | ValueOwned::Enum { fields, .. } => match fields {
-                FieldsValueOwned::Named(v) => v.iter().take(take).try_for_each(|(n, v)| write!(f, " {n}={}", Compact(v))),
-                FieldsValueOwned::Unnamed(v) => v.iter().take(take).try_for_each(|v| write!(f, " {}", Compact(v))),
+                FieldsValueOwned::Named(v) => v.iter().take(take).try_for_each(|(n, v)| write!(f, " {n}={}", Compact(v, self.digits))),
+                FieldsValueOwned::Unnamed(v) => v.iter().take(take).try_for_each(|v| write!(f, " {}", Compact(v, self.digits))),
                 FieldsValueOwned::Unit => Ok(()),
             },
-            v => write!(f, " {}", Compact(v)),
+            v => write!(f, " {}", Compact(v, self.digits)),
         }
     }
 }
 
-/// A value on one line: numbers, quoted strings, `{a=1 b=2}`, `[1, 2, ..]`.
-struct Compact<'v>(&'v ValueOwned);
+/// A value on one line: numbers, quoted strings, `{a=1 b=2}`, `[1, 2, ..]`; floats to `.1` significant digits.
+struct Compact<'v>(&'v ValueOwned, u8);
 
 impl fmt::Display for Compact<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
             ValueOwned::Bool(b) => write!(f, "{b}"),
-            ValueOwned::Numeric(n) => write!(f, "{}", Number { int: n.to_i128(), float: n.to_f64() }),
+            ValueOwned::Numeric(n) => write!(f, "{}", Number { int: n.to_i128(), float: n.to_f64(), digits: self.1 }),
             ValueOwned::String(s) => write!(f, "{s:?}"),
-            ValueOwned::Vec(v) | ValueOwned::Array(v) => Sequence(v).fmt(f),
+            ValueOwned::Vec(v) | ValueOwned::Array(v) => Sequence(v, self.1).fmt(f),
             ValueOwned::Tuple(v) => {
                 f.write_str("(")?;
-                list(f, v)?;
+                list(f, v, self.1)?;
                 f.write_str(")")
             }
-            ValueOwned::Struct { fields } => Braced(fields).fmt(f),
+            ValueOwned::Struct { fields } => Braced(fields, self.1).fmt(f),
             ValueOwned::Enum { variant, fields } => {
                 f.write_str(variant)?;
                 match fields {
                     FieldsValueOwned::Unit => Ok(()),
-                    fields => Braced(fields).fmt(f),
+                    fields => Braced(fields, self.1).fmt(f),
                 }
             }
             ValueOwned::Option(None) => f.write_str("-"),
-            ValueOwned::Option(Some(v)) | ValueOwned::Result(Ok(v)) => Compact(v).fmt(f),
-            ValueOwned::Result(Err(e)) => write!(f, "Err({})", Compact(e)),
+            ValueOwned::Option(Some(v)) | ValueOwned::Result(Ok(v)) => Compact(v, self.1).fmt(f),
+            ValueOwned::Result(Err(e)) => write!(f, "Err({})", Compact(e, self.1)),
             ValueOwned::Range(r) => write!(
                 f,
                 "{}..{}",
-                Number { int: r.start.to_i128(), float: r.start.to_f64() },
-                Number { int: r.end.to_i128(), float: r.end.to_f64() }
+                Number { int: r.start.to_i128(), float: r.start.to_f64(), digits: self.1 },
+                Number { int: r.end.to_i128(), float: r.end.to_f64(), digits: self.1 }
             ),
             ValueOwned::RangeInclusive(r) => write!(
                 f,
                 "{}..={}",
-                Number { int: r.start().to_i128(), float: r.start().to_f64() },
-                Number { int: r.end().to_i128(), float: r.end().to_f64() }
+                Number {
+                    int: r.start().to_i128(),
+                    float: r.start().to_f64(),
+                    digits: self.1
+                },
+                Number { int: r.end().to_i128(), float: r.end().to_f64(), digits: self.1 }
             ),
             ValueOwned::Opaque(o) => write!(f, "<{}: {}>", o.type_name, Hex::new(&o.bytes, ELEMENTS_MAX)),
         }
     }
 }
 
-/// A sequence: bytes in hex, else `[a, b, ..]`.
-struct Sequence<'v>(&'v [ValueOwned]);
+/// A sequence: bytes in hex, else `[a, b, ..]`; floats to `.1` significant digits.
+struct Sequence<'v>(&'v [ValueOwned], u8);
 
 impl fmt::Display for Sequence<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -267,17 +275,17 @@ impl fmt::Display for Sequence<'_> {
             return f.write_str("]");
         }
         f.write_str("[")?;
-        list(f, self.0)?;
+        list(f, self.0, self.1)?;
         f.write_str("]")
     }
 }
 
-fn list(f: &mut fmt::Formatter<'_>, v: &[ValueOwned]) -> fmt::Result {
+fn list(f: &mut fmt::Formatter<'_>, v: &[ValueOwned], digits: u8) -> fmt::Result {
     for (i, x) in v.iter().take(ELEMENTS_MAX).enumerate() {
         if i > 0 {
             f.write_str(", ")?;
         }
-        Compact(x).fmt(f)?;
+        Compact(x, digits).fmt(f)?;
     }
     if v.len() > ELEMENTS_MAX {
         write!(f, ", .. {} items", v.len())?;
@@ -285,8 +293,8 @@ fn list(f: &mut fmt::Formatter<'_>, v: &[ValueOwned]) -> fmt::Result {
     Ok(())
 }
 
-/// A struct's or variant's fields in braces.
-struct Braced<'v>(&'v FieldsValueOwned);
+/// A struct's or variant's fields in braces; floats to `.1` significant digits.
+struct Braced<'v>(&'v FieldsValueOwned, u8);
 
 impl fmt::Display for Braced<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -294,13 +302,13 @@ impl fmt::Display for Braced<'_> {
             FieldsValueOwned::Named(v) => {
                 f.write_str("{")?;
                 for (i, (n, x)) in v.iter().enumerate() {
-                    write!(f, "{}{n}={}", if i > 0 { " " } else { "" }, Compact(x))?;
+                    write!(f, "{}{n}={}", if i > 0 { " " } else { "" }, Compact(x, self.1))?;
                 }
                 f.write_str("}")
             }
             FieldsValueOwned::Unnamed(v) => {
                 f.write_str("(")?;
-                list(f, v)?;
+                list(f, v, self.1)?;
                 f.write_str(")")
             }
             FieldsValueOwned::Unit => Ok(()),
@@ -308,17 +316,19 @@ impl fmt::Display for Braced<'_> {
     }
 }
 
-/// A number: integers exact, floats as Rust prints them.
+/// A number: integers exact, floats to `digits` significant digits as [super::float] writes them: "0.561", "1",
+/// "561e−9".
 struct Number {
     int: Option<i128>,
     float: f64,
+    digits: u8,
 }
 
 impl fmt::Display for Number {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.int {
             Some(i) => write!(f, "{i}"),
-            None => write!(f, "{}", self.float),
+            None => write!(f, "{}", super::float(self.float, self.digits)),
         }
     }
 }

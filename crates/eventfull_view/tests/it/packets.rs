@@ -18,17 +18,17 @@ use crate::events::{axis, can, frame2, width};
 pub(crate) struct CanPackets;
 
 impl Decoder for CanPackets {
-    fn labels(&self, payload: &[u8], _flags: u32, out: &mut Texts) {
+    fn labels(&self, payload: &[u8], _flags: u32, _digits: u8, out: &mut Texts) {
         eventfull_samples::can::write_labels(payload, |a| out.list_fmt(a));
     }
 
-    fn tooltip(&self, _payload: &[u8], _flags: u32, _out: &mut Tooltip) {}
+    fn tooltip(&self, _payload: &[u8], _flags: u32, _digits: u8, _out: &mut Tooltip) {}
 
     fn packets(&self) -> bool {
         true
     }
 
-    fn packet(&self, payload: &[u8], _flags: u32, out: &mut Packet) -> bool {
+    fn packet(&self, payload: &[u8], _flags: u32, _digits: u8, out: &mut Packet) -> bool {
         let Some(f) = frame_of(payload) else { return false };
         out.set_id(format_args!("0x{:03X}", f.id));
         out.set_data(DATA_FROM..payload.len());
