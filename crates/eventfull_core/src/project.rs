@@ -55,6 +55,9 @@ pub enum UserRefusal {
     OverLimit(Limit),
     /// The payload names eventfull's [Comment](crate::Comment) but does not decode as one.
     Malformed,
+    /// An item of a [PutItems](crate::PutItems) has not the id its place in the entry gives it.
+    #[since = "w2.1"]
+    ForeignId { id: EntryRef },
 }
 
 /// A limit of user items and actors.
@@ -68,8 +71,11 @@ pub enum Limit {
     Tags,
     /// [TAG_BYTES_MAX](crate::TAG_BYTES_MAX) bytes of one tag.
     TagBytes,
-    /// [ACTOR_NAME_BYTES_MAX](crate::ACTOR_NAME_BYTES_MAX) bytes of an actor's name.
+    /// [ACTOR_NAME_BYTES_MAX](crate::ACTOR_NAME_BYTES_MAX) bytes of an actor's name, or of an item's credit.
     ActorNameBytes,
+    /// [PUT_ITEMS_MAX](crate::PUT_ITEMS_MAX) items of one [PutItems](crate::PutItems).
+    #[since = "w2.1"]
+    Items,
 }
 
 /// What a refused call names that the project doesn't hold.

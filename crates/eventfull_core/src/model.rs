@@ -22,14 +22,15 @@ use eventfull_time::{ClockKey, ClockMap, ClockSpan, MapError, MapSegment, Tick, 
 use crate::entry::Actor;
 use crate::entry::{
     AttachOwned, CallOwned, CutOwned, DeleteItem, DropMapSegment, EndMirrorOwned, EntryRef, EntryTrack, FactRef, FileId, Frontier, Gap,
-    HeadRef, KeepOwned, Pin, ProjectId, ProjectRef, PruneTrack, PutMapSegment, PutOwned, Reach, Redo, RelinkOwned, RunOnly, SetMirrorOwned,
-    Stretch, Undo, Unpin, WithdrawOwned,
+    HeadRef, KeepOwned, Pin, ProjectId, ProjectRef, PruneTrack, PutItemsOwned, PutMapSegment, PutOwned, Reach, Redo, RelinkOwned, RunOnly,
+    SetMirrorOwned, Stretch, Undo, Unpin, WithdrawOwned,
 };
 use crate::ids::{RunId, TrackId};
 use crate::layers::Made;
 use crate::project::{Limit, Missing, Refusal, UserRefusal};
 use crate::user::{
-    ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDefOwned, ActorId, AnchorOwned, OnOwned, TAG_BYTES_MAX, TAGS_MAX, TEXT_BYTES_MAX, UserItemOwned,
+    ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDefOwned, ActorId, AnchorOwned, OnOwned, PUT_ITEMS_MAX, TAG_BYTES_MAX, TAGS_MAX,
+    TEXT_BYTES_MAX, UserItemOwned,
 };
 
 /// What a project's calls have made of it: the part of a [ProjectModel] two models compare by.
@@ -358,6 +359,16 @@ impl ProjectModel {
         self.entries.get(&at).map(|a| a.wall)
     }
 
+    /// The name the [PutItems](crate::PutItems) that first put item `id` credits it to; none for another item.
+    pub fn credit_of(&self, id: EntryRef) -> Option<&str> {
+        let made = *self.item_entries(id).first()?;
+        let CallOwned::PutItems(p) = self.call_of(made)? else {
+            return None;
+        };
+        let k = made.item_k(id)?;
+        p.items.get(k)?.credit.as_deref()
+    }
+
     /// The entries that changed user item `id`, in file order, whether in force or not: its puts and deletes, a
     /// delete of its parent among them. Undos, redos and reverts are not listed; their entries name the ones they
     /// take back. The first is the entry that made the item.
@@ -417,6 +428,9 @@ impl ProjectModel {
         }
         if let Some(r) = self.file_call(call) {
             return r;
+        }
+        if let CallOwned::PutItems(p) = call {
+            return self.put_items(at, p);
         }
         if let Some(r) = self.user_call(call) {
             return r;
@@ -788,6 +802,40 @@ impl ProjectModel {
         }])
     }
 
+    /// New user items put by the entry at `at`, all or none; deletes of them, the last first, undo it.
+    fn put_items(&mut self, at: EntryRef, put: &PutItemsOwned) -> Applied {
+        if put.items.len() > PUT_ITEMS_MAX {
+            return Err(over(Limit::Items));
+        }
+        let mut roots = BTreeSet::new();
+        for (k, new) in put.items.iter().enumerate() {
+            let item = &new.item;
+            if at.item_id(k) != Some(item.id) || self.state.items.contains_key(&item.id) {
+                return Err(Refusal::User(UserRefusal::ForeignId { id: item.id }));
+            }
+            if new.credit.as_ref().is_some_and(|c| c.len() > ACTOR_NAME_BYTES_MAX) {
+                return Err(over(Limit::ActorNameBytes));
+            }
+            check_item(item)?;
+            match item.parent {
+                None => _ = roots.insert(item.id),
+                Some(parent) if roots.contains(&parent) => {}
+                Some(parent) => match self.state.items.get(&parent) {
+                    Some(p) if p.parent.is_none() => {}
+                    Some(_) => return Err(Refusal::User(UserRefusal::Nested { parent })),
+                    None => return Err(Refusal::User(UserRefusal::ParentGone { parent })),
+                },
+            }
+        }
+        let mut undo = Vec::with_capacity(put.items.len());
+        for new in &put.items {
+            self.put_item(&new.item)?;
+            undo.push(CallOwned::DeleteItem(DeleteItem { id: new.item.id }));
+        }
+        undo.reverse();
+        Ok(undo)
+    }
+
     /// A user item deleted with its children; puts of it and then of each child undo it.
     fn delete_item(&mut self, id: EntryRef) -> Applied {
         let old = self.state.items.remove(&id).ok_or(Refusal::Missing(Missing::Entry(id)))?;
@@ -950,6 +998,7 @@ fn subjects(at: EntryRef, call: &CallOwned, inverse: &[CallOwned]) -> Vec<Subjec
         CallOwned::EndMirror(m) => vec![Subject::Mirror(m.path.clone())],
         CallOwned::MirrorFailed(m) => vec![Subject::Mirror(m.path.clone())],
         CallOwned::PutItem(i) => vec![Subject::Item(i.id)],
+        CallOwned::PutItems(p) => p.items.iter().map(|n| Subject::Item(n.item.id)).collect(),
         CallOwned::DeleteItem(d) => {
             let children = inverse.iter().filter_map(|c| match c {
                 CallOwned::PutItem(i) if i.id != d.id => Some(Subject::Item(i.id)),

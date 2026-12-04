@@ -104,7 +104,28 @@ pub enum EntryTrack {
     Project,
 }
 
+/// Bits of an item id of a [PutItems] its entry's ordinal takes.
+const SHIFT: u32 = 40;
+
 impl EntryRef {
+    /// The id of item `k`, from 0, of the [PutItems] this project entry makes: the entry's ordinal below bit 40, `k + 1`
+    /// above it, so it never names an entry. None for a run's entry, or an ordinal or `k` past that room.
+    pub fn item_id(&self, k: usize) -> Option<Self> {
+        let Self::Project(p) = self else { return None };
+        if p.ordinal >> SHIFT != 0 || k >= crate::PUT_ITEMS_MAX {
+            return None;
+        }
+        let k = u64::try_from(k).ok()?.checked_add(1)?;
+        Some(Self::Project(ProjectRef { project: p.project, ordinal: p.ordinal | (k << SHIFT) }))
+    }
+
+    /// The `k` [EntryRef::item_id] gave `id` from this entry; none for another id.
+    pub(crate) fn item_k(&self, id: Self) -> Option<usize> {
+        let Self::Project(i) = id else { return None };
+        let k = usize::try_from(i.ordinal >> SHIFT).ok()?.checked_sub(1)?;
+        (self.item_id(k) == Some(id)).then_some(k)
+    }
+
     /// The track the entry is on.
     pub fn track(&self) -> EntryTrack {
         match self {
@@ -204,6 +225,25 @@ pub enum Call<'i> {
     // A call about the project, on the project track
     /// An actor's name and kind: put before its first entry in the project, and again when they change.
     DefineActor(ActorDef<'i>),
+    /// New user items put by one entry, so one undo takes them all back: an import.
+    #[since = "w2.1"]
+    PutItems(PutItems<'i>),
+}
+
+/// New user items one entry puts, at most [PUT_ITEMS_MAX](crate::PUT_ITEMS_MAX). Item `k` of them has the id
+/// [EntryRef::item_id] of the entry and `k`; a parent comes before its children.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+pub struct PutItems<'i> {
+    pub items: RefVec<'i, NewItem<'i>>,
+}
+
+/// One item of a [PutItems].
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+pub struct NewItem<'i> {
+    pub item: UserItem<'i>,
+    /// The name of whoever wrote it first, as the source named them; the entry's actor only put it. At most
+    /// [ACTOR_NAME_BYTES_MAX](crate::ACTOR_NAME_BYTES_MAX) bytes.
+    pub credit: Option<&'i str>,
 }
 
 /// A run and tracks of it: those it began with, or those added.

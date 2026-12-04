@@ -42,15 +42,27 @@ pub struct Edited {
 /// One comment of a thread: its root or a reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Post {
-    /// The user item's id: the entry that posted it.
+    /// The user item's id.
     pub id: EntryRef,
+    /// The entry that posted it: [Post::id] itself, but for an item a
+    /// [PutItems](eventfull_core::Call::PutItems) put.
+    pub made: EntryRef,
     pub comment: CommentOwned,
     /// The actor of the entry that posted it.
     pub author: Author,
     /// The wall time of the entry that posted it.
     pub wall: Tick,
+    /// Who wrote it first, where [Post::author] only put it: an imported comment.
+    pub credit: Option<String>,
     /// None for a post as it was first written.
     pub edited: Option<Edited>,
+}
+
+impl Post {
+    /// The name to show: [Post::credit], else the author's; none for an actor never defined.
+    pub fn byline(&self) -> Option<&str> {
+        self.credit.as_deref().or(self.author.name.as_deref())
+    }
 }
 
 /// A thread as the project holds it now.
@@ -59,7 +71,7 @@ pub struct Thread {
     pub root: Post,
     /// What the thread is about: the root's anchors.
     pub anchors: Vec<AnchorOwned>,
-    /// In project-track order.
+    /// In the order posted: by [Post::made], then id.
     pub replies: Vec<Post>,
     /// The root's children that are no comments: drawings made for the thread, an application's own items.
     pub drawings: Vec<UserItemOwned>,
@@ -134,11 +146,13 @@ fn into(on: &OnOwned, scope: Scope) -> bool {
 }
 
 impl ProjectFile {
-    /// The threads `filter` passes, in order of their roots' ids.
+    /// The threads `filter` passes, in the order their roots were posted.
     pub fn threads(&self, filter: &ThreadFilter) -> Vec<Thread> {
         self.inner().with_model(|m| {
             let roots = m.state.items.values().filter(|i| i.parent.is_none());
-            roots.filter_map(|i| thread(m, i)).filter(|t| filter.passes(t)).collect()
+            let mut out: Vec<Thread> = roots.filter_map(|i| thread(m, i)).filter(|t| filter.passes(t)).collect();
+            out.sort_by_key(|t| (t.root.made, t.root.id));
+            out
         })
     }
 
@@ -166,6 +180,7 @@ fn thread(m: &ProjectModel, root: &UserItemOwned) -> Option<Thread> {
             None => drawings.push(item.clone()),
         }
     }
+    replies.sort_by_key(|p| (p.made, p.id));
     let anchors = root.anchors.clone();
     let root = post(m, root.id, comment);
     let state = core::iter::once(&root).chain(&replies).filter_map(|p| p.comment.state).next_back();
@@ -183,6 +198,8 @@ fn post(m: &ProjectModel, id: EntryRef, comment: CommentOwned) -> Post {
     let edited = (version != made).then(|| Edited { by: author(m, version), wall: wall(m, version), version });
     Post {
         id,
+        made,
+        credit: m.credit_of(id).map(str::to_owned),
         comment,
         author: author(m, made),
         wall: wall(m, made),
@@ -365,7 +382,7 @@ impl Timeline {
         Ok(AnchorState::OlderResult { shown })
     }
 
-    /// The threads `filter` passes, each anchor resolved, in order of their roots' ids.
+    /// The threads `filter` passes, each anchor resolved, in the order their roots were posted.
     pub fn threads(&self, filter: &ThreadFilter, view: Option<ViewClock<'_>>) -> Result<Vec<ResolvedThread>, StoreError> {
         let threads = self.store().project.threads(filter);
         threads.into_iter().map(|t| self.resolved(t, view)).collect()

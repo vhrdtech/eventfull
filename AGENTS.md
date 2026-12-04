@@ -36,7 +36,7 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   - `ids.rs` (track identity, run and item ids), `run.rs` (run record, `RunDescribe`, store notes), `media.rs`, `hints.rs` (a producer's hints for a track's lane).
   - `Project` trait in `lib.rs`, one call per change; `entry.rs` (`Entry`, `Call`), `project.rs` (refusals), `model.rs` (each call's effect and inverse), `user.rs` (user items, actors).
   - Time types are `eventfull_time`'s own; type refs, typed items, dimensions and track kinds are ww_tape's, both re-exported.
-  - No I/O. Saved data on wire `w2.0` (*Saved formats*); `own_snapshot!()` embeds the saved snapshot's bundle and its ApiHash.
+  - No I/O. Saved data on wire `w2.1` (*Saved formats*); `own_snapshot!()` embeds the saved snapshot's bundle and its ApiHash.
 - `crates/eventfull_time/` — the time types (CORE-62): `clock.rs`, `tick.rs`, `period.rs`, `map/` (clock maps, composition, inverse), `epoch.rs` (epoch chains, wide ticks), `axis.rs` (view anchor, f64 affines).
   - no_std with alloc on exact_units; keep it building for `wasm32-unknown-unknown`. Exact or refused: every rounding is named.
   - Feature `shrink_wrap` derives the wire forms on the types themselves (validate hooks keep the constructors' rules).

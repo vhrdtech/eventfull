@@ -471,7 +471,7 @@ impl CommentView {
                 payload,
                 based_on: None,
             };
-            let version = ItemVersion(post.edited.as_ref().map_or(id, |e| e.version));
+            let version = ItemVersion(post.edited.as_ref().map_or(post.made, |e| e.version));
             return Ok(Read { item, version, comment: post.comment.clone() });
         }
         Err(CommentError::NoThread(id))

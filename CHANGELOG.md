@@ -12,6 +12,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Project::put_items`: many user items in one entry, one undo, each with a credited author (MRK-5).
+
+### Changed
+
+- **Breaking:** core wire `w2.1` and view wire `w2.3`: new `Call::PutItems`, `UserRefusal::ForeignId`, `Limit::Items` (MRK-5).
+- **Breaking:** `Post` gains `made` and `credit`; threads and replies order by their posting entry (MRK-5).
+- One project entry takes up to 4 MiB, from 64 KiB (MRK-5).
+
 ## [0.59.0] - 2026-12-05
 
 ### Added

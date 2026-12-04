@@ -101,7 +101,9 @@ fn new_types_round_trip() {
         UserRefusal::OverLimit(Limit::Tags),
         UserRefusal::OverLimit(Limit::TagBytes),
         UserRefusal::OverLimit(Limit::ActorNameBytes),
+        UserRefusal::OverLimit(Limit::Items),
         UserRefusal::Malformed,
+        UserRefusal::ForeignId { id: id(3) },
     ] {
         rt(&Refusal::User(r));
     }
@@ -257,4 +259,71 @@ fn an_items_entries_and_their_wall_times() {
     assert_eq!([made, edit, delete].map(|at| m.wall_of(at)), [Some(Tick(20)), Some(Tick(30)), Some(Tick(40))]);
     assert_eq!(m.actor_of(edit), Some(OTHER.id));
     assert_eq!(m.wall_of(id(9)), None);
+}
+
+/// Item `k` of the batch the next project entry of `m` puts: comment `text`, a reply to item `parent` of it.
+fn batched(m: &ProjectModel, k: usize, parent: Option<usize>, text: &str) -> NewItemOwned {
+    let at = m.next_ref(EntryTrack::Project);
+    let mut item = comment(0, None, text);
+    item.id = at.item_id(k).expect("fits");
+    item.parent = parent.map(|p| at.item_id(p).expect("fits"));
+    if parent.is_some() {
+        item.anchors.clear();
+    }
+    NewItemOwned { item, credit: Some("Cy".into()) }
+}
+
+fn put_items(m: &mut ProjectModel, items: Vec<NewItemOwned>) -> Result<EntryRef, Refusal> {
+    m.apply(Tick(0), ACTOR, &CallOwned::PutItems(PutItemsOwned { items })).map(|(at, _)| at)
+}
+
+/// A batch puts its items by one entry; one undo takes them all back and one redo puts them again.
+#[test]
+fn a_batch_is_one_undo_step() {
+    let mut m = two_actors();
+    let empty = m.state.clone();
+    let items = vec![
+        batched(&m, 0, None, "first"),
+        batched(&m, 1, Some(0), "reply"),
+        batched(&m, 2, None, "second"),
+    ];
+    let ids: Vec<_> = items.iter().map(|n| n.item.id).collect();
+    let at = put_items(&mut m, items).expect("put");
+    let full = m.state.clone();
+    for id in &ids {
+        assert_eq!(m.item_entries(*id), [at]);
+        assert_eq!(m.item_version(*id), Some(at));
+        assert_eq!(m.credit_of(*id), Some("Cy"));
+        assert!(*id != at && m.call_of(*id).is_none(), "an item's id names no entry");
+    }
+    let undo = m.undo_next(ACTOR.id).expect("an edit to undo");
+    apply(&mut m, ACTOR, undo);
+    assert_eq!(m.state, empty);
+    let redo = m.redo_next(ACTOR.id).expect("an undo to redo");
+    apply(&mut m, ACTOR, redo);
+    assert_eq!(m.state, full);
+}
+
+#[test]
+fn a_refused_batch_puts_nothing() {
+    let mut m = two_actors();
+    let before = m.state.clone();
+    let good = batched(&m, 0, None, "good");
+    let mut foreign = batched(&m, 1, None, "foreign");
+    foreign.item.id = id(9);
+    let mut long = batched(&m, 1, None, "long");
+    long.credit = Some("n".repeat(ACTOR_NAME_BYTES_MAX + 1));
+    let early = batched(&m, 1, Some(2), "before its parent");
+    let parent = early.item.parent.expect("a reply");
+    for (bad, want) in [
+        (foreign, UserRefusal::ForeignId { id: id(9) }),
+        (long, UserRefusal::OverLimit(Limit::ActorNameBytes)),
+        (early, UserRefusal::ParentGone { parent }),
+    ] {
+        assert_eq!(put_items(&mut m, vec![good.clone(), bad]), Err(Refusal::User(want)));
+        assert_eq!(m.state, before);
+    }
+    let many = vec![good; PUT_ITEMS_MAX + 1];
+    assert_eq!(put_items(&mut m, many), Err(Refusal::User(UserRefusal::OverLimit(Limit::Items))));
+    assert_eq!(m.state, before);
 }

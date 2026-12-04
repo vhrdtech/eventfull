@@ -53,8 +53,11 @@ pub const FACTS_TRACK: &str = "facts";
 /// Name of the clock of every entry track: wall nanoseconds since the Unix epoch.
 pub const ENTRY_CLOCK: &str = "wall";
 /// Bytes of the record block one entry goes in; an entry past it is refused.
-pub const ENTRY_BYTES_MAX: usize = 64 << 10;
-/// Tracks one put names at most: their ids take half of [ENTRY_BYTES_MAX].
+/// A batch of user items (MRK-4) is the largest.
+pub const ENTRY_BYTES_MAX: usize = 4 << 20;
+/// Bytes of a record block around its one entry: heads and the clock, with room to spare.
+const ENTRY_BLOCK_EXTRA_BYTES: usize = 256;
+/// Tracks one put names at most.
 pub const PUT_TRACKS_MAX: usize = 4096;
 /// Why a prune is refused when the host's hook adjusts it: its head is written as asked, so the call can't change.
 pub const PRUNE_ADJUSTED: &str = "a prune is made as asked or vetoed, never adjusted";
@@ -976,7 +979,7 @@ fn entry_track(clock: ClockNum, name: &'static str, owner: [u8; 32]) -> TrackSpe
 /// One record block holding `entry` on `track`.
 fn entry_block(clock: ClockNum, track: TrackNum, entry: &EntryOwned) -> Result<Vec<u8>, StoreError> {
     let item = entry.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-    let mut buf = vec![0u8; ENTRY_BYTES_MAX];
+    let mut buf = vec![0u8; ENTRY_BYTES_MAX.min(item.len() + ENTRY_BLOCK_EXTRA_BYTES)];
     let mut b = BlockWriter::new(&mut buf, BlockKind::Records, BlockId::new(ww_tape::SessionTag::from_u32(0), 0), &[clock])?;
     match b.push(track, ClockTime::new(clock, entry.wall.0), &[&item]) {
         Ok(()) => {}

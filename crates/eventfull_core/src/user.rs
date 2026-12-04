@@ -36,6 +36,8 @@ pub enum ActorKind {
 
 /// Anchors one user item may have ([UserItem::anchors]).
 pub const ANCHORS_MAX: usize = 64;
+/// Items one [PutItems](crate::PutItems) may hold.
+pub const PUT_ITEMS_MAX: usize = 4096;
 /// Bytes of a comment's text ([Comment::text]).
 pub const TEXT_BYTES_MAX: usize = 16 * 1024;
 /// Tags of one comment ([Comment::tags]).

@@ -1588,6 +1588,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Comments with author, replies, resolved state and `#tags`; their drawings show only while focused (TL-24).
   - The core: `Comment { text, tags, state }` as a user item's payload, replies by `parent`, one level deep; a root's
     delete takes its replies in one entry, undone whole. `DefineActor` names an actor. Limits refuse with `Refusal::User`.
+  - `put_items` puts many user items by one entry; their ids derive from it, and each may credit an author.
   - The store reads threads with replies, drawings, authors' names, edits and state, filtered by state, author, tag,
     text or track and run (`ProjectFile::threads`, `Store::threads`).
   - The view model (`CommentView`): threads read on a project change, filtered also by a selection, each anchor placed

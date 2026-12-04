@@ -21,7 +21,7 @@
 //! Item types come from wire_weaver bundles, named by a [TypeRef]; there is no value type model of eventfull's own.
 //! The crate does no I/O.
 //!
-//! The types are saved data, on wire_weaver's wire version [VERSION] (`w2.0`): they change only as wire_weaver's
+//! The types are saved data, on wire_weaver's wire version [VERSION] (`w2.1`): they change only as wire_weaver's
 //! evolution rules allow, which `just lint` checks against the snapshots saved in `api_snapshots/`. [SNAPSHOT_BUNDLE]
 //! is the crate's API bundle, taken from the snapshot of the crate's version, and [SNAPSHOT_API_HASH] its hash, which
 //! [type_ref]s to this crate's types name. Every piece of a file the store writes names [VERSION] in a [FileFormat]
@@ -43,9 +43,9 @@ mod user;
 
 pub use entry::{
     Abort, Actor, Attach, Call, Combine, Compact, Create, Cut, DeleteItem, Detach, DropMapSegment, EndMirror, Entry, EntryRef, EntryTrack,
-    FactRef, FileId, Frontier, Gap, HeadRef, Keep, MirrorFailed, OpenId, Opened, Pin, ProjectId, ProjectRef, Prune, PruneTrack, Put,
-    PutMapSegment, Reach, Redo, Relink, RestorePoint, Revert, RunOnly, SavedAs, SetMirror, StoreTransaction, Stretch, Tracks, Undo, Unpin,
-    Withdraw,
+    FactRef, FileId, Frontier, Gap, HeadRef, Keep, MirrorFailed, NewItem, OpenId, Opened, Pin, ProjectId, ProjectRef, Prune, PruneTrack,
+    Put, PutItems, PutMapSegment, Reach, Redo, Relink, RestorePoint, Revert, RunOnly, SavedAs, SetMirror, StoreTransaction, Stretch,
+    Tracks, Undo, Unpin, Withdraw,
 };
 /// The time model, with its wire forms (feature `shrink_wrap` of `eventfull_time`).
 pub use eventfull_time;
@@ -68,14 +68,14 @@ pub use run::{
 };
 pub use user::{
     ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDef, ActorId, ActorKind, Anchor, Colour, Comment, DrawOn, Drawing, Grade, Label, Marker,
-    MarkerKind, On, Place, Point, Shape, TAG_BYTES_MAX, TAGS_MAX, TEXT_BYTES_MAX, ThreadState, UserItem,
+    MarkerKind, On, PUT_ITEMS_MAX, Place, Point, Shape, TAG_BYTES_MAX, TAGS_MAX, TEXT_BYTES_MAX, ThreadState, UserItem,
 };
 
 #[cfg(feature = "std")]
 pub use entry::{
     AbortOwned, AttachOwned, CallOwned, CombineOwned, CompactOwned, CreateOwned, CutOwned, EndMirrorOwned, EntryOwned, KeepOwned,
-    MirrorFailedOwned, OpenedOwned, PruneOwned, PutOwned, RelinkOwned, RestorePointOwned, SetMirrorOwned, StoreTransactionOwned,
-    TracksOwned, WithdrawOwned,
+    MirrorFailedOwned, NewItemOwned, OpenedOwned, PruneOwned, PutItemsOwned, PutOwned, RelinkOwned, RestorePointOwned, SetMirrorOwned,
+    StoreTransactionOwned, TracksOwned, WithdrawOwned,
 };
 #[cfg(feature = "std")]
 pub use eventfull_time::{ClockDefOwned, ClockMapDefOwned};
@@ -114,7 +114,7 @@ pub use ww_tape::{GridDefOwned, ItemsOwned, TrackKindOwned};
 pub use ww_version::{FullVersion, Version, WireVersion};
 
 /// Wire version of this crate's types, as `[package.metadata.wire_weaver]` declares it.
-pub const VERSION: WireVersion = WireVersion::new(2, 0);
+pub const VERSION: WireVersion = WireVersion::new(2, 1);
 
 // SNAPSHOT_BUNDLE, this crate's API bundle from its saved snapshot (what a file's describe carries so a reader knows
 // eventfull's types without this crate), and SNAPSHOT_API_HASH, its ApiHash, as `ww_tape`'s `Describe::Bundle` and
@@ -239,4 +239,8 @@ pub trait Project {
     fn gap(gap: Gap) -> Result<EntryRef, Refusal>;
     /// An actor's name and kind. Refused for a name longer than its limit.
     fn define_actor(actor: ActorDef<'i>) -> Result<EntryRef, Refusal>;
+    /// New user items, one entry. Refused past [PUT_ITEMS_MAX], for an item with another id than its place gives, or
+    /// one that breaks a rule of user items; then none is put.
+    #[since = "w2.1"]
+    fn put_items(items: PutItems<'i>) -> Result<EntryRef, Refusal>;
 }
