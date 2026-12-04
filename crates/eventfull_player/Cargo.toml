@@ -20,6 +20,8 @@ eventfull_time = { workspace = true }
 # FrameSource, PictureSize, ViewState::drive, Speed and PlayClock
 eventfull_view = { workspace = true }
 exact_units = { workspace = true }
+# the stretch's Hann window, the same on every platform
+libm = { workspace = true }
 
 [dev-dependencies]
 eventfull_ffmpeg = { workspace = true, features = ["synth"] }

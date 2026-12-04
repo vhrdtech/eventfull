@@ -23,8 +23,8 @@ pub struct CursorMove {
     pub by: CursorBy,
 }
 
-/// The transport keys of the command table (IX-12): Space plays or pauses, J / K / L run the ladder. True when one was
-/// pressed. A text field taking the keyboard keeps them.
+/// The transport keys of the command table (IX-12): Space plays or pauses, K pauses, L steps one times faster and J one
+/// times slower, past 0 into reverse (IX-22). True when one was pressed. A text field taking the keyboard keeps them.
 pub(super) fn keys(ui: &Ui, view: &mut ViewState) -> bool {
     if ui.ctx().egui_wants_keyboard_input() {
         return false;

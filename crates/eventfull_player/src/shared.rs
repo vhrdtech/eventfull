@@ -127,6 +127,8 @@ pub(crate) struct Pictures {
 pub(crate) struct SoundOrder {
     pub(crate) generation: u64,
     pub(crate) from: Option<Tick>,
+    /// How many times real time the sound plays, forward.
+    pub(crate) times: u8,
     pub(crate) stopped: bool,
 }
 
@@ -176,7 +178,7 @@ impl Shared {
             }),
             picture_order: Condvar::new(),
             pushed: Condvar::new(),
-            sound: Mutex::new(SoundOrder { generation: 0, from: None, stopped: false }),
+            sound: Mutex::new(SoundOrder { generation: 0, from: None, times: 1, stopped: false }),
             sound_order: Condvar::new(),
             thumbs: Mutex::new(Thumbs {
                 requests: VecDeque::new(),
@@ -228,8 +230,8 @@ impl Shared {
         generation
     }
 
-    /// Gives the sound reader a new order: sound from `from`, or none.
-    pub(crate) fn order_sound(&self, from: Option<Tick>) -> u64 {
+    /// Gives the sound reader a new order: sound from `from` at `times` real time, or none.
+    pub(crate) fn order_sound(&self, from: Option<Tick>, times: u8) -> u64 {
         let mut s = self.sound();
         s.generation += 1;
         let generation = s.generation;
@@ -237,6 +239,7 @@ impl Shared {
             feed.restart(generation, from.is_some());
         }
         s.from = from;
+        s.times = times;
         drop(s);
         self.sound_order.notify_all();
         generation

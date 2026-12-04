@@ -1,5 +1,5 @@
-//! The replay transport (IX-15, IX-21): play, pause, the J / K / L speed ladder, follow, and where the playhead's time
-//! comes from.
+//! The replay transport (IX-15, IX-21, IX-22): play, pause, the J / K / L speed steps, follow, and where the playhead's
+//! time comes from.
 //!
 //! The playhead is the view's cursor. With [PlaySource::Own] the view moves it by a [PlayClock]'s seconds times the
 //! speed ([ViewState::advance](crate::ViewState::advance)); with [PlaySource::Host] the host's player owns time (the
@@ -12,8 +12,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-/// The fastest rung of the J / K / L ladder, in times real time.
-pub const SPEED_MAX: i8 = 8;
+/// The top speed a transport starts with, in times real time: J and L step up to it each way.
+pub const SPEED_TOP_DEFAULT: u8 = 8;
+
+/// The highest top speed a transport takes, in times real time: the largest [Speed].
+pub const SPEED_LIMIT: u8 = i8::MAX.unsigned_abs();
 
 /// Where a page turn of [Follow::Page] puts the playhead: this fraction of the window in from the edge it enters by.
 pub const FOLLOW_PAGE_LEAD: f64 = 0.05;
@@ -21,7 +24,7 @@ pub const FOLLOW_PAGE_LEAD: f64 = 0.05;
 /// Where [Follow::Place] holds the followed time until the host or the person moves it: the window's middle.
 pub const FOLLOW_PLACE_DEFAULT: f64 = 0.5;
 
-/// A play speed: a rung of the ladder 1, 2, 4, [SPEED_MAX] times real time, forward or in reverse.
+/// A play speed: a whole number of times real time up to [SPEED_LIMIT], forward or in reverse (IX-22).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Speed(i8);
 
@@ -31,10 +34,9 @@ impl Speed {
     /// Backward in real time.
     pub const REVERSE: Self = Self(-1);
 
-    /// The speed `times` real time: a power of two up to [SPEED_MAX], negative in reverse; none for any other value.
+    /// The speed `times` real time, negative in reverse; none for 0 and for `i8::MIN`, past [SPEED_LIMIT].
     pub fn new(times: i8) -> Option<Self> {
-        let m = times.unsigned_abs();
-        (m.is_power_of_two() && m.cast_signed() <= SPEED_MAX).then_some(Self(times))
+        (times != 0 && times != i8::MIN).then_some(Self(times))
     }
 
     /// Times real time, negative in reverse.
@@ -47,11 +49,43 @@ impl Speed {
         self.0 < 0
     }
 
-    /// The next rung the same way, the fastest staying.
-    fn faster(self) -> Self {
-        if self.0.abs() >= SPEED_MAX { self } else { Self(self.0 * 2) }
+    /// How many times real time, either way.
+    pub fn magnitude(self) -> u8 {
+        self.0.unsigned_abs()
+    }
+
+    /// One step toward forward from `from`, none being paused: backward 1 steps to forward 1, past 0; forward stops at
+    /// `top`, above 0.
+    fn up(from: Option<Self>, top: i8) -> Self {
+        let next = match from {
+            None | Some(Self(-1)) => 1,
+            Some(Self(t)) => t.saturating_add(1),
+        };
+        Self(next.min(top))
+    }
+
+    /// One step toward backward from `from`, none being paused: forward 1 steps to backward 1, past 0; backward stops
+    /// at `top`, above 0.
+    fn down(from: Option<Self>, top: i8) -> Self {
+        let next = match from {
+            None | Some(Self(1)) => -1,
+            Some(Self(t)) => t.saturating_sub(1),
+        };
+        Self(next.max(-top))
     }
 }
+
+/// A top speed a transport cannot take: 0, or past [SPEED_LIMIT].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TopSpeedError(pub u8);
+
+impl core::fmt::Display for TopSpeedError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "a top speed of {} times real time is outside 1 to {SPEED_LIMIT}", self.0)
+    }
+}
+
+impl std::error::Error for TopSpeedError {}
 
 /// Where the playhead's time comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -156,6 +190,8 @@ pub enum CursorBy {
 pub struct Transport {
     source: PlaySource,
     playing: Option<Speed>,
+    /// The fastest J and L step to, either way: 1 to [SPEED_LIMIT].
+    top: i8,
     follow: Follow,
     /// Where [Follow::Place] holds the followed time: a fraction of the window from its start edge, 0 to 1.
     place: f64,
@@ -173,11 +209,12 @@ pub struct Transport {
 }
 
 impl Transport {
-    /// Paused, on the view's own clock, following at the window's middle.
+    /// Paused, on the view's own clock, following at the window's middle, its top speed [SPEED_TOP_DEFAULT].
     pub fn new() -> Self {
         Self {
             source: PlaySource::Own,
             playing: None,
+            top: SPEED_TOP_DEFAULT.cast_signed(),
             follow: Follow::Place,
             place: FOLLOW_PLACE_DEFAULT,
             follow_on: true,
@@ -226,22 +263,37 @@ impl Transport {
         }
     }
 
-    /// One rung faster forward while playing forward, else forward in real time (L).
+    /// One step toward forward (L): paused, forward in real time; forward, one times faster up to the top speed;
+    /// backward, one times slower, and from backward in real time to forward in real time.
     pub fn forward(&mut self) {
-        let next = match self.playing {
-            Some(s) if !s.is_reverse() => s.faster(),
-            _ => Speed::FORWARD,
-        };
-        self.play(next);
+        self.play(Speed::up(self.playing, self.top));
     }
 
-    /// One rung faster backward while playing backward, else backward in real time (J).
+    /// One step toward backward (J): paused, backward in real time; forward, one times slower, and from forward in
+    /// real time to backward in real time; backward, one times faster up to the top speed.
     pub fn reverse(&mut self) {
-        let next = match self.playing {
-            Some(s) if s.is_reverse() => s.faster(),
-            _ => Speed::REVERSE,
-        };
-        self.play(next);
+        self.play(Speed::down(self.playing, self.top));
+    }
+
+    /// The fastest J and L step to, either way, in times real time.
+    pub fn top_speed(&self) -> u8 {
+        self.top.unsigned_abs()
+    }
+
+    /// Sets the fastest J and L step to; play faster than it goes on at it, the same way.
+    ///
+    /// # Errors
+    ///
+    /// A top of 0 or past [SPEED_LIMIT]; the top stays.
+    pub fn set_top_speed(&mut self, top: u8) -> Result<(), TopSpeedError> {
+        let t = i8::try_from(top).ok().filter(|&t| t > 0).ok_or(TopSpeedError(top))?;
+        self.top = t;
+        if let Some(s) = self.playing
+            && s.magnitude() > top
+        {
+            self.play(Speed(if s.is_reverse() { -t } else { t }));
+        }
+        Ok(())
     }
 
     /// How follow keeps the playhead in view.

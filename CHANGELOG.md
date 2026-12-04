@@ -20,6 +20,18 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - `SeriesLaneInput` has a `wrap` field and `Trace` has `from_edge` and `to_edge`: struct literals add them (TL-20).
+## [0.57.2] - 2026-12-04
+
+### Added
+
+- Sound plays at every forward speed at its own pitch, stretched by WSOLA, in sync with the picture (TL-154).
+- `PlayerSettings::stretch_frame_ms` and `stretch_seek_ms` tune the stretch (TL-154).
+- `Transport::set_top_speed` and `top_speed` bound the speed steps; `SPEED_TOP_DEFAULT` is 8 (IX-22).
+
+### Changed
+
+- L and J step the speed one times each way, J through real time into backward; no press doubles (IX-22).
+- `Speed::new` takes any times but 0 and -128; `SPEED_MAX` is gone, `Speed::magnitude` is new (IX-22).
 
 ## [0.57.1] - 2026-12-04
 

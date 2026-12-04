@@ -26,7 +26,7 @@
 //!   and size bars.
 //! - [packets]: a packet lane's layout (E14, frame v02): with time down, items as rows of decoded fields, rows nearer
 //!   than a line merged into groups, errors on top, and the inspector card of a selected row.
-//! - [Transport]: replay (IX-15): play, pause, the J / K / L ladder and follow, the playhead moved by a [PlayClock] or
+//! - [Transport]: replay (IX-15, IX-22): play, pause, the J / K / L speed steps and follow, the playhead moved by a [PlayClock] or
 //!   put by the host's player (IX-21).
 //! - [frames]: video frames from the host (TL-38): the [FrameSource](frames::FrameSource) seam, YUV pictures, the
 //!   picture lane of frames at zoom and the frame view at the cursor.
@@ -95,8 +95,8 @@ pub use spans::{NO_SPANS, Spans};
 pub use state::{LinkError, Selection, ViewState};
 pub use texts::{Text, TextList, Texts};
 pub use transport::{
-    CursorBy, FOLLOW_PAGE_LEAD, FOLLOW_PLACE_DEFAULT, Follow, ManualPlayClock, PlayClock, PlaySource, SPEED_MAX, Speed, SystemPlayClock,
-    Transport,
+    CursorBy, FOLLOW_PAGE_LEAD, FOLLOW_PLACE_DEFAULT, Follow, ManualPlayClock, PlayClock, PlaySource, SPEED_LIMIT, SPEED_TOP_DEFAULT,
+    Speed, SystemPlayClock, TopSpeedError, Transport,
 };
 pub use width::{VIEW_WIDTHS, ViewWidth};
 pub use window::{

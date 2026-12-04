@@ -30,7 +30,7 @@ pub struct PlayerInput<V, S> {
     pub sound: Option<S>,
     /// The sound device; none to play without sound on the wall clock.
     pub out: Option<Arc<dyn AudioOut>>,
-    /// The wall clock: the clock while no sound plays (paused sound, muted, a speed other than 1).
+    /// The wall clock: the clock while no sound plays (paused sound, muted, backward).
     pub wall: Arc<dyn PlayClock>,
     /// The view's reference clock the video's ticks count: a single asset's media clock is the run's clock.
     pub clock: ClockKey,
@@ -97,8 +97,9 @@ impl std::error::Error for PlayerError {
 enum TimeBase {
     /// Stopped at a tick: paused.
     Still(Tick),
-    /// The sound heard since `from`, of the feed's generation `generation`: `heard` samples at the furthest.
-    Sound { from: Tick, generation: u64, heard: u64 },
+    /// The sound heard since `from`, of the feed's generation `generation`, played `times` real time: `heard`
+    /// samples at the furthest, each standing for `times` samples of the source.
+    Sound { from: Tick, generation: u64, heard: u64, times: u8 },
     /// The wall clock times `times` since `from_s`.
     Wall { from: Tick, from_s: f64, times: i8 },
 }
@@ -224,8 +225,8 @@ impl Player {
             player.spawn("eventfull-player-thumbs", move || thumbs_thread(thumbs, &job, size))?;
         }
         if let (Some(sound), Some(shape)) = (sound.filter(|_| has_sound), shape) {
-            let (sh, chunk) = (Arc::clone(&shared), settings.sound_chunk_samples);
-            player.spawn("eventfull-player-sound", move || sound_thread(sound, &sh, shape, chunk))?;
+            let sh = Arc::clone(&shared);
+            player.spawn("eventfull-player-sound", move || sound_thread(sound, &sh, shape, settings))?;
         }
         if let Some(fast) = fast {
             player.give_fast(fast)?;
@@ -331,13 +332,14 @@ impl Player {
         self.shown.as_ref()
     }
 
-    /// Whether sound plays at `speed` now.
+    /// Whether sound plays at `speed` now: forward at any speed, never backward.
     fn sound_plays(&self, speed: Speed) -> bool {
-        self.has_sound && !self.muted && self.fault.is_none() && speed == Speed::FORWARD
+        self.has_sound && !self.muted && self.fault.is_none() && !speed.is_reverse()
     }
 
-    /// Plays at `speed` from the playhead: forward at 1 on the sound device's clock, any other speed muted on the
-    /// wall clock; past [PlayerSettings::fast_above] the fast video where it covers the playhead, else keyframes only.
+    /// Plays at `speed` from the playhead: forward on the sound device's clock, the sound at its own pitch at any speed
+    /// (TL-154); backward without sound on the wall clock. Past [PlayerSettings::fast_above] the fast video where it
+    /// covers the playhead, else keyframes only.
     pub fn play(&mut self, speed: Speed) {
         let t = self.position();
         self.speed = Some(speed);
@@ -458,7 +460,7 @@ impl Player {
         }
     }
 
-    /// Mutes or unmutes the sound; while playing at 1 the clock moves between the device and the wall.
+    /// Mutes or unmutes the sound; while playing forward the clock moves between the device and the wall.
     pub fn set_muted(&mut self, muted: bool) {
         if self.muted != muted {
             self.muted = muted;
@@ -474,8 +476,9 @@ impl Player {
     fn start_clock(&mut self, t: Tick) {
         let Some(speed) = self.speed else { return };
         if self.sound_plays(speed) {
-            let generation = self.shared.order_sound(Some(t));
-            self.base = TimeBase::Sound { from: t, generation, heard: 0 };
+            let times = speed.magnitude();
+            let generation = self.shared.order_sound(Some(t), times);
+            self.base = TimeBase::Sound { from: t, generation, heard: 0, times };
         } else {
             self.quiet();
             self.base = TimeBase::Wall { from: t, from_s: self.wall.now_s(), times: speed.times() };
@@ -485,7 +488,7 @@ impl Player {
     /// Stops the sound reader and drops the waiting sound.
     fn quiet(&self) {
         if self.has_sound {
-            self.shared.order_sound(None);
+            self.shared.order_sound(None, 1);
         }
     }
 
@@ -499,7 +502,7 @@ impl Player {
     pub fn position(&mut self) -> Tick {
         let t = match self.base {
             TimeBase::Still(t) => t,
-            TimeBase::Sound { from, generation, heard } => self.sound_position(from, generation, heard),
+            TimeBase::Sound { from, generation, heard, times } => self.sound_position(from, generation, heard, times),
             TimeBase::Wall { from, from_s, times } => {
                 let ds = (self.wall.now_s() - from_s).max(0.0) * f64::from(times);
                 Tick(from.0.saturating_add((ds * TICKS_PER_SECOND as f64).round() as i64))
@@ -515,12 +518,13 @@ impl Player {
         t.clamp(start, last)
     }
 
-    /// The tick heard by now; a failed device or the sound's end hands the clock to the wall.
+    /// The tick heard by now, each sample heard `times` of the source; a failed device or the sound's end hands the
+    /// clock to the wall.
     ///
     /// The playhead is the furthest sample of this generation the device has said it heard, `held` until now: it
     /// never goes back by design. A device whose clock steps back holds the playhead until its clock passes it
     /// again, a stalled one holds it until it plays on or reports a fault, one that jumps ahead moves it ahead.
-    fn sound_position(&mut self, from: Tick, generation: u64, held: u64) -> Tick {
+    fn sound_position(&mut self, from: Tick, generation: u64, held: u64, times: u8) -> Tick {
         let (Some(out), Some(feed)) = (&self.out, &self.shared.feed) else {
             return from;
         };
@@ -528,9 +532,9 @@ impl Player {
         let h = out.heard();
         // a device still playing an older generation's sound has heard none of this one
         let heard = if h.generation == generation { h.samples.max(held) } else { held };
-        self.base = TimeBase::Sound { from, generation, heard };
+        self.base = TimeBase::Sound { from, generation, heard, times };
         let p = feed.position();
-        let t = tick_of(shape, from, heard);
+        let t = tick_of(shape, from, heard.saturating_mul(u64::from(times)));
         let fault = out.fault();
         // all the sound taken: the wall plays the device's latency out, so the clock runs on without a stall
         let over = p.generation == generation && p.ended && p.taken >= p.added;

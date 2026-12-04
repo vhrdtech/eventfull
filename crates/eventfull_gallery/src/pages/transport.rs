@@ -1,5 +1,5 @@
-//! The transport page (IX-15, IX-21, API-3): the timeline over the sample store with its playhead. Space, J, K and L
-//! play, pause and run the speed ladder; follow turns pages or keeps the playhead in the middle, and a drag leaves it
+//! The transport page (IX-15, IX-21, IX-22, API-3): the timeline over the sample store with its playhead. Space, J, K
+//! and L play, pause and step the speed; follow turns pages or keeps the playhead in the middle, and a drag leaves it
 //! until play starts again. The playhead moves on the view's own clock, or a stand-in for an app's audio player owns
 //! time and drives it, seeking where a click puts the cursor.
 
@@ -29,10 +29,11 @@ inventory::submit! {
                       that frustrating.",
             setup: "The timeline over the sample store with its playhead and the transport's buttons. The playhead \
                     moves on the view's own clock, or a stand-in for an app's audio player owns time and drives it.",
-            try_it: "Press Space to play and pause, L and J to play forward or back one rung faster, K to pause. Turn \
-                     follow on with pages or at the handle (the ruler's triangle; drag it along), then drag the lanes \
-                     while playing: follow lets go until play starts again or the button after A B C takes it back.",
-            solution: "Play is part of the view model: a speed ladder, a source of time and a follow mode. With the host \
+            try_it: "Press Space to play and pause, L one times faster, J one times slower and on into backward, K to \
+                     pause. Turn follow on with pages or at the handle (the ruler's triangle; drag it along), then drag \
+                     the lanes while playing: follow lets go until play starts again or the button after A B C takes it \
+                     back.",
+            solution: "Play is part of the view model: speed steps, a source of time and a follow mode. With the host \
                        player as source, the player owns time and a click on the timeline seeks it.",
         },
         make: || Box::new(TransportPage::new()),
@@ -147,19 +148,23 @@ impl TransportPage {
 /// The transport's buttons, follow and the source of time, and a line of what plays and where the cursor is.
 pub(super) fn controls(ui: &mut Ui, theme: &Theme, view: &mut ViewState, heard: Option<&str>) {
     ui.label(
-        RichText::new("Space: play or pause · L: forward, faster · J: back, faster · K: pause · click: seek · drag: leaves follow")
+        RichText::new("Space: play or pause · L: one times faster · J: one times slower, then backward · K: pause · click: seek · drag: leaves follow")
             .font(theme.ui_font())
             .color(theme.colors.ink2),
     );
     ui.horizontal(|ui| {
         let t = view.transport_mut();
-        if ui.button("J ◀").on_hover_text("Play back, one rung faster when playing back").clicked() {
+        if ui
+            .button("J ◀")
+            .on_hover_text("One times slower; from forward in real time, backward, then faster backward")
+            .clicked()
+        {
             t.reverse();
         }
         if ui.button("K ⏸").on_hover_text("Pause").clicked() {
             t.pause();
         }
-        if ui.button("L ▶").on_hover_text("Play forward, one rung faster when playing forward").clicked() {
+        if ui.button("L ▶").on_hover_text("One times faster; from backward in real time, forward").clicked() {
             t.forward();
         }
         ui.separator();
