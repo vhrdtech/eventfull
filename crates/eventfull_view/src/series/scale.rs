@@ -203,7 +203,8 @@ impl ValueRange {
         self.lo == self.hi.negated()
     }
 
-    /// The range in words with its unit: "±12 A", "0 to 5 V", "−3 to 9".
+    /// The range in words with its unit, in the prefix of [LaneDigits::of_range]: "±12 A", "0 to 5 V", "±250 mm",
+    /// "−3 to 9".
     pub fn text(&self, unit: &str) -> String {
         self.shown(unit).to_string()
     }
@@ -211,12 +212,21 @@ impl ValueRange {
     /// [Self::text], written straight into a formatter.
     pub(crate) fn shown(self, unit: &str) -> impl fmt::Display + '_ {
         fmt::from_fn(move |f| {
-            if self.symmetric() {
-                write!(f, "\u{b1}{}", self.hi.shown())?;
-            } else {
-                write!(f, "{} to {}", self.lo.shown(), self.hi.shown())?;
+            if unit.is_empty() {
+                return if self.symmetric() {
+                    write!(f, "\u{b1}{}", self.hi.shown())
+                } else {
+                    write!(f, "{} to {}", self.lo.shown(), self.hi.shown())
+                };
             }
-            write!(f, "{}", Unit(unit))
+            // with a unit, the bounds in the lane's prefix: "±250 mm"
+            let d = LaneDigits::of_range(self);
+            if self.symmetric() {
+                write!(f, "\u{b1}{}", d.round_shown(self.hi))?;
+            } else {
+                write!(f, "{} to {}", d.round_shown(self.lo), d.round_shown(self.hi))?;
+            }
+            write!(f, "{}", d.unit_shown(unit))
         })
     }
 }
@@ -388,6 +398,110 @@ pub(crate) fn worth_shown(scale: Magnitude, unit: &str) -> impl fmt::Display + '
             _ => write!(f, "{one}"),
         }
     })
+}
+
+/// Significant digits a lane with a unit writes its values with, counted at its range's larger bound (TL-45).
+pub const LANE_DIGITS: i32 = 3;
+/// The most decimals a lane writes, where the prefixes run out under a tiny range.
+const LANE_DECIMALS_MAX: usize = 6;
+
+/// How a lane with a unit writes its values: one SI prefix for the whole lane and a fixed count of decimals (TL-45).
+///
+/// The prefix and the decimals come from the larger magnitude of the range's bounds, the way [decade_text] picks a
+/// prefix, with [LANE_DIGITS] significant digits there. A value read at the cursor then keeps its width as it changes:
+/// on a range of ±1 m/s, "0.70 m/s" and "0.71 m/s"; on ±800 mm/s, "700 mm/s"; on 0 to 1 mm, "0.12 mm".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LaneDigits {
+    /// The prefix's power of ten: a multiple of 3 from −18 (atto) to 18 (exa).
+    pub exp10: i32,
+    /// Decimals after the point, in the prefixed unit.
+    pub decimals: usize,
+}
+
+impl LaneDigits {
+    /// The digits of a lane over `range`: from its bound of the larger magnitude; a range of zeros as values near 1.
+    pub fn of_range(range: ValueRange) -> Self {
+        Self::of_decade(range.lo.decade().max(range.hi.decade()))
+    }
+
+    /// The digits of values near `v`, for a log axis, whose values span decades: [LANE_DIGITS] significant digits of
+    /// `v` itself; zero and a value that is not finite as values near 1.
+    pub fn of_value(v: f64) -> Self {
+        Self::of_decade(if v.is_finite() && v != 0.0 { decade_down(v.abs()) } else { None })
+    }
+
+    /// The digits of values whose leading digit is at ten to `decade`; None as values near 1.
+    fn of_decade(decade: Option<i32>) -> Self {
+        let e = decade.unwrap_or(0);
+        let k = e.div_euclid(3).clamp(-PREFIX_ONE, PREFIX_ONE);
+        let decimals = usize::try_from(LANE_DIGITS - 1 - (e - 3 * k)).unwrap_or(0).min(LANE_DECIMALS_MAX);
+        Self { exp10: 3 * k, decimals }
+    }
+
+    /// The SI prefix: "m" for milli, "" for none.
+    pub fn prefix(self) -> &'static str {
+        usize::try_from(self.exp10.div_euclid(3) + PREFIX_ONE)
+            .ok()
+            .and_then(|i| PREFIXES.get(i))
+            .copied()
+            .unwrap_or("")
+    }
+
+    /// `v`, in the unit, with the prefix, the decimals and `unit`: "700 mm/s", "−0.12 mm"; NaN and infinities by name.
+    pub fn value_text(self, v: f64, unit: &str) -> String {
+        self.value_shown(v, unit).to_string()
+    }
+
+    /// [Self::value_text], written straight into a formatter.
+    pub(crate) fn value_shown(self, v: f64, unit: &str) -> impl fmt::Display + '_ {
+        fmt::from_fn(move |f| {
+            if v.is_nan() {
+                f.write_str("NaN")?;
+            } else if v.is_infinite() {
+                f.write_str(if v > 0.0 { "+inf" } else { "\u{2212}inf" })?;
+            } else {
+                // a power of ten up to 10^18 is exact in f64: one rounding, in the multiplication or the division
+                let x = if self.exp10 <= 0 {
+                    v * 10f64.powi(-self.exp10)
+                } else {
+                    v / 10f64.powi(self.exp10)
+                };
+                let d = self.decimals;
+                // a value that rounds to zero is written without a sign
+                let x = if (x * 10f64.powi(i32::try_from(d).unwrap_or(0))).round() == 0.0 {
+                    0.0
+                } else {
+                    x
+                };
+                write!(MinusSign::new(f), "{x:.d$}")?;
+            }
+            write!(f, "{}", self.unit_shown(unit))
+        })
+    }
+
+    /// The round number `r` in the prefixed unit, exactly, without a unit: on a lane in mm, 0.25 m is "250".
+    pub(crate) fn round_shown(self, r: Round) -> impl fmt::Display {
+        Round { mantissa: r.mantissa, exp10: r.exp10 - self.exp10 }.shown()
+    }
+
+    /// `unit` with the prefix after a space: " mm/s"; nothing without a unit.
+    pub(crate) fn unit_shown(self, unit: &str) -> impl fmt::Display + '_ {
+        fmt::from_fn(move |f| {
+            if unit.is_empty() {
+                Ok(())
+            } else {
+                write!(f, " {}{unit}", self.prefix())
+            }
+        })
+    }
+}
+
+impl Round {
+    /// The power of ten of its leading digit: 2 for 250, −1 for 0.12; None for zero.
+    fn decade(self) -> Option<i32> {
+        let m = self.mantissa.unsigned_abs();
+        (m != 0).then(|| self.exp10.saturating_add_unsigned(m.ilog10()))
+    }
 }
 
 /// The exponent of the smallest power of ten at or above `x > 0`, within [ROUND_SLACK].
@@ -599,6 +713,52 @@ mod tests {
     thread_local! {
         /// Calls of [Round::value] on this test thread: each parses decimal text.
         pub(super) static PARSES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A range from the round numbers `lo` and `hi`, each digits and a power of ten.
+    fn range(lo: (i64, i32), hi: (i64, i32)) -> ValueRange {
+        ValueRange {
+            lo: Round { mantissa: lo.0, exp10: lo.1 },
+            hi: Round { mantissa: hi.0, exp10: hi.1 },
+        }
+    }
+
+    /// TL-45: a lane picks one prefix from its larger bound and writes [LANE_DIGITS] significant digits there.
+    #[test]
+    fn a_lane_writes_values_in_one_prefix_and_steady_digits() {
+        // ±800 mm/s: millimetres, no decimals
+        let mm = LaneDigits::of_range(range((-8, -1), (8, -1)));
+        assert_eq!(mm, LaneDigits { exp10: -3, decimals: 0 });
+        assert_eq!(mm.value_text(0.7, "m/s"), "700 mm/s");
+        assert_eq!(mm.value_text(0.701_234, "m/s"), "701 mm/s");
+        assert_eq!(mm.value_text(-0.000_2, "m/s"), "0 mm/s", "a zero has no sign");
+        assert_eq!(mm.value_text(-0.0123, "m/s"), "\u{2212}12 mm/s");
+        assert_eq!(mm.value_text(f64::NAN, "m/s"), "NaN mm/s");
+        // ±1 m/s: no prefix, two decimals
+        let one = LaneDigits::of_range(range((-10, -1), (10, -1)));
+        assert_eq!(one.value_text(0.7, "m/s"), "0.70 m/s");
+        assert_eq!(one.value_text(0.712_9, "m/s"), "0.71 m/s");
+    }
+
+    /// TL-45: the larger bound picks the prefix, angles and every other unit alike; a range of zeros reads as near 1.
+    #[test]
+    fn the_larger_bound_picks_the_prefix() {
+        assert_eq!(LaneDigits::of_range(range((0, 0), (1, -3))).value_text(0.000_123, "m"), "0.12 mm");
+        assert_eq!(LaneDigits::of_range(range((-25, -3), (25, -3))).value_text(0.012_34, "rad"), "12.3 mrad");
+        assert_eq!(LaneDigits::of_range(range((0, 0), (15, 2))).value_text(1234.0, "Hz"), "1.23 kHz");
+        assert_eq!(LaneDigits::of_range(range((0, 0), (0, 0))).value_text(0.5, "V"), "0.50 V");
+        // a log axis: each value in its own prefix
+        assert_eq!(LaneDigits::of_value(0.000_045_6).value_text(0.000_045_6, "A"), "45.6 \u{b5}A");
+        assert_eq!(LaneDigits::of_value(0.0).value_text(0.0, "A"), "0.00 A");
+    }
+
+    /// TL-45: a range's bounds are written exactly, in its prefix; without a unit as plain decimals.
+    #[test]
+    fn a_range_is_written_in_its_prefix() {
+        assert_eq!(range((-25, -5), (25, -5)).text("m"), "\u{b1}250 \u{b5}m");
+        assert_eq!(range((0, 0), (15, -4)).text("m"), "0 to 1.5 mm");
+        assert_eq!(range((-12, 0), (12, 0)).text("A"), "\u{b1}12 A");
+        assert_eq!(range((-3, 0), (9, 0)).text(""), "\u{2212}3 to 9");
     }
 
     /// TL-67: a map parses its bounds when it is made, never per call.

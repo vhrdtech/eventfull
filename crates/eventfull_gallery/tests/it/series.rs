@@ -154,8 +154,8 @@ fn the_range_switch_decides_the_grown_track() {
     }
 }
 
-/// A click on a lane puts the cursor there: the lane gives the value of each channel under it, exact or between two
-/// samples, and a click elsewhere moves it.
+/// A click on a lane puts the cursor there: the lane gives the value of each channel under it, on a sample or between two
+/// samples, in the lane's prefix and digits, and a click elsewhere moves it.
 #[test]
 fn a_click_puts_the_cursor_and_its_value() {
     for o in Orientation::ALL {
@@ -166,7 +166,10 @@ fn a_click_puts_the_cursor_and_its_value() {
         let s = status(&h, "in");
         let values = s.split(" · cursor ").nth(1).unwrap_or_else(|| panic!("{o:?}: a cursor value: {s}"));
         assert_eq!(values.split(" | ").count(), 3, "{o:?}: one per channel: {values}");
-        assert!(values.split(" | ").all(|v| v.ends_with(" A") && !v.contains('~')), "{o:?}: exact: {values}");
+        assert!(
+            values.split(" | ").all(|v| v.ends_with(" A") && !v.contains('~')),
+            "{o:?}: in the lane's digits: {values}"
+        );
     }
 }
 
@@ -177,7 +180,7 @@ fn the_value_axis_toggles_log_and_autoscales_from_the_head() {
     for o in Orientation::ALL {
         let mut h = page("autorange", o);
         let axis = |h: &H| status(h, "autorange").split(" · ").nth(3).map(str::to_owned).expect("the axis");
-        assert_eq!(axis(&h), "0 to 0.02 A", "{o:?}");
+        assert_eq!(axis(&h), "0 to 20 mA", "{o:?}");
         let head = h.get_by_label("supply.current value axis").rect().center();
         h.hover_at(head);
         h.run();
@@ -208,6 +211,6 @@ fn the_value_axis_toggles_log_and_autoscales_from_the_head() {
         h.run_steps(2);
         h.get_by_label("Whole track").click();
         h.run_steps(2);
-        assert_eq!(axis(&h), "0 to 0.02 A", "{o:?}: back on the whole track");
+        assert_eq!(axis(&h), "0 to 20 mA", "{o:?}: back on the whole track");
     }
 }

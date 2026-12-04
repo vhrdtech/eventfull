@@ -12,6 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `LaneDigits`: a series lane with a unit writes values in one SI prefix with three significant digits (TL-45).
+
+### Changed
+
+- A lane with a unit writes cursor values, ticks and ranges in SI prefixes: "700 mm/s" (TL-45).
+
 ## [0.58.0] - 2026-12-04
 
 ### Added

@@ -788,11 +788,15 @@ checked against the code on 3 Dec 2026.
 - 🚧 **TL-45 analog-drawing-rules**
   - `eventfull_view::series` draws pan-stable min-max columns with a mean, sample lines with dots, a linear or log
     `ValueScale`, `RangeRule` and `CursorValue`.
+  - A lane with a unit writes its cursor value, linear ticks and range texts in one SI prefix from its range's larger
+    bound, with three significant digits there (`LaneDigits`): "700 mm/s", "0.12 mm". A log axis prefixes each value.
   - Where: `eventfull_view/src/series/` (`mod.rs`, `scale.rs`, `range.rs`, `cursor.rs`),
     `eventfull_timeline/src/series.rs`; CHANGELOG TL-45; data CORE-50.
-  - Tested: `eventfull_view/tests/it/series.rs`, `eventfull_gallery/tests/it/series.rs`; `eventfull_gpu` `autorange_*`.
+  - Tested: `eventfull_view/tests/it/series.rs`, `eventfull_gallery/tests/it/series.rs`; `eventfull_gpu` `autorange_*`;
+    `series::scale::tests` (`a_lane_writes_values_in_one_prefix_and_steady_digits` and two more).
   - Open: hover min, mean and max; RMS band; step interpolation; gap policy; reference lines; axis drag and wheel;
-    units; scales shared by unit; stack and fit; normalised overlay; derivative.
+    the unit read from the track's exact_units type; scales shared by unit; stack and fit; normalised overlay;
+    derivative.
 - 📋 **TL-46 state-track-rules**
   - Will map values to labels and colours and thresholds to named states, merging equal consecutive values.
   - Open: a hold or timeout policy, an "unknown" look, pending states, hideable labels; details for TL-39 and CORE-45.

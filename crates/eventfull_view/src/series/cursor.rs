@@ -1,5 +1,6 @@
 //! A series lane's value at the cursor (E4): the sample at the cursor's tick exactly, or the two samples it lies
-//! between, marked as such. Values are written exactly; one that cannot be gets "~" and four significant digits.
+//! between, marked as such. A lane with a unit writes values in its prefix and digits ([LaneDigits], TL-45), so the
+//! readout keeps its width; one without writes them exactly, or with "~" and four significant digits.
 
 use std::fmt::{self, Write as _};
 
@@ -8,6 +9,7 @@ use eventfull_time::Tick;
 use exact_units::Magnitude;
 use ww_tape::{Element, SeriesStretch};
 
+use super::scale::{LaneDigits, ValueAxis};
 use super::{SeriesChains, SeriesTrack, read};
 use crate::digits::{MinusSign, StackText};
 use crate::{TextList, Texts};
@@ -80,7 +82,7 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     chains: &C,
     track: &SeriesTrack,
     (at, s): (CursorSample, Option<&LayerStretch>),
-    (unit, names): (&str, &[String]),
+    (unit, names, axis): (&str, &[String], ValueAxis),
     (texts, values, raw): (&mut Texts, &mut Vec<f64>, &mut read::RawBufs),
 ) -> Result<TextList, StoreError> {
     let channels = track.channels.max(1);
@@ -102,7 +104,19 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     };
     values.clear();
     read::visit_raw(chain, (track.track, track.element), range, raw, &mut |_, part| values.extend_from_slice(part))?;
-    let text = |v: f64| value_shown(track.element, v, s.grid.scale, unit);
+    let lane = LaneDigits::of_range(axis.range);
+    let scale = s.grid.scale;
+    let text = |v: f64| {
+        fmt::from_fn(move |f| {
+            if unit.is_empty() {
+                return write!(f, "{}", value_shown(track.element, v, scale, unit));
+            }
+            // with a unit, in the lane's prefix and digits; on a log axis each value in its own
+            let x = v * scale.to_f64();
+            let digits = if axis.log_floor.is_some() { LaneDigits::of_value(x) } else { lane };
+            write!(f, "{}", digits.value_shown(x, unit))
+        })
+    };
     for c in 0..channels {
         let at = |k: usize| values.get(k * channels + c).copied();
         match (at(0), at(1), between) {
