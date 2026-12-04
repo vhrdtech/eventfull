@@ -25,6 +25,7 @@ mod overlays;
 mod packets;
 mod placement;
 mod ruler;
+mod selection;
 mod series;
 mod series_allocs;
 mod series_layers;

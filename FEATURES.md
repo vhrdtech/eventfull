@@ -1308,10 +1308,13 @@ that model; the new viewer starts here.
   - Open: the skimmer following the pointer, its time and delta to the cursor, side views previewing it.
 - 🚧 **IX-2 selection-model**
   - `Selection` holds items and a range, the hover apart (`ViewState::hover`); linked views share both.
-  - Where: `eventfull_view/src/state.rs`, `context.rs`, `command.rs`.
-  - Tested: `eventfull_view/tests/it/context.rs`, `tests/it/commands.rs`.
-  - Open: click and drag selection in the widget (a click selects only a packet row or user item), Shift to extend, item
-    to range, select by kind or instant, a range limited to some tracks.
+  - A range covers every track or only some (`Selection::range_on`, `covers`); Shift's extension moves the nearer end.
+  - Items turn into a range over their tracks and back (`items_as_range`, `range_as_items`), at most
+    `SELECTION_ITEMS_MAX` items.
+  - Where: `eventfull_view/src/selection.rs`, `state.rs`, `context.rs`, `command.rs`.
+  - Tested: `eventfull_view/tests/it/selection.rs`, `tests/it/context.rs`, `tests/it/commands.rs`.
+  - Open: click and drag selection in the widget (a click selects only a packet row or user item), select by kind or
+    instant.
 - 🚧 **IX-3 selection-readout**
   - `arrange::readout` lays out the readout bar: cursor, selection ends, Δ, rate, host fields, dropped to fit.
   - Where: `eventfull_view/src/arrange/readout.rs`, `eventfull_timeline/src/window/chrome.rs`.

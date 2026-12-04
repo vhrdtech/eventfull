@@ -12,6 +12,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Selection::range_on` selects a range on some tracks only; `covers` and `tracks` read the scope (IX-2).
+- `Selection` adds, toggles and extends items and ranges, and turns items into a range and back (IX-2).
+
 ## [0.57.2] - 2026-12-04
 
 ### Added

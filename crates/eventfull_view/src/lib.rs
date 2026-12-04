@@ -92,7 +92,7 @@ pub use layout::{
     ClockMatch, ClockRef, ClockRefOwned, DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, LaneDef, LayerRef, Layout,
     LayoutOwned, Layouts, LayoutsOwned, NEST_DEFAULT, OverlayDef, OverlayDefOwned, SavedWindow,
 };
-pub use selection::Selection;
+pub use selection::{SELECTION_ITEMS_MAX, Selection, SelectionError, items_in, span_of};
 pub use spans::{NO_SPANS, Spans};
 pub use state::{LinkError, ViewState};
 pub use texts::{Text, TextList, Texts};
