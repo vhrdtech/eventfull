@@ -5,8 +5,10 @@ use std::collections::BTreeSet;
 use eventfull_core::{ItemRef, TrackId};
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::lanes::TrackInfo;
+use eventfull_view::series::{Digits, DigitsFrom};
 use eventfull_view::{
-    COMMANDS, Command, CommandArg, CommandEnv, CommandError, CommandHistory, Direction, GroupKeyOwned, LayoutOwned, Selection, apply,
+    ArgKind, COMMANDS, Command, CommandArg, CommandEnv, CommandError, CommandHistory, Direction, GroupKeyOwned, LaneDef, LayoutOwned,
+    Selection, apply,
 };
 
 use crate::{close, item, span, view};
@@ -101,6 +103,9 @@ fn ids_are_unique_and_parse_back() {
         Command::PlayForward,
         Command::PlayReverse,
         Command::FollowPlayhead(false),
+        Command::SetLaneDigits(TrackId(4), Digits::new(5).expect("in range")),
+        Command::DefaultLaneDigits(TrackId(4)),
+        Command::SetLaneDigitsFrom(TrackId(4), DigitsFrom::Bound),
     ];
     assert_eq!(samples.iter().map(Command::id).collect::<BTreeSet<_>>(), ids, "every listed command has a variant");
     for c in samples {
@@ -211,6 +216,39 @@ fn the_debug_overlay_style_is_a_layout_setting() {
     let bytes = layout.to_ww_bytes_owned().expect("saves");
     let back = LayoutOwned::from_ww_bytes_owned(&bytes).expect("loads");
     assert_eq!(back.overlay, layout.overlay);
+}
+
+/// Lane commands with two arguments, a track and a value (TL-45): they set the lane's digits and where it counts
+/// them, take them back with the layout's undo, and refuse arguments out of order or missing.
+#[test]
+fn lane_digits_are_set_by_command() {
+    let env = Env::new();
+    let mut v = view(0.0, 1.0);
+    let mut layout = LayoutOwned::new("x");
+    let mut h = CommandHistory::new();
+    let six = Digits::new(6).expect("in range");
+    let set = Command::from_id("lanes.set_digits", vec![CommandArg::Track(TrackId(2)), CommandArg::Digits(six)]).expect("a command");
+    assert_eq!(set, Command::SetLaneDigits(TrackId(2), six));
+    assert_eq!(set.args(), [CommandArg::Track(TrackId(2)), CommandArg::Digits(six)]);
+    let spec = COMMANDS.iter().find(|c| c.id == "lanes.set_digits").expect("listed");
+    assert_eq!(spec.args, [("track", ArgKind::Track), ("digits", ArgKind::Digits)]);
+    apply(&set, &mut v, &mut layout, &mut h, &env).expect("sets the digits");
+    assert_eq!(layout.lane(TrackId(2)).map(LaneDef::digits), Some(six));
+    let bound = Command::SetLaneDigitsFrom(TrackId(2), DigitsFrom::Bound);
+    apply(&bound, &mut v, &mut layout, &mut h, &env).expect("sets the counting");
+    assert_eq!(layout.lane(TrackId(2)).map(|d| d.digits_from), Some(DigitsFrom::Bound));
+    apply(&Command::UndoLayout, &mut v, &mut layout, &mut h, &env).expect("undoes");
+    assert_eq!(layout.lane(TrackId(2)).map(|d| (d.digits(), d.digits_from)), Some((six, DigitsFrom::Span)));
+    apply(&Command::DefaultLaneDigits(TrackId(2)), &mut v, &mut layout, &mut h, &env).expect("resets");
+    assert_eq!(layout.lane(TrackId(2)).and_then(|d| d.digits), None, "back to the default");
+    let refused = |args| Command::from_id("lanes.set_digits", args);
+    for args in [
+        vec![CommandArg::Digits(six), CommandArg::Track(TrackId(2))],
+        vec![CommandArg::Track(TrackId(2))],
+        vec![CommandArg::Track(TrackId(2)), CommandArg::Digits(six), CommandArg::Bool(true)],
+    ] {
+        assert_eq!(refused(args), Err(CommandError::Arguments { id: "lanes.set_digits" }));
+    }
 }
 
 #[test]

@@ -21,6 +21,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `decode::float` writes a decoder's float to the lane's digits; `Size::value_to` a size (TL-90).
 - `LaneDef::digits_from` (wire w2.1) and `DigitsFrom`: a lane counts digits over its range's span (default) or bound (TL-45).
 - The lane menu chooses where a series lane counts its digits; `LaneDigits::of_lane` counts them so (TL-45).
+- Commands take a track and a value: `lanes.set_digits`, `lanes.default_digits`, `lanes.digits_from` (IX-12, TL-45).
 
 ### Changed
 
@@ -32,6 +33,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Packet sizes and the samples' CAN signal values follow the lane's digits: a tooltip reads "12.34 kB" (TL-45).
 - A narrow range far from zero writes decimals over its span: 1000.1 to 1000.3 reads "1000.100", not "1000" (TL-45).
 - Breaking: `SeriesLaneInput` has a `digits_from` field (TL-45).
+- Breaking: `ArgKind` and `CommandArg` have `Digits` and `DigitsFrom`; a host's exhaustive match adds them (IX-12).
 
 ## [0.58.0] - 2026-12-04
 

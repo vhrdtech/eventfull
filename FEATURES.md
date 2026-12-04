@@ -1397,8 +1397,9 @@ that model; the new viewer starts here.
 - 🚧 **IX-12 command-registry**
   - View commands by stable id and typed arguments (`Command`, `CommandArg`) in `COMMANDS`, run by `apply` on a
     `CommandEnv`; layout undo through `CommandHistory`; edit commands in `EDIT_COMMANDS`.
+  - A command takes up to two arguments: `lanes.set_digits` and `lanes.digits_from` a track and a value (TL-45).
   - Where: `eventfull_view/src/command.rs`, `edit/keys.rs`.
-  - Tested: `eventfull_view/tests/it/commands.rs`, `tests/it/transport.rs` (`transport_commands_run_on_the_view`).
+  - Tested: `eventfull_view/tests/it/commands.rs` (`lane_digits_are_set_by_command`), `tests/it/transport.rs` (`transport_commands_run_on_the_view`).
   - Open: a `CommandEnv` over a store, command keys in the widget, a palette, macros, a start-up set, remote control.
 - 💡 **IX-13 ruler-as-control**
   - A ruler drag scrolls and zooms in one gesture, double-click fits; today it scrubs the cursor (TL-119).
