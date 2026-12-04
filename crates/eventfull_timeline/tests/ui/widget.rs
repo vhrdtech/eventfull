@@ -7,7 +7,8 @@ use egui::{Rect, Shape, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use eventfull_core::TrackId;
-use eventfull_samples::store::SampleStore;
+use eventfull_samples::SampleError;
+use eventfull_samples::store::{LiveSeries, SampleStore};
 use eventfull_store::SeriesChain;
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
 use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
@@ -352,18 +353,29 @@ fn a_series_in_the_shared_chain_grows_in_its_lane() {
     grows_in_its_lane("motor.shared", SeriesChain::Shared);
 }
 
-/// Pushes half a second of `label` into `chain` twice and waits for its lane to reach further each time.
+/// A series' open frames, pushed and not sealed, show in its lane while the run is written.
+#[test]
+fn a_series_s_open_frames_grow_in_its_lane() {
+    grows_open("motor.open", SeriesChain::Shared, LiveSeries::push_open);
+}
+
+/// Pushes half a second of `label` into `chain` twice, sealed, and waits for its lane to reach further each time.
 fn grows_in_its_lane(label: &str, chain: SeriesChain) {
+    grows_open(label, chain, LiveSeries::push);
+}
+
+/// Pushes half a second of `label` into `chain` twice through `push` and waits for its lane to reach further each time.
+fn grows_open(label: &str, chain: SeriesChain, push: fn(&mut LiveSeries, usize) -> Result<(), SampleError>) {
     let mut h = harness(7);
     settle(&mut h, 8);
     let mut live = h.state().sample.live_series(label, chain).expect("live run");
     let track = live.track;
-    live.push(5_000).expect("push");
+    push(&mut live, 5_000).expect("push");
     until(&mut h, "the first half second", |s| {
         s.timeline.as_ref().and_then(|t| series_reach(t, track)).is_some()
     });
     let first = h.state().timeline.as_ref().and_then(|t| series_reach(t, track)).expect("drawn");
-    live.push(5_000).expect("push");
+    push(&mut live, 5_000).expect("push");
     until(&mut h, "the second half second", |s| {
         s.timeline.as_ref().and_then(|t| series_reach(t, track)).is_some_and(|r| r > first + 100.0)
     });

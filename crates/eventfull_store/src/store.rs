@@ -33,6 +33,7 @@ use crate::follow::{ProjectFollower, Refreshed};
 use crate::input::RunLineage;
 use crate::live::{CHUNK_CACHE_BYTES_DEFAULT, ChunkCache, Count, ItemCounts, LiveRun, LiveTrack, RunSnapshot};
 use crate::notify::{Attached, FollowedWait, FollowedWaits, Hub, ItemWait, Registry, Signal, WaitSlot, WaitsEnded};
+use crate::open_series::OpenSeries;
 use crate::parts::Readers;
 use crate::project::{ProjectFile, ProjectOptions};
 use crate::read::{ChunkChecks, ReadMode, RunReader};
@@ -768,13 +769,25 @@ impl Store {
         self.inner.run_index(id)?.described()
     }
 
-    /// Run `id` read from the project file.
+    /// Run `id` read from the project file. A run this process writes comes with its series' open frames
+    /// ([RunReader::set_open_series]); after each refresh of its chains, give it [Self::open_series] again.
     pub fn read_run(&self, id: RunId) -> Result<HeldRun, StoreError> {
         if !self.inner.lock_runs().contains_key(&id) {
             return Err(StoreError::Runs(crate::RunRefused::NotFound { run: id }));
         }
-        let reader = self.inner.open_run(id)?;
+        // taken before the chains, so a seal between leaves no frame out
+        let open = self.open_series(id);
+        let mut reader = self.inner.open_run(id)?;
+        if let Some(open) = open {
+            reader.set_open_series(open);
+        }
         Ok(HeldRun { reader, run: id, _hold: self.inner.hold(id) })
+    }
+
+    /// The open frames of run `id`'s series, those its writer holds until a seal, when this process writes it. Take
+    /// them before a refresh of the run's chains and give them to its reader after ([RunReader::set_open_series]).
+    pub fn open_series(&self, id: RunId) -> Option<BTreeMap<TrackId, OpenSeries>> {
+        self.inner.live_of(id).map(|l| l.series_snapshot())
     }
 
     /// The run with id `id`, as the run records the store knows say.

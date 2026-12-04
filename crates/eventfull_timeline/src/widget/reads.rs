@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{
-    ChainReader, Change, Described, HeldRun, ProjectPieces, SeriesMerge, Store, StoreError, StoreSnapshot, Timeline, TimelineTrack,
-    TrackFacts, TrackShape, Tracks,
+    ChainReader, Change, Described, HeldRun, OpenSeries, ProjectPieces, SeriesMerge, Store, StoreError, StoreSnapshot, Timeline,
+    TimelineTrack, TrackFacts, TrackShape, Tracks,
 };
 use eventfull_time::{Tick, TickSpan};
 use eventfull_view::decode::{Decoders, TrackDecoder};
@@ -229,7 +229,7 @@ impl<'r> Readers<'r> {
     /// Lets go of what new items made stale: the runs being written. Their series chains, the shared one and each
     /// track's own, read on from where they were: a track whose chain changed takes its new samples, its layers merged
     /// again; one whose chain was read again whole, or would not read on, is opened again on next use.
-    pub(crate) fn changed(&mut self) {
+    pub(crate) fn changed(&mut self, store: &Store) {
         self.snapshot = None;
         for t in self.events.values_mut() {
             t.stale |= !t.live.is_empty();
@@ -238,22 +238,16 @@ impl<'r> Readers<'r> {
         let mut stale = Vec::new();
         let mut shared_stale = Vec::new();
         for (run, held) in &mut self.followed {
-            match held.events.refresh() {
-                Ok(r) if r.reopened || r.described => shared_stale.push(*run),
-                Ok(_) => {}
-                Err(_) => gone.push(*run),
+            // the writer's open frames, taken before the chains: a seal between leaves no frame out
+            let open = store.open_series(*run);
+            let r = refresh_run(held, open);
+            if r.gone {
+                gone.push(*run);
             }
-            for (track, chain) in &mut held.streams {
-                match chain.refresh() {
-                    Ok(r) if r.reopened || r.described => stale.push(*track),
-                    Ok(r) if !r.tracks.contains(track) => {}
-                    Ok(_) => {}
-                    Err(_) => {
-                        gone.push(*run);
-                        stale.push(*track);
-                    }
-                }
+            if r.shared_stale {
+                shared_stale.push(*run);
             }
+            stale.extend(r.stale);
         }
         for (track, s) in &self.series {
             if let Some(run) = s.live
@@ -562,6 +556,39 @@ impl Series {
         self.track.refresh_merged(&chains, &self.merge)?;
         Ok(())
     }
+}
+
+/// What a refresh of a followed run's chains found.
+struct RunRefresh {
+    /// A chain would not read on: the run is let go.
+    gone: bool,
+    /// The shared chain was read again whole or got new definitions: its series open again.
+    shared_stale: bool,
+    /// Tracks of chains of their own read again whole, new definitions or failed: they open again.
+    stale: Vec<TrackId>,
+}
+
+/// Reads `held`'s chains on, the shared one and each track's own, then gives it the writer's `open` frames.
+fn refresh_run(held: &mut HeldRun, open: Option<BTreeMap<TrackId, OpenSeries>>) -> RunRefresh {
+    let mut r = RunRefresh { gone: false, shared_stale: false, stale: Vec::new() };
+    match held.events.refresh() {
+        Ok(f) => r.shared_stale = f.reopened || f.described,
+        Err(_) => r.gone = true,
+    }
+    for (track, chain) in &mut held.streams {
+        match chain.refresh() {
+            Ok(f) if f.reopened || f.described => r.stale.push(*track),
+            Ok(_) => {}
+            Err(_) => {
+                r.gone = true;
+                r.stale.push(*track);
+            }
+        }
+    }
+    if let Some(open) = open {
+        held.set_open_series(open);
+    }
+    r
 }
 
 /// The merge of `layers`, the run `live` taken as followed in `followed` now.

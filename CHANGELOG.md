@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Store::open_series` gives a run's open frames; `Store::read_run` takes them for a run this process writes.
 - Licence: every crate is MIT OR Apache-2.0, with `LICENSE-MIT` and `LICENSE-APACHE` at the root.
 - Series lanes of angles: `SeriesLook::wrap` (`Wrap`) draws no line or band across the lane where values wrap (TL-20).
 - Gallery page "A heading that wraps": a robot's heading at ±π, zoomed in and out (TL-20).
@@ -31,6 +32,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A run's series written to its shared chain show in their lanes while the run is written (TL-92).
+- The timeline draws a live run's series up to the last sample pushed, not the last sealed chunk (TL-92).
 
 ## [0.57.2] - 2026-12-04
 

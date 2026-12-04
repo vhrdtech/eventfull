@@ -78,6 +78,19 @@ impl LiveSeries {
         Ok(())
     }
 
+    /// Pushes `n` more samples of the phase's triangle and leaves them open: readers in this process see them as the
+    /// writer's open frames until a seal.
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    pub fn push_open(&mut self, n: usize) -> Result<(), SampleError> {
+        let samples: Vec<i16> = (self.written..self.written + n).map(triangle).collect();
+        self.series.push_samples(&samples)?;
+        self.written += n;
+        Ok(())
+    }
+
     /// Closes the run.
     ///
     /// # Errors
