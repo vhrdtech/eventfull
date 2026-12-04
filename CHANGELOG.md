@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.58.1] - 2026-12-05
+
 ### Added
 
 - `LaneDigits`: a series lane with a unit writes values in one SI prefix with three significant digits (TL-45).
