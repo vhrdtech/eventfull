@@ -6,6 +6,7 @@
 #![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 
 mod comment_panel;
+mod comments;
 mod edit;
 mod jump;
 mod resize;

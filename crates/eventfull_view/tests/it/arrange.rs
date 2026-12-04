@@ -104,6 +104,7 @@ fn arranged_markers(o: Orientation, size: [f32; 2], scroll: f32, settings: Windo
         lane: &lane,
         scroll,
         markers,
+        comments: 0.0,
     })
 }
 
@@ -121,6 +122,8 @@ fn fixed(a: &Arrangement) -> Vec<(&'static str, Area)> {
         ("ruler", a.ruler),
         ("markers_head", a.markers_head),
         ("markers", a.markers),
+        ("comments_head", a.comments_head),
+        ("comments", a.comments),
         ("heads", a.heads),
         ("body", a.body),
     ]
@@ -248,6 +251,7 @@ fn narrow_windows_take_the_narrow_header_and_compact_ruler_when_set() {
         lane: &lane,
         scroll: 0.0,
         markers: true,
+        comments: 0.0,
     };
     let a = arrange(&input(720.0, NarrowRuler::AsSet));
     assert_eq!((a.ruler_style, a.ruler.height(), a.heads.width()), (RulerStyle::Vernier, 48.0, 170.0));
@@ -322,6 +326,7 @@ fn lanes_of_default_size_grow_to_fill_the_window_across() {
             lane: &lane,
             scroll: 0.0,
             markers: true,
+            comments: 0.0,
         })
     };
     let fixed = input(false, 2400.0, None);
@@ -544,4 +549,43 @@ fn readout_fields_drop_by_priority_to_fit() {
     let narrow = readout(&view, &extra, room, &width, 20.0);
     let labels: Vec<&str> = narrow.iter().map(|f| f.label.as_str()).collect();
     assert_eq!(labels, ["cursor", "Δ"]);
+}
+
+/// The commentary lane (MRK-5) sits under the ruler with time across and beside the marker column with time down; it
+/// takes its room from the lanes and answers hits with points along and across.
+#[test]
+fn the_commentary_lane_sits_beside_the_ruler_in_both_orientations() {
+    let lanes = lanes(true);
+    let arranged_with = |o: Orientation, size: [f32; 2], comments: f32| {
+        let sizes = sizes(o);
+        let lane = lane_size(o);
+        arrange(&Input {
+            settings: WindowSettings { orientation: o, ..WindowSettings::default() },
+            ruler_style: RulerStyle::Instrument,
+            narrow_ruler: NarrowRuler::AsSet,
+            size,
+            sizes: &sizes,
+            lanes: &lanes,
+            lane: &lane,
+            scroll: 0.0,
+            markers: false,
+            comments,
+        })
+    };
+    let size = [1600.0, 900.0];
+    let a = arranged_with(Orientation::Horizontal, size, 40.0);
+    assert_tiles(&a, size);
+    assert_eq!(a.ruler, Area::new(232.0, 28.0, 1600.0, 80.0));
+    assert_eq!(a.comments, Area::new(232.0, 80.0, 1600.0, 120.0), "40 px under the ruler");
+    assert_eq!(a.comments_head, Area::new(0.0, 80.0, 232.0, 120.0));
+    assert_eq!(a.body.y0, 120.0, "the lanes start under it");
+    assert_eq!(a.hit(300.0, 90.0), Some(Hit::Comments { along: 68.0, across: 10.0 }));
+    assert_eq!(a.hit(10.0, 90.0), Some(Hit::CommentsHead));
+    let size = [1600.0, 1000.0];
+    let a = arranged_with(Orientation::Vertical, size, 40.0);
+    assert_tiles(&a, size);
+    assert_eq!((a.comments.x0, a.comments.x1), (160.0, 200.0), "40 px right of the ruler");
+    assert_eq!(a.body.x0, 200.0);
+    let a = arranged_with(Orientation::Horizontal, [1600.0, 900.0], 0.0);
+    assert!(a.comments.is_empty() && a.comments_head.is_empty(), "no lane: no room");
 }

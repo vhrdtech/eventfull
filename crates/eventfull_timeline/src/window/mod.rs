@@ -276,7 +276,7 @@ fn navigate(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowInput, sc
         return Ok(Nav::default());
     };
     let r = |x: Area| rect(origin, x);
-    let timed = r(a.body).union(r(a.ruler)).union(r(a.markers));
+    let timed = r(a.body).union(r(a.ruler)).union(r(a.markers)).union(r(a.comments));
     let lanes = ui.interact(r(a.body), ui.id().with("eventfull-window-lanes"), Sense::click_and_drag());
     let ruler = ui.interact(r(a.ruler), ui.id().with("eventfull-window-ruler"), Sense::click_and_drag());
     let marks = ui.interact(r(a.markers), ui.id().with("eventfull-window-markers"), Sense::drag());

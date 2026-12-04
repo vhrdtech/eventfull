@@ -24,6 +24,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `Post` gains `made` and `credit`; threads and replies order by their posting entry (MRK-5).
 - One project entry takes up to 4 MiB, from 64 KiB (MRK-5).
 - The comments panel names an imported comment's credited author, in posts and history (MRK-4).
+- The timeline's commentary lane: thread marks, a focused thread's card, lit anchors, a composer on C (MRK-5).
+- The gallery's Commentary lane page (MRK-5).
+
+### Changed
+
+- Breaking: `UserPayload::Comment` is new; exhaustive matches add it (MRK-5).
+- Breaking: `arrange::Input::comments` and `Arrangement::comments_head`, `comments` are new (MRK-5).
+- Breaking: `Hit::CommentsHead` and `Hit::Comments` are new; exhaustive matches add them (MRK-5).
 
 ## [0.59.1] - 2026-12-05
 

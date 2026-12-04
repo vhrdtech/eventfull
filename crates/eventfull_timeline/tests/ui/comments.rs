@@ -1,0 +1,383 @@
+//! The commentary lane (MRK-5): C on a selection opens the composer and posts a thread, a click on its mark focuses it
+//! and lights its anchor, the keys jump between threads and anchors, a reply goes through the thread's card, and the
+//! controls that need an editor are shown disabled without one.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
+use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::{Harness, SnapshotOptions};
+use eventfull_core::{Actor, ActorId, EntryRef, OnOwned, TickSpan};
+use eventfull_samples::store::SampleStore;
+use eventfull_time::{AxisAnchor, Tick};
+use eventfull_timeline::surface::{Surface, SurfaceProvider};
+use eventfull_timeline::theme::Theme;
+use eventfull_timeline::widget::{EditEvent, Frame, Timeline, TimelineOptions};
+use eventfull_view::arrange::NarrowRuler;
+use eventfull_view::comments::{CommentView, DraftOf};
+use eventfull_view::edit::Editor;
+use eventfull_view::{LayoutOwned, ViewState, Window};
+
+use crate::cpu_harness;
+
+const SETTLE: Duration = Duration::from_secs(30);
+const SIZE: [f32; 2] = [1200.0, 700.0];
+const RUN_NS: i64 = 2_000_000_000;
+const WIDGET: Actor = Actor { id: ActorId(7), session: 1 };
+
+struct Nobody;
+
+impl SurfaceProvider for Nobody {
+    fn begin(&mut self) {}
+    fn surface(&mut self, _theme: &Theme, _s: &Surface<'_>) {}
+    fn finish(&mut self) -> Option<egui::Shape> {
+        None
+    }
+}
+
+struct State {
+    sample: SampleStore,
+    timeline: Option<Timeline>,
+    view: ViewState,
+    layout: LayoutOwned,
+    editing: bool,
+    /// Every edit event, oldest first.
+    events: Vec<EditEvent>,
+}
+
+fn harness(seed: u64, editing: bool) -> Harness<'static, State> {
+    let sample = SampleStore::new(seed).expect("sample store");
+    let clock = eventfull_samples::ns_clock().expect("clock");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, 2.0).expect("window");
+    let state = State {
+        sample,
+        timeline: None,
+        view: ViewState::new(clock, window).expect("view"),
+        layout: LayoutOwned::new("comments"),
+        editing,
+        events: Vec::new(),
+    };
+    let theme = Theme::of(eventfull_timeline::theme::Mode::Light);
+    let mut h = cpu_harness().with_size(vec2(SIZE[0], SIZE[1])).with_step_dt(1.0 / 60.0).build_ui_state(
+        move |ui, s: &mut State| {
+            if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
+                return;
+            }
+            let timeline = s.timeline.get_or_insert_with(|| {
+                let mut t =
+                    Timeline::with_options(Arc::clone(&s.sample.store), ui.ctx(), &s.view, TimelineOptions::default()).expect("timeline");
+                if s.editing {
+                    t.set_editor(Some(Editor::new(WIDGET, s.view.clock().key())));
+                    t.set_actor_name(WIDGET.id, "ana");
+                }
+                t.set_comments(Some(CommentView::new(s.view.clock().key())));
+                t
+            });
+            let rect = Rect::from_min_size(ui.min_rect().min, vec2(SIZE[0], SIZE[1]));
+            let frame = Frame {
+                title: "comments",
+                clock_name: "host · 1 ns",
+                markers: &[],
+                run: TickSpan::new(Tick(0), Tick(RUN_NS)),
+                narrow_ruler: NarrowRuler::AsSet,
+            };
+            let r = timeline
+                .show(ui, rect, &theme, &mut s.view, &mut s.layout, &frame, Some(&mut Nobody))
+                .expect("a frame");
+            s.events.extend(r.edit);
+        },
+        state,
+    );
+    settle(&mut h);
+    h
+}
+
+fn settle(h: &mut Harness<'_, State>) {
+    for _ in 0..8 {
+        h.step();
+        if h.state_mut().timeline.as_mut().is_some_and(|t| t.settle(SETTLE)) {
+            h.step();
+            return;
+        }
+    }
+    panic!("the timeline did not settle");
+}
+
+fn timeline<'h>(h: &'h Harness<'_, State>) -> &'h Timeline {
+    h.state().timeline.as_ref().expect("shown")
+}
+
+fn comments<'h>(h: &'h Harness<'_, State>) -> &'h CommentView {
+    timeline(h).comments().expect("comments on")
+}
+
+/// The body of the frames lane on screen.
+fn lane(h: &Harness<'_, State>) -> Rect {
+    let frames = h.state().sample.tracks[0];
+    timeline(h).lane_rect(frames).expect("frames on screen")
+}
+
+/// Presses the primary button at `from`, moves to `to`, releases there; a frame each.
+fn drag(h: &mut Harness<'_, State>, from: Pos2, to: Pos2) {
+    let press = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    h.event(Event::PointerMoved(from));
+    h.event(press(from, true));
+    h.step();
+    h.event(Event::PointerMoved(to));
+    h.step();
+    h.event(press(to, false));
+    h.step();
+}
+
+/// A click at `at`.
+fn click(h: &mut Harness<'_, State>, at: Pos2) {
+    drag(h, at, at);
+    h.step();
+}
+
+fn key(h: &mut Harness<'_, State>, modifiers: Modifiers, k: Key) {
+    h.key_press_modifiers(modifiers, k);
+    h.step();
+    h.step();
+}
+
+/// The pointer away from the lanes, so a key's target is the selection or the cursor.
+fn away(h: &mut Harness<'_, State>) {
+    h.hover_at(pos2(SIZE[0] / 2.0, SIZE[1] - 2.0));
+    h.step();
+}
+
+/// The newest edit made, after it was made.
+fn made(h: &Harness<'_, State>) -> EntryRef {
+    match h.state().events.last() {
+        Some(EditEvent::Made(at)) => *at,
+        other => panic!("an edit made, got {other:?}"),
+    }
+}
+
+/// Selects the frames lane from `f0` to `f1` of its length, presses C, types `text` and posts it with Ctrl+Enter: the
+/// new thread's root.
+fn post_on_selection(h: &mut Harness<'_, State>, (f0, f1): (f32, f32), text: &str) -> EntryRef {
+    let l = lane(h);
+    let x = |f: f32| l.left() + l.width() * f;
+    drag(h, pos2(x(f0), l.center().y), pos2(x(f1), l.center().y));
+    away(h);
+    assert!(h.state().view.selection().range().is_some(), "the drag selected a range");
+    key(h, Modifiers::NONE, Key::C);
+    assert!(
+        matches!(comments(h).draft().map(|d| &d.of), Some(DraftOf::Thread { .. })),
+        "C opens the composer on a new thread"
+    );
+    h.event(Event::Text(text.to_owned()));
+    h.step();
+    key(h, Modifiers::COMMAND, Key::Enter);
+    made(h)
+}
+
+/// C on a range selection opens the composer anchored on it; Ctrl+Enter posts the thread, which its mark shows over the
+/// selected stretch, focused, its anchor lit on the frames lane; Ctrl+Z takes it back.
+#[test]
+fn c_on_a_selection_posts_a_thread_shown_on_the_lane() {
+    let mut h = harness(41, true);
+    let l = lane(&h);
+    let root = post_on_selection(&mut h, (0.3, 0.45), "spike here");
+    let c = comments(&h);
+    assert!(c.draft().is_none(), "the composer closed");
+    assert_eq!(c.threads().len(), 1);
+    let t = &c.threads()[0];
+    assert_eq!(t.root(), root);
+    assert_eq!(t.thread().root.comment.text, "spike here");
+    let range = h.state().view.selection().range().expect("still selected");
+    assert_eq!(t.hull, Some(range), "anchored on the selection");
+    let frames = h.state().sample.tracks[0];
+    assert!(t.thread().anchors.iter().all(|a| a.on == OnOwned::Track(frames)), "on the selected track");
+    assert_eq!(c.focused(), Some(root), "a new thread is focused");
+    assert!(c.lit_on(frames).iter().any(|l| l.span == Some(range)), "its anchor lit on the frames lane");
+
+    let mark = timeline(&h).comment_mark_rect(root).expect("drawn on the lane");
+    let lane_rect = timeline(&h).comment_lane_rect().expect("the lane on screen");
+    assert!(lane_rect.contains_rect(mark), "inside the lane");
+    let x = |f: f32| l.left() + l.width() * f;
+    assert!(
+        (mark.left() - x(0.3)).abs() < 2.0 && (mark.right() - x(0.45)).abs() < 2.0,
+        "over the stretch: {mark:?}"
+    );
+    assert!(lane_rect.bottom() <= l.top(), "the lane above the lanes");
+    assert!(h.query_by_label("comment spike here").is_some(), "the mark says what it is");
+    h.snapshot_options("comment_lane_focused", &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
+
+    key(&mut h, Modifiers::NONE, Key::Escape);
+    assert_eq!(comments(&h).focused(), None, "Escape drops the focus");
+    key(&mut h, Modifiers::COMMAND, Key::Z);
+    assert!(comments(&h).threads().is_empty(), "the post undone");
+}
+
+/// A click on a thread's mark focuses it and opens its card; a second click lets go.
+#[test]
+fn a_click_on_a_mark_focuses_its_thread() {
+    let mut h = harness(42, true);
+    let root = post_on_selection(&mut h, (0.5, 0.6), "look");
+    key(&mut h, Modifiers::NONE, Key::Escape);
+    assert_eq!(comments(&h).focused(), None);
+    assert!(h.query_by_label("Reply").is_none(), "no card without a focus");
+    let mark = timeline(&h).comment_mark_rect(root).expect("drawn");
+    click(&mut h, mark.center());
+    assert_eq!(comments(&h).focused(), Some(root), "the click focuses");
+    assert!(h.query_by_label("Reply").is_some(), "its card opens");
+    click(&mut h, mark.center());
+    assert_eq!(comments(&h).focused(), None, "a second click lets go");
+}
+
+/// Alt+N steps to the next thread from the cursor and brings it into view; Alt+A steps through the focused thread's
+/// anchors; an anchor out of the window is counted at the lane's end, whose arrow brings it back.
+#[test]
+fn keys_jump_between_threads_and_anchors() {
+    let mut h = harness(43, true);
+    let first = post_on_selection(&mut h, (0.1, 0.15), "first");
+    let second = post_on_selection(&mut h, (0.7, 0.75), "second");
+    key(&mut h, Modifiers::NONE, Key::Escape);
+    h.state_mut().view.set_cursor(Some(Tick(0)));
+    h.step();
+    key(&mut h, Modifiers::ALT, Key::N);
+    assert_eq!(comments(&h).focused(), Some(first), "Alt+N: the first thread from the cursor");
+    key(&mut h, Modifiers::ALT, Key::N);
+    assert_eq!(comments(&h).focused(), Some(second), "and the next");
+    key(&mut h, Modifiers::ALT | Modifiers::SHIFT, Key::N);
+    assert_eq!(comments(&h).focused(), Some(first), "Alt+Shift+N back");
+
+    let clock = h.state().view.clock().key();
+    let late = Window::new(AxisAnchor::new(clock, Tick(0)), 1.8, 0.2).expect("window");
+    h.state_mut().view.set_window(late).expect("a window");
+    h.step();
+    h.step();
+    let span = comments(&h).thread(first).and_then(|t| t.hull).expect("placed");
+    let shown = |h: &Harness<'_, State>| {
+        let visible = h.state().view.visible().expect("a window");
+        visible.start() <= span.start() && span.end() <= visible.end()
+    };
+    assert!(!shown(&h));
+    key(&mut h, Modifiers::ALT, Key::A);
+    assert!(shown(&h), "Alt+A reveals the first anchor");
+    assert!(comments(&h).lit().iter().any(|l| l.hot), "and lights it alone");
+
+    h.state_mut().view.set_window(late).expect("a window");
+    h.step();
+    h.step();
+    let edge = "1 anchors before the window";
+    assert!(h.query_by_label(edge).is_some(), "the anchor out of the window counted");
+    h.get_by_label(edge).click();
+    h.step();
+    h.step();
+    assert!(shown(&h), "its arrow brings it back");
+    assert!(h.query_by_label(edge).is_none(), "nothing out of the window now");
+}
+
+/// The card's Reply opens a reply composer in the card; Ctrl+Enter posts it into the thread, which the mark counts.
+#[test]
+fn a_reply_goes_into_the_focused_thread() {
+    let mut h = harness(44, true);
+    let root = post_on_selection(&mut h, (0.4, 0.5), "why");
+    h.get_by_label("Reply").click();
+    h.step();
+    h.step();
+    assert!(matches!(comments(&h).draft().map(|d| &d.of), Some(DraftOf::Reply { root: r }) if *r == root));
+    assert!(h.get_by_label("Reply").accesskit_node().is_disabled(), "Reply waits while its reply is open");
+    h.event(Event::Text("a dropped frame".to_owned()));
+    h.step();
+    key(&mut h, Modifiers::COMMAND, Key::Enter);
+    let reply = made(&h);
+    let t = comments(&h).thread(root).expect("the thread");
+    assert_eq!(t.thread().replies.len(), 1, "one reply");
+    assert_eq!(t.thread().replies[0].id, reply);
+    assert_eq!(t.thread().replies[0].comment.text, "a dropped frame");
+    assert!(comments(&h).draft().is_none(), "the composer closed");
+    assert!(h.query_by_label("comment why").is_some());
+    assert!(h.query_by_label_contains("a dropped frame").is_some(), "the card shows the reply");
+}
+
+/// Without an editor the threads are read only: C opens nothing, and the card's Reply and Resolve are disabled.
+#[test]
+fn without_an_editor_posting_is_disabled() {
+    let mut h = harness(45, false);
+    let l = lane(&h);
+    drag(&mut h, pos2(l.left() + 300.0, l.center().y), pos2(l.left() + 400.0, l.center().y));
+    away(&mut h);
+    key(&mut h, Modifiers::NONE, Key::C);
+    assert!(comments(&h).draft().is_none(), "C opens nothing without an editor");
+    // a thread posted from outside, as a host's other session would
+    let clock = h.state().view.clock().key();
+    let mut editor = Editor::new(Actor { id: ActorId(9), session: 3 }, clock);
+    let anchors = vec![eventfull_core::AnchorOwned {
+        clock,
+        place: eventfull_core::Place::Span(TickSpan::new(Tick(500_000_000), Tick(600_000_000)).expect("a span")),
+        on: OnOwned::Time,
+    }];
+    let comment = eventfull_core::CommentOwned { text: "outside".into(), tags: Vec::new(), state: None };
+    let intent = eventfull_view::EditIntent::Post { anchors, parent: None, comment };
+    let root = editor
+        .run(&h.state().sample.store, eventfull_view::edit::EditAction::Intent(intent))
+        .expect("posted");
+    h.step();
+    h.step();
+    let mark = timeline(&h).comment_mark_rect(root).expect("drawn");
+    click(&mut h, mark.center());
+    assert_eq!(comments(&h).focused(), Some(root));
+    assert!(h.get_by_label("Reply").accesskit_node().is_disabled(), "Reply needs an editor");
+    assert!(h.get_by_label("Resolve").accesskit_node().is_disabled(), "Resolve too");
+    assert!(!h.get_by_label("Show all").accesskit_node().is_disabled(), "Show all does not");
+}
+
+/// With time running down the lane stands beside the ruler, its marks along time and the card beside it.
+#[test]
+fn the_lane_stands_beside_the_ruler_when_time_runs_down() {
+    let mut h = harness(46, true);
+    h.state_mut().layout.arrangement.orientation = eventfull_view::Orientation::Vertical;
+    settle(&mut h);
+    let l = lane(&h);
+    let y = |f: f32| l.top() + l.height() * f;
+    drag(&mut h, pos2(l.center().x, y(0.3)), pos2(l.center().x, y(0.4)));
+    away(&mut h);
+    key(&mut h, Modifiers::NONE, Key::C);
+    h.event(Event::Text("down here".to_owned()));
+    h.step();
+    key(&mut h, Modifiers::COMMAND, Key::Enter);
+    let root = made(&h);
+    let mark = timeline(&h).comment_mark_rect(root).expect("drawn");
+    let lane_rect = timeline(&h).comment_lane_rect().expect("the lane on screen");
+    assert!(lane_rect.right() <= l.left(), "beside the lanes, before them");
+    assert!(lane_rect.height() > lane_rect.width(), "standing along time");
+    assert!(
+        (mark.top() - y(0.3)).abs() < 2.0 && (mark.bottom() - y(0.4)).abs() < 2.0,
+        "over the stretch: {mark:?}"
+    );
+    h.snapshot_options("comment_lane_down", &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
+}
+
+/// Discard drops the draft only on a second click: the first asks, and no post is made either way.
+#[test]
+fn discard_asks_before_it_drops_the_draft() {
+    let mut h = harness(47, true);
+    let l = lane(&h);
+    let x = |f: f32| l.left() + l.width() * f;
+    drag(&mut h, pos2(x(0.2), l.center().y), pos2(x(0.3), l.center().y));
+    away(&mut h);
+    key(&mut h, Modifiers::NONE, Key::C);
+    h.event(Event::Text("half a thought".to_owned()));
+    h.step();
+    h.get_by_label("Discard").click();
+    h.step();
+    h.step();
+    assert!(comments(&h).draft().is_some(), "the first click only asks");
+    h.get_by_label("Drop the draft").click();
+    h.step();
+    h.step();
+    assert!(comments(&h).draft().is_none(), "the second click drops the draft");
+    assert!(comments(&h).threads().is_empty(), "nothing posted");
+    assert!(h.state().events.is_empty(), "no edit made");
+}
