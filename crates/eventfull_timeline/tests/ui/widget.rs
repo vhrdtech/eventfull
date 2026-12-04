@@ -8,6 +8,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
+use eventfull_store::SeriesChain;
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
 use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
@@ -342,9 +343,20 @@ fn series_reach(t: &Timeline, track: TrackId) -> Option<f64> {
 /// A series of a run being written is read from its files and followed as they grow (TL-92).
 #[test]
 fn a_series_being_written_grows_in_its_lane() {
+    grows_in_its_lane("motor.live", SeriesChain::Own);
+}
+
+/// A series written to its run's shared chain is followed as one in its own chain is.
+#[test]
+fn a_series_in_the_shared_chain_grows_in_its_lane() {
+    grows_in_its_lane("motor.shared", SeriesChain::Shared);
+}
+
+/// Pushes half a second of `label` into `chain` twice and waits for its lane to reach further each time.
+fn grows_in_its_lane(label: &str, chain: SeriesChain) {
     let mut h = harness(7);
     settle(&mut h, 8);
-    let mut live = h.state().sample.live_series("motor.live").expect("live run");
+    let mut live = h.state().sample.live_series(label, chain).expect("live run");
     let track = live.track;
     live.push(5_000).expect("push");
     until(&mut h, "the first half second", |s| {

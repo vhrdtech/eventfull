@@ -324,12 +324,12 @@ impl SampleStore {
 }
 
 impl SampleStore {
-    /// Starts a run of one series track `label`, i16 at 10 kHz in a chain of its own, and pushes nothing yet.
+    /// Starts a run of one series track `label`, i16 at 10 kHz in `chain`, and pushes nothing yet.
     ///
     /// # Errors
     ///
     /// The store refused.
-    pub fn live_series(&self, label: &str) -> Result<LiveSeries, SampleError> {
+    pub fn live_series(&self, label: &str, chain: SeriesChain) -> Result<LiveSeries, SampleError> {
         let clock = ns_clock()?;
         let mut r = record();
         r.producer.git_sha = label.to_owned();
@@ -337,7 +337,7 @@ impl SampleStore {
         let number = writer.add_clock(&clock)?;
         let period = Ratio64::new(100_000, 1).ok_or(SampleError::Empty)?;
         let d = crate::series::def(label, number, (1, Element::I16), period, Magnitude::pow10(-3))?;
-        let series = writer.add_series_track(&d, Tick(0), None, SeriesChain::Own)?;
+        let series = writer.add_series_track(&d, Tick(0), None, chain)?;
         Ok(LiveSeries { series, writer, track: track_def_id(&d), written: 0 })
     }
 

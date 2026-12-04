@@ -28,6 +28,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `SeriesLaneInput` has a `wrap` field and `Trace` has `from_edge` and `to_edge`: struct literals add them (TL-20).
 - `Shared` gains the field `skim`: a struct literal of it adds the field (IX-1).
+### Fixed
+
+- A run's series written to its shared chain show in their lanes while the run is written (TL-92).
 
 ## [0.57.2] - 2026-12-04
 
