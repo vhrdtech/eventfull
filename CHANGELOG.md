@@ -12,6 +12,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `ProjectFile::threads`, `thread`: comment threads with replies, drawings, authors' names, edits and state; `ThreadFilter` (MRK-5).
+- `Timeline::resolve`: an anchor's span, track and items, else an older result, gone, or no map (MRK-7).
+- `Store::threads`, `Store::thread`: threads with every anchor resolved on the timeline as of now (MRK-5, MRK-7).
+- `ProjectModel::wall_of`, `item_entries`; `UserItemOwned::comment`, `is_comment` (MRK-5).
+
 ## [0.58.1] - 2026-12-05
 
 ### Added

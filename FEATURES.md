@@ -1541,8 +1541,11 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Comments with author, replies, resolved state and `#tags`; their drawings show only while focused (TL-24).
   - The core: `Comment { text, tags, state }` as a user item's payload, replies by `parent`, one level deep; a root's
     delete takes its replies in one entry, undone whole. `DefineActor` names an actor. Limits refuse with `Refusal::User`.
-  - Where: `eventfull_core/src/user.rs`, `eventfull_core/src/model.rs`.
-  - Tested: `eventfull_core/tests/it/thread.rs`.
+  - The store reads threads with replies, drawings, authors' names, edits and state, filtered by state, author, tag,
+    text or track and run (`ProjectFile::threads`, `Store::threads`).
+  - Where: `eventfull_core/src/user.rs`, `eventfull_core/src/model.rs`, `eventfull_store/src/threads.rs`.
+  - Tested: `eventfull_core/tests/it/thread.rs`, `eventfull_store/tests/it/threads.rs` (cascade delete undone over
+    a reopen, 1000 threads cut at seeded bytes).
   - Open: the commentary lane, the thread panel, Markdown export (P2555 commentary-track design).
 - 🚧 **MRK-6 time-references**
   - The ruler's offset scale counts from a pinned tick (`OffsetReference::Pinned`), else the cursor or window start.
@@ -1552,9 +1555,12 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
 - 🚧 **MRK-7 annotation-anchors**
   - A user item has 0 to `ANCHORS_MAX` anchors; each sits on time, a track, a run of items with a field path, or another
     user item (`On`), on that thing's clock. Edits by key land on the hovered item; a move acts on the first anchor.
-  - Where: `eventfull_core/src/user.rs`, `eventfull_view/src/edit/mod.rs`.
+  - An anchor resolves on a timeline to its span, track and items, or says why not: an older result under a rerun,
+    gone (run deleted, removed or pruned, user item deleted), or no map to the view's clock (`Timeline::resolve`).
+  - Where: `eventfull_core/src/user.rs`, `eventfull_view/src/edit/mod.rs`, `eventfull_store/src/threads.rs`.
   - Tested: `eventfull_view/tests/it/edit.rs` (`flags_notes_labels_and_grades_land_on_the_target`),
-    `eventfull_core/tests/it/thread.rs` (`new_types_round_trip`).
+    `eventfull_core/tests/it/thread.rs` (`new_types_round_trip`),
+    `eventfull_store/tests/it/threads.rs` (`anchors_resolve_exact_then_older_result_gone_and_without_a_map`).
   - Open: an anchor on a value, a pin when zoomed out, attachments, the capture's own notes.
 - 💡 **MRK-8 tagging-panel**
   - Hotkey tag buttons with lead and lag put user events (TL-25) on a track per tag; feeds CORE-44.

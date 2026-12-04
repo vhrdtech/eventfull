@@ -45,6 +45,7 @@ pub mod sources;
 pub mod store;
 pub mod straighten;
 mod sync;
+mod threads;
 pub mod timeline;
 pub mod timeline_series;
 pub mod verdicts;
@@ -101,6 +102,9 @@ pub use sources::{
 };
 pub use store::{Aborted, Change, Follow, HeldRelations, HeldRun, Store, StoreOptions, StoreSnapshot, StoreWriter, Subscription};
 pub use straighten::Straightened;
+pub use threads::{
+    AnchorState, Author, Edited, GoneWhy, Openness, Post, Resolution, ResolvedThread, Scope, Thread, ThreadFilter, ViewClock,
+};
 pub use timeline::{
     Batch, Covered, Cursor, Hole, HoleWhy, LayerView, Missing, Owner, Timeline, TimelineItem, TimelineItems, TimelineTrack, TrackState,
 };

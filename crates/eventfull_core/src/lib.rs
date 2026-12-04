@@ -99,6 +99,7 @@ pub use run::{
 #[cfg(feature = "std")]
 pub use user::{
     ActorDefOwned, AnchorOwned, CommentOwned, DrawingOwned, GradeOwned, LabelOwned, MarkerOwned, OnOwned, ShapeOwned, UserItemOwned,
+    is_comment,
 };
 
 /// Track kinds as ww_tape defines them: events with ends and flags, or a fixed-rate series.

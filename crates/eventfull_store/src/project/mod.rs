@@ -884,6 +884,11 @@ impl ProjectInner {
         first_error.map_or(Ok(()), Err)
     }
 
+    /// What `f` makes of the project's model, read under its lock.
+    pub(crate) fn with_model<R>(&self, f: impl FnOnce(&ProjectModel) -> R) -> R {
+        f(&self.lock().model)
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Written> {
         self.written
             .held("a call that panicked writing an entry leaves the project's model in no state to trust")
