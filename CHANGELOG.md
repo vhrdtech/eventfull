@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.59.0] - 2026-12-05
+
 ### Added
 
 - `comments::CommentView`: comment threads read, filtered, placed on the view's clock and laid out in rows (MRK-5).
