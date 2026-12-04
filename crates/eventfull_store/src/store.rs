@@ -790,6 +790,13 @@ impl Store {
         self.inner.live_of(id).map(|l| l.series_snapshot())
     }
 
+    /// The tick of `clock` up to which this process's writer of run `id` has written every track of it
+    /// ([RunWriter::cover_to]): the run's live edge, where a live view puts its cursor. None for a run this process
+    /// does not write, or whose writer said none yet.
+    pub fn covered(&self, id: RunId, clock: ClockKey) -> Option<Tick> {
+        self.inner.live_of(id).and_then(|l| l.covered(clock)).map(Tick)
+    }
+
     /// The run with id `id`, as the run records the store knows say.
     pub fn claim(&self, id: RunId) -> Result<Claim, StoreError> {
         self.inner.learn_known(Some(id));

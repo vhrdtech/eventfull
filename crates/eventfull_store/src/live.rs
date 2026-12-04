@@ -1440,6 +1440,8 @@ pub struct LiveRun {
     writer: OnceLock<Weak<crate::write::Shared>>,
     /// The definitions read so far and the writer's additions they hold
     described: Mutex<(usize, Arc<Described>)>,
+    /// Per clock, the tick up to which the writer has written every track of the run: the live edge ([Self::covered])
+    covered: Mutex<BTreeMap<ClockKey, i64>>,
 }
 
 impl LiveRun {
@@ -1458,7 +1460,30 @@ impl LiveRun {
             first_piece: Arc::default(),
             writer: OnceLock::new(),
             described: Mutex::default(),
+            covered: Mutex::default(),
         })
+    }
+
+    /// The tick of `clock` up to which the writer has written every track of the run, as it last said
+    /// ([crate::RunWriter::cover_to]); None before it said any. Past a track's newest sample, up to this tick, the
+    /// track holds that sample: nothing newer is still to come there. A live reader puts its cursor here.
+    pub fn covered(&self, clock: ClockKey) -> Option<i64> {
+        self.covered.held("no panic holds the covered ticks").get(&clock).copied()
+    }
+
+    /// The writer has written every track of the run up to `t` of `clock`; a tick before the last one said changes
+    /// nothing. Subscribers are raised when it moves.
+    pub(crate) fn cover_to(&self, clock: ClockKey, t: i64) {
+        let moved = {
+            let mut covered = self.covered.held("no panic holds the covered ticks");
+            let at = covered.entry(clock).or_insert(i64::MIN);
+            let moved = t > *at;
+            *at = (*at).max(t);
+            moved
+        };
+        if moved {
+            self.notify.raise();
+        }
     }
 
     /// Read the definitions from `writer` from now on.

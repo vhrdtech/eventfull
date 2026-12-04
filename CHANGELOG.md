@@ -29,6 +29,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A lane's edge dragged past either end of the lanes scrolls them while held there (TL-135).
 - `LaneDef::width` (wire w2.1), `NumberWidth`: fixed-width series numbers, padded by figure spaces or zeros (TL-157).
 - The lane menu and the command `lanes.number_width` set a lane's number width (TL-157, IX-12).
+- `RunWriter::cover_to` and `Store::covered`: a run's live edge per clock, where a live view puts its cursor (CORE-153).
 
 ### Changed
 

@@ -639,6 +639,14 @@ checked against the code on 3 Dec 2026.
   - Tested: `verdicts::a_root_on_a_freed_inode_is_another_root`; on ext4 (CI) the store's snapshot tests, eight of
     which failed before.
 
+- ✅ **CORE-153 live-edge**
+  - A run's writer says how far it has written every track, per clock (`RunWriter::cover_to`): the run's live edge.
+    It only moves on and raises subscribers when it moves; `Store::covered` and `LiveRun::covered` read it.
+  - Readers hold each track's newest sample up to it (TRK-2); a live view puts its cursor there.
+  - Where: `eventfull_store/src/live.rs`, `write.rs`, `store.rs`.
+  - Tested: `store::a_run_s_live_edge_is_what_its_writer_said` on both backings.
+  - Open: a run another process writes has none: the follower reads no live edge.
+
 ## Timeline widget (`TL`)
 
 - ✅ **TL-10 egui-upgrade**
