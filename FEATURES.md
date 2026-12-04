@@ -1280,6 +1280,19 @@ checked against the code on 3 Dec 2026.
   - Tested: `stretch.rs` unit tests (period, level, channels, chunking); `tests/it/play.rs`
     `sound_faster_than_real_time_is_heard_at_the_clock`,
     `each_speed_keeps_the_picture_on_the_clock_and_forward_the_sound`.
+- 📋 **TL-151 grid-snapshots**
+  - A track of 2D grid snapshots: cells with a value, a colour and edge flags, shown as a picture lane and, at the
+    cursor, as a full grid beside the timeline; a step through changes.
+  - Open: everything; the payload as a wire_weaver item (CORE) rather than a picture. First consumer gripandgo (a
+    solver's wall map and flood-fill distances over a run).
+- 📋 **TL-152 xy-geometry**
+  - Timed geometry in the XY view (TL-150): points, segments and polylines with a style, shown for the cursor's time
+    or a selection; the timeline lane shows when they exist.
+  - Open: everything; first consumer gripandgo (rangefinder rays, collision points).
+- 📋 **TL-153 series-axis**
+  - The horizontal axis follows a monotonic series instead of time (distance along a path, cell index), so runs at
+    different speeds line up; cursor and selection map back to time.
+  - Open: everything; first consumer gripandgo (runs compared by distance travelled).
 
 ## Interaction (`IX`)
 
