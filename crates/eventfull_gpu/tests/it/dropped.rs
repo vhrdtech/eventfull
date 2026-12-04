@@ -62,6 +62,7 @@ fn lanes(ui: &Ui, live: &LiveSeries, theme: &Theme) -> Option<(f64, f64)> {
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
         readout: eventfull_view::series::CursorReadout::Held,
+        end: None,
         axis: &axis,
         clock: &clock,
         orientation: Orientation::Horizontal,

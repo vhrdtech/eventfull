@@ -196,6 +196,7 @@ fn show<P: PieceSources + Clone>(
             digits: eventfull_view::series::Digits::DEFAULT,
             digits_from: eventfull_view::series::DigitsFrom::Span,
             readout: eventfull_view::series::CursorReadout::Held,
+            end: None,
             axis: &axis,
             clock: &clock,
             orientation: Orientation::Horizontal,

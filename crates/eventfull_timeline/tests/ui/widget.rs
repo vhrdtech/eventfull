@@ -470,6 +470,46 @@ fn hovering_a_series_shows_each_channel_s_value() {
     assert!(h.state().timeline.as_ref().and_then(Timeline::pointed_values).is_none(), "off the lanes");
 }
 
+/// Past a series track's last sample the pointer reads that sample held up to the run's end, and "no data" only past
+/// the run's end (TRK-2).
+#[test]
+fn hovering_past_the_last_sample_holds_it_up_to_the_run_s_end() {
+    let mut state = state(3);
+    let clock = state.view.clock().clone();
+    // the phase's last sample is at 1.9999 s, the run ends at 2 s: a window of 200 µs around both
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 1.999_85, 0.000_2).expect("window");
+    state.view = ViewState::new(clock, window).expect("view");
+    let mut h = harness_of(state, crate::alloc::count_this_thread);
+    settle(&mut h, 8);
+    let phase = h.state().sample.tracks[2];
+    let rect = h.state().timeline.as_ref().and_then(|t| t.lane_rect(phase)).expect("phase on screen");
+    let body = h.state().timeline.as_ref().and_then(Timeline::bodies_rect).expect("bodies on screen");
+    let mut read = |share: f32, before: Option<Tick>| {
+        h.hover_at(egui::pos2(body.min.x + body.width() * share, rect.center().y));
+        until(&mut h, "the values at the pointer", |s| {
+            s.timeline
+                .as_ref()
+                .and_then(Timeline::pointed_values)
+                .is_some_and(|(t, tick, _)| t == phase && Some(tick) != before)
+        });
+        let t = h.state().timeline.as_ref().expect("timeline");
+        let (_, tick, values) = t.pointed_values().expect("pointed");
+        (tick, values.map(str::to_owned).collect::<Vec<_>>())
+    };
+    let last_ns = RUN_NS - 100_000;
+    let (on, last) = read(0.26, None);
+    let (past, held) = read(0.6, Some(on));
+    assert!(
+        on.0 > last_ns && past.0 > on.0 && past.0 < RUN_NS,
+        "between the last sample and the run's end: {on:?} {past:?}"
+    );
+    assert_eq!(held, last, "the last sample, held");
+    assert!(held.iter().all(|v| !v.contains("no data")), "{held:?}");
+    let (after, none) = read(0.9, Some(past));
+    assert!(after.0 > RUN_NS, "past the run's end: {after:?}");
+    assert_eq!(none, ["no data"], "nothing past the run's end");
+}
+
 /// The hovered mark is the focus of its lane's body, so the provider dims the rest of that lane; no other lane has one,
 /// and moving off the lanes drops it.
 #[test]

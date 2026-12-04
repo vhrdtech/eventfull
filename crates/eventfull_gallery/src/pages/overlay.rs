@@ -531,6 +531,7 @@ fn series_lane(
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
         readout: eventfull_view::series::CursorReadout::Held,
+        end: None,
         axis: &band.axis,
         clock: &band.clock,
         orientation: vo,

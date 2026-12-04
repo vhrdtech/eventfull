@@ -731,6 +731,8 @@ fn lay_out_lane(
                 digits: ask.digits,
                 digits_from: ask.digits_from,
                 readout: ask.readout,
+                // the run's end counts the view's clock, which a lane on a clock of its own cannot read
+                end: c.r.end.filter(|_| main),
                 axis,
                 clock,
                 orientation: c.r.orientation,

@@ -175,6 +175,7 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
                 digits: eventfull_view::series::Digits::DEFAULT,
                 digits_from: eventfull_view::series::DigitsFrom::Span,
                 readout: eventfull_view::series::CursorReadout::Held,
+                end: None,
                 axis: &a,
                 clock: run.clock(),
                 orientation: o,

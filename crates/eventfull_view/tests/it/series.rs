@@ -27,6 +27,7 @@ fn layout_lane(run: &(SeriesRun, SeriesTrack), axis: &TimeAxis, o: Orientation, 
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
         readout: eventfull_view::series::CursorReadout::Held,
+        end: None,
         axis,
         clock: run.0.clock(),
         orientation: o,
@@ -212,6 +213,7 @@ fn frame4_lanes_and_overlay_both_orientations() {
             digits: eventfull_view::series::Digits::DEFAULT,
             digits_from: eventfull_view::series::DigitsFrom::Span,
             readout: eventfull_view::series::CursorReadout::Held,
+            end: None,
             axis: &a,
             clock: p.0.clock(),
             orientation: o,
@@ -257,6 +259,7 @@ fn lanes_hold_their_rules_over_random_windows() {
                 digits: eventfull_view::series::Digits::DEFAULT,
                 digits_from: eventfull_view::series::DigitsFrom::Span,
                 readout: eventfull_view::series::CursorReadout::Held,
+                end: None,
                 axis: &a,
                 clock: p.0.clock(),
                 orientation: o,
@@ -405,6 +408,7 @@ fn a_followed_lane_zoomed_out_draws_to_its_newest_samples() {
             digits: eventfull_view::series::Digits::DEFAULT,
             digits_from: eventfull_view::series::DigitsFrom::Span,
             readout: eventfull_view::series::CursorReadout::Held,
+            end: None,
             axis: &axis(&c, 0.0, f64::from(SECONDS), len),
             clock: &c,
             orientation: Orientation::Horizontal,
@@ -822,10 +826,22 @@ fn lane_reading(
     (t, readout): (i64, CursorReadout),
     ((digits, from), unit): ((Digits, DigitsFrom), &str),
 ) -> SeriesLane {
+    lane_ending(run, a, (t, readout, None), ((digits, from), unit))
+}
+
+/// `run`'s lane over `a` with the cursor at `t` written as `readout` says, the run ending at `end`, its `digits`
+/// counted as `from` says, with `unit`.
+fn lane_ending(
+    run: &(SeriesRun, SeriesTrack),
+    a: &TimeAxis,
+    (t, readout, end): (i64, CursorReadout, Option<i64>),
+    ((digits, from), unit): ((Digits, DigitsFrom), &str),
+) -> SeriesLane {
     let input = SeriesLaneInput {
         digits,
         digits_from: from,
         readout,
+        end: end.map(Tick),
         axis: a,
         clock: run.0.clock(),
         orientation: Orientation::Horizontal,
@@ -929,6 +945,45 @@ fn the_cursor_between_samples_reads_as_the_lane_says() {
     assert_eq!((exact, h.map(|h| h.0), age), (held, Some(first.index), None), "on its tick: no age");
 }
 
+/// Past a track's last sample the cursor holds it, whatever the readout, up to the run's end, a live run's newest tick;
+/// past the run's end, before the first sample and in a restart's gap there is no data (TRK-2).
+#[test]
+fn the_cursor_past_the_last_sample_holds_it_up_to_the_run_s_end() {
+    let p = phase();
+    let last = p.1.stretches().last().expect("a stretch");
+    let (tick, index) = (last.last_tick().expect("a sample"), last.samples().end - 1);
+    #[expect(clippy::cast_precision_loss, reason = "a window around the last sample")]
+    let near = axis(p.0.clock(), tick as f64 * 1e-9 - 1.0, 3.0, PANEL_PX);
+    let wide = axis(p.0.clock(), 0.0, 20.0, PANEL_PX);
+    let end = tick + 500_000_000;
+    let read = |t: i64, readout, end| {
+        let a = if t < tick - 500_000_000 { &wide } else { &near };
+        let r = lane_ending(p, a, (t, readout, end), ((Digits::DEFAULT, DigitsFrom::Span), "A"));
+        let c = r.cursor.clone().expect("on the axis");
+        let age = c.held.and_then(|h| h.age).map(|t| r.text(t).to_owned());
+        (c.at, strings(&r, c.texts), c.held.map(|h| h.index), age)
+    };
+    let (at, on_it, ..) = read(tick, CursorReadout::Held, Some(end));
+    assert_eq!(at, CursorSample::Exact(index), "on the last sample");
+    for readout in [CursorReadout::Held, CursorReadout::Interpolated, CursorReadout::Neighbours] {
+        let (at, texts, held, age) = read(tick + 250_000_000, readout, Some(end));
+        assert_eq!((at, &texts, held), (CursorSample::Past(index), &on_it, Some(index)), "{readout:?}: held");
+        assert_eq!(age.as_deref(), Some("250 ms ago"), "{readout:?}");
+    }
+    assert_eq!(read(end, CursorReadout::Held, Some(end)).0, CursorSample::Past(index), "up to the run's end");
+    let none = vec!["no data".to_owned(); 3];
+    let past = read(end + 1, CursorReadout::Held, Some(end));
+    assert_eq!((past.0, past.1), (CursorSample::NoData, none.clone()), "past the run's end");
+    let unknown = read(tick + 1, CursorReadout::Held, None);
+    assert_eq!(
+        (unknown.0, unknown.1),
+        (CursorSample::NoData, none.clone()),
+        "no end known: nothing past the last sample"
+    );
+    let gap = read(11_000_000_000, CursorReadout::Held, Some(end));
+    assert_eq!((gap.0, gap.1), (CursorSample::NoData, none), "a restart's gap");
+}
+
 /// A lane's digits (TL-45) change what its cursor writes: one digit makes nearby samples alike, five tell them apart
 /// to a milliampere and beyond; the ticks stay the round bounds.
 #[test]
@@ -963,6 +1018,7 @@ fn channel_names_name_lanes_and_cursor_values() {
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
         readout: eventfull_view::series::CursorReadout::Held,
+        end: None,
         axis: &a,
         clock: p.0.clock(),
         orientation: Orientation::Horizontal,
@@ -1001,6 +1057,7 @@ fn the_value_at_the_pointer_is_the_cursor_s_there() {
     let input = |cursor, hover| SeriesLaneInput {
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
+        end: None,
         // as `lane_at` writes it
         readout: CursorReadout::Neighbours,
         axis: &a,
@@ -1076,6 +1133,7 @@ fn autorange_lane(value: &ValueAxisState, (start_s, span_s): (f64, f64)) -> Seri
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
         readout: eventfull_view::series::CursorReadout::Held,
+        end: None,
         axis: &a,
         clock: p.0.clock(),
         orientation: Orientation::Horizontal,

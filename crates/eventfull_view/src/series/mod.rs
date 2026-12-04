@@ -472,6 +472,9 @@ pub struct SeriesLaneInput<'a> {
     pub digits_from: DigitsFrom,
     /// What the value at the cursor and under the pointer writes between two samples ([crate::LaneDef::cursor_readout]).
     pub readout: CursorReadout,
+    /// Where the run ends on the track's clock, a live run's newest tick: from the track's last sample up to it, the
+    /// value at the cursor and under the pointer holds the last sample ([CursorSample::Past]). None holds none past it.
+    pub end: Option<Tick>,
 }
 
 /// A value tick on a lane's axis.
@@ -1263,7 +1266,7 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         if !(0.0..=len).contains(&a) {
             return Ok(None);
         }
-        let at = cursor::locate(track, t.0);
+        let at = cursor::locate(track, t.0, input.end.map(|e| e.0));
         let scratch = &mut out.scratch;
         let (texts, held) = cursor::texts(
             chains,

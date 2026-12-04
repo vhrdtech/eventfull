@@ -23,7 +23,10 @@ pub enum CursorSample {
     Exact(u64),
     /// Between two consecutive samples of one stretch.
     Between(u64, u64),
-    /// In a restart's gap, or before the first sample or after the last: no value.
+    /// Past sample `0` with no sample after it to read: after the track's last sample up to the run's end, or before
+    /// a stretch that goes on from it without a gap. Every [CursorReadout] writes it held.
+    Past(u64),
+    /// In a restart's gap, before the first sample, or after the run's end: no value.
     NoData,
 }
 
@@ -103,14 +106,28 @@ fn sample_at(s: &SeriesStretch, period: exact_units::Ratio64, t: i64) -> Option<
     Some((i, read::tick(s, period, i)? == t))
 }
 
-/// Where tick `t` falls among `track`'s samples.
-pub(super) fn locate(track: &SeriesTrack, t: i64) -> (CursorSample, Option<&LayerStretch>) {
-    for ls in track.stretches() {
+/// Where tick `t` falls among `track`'s samples, the run ending at `end` (a live run's newest tick; none ends it at
+/// the track's last sample).
+pub(super) fn locate(track: &SeriesTrack, t: i64, end: Option<i64>) -> (CursorSample, Option<&LayerStretch>) {
+    let stretches = track.stretches();
+    for (k, ls) in stretches.iter().enumerate() {
         let s = &ls.stretch;
         match sample_at(s, ls.period, t) {
             Some((i, false)) if i + 1 < s.end_item.get() => return (CursorSample::Between(i, i + 1), Some(ls)),
             Some((i, _)) => return (CursorSample::Exact(i), Some(ls)),
             None => {}
+        }
+        // past this stretch's last sample: held up to the next stretch where it goes on without a gap, else up to the
+        // run's end after the last stretch
+        let (Some(last), Some(i)) = (ls.last_tick(), ls.samples().end.checked_sub(1)) else {
+            continue;
+        };
+        let held = match stretches.get(k + 1) {
+            Some(next) => !crate::jump::gap(ls, next) && next.first_tick().is_some_and(|f| t < f),
+            None => end.is_some_and(|e| t <= e),
+        };
+        if t > last && held {
+            return (CursorSample::Past(i), Some(ls));
         }
     }
     (CursorSample::NoData, None)
@@ -145,7 +162,7 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         r => r,
     };
     let (range, between) = match at {
-        CursorSample::Exact(i) => (i..i + 1, None),
+        CursorSample::Exact(i) | CursorSample::Past(i) => (i..i + 1, None),
         CursorSample::Between(a, _) if readout == CursorReadout::Held => (a..a + 1, None),
         CursorSample::Between(a, b) => (a..b + 1, Some((a, b))),
         CursorSample::NoData => return Ok(no_data(texts)),
@@ -154,8 +171,8 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         return Ok(no_data(texts));
     };
     let s = &ls.stretch;
-    let held = match readout {
-        CursorReadout::Held => read::tick(s, ls.period, range.start).map(|tick| (range.start, tick)),
+    let held = match (readout, at) {
+        (CursorReadout::Held, _) | (_, CursorSample::Past(_)) => read::tick(s, ls.period, range.start).map(|tick| (range.start, tick)),
         _ => None,
     };
     // where the cursor lies between the two samples, 0 to 1, for the line between them

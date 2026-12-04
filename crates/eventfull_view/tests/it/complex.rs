@@ -53,6 +53,7 @@ fn layout_lane(c: &Capture, start_s: f64, span_s: f64, channels: Channels) -> Se
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
         readout: eventfull_view::series::CursorReadout::Held,
+        end: None,
         axis: &axis,
         clock: &c.clock,
         orientation: Orientation::Horizontal,

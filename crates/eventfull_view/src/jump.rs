@@ -55,7 +55,7 @@ pub fn series_blocks(stretches: &[LayerStretch], out: &mut Vec<usize>) {
 }
 
 /// Whether samples are missing between stretch `b` and stretch `a`, the one after it.
-fn gap(b: &LayerStretch, a: &LayerStretch) -> bool {
+pub(crate) fn gap(b: &LayerStretch, a: &LayerStretch) -> bool {
     if a.joins {
         return false;
     }

@@ -39,9 +39,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The cursor between two samples holds the last one, one value, where it wrote both: steady on live runs (TRK-2).
 - Breaking: `SeriesLaneInput::readout`, `CursorValue::held`, `ArgKind::CursorReadout` and `CommandArg::CursorReadout` are new (TRK-2).
 - Breaking: `LaneSize` has a `default_across` field, the lane's size by its kind (TL-147).
+- Breaking: `SeriesLaneInput::end` and `CursorSample::Past` are new; a host's exhaustive match adds `Past` (TRK-2).
 
 ### Fixed
 
+- Past a track's last sample the cursor and tooltip hold it up to the run's end, not "no data" (TRK-2).
 - Degrees, standard gravity, percent and other units without prefixes write plain decimals: "0.000000 °", not "−23.9 n°" (TL-45).
 - A resized, shown or detached lane keeps its place; the layout's lane list orders nothing (TL-13, TL-135).
 - Resizing a lane no longer shrinks or grows the other lanes; its edge follows the pointer (TL-135, TL-147).

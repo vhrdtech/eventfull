@@ -455,6 +455,7 @@ impl LaneContent for Samples<'_> {
                     digits: eventfull_view::series::Digits::DEFAULT,
                     digits_from: eventfull_view::series::DigitsFrom::Span,
                     readout: eventfull_view::series::CursorReadout::Held,
+                    end: None,
                     axis,
                     clock: run.clock(),
                     orientation: o,

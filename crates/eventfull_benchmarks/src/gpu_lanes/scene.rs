@@ -137,6 +137,7 @@ fn series_lanes() -> Res<Vec<SeriesLane>> {
             digits: eventfull_view::series::Digits::DEFAULT,
             digits_from: eventfull_view::series::DigitsFrom::Span,
             readout: eventfull_view::series::CursorReadout::Held,
+            end: None,
             axis: &axis,
             clock,
             orientation: Orientation::Horizontal,
