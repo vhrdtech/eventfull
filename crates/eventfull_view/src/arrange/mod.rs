@@ -542,9 +542,11 @@ pub enum WheelAction {
 /// How many times as far the wheel moves with Alt held (TL-145).
 pub const FAST_WHEEL: f32 = 5.0;
 
-/// What `w` does: the wheel scrolls the lanes and the wheel sideways scrolls time, with the wheel's axes turned as the
-/// window is. Shift scrolls time whichever way the wheel turned, so a mouse without a sideways wheel reaches it. Alt
-/// moves [FAST_WHEEL] times as far.
+/// What the wheel event `w` does to a view.
+///
+/// The wheel scrolls the lanes and the wheel sideways scrolls time, with the wheel's axes turned as the window is.
+/// Shift scrolls time whichever way the wheel turned, so a mouse without a sideways wheel reaches it. Alt moves
+/// [FAST_WHEEL] times as far.
 ///
 /// A wheel turned up or down moves what it scrolls up or down on screen, a wheel turned sideways (a tilt, a touchpad
 /// swiped across) moves it sideways. Time across ([Orientation::Horizontal]): up and down scroll the
