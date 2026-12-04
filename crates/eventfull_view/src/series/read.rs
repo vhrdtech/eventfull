@@ -492,10 +492,11 @@ pub(crate) struct RawBufs {
     u64: Vec<u64>,
     f32: Vec<f32>,
     f64: Vec<f64>,
+    bool: Vec<bool>,
     values: Vec<f64>,
 }
 
-/// Raw samples `range` as f64, read from the track by its element, handed to `f` part by part in sample order: the
+/// Raw samples `range` as f64 (a bit as 0 or 1), read from the track by its element, handed to `f` part by part in sample order: the
 /// first sample's index, and per sample each channel's parts in turn (I, Q).
 pub(crate) fn visit_raw<P: PieceSources>(
     chain: &ChainReader<P>,
@@ -532,6 +533,7 @@ pub(crate) fn visit_raw<P: PieceSources>(
         Element::U64 => read(chain, at, (&mut bufs.u64, v), |x: u64| x as f64, f),
         Element::F32 => read(chain, at, (&mut bufs.f32, v), f64::from, f),
         Element::F64 => read(chain, at, (&mut bufs.f64, v), |x: f64| x, f),
+        Element::Bool => read(chain, at, (&mut bufs.bool, v), |x: bool| f64::from(u8::from(x)), f),
         _ => Ok(()),
     }
 }

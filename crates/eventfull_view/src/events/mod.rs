@@ -33,6 +33,7 @@ mod labels;
 mod layers;
 pub(crate) mod merge;
 mod read;
+mod states;
 
 use std::ops::Range;
 
@@ -48,6 +49,7 @@ pub use crate::digits::group_digits;
 pub use bins::{Bin, BinCache, BinStats, SHIFT_MAX, TILE_BINS, TILES_MAX, TIMEOUT_DEFAULT, WALK_BELOW_ITEMS_PER_BIN, level_shift};
 pub use labels::{count_texts, error_texts, group_texts};
 pub use layers::{EventLayer, EventLayers};
+pub use states::{STATE_LABEL_MIN_PX, STATE_STEPS_PER_PX_MAX, StateLaneInput, layout_states_into, value_category};
 
 use layers::Part;
 
@@ -369,6 +371,11 @@ pub enum Glyph {
     Span,
     /// Items merged.
     Group(GroupMark),
+    /// A state of a state track in force (TL-46): a band from its start to the next state's, the full band across.
+    State {
+        /// Several states start within one point here: the mark stands for them all, in no state's colour.
+        mixed: bool,
+    },
 }
 
 /// One glyph of the lane.
@@ -581,6 +588,8 @@ struct Scratch {
     counts: Vec<u64>,
     /// The labels' own.
     labels: labels::Scratch,
+    /// A state lane's value of the band laid out last, which the next merges into when equal.
+    state_value: Vec<u8>,
 }
 
 impl Clone for Scratch {

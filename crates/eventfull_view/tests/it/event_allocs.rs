@@ -65,7 +65,7 @@ impl Seen {
         for m in &r.marks {
             match &m.glyph {
                 Glyph::Instant { .. } => self.instants += 1,
-                Glyph::Span => self.spans += 1,
+                Glyph::Span | Glyph::State { .. } => self.spans += 1,
                 Glyph::Group(g) if g.shape == GroupShape::Histogram => self.histograms += 1,
                 Glyph::Group(_) => self.solids += 1,
             }

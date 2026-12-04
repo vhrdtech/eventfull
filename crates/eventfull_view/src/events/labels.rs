@@ -176,7 +176,7 @@ impl Room<'_> {
         let (b0, b1) = self.band;
         let (r0, r1) = m.reach;
         let b = match (&m.glyph, spot) {
-            (Glyph::Instant { .. }, Spot::Inside) => return None,
+            (Glyph::Instant { .. } | Glyph::State { .. }, Spot::Inside) => return None,
             (Glyph::Instant { half_px }, Spot::After) if v => {
                 let mid = f64::midpoint(r0, r1);
                 self.at(text, mid - self.line / 2.0, self.mid() + half_px + LABEL_GAP_PX)

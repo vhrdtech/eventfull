@@ -99,7 +99,8 @@ fn def_nodes(
             channels: UNib32(u32::from(channels)),
             period,
             scale,
-            summaries: Some(SeriesSummarySpec {
+            // ww_tape keeps no summaries of bits
+            summaries: (element != Element::Bool).then(|| SeriesSummarySpec {
                 base_shift,
                 stats: SeriesStats::all(ElementDesc::of(element)),
                 clip: None,
@@ -224,6 +225,41 @@ pub fn floats_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, valu
         key = key.bytes(&v.to_bits().to_le_bytes());
     }
     series_cached(&key, clock, label, (channels, rate_hz, BASE_SHIFT), |push| push(Some((Some(0.0), (1, 1))), values))
+}
+
+/// A finished run of one stretch of bits from 0 s on `clock`, `channels` per sample at `rate_hz`, each sample's
+/// channels in turn: a series without summaries.
+pub fn bits_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, values: &[bool]) -> Result<SeriesRun, SampleError> {
+    let mut key = series_key("bits", &clock, label, (channels, rate_hz)).u64(values.len() as u64);
+    for chunk in values.chunks(8) {
+        key = key.bytes(&[chunk.iter().enumerate().fold(0u8, |b, (i, v)| b | (u8::from(*v) << i))]);
+    }
+    series_cached(&key, clock, label, (channels, rate_hz, BASE_SHIFT), |push| push(Some((Some(0.0), (1, 1))), values))
+}
+
+/// Samples a second of [flags_run].
+pub const FLAGS_RATE_HZ: u32 = 1000;
+/// Its span, in seconds.
+pub const FLAGS_SPAN_S: f64 = 20.0;
+/// Its channels' names.
+pub const FLAGS_NAMES: [&str; 3] = ["slipping", "wall_contact", "in_goal"];
+
+/// Bit `c` of sample `i` of [flags_run]: slipping from 2 s to 4 s and chattering every 20 ms from 10 s to 12 s, a wall
+/// contact from 8 s to 8.4 s, in the goal from 16 s on.
+pub fn flag(i: usize, c: usize) -> bool {
+    match c {
+        0 => (2000..4000).contains(&i) || ((10_000..12_000).contains(&i) && (i / 20).is_multiple_of(2)),
+        1 => (8000..8400).contains(&i),
+        _ => i >= 16_000,
+    }
+}
+
+/// A robot's state flags as `sensors.state`: [FLAGS_NAMES] as bits at [FLAGS_RATE_HZ] for [FLAGS_SPAN_S] ([flag]).
+pub fn flags_run() -> Result<SeriesRun, SampleError> {
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a whole count of samples")]
+    let n = (FLAGS_SPAN_S * f64::from(FLAGS_RATE_HZ)) as usize;
+    let values: Vec<bool> = (0..n).flat_map(|i| (0..FLAGS_NAMES.len()).map(move |c| flag(i, c))).collect();
+    bits_run(ns_clock()?, "sensors.state", FLAGS_NAMES.len(), FLAGS_RATE_HZ, &values)
 }
 
 /// Where [non_finite_run] holds samples that are not finite numbers: 3 NaN at 5 s, +inf at 9 s, two -inf after it

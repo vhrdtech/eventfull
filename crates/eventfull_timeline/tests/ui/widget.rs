@@ -1,6 +1,7 @@
 //! The timeline over a store (TL-92): lanes from the track catalogue, laid out on the worker, bodies handed to a
 //! surface provider, lanes kept while only items change.
 
+use std::ops::Range;
 use std::time::Duration;
 
 use egui::{Rect, Shape, vec2};
@@ -16,6 +17,7 @@ use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, LaneNote, LaneResize, Timeline, TimelineOptions};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::card::Mark;
+use eventfull_view::events::Glyph;
 use eventfull_view::lanes::Entry;
 use eventfull_view::{LayoutOwned, ViewState, Window};
 
@@ -1071,6 +1073,39 @@ fn a_series_of_chunk_runs_draws_no_seam() {
     };
     assert!(lane.seams.is_empty() && lane.cuts.is_empty(), "no seam or cut: {:?} {:?}", lane.seams, lane.cuts);
     assert_eq!(lane.envelopes.len(), 1, "one envelope over the chunks");
+}
+
+/// A state track draws each state as a band to the next state's start, the last to the run's end (TL-46).
+#[test]
+fn a_state_track_draws_its_states_as_bands() {
+    let sample = SampleStore::new(9).expect("sample store");
+    let ms = 1_000_000;
+    let items: [(i64, &[u8]); 4] = [(100 * ms, b"idle"), (300 * ms, b"run"), (500 * ms, b"run"), (700 * ms, b"done")];
+    let track = sample.state_events("robot.mode", &items).expect("a state track");
+    let mut h = harness_of(state_of(sample), crate::alloc::count_this_thread);
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Events(lane)) = t.body(track) else {
+        panic!("laid out: {:?}", t.lane_error(track))
+    };
+    let bands: Vec<(i64, i64, Range<u64>, bool)> = lane
+        .marks
+        .iter()
+        .map(|m| (m.start.0, m.end.0, m.ordinals.clone(), matches!(m.glyph, Glyph::State { mixed: false })))
+        .collect();
+    assert_eq!(
+        bands,
+        [
+            (100 * ms, 300 * ms, 0..1, true),
+            (300 * ms, 700 * ms, 1..2, true),
+            (700 * ms, RUN_NS, 2..3, true)
+        ],
+        "a band per state, the last to the run's end; the store keeps no put of an equal state"
+    );
+    let texts: Vec<&str> = lane.labels.iter().map(|l| lane.text(l)).collect();
+    assert_eq!(texts, ["idle", "run", "done"], "each band named inside it");
+    let colour = |k: usize| lane.marks.get(k).and_then(|m| m.category);
+    assert!(colour(0).is_some() && colour(0) != colour(1), "states of other values in other colours");
 }
 
 /// The glyph of item `ordinal` in the events lane of `track`, as last laid out.

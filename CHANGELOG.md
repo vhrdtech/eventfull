@@ -44,6 +44,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A click selects a mark's items, Shift-click the run, Ctrl-click toggles them (IX-2).
 - `Timeline::selection_to_range` and `selection_to_items` convert the selection on the worker (IX-2).
 - `LaneDrag` and `Timeline::set_lane_drag` set what a plain lane drag does (TL-119).
+- `LaneDigits`: a series lane with a unit writes values in one SI prefix with three significant digits (TL-45).
+- State tracks draw as coloured bands, each state to the next, named inside; gallery page "States as bands" (TL-46).
 
 ### Changed
 
@@ -57,15 +59,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `arrange::Wheel` has a new `along` field (Shift); `fast` is now Alt (TL-145).
 - `SeriesLaneInput` has a `wrap` field and `Trace` has `from_edge` and `to_edge`: struct literals add them (TL-20).
 - `Shared` gains the field `skim`: a struct literal of it adds the field (IX-1).
+- `SeriesLane` gains `digital` and `bits`; `SeriesLaneError::Element` no longer names bits (TL-155).
+- `Glyph` gains `State`: an exhaustive match over glyphs adds it (TL-46).
 
 ### Fixed
 
 - A run's series written to its shared chain show in their lanes while the run is written (TL-92).
 - The timeline draws a live run's series up to the last sample pushed, not the last sealed chunk (TL-92).
 - A live series lane with nothing sealed yet ranges to its samples, not its value type's whole range (TL-92).
-
-### Fixed
-
+- A series of bits draws as a digital lane, a row per channel, instead of refusing its samples (TL-155).
 - A new project directory on a freed inode (ext4, XFS) no longer takes the removed project's chunk verdicts (CORE-152).
 
 ## [0.57.2] - 2026-12-04

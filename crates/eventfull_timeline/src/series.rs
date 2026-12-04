@@ -84,10 +84,32 @@ fn edge_marks(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane) {
     }
 }
 
+/// Opacity of the backing under a row of bits' name.
+const BIT_NAME_BACKING_ALPHA: f32 = 0.85;
+
+/// The name of row `l` of a lane of bits at the lane's start, centred across the row, on a backing over its bits: the
+/// far end holds the cursor's values.
+fn bit_row_name(painter: &Painter, f: &Frame, theme: &Theme, l: &eventfull_view::series::Lane, name: &str) {
+    let mid = f64::midpoint(l.across0, l.across1) as f32;
+    let at = f.pt(f64::from(PILL_INSET_PX), mid);
+    let align = match f.o {
+        Orientation::Horizontal => Align2::LEFT_CENTER,
+        Orientation::Vertical => Align2::CENTER_TOP,
+    };
+    let galley = painter.layout_no_wrap(name.to_owned(), theme.tick_font(), theme.colors.ink3);
+    let r = align.anchor_size(at, galley.size());
+    painter.rect_filled(r.expand(1.0), theme.sizes.corner_px, theme.colors.bg.gamma_multiply(BIT_NAME_BACKING_ALPHA));
+    painter.galley(r.min, galley, theme.colors.ink3);
+}
+
 /// The texts over the lane: lane names, and the pills where the scale changed and where the range widened, each
 /// reaching to the next along the axis.
 fn paint_texts(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane) {
     for l in &drawn.lanes {
+        if let Some(name) = drawn.name(l).filter(|_| drawn.digital) {
+            bit_row_name(painter, f, theme, l, name);
+            continue;
+        }
         if let Some(name) = drawn.name(l) {
             let at = f.pt(f.len() - f64::from(PILL_INSET_PX), (l.across0 as f32) + PILL_INSET_PX);
             let align = match f.o {
