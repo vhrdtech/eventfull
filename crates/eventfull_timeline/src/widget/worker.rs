@@ -22,6 +22,7 @@ use eventfull_view::series::{Channels, Extents, SeriesLane, SeriesLaneInput, Val
 use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
+use super::convert::{self, ConvertAsk, Converted};
 use super::glyphs::Glyphs;
 use super::reads::{LaneError, Readers, Runs};
 
@@ -89,6 +90,8 @@ pub(crate) struct Request {
     pub info: Vec<TrackId>,
     /// The track of the lane under the pointer on the view's axis, for where its jump buttons go (TL-27).
     pub jump: Option<TrackId>,
+    /// A selection to turn into another form (IX-2).
+    pub convert: Option<ConvertAsk>,
 }
 
 /// Decoders compared by identity: a request changes when they are replaced.
@@ -147,6 +150,7 @@ impl Request {
         self.selected = other.selected;
         self.info.clone_from(&other.info);
         self.jump = other.jump;
+        self.convert.clone_from(&other.convert);
     }
 }
 
@@ -191,6 +195,8 @@ pub(crate) struct DrawList {
     pub kinds: BTreeMap<TrackId, String>,
     /// Where the jumps of the lane the request named go (TL-27).
     pub jump: Option<Jump>,
+    /// The selection the request asked to convert, converted (IX-2).
+    pub converted: Option<Converted>,
 }
 
 /// Where the jumps of a lane go from a window (TL-27), as the worker read them.
@@ -227,6 +233,7 @@ impl DrawList {
             info: Vec::new(),
             kinds: BTreeMap::new(),
             jump: None,
+            converted: None,
         }
     }
 }
@@ -542,6 +549,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         list.kinds.retain(|t, _| tracks.get(*t).is_some());
         bins.retain(|t, _| tracks.get(*t).is_some());
     }
+    convert::convert(store, (readers, tracks), (r.convert.as_ref(), r.clock.key()), &mut list.converted);
     for b in bins.values_mut() {
         b.caches.iter_mut().for_each(|c| c.set_now(now));
     }

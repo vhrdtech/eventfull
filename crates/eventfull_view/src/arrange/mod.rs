@@ -238,6 +238,15 @@ impl Slot {
             _ => None,
         }
     }
+
+    /// The tracks it shows: its track, a group's members, none for a clock's comb.
+    pub fn tracks(&self) -> &[TrackId] {
+        match &self.kind {
+            SlotKind::Track(t) => core::slice::from_ref(t),
+            SlotKind::Group { members, .. } => members,
+            SlotKind::Clock(_) => &[],
+        }
+    }
 }
 
 /// A group's head: a header row when time runs across, a cell of the group tier over its columns when it runs down.
@@ -436,6 +445,20 @@ impl Arrangement {
             });
         }
         None
+    }
+
+    /// The visible slot across from `(x, y)`, wherever it lies along: past either end of the lanes, the nearest visible
+    /// slot; none while no slot shows.
+    pub fn slot_across(&self, x: f32, y: f32) -> Option<usize> {
+        let (across, ends) = match self.orientation {
+            Orientation::Horizontal => (y, (|s: &Slot| (s.body.y0, s.body.y1)) as fn(&Slot) -> (f32, f32)),
+            Orientation::Vertical => (x, (|s: &Slot| (s.body.x0, s.body.x1)) as fn(&Slot) -> (f32, f32)),
+        };
+        let gap = |s: &Slot| {
+            let (a0, a1) = ends(s);
+            (a0 - across).max(across - a1).max(0.0)
+        };
+        self.visible_slots().min_by(|(_, a), (_, b)| gap(a).total_cmp(&gap(b))).map(|(i, _)| i)
     }
 }
 

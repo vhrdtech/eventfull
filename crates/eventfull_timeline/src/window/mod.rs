@@ -21,7 +21,10 @@
 //! | Alt+Shift+wheel | scrolls time five times as far | same |
 //! | Ctrl+wheel, pinch | zooms time about the pointer | same |
 //! | Click on a lane | puts the cursor there | same |
-//! | Drag on the lanes or the ruler, or from the cursor's line | drags the cursor (a scrub) | same |
+//! | Drag on the lanes | selects a range on the lanes it crosses ([LaneDrag::Select], the default) | same |
+//! | Shift+drag on the lanes | moves the near end of the range, adding the lanes it crosses | same |
+//! | Ctrl+drag (Cmd on a Mac) on the lanes | drags the cursor (a scrub); selects with [LaneDrag::Scrub] | same |
+//! | Drag on the ruler, or from the cursor's line | drags the cursor (a scrub) | same |
 //! | Middle-drag | pans time | same |
 //! | Right-drag | zooms about where it started, towards later time in | same |
 //! | Double-click on a lane | fits the run | same |
@@ -37,10 +40,12 @@
 mod chrome;
 mod follow;
 mod overview;
+mod select;
 mod width;
 
 pub use follow::HANDLE_LABEL as FOLLOW_HANDLE_LABEL;
 pub use overview::OVERVIEW_LABEL;
+pub use select::LaneDrag;
 pub use width::{WIDTH_LABEL, open_menu as open_width_menu};
 
 use egui::{Painter, PointerButton, Pos2, Rect, Sense, Ui, pos2};
@@ -101,6 +106,8 @@ pub struct WindowInput<'a> {
     pub run: Option<TickSpan>,
     /// The readout bar's fields after the view's own ("in view", "selected").
     pub readout: &'a [ReadoutField],
+    /// What a plain primary drag on the lanes does; none while something else takes it, such as a drawing tool.
+    pub lane_drag: Option<LaneDrag>,
 }
 
 /// What one frame of a window did.
@@ -120,6 +127,8 @@ pub struct WindowResponse {
     pub clicked: Option<Hit>,
     /// A drag on the lanes, the ruler or the cursor's line, or a click on the ruler, moved the cursor this frame.
     pub scrubbed: bool,
+    /// A drag on the lanes changed the view's selection this frame (IX-2).
+    pub selected: bool,
 }
 
 /// An [Area] of the arrangement as a screen rect from `origin`.
@@ -178,7 +187,7 @@ pub fn show(
     let ruler_layout = lay_out_ruler(&painter, theme, view, input);
     chrome::lanes(&painter, origin, theme, input, content);
     chrome::markers(&painter, origin, theme, input, view);
-    chrome::marks(&painter, origin, theme, a, &ruler_layout);
+    chrome::marks(&painter, origin, theme, (a, view.selection()), &ruler_layout);
     chrome::skim(&painter, origin, theme, input, view);
     let toggled = chrome::heads(ui, &painter, origin, theme, a, content);
     ruler::paint(&painter, r(a.ruler), theme, &ruler_layout);
@@ -211,6 +220,7 @@ pub fn show(
         hover,
         clicked,
         scrubbed: nav.scrubbed,
+        selected: nav.selected,
     })
 }
 
@@ -246,6 +256,8 @@ struct Nav {
     clicked: Option<Pos2>,
     /// The cursor was dragged.
     scrubbed: bool,
+    /// A drag on the lanes changed the selection.
+    selected: bool,
 }
 
 /// The wheel, drags and clicks over the lanes, the ruler and the marker column.
@@ -266,9 +278,11 @@ fn navigate(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowInput, sc
             view.pan_px(-f64::from(d), vp)?;
         }
     }
-    let scrubbed = drag_cursor(ui, (origin, timed), view, input, [&lanes, &ruler, &marks])?;
+    let does = select::does(ui, origin, view, input, &lanes);
+    let selected = does == select::Does::Select && select::drag(ui, origin, view, input, &lanes)?;
+    let scrubbed = drag_cursor(ui, (origin, timed), view, input, ([&lanes, &ruler, &marks], does == select::Does::Scrub))?;
     wheel(ui, (origin, timed), view, a, scroll)?;
-    Ok(Nav { clicked, scrubbed })
+    Ok(Nav { clicked, scrubbed, selected })
 }
 
 /// A click on the lanes puts the cursor, a double-click fits the run, a right-drag zooms; where a click was.
@@ -384,15 +398,15 @@ fn last_turn(ui: &Ui) -> Turn {
 
 /// Drags the cursor (a scrub); whether it moved.
 ///
-/// A primary drag on the lanes, the ruler or the marker column (`over`, in that order), or a click on the ruler, puts
-/// the cursor under the pointer; a drag from the cursor's line keeps its distance. The resize pointer shows over the
-/// line and while dragging.
+/// A primary drag on the lanes (when `lanes_scrub`), the ruler or the marker column (`over`, in that order), or a click
+/// on the ruler, puts the cursor under the pointer; a drag from the cursor's line keeps its distance. The resize pointer
+/// shows over the line and while dragging.
 fn drag_cursor(
     ui: &Ui,
     (origin, timed): (Pos2, Rect),
     view: &mut ViewState,
     input: &WindowInput,
-    over: [&egui::Response; 3],
+    (over, lanes_scrub): ([&egui::Response; 3], bool),
 ) -> Result<bool, WindowError> {
     let a = input.arrangement;
     let len = f64::from(a.along_len());
@@ -401,7 +415,8 @@ fn drag_cursor(
     let near_line = |p: Pos2| cursor.is_some_and(|c| (c - along(p)).abs() <= f64::from(CURSOR_GRAB_PX));
     let [_, ruler, _] = over;
     let ruler_click = ruler.clicked().then(|| ruler.interact_pointer_pos()).flatten();
-    let at = match over.into_iter().find(|x| x.dragged_by(PointerButton::Primary)) {
+    let scrubs = over.into_iter().enumerate().filter(|(i, _)| *i > 0 || lanes_scrub).map(|(_, x)| x);
+    let at = match scrubs.into_iter().find(|x| x.dragged_by(PointerButton::Primary)) {
         Some(x) => x.interact_pointer_pos().map(|p| along(p) + grab_offset(ui, x, cursor, near_line, along)),
         None => ruler_click.map(along),
     };

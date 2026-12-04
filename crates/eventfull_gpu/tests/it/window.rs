@@ -258,6 +258,7 @@ fn board(ui: &mut Ui, theme: &Theme, o: Orientation, size: [f32; 2], out: &mut O
         idle: NO_SPANS,
         run: Some(TickSpan::new(Tick(0), Tick(20_000_000_000)).expect("ordered")),
         readout: &extra,
+        lane_drag: Some(eventfull_timeline::window::LaneDrag::default()),
     };
     let mut content = Samples { theme, series: BTreeMap::new(), cursor: view.cursor() };
     let mut scroll = 0.0;

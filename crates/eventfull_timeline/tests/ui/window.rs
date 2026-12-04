@@ -122,8 +122,19 @@ fn wheel(h: &mut Harness<'_, State>, at: Pos2, delta: Vec2, modifiers: Modifiers
 
 /// Presses `button` at `from`, moves to each of `to` a frame apiece, releases at the last; each frame's response.
 fn drag(h: &mut Harness<'_, State>, button: PointerButton, from: Pos2, to: &[Pos2]) -> Vec<TimelineResponse> {
-    let press = |pos, pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+    drag_with(h, (button, Modifiers::NONE), from, to)
+}
+
+/// [drag] with `modifiers` held from the press to the release.
+fn drag_with(
+    h: &mut Harness<'_, State>,
+    (button, modifiers): (PointerButton, Modifiers),
+    from: Pos2,
+    to: &[Pos2],
+) -> Vec<TimelineResponse> {
+    let press = |pos, pressed| Event::PointerButton { pos, button, pressed, modifiers };
     h.state_mut().responses.clear();
+    h.event(Event::ModifiersChanged(modifiers));
     h.event(Event::PointerMoved(from));
     h.event(press(from, true));
     h.step();
@@ -135,6 +146,7 @@ fn drag(h: &mut Harness<'_, State>, button: PointerButton, from: Pos2, to: &[Pos
     }
     h.event(press(last, false));
     h.step();
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
     core::mem::take(&mut h.state_mut().responses)
 }
 
@@ -307,7 +319,7 @@ fn time_running_down_the_wheel_scrolls_time_and_sideways_scrolls_the_lane_column
 }
 
 #[test]
-fn a_drag_on_the_ruler_or_the_lanes_moves_the_cursor_and_the_player_hears() {
+fn a_drag_on_the_ruler_or_a_ctrl_drag_on_the_lanes_moves_the_cursor_and_the_player_hears() {
     let mut h = harness(Orientation::Horizontal, SIZE);
     let lane = shown(&h).first().map(|x| x.1).expect("lanes on screen");
     let x = |f: f32| lane.left() + lane.width() * f;
@@ -331,14 +343,14 @@ fn a_drag_on_the_ruler_or_the_lanes_moves_the_cursor_and_the_player_hears() {
         moves.iter().all(|m| m.by == CursorBy::Pointer),
         "each move is the pointer's, for the player to seek: {moves:?}"
     );
-    drag(
-        &mut h,
-        PointerButton::Primary,
-        pos2(x(0.6), lane.center().y),
-        &[pos2(x(0.4), lane.center().y), pos2(x(0.25), lane.center().y)],
-    );
-    assert_eq!(cursor_ns(&h), Some(at_quarter), "a drag over the lanes scrubs too");
+    let over_lane = [pos2(x(0.4), lane.center().y), pos2(x(0.25), lane.center().y)];
+    drag_with(&mut h, (PointerButton::Primary, Modifiers::COMMAND), pos2(x(0.6), lane.center().y), &over_lane);
+    assert_eq!(cursor_ns(&h), Some(at_quarter), "a Ctrl-drag over the lanes scrubs too");
     assert_eq!(start_s(&h), t0, "and leaves the window");
+    drag(&mut h, PointerButton::Primary, pos2(x(0.6), lane.center().y), &over_lane);
+    assert_eq!(cursor_ns(&h), Some(at_quarter), "a plain drag over the lanes selects instead");
+    let range = h.state().view.selection().range().expect("a range");
+    assert_eq!(range.start(), Tick(at_quarter), "from where it ends");
     drag(&mut h, PointerButton::Primary, pos2(x(0.9), ruler.y), &[]);
     assert!(cursor_ns(&h) > Some(at_three), "a click on the ruler puts the cursor");
 }

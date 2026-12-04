@@ -5,70 +5,13 @@ use core::fmt;
 use eventfull_core::ItemRef;
 use eventfull_time::{AxisAnchor, Clock, ClockKey, Rounding, Tick, TickSpan};
 
-use std::sync::Arc;
-
 use crate::axis::IdleMode;
 use crate::context::{Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
 use crate::layout::{ClockMatch, ClockRefOwned, LayoutOwned, SavedWindow};
 use crate::ruler::OffsetReference;
+use crate::selection::Selection;
 use crate::transport::{FOLLOW_PAGE_LEAD, Follow, PlayClock, PlaySource, Transport};
 use crate::window::{ViewSettings, Viewport, Window, WindowError};
-
-/// Selected items and a selected range on the reference clock.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Selection {
-    /// Shared, so views and the context copy a selection without copying its items.
-    items: Arc<[ItemRef]>,
-    range: Option<TickSpan>,
-}
-
-impl Selection {
-    /// A selection of `items`, kept sorted and unique, and `range`.
-    pub fn new(items: impl IntoIterator<Item = ItemRef>, range: Option<TickSpan>) -> Self {
-        let mut items: Vec<ItemRef> = items.into_iter().collect();
-        items.sort_unstable();
-        items.dedup();
-        Self { items: items.into(), range }
-    }
-
-    /// One item.
-    pub fn item(item: ItemRef) -> Self {
-        Self { items: Arc::new([item]), range: None }
-    }
-
-    /// A range alone.
-    pub fn range_only(range: TickSpan) -> Self {
-        Self { items: Arc::new([]), range: Some(range) }
-    }
-
-    /// The selected items, sorted.
-    pub fn items(&self) -> &[ItemRef] {
-        &self.items
-    }
-
-    /// The selected range.
-    pub fn range(&self) -> Option<TickSpan> {
-        self.range
-    }
-
-    /// Keeps the items `keep` accepts; the range stays. True when an item went.
-    ///
-    /// The host calls it (through [ViewState::retain_items] or [ViewContext::retain_items]) after the store dropped
-    /// items from memory, so no selection names an item that is gone.
-    pub fn retain(&mut self, mut keep: impl FnMut(&ItemRef) -> bool) -> bool {
-        if self.items.iter().all(&mut keep) {
-            return false;
-        }
-        let kept: Vec<ItemRef> = self.items.iter().copied().filter(&mut keep).collect();
-        self.items = kept.into();
-        true
-    }
-
-    /// Whether nothing is selected.
-    pub fn is_empty(&self) -> bool {
-        self.items.is_empty() && self.range.is_none()
-    }
-}
 
 /// Why a view could not link to a context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

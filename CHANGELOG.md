@@ -28,6 +28,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_samples::xy::PoseStore` and `eventfull_datagen::pose`: runs of a robot driving figure-eights (TL-150).
 - `eventfull_timeline::xy::XyView`: the XY view, its cursor, skim and selection linked to the timeline (TL-150).
 - Gallery page "Path beside the timeline", example `xy_view` and bench `xy-view`: three figure-eight runs (TL-150).
+- `Selection::range_on` selects a range on some tracks only; `covers` and `tracks` read the scope (IX-2).
+- `Selection` adds, toggles and extends items and ranges, and turns items into a range and back (IX-2).
+- A drag on the timeline's lanes selects a range on the tracks it crosses; Shift extends it (IX-2).
+- A click selects a mark's items, Shift-click the run, Ctrl-click toggles them (IX-2).
+- `Timeline::selection_to_range` and `selection_to_items` convert the selection on the worker (IX-2).
+- `LaneDrag` and `Timeline::set_lane_drag` set what a plain lane drag does (TL-119).
 
 ### Changed
 
@@ -36,6 +42,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `Gesture::grab` returns `None` for an item without anchors; `IntentError::NoAnchor` added (MRK-7).
 - Shift+wheel scrolls time; Alt+wheel is the 5× fast scroll, Alt+Shift both (TL-145).
 - Breaking: `arrange::Wheel` has a new `along` field (Shift); `fast` is now Alt (TL-145).
+- **Breaking:** a plain lane drag selects; Ctrl-drag or the ruler scrubs (TL-119, IX-2).
+- **Breaking:** `WindowInput::lane_drag` is new; `Selection::extended_to` and the conversions take new arguments (IX-2).
+- `items_in` includes items starting at the span's end, so a run's range gives it back (IX-2).
 - `SeriesLaneInput` has a `wrap` field and `Trace` has `from_edge` and `to_edge`: struct literals add them (TL-20).
 - `Shared` gains the field `skim`: a struct literal of it adds the field (IX-1).
 

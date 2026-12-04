@@ -351,6 +351,7 @@ impl WindowPage {
             idle: NO_SPANS,
             run: TickSpan::new(Tick(0), Tick(RUN_NS)),
             readout: &[],
+            lane_drag: Some(eventfull_timeline::window::LaneDrag::default()),
         };
         let mut content = Samples {
             theme,
