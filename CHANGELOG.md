@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.58.2] - 2026-12-05
+
 ### Added
 
 - `ProjectFile::threads`, `thread`: comment threads with replies, drawings, authors' names, edits and state; `ThreadFilter` (MRK-5).
