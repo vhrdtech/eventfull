@@ -16,10 +16,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Series lanes of angles: `SeriesLook::wrap` (`Wrap`) draws no line or band across the lane where values wrap (TL-20).
 - Gallery page "A heading that wraps": a robot's heading at ±π, zoomed in and out (TL-20).
+- The skimmer: `Shared::skim` and `ViewState::set_skim` share the time under the pointer; the timeline draws another view's (IX-1).
+- `ViewLink`: a view without a time window links to a `ViewContext` itself (API-1).
 
 ### Changed
 
 - `SeriesLaneInput` has a `wrap` field and `Trace` has `from_edge` and `to_edge`: struct literals add them (TL-20).
+- `Shared` gains the field `skim`: a struct literal of it adds the field (IX-1).
 
 ## [0.57.2] - 2026-12-04
 

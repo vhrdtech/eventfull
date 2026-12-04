@@ -21,6 +21,18 @@ pub struct Hover {
     pub by: Option<ViewId>,
 }
 
+/// The time under the pointer (the skimmer, IX-1) and the view it is in; none for the host.
+///
+/// A view the pointer is over says where in time it points, so linked views show that instant: the XY view
+/// (TL-150) marks the path's point there, the timeline a line across its lanes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Skim {
+    /// The tick under the pointer, on the context's clock.
+    pub at: Tick,
+    /// The view whose pointer is there: only that view's leaving clears it.
+    pub by: Option<ViewId>,
+}
+
 /// The state views linked to one [ViewContext] share, all on its clock.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Shared {
@@ -28,6 +40,8 @@ pub struct Shared {
     pub cursor: Option<Tick>,
     /// The item under the pointer in any linked view.
     pub hover: Option<Hover>,
+    /// The time under the pointer in any linked view.
+    pub skim: Option<Skim>,
     /// The selected items and range.
     pub selection: Selection,
     /// The window unpinned views show; none until a view or the host sets one.
@@ -125,16 +139,16 @@ impl ViewContext {
     }
 
     /// The state and its version when the version moved past `seen`; nothing is copied when it did not.
-    pub(crate) fn since(&self, seen: u64) -> Option<(u64, Shared)> {
+    fn since(&self, seen: u64) -> Option<(u64, Shared)> {
         let g = self.lock();
         (g.version != seen).then(|| (g.version, g.shared.clone()))
     }
 
-    /// A number for a view linking now.
-    pub(crate) fn join(&self) -> ViewId {
+    /// A number for a view linking now, the version and the state it links at.
+    fn join(&self) -> (ViewId, u64, Shared) {
         let mut g = self.lock();
         g.views += 1;
-        ViewId(g.views)
+        (ViewId(g.views), g.version, g.shared.clone())
     }
 
     /// Whether `other` is this context, not a copy of its state.
@@ -144,7 +158,7 @@ impl ViewContext {
 
     /// A view's change by `f`, the view last synced at `seen`: the version after, and whether `seen` was current, so
     /// the view knows it has missed nothing else.
-    pub(crate) fn push(&self, seen: u64, f: impl FnOnce(&mut Shared)) -> (u64, bool) {
+    fn push(&self, seen: u64, f: impl FnOnce(&mut Shared)) -> (u64, bool) {
         let mut g = self.lock();
         let current = g.version == seen;
         let mut next = g.shared.clone();
@@ -156,11 +170,18 @@ impl ViewContext {
         (g.version, current)
     }
 
-    /// Drops the hover view `id` set, as the view unlinks or goes away.
-    pub(crate) fn leave(&self, id: ViewId) {
+    /// Drops the hover and the skim view `id` set, as the view unlinks or goes away.
+    fn leave(&self, id: ViewId) {
         let mut g = self.lock();
-        if g.shared.hover.is_some_and(|h| h.by == Some(id)) {
+        let hover = g.shared.hover.is_some_and(|h| h.by == Some(id));
+        let skim = g.shared.skim.is_some_and(|s| s.by == Some(id));
+        if hover {
             g.shared.hover = None;
+        }
+        if skim {
+            g.shared.skim = None;
+        }
+        if hover || skim {
             g.version += 1;
         }
     }
@@ -172,7 +193,108 @@ impl ViewContext {
     }
 }
 
+/// One view's link to a [ViewContext] (API-1): its number there, the version it has taken in, and its changes.
+///
+/// [ViewState](crate::ViewState) links through one; a view without a time window of its own, such as the XY view
+/// (TL-150), holds one itself. A clone is another view with a number of its own, so it never clears what the view it
+/// was copied from set. Dropped, it takes the hover and the skim it set with it.
+#[derive(Debug)]
+pub struct ViewLink {
+    ctx: ViewContext,
+    /// The context version this view has taken in.
+    seen: u64,
+    /// This view's number in the context.
+    id: ViewId,
+}
+
+impl Clone for ViewLink {
+    fn clone(&self) -> Self {
+        let (id, ..) = self.ctx.join();
+        Self { ctx: self.ctx.clone(), seen: self.seen, id }
+    }
+}
+
+impl Drop for ViewLink {
+    fn drop(&mut self) {
+        self.ctx.leave(self.id);
+    }
+}
+
+impl ViewLink {
+    /// Links a new view to `ctx`; it has taken in the state as it is now.
+    pub fn new(ctx: &ViewContext) -> Self {
+        Self::joined(ctx).0
+    }
+
+    /// Links a new view to `ctx`: the link, and the version and state it links at.
+    pub(crate) fn joined(ctx: &ViewContext) -> (Self, u64, Shared) {
+        let (id, seen, shared) = ctx.join();
+        (Self { ctx: ctx.clone(), seen, id }, seen, shared)
+    }
+
+    /// The context.
+    pub fn context(&self) -> &ViewContext {
+        &self.ctx
+    }
+
+    /// This view's number in the context.
+    pub fn id(&self) -> ViewId {
+        self.id
+    }
+
+    /// The state when it changed since this view last took it in, which it now has; None when nothing changed.
+    pub fn take(&mut self) -> Option<Shared> {
+        let (version, shared) = self.ctx.since(self.seen)?;
+        self.seen = version;
+        Some(shared)
+    }
+
+    /// Changes the state by `f` as this view does. A view that had taken in every change before keeps up with its own;
+    /// else the next [Self::take] still gives what it missed.
+    ///
+    /// `f` runs under the context's lock, as in [ViewContext::update].
+    pub fn push(&mut self, f: impl FnOnce(&mut Shared)) {
+        let (version, current) = self.ctx.push(self.seen, f);
+        if current {
+            self.seen = version;
+        }
+    }
+
+    /// Sets the hovered item as this view's; `None` clears the shared hover only when this view set it. Returns the
+    /// shared hover after.
+    pub fn set_hover(&mut self, item: Option<ItemRef>) -> Option<ItemRef> {
+        let id = self.id;
+        let mut after = item;
+        self.push(|s| {
+            match item {
+                Some(item) => s.hover = Some(Hover { item, by: Some(id) }),
+                None if s.hover.is_some_and(|h| h.by == Some(id)) => s.hover = None,
+                None => {}
+            }
+            after = s.hover.map(|h| h.item);
+        });
+        after
+    }
+
+    /// Sets the time under this view's pointer; `None` clears the shared skim only when this view set it. Returns the
+    /// shared skim after.
+    pub fn set_skim(&mut self, at: Option<Tick>) -> Option<Skim> {
+        let id = self.id;
+        let mut after = None;
+        self.push(|s| {
+            match at {
+                Some(at) => s.skim = Some(Skim { at, by: Some(id) }),
+                None if s.skim.is_some_and(|k| k.by == Some(id)) => s.skim = None,
+                None => {}
+            }
+            after = s.skim;
+        });
+        after
+    }
+}
+
 const _: () = {
     const fn shareable<T: Send + Sync>() {}
     shareable::<ViewContext>();
+    shareable::<ViewLink>();
 };

@@ -1304,11 +1304,14 @@ nothing of how the user works with it. There was no cursor, no selection and no 
 that model; the new viewer starts here.
 
 - 🚧 **IX-1 cursor-and-skimmer**
-  - A click on a lane or the ruler parks the cursor, a drag scrubs it (TL-119); `ViewContext` shares it (API-1).
-  - Where: `eventfull_view/src/state.rs`, `context.rs`; `eventfull_timeline/src/window/mod.rs`.
+  - A click on a lane or the ruler parks the cursor, a drag scrubs it (TL-119); `ViewContext` shares it (API-1). The
+    time under the pointer is shared as the skim (`Shared::skim`); the timeline draws another view's as a dashed line.
+  - Where: `eventfull_view/src/state.rs`, `context.rs`; `eventfull_timeline/src/window/mod.rs`, `window/chrome.rs`
+    (`skim`), `widget/mod.rs`.
   - Tested: `eventfull_timeline/tests/ui/window.rs`
-    (`a_drag_on_the_ruler_or_the_lanes_moves_the_cursor_and_the_player_hears`), `eventfull_view/tests/it/context.rs`.
-  - Open: the skimmer following the pointer, its time and delta to the cursor, side views previewing it.
+    (`a_drag_on_the_ruler_or_the_lanes_moves_the_cursor_and_the_player_hears`), `tests/ui/widget.rs`
+    (`the_pointer_gives_its_time_and_another_view_skim_draws_a_line`), `eventfull_view/tests/it/context.rs`.
+  - Open: the skimmer at the timeline's own pointer, its time and delta to the cursor.
 - 🚧 **IX-2 selection-model**
   - `Selection` holds items and a range, the hover apart (`ViewState::hover`); linked views share both.
   - Where: `eventfull_view/src/state.rs`, `context.rs`, `command.rs`.
@@ -1544,7 +1547,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
 ## Widget API (`API`)
 
 - 🚧 **API-1 view-context**
-  - `ViewContext` shares cursor, hover, selection and window between views; `ViewState` links, pins and syncs to it.
+  - `ViewContext` shares cursor, hover, skim, selection and window between views; `ViewState` links, pins and syncs to
+    it, a view without a time window through a `ViewLink` of its own (TL-150).
   - Where: `eventfull_view/src/context.rs`, `state.rs`; `eventfull_timeline/src/widget/mod.rs`; P2555#14nov-2105d,
     P2555#18nov-0935b.
   - Tested: `eventfull_view/tests/it/context.rs`; kittest `eventfull_timeline/tests/ui/transport.rs`.
