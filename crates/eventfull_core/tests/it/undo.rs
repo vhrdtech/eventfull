@@ -232,12 +232,16 @@ fn manual_segments_override_a_map() {
     let mut m = begun();
     let (from, to) = (ClockKey(1), ClockKey(2));
     let seg = |a0: i64, a1: i64, b0: i64| MapSegment::new(Tick(a0), Some(Tick(a1)), Tick(b0), Ratio64::ONE, 0).expect("not empty");
-    apply(&mut m, ACTOR, CallOwned::PutMapSegment(PutMapSegment { from, to, segment: seg(10, 20, 115) }));
-    let overlapping = CallOwned::PutMapSegment(PutMapSegment { from, to, segment: seg(15, 30, 200) });
+    apply(
+        &mut m,
+        ACTOR,
+        CallOwned::PutMapSegment(PutMapSegment { from, to, segment: seg(10, 20, 115), one_way: false }),
+    );
+    let overlapping = CallOwned::PutMapSegment(PutMapSegment { from, to, segment: seg(15, 30, 200), one_way: false });
     assert_eq!(m.apply(Tick(0), ACTOR, &overlapping), Err(Refusal::MapOverlap { a0: Tick(10) }));
-    let other_clocks = CallOwned::PutMapSegment(PutMapSegment { from: ClockKey(3), to, segment: seg(15, 30, 200) });
+    let other_clocks = CallOwned::PutMapSegment(PutMapSegment { from: ClockKey(3), to, segment: seg(15, 30, 200), one_way: false });
     apply(&mut m, ACTOR, other_clocks);
-    let replaced = CallOwned::PutMapSegment(PutMapSegment { from, to, segment: seg(10, 20, 125) });
+    let replaced = CallOwned::PutMapSegment(PutMapSegment { from, to, segment: seg(10, 20, 125), one_way: false });
     apply(&mut m, ACTOR, replaced);
     assert_eq!(m.state.manual_segments(from, to), vec![seg(10, 20, 125)], "the same start replaces");
     let two =
@@ -246,6 +250,36 @@ fn manual_segments_override_a_map() {
     let map = m.state.with_manual(&estimated).expect("increasing");
     let want = [two(0, Some(10), 100), Some(seg(10, 20, 125)), two(20, None, 140)].map(|s| s.expect("not empty"));
     assert_eq!(map.segments(), want);
+}
+
+/// A one-way manual segment makes the pair's map one-way, and its undo brings back the two-way segment it replaced.
+#[test]
+fn a_one_way_manual_segment_keeps_its_kind_through_undo() {
+    let mut m = begun();
+    let (from, to) = (ClockKey(1), ClockKey(2));
+    let seg = |a0: i64, a1: i64, b0: i64| MapSegment::new(Tick(a0), Some(Tick(a1)), Tick(b0), Ratio64::ONE, 0).expect("not empty");
+    apply(
+        &mut m,
+        ACTOR,
+        CallOwned::PutMapSegment(PutMapSegment { from, to, segment: seg(0, 10, 100), one_way: false }),
+    );
+    assert!(!m.state.manual_one_way(from, to));
+    let replay = CallOwned::PutMapSegment(PutMapSegment { from, to, segment: seg(0, 10, 100), one_way: true });
+    let done = apply(&mut m, ACTOR, replay);
+    // a second segment onto the same target range: only a one-way map takes it
+    let second = apply(
+        &mut m,
+        ACTOR,
+        CallOwned::PutMapSegment(PutMapSegment { from, to, segment: seg(10, 20, 100), one_way: true }),
+    );
+    let map = m.state.manual_map(from, to).expect("manual segments").expect("one-way");
+    assert!(map.is_one_way());
+    assert_eq!(m.state.manual_pairs().collect::<Vec<_>>(), vec![(from, to)]);
+    let estimated = ClockMap::offset(from, to, Tick(-100), Tick(0));
+    assert!(m.state.with_manual(&estimated).expect("one-way takes any order").is_one_way());
+    apply(&mut m, ACTOR, CallOwned::Undo(Undo { of: second }));
+    apply(&mut m, ACTOR, CallOwned::Undo(Undo { of: done }));
+    assert!(!m.state.manual_one_way(from, to), "the undo puts back the two-way segment");
 }
 
 /// User items sit on any track, or on time alone.

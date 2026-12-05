@@ -429,6 +429,11 @@ pub struct PutMapSegment {
     pub from: ClockKey,
     pub to: ClockKey,
     pub segment: MapSegment,
+    /// The segment belongs to a one-way map: the pair's map converts forward only, its images may overlap
+    /// ([ClockMap::one_way](eventfull_time::ClockMap::one_way)), as an edit timeline's.
+    #[default = false]
+    #[since = "w3.2"]
+    pub one_way: bool,
 }
 
 /// The manual segment from `from` to `to` that starts at `a0`, dropped.

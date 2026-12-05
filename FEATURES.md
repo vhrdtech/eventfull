@@ -114,6 +114,8 @@ checked against the code on 3 Dec 2026.
 - 🚧 **CORE-28 clock-domains**
   - Clocks, maps with error bounds and manual map segments relate clock domains (CORE-62, CORE-125); `Tracks::has_path`
     finds a join.
+  - A manual segment may be one-way (an edit of a source); core wire w3.2. A map track holds an estimated map as
+    `MapItem`s, its pair in the dimensions (`eventfull_core/src/map_track.rs`).
   - Where: `eventfull_store/src/catalogue.rs`, `timeline.rs`; eventfull_view `ruler/clock.rs`; TL-23 the widget side.
   - Open: reads apply no map (`Missing::OtherClock`); map tracks; stretch-to-fit with a warning; clock sync over CAN.
 - 🚧 **CORE-29 wall-clock-timestamps**
