@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- A host puts its own commands at the top of a lane's menu; the response reports the one chosen (TL-176).
+
 ### Changed
 
 - A quantity field too small for its resolution reads "≈0 mm"; only a zero reads "0 mm" (TL-173).

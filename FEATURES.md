@@ -1245,6 +1245,14 @@ checked against the code on 3 Dec 2026.
   - Hovering a lane's name shows the host's note (`Timeline::set_lane_notes`, `LaneNotes`).
   - Where: `eventfull_timeline/src/widget/heads.rs`.
   - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_lane_s_name_shows_the_host_s_note`.
+- ✅ **TL-176 lane-host-entries**
+  - A host puts its own entries at the top of a lane's menu (`Timeline::set_lane_actions`, `LaneActions`): commands on
+    the lane's track, each a `LaneAction` with its label, what it does on hover, and why it is off. An expected lane's
+    menu carries them before its track has data.
+  - A choice closes the menu and `TimelineResponse::lane_action` reports the track and the entry's id; an entry that is
+    off shows disabled, saying why, and reports nothing.
+  - Where: `eventfull_timeline/src/widget/heads.rs`, `widget/lane_menu.rs`.
+  - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_lane_s_menu_carries_the_host_s_entries_for_its_track`.
 - ✅ **TL-135 lane-resize**
   - A drag on a lane's edge in the heads sets its size, 16 to 800 points; `TimelineResponse::resized` reports it.
   - The lane keeps its place in the order and in its group; the lanes before it stay where they are.
