@@ -1,7 +1,7 @@
 //! Producer hints: what a producer may say about how one of its tracks is placed and shown as a lane.
 //!
 //! A small generic vocabulary, never pixels, colours, painters or group names: a producer groups its tracks by
-//! its label path. A person's Layout wins over every hint. The hints travel with the run as a typed describe item
+//! its label path, and names a colour by its role ([ColourHint]: a family and a channel key), never by its value. A person's Layout wins over every hint. The hints travel with the run as a typed describe item
 //! ([HintedTrack]), one per track that has hints; they are not part of ww_tape's `TrackDef`, which describes the
 //! identity, and not part of the [RunRecord](crate::RunRecord), so the [RunId](crate::RunId) doesn't depend on them.
 
@@ -15,6 +15,10 @@ pub struct TrackHints {
     pub place: PlaceHint,
     pub shown: ShownHint,
     pub size: SizeClass,
+    /// The colour family of its lane and its channel key in it (TL-161); none keeps the view's own palette.
+    #[default = None]
+    #[since = "w3.1"]
+    pub colour: Option<ColourHint>,
 }
 
 impl Default for TrackHints {
@@ -23,6 +27,7 @@ impl Default for TrackHints {
             place: PlaceHint::Auto,
             shown: ShownHint::Shown,
             size: SizeClass::Auto,
+            colour: None,
         }
     }
 }
@@ -31,6 +36,13 @@ impl TrackHints {
     /// Whether the hints say nothing beyond the defaults.
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// The hints with the lane's colour hint `colour`.
+    #[must_use]
+    pub const fn with_colour(mut self, colour: ColourHint) -> Self {
+        self.colour = Some(colour);
+        self
     }
 }
 
@@ -63,6 +75,90 @@ pub enum SizeClass {
     Small,
     Medium,
     Large,
+}
+
+/// What a track's values are about, as a group of related colours (TL-161): the view's theme holds a few shades of
+/// each, telling the families apart by hue and lightness, so lanes of one kind read as one group.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum ColourFamily {
+    /// Positions, speeds, accelerations, wheel and motor motion.
+    Motion,
+    /// Readings of sensors: distances, light, temperature, currents.
+    Sensors,
+    /// Set points and commands sent: motor duty, target speeds.
+    Commands,
+    /// Modes and states of a machine.
+    States,
+    /// Faults, limits and alarms; muted beside the theme's error colour, which marks error items.
+    Faults,
+    /// Anything else: counters, timings, statistics.
+    Neutral,
+}
+
+impl ColourFamily {
+    /// Every family, in the order of its discriminant.
+    pub const ALL: [Self; 6] = [
+        Self::Motion,
+        Self::Sensors,
+        Self::Commands,
+        Self::States,
+        Self::Faults,
+        Self::Neutral,
+    ];
+
+    /// Its place in [Self::ALL]; a family of a newer version, unknown here, is [Self::Neutral]'s.
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Motion => 0,
+            Self::Sensors => 1,
+            Self::Commands => 2,
+            Self::States => 3,
+            Self::Faults => 4,
+            Self::Neutral | Self::Unknown(_) => 5,
+        }
+    }
+
+    /// Its name for people: "motion", "sensors"; "unknown" for a family of a newer version.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Motion => "motion",
+            Self::Sensors => "sensors",
+            Self::Commands => "commands",
+            Self::States => "states",
+            Self::Faults => "faults",
+            Self::Neutral => "neutral",
+            Self::Unknown(_) => "unknown",
+        }
+    }
+}
+
+/// A producer's colour hint for a track's lane (TL-161): its family and a channel key in it. The view maps the key to
+/// one of the family's shades, the same for the same key in every run and session, whatever the lanes' order.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct ColourHint {
+    pub family: ColourFamily,
+    /// The channel's key: [ColourHint::key_of] its name (FNV-1a, 32 bits), so `front_left` is one key everywhere.
+    pub key: u32,
+}
+
+impl ColourHint {
+    /// The hint of family `family` for the channel named `channel`, as `("sensors", "front_left")`.
+    pub const fn named(family: ColourFamily, channel: &str) -> Self {
+        Self { family, key: Self::key_of(channel) }
+    }
+
+    /// The key of the channel named `channel`: its bytes hashed with FNV-1a, 32 bits.
+    pub const fn key_of(channel: &str) -> u32 {
+        const OFFSET: u32 = 0x811c_9dc5;
+        const PRIME: u32 = 0x0100_0193;
+        let mut bytes = channel.as_bytes();
+        let mut hash = OFFSET;
+        while let [byte, rest @ ..] = bytes {
+            hash = (hash ^ *byte as u32).wrapping_mul(PRIME);
+            bytes = rest;
+        }
+        hash
+    }
 }
 
 /// The hints a producer gives track `track` of run `run`: a typed describe item, written once with the track.

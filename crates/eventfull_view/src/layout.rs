@@ -7,6 +7,7 @@ use eventfull_time::{Clock, ClockKey, ClockOrigin, Tick};
 
 use crate::arrange::WindowSettings;
 use crate::axis::Orientation;
+use crate::colour::LaneColour;
 use crate::events::{CountScale, GroupGlyph, ItemTime};
 use crate::overlay::OverlaySettings;
 use crate::packets::{LaneLook, RowRule};
@@ -185,6 +186,11 @@ pub struct LaneDef {
     #[default = NumberWidth::Natural]
     #[since = "w2.2"]
     pub width: NumberWidth,
+    /// The lane's colour as a person picked it: a family's shade or a colour of its own ([LaneColour], TL-161); none
+    /// takes the producer's hint, else the theme's category palette.
+    #[default = None]
+    #[since = "w3.1"]
+    pub colour: Option<LaneColour>,
 }
 
 /// A lane with other tracks drawn over it (TRK-18): its host track and the layers, bottom first.
@@ -275,6 +281,7 @@ impl LaneDef {
             digits_from: DigitsFrom::Span,
             cursor_readout: CursorReadout::Held,
             width: NumberWidth::Natural,
+            colour: None,
         }
     }
 

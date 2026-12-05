@@ -1479,3 +1479,59 @@ fn the_lane_menu_sets_the_width_of_its_numbers() {
     h.run_steps(2);
     assert_eq!(width(&h), NumberWidth::Natural);
 }
+
+/// The layer `track`'s body was last handed over with.
+fn layer_of(h: &Harness<'_, State>, track: TrackId) -> Layer {
+    let got = bodies_of(h, &[track]);
+    let [(_, _, layer)] = got[..] else {
+        panic!("{track:?} handed over once: {got:?}")
+    };
+    layer
+}
+
+/// A track its producer hints a colour family draws in the family's shade of its key (TL-161); a track without a hint
+/// keeps the category palette. The lane menu picks a shade or a colour of its own over the hint, kept in the layout,
+/// and "reset" takes the hint again; a layout with a colour of its own draws in it.
+#[test]
+fn a_hinted_lane_draws_in_its_family_and_the_menu_overrides_it() {
+    use eventfull_samples::store::{FRAMES_COLOUR, PHASE_COLOUR};
+    use eventfull_view::colour::LaneColour;
+    let sample = SampleStore::with_colour_hints(23).expect("sample store");
+    let mut h = harness_of(state_of(sample), crate::alloc::count_this_thread);
+    settle(&mut h, 8);
+    let [frames, errors, phase] = h.state().sample.tracks;
+    assert_eq!(layer_of(&h, phase).colour, Some(LaneColour::of_hint(PHASE_COLOUR)), "the phase in its motion shade");
+    assert_eq!(
+        layer_of(&h, frames).colour,
+        Some(LaneColour::of_hint(FRAMES_COLOUR)),
+        "the frames in their sensors shade"
+    );
+    assert_eq!(layer_of(&h, errors), Layer::default(), "no hint: the category palette, as before");
+    let theme = Theme::LIGHT;
+    let hinted = LaneColour::of_hint(PHASE_COLOUR);
+    assert_eq!(
+        eventfull_timeline::series::layer_colour(&theme, layer_of(&h, phase), 1),
+        theme.colors.lane(hinted.channel(1)),
+        "a second channel takes the next shade"
+    );
+
+    open_menu(&mut h, phase);
+    h.get_by_label("states 3").click();
+    h.run_steps(2);
+    let states = LaneColour::Shade { family: eventfull_core::ColourFamily::States, shade: 2 };
+    assert_eq!(h.state().layout.lane(phase).and_then(|d| d.colour), Some(states), "kept in the layout");
+    settle(&mut h, 8);
+    assert_eq!(layer_of(&h, phase).colour, Some(states), "drawn in the shade picked");
+    open_menu(&mut h, phase);
+    h.get_by_label("reset").click();
+    h.run_steps(2);
+    assert_eq!(h.state().layout.lane(phase).and_then(|d| d.colour), None, "back to the hint");
+    settle(&mut h, 8);
+    assert_eq!(layer_of(&h, phase).colour, Some(hinted));
+
+    // a colour of its own on a lane without a hint, as a layout read back gives it
+    let own = LaneColour::rgb(0x3a, 0x7b, 0xd5);
+    h.state_mut().layout.lane_mut(errors).colour = Some(own);
+    settle(&mut h, 8);
+    assert_eq!(layer_of(&h, errors).colour, Some(own));
+}

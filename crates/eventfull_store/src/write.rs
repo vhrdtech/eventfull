@@ -1290,8 +1290,8 @@ impl RunWriter {
         self.shared.take_series(number)
     }
 
-    /// Give track `track` the producer's `hints`: where its lane goes, whether it starts shown, its size class.
-    /// Given before the track is added ([track_def_id](crate::describe::track_def_id) of its definition), written
+    /// Give track `track` the producer's `hints`: where its lane goes, whether it starts shown, its size class, its
+    /// colour family and channel key (TL-161). Given before the track is added ([track_def_id](crate::describe::track_def_id) of its definition), written
     /// with its definition, so every reader places the lane right at once. Once per track; refused for a track added
     /// before.
     pub fn hint(&self, track: TrackId, hints: TrackHints) -> Result<(), StoreError> {

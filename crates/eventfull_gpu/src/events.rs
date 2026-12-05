@@ -6,8 +6,10 @@
 use egui::{Color32, Rect, Stroke};
 use eventfull_timeline::events::{dropped_solid_end, over_at};
 use eventfull_timeline::frame::Frame;
-use eventfull_timeline::surface::{FOCUS_DIM_ALPHA, dimmed};
+use eventfull_timeline::series::layer_colour;
+use eventfull_timeline::surface::{FOCUS_DIM_ALPHA, Layer, dimmed};
 use eventfull_timeline::theme::{CATEGORIES, Colors, Theme};
+use eventfull_view::colour::LaneColour;
 use eventfull_view::events::{BIN_PX, EventLane, Glyph, GroupMark, GroupShape, Mark, Severity};
 use eventfull_view::{DroppedMark, Orientation};
 use ve_gpu::Batch;
@@ -35,11 +37,14 @@ const OVER_HALF_PX: f32 = 3.0;
 /// Its height, in points, from just past the band's top.
 const OVER_HIGH_PX: f32 = 3.0;
 
-/// The stroke and fill of `m`.
-fn colours(c: &Colors, m: &Mark) -> (Color32, Color32) {
+/// Opacity of the fill of a mark drawn in its lane's colour (TL-161).
+const OWN_FILL_ALPHA: f32 = 0.18;
+
+/// The stroke and fill of `m`, of a lane drawn in colour `own` (TL-161): marks with no category of their own take it.
+fn colours(c: &Colors, m: &Mark, own: Option<Color32>) -> (Color32, Color32) {
     match (m.severity, m.category) {
         (Severity::Error, _) => (c.error, c.error_bg),
-        (_, None) => (c.ink2, c.stripe),
+        (_, None) => own.map_or((c.ink2, c.stripe), |o| (o, o.gamma_multiply(OWN_FILL_ALPHA))),
         (Severity::Warning, Some(_)) => (c.warn, c.warn_bg),
         (Severity::Normal, Some(k)) => {
             let k = usize::from(k) % CATEGORIES;
@@ -50,15 +55,22 @@ fn colours(c: &Colors, m: &Mark) -> (Color32, Color32) {
 
 /// Draws `lane`'s glyphs over `f`'s body: the dropped stretch, the normal marks, the hatch past the read bound, then
 /// the errors over it, as past the read bound only errors are known. With a `focus`, a veil of the background dims the
-/// lane outside the focused mark.
-pub(crate) fn draw(b: &mut Batch, f: &Frame, theme: &Theme, (lane, focus): (&EventLane, Option<(u64, u64)>), ppp: f32) {
+/// lane outside the focused mark. A lane in a colour of its own draws its marks without a category in it (TL-161).
+pub(crate) fn draw(
+    b: &mut Batch,
+    f: &Frame,
+    theme: &Theme,
+    (lane, focus, colour): (&EventLane, Option<(u64, u64)>, Option<LaneColour>),
+    ppp: f32,
+) {
     let band = (lane.band.0 as f32, lane.band.1 as f32);
+    let own = colour.map(|c| theme.colors.lane(c));
     let (normal, errors) = lane.marks.split_at(lane.errors_from.min(lane.marks.len()));
     if let Some(d) = &lane.dropped {
         dropped(b, f, theme, d, ppp);
     }
     for m in normal {
-        mark(b, (f, ppp), theme, (lane, m), band);
+        mark(b, (f, ppp), (theme, own), (lane, m), band);
     }
     if let Some(at) = lane.truncated_at {
         let r = f.rect(at, f.len(), band.0, band.1);
@@ -66,7 +78,7 @@ pub(crate) fn draw(b: &mut Batch, f: &Frame, theme: &Theme, (lane, focus): (&Eve
         hatch(b, r, hatch_anchor(f, (at, f.len()), band, ppp), Slant::Falling, theme.colors.ink4, ppp);
     }
     for m in errors {
-        mark(b, (f, ppp), theme, (lane, m), band);
+        mark(b, (f, ppp), (theme, own), (lane, m), band);
     }
     if focus.is_some() {
         veil(b, f, theme, lane, focus);
@@ -101,12 +113,12 @@ const LAYER_ERROR_BAND_ALPHA: f32 = 0.4;
 /// The least width of an event layer's band, in points: an instant still shows.
 const LAYER_BAND_MIN_PX: f64 = 1.0;
 
-/// Draws `lane`'s marks as bands across the whole of `f`'s body in colour category `colour`: an event track drawn as a
-/// layer over a series (TRK-18), a limits track over its signal. Errors are bands of the error colour; the stretch past
-/// the read bound is the stripe.
-pub(crate) fn bands(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, colour: u8) {
+/// Draws `lane`'s marks as bands across the whole of `f`'s body in the first colour of `layer`: an event track drawn
+/// as a layer over a series (TRK-18), a limits track over its signal. Errors are bands of the error colour; the
+/// stretch past the read bound is the stripe.
+pub(crate) fn bands(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, layer: Layer) {
     let c = &theme.colors;
-    let normal = c.cat.get(usize::from(colour) % CATEGORIES).copied().unwrap_or(c.ink2);
+    let normal = layer_colour(theme, layer, 0);
     let thick = f.thick();
     for m in &lane.marks {
         let (along0, along1) = (m.along0, m.along1.max(m.along0 + LAYER_BAND_MIN_PX));
@@ -134,8 +146,8 @@ pub(crate) fn dropped(b: &mut Batch, f: &Frame, theme: &Theme, d: &DroppedMark, 
     b.gradient(fade, draw::axis(f.o), theme.colors.stripe, Color32::TRANSPARENT);
 }
 
-fn mark(b: &mut Batch, (f, ppp): (&Frame, f32), theme: &Theme, (lane, m): (&EventLane, &Mark), band: (f32, f32)) {
-    let (fg, bg) = colours(&theme.colors, m);
+fn mark(b: &mut Batch, (f, ppp): (&Frame, f32), (theme, own): (&Theme, Option<Color32>), (lane, m): (&EventLane, &Mark), band: (f32, f32)) {
+    let (fg, bg) = colours(&theme.colors, m, own);
     let hair = Stroke::new(theme.sizes.hairline_px, fg);
     match &m.glyph {
         Glyph::Instant { half_px } => {
@@ -150,7 +162,7 @@ fn mark(b: &mut Batch, (f, ppp): (&Frame, f32), theme: &Theme, (lane, m): (&Even
                 fill(b, f.rect(m.along0, m.along1, band.0, band.0 + WARN_STRIP_PX), 0.0, theme.colors.warn);
             }
         }
-        Glyph::Group(g) => group(b, (f, ppp), theme, m, (g, lane.bins(g)), band),
+        Glyph::Group(g) => group(b, (f, ppp), (theme, own), m, (g, lane.bins(g)), band),
         Glyph::State { mixed } => state(b, f, theme, (m, *mixed), (fg, bg), band),
     }
 }
@@ -188,8 +200,15 @@ fn from_foot(f: &Frame, along: (f64, f64), band: (f32, f32), share: f32) -> Rect
     }
 }
 
-fn group(b: &mut Batch, (f, ppp): (&Frame, f32), theme: &Theme, m: &Mark, (g, bins): (&GroupMark, &[f64]), band: (f32, f32)) {
-    let (fg, bg) = colours(&theme.colors, m);
+fn group(
+    b: &mut Batch,
+    (f, ppp): (&Frame, f32),
+    (theme, own): (&Theme, Option<Color32>),
+    m: &Mark,
+    (g, bins): (&GroupMark, &[f64]),
+    band: (f32, f32),
+) {
+    let (fg, bg) = colours(&theme.colors, m, own);
     let r = f.rect(m.along0, m.along1, band.0, band.1);
     // a hatch keeps its phase with the whole group, so it moves with the group while the lane's edge cuts it
     let anchor = hatch_anchor(f, m.reach, band, ppp);

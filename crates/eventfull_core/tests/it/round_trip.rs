@@ -267,14 +267,64 @@ fn hints() {
                 SizeClass::Medium,
                 SizeClass::Large,
             ] {
-                rt(&HintedTrack {
-                    run: run(1),
-                    track: TrackId(9),
-                    hints: TrackHints { place, shown, size },
-                });
+                for colour in [None, Some(ColourHint::named(ColourFamily::Sensors, "front_left"))] {
+                    rt(&HintedTrack {
+                        run: run(1),
+                        track: TrackId(9),
+                        hints: TrackHints { place, shown, size, colour },
+                    });
+                }
             }
         }
     }
+    for family in ColourFamily::ALL {
+        rt(&TrackHints::default().with_colour(ColourHint { family, key: u32::MAX }));
+    }
+}
+
+/// A channel's key is its name's FNV-1a hash: the same name gives the same key in every build, and names differ.
+#[test]
+fn a_colour_key_is_its_names_hash() {
+    assert_eq!(ColourHint::key_of(""), 0x811c_9dc5);
+    assert_eq!(ColourHint::key_of("a"), 0xe40c_292c);
+    assert_eq!(ColourHint::key_of("foobar"), 0xbf9c_f968);
+    let left = ColourHint::named(ColourFamily::Sensors, "front_left");
+    assert_eq!(left, ColourHint::named(ColourFamily::Sensors, "front_left"));
+    assert_ne!(left.key, ColourHint::key_of("front_right"));
+    let index: Vec<usize> = ColourFamily::ALL.iter().map(|f| f.index()).collect();
+    assert_eq!(index, [0, 1, 2, 3, 4, 5], "each family its own place");
+}
+
+/// [TrackHints] as wire w3.0 wrote them, before [TrackHints::colour].
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
+struct TrackHintsBefore {
+    place: PlaceHint,
+    shown: ShownHint,
+    size: SizeClass,
+}
+
+/// Hints written before the colour hint (TL-161) read with none; a colour hint is left out by a reader of w3.0.
+#[test]
+fn colour_hints_read_across_their_version() {
+    let before = TrackHintsBefore {
+        place: PlaceHint::ByPath,
+        shown: ShownHint::Hidden,
+        size: SizeClass::Large,
+    };
+    let read = TrackHints::from_ww_bytes_owned(&before.to_ww_bytes_owned().expect("encodes")).expect("reads");
+    assert_eq!(
+        read,
+        TrackHints {
+            place: PlaceHint::ByPath,
+            shown: ShownHint::Hidden,
+            size: SizeClass::Large,
+            colour: None
+        }
+    );
+    let hinted = read.with_colour(ColourHint::named(ColourFamily::Motion, "forward"));
+    let bytes = hinted.to_ww_bytes_owned().expect("encodes");
+    assert_eq!(TrackHintsBefore::from_ww_bytes_owned(&bytes).expect("reads"), before, "the colour left out");
+    assert_eq!(TrackHints::from_ww_bytes_owned(&bytes).expect("reads"), hinted);
 }
 
 #[test]

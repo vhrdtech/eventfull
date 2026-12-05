@@ -2,11 +2,12 @@
 //!
 //! [SampleStore::new] writes one closed run, made current: bursty CAN frames, sparse errors with flags, and a phase
 //! current as a series; [SampleStore::with_more_series] adds two series to draw over the phase (TRK-18);
-//! [SampleStore::with_device_clock] an events track on a device clock without a map to the host's (TL-23). [SampleStore::live] starts a second run whose one events track grows while it is written; [SampleStore::rerun_phase] layers a rerun over part of the phase (CORE-116).
+//! [SampleStore::with_device_clock] an events track on a device clock without a map to the host's (TL-23);
+//! [SampleStore::with_colour_hints] hints the CAN frames and the phase a colour family (TL-161). [SampleStore::live] starts a second run whose one events track grows while it is written; [SampleStore::rerun_phase] layers a rerun over part of the phase (CORE-116).
 
 use std::sync::Arc;
 
-use eventfull_core::{RunId, TrackId};
+use eventfull_core::{ColourFamily, ColourHint, RunId, TrackHints, TrackId};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{Aborted, CloseAs, EventsWriter, SeriesChain, Store, StoreOptions, StoreWriter};
 use eventfull_time::{Clock, Tick};
@@ -127,7 +128,14 @@ struct Extras {
     packets: bool,
     /// A video stream's packet track and keys track.
     video: bool,
+    /// Colour hints on the CAN frames and the phase.
+    colour_hints: bool,
 }
+
+/// The colour hint of the phase in [SampleStore::with_colour_hints].
+pub const PHASE_COLOUR: ColourHint = ColourHint::named(ColourFamily::Motion, "phase");
+/// The colour hint of the CAN frames in [SampleStore::with_colour_hints].
+pub const FRAMES_COLOUR: ColourHint = ColourHint::named(ColourFamily::Sensors, "can0");
 
 /// Frames of `src.video` of [SampleStore::with_video]: ten seconds at 30 a second.
 pub const VIDEO_FRAMES: u64 = 300;
@@ -231,6 +239,16 @@ impl SampleStore {
         Self::build(seed, Extras { device_clock: true, ..Extras::default() }, None)
     }
 
+    /// [Self::new] with colour hints (TL-161): the phase [PHASE_COLOUR], the CAN frames [FRAMES_COLOUR]; the errors
+    /// track has none.
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn with_colour_hints(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, Extras { colour_hints: true, ..Extras::default() }, None)
+    }
+
     fn build(seed: u64, extras: Extras, scratch: Option<&std::path::Path>) -> Result<Self, SampleError> {
         let dir = match scratch {
             Some(root) => tempfile::tempdir_in(root)?,
@@ -255,6 +273,10 @@ impl SampleStore {
             )?,
             3,
         );
+        if extras.colour_hints {
+            w.hint(track_def_id(&frames), TrackHints::default().with_colour(FRAMES_COLOUR))?;
+            w.hint(track_def_id(&phase), TrackHints::default().with_colour(PHASE_COLOUR))?;
+        }
         let mut h = w.add_events_track(&frames)?;
         let mut e = w.add_events_track(&errors)?;
         let load = eventfull_datagen::bursty(FRAMES, seed);

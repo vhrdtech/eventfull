@@ -47,9 +47,18 @@ const CURSOR_SIDE_HYSTERESIS_EM: f32 = 3.0;
 /// Between an edge mark's bar and its text, and between its text and the next mark, in points.
 const EDGE_TEXT_GAP_PX: f32 = 2.0;
 
-/// The colour of channel `c`.
+/// The colour of channel `c` of the category palette: a lane without a colour of its own.
 pub fn channel_colour(theme: &Theme, c: usize) -> Color32 {
     theme.colors.cat.get(c % CATEGORIES).copied().unwrap_or(theme.colors.ink2)
+}
+
+/// The colour of channel `channel` of a body drawn as `layer`: its lane colour's shade that many steps on (TL-161),
+/// else the category palette's after the channels drawn under it.
+pub fn layer_colour(theme: &Theme, layer: Layer, channel: usize) -> Color32 {
+    match layer.colour {
+        Some(c) => theme.colors.lane(c.channel(channel)),
+        None => channel_colour(theme, usize::from(layer.colour_from) + channel),
+    }
 }
 
 /// Paints the texts of `drawn` over `body`, whose length along the axis and thickness across are the layout's.
@@ -263,7 +272,7 @@ fn cursor_value(painter: &Painter, f: &Frame, theme: &Theme, (drawn, c): (&Serie
             let colour = if c.at == CursorSample::NoData {
                 theme.colors.ink3
             } else {
-                channel_colour(theme, usize::from(layer.colour_from) + ch)
+                layer_colour(theme, layer, ch)
             };
             let g = painter.layout_no_wrap(text.to_owned(), theme.tick_font(), colour);
             let size = g.size();
@@ -299,7 +308,7 @@ fn held_rings(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane, (
         if !across.is_finite() {
             continue;
         }
-        let colour = channel_colour(theme, usize::from(layer.colour_from) + t.channel);
+        let colour = layer_colour(theme, layer, t.channel);
         painter.circle_stroke(f.pt(p.along, across as f32), HELD_RING_PX, Stroke::new(theme.sizes.hairline_px * 1.5, colour));
     }
 }

@@ -16,6 +16,8 @@ mod fonts;
 pub use fonts::{FAMILY_MONO, FAMILY_MONO_BOLD, FAMILY_SANS, FAMILY_SANS_SEMIBOLD, install_fonts};
 
 use egui::{Color32, FontFamily, FontId};
+use eventfull_core::ColourFamily;
+use eventfull_view::colour::{LaneColour, SHADES as SHADE_COUNT};
 
 /// Seconds the pointer rests before a tooltip shows: shorter than egui's 0.5 s, as the timeline's item and lane
 /// tooltips are read while moving along a lane.
@@ -88,12 +90,43 @@ pub struct Colors {
     pub cat: [Color32; CATEGORIES],
     /// Item fill per category.
     pub cat_bg: [Color32; CATEGORIES],
+    /// Lane colours by family (TL-161), in the order of [ColourFamily::ALL]: each family's shades, the one that stands
+    /// out most against the lane's background first. Every shade keeps [LANE_CONTRAST_MIN] against `bg` and `stripe`.
+    pub families: [[Color32; SHADES]; FAMILIES],
     /// Opacity of items outside a highlight or a search.
     pub dim: f32,
 }
 
 /// How many item categories the palette has.
 pub const CATEGORIES: usize = 6;
+
+/// How many lane colour families the theme has: one per [ColourFamily].
+pub const FAMILIES: usize = ColourFamily::ALL.len();
+
+/// How many shades each lane colour family has.
+pub const SHADES: usize = SHADE_COUNT as usize;
+
+/// The least contrast of a lane colour's shade against the lanes' backgrounds: 3 to 1, what WCAG 2.1 asks of
+/// graphics that carry meaning.
+pub const LANE_CONTRAST_MIN: f32 = 3.0;
+
+/// The contrast ratio of `a` and `b` as WCAG 2.1 defines it, from 1 (the same luminance) to 21 (black on white);
+/// alpha is not counted.
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let lum = |c: Color32| {
+        let lin = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.040_45 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+    };
+    let (la, lb) = (lum(a), lum(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
 
 /// `0xRRGGBB` as an opaque colour.
 const fn rgb(c: u32) -> Color32 {
@@ -143,6 +176,14 @@ impl Colors {
             rgb(0xf3e6d3),
             rgb(0xe8e8ea),
         ],
+        families: [
+            [rgb(0x0037a8), rgb(0x1650c6), rgb(0x2e6ae1), rgb(0x4683fd)],
+            [rgb(0x004942), rgb(0x006159), rgb(0x017b71), rgb(0x029589)],
+            [rgb(0x673c01), rgb(0x854f01), rgb(0xa46301), rgb(0xc27916)],
+            [rgb(0x612b78), rgb(0x794291), rgb(0x915aaa), rgb(0xaa72c4)],
+            [rgb(0x520600), rgb(0x6b2014), rgb(0x84372a), rgb(0x9e4e40)],
+            [rgb(0x292929), rgb(0x3d3d3d), rgb(0x525252), rgb(0x696969)],
+        ],
         dim: 0.28,
     };
 
@@ -183,8 +224,39 @@ impl Colors {
             rgb(0x33281a),
             rgb(0x262628),
         ],
+        families: [
+            [rgb(0xb9d1ff), rgb(0x90b7fe), rgb(0x679bff), rgb(0x417ef8)],
+            [rgb(0x0efce9), rgb(0x0bdecd), rgb(0x08c2b2), rgb(0x05a699)],
+            [rgb(0xfeb361), rgb(0xe59941), rgb(0xca8021), rgb(0xad6904)],
+            [rgb(0xd79df2), rgb(0xbd84d8), rgb(0xa36cbd), rgb(0x8b54a4)],
+            [rgb(0xffd2c9), rgb(0xfeac9c), rgb(0xe8907f), rgb(0xcd7867)],
+            [rgb(0xb7b7b7), rgb(0x9e9e9e), rgb(0x868686), rgb(0x6f6f6f)],
+        ],
         dim: 0.30,
     };
+
+    /// Shade `shade` of `family`, counted modulo [SHADES]; a family of a newer version, unknown here, is neutral's.
+    ///
+    /// # Panics
+    ///
+    /// Never: [ColourFamily::index] is below [FAMILIES] and a shade modulo [SHADES] below [SHADES].
+    pub fn shade(&self, family: ColourFamily, shade: usize) -> Color32 {
+        let shades = self.families.get(family.index()).expect("ColourFamily::index is below FAMILIES");
+        *shades.get(shade % SHADES).expect("a shade modulo SHADES")
+    }
+
+    /// The colour `c` names: its family's shade, or its own sRGB; a colour of a newer version, unknown here, is the
+    /// neutral family's first shade.
+    pub fn lane(&self, c: LaneColour) -> Color32 {
+        match c {
+            LaneColour::Custom { rgb } => {
+                let [_, r, g, b] = rgb.to_be_bytes();
+                Color32::from_rgb(r, g, b)
+            }
+            LaneColour::Shade { family, shade } => self.shade(family, usize::from(shade)),
+            LaneColour::Unknown(_) => self.shade(ColourFamily::Neutral, 0),
+        }
+    }
 
     /// Every colour token by name, the categories as `cat[0]` to `cat_bg[5]`, in the order of the design's table.
     pub fn named(&self) -> Vec<(String, Color32)> {

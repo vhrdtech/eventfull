@@ -234,6 +234,7 @@ fn a_producers_hints_come_with_its_tracks() {
         place: PlaceHint::Over(track_def_id(&rx("a"))),
         shown: ShownHint::Shown,
         size: SizeClass::Small,
+        colour: Some(eventfull_core::ColourHint::named(eventfull_core::ColourFamily::Sensors, "front_left")),
     };
     let large = TrackHints { size: SizeClass::Large, ..TrackHints::default() };
     let v = crate::series::voltage();

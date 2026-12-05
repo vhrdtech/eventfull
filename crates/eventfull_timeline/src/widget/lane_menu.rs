@@ -11,20 +11,26 @@
 //!
 //! How wide a series lane writes its numbers (TL-157): as each value needs, or fixed by its range's bound, padded with
 //! figure spaces or zeros.
+//!
+//! The lane's colour (TL-161): a shade of a colour family or a colour of its own over its producer's hint, and back to
+//! the hint.
 
-use egui::{Button, Ui};
-use eventfull_core::TrackId;
+use egui::{Button, Color32, Sense, Stroke, StrokeKind, Ui, vec2};
+use eventfull_core::{ColourFamily, TrackId};
 use eventfull_store::{TrackFacts, TrackShape};
+use eventfull_view::colour::{LaneColour, SHADES};
 use eventfull_view::events::ItemTime;
 use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, Padding};
 use eventfull_view::{LaneDef, LayoutOwned};
+
+use crate::theme::Theme;
 
 /// What the menu knows of a lane besides its track: whether its items may show elsewhere than their start, as last
 /// laid out; None before its first layout or for a lane that is not an events lane.
 pub(super) type Moves = Option<bool>;
 
 /// The menu of `track`'s lane, its choices written into `layout`.
-pub(super) fn show(ui: &mut Ui, (track, facts): (TrackId, Option<&TrackFacts>), moves: Moves, layout: &mut LayoutOwned) {
+pub(super) fn show(ui: &mut Ui, theme: &Theme, (track, facts): (TrackId, Option<&TrackFacts>), moves: Moves, layout: &mut LayoutOwned) {
     let why = match (facts.map(|f| f.kind), moves) {
         (Some(TrackShape::Events { .. }), Some(true)) => None,
         (Some(TrackShape::Events { .. }), Some(false)) => Some("Its items show at their start: their decoder gives no other time."),
@@ -53,6 +59,81 @@ pub(super) fn show(ui: &mut Ui, (track, facts): (TrackId, Option<&TrackFacts>), 
     width(ui, (track, facts), layout);
     ui.separator();
     readout(ui, (track, facts), layout);
+    ui.separator();
+    colour(ui, theme, (track, facts), layout);
+}
+
+/// The side of a shade's swatch in the menu, and the lanes' background around its colour, in points.
+const SWATCH_PX: f32 = 14.0;
+const SWATCH_INSET_PX: f32 = 3.0;
+
+/// The colour of `track`'s lane (TL-161), written into `layout`: a family's shade, a colour of its own, or back to its
+/// producer's hint; the menu stays open.
+fn colour(ui: &mut Ui, theme: &Theme, (track, facts): (TrackId, Option<&TrackFacts>), layout: &mut LayoutOwned) {
+    let hint = facts.and_then(|f| f.hints.colour);
+    let chosen = layout.lane(track).and_then(|d| d.colour);
+    let now = LaneColour::of_lane(hint, chosen);
+    let from = match (chosen, hint) {
+        (Some(_), _) => "Lane colour, chosen here".to_owned(),
+        (None, Some(h)) => format!("Lane colour, from the producer: {}", LaneColour::of_hint(h).name()),
+        (None, None) => "Lane colour, the theme's palette".to_owned(),
+    };
+    ui.label(from).on_hover_text(
+        "A shade of a colour family, so lanes of one kind read as one group; a lane of several channels takes the next          shades. Its producer may hint a family; a choice here wins over the hint.",
+    );
+    let mut picked = None;
+    egui::Grid::new(("eventfull-lane-colours", track.0)).show(ui, |ui| {
+        for family in ColourFamily::ALL {
+            ui.label(family.name());
+            for shade in 0..SHADES {
+                let c = LaneColour::Shade { family, shade };
+                if swatch(ui, theme.colors.lane(c), (&c.name(), now == Some(c)), theme).clicked() {
+                    picked = Some(Some(c));
+                }
+            }
+            ui.end_row();
+        }
+    });
+    ui.horizontal(|ui| {
+        let [r, g, b] = now.and_then(LaneColour::custom_rgb).unwrap_or_else(|| {
+            let c = now.map_or(theme.colors.ink2, |c| theme.colors.lane(c));
+            [c.r(), c.g(), c.b()]
+        });
+        let mut rgb = [r, g, b];
+        let resp = egui::color_picker::color_edit_button_srgb(ui, &mut rgb);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ColorButton, true, "own colour"));
+        if resp.changed() {
+            picked = Some(Some(LaneColour::rgb(rgb[0], rgb[1], rgb[2])));
+        }
+        ui.label("own colour");
+        let back = if hint.is_some() { "producer's hint" } else { "theme's palette" };
+        let reset = ui
+            // spirit-level: allow(ui-destructive-unconfirmed) it drops one colour choice, picked again with one click
+            .add_enabled(chosen.is_some(), Button::new("reset"))
+            .on_hover_text(format!("Back to the {back}"))
+            .on_disabled_hover_text(format!("The lane takes the {back}: a shade or an own colour enables it."));
+        if reset.clicked() {
+            picked = Some(None);
+        }
+    });
+    if let Some(c) = picked {
+        layout.lane_mut(track).colour = c;
+    }
+}
+
+/// A swatch of `fill` on the lanes' background, as a lane draws it, that takes a click; named `name` for screen readers
+/// and tooltips, outlined when `current`.
+fn swatch(ui: &mut Ui, fill: Color32, (name, current): (&str, bool), theme: &Theme) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(SWATCH_PX, SWATCH_PX), Sense::click());
+    let stroke = if current || resp.hovered() {
+        Stroke::new(theme.sizes.selection_px, theme.colors.accent)
+    } else {
+        Stroke::new(theme.sizes.hairline_px, theme.colors.line)
+    };
+    ui.painter().rect(rect, theme.sizes.corner_px, theme.colors.bg, stroke, StrokeKind::Outside);
+    ui.painter().rect_filled(rect.shrink(SWATCH_INSET_PX), theme.sizes.corner_small_px, fill);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, current, name));
+    resp.on_hover_text(name)
 }
 
 /// The significant digits of `track`'s lane (TL-45), written into `layout`; the menu stays open for the next step.

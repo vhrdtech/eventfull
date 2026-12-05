@@ -106,7 +106,7 @@ impl Heads {
                     .open_memory(open.then_some(SetOpenCommand::Bool(true)))
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .at_pointer_fixed()
-                    .show(|ui| lane_menu::show(ui, (track, tracks.get(track)), moves(track), layout));
+                    .show(|ui| lane_menu::show(ui, theme, (track, tracks.get(track)), moves(track), layout));
             }
         }
         // the edges after every head, so the next lane's head does not cover the half of an edge inside it; the

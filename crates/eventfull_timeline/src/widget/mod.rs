@@ -41,13 +41,14 @@ use eventfull_view::{
 };
 
 pub use edit::{EditEvent, paint_drawing, paint_on_picture};
+use eventfull_view::colour::LaneColour;
 use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::{Checked, ItemTime, Mark};
 use eventfull_view::packets::{LaneLook, RowRule};
 use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth};
 pub use heads::{LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneNote, LaneNotes, LaneResize};
 pub use jump::JUMP_REACH_PX;
-use layers::{Chip, Drawn, Part};
+use layers::{Chip, Colours, Drawn, Part};
 pub use reads::LaneError;
 pub use settings::SETTINGS_LABEL;
 pub(crate) use settings::popover_open as settings_open;
@@ -164,6 +165,8 @@ pub struct Timeline {
     bodies: Vec<(TrackId, Rect)>,
     /// The layers each overlay lane draws, by its host, as last built.
     layers: BTreeMap<TrackId, Vec<Drawn>>,
+    /// Each track's lane colour (TL-161), as last built: the layout's choice, else its producer's hint.
+    colours: Colours,
     /// The track of each overlay lane the pointer reads, by its host, when it is not the host.
     active: BTreeMap<TrackId, TrackId>,
     /// One lane's parts, kept for their room.
@@ -252,6 +255,7 @@ impl Timeline {
             anchor: None,
             bodies: Vec::new(),
             layers: BTreeMap::new(),
+            colours: BTreeMap::new(),
             active: BTreeMap::new(),
             parts: Vec::new(),
             chips: Vec::new(),
@@ -642,6 +646,7 @@ impl Timeline {
             provider,
             reserved: None,
             layers: &self.layers,
+            colours: &self.colours,
             active: &self.active,
             parts: &mut self.parts,
             chips: &mut self.chips,
@@ -903,6 +908,11 @@ impl Timeline {
         }
         let infos: Vec<TrackInfo> = tracks.facts().map(TrackInfo::from).collect();
         self.lanes = eventfull_view::lanes::build(&infos, layout, reference, |from, to| tracks.has_path(from, to));
+        self.colours.clear();
+        self.colours.extend(tracks.facts().filter_map(|f| {
+            let chosen = layout.lane(f.id).and_then(|d| d.colour);
+            LaneColour::of_lane(f.hints.colour, chosen).map(|c| (f.id, c))
+        }));
         self.layers.clear();
         let entries = self.lanes.groups.iter().flat_map(|g| g.pinned.iter().chain(&g.entries));
         for e in entries {
@@ -985,7 +995,7 @@ impl Timeline {
                 Orientation::Vertical => s.body.width(),
             };
             let over = self.layers.get(&host).map_or(&[][..], Vec::as_slice);
-            layers::plan(&self.shown.tracks, host, over, thick, &mut self.parts);
+            layers::plan((&self.shown.tracks, &self.colours), host, over, thick, &mut self.parts);
             let shared = self.parts.len() > 1;
             let clock = self.lanes.groups.get(s.lane_group).filter(|g| !g.main).map(|g| g.clock);
             r.lanes.extend(self.parts.iter().filter(|p| p.drawn).map(|p| {
@@ -1117,6 +1127,8 @@ struct Content<'a, 'p> {
     reserved: Option<ShapeIdx>,
     /// The layers each overlay lane draws, by its host.
     layers: &'a BTreeMap<TrackId, Vec<Drawn>>,
+    /// Each track's lane colour.
+    colours: &'a Colours,
     /// The track each overlay lane's pointer reads, by its host.
     active: &'a BTreeMap<TrackId, TrackId>,
     /// One lane's parts.
@@ -1139,7 +1151,7 @@ impl Content<'_, '_> {
     /// Fills [Self::parts] with the parts of `host`'s lane, `thick` across.
     fn plan(&mut self, host: TrackId, thick: f32) {
         let over = self.layers.get(&host).map_or(&[][..], Vec::as_slice);
-        layers::plan(&self.list.tracks, host, over, thick, self.parts);
+        layers::plan((&self.list.tracks, self.colours), host, over, thick, self.parts);
     }
 
     /// The series lane drawn on value range `scale` of the lane planned: its first part on it.
@@ -1314,7 +1326,7 @@ impl LaneContent for Content<'_, '_> {
         if self.parts.len() > 1
             && let Some((part, lane)) = self.series_on(1)
         {
-            let colour = series::channel_colour(self.theme, usize::from(part.layer.colour_from));
+            let colour = series::layer_colour(self.theme, part.layer, 0);
             layers::paint_far_axis(&painter.with_clip_rect(rect.intersect(painter.clip_rect())), rect, o, self.theme, (lane, colour));
         }
     }

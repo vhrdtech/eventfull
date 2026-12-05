@@ -886,7 +886,8 @@ checked against the code on 3 Dec 2026.
   - `Theme` holds light and dark colour tokens, sizes and bundled fonts; `Theme::text_scaled` scales the text.
   - Where: `eventfull_timeline/src/theme/`.
   - Tested: `eventfull_timeline` `tests/ui/theme.rs`.
-  - Open: colour-blind and print palettes.
+  - Lane colour families with contrast and colour-vision checks: TL-161.
+  - Open: colour-blind and print palettes for the item categories.
 - 📋 **TL-60 smooth-feel**
   - Will animate zoom and reveal, draw the last result stretched while computing, and give handles drag thresholds and
     hit zones.
@@ -1401,6 +1402,20 @@ checked against the code on 3 Dec 2026.
     `tests/it/series.rs` `a_fixed_width_lane_writes_its_numbers_at_one_width`; `tests/it/commands.rs`; kittest
     `the_lane_menu_sets_the_width_of_its_numbers` and its `lane_menu_width` snapshot.
   - Open: an events lane's labels and tooltips come from its decoder, which writes them at their natural width.
+- ✅ **TL-161 lane-colour-families**
+  - Six colour families in the theme (motion, sensors, commands, states, faults, neutral), four shades each, light and
+    dark; families differ in hue and lightness, every shade keeps 3:1 against both lane backgrounds.
+  - A producer hints a family and a channel key (`TrackHints::colour`, `ColourHint::named`, core wire w3.1); the view
+    maps the key to a shade, the same in every run. Channels take consecutive shades; event lanes colour marks without
+    a category. The lane menu or `lanes.set_colour` sets a shade or an own colour (`LaneDef::colour`, view wire w3.1);
+    "reset" and `lanes.default_colour` return to the hint. Lanes without either keep the category palette.
+  - Where: `eventfull_core/src/hints.rs`, `eventfull_view/src/colour.rs`, `eventfull_timeline/src/theme/mod.rs`
+    (`Colors::families`), `widget/lane_menu.rs`, `widget/layers.rs`; gallery page "Lane colour families".
+  - Tested: core `round_trip.rs` (`colour_hints_read_across_their_version`); view `tests/it/colour.rs`, `commands.rs`
+    (`a_lanes_colour_is_set_by_command`); timeline `tests/ui/theme.rs` (contrast, simulated colour vision),
+    `widget.rs` (`a_hinted_lane_draws_in_its_family_and_the_menu_overrides_it`); store `catalogue.rs`.
+  - Open: state lanes keep colouring states by value; packet lanes ignore the colour; a custom colour paints every
+    channel alike.
 
 ## Interaction (`IX`)
 
@@ -1471,8 +1486,8 @@ that model; the new viewer starts here.
 - 🚧 **IX-12 command-registry**
   - View commands by stable id and typed arguments (`Command`, `CommandArg`) in `COMMANDS`, run by `apply` on a
     `CommandEnv`; layout undo through `CommandHistory`; edit commands in `EDIT_COMMANDS`.
-  - A command takes up to two arguments: `lanes.set_digits`, `lanes.digits_from`, `lanes.cursor_readout` and
-    `lanes.number_width` a track and a value (TL-45, TRK-2, TL-157).
+  - A command takes up to two arguments: `lanes.set_digits`, `lanes.digits_from`, `lanes.cursor_readout`,
+    `lanes.number_width` and `lanes.set_colour` a track and a value (TL-45, TRK-2, TL-157, TL-161).
   - Where: `eventfull_view/src/command.rs`, `edit/keys.rs`.
   - Tested: `eventfull_view/tests/it/commands.rs` (`lane_digits_are_set_by_command`), `tests/it/transport.rs` (`transport_commands_run_on_the_view`).
   - Open: a `CommandEnv` over a store, command keys in the widget, a palette, macros, a start-up set, remote control.
@@ -1744,7 +1759,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Open: the widget's hover and selection through the context; stacked views aligned to the pixel; a table and plots.
 - 🚧 **API-2 view-state**
   - `Layout` and named `Layouts` save lanes (`LaneDef`), groups, overlays, the reference clock (`ClockRef`), the window.
-  - Where: `eventfull_view/src/layout.rs`, `state.rs`; the bundle by `source_bundle!` in `lib.rs`; wire `w2.1` (CORE-135); `LaneDef::digits`, `digits_from` (TL-45), `cursor_readout` (TRK-2) w2.1.
+  - Where: `eventfull_view/src/layout.rs`, `state.rs`; the bundle by `source_bundle!` in `lib.rs`; wire `w3.1` (CORE-135); `LaneDef::digits`, `digits_from` (TL-45), `cursor_readout` (TRK-2) w2.1, `colour` (TL-161) w3.1.
   - Tested: `eventfull_view/tests/it/layout.rs`; `tests/it/evolution.rs` (`version_and_bundle_follow_the_source`).
   - Open: formats, colour rules, markers and selections in the layout; picking a layout by a capture's content.
 - 🚧 **API-3 navigation-and-events**

@@ -14,7 +14,8 @@
 //! - User items: [UserItem]s placed by [Anchor]s on the clock of what they point at, each [On] a time, a track, a
 //!   range of items or another user item (R3), with an optional parent; [Marker], [Label], [Grade], [Drawing] and
 //!   [Comment] payloads. [ActorDef]s name the actors.
-//! - Hints: [TrackHints] a producer gives one of its tracks (place, shown, size class), a [HintedTrack] in its run.
+//! - Hints: [TrackHints] a producer gives one of its tracks (place, shown, size class, colour family), a [HintedTrack] in
+//!   its run.
 //! - Time: `eventfull_time`'s own types, which carry their wire form (re-exported here).
 //! - Media: [MediaRef], the [Frame] item of a frame index, and a packet track's [Packet] and [Key] items.
 //!
@@ -55,7 +56,7 @@ pub use eventfull_time::{
     Ticks,
 };
 pub use head::{ByteSpan, HeadBytes, TrackHead};
-pub use hints::{HintedTrack, PlaceHint, ShownHint, SizeClass, TrackHints};
+pub use hints::{ColourFamily, ColourHint, HintedTrack, PlaceHint, ShownHint, SizeClass, TrackHints};
 pub use ids::{BlobRef, ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
 pub use media::{
     Frame, FrameType, KEY_PATH, Key, MediaRef, MediaStream, PACKET_PADDING, PACKET_PATH, Packet, Ratio32, SideData, SoundParams,

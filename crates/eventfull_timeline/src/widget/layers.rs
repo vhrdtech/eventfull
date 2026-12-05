@@ -4,15 +4,18 @@
 //! range of their value type (a second type gets a scale of its own at the lane's far edge), event tracks as bands. A
 //! lane of event tracks alone gives each a row, never interleaving their glyphs.
 
+use std::collections::BTreeMap;
+
 use egui::{Align2, Painter, Pos2, Rect, Stroke, StrokeKind, vec2};
 use eventfull_core::TrackId;
 use eventfull_store::{TrackShape, Tracks};
 use eventfull_view::Orientation;
+use eventfull_view::colour::LaneColour;
 use eventfull_view::events::EventLane;
 use eventfull_view::series::SeriesLane;
 
 use super::worker::LaneBody;
-use crate::series::channel_colour;
+use crate::series::layer_colour;
 use crate::surface::Layer;
 use crate::theme::Theme;
 
@@ -49,9 +52,13 @@ impl Part {
 /// A layer of an overlay lane: its track, and whether it is drawn.
 pub(crate) type Drawn = (TrackId, bool);
 
-/// Fills `out` with the parts of `host`'s lane, `thick` points across, drawing `layers` over it; a lane without
-/// layers is its host alone, as a lane is. Tracks the catalogue does not list are left out.
-pub(crate) fn plan(tracks: &Tracks, host: TrackId, layers: &[Drawn], thick: f32, out: &mut Vec<Part>) {
+/// Each track's lane colour (TL-161): the layout's choice, else its producer's hint; tracks with neither are left out.
+pub(crate) type Colours = BTreeMap<TrackId, LaneColour>;
+
+/// Fills `out` with the parts of `host`'s lane, `thick` points across, drawing `layers` over it, each in its colour
+/// of `colours`; a lane without layers is its host alone, as a lane is. Tracks the catalogue does not list are left
+/// out.
+pub(crate) fn plan((tracks, colours): (&Tracks, &Colours), host: TrackId, layers: &[Drawn], thick: f32, out: &mut Vec<Part>) {
     out.clear();
     let members = || {
         core::iter::once((host, true))
@@ -68,7 +75,7 @@ pub(crate) fn plan(tracks: &Tracks, host: TrackId, layers: &[Drawn], thick: f32,
             track: host,
             drawn: true,
             across: (0.0, thick),
-            layer: Layer::default(),
+            layer: Layer { colour: colours.get(&host).copied(), ..Layer::default() },
             scale: None,
         });
         out.extend(layers.iter().map(|&(track, _)| Part {
@@ -99,6 +106,7 @@ pub(crate) fn plan(tracks: &Tracks, host: TrackId, layers: &[Drawn], thick: f32,
             colour_from: colour,
             lines_from: lines,
             bands: any_series && channels.is_none(),
+            colour: colours.get(&track).copied(),
         };
         let scale = channels.map(|_| u8::from(tracks.get(track).and_then(|f| f.values.as_ref()) != first_values));
         out.push(Part { track, drawn, across, layer, scale });
@@ -143,7 +151,7 @@ pub(crate) fn paint_chip(painter: &Painter, theme: &Theme, at: Pos2, room: Rect,
     painter.rect(r, theme.sizes.corner_px, c.bg, stroke, StrokeKind::Inside);
     let swatch = Rect::from_center_size(Pos2::new(r.left() + CHIP_PAD_PX + SWATCH_PX / 2.0, r.center().y), vec2(SWATCH_PX, SWATCH_PX));
     let colour = if chip.part.drawn {
-        channel_colour(theme, usize::from(chip.part.layer.colour_from))
+        layer_colour(theme, chip.part.layer, 0)
     } else {
         c.ink4
     };

@@ -8,7 +8,7 @@
 
 use egui::{Color32, Pos2, Rect, Stroke, vec2};
 use eventfull_timeline::frame::Frame;
-use eventfull_timeline::series::{channel_colour, edge_bar};
+use eventfull_timeline::series::{edge_bar, layer_colour};
 use eventfull_timeline::surface::Layer;
 use eventfull_timeline::theme::Theme;
 use eventfull_view::Orientation;
@@ -43,7 +43,7 @@ pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, (dra
     }
     let hair = theme.sizes.hairline_px;
     let host = layer.index == 0;
-    let colour = |channel: usize| channel_colour(theme, usize::from(layer.colour_from) + channel);
+    let colour = |channel: usize| layer_colour(theme, layer, channel);
     for l in drawn.lanes.iter().filter(|_| host) {
         if let Some(zero) = drawn.ticks_of(l).iter().find(|t| drawn.text(t.text) == "0") {
             let across = zero.across as f32;

@@ -11,6 +11,7 @@
 use egui::{Painter, Rect, Shape};
 use eventfull_core::TrackId;
 use eventfull_view::Orientation;
+use eventfull_view::colour::LaneColour;
 use eventfull_view::events::EventLane;
 use eventfull_view::packets::PacketLane;
 use eventfull_view::series::SeriesLane;
@@ -38,7 +39,11 @@ pub struct Layer {
     /// Bodies drawn in the lane, the host's counted; 0 and 1 are a lane alone.
     pub count: u8,
     /// Its colours start at this category: one for each channel of the series and each event track drawn under it.
+    /// Only a body without a [Self::colour] counts it.
     pub colour_from: u8,
+    /// Its lane colour (TL-161): the person's choice, else its producer's hint; its channels take consecutive shades.
+    /// None draws in the category palette from [Self::colour_from].
+    pub colour: Option<LaneColour>,
     /// Its values at the cursor start below this many lines: the channels of the series drawn under it.
     pub lines_from: u8,
     /// Its event marks as bands across the whole lane, under a series' lines, not as glyphs; no labels.

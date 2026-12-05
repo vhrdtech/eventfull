@@ -102,8 +102,8 @@ fn draw(batch: &mut Batch, theme: &Theme, surface: &Surface<'_>, ppp: f32) {
     };
     batch.set_clip(surface.clip);
     match surface.body {
-        Body::Events(lane) if surface.layer.bands => events::bands(batch, &f, theme, lane, surface.layer.colour_from),
-        Body::Events(lane) => events::draw(batch, &f, theme, (lane, surface.focus), ppp),
+        Body::Events(lane) if surface.layer.bands => events::bands(batch, &f, theme, lane, surface.layer),
+        Body::Events(lane) => events::draw(batch, &f, theme, (lane, surface.focus, surface.layer.colour), ppp),
         Body::Series(lane) => series::draw(batch, (&f, surface.clip), theme, (lane, surface.layer), ppp),
         Body::Packets(lane) => packets::draw(batch, &f, theme, lane, ppp),
     }
@@ -208,7 +208,14 @@ mod tests {
         let mut lane = EventLane::default();
         lane.marks.extend([mark(10.0, 40.0), mark(100.0, 100.0), mark(200.0, 260.0)]);
         lane.errors_from = lane.marks.len();
-        let bands = Layer { index: 1, count: 2, colour_from: 1, lines_from: 1, bands: true };
+        let bands = Layer {
+            index: 1,
+            count: 2,
+            colour_from: 1,
+            lines_from: 1,
+            bands: true,
+            colour: None,
+        };
         assert_eq!(instances(&Theme::LIGHT, &surface(Body::Events(&lane), bands), 1.0), 3);
     }
 
@@ -245,7 +252,14 @@ mod tests {
             ticks: 0..1,
         });
         let host = instances(&Theme::LIGHT, &surface(Body::Series(&lane), Layer::default()), 1.0);
-        let over = Layer { index: 1, count: 2, colour_from: 1, lines_from: 1, bands: false };
+        let over = Layer {
+            index: 1,
+            count: 2,
+            colour_from: 1,
+            lines_from: 1,
+            bands: false,
+            colour: None,
+        };
         let layer = instances(&Theme::LIGHT, &surface(Body::Series(&lane), over), 1.0);
         assert_eq!((host, layer), (1, 0), "the zero line, drawn once");
     }
