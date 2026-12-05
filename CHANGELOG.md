@@ -41,6 +41,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `FileFormat` is removed: core and view wire `w3.0`; w2 files are refused (CORE-155).
 - A live run that says no edge shows up to the frame's `Frame::run` end on the view's clock (TRK-2).
 - **Breaking:** `LaneDigits` has a `prefix_exp10` field; `LaneDigits::plain` builds one without a prefix (TL-45).
+- Standard gravity is exact_units' `StandardGravity` ("g_n"), taking no prefix (TL-160).
 
 ### Fixed
 

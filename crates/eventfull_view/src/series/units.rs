@@ -5,9 +5,9 @@
 //! ([PrefixPolicy]); else a factor that is already a prefix on a unit exact_units knows ("mm", "km", "µs") takes none;
 //! any other takes one.
 //!
-//! A symbol of more than one kind of quantity decides by the kind when it is known (TL-160, [DisplayUnit::new]): "g" of
-//! a mass is a gram and takes prefixes ("mg", "kg"), "g" of an acceleration is standard gravity and takes none. Without
-//! a kind such a symbol takes none, since a prefix would read as the other unit.
+//! A symbol decides by its kind when the kind is known (TL-160, [DisplayUnit::new]): "g" of a mass is exact_units' gram
+//! and takes prefixes ("mg", "kg"). "g" of any other kind takes none, since a prefix would read as grams: an
+//! acceleration in g is exact_units' standard gravity, written "g_n", which takes none.
 //!
 //! A prefix binds to the first factor and its power applies to both, as the SI writes it: "mm²" is (mm)², 10⁻⁶ m², and
 //! "cm³/s" is 10⁻⁶ m³/s ([DisplayUnit::power]). The power is read from the symbol, since that is what a reader applies.
@@ -21,10 +21,6 @@ pub const UNPREFIXED: [&str; 20] = [
     "°", "deg", "g", "gₙ", "g0", "%", "‰", "ppm", "ppb", "°C", "°F", "dB", "dBm", "dBV", "dBu", "dBFS", "dBc", "LUFS", "rpm", "rev",
 ];
 
-/// Kinds a symbol names beside the ones exact_units defines with it, and whether the unit takes a prefix there:
-/// standard gravity, an acceleration written "g", takes none.
-const OTHER_KINDS: [(&str, Dim<'static>, bool); 1] = [("g", <exact_units::units::Acceleration as exact_units::Unit>::DIM, false)];
-
 /// A unit as a lane or a field writes it: its symbol, and whether it takes an SI prefix there ([takes_prefix], or the
 /// kind of quantity it is of where the symbol names several).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -36,14 +32,13 @@ pub struct DisplayUnit<'a> {
 
 impl<'a> DisplayUnit<'a> {
     /// `symbol` of a quantity of dimension `kind`, where it is known: a unit of a single factor exact_units defines
-    /// with that symbol and dimension takes the prefixes its table gives it ("g" of a mass, decimal), one in
-    /// the table of other kinds what that says ("g" of an acceleration, none); any other as [takes_prefix] says.
+    /// with that symbol and dimension takes the prefixes its table gives it ("g" of a mass, decimal; "g_n", none); any
+    /// other as [takes_prefix] says.
     pub fn new(symbol: &'a str, kind: Option<Dim<'_>>) -> Self {
         let single = first_factor(symbol) == symbol;
-        let by_kind = kind.filter(|_| single && !symbol.is_empty()).and_then(|kind| {
-            let other = OTHER_KINDS.iter().find(|(s, d, _)| *s == symbol && *d == kind).map(|(.., p)| *p);
-            other.or_else(|| policy_of_kind(symbol, kind).map(|p| !matches!(p, PrefixPolicy::None)))
-        });
+        let by_kind = kind
+            .filter(|_| single && !symbol.is_empty())
+            .and_then(|kind| policy_of_kind(symbol, kind).map(|p| !matches!(p, PrefixPolicy::None)));
         let power = power_of(symbol);
         Self {
             symbol,
@@ -182,7 +177,7 @@ fn policy_of_kind(symbol: &str, kind: Dim<'_>) -> Option<PrefixPolicy> {
 #[cfg(test)]
 mod tests {
     use exact_units::Unit as _;
-    use exact_units::units::{Acceleration, Gram, Meter, Second};
+    use exact_units::units::{Acceleration, Gram, Meter, Second, StandardGravity};
 
     use super::{DisplayUnit, takes_prefix};
 
@@ -206,6 +201,8 @@ mod tests {
     fn g_takes_a_prefix_as_a_mass_and_none_as_an_acceleration() {
         assert!(DisplayUnit::new("g", Some(Gram::DIM)).takes_prefix(), "grams: mg, kg");
         assert!(!DisplayUnit::new("g", Some(Acceleration::DIM)).takes_prefix(), "standard gravity: no mg");
+        assert!(!DisplayUnit::new("g_n", Some(StandardGravity::DIM)).takes_prefix(), "exact_units' standard gravity");
+        assert!(!DisplayUnit::from("g_n").takes_prefix(), "exact_units' standard gravity takes none");
         assert!(!DisplayUnit::new("g", None).takes_prefix(), "an unknown kind: none");
         assert!(!DisplayUnit::from("g").takes_prefix());
         assert!(DisplayUnit::new("m", Some(Meter::DIM)).takes_prefix());
