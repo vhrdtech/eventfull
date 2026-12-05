@@ -70,7 +70,7 @@ fn lane_ending(
         orientation: Orientation::Horizontal,
         across_px: 60.0,
         channels: Channels::Auto,
-        unit: "",
+        unit: "".into(),
         names: &names,
         value: &Default::default(),
         cursor: cursor.map(Tick),

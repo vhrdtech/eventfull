@@ -15,7 +15,7 @@ use crate::axis::Orientation;
 use crate::digits::{MinusSign, StackText};
 use crate::ruler::MINUS;
 
-use super::units::takes_prefix;
+use super::units::DisplayUnit;
 
 /// Mantissas of a round bound, in tenths: 1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8 and 10 times a power of ten.
 pub const ROUND_TENTHS: [i64; 11] = [10, 12, 15, 20, 25, 30, 40, 50, 60, 80, 100];
@@ -207,12 +207,13 @@ impl ValueRange {
 
     /// The range in words with its unit, in the prefix of [LaneDigits::of_range]: "±12 A", "0 to 5 V", "±250 mm",
     /// "−3 to 9". The bounds are round, written exactly.
-    pub fn text(&self, unit: &str) -> String {
+    pub fn text<'u>(&self, unit: impl Into<DisplayUnit<'u>>) -> String {
         self.shown(unit).to_string()
     }
 
     /// [Self::text], written straight into a formatter.
-    pub(crate) fn shown(self, unit: &str) -> impl fmt::Display + '_ {
+    pub(crate) fn shown<'u>(self, unit: impl Into<DisplayUnit<'u>>) -> impl fmt::Display + 'u {
+        let unit = unit.into();
         fmt::from_fn(move |f| {
             if unit.is_empty() {
                 return if self.symmetric() {
@@ -228,7 +229,7 @@ impl ValueRange {
             } else {
                 write!(f, "{} to {}", d.round_shown(self.lo), d.round_shown(self.hi))?;
             }
-            write!(f, "{}", d.unit_shown(unit))
+            write!(f, "{}", d.unit_shown(unit.symbol()))
         })
     }
 }
@@ -305,12 +306,13 @@ impl ValueAxis {
     }
 
     /// The axis in words with its unit: "±12 A", "0 to 5 V"; a log axis "log 0 to 100 mA".
-    pub fn text(&self, unit: &str) -> String {
+    pub fn text<'u>(&self, unit: impl Into<DisplayUnit<'u>>) -> String {
         self.shown(unit).to_string()
     }
 
     /// [Self::text], written straight into a formatter.
-    pub(crate) fn shown(self, unit: &str) -> impl fmt::Display + '_ {
+    pub(crate) fn shown<'u>(self, unit: impl Into<DisplayUnit<'u>>) -> impl fmt::Display + 'u {
+        let unit = unit.into();
         fmt::from_fn(move |f| match self.log_floor {
             None => write!(f, "{}", self.range.shown(unit)),
             Some(_) => write!(f, "log {} to {}", round_shown(self.range.lo, unit), round_shown(self.range.hi, unit)),
@@ -335,12 +337,12 @@ impl ValueAxis {
 }
 
 /// A round bound with its unit: a power of ten with a prefix ([decade_text]), any other as [Round::text].
-fn round_shown(r: Round, unit: &str) -> impl fmt::Display + '_ {
+fn round_shown(r: Round, unit: DisplayUnit<'_>) -> impl fmt::Display + '_ {
     fmt::from_fn(move |f| match r.mantissa {
-        0 => write!(f, "0{}", Unit(unit)),
+        0 => write!(f, "0{}", Unit(unit.symbol())),
         1 => write!(f, "{}", decade_shown(r.exp10, unit)),
         -1 => write!(f, "{MINUS}{}", decade_shown(r.exp10, unit)),
-        _ => write!(f, "{}{}", r.shown(), Unit(unit)),
+        _ => write!(f, "{}{}", r.shown(), Unit(unit.symbol())),
     })
 }
 
@@ -351,41 +353,43 @@ const PREFIX_ONE: i32 = 6;
 
 /// Ten to `exp10` with `unit`, an SI prefix taking the thousands: "100 mA", "10 µA", "1 kV".
 ///
-/// Without a unit, or with one that takes no prefix ([super::takes_prefix]), plain decimals from 0.001 to 1000, else
+/// Without a unit, or with one that takes no prefix ([super::takes_prefix], [DisplayUnit]), plain decimals from 0.001 to 1000, else
 /// "1e−6": "0.01 °", "1e−6 °".
-pub fn decade_text(exp10: i32, unit: &str) -> String {
+pub fn decade_text<'u>(exp10: i32, unit: impl Into<DisplayUnit<'u>>) -> String {
     decade_shown(exp10, unit).to_string()
 }
 
 /// [decade_text], written straight into a formatter.
-pub(crate) fn decade_shown(exp10: i32, unit: &str) -> impl fmt::Display + '_ {
+pub(crate) fn decade_shown<'u>(exp10: i32, unit: impl Into<DisplayUnit<'u>>) -> impl fmt::Display + 'u {
+    let unit = unit.into();
     fmt::from_fn(move |f| {
-        if !takes_prefix(unit) {
+        if !unit.takes_prefix() {
             if (-3..=3).contains(&exp10) {
                 write!(f, "{}", Round { mantissa: 1, exp10 }.shown())?;
             } else {
                 f.write_str("1e")?;
                 write!(MinusSign::new(f), "{exp10}")?;
             }
-            return write!(f, "{}", Unit(unit));
+            return write!(f, "{}", Unit(unit.symbol()));
         }
         let k = exp10.div_euclid(3).clamp(-PREFIX_ONE, PREFIX_ONE);
         let rest = exp10 - 3 * k;
         let prefix = usize::try_from(k + PREFIX_ONE).ok().and_then(|i| PREFIXES.get(i)).copied().unwrap_or("");
-        write!(f, "{} {prefix}{unit}", Round { mantissa: 1, exp10: rest }.shown())
+        write!(f, "{} {prefix}{}", Round { mantissa: 1, exp10: rest }.shown(), unit.symbol())
     })
 }
 
 /// What one stored number is worth, with `unit`: a power of ten with its prefix ([decade_text]), else exactly; without
 /// a unit always in plain decimals.
-pub fn worth_text(scale: Magnitude, unit: &str) -> String {
+pub fn worth_text<'u>(scale: Magnitude, unit: impl Into<DisplayUnit<'u>>) -> String {
     worth_shown(scale, unit).to_string()
 }
 
 /// [worth_text], written straight into a formatter.
-pub(crate) fn worth_shown(scale: Magnitude, unit: &str) -> impl fmt::Display + '_ {
+pub(crate) fn worth_shown<'u>(scale: Magnitude, unit: impl Into<DisplayUnit<'u>>) -> impl fmt::Display + 'u {
+    let unit = unit.into();
     fmt::from_fn(move |f| {
-        let one = super::cursor::value_shown(ww_tape::Element::I32, 1.0, scale, unit, Digits::DEFAULT.readout());
+        let one = super::cursor::value_shown(ww_tape::Element::I32, 1.0, scale, unit.symbol(), Digits::DEFAULT.readout());
         if unit.is_empty() {
             return write!(f, "{one}");
         }
@@ -583,7 +587,7 @@ const LANE_DECIMALS_MAX: usize = 20;
 /// Decades a lane without a unit writes in plain decimals, from 0.001 to under a million; past them it writes a
 /// power of ten by thousands after the digits: "561e−9".
 const PLAIN_DECADES: std::ops::RangeInclusive<i32> = -3..=5;
-/// The lowest decade a lane in a unit without prefixes ([super::takes_prefix]) counts its digits from: under a range
+/// The lowest decade a lane in a unit without prefixes ([super::takes_prefix], [DisplayUnit]) counts its digits from: under a range
 /// this small it writes the decimals of 0.001, and values below them read as 0 ("0.00000 °"), never as noise.
 const UNPREFIXED_DECADE_MIN: i32 = -3;
 
@@ -605,20 +609,21 @@ pub struct LaneDigits {
 impl LaneDigits {
     /// The digits of a lane over `range` writing `digits` significant digits, with `unit` or none: from its bound of
     /// the larger magnitude; a range of zeros as values near 1.
-    pub fn of_range(range: ValueRange, digits: u8, unit: &str) -> Self {
-        Self::of_decade(range.lo.decade().max(range.hi.decade()), digits, unit)
+    pub fn of_range<'u>(range: ValueRange, digits: u8, unit: impl Into<DisplayUnit<'u>>) -> Self {
+        Self::of_decade(range.lo.decade().max(range.hi.decade()), digits, unit.into())
     }
 
     /// The digits of a lane over `range` writing `digits` significant digits, with `unit` or none, counted as `from`
     /// says: the prefix of [Self::of_range]; its decimals, or those of `digits` over the range's span where they are
     /// more ([DigitsFrom::Span]).
-    pub fn of_lane(range: ValueRange, (digits, from): (u8, DigitsFrom), unit: &str) -> Self {
+    pub fn of_lane<'u>(range: ValueRange, (digits, from): (u8, DigitsFrom), unit: impl Into<DisplayUnit<'u>>) -> Self {
+        let unit = unit.into();
         let bound = Self::of_range(range, digits, unit);
         if matches!(from, DigitsFrom::Bound) {
             return bound;
         }
         let Some(e) = range.hi.decade_below(range.lo) else { return bound };
-        let e = if unit.is_empty() || takes_prefix(unit) {
+        let e = if unit.is_empty() || unit.takes_prefix() {
             e
         } else {
             e.max(UNPREFIXED_DECADE_MIN)
@@ -629,17 +634,17 @@ impl LaneDigits {
 
     /// The digits of values near `v` writing `digits` significant digits, with `unit` or none: for a log axis or a
     /// decoded field, whose values span decades; zero and a value that is not finite as values near 1.
-    pub fn of_value(v: f64, digits: u8, unit: &str) -> Self {
-        Self::of_decade(if v.is_finite() && v != 0.0 { decade_down(v.abs()) } else { None }, digits, unit)
+    pub fn of_value<'u>(v: f64, digits: u8, unit: impl Into<DisplayUnit<'u>>) -> Self {
+        Self::of_decade(if v.is_finite() && v != 0.0 { decade_down(v.abs()) } else { None }, digits, unit.into())
     }
 
     /// The digits of values whose leading digit is at ten to `decade`; None as values near 1. A unit without prefixes
-    /// ([super::takes_prefix]) writes plain decimals, counted from [UNPREFIXED_DECADE_MIN] at the least.
-    fn of_decade(decade: Option<i32>, digits: u8, unit: &str) -> Self {
+    /// ([super::takes_prefix], [DisplayUnit]) writes plain decimals, counted from [UNPREFIXED_DECADE_MIN] at the least.
+    fn of_decade(decade: Option<i32>, digits: u8, unit: DisplayUnit<'_>) -> Self {
         let e = decade.unwrap_or(0);
         let k = if unit.is_empty() && PLAIN_DECADES.contains(&e) {
             0
-        } else if !unit.is_empty() && !takes_prefix(unit) {
+        } else if !unit.is_empty() && !unit.takes_prefix() {
             let e = e.max(UNPREFIXED_DECADE_MIN);
             let decimals = usize::try_from(i32::from(digits) - 1 - e).unwrap_or(0).min(LANE_DECIMALS_MAX);
             return Self { exp10: 0, decimals };
@@ -692,7 +697,7 @@ impl LaneDigits {
 
     /// `v` in the prefixed unit, as a plain decimal: a value that rounds to zero without a sign, NaN and infinities by
     /// name.
-    fn number_shown(self, v: f64) -> impl fmt::Display {
+    pub(crate) fn number_shown(self, v: f64) -> impl fmt::Display {
         fmt::from_fn(move |f| {
             if v.is_nan() {
                 return f.write_str("NaN");

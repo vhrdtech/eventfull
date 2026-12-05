@@ -358,7 +358,7 @@ fn perf_lane(
             orientation: vo,
             across_px: f64::from(across_px),
             channels: Channels::Overlay,
-            unit,
+            unit: (*unit).into(),
             names: &[],
             value: &Default::default(),
             cursor,

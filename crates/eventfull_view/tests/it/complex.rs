@@ -60,7 +60,7 @@ fn layout_lane(c: &Capture, start_s: f64, span_s: f64, channels: Channels) -> Se
         orientation: Orientation::Horizontal,
         across_px: 120.0,
         channels,
-        unit: "",
+        unit: "".into(),
         names: &[],
         value: &ValueAxisState::default(),
         cursor: None,

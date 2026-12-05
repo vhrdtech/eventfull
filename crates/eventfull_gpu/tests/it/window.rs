@@ -219,7 +219,7 @@ impl Samples<'_> {
             orientation: o,
             across_px,
             channels,
-            unit,
+            unit: unit.into(),
             names: &[],
             value: &ValueAxisState::default(),
             cursor: self.cursor,

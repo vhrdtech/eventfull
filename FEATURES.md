@@ -1335,6 +1335,15 @@ checked against the code on 3 Dec 2026.
   - Tested: `stretch.rs` unit tests (period, level, channels, chunking); `tests/it/play.rs`
     `sound_faster_than_real_time_is_heard_at_the_clock`,
     `each_speed_keeps_the_picture_on_the_clock_and_forward_the_sound`.
+- ✅ **TL-160 unit-kinds**
+  - A unit whose symbol names several kinds takes an SI prefix by its kind (`DisplayUnit`, `SeriesLook::kind`): "g"
+    of a mass is grams ("12.5 mg"), of an acceleration standard gravity (no prefix); with no kind, none.
+  - The fields fallback writes `exact_units::Fixed`, `ww_si::Quantity` and `Point` fields with their unit in the
+    lane's digits ("12.5 mg"); a packet's field puts prefix and unit in its unit column.
+  - Where: `eventfull_view/src/series/units.rs`, `series/scale.rs`, `decode/fields.rs`.
+  - Tested: `units.rs` `g_takes_a_prefix_as_a_mass_and_none_as_an_acceleration`; `decode/tests.rs`
+    `fields_write_quantities_with_their_unit`.
+  - Open: exact_units has no standard-gravity unit, so a field in g can't say so in its type.
 - ✅ **TL-159 edge-pan**
   - A drag along time (a scrub, a selection's drag, an edited item's) held past either end of the lanes pans the view
     that way, faster the further past, as a lane's edge past the lanes scrolls them (TL-135); the release stops it.

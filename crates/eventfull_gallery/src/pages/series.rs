@@ -622,7 +622,7 @@ fn show_panel(
         orientation: o,
         across_px: f64::from(bands.lane_px),
         channels,
-        unit,
+        unit: unit.into(),
         names: panel.data.names(),
         value: &panel.value,
         cursor: view.cursor(),

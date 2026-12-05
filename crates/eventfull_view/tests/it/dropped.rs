@@ -65,7 +65,7 @@ fn series_lane(live: &LiveSeries, axis: &TimeAxis) -> series::SeriesLane {
         orientation: Orientation::Horizontal,
         across_px: LANE_PX,
         channels: Channels::Overlay,
-        unit: "",
+        unit: "".into(),
         names: &[],
         value: &Default::default(),
         cursor: None,

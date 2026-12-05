@@ -258,6 +258,7 @@ wire_weaver_evolution = { git = "https://github.com/vhrdtech/wire_weaver", role 
 wire_weaver_core = { git = "https://github.com/vhrdtech/wire_weaver", role = "model" }
 ww_api = { git = "https://github.com/vhrdtech/wire_weaver", role = "model" }
 ww_json = { git = "https://github.com/vhrdtech/wire_weaver", role = "view" }
+ww_quantity = { git = "https://github.com/vhrdtech/wire_weaver", role = "view" }
 ww_self = { git = "https://github.com/vhrdtech/wire_weaver", role = "model" }
 ww_version = { git = "https://github.com/vhrdtech/ww_base", role = "model" }
 ww_tape = { git = "https://github.com/vhrdtech/ww_tape", role = "model" }

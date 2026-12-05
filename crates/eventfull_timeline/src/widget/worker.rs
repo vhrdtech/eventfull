@@ -21,7 +21,7 @@ use eventfull_view::events::{
 use eventfull_view::jump::Neighbours;
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
 use eventfull_view::series::{
-    Channels, CursorReadout, Digits, DigitsFrom, Extents, NumberWidth, SeriesLane, SeriesLaneInput, ValueAxisState,
+    Channels, CursorReadout, Digits, DigitsFrom, DisplayUnit, Extents, NumberWidth, SeriesLane, SeriesLaneInput, ValueAxisState,
 };
 use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
@@ -778,7 +778,7 @@ fn lay_out_lane(
                     (None, Some(l)) => l.channels,
                     (None, None) => Channels::Auto,
                 },
-                unit: look.as_ref().map_or("", |l| l.unit.as_str()),
+                unit: look.as_ref().map_or(DisplayUnit::default(), |l| DisplayUnit::new(&l.unit, l.kind)),
                 names: look.as_ref().map_or(&[], |l| l.names.as_slice()),
                 value: value.or(look.as_ref().map(|l| &l.value)).unwrap_or(c.value),
                 cursor,

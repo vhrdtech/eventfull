@@ -203,7 +203,7 @@ fn show<P: PieceSources + Clone>(
             orientation: Orientation::Horizontal,
             across_px: 52.0,
             channels: Channels::Overlay,
-            unit: "s",
+            unit: "s".into(),
             names: &[],
             value: &Default::default(),
             cursor: None,

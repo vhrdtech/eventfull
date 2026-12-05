@@ -464,7 +464,7 @@ impl LaneContent for Samples<'_> {
                     orientation: o,
                     across_px,
                     channels,
-                    unit: "A",
+                    unit: "A".into(),
                     names: &[],
                     value: &ValueAxisState::default(),
                     cursor: self.cursor,

@@ -163,7 +163,7 @@ fn paint_panel(
                     orientation: ORIENTATION,
                     across_px: f64::from(lane_px(*lane)),
                     channels,
-                    unit,
+                    unit: unit.into(),
                     names: &[],
                     value: &ValueAxisState::default(),
                     cursor: None,

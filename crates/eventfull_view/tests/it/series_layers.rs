@@ -41,7 +41,7 @@ fn lane(t: &TimelineTrack, clock: &Clock, (start_s, span_s): (f64, f64)) -> (Ser
         orientation: Orientation::Horizontal,
         across_px: 72.0,
         channels: Channels::Overlay,
-        unit: "A",
+        unit: "A".into(),
         names: &[],
         value: &value,
         cursor: None,

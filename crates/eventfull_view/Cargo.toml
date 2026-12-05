@@ -30,6 +30,8 @@ ww_api = { workspace = true, features = ["std"] }
 ww_tape = { workspace = true, features = ["std"] }
 # The fields fallback of decode: a type found in its API bundle, a payload decoded into a value tree by name (W1)
 ww_self = { workspace = true }
+# the fields fallback's quantities: a Fixed or Quantity field read with its unit (TL-160)
+ww_quantity = { workspace = true }
 
 [dev-dependencies]
 # the test binary's allocator, counting allocations per thread

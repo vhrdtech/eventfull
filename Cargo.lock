@@ -1629,6 +1629,7 @@ dependencies = [
  "tempfile",
  "wire_weaver_core",
  "ww_api",
+ "ww_quantity",
  "ww_self",
  "ww_tape",
  "ww_version",

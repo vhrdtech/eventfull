@@ -538,7 +538,7 @@ fn series_lane(
         orientation: vo,
         across_px,
         channels: Channels::Overlay,
-        unit: "A",
+        unit: "A".into(),
         names: &[],
         value: &Default::default(),
         cursor: None,

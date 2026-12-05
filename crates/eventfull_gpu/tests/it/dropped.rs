@@ -69,7 +69,7 @@ fn lanes(ui: &Ui, live: &LiveSeries, theme: &Theme) -> Option<(f64, f64)> {
         orientation: Orientation::Horizontal,
         across_px: f64::from(LANE_PX),
         channels: Channels::Overlay,
-        unit: "",
+        unit: "".into(),
         names: &[],
         value: &Default::default(),
         cursor: None,

@@ -1,14 +1,18 @@
 //! The fields fallback (W1): a payload decoded from its type's API bundle by `ww_self` into a value tree, shown by
 //! field name.
+//!
+//! A field of a quantity type (`exact_units::Fixed`, `ww_si::Quantity`, a `Point`) is written with its unit in the
+//! lane's digits and an SI prefix where its unit and kind take one (TL-160): "12.5 mg", "0.81 g" for standard gravity.
 
 use std::fmt::{self, Display as _, Write as _};
 use std::sync::Arc;
 
-use ww_self::{ApiBundleOwned, FieldsValueOwned, NumericBaseType, TypeOwned, ValueOwned};
+use ww_self::{ApiBundleOwned, FieldsOwned, FieldsValueOwned, NumericBaseType, TypeOwned, ValueOwned};
 
 use super::fallback::{Hex, LABEL_CHARS_MAX};
 use super::packet::Packet;
 use super::tooltip::Tooltip;
+use crate::series::{DisplayUnit, LaneDigits};
 use crate::texts::Texts;
 
 /// Lines of fields in a tooltip; more are counted in a last line.
@@ -62,11 +66,19 @@ impl Fields {
             Some(FieldsValueOwned::Unit) => 0,
             None => 1,
         };
+        let cx = Cx { bundle: &self.bundle, digits };
+        let ty = Some(&self.ty);
         if count > 0 {
-            out.list_fmt(format_args!("{}", Capped(LABEL_CHARS_MAX, Labelled { head, value: &v, first_only: false, digits })));
+            out.list_fmt(format_args!(
+                "{}",
+                Capped(LABEL_CHARS_MAX, Labelled { head, value: (&v, ty), first_only: false, cx })
+            ));
         }
         if count > 1 {
-            out.list_fmt(format_args!("{}", Capped(LABEL_CHARS_MAX, Labelled { head, value: &v, first_only: true, digits })));
+            out.list_fmt(format_args!(
+                "{}",
+                Capped(LABEL_CHARS_MAX, Labelled { head, value: (&v, ty), first_only: true, cx })
+            ));
         }
         out.list_str(head);
         true
@@ -85,21 +97,31 @@ impl Fields {
         };
         out.set_name(format_args!("{head}"));
         out.set_len(u32::try_from(payload.len()).unwrap_or(u32::MAX));
+        let cx = Cx { bundle: &self.bundle, digits };
+        let defs = cx.fields_of(Some(&self.ty), variant_of(&v));
+        // a quantity's number in its prefix, the prefix and unit in the unit's column
+        let field = |out: &mut Packet, name: &str, x: &ValueOwned, ty: Option<&TypeOwned>| match quantity(x, ty, &self.bundle) {
+            Some(q) => {
+                let d = q.digits(digits);
+                out.field(name, format_args!("{}", d.number_shown(q.x)), &format!("{}{}", d.prefix(), q.symbol));
+            }
+            None => {
+                out.field(name, format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(x, ty, cx))), "");
+            }
+        };
         match fields {
             Some(FieldsValueOwned::Named(f)) => {
                 for (name, x) in f {
-                    out.field(name, format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(x, digits))), "");
+                    field(out, name, x, named(defs, name));
                 }
             }
             Some(FieldsValueOwned::Unnamed(f)) => {
                 for (k, x) in f.iter().enumerate() {
-                    out.field(&k.to_string(), format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(x, digits))), "");
+                    field(out, &k.to_string(), x, unnamed(defs, k));
                 }
             }
             Some(FieldsValueOwned::Unit) => {}
-            None => {
-                out.field("value", format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(&v, digits))), "");
-            }
+            None => field(out, "value", &v, Some(&self.ty)),
         }
         true
     }
@@ -111,8 +133,14 @@ impl Fields {
             return false;
         };
         out.title(format_args!("{}", self.path), crate::card::Mark::None);
-        let mut walk = Walk { out, name: String::new(), lines: 0, skipped: 0, digits };
-        walk.value(&v, 0);
+        let mut walk = Walk {
+            out,
+            name: String::new(),
+            lines: 0,
+            skipped: 0,
+            cx: Cx { bundle: &self.bundle, digits },
+        };
+        walk.value(&v, Some(&self.ty), 0);
         if walk.skipped > 0 {
             let n = walk.skipped;
             walk.out.line("..", format_args!("{n} more fields"));
@@ -122,41 +150,50 @@ impl Fields {
 }
 
 /// A value's fields as tooltip lines by dotted name.
-struct Walk<'o> {
+struct Walk<'o, 'b> {
     out: &'o mut Tooltip,
     name: String,
     lines: usize,
     skipped: usize,
-    /// Significant digits of a float.
-    digits: u8,
+    cx: Cx<'b>,
 }
 
-impl Walk<'_> {
-    fn value(&mut self, v: &ValueOwned, depth: usize) {
+impl Walk<'_, '_> {
+    fn value(&mut self, v: &ValueOwned, ty: Option<&TypeOwned>, depth: usize) {
+        if let Some(q) = quantity(v, ty, self.cx.bundle) {
+            return self.leaf(format_args!("{}", q.shown(self.cx.digits)));
+        }
+        let ty = self.cx.inline(ty);
         match v {
-            ValueOwned::Struct { fields } if depth < DEPTH_MAX => self.fields(fields, depth),
+            ValueOwned::Struct { fields } if depth < DEPTH_MAX => self.fields(fields, self.cx.fields_of(ty, None), depth),
             ValueOwned::Enum { variant, fields } if depth < DEPTH_MAX => {
                 self.leaf(format_args!("{variant}"));
-                self.fields(fields, depth);
+                self.fields(fields, self.cx.fields_of(ty, Some(variant)), depth);
             }
-            ValueOwned::Option(Some(inner)) if depth < DEPTH_MAX => self.value(inner, depth),
-            _ => self.leaf(format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(v, self.digits)))),
+            ValueOwned::Option(Some(inner)) if depth < DEPTH_MAX => {
+                let some = match ty {
+                    Some(TypeOwned::Option { some_ty }) => Some(&**some_ty),
+                    _ => None,
+                };
+                self.value(inner, some, depth);
+            }
+            _ => self.leaf(format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(v, ty, self.cx)))),
         }
     }
 
-    fn fields(&mut self, fields: &FieldsValueOwned, depth: usize) {
+    fn fields(&mut self, fields: &FieldsValueOwned, defs: Option<&FieldsOwned>, depth: usize) {
         let base = self.name.len();
         match fields {
             FieldsValueOwned::Named(f) => {
                 for (name, v) in f {
                     self.enter(base, format_args!("{name}"));
-                    self.value(v, depth + 1);
+                    self.value(v, named(defs, name), depth + 1);
                 }
             }
             FieldsValueOwned::Unnamed(f) => {
                 for (k, v) in f.iter().enumerate() {
                     self.enter(base, format_args!("{k}"));
-                    self.value(v, depth + 1);
+                    self.value(v, unnamed(defs, k), depth + 1);
                 }
             }
             FieldsValueOwned::Unit => {}
@@ -184,79 +221,211 @@ impl Walk<'_> {
     }
 }
 
-/// `head` and a value's fields, `name=value` with spaces between, or its first field only; floats to `digits`
-/// significant digits.
+/// What the walks of a value share: the bundle its type is of, and the significant digits of a float or quantity.
+#[derive(Clone, Copy)]
+struct Cx<'b> {
+    bundle: &'b ApiBundleOwned,
+    digits: u8,
+}
+
+impl<'b> Cx<'b> {
+    /// The type `ty` stands for, out of line, through boxes and length caps; None where it does not resolve.
+    fn inline<'t>(self, ty: Option<&'t TypeOwned>) -> Option<&'t TypeOwned>
+    where
+        'b: 't,
+    {
+        let mut ty = ty?.get_in_line(self.bundle).ok()?;
+        for _ in 0..DEPTH_MAX {
+            match ty {
+                TypeOwned::Box(inner) | TypeOwned::MaxLen { ty: inner, .. } => ty = inner.get_in_line(self.bundle).ok()?,
+                _ => return Some(ty),
+            }
+        }
+        None
+    }
+
+    /// The field definitions of a struct `ty`, or of its `variant` where it is an enum.
+    fn fields_of<'t>(self, ty: Option<&'t TypeOwned>, variant: Option<&str>) -> Option<&'t FieldsOwned>
+    where
+        'b: 't,
+    {
+        match (self.inline(ty)?, variant) {
+            (TypeOwned::Struct(s), None) => Some(&s.fields),
+            (TypeOwned::Enum(e), Some(name)) => e.variants.iter().find(|d| d.ident == name).map(|d| &d.fields),
+            _ => None,
+        }
+    }
+
+    /// The type of the elements of a sequence `ty`.
+    fn element_of<'t>(self, ty: Option<&'t TypeOwned>) -> Option<&'t TypeOwned>
+    where
+        'b: 't,
+    {
+        match self.inline(ty)? {
+            TypeOwned::Vec(inner) | TypeOwned::Series(inner) | TypeOwned::Array { ty: inner, .. } => Some(inner),
+            _ => None,
+        }
+    }
+}
+
+/// The variant a value of an enum is of.
+fn variant_of(v: &ValueOwned) -> Option<&str> {
+    match v {
+        ValueOwned::Enum { variant, .. } => Some(variant),
+        _ => None,
+    }
+}
+
+/// The type of the field `name` of `defs`.
+fn named<'t>(defs: Option<&'t FieldsOwned>, name: &str) -> Option<&'t TypeOwned> {
+    match defs? {
+        FieldsOwned::Named(d) => d.iter().find(|d| !d.is_flag() && d.ident.as_deref() == Some(name)).map(|d| &d.ty),
+        _ => None,
+    }
+}
+
+/// The type of the `k`th unnamed field of `defs`.
+fn unnamed(defs: Option<&FieldsOwned>, k: usize) -> Option<&TypeOwned> {
+    match defs? {
+        FieldsOwned::Unnamed(d) => d.iter().filter(|d| !d.is_flag()).nth(k).map(|d| &d.ty),
+        _ => None,
+    }
+}
+
+/// A value of a quantity type: its number in its unit, the unit's symbol and the kind of quantity it is.
+struct Quantity {
+    x: f64,
+    symbol: String,
+    kind: Option<exact_units::DimOwned>,
+}
+
+impl Quantity {
+    /// The lane's digits of the number, in a prefix where the unit of its kind takes one.
+    fn digits(&self, digits: u8) -> LaneDigits {
+        let unit = DisplayUnit::new(&self.symbol, self.kind.as_ref().map(exact_units::DimOwned::as_dim));
+        LaneDigits::of_value(self.x, digits, unit)
+    }
+
+    /// The number and its unit with `digits` significant digits: "12.5 mg", "0.812 g".
+    fn shown(&self, digits: u8) -> impl fmt::Display + '_ {
+        self.digits(digits).value_shown(self.x, &self.symbol)
+    }
+}
+
+/// `v` as a quantity where `ty` is a quantity type of `bundle`: a `ww_si::Quantity`, an `exact_units::Fixed` or a
+/// `Point`, read by `ww_quantity`. A `Point` (°C) has no kind: its symbol says how it reads.
+fn quantity(v: &ValueOwned, ty: Option<&TypeOwned>, bundle: &ApiBundleOwned) -> Option<Quantity> {
+    let ty = ty?.get_in_line(bundle).ok()?;
+    if !matches!(ty, TypeOwned::Struct(_)) || matches!(v, ValueOwned::Opaque(_)) {
+        return None;
+    }
+    let q = ww_quantity::DynQuantity::from_value(v, ty, bundle)?;
+    let kind = q.origin.is_none().then(|| q.unit.dim()).flatten();
+    Some(Quantity { x: q.to_f64(), symbol: q.symbol(), kind })
+}
+
+/// `head` and a value of a type of the bundle, its fields `name=value` with spaces between, or its first field only;
+/// floats and quantities to the lane's digits.
 struct Labelled<'v> {
     head: &'v str,
-    value: &'v ValueOwned,
+    value: (&'v ValueOwned, Option<&'v TypeOwned>),
     first_only: bool,
-    digits: u8,
+    cx: Cx<'v>,
 }
 
 impl fmt::Display for Labelled<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.head)?;
         let take = if self.first_only { 1 } else { usize::MAX };
-        match self.value {
-            ValueOwned::Struct { fields } | ValueOwned::Enum { fields, .. } => match fields {
-                FieldsValueOwned::Named(v) => v.iter().take(take).try_for_each(|(n, v)| write!(f, " {n}={}", Compact(v, self.digits))),
-                FieldsValueOwned::Unnamed(v) => v.iter().take(take).try_for_each(|v| write!(f, " {}", Compact(v, self.digits))),
-                FieldsValueOwned::Unit => Ok(()),
-            },
-            v => write!(f, " {}", Compact(v, self.digits)),
+        let (value, ty) = self.value;
+        let cx = self.cx;
+        match value {
+            ValueOwned::Struct { fields } | ValueOwned::Enum { fields, .. } => {
+                let defs = cx.fields_of(ty, variant_of(value));
+                match fields {
+                    FieldsValueOwned::Named(v) => {
+                        v.iter().take(take).try_for_each(|(n, v)| write!(f, " {n}={}", Compact(v, named(defs, n), cx)))
+                    }
+                    FieldsValueOwned::Unnamed(v) => v
+                        .iter()
+                        .enumerate()
+                        .take(take)
+                        .try_for_each(|(k, v)| write!(f, " {}", Compact(v, unnamed(defs, k), cx))),
+                    FieldsValueOwned::Unit => Ok(()),
+                }
+            }
+            v => write!(f, " {}", Compact(v, ty, cx)),
         }
     }
 }
 
-/// A value on one line: numbers, quoted strings, `{a=1 b=2}`, `[1, 2, ..]`; floats to `.1` significant digits.
-struct Compact<'v>(&'v ValueOwned, u8);
+/// A value of a type of the bundle (None where it is not known) on one line: numbers, quantities with their unit,
+/// quoted strings, `{a=1 b=2}`, `[1, 2, ..]`; floats and quantities to the lane's digits.
+struct Compact<'v>(&'v ValueOwned, Option<&'v TypeOwned>, Cx<'v>);
 
 impl fmt::Display for Compact<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
+        let Self(v, ty, cx) = *self;
+        if let Some(q) = quantity(v, ty, cx.bundle) {
+            return q.shown(cx.digits).fmt(f);
+        }
+        let ty = cx.inline(ty);
+        let number = |(int, float): (Option<i128>, f64)| Number { int, float, digits: cx.digits };
+        match v {
             ValueOwned::Bool(b) => write!(f, "{b}"),
-            ValueOwned::Numeric(n) => write!(f, "{}", Number { int: n.to_i128(), float: n.to_f64(), digits: self.1 }),
+            ValueOwned::Numeric(n) => write!(f, "{}", number((n.to_i128(), n.to_f64()))),
             ValueOwned::String(s) => write!(f, "{s:?}"),
-            ValueOwned::Vec(v) | ValueOwned::Array(v) => Sequence(v, self.1).fmt(f),
+            ValueOwned::Vec(v) | ValueOwned::Array(v) => Sequence(v, cx.element_of(ty), cx).fmt(f),
             ValueOwned::Tuple(v) => {
+                let types = match ty {
+                    Some(TypeOwned::Tuple(t)) => Some(t.as_slice()),
+                    _ => None,
+                };
                 f.write_str("(")?;
-                list(f, v, self.1)?;
+                list(f, v, &|k| types.and_then(|t| t.get(k)), cx)?;
                 f.write_str(")")
             }
-            ValueOwned::Struct { fields } => Braced(fields, self.1).fmt(f),
+            ValueOwned::Struct { fields } => Braced(fields, cx.fields_of(ty, None), cx).fmt(f),
             ValueOwned::Enum { variant, fields } => {
                 f.write_str(variant)?;
                 match fields {
                     FieldsValueOwned::Unit => Ok(()),
-                    fields => Braced(fields, self.1).fmt(f),
+                    fields => Braced(fields, cx.fields_of(ty, Some(variant)), cx).fmt(f),
                 }
             }
             ValueOwned::Option(None) => f.write_str("-"),
-            ValueOwned::Option(Some(v)) | ValueOwned::Result(Ok(v)) => Compact(v, self.1).fmt(f),
-            ValueOwned::Result(Err(e)) => write!(f, "Err({})", Compact(e, self.1)),
-            ValueOwned::Range(r) => write!(
-                f,
-                "{}..{}",
-                Number { int: r.start.to_i128(), float: r.start.to_f64(), digits: self.1 },
-                Number { int: r.end.to_i128(), float: r.end.to_f64(), digits: self.1 }
-            ),
-            ValueOwned::RangeInclusive(r) => write!(
-                f,
-                "{}..={}",
-                Number {
-                    int: r.start().to_i128(),
-                    float: r.start().to_f64(),
-                    digits: self.1
-                },
-                Number { int: r.end().to_i128(), float: r.end().to_f64(), digits: self.1 }
-            ),
+            ValueOwned::Option(Some(v)) => {
+                let some = match ty {
+                    Some(TypeOwned::Option { some_ty }) => Some(&**some_ty),
+                    _ => None,
+                };
+                Compact(v, some, cx).fmt(f)
+            }
+            ValueOwned::Result(r) => {
+                let (ok, err) = match ty {
+                    Some(TypeOwned::Result { ok_ty, err_ty }) => (Some(&**ok_ty), Some(&**err_ty)),
+                    _ => (None, None),
+                };
+                match r {
+                    Ok(v) => Compact(v, ok, cx).fmt(f),
+                    Err(e) => write!(f, "Err({})", Compact(e, err, cx)),
+                }
+            }
+            ValueOwned::Range(r) => {
+                let (a, b) = (number((r.start.to_i128(), r.start.to_f64())), number((r.end.to_i128(), r.end.to_f64())));
+                write!(f, "{a}..{b}")
+            }
+            ValueOwned::RangeInclusive(r) => {
+                let (a, b) = (number((r.start().to_i128(), r.start().to_f64())), number((r.end().to_i128(), r.end().to_f64())));
+                write!(f, "{a}..={b}")
+            }
             ValueOwned::Opaque(o) => write!(f, "<{}: {}>", o.type_name, Hex::new(&o.bytes, ELEMENTS_MAX)),
         }
     }
 }
 
-/// A sequence: bytes in hex, else `[a, b, ..]`; floats to `.1` significant digits.
-struct Sequence<'v>(&'v [ValueOwned], u8);
+/// A sequence of elements of type `.1`: bytes in hex, else `[a, b, ..]`.
+struct Sequence<'v>(&'v [ValueOwned], Option<&'v TypeOwned>, Cx<'v>);
 
 impl fmt::Display for Sequence<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -275,17 +444,18 @@ impl fmt::Display for Sequence<'_> {
             return f.write_str("]");
         }
         f.write_str("[")?;
-        list(f, self.0, self.1)?;
+        list(f, self.0, &|_| self.1, self.2)?;
         f.write_str("]")
     }
 }
 
-fn list(f: &mut fmt::Formatter<'_>, v: &[ValueOwned], digits: u8) -> fmt::Result {
+/// The values `v` with commas between, the `k`th of type `ty(k)`.
+fn list<'v>(f: &mut fmt::Formatter<'_>, v: &'v [ValueOwned], ty: &dyn Fn(usize) -> Option<&'v TypeOwned>, cx: Cx<'v>) -> fmt::Result {
     for (i, x) in v.iter().take(ELEMENTS_MAX).enumerate() {
         if i > 0 {
             f.write_str(", ")?;
         }
-        Compact(x, digits).fmt(f)?;
+        Compact(x, ty(i), cx).fmt(f)?;
     }
     if v.len() > ELEMENTS_MAX {
         write!(f, ", .. {} items", v.len())?;
@@ -293,22 +463,23 @@ fn list(f: &mut fmt::Formatter<'_>, v: &[ValueOwned], digits: u8) -> fmt::Result
     Ok(())
 }
 
-/// A struct's or variant's fields in braces; floats to `.1` significant digits.
-struct Braced<'v>(&'v FieldsValueOwned, u8);
+/// A struct's or variant's fields, defined by `.1`, in braces.
+struct Braced<'v>(&'v FieldsValueOwned, Option<&'v FieldsOwned>, Cx<'v>);
 
 impl fmt::Display for Braced<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
+        let Self(fields, defs, cx) = *self;
+        match fields {
             FieldsValueOwned::Named(v) => {
                 f.write_str("{")?;
                 for (i, (n, x)) in v.iter().enumerate() {
-                    write!(f, "{}{n}={}", if i > 0 { " " } else { "" }, Compact(x, self.1))?;
+                    write!(f, "{}{n}={}", if i > 0 { " " } else { "" }, Compact(x, named(defs, n), cx))?;
                 }
                 f.write_str("}")
             }
             FieldsValueOwned::Unnamed(v) => {
                 f.write_str("(")?;
-                list(f, v, self.1)?;
+                list(f, v, &|k| unnamed(defs, k), cx)?;
                 f.write_str(")")
             }
             FieldsValueOwned::Unit => Ok(()),

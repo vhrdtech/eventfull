@@ -182,7 +182,7 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
                 orientation: o,
                 across_px: across,
                 channels: Channels::Overlay,
-                unit: "A",
+                unit: "A".into(),
                 names: &[],
                 value: &Default::default(),
                 cursor: None,

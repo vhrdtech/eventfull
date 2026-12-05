@@ -58,7 +58,7 @@ pub use scale::{
     Digits, DigitsFrom, Extents, FIGURE_SPACE, FixedWidth, LOG_DECADES_MAX, LaneDigits, NumberWidth, Padding, ROUND_SLACK, ROUND_TENTHS,
     Round, ValueAxis, ValueMap, ValueRange, ValueScale, decade_text, round_up, worth_text,
 };
-pub use units::{UNPREFIXED, takes_prefix};
+pub use units::{DisplayUnit, UNPREFIXED, takes_prefix};
 pub use wrap::Wrap;
 
 /// More samples than this per point draw as an envelope, fewer as a line through each sample.
@@ -451,8 +451,8 @@ pub struct SeriesLaneInput<'a> {
     pub across_px: f64,
     /// How channels are drawn.
     pub channels: Channels,
-    /// The values' unit, for the value ticks and marks: "A", or empty.
-    pub unit: &'a str,
+    /// The values' unit, for the value ticks and marks: "A", or empty; with whether it takes a prefix (TL-160).
+    pub unit: DisplayUnit<'a>,
     /// The channels' names, by channel: a lane of its own is named by its channel's, and the value at the cursor
     /// starts with it. A channel past the end is named by its index (`[0]`).
     pub names: &'a [String],
@@ -668,6 +668,9 @@ pub struct SeriesLook {
     pub names: Vec<String>,
     /// The values' unit, as the ticks and the cursor's value write it: "dB", "LUFS", or empty.
     pub unit: String,
+    /// The kind of quantity the values are, where the unit's symbol names several (TL-160): "g" of an acceleration
+    /// (`units::Acceleration::DIM`) takes no SI prefix, of a mass (`units::Gram::DIM`) it does. None: as the symbol says.
+    pub kind: Option<exact_units::Dim<'static>>,
     /// How the channels share the lane.
     pub channels: Channels,
     /// The value axis a lane starts with: its scale.
@@ -1011,7 +1014,7 @@ fn lanes(out: &mut Vec<Lane>, texts: &mut Texts, across_px: f64, (channels, part
 /// The value ticks of `map` into `out`, their texts into `texts`: on a linear axis its upper bound with `unit`, zero
 /// inside it, its lower bound, with a unit in the lane's prefix ([LaneDigits]), as wide as `width` says; on a log axis
 /// [log_ticks], labels `gap_px` apart at least.
-fn ticks(out: &mut Vec<ValueTick>, texts: &mut Texts, map: &ValueMap, (unit, width): (&str, NumberWidth), gap_px: f64) {
+fn ticks(out: &mut Vec<ValueTick>, texts: &mut Texts, map: &ValueMap, (unit, width): (DisplayUnit<'_>, NumberWidth), gap_px: f64) {
     if let Some(floor) = map.axis().log_floor {
         return log_ticks(out, texts, map, (floor, gap_px), unit);
     }
@@ -1024,7 +1027,7 @@ fn ticks(out: &mut Vec<ValueTick>, texts: &mut Texts, map: &ValueMap, (unit, wid
     };
     let w = FixedWidth::of_lane(r, d, width);
     // the bounds in the lane's prefix, the upper with the prefixed unit: "250 mm", "−250"; round, written exactly
-    let hi = texts.push_fmt(format_args!("{}{}", d.round_fixed_shown(r.hi, w), d.unit_shown(unit)));
+    let hi = texts.push_fmt(format_args!("{}{}", d.round_fixed_shown(r.hi, w), d.unit_shown(unit.symbol())));
     let lo = texts.push_fmt(format_args!("{}", d.round_fixed_shown(r.lo, w)));
     out.push(ValueTick { across: map.across(r.hi.value()), text: hi });
     if r.lo.value() < 0.0 && r.hi.value() > 0.0 {
@@ -1043,7 +1046,7 @@ pub const LOG_LABEL_GAP_V_PX: f64 = 48.0;
 /// either sign from the floor out to the bounds, its text with a prefixed `unit` ("10 mA"). Where decades lie closer
 /// than `gap_px` ([LOG_LABEL_GAP_PX]), every second, fifth or tenth is labelled, counted from the floor; the others are
 /// ticks without text.
-fn log_ticks(out: &mut Vec<ValueTick>, texts: &mut Texts, map: &ValueMap, (floor, gap_px): (i32, f64), unit: &str) {
+fn log_ticks(out: &mut Vec<ValueTick>, texts: &mut Texts, map: &ValueMap, (floor, gap_px): (i32, f64), unit: DisplayUnit<'_>) {
     let (lo, hi) = map.bounds();
     let decade =
         (map.across(Round { mantissa: 1, exp10: floor + 1 }.value()) - map.across(Round { mantissa: 1, exp10: floor }.value())).abs();
@@ -1073,11 +1076,11 @@ fn log_ticks(out: &mut Vec<ValueTick>, texts: &mut Texts, map: &ValueMap, (floor
 
 /// The value ticks of `map` for a series wrapping in `wrap` into `out`, their texts into `texts`: the range's upper
 /// bound with `unit`, zero inside it, its lower bound.
-fn wrap_ticks(out: &mut Vec<ValueTick>, texts: &mut Texts, map: &ValueMap, wrap: Wrap, unit: &str) {
+fn wrap_ticks(out: &mut Vec<ValueTick>, texts: &mut Texts, map: &ValueMap, wrap: Wrap, unit: DisplayUnit<'_>) {
     let (lo, hi) = wrap.bound_texts();
     out.push(ValueTick {
         across: map.across(wrap.hi()),
-        text: texts.push_fmt(format_args!("{hi}{}", scale::Unit(unit))),
+        text: texts.push_fmt(format_args!("{hi}{}", scale::Unit(unit.symbol()))),
     });
     if wrap.lo() < 0.0 {
         out.push(ValueTick { across: map.across(0.0), text: texts.push("0") });
@@ -1099,7 +1102,7 @@ fn widenings(
     track: &SeriesTrack,
     scale: ValueScale,
     (along, len): (&impl Fn(i64) -> f64, f64),
-    unit: &str,
+    unit: DisplayUnit<'_>,
 ) {
     for w in track.widened.iter().filter(|w| w.to.scale() == scale) {
         let Some(a) = track.tick_of(w.source, w.index).map(along) else {
@@ -1543,7 +1546,7 @@ fn rescales(
     (out, texts): (&mut Vec<RangeMark>, &mut Texts),
     stretches: &[LayerStretch],
     (along, len_px): (&dyn Fn(i64) -> f64, f64),
-    unit: &str,
+    unit: DisplayUnit<'_>,
 ) {
     for w in stretches.windows(2) {
         let [b, a] = w else { continue };

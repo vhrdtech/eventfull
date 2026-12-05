@@ -37,7 +37,7 @@ fn warm_allocations(case: &Case<'_>) -> (u64, SeriesLane) {
         orientation: case.orientation,
         across_px: 72.0,
         channels: case.channels,
-        unit: "A",
+        unit: "A".into(),
         names: &[],
         value: &value,
         cursor,

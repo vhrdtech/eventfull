@@ -15,6 +15,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `eventfull_core::type_ref_owned`; type refs to eventfull_core's types state its wire version (CORE-154).
+- The fields fallback writes quantity fields with their unit and prefix in the lane's digits (TL-160).
+- `SeriesLook::kind`: "g" takes prefixes as a mass, none as an acceleration (TL-160).
 
 ### Changed
 
@@ -22,6 +24,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** core wire `w2.2` and view wire `w2.4`, for ww_tape's wire `w1.1` (CORE-154).
 - The self-perf hitch track's items are the foreign format `eventfull_selfperf.hitch`, not a made-up API (CORE-154).
 - The view settings gear sits beside the orientation switch, a third button of its group (TL-156).
+- **Breaking:** `SeriesLaneInput::unit` is a `DisplayUnit`; unit-taking scale texts take `impl Into<DisplayUnit>` (TL-160).
 - **Breaking:** files state their wire per track, not in `FileFormat` items; 0.61 and earlier files are refused (CORE-155).
 - **Breaking:** `Refused::FileFormat` is `Refused::WireLine`, naming the crate; `Described::format` is `Described::wire` (CORE-155).
 - **Breaking:** `FILE_FORMAT_PATH` is removed; `FileFormat` stays retired until the next wire line (CORE-155).

@@ -428,3 +428,91 @@ fn float_writes_significant_digits() {
     );
     assert_eq!([f(f64::NAN, 3), f(f64::NEG_INFINITY, 3), f(0.0, 2)], ["NaN", "\u{2212}inf", "0"]);
 }
+
+/// A crate whose item has quantity fields, exact_units' `Fixed`, walked from source into a bundle with exact_units'
+/// definitions in it as its source has them: exact_units at the commit this workspace's Cargo.lock locks, from cargo's
+/// cache as its build has it.
+fn quantity_bundle() -> Vec<u8> {
+    let lock = include_str!("../../../../Cargo.lock");
+    let source = lock
+        .split("[[package]]")
+        .find(|p| p.contains("name = \"exact_units\""))
+        .and_then(|p| p.lines().find_map(|l| l.strip_prefix("source = \"git+")))
+        .expect("the lock names exact_units' commit")
+        .trim_end_matches('"');
+    let (url, _) = source.split_once('#').expect("a pinned commit");
+    let dir = tempfile::tempdir().expect("a scratch directory");
+    let manifest = format!(
+        "[package]\nname = \"quantity_item\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n\
+         exact_units = {{ git = \"{url}\", default-features = false }}\n\n[workspace]\n"
+    );
+    std::fs::write(dir.path().join("Cargo.toml"), manifest).expect("writes the manifest");
+    let locked = format!(
+        "version = 4\n\n[[package]]\nname = \"exact_units\"\nversion = \"0.1.0\"\nsource = \"git+{source}\"\n\n\
+         [[package]]\nname = \"quantity_item\"\nversion = \"0.1.0\"\ndependencies = [\"exact_units\"]\n"
+    );
+    std::fs::write(dir.path().join("Cargo.lock"), locked).expect("writes the lock");
+    std::fs::create_dir(dir.path().join("src")).expect("makes src");
+    let source = "use ww_api::prelude::*;\nuse exact_units::Fixed;\nuse exact_units::prefix::One;\n\
+        use exact_units::units::{Acceleration, Gram};\n\
+        #[derive_shrink_wrap(owned)]\npub struct Weighing { pub mass: Fixed<Gram, One, f32>, pub push: Fixed<Acceleration, One, f32>, pub ok: bool }\n";
+    std::fs::write(dir.path().join("src/lib.rs"), source).expect("writes the source");
+    let (_, walked) = wire_weaver_core::load_crate_with_notes(dir.path()).expect("walks the crate");
+    ww_self::snapshot::encode(&walked.definitions).expect("encodes")
+}
+
+/// A `Weighing { mass, push, ok: true }` of [quantity_bundle], the quantities as `ww_quantity` reads them from text,
+/// written by the bundle.
+fn weighing(bundle: &[u8], (mass, push): (&str, &str)) -> Vec<u8> {
+    use ww_self::{FieldsOwned, FieldsValueOwned, TypeOwned, ValueOwned};
+    let b = Decoders::decode_bundle(bundle).expect("the crate's bundle");
+    let own = b.ext_crates.first().expect("the crate's own version");
+    let idx = ww_self::inline::find_type(&b, own, "Weighing").expect("defines Weighing");
+    let ty = TypeOwned::OutOfLine { type_idx: shrink_wrap::UNib32(idx) };
+    let Ok(TypeOwned::Struct(s)) = ty.get_in_line(&b) else {
+        panic!("a struct")
+    };
+    let FieldsOwned::Named(defs) = &s.fields else {
+        panic!("named fields")
+    };
+    let field = |name: &str, text: &str| {
+        let def = defs.iter().find(|d| d.ident.as_deref() == Some(name)).expect("the field");
+        let q = ww_quantity::parse_quantity(text, None).expect("a quantity");
+        (name.to_owned(), q.to_value(&def.ty, &b).expect("fits the field"))
+    };
+    let fields = vec![field("mass", mass), field("push", push), ("ok".to_owned(), ValueOwned::Bool(true))];
+    let v = ValueOwned::Struct { fields: FieldsValueOwned::Named(fields) };
+    v.ser_shrink_wrap_dyn(&ty, &b).expect("encodes")
+}
+
+/// The fields fallback writes a quantity with its unit, in a prefix where its unit and kind take one, to the lane's
+/// digits: grams take "m"; a packet's field puts the prefix and unit in the unit column (TL-160).
+#[test]
+fn fields_write_quantities_with_their_unit() {
+    let bytes = quantity_bundle();
+    let mut d = Decoders::default();
+    let added = d.add_bundle(&bytes).expect("the crate's bundle");
+    let t = TypeRefOwned {
+        bundle: added.hash.to_vec(),
+        krate: d.newest.get(&added.krate).and_then(|b| b.ext_crates.first()).expect("taken").clone(),
+        path: "Weighing".to_owned(),
+        wire: Some(ww_tape::WireVersion::new(1, 0)),
+    };
+    let decoder = d.for_track(&ItemsOwned::ShrinkWrap(t));
+    assert_eq!(decoder.kind(), DecoderKind::Fields);
+    let payload = weighing(&bytes, ("0.01253 g", "9.80665 m/s\u{b2}"));
+    let got = labels(&decoder, &payload);
+    assert_eq!(
+        got.first().map(String::as_str),
+        Some("Weighing mass=12.5 mg push=9.81 m/s\u{b2} ok=true"),
+        "{got:?}"
+    );
+    assert_eq!(
+        tooltip(&decoder, &payload),
+        pairs(&[("mass", "12.53 mg"), ("push", "9.807 m/s\u{b2}"), ("ok", "true")])
+    );
+    let mut p = Packet::default();
+    decoder.packet(&payload, 0, &mut p);
+    let fields: Vec<(String, String, String)> = p.fields().map(|f| (f.name.to_owned(), f.value.to_owned(), f.unit.to_owned())).collect();
+    assert_eq!(fields.first(), Some(&("mass".to_owned(), "12.53".to_owned(), "mg".to_owned())), "{fields:?}");
+}

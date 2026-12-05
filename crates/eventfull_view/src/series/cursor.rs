@@ -12,7 +12,7 @@ use shrink_wrap::prelude::*;
 use ww_tape::{Element, SeriesStretch};
 
 use super::scale::{Digits, DigitsFrom, FixedWidth, LaneDigits, NumberWidth, ValueAxis};
-use super::{SeriesChains, SeriesTrack, read};
+use super::{DisplayUnit, SeriesChains, SeriesTrack, read};
 use crate::digits::{MinusSign, StackText};
 use crate::{Text, TextList, Texts};
 
@@ -153,7 +153,7 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     chains: &C,
     track: &SeriesTrack,
     (t, at, s, readout): (i64, CursorSample, Option<&LayerStretch>, CursorReadout),
-    (unit, names, axis, (digits, from, width)): (&str, &[String], ValueAxis, (Digits, DigitsFrom, NumberWidth)),
+    (unit, names, axis, (digits, from, width)): (DisplayUnit<'_>, &[String], ValueAxis, (Digits, DigitsFrom, NumberWidth)),
     (texts, values, raw): (&mut Texts, &mut Vec<f64>, &mut read::RawBufs),
 ) -> Result<(TextList, Option<(u64, i64)>), StoreError> {
     let channels = track.channels.max(1);
@@ -217,7 +217,7 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             } else {
                 lane
             };
-            write!(f, "{}", digits.fixed_shown(x, unit, fixed))
+            write!(f, "{}", digits.fixed_shown(x, unit.symbol(), fixed))
         })
     };
     for c in 0..channels {

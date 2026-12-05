@@ -40,7 +40,7 @@ fn lane(start_s: f64, span_s: f64, len_px: f64, wrap: Option<Wrap>) -> (SeriesLa
         orientation: Orientation::Horizontal,
         across_px: 72.0,
         channels: Channels::Auto,
-        unit: "rad",
+        unit: "rad".into(),
         names: &[],
         value: &Default::default(),
         cursor: None,
