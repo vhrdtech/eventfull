@@ -72,7 +72,12 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
         CallOwned::Detach(Detach { file: file(3) }),
         CallOwned::PutItem(item()),
         CallOwned::DeleteItem(DeleteItem { id: project_entry }),
-        CallOwned::PutMapSegment(PutMapSegment { from: ClockKey(2), to: ClockKey(1), segment: segment() }),
+        CallOwned::PutMapSegment(PutMapSegment {
+            from: ClockKey(2),
+            to: ClockKey(1),
+            segment: segment(),
+            one_way: false,
+        }),
         CallOwned::DropMapSegment(DropMapSegment { from: ClockKey(2), to: ClockKey(1), a0: Tick(-5) }),
         CallOwned::Pin(Pin {
             track: TrackId(5),

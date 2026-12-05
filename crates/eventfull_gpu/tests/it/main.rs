@@ -14,6 +14,7 @@ mod overlay;
 mod packets;
 mod pictures;
 mod series;
+mod viewer;
 mod window;
 
 use std::cell::{Cell, RefCell};

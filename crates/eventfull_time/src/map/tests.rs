@@ -184,3 +184,82 @@ fn manual_segments_replace_the_estimated_map_where_they_lie() {
     );
     assert_eq!(estimated.with_manual(&[]), Ok(estimated.clone()));
 }
+
+#[test]
+fn a_one_way_map_maps_a_replay_and_has_no_inverse() {
+    // video ticks [0, 100) show source [1000, 1100); [100, 150) replay source [1040, 1090) at half speed... and
+    // [150, ..) go on from source 1100
+    let segments = vec![
+        seg(0, Some(100), 1_000, 1, 1, 0),
+        seg(100, Some(200), 1_040, 1, 2, 0),
+        seg(200, None, 1_100, 1, 1, 0),
+    ];
+    assert_eq!(ClockMap::new(A, B, segments.clone()), Err(MapError::NotIncreasing { index: 1 }));
+    let m = ClockMap::one_way(A, B, segments).expect("ordered sources");
+    assert!(m.is_one_way());
+    assert_eq!(m.inverse(), Err(MapError::OneWay));
+    assert_eq!(m.convert(At::new(A, Tick(50)), Rounding::Floor).map(|p| p.at.tick), Ok(Tick(1_050)));
+    assert_eq!(m.convert(At::new(A, Tick(120)), Rounding::Floor).map(|p| p.at.tick), Ok(Tick(1_050)));
+    assert_eq!(
+        ClockMap::one_way(A, B, vec![seg(0, Some(10), 0, 1, 1, 0), seg(5, None, 0, 1, 1, 0)]),
+        Err(MapError::Unordered { index: 1 }),
+        "source ranges still may not overlap"
+    );
+    // source 1050 is shown twice: the pieces over [1045, 1055) are two, one per showing
+    let pieces = m.pieces(span(1_045, 1_055));
+    let got: Vec<(usize, TickSpan)> = pieces.iter().map(|p| (p.index, p.source)).collect();
+    assert_eq!(got, vec![(0, span(45, 55)), (1, span(110, 130))]);
+    assert!(m.pieces(span(2_000, 2_010)).iter().all(|p| p.index == 2));
+    assert_eq!(m.pieces(span(0, 900)), vec![]);
+}
+
+#[test]
+fn pieces_of_a_two_way_map_are_its_inverse_image() {
+    let m = ClockMap::new(A, B, vec![seg(0, Some(10), 0, 1, 3, 0), seg(20, Some(30), 100, 3, 1, 0)]).expect("valid");
+    let inv = m.inverse().expect("fits");
+    for (lo, hi) in [(0, 2), (1, 4), (0, 200), (3, 101), (101, 105), (50, 60)] {
+        let q = span(lo, hi);
+        let pieces = m.pieces(q);
+        let hull = pieces.iter().map(|p| p.source).reduce(|a, b| a.hull(b));
+        // the inverse's image is cut to whole source segments, so the hull of the pieces sits inside it
+        let image = inv.image(q).hull;
+        match (hull, image) {
+            (Some(h), Some(i)) => assert!(i.start() <= h.start() && h.end() <= i.end(), "{q:?}: {h:?} in {i:?}"),
+            (None, None) => {}
+            other => panic!("{q:?}: {other:?}"),
+        }
+        // every source tick landing in the query is in a piece
+        for a in -5..40 {
+            let Ok(p) = m.convert(At::new(A, Tick(a)), Rounding::Floor) else {
+                continue;
+            };
+            if q.contains(p.at.tick) {
+                assert!(pieces.iter().any(|x| x.source.contains(Tick(a))), "{q:?}: tick {a} lands in it");
+            }
+        }
+    }
+}
+
+#[test]
+fn composing_with_a_one_way_map_is_one_way() {
+    let edit = ClockMap::one_way(A, B, vec![seg(0, Some(10), 100, 1, 1, 0), seg(10, Some(20), 100, 1, 1, 0)]).expect("valid");
+    let wall = ClockMap::new(B, C, vec![seg(0, None, 5_000, 2, 1, 1)]).expect("valid");
+    let m = edit.then(&wall, Refit::Refuse).expect("composes");
+    assert!(m.is_one_way());
+    assert_eq!(m.convert(At::new(A, Tick(3)), Rounding::Floor), m.convert(At::new(A, Tick(13)), Rounding::Floor));
+    assert_eq!(m.convert(At::new(A, Tick(13)), Rounding::Floor).map(|p| (p.at.tick, p.error)), Ok((Tick(5_206), 1)));
+    let before = ClockMap::offset(C, A, Tick(0), Tick(0));
+    assert!(before.then(&edit, Refit::Refuse).expect("composes").is_one_way());
+    let manual = edit.with_manual(&[seg(5, Some(15), 200, 1, 1, 0)]).expect("one-way takes any order");
+    assert!(manual.is_one_way());
+}
+
+#[test]
+fn order_counts_both_error_bounds() {
+    let p = |tick: i64, error: u64| Mapped { at: At::new(B, Tick(tick)), error };
+    assert_eq!(p(100, 2).order(&p(105, 2)), Some(TimeOrder::Before));
+    assert_eq!(p(100, 3).order(&p(105, 2)), Some(TimeOrder::Within));
+    assert_eq!(p(105, 0).order(&p(100, 4)), Some(TimeOrder::After));
+    assert_eq!(p(100, 0).order(&Mapped::exact(At::new(B, Tick(100)))), Some(TimeOrder::Within));
+    assert_eq!(p(100, 0).order(&Mapped::exact(At::new(A, Tick(200)))), None);
+}

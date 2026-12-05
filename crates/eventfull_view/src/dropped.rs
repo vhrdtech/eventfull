@@ -21,7 +21,12 @@ pub struct DroppedMark {
 /// The mark of `dropped` on `axis`, ticks at seconds `aff`; None when nothing was dropped or the last item dropped
 /// starts before the axis.
 pub(crate) fn mark(dropped: Option<Dropped>, axis: &TimeAxis, aff: &Affine) -> Option<DroppedMark> {
+    mark_by(dropped, axis, |t| aff.x(Tick(t)))
+}
+
+/// The mark of `dropped` on `axis`, ticks at `seconds`; None as for [mark], or where `seconds` gives NaN.
+pub(crate) fn mark_by(dropped: Option<Dropped>, axis: &TimeAxis, seconds: impl Fn(i64) -> f64) -> Option<DroppedMark> {
     let d = dropped?;
-    let end = axis.along_clamped(aff.x(Tick(d.last_tick_dropped)));
+    let end = axis.along_clamped(seconds(d.last_tick_dropped));
     (end > 0.0).then_some(DroppedMark { along: (0.0, end), items: d.items.end - d.items.start })
 }

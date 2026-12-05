@@ -6,6 +6,7 @@ mod catalogue;
 mod chains;
 mod checkpoints;
 mod claims;
+mod clock_maps;
 mod common;
 mod compact;
 mod cut;

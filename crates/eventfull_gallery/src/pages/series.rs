@@ -621,6 +621,7 @@ fn show_panel(
         covered: None,
         axis: &band.axis,
         clock: &band.clock,
+        map: None,
         orientation: o,
         across_px: f64::from(bands.lane_px),
         channels,

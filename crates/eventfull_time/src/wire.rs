@@ -19,23 +19,32 @@ pub struct ClockDef<'i> {
     pub label: &'i str,
 }
 
-/// A [ClockMap] on the wire: segments in ascending order, strictly increasing. A map [ClockMap::new] refuses doesn't
-/// decode.
+/// A [ClockMap] on the wire: segments in ascending order, strictly increasing unless the map is one-way. A map
+/// [ClockMap::new] or [ClockMap::one_way] refuses doesn't decode.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq), validate = validate_map)]
 pub struct ClockMapDef<'i> {
     pub from: ClockKey,
     pub to: ClockKey,
     pub segments: RefVec<'i, MapSegment>,
+    /// The map converts forward only ([ClockMap::is_one_way]).
+    #[default = false]
+    #[since = "w1.1"]
+    pub one_way: bool,
 }
 
 /// The segments of a map record, borrowed or owned.
 trait Segments {
     fn segments(&self) -> Result<Vec<MapSegment>, shrink_wrap::Error>;
+    fn one_way(&self) -> bool;
 }
 
 impl Segments for ClockMapDef<'_> {
     fn segments(&self) -> Result<Vec<MapSegment>, shrink_wrap::Error> {
         self.segments.iter().collect()
+    }
+
+    fn one_way(&self) -> bool {
+        self.one_way
     }
 }
 
@@ -43,6 +52,10 @@ impl Segments for ClockMapDef<'_> {
 impl Segments for ClockMapDefOwned {
     fn segments(&self) -> Result<Vec<MapSegment>, shrink_wrap::Error> {
         Ok(self.segments.clone())
+    }
+
+    fn one_way(&self) -> bool {
+        self.one_way
     }
 }
 
@@ -53,7 +66,7 @@ impl Segments for ClockMapDefOwned {
 fn validate_map(m: &impl Segments) -> Result<(), shrink_wrap::Error> {
     let segments = m.segments()?;
     // the keys don't matter to the order of segments
-    ClockMap::new(ClockKey(0), ClockKey(0), segments)
+    ClockMap::of_kind(ClockKey(0), ClockKey(0), segments, m.one_way())
         .map(drop)
         .map_err(|_| shrink_wrap::Error::SubtypeOutOfRange)
 }
@@ -83,11 +96,12 @@ impl ClockMap {
             from: self.from(),
             to: self.to(),
             segments: RefVec::Slice { slice: self.segments() },
+            one_way: self.is_one_way(),
         }
     }
 
-    /// The map of a wire record, refused where [ClockMap::new] refuses it; a segment that doesn't decode is refused as
-    /// unordered at its index.
+    /// The map of a wire record, refused where [ClockMap::new] (or [ClockMap::one_way]) refuses it; a segment that
+    /// doesn't decode is refused as unordered at its index.
     pub fn from_def(def: &ClockMapDef<'_>) -> Result<Self, MapError> {
         #[expect(
             clippy::map_err_ignore,
@@ -99,7 +113,7 @@ impl ClockMap {
             .enumerate()
             .map(|(index, s)| s.map_err(|_| MapError::Unordered { index }))
             .collect::<Result<Vec<_>, _>>()?;
-        Self::new(def.from, def.to, segments)
+        Self::of_kind(def.from, def.to, segments, def.one_way)
     }
 }
 
@@ -129,7 +143,12 @@ impl TryFrom<&ClockDefOwned> for Clock {
 #[cfg(feature = "std")]
 impl From<&ClockMap> for ClockMapDefOwned {
     fn from(m: &ClockMap) -> Self {
-        Self { from: m.from(), to: m.to(), segments: m.segments().to_vec() }
+        Self {
+            from: m.from(),
+            to: m.to(),
+            segments: m.segments().to_vec(),
+            one_way: m.is_one_way(),
+        }
     }
 }
 
@@ -137,8 +156,8 @@ impl From<&ClockMap> for ClockMapDefOwned {
 impl TryFrom<&ClockMapDefOwned> for ClockMap {
     type Error = MapError;
 
-    /// Refused where [ClockMap::new] refuses it.
+    /// Refused where [ClockMap::new] (or [ClockMap::one_way]) refuses it.
     fn try_from(def: &ClockMapDefOwned) -> Result<Self, MapError> {
-        Self::new(def.from, def.to, def.segments.clone())
+        Self::of_kind(def.from, def.to, def.segments.clone(), def.one_way)
     }
 }

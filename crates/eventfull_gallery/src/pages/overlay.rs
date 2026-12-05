@@ -537,6 +537,7 @@ fn series_lane(
         covered: None,
         axis: &band.axis,
         clock: &band.clock,
+        map: None,
         orientation: vo,
         across_px,
         channels: Channels::Overlay,

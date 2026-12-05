@@ -10,6 +10,7 @@ use eventfull_store::{TrackFacts, Tracks};
 use eventfull_view::arrange::Arrangement;
 use eventfull_view::{LayoutOwned, Orientation};
 
+use super::expected::{Expected, ExpectedLane, NO_DATA};
 use super::lane_menu;
 use crate::theme::Theme;
 use crate::window;
@@ -79,15 +80,15 @@ struct EdgeDrag {
 
 impl Heads {
     /// Takes the pointer over the heads of `a` drawn at `origin`: a note on the hovered name from `notes` under its
-    /// track's kind from `kinds`, the lane's
-    /// menu, told by `known` whether a lane's items move and its colour, a drag or a double-click on a lane's lower edge; the menu and
-    /// the edge write into `layout`. A drag on an edge past either end of the lanes' area moves `scroll`.
+    /// track's kind from `kinds`, an expected lane named by `expected` while its track is not in `tracks`, the lane's
+    /// menu, told by `moves` whether a lane's items move and its colour, a drag or a double-click on a lane's lower edge;
+    /// the menu and the edge write into `layout`. A drag on an edge past either end of the lanes' area moves `scroll`.
     pub(super) fn frame(
         &mut self,
         ui: &Ui,
         (origin, a, scroll): (Pos2, &Arrangement, &mut f32),
         (theme, tracks, notes, moves): (&Theme, &Tracks, Option<&LaneNotes>, &dyn Fn(TrackId) -> lane_menu::Laid),
-        kinds: &BTreeMap<TrackId, String>,
+        (kinds, expected): (&BTreeMap<TrackId, String>, &Expected),
         layout: &mut LayoutOwned,
     ) -> Option<LaneResize> {
         self.rects.clear();
@@ -98,7 +99,10 @@ impl Heads {
             self.rects.push((track, head));
             let shown = head.intersect(area);
             if shown.is_positive() {
-                let resp = note(ui, (theme, shown), (track, tracks.get(track), kinds.get(&track).map(String::as_str)), notes);
+                let facts = tracks.get(track);
+                let name = facts.map(|f| f.display.as_str()).or_else(|| expected.get(track).map(ExpectedLane::name));
+                let kind = kinds.get(&track).map(String::as_str).or_else(|| facts.is_none().then_some(NO_DATA));
+                let resp = note(ui, (theme, shown), (track, name.unwrap_or_default(), facts, kind), notes);
                 // a secondary click opens the menu; the head takes no clicks, so chips and buttons over it keep theirs.
                 // A click inside leaves it open, so the digits step more than once; a choice of time closes it.
                 let open = resp.hovered() && ui.input(|i| i.pointer.secondary_clicked());
@@ -180,15 +184,14 @@ impl Heads {
     }
 }
 
-/// The head of `track` named for assistive tools; while the pointer rests there, a compact tooltip: its name, its kind
-/// and item type `kind`, and the first paragraph of the host's note (TL-143).
+/// The head of `track`, `name`, named for assistive tools; while the pointer rests there, a compact tooltip: its name,
+/// its kind and item type `kind`, and the first paragraph of the host's note (TL-143).
 fn note(
     ui: &Ui,
     (theme, shown): (&Theme, Rect),
-    (track, facts, kind): (TrackId, Option<&TrackFacts>, Option<&str>),
+    (track, name, facts, kind): (TrackId, &str, Option<&TrackFacts>, Option<&str>),
     notes: Option<&LaneNotes>,
 ) -> Response {
-    let name = facts.map_or("", |f| f.display.as_str());
     let resp = ui.interact(shown, ui.id().with(("eventfull-lane-head", track.0)), Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, name));
     if !resp.hovered() {

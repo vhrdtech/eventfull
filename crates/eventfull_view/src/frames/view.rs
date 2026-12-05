@@ -5,7 +5,7 @@ use std::task::Poll;
 
 use eventfull_time::Tick;
 
-use super::{FrameRef, FrameSource, Picture};
+use super::{FrameRef, FrameSource, Picture, PictureZoom};
 
 /// What the frame view shows.
 #[derive(Debug, Clone)]
@@ -30,6 +30,7 @@ pub struct FrameView {
     shown: Option<Shown>,
     waiting: Option<FrameRef>,
     reading: bool,
+    zoom: PictureZoom,
 }
 
 impl FrameView {
@@ -93,6 +94,16 @@ impl FrameView {
     /// The cursor's frame while its picture is being decoded.
     pub fn waiting(&self) -> Option<FrameRef> {
         self.waiting
+    }
+
+    /// Where the picture sits: it stays through other frames and times without one (TL-168).
+    pub fn zoom(&self) -> &PictureZoom {
+        &self.zoom
+    }
+
+    /// [Self::zoom], to zoom, pan and fit it.
+    pub fn zoom_mut(&mut self) -> &mut PictureZoom {
+        &mut self.zoom
     }
 
     /// Whether the index is reading the cursor's frame: which one it is is not known yet.

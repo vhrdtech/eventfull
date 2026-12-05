@@ -416,6 +416,7 @@ fn panel(ui: &Ui, p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2
         covered: panel.covered_s.map(seconds),
         axis: &axis,
         clock,
+        map: None,
         orientation: o,
         across_px: f64::from(lane_px),
         channels: panel.channels,

@@ -6,8 +6,8 @@
 //! One arrangement serves both orientations ([Orientation] in [WindowSettings], S1): the window turns as a whole, and
 //! nothing else changes. Lanes sit side by side across the time axis: rows under a header column when time runs
 //! across, columns under a head band when it runs down. The wheel's two axes turn with the window: a wheel turned along
-//! the lanes' stack scrolls them across, one turned along time (sideways when time runs across) scrolls time; Shift
-//! scrolls time with either, Alt scrolls faster ([wheel]).
+//! the lanes' stack scrolls them across, one turned along time (sideways when time runs across) scrolls time; the
+//! host's along key scrolls time with either, its fast key scrolls faster ([wheel], [WheelPreset](crate::WheelPreset)).
 //!
 //! The arrangement speaks in screen points from the window's top left corner ([Area]): it is the one place where
 //! orientation turns along and across into x and y. Lanes keep their own along and across coordinates for their
@@ -583,11 +583,11 @@ pub struct Wheel {
     pub dx: f32,
     /// Delta down the screen, positive down.
     pub dy: f32,
-    /// Shift held: either delta scrolls time (TL-145).
+    /// The host's along key held ([WheelKeys::along](crate::WheelKeys)): either delta scrolls time (TL-145).
     pub along: bool,
-    /// Alt held: the wheel moves [FAST_WHEEL] times as far (TL-145).
+    /// The fast key held: the wheel moves [FAST_WHEEL] times as far (TL-145).
     pub fast: bool,
-    /// Ctrl (Cmd) held: the widget zooms instead.
+    /// The zoom key held: the widget zooms instead.
     pub zoom: bool,
     /// Which way time runs on screen: the wheel's axes turn with it.
     pub orientation: Orientation,
@@ -602,21 +602,21 @@ pub enum WheelAction {
     Across(f32),
 }
 
-/// How many times as far the wheel moves with Alt held (TL-145).
+/// How many times as far the wheel moves with the fast key held (TL-145).
 pub const FAST_WHEEL: f32 = 5.0;
 
 /// What the wheel event `w` does to a view.
 ///
 /// The wheel scrolls the lanes and the wheel sideways scrolls time, with the wheel's axes turned as the window is.
-/// Shift scrolls time whichever way the wheel turned, so a mouse without a sideways wheel reaches it. Alt moves
-/// [FAST_WHEEL] times as far.
+/// The along key scrolls time whichever way the wheel turned, so a mouse without a sideways wheel reaches it. The fast
+/// key moves [FAST_WHEEL] times as far. Which keys these are, the host's [WheelPreset](crate::WheelPreset) says.
 ///
 /// A wheel turned up or down moves what it scrolls up or down on screen, a wheel turned sideways (a tilt, a touchpad
 /// swiped across) moves it sideways. Time across ([Orientation::Horizontal]): up and down scroll the
 /// lanes, down showing lanes further on; sideways scrolls time, right and down being later. Time down
 /// ([Orientation::Vertical]): up and down scroll time, down being later; sideways scrolls the lane columns, right
-/// showing lanes further on. With Shift, down and right are later in both. None with Ctrl held, which zooms, or with no
-/// delta. A delta both ways goes the larger way only.
+/// showing lanes further on. With the along key, down and right are later in both. None with the zoom key held, or
+/// with no delta. A delta both ways goes the larger way only.
 pub fn wheel(w: Wheel) -> Option<WheelAction> {
     if w.zoom {
         return None;

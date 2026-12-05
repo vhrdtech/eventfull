@@ -101,7 +101,7 @@ fn constructor_rules_hold_on_the_wire() {
         vec![segment(0, Some(10), 0), segment(5, None, 1000)],
         vec![segment(0, Some(10), 1000), segment(10, None, 0)],
     ] {
-        let def = ClockMapDefOwned { from: ClockKey(2), to: ClockKey(1), segments };
+        let def = ClockMapDefOwned { from: ClockKey(2), to: ClockKey(1), segments, one_way: false };
         assert!(ClockMap::try_from(&def).is_err());
         assert!(ClockMapDefOwned::from_ww_bytes_owned(&def.to_ww_bytes_owned().expect("encodes")).is_err());
         let bytes = def.to_ww_bytes_owned().expect("encodes");
@@ -134,4 +134,20 @@ fn clock_and_map_records() {
     assert_eq!(ClockMap::from_def(&ClockMapDef::from_ww_bytes(&bytes).expect("decodes")).expect("valid"), map);
     let mut scratch = [0u8; 256];
     assert_eq!(map.to_def().to_ww_bytes(&mut scratch).expect("encodes"), bytes.as_slice());
+}
+
+#[test]
+fn a_one_way_map_keeps_its_kind_on_the_wire() {
+    // a replay: source ticks [100, 200) again from video tick 1000
+    let map = ClockMap::one_way(ClockKey(3), ClockKey(1), vec![segment(0, Some(1_000), 0), segment(1_000, Some(1_100), 100)])
+        .expect("ordered sources");
+    let def = ClockMapDefOwned::from(&map);
+    assert!(def.one_way);
+    let bytes = rt(&def);
+    let back = ClockMap::from_def(&ClockMapDef::from_ww_bytes(&bytes).expect("decodes")).expect("valid");
+    assert_eq!(back, map);
+    assert!(back.is_one_way());
+    // the same segments as a two-way map don't decode: they go back
+    let two_way = ClockMapDefOwned { one_way: false, ..def };
+    assert!(ClockMapDefOwned::from_ww_bytes_owned(&two_way.to_ww_bytes_owned().expect("encodes")).is_err());
 }

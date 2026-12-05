@@ -811,6 +811,7 @@ fn lay_out_lane(
                 covered: readers.covered(facts.run, facts.clock),
                 axis,
                 clock,
+                map: None,
                 orientation: c.r.orientation,
                 across_px,
                 channels: match (value, look.as_ref()) {

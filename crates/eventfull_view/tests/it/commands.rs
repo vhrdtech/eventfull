@@ -86,6 +86,7 @@ fn ids_are_unique_and_parse_back() {
         Command::ZoomOut,
         Command::GoTo(Tick(-3)),
         Command::PinView(true),
+        Command::ViewerFullscreen,
         Command::NextItem,
         Command::PreviousItem,
         Command::NextError,
@@ -452,4 +453,18 @@ fn layout_commands_undo_and_redo() {
     assert_eq!(layout.lanes, LayoutOwned::new("x").lanes);
     assert_ne!(layout, after_all);
     assert_eq!(apply(&Command::UndoLayout, &mut v, &mut layout, &mut h, &env), Err(CommandError::NothingToUndo));
+}
+
+#[test]
+fn the_fullscreen_command_shows_the_viewer_and_puts_it_back() {
+    let env = Env::new();
+    let mut v = view(0.0, 1.0);
+    let mut layout = LayoutOwned::new("x");
+    let mut history = CommandHistory::new();
+    let toggle = Command::from_id("view.viewer_fullscreen", Vec::new()).expect("listed");
+    for on in [true, false] {
+        apply(&toggle, &mut v, &mut layout, &mut history, &env).expect("runs");
+        assert_eq!(v.viewer_fullscreen(), on);
+    }
+    assert!(!history.can_undo(), "no layout change");
 }

@@ -123,6 +123,7 @@ fn time_types() {
             MapSegment::new(Tick(1_000_000), None, Tick(20_000_000_000), Ratio64::new(50_000, 3).expect("positive"), 12)
                 .expect("not empty"),
         ],
+        one_way: false,
     });
     rt(&Period::new(Ratio64::new(62_500, 3).expect("positive")));
     for origin in [

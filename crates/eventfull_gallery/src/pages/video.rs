@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use egui::{RichText, Sense, Ui, UiBuilder, vec2};
-use eventfull_gpu::pictures::{paint_frame_view, paint_picture_lane};
+use eventfull_gpu::pictures::paint_picture_lane;
 use eventfull_sample_decoders::video::SampleVideo;
 use eventfull_samples::store::SampleStore;
 use eventfull_time::{AxisAnchor, SampleRate, Tick, TickSpan};
@@ -19,6 +19,7 @@ use exact_units::Magnitude;
 
 use super::ruler::view_orientation;
 use super::transport::controls;
+use super::viewer;
 use crate::{Globals, Page, PageEntry, Story};
 
 inventory::submit! {
@@ -33,7 +34,8 @@ inventory::submit! {
             setup: "Generated video frames played against the transport's cursor: a frame view of the cursor's frame, a \
                     picture lane of frames at zoom along the same window, and the timeline over the sample store.",
             try_it: "Click on the timeline to move the cursor: the frame view shows that instant's frame. Press Space to \
-                     play, and zoom with Ctrl and the wheel to see the picture lane show more or fewer frames.",
+                     play, and zoom with Ctrl and the wheel to see the picture lane show more or fewer frames. Over the frame \
+                     view the wheel zooms the picture, and F shows it fullscreen.",
             solution: "The video is a frame source on the same clock as the tracks. The frame view and the picture lane \
                        read frames by tick, so they follow the cursor and the window like any lane.",
         },
@@ -143,6 +145,7 @@ impl Page for VideoPage {
             ui.label("No sample store.");
             return;
         };
+        viewer::keys(ui, view);
         controls(ui, &g.theme, view, None);
         if g.pictures.is_none() {
             ui.label(RichText::new("Video frames draw with wgpu: run the gallery on eframe's wgpu renderer.").color(g.theme.colors.error));
@@ -180,7 +183,7 @@ impl Page for VideoPage {
         if let (Some(video), Some(pictures)) = (self.video.as_ref(), g.pictures.as_ref()) {
             self.frame_view.update(&**video, view.cursor());
             let fv = top.shrink2(vec2(0.0, 2.0));
-            paint_frame_view(ui.painter(), fv, &g.theme, &mut pictures.borrow_mut(), &self.frame_view);
+            viewer::show(ui, fv, &g.theme, &mut pictures.borrow_mut(), &mut self.frame_view, view);
         }
         self.picture_lane(ui, g, strip, along);
     }

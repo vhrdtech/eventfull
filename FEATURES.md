@@ -114,8 +114,17 @@ checked against the code on 3 Dec 2026.
 - 🚧 **CORE-28 clock-domains**
   - Clocks, maps with error bounds and manual map segments relate clock domains (CORE-62, CORE-125); `Tracks::has_path`
     finds a join.
+  - A manual segment may be one-way (an edit of a source); core wire w3.2. A map track holds an estimated map as
+    `MapItem`s, its pair in the dimensions (`eventfull_core/src/map_track.rs`).
+  - `Store::clock_graph` takes per pair the map track, else the runs' maps (a differing one is a conflict), with the
+    manual segments in force. The pairs form a forest: a map closing a loop is left out and named, a manual one
+    refused. A route composes the path's maps and reports them; a one-way map is walked forward only.
+  - A manual segment from a tick on shifts a track's tail without rewriting an item (legacy `Track::timeshift`).
+  - Where: `eventfull_store/src/clock_graph.rs`, `map_track.rs`. Tested: `eventfull_store/tests/it/clock_maps.rs`.
   - Where: `eventfull_store/src/catalogue.rs`, `timeline.rs`; eventfull_view `ruler/clock.rs`; TL-23 the widget side.
-  - Open: reads apply no map (`Missing::OtherClock`); map tracks; stretch-to-fit with a warning; clock sync over CAN.
+  - A series lane draws through a map from its clock to the axis' (`SeriesLaneInput::map`), each piece by its own
+    segment, a replay twice (`eventfull_view/src/series/through.rs`, tested in `tests/it/series_through.rs`).
+  - Open: event lanes and reads apply no map (`Missing::OtherClock`); the widget passes no route yet (TL-23); stretch-to-fit with a warning; clock sync over CAN.
 - 🚧 **CORE-29 wall-clock-timestamps**
   - The wall clock is a `Clock` with `ClockOrigin::UnixEpoch`; a jump is a new map segment, a backward step a gap
     (CORE-62).
@@ -232,8 +241,10 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-62 time-types**
   - Crate `eventfull_time`: `Clock`, `Tick`, `TickSpan`, `Period`, `ClockMap` with exact inverse and composition,
     `EpochChain`, `AxisAnchor`; no_std, wasm32.
-  - Where: `crates/eventfull_time/src/`; wire forms under feature `shrink_wrap` (`wire.rs`, wire `w1.0`, CORE-135).
-  - Tested: `eventfull_time/tests/it/` (`map_props.rs`, `wire.rs`, `exact_positions.rs`), `map/tests.rs`.
+  - One-way maps (`ClockMap::one_way`) map several source ranges onto one and convert forward only; `ClockMap::pieces`
+    gives the source ranges over a target span, `Mapped::order` orders two points within their error bounds (CORE-28).
+  - Where: `crates/eventfull_time/src/`; wire forms under feature `shrink_wrap` (`wire.rs`, wire `w1.1`, CORE-135).
+  - Tested: `eventfull_time/tests/it/` (`map_props.rs`, `wire.rs`, `exact_positions.rs`, `drift.rs`), `map/tests.rs`.
 - ✅ **CORE-63 core-contract**
   - `eventfull_core` holds wire_weaver types only, no I/O: `TrackId`, `RunRecord`, `RunId`, the `Project` trait,
     `UserItem`s, media and hints types.
@@ -543,7 +554,7 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/compact.rs`, `project/compact.rs`, `layout.rs` (`compact_part`).
   - Tested: `tests/it/compact.rs`.
 - ✅ **CORE-135 saved-format-w1**
-  - Saved types on stable wire_weaver lines (w1, w2, w3); `eventfull-evolution check` in `just lint`; each piece states its wire (CORE-155).
+  - Saved types on stable wire_weaver lines (w1 to w4); `eventfull-evolution check` in `just lint`; each piece states its wire (CORE-155).
   - Where: `crates/eventfull_evolution/`; AGENTS.md *Saved formats*.
   - Tested: `eventfull_core/tests/it/evolution.rs`.
 - ✅ **CORE-136 track-gaps**
@@ -655,6 +666,7 @@ checked against the code on 3 Dec 2026.
     The `FileFormat` item and type are gone; core and view moved to wire `w3.0` for it.
   - A tape's producer states ww_tape's own line: w2.0 and older read, a newer major line is refused by its line
     (`Refused::WireLine` of crate `ww_tape`), from a piece head or a definition.
+    Core moved to wire `w4.0` and view to `w5.0` with it: typed items and dimensions are ww_tape's w2 line.
   - Where: `eventfull_store/src/describe.rs` (`own_wire`, `wire_refusal`, `tape_line_refusal`), `read/mod.rs`
     (`read_err`), `project/mod.rs` (`head_project`), `error.rs`.
   - Tested: `eventfull_store/tests/it/format.rs` (`a_tape_of_a_newer_ww_tape_line_is_refused_by_its_line`), `read_id.rs`,
@@ -1299,8 +1311,8 @@ checked against the code on 3 Dec 2026.
     `a_hovered_packet_shows_its_card`.
 - ✅ **TL-145 wheel-modifiers**
   - Shift+wheel scrolls time; Alt goes `FAST_WHEEL` (5) times as far; Alt+Shift both; Ctrl zooms.
-  - Where: `eventfull_view/src/arrange/mod.rs` (`Wheel::along`, `Wheel::fast`), `eventfull_timeline/src/window/mod.rs`
-    (`Turn` undoes egui's Alt fold).
+  - Where: `eventfull_view/src/arrange/mod.rs` (`Wheel::along`, `Wheel::fast`), `eventfull_timeline/src/window/mod.rs`,
+    `src/input.rs` (`WheelTurn` undoes egui's folds). These are eventfull's preset (IX-23).
   - Tested: `eventfull_timeline/tests/ui/window.rs` (`shift_turns_either_wheel_along_time`, `alt_*`);
     `eventfull_view/tests/it/arrange.rs`.
   - Open: with time down, a mouse without a sideways wheel scrolls lane columns by the chips and scroll bar only.
@@ -1347,6 +1359,14 @@ checked against the code on 3 Dec 2026.
   - Tested: `stretch.rs` unit tests (period, level, channels, chunking); `tests/it/play.rs`
     `sound_faster_than_real_time_is_heard_at_the_clock`,
     `each_speed_keeps_the_picture_on_the_clock_and_forward_the_sound`.
+- ✅ **TL-173 field-resolution**
+  - The fields fallback writes no digit of a quantity finer than its resolution. An integer-stored quantity's is its
+    step: the `Fixed` scale or the `Quantity` prefix.
+  - A float's is its type's decimal digits (6 or 15) of the largest quantity of its dimension in the same struct,
+    variant, tuple or sequence; without a larger one it is written as it is. A bundle declares no float precision.
+  - A value under half its resolution is "0" in the step's or that neighbour's prefix: "0 mm", never "59 zm".
+  - Where: `eventfull_view/src/decode/resolution.rs`, `decode/fields.rs`, `series/scale.rs`.
+  - Tested: `decode/tests.rs` `fields_write_quantities_to_their_resolution`.
 - ✅ **TL-160 unit-kinds**
   - A unit whose symbol names several kinds takes an SI prefix by its kind (`DisplayUnit`, `SeriesLook::kind`): "g"
     of a mass is grams ("12.5 mg"), of an acceleration standard gravity (no prefix); with no kind, none.
@@ -1491,9 +1511,13 @@ checked against the code on 3 Dec 2026.
   - Copy, cut and paste of the selected clips and user items, pasted at the playhead; duplicate in place; an Alt-drag
     moves a copy and leaves the original.
   - Open: paste across projects; the lane cut, copy and paste of TRK keep their own commands.
-- 📋 **TL-168 viewer-zoom**
-  - The wheel over `FrameView` zooms the picture about the pointer, a drag pans it, a double-click fits it again. The
-    zoom is a view only; it changes no clip.
+- ✅ **TL-168 viewer-zoom**
+  - The wheel over `FrameView` zooms the picture about the pointer, up to 64 times; a drag pans it; a double-click fits
+    it again. The zoom is a view only; it changes no clip.
+  - `eventfull_gpu::pictures::show_frame_view` is the widget; `paint_frame_view` paints the same zoom.
+  - Where: `eventfull_view/src/frames/zoom.rs` (`PictureZoom`); `eventfull_gpu/src/pictures/viewer.rs`.
+  - Tested: `eventfull_view/tests/it/frames.rs`; `eventfull_gpu/tests/it/viewer.rs`.
+  - Open: the zoom is not kept in a layout; no zoom command or readout beyond the frame's note.
 - ✅ **TL-169 sheet-bytes**
   - A lane's info sheet shows the track's bytes in memory (items or samples, summaries) and on disk, or "kept in
     memory" for a run with no file; each run's row adds the whole run's total.
@@ -1508,6 +1532,19 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_store/tests/it/bytes.rs` (memory run, file run, live run); `tests/ui/widget.rs`
     `the_i_button_opens_the_track_s_definition`; `widget/reads.rs` `a_run_followed_for_a_sheet_is_let_go_when_no_sheet_asks`.
   - Open: chunks a reader with neither a cache nor pieces in memory holds are not counted.
+- ✅ **TL-171 expected-lanes**
+  - A host lists the lanes it expects before their tracks are in the store (`Timeline::set_expected_lanes`): each an
+    `ExpectedLane`, the track's identity, path, clock, relations and hints, and how its items will be stored. A track
+    enters the catalogue only once a run that writes it opens, so a producer that waits or never runs has a lane only
+    this way.
+  - Each listed track not in the catalogue shows as a lane placed as its track's lane will be: its glyph and name
+    muted, "no data yet" in its body and as its kind in the name's tooltip, a series lane at a series lane's size. Once
+    the track is in the catalogue, its facts draw the lane; an empty list shows none. `Timeline::awaits_data` tells a
+    host which lanes have no data, `head_rect` and `lane_rect` where they are.
+  - Where: `eventfull_timeline/src/widget/expected.rs`, `widget/mod.rs` (`upkeep`, `expected_head`, `expected_body`),
+    `widget/heads.rs`.
+  - Tested: timeline kittest `tests/ui/expected.rs` (`an_expected_lane_shows_before_its_track_has_data`), unit
+    `the_revision_moves_only_when_the_list_changes`.
 - ✅ **TL-172 series-read-budget**
   - A series lane reads per point of its length at most `SeriesBudget::nodes_per_px` summary nodes (16) and
     `raw_bytes_per_px` bytes of raw samples (512), counted as the track stores a sample.
@@ -1581,6 +1618,7 @@ that model; the new viewer starts here.
     defaults.
 - 📋 **IX-11 input-mapping**
   - A host-replaceable table maps context, button, modifiers and gesture to commands, with presets per tool family.
+  - The wheel's mapping has presets (IX-23).
   - Open: the pointer table (fixed, TL-119); keys only today (`Timeline::set_edit_keys`, `set_transport_keys`).
 - 🚧 **IX-12 command-registry**
   - View commands by stable id and typed arguments (`Command`, `CommandArg`) in `COMMANDS`, run by `apply` on a
@@ -1629,13 +1667,24 @@ that model; the new viewer starts here.
   - Where: `eventfull_view/src/transport.rs`; `eventfull_timeline/src/widget/transport.rs`; gallery page Transport.
   - Tested: `eventfull_view/tests/it/transport.rs` (`l_and_j_step_one_times_each_way_and_k_pauses`,
     `the_top_speed_bounds_the_steps_and_slows_faster_play`).
-- 📋 **IX-23 wheel-presets**
-  - A host picks the wheel's mapping from presets: eventfull's (Shift scrolls time, Ctrl zooms, Alt five times as far,
-    TL-145) or DaVinci Resolve's (Ctrl+wheel scrolls time, Alt+wheel zooms). The first piece of IX-11's table.
-  - One mapping for every view of a host; a host's settings page picks a preset or binds keys and gestures by hand
-    (IX-11), and a key may mean different things in different contexts.
-- 📋 **IX-24 viewer-fullscreen**
-  - A view command shows the viewer (`FrameView`) fullscreen and back; the host binds its key.
+- ✅ **IX-23 wheel-presets**
+  - A host picks the wheel's mapping from `WheelPreset`: eventfull's (Shift scrolls time, Ctrl zooms, Alt five times as
+    far, TL-145) or DaVinci Resolve's (Ctrl scrolls time, Alt zooms, Shift five times as far). The first piece of
+    IX-11's table.
+  - One `InputMap` for every view of an egui context (`set_input_map`). A key may mean different things in different
+    contexts: over a picture or an XY plane every wheel zooms, and only the fast key changes it.
+  - Setting a map sets egui's zoom key, for the host's other widgets too.
+  - Where: `eventfull_view/src/input.rs`; `eventfull_timeline/src/input.rs`; gallery switch "Wheel".
+  - Tested: `eventfull_timeline/tests/ui/window.rs` (`under_resolve_s_preset_*`, `a_host_that_goes_back_*`);
+    `eventfull_gpu/tests/it/viewer.rs`; `eventfull_view/tests/it/arrange.rs`; `eventfull_gallery/tests/it/viewer.rs`.
+  - Open: keys and gestures bound by hand (IX-11).
+- ✅ **IX-24 viewer-fullscreen**
+  - `view.viewer_fullscreen` shows the viewer (`FrameView`) fullscreen and back (`ViewState::viewer_fullscreen`); the
+    host binds its key. The widget also asks the window to go fullscreen, and has an "Exit fullscreen" button.
+  - Where: `eventfull_view/src/command.rs`, `state.rs`; `eventfull_gpu/src/pictures/viewer.rs`; gallery pages Video and
+    Media (F, Esc).
+  - Tested: `eventfull_view/tests/it/commands.rs`; `eventfull_gpu/tests/it/viewer.rs`;
+    `eventfull_gallery/tests/it/viewer.rs`.
 
 ## Tracks and layout (`TRK`)
 
@@ -1713,6 +1762,7 @@ that model; the new viewer starts here.
   - One lane holds alternative versions (test runs, decoder settings), switched in place.
 - 📋 **TRK-15 time-shift-gestures**
   - Ctrl+drag shifts a track in time; "align these" from event pairs; an offset badge; UI of CORE-28 and TL-23.
+  - Storage side: a shift is a manual map segment with an author over the estimate (CORE-28).
   - Open: the UI; the store has manual map segments (`PutMapSegment`, `DropMapSegment`).
 - 📋 **TRK-16 value-formats-and-maps**
   - Per-track value formats without code, value-to-name maps from a file; beside TL-90's decoders.

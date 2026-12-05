@@ -97,6 +97,7 @@ fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOwned {
             from: ClockKey(u64::from(b % 2)),
             to: ClockKey(9),
             segment: segment(),
+            one_way: b & 4 != 0,
         }),
         17 => CallOwned::DropMapSegment(DropMapSegment {
             from: ClockKey(u64::from(b % 2)),

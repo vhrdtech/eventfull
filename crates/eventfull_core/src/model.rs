@@ -33,6 +33,15 @@ use crate::user::{
     TEXT_BYTES_MAX, UserItemOwned,
 };
 
+/// A manual map segment in force ([PutMapSegment]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManualSegment {
+    /// The segment.
+    pub segment: MapSegment,
+    /// It belongs to a one-way map ([PutMapSegment::one_way]).
+    pub one_way: bool,
+}
+
 /// What a project's calls have made of it: the part of a [ProjectModel] two models compare by.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProjectState {
@@ -45,7 +54,7 @@ pub struct ProjectState {
     /// User items by id.
     pub items: BTreeMap<EntryRef, UserItemOwned>,
     /// Manual map segments by (from, to, start).
-    pub segments: BTreeMap<(ClockKey, ClockKey, Tick), MapSegment>,
+    pub segments: BTreeMap<(ClockKey, ClockKey, Tick), ManualSegment>,
     /// Pins by (track, run), with their ranges.
     pub pins: BTreeMap<(TrackId, RunId), Option<ClockSpan>>,
     /// Attached files by id, at their current path.
@@ -128,13 +137,44 @@ impl ProjectState {
 
     /// The manual map segments from clock `from` to clock `to`, in order.
     pub fn manual_segments(&self, from: ClockKey, to: ClockKey) -> Vec<MapSegment> {
-        let range = (from, to, Tick(i64::MIN))..=(from, to, Tick(i64::MAX));
-        self.segments.range(range).map(|(_, s)| *s).collect()
+        self.manual(from, to).map(|s| s.segment).collect()
     }
 
-    /// `map` with the project's manual segments of its two clocks in force ([ClockMap::with_manual]).
+    /// Whether a manual segment from `from` to `to` belongs to a one-way map ([PutMapSegment::one_way]).
+    pub fn manual_one_way(&self, from: ClockKey, to: ClockKey) -> bool {
+        self.manual(from, to).any(|s| s.one_way)
+    }
+
+    /// The clock pairs with manual segments, each once, in order.
+    pub fn manual_pairs(&self) -> impl Iterator<Item = (ClockKey, ClockKey)> + '_ {
+        let mut last = None;
+        self.segments
+            .keys()
+            .filter_map(move |&(from, to, _)| (last.replace((from, to)) != Some((from, to))).then_some((from, to)))
+    }
+
+    fn manual(&self, from: ClockKey, to: ClockKey) -> impl Iterator<Item = &ManualSegment> + '_ {
+        let range = (from, to, Tick(i64::MIN))..=(from, to, Tick(i64::MAX));
+        self.segments.range(range).map(|(_, s)| s)
+    }
+
+    /// `map` with the project's manual segments of its two clocks in force ([ClockMap::with_manual]); one-way when a
+    /// manual segment is.
     pub fn with_manual(&self, map: &ClockMap) -> Result<ClockMap, MapError> {
-        map.with_manual(&self.manual_segments(map.from(), map.to()))
+        let segments = self.manual_segments(map.from(), map.to());
+        if self.manual_one_way(map.from(), map.to()) && !map.is_one_way() {
+            return map.clone().into_one_way().with_manual(&segments);
+        }
+        map.with_manual(&segments)
+    }
+
+    /// The map of the manual segments from `from` to `to` alone, for a pair with no estimate; None without one.
+    pub fn manual_map(&self, from: ClockKey, to: ClockKey) -> Option<Result<ClockMap, MapError>> {
+        let segments = self.manual_segments(from, to);
+        if segments.is_empty() {
+            return None;
+        }
+        Some(ClockMap::of_kind(from, to, segments, self.manual_one_way(from, to)))
     }
 
     /// The cut that removes the item numbered `ordinal` starting at `tick` of `track` of `run`, the first in order;
@@ -738,9 +778,8 @@ impl ProjectModel {
             CallOwned::PutMapSegment(p) => {
                 let a0 = p.segment.a0();
                 let lies = |o: &MapSegment| o.a0() != a0 && o.a1().is_none_or(|e| a0 < e) && p.segment.a1().is_none_or(|e| o.a0() < e);
-                let same = self.state.segments.range((p.from, p.to, Tick(i64::MIN))..=(p.from, p.to, Tick(i64::MAX)));
-                if let Some((_, o)) = same.into_iter().find(|(_, o)| lies(o)) {
-                    return Some(Err(Refusal::MapOverlap { a0: o.a0() }));
+                if let Some(o) = self.state.manual(p.from, p.to).find(|o| lies(&o.segment)) {
+                    return Some(Err(Refusal::MapOverlap { a0: o.segment.a0() }));
                 }
             }
             _ => {}
@@ -759,13 +798,20 @@ impl ProjectModel {
             }
             CallOwned::PutMapSegment(p) => {
                 let key = (p.from, p.to, p.segment.a0());
-                Ok(vec![match s.segments.insert(key, p.segment) {
-                    Some(old) => CallOwned::PutMapSegment(PutMapSegment { segment: old, ..*p }),
-                    None => CallOwned::DropMapSegment(DropMapSegment { from: p.from, to: p.to, a0: p.segment.a0() }),
-                }])
+                Ok(vec![
+                    match s.segments.insert(key, ManualSegment { segment: p.segment, one_way: p.one_way }) {
+                        Some(old) => CallOwned::PutMapSegment(PutMapSegment { segment: old.segment, one_way: old.one_way, ..*p }),
+                        None => CallOwned::DropMapSegment(DropMapSegment { from: p.from, to: p.to, a0: p.segment.a0() }),
+                    },
+                ])
             }
             CallOwned::DropMapSegment(d) => match s.segments.remove(&(d.from, d.to, d.a0)) {
-                Some(segment) => Ok(vec![CallOwned::PutMapSegment(PutMapSegment { from: d.from, to: d.to, segment })]),
+                Some(m) => Ok(vec![CallOwned::PutMapSegment(PutMapSegment {
+                    from: d.from,
+                    to: d.to,
+                    segment: m.segment,
+                    one_way: m.one_way,
+                })]),
                 None => Ok(Vec::new()),
             },
             CallOwned::Pin(p) => Ok(vec![match s.pins.insert((p.track, p.run), p.range) {

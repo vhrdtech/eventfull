@@ -179,6 +179,16 @@ fn a_file_of_the_w2_line_is_refused() {
     assert_refused(dir.path(), &bytes, Some(wire));
 }
 
+/// Files of wire w3.2, whose typed items and dimensions were ww_tape's w1 line, are of another line now.
+#[test]
+fn a_file_of_the_w3_line_is_refused() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let wire = WireVersion::new(3, 2);
+    assert_ne!(wire.line, eventfull_core::VERSION.line, "w3 is no longer this build's line");
+    let bytes = project_of_wire(dir.path(), wire);
+    assert_refused(dir.path(), &bytes, Some(wire));
+}
+
 #[test]
 fn a_file_of_this_builds_wire_or_an_older_revision_reopens_and_reads() {
     let older = WireVersion::new(eventfull_core::VERSION.line.0, 0);

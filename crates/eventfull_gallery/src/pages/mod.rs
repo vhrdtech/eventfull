@@ -21,5 +21,6 @@ mod transport;
 mod unchecked;
 mod video;
 mod view_model;
+mod viewer;
 mod window;
 mod xy;

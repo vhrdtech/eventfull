@@ -11,6 +11,7 @@
 
 mod lane;
 mod view;
+mod zoom;
 
 use std::sync::Arc;
 use std::task::Poll;
@@ -21,6 +22,7 @@ use eventfull_time::{ClockKey, Tick};
 pub(crate) use lane::along_of;
 pub use lane::{PictureLane, PictureLaneInput, PictureTile, TILE_ALONG_MIN, TILES_MAX};
 pub use view::{FrameView, Shown};
+pub use zoom::{PICTURE_ZOOM_MAX, PictureZoom};
 
 /// How large a picture is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

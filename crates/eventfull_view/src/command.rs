@@ -186,6 +186,8 @@ commands! {
     GoTo(Tick: Tick, "tick") => "view.go_to", "Go to tick", "Puts the cursor on a tick and centres the window there.", None;
     /// Pins the view to its own range, or unpins it.
     PinView(Bool: bool, "pinned") => "view.pin", "Pin view to its own range", "Keeps the view on its own range while linked, or follows the shared one again.", None;
+    /// Shows the viewer fullscreen, or back (IX-24).
+    ViewerFullscreen => "view.viewer_fullscreen", "Viewer fullscreen", "Shows the viewer fullscreen, or puts it back in its place.", None;
     /// Selects the next item from the cursor.
     NextItem => "nav.next_item", "Next item", "Selects the next item after the cursor and brings it into view.", Some("N");
     /// Selects the previous item from the cursor.
@@ -415,6 +417,7 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         Command::ZoomOut => view.zoom(1.0 / view.settings().zoom_step())?,
         Command::GoTo(t) => view.go_to(*t)?,
         Command::PinView(p) => view.set_pinned(*p),
+        Command::ViewerFullscreen => view.set_viewer_fullscreen(!view.viewer_fullscreen()),
         Command::NextItem => step(view, Direction::Forward, CommandError::NoItem, |a, b, c| env.step(a, b, c))?,
         Command::PreviousItem => step(view, Direction::Backward, CommandError::NoItem, |a, b, c| env.step(a, b, c))?,
         Command::NextError => step(view, Direction::Forward, CommandError::NoError, |a, b, c| env.step_error(a, b, c))?,

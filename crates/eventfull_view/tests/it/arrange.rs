@@ -11,6 +11,7 @@ use eventfull_view::arrange::{
 };
 use eventfull_view::lanes::{Lanes, TrackInfo, build};
 use eventfull_view::ruler::RulerStyle;
+use eventfull_view::{InputMap, WheelKey, WheelPreset};
 use eventfull_view::{LayoutOwned, Orientation, Selection};
 use shrink_wrap::prelude::*;
 
@@ -588,4 +589,16 @@ fn the_commentary_lane_sits_beside_the_ruler_in_both_orientations() {
     assert_eq!(a.body.x0, 200.0);
     let a = arranged_with(Orientation::Horizontal, [1600.0, 900.0], 0.0);
     assert!(a.comments.is_empty() && a.comments_head.is_empty(), "no lane: no room");
+}
+
+#[test]
+fn each_wheel_preset_gives_the_keys_apart() {
+    for p in WheelPreset::ALL {
+        let k = p.keys();
+        assert!(k.zoom != k.along && k.zoom != k.fast && k.along != k.fast, "{p:?}: {k:?}");
+        assert_eq!(WheelPreset::from_id(p.id()), Some(p));
+    }
+    assert_eq!(InputMap::default().wheel, WheelPreset::Eventfull);
+    let resolve = WheelPreset::Resolve.keys();
+    assert_eq!((resolve.zoom, resolve.along), (WheelKey::Alt, WheelKey::Command));
 }
