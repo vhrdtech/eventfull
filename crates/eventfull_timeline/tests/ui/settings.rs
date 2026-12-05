@@ -87,3 +87,36 @@ fn a_click_snaps_the_cursor_to_a_track_s_nearest_item() {
     let moved = h.state().moves.last().copied().expect("the cursor moved");
     assert_eq!((moved.to, moved.by), (nearest, CursorBy::Pointer), "the host hears the snapped tick");
 }
+
+/// The dropdown of tracks inside the popover opens over it and its choice applies, the popover staying open: a
+/// popup inside a popup.
+#[test]
+fn the_track_dropdown_opens_inside_the_popover() {
+    let mut h = harness(3);
+    settle(&mut h, 8);
+    let second = h.state().sample.tracks[1];
+    let name = h.state().timeline.as_ref().and_then(|t| t.tracks().get(second)).expect("a track").display.clone();
+    h.get_by_label(SETTINGS_LABEL).click();
+    h.run_steps(2);
+    h.get_by_value("a track").click();
+    h.run_steps(2);
+    h.get_by_label("Free");
+    h.get_all_by_label(&name).last().expect("its item").click();
+    h.run_steps(2);
+    assert_eq!(h.state().layout.cursor_snap, CursorSnap::Samples { track: second }, "the choice applies");
+    h.get_by_label("Free");
+    assert!(h.query_all_by_value(&name).count() >= 1, "the dropdown shows {name}");
+}
+
+/// A click outside the popover closes it.
+#[test]
+fn a_click_outside_closes_the_popover() {
+    let mut h = harness(3);
+    settle(&mut h, 8);
+    h.get_by_label(SETTINGS_LABEL).click();
+    h.run_steps(2);
+    h.get_by_label("Free");
+    click_lane(&mut h, 0.5);
+    h.run_steps(2);
+    assert!(h.query_by_label("Free").is_none(), "closed");
+}

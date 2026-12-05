@@ -402,7 +402,7 @@ fn gear_button(ui: &Ui, painter: &Painter, theme: &Theme, r: Rect) -> egui::Resp
     let c = &theme.colors;
     let resp = ui.interact(r, ui.id().with("eventfull-settings"), Sense::click()).on_hover_text("View settings");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, crate::widget::SETTINGS_LABEL));
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp)) || crate::widget::settings_open(&resp);
     let ink = if resp.hovered() || open { c.ink } else { c.ink3 };
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

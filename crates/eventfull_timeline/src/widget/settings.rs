@@ -97,16 +97,47 @@ impl Snapping {
 
 /// The popover the gear `gear` opens: where the pointer puts the cursor, set in `layout`; the tracks to snap to are
 /// the lanes' of `lanes`, named from `tracks`.
+///
+/// Its open state is its own, not egui's one open popup: a dropdown inside opens that one, which would close the
+/// popover under it. A click outside closes it, except one that a dropdown open since the last frame takes.
 pub(super) fn popover(gear: &egui::Response, theme: &Theme, layout: &mut LayoutOwned, (lanes, tracks): (&Lanes, &Tracks)) {
-    egui::Popup::menu(gear)
+    let ctx = gear.ctx.clone();
+    let id = egui::Popup::default_response_id(gear);
+    let was_open = is_open(&ctx, id);
+    let mut open = was_open != gear.clicked();
+    // a dropdown open from the last frame closes on this frame's click, which is its, not the popover's
+    let inner_open = egui::Popup::is_any_open(&ctx);
+    let shown = egui::Popup::from_response(gear)
+        .id(id)
+        .kind(egui::PopupKind::Menu)
+        .layout(egui::Layout::top_down_justified(egui::Align::Min))
+        .style(egui::containers::menu::menu_style)
+        .open_bool(&mut open)
         .align(RectAlign::BOTTOM_START)
         .gap(POPOVER_GAP_PX)
         .width(POPOVER_PX)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
         .show(|ui| {
             ui.label(egui::RichText::new("Cursor").font(theme.label_font()).strong());
             snap_choice(ui, layout, (lanes, tracks));
         });
+    if let Some(shown) = shown {
+        let outside = ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|p| !shown.response.rect.contains(p)));
+        if was_open && outside && !inner_open && !gear.clicked() {
+            open = false;
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(id, open));
+}
+
+/// Whether the popover of the gear whose popup id is `id` is open ([popover]).
+fn is_open(ctx: &egui::Context, id: egui::Id) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false)
+}
+
+/// Whether the popover of the gear `gear` is open: it lights the gear.
+pub(crate) fn popover_open(gear: &egui::Response) -> bool {
+    is_open(&gear.ctx, egui::Popup::default_response_id(gear))
 }
 
 /// The kind of snap, its track and its period, as radio buttons and lists.

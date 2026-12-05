@@ -25,6 +25,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `Refused::FileFormat` is `Refused::WireLine`, naming the crate; `Described::format` is `Described::wire` (CORE-155).
 - **Breaking:** `FILE_FORMAT_PATH` is removed; `FileFormat` stays retired until the next wire line (CORE-155).
 
+### Fixed
+
+- The track dropdown in the view settings opens, and its choice applies; the popover stays open (TL-156).
+
 ## [0.61.0] - 2026-12-05
 
 ### Added

@@ -1365,9 +1365,11 @@ checked against the code on 3 Dec 2026.
   - A period snaps at once. A track snaps through the worker: the cursor moves when the worker answers.
   - Keys, commands and the playhead never snap; command `view.cursor_snap` sets it (IX-12).
   - No existing toggle moved into it: orientation, ruler style and follow stay where they are seen.
+  - The popover holds its own open state, not egui's one open popup, so a dropdown in it opens over it.
   - Where: `eventfull_view/src/snap.rs`; `eventfull_timeline/src/widget/settings.rs`, `window/chrome.rs` (the gear).
   - Tested: `snap.rs` `a_period_snaps_to_its_nearest_multiple`; `tests/it/snap.rs`; `tests/it/commands.rs`
-    `the_cursor_snap_is_set_by_command`; kittest `tests/ui/settings.rs` and its `view_settings` snapshot.
+    `the_cursor_snap_is_set_by_command`; kittest `tests/ui/settings.rs` (`the_track_dropdown_opens_inside_the_popover`)
+    and its `view_settings` snapshot.
   - Open: the snap applies to clicks and cursor drags, not to the hover line; a track on another clock does not snap.
 - ✅ **TL-157 fixed-width-numbers**
   - A series lane writes its numbers at their natural width (the default) or at a fixed width (`LaneDef::width`, wire

@@ -50,6 +50,7 @@ pub use jump::JUMP_REACH_PX;
 use layers::{Chip, Drawn, Part};
 pub use reads::LaneError;
 pub use settings::SETTINGS_LABEL;
+pub(crate) use settings::popover_open as settings_open;
 pub use transport::{Click, CursorMove};
 pub use worker::BIN_BUILD_COST_PER_LIST;
 use worker::{DrawList, HoverAsk, LaneAsk, LaneBody, Request, Worker};
