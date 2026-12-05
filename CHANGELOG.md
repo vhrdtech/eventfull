@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- Quantity fields show no digits finer than their resolution: float noise reads "0 mm" (TL-173).
+
 ## [0.63.0] - 2026-12-05
 
 ### Added

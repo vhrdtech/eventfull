@@ -3,6 +3,7 @@
 //!
 //! A field of a quantity type (`exact_units::Fixed`, `ww_si::Quantity`, a `Point`) is written with its unit in the
 //! lane's digits and an SI prefix where its unit and kind take one (TL-160): "12.5 mg", "0.81 g" for standard gravity.
+//! No digit is finer than the field's resolution ([super::resolution], TL-173).
 
 use std::fmt::{self, Display as _, Write as _};
 use std::sync::Arc;
@@ -11,8 +12,10 @@ use ww_self::{ApiBundleOwned, FieldsOwned, FieldsValueOwned, NumericBaseType, Ty
 
 use super::fallback::{Hex, LABEL_CHARS_MAX};
 use super::packet::Packet;
+use super::resolution::{Peers, Resolution};
 use super::tooltip::Tooltip;
-use crate::series::{DisplayUnit, LaneDigits};
+use crate::series::DisplayUnit;
+use crate::series::LaneDigits;
 use crate::texts::Texts;
 
 /// Lines of fields in a tooltip; more are counted in a last line.
@@ -66,7 +69,7 @@ impl Fields {
             Some(FieldsValueOwned::Unit) => 0,
             None => 1,
         };
-        let cx = Cx { bundle: &self.bundle, digits };
+        let cx = Cx::new(&self.bundle, digits);
         let ty = Some(&self.ty);
         if count > 0 {
             out.list_fmt(format_args!(
@@ -97,16 +100,17 @@ impl Fields {
         };
         out.set_name(format_args!("{head}"));
         out.set_len(u32::try_from(payload.len()).unwrap_or(u32::MAX));
-        let cx = Cx { bundle: &self.bundle, digits };
+        let cx = Cx::new(&self.bundle, digits);
         let defs = cx.fields_of(Some(&self.ty), variant_of(&v));
+        let peers = fields.map_or_else(Peers::default, |f| field_peers(f, defs, &self.bundle));
         // a quantity's number in its prefix, the prefix and unit in the unit's column
         let field = |out: &mut Packet, name: &str, x: &ValueOwned, ty: Option<&TypeOwned>| match quantity(x, ty, &self.bundle) {
             Some(q) => {
-                let d = q.digits(digits);
+                let d = q.digits(digits, &peers);
                 out.field(name, format_args!("{}", d.number_shown(q.x, q.unit())), &d.unit_alone(q.unit()).to_string());
             }
             None => {
-                out.field(name, format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(x, ty, cx))), "");
+                out.field(name, format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(x, ty, cx.among(&peers)))), "");
             }
         };
         match fields {
@@ -138,9 +142,9 @@ impl Fields {
             name: String::new(),
             lines: 0,
             skipped: 0,
-            cx: Cx { bundle: &self.bundle, digits },
+            cx: Cx::new(&self.bundle, digits),
         };
-        walk.value(&v, Some(&self.ty), 0);
+        walk.value(&v, Some(&self.ty), 0, Peers::NONE);
         if walk.skipped > 0 {
             let n = walk.skipped;
             walk.out.line("..", format_args!("{n} more fields"));
@@ -159,9 +163,9 @@ struct Walk<'o, 'b> {
 }
 
 impl Walk<'_, '_> {
-    fn value(&mut self, v: &ValueOwned, ty: Option<&TypeOwned>, depth: usize) {
+    fn value(&mut self, v: &ValueOwned, ty: Option<&TypeOwned>, depth: usize, peers: &Peers) {
         if let Some(q) = quantity(v, ty, self.cx.bundle) {
-            return self.leaf(format_args!("{}", q.shown(self.cx.digits)));
+            return self.leaf(format_args!("{}", q.shown(self.cx.digits, peers)));
         }
         let ty = self.cx.inline(ty);
         match v {
@@ -175,25 +179,26 @@ impl Walk<'_, '_> {
                     Some(TypeOwned::Option { some_ty }) => Some(&**some_ty),
                     _ => None,
                 };
-                self.value(inner, some, depth);
+                self.value(inner, some, depth, peers);
             }
-            _ => self.leaf(format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(v, ty, self.cx)))),
+            _ => self.leaf(format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(v, ty, self.cx.among(peers))))),
         }
     }
 
     fn fields(&mut self, fields: &FieldsValueOwned, defs: Option<&FieldsOwned>, depth: usize) {
         let base = self.name.len();
+        let peers = field_peers(fields, defs, self.cx.bundle);
         match fields {
             FieldsValueOwned::Named(f) => {
                 for (name, v) in f {
                     self.enter(base, format_args!("{name}"));
-                    self.value(v, named(defs, name), depth + 1);
+                    self.value(v, named(defs, name), depth + 1, &peers);
                 }
             }
             FieldsValueOwned::Unnamed(f) => {
                 for (k, v) in f.iter().enumerate() {
                     self.enter(base, format_args!("{k}"));
-                    self.value(v, unnamed(defs, k), depth + 1);
+                    self.value(v, unnamed(defs, k), depth + 1, &peers);
                 }
             }
             FieldsValueOwned::Unit => {}
@@ -221,14 +226,28 @@ impl Walk<'_, '_> {
     }
 }
 
-/// What the walks of a value share: the bundle its type is of, and the significant digits of a float or quantity.
+/// What the walks of a value share: the bundle its type is of, the significant digits of a float or quantity, and
+/// the neighbours of the value being written.
 #[derive(Clone, Copy)]
 struct Cx<'b> {
     bundle: &'b ApiBundleOwned,
     digits: u8,
+    peers: &'b Peers,
 }
 
 impl<'b> Cx<'b> {
+    fn new(bundle: &'b ApiBundleOwned, digits: u8) -> Self {
+        Self { bundle, digits, peers: Peers::NONE }
+    }
+
+    /// The same, writing a value among `peers`.
+    fn among<'p>(self, peers: &'p Peers) -> Cx<'p>
+    where
+        'b: 'p,
+    {
+        Cx { bundle: self.bundle, digits: self.digits, peers }
+    }
+
     /// The type `ty` stands for, out of line, through boxes and length caps; None where it does not resolve.
     fn inline<'t>(self, ty: Option<&'t TypeOwned>) -> Option<&'t TypeOwned>
     where
@@ -292,11 +311,22 @@ fn unnamed(defs: Option<&FieldsOwned>, k: usize) -> Option<&TypeOwned> {
     }
 }
 
-/// A value of a quantity type: its number in its unit, the unit's symbol and the kind of quantity it is.
+/// The neighbours the fields `fields`, defined by `defs`, are to each other.
+fn field_peers(fields: &FieldsValueOwned, defs: Option<&FieldsOwned>, bundle: &ApiBundleOwned) -> Peers {
+    match fields {
+        FieldsValueOwned::Named(f) => Peers::of(f.iter().map(|(n, v)| (v, named(defs, n))), bundle),
+        FieldsValueOwned::Unnamed(f) => Peers::of(f.iter().enumerate().map(|(k, v)| (v, unnamed(defs, k))), bundle),
+        FieldsValueOwned::Unit => Peers::default(),
+    }
+}
+
+/// A value of a quantity type: its number in its unit, the unit's symbol, the kind of quantity it is and how finely it
+/// is known.
 struct Quantity {
     x: f64,
     symbol: String,
     kind: Option<exact_units::DimOwned>,
+    resolution: Resolution,
 }
 
 impl Quantity {
@@ -305,27 +335,33 @@ impl Quantity {
         DisplayUnit::new(&self.symbol, self.kind.as_ref().map(exact_units::DimOwned::as_dim))
     }
 
-    /// The lane's digits of the number, in a prefix where the unit of its kind takes one.
-    fn digits(&self, digits: u8) -> LaneDigits {
-        LaneDigits::of_value(self.x, digits, self.unit())
+    /// The lane's digits of the number among `peers`, in a prefix where the unit of its kind takes one.
+    fn digits(&self, digits: u8, peers: &Peers) -> LaneDigits {
+        self.resolution.digits(self.x, digits, self.unit(), peers)
     }
 
     /// The number and its unit with `digits` significant digits: "12.5 mg", "0.812 g".
-    fn shown(&self, digits: u8) -> impl fmt::Display + '_ {
-        self.digits(digits).value_shown(self.x, self.unit())
+    fn shown(&self, digits: u8, peers: &Peers) -> impl fmt::Display + '_ {
+        self.digits(digits, peers).value_shown(self.x, self.unit())
     }
 }
 
 /// `v` as a quantity where `ty` is a quantity type of `bundle`: a `ww_si::Quantity`, an `exact_units::Fixed` or a
 /// `Point`, read by `ww_quantity`. A `Point` (°C) has no kind: its symbol says how it reads.
 fn quantity(v: &ValueOwned, ty: Option<&TypeOwned>, bundle: &ApiBundleOwned) -> Option<Quantity> {
+    let q = dyn_quantity(v, ty, bundle)?;
+    let kind = q.origin.is_none().then(|| q.unit.dim()).flatten();
+    let resolution = Resolution::of(&q);
+    Some(Quantity { x: q.to_f64(), symbol: q.symbol(), kind, resolution })
+}
+
+/// `v` as `ww_quantity` reads it, where `ty` is a quantity type of `bundle`.
+pub(super) fn dyn_quantity(v: &ValueOwned, ty: Option<&TypeOwned>, bundle: &ApiBundleOwned) -> Option<ww_quantity::DynQuantity> {
     let ty = ty?.get_in_line(bundle).ok()?;
     if !matches!(ty, TypeOwned::Struct(_)) || matches!(v, ValueOwned::Opaque(_)) {
         return None;
     }
-    let q = ww_quantity::DynQuantity::from_value(v, ty, bundle)?;
-    let kind = q.origin.is_none().then(|| q.unit.dim()).flatten();
-    Some(Quantity { x: q.to_f64(), symbol: q.symbol(), kind })
+    ww_quantity::DynQuantity::from_value(v, ty, bundle)
 }
 
 /// `head` and a value of a type of the bundle, its fields `name=value` with spaces between, or its first field only;
@@ -346,6 +382,8 @@ impl fmt::Display for Labelled<'_> {
         match value {
             ValueOwned::Struct { fields } | ValueOwned::Enum { fields, .. } => {
                 let defs = cx.fields_of(ty, variant_of(value));
+                let peers = field_peers(fields, defs, cx.bundle);
+                let cx = cx.among(&peers);
                 match fields {
                     FieldsValueOwned::Named(v) => {
                         v.iter().take(take).try_for_each(|(n, v)| write!(f, " {n}={}", Compact(v, named(defs, n), cx)))
@@ -371,7 +409,7 @@ impl fmt::Display for Compact<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self(v, ty, cx) = *self;
         if let Some(q) = quantity(v, ty, cx.bundle) {
-            return q.shown(cx.digits).fmt(f);
+            return q.shown(cx.digits, cx.peers).fmt(f);
         }
         let ty = cx.inline(ty);
         let number = |(int, float): (Option<i128>, f64)| Number { int, float, digits: cx.digits };
@@ -455,6 +493,8 @@ impl fmt::Display for Sequence<'_> {
 
 /// The values `v` with commas between, the `k`th of type `ty(k)`.
 fn list<'v>(f: &mut fmt::Formatter<'_>, v: &'v [ValueOwned], ty: &dyn Fn(usize) -> Option<&'v TypeOwned>, cx: Cx<'v>) -> fmt::Result {
+    let peers = Peers::of(v.iter().enumerate().map(|(k, x)| (x, ty(k))), cx.bundle);
+    let cx = cx.among(&peers);
     for (i, x) in v.iter().take(ELEMENTS_MAX).enumerate() {
         if i > 0 {
             f.write_str(", ")?;
@@ -473,6 +513,8 @@ struct Braced<'v>(&'v FieldsValueOwned, Option<&'v FieldsOwned>, Cx<'v>);
 impl fmt::Display for Braced<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self(fields, defs, cx) = *self;
+        let peers = field_peers(fields, defs, cx.bundle);
+        let cx = cx.among(&peers);
         match fields {
             FieldsValueOwned::Named(v) => {
                 f.write_str("{")?;

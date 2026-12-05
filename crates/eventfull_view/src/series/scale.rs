@@ -606,6 +606,35 @@ impl LaneDigits {
         }
     }
 
+    /// [Self::of_value]'s digits with no decimal finer than the leading digit of `step`, a value's resolution in
+    /// `unit` (TL-173).
+    pub(crate) fn no_finer<'u>(self, step: f64, unit: impl Into<DisplayUnit<'u>>) -> Self {
+        let Some(k) = self.format.fixed_prefix().and_then(|p| p.pow10()) else {
+            return self;
+        };
+        if !(step.is_finite() && step > 0.0) {
+            return self;
+        }
+        let t = unit.into().tree();
+        #[expect(clippy::cast_possible_truncation, reason = "the decimal exponent of a finite f64")]
+        let place = (step * (1.0 + ROUND_SLACK)).log10().floor() as i32;
+        let most = i32::from(k) + self.format.exponent_for(0.0, &t) - place;
+        let most = u8::try_from(most.max(0)).unwrap_or(u8::MAX);
+        if usize::from(most) >= self.decimals() {
+            return self;
+        }
+        Self { format: self.format.digits(Places::Decimals(most)) }
+    }
+
+    /// A zero without decimals, in the prefix that values near `usual` take with `digits` significant digits: "0 mm"
+    /// (TL-173).
+    pub(crate) fn zero_near<'u>(usual: f64, digits: u8, unit: impl Into<DisplayUnit<'u>>) -> Self {
+        let unit = unit.into();
+        let prefix = Self::of_value(usual, digits, unit).format.fixed_prefix().unwrap_or(Prefix::Unit);
+        let format = Self::base(Places::Decimals(0), NumberWidth::Natural).prefix(prefix);
+        Self { format: format.over(&unit.tree(), 0.0, 0.0) }
+    }
+
     /// Without a prefix or a power of ten, with `decimals` after the point.
     pub fn plain(decimals: u8) -> Self {
         Self {
