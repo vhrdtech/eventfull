@@ -1,13 +1,15 @@
 //! Video frames on the GPU (TL-38).
 //!
 //! [GpuPictures] uploads a picture's planes as textures (YUV turned into RGB in the shader; gray, RGB and RGBA, the formats of stills, as they are); [paint_frame_view]
-//! draws the frame at the cursor, [paint_picture_lane] a picture lane's tiles.
+//! draws the frame at the cursor, [paint_picture_lane] a picture lane's tiles. [show_frame_view] is the frame view with
+//! zoom, pan and fullscreen (TL-168, IX-24).
 //!
 //! A picture is uploaded once and kept by its `Arc` while it is drawn; pictures not drawn go when more than
 //! 256 MiB or 512 of them are kept. The planes are sampled bilinearly, so a tile draws a full-size picture as well
 //! as a thumbnail; a host decoding thumbnails at the lane's height saves the upload.
 
 mod gpu;
+mod viewer;
 
 use std::fmt;
 use std::sync::Arc;
@@ -23,6 +25,7 @@ use ve_gpu::RetainedCallback;
 
 use crate::NoWgpu;
 use gpu::{Draw, PicturesRenderer, Slot, SlotCallback};
+pub use viewer::{EXIT_FULLSCREEN_LABEL, VIEWER_LABEL, show_frame_view};
 
 /// The cursor tile's outline across a picture lane, points.
 const CURSOR_STROKE_PX: f32 = 2.0;
@@ -141,8 +144,18 @@ fn cut(pictures: &mut GpuPictures, full: Rect, shown: Rect, picture: &Arc<Pictur
     pictures.picture(r, Rect::from_min_max(uv(r.min), uv(r.max)), picture);
 }
 
-/// Draws the frame view in `rect`: the shown picture fitted, its frame number under it, and a note while the cursor's
-/// frame decodes or when there is no frame at the cursor.
+/// Where `view`'s picture of `size` pixels sits over `rect` at its zoom: [fit] while it is not zoomed.
+fn placed(rect: Rect, size: [u32; 2], view: &FrameView) -> Rect {
+    let area = [f64::from(rect.width()), f64::from(rect.height())];
+    match view.zoom().placed(area, size) {
+        Some([x, y, w, h]) if !view.zoom().is_fit() => Rect::from_min_size(rect.min + vec2(x as f32, y as f32), vec2(w as f32, h as f32)),
+        _ => fit(rect, size),
+    }
+}
+
+/// Draws the frame view in `rect`: the shown picture, fitted or zoomed (TL-168), and notes on it.
+///
+/// The notes are the frame's number, and a line while the cursor's frame decodes or when there is none at the cursor.
 pub fn paint_frame_view(painter: &Painter, rect: Rect, theme: &Theme, pictures: &mut GpuPictures, view: &FrameView) {
     let c = &theme.colors;
     // a picture's letterbox is black in every theme, as a video player's
@@ -161,14 +174,20 @@ pub fn paint_frame_view(painter: &Painter, rect: Rect, theme: &Theme, pictures: 
         return;
     };
     let p = &shown.picture;
-    let full = fit(rect, [p.width(), p.height()]);
+    let full = placed(rect, [p.width(), p.height()], view);
     pictures.begin();
     cut(pictures, full, painter.clip_rect().intersect(rect), p);
     if let Some(shape) = pictures.finish() {
         painter.add(shape);
     }
     let key = if shown.frame.keyframe { " · key" } else { "" };
-    note(&format!("frame {}{key}", shown.frame.ordinal), Align2::LEFT_BOTTOM);
+    let zoom = view.zoom();
+    let zoomed = if zoom.is_fit() {
+        String::new()
+    } else {
+        format!(" · {:.1}×", zoom.zoom())
+    };
+    note(&format!("frame {}{key}{zoomed}", shown.frame.ordinal), Align2::LEFT_BOTTOM);
     if let Some(f) = view.waiting() {
         note(&format!("decoding frame {}", f.ordinal), Align2::RIGHT_BOTTOM);
     } else if view.reading() {

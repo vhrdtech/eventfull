@@ -1443,9 +1443,13 @@ checked against the code on 3 Dec 2026.
   - Copy, cut and paste of the selected clips and user items, pasted at the playhead; duplicate in place; an Alt-drag
     moves a copy and leaves the original.
   - Open: paste across projects; the lane cut, copy and paste of TRK keep their own commands.
-- 📋 **TL-168 viewer-zoom**
-  - The wheel over `FrameView` zooms the picture about the pointer, a drag pans it, a double-click fits it again. The
-    zoom is a view only; it changes no clip.
+- ✅ **TL-168 viewer-zoom**
+  - The wheel over `FrameView` zooms the picture about the pointer, up to 64 times; a drag pans it; a double-click fits
+    it again. The zoom is a view only; it changes no clip.
+  - `eventfull_gpu::pictures::show_frame_view` is the widget; `paint_frame_view` paints the same zoom.
+  - Where: `eventfull_view/src/frames/zoom.rs` (`PictureZoom`); `eventfull_gpu/src/pictures/viewer.rs`.
+  - Tested: `eventfull_view/tests/it/frames.rs`; `eventfull_gpu/tests/it/viewer.rs`.
+  - Open: the zoom is not kept in a layout; no zoom command or readout beyond the frame's note.
 
 ## Interaction (`IX`)
 
@@ -1571,8 +1575,13 @@ that model; the new viewer starts here.
   - Tested: `eventfull_timeline/tests/ui/window.rs` (`under_resolve_s_preset_*`, `a_host_that_goes_back_*`);
     `eventfull_gpu/tests/it/viewer.rs`; `eventfull_view/tests/it/arrange.rs`; `eventfull_gallery/tests/it/viewer.rs`.
   - Open: keys and gestures bound by hand (IX-11).
-- 📋 **IX-24 viewer-fullscreen**
-  - A view command shows the viewer (`FrameView`) fullscreen and back; the host binds its key.
+- ✅ **IX-24 viewer-fullscreen**
+  - `view.viewer_fullscreen` shows the viewer (`FrameView`) fullscreen and back (`ViewState::viewer_fullscreen`); the
+    host binds its key. The widget also asks the window to go fullscreen, and has an "Exit fullscreen" button.
+  - Where: `eventfull_view/src/command.rs`, `state.rs`; `eventfull_gpu/src/pictures/viewer.rs`; gallery pages Video and
+    Media (F, Esc).
+  - Tested: `eventfull_view/tests/it/commands.rs`; `eventfull_gpu/tests/it/viewer.rs`;
+    `eventfull_gallery/tests/it/viewer.rs`.
 
 ## Tracks and layout (`TRK`)
 

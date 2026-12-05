@@ -7,7 +7,9 @@ use std::task::Poll;
 
 use eventfull_picture::{FixedRate, FrameIndex, FrameRef, KeyRef, Picture, PixelFormat, Plane, YuvColour};
 use eventfull_time::{ClockKey, Period, Ratio64, SeriesTiming, Tick};
-use eventfull_view::frames::{FrameSource, FrameView, FramesError, FullPicture, PictureLane, PictureLaneInput, PictureSize};
+use eventfull_view::frames::{
+    FrameSource, FrameView, FramesError, FullPicture, PICTURE_ZOOM_MAX, PictureLane, PictureLaneInput, PictureSize, PictureZoom,
+};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport};
 
 use crate::{ns, view};
@@ -519,4 +521,52 @@ fn frames_past_the_length_a_layout_was_given_wait_for_the_next() {
     assert!(!l.by_keys && l.step > 1, "{l:?}");
     let last = l.tiles.last().expect("tiles");
     assert!(last.ordinal + last.frames <= 50, "{last:?}");
+}
+
+/// The part of the picture under the view's point `at`, as fractions of the picture.
+fn under(zoom: &PictureZoom, view: [f64; 2], size: [u32; 2], at: [f64; 2]) -> [f64; 2] {
+    let [x, y, w, h] = zoom.placed(view, size).expect("placed");
+    [(at[0] - x) / w, (at[1] - y) / h]
+}
+
+fn near(a: [f64; 2], b: [f64; 2]) -> bool {
+    (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9
+}
+
+#[test]
+fn a_picture_zooms_about_a_point_pans_to_its_edges_and_fits_again() {
+    let (view, size) = ([300.0, 200.0], [16, 8]);
+    let mut z = PictureZoom::default();
+    assert_eq!(z.placed(view, size), Some([0.0, 25.0, 300.0, 150.0]), "fitted and centred");
+    let at = [90.0, 80.0];
+    let was = under(&z, view, size, at);
+    z.zoom_about(view, size, at, 2.0);
+    assert_eq!(z.zoom(), 2.0);
+    assert!(near(under(&z, view, size, at), was), "the point under the pointer stays");
+    z.pan(view, size, [10_000.0, 10_000.0]);
+    assert_eq!(z.placed(view, size), Some([0.0, 0.0, 600.0, 300.0]), "no gap at the left and top");
+    z.pan(view, size, [-10_000.0, -10_000.0]);
+    let [x, y, w, h] = z.placed(view, size).expect("placed");
+    assert!(
+        near([x, y], [-300.0, -100.0]) && near([w, h], [600.0, 300.0]),
+        "nor at the right and bottom: {x} {y}"
+    );
+    z.zoom_about(view, size, at, 1e9);
+    assert!((z.zoom() - PICTURE_ZOOM_MAX).abs() < 1e-9, "{}", z.zoom());
+    z.zoom_about(view, size, at, 1e-9);
+    assert!(z.is_fit());
+    assert_eq!(z.placed(view, size), Some([0.0, 25.0, 300.0, 150.0]), "zoomed out it is fitted");
+    z.zoom_about(view, size, at, 3.0);
+    z.fit();
+    assert_eq!(z, PictureZoom::default());
+}
+
+#[test]
+fn a_picture_zoom_ignores_what_has_no_place() {
+    let mut z = PictureZoom::default();
+    assert_eq!(z.placed([0.0, 200.0], [16, 8]), None);
+    for factor in [f64::NAN, 0.0, -2.0, f64::INFINITY] {
+        z.zoom_about([300.0, 200.0], [16, 8], [1.0, 1.0], factor);
+    }
+    assert_eq!(z, PictureZoom::default());
 }
