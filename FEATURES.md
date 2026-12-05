@@ -1416,6 +1416,9 @@ checked against the code on 3 Dec 2026.
     `widget.rs` (`a_hinted_lane_draws_in_its_family_and_the_menu_overrides_it`); store `catalogue.rs`.
   - A lane of several channels in a custom colour steps each further channel 22 % toward white, or black for a light
     colour.
+  - A hint may name its shade (`ColourHint::with_shade`). Lanes of one family under one group header, or a lane and
+    its layers, never share a shade while one is free: the later lane by path moves to the next free shade
+    (`colour::lane_colours`; tested by `lanes_of_a_group_and_family_never_share_a_shade`).
   - Open: state lanes keep colouring states by value; packet lanes ignore the colour.
 
 ## Interaction (`IX`)

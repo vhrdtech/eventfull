@@ -8,7 +8,12 @@
 
 use shrink_wrap::prelude::*;
 
-use eventfull_core::{ColourFamily, ColourHint};
+use std::collections::BTreeMap;
+
+use eventfull_core::{ColourFamily, ColourHint, TrackId};
+
+use crate::LayoutOwned;
+use crate::lanes::{Entry, Lanes, TrackInfo};
 
 /// How many shades each colour family has.
 pub const SHADES: u8 = 4;
@@ -37,13 +42,17 @@ pub enum LaneColour {
 }
 
 impl LaneColour {
-    /// The shade the view gives a producer's `hint`: its key modulo [SHADES], so a key keeps its shade everywhere.
+    /// The shade the view gives a producer's `hint` alone: the shade it asks for, else its key modulo [SHADES], so a
+    /// key keeps its shade everywhere. [lane_colours] moves a key's shade that another lane of its group took.
     ///
     /// # Panics
     ///
     /// Never: a key modulo [SHADES] fits a `u8`.
     pub fn of_hint(hint: ColourHint) -> Self {
-        let shade = u8::try_from(hint.key % u32::from(SHADES)).expect("less than SHADES");
+        let shade = match hint.shade {
+            Some(s) => s % SHADES,
+            None => u8::try_from(hint.key % u32::from(SHADES)).expect("less than SHADES"),
+        };
         Self::Shade { family: hint.family, shade }
     }
 
@@ -119,4 +128,87 @@ impl LaneColour {
             Self::Unknown(_) => "unknown".to_owned(),
         }
     }
+}
+
+/// Every lane's colour (TL-161), by track: the layout's choice, else its producer's hint; tracks with neither are left
+/// out and keep the theme's category palette.
+///
+/// A hint without a shade of its own takes its key's shade, unless a lane of its group in `lanes` (the lanes under one
+/// group header, a lane's layers with it, or a lane group's lanes outside any header) has it in the same family. Chosen
+/// colours and hinted shades take theirs first, then the other lanes by path and [TrackId]. A lane whose shade is taken
+/// moves to the next free one, so `front_left` and `front_right` never share a shade in a group while one is free. The
+/// same tracks and layout give the same colours in every run.
+pub fn lane_colours(tracks: &[TrackInfo], lanes: &Lanes, layout: &LayoutOwned) -> BTreeMap<TrackId, LaneColour> {
+    let groups = groups_of(lanes);
+    // shades taken, a bit each, by group and family
+    let mut taken: BTreeMap<(Option<usize>, usize), u8> = BTreeMap::new();
+    let mut out = BTreeMap::new();
+    let mut keyed: Vec<(&TrackInfo, ColourHint)> = Vec::new();
+    for t in tracks {
+        let chosen = layout.lane(t.id).and_then(|d| d.colour);
+        let colour = match (LaneColour::of_lane(None, chosen), t.hints.colour) {
+            (Some(c), _) => c,
+            (None, Some(hint)) if hint.shade.is_none() => {
+                keyed.push((t, hint));
+                continue;
+            }
+            (None, Some(hint)) => LaneColour::of_hint(hint),
+            (None, None) => continue,
+        };
+        if let LaneColour::Shade { family, shade } = colour {
+            *taken.entry((groups.get(&t.id).copied(), family.index())).or_default() |= 1 << (shade % SHADES);
+        }
+        out.insert(t.id, colour);
+    }
+    keyed.sort_by(|(a, _), (b, _)| a.path.cmp(&b.path).then(a.id.cmp(&b.id)));
+    for (t, hint) in keyed {
+        let own = LaneColour::of_hint(hint);
+        let colour = match (groups.get(&t.id), own) {
+            (Some(g), LaneColour::Shade { family, shade }) => {
+                let mask = taken.entry((Some(*g), family.index())).or_default();
+                let free = (0..SHADES).map(|step| (shade + step) % SHADES).find(|s| *mask & (1 << s) == 0);
+                let shade = free.unwrap_or(shade);
+                *mask |= 1 << shade;
+                LaneColour::Shade { family, shade }
+            }
+            // a hidden track shows in no group: its key's shade
+            _ => own,
+        };
+        out.insert(t.id, colour);
+    }
+    out
+}
+
+/// The group of each track shown in `lanes`, numbered in lane order: the innermost group header above its lane, or its
+/// lane group where it stands outside every header; a layer in its host's, a folded group's members in that group.
+fn groups_of(lanes: &Lanes) -> BTreeMap<TrackId, usize> {
+    let mut out = BTreeMap::new();
+    let mut next = 0;
+    for lane_group in &lanes.groups {
+        let outside = next;
+        next += 1;
+        for list in [&lane_group.pinned, &lane_group.entries] {
+            // the open headers: depth and number
+            let mut open: Vec<(u8, usize)> = Vec::new();
+            for e in list {
+                match e {
+                    Entry::Group { depth, collapsed, members, .. } => {
+                        open.retain(|(d, _)| d < depth);
+                        open.push((*depth, next));
+                        if *collapsed {
+                            out.extend(members.iter().map(|m| (*m, next)));
+                        }
+                        next += 1;
+                    }
+                    Entry::Track { track, depth, over, .. } => {
+                        open.retain(|(d, _)| d < depth);
+                        let g = open.last().map_or(outside, |(_, g)| *g);
+                        out.insert(*track, g);
+                        out.extend(over.iter().map(|l| (l.track, g)));
+                    }
+                }
+            }
+        }
+    }
+    out
 }

@@ -278,7 +278,8 @@ fn hints() {
         }
     }
     for family in ColourFamily::ALL {
-        rt(&TrackHints::default().with_colour(ColourHint { family, key: u32::MAX }));
+        rt(&TrackHints::default().with_colour(ColourHint { family, key: u32::MAX, shade: None }));
+        rt(&TrackHints::default().with_colour(ColourHint::named(family, "x").with_shade(3)));
     }
 }
 
@@ -293,6 +294,25 @@ fn a_colour_key_is_its_names_hash() {
     assert_ne!(left.key, ColourHint::key_of("front_right"));
     let index: Vec<usize> = ColourFamily::ALL.iter().map(|f| f.index()).collect();
     assert_eq!(index, [0, 1, 2, 3, 4, 5], "each family its own place");
+}
+
+/// [ColourHint] before its explicit shade.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
+struct ColourHintBefore {
+    family: ColourFamily,
+    key: u32,
+}
+
+/// A colour hint written before its explicit shade reads with none; one with a shade reads back, and a reader before
+/// it leaves the shade out.
+#[test]
+fn a_colour_hints_shade_reads_across_its_version() {
+    let before = ColourHintBefore { family: ColourFamily::Sensors, key: 7 };
+    let read = ColourHint::from_ww_bytes_owned(&before.to_ww_bytes_owned().expect("encodes")).expect("reads");
+    assert_eq!(read, ColourHint { family: ColourFamily::Sensors, key: 7, shade: None });
+    let bytes = read.with_shade(2).to_ww_bytes_owned().expect("encodes");
+    assert_eq!(ColourHint::from_ww_bytes_owned(&bytes).expect("reads").shade, Some(2));
+    assert_eq!(ColourHintBefore::from_ww_bytes_owned(&bytes).expect("reads"), before, "the shade left out");
 }
 
 /// [TrackHints] as wire w3.0 wrote them, before [TrackHints::colour].

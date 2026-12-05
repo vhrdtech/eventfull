@@ -41,7 +41,6 @@ use eventfull_view::{
 };
 
 pub use edit::{EditEvent, paint_drawing, paint_on_picture};
-use eventfull_view::colour::LaneColour;
 use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::{Checked, ItemTime, Mark};
 use eventfull_view::packets::{LaneLook, RowRule};
@@ -910,11 +909,7 @@ impl Timeline {
         }
         let infos: Vec<TrackInfo> = tracks.facts().map(TrackInfo::from).collect();
         self.lanes = eventfull_view::lanes::build(&infos, layout, reference, |from, to| tracks.has_path(from, to));
-        self.colours.clear();
-        self.colours.extend(tracks.facts().filter_map(|f| {
-            let chosen = layout.lane(f.id).and_then(|d| d.colour);
-            LaneColour::of_lane(f.hints.colour, chosen).map(|c| (f.id, c))
-        }));
+        self.colours = eventfull_view::colour::lane_colours(&infos, &self.lanes, layout);
         self.layers.clear();
         let entries = self.lanes.groups.iter().flat_map(|g| g.pinned.iter().chain(&g.entries));
         for e in entries {

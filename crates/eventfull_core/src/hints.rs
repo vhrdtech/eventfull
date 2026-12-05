@@ -139,12 +139,24 @@ pub struct ColourHint {
     pub family: ColourFamily,
     /// The channel's key: [ColourHint::key_of] its name (FNV-1a, 32 bits), so `front_left` is one key everywhere.
     pub key: u32,
+    /// The shade the producer asks for, counted from the one that stands out most; none lets the view pick it from
+    /// [Self::key], moving a lane whose shade another lane of its group and family took first.
+    #[default = None]
+    #[since = "w3.1"]
+    pub shade: Option<u8>,
 }
 
 impl ColourHint {
     /// The hint of family `family` for the channel named `channel`, as `("sensors", "front_left")`.
     pub const fn named(family: ColourFamily, channel: &str) -> Self {
-        Self { family, key: Self::key_of(channel) }
+        Self { family, key: Self::key_of(channel), shade: None }
+    }
+
+    /// The hint with shade `shade` of its family, in place of the one its key gives.
+    #[must_use]
+    pub const fn with_shade(mut self, shade: u8) -> Self {
+        self.shade = Some(shade);
+        self
     }
 
     /// The key of the channel named `channel`: its bytes hashed with FNV-1a, 32 bits.

@@ -1,7 +1,8 @@
 //! A lane's colour (TL-161): a producer's hint mapped to a family's shade, a person's choice over it.
 
-use eventfull_core::{ColourFamily, ColourHint, TrackId};
-use eventfull_view::colour::{LaneColour, SHADES};
+use eventfull_core::{ColourFamily, ColourHint, TrackHints, TrackId};
+use eventfull_view::colour::{LaneColour, SHADES, lane_colours};
+use eventfull_view::lanes::TrackInfo;
 use eventfull_view::{LaneDef, LayoutOwned};
 use shrink_wrap::prelude::*;
 
@@ -157,4 +158,65 @@ fn a_custom_colours_channels_step_in_lightness() {
         Some(87),
         "three steps of 22 % toward black: 255 - 255 * 66 / 100"
     );
+}
+
+/// Track `id` at the dotted `path`, hinted `family` and the channel `key`.
+fn hinted(id: u64, path: &str, family: ColourFamily, key: &str) -> TrackInfo {
+    let mut info = crate::placement::t(id, path);
+    info.hints = TrackHints::default().with_colour(ColourHint::named(family, key));
+    info
+}
+
+/// Every lane's shade under `layout`, by track.
+fn shades(tracks: &[TrackInfo], layout: &LayoutOwned) -> Vec<(u64, Option<usize>)> {
+    let lanes = crate::placement::lanes(tracks, layout);
+    let colours = lane_colours(tracks, &lanes, layout);
+    tracks.iter().map(|t| (t.id.0, colours.get(&t.id).and_then(|c| c.shade()))).collect()
+}
+
+/// Two lanes of one family in one group whose keys give one shade (Q172): the later by path moves to the next free
+/// shade, the same whatever the tracks' order; in another group, or of another family, a lane keeps its key's shade.
+#[test]
+fn lanes_of_a_group_and_family_never_share_a_shade() {
+    let key = |k: &str| ColourHint::key_of(k) % u32::from(SHADES);
+    assert_eq!(key("a"), key("e"), "both keys give one shade");
+    let layout = LayoutOwned::new("x");
+    let tracks = [
+        hinted(1, "imu.e", ColourFamily::Sensors, "e"),
+        hinted(2, "imu.a", ColourFamily::Sensors, "a"),
+        hinted(3, "imu.m", ColourFamily::Motion, "a"),
+        hinted(4, "wheel.e", ColourFamily::Sensors, "e"),
+    ];
+    let own = Some(key("a") as usize);
+    let next = Some((key("a") as usize + 1) % usize::from(SHADES));
+    let expected = vec![(1, next), (2, own), (3, own), (4, own)];
+    assert_eq!(shades(&tracks, &layout), expected, "imu.e after imu.a by path");
+    let mut reversed = tracks.clone();
+    reversed.reverse();
+    let mut back = shades(&reversed, &layout);
+    back.reverse();
+    assert_eq!(back, expected, "the tracks' order changes nothing");
+}
+
+/// A hint's own shade (Q172) wins over its key's and is taken first: a keyed lane of its group moves off it; a full
+/// family wraps to the key's shade; a chosen colour is kept and takes its shade too.
+#[test]
+fn a_hinted_shade_is_kept_and_taken_first() {
+    let shade = |s: Option<usize>| s.expect("a family shade");
+    let mut fixed = hinted(1, "imu.z", ColourFamily::Sensors, "zz");
+    fixed.hints.colour = fixed.hints.colour.map(|h| h.with_shade(0));
+    let tracks = [fixed, hinted(2, "imu.a", ColourFamily::Sensors, "a")];
+    let layout = LayoutOwned::new("x");
+    let got = shades(&tracks, &layout);
+    assert_eq!(got, vec![(1, Some(0)), (2, Some(1))], "the shade asked for; key a's shade 0 taken: the next");
+    let five: Vec<TrackInfo> = (0..5).map(|i| hinted(i, &format!("imu.t{i}"), ColourFamily::Motion, "a")).collect();
+    let got: Vec<usize> = shades(&five, &layout).into_iter().map(|(_, s)| shade(s)).collect();
+    assert_eq!(got, vec![0, 1, 2, 3, 0], "four shades, then the key's own");
+    let mut layout = LayoutOwned::new("x");
+    layout.lane_mut(TrackId(9)).colour = Some(LaneColour::Shade { family: ColourFamily::Sensors, shade: 0 });
+    let tracks = [
+        hinted(2, "imu.a", ColourFamily::Sensors, "a"),
+        hinted(9, "imu.b", ColourFamily::Sensors, "b"),
+    ];
+    assert_eq!(shades(&tracks, &layout), vec![(2, Some(1)), (9, Some(0))], "the chosen shade is taken first");
 }
