@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use eventfull_core::{ItemRef, TrackId};
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::colour::LaneColour;
+use eventfull_view::icons::LaneForm;
 use eventfull_view::lanes::TrackInfo;
 use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, Padding};
 use eventfull_view::snap::CursorSnap;
@@ -113,6 +114,7 @@ fn ids_are_unique_and_parse_back() {
         Command::SetLaneWidth(TrackId(4), NumberWidth::Fixed { padding: Padding::Zeros }),
         Command::SetLaneColour(TrackId(4), LaneColour::rgb(0x3a, 0x7b, 0xd5)),
         Command::DefaultLaneColour(TrackId(4)),
+        Command::SetLaneForm(TrackId(4), eventfull_view::icons::LaneForm::Icons),
     ];
     assert_eq!(samples.iter().map(Command::id).collect::<BTreeSet<_>>(), ids, "every listed command has a variant");
     for c in samples {
@@ -326,6 +328,25 @@ fn a_lanes_colour_is_set_by_command() {
     assert_eq!(layout.lane(TrackId(3)).and_then(|d| d.colour), None);
     apply(&Command::UndoLayout, &mut v, &mut layout, &mut h, &env).expect("undoes");
     assert_eq!(layout.lane(TrackId(3)).and_then(|d| d.colour), Some(own), "the colour before the reset");
+}
+
+/// `lanes.form` turns a lane into icons and back (TL-162); undo takes it back.
+#[test]
+fn a_lanes_form_is_set_by_command() {
+    let env = Env::new();
+    let mut v = view(0.0, 1.0);
+    let mut layout = LayoutOwned::new("x");
+    let mut h = CommandHistory::new();
+    let args = vec![CommandArg::Track(TrackId(3)), CommandArg::LaneForm(LaneForm::Icons)];
+    let cmd = Command::from_id("lanes.form", args.clone()).expect("a command");
+    assert_eq!((cmd.args(), cmd.clone()), (args, Command::SetLaneForm(TrackId(3), LaneForm::Icons)));
+    assert_eq!(LaneDef::new(TrackId(3)).form, LaneForm::Auto, "drawn by its kind by default");
+    apply(&cmd, &mut v, &mut layout, &mut h, &env).expect("icons");
+    assert_eq!(layout.lane(TrackId(3)).map(|d| d.form), Some(LaneForm::Icons));
+    apply(&Command::SetLaneForm(TrackId(3), LaneForm::Auto), &mut v, &mut layout, &mut h, &env).expect("back");
+    assert_eq!(layout.lane(TrackId(3)).map(|d| d.form), Some(LaneForm::Auto));
+    apply(&Command::UndoLayout, &mut v, &mut layout, &mut h, &env).expect("undoes");
+    assert_eq!(layout.lane(TrackId(3)).map(|d| d.form), Some(LaneForm::Icons));
 }
 
 /// Where the pointer puts the cursor (TL-156) is free by default, set by a command and taken back by undo.

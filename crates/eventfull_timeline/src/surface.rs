@@ -13,6 +13,7 @@ use eventfull_core::TrackId;
 use eventfull_view::Orientation;
 use eventfull_view::colour::LaneColour;
 use eventfull_view::events::EventLane;
+use eventfull_view::icons::IconLane;
 use eventfull_view::packets::PacketLane;
 use eventfull_view::series::SeriesLane;
 
@@ -29,6 +30,8 @@ pub enum Body<'a> {
     Series(&'a SeriesLane),
     /// A packet lane's rows and groups (E14).
     Packets(&'a PacketLane),
+    /// An icon lane's icons (TL-162): drawn over the lane's background with egui's painter, nothing on the GPU.
+    Icons(&'a IconLane),
 }
 
 /// How a lane body draws as one of an overlay lane's layers (TRK-18); the default is a lane alone.
@@ -114,6 +117,10 @@ pub fn paint_texts(painter: &Painter, theme: &Theme, surface: &Surface<'_>) -> V
         }
         Body::Packets(lane) => {
             crate::packets::paint_texts(painter, (rect, o), theme, (lane, surface.layer.colour));
+            Vec::new()
+        }
+        Body::Icons(lane) => {
+            crate::icons::paint(painter, (rect, o), theme, lane, surface.layer);
             Vec::new()
         }
     }

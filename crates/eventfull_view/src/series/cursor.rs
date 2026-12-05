@@ -235,6 +235,27 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     Ok((texts.list_since(start), held))
 }
 
+/// Each value of `track`'s sample held at tick `t`, read from its source's chain in `chains`, into `out` in the unit:
+/// the last sample at or before `t` wherever the cursor there would write one ([locate]), the run's live edge or end
+/// at `end`. Answers the held sample's tick; none, `out` left empty, where there is no data (TL-162).
+pub(crate) fn held_values<P: PieceSources, C: SeriesChains<P> + ?Sized>(
+    chains: &C,
+    track: &SeriesTrack,
+    (t, end): (i64, Option<i64>),
+    (out, raw): (&mut Vec<f64>, &mut read::RawBufs),
+) -> Result<Option<Tick>, StoreError> {
+    out.clear();
+    let (CursorSample::Exact(i) | CursorSample::Past(i) | CursorSample::Between(i, _), Some(ls)) = locate(track, t, end) else {
+        return Ok(None);
+    };
+    let Some(chain) = chains.chain(ls.source) else { return Ok(None) };
+    let k = ls.stretch.grid.scale.to_f64();
+    read::visit_raw(chain, (track.track, track.element), i..i + 1, raw, &mut |_, part| {
+        out.extend(part.iter().map(|v| v * k));
+    })?;
+    Ok(read::tick(&ls.stretch, ls.period, i).map(Tick).filter(|_| !out.is_empty()))
+}
+
 /// How long `age_s` seconds ago was, to two digits: "12 ms ago", "4.2 s ago".
 pub(super) fn age_shown(age_s: f64) -> impl fmt::Display {
     fmt::from_fn(move |f| write!(f, "{} ago", LaneDigits::of_value(age_s, AGE_DIGITS, "s").value_shown(age_s, "s")))

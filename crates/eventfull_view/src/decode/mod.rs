@@ -90,6 +90,7 @@ use ww_self::{ApiBundleOwned, TypeOwned};
 use ww_tape::{ItemsOwned, TypeRefOwned};
 
 use crate::digits::StackText;
+use crate::icons::{IconKey, IconRenderer, IconRenderers, IconTrack};
 use crate::series::{Digits, LaneDigits, SeriesLook};
 use crate::texts::Texts;
 
@@ -253,6 +254,8 @@ pub struct Decoders {
     newest: BTreeMap<String, Arc<ApiBundleOwned>>,
     /// The host's look of a series track, by its label.
     series: Option<SeriesLooks>,
+    /// The renderers of icon lanes, by track label and type (TL-162).
+    icons: IconRenderers,
 }
 
 impl fmt::Debug for Decoders {
@@ -262,6 +265,7 @@ impl fmt::Debug for Decoders {
             .field("bundles", &self.bundles.len())
             .field("newest", &self.newest.keys().collect::<Vec<_>>())
             .field("series", &self.series.is_some())
+            .field("icons", &self.icons)
             .finish()
     }
 }
@@ -273,6 +277,7 @@ impl Default for Decoders {
             bundles: BTreeMap::new(),
             newest: BTreeMap::new(),
             series: None,
+            icons: IconRenderers::default(),
         };
         d.register(packet_type(), Arc::new(PacketDecoder));
         d.register(key_type(), Arc::new(KeyDecoder));
@@ -284,6 +289,17 @@ impl Decoders {
     /// Decodes the items of type `ty` by `decoder`, in place of any decoder it had.
     pub fn register(&mut self, ty: ItemType, decoder: Arc<dyn Decoder>) {
         self.by_type.insert(ty, decoder);
+    }
+
+    /// Draws the icons of the tracks `key` names by `renderer`, in place of any it had (TL-162): a track's label wins
+    /// over its type, and a track with neither takes a default ([DefaultIcon](crate::icons::DefaultIcon)).
+    pub fn register_icons(&mut self, key: IconKey, renderer: Arc<dyn IconRenderer>) {
+        self.icons.register(key, renderer);
+    }
+
+    /// The renderer of the icons of `track`: registered for its label, else its type, else its default.
+    pub fn icon_renderer(&self, track: &IconTrack) -> &Arc<dyn IconRenderer> {
+        self.icons.for_track(track)
     }
 
     /// Draws the lane of each series track as `looks` says for its label, in place of the looks it had (TL-128). The

@@ -22,6 +22,7 @@ use eventfull_view::decode::{DecoderKind, Decoders, ItemLooks, LaneDecoder, TOOL
 use eventfull_view::events::{
     BinCache, CountScale, EventLane, EventLaneInput, EventLayers, FlagTable, GroupGlyph, ItemTime, StateLaneInput,
 };
+use eventfull_view::icons::{IconLane, IconLaneInput, IconStates, IconTrack, LaneForm};
 use eventfull_view::jump::Neighbours;
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
 use eventfull_view::series::{
@@ -67,6 +68,8 @@ pub(crate) struct LaneAsk {
     pub readout: CursorReadout,
     /// How wide a series lane writes its numbers (TL-157).
     pub width: NumberWidth,
+    /// How the lane draws its track: as its kind draws it, or as icons (TL-162).
+    pub form: LaneForm,
 }
 
 /// A shared value range of a request: an overlay lane's host and which of its two ranges.
@@ -201,6 +204,8 @@ pub(crate) enum LaneBody {
     Series(Box<SeriesLane>),
     /// A packet lane (E14).
     Packets(Box<PacketLane>),
+    /// An icon lane (TL-162).
+    Icons(Box<IconLane>),
     /// Why it could not be laid out.
     Failed(Arc<LaneError>),
 }
@@ -228,6 +233,8 @@ pub(crate) struct DrawList {
     pub info: Vec<super::info::TrackSheet>,
     /// Each laid out track's kind and item type, `packets · eventfull_core Packet`, kept until the catalogue drops it.
     pub kinds: BTreeMap<TrackId, String>,
+    /// Whether each laid out track can draw as icons: a series or a state track (TL-162); kept like [Self::kinds].
+    pub iconable: BTreeMap<TrackId, bool>,
     /// Where the jumps of the lane the request named go (TL-27).
     pub jump: Option<Jump>,
     /// The selection the request asked to convert, converted (IX-2).
@@ -272,6 +279,7 @@ impl DrawList {
             lane_times: Vec::new(),
             info: Vec::new(),
             kinds: BTreeMap::new(),
+            iconable: BTreeMap::new(),
             jump: None,
             converted: None,
             spans: Vec::new(),
@@ -590,6 +598,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         list.tracks = Arc::clone(tracks);
         list.lanes.retain(|t, _| tracks.get(*t).is_some());
         list.kinds.retain(|t, _| tracks.get(*t).is_some());
+        list.iconable.retain(|t, _| tracks.get(*t).is_some());
         bins.retain(|t, _| tracks.get(*t).is_some());
     }
     convert::convert(store, (readers, tracks), (r.convert.as_ref(), r.clock.key()), &mut list.converted);
@@ -625,6 +634,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         {
             let kind = format!("{} · {}", eventfull_view::sheet::kind_name(def), eventfull_view::sheet::item_type_name(def));
             list.kinds.insert(ask.track, kind);
+            list.iconable.insert(ask.track, IconTrack::drawable(def));
         }
         let started = Instant::now();
         let body = list.lanes.entry(ask.track).or_default();
@@ -642,7 +652,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
                 list.pending |= match body {
                     LaneBody::Events(l) => l.bins_pending,
                     LaneBody::Packets(l) => l.events().bins_pending,
-                    LaneBody::Series(_) | LaneBody::Empty | LaneBody::Failed(_) => false,
+                    LaneBody::Series(_) | LaneBody::Icons(_) | LaneBody::Empty | LaneBody::Failed(_) => false,
                 }
             }
         }
@@ -751,13 +761,16 @@ fn lay_out_lane(
 ) -> Result<(), LaneError> {
     let described = readers.described(store, facts.run)?;
     let clock = described.clocks.values().find(|k| k.key() == facts.clock).ok_or(LaneError::NoClock)?;
+    let def = described.track_by_id(facts.id);
+    let states = def.is_some_and(|d| d.repeat.state().is_some());
+    if ask.form == LaneForm::Icons && def.is_some_and(IconTrack::drawable) {
+        return lay_out_icons(store, readers, (c, axis, clock), (facts, across_px, value), body);
+    }
     match facts.kind {
         TrackShape::Events { .. } if c.r.orientation == Orientation::Vertical && packets(store, readers, (c, facts), ask.look)? => {
             lay_out_packets(store, readers, (c, axis, clock), (facts, across_px, ask.rows, ask.digits), (body, bins, budget))
         }
-        TrackShape::Events { .. } if described.track_by_id(facts.id).is_some_and(|d| d.repeat.state().is_some()) => {
-            lay_out_states(store, readers, (c, axis, clock), (facts, across_px, ask.digits), body)
-        }
+        TrackShape::Events { .. } if states => lay_out_states(store, readers, (c, axis, clock), (facts, across_px, ask.digits), body),
         TrackShape::Events { .. } => {
             lay_out_events(store, readers, (c, axis, clock), (facts, across_px, ask.time, ask.digits), (body, bins, budget))
         }
@@ -799,6 +812,63 @@ fn lay_out_lane(
             readers.series(store, facts, &input, lane)
         }
     }
+}
+
+/// Lays out the icon lane of `facts`, a series or a state track, `across_px` thick, into `body` (TL-162): its renderer
+/// the one the request's decoders give it, a series on the shared range `value` read on that range.
+fn lay_out_icons(
+    store: &Store,
+    readers: &mut Readers,
+    (c, axis, clock): (&Common<'_>, &TimeAxis, &Clock),
+    (facts, across_px, value): (&TrackFacts, f64, Option<&ValueAxisState>),
+    body: &mut LaneBody,
+) -> Result<(), LaneError> {
+    if !matches!(body, LaneBody::Icons(_)) {
+        *body = LaneBody::Icons(Box::default());
+    }
+    let LaneBody::Icons(lane) = body else {
+        unreachable!("set to an icon lane above")
+    };
+    // the cursor counts the view's clock, which a lane on a clock of its own cannot read
+    let main = core::ptr::eq(axis, c.main);
+    let decoders = &c.r.decoders.0;
+    let described = readers.described(store, facts.run)?;
+    let def = described.track_by_id(facts.id).ok_or(LaneError::NotReadable)?;
+    let mut track = IconTrack { label: facts.label.clone(), ..IconTrack::of_def(def) };
+    if let Some(look) = decoders.series_look(&facts.label) {
+        track.names.clone_from(&look.names);
+        track.unit.clone_from(&look.unit);
+        track.kind = look.kind;
+        track.wrap = look.wrap;
+    }
+    if let Some(v) = value.and_then(|v| v.fitted.as_ref()).and_then(|e| e.whole()) {
+        track.range = Some(v);
+    }
+    let input = IconLaneInput {
+        axis,
+        clock,
+        across_px,
+        cursor: c.r.cursor.filter(|_| main),
+        end: run_end(readers, c, (facts, main)),
+        track: &track,
+    };
+    if matches!(facts.kind, TrackShape::Series { .. }) {
+        readers.icons(store, facts, &input, lane)?;
+    } else {
+        let decoder = readers.decoder(store, facts, decoders)?;
+        let reads = readers.reads(store, facts)?;
+        let lane_decoder = LaneDecoder::new(&decoder, reads);
+        let look = |o: u64, f: u32, out: &mut eventfull_view::Texts| lane_decoder.look(o, f, out);
+        let registered = decoder.kind() == DecoderKind::Registered;
+        let category = |o: u64| lane_decoder.category(o).ok().flatten().filter(|_| registered);
+        lane.layout_states(EventLayers::Many(reads), &input, IconStates { look: &look, category: &category })
+            .map_err(LaneError::from)?;
+    }
+    let renderer = decoders.icon_renderer(&lane.track);
+    if !lane.renderer.as_ref().is_some_and(|r| Arc::ptr_eq(r, renderer)) {
+        lane.renderer = Some(Arc::clone(renderer));
+    }
+    Ok(())
 }
 
 /// Whether the events track `facts` draws packet rows: as `look` says, by its decoder when automatic.

@@ -1589,3 +1589,43 @@ fn a_hinted_lane_draws_in_its_family_and_the_menu_overrides_it() {
     settle(&mut h, 8);
     assert_eq!(layer_of(&h, errors).colour, Some(own));
 }
+
+/// A lane's menu draws a series track as icons and back (TL-162), kept in the layout: the lane then holds icons at
+/// regular times, the one nearest the cursor marked. An events track that is not of states has the choice disabled.
+#[test]
+fn the_lane_menu_draws_a_series_as_icons_and_back() {
+    use egui_kittest::kittest::NodeT as _;
+    use eventfull_view::icons::LaneForm;
+    let mut h = harness(3);
+    settle(&mut h, 8);
+    let [_, errors, phase] = h.state().sample.tracks;
+    let form = |h: &Harness<'_, State>| h.state().layout.lane(phase).map_or(LaneForm::Auto, |d| d.form);
+    open_menu(&mut h, phase);
+    assert_eq!(form(&h), LaneForm::Auto, "as its kind by default");
+    h.get_by_label("icons").click();
+    h.run_steps(2);
+    assert_eq!(form(&h), LaneForm::Icons, "kept in the layout");
+    h.state_mut().view.set_cursor(Some(Tick(1_000_000_000)));
+    settle(&mut h, 8);
+    {
+        let t = h.state().timeline.as_ref().expect("timeline");
+        let Some(Body::Icons(lane)) = t.body(phase) else {
+            panic!("phase laid out as icons: {:?}", t.lane_error(phase))
+        };
+        assert!(lane.icons.len() > 1, "icons along the lane: {}", lane.icons.len());
+        assert!(lane.icons.windows(2).all(|w| w[1].tick.0 - w[0].tick.0 == lane.step), "at regular times");
+        assert!(lane.renderer.is_some(), "a renderer from the decoders");
+        let at = lane.at_cursor().expect("an icon at the cursor");
+        assert_eq!(lane.value(at).map(|v| v.tick), Some(Tick(1_000_000_000)), "the value at the cursor");
+    }
+    open_menu(&mut h, phase);
+    h.get_by_label("as its kind").click();
+    h.run_steps(2);
+    assert_eq!(form(&h), LaneForm::Auto);
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    assert!(matches!(t.body(phase), Some(Body::Series(_))), "a series lane again");
+
+    open_menu(&mut h, errors);
+    assert!(h.get_by_label("icons").accesskit_node().is_disabled(), "events of no state draw no icons");
+}

@@ -37,6 +37,8 @@
 //!   through the [Editor](edit::Editor).
 //! - [snap]: where the pointer puts the cursor (TL-156): on any tick, a track's samples or a period's multiples.
 //! - [EditIntent]: an edit a person makes in a view, turned into an `eventfull_core` [Entry](eventfull_core::Entry).
+//! - [icons]: icon lanes (TL-162): a track's value as small icons at regular times, drawn by a renderer an app
+//!   registers by track label or type, or a default (an angle, a point or pose, bits, a state, a gauge).
 //! - [xy]: the XY view's model (TL-150): a path from x and y series with its heading, drawn at any zoom from a hierarchy
 //!   of boxes, the sample under the pointer, and world to screen.
 //!
@@ -61,6 +63,7 @@ pub mod edit;
 pub mod events;
 mod exact;
 pub mod frames;
+pub mod icons;
 mod intent;
 pub mod jump;
 pub mod lanes;

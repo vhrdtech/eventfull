@@ -1422,6 +1422,24 @@ checked against the code on 3 Dec 2026.
   - A state lane in a family colours each state by its value's category in that family (`LaneColour::value`);
     a packet lane takes its colour as accent: group bars, brackets and ids, rows without a category. Tested by gpu
     `colours.rs` and `packets.rs` (`a_packet_lane_takes_its_colour_as_accent`).
+- ✅ **TL-162 icon-lanes**
+  - A series or a state track's lane draws as icons of its value, like a video's thumbnails: the lane menu's "Draw
+    as" or `lanes.form` sets it (`LaneDef::form`, view wire w3.1). Other tracks have the choice disabled, saying why.
+  - Icons sit on multiples of the shortest 1-2-5 step that leaves an icon's side and gap, so a pan keeps each on its
+    tick. Each holds the last sample or state at or before its tick, as the cursor readout does, up to the run's live
+    edge. The icon nearest the cursor shows the value at the cursor, outlined in the accent.
+  - A renderer (`IconRenderer`) paints a value into a rect through an `IconPainter`, in the lane's colour and the
+    theme's. `Decoders::register_icons` registers one by track label or item type; else `DefaultIcon` picks by what
+    the track holds: a needle for an angle (the unit through exact_units, or the look's wrap), a dot in a box for x
+    and y, a pose's heading as a tick, bits as dots, a state as its colour and name, a gauge or bars otherwise.
+  - Where: `eventfull_view/src/icons/` (`lane.rs` sampling, `defaults.rs`, `paint.rs`), `series/units.rs`
+    (`radians_per`); `eventfull_timeline/src/icons.rs` (egui painter), `widget/worker.rs`, `widget/lane_menu.rs`;
+    gallery page "Icons along a lane".
+  - Tested: view `tests/it/icons.rs` (step, pan, held value, live edge, cursor, states, registration, defaults,
+    units, saved form), `commands.rs` (`a_lanes_form_is_set_by_command`); timeline kittest
+    `the_lane_menu_draws_a_series_as_icons_and_back`; the gallery page's snapshot.
+  - Open: a pose split over two tracks (position and heading) needs a renderer reading both; the default pose box
+    takes the lane's range, which a heading channel widens, so a host declares bounds (`PointIcon::with_bounds`).
 - 📋 **TL-163 clip-tracks**
   - An edit track holds clips: each clip a range of a source placed at a time on the track. Video and audio clips of one
     source link in pairs; a video clip draws its pictures (TL-38), an audio clip its waveform.
@@ -1517,7 +1535,8 @@ that model; the new viewer starts here.
   - View commands by stable id and typed arguments (`Command`, `CommandArg`) in `COMMANDS`, run by `apply` on a
     `CommandEnv`; layout undo through `CommandHistory`; edit commands in `EDIT_COMMANDS`.
   - A command takes up to two arguments: `lanes.set_digits`, `lanes.digits_from`, `lanes.cursor_readout`,
-    `lanes.number_width` and `lanes.set_colour` a track and a value (TL-45, TRK-2, TL-157, TL-161).
+    `lanes.number_width` and `lanes.set_colour` a track and a value (TL-45, TRK-2, TL-157, TL-161); `lanes.form` too
+    (TL-162).
   - Where: `eventfull_view/src/command.rs`, `edit/keys.rs`.
   - Tested: `eventfull_view/tests/it/commands.rs` (`lane_digits_are_set_by_command`), `tests/it/transport.rs` (`transport_commands_run_on_the_view`).
   - Open: a `CommandEnv` over a store, command keys in the widget, a palette, macros, a start-up set, remote control.
@@ -1802,7 +1821,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Open: the widget's hover and selection through the context; stacked views aligned to the pixel; a table and plots.
 - 🚧 **API-2 view-state**
   - `Layout` and named `Layouts` save lanes (`LaneDef`), groups, overlays, the reference clock (`ClockRef`), the window.
-  - Where: `eventfull_view/src/layout.rs`, `state.rs`; the bundle by `source_bundle!` in `lib.rs`; wire `w3.1` (CORE-135); `LaneDef::digits`, `digits_from` (TL-45), `cursor_readout` (TRK-2) w2.1, `colour` (TL-161) w3.1.
+  - Where: `eventfull_view/src/layout.rs`, `state.rs`; the bundle by `source_bundle!` in `lib.rs`; wire `w3.1` (CORE-135); `LaneDef::digits`, `digits_from` (TL-45), `cursor_readout` (TRK-2) w2.1, `colour` (TL-161), `form` (TL-162) w3.1.
   - Tested: `eventfull_view/tests/it/layout.rs`; `tests/it/evolution.rs` (`version_and_bundle_follow_the_source`).
   - Open: formats, colour rules, markers and selections in the layout; picking a layout by a capture's content.
 - 🚧 **API-3 navigation-and-events**

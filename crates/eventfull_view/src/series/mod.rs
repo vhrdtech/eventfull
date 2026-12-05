@@ -52,13 +52,14 @@ use crate::dropped::DroppedMark;
 use crate::{Text, TextList, Texts};
 
 pub use bits::{BIT_ROW_GAP_PX, BIT_ROW_MAX_PX, BitRun};
+pub(crate) use cursor::held_values;
 pub use cursor::{CursorReadout, CursorSample, CursorValue, HeldSample, covered_to, value_text};
 pub use range::{RangeRule, Widening};
 pub use scale::{
     Digits, DigitsFrom, Extents, FIGURE_SPACE, FixedWidth, LOG_DECADES_MAX, LaneDigits, NumberWidth, Padding, ROUND_SLACK, ROUND_TENTHS,
     Round, ValueAxis, ValueMap, ValueRange, ValueScale, decade_text, round_up, worth_text,
 };
-pub use units::{DisplayUnit, UNPREFIXED, takes_prefix};
+pub use units::{DisplayUnit, UNPREFIXED, radians_per, takes_prefix};
 pub use wrap::Wrap;
 
 /// More samples than this per point draw as an envelope, fewer as a line through each sample.
@@ -289,6 +290,11 @@ impl SeriesTrack {
     /// Values drawn per sample: each channel's parts in turn, so a complex channel draws its I and Q apart.
     pub fn channels(&self) -> usize {
         self.channels
+    }
+
+    /// The element one value is stored as.
+    pub fn element(&self) -> Element {
+        self.element
     }
 
     /// Whether its lanes drawn by `channels` give each value a lane: I and Q of a complex element by default.

@@ -1,13 +1,14 @@
 //! The egui painters of eventfull's timeline: the ruler, the event, series and packet lanes' texts, the debug overlay, text
 //! cuts and the [theme], the [window]'s chrome over an arrangement with time across or down, and the [widget] over a
 //! store. Lane bodies are drawn on the GPU by a [surface] provider (`eventfull_gpu`). The [xy] view draws a path in the
-//! plane beside the timeline, linked to it (TL-150).
+//! plane beside the timeline, linked to it (TL-150). [icons] draws an icon lane's renderers with egui's painter (TL-162).
 
 pub mod card;
 pub mod comment_panel;
 pub mod cut;
 pub mod events;
 pub mod frame;
+pub mod icons;
 pub mod overlay;
 pub mod packets;
 pub mod ruler;

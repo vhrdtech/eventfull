@@ -25,11 +25,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A multi-series lane in a custom colour steps each further channel's lightness, so channels stay apart (TL-161).
 - `ColourHint::with_shade` names a shade; lanes of one family in a group never share a shade (TL-161).
 - State lanes colour states with their family's shades by value; packet lanes take their colour as accent (TL-161).
+- Icon lanes: a series or state track drawn as icons sampled at regular, pan-stable times (TL-162).
+- `IconRenderer` paints a track's value; `Decoders::register_icons` registers one by track label or item type (TL-162).
+- Default icons: angle needle, point or pose in a box, flag dots, state swatch, gauge or bars (TL-162).
+- `LaneDef::form` (view wire w3.1), the lane menu's "Draw as" and `lanes.form` switch a lane to icons (TL-162).
+- Gallery page "Icons along a lane": each default renderer, the cursor's icon highlighted (TL-162).
 
 ### Changed
 
 - **Breaking:** `Layer::colour`, `Colors::families`, `ArgKind::LaneColour` and `CommandArg::LaneColour` are new (TL-161).
 - **Breaking:** `TrackHints` has a `colour` field; hosts building it by fields add `colour: None` (TL-161).
+- **Breaking:** `Body::Icons`, `LaneDef::form`, `ArgKind::LaneForm` and `CommandArg::LaneForm` are new (TL-162).
 - **Breaking:** takes ww_tape 0.20.0: `TypeRef` and `Items::WireWeaver` gain `wire`; w0 or unstated types are refused (CORE-154).
 - **Breaking:** core wire `w2.2` and view wire `w2.4`, for ww_tape's wire `w1.1` (CORE-154).
 - The self-perf hitch track's items are the foreign format `eventfull_selfperf.hitch`, not a made-up API (CORE-154).

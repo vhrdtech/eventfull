@@ -1,0 +1,275 @@
+//! Icon lanes (TL-162): a track's value drawn as small icons at regular times along the lane, like a video's
+//! thumbnails.
+//!
+//! A lane set to [LaneForm::Icons] samples its track at multiples of a time step ([IconLane]): the step is the
+//! shortest of 1, 2 and 5 times a power of ten ticks that leaves an icon's width of room between samples, so a pan
+//! keeps every icon on its tick and only a zoom past a rung changes the step. At each sample the lane reads the
+//! track's value as a series lane's cursor holds it: the last sample at or before it, up to the run's live edge; a
+//! state track's state from its start to the next. The icon nearest the cursor shows the value at the cursor itself,
+//! highlighted.
+//!
+//! An [IconRenderer] draws one value into a rect through an [IconPainter], the timeline's egui painter or a
+//! recorder in a test. An app registers its renderers in [Decoders](crate::decode::Decoders) by track label or by
+//! item type ([IconKey]), as it registers decoders; a track without one takes a default by what it holds
+//! ([DefaultIcon]): an angle as a needle, x and y as a dot in a box, a pose as a dot with a heading tick, bits as
+//! dots filled or empty, a state as a swatch of its colour, any other value as a gauge.
+//!
+//! ```
+//! use std::sync::Arc;
+//! use eventfull_view::decode::Decoders;
+//! use eventfull_view::icons::{IconKey, IconPainter, IconRect, IconRenderer, IconStyle, IconTrack, IconValue, IconStroke};
+//!
+//! /// A drive mode's value as a letter.
+//! struct ModeLetter;
+//!
+//! impl IconRenderer for ModeLetter {
+//!     fn name(&self) -> &str {
+//!         "mode letter"
+//!     }
+//!
+//!     fn paint(&self, _track: &IconTrack, value: &IconValue<'_>, (rect, style): (IconRect, &IconStyle), p: &mut dyn IconPainter) {
+//!         let letter = value.label.and_then(|l| l.get(..1)).unwrap_or("?");
+//!         p.rect(rect.shrink(1.0), 2.0, Some(style.value), None);
+//!         p.text(rect.centre(), (rect.height() * 0.7, rect.width()), letter, style.background);
+//!     }
+//! }
+//!
+//! let mut decoders = Decoders::default();
+//! decoders.register_icons(IconKey::Label("drive.mode".to_owned()), Arc::new(ModeLetter));
+//! let track = IconTrack::states("drive.mode");
+//! assert_eq!(decoders.icon_renderer(&track).name(), "mode letter");
+//! ```
+
+mod defaults;
+mod lane;
+mod paint;
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
+
+use eventfull_time::Tick;
+use exact_units::Dim;
+use shrink_wrap::prelude::*;
+use ww_tape::{Element, ItemsOwned, TrackDefOwned, TrackKindOwned};
+
+use crate::decode::ItemType;
+use crate::series::{Wrap, radians_per};
+
+pub use defaults::{AngleIcon, DefaultIcon, FlagIcon, GaugeIcon, PointIcon, StateIcon};
+pub use lane::{ICON_GAP_PX, ICON_MAX_PX, ICON_MIN_PX, ICONS_MAX, Icon, IconLane, IconLaneInput, IconStates, step_ticks};
+pub use paint::{IconPainter, IconPoint, IconRecorder, IconRect, IconShape, IconStroke, IconStyle, Rgba};
+
+/// How a lane draws its track, saved per lane ([LaneDef::form](crate::LaneDef::form)).
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
+pub enum LaneForm {
+    /// As its track's kind draws it: a series as lines and envelopes, events as glyphs or packet rows, states as
+    /// bands.
+    #[default]
+    Auto,
+    /// Icons of its value at regular times (TL-162), where its track is a series or a state track; any other track
+    /// draws as [Self::Auto] does.
+    Icons,
+}
+
+impl LaneForm {
+    /// Its name in a menu: "as its kind", "icons".
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto | Self::Unknown(_) => "as its kind",
+            Self::Icons => "icons",
+        }
+    }
+}
+
+/// What a track's icons are read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IconSource {
+    /// A series: each sample's values, `channels` of `element` (a complex channel's parts in turn).
+    Series {
+        /// The element a value is stored as.
+        element: Element,
+        /// Values per sample.
+        channels: usize,
+    },
+    /// A state events track: each state from its start to the next state's.
+    #[default]
+    States,
+}
+
+/// What a renderer knows of the track whose icons it draws.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct IconTrack {
+    /// The track's label, `physics.heading`.
+    pub label: String,
+    /// What its values are read from.
+    pub source: IconSource,
+    /// Its channels' names, by channel, from the host's look of it; empty where it gives none.
+    pub names: Vec<String>,
+    /// Its values' unit, "rad", "m", or empty.
+    pub unit: String,
+    /// The kind of quantity its values are, where the unit's symbol names several (TL-160).
+    pub kind: Option<Dim<'static>>,
+    /// The range of its values, low and high, as a series lane's axis holds it; none for a state track.
+    pub range: Option<(f64, f64)>,
+    /// The range its values wrap in, for angles.
+    pub wrap: Option<Wrap>,
+    /// The type of its items (a state's) or of its values (a series' unit type), for renderers keyed by type.
+    pub item: Option<ItemType>,
+}
+
+impl IconTrack {
+    /// A state track labelled `label`, nothing else known.
+    pub fn states(label: &str) -> Self {
+        Self { label: label.to_owned(), ..Self::default() }
+    }
+
+    /// A series track labelled `label` of `channels` values of `element` each, nothing else known.
+    pub fn series(label: &str, element: Element, channels: usize) -> Self {
+        Self {
+            label: label.to_owned(),
+            source: IconSource::Series { element, channels },
+            ..Self::default()
+        }
+    }
+
+    /// What renderers know of the track `def` defines before it is laid out: its label and the type of its items, or
+    /// of a series' values.
+    pub fn of_def(def: &TrackDefOwned) -> Self {
+        let item = match &def.items {
+            ItemsOwned::Numbers { unit: Some(t), .. } | ItemsOwned::ShrinkWrap(t) | ItemsOwned::WireWeaver { item: Some(t), .. } => {
+                Some(ItemType::from(t))
+            }
+            _ => None,
+        };
+        Self { label: def.label.clone(), item, ..Self::default() }
+    }
+
+    /// Whether the track `def` defines draws as icons: a series, or an events track of states.
+    pub fn drawable(def: &TrackDefOwned) -> bool {
+        match def.kind {
+            TrackKindOwned::Series(_) => true,
+            TrackKindOwned::Events(_) => def.repeat.state().is_some(),
+            _ => false,
+        }
+    }
+
+    /// Values per sample of a series; 0 for a state track.
+    pub fn channels(&self) -> usize {
+        match self.source {
+            IconSource::Series { channels, .. } => channels,
+            IconSource::States => 0,
+        }
+    }
+
+    /// Whether its values are bits.
+    pub fn bits(&self) -> bool {
+        matches!(self.source, IconSource::Series { element, .. } if element.scalar() == Element::Bool)
+    }
+
+    /// Radians in one unit of its values where they are angles: by the unit, as exact_units names it ("rad", "°",
+    /// "deg", "rev"), else by the range they wrap in. None for values that are no angle.
+    pub fn radians_per(&self) -> Option<f64> {
+        radians_per(&self.unit).or(match self.wrap {
+            Some(Wrap::PlusMinusPi | Wrap::ZeroToTwoPi) => Some(1.0),
+            Some(Wrap::PlusMinus180Deg | Wrap::ZeroTo360Deg) => Some(core::f64::consts::PI / 180.0),
+            None => None,
+        })
+    }
+
+    /// Whether channel `c`'s name, after its last `.`, is one of `names`, ASCII case ignored.
+    pub fn channel_is(&self, c: usize, names: &[&str]) -> bool {
+        let Some(name) = self.names.get(c) else { return false };
+        let last = name.rsplit('.').next().unwrap_or(name);
+        names.iter().any(|n| n.eq_ignore_ascii_case(last))
+    }
+}
+
+/// One value an icon shows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IconValue<'a> {
+    /// The tick it is read at: its sample's, or the cursor's for the icon at the cursor.
+    pub tick: Tick,
+    /// The tick of the sample or state it holds, at or before [Self::tick].
+    pub held: Tick,
+    /// A series' values, by channel, in the unit; empty for a state.
+    pub values: &'a [f64],
+    /// A state's shortest label, from its decoder; none for a series.
+    pub label: Option<&'a str>,
+    /// A state's colour category, from its decoder or its bytes; none for a series.
+    pub category: Option<u8>,
+    /// A state's payload; empty for a series.
+    pub payload: &'a [u8],
+}
+
+/// Draws one value of a track as an icon: an app's own, or a default ([DefaultIcon]).
+///
+/// Called on the UI thread for each icon in view, often: it draws into the painter given and keeps no state.
+pub trait IconRenderer: Send + Sync {
+    /// Its name in a lane's menu and tooltips: "angle", "point".
+    fn name(&self) -> &str;
+
+    /// Draws `value` of `track` into `rect` through `painter`, in `style`'s colours: the lane's colour, the value's
+    /// and the theme's.
+    fn paint(&self, track: &IconTrack, value: &IconValue<'_>, place: (IconRect, &IconStyle), painter: &mut dyn IconPainter);
+}
+
+/// What a renderer is registered for.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum IconKey {
+    /// The track labelled so, `physics.heading`; a label wins over a type.
+    Label(String),
+    /// Tracks whose items, or a series' values, are of this type.
+    Type(ItemType),
+}
+
+/// The renderers an app registered, by track label and by type ([IconKey]), and the defaults.
+#[derive(Clone)]
+pub struct IconRenderers {
+    by_label: BTreeMap<String, Arc<dyn IconRenderer>>,
+    by_type: BTreeMap<ItemType, Arc<dyn IconRenderer>>,
+    /// The default of each [DefaultIcon], in its order.
+    defaults: [Arc<dyn IconRenderer>; DefaultIcon::ALL.len()],
+}
+
+impl Default for IconRenderers {
+    fn default() -> Self {
+        Self {
+            by_label: BTreeMap::new(),
+            by_type: BTreeMap::new(),
+            defaults: DefaultIcon::ALL.map(DefaultIcon::renderer),
+        }
+    }
+}
+
+impl fmt::Debug for IconRenderers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IconRenderers")
+            .field("labels", &self.by_label.iter().map(|(k, r)| (k, r.name())).collect::<Vec<_>>())
+            .field("types", &self.by_type.iter().map(|(k, r)| (k, r.name())).collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
+}
+
+impl IconRenderers {
+    /// Draws the icons of the tracks `key` names by `renderer`, in place of any renderer it had.
+    pub fn register(&mut self, key: IconKey, renderer: Arc<dyn IconRenderer>) {
+        match key {
+            IconKey::Label(label) => self.by_label.insert(label, renderer),
+            IconKey::Type(ty) => self.by_type.insert(ty, renderer),
+        };
+    }
+
+    /// The renderer of `track`: registered for its label, else for its type, else its default ([DefaultIcon::of]).
+    ///
+    /// # Panics
+    ///
+    /// Never: [DefaultIcon::index] is below the count of defaults.
+    pub fn for_track(&self, track: &IconTrack) -> &Arc<dyn IconRenderer> {
+        let typed = || track.item.as_ref().and_then(|t| self.by_type.get(t));
+        self.by_label
+            .get(track.label.as_str())
+            .or_else(typed)
+            .unwrap_or_else(|| self.defaults.get(DefaultIcon::of(track).index()).expect("a default for each DefaultIcon"))
+    }
+}

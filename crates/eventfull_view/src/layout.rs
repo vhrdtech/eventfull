@@ -9,6 +9,7 @@ use crate::arrange::WindowSettings;
 use crate::axis::Orientation;
 use crate::colour::LaneColour;
 use crate::events::{CountScale, GroupGlyph, ItemTime};
+use crate::icons::LaneForm;
 use crate::overlay::OverlaySettings;
 use crate::packets::{LaneLook, RowRule};
 use crate::ruler::RulerStyle;
@@ -191,6 +192,11 @@ pub struct LaneDef {
     #[default = None]
     #[since = "w3.1"]
     pub colour: Option<LaneColour>,
+    /// How the lane draws its track: as its kind draws it, or as icons of its value at regular times ([LaneForm],
+    /// TL-162).
+    #[default = LaneForm::Auto]
+    #[since = "w3.1"]
+    pub form: LaneForm,
 }
 
 /// A lane with other tracks drawn over it (TRK-18): its host track and the layers, bottom first.
@@ -282,6 +288,7 @@ impl LaneDef {
             cursor_readout: CursorReadout::Held,
             width: NumberWidth::Natural,
             colour: None,
+            form: LaneForm::Auto,
         }
     }
 

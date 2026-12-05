@@ -126,6 +126,10 @@ pub(crate) fn paint_coloured(
             eventfull_timeline::packets::paint_texts(p, (body, o), theme, (lane, colour));
             Vec::new()
         }
+        Body::Icons(lane) => {
+            eventfull_timeline::icons::paint(p, (body, o), theme, lane, Layer { colour, ..Layer::default() });
+            Vec::new()
+        }
     }
 }
 
