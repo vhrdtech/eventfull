@@ -116,8 +116,13 @@ checked against the code on 3 Dec 2026.
     finds a join.
   - A manual segment may be one-way (an edit of a source); core wire w3.2. A map track holds an estimated map as
     `MapItem`s, its pair in the dimensions (`eventfull_core/src/map_track.rs`).
+  - `Store::clock_graph` takes per pair the map track, else the runs' maps (a differing one is a conflict), with the
+    manual segments in force. The pairs form a forest: a map closing a loop is left out and named, a manual one
+    refused. A route composes the path's maps and reports them; a one-way map is walked forward only.
+  - A manual segment from a tick on shifts a track's tail without rewriting an item (legacy `Track::timeshift`).
+  - Where: `eventfull_store/src/clock_graph.rs`, `map_track.rs`. Tested: `eventfull_store/tests/it/clock_maps.rs`.
   - Where: `eventfull_store/src/catalogue.rs`, `timeline.rs`; eventfull_view `ruler/clock.rs`; TL-23 the widget side.
-  - Open: reads apply no map (`Missing::OtherClock`); map tracks; stretch-to-fit with a warning; clock sync over CAN.
+  - Open: reads apply no map (`Missing::OtherClock`); stretch-to-fit with a warning; clock sync over CAN.
 - 🚧 **CORE-29 wall-clock-timestamps**
   - The wall clock is a `Clock` with `ClockOrigin::UnixEpoch`; a jump is a new map segment, a backward step a gap
     (CORE-62).
@@ -1642,6 +1647,7 @@ that model; the new viewer starts here.
   - One lane holds alternative versions (test runs, decoder settings), switched in place.
 - 📋 **TRK-15 time-shift-gestures**
   - Ctrl+drag shifts a track in time; "align these" from event pairs; an offset badge; UI of CORE-28 and TL-23.
+  - Storage side: a shift is a manual map segment with an author over the estimate (CORE-28).
   - Open: the UI; the store has manual map segments (`PutMapSegment`, `DropMapSegment`).
 - 📋 **TRK-16 value-formats-and-maps**
   - Per-track value formats without code, value-to-name maps from a file; beside TL-90's decoders.

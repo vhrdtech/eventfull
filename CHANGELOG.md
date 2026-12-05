@@ -16,7 +16,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - One-way clock maps, `ClockMap::pieces` over a target span, `Mapped::order` within error bounds (time wire w1.1, CORE-28).
 - `MapItem` and the map track identity: an estimated clock map as a result track (core wire w3.2, CORE-28).
-- One-way manual map segments, `PutMapSegment::one_way`; callers building it add the field (core wire w3.2, CORE-28).
+- `RunWriter::add_map_track` writes an estimated clock map as a map track (CORE-28).
+- `Store::clock_graph`: one current map per clock pair, a forest; routes and conversions report maps used (CORE-28).
 - `eventfull_core::type_ref_owned`; type refs to eventfull_core's types state its wire version (CORE-154).
 - The fields fallback writes quantity fields with their unit and prefix in the lane's digits (TL-160).
 - `SeriesLook::kind`: "g" takes prefixes as a mass, none as an acceleration (TL-160).
@@ -31,6 +32,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** `PutMapSegment::one_way` (core wire w3.2): callers building it add `one_way: false` (CORE-28).
+- `Tracks::has_path` follows the clock graph: map tracks and manual segments join clocks (CORE-28).
+- **Breaking:** `Store::call` refuses a manual map segment closing a loop of maps: new `Refused::MapLoop` (CORE-28).
 - **Breaking:** `Layer::colour`, `Colors::families`, `ArgKind::LaneColour` and `CommandArg::LaneColour` are new (TL-161).
 - **Breaking:** `TrackHints` has a `colour` field; hosts building it by fields add `colour: None` (TL-161).
 - **Breaking:** takes ww_tape 0.20.0: `TypeRef` and `Items::WireWeaver` gain `wire`; w0 or unstated types are refused (CORE-154).

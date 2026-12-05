@@ -7,8 +7,9 @@
 //!
 //! [Catalogue::refresh] takes the [Change]s a [Subscription](crate::Subscription) gave. Only a structural change
 //! reads anything: a run seen or let go, a project change (puts, withdrawals), or a track not seen before in its run.
-//! Item changes return at once without allocating. The [Tracks] version moves only when the facts or the clock
-//! paths changed, so a view rebuilds its lanes on the version alone.
+//! Item changes return at once without allocating, except those of a map track, which change the clock graph. The
+//! [Tracks] version moves only when the facts or the [clock graph](crate::clock_graph) changed, so a view rebuilds its
+//! lanes on the version alone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -18,6 +19,7 @@ use eventfull_time::{Clock, ClockKey};
 use ww_tape::{ElementDesc, Ends, ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
 
 use crate::StoreError;
+use crate::clock_graph::{ClockGraph, graph_of};
 use crate::describe::{Described, track_def_id};
 use crate::store::{Change, Store};
 
@@ -90,8 +92,8 @@ pub struct TrackFacts {
 pub struct Tracks {
     version: u64,
     facts: BTreeMap<TrackId, TrackFacts>,
-    /// Each clock's group: clocks of one group have a map path between them
-    clocks: BTreeMap<ClockKey, u32>,
+    /// The current maps between clocks, a forest
+    clocks: Arc<ClockGraph>,
 }
 
 impl Tracks {
@@ -110,10 +112,15 @@ impl Tracks {
         self.facts.get(&id)
     }
 
-    /// Whether ticks of clock `from` reach clock `to` through the maps of the runs read: a map either way, any
-    /// number of them. Every clock reaches itself.
+    /// Whether ticks of clock `from` reach clock `to` through current maps ([ClockGraph::has_path]): a map either
+    /// way, any number of them. Every clock reaches itself.
     pub fn has_path(&self, from: ClockKey, to: ClockKey) -> bool {
-        from == to || self.clocks.get(&from).is_some_and(|g| self.clocks.get(&to) == Some(g))
+        self.clocks.has_path(from, to)
+    }
+
+    /// The current maps between clocks, routes and conversions among them.
+    pub fn clock_graph(&self) -> &Arc<ClockGraph> {
+        &self.clocks
     }
 }
 
@@ -124,6 +131,8 @@ pub struct Catalogue {
     runs: BTreeMap<RunId, Arc<Described>>,
     /// Runs and tracks the facts know, and tracks changes named since: a change of one of these is no structural one
     seen: BTreeSet<(RunId, TrackId)>,
+    /// Map tracks of the runs read: a change of one changes the clock graph
+    map_tracks: BTreeSet<TrackId>,
     tracks: Arc<Tracks>,
     failed: BTreeMap<RunId, StoreError>,
     /// The first refresh was done
@@ -147,11 +156,12 @@ impl Catalogue {
         &self.failed
     }
 
-    /// Whether `changes` may change the facts: a run or project change, or a track not seen in its run.
+    /// Whether `changes` may change the facts or the clock graph: a run or project change, a track not seen in its
+    /// run, or a map track's items.
     pub fn structural(&self, changes: &[Change]) -> bool {
         changes.iter().any(|c| match *c {
             Change::Run { .. } | Change::Project { .. } => true,
-            Change::Track { run, track, .. } => !self.seen.contains(&(run, track)),
+            Change::Track { run, track, .. } => !self.seen.contains(&(run, track)) || self.map_tracks.contains(&track),
         })
     }
 
@@ -210,14 +220,16 @@ impl Catalogue {
         name_variants(&mut facts);
         for (run, d) in &self.runs {
             self.seen.extend(d.tracks.values().map(|t| (*run, track_def_id(t))));
+            let maps = d.tracks.values().filter(|t| t.key == eventfull_core::map_track_key());
+            self.map_tracks.extend(maps.map(track_def_id));
         }
         self.built = true;
-        let clocks = clock_groups(self.runs.values().map(Arc::as_ref));
-        if facts == self.tracks.facts && clocks == self.tracks.clocks {
+        let clocks = graph_of(store, &snap.layers, &self.runs)?;
+        if facts == self.tracks.facts && clocks == *self.tracks.clocks {
             return Ok(false);
         }
         let version = self.tracks.version + 1;
-        self.tracks = Arc::new(Tracks { version, facts, clocks });
+        self.tracks = Arc::new(Tracks { version, facts, clocks: Arc::new(clocks) });
         Ok(true)
     }
 }
@@ -291,31 +303,4 @@ fn name_variants(facts: &mut BTreeMap<TrackId, TrackFacts>) {
             }
         }
     }
-}
-
-/// Each clock of `runs` with the number of its group: clocks a map joins, either way, share a group.
-fn clock_groups<'a>(runs: impl Iterator<Item = &'a Described>) -> BTreeMap<ClockKey, u32> {
-    let mut parent: BTreeMap<ClockKey, ClockKey> = BTreeMap::new();
-    fn root(parent: &BTreeMap<ClockKey, ClockKey>, mut k: ClockKey) -> ClockKey {
-        while let Some(&p) = parent.get(&k).filter(|p| **p != k) {
-            k = p;
-        }
-        k
-    }
-    for d in runs {
-        for c in d.clocks.values() {
-            parent.entry(c.key()).or_insert(c.key());
-        }
-        for m in d.maps.values() {
-            let (a, b) = (root(&parent, m.from()), root(&parent, m.to()));
-            parent.entry(m.from()).or_insert(m.from());
-            parent.entry(m.to()).or_insert(m.to());
-            if a != b {
-                parent.insert(a.max(b), a.min(b));
-            }
-        }
-    }
-    let roots: BTreeSet<ClockKey> = parent.keys().map(|k| root(&parent, *k)).collect();
-    let number: BTreeMap<ClockKey, u32> = roots.into_iter().zip(0..).collect();
-    parent.keys().filter_map(|k| Some((*k, *number.get(&root(&parent, *k))?))).collect()
 }
