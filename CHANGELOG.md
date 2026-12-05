@@ -26,6 +26,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The raw read bound is 512 bytes a point, not 64 samples: narrow samples read more (TL-172).
 - A tape of a newer ww_tape wire line than w2 is refused as `Refused::WireLine`, naming the line (CORE-155).
 - A file of a newer wire line says so and asks for a newer eventfull (CORE-155).
+- A quantity field too small for its resolution reads "≈0 mm"; only a zero reads "0 mm" (TL-173).
 
 ## [0.64.0] - 2026-12-05
 

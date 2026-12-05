@@ -539,22 +539,22 @@ fn quantity_decoder(bytes: &[u8], name: &str) -> TrackDecoder {
     d.for_track(&ItemsOwned::ShrinkWrap(t))
 }
 
-/// A float quantity that is noise beside the record's others of its dimension is zero in their prefix, a lone one is
+/// A float quantity that is noise beside the record's others of its dimension is about zero in their prefix, a lone one is
 /// written as it is; an integer quantity has no digit finer than its step (TL-173).
 #[test]
 fn fields_write_quantities_to_their_resolution() {
     let bytes = quantity_bundle();
     let offset = record(&bytes, "ComOffset", &[("x", "0.012 m"), ("y", "5.9e-20 m"), ("z", "-0.0345 m")], &[]);
     let d = quantity_decoder(&bytes, "ComOffset");
-    assert_eq!(tooltip(&d, &offset), pairs(&[("x", "12.00 mm"), ("y", "0 mm"), ("z", "\u{2212}34.50 mm")]));
+    assert_eq!(tooltip(&d, &offset), pairs(&[("x", "12.00 mm"), ("y", "\u{2248}0 mm"), ("z", "\u{2212}34.50 mm")]));
     assert_eq!(
         labels(&d, &offset).first().map(String::as_str),
-        Some("ComOffset x=12.0 mm y=0 mm z=\u{2212}34.5 mm")
+        Some("ComOffset x=12.0 mm y=\u{2248}0 mm z=\u{2212}34.5 mm")
     );
     let mut p = Packet::default();
     d.packet(&offset, 0, &mut p);
     let y = p.fields().nth(1).map(|f| (f.value.to_owned(), f.unit.to_owned()));
-    assert_eq!(y, Some(("0".to_owned(), "mm".to_owned())));
+    assert_eq!(y, Some(("\u{2248}0".to_owned(), "mm".to_owned())));
 
     let lone = record(&bytes, "Single", &[("y", "5.9e-20 m")], &[]);
     assert_eq!(

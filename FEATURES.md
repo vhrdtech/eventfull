@@ -1364,7 +1364,8 @@ checked against the code on 3 Dec 2026.
     step: the `Fixed` scale or the `Quantity` prefix.
   - A float's is its type's decimal digits (6 or 15) of the largest quantity of its dimension in the same struct,
     variant, tuple or sequence; without a larger one it is written as it is. A bundle declares no float precision.
-  - A value under half its resolution is "0" in the step's or that neighbour's prefix: "0 mm", never "59 zm".
+  - A value under half its resolution is about zero in the step's or that neighbour's prefix: "≈0 mm", never
+    "59 zm"; only a zero is "0 mm".
   - Where: `eventfull_view/src/decode/resolution.rs`, `decode/fields.rs`, `series/scale.rs`.
   - Tested: `decode/tests.rs` `fields_write_quantities_to_their_resolution`.
 - ✅ **TL-160 unit-kinds**

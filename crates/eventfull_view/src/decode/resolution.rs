@@ -7,8 +7,8 @@
 //! (`f32::DIGITS`, `f64::DIGITS`) of the largest magnitude among the quantities of its dimension beside it, in the
 //! same struct, variant, tuple or sequence. A float with no larger neighbour is written as it is.
 //!
-//! A value under half its resolution is written as 0, in the prefix of the step or of that neighbour, never in one
-//! chosen from the value itself.
+//! A value under half its resolution is written as about 0, "≈0 mm", in the prefix of the step or of that neighbour,
+//! never in one chosen from the value itself; only a value that is 0 is written "0 mm".
 
 use ww_quantity::DynQuantity;
 use ww_self::{ApiBundleOwned, NumericBaseType, TypeOwned, ValueOwned};
@@ -53,8 +53,8 @@ impl Resolution {
     }
 
     /// The format of `x` of `unit` with `digits` significant digits, none finer than this resolution, among `peers`:
-    /// "0 mm" for a value under half of it.
-    pub(super) fn digits(&self, x: f64, digits: u8, unit: DisplayUnit<'_>, peers: &Peers) -> LaneDigits {
+    /// a zero for a value under half of it, said to be about zero unless it is zero.
+    pub(super) fn digits(&self, x: f64, digits: u8, unit: DisplayUnit<'_>, peers: &Peers) -> Written {
         let (step, usual) = match self {
             Self::Step(step) => (*step, *step),
             Self::Float { digits: held, dim, factor } => match peers.largest(dim) {
@@ -62,15 +62,38 @@ impl Resolution {
                     let largest = si / factor;
                     (largest * 10f64.powi(-i32::try_from(*held).unwrap_or(i32::MAX)), largest)
                 }
-                _ => return LaneDigits::of_value(x, digits, unit),
+                _ => return Written::exact(LaneDigits::of_value(x, digits, unit)),
             },
-            Self::Unknown => return LaneDigits::of_value(x, digits, unit),
+            Self::Unknown => return Written::exact(LaneDigits::of_value(x, digits, unit)),
         };
         if x.abs() < step / 2.0 {
-            LaneDigits::zero_near(usual, digits, unit)
+            Written {
+                digits: LaneDigits::zero_near(usual, digits, unit),
+                about_zero: x != 0.0,
+            }
         } else {
-            LaneDigits::of_value(x, digits, unit).no_finer(step, unit)
+            Written::exact(LaneDigits::of_value(x, digits, unit).no_finer(step, unit))
         }
+    }
+}
+
+/// How a quantity's number is written: its digits, and whether a value too small for them reads as about zero.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Written {
+    /// The lane's digits for it.
+    pub(super) digits: LaneDigits,
+    /// Not zero, but under half its resolution: written "≈0".
+    pub(super) about_zero: bool,
+}
+
+impl Written {
+    /// The mark written before the number: "≈" for about zero, else nothing.
+    pub(super) const fn mark(self) -> &'static str {
+        if self.about_zero { "\u{2248}" } else { "" }
+    }
+
+    fn exact(digits: LaneDigits) -> Self {
+        Self { digits, about_zero: false }
     }
 }
 
