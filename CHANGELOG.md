@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.65.1] - 2026-12-06
+
 ### Added
 
 - A host puts its own commands at the top of a lane's menu; the response reports the one chosen (TL-176).
