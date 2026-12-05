@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.63.0] - 2026-12-05
+
 ### Added
 
 - `show_frame_view`: the wheel zooms the picture about the pointer, a drag pans, a double-click fits (TL-168).
