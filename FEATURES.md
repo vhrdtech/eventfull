@@ -1386,7 +1386,8 @@ checked against the code on 3 Dec 2026.
     samples are read only where no node covers.
   - Where: `eventfull_view/src/series/bits.rs` (`BitRun`, `NodeList`), `eventfull_gpu/src/series.rs`;
     `eventfull_store/src/read/series_summaries.rs` (`NodeView::bits`); gallery page "Bits as a digital lane".
-  - Tested: `eventfull_view/tests/it/series_bits.rs`; the gallery's page snapshot.
+  - Tested: `eventfull_view/tests/it/series_bits.rs` (`a_long_track_of_bits_zoomed_out_draws_from_summaries`: no raw
+    read); the gallery's page snapshot.
 - ✅ **TL-156 view-settings**
   - A gear, a third button beside the orientation switch's → and ↓, opens a popover of view settings that the layout
     saves.

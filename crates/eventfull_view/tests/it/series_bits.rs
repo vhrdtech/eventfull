@@ -9,6 +9,7 @@ use eventfull_time::Tick;
 use eventfull_view::series::{
     self, BIT_ROW_MAX_PX, BitRun, Channels, CursorReadout, CursorSample, SeriesLane, SeriesLaneInput, SeriesTrack,
 };
+use eventfull_store::Answered;
 use eventfull_view::{Orientation, TimeAxis};
 
 use crate::events::axis;
@@ -181,4 +182,87 @@ fn the_last_bits_draw_as_far_as_the_cursor_holds_them() {
     assert_eq!((held, text.as_deref()), (CursorSample::Past(3999), Some("on true")), "on the live edge");
     assert!((reach - along(edge)).abs() < 1e-3, "drawn to the live edge: {reach}");
     assert_eq!(at(edge + 1, Some(edge)).0, CursorSample::NoData, "past the live edge");
+}
+
+/// Samples of [long]: 2^21, about 35 minutes at [RATE_HZ].
+const LONG_SAMPLES: usize = 1 << 21;
+
+/// Bit `c` of sample `i` of [long]: set over its second quarter, toggling every sample over 3/4 to 7/8, one sample set
+/// at 1/8 and a few.
+fn long_bit(i: usize, c: usize) -> bool {
+    let n = LONG_SAMPLES;
+    match c {
+        0 => (n / 4..n / 2).contains(&i),
+        1 => (3 * n / 4..7 * n / 8).contains(&i) && i.is_multiple_of(2),
+        _ => i == n / 8 + 5,
+    }
+}
+
+/// A long run of bits, with bit summaries.
+fn long() -> &'static (SeriesRun, SeriesTrack) {
+    static RUN: OnceLock<(SeriesRun, SeriesTrack)> = OnceLock::new();
+    RUN.get_or_init(|| {
+        let values: Vec<bool> = (0..LONG_SAMPLES).flat_map(|i| (0..CHANNELS).map(move |c| long_bit(i, c))).collect();
+        let run = bits_run(ns_clock().expect("a clock"), "long", CHANNELS, RATE_HZ, &values).expect("the run of bits");
+        let track = SeriesTrack::open(run.chain(), run.track()).expect("a series of bits opens");
+        (run, track)
+    })
+}
+
+/// A long track of bits zoomed out to its whole length draws from its bit summaries (TL-155): no raw sample is read,
+/// edges fall where the bits change, a toggling stretch is mixed, and a single set sample is kept.
+#[test]
+fn a_long_track_of_bits_zoomed_out_draws_from_summaries() {
+    let (run, track) = long();
+    #[expect(clippy::cast_precision_loss, reason = "a count of samples")]
+    let span_s = LONG_SAMPLES as f64 / f64::from(RATE_HZ);
+    let len = 1000.0;
+    for (start_s, zoom) in [(0.0, 1.0), (0.0, 4.0), (span_s / 3.0, 16.0)] {
+        let a = axis(run.clock(), start_s, span_s / zoom, len);
+        let l = layout_whole(run, track, &a);
+        let at = format!("{zoom}x from {start_s:.0} s");
+        assert_eq!(l.samples_read, 0, "{at}: no raw sample read");
+        assert!(l.nodes_read > 0, "{at}: summary nodes read");
+        assert!(matches!(l.answered, Some(Answered::Nodes { .. })), "{at}: {:?}", l.answered);
+        assert!(l.level.is_some() && l.truncated_at.is_none(), "{at}: level {:?}, cut at {:?}", l.level, l.truncated_at);
+    }
+    let a = axis(run.clock(), 0.0, span_s, len);
+    let l = layout_whole(run, track, &a);
+    // 2^21 samples over 1000 points: a quarter is 250 points
+    let set = runs(&l, 0);
+    assert_eq!(set.len(), 1, "{set:?}");
+    let s = set.first().expect("a run");
+    assert!((s.along0 - 250.0).abs() < 1e-6 && (s.along1 - 500.0).abs() < 1e-6 && !s.mixed, "{s:?}");
+    let toggled = runs(&l, 1);
+    let t = toggled.first().expect("a run");
+    assert!(toggled.len() == 1 && t.mixed && (t.along0 - 750.0).abs() < 1e-6 && (t.along1 - 875.0).abs() < 1e-6, "{toggled:?}");
+    let once = runs(&l, 2);
+    let o = once.first().expect("the one set sample");
+    let group_px = l.column_samples as f64 * len / LONG_SAMPLES as f64;
+    assert!(once.len() == 1 && o.mixed && o.along0 <= 125.0 && o.along1 >= 125.0 && o.along1 - o.along0 <= group_px + 1e-6, "{once:?}");
+}
+
+/// The lane of `track` over `a`, its channels unnamed.
+fn layout_whole(run: &SeriesRun, track: &SeriesTrack, a: &TimeAxis) -> SeriesLane {
+    let input = SeriesLaneInput {
+        budget: Default::default(),
+        digits: eventfull_view::series::Digits::DEFAULT,
+        digits_from: eventfull_view::series::DigitsFrom::Span,
+        width: eventfull_view::series::NumberWidth::Natural,
+        end: None,
+        covered: None,
+        readout: CursorReadout::Held,
+        axis: a,
+        clock: run.clock(),
+        orientation: Orientation::Horizontal,
+        across_px: 60.0,
+        channels: Channels::Auto,
+        unit: "".into(),
+        names: &[],
+        value: &Default::default(),
+        cursor: None,
+        hover: None,
+        wrap: None,
+    };
+    series::layout(run.chain(), track, &input).expect("a lane of bits")
 }
