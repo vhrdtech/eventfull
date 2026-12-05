@@ -27,6 +27,8 @@ exact_units = { workspace = true }
 shrink_wrap = { workspace = true, features = ["std"] }
 # source_bundle!: the saved layout's bundle made from the source when the crate compiles, with its ApiHash
 ww_api = { workspace = true, features = ["std"] }
+# the WireVersion that wire_version! and source_bundle! name (machete ignores it below)
+ww_version = { workspace = true, features = ["std"] }
 ww_tape = { workspace = true, features = ["std"] }
 # The fields fallback of decode: a type found in its API bundle, a payload decoded into a value tree by name (W1)
 ww_self = { workspace = true }
@@ -37,7 +39,6 @@ ww_quantity = { workspace = true }
 # the test binary's allocator, counting allocations per thread
 eventfull_testalloc = { workspace = true }
 wire_weaver_core = { workspace = true }
-ww_version = { workspace = true, features = ["std"] }
 eventfull_datagen = { workspace = true }
 eventfull_samples = { workspace = true }
 tempfile = { workspace = true }
@@ -46,3 +47,7 @@ example_rf = { workspace = true }
 
 [lints]
 workspace = true
+
+# ww_version is named only in what wire_version! and source_bundle! expand to, which machete does not see
+[package.metadata.cargo-machete]
+ignored = ["ww_version"]
