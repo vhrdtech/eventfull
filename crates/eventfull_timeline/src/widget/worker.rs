@@ -26,7 +26,8 @@ use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconStates, IconTr
 use eventfull_view::jump::Neighbours;
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
 use eventfull_view::series::{
-    Channels, CursorReadout, Digits, DigitsFrom, DisplayUnit, Extents, NumberWidth, SeriesLane, SeriesLaneInput, ValueAxisState,
+    Channels, CursorReadout, Digits, DigitsFrom, DisplayUnit, Extents, NumberWidth, SeriesBudget, SeriesLane, SeriesLaneInput,
+    ValueAxisState,
 };
 use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
@@ -348,7 +349,7 @@ impl Worker {
             if let Some(f) = options.worker_start {
                 f();
             }
-            run(&store, &ctx, &s, options.bin_build_cost);
+            run(&store, &ctx, &s, (options.bin_build_cost, options.series_budget));
         })?;
         Ok(Self { shared, thread: Some(thread), asked: 0 })
     }
@@ -446,6 +447,8 @@ struct State {
     own: Vec<OwnAxis>,
     /// What a list may spend building bins.
     bin_build_cost: u64,
+    /// What a series lane may read per point.
+    series_budget: SeriesBudget,
     /// The origin of the caches' time.
     started: Instant,
 }
@@ -459,7 +462,7 @@ enum Ended {
 }
 
 /// The worker's loop: one epoch per structural change.
-fn run(store: &Store, ctx: &Context, shared: &Arc<Shared>, bin_build_cost: u64) {
+fn run(store: &Store, ctx: &Context, shared: &Arc<Shared>, (bin_build_cost, series_budget): (u64, SeriesBudget)) {
     let sub = store.subscribe();
     let woken = Arc::clone(shared);
     sub.on_change(move || {
@@ -481,6 +484,7 @@ fn run(store: &Store, ctx: &Context, shared: &Arc<Shared>, bin_build_cost: u64) 
         ranges: Vec::new(),
         own: Vec::new(),
         bin_build_cost,
+        series_budget,
         started: Instant::now(),
     };
     loop {
@@ -547,6 +551,7 @@ fn epoch(store: &Store, ctx: &Context, shared: &Shared, st: &mut State, (runs, r
                 ranges: &mut st.ranges,
                 own: &mut st.own,
                 budget: st.bin_build_cost,
+                series: st.series_budget,
                 now: st.started.elapsed(),
             };
             let started = Instant::now();
@@ -574,6 +579,8 @@ struct Common<'a> {
     width: &'a dyn Fn(&str) -> f64,
     flags: &'a FlagTable,
     value: &'a ValueAxisState,
+    /// What a series lane may read per point.
+    series: SeriesBudget,
 }
 
 /// What the worker keeps for laying lanes out, across requests.
@@ -586,13 +593,15 @@ struct Lanes<'a> {
     own: &'a mut Vec<OwnAxis>,
     /// What the list may spend building bins.
     budget: u64,
+    /// What a series lane may read per point.
+    series: SeriesBudget,
     /// Time since the worker started.
     now: Duration,
 }
 
 /// Lays out every lane `r` asks for into `list`.
 fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>, r: &Request, list: &mut DrawList) {
-    let Lanes { tracks, axis, bins, glyphs, ranges, own, budget, now } = lanes;
+    let Lanes { tracks, axis, bins, glyphs, ranges, own, budget, series, now } = lanes;
     list.pending = false;
     list.jump = None;
     readers.pin(&r.edges, r.end, r.clock.key());
@@ -627,6 +636,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         width: &width,
         flags: &FlagTable::default(),
         value: &ValueAxisState::default(),
+        series,
     };
     list.lane_times.clear();
     for ask in &r.lanes {
@@ -792,6 +802,7 @@ fn lay_out_lane(
             // the host's look of the track: its channels' names, unit, how they share the lane, its value scale
             let look = c.r.decoders.0.series_look(&facts.label);
             let input = SeriesLaneInput {
+                budget: c.series,
                 digits: ask.digits,
                 digits_from: ask.digits_from,
                 readout: ask.readout,

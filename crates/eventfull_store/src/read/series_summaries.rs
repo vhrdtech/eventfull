@@ -25,7 +25,7 @@ use eventfull_core::TrackId;
 use ww_tape::Magnitude;
 use ww_tape::{Block, SummaryError, TrackKindOwned};
 use ww_tape_summary::Summary;
-use ww_tape_summary::{ChannelStats, FANOUT_SHIFT, LEVEL_MAX, Layout, SeriesNode, SeriesSummarySpec, Stat, Value};
+use ww_tape_summary::{BitStats, ChannelStats, FANOUT_SHIFT, LEVEL_MAX, Layout, SeriesNode, SeriesSummarySpec, Stat, Value};
 
 use super::held::Held;
 use super::{ChainReader, ChunkBlock, ChunkRef, Damage, ReadMode};
@@ -82,8 +82,10 @@ pub struct NodeView<'b> {
     pub items: u64,
     /// What a stored number (minimum, maximum, sum) is worth in the sample type's unit.
     pub scale: Magnitude,
-    /// The statistics of each channel, at `scale`.
+    /// The statistics of each channel, at `scale`; none for a series of bits.
     pub channels: &'b [ChannelStats],
+    /// The bits of each channel of a series of bits; none for a series of numbers.
+    pub bits: &'b [BitStats],
 }
 
 impl NodeView<'_> {
@@ -93,7 +95,11 @@ impl NodeView<'_> {
             level: self.level,
             first_item: self.first_item,
             items: self.items,
-            node: SeriesNode { scale: self.scale, channels: self.channels.to_vec() },
+            node: SeriesNode {
+                scale: self.scale,
+                channels: self.channels.to_vec(),
+                bits: self.bits.to_vec(),
+            },
         }
     }
 }
@@ -108,8 +114,10 @@ pub(super) struct SeriesBlock {
     channels: usize,
     /// First sample and samples of each node
     places: Vec<(u64, u64)>,
-    /// The statistics of each node, its channels side by side
+    /// The statistics of each node, its channels side by side; empty in a block of bits
     stats: Vec<ChannelStats>,
+    /// The bits of each node, its channels side by side; empty in a block of numbers
+    bits: Vec<BitStats>,
     /// Its nodes merged in groups of `2^g` node numbers, `g` from 1 to [GROUP_SHIFT_MAX], made when a read first
     /// asks for them
     groups: [std::sync::OnceLock<Grouped>; GROUP_SHIFT_MAX as usize],
@@ -120,15 +128,20 @@ pub(super) struct SeriesBlock {
 struct Grouped {
     places: Vec<(u64, u64)>,
     stats: Vec<ChannelStats>,
+    bits: Vec<BitStats>,
 }
 
-/// The largest group of nodes a block keeps merged, as a shift: 8 nodes, half a level's fan-out.
-pub(super) const GROUP_SHIFT_MAX: u8 = FANOUT_SHIFT - 1;
+/// The largest group of nodes a block keeps merged, as a shift: 8 nodes, half a level's fan-out. A read asking for a
+/// larger group ([SeriesReads::visit_grouped](super::SeriesReads::visit_grouped)) gets this one.
+pub const GROUP_SHIFT_MAX: u8 = FANOUT_SHIFT - 1;
 
 impl SeriesBlock {
     /// Bytes it holds, about, with the groups it may make: at most as many as its nodes.
     fn bytes(&self) -> usize {
-        size_of::<Self>() + 2 * (self.places.len() * size_of::<(u64, u64)>() + self.stats.len() * size_of::<ChannelStats>())
+        size_of::<Self>()
+            + 2 * (self.places.len() * size_of::<(u64, u64)>()
+                + self.stats.len() * size_of::<ChannelStats>()
+                + self.bits.len() * size_of::<BitStats>())
     }
 
     /// The nodes merged in groups of `2^g` node numbers, in order: each the merge, in sample order, of the nodes whose
@@ -139,25 +152,33 @@ impl SeriesBlock {
             let ch = self.channels.max(1);
             let mut places: Vec<(u64, u64)> = Vec::new();
             let mut stats: Vec<ChannelStats> = Vec::new();
+            let mut bits: Vec<BitStats> = Vec::new();
             let mut key = None;
-            for (&(first, items), node) in self.places.iter().zip(self.stats.chunks_exact(ch)) {
+            for (i, &(first, items)) in self.places.iter().enumerate() {
+                let node = self.stats.get(i * ch..(i + 1) * ch).unwrap_or_default();
+                let node_bits = self.bits.get(i * ch..(i + 1) * ch).unwrap_or_default();
                 let k = first >> self.shift >> g;
                 match places.last_mut() {
                     Some((_, n)) if key == Some(k) => {
-                        let at = stats.len() - ch;
+                        let at = stats.len().saturating_sub(node.len());
                         for (m, c) in stats.iter_mut().skip(at).zip(node) {
                             m.merge(c, *n, items);
+                        }
+                        let at = bits.len().saturating_sub(node_bits.len());
+                        for (m, b) in bits.iter_mut().skip(at).zip(node_bits) {
+                            m.merge(b, *n, items);
                         }
                         *n += items;
                     }
                     _ => {
                         places.push((first, items));
                         stats.extend_from_slice(node);
+                        bits.extend_from_slice(node_bits);
                     }
                 }
                 key = Some(k);
             }
-            Grouped { places, stats }
+            Grouped { places, stats, bits }
         })
     }
 }
@@ -521,17 +542,22 @@ impl<P: PieceSources> ChainReader<P> {
         }
         for p in picked.iter() {
             let b = blocks.get(p.block).expect("a pick names a block of the visit");
-            let stats = match p.group {
-                0 => &b.stats,
-                g => &b.grouped(g).stats,
+            let (stats, bits) = match p.group {
+                0 => (&b.stats, &b.bits),
+                g => {
+                    let grouped = b.grouped(g);
+                    (&grouped.stats, &grouped.bits)
+                }
             };
-            let channels = stats.chunks_exact(b.channels.max(1)).nth(p.node).unwrap_or_default();
+            let ch = b.channels.max(1);
+            let node = p.node * ch..(p.node + 1) * ch;
             f(&NodeView {
                 level: b.level,
                 first_item: p.first_item,
                 items: p.items,
                 scale: b.scale,
-                channels,
+                channels: stats.get(node.clone()).unwrap_or_default(),
+                bits: bits.get(node).unwrap_or_default(),
             });
         }
         blocks.clear();
@@ -664,15 +690,35 @@ impl<P: PieceSources> ChainReader<P> {
         };
         let Some(s) = Summary::of_block(&block) else { return Err(bad) };
         let head = s.head();
-        let Some(scale) = s.scale().filter(|_| Some(head.node_shift) == shift && head.level == level) else {
+        if Some(head.node_shift) != shift || head.level != level {
             return Err(bad);
-        };
-        let Layout::Series { element, channels, .. } = head.layout else {
-            return Err(bad);
-        };
+        }
         let nodes = s.node_count();
         let places: Option<Vec<(u64, u64)>> = (0..nodes as u64).map(|i| head.node_items(i)).collect();
         let Some(places) = places else { return Err(bad) };
+        let (scale, element, channels) = match head.layout {
+            Layout::Series { element, channels, scale, .. } => (scale, element, channels),
+            Layout::Bits { channels } => {
+                let ch = usize::from(channels);
+                let mut bits = Vec::with_capacity(nodes * ch);
+                for i in 0..nodes {
+                    for c in 0..channels {
+                        bits.push(s.bit_stats(c, i).ok_or(bad)?);
+                    }
+                }
+                return Ok(Arc::new(SeriesBlock {
+                    level,
+                    shift: head.node_shift,
+                    scale: Magnitude::ONE,
+                    channels: ch,
+                    places,
+                    stats: Vec::new(),
+                    bits,
+                    groups: Default::default(),
+                }));
+            }
+            Layout::Events(_) => return Err(bad),
+        };
         // column by column: each statistic's column found once, its values read in a run
         let ch = usize::from(channels);
         let mut stats = vec![ChannelStats::empty(element); nodes * ch];
@@ -698,6 +744,7 @@ impl<P: PieceSources> ChainReader<P> {
             channels: ch,
             places,
             stats,
+            bits: Vec::new(),
             groups: Default::default(),
         }))
     }
@@ -951,6 +998,7 @@ mod tests {
         let node = SeriesNode {
             scale: Magnitude::ONE,
             channels: vec![ChannelStats::empty(ww_tape::ElementDesc::of(Element::I16))],
+            bits: Vec::new(),
         };
         SummaryNode { level: 0, first_item, items, node }
     }
@@ -984,6 +1032,7 @@ mod tests {
                 channels: 1,
                 places: Vec::new(),
                 stats,
+                bits: Vec::new(),
                 groups: Default::default(),
             })
         };

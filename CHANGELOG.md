@@ -12,8 +12,20 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- Bool series keep ww_tape bit summaries; zoomed-out digital lanes draw from them, not raw samples (TL-155).
+- `BitStats` and `BitState` are re-exported; `SeriesReads::visit_grouped` and `GROUP_SHIFT_MAX` are public (TL-155).
+- `TimelineOptions::series_budget` sets what a series lane reads per point: nodes and raw bytes (TL-172).
+
 ### Changed
 
+- **Breaking:** takes ww_tape 0.21.0; `NodeView` and `SeriesNode` gain `bits` (TL-155).
+- **Breaking:** core wire `w4.0`, view wire `w5.0` for ww_tape's w2 line; older files and layouts are refused (CORE-155).
+- **Breaking:** `SeriesLaneInput::budget` is new; `NODES_PER_PX_MAX` and `RAW_SAMPLES_PER_PX_MAX` are removed (TL-172).
+- The raw read bound is 512 bytes a point, not 64 samples: narrow samples read more (TL-172).
+- A tape of a newer ww_tape wire line than w2 is refused as `Refused::WireLine`, naming the line (CORE-155).
+- A file of a newer wire line says so and asks for a newer eventfull (CORE-155).
 - A quantity field too small for its resolution reads "≈0 mm"; only a zero reads "0 mm" (TL-173).
 
 ## [0.64.0] - 2026-12-05

@@ -15,12 +15,12 @@
 //! log ([ValueScale]): a change of the track's scale (an autoranging meter switching from milliamperes to
 //! microamperes) shows as the change it is, and is marked where it happens ([SeriesLane::rescales]).
 //!
-//! What a frame reads is bounded by the lane's length: at most [NODES_PER_PX_MAX] nodes and [RAW_SAMPLES_PER_PX_MAX]
-//! raw samples per point, and [STRETCHES_PER_PX_MAX] stretches; past a bound the lane says where it stopped
-//! ([SeriesLane::truncated_at]).
+//! What a frame reads is bounded by the lane's length: the nodes and raw bytes per point its [SeriesBudget] allows,
+//! and [STRETCHES_PER_PX_MAX] stretches; past a bound the lane says where it stopped ([SeriesLane::truncated_at]).
 //!
-//! A series of bits draws as a digital lane: a thin row per channel, filled where a bit is set ([BitRun]). Bits keep
-//! no summaries, so zoomed out its samples are read raw within the same bound, folded into groups of samples.
+//! A series of bits draws as a digital lane: a thin row per channel, filled where a bit is set ([BitRun]). Zoomed out,
+//! it folds the track's bit summaries into groups of samples as an envelope folds statistics, the same level picked;
+//! samples are read only where no node covers.
 //!
 //! A series of angles that wraps ([Wrap]) draws on the wrap's range: a line and an envelope that pass one end go on from
 //! the other, never across the lane ([Wrap] says how its columns are folded from summaries).
@@ -42,7 +42,9 @@ use std::num::NonZeroU64;
 use std::ops::Range;
 
 use eventfull_core::TrackId;
-use eventfull_store::{Answered, ChainReader, LayerStretch, PieceSources, SeriesColumns, SeriesMerge, StoreError, SummaryRead};
+use eventfull_store::{
+    Answered, ChainReader, GROUP_SHIFT_MAX, LayerStretch, PieceSources, SeriesColumns, SeriesMerge, StoreError, SummaryRead,
+};
 use eventfull_time::{Clock, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 use ww_tape::{Element, TrackKindOwned};
@@ -71,10 +73,11 @@ pub const ENVELOPE_FROM_SAMPLES_PER_PX: f64 = 1.0;
 pub const COLUMN_WIDTH_SLACK: f64 = 1e-9;
 /// Samples this many points apart or more get a dot each.
 pub const DOTS_FROM_PX: f64 = 6.0;
-/// The most summary nodes a lane reads per point of its length.
-pub const NODES_PER_PX_MAX: f64 = 16.0;
-/// The most raw samples a lane reads per point of its length: where no summary level is fine enough, or none covers.
-pub const RAW_SAMPLES_PER_PX_MAX: f64 = 64.0;
+/// The most summary nodes a lane reads per point of its length, by default ([SeriesBudget::nodes_per_px]).
+pub const NODES_PER_PX_DEFAULT: f64 = 16.0;
+/// The most bytes of raw samples a lane reads per point of its length, by default ([SeriesBudget::raw_bytes_per_px]):
+/// 64 samples of one `f64`.
+pub const RAW_BYTES_PER_PX_DEFAULT: f64 = 512.0;
 /// The most stretches a lane draws per point of its length.
 pub const STRETCHES_PER_PX_MAX: f64 = 1.0;
 /// Channels from which a lane draws one lane per channel by default (S5, OQ5).
@@ -87,6 +90,35 @@ pub const VALUE_PAD_PX: f64 = 3.0;
 pub const LANE_TICKS_MIN_PX: f64 = 36.0;
 /// ... in a vertical lane, where the ticks' texts lie side by side across the lane.
 pub const LANE_TICKS_MIN_V_PX: f64 = 120.0;
+
+/// What a series lane may read per point of its length in one frame (TL-172): past a bound it reads coarser summaries
+/// or stops ([SeriesLane::truncated_at]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeriesBudget {
+    /// The most summary nodes read per point.
+    pub nodes_per_px: f64,
+    /// The most bytes of raw samples read per point, as the track stores them: where no summary level is fine enough
+    /// or none covers. A sample of wide values or many channels counts more bytes, so fewer samples are read.
+    pub raw_bytes_per_px: f64,
+}
+
+impl Default for SeriesBudget {
+    fn default() -> Self {
+        Self {
+            nodes_per_px: NODES_PER_PX_DEFAULT,
+            raw_bytes_per_px: RAW_BYTES_PER_PX_DEFAULT,
+        }
+    }
+}
+
+impl SeriesBudget {
+    /// The most raw samples of `track` read per point.
+    pub fn raw_samples_per_px(&self, track: &SeriesTrack) -> f64 {
+        #[expect(clippy::cast_precision_loss, reason = "a sample's size in bytes")]
+        let bytes = track.sample_bytes() as f64;
+        self.raw_bytes_per_px / bytes
+    }
+}
 
 /// How a lane draws its channels (S5), saved per lane ([crate::LaneDef]).
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
@@ -301,6 +333,12 @@ impl SeriesTrack {
     /// The element one value is stored as.
     pub fn element(&self) -> Element {
         self.element
+    }
+
+    /// The bytes one sample takes as the track stores it, its channels' values together: at least 1.
+    pub fn sample_bytes(&self) -> u64 {
+        let bits = u64::from(ww_tape::ElementDesc::of(self.element).bits);
+        (u64::try_from(self.channels).unwrap_or(u64::MAX).saturating_mul(bits)).div_ceil(8).max(1)
     }
 
     /// Whether its lanes drawn by `channels` give each value a lane: I and Q of a complex element by default.
@@ -572,6 +610,8 @@ pub struct SeriesLaneInput<'a> {
     /// than the track's last exists up to it. The lane draws each channel's last value held to it ([SeriesLane::holds]);
     /// None draws none.
     pub covered: Option<Tick>,
+    /// What the lane may read per point ([SeriesBudget::default], or a host's setting).
+    pub budget: SeriesBudget,
 }
 
 /// A value tick on a lane's axis.
@@ -1081,6 +1121,7 @@ struct Scratch {
     block: Vec<read::Acc>,
     raw: read::RawBufs,
     bits: bits::FoldBufs,
+    bit_nodes: bits::NodeList,
     columns: SeriesColumns,
     summary: SummaryRead,
     /// The samples at the cursor.
@@ -1303,7 +1344,8 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     let envelope = out.samples_per_px > ENVELOPE_FROM_SAMPLES_PER_PX;
     out.dots = !digital && !envelope && 1.0 / out.samples_per_px >= DOTS_FROM_PX;
     let width = column_width(out.samples_per_px);
-    let past_raw = out.samples_per_px > RAW_SAMPLES_PER_PX_MAX;
+    let raw_per_px = input.budget.raw_samples_per_px(track);
+    let past_raw = out.samples_per_px > raw_per_px;
     // a level whose nodes fit a column; where none does and the raw samples pass the bound, the finest level, its
     // nodes wider than a point
     #[expect(clippy::cast_precision_loss, reason = "a power of two samples, against node sizes")]
@@ -1318,12 +1360,12 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     if let Some(s) = first {
         out.level = level_of(s.source).and_then(|i| track.levels_of(s.source).get(i)).map(|(l, _)| *l);
     }
-    if !envelope || digital {
+    if !envelope {
         out.answered = Some(Answered::Samples);
     }
     let mut reads = Reads {
-        nodes_left: budget(len, NODES_PER_PX_MAX),
-        raw_left: budget(len, RAW_SAMPLES_PER_PX_MAX),
+        nodes_left: budget(len, input.budget.nodes_per_px),
+        raw_left: budget(len, raw_per_px),
         ..Reads::default()
     };
     let first_shown = out.scratch.visible.first().map(|v| v.stretch);
@@ -1342,7 +1384,7 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         };
         reads.stop = reads.stop.or_else(|| cut_at.map(piece_along));
         if digital {
-            fold_bits(chains, track, (group, input.end.map(|e| e.0)), (&piece_along, &mut reads), out)?;
+            fold_bits(chains, track, (group, input.end.map(|e| e.0), &level_of), (&piece_along, &mut reads), out)?;
         } else {
             lay_stretches(chains, (track, input), &how, (&piece_along, &mut reads), out)?;
         }
@@ -1501,15 +1543,17 @@ fn value_ticks(out: &mut SeriesLane, value_axis: ValueAxis, input: &SeriesLaneIn
 }
 
 /// Folds the samples of every stretch `out` shows into its bits, `group` samples a group, within what `reads` has
-/// left: whole groups on the grid from sample 0, each sample holding until the next.
+/// left: whole groups on the grid from sample 0, each sample holding until the next. A stretch where `level` names a
+/// summary level folds that level's bit summaries, merged in groups as wide as a column where whole blocks lie in
+/// range; samples are read only where no node covers. The first stretch's answer goes to `out.answered`.
 fn fold_bits<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     chains: &C,
     track: &SeriesTrack,
-    (group, end): (u64, Option<i64>),
+    (group, end, level): (u64, Option<i64>, &dyn Fn(usize) -> Option<usize>),
     (along, reads): (&dyn Fn(i64) -> f64, &mut Reads),
     out: &mut SeriesLane,
 ) -> Result<(), SeriesLaneError> {
-    let Scratch { visible, raw, bits: bufs, .. } = &mut out.scratch;
+    let Scratch { visible, raw, bits: bufs, summary, bit_nodes, .. } = &mut out.scratch;
     let last = track.stretches.len().checked_sub(1);
     for v in visible.iter() {
         let Some(ls) = track.stretches.get(v.stretch) else { continue };
@@ -1528,16 +1572,49 @@ fn fold_bits<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         };
         let start = (v.range.start / group * group).max(samples.start);
         let end = v.range.end.div_ceil(group).saturating_mul(group).min(samples.end);
-        let r = reads.clip_raw(start..end.max(start), &at);
-        let mut fold = bits::Fold::new(bufs, &mut out.bits, (track.channels, group), samples, &along_of);
-        let mut took = 0;
+        let range = start..end.max(start);
+        let levels = track.levels_of(ls.source);
         let ch = track.channels.max(1);
-        read::visit_raw(chain, (track.track, track.element), r, raw, &mut |first, values| {
-            took += values.len() / ch;
-            fold.add(first, values);
-        })?;
+        bit_nodes.clear();
+        let mut answered = Answered::Samples;
+        match level(ls.source).and_then(|i| levels.get(i)) {
+            Some(&(lvl, size)) => {
+                let most = u64::try_from(reads.nodes_left).unwrap_or(u64::MAX).saturating_mul(size);
+                let r = reads.clip(range, most, &at);
+                // a column's worth of nodes merged: at most the store's largest group
+                let g = u8::try_from((group / size.max(1)).checked_ilog2().unwrap_or(0))
+                    .unwrap_or(u8::MAX)
+                    .min(GROUP_SHIFT_MAX);
+                answered = Answered::Nodes { level: lvl, group: g };
+                let mut n = 0;
+                chain.series_reads(track.track)?.visit_grouped(lvl, r.clone(), g, summary, |node| {
+                    n += 1;
+                    bit_nodes.push(node.first_item, node.items, node.bits, &samples);
+                })?;
+                reads.took_nodes(n);
+                bit_nodes.uncovered(&summary.uncovered, &r);
+            }
+            None => bit_nodes.uncovered(std::slice::from_ref(&range), &range),
+        }
+        if out.answered.is_none() {
+            out.answered = Some(answered);
+        }
+        let mut fold = bits::Fold::new(bufs, &mut out.bits, (track.channels, group), samples, &along_of);
+        for piece in bit_nodes.in_order() {
+            match piece {
+                bits::NodePiece::Node(first, items, b) => fold.add_node(first, items, b),
+                bits::NodePiece::Raw(r) => {
+                    let r = reads.clip_raw(r, &at);
+                    let mut took = 0;
+                    read::visit_raw(chain, (track.track, track.element), r, raw, &mut |first, values| {
+                        took += values.len() / ch;
+                        fold.add(first, values);
+                    })?;
+                    reads.took_raw(took);
+                }
+            }
+        }
         fold.finish();
-        reads.took_raw(took);
     }
     Ok(())
 }

@@ -8,8 +8,8 @@ use eventfull_samples::ns_clock;
 use eventfull_samples::series::{COARSE_BASE_SHIFT, COARSE_RATE_HZ, COARSE_SPAN_S, GROWING_HALF, LiveSeries, SeriesRun, growing_count};
 use eventfull_time::Tick;
 use eventfull_view::series::{
-    self, Channels, CursorReadout, CursorSample, Digits, DigitsFrom, Extents, FIGURE_SPACE, LOG_DECADES_MAX, LaneDigits, NODES_PER_PX_MAX,
-    NumberWidth, Off, Padding, RAW_SAMPLES_PER_PX_MAX, RangeRule, Round, SeriesLane, SeriesLaneInput, SeriesTrack, TracePoint,
+    self, Channels, CursorReadout, CursorSample, Digits, DigitsFrom, Extents, FIGURE_SPACE, LOG_DECADES_MAX, LaneDigits,
+    NODES_PER_PX_DEFAULT, NumberWidth, Off, Padding, RangeRule, Round, SeriesBudget, SeriesLane, SeriesLaneInput, SeriesTrack, TracePoint,
     ValueAxisState, ValueMap, ValueRange, ValueScale, decade_text, round_up,
 };
 use eventfull_view::{Orientation, TextList, TimeAxis};
@@ -22,8 +22,24 @@ const PANEL_PX: f64 = 1320.0;
 /// Frame 4's lanes, points thick.
 const LANE_PX: f64 = 72.0;
 
+/// The most raw samples a lane of `track` reads per point by default.
+fn raw_max(track: &SeriesTrack) -> f64 {
+    SeriesBudget::default().raw_samples_per_px(track)
+}
+
 fn layout_lane(run: &(SeriesRun, SeriesTrack), axis: &TimeAxis, o: Orientation, channels: Channels, unit: &str) -> SeriesLane {
+    layout_budget(run, axis, (o, channels, unit), SeriesBudget::default())
+}
+
+/// [layout_lane] reading as much as `budget` allows.
+fn layout_budget(
+    run: &(SeriesRun, SeriesTrack),
+    axis: &TimeAxis,
+    (o, channels, unit): (Orientation, Channels, &str),
+    budget: SeriesBudget,
+) -> SeriesLane {
     let input = SeriesLaneInput {
+        budget,
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
         width: eventfull_view::series::NumberWidth::Natural,
@@ -111,7 +127,7 @@ fn frame4_zoomed_out_h() {
         assert!(columns(c).all(|k| k.min <= k.mean && k.mean <= k.max));
     }
     assert_eq!(r.envelopes.len(), 6, "a channel's envelope per stretch");
-    assert!(r.nodes_read as f64 <= PANEL_PX * NODES_PER_PX_MAX * 2.0);
+    assert!(r.nodes_read as f64 <= PANEL_PX * NODES_PER_PX_DEFAULT * 2.0);
 }
 
 /// Zoomed out, the lane says what the store answered and the grid it drew: summary nodes (raw samples zoomed in), and
@@ -213,6 +229,7 @@ fn frame4_lanes_and_overlay_both_orientations() {
             "72 points hold ticks across, not side by side"
         );
         let input = SeriesLaneInput {
+            budget: Default::default(),
             digits: eventfull_view::series::Digits::DEFAULT,
             digits_from: eventfull_view::series::DigitsFrom::Span,
             width: eventfull_view::series::NumberWidth::Natural,
@@ -262,6 +279,7 @@ fn lanes_hold_their_rules_over_random_windows() {
             let ch = [Channels::Auto, Channels::Overlay, Channels::Lanes].get(i % 3).copied().unwrap_or_default();
             let a = axis(p.0.clock(), start, span, len);
             let input = SeriesLaneInput {
+                budget: Default::default(),
                 digits: eventfull_view::series::Digits::DEFAULT,
                 digits_from: eventfull_view::series::DigitsFrom::Span,
                 width: eventfull_view::series::NumberWidth::Natural,
@@ -283,8 +301,8 @@ fn lanes_hold_their_rules_over_random_windows() {
             };
             let r = series::layout(p.0.chain(), &p.1, &input).expect("a lane");
             let at = format!("clock {k}, {start} s + {span} s over {len:.0} {o:?} {ch:?}");
-            assert!(r.nodes_read as f64 <= (len * NODES_PER_PX_MAX).ceil() * 3.0, "{at}: {}", r.nodes_read);
-            assert!(r.samples_read as f64 <= (len * RAW_SAMPLES_PER_PX_MAX).ceil() + 6.0, "{at}: {}", r.samples_read);
+            assert!(r.nodes_read as f64 <= (len * NODES_PER_PX_DEFAULT).ceil() * 3.0, "{at}: {}", r.nodes_read);
+            assert!(r.samples_read as f64 <= (len * raw_max(&p.1)).ceil() + 6.0, "{at}: {}", r.samples_read);
             assert!(r.marks.is_empty(), "{at}: a finished run's range holds all its samples: {:?}", r.marks);
             drawn_in_order(&r, len, &at);
         }
@@ -370,7 +388,7 @@ fn a_lane_finer_than_the_finest_nodes_draws_its_whole_length() {
     let rate = f64::from(COARSE_RATE_HZ);
     let node = f64::from(1_u32 << COARSE_BASE_SHIFT);
     // windows from 1 s, inside the minute of samples
-    for per in [RAW_SAMPLES_PER_PX_MAX * 1.2, 100.0, 255.0, 300.0, node * 0.99, node * 1.1] {
+    for per in [raw_max(&run.1) * 1.2, 100.0, 255.0, 300.0, node * 0.99, node * 1.1] {
         let span = per * PANEL_PX / rate;
         let r = layout_lane(run, &axis(&c, 1.0, span, PANEL_PX), Orientation::Horizontal, Channels::Overlay, "");
         let last = r.columns.iter().map(|col| col.along).fold(f64::NEG_INFINITY, f64::max);
@@ -378,8 +396,27 @@ fn a_lane_finer_than_the_finest_nodes_draws_its_whole_length() {
         // a column at its middle: within a node of the end where nodes are drawn
         let edge = (node / per).max(1.0) + 1.0;
         assert!(last >= PANEL_PX - edge, "{per} samples a point: drawn to {last:.0} of {PANEL_PX}");
-        assert!(r.samples_read as f64 <= RAW_SAMPLES_PER_PX_MAX * PANEL_PX, "{per}: within the raw bound");
+        assert!(r.samples_read as f64 <= raw_max(&run.1) * PANEL_PX, "{per}: within the raw bound");
     }
+}
+
+/// The raw read bound counts bytes as the track stores them (TL-172): a smaller budget reads fewer samples, and a
+/// sample's bytes are its channels' values together.
+#[test]
+fn the_raw_bound_counts_the_samples_bytes() {
+    let run = coarse();
+    let c = run.0.clock().clone();
+    let bytes = run.1.sample_bytes();
+    assert_eq!(bytes, 2, "one channel of i16");
+    let rate = f64::from(COARSE_RATE_HZ);
+    // 20 samples a point: under the default bound, read raw
+    let a = axis(&c, 1.0, 20.0 * PANEL_PX / rate, PANEL_PX);
+    let wide = layout_lane(run, &a, Orientation::Horizontal, Channels::Overlay, "");
+    assert!(wide.samples_read as f64 > 10.0 * PANEL_PX, "raw: {} samples", wide.samples_read);
+    #[expect(clippy::cast_precision_loss, reason = "a few bytes")]
+    let narrow = SeriesBudget { raw_bytes_per_px: 5.0 * bytes as f64, ..SeriesBudget::default() };
+    let r = layout_budget(run, &a, (Orientation::Horizontal, Channels::Overlay, ""), narrow);
+    assert!(r.samples_read as f64 <= 5.0 * PANEL_PX + 6.0, "5 samples a point at most: {}", r.samples_read);
 }
 
 /// A lane whose window reaches past the samples, zoomed out to the coarsest level, stops nowhere: the store answers
@@ -395,7 +432,7 @@ fn a_lane_past_the_samples_stops_nowhere() {
         let last = r.columns.iter().map(|col| col.along).fold(f64::NEG_INFINITY, f64::max);
         assert_eq!(r.truncated_at, None, "{len} points, level {:?}", r.level);
         assert!(last >= len * 0.8 - 2.0, "{len} points: drawn to {last:.0}");
-        assert!(r.samples_read as f64 <= RAW_SAMPLES_PER_PX_MAX * len, "{len}: within the raw bound");
+        assert!(r.samples_read as f64 <= raw_max(&run.1) * len, "{len}: within the raw bound");
     }
 }
 
@@ -414,6 +451,7 @@ fn a_followed_lane_zoomed_out_draws_to_its_newest_samples() {
     let c = ns_clock().expect("the clock");
     for len in [20.0, 60.0, 100.0, 200.0, 400.0] {
         let input = SeriesLaneInput {
+            budget: Default::default(),
             digits: eventfull_view::series::Digits::DEFAULT,
             digits_from: eventfull_view::series::DigitsFrom::Span,
             width: eventfull_view::series::NumberWidth::Natural,
@@ -437,7 +475,7 @@ fn a_followed_lane_zoomed_out_draws_to_its_newest_samples() {
         let last = r.columns.iter().map(|col| col.along).fold(f64::NEG_INFINITY, f64::max);
         assert_eq!(r.truncated_at, None, "{len} points, level {:?}", r.level);
         assert!(last >= len - 1.0, "{len} points: drawn to {last:.1}");
-        assert!(r.samples_read as f64 <= RAW_SAMPLES_PER_PX_MAX * len, "{len}: within the raw bound");
+        assert!(r.samples_read as f64 <= raw_max(&track) * len, "{len}: within the raw bound");
     }
 }
 
@@ -902,6 +940,7 @@ fn lane_full(
     ((digits, from, width), unit): ((Digits, DigitsFrom, NumberWidth), &str),
 ) -> SeriesLane {
     let input = SeriesLaneInput {
+        budget: Default::default(),
         digits,
         digits_from: from,
         width,
@@ -1181,6 +1220,7 @@ fn channel_names_name_lanes_and_cursor_values() {
     let names = ["a".to_owned(), "b".to_owned()];
     let value = ValueAxisState::default();
     let input = |channels, cursor| SeriesLaneInput {
+        budget: Default::default(),
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
         width: eventfull_view::series::NumberWidth::Natural,
@@ -1224,6 +1264,7 @@ fn the_value_at_the_pointer_is_the_cursor_s_there() {
     let a = axis(p.0.clock(), 14.4512, 0.003, PANEL_PX);
     let value = ValueAxisState::default();
     let input = |cursor, hover| SeriesLaneInput {
+        budget: Default::default(),
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
         width: eventfull_view::series::NumberWidth::Natural,
@@ -1302,6 +1343,7 @@ fn autorange_lane(value: &ValueAxisState, (start_s, span_s): (f64, f64)) -> Seri
     let p = autorange();
     let a = axis(p.0.clock(), start_s, span_s, PANEL_PX);
     let input = SeriesLaneInput {
+        budget: Default::default(),
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
         width: eventfull_view::series::NumberWidth::Natural,

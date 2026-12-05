@@ -104,8 +104,12 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
 
     /// [Self::visit] with the nodes of `level` merged in groups of `2^group` node numbers where whole blocks of them
     /// lie in the range, as the nodes of a level of that fan-out would be; one by one where a chunk was found bad or the
-    /// read salvages, so a node lost is lost alone.
-    pub(super) fn visit_grouped(
+    /// read salvages, so a node lost is lost alone. A group past [GROUP_SHIFT_MAX](crate::GROUP_SHIFT_MAX) is that one.
+    ///
+    /// # Panics
+    ///
+    /// Never: the chunks it names are its own directory's.
+    pub fn visit_grouped(
         &self,
         level: u8,
         range: Range<u64>,

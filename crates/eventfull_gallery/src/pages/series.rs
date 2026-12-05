@@ -612,6 +612,7 @@ fn show_panel(
     let (o, theme, painter) = (view_orientation(g.orientation), &g.theme, ui.painter());
     let (run, track) = panel.data.track(samples, range);
     let input = SeriesLaneInput {
+        budget: Default::default(),
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
         width: eventfull_view::series::NumberWidth::Natural,

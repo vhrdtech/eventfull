@@ -39,6 +39,7 @@ fn edit() -> ClockMap {
 fn lane(axis: &TimeAxis, map: Option<LaneMap<'_>>) -> Result<SeriesLane, SeriesLaneError> {
     let (run, track) = ramp();
     let input = SeriesLaneInput {
+        budget: Default::default(),
         digits: series::Digits::DEFAULT,
         digits_from: series::DigitsFrom::Span,
         width: series::NumberWidth::Natural,

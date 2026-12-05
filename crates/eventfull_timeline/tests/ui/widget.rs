@@ -310,6 +310,7 @@ fn a_small_bin_budget_builds_over_several_lists() {
     let options = |cost| TimelineOptions {
         worker_start: Some(crate::alloc::count_this_thread),
         bin_build_cost: cost,
+        ..TimelineOptions::default()
     };
     // the frames fitted: dense enough a point to read from bins, over many tiles
     let zoomed_out = || {

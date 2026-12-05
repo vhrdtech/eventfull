@@ -767,6 +767,7 @@ pub(crate) fn own_wire(d: &DescribeOwned) -> Result<Option<WireVersion>, Refused
             _ => None,
         },
         DescribeOwned::Item(item) => (item.ty.krate.crate_id == core).then_some(item.ty.wire),
+        DescribeOwned::Producer(p) => return p.wire.and_then(tape_line_refusal).map_or(Ok(None), Err),
         _ => None,
     };
     match stated {
@@ -785,6 +786,16 @@ fn wire_refusal(file: Option<WireVersion>) -> Option<Refused> {
     let newer = file.is_some_and(|w| w > reads);
     (ty.check_read(reads).is_err() || newer).then_some(Refused::WireLine { krate: eventfull_core::crate_version().crate_id, file, reads })
 }
+
+/// Why this build refuses a tape whose producer states ww_tape wire `file`: a newer major line than ww_tape's
+/// [WIRE](ww_tape::WIRE), whose definitions may have another shape. An older line reads. None for a line it reads.
+pub(crate) fn tape_line_refusal(file: WireVersion) -> Option<Refused> {
+    let reads = ww_tape::WIRE;
+    (file.line.0 > reads.line.0).then_some(Refused::WireLine { krate: TAPE_CRATE, file: Some(file), reads })
+}
+
+/// The crate a tape's own wire line is of, as [Refused::WireLine] names it.
+pub(crate) const TAPE_CRATE: &str = "ww_tape";
 
 /// The encoded typed item of `eventfull_core`'s type at `path` with `value`.
 fn item_record(path: &str, value: Vec<u8>) -> Result<Vec<u8>, StoreError> {
