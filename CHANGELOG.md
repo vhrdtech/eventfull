@@ -27,7 +27,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `SeriesLaneInput::unit` is a `DisplayUnit`; unit-taking scale texts take `impl Into<DisplayUnit>` (TL-160).
 - **Breaking:** files state their wire per track, not in `FileFormat` items; 0.61 and earlier files are refused (CORE-155).
 - **Breaking:** `Refused::FileFormat` is `Refused::WireLine`, naming the crate; `Described::format` is `Described::wire` (CORE-155).
-- **Breaking:** `FILE_FORMAT_PATH` is removed; `FileFormat` stays retired until the next wire line (CORE-155).
+- **Breaking:** `FILE_FORMAT_PATH` is removed (CORE-155).
+- **Breaking:** `FileFormat` is removed: core and view wire `w3.0`; w2 files are refused (CORE-155).
 
 ### Fixed
 

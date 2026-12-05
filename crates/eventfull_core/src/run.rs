@@ -1,9 +1,9 @@
 //! Runs: one producer run's output: its run record, its chains, and what the store notes about it.
 
 use shrink_wrap::prelude::*;
+use ww_version::FullVersion;
 #[cfg(feature = "std")]
 use ww_version::FullVersionOwned;
-use ww_version::{FullVersion, WireVersion};
 
 #[cfg(feature = "std")]
 use ww_tape::TypedItemOwned;
@@ -154,15 +154,6 @@ pub struct LineageOff {
     /// The first input opened: its run and track.
     pub run: RunId,
     pub track: TrackId,
-}
-
-/// Retired: the format a file of the store once named in a typed item of this type. Each track and typed item states
-/// the wire version of its type's crate now ([TypeRef::wire](ww_tape::TypeRef)), which the store's readers check; no
-/// file names this type any more. Removing a type takes a new wire line.
-// TODO(CORE-155): remove at the next wire line of this crate.
-#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
-pub struct FileFormat {
-    pub wire: WireVersion,
 }
 
 /// A run as its files describe it: its whole id, its record, what the store noted about it and its chains. A typed

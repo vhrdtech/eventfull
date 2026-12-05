@@ -169,6 +169,16 @@ fn a_file_of_another_line_is_refused() {
     assert!(e.to_string().contains("of another line"), "{e}");
 }
 
+/// Files of wire w2.2, the last line that knew `FileFormat`, are of another line now.
+#[test]
+fn a_file_of_the_w2_line_is_refused() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let wire = WireVersion::new(2, 2);
+    assert_ne!(wire.line, eventfull_core::VERSION.line, "w2 is no longer this build's line");
+    let bytes = project_of_wire(dir.path(), wire);
+    assert_refused(dir.path(), &bytes, Some(wire));
+}
+
 #[test]
 fn a_file_of_this_builds_wire_or_an_older_revision_reopens_and_reads() {
     let older = WireVersion::new(eventfull_core::VERSION.line.0, 0);
