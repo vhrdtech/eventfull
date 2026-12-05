@@ -1416,6 +1416,29 @@ checked against the code on 3 Dec 2026.
     `widget.rs` (`a_hinted_lane_draws_in_its_family_and_the_menu_overrides_it`); store `catalogue.rs`.
   - Open: state lanes keep colouring states by value; packet lanes ignore the colour; a custom colour paints every
     channel alike.
+- 📋 **TL-163 clip-tracks**
+  - An edit track holds clips: each clip a range of a source placed at a time on the track. Video and audio clips of one
+    source link in pairs; a video clip draws its pictures (TL-38), an audio clip its waveform.
+  - Clips are user items of the store, edited through `Editor` with undo per actor (API-5), on the w3 format.
+  - Open: the saved shape checked for growth before it lands (several sources per clip, speed, effects, a parent).
+- 📋 **TL-164 blade**
+  - Blade splits every linked clip under the pointer at the click; a split at the playhead needs no tool.
+  - Open: a blade tool that stays picked breaks "No modes for navigation" (survey); the host chooses whether a blade key
+    picks a tool or splits once.
+- 📋 **TL-165 ripple-delete**
+  - Delete of a clip leaves a gap (lift); ripple delete closes the gap and moves every later clip of every sync-locked
+    track by the same time, so linked sound and picture stay in sync. One step, one undo.
+  - Open: which tracks a host locks by default; user items of other lanes (markers, comments) moving with the clips.
+- 📋 **TL-166 trim-edges**
+  - A clip's edge drags either way within its source; the linked clip follows unless a modifier unlinks it; edges snap
+    to the playhead and other edges (IX-6).
+- 📋 **TL-167 clip-clipboard**
+  - Copy, cut and paste of the selected clips and user items, pasted at the playhead; duplicate in place; an Alt-drag
+    moves a copy and leaves the original.
+  - Open: paste across projects; the lane cut, copy and paste of TRK keep their own commands.
+- 📋 **TL-168 viewer-zoom**
+  - The wheel over `FrameView` zooms the picture about the pointer, a drag pans it, a double-click fits it again. The
+    zoom is a view only; it changes no clip.
 
 ## Interaction (`IX`)
 
@@ -1529,6 +1552,11 @@ that model; the new viewer starts here.
   - Where: `eventfull_view/src/transport.rs`; `eventfull_timeline/src/widget/transport.rs`; gallery page Transport.
   - Tested: `eventfull_view/tests/it/transport.rs` (`l_and_j_step_one_times_each_way_and_k_pauses`,
     `the_top_speed_bounds_the_steps_and_slows_faster_play`).
+- 📋 **IX-23 wheel-presets**
+  - A host picks the wheel's mapping from presets: eventfull's (Shift scrolls time, Ctrl zooms, Alt five times as far,
+    TL-145) or DaVinci Resolve's (Ctrl+wheel scrolls time, Alt+wheel zooms). The first piece of IX-11's table.
+- 📋 **IX-24 viewer-fullscreen**
+  - A view command shows the viewer (`FrameView`) fullscreen and back; the host binds its key.
 
 ## Tracks and layout (`TRK`)
 
