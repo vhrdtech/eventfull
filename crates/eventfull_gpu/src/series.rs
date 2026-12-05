@@ -9,7 +9,7 @@
 use egui::{Color32, Pos2, Rect, Stroke, vec2};
 use eventfull_timeline::frame::Frame;
 use eventfull_timeline::series::{edge_bar, layer_colour};
-use eventfull_timeline::surface::Layer;
+use eventfull_timeline::surface::{Fresh, Layer};
 use eventfull_timeline::theme::Theme;
 use eventfull_view::Orientation;
 use eventfull_view::series::{Column as LaneColumn, CursorSample, Envelope, SeriesLane, Trace, WrapEnd};
@@ -37,7 +37,13 @@ const DOT_STROKE_PX: f32 = 1.2;
 /// traces each in its lane, the edge marks' bars, the restarts' cuts, the range marks' lines, the cursor's line and the
 /// stripe past the read bound. A layer over others (`layer`'s index past 0) draws in the colours past theirs and
 /// leaves the zero lines and the cursor's line to the host.
-pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, (drawn, layer): (&SeriesLane, Layer), ppp: f32) {
+pub(crate) fn draw(
+    b: &mut Batch,
+    (f, clip): (&Frame, Rect),
+    theme: &Theme,
+    (drawn, layer, fresh): (&SeriesLane, Layer, Option<Fresh>),
+    ppp: f32,
+) {
     if let Some(d) = &drawn.dropped {
         events::dropped(b, f, theme, d, ppp);
     }
@@ -68,7 +74,7 @@ pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, (dra
     }
     for t in &drawn.traces {
         b.set_clip(lane(t.lane));
-        trace(b, f, (theme, colour(t.channel)), t, drawn);
+        trace(b, f, (theme, colour(t.channel)), (t, fresh), drawn);
     }
     b.set_clip(clip);
     for m in &drawn.marks {
@@ -168,26 +174,35 @@ fn envelope(b: &mut Batch, (f, ppp): (&Frame, f32), colour: Color32, (e, columns
 }
 
 /// A trace through the samples, a ring on each when the lane asks for them; a wrapping series' trace from and to the
-/// lane's edges where it wraps.
-fn trace(b: &mut Batch, f: &Frame, (theme, c): (&Theme, Color32), t: &Trace, drawn: &SeriesLane) {
-    let at = |k: usize| drawn.points_of(t).get(k).map(|p| f.pt(p.along, t.map.across(p.value) as f32));
-    let n = drawn.points_of(t).len();
-    let stroke = Stroke::new(LINE_PX, c);
+/// lane's edges where it wraps. The segment to a `fresh` sample, its ring and its way on to the edge draw at its
+/// opacity (TL-179).
+fn trace(b: &mut Batch, f: &Frame, (theme, c): (&Theme, Color32), (t, fresh): (&Trace, Option<Fresh>), drawn: &SeriesLane) {
+    let points = drawn.points_of(t);
+    let at = |k: usize| points.get(k).map(|p| f.pt(p.along, t.map.across(p.value) as f32));
+    let n = points.len();
+    // the opacity of a sample's segment, ring and wrap: below 1 only for the fresh sample
+    let alpha = |k: usize| match (fresh, points.get(k)) {
+        (Some(s), Some(p)) if p.index == s.index => s.alpha,
+        _ => 1.0,
+    };
+    let colour = |k: usize| c.gamma_multiply(alpha(k));
     for k in 1..n {
         if let (Some(p), Some(q)) = (at(k - 1), at(k)) {
-            line(b, [p, q], stroke);
+            line(b, [p, q], Stroke::new(LINE_PX, colour(k)));
         }
     }
     let edge = |e: &WrapEnd| f.pt(e.along, t.map.across(e.value) as f32);
     if let (Some(e), Some(p)) = (&t.from_edge, at(0)) {
-        line(b, [edge(e), p], stroke);
+        line(b, [edge(e), p], Stroke::new(LINE_PX, c));
     }
-    if let (Some(e), Some(p)) = (&t.to_edge, n.checked_sub(1).and_then(at)) {
-        line(b, [p, edge(e)], stroke);
+    if let (Some(e), Some(last)) = (&t.to_edge, n.checked_sub(1))
+        && let Some(p) = at(last)
+    {
+        line(b, [p, edge(e)], Stroke::new(LINE_PX, colour(last)));
     }
     if drawn.dots {
-        for p in (0..n).filter_map(at) {
-            ring(b, p, theme.colors.bg, Stroke::new(DOT_STROKE_PX, c));
+        for (k, p) in (0..n).filter_map(|k| at(k).map(|p| (k, p))) {
+            ring(b, p, theme.colors.bg.gamma_multiply(alpha(k)), Stroke::new(DOT_STROKE_PX, colour(k)));
         }
     }
 }

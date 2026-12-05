@@ -54,6 +54,15 @@ pub struct Layer {
     pub bands: bool,
 }
 
+/// A series lane's newest sample while the segment to it fades in (TL-179).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fresh {
+    /// The sample's index in its track.
+    pub index: u64,
+    /// The opacity the segment from the sample before draws at, and the sample's ring: from 0 to 1.
+    pub alpha: f32,
+}
+
 /// One lane body of a frame.
 #[derive(Debug, Clone, Copy)]
 pub struct Surface<'a> {
@@ -71,6 +80,8 @@ pub struct Surface<'a> {
     pub layer: Layer,
     /// Where its along lies in `rect`: other than [AlongMap::SAME] for a body laid out over an older window (TL-175).
     pub along: AlongMap,
+    /// A series lane's newest sample fading in; None draws every segment whole (TL-179).
+    pub fresh: Option<Fresh>,
     /// The items under the pointer, by ordinal from and to (exclusive): an event lane draws every other mark and label
     /// dimmed. None draws them all alike.
     pub focus: Option<(u64, u64)>,

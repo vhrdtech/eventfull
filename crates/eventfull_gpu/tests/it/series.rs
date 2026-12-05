@@ -12,9 +12,10 @@ use std::sync::OnceLock;
 
 use egui::{Align2, LayerId, Painter, Rect, Ui, pos2, vec2};
 use egui_kittest::SnapshotOptions;
-use eventfull_datagen::series::{FRAME4_SPAN_S, HEADING_PARTS_S, HEADING_SPAN_S};
+use eventfull_datagen::series::{FRAME4_SPAN_S, HEADING_PARTS_S, HEADING_SPAN_S, PHASE_RATE_HZ};
 use eventfull_samples::series::{SeriesRun, autorange_run, frame4_mic_run, frame4_phase_run, growing_runs, heading_run, non_finite_run};
 use eventfull_time::{AxisAnchor, Tick};
+use eventfull_timeline::surface::{Body, Fresh};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{ruler, series};
 use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle, fmt_dur};
@@ -102,6 +103,8 @@ pub(crate) struct Panel {
     scale: ValueScale,
     /// The range the values wrap in, for angles.
     wrap: Option<Wrap>,
+    /// The opacity the segment to the window's newest sample draws at while it fades in (TL-179); None draws it whole.
+    fade: Option<f32>,
 }
 
 pub(crate) const PANELS: [Panel; 4] = [
@@ -116,6 +119,7 @@ pub(crate) const PANELS: [Panel; 4] = [
         covered_s: None,
         scale: ValueScale::Linear,
         wrap: None,
+        fade: None,
     },
     Panel {
         caption: "Zoomed in: samples",
@@ -128,6 +132,7 @@ pub(crate) const PANELS: [Panel; 4] = [
         covered_s: None,
         scale: ValueScale::Linear,
         wrap: None,
+        fade: None,
     },
     Panel {
         caption: "Change of scale",
@@ -140,6 +145,7 @@ pub(crate) const PANELS: [Panel; 4] = [
         covered_s: None,
         scale: ValueScale::Linear,
         wrap: None,
+        fade: None,
     },
     Panel {
         caption: "N channels: one lane per channel",
@@ -152,6 +158,7 @@ pub(crate) const PANELS: [Panel; 4] = [
         covered_s: None,
         scale: ValueScale::Linear,
         wrap: None,
+        fade: None,
     },
 ];
 
@@ -168,6 +175,7 @@ const OFF_RANGE_PANELS: [Panel; 4] = [
         covered_s: None,
         scale: ValueScale::Linear,
         wrap: None,
+        fade: None,
     },
     Panel {
         caption: "Zoomed in: the line breaks at NaN",
@@ -180,6 +188,7 @@ const OFF_RANGE_PANELS: [Panel; 4] = [
         covered_s: None,
         scale: ValueScale::Linear,
         wrap: None,
+        fade: None,
     },
     Panel {
         caption: "Growing past its range, fixed: clipped and marked",
@@ -192,6 +201,7 @@ const OFF_RANGE_PANELS: [Panel; 4] = [
         covered_s: None,
         scale: ValueScale::Linear,
         wrap: None,
+        fade: None,
     },
     Panel {
         caption: "Growing past its range, widen: marked where it widened",
@@ -204,6 +214,7 @@ const OFF_RANGE_PANELS: [Panel; 4] = [
         covered_s: None,
         scale: ValueScale::Linear,
         wrap: None,
+        fade: None,
     },
 ];
 
@@ -220,6 +231,7 @@ const CURSOR_PANELS: [Panel; 3] = [
         covered_s: None,
         scale: ValueScale::Linear,
         wrap: None,
+        fade: None,
     },
     Panel {
         caption: "Zoomed out, a lane each: the sample under the cursor",
@@ -232,6 +244,7 @@ const CURSOR_PANELS: [Panel; 3] = [
         covered_s: None,
         scale: ValueScale::Linear,
         wrap: None,
+        fade: None,
     },
     Panel {
         caption: "On NaN",
@@ -244,6 +257,7 @@ const CURSOR_PANELS: [Panel; 3] = [
         covered_s: None,
         scale: ValueScale::Linear,
         wrap: None,
+        fade: None,
     },
 ];
 
@@ -261,6 +275,7 @@ const HELD_PANELS: [Panel; 2] = [
         covered_s: Some(20.001),
         scale: ValueScale::Linear,
         wrap: None,
+        fade: None,
     },
     Panel {
         caption: "Live edge past the last sample, a lane each",
@@ -273,6 +288,7 @@ const HELD_PANELS: [Panel; 2] = [
         covered_s: Some(20.001),
         scale: ValueScale::Linear,
         wrap: None,
+        fade: None,
     },
 ];
 
@@ -290,6 +306,7 @@ const AUTORANGE_PANELS: [Panel; 3] = [
         covered_s: None,
         scale: ValueScale::Linear,
         wrap: None,
+        fade: None,
     },
     Panel {
         caption: "Autoranging meter, log: asleep a few decades down",
@@ -302,6 +319,7 @@ const AUTORANGE_PANELS: [Panel; 3] = [
         covered_s: None,
         scale: ValueScale::Log,
         wrap: None,
+        fade: None,
     },
     Panel {
         caption: "Log, zoomed in on the switch to microamperes",
@@ -314,6 +332,7 @@ const AUTORANGE_PANELS: [Panel; 3] = [
         covered_s: None,
         scale: ValueScale::Log,
         wrap: None,
+        fade: None,
     },
 ];
 
@@ -330,6 +349,7 @@ const ANGLE_PANELS: [Panel; 3] = [
         covered_s: None,
         scale: ValueScale::Linear,
         wrap: Some(Wrap::PlusMinusPi),
+        fade: None,
     },
     Panel {
         caption: "Wobbling across \u{3c0}: the band goes on from the other edge",
@@ -342,6 +362,7 @@ const ANGLE_PANELS: [Panel; 3] = [
         covered_s: None,
         scale: ValueScale::Linear,
         wrap: Some(Wrap::PlusMinusPi),
+        fade: None,
     },
     Panel {
         caption: "Zoomed in: the line goes to the edge and on from the other",
@@ -354,6 +375,7 @@ const ANGLE_PANELS: [Panel; 3] = [
         covered_s: None,
         scale: ValueScale::Linear,
         wrap: Some(Wrap::PlusMinusPi),
+        fade: None,
     },
 ];
 
@@ -428,7 +450,9 @@ fn panel(ui: &Ui, p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2
     let lane = eventfull_view::series::layout(run.chain(), track, &input).expect("a lane");
     assert!(lane.truncated_at.is_none(), "{}: read whole", panel.caption);
     series::paint_value_axis(p, head, o, theme, &lane);
-    crate::paint_series(p, body, o, theme, &lane);
+    let newest = lane.points.iter().map(|p| p.index).max();
+    let fresh = panel.fade.zip(newest).map(|(alpha, index)| Fresh { index, alpha });
+    crate::paint_with(p, theme, (body, o), (Body::Series(&lane), None, fresh));
 }
 
 /// `s` seconds from the run's start, in its nanosecond ticks.
@@ -607,4 +631,56 @@ fn a_live_line_lane_draws_nothing_past_its_last_sample() {
         .filter(|&(x, y)| coloured(img.get_pixel(x, y).0))
         .collect();
     assert!(drawn.is_empty(), "{} pixels drawn past the last sample, first {:?}", drawn.len(), drawn.first());
+}
+
+/// The coloured pixels of a horizontal render of `panels` in the light theme over the first panel's lane, between
+/// `xs` points across.
+fn coloured_in(panels: &'static [Panel], xs: core::ops::Range<f32>) -> usize {
+    let (theme, o) = (Theme::LIGHT, Orientation::Horizontal);
+    let (builder, render_state) = gpu_harness();
+    let mut h = builder
+        .with_size(extent(&theme, o, panels))
+        .build_ui(with_lanes(render_state, move |ui| board(ui, &theme, o, panels)));
+    h.run();
+    let img = h.render().expect("render with wgpu (software renderer is fine)");
+    let top = CAPTION_PX + ruler::thickness(&theme, RulerStyle::Compact, o);
+    let ys = (top + 2.0) as u32..(top + LANE_H_PX - 2.0) as u32;
+    let coloured = |[r, g, b, _]: [u8; 4]| r.max(g).max(b) - r.min(g).min(b) > CHROMA_MIN;
+    (xs.start as u32..xs.end as u32)
+        .flat_map(|x| ys.clone().map(move |y| (x, y)))
+        .filter(|&(x, y)| coloured(img.get_pixel(x, y).0))
+        .count()
+}
+
+/// The held panel with its newest segment fading in at `alpha`, over a window of 8 sample periods about the run's end
+/// at 20 s.
+const fn fading(alpha: f32) -> [Panel; 1] {
+    let [p, _] = HELD_PANELS;
+    let period_s = 1.0 / PHASE_RATE_HZ as f64;
+    [Panel {
+        fade: Some(alpha),
+        window_s: (20.0 - 6.0 * period_s, 8.0 * period_s),
+        ..p
+    }]
+}
+
+/// A new sample's segment fades in: at opacity 0 the stretch from the sample before to it draws nothing, whole it
+/// draws its channels' lines (TL-179).
+#[test]
+fn a_fresh_segment_draws_at_its_opacity() {
+    static WHOLE: [Panel; 1] = fading(1.0);
+    static HIDDEN: [Panel; 1] = fading(0.0);
+    let panel = &WHOLE[0];
+    let last = (panel.track)().1.stretches().last().and_then(|s| s.last_tick()).expect("a sample");
+    let (start_s, span_s) = panel.window_s;
+    let x_of = |s: f64| HEAD_H_PX + ((s - start_s) / span_s * f64::from(BODY_H_PX)) as f32;
+    #[expect(clippy::cast_precision_loss, reason = "a tick near 20 s in nanoseconds")]
+    let (x0, x1) = (x_of(last as f64 * 1e-9 - 1.0 / f64::from(PHASE_RATE_HZ)), x_of(last as f64 * 1e-9));
+    assert!(x1 - x0 > 20.0, "the newest segment is wide enough to look at: {x0} to {x1}");
+    // the rings at its ends left out
+    let xs = x0 + 6.0..x1 - 6.0;
+    let whole = coloured_in(&WHOLE, xs.clone());
+    assert!(whole > 20, "a segment drawn whole draws its lines: {whole} pixels");
+    let hidden = coloured_in(&HIDDEN, xs);
+    assert_eq!(hidden, 0, "a segment at opacity 0 draws nothing");
 }

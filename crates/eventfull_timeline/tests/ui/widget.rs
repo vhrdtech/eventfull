@@ -13,7 +13,7 @@ use eventfull_samples::store::{LiveSeries, SampleStore};
 use eventfull_store::SeriesChain;
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
 use eventfull_timeline::frame::AlongMap;
-use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
+use eventfull_timeline::surface::{Body, Fresh, Layer, Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Click, CursorMove, Frame, LaneNote, LaneResize, Timeline, TimelineOptions};
 use eventfull_view::arrange::NarrowRuler;
@@ -21,7 +21,8 @@ use eventfull_view::card::Mark;
 use eventfull_view::events::Glyph;
 use eventfull_view::lanes::Entry;
 use eventfull_view::series::CursorSample;
-use eventfull_view::{LayoutOwned, ViewState, Viewport, Window};
+use eventfull_view::{LayoutOwned, ManualPlayClock, ViewState, Viewport, Window};
+use std::sync::Arc;
 
 use crate::cpu_harness;
 
@@ -41,6 +42,9 @@ struct Recorder {
     /// Each body's map along, this frame and the last finished (TL-175).
     maps: Vec<(TrackId, AlongMap)>,
     last_maps: Vec<(TrackId, AlongMap)>,
+    /// Each body's newest sample fading in, this frame and the last finished (TL-179).
+    fresh: Vec<(TrackId, Option<Fresh>)>,
+    last_fresh: Vec<(TrackId, Option<Fresh>)>,
     /// Each body's focus, this frame and the last finished.
     focus: Vec<(TrackId, Option<(u64, u64)>)>,
     last_focus: Vec<(TrackId, Option<(u64, u64)>)>,
@@ -52,6 +56,7 @@ impl SurfaceProvider for Recorder {
         self.frame.clear();
         self.bodies.clear();
         self.maps.clear();
+        self.fresh.clear();
         self.focus.clear();
     }
     fn surface(&mut self, _theme: &Theme, s: &Surface<'_>) {
@@ -60,6 +65,7 @@ impl SurfaceProvider for Recorder {
         self.bodies.push((s.track, s.rect, s.layer));
         self.focus.push((s.track, s.focus));
         self.maps.push((s.track, s.along));
+        self.fresh.push((s.track, s.fresh));
     }
     fn finish(&mut self) -> Option<Shape> {
         self.frames += 1;
@@ -67,6 +73,7 @@ impl SurfaceProvider for Recorder {
         self.last_bodies.clone_from(&self.bodies);
         self.last_focus.clone_from(&self.focus);
         self.last_maps.clone_from(&self.maps);
+        self.last_fresh.clone_from(&self.fresh);
         None
     }
 }
@@ -1817,5 +1824,41 @@ fn a_list_from_before_a_pan_or_a_zoom_draws_each_sample_on_its_tick() {
     moved_frame(&mut h, track, SAMPLE, "a pan", |v, vp| v.pan_px(48.0, vp).expect("pan"));
     moved_frame(&mut h, track, SAMPLE, "a zoom in", |v, vp| v.zoom_about_px(0.0, 1.6, vp).expect("zoom"));
     moved_frame(&mut h, track, SAMPLE, "a zoom out", |v, vp| v.zoom_about_px(vp.len_px(), 0.7, vp).expect("zoom"));
+    series.close().expect("close");
+}
+
+/// The newest sample `track`'s body drew fading in last frame; panics unless it drew.
+fn fresh_of(s: &State, track: TrackId) -> Option<Fresh> {
+    s.recorder.last_fresh.iter().find(|f| f.0 == track).expect("the lane drew").1
+}
+
+/// A new sample's segment fades in over the theme's 30 ms of the play clock, from the frame that first draws it; a
+/// lane's first samples draw whole (TL-179).
+#[test]
+fn a_new_sample_s_segment_fades_in_on_the_play_clock() {
+    let mut h = harness(7);
+    settle(&mut h, 8);
+    let clock = ManualPlayClock::new();
+    h.state_mut().timeline.as_mut().expect("shown").set_play_clock(Arc::new(clock.clone()));
+    let mut series = h.state().sample.live_series_every("motor.fresh", SeriesChain::Own, 20_000_000).expect("live run");
+    series.push(25).expect("push");
+    series.cover_to(Tick(490_000_000));
+    let track = series.track;
+    h.state_mut().view.set_span_s(2.0).expect("span");
+    until(&mut h, "the first samples drawn", |st| drawn_along(st, track, 480_000_000).is_some());
+    settle(&mut h, 8);
+    assert_eq!(fresh_of(h.state(), track), None, "a lane's first samples draw whole");
+    series.push(1).expect("push");
+    series.cover_to(Tick(510_000_000));
+    until(&mut h, "the new sample drawn", |st| drawn_along(st, track, 500_000_000).is_some());
+    assert_eq!(fresh_of(h.state(), track), Some(Fresh { index: 25, alpha: 0.0 }), "the frame that first draws it");
+    clock.step(0.015);
+    h.step();
+    let half = fresh_of(h.state(), track).expect("still fading");
+    assert_eq!(half.index, 25, "the new sample fades");
+    assert!((half.alpha - 0.5).abs() < 1e-3, "half way at 15 ms: {}", half.alpha);
+    clock.step(0.015);
+    h.step();
+    assert_eq!(fresh_of(h.state(), track), None, "whole at 30 ms");
     series.close().expect("close");
 }

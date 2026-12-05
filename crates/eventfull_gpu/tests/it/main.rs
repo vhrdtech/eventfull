@@ -25,7 +25,7 @@ use egui_wgpu::RenderState;
 use eventfull_core::TrackId;
 use eventfull_gpu::GpuLanes;
 use eventfull_timeline::cut::Cut;
-use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
+use eventfull_timeline::surface::{Body, Fresh, Layer, Surface, SurfaceProvider};
 
 use eventfull_timeline::theme::Theme;
 use eventfull_view::Orientation;
@@ -94,6 +94,16 @@ pub(crate) fn paint_coloured(
     (body, o): (Rect, Orientation),
     (lane, colour): (Body<'_>, Option<LaneColour>),
 ) -> Vec<Cut> {
+    paint_with(p, theme, (body, o), (lane, colour, None))
+}
+
+/// [paint_coloured] with a series lane's newest sample fading in (TL-179).
+pub(crate) fn paint_with(
+    p: &Painter,
+    theme: &Theme,
+    (body, o): (Rect, Orientation),
+    (lane, colour, fresh): (Body<'_>, Option<LaneColour>, Option<Fresh>),
+) -> Vec<Cut> {
     let shape = LANES.with(|l| {
         let mut l = l.borrow_mut();
         let lanes = l.as_mut().expect("painted inside with_lanes");
@@ -109,6 +119,7 @@ pub(crate) fn paint_coloured(
             },
             focus: None,
             along: eventfull_timeline::frame::AlongMap::SAME,
+            fresh,
         };
         let before = allocations();
         lanes.begin();

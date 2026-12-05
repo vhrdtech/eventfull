@@ -449,14 +449,44 @@ pub struct Theme {
     pub colors: Colors,
     /// The sizes.
     pub sizes: Sizes,
+    /// How long things take to move.
+    pub motion: Motion,
+}
+
+/// How long things take to move, in seconds of wall time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Motion {
+    /// A series lane's newest segment, from the sample before to a new sample, fades in over this long (TL-179).
+    pub new_segment_fade_s: f64,
+}
+
+impl Motion {
+    /// The design's motion.
+    pub const DEFAULT: Self = Self { new_segment_fade_s: 0.030 };
+}
+
+impl Default for Motion {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 impl Theme {
     /// The light theme.
-    pub const LIGHT: Self = Self { mode: Mode::Light, colors: Colors::LIGHT, sizes: Sizes::DEFAULT };
+    pub const LIGHT: Self = Self {
+        mode: Mode::Light,
+        colors: Colors::LIGHT,
+        sizes: Sizes::DEFAULT,
+        motion: Motion::DEFAULT,
+    };
 
     /// The dark theme.
-    pub const DARK: Self = Self { mode: Mode::Dark, colors: Colors::DARK, sizes: Sizes::DEFAULT };
+    pub const DARK: Self = Self {
+        mode: Mode::Dark,
+        colors: Colors::DARK,
+        sizes: Sizes::DEFAULT,
+        motion: Motion::DEFAULT,
+    };
 
     /// The theme of `mode`.
     pub fn of(mode: Mode) -> Self {

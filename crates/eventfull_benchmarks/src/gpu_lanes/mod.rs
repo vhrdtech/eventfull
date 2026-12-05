@@ -120,6 +120,7 @@ fn surface(body: Rect, laid: &Laid) -> Surface<'_> {
         layer: Layer::default(),
         focus: None,
         along: eventfull_timeline::frame::AlongMap::SAME,
+        fresh: None,
     }
 }
 

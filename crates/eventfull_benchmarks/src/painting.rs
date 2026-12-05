@@ -85,6 +85,7 @@ impl Painting {
                 layer: Layer::default(),
                 focus: None,
                 along: eventfull_timeline::frame::AlongMap::SAME,
+                fresh: None,
             };
             std::hint::black_box(self.instances.borrow_mut().fill(theme, &surface, 1.0));
             let frame = eventfull_timeline::frame::Frame::body(rect, o, eventfull_timeline::frame::AlongMap::SAME);

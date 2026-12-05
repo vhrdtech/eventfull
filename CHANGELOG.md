@@ -12,9 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- A live series lane's newest segment fades in over the theme's `Motion::new_segment_fade_s`, 30 ms (TL-179).
+
 ### Changed
 
 - **Breaking:** text painters take a `Frame`; `Surface::along` and `Frame::along` map a body's along (TL-175).
+- **Breaking:** `Surface::fresh` and `Theme::motion` are new fields (TL-179).
 - A quantity field too small for its resolution reads "≈0 mm"; only a zero reads "0 mm" (TL-173).
 
 ### Removed

@@ -309,6 +309,7 @@ impl Globals {
             layer: Layer::default(),
             focus: None,
             along: eventfull_timeline::frame::AlongMap::SAME,
+            fresh: None,
         };
         let mut none = NoBodies;
         match &self.lanes {
