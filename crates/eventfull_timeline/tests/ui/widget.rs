@@ -1321,17 +1321,34 @@ fn a_hovered_packet_shows_its_card() {
     assert!(size.is_some(), "its size to the readout's four digits (TL-45)");
 }
 
-/// The sample video's sheet: its kind and items, its size on disk with a bar, its producer and its one run.
+/// The sample video's sheet: its kind and items, its size in memory and on disk with bars (TL-169), its producer and
+/// its one run with the run's total.
 fn video_sheet(sheet: &eventfull_view::sheet::Sheet) {
     assert_eq!(sheet.line, "packets · eventfull_core Packet");
     assert_eq!(sheet.value("Track", "kind"), Some("packets of spans, with flags"));
     assert_eq!(sheet.value("Content", "items"), Some("300"));
-    let disk = sheet.groups.iter().flat_map(|g| &g.rows).find(|r| r.name == "on disk").expect("its size on disk");
-    assert_eq!(disk.unit, "kB", "{sheet:?}");
-    assert!(matches!(disk.mark, Mark::Bar { fill_permille: 1..=1000 }), "a size bar: {disk:?}");
+    video_bytes(sheet);
     assert!(sheet.value("Content", "chunks").is_some(), "{sheet:?}");
     assert_eq!(sheet.value("Written by", "producer"), Some("samples 0.1.0"));
-    assert_eq!(sheet.groups.iter().find(|g| g.name == "Runs").map(|g| g.rows.len()), Some(1));
+    let runs = sheet.groups.iter().find(|g| g.name == "Runs").expect("the runs");
+    assert_eq!(runs.rows.len(), 1);
+    let total = &runs.rows[0].value;
+    assert!(total.contains("; the run: "), "the run's total: {runs:?}");
+    assert!(total.ends_with(" on disk"), "{runs:?}");
+}
+
+/// The sample video's sizes in its sheet (TL-169): in memory with a bar, its parts with their units, on disk with a bar.
+fn video_bytes(sheet: &eventfull_view::sheet::Sheet) {
+    let row = |name: &str| sheet.groups.iter().flat_map(|g| &g.rows).find(|r| r.name == name).expect(name);
+    let disk = row("on disk");
+    assert_eq!(disk.unit, "kB", "{sheet:?}");
+    assert!(matches!(disk.mark, Mark::Bar { fill_permille: 1..=1000 }), "a size bar: {disk:?}");
+    let ram = row("in memory");
+    assert!(["B", "kB", "MB"].contains(&ram.unit.as_str()), "{ram:?}");
+    assert!(matches!(ram.mark, Mark::Bar { .. }), "a size bar: {ram:?}");
+    for part in ["items in memory", "summaries in memory"] {
+        assert!(!row(part).unit.is_empty(), "{part} with its unit: {sheet:?}");
+    }
 }
 
 /// The i button on a lane's name opens a window with its track's full definition: kind and item type, clock, items,

@@ -42,6 +42,7 @@ use crate::relations::StoredValues;
 use crate::sync::Guarded;
 use crate::verdicts::VerdictTable;
 
+mod bytes;
 pub(crate) mod check;
 pub(crate) mod chunk;
 mod directory;
@@ -62,6 +63,7 @@ mod series_columns;
 mod series_reads;
 mod series_summaries;
 use crate::sources::{ChainPlace, OpenFiles, PieceBytes, PieceFiles, PieceSources, ProjectPieces};
+pub use bytes::TrackBytes;
 pub(crate) use check::{Copy, Fetched, Keep};
 pub(crate) use chunk::{ChunkTimes, ItemColumns, ParsedChunk, decode_items, read_items};
 pub(crate) use directory::{Directory, Entry};
@@ -1624,7 +1626,7 @@ impl<P: PieceSources> ChainReader<P> {
         if let Some((cache, key)) = cached.filter(|_| !(hit.get() && read.is_ok())) {
             match &read {
                 Ok(good) => {
-                    cache.keep_parsed(key, Arc::clone(&good.chunk));
+                    cache.keep_parsed((track, key), Arc::clone(&good.chunk));
                 }
                 Err(_) => cache.forget(&key),
             }

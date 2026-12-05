@@ -1466,6 +1466,17 @@ checked against the code on 3 Dec 2026.
 - 📋 **TL-168 viewer-zoom**
   - The wheel over `FrameView` zooms the picture about the pointer, a drag pans it, a double-click fits it again. The
     zoom is a view only; it changes no clip.
+- ✅ **TL-169 sheet-bytes**
+  - A lane's info sheet shows the track's bytes in memory (items or samples, summaries) and on disk, or "kept in
+    memory" for a run with no file; each run's row adds the whole run's total.
+  - Counters, no scan: the chunk cache counts bytes per run and track (`ChunkCache::track_bytes`), the series blocks
+    per track; the chunk blocks come from the directory. A run being written grows as it seals.
+  - Where: `eventfull_store/src/read/bytes.rs` (`TrackBytes`, `ChainReader::track_bytes`, `RunReader::bytes`),
+    `src/read/events/explain.rs` (`EventReads::bytes`), `eventfull_timeline/src/widget/reads.rs` (`figures`),
+    `eventfull_view/src/sheet.rs`.
+  - Tested: `eventfull_store/tests/it/bytes.rs` (memory run, file run, live run); `tests/ui/widget.rs`
+    `the_i_button_opens_the_track_s_definition`.
+  - Open: chunks a reader with neither a cache nor pieces in memory holds are not counted.
 
 ## Interaction (`IX`)
 

@@ -22,8 +22,8 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{
-    ChainReader, Change, Described, HeldRun, OpenSeries, ProjectPieces, SeriesMerge, Store, StoreError, StoreSnapshot, Timeline,
-    TimelineTrack, TrackFacts, TrackShape, Tracks,
+    ChainReader, Change, Described, HeldRun, OpenSeries, ProjectPieces, RunReader, SeriesMerge, Store, StoreError, StoreSnapshot, Timeline,
+    TimelineTrack, TrackBytes, TrackFacts, TrackShape, Tracks,
 };
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, TrackDecoder};
@@ -432,9 +432,19 @@ impl<'r> Readers<'r> {
     }
 
     /// What each run of `facts`' track holds as its lane shows it, in the lane's order: items or samples, their first
-    /// and last ticks, and, for an events track, the size of its chunks there (TL-143). Reads nothing the lane does
-    /// not: the chunk sizes come from the directory.
+    /// and last ticks, for an events track its chunks there (TL-143); what the track and its whole run take in memory
+    /// and on disk (TL-169). Reads nothing the lane does not: chunk counts and bytes come from directories and
+    /// counters, a run's own directories made once.
     pub(crate) fn figures(&mut self, store: &Store, facts: &TrackFacts) -> Result<Vec<RunFigures>, LaneError> {
+        let mut out = self.run_figures(store, facts)?;
+        for f in &mut out {
+            f.run_bytes = self.run_bytes(store, f.run);
+        }
+        Ok(out)
+    }
+
+    /// [Self::figures] but the runs' totals.
+    fn run_figures(&mut self, store: &Store, facts: &TrackFacts) -> Result<Vec<RunFigures>, LaneError> {
         let live = self.runs.live.clone();
         if matches!(facts.kind, TrackShape::Series { .. }) {
             let s = self.series_of(store, facts)?;
@@ -456,9 +466,15 @@ impl<'r> Readers<'r> {
                         items: n,
                         first,
                         last,
-                        size_bytes: None,
                         chunks: None,
+                        bytes: TrackBytes::default(),
+                        run_bytes: None,
                     }),
+                }
+            }
+            for f in &mut out {
+                if let Some(r) = self.run_reader(f.run) {
+                    f.bytes = r.chain_of(facts.id).track_bytes(facts.id);
                 }
             }
             return Ok(out);
@@ -483,11 +499,40 @@ impl<'r> Readers<'r> {
                 items: layer.own.end - layer.own.start,
                 first,
                 last,
-                size_bytes: Some(explained.as_ref().map_or(0, |e| e.bytes)),
                 chunks: Some(explained.as_ref().map_or(0, |e| e.total as u64)),
+                bytes: layer.reads.bytes(),
+                run_bytes: None,
             });
         }
         Ok(out)
+    }
+
+    /// The reader of run `run` as the lanes read it: followed while written, else as the epoch opened it; None for a
+    /// run being written that no series lane follows.
+    fn run_reader(&self, run: RunId) -> Option<&RunReader> {
+        match self.followed.get(&run) {
+            Some(held) => Some(held),
+            None => self.runs.open.get(&run).map(|h| &**h),
+        }
+    }
+
+    /// What run `run` takes, every track of it ([RunReader::bytes]): a run being written is followed from its files
+    /// from now on, its items not sealed yet taken from the writer; None when it does not read.
+    fn run_bytes(&mut self, store: &Store, run: RunId) -> Option<TrackBytes> {
+        if !self.runs.live.contains(&run) {
+            return self.run_reader(run).map(|r| r.bytes());
+        }
+        if let Entry::Vacant(v) = self.followed.entry(run) {
+            v.insert(store.read_run(run).ok()?);
+        }
+        let snap = match &mut self.snapshot {
+            Some(s) => s,
+            None => self.snapshot.insert(store.snapshot().ok()?),
+        };
+        let open = snap.runs.get(&run).map_or(0, |r| r.tracks.values().map(|t| t.open.held_bytes()).sum());
+        let mut bytes = self.followed.get(&run)?.bytes();
+        bytes.data_ram = bytes.data_ram.saturating_add(open);
+        Some(bytes)
     }
 
     /// The decoder of `facts`' items from `decoders`, chosen on first use and kept while `decoders` stay.

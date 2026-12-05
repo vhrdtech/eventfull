@@ -169,6 +169,12 @@ impl OpenSeries {
         self.first_item + self.skip..self.first_item + self.frames
     }
 
+    /// Bytes of the frames it holds in memory, those the chain holds too: kept until its writer lets them go.
+    pub fn held_bytes(&self) -> u64 {
+        let scalar = u64::from(self.scalar.bits().div_ceil(8));
+        self.frames.saturating_mul(self.lanes as u64).saturating_mul(scalar)
+    }
+
     /// Whether it holds no sample.
     pub fn is_empty(&self) -> bool {
         self.skip >= self.frames

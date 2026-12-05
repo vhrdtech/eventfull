@@ -30,6 +30,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Default icons: angle needle, point or pose in a box, flag dots, state swatch, gauge or bars (TL-162).
 - `LaneDef::form` (view wire w3.1), the lane menu's "Draw as" and `lanes.form` switch a lane to icons (TL-162).
 - Gallery page "Icons along a lane": each default renderer, the cursor's icon highlighted (TL-162).
+- A lane's info sheet shows the track's and its run's bytes in memory and on disk, live (TL-169).
 
 ### Changed
 
@@ -45,6 +46,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `Refused::FileFormat` is `Refused::WireLine`, naming the crate; `Described::format` is `Described::wire` (CORE-155).
 - **Breaking:** `FILE_FORMAT_PATH` is removed (CORE-155).
 - **Breaking:** `FileFormat` is removed: core and view wire `w3.0`; w2 files are refused (CORE-155).
+- **Breaking:** `RunFigures::size_bytes` is replaced by `bytes` and `run_bytes`, `TrackBytes` each (TL-169).
 - A live run that says no edge shows up to the frame's `Frame::run` end on the view's clock (TRK-2).
 
 ### Fixed

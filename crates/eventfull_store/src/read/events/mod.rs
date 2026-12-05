@@ -384,8 +384,13 @@ pub(crate) enum Ram<'a> {
     Own,
     /// Every chunk: the pieces are in memory, the only copy
     All,
-    /// A chunk cache: `held` calls back with each chunk of a range of the directory the cache holds, ascending
-    Cache { cache: Arc<crate::ChunkCache>, held: HeldBy<'a> },
+    /// A chunk cache: `held` calls back with each chunk of a range of the directory the cache holds, ascending; `memory`
+    /// when the pieces are in memory too, the only copy
+    Cache {
+        cache: Arc<crate::ChunkCache>,
+        held: HeldBy<'a>,
+        memory: bool,
+    },
 }
 
 /// The chunks of a range of a directory something holds, called back with ascending, once each.
@@ -690,7 +695,7 @@ impl<'a> EventReads<'a> {
         if let Some((cache, key)) = kept.filter(|_| !(hit.get() && read.is_ok())) {
             // a copy that read is kept for the reads after this one; one found bad is let go
             match &read {
-                Ok(good) => drop(cache.keep_parsed(key, Arc::clone(&good.chunk))),
+                Ok(good) => drop(cache.keep_parsed((self.track, key), Arc::clone(&good.chunk))),
                 Err(_) => cache.forget(&key),
             }
         }
