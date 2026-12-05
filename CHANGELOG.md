@@ -22,6 +22,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `LaneDef::colour` (view wire w3.1), the lane menu and `lanes.set_colour` set a lane's colour (TL-161, IX-12).
 - Gallery page "Lane colour families": every shade of both themes with its contrast (TL-161).
 - `SeriesTrack::hold_to` holds a track's samples, range and marks to an edge; `LiveSample::cover_to` (TRK-2).
+- A multi-series lane in a custom colour steps each further channel's lightness, so channels stay apart (TL-161).
 
 ### Changed
 

@@ -1414,8 +1414,9 @@ checked against the code on 3 Dec 2026.
   - Tested: core `round_trip.rs` (`colour_hints_read_across_their_version`); view `tests/it/colour.rs`, `commands.rs`
     (`a_lanes_colour_is_set_by_command`); timeline `tests/ui/theme.rs` (contrast, simulated colour vision),
     `widget.rs` (`a_hinted_lane_draws_in_its_family_and_the_menu_overrides_it`); store `catalogue.rs`.
-  - Open: state lanes keep colouring states by value; packet lanes ignore the colour; a custom colour paints every
-    channel alike.
+  - A lane of several channels in a custom colour steps each further channel 22 % toward white, or black for a light
+    colour.
+  - Open: state lanes keep colouring states by value; packet lanes ignore the colour.
 
 ## Interaction (`IX`)
 

@@ -39,17 +39,14 @@ fn families_differ() {
     }
 }
 
-/// A lane of several channels takes consecutive shades of its family from its own, wrapping after the last; a colour
-/// of its own is every channel's.
+/// A lane of several channels takes consecutive shades of its family from its own, wrapping after the last.
 #[test]
 fn channels_take_consecutive_shades() {
     let base = LaneColour::Shade { family: ColourFamily::Motion, shade: 2 };
     let got: Vec<Option<usize>> = (0..5).map(|c| base.channel(c).shade()).collect();
     assert_eq!(got, [Some(2), Some(3), Some(0), Some(1), Some(2)]);
     assert!((0..5).all(|c| matches!(base.channel(c), LaneColour::Shade { family: ColourFamily::Motion, .. })));
-    let own = LaneColour::rgb(1, 2, 3);
-    assert_eq!(own.channel(3), own);
-    assert_eq!(own.custom_rgb(), Some([1, 2, 3]));
+    assert_eq!(LaneColour::rgb(1, 2, 3).custom_rgb(), Some([1, 2, 3]));
     // a shade saved past the last counts modulo the shades
     assert_eq!(LaneColour::Shade { family: ColourFamily::Faults, shade: 9 }.shade(), Some(1));
 }
@@ -131,4 +128,33 @@ fn a_lanes_colour_is_saved_and_restored() {
     layout.lane_mut(TrackId(9)).colour = Some(LaneColour::rgb(1, 2, 3));
     let back = LayoutOwned::from_ww_bytes_owned(&layout.to_ww_bytes_owned().expect("encodes")).expect("reads");
     assert_eq!(back.lane(TrackId(9)).and_then(|d| d.colour), Some(LaneColour::rgb(1, 2, 3)));
+}
+
+/// A custom colour varies its lightness per channel (Q170): a dark colour's further channels step toward white, a
+/// light one's toward black, each further than the one before, the first channel the colour itself; the same after
+/// [SHADES] channels.
+#[test]
+fn a_custom_colours_channels_step_in_lightness() {
+    let luma = |c: LaneColour| {
+        let [r, g, b] = c.custom_rgb().expect("custom");
+        2 * u32::from(r) + 5 * u32::from(g) + u32::from(b)
+    };
+    for (own, lighter) in [
+        (LaneColour::rgb(0x1a, 0x3a, 0x80), true),
+        (LaneColour::rgb(0xf0, 0xd0, 0x60), false),
+    ] {
+        assert_eq!(own.channel(0), own, "the first channel is the colour chosen");
+        let l: Vec<u32> = (0..usize::from(SHADES)).map(|k| luma(own.channel(k))).collect();
+        let steps = l.windows(2).all(|w| matches!(w, [a, b] if if lighter { a < b } else { a > b }));
+        assert!(steps, "each channel {} than the last: {l:?}", if lighter { "lighter" } else { "darker" });
+        let apart = l.windows(2).all(|w| matches!(w, [a, b] if a.abs_diff(*b) >= 8 * 20));
+        assert!(apart, "apart by at least 20 of luma: {l:?}");
+        assert_eq!(own.channel(usize::from(SHADES)), own, "wraps as a family does");
+    }
+    let white = LaneColour::rgb(255, 255, 255);
+    assert_eq!(
+        white.channel(3).custom_rgb().map(|[r, _, _]| r),
+        Some(87),
+        "three steps of 22 % toward black: 255 - 255 * 66 / 100"
+    );
 }
