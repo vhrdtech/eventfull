@@ -12,14 +12,24 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
-## [0.63.0] - 2026-12-05
-
 ### Added
 
 - One-way clock maps, `ClockMap::pieces` over a target span, `Mapped::order` within error bounds (time wire w1.1, CORE-28).
 - `MapItem` and the map track identity: an estimated clock map as a result track (core wire w3.2, CORE-28).
 - `RunWriter::add_map_track` writes an estimated clock map as a map track (CORE-28).
 - `Store::clock_graph`: one current map per clock pair, a forest; routes and conversions report maps used (CORE-28).
+
+### Changed
+
+- **Breaking:** `PutMapSegment::one_way` (core wire w3.2): callers building it add `one_way: false` (CORE-28).
+- **Breaking:** `SeriesLaneInput::map` draws a series lane through a clock map, a replay twice; hosts add `map: None` (CORE-28).
+- `Tracks::has_path` follows the clock graph: map tracks and manual segments join clocks (CORE-28).
+- **Breaking:** `Store::call` refuses a manual map segment closing a loop of maps: new `Refused::MapLoop` (CORE-28).
+
+## [0.63.0] - 2026-12-05
+
+### Added
+
 - `show_frame_view`: the wheel zooms the picture about the pointer, a drag pans, a double-click fits (TL-168).
 - `view.viewer_fullscreen` shows the viewer fullscreen and back; the host binds its key (IX-24).
 - `set_input_map` picks the wheel preset for every view: eventfull's or DaVinci Resolve's (IX-23).
@@ -37,10 +47,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
-- **Breaking:** `PutMapSegment::one_way` (core wire w3.2): callers building it add `one_way: false` (CORE-28).
-- **Breaking:** `SeriesLaneInput::map` draws a series lane through a clock map, a replay twice; hosts add `map: None` (CORE-28).
-- `Tracks::has_path` follows the clock graph: map tracks and manual segments join clocks (CORE-28).
-- **Breaking:** `Store::call` refuses a manual map segment closing a loop of maps: new `Refused::MapLoop` (CORE-28).
 - **Breaking:** `Layer::colour`, `Colors::palette`, `ArgKind::LaneColour`, `CommandArg::LaneColour` are new (TL-161).
 - **Breaking:** `TrackInfo::channels` and `SeriesLane::axes` are new; `layer_colour` takes the channels' axes (TL-170).
 - **Breaking:** `Command` has `ViewerFullscreen`; exhaustive matches must handle it (IX-24).
