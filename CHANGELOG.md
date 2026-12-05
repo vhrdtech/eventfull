@@ -35,6 +35,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Every lane takes a hue by its key or name; lanes and channels of a group never share one (TL-161).
 - State lanes colour states by value's hue; packet lanes take their colour as accent (TL-161).
 - Channels or lanes named as axes, x/y/z and the like, take red, green, blue (TL-170).
+- A lane's info sheet shows the track's and its run's bytes in memory and on disk, live (TL-169).
+- Track bytes count summary blocks and a stream file whole; the run's total on disk is its files whole (TL-169).
 
 ### Changed
 
@@ -51,6 +53,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `Refused::FileFormat` is `Refused::WireLine`, naming the crate; `Described::format` is `Described::wire` (CORE-155).
 - **Breaking:** `FILE_FORMAT_PATH` is removed (CORE-155).
 - **Breaking:** `FileFormat` is removed: core and view wire `w3.0`; w2 files are refused (CORE-155).
+- **Breaking:** `RunFigures::size_bytes` is replaced by `bytes` and `run_bytes`, `TrackBytes` each (TL-169).
 - A live run that says no edge shows up to the frame's `Frame::run` end on the view's clock (TRK-2).
 - **Breaking:** `SeriesLaneInput` has a `covered` field; callers building it by fields add `covered: None` (TRK-2).
 - A held sample's "ago" shows only once its next sample is due, not within the track's period (TRK-2).
@@ -60,6 +63,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The track dropdown in the view settings opens, and its choice applies; the popover stays open (TL-156).
 - A drag along time held past either end of the lanes pans the view, faster the further past (TL-159).
 - Live lanes draw nothing past the live edge their frame read, and the cursor's readout matches that frame (TRK-2).
+- The wheel and pointer over a lane's info window no longer reach the lanes under it (TL-143).
+- The explain of a run being written no longer deadlocks once the cache keeps one of its chunks (CORE-94).
 
 ## [0.61.0] - 2026-12-05
 

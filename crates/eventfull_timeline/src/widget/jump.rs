@@ -55,7 +55,7 @@ pub(super) fn frame(
 ) -> Result<bool, WindowError> {
     let Some(lane) = lane else { return Ok(false) };
     let mut go = None;
-    let pointer = ui.input(|i| i.pointer.hover_pos());
+    let pointer = crate::window::hover_pos(ui);
     // a text field taking the keyboard keeps the keys
     let keys = !ui.ctx().egui_wants_keyboard_input();
     for end in [End::Before, End::After] {

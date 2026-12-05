@@ -1279,7 +1279,9 @@ checked against the code on 3 Dec 2026.
   - An i button on a lane's name opens its track's full definition, a `Sheet` from `track_sheet`
     (`Timeline::toggle_info`).
   - Where: `eventfull_view/src/sheet.rs`, `eventfull_timeline/src/widget/info.rs`, `src/card.rs`.
-  - Tested: `eventfull_timeline/tests/ui/widget.rs` `the_i_button_opens_the_track_s_definition`.
+  - The window takes the wheel and the pointer over it (`window::hover_pos`); the lanes under it get none.
+  - Tested: `eventfull_timeline/tests/ui/widget.rs` `the_i_button_opens_the_track_s_definition`;
+    `tests/ui/info.rs` `the_wheel_over_an_info_window_leaves_the_timeline`.
 - ✅ **TL-144 rich-tooltips**
   - Every tooltip and the info window draw as one card: title, time, grouped rows with units and marks
     (`eventfull_view::card`).
@@ -1480,6 +1482,20 @@ checked against the code on 3 Dec 2026.
 - 📋 **TL-168 viewer-zoom**
   - The wheel over `FrameView` zooms the picture about the pointer, a drag pans it, a double-click fits it again. The
     zoom is a view only; it changes no clip.
+- ✅ **TL-169 sheet-bytes**
+  - A lane's info sheet shows the track's bytes in memory (items or samples, summaries) and on disk, or "kept in
+    memory" for a run with no file; each run's row adds the whole run's total.
+  - A track counts every block it owns: its chunks and summary blocks, or a stream file of its own whole. The run's
+    total on disk is its files whole, the project file's shared index, definitions and records included.
+  - Counters, no scan: the chunk cache counts bytes per run and track (`ChunkCache::track_bytes`), the series blocks
+    per track; the chunk blocks come from the directory, the summary blocks are summed once per refresh. A run being
+    written grows as it seals; a run followed only for a sheet is let go the pass after no sheet asks.
+  - Where: `eventfull_store/src/read/bytes.rs` (`TrackBytes`, `ChainReader::track_bytes`, `RunReader::bytes`),
+    `src/read/events/explain.rs` (`EventReads::bytes`), `eventfull_timeline/src/widget/reads.rs` (`figures`),
+    `eventfull_view/src/sheet.rs`.
+  - Tested: `eventfull_store/tests/it/bytes.rs` (memory run, file run, live run); `tests/ui/widget.rs`
+    `the_i_button_opens_the_track_s_definition`; `widget/reads.rs` `a_run_followed_for_a_sheet_is_let_go_when_no_sheet_asks`.
+  - Open: chunks a reader with neither a cache nor pieces in memory holds are not counted.
 
 ## Interaction (`IX`)
 

@@ -364,3 +364,30 @@ fn sums_entries_say_how_many_of_their_chunks_hold_sums() {
     let entries: Vec<_> = s16.blocks.iter().map(|b| (b.column, b.ordinals, b.joined, b.held)).collect();
     assert_eq!(entries, [(0, (0, 8192), 2, 1), (1, (8192, 16_384), 2, 1)]);
 }
+
+/// The explain of a run being written, once its reads keep a chunk in the cache: it counts the chunk held, the cache
+/// looked in while it lists what it holds.
+#[test]
+fn an_explain_of_a_live_run_counts_a_chunk_the_cache_keeps() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = writer(root.path(), 1, options(100, 0));
+    for i in 0..1000i64 {
+        w.push(1, Tick(i * 10), Tick(i * 10), 0, &[i as u8; 16]).expect("push");
+    }
+    let cache = std::sync::Arc::new(eventfull_store::ChunkCache::new(
+        1 << 20,
+        eventfull_store::OpenFiles::new(eventfull_store::OPEN_FILES_MAX),
+    ));
+    let snap = w.live().snapshot();
+    let reads = snap.tracks[&track_id()].reads(std::sync::Arc::clone(&cache)).expect("reads");
+    let cold = reads.explain(span(0, 10_000), FINE);
+    reads.get(250).expect("chunk 2 reads");
+    let warm = reads.explain(span(0, 10_000), FINE);
+    assert!(
+        warm.held_bytes > cold.held_bytes,
+        "the chunk kept counts: {} then {}",
+        cold.held_bytes,
+        warm.held_bytes
+    );
+    w.close(CloseAs::Closed).expect("close");
+}

@@ -784,6 +784,8 @@ pub struct LiveTrack {
     first_piece: Arc<AtomicU64>,
     /// Its run's live log, written up to this sequence number
     log_written: Arc<AtomicU64>,
+    /// Its run's pieces are in memory, the only copy
+    memory: bool,
 }
 
 /// How a live track's open items become final.
@@ -1120,6 +1122,7 @@ impl LiveTrack {
             version: s.version,
             tail_damage: Vec::new(),
             tail_damage_places: 0,
+            memory: self.memory,
         }
     }
 
@@ -1210,6 +1213,8 @@ pub struct TrackSnapshot {
     /// many ([EventCount::tail_damage](crate::EventCount::tail_damage))
     tail_damage: Vec<Damage>,
     tail_damage_places: u64,
+    /// Its run's pieces are in memory, the only copy: it has no file
+    memory: bool,
 }
 
 impl TrackSnapshot {
@@ -1236,6 +1241,8 @@ impl TrackSnapshot {
             version,
             tail_damage,
             tail_damage_places,
+            // another process writes it: to a file, the only home two processes share
+            memory: false,
         }
     }
 
@@ -1310,12 +1317,12 @@ impl TrackSnapshot {
     /// Only on a broken invariant of this crate: the directory is made of the sealed chunks.
     pub fn reads(&self, cache: Arc<ChunkCache>) -> Result<EventReads<'static>, StoreError> {
         let dir = self.sealed.directory(self.id)?;
-        let sealed = self.sealed.clone();
+        let (sealed, id) = (self.sealed.clone(), self.id);
         let (cache_for_held, cache_for_kept) = (Arc::clone(&cache), Arc::clone(&cache));
         let fetch: crate::read::Fetch<'static> = Box::new(move |i, copy, keep| {
             let c = sealed.get(i).expect("the directory is made of these chunks");
             // the reads keep what they check in the cache themselves
-            cache.copy(c, copy, if keep == Keep::Yes { Keep::No } else { keep })
+            cache.copy((id, c), copy, if keep == Keep::Yes { Keep::No } else { keep })
         });
         let (list, prefix_cache) = (self.sealed.clone(), Arc::clone(&cache_for_kept));
         let prefix: crate::read::FetchPrefix<'static> = Box::new(move |i, n, buf| {
@@ -1343,7 +1350,7 @@ impl TrackSnapshot {
                 }
             });
         });
-        let ram = crate::read::Ram::Cache { cache: cache_for_held, held };
+        let ram = crate::read::Ram::Cache { cache: cache_for_held, held, memory: self.memory };
         let tail = (self.tail_damage.clone(), self.tail_damage_places);
         let (list, kept_cache) = (self.sealed.clone(), Arc::clone(&cache_for_kept));
         let kept = crate::read::KeptIn {
@@ -1436,6 +1443,8 @@ pub struct LiveRun {
     durable_due: AtomicBool,
     /// The first piece of its chain held: 0 but in a run kept in memory, whose bound drops its oldest pieces
     first_piece: Arc<AtomicU64>,
+    /// Its pieces are in memory, the only copy: a memory project's run, with no file
+    memory: bool,
     /// The writer whose describe records [Self::described] reads, set once it is made
     writer: OnceLock<Weak<crate::write::Shared>>,
     /// The definitions read so far and the writer's additions they hold
@@ -1446,9 +1455,10 @@ pub struct LiveRun {
 
 impl LiveRun {
     /// Run `run`, its chunks' verdicts kept in `verdicts`.
-    pub(crate) fn new(run: RunId, verdicts: Arc<VerdictTable>) -> Arc<Self> {
+    pub(crate) fn new(run: RunId, verdicts: Arc<VerdictTable>, memory: bool) -> Arc<Self> {
         Arc::new(Self {
             run,
+            memory,
             verdicts,
             tracks: Mutex::default(),
             series: Mutex::default(),
@@ -1599,6 +1609,7 @@ impl LiveRun {
             rules,
             log_written: Arc::clone(&self.log_written),
             first_piece: Arc::clone(&self.first_piece),
+            memory: self.memory,
             waits: TrackWaits::default(),
             state: Mutex::new(TrackState::new(sealed)),
             notify: Arc::clone(&self.notify),
@@ -1768,9 +1779,12 @@ pub(crate) type ChunkKey = (RunId, u64, u64, u64, u64);
 /// allocates nothing.
 #[derive(Debug)]
 struct CacheInner {
-    kept: Kept<ChunkKey, ParsedChunk>,
-    times: Kept<ChunkKey, ChunkTimes>,
+    kept: Kept<ChunkKey, ParsedChunk, Holder>,
+    times: Kept<ChunkKey, ChunkTimes, Holder>,
 }
+
+/// The run and the track a chunk kept is of: what a [ChunkCache] counts its bytes by.
+type Holder = (RunId, TrackId);
 
 impl CacheInner {
     fn new(budget_bytes: usize, times_budget_bytes: usize) -> Self {
@@ -1799,13 +1813,13 @@ impl CacheInner {
         self.times.remove(key);
     }
 
-    /// Keep `chunk` as chunk `key`, unless another reader did first (its chunk is returned then), and drop the least
-    /// recently used past the budget, all but this one.
-    fn insert(&mut self, key: ChunkKey, chunk: Arc<ParsedChunk>) -> Arc<ParsedChunk> {
+    /// Keep `chunk` of track `track` as chunk `key`, unless another reader did first (its chunk is returned then),
+    /// and drop the least recently used past the budget, all but this one.
+    fn insert(&mut self, key: ChunkKey, chunk: Arc<ParsedChunk>, track: TrackId) -> Arc<ParsedChunk> {
         if let Some(c) = self.hit(&key) {
             return c;
         }
-        self.kept.put(key, Arc::clone(&chunk), chunk.held_bytes());
+        self.kept.put(key, Arc::clone(&chunk), (chunk.held_bytes(), (key.0, track)));
         chunk
     }
 }
@@ -1881,6 +1895,13 @@ impl ChunkCache {
         self.lock().times.bytes()
     }
 
+    /// Bytes it holds now of track `track` of run `run`: its chunks and their times apart. O(log tracks held).
+    pub fn track_bytes(&self, run: RunId, track: TrackId) -> u64 {
+        let inner = self.lock();
+        let of = (run, track)..=(run, track);
+        (inner.kept.group_bytes(of.clone()) + inner.times.group_bytes(of)) as u64
+    }
+
     fn lock(&self) -> MutexGuard<'_, CacheInner> {
         self.inner.held("a reader that panicked holding the cache leaves it in no state to trust")
     }
@@ -1896,10 +1917,17 @@ impl ChunkCache {
     }
 
     /// Call `f` with each chunk the cache holds from `from` to `to`, both chunks of one run and chain, in order of
-    /// place: O(log + those held).
+    /// place: O(log + those held). `f` runs with the cache unlocked, so it may look in the cache itself.
     pub(crate) fn held_between(&self, from: &ChunkLoc, to: &ChunkLoc, mut f: impl FnMut(u64, u64)) {
-        let inner = self.lock();
-        for (_, _, _, seq, offset) in inner.kept.keys_in(Self::key(from)..=Self::key(to)) {
+        let held: Vec<(u64, u64)> = {
+            let inner = self.lock();
+            inner
+                .kept
+                .keys_in(Self::key(from)..=Self::key(to))
+                .map(|(_, _, _, seq, offset)| (seq, offset))
+                .collect()
+        };
+        for (seq, offset) in held {
             f(seq, offset);
         }
     }
@@ -1912,7 +1940,7 @@ impl ChunkCache {
         c: &ChunkLoc,
         cell: &dyn VerdictCell,
     ) -> Result<Result<Arc<ParsedChunk>, Damage>, StoreError> {
-        let read = read_checked(track, &c.entry(), false, cell, &|copy| self.copy(c, copy, Keep::Yes))?;
+        let read = read_checked(track, &c.entry(), false, cell, &|copy| self.copy((track, c), copy, Keep::Yes))?;
         if read.is_err() {
             self.lock().remove(&Self::key(c));
             self.changes.fetch_add(1, Ordering::Release);
@@ -1920,9 +1948,9 @@ impl ChunkCache {
         Ok(read.map(|g| g.chunk))
     }
 
-    /// A copy of chunk `c`'s block, its CRCs checked and parsed: the one kept unless `copy` asks for a fresh one, else
-    /// read from its piece, and kept when `keep` says so. [Fetched::Bad] for bytes that are no block.
-    pub(crate) fn copy(&self, c: &ChunkLoc, copy: Copy, keep: Keep) -> Result<Fetched, StoreError> {
+    /// A copy of chunk `c` of track `track`, its block's CRCs checked and parsed: the one kept unless `copy` asks for
+    /// a fresh one, else read from its piece, and kept when `keep` says so. [Fetched::Bad] for bytes that are no block.
+    pub(crate) fn copy(&self, (track, c): (TrackId, &ChunkLoc), copy: Copy, keep: Keep) -> Result<Fetched, StoreError> {
         let key = Self::key(c);
         self.drop_dropped(c);
         match copy {
@@ -1941,7 +1969,7 @@ impl ChunkCache {
         self.checks.fetch_add(1, Ordering::Relaxed);
         Ok(match (ParsedChunk::parse(Arc::from(bytes), false), keep) {
             (Some(parsed), Keep::Yes) => {
-                let kept = self.lock().insert(key, Arc::new(parsed));
+                let kept = self.lock().insert(key, Arc::new(parsed), track);
                 self.changes.fetch_add(1, Ordering::Release);
                 Fetched::Parsed(kept)
             }
@@ -1993,9 +2021,10 @@ impl ChunkCache {
         self.lock().kept.peek(key).cloned()
     }
 
-    /// Keep `chunk`, checked, as chunk `key`, unless another reader did first: the chunk kept is returned.
-    pub(crate) fn keep_parsed(&self, key: ChunkKey, chunk: Arc<ParsedChunk>) -> Arc<ParsedChunk> {
-        let kept = self.lock().insert(key, chunk);
+    /// Keep `chunk` of track `track`, checked, as chunk `key`, unless another reader did first: the chunk kept is
+    /// returned.
+    pub(crate) fn keep_parsed(&self, (track, key): (TrackId, ChunkKey), chunk: Arc<ParsedChunk>) -> Arc<ParsedChunk> {
+        let kept = self.lock().insert(key, chunk, track);
         self.changes.fetch_add(1, Ordering::Release);
         kept
     }
@@ -2005,10 +2034,11 @@ impl ChunkCache {
         self.lock().times.get(key)
     }
 
-    /// Keep `times`, read from chunk `key`'s checked block or a checked prefix of it, as its times apart.
-    pub(crate) fn keep_times(&self, key: ChunkKey, times: Arc<ChunkTimes>) {
+    /// Keep `times`, read from chunk `key`'s checked block or a checked prefix of it, as its times apart: track
+    /// `track`'s.
+    pub(crate) fn keep_times(&self, (track, key): (TrackId, ChunkKey), times: Arc<ChunkTimes>) {
         let bytes = times.held_bytes();
-        self.lock().times.put(key, times, bytes);
+        self.lock().times.put(key, times, (bytes, (key.0, track)));
     }
 
     /// The first `n` bytes of chunk `c`'s block into `buf`, the bytes it holds already kept: what a read of its
@@ -2100,7 +2130,7 @@ mod tests {
             relations: Vec::new(),
             defined_twice: false,
         };
-        let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 }, VerdictTable::new());
+        let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 }, VerdictTable::new(), false);
         let t = run.add_track(
             def,
             EventsDef::INSTANTS,
@@ -2223,7 +2253,7 @@ mod tests {
     fn a_track_logged_while_it_seals_logs_only_the_items_left_open() {
         use shrink_wrap::prelude::*;
         let def = stream_def();
-        let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 }, VerdictTable::new());
+        let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 }, VerdictTable::new(), false);
         let t = run.add_track(
             def,
             EventsDef::INSTANTS,
@@ -2258,7 +2288,7 @@ mod tests {
     /// the seal, and the switch waits while durable items lie past the items sealed.
     #[test]
     fn durable_items_never_fall_when_the_log_is_switched_off_for_a_seal() {
-        let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 }, VerdictTable::new());
+        let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 }, VerdictTable::new(), false);
         let t = run.add_track(
             stream_def(),
             EventsDef::INSTANTS,
@@ -2304,8 +2334,8 @@ mod tests {
     fn a_chunk_two_readers_read_is_held_and_counted_once() {
         let mut c = CacheInner::new(100, 100);
         let key = (piece().run, 0, 0, 0, 0);
-        let first = c.insert(key, bare(10));
-        let second = c.insert(key, bare(10));
+        let first = c.insert(key, bare(10), TrackId(1));
+        let second = c.insert(key, bare(10), TrackId(1));
         assert!(Arc::ptr_eq(&second, &first), "the first reader's chunk is kept");
         assert_eq!(c.kept.bytes(), 10);
         assert_eq!(c.kept.keys_in(..).count(), 1);
@@ -2315,10 +2345,10 @@ mod tests {
     fn the_least_recently_used_chunk_goes_first() {
         let mut c = CacheInner::new(20, 20);
         let key = |n| (piece().run, 0, 0, 0, n);
-        c.insert(key(1), bare(10));
-        c.insert(key(2), bare(10));
+        c.insert(key(1), bare(10), TrackId(1));
+        c.insert(key(2), bare(10), TrackId(1));
         assert!(c.hit(&key(1)).is_some());
-        c.insert(key(3), bare(10));
+        c.insert(key(3), bare(10), TrackId(1));
         assert!(c.hit(&key(2)).is_none(), "2 was used least recently");
         assert!(c.hit(&key(1)).is_some());
         assert!(c.hit(&key(3)).is_some());
@@ -2331,7 +2361,7 @@ mod tests {
         let mut c = chunk(0, 0, 0);
         c.len = u32::MAX;
         assert!(
-            matches!(cache.copy(&c, Copy::Any, Keep::Yes), Ok(Fetched::Bad)),
+            matches!(cache.copy((TrackId(1), &c), Copy::Any, Keep::Yes), Ok(Fetched::Bad)),
             "nothing is allocated or opened for it"
         );
     }

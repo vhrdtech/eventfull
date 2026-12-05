@@ -214,7 +214,7 @@ pub fn show(
     let (orientation, settings) = chrome::brand(ui, &painter, (origin, theme), a, (input.title, input.settings));
     let width_button = width::place(&painter, theme, r(a.readout), view);
     chrome::readout(&painter, origin, theme, view, input, width_button.left());
-    let hover = ui.input(|i| i.pointer.hover_pos()).and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
+    let hover = hover_pos(ui).and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
     let nav = navigate(ui, origin, view, input, scroll)?;
     // over the lanes' own response, so the chips and the bar take the pointer
     chrome::overflow(ui, &painter, origin, theme, a, scroll);
@@ -382,6 +382,13 @@ fn lane_buttons(
     Ok(clicked)
 }
 
+/// Where the pointer is while it is over `ui`'s layer: None while a window, popup or other area above that layer
+/// covers it, which takes the pointer there.
+pub(crate) fn hover_pos(ui: &Ui) -> Option<Pos2> {
+    let p = ui.input(|i| i.pointer.hover_pos())?;
+    ui.ctx().layer_id_at(p).is_none_or(|l| l == ui.layer_id()).then_some(p)
+}
+
 /// The wheel and pinch over the lanes, the ruler, the marker column (`timed`) and the heads: the lanes across, time,
 /// or a zoom about the pointer.
 fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arrangement, scroll: &mut f32) -> Result<(), WindowError> {
@@ -389,7 +396,7 @@ fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arran
         return Ok(());
     };
     // the heads take the wheel too, for the lanes across; zoom needs a point along time
-    let Some(p) = ui.input(|i| i.pointer.hover_pos()).filter(|p| timed.union(rect(origin, a.heads)).contains(*p)) else {
+    let Some(p) = hover_pos(ui).filter(|p| timed.union(rect(origin, a.heads)).contains(*p)) else {
         return Ok(());
     };
     let (delta, mods, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers, i.zoom_delta()));
@@ -477,7 +484,7 @@ fn drag_cursor(
         Some(x) => x.interact_pointer_pos().map(|p| along(p) + grab_offset(ui, x, cursor, near_line, along)),
         None => ruler_click.map(along),
     };
-    let over_line = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| timed.contains(p) && near_line(p));
+    let over_line = hover_pos(ui).is_some_and(|p| timed.contains(p) && near_line(p));
     if at.is_some() || (over_line && !ui.input(|i| i.pointer.any_down())) {
         ui.ctx().set_cursor_icon(match a.orientation {
             Orientation::Horizontal => egui::CursorIcon::ResizeHorizontal,
