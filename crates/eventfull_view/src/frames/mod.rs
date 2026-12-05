@@ -18,6 +18,7 @@ use std::task::Poll;
 use eventfull_picture::{FrameIndex, FrameRef, Picture};
 use eventfull_time::{ClockKey, Tick};
 
+pub(crate) use lane::along_of;
 pub use lane::{PictureLane, PictureLaneInput, PictureTile, TILE_ALONG_MIN, TILES_MAX};
 pub use view::{FrameView, Shown};
 

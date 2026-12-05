@@ -86,7 +86,7 @@ impl Heads {
         &mut self,
         ui: &Ui,
         (origin, a, scroll): (Pos2, &Arrangement, &mut f32),
-        (theme, tracks, notes, moves): (&Theme, &Tracks, Option<&LaneNotes>, &dyn Fn(TrackId) -> lane_menu::Moves),
+        (theme, tracks, notes, moves): (&Theme, &Tracks, Option<&LaneNotes>, &dyn Fn(TrackId) -> lane_menu::Laid),
         kinds: &BTreeMap<TrackId, String>,
         layout: &mut LayoutOwned,
     ) -> Option<LaneResize> {

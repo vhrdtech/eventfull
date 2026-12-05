@@ -3,6 +3,7 @@
 mod commentary_lane;
 mod comments;
 mod events;
+mod icons;
 mod lane_info;
 mod live;
 pub mod media;

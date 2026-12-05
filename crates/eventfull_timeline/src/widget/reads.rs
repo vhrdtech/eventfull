@@ -28,6 +28,7 @@ use eventfull_store::{
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, TrackDecoder};
 use eventfull_view::events::{EventLaneError, EventLayer, EventLayers};
+use eventfull_view::icons::{IconLane, IconLaneInput};
 use eventfull_view::jump::{Neighbours, event_neighbours, series_blocks, series_neighbours};
 use eventfull_view::series::{Extents, RangeRule, SeriesChains, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
 use eventfull_view::sheet::RunFigures;
@@ -561,6 +562,57 @@ impl<'r> Readers<'r> {
                 followed: &self.followed,
             };
             eventfull_view::series::layout_into(&chains, &s.track, input, lane)?;
+        }
+        Ok(())
+    }
+
+    /// Lays out `facts`' series track into the icon lane `lane` (TL-162).
+    pub(crate) fn icons(
+        &mut self,
+        store: &Store,
+        facts: &TrackFacts,
+        input: &IconLaneInput<'_>,
+        lane: &mut IconLane,
+    ) -> Result<(), LaneError> {
+        self.series_of(store, facts)?;
+        let s = self.series.get(&facts.id).ok_or(LaneError::NotReadable)?;
+        if s.merge.sources.is_empty() {
+            let chain = self.alone(facts).ok_or(LaneError::NotReadable)?;
+            lane.layout_series(chain, &s.track, input)?;
+        } else {
+            let chains = LayerChains {
+                layers: &s.layers,
+                merge: &s.merge,
+                track: facts.id,
+                followed: &self.followed,
+            };
+            lane.layout_series(&chains, &s.track, input)?;
+        }
+        Ok(())
+    }
+
+    /// Reads `facts`' series track as input `k` of the icon lane `lane` at each icon's tick, the cursor's at `cursor`,
+    /// held to `end` (TL-162).
+    pub(crate) fn icon_input(
+        &mut self,
+        store: &Store,
+        facts: &TrackFacts,
+        (k, at): (usize, (Option<Tick>, Option<Tick>)),
+        lane: &mut IconLane,
+    ) -> Result<(), LaneError> {
+        self.series_of(store, facts)?;
+        let s = self.series.get(&facts.id).ok_or(LaneError::NotReadable)?;
+        if s.merge.sources.is_empty() {
+            let chain = self.alone(facts).ok_or(LaneError::NotReadable)?;
+            lane.read_input_series(k, (chain, &s.track), at)?;
+        } else {
+            let chains = LayerChains {
+                layers: &s.layers,
+                merge: &s.merge,
+                track: facts.id,
+                followed: &self.followed,
+            };
+            lane.read_input_series(k, (&chains, &s.track), at)?;
         }
         Ok(())
     }

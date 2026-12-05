@@ -1589,3 +1589,104 @@ fn a_hinted_lane_draws_in_its_family_and_the_menu_overrides_it() {
     settle(&mut h, 8);
     assert_eq!(layer_of(&h, errors).colour, Some(own));
 }
+
+/// A lane's menu draws a series track as icons and back (TL-162), kept in the layout: the lane then holds icons at
+/// regular times, the one nearest the cursor marked. An events track that is not of states has the choice disabled.
+#[test]
+fn the_lane_menu_draws_a_series_as_icons_and_back() {
+    use egui_kittest::kittest::NodeT as _;
+    use eventfull_view::icons::LaneForm;
+    let mut h = harness(3);
+    settle(&mut h, 8);
+    let [_, errors, phase] = h.state().sample.tracks;
+    let form = |h: &Harness<'_, State>| h.state().layout.lane(phase).map_or(LaneForm::Auto, |d| d.form);
+    open_menu(&mut h, phase);
+    assert_eq!(form(&h), LaneForm::Auto, "as its kind by default");
+    h.get_by_label("icons").click();
+    h.run_steps(2);
+    assert_eq!(form(&h), LaneForm::Icons, "kept in the layout");
+    h.state_mut().view.set_cursor(Some(Tick(1_000_000_000)));
+    settle(&mut h, 8);
+    {
+        let t = h.state().timeline.as_ref().expect("timeline");
+        let Some(Body::Icons(lane)) = t.body(phase) else {
+            panic!("phase laid out as icons: {:?}", t.lane_error(phase))
+        };
+        assert!(lane.icons.len() > 1, "icons along the lane: {}", lane.icons.len());
+        assert!(lane.icons.windows(2).all(|w| w[1].tick.0 - w[0].tick.0 == lane.step), "at regular times");
+        assert!(lane.renderer.is_some(), "a renderer from the decoders");
+        let at = lane.at_cursor().expect("an icon at the cursor");
+        assert_eq!(lane.value(at).map(|v| v.tick), Some(Tick(1_000_000_000)), "the value at the cursor");
+    }
+    open_menu(&mut h, phase);
+    h.get_by_label("as its kind").click();
+    h.run_steps(2);
+    assert_eq!(form(&h), LaneForm::Auto);
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    assert!(matches!(t.body(phase), Some(Body::Series(_))), "a series lane again");
+
+    open_menu(&mut h, errors);
+    assert!(h.get_by_label("icons").accesskit_node().is_disabled(), "events of no state draw no icons");
+}
+
+/// A renderer that reads other tracks: the level by label, the mode by label, and a track the store lacks.
+struct Inputs([eventfull_view::icons::IconKey; 3]);
+
+impl eventfull_view::icons::IconRenderer for Inputs {
+    fn name(&self) -> &'static str {
+        "inputs"
+    }
+
+    fn inputs(&self) -> &[eventfull_view::icons::IconKey] {
+        &self.0
+    }
+
+    fn paint(
+        &self,
+        _: &eventfull_view::icons::IconTrack,
+        _: &eventfull_view::icons::IconValue<'_>,
+        _: (eventfull_view::icons::IconRect, &eventfull_view::icons::IconStyle),
+        _: &mut dyn eventfull_view::icons::IconPainter,
+    ) {
+    }
+}
+
+/// An icon lane binds its renderer's inputs to the store's tracks by label (TL-162): a series and a state track,
+/// each icon reading both at its tick; an input the store lacks stays empty.
+#[test]
+fn an_icon_lane_binds_its_renderers_inputs() {
+    use eventfull_view::decode::Decoders;
+    use eventfull_view::icons::{IconKey, LaneForm};
+    let sample = SampleStore::new(9).expect("sample store");
+    sample.chunk_series("pass.level", 2).expect("chunk runs");
+    let ms = 1_000_000;
+    let items: [(i64, &[u8]); 2] = [(100 * ms, b"idle"), (700 * ms, b"run")];
+    sample.state_events("robot.mode", &items).expect("a state track");
+    let mut h = harness_of(state_of(sample), crate::alloc::count_this_thread);
+    settle(&mut h, 8);
+    let phase = h.state().sample.tracks[2];
+    let keys = ["pass.level", "robot.mode", "no.such.track"].map(|l| IconKey::Label(l.to_owned()));
+    let mut decoders = Decoders::default();
+    decoders.register_icons(IconKey::Label("motor.phase".to_owned()), std::sync::Arc::new(Inputs(keys)));
+    h.state_mut().timeline.as_mut().expect("timeline").set_decoders(std::sync::Arc::new(decoders));
+    h.state_mut().layout.lane_mut(phase).form = LaneForm::Icons;
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Icons(lane)) = t.body(phase) else {
+        panic!("phase as icons: {:?}", t.lane_error(phase))
+    };
+    let labels: Vec<&str> = lane.track.inputs.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels, ["pass.level", "robot.mode", ""], "bound by label; the missing one empty");
+    let values: Vec<_> = lane.icons.iter().filter_map(|i| lane.value(i)).collect();
+    assert!(
+        values.iter().any(|v| v.inputs.get(0).is_some_and(|l| l.values.len() == 1)),
+        "the level read at some icon"
+    );
+    let modes: Vec<Option<&str>> = values.iter().map(|v| v.inputs.get(1).and_then(|m| m.label)).collect();
+    assert!(
+        modes.contains(&Some("idle")) && modes.contains(&Some("run")),
+        "the mode at each icon's tick: {modes:?}"
+    );
+    assert!(values.iter().all(|v| v.inputs.get(2).is_none()), "no track, no value");
+}

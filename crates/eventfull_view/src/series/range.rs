@@ -84,14 +84,16 @@ impl SeriesTrack {
             let chain = super::chain_of(chains, ls.source)?;
             let st = &ls.stretch;
             let part = st.first_item.get().max(seen)..st.end_item.get();
-            let levels = self.levels_of(ls.source);
+            let levels = self.levels.get(ls.source).map_or(&[][..], Vec::as_slice);
             // without summaries (open frames, nothing sealed) the samples are read one by one: at most a chunk's
             let top = levels.len().saturating_sub(1);
             // bits keep no summaries and always lie in 0 to 1: no read
             let (mut lo, mut hi) = if self.element == Element::Bool {
+                self.value_extents.resize(self.channels, (0.0, 1.0));
                 (0.0, 1.0)
             } else {
-                stretch_extent(chain, (self.track, self.element), st, part.clone(), (levels, top))?
+                let per_value = (&mut self.value_extents, self.channels);
+                stretch_extent(chain, (self.track, self.element), st, part.clone(), (levels, top), per_value)?
             };
             if open && lo > hi {
                 (lo, hi) = super::element_extent(self.element, st.grid.scale.to_f64());

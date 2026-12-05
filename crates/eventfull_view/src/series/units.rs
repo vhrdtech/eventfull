@@ -164,6 +164,19 @@ fn policy_of(symbol: &str) -> Option<PrefixPolicy> {
     })
 }
 
+/// Radians in one `unit` where exact_units names it as a plane angle ("rad" 1, "°" and "deg" π/180, "rev" 2π), by
+/// its symbol, its ASCII form, an alias or its UCUM code; None for any other unit (TL-162).
+pub fn radians_per(unit: &str) -> Option<f64> {
+    let angle = <exact_units::units::Radian as exact_units::Unit>::DIM;
+    let named = |n: &exact_units::UnitNames<'_>| {
+        n.symbol == unit || n.ascii == Some(unit) || n.ucum == Some(unit) || n.aliases().any(|a| a == unit)
+    };
+    exact_units::units::ALL.iter().find_map(|u| match u {
+        UnitExpr::Named(def) if def.dim == angle && !unit.is_empty() && named(&def.names) => Some(def.scale.to_f64()),
+        _ => None,
+    })
+}
+
 /// The prefixes exact_units gives the unit written `symbol` of dimension `kind`; None where it defines none such.
 fn policy_of_kind(symbol: &str, kind: Dim<'_>) -> Option<PrefixPolicy> {
     exact_units::units::ALL.iter().find_map(|u| match u {

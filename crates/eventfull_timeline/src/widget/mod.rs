@@ -43,6 +43,7 @@ use eventfull_view::{
 pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::{Checked, ItemTime, Mark};
+use eventfull_view::icons::LaneForm;
 use eventfull_view::packets::{LaneLook, RowRule};
 use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth};
 pub use heads::{LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneNote, LaneNotes, LaneResize};
@@ -550,6 +551,7 @@ impl Timeline {
             LaneBody::Events(lane) => Some(Body::Events(lane)),
             LaneBody::Series(lane) => Some(Body::Series(lane)),
             LaneBody::Packets(lane) => Some(Body::Packets(lane)),
+            LaneBody::Icons(lane) => Some(Body::Icons(lane)),
             LaneBody::Empty | LaneBody::Failed(_) => None,
         }
     }
@@ -670,10 +672,13 @@ impl Timeline {
             // this frame drew the window it left
             ui.ctx().request_repaint();
         }
-        let lanes = &self.shown.lanes;
-        let moves = |t: TrackId| match lanes.get(&t) {
-            Some(LaneBody::Events(lane)) => Some(lane.moves),
-            _ => None,
+        let (lanes, iconable) = (&self.shown.lanes, &self.shown.iconable);
+        let moves = |t: TrackId| lane_menu::Laid {
+            moves: match lanes.get(&t) {
+                Some(LaneBody::Events(lane)) => Some(lane.moves),
+                _ => None,
+            },
+            iconable: iconable.get(&t).copied(),
         };
         let notes = self.notes.as_ref();
         let resized = self.heads.frame(
@@ -1009,6 +1014,7 @@ impl Timeline {
                     digits_from: def.map_or(DigitsFrom::Span, |d| d.digits_from),
                     readout: def.map_or(CursorReadout::Held, |d| d.cursor_readout),
                     width: def.map_or(NumberWidth::Natural, |d| d.width),
+                    form: def.map_or(LaneForm::Auto, |d| d.form),
                 }
             }));
         }
@@ -1377,6 +1383,7 @@ impl Content<'_, '_> {
             Some(LaneBody::Events(lane)) => Body::Events(lane),
             Some(LaneBody::Series(lane)) => Body::Series(lane),
             Some(LaneBody::Packets(lane)) => Body::Packets(lane),
+            Some(LaneBody::Icons(lane)) => Body::Icons(lane),
             Some(LaneBody::Failed(e)) => {
                 let at = rect.left_center() + vec2(8.0, 0.0);
                 painter.text(at, Align2::LEFT_CENTER, e.to_string(), self.theme.tick_font(), self.theme.colors.error);

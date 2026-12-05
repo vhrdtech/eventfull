@@ -52,13 +52,14 @@ use crate::dropped::DroppedMark;
 use crate::{Text, TextList, Texts};
 
 pub use bits::{BIT_ROW_GAP_PX, BIT_ROW_MAX_PX, BitRun};
+pub(crate) use cursor::held_values;
 pub use cursor::{CursorReadout, CursorSample, CursorValue, HeldSample, covered_to, value_text};
 pub use range::{RangeRule, Widening};
 pub use scale::{
     Digits, DigitsFrom, Extents, FIGURE_SPACE, FixedWidth, LOG_DECADES_MAX, LaneDigits, NumberWidth, Padding, ROUND_SLACK, ROUND_TENTHS,
     Round, ValueAxis, ValueMap, ValueRange, ValueScale, decade_text, round_up, worth_text,
 };
-pub use units::{DisplayUnit, UNPREFIXED, takes_prefix};
+pub use units::{DisplayUnit, UNPREFIXED, radians_per, takes_prefix};
 pub use wrap::Wrap;
 
 /// More samples than this per point draw as an envelope, fewer as a line through each sample.
@@ -201,6 +202,9 @@ pub struct SeriesTrack {
     levels: Vec<Vec<(u8, u64)>>,
     /// The data's extent per scale, of the samples before [Self::seen].
     extents: Extents,
+    /// The extent of each value of a sample, low and high in the unit, of the samples before [Self::seen]; empty
+    /// before any (TL-162).
+    value_extents: Vec<(f64, f64)>,
     /// The axes drawn, linear then log.
     axes: [ValueAxis; 2],
     rule: RangeRule,
@@ -274,6 +278,7 @@ impl SeriesTrack {
             parts,
             levels: vec![Vec::new(); sources],
             extents,
+            value_extents: Vec::new(),
             axes,
             rule,
             seen: vec![0; sources],
@@ -289,6 +294,11 @@ impl SeriesTrack {
     /// Values drawn per sample: each channel's parts in turn, so a complex channel draws its I and Q apart.
     pub fn channels(&self) -> usize {
         self.channels
+    }
+
+    /// The element one value is stored as.
+    pub fn element(&self) -> Element {
+        self.element
     }
 
     /// Whether its lanes drawn by `channels` give each value a lane: I and Q of a complex element by default.
@@ -376,6 +386,16 @@ impl SeriesTrack {
         &self.extents
     }
 
+    /// The extent of the values `values` of each sample, by their index in a sample ([Self::channels]), low and high
+    /// in the unit: a pose's x and y without its heading (TL-162). None where none of them has data yet.
+    pub fn value_range(&self, values: &[usize]) -> Option<(f64, f64)> {
+        values
+            .iter()
+            .filter_map(|v| self.value_extents.get(*v).filter(|(lo, hi)| lo <= hi))
+            .copied()
+            .reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))
+    }
+
     /// The samples from the last at or before tick `lo` to the first after tick `hi`, over the stretches between of
     /// the source of the first, with that source: what a lane of that window reads of it, for the store's explain of it
     /// ([SeriesReads::explain](eventfull_store::SeriesReads::explain)).
@@ -416,12 +436,15 @@ impl SeriesTrack {
 /// The lowest minimum and highest maximum over every channel of samples `part` of stretch `s`, in the unit, finite
 /// samples only: from its nodes at summary level `levels[top]`, the level below at its ends, and its samples under
 /// level 0.
+///
+/// Widens `per_value` to the extent of each value of a sample, `stride` values a sample.
 fn stretch_extent<P: PieceSources>(
     chain: &ChainReader<P>,
     (track, element): (TrackId, Element),
     s: &ww_tape::SeriesStretch,
     part: Range<u64>,
     (levels, top): (&[(u8, u64)], usize),
+    (per_value, stride): (&mut Vec<(f64, f64)>, usize),
 ) -> Result<(f64, f64), StoreError> {
     let parts = parts_of(element);
     let mut pieces = read::Pieces::default();
@@ -436,20 +459,26 @@ fn stretch_extent<P: PieceSources>(
     )?;
     pieces.sort();
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    let mut take = |a: f64, b: f64| {
+    per_value.resize(stride.max(per_value.len()), (f64::INFINITY, f64::NEG_INFINITY));
+    let mut take = |i: usize, a: f64, b: f64| {
         if a <= b {
             lo = lo.min(a);
             hi = hi.max(b);
+            if let Some(e) = per_value.get_mut(i) {
+                *e = (e.0.min(a), e.1.max(b));
+            }
         }
     };
     let mut raw = read::RawBufs::default();
     let k = s.grid.scale.to_f64();
     for p in pieces.in_order() {
         match p {
-            read::Piece::Column(_, stats) | read::Piece::Node(_, stats) => stats.iter().for_each(|(a, b, _)| take(*a, *b)),
+            read::Piece::Column(_, stats) | read::Piece::Node(_, stats) => {
+                stats.iter().enumerate().for_each(|(i, (a, b, _))| take(i, *a, *b));
+            }
             read::Piece::Raw(r) => read::visit_raw(chain, (track, element), r, &mut raw, &mut |_, values| {
-                for v in values.iter().filter(|v| v.is_finite()) {
-                    take(v * k, v * k);
+                for (i, v) in values.iter().enumerate().filter(|(_, v)| v.is_finite()) {
+                    take(i % stride.max(1), v * k, v * k);
                 }
             })?,
         }

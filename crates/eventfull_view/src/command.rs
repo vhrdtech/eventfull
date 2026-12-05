@@ -6,6 +6,7 @@ use eventfull_core::{ItemRef, TrackId};
 use eventfull_time::{Tick, TickSpan};
 
 use crate::colour::LaneColour;
+use crate::icons::LaneForm;
 use crate::lanes::TrackInfo;
 use crate::layout::{GroupKeyOwned, LayoutOwned};
 use crate::overlay::OverlayStyle;
@@ -42,6 +43,8 @@ pub enum ArgKind {
     NumberWidth,
     /// A lane's colour: a family's shade or a colour of its own (TL-161).
     LaneColour,
+    /// How a lane draws its track: as its kind draws it, or as icons (TL-162).
+    LaneForm,
 }
 
 /// One argument value, as a palette or a script passes it.
@@ -71,6 +74,8 @@ pub enum CommandArg {
     NumberWidth(NumberWidth),
     /// A lane's colour: a family's shade or a colour of its own (TL-161).
     LaneColour(LaneColour),
+    /// How a lane draws its track: as its kind draws it, or as icons (TL-162).
+    LaneForm(LaneForm),
 }
 
 /// A command as a palette lists it.
@@ -235,6 +240,8 @@ commands! {
     SetLaneColour(Track: TrackId, "track"; LaneColour: LaneColour, "colour") => "lanes.set_colour", "Set lane colour", "Draws a track's lane in a colour family's shade or in a colour of its own, over its producer's hint.", None;
     /// Puts a track's lane back to its producer's colour hint, else the theme's palette (TL-161).
     DefaultLaneColour(Track: TrackId, "track") => "lanes.default_colour", "Default lane colour", "Puts a track's lane back to the colour its producer hints, else the theme's palette.", None;
+    /// Draws a track's lane as its kind draws it, or as icons of its value at regular times (TL-162).
+    SetLaneForm(Track: TrackId, "track"; LaneForm: LaneForm, "form") => "lanes.form", "Lane form", "Draws a series or state track's lane as its kind draws it, or as icons of its value at regular times.", None;
     /// Sets where the pointer puts the cursor: on any tick, a track's samples or a period's multiples (TL-156).
     SetCursorSnap(CursorSnap: CursorSnap, "snap") => "view.cursor_snap", "Cursor snap", "Puts the cursor where the pointer is, on the nearest sample of a track, or on the nearest multiple of a period.", None;
 }
@@ -434,6 +441,7 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         Command::SetLaneWidth(t, w) => layout.lane_mut(*t).width = *w,
         Command::SetLaneColour(t, c) => layout.lane_mut(*t).colour = Some(*c),
         Command::DefaultLaneColour(t) => layout.lane_mut(*t).colour = None,
+        Command::SetLaneForm(t, f) => layout.lane_mut(*t).form = *f,
         Command::PlayPause => view.transport_mut().play_pause(),
         Command::Pause => view.transport_mut().pause(),
         Command::PlayForward => view.transport_mut().forward(),
