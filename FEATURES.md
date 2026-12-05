@@ -122,7 +122,9 @@ checked against the code on 3 Dec 2026.
   - A manual segment from a tick on shifts a track's tail without rewriting an item (legacy `Track::timeshift`).
   - Where: `eventfull_store/src/clock_graph.rs`, `map_track.rs`. Tested: `eventfull_store/tests/it/clock_maps.rs`.
   - Where: `eventfull_store/src/catalogue.rs`, `timeline.rs`; eventfull_view `ruler/clock.rs`; TL-23 the widget side.
-  - Open: reads apply no map (`Missing::OtherClock`); stretch-to-fit with a warning; clock sync over CAN.
+  - A series lane draws through a map from its clock to the axis' (`SeriesLaneInput::map`), each piece by its own
+    segment, a replay twice (`eventfull_view/src/series/through.rs`, tested in `tests/it/series_through.rs`).
+  - Open: event lanes and reads apply no map (`Missing::OtherClock`); the widget passes no route yet (TL-23); stretch-to-fit with a warning; clock sync over CAN.
 - 🚧 **CORE-29 wall-clock-timestamps**
   - The wall clock is a `Clock` with `ClockOrigin::UnixEpoch`; a jump is a new map segment, a backward step a gap
     (CORE-62).

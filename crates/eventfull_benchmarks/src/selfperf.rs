@@ -200,6 +200,7 @@ fn show<P: PieceSources + Clone>(
             end: None,
             axis: &axis,
             clock: &clock,
+            map: None,
             orientation: Orientation::Horizontal,
             across_px: 52.0,
             channels: Channels::Overlay,

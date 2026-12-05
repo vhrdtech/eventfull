@@ -355,6 +355,7 @@ fn perf_lane(
             end: None,
             axis: &band.axis,
             clock: &band.clock,
+            map: None,
             orientation: vo,
             across_px: f64::from(across_px),
             channels: Channels::Overlay,

@@ -216,6 +216,7 @@ impl Samples<'_> {
             end: None,
             axis,
             clock: run.clock(),
+            map: None,
             orientation: o,
             across_px,
             channels,

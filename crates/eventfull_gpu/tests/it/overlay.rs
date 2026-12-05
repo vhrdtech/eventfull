@@ -179,6 +179,7 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
                 end: None,
                 axis: &a,
                 clock: run.clock(),
+                map: None,
                 orientation: o,
                 across_px: across,
                 channels: Channels::Overlay,

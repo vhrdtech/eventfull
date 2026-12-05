@@ -141,6 +141,7 @@ fn series_lanes() -> Res<Vec<SeriesLane>> {
             end: None,
             axis: &axis,
             clock,
+            map: None,
             orientation: Orientation::Horizontal,
             across_px: f64::from(SERIES_ACROSS_PX),
             channels,

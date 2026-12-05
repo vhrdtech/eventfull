@@ -782,6 +782,7 @@ fn lay_out_lane(
                 end: run_end(readers, c, (facts, main)),
                 axis,
                 clock,
+                map: None,
                 orientation: c.r.orientation,
                 across_px,
                 channels: match (value, look.as_ref()) {

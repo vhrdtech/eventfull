@@ -19,10 +19,10 @@ use eventfull_datagen::Rng;
 use eventfull_datagen::series::PHASE_RATE_HZ;
 use eventfull_samples::series::long_phase_run;
 use eventfull_store::SeriesColumns;
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, Clock, Tick};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Theme;
-use eventfull_view::series::{Channels, SeriesLane, SeriesLaneInput, SeriesTrack, layout, layout_into};
+use eventfull_view::series::{Channels, SeriesLane, SeriesLaneInput, SeriesTrack, ValueAxisState, layout, layout_into};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 use crate::allocs;
@@ -46,6 +46,34 @@ const COLD_FRAMES: usize = 3;
 /// The lane's thickness across: frame 4's horizontal lane, and a column of three lanes.
 const ACROSS_H_PX: f64 = 72.0;
 const ACROSS_V_PX: f64 = 150.0;
+
+/// The input of a lane of `clock`'s phase currents over `axis`, `across` points thick.
+fn lane_input<'a>(
+    (axis, clock): (&'a TimeAxis, &'a Clock),
+    (orientation, across_px): (Orientation, f64),
+    channels: Channels,
+    value: &'a ValueAxisState,
+) -> SeriesLaneInput<'a> {
+    SeriesLaneInput {
+        digits: eventfull_view::series::Digits::DEFAULT,
+        digits_from: eventfull_view::series::DigitsFrom::Span,
+        width: eventfull_view::series::NumberWidth::Natural,
+        readout: eventfull_view::series::CursorReadout::Held,
+        end: None,
+        axis,
+        clock,
+        map: None,
+        orientation,
+        across_px,
+        channels,
+        unit: "A".into(),
+        names: &[],
+        value,
+        cursor: None,
+        hover: None,
+        wrap: None,
+    }
+}
 
 /// Writes a run of `hours` hours, [HOURS_DEFAULT] when none, in a folder in `scratch`, then times the layouts and
 /// prints a line per window.
@@ -78,24 +106,9 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
         let mut layout_allocs = Vec::new();
         for o in [Orientation::Horizontal, Orientation::Vertical] {
             for channels in [Channels::Overlay, Channels::Lanes] {
-                let input = SeriesLaneInput {
-                    digits: eventfull_view::series::Digits::DEFAULT,
-                    digits_from: eventfull_view::series::DigitsFrom::Span,
-                    width: eventfull_view::series::NumberWidth::Natural,
-                    readout: eventfull_view::series::CursorReadout::Held,
-                    end: None,
-                    axis: &axis,
-                    clock,
-                    orientation: o,
-                    across_px: if o == Orientation::Horizontal { ACROSS_H_PX } else { ACROSS_V_PX },
-                    channels,
-                    unit: "A".into(),
-                    names: &[],
-                    value: &Default::default(),
-                    cursor: None,
-                    hover: None,
-                    wrap: None,
-                };
+                let across = if o == Orientation::Horizontal { ACROSS_H_PX } else { ACROSS_V_PX };
+                let value = ValueAxisState::default();
+                let input = lane_input((&axis, clock), (o, across), channels, &value);
                 // one lane laid out again each frame, as an app keeps it
                 let mut kept = SeriesLane::default();
                 layout_into(run.chain(), &track, &input, &mut kept)?;
@@ -107,7 +120,6 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
                 layout_allocs.push(allocs::count(|| {
                     std::hint::black_box(layout_into(run.chain(), &track, &input, &mut kept).ok());
                 }));
-                let across = if o == Orientation::Horizontal { ACROSS_H_PX } else { ACROSS_V_PX };
                 let size = match o {
                     Orientation::Horizontal => vec2(LANE_PX as f32, across as f32),
                     Orientation::Vertical => vec2(across as f32, LANE_PX as f32),
@@ -152,6 +164,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
                 end: None,
                 axis: &axis,
                 clock,
+                map: None,
                 orientation: Orientation::Horizontal,
                 across_px: ACROSS_H_PX,
                 channels: Channels::Overlay,

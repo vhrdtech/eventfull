@@ -33,6 +33,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - **Breaking:** `PutMapSegment::one_way` (core wire w3.2): callers building it add `one_way: false` (CORE-28).
+- **Breaking:** `SeriesLaneInput::map` draws a series lane through a clock map, a replay twice; hosts add `map: None` (CORE-28).
 - `Tracks::has_path` follows the clock graph: map tracks and manual segments join clocks (CORE-28).
 - **Breaking:** `Store::call` refuses a manual map segment closing a loop of maps: new `Refused::MapLoop` (CORE-28).
 - **Breaking:** `Layer::colour`, `Colors::families`, `ArgKind::LaneColour` and `CommandArg::LaneColour` are new (TL-161).

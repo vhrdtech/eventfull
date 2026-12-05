@@ -37,6 +37,7 @@ fn lane(start_s: f64, span_s: f64, len_px: f64, wrap: Option<Wrap>) -> (SeriesLa
         end: None,
         axis: &a,
         clock: run.clock(),
+        map: None,
         orientation: Orientation::Horizontal,
         across_px: 72.0,
         channels: Channels::Auto,

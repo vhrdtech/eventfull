@@ -34,6 +34,7 @@ fn warm_allocations(case: &Case<'_>) -> (u64, SeriesLane) {
         end: None,
         axis: &a,
         clock: run.clock(),
+        map: None,
         orientation: case.orientation,
         across_px: 72.0,
         channels: case.channels,
