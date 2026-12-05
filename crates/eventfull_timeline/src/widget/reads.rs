@@ -232,6 +232,9 @@ pub(crate) struct Readers<'r> {
     series: BTreeMap<TrackId, Series>,
     /// Runs being written whose series tracks are read from their files, followed in place after each change.
     followed: BTreeMap<RunId, HeldRun>,
+    /// Runs of [Self::followed] an info sheet follows for its bytes alone (TL-169), and whether a sheet asked since
+    /// [Self::sheets_done].
+    sized: BTreeMap<RunId, bool>,
     /// Each events track's decoder, chosen from `decoders`.
     decoders: BTreeMap<TrackId, TrackDecoder>,
     /// The decoders they were chosen from.
@@ -263,6 +266,7 @@ impl<'r> Readers<'r> {
             timeline: None,
             series: BTreeMap::new(),
             followed: BTreeMap::new(),
+            sized: BTreeMap::new(),
             decoders: BTreeMap::new(),
             chosen_from: None,
             snapshot: None,
@@ -437,10 +441,38 @@ impl<'r> Readers<'r> {
     /// counters, a run's own directories made once.
     pub(crate) fn figures(&mut self, store: &Store, facts: &TrackFacts) -> Result<Vec<RunFigures>, LaneError> {
         let mut out = self.run_figures(store, facts)?;
+        let series = matches!(facts.kind, TrackShape::Series { .. });
         for f in &mut out {
             f.run_bytes = self.run_bytes(store, f.run);
+            let Some(r) = self.run_reader(f.run) else { continue };
+            let t = r.track_bytes(facts.id);
+            if series {
+                f.bytes = t;
+                continue;
+            }
+            // the reads count what they hold; the run's reader every block the track owns in the file
+            if t.disk.is_none() {
+                f.bytes.summaries_ram += r.chain_of(facts.id).summary_block_bytes(facts.id);
+            }
+            f.bytes.disk = t.disk;
         }
         Ok(out)
+    }
+
+    /// The info sheets of this pass are made: lets go of the runs being written followed only for a sheet that no
+    /// longer asks (TL-169), unless a series lane follows them since.
+    pub(crate) fn sheets_done(&mut self) {
+        let followed = &mut self.followed;
+        let series = &self.series;
+        self.sized.retain(|run, asked| {
+            if std::mem::take(asked) {
+                return true;
+            }
+            if !series.values().any(|s| s.live == Some(*run)) {
+                followed.remove(run);
+            }
+            false
+        });
     }
 
     /// [Self::figures] but the runs' totals.
@@ -470,11 +502,6 @@ impl<'r> Readers<'r> {
                         bytes: TrackBytes::default(),
                         run_bytes: None,
                     }),
-                }
-            }
-            for f in &mut out {
-                if let Some(r) = self.run_reader(f.run) {
-                    f.bytes = r.chain_of(facts.id).track_bytes(facts.id);
                 }
             }
             return Ok(out);
@@ -524,6 +551,10 @@ impl<'r> Readers<'r> {
         }
         if let Entry::Vacant(v) = self.followed.entry(run) {
             v.insert(store.read_run(run).ok()?);
+            self.sized.insert(run, true);
+        }
+        if let Some(asked) = self.sized.get_mut(&run) {
+            *asked = true;
         }
         let snap = match &mut self.snapshot {
             Some(s) => s,
@@ -789,5 +820,40 @@ impl SeriesChains<ProjectPieces> for LayerChains<'_> {
             Some(held) => Some(held.chain_of(self.track)),
             None => self.layers.series_chain(run),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eventfull_store::Catalogue;
+
+    use super::{Readers, Runs};
+
+    /// A run being written is followed for an info sheet's bytes while a sheet asks, and let go the pass after none
+    /// does (TL-169).
+    #[test]
+    fn a_run_followed_for_a_sheet_is_let_go_when_no_sheet_asks() {
+        let s = eventfull_samples::store::SampleStore::new(1).expect("a sample store");
+        let mut live = s.live("rx").expect("a run being written");
+        // two chunks sealed and some open
+        live.push(2 * eventfull_store::write::CHUNK_ITEMS_MAX as usize + 10).expect("items");
+        let mut catalogue = Catalogue::new();
+        catalogue.refresh(&s.store, &[]).expect("the catalogue");
+        let facts = catalogue.tracks().get(live.track).expect("its facts").clone();
+        let runs = Runs::open(&s.store, catalogue.tracks());
+        let mut readers = Readers::new(&runs);
+
+        let figures = readers.figures(&s.store, &facts).expect("the figures");
+        let f = figures.iter().find(|f| f.run == live.run()).expect("its run");
+        assert!(f.run_bytes.is_some_and(|b| b.disk.is_some_and(|d| d > 0)), "the run's total: {f:?}");
+        assert!(f.bytes.disk.is_some_and(|d| d > 0), "the track's blocks on disk: {f:?}");
+        assert!(readers.followed.contains_key(&live.run()), "followed for its bytes");
+        readers.sheets_done();
+        assert!(readers.followed.contains_key(&live.run()), "a sheet asked this pass");
+        readers.sheets_done();
+        assert!(!readers.followed.contains_key(&live.run()), "no sheet asked: let go");
+        drop(readers);
+        drop(runs);
+        live.close().expect("close");
     }
 }

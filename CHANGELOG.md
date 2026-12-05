@@ -31,6 +31,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `LaneDef::form` (view wire w3.1), the lane menu's "Draw as" and `lanes.form` switch a lane to icons (TL-162).
 - Gallery page "Icons along a lane": each default renderer, the cursor's icon highlighted (TL-162).
 - A lane's info sheet shows the track's and its run's bytes in memory and on disk, live (TL-169).
+- Track bytes count summary blocks and a stream file whole; the run's total on disk is its files whole (TL-169).
 
 ### Changed
 

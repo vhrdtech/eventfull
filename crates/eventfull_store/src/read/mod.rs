@@ -269,6 +269,8 @@ pub struct ChainReader<P: PieceSources> {
     directories: Mutex<BTreeMap<TrackId, (Arc<Directory>, bool)>>,
     /// The series summary blocks read, decoded, up to a bound ([series_summaries::SERIES_BLOCKS_KEPT])
     series_blocks: Mutex<series_summaries::SeriesBlocks>,
+    /// Bytes of each track's summary blocks, every level, summed on first ask after a refresh ([bytes])
+    summary_bytes: Mutex<BTreeMap<TrackId, u64>>,
     /// Where the chunks' verdicts are kept, the run they are kept as, and the generation of its files read
     verdicts: Arc<VerdictTable>,
     run: RunId,
@@ -433,6 +435,7 @@ impl<P: PieceSources> ChainReader<P> {
             timelines: Mutex::default(),
             directories: Mutex::default(),
             series_blocks: Mutex::default(),
+            summary_bytes: Mutex::default(),
             verdicts: VerdictTable::new(),
             run: RunId { record: [0; 16], nonce: 0 },
             generation: 0,

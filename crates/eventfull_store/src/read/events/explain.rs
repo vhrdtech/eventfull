@@ -67,6 +67,7 @@ impl EventReads<'_> {
 
     /// What its track takes ([TrackBytes]): the chunks its cache keeps of the track, its open items, the pieces when
     /// they are in memory, the only copy; the item tree and the sums these reads keep; the chunk blocks in the file.
+    /// Its summary blocks and a stream file's other blocks are the chain's ([RunReader::track_bytes](crate::RunReader::track_bytes)).
     /// O(log): counters, no look at the chunks. Reads with neither cache nor pieces in memory count no chunk they hold.
     pub fn bytes(&self) -> TrackBytes {
         let blocks = self.dir.bytes_before(self.dir.len());

@@ -1469,13 +1469,16 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-169 sheet-bytes**
   - A lane's info sheet shows the track's bytes in memory (items or samples, summaries) and on disk, or "kept in
     memory" for a run with no file; each run's row adds the whole run's total.
+  - A track counts every block it owns: its chunks and summary blocks, or a stream file of its own whole. The run's
+    total on disk is its files whole, the project file's shared index, definitions and records included.
   - Counters, no scan: the chunk cache counts bytes per run and track (`ChunkCache::track_bytes`), the series blocks
-    per track; the chunk blocks come from the directory. A run being written grows as it seals.
+    per track; the chunk blocks come from the directory, the summary blocks are summed once per refresh. A run being
+    written grows as it seals; a run followed only for a sheet is let go the pass after no sheet asks.
   - Where: `eventfull_store/src/read/bytes.rs` (`TrackBytes`, `ChainReader::track_bytes`, `RunReader::bytes`),
     `src/read/events/explain.rs` (`EventReads::bytes`), `eventfull_timeline/src/widget/reads.rs` (`figures`),
     `eventfull_view/src/sheet.rs`.
   - Tested: `eventfull_store/tests/it/bytes.rs` (memory run, file run, live run); `tests/ui/widget.rs`
-    `the_i_button_opens_the_track_s_definition`.
+    `the_i_button_opens_the_track_s_definition`; `widget/reads.rs` `a_run_followed_for_a_sheet_is_let_go_when_no_sheet_asks`.
   - Open: chunks a reader with neither a cache nor pieces in memory holds are not counted.
 
 ## Interaction (`IX`)

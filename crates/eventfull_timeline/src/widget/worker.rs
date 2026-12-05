@@ -665,6 +665,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         let Some(facts) = tracks.get(t) else { continue };
         list.info.push((t, sheet(store, readers, facts).map_err(|e| e.to_string())));
     }
+    readers.sheets_done();
 }
 
 /// The sheet of `facts`' track: its definition and clock in the run of its facts, and what each of its runs holds.
