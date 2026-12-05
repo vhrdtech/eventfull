@@ -105,7 +105,8 @@ impl Part<'_, '_> {
 
     /// The lane's ordinal of the run's ordinal `o`, one of [Self::own] or its end.
     pub(crate) fn lane(&self, o: u64) -> u64 {
-        debug_assert!(self.own.start <= o && o <= self.own.end, "an ordinal of the layer");
+        debug_assert!(self.own.start <= o, "an ordinal of the layer, not before it");
+        debug_assert!(o <= self.own.end, "an ordinal of the layer, not past its end");
         o - self.own.start + self.base
     }
 
