@@ -1,34 +1,36 @@
 //! A project's id read from its file's start alone ([ProjectFile::read_id]): the first piece's head names the project,
-//! the format item after it is checked first, and nothing past it is read.
+//! the wire its project track's definition states is checked first, and nothing past it is read.
 
-use eventfull_core::{FILE_FORMAT_PATH, FileFormat, ProjectId, WireVersion};
+use eventfull_core::{ProjectId, WireVersion};
 use eventfull_store::{CloseAs, ProjectFile, ProjectOptions, Refused, RunOptions, Store, StoreError, StoreOptions};
 use shrink_wrap::prelude::*;
 use ww_tape::{
     BlockId, BlockKind, BlockWriter, ChainOptions, ClockOrigin, ClockSpec, ClockTime, EventsDef, Items, Magnitude, MemPieces, PieceTapes,
-    Segment, SessionTag, TrackKind, TrackRepeat, TrackSpec, TypedItem,
+    Segment, SessionTag, TrackKind, TrackRepeat, TrackSpec, TypeRef,
 };
-use ww_tape_mux::{ItemCarry, MuxOptions, TapeMux};
+use ww_tape_mux::{MuxOptions, TapeMux};
 
 use crate::common;
 
 /// The project every file here names.
 const ID: ProjectId = ProjectId([0x5a; 16]);
 
-/// A project file's start as a writer puts it: its head naming [ID], then its format item of `wire` and one record
-/// of a track. None: the record and no format, as the store wrote before w1.0.
+/// A project file's start as a writer puts it: its head naming [ID], then its project track's definition, whose items
+/// are `eventfull_core`'s entries on `wire`, and one record of it. None: a track of another crate's type on w1.0, so
+/// the record comes before any wire of `eventfull_core`'s types.
 fn head_of(wire: Option<WireVersion>) -> Vec<u8> {
     let tapes = MemPieces::new();
     let options = ChainOptions { tapes: PieceTapes::One, ..ChainOptions::default() };
     let mux = TapeMux::create(tapes.clone(), ID.to_tape(), 0, &[], options, MuxOptions::default()).expect("a mux");
-    if let Some(wire) = wire {
-        let value = FileFormat { wire }.to_ww_bytes_owned().expect("encodes");
-        let item = TypedItem {
-            ty: eventfull_core::type_ref(FILE_FORMAT_PATH),
-            value: RefVec::new_bytes(&value),
-        };
-        mux.put_item(&item, ItemCarry::Every).expect("the format is put");
-    }
+    let entry = eventfull_core::type_ref(eventfull_store::project::ENTRY_PATH);
+    let items = match wire {
+        Some(wire) => TypeRef { wire: Some(wire), ..entry },
+        None => TypeRef {
+            krate: ww_tape::FullVersion::new("other", ww_tape::Version::new(1, 0, 0)),
+            wire: Some(WireVersion::new(1, 0)),
+            ..entry
+        },
+    };
     let root = ww_tape::api_root_id("eventfull_store");
     let clock = mux
         .define_clock(ClockSpec {
@@ -44,7 +46,7 @@ fn head_of(wire: Option<WireVersion>) -> Vec<u8> {
             key: ww_tape::track_key(root, &[Segment::Name(eventfull_store::project::PROJECT_TRACK)]),
             clock,
             dimensions: RefVec::Slice { slice: &[] },
-            items: Items::ShrinkWrap(eventfull_core::type_ref(eventfull_store::project::ENTRY_PATH)),
+            items: Items::ShrinkWrap(items),
             label: "project",
             repeat: TrackRepeat::Stream,
             kind: TrackKind::Events(EventsDef::INSTANTS),
@@ -110,10 +112,11 @@ fn a_file_of_this_builds_format_names_its_project() {
 #[test]
 fn a_file_this_build_does_not_read_is_refused() {
     let reads = eventfull_core::VERSION;
-    for wire in [reads.next_revision(), reads.next_line(), WireVersion::new(0, 3)] {
-        refused(read_id(&head_of(Some(wire))), &Refused::FileFormat { file: Some(wire), reads });
+    let krate = "eventfull_core";
+    for wire in [reads.next_revision(), reads.next_line()] {
+        refused(read_id(&head_of(Some(wire))), &Refused::WireLine { krate, file: Some(wire), reads });
     }
-    refused(read_id(&head_of(None)), &Refused::FileFormat { file: None, reads });
+    refused(read_id(&head_of(None)), &Refused::WireLine { krate, file: None, reads });
 }
 
 #[test]

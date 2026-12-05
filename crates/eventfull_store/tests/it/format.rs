@@ -1,19 +1,20 @@
-//! The file format (CORE-135): every piece of a project file and of a stream file names the format of the
-//! `eventfull_core` types it holds, and a build refuses a file of a newer revision or of another wire line, and a file of
-//! the store that names none, before it reads anything of it; the refused open leaves the file as it was.
+//! The wire of a store's files (CORE-155): every track and typed item of `eventfull_core`'s types states the wire
+//! version of the values it holds, in every piece of a project file and of a stream file, and a build refuses a file of
+//! a newer revision or of another wire line, or one whose types state none, before it reads anything of it; the
+//! refused open leaves the file as it was.
 
 use std::path::Path;
 
-use eventfull_core::{FILE_FORMAT_PATH, FileFormat, WireVersion};
+use eventfull_core::WireVersion;
 use eventfull_store::{
-    ChainReader, PieceBytes, ProjectFile, ProjectOptions, ReadMode, Refused, RunOptions, Store, StoreError, StoreOptions,
+    ChainReader, Described, PieceBytes, ProjectFile, ProjectOptions, ReadMode, Refused, RunOptions, Store, StoreError, StoreOptions,
 };
 use shrink_wrap::prelude::*;
 use ww_tape::{
-    ChainOptions, ClockOrigin, ClockSpec, EventsDef, Items, Magnitude, MemPieces, OwnerId, PieceTapes, Segment, TrackKind, TrackRepeat,
-    TrackSpec, TypedItem,
+    ChainOptions, ClockOrigin, ClockSpec, DescribeOwned, EventsDef, Items, Magnitude, PieceTapes, Segment, TrackKind, TrackRepeat,
+    TrackSpec, TypeRef,
 };
-use ww_tape_mux::{ItemCarry, MuxOptions, TapeMux};
+use ww_tape_mux::{MuxOptions, TapeMux};
 
 use crate::common;
 
@@ -36,14 +37,14 @@ fn pieces(bytes: &[u8]) -> Vec<Vec<u8>> {
     starts.windows(2).map(|w| bytes[w[0]..w[1]].to_vec()).collect()
 }
 
-/// The format a reader of `bytes` alone finds.
-fn format_of(bytes: &[u8]) -> Option<WireVersion> {
+/// The wire of `eventfull_core`'s types a reader of `bytes` alone finds.
+fn wire_of(bytes: &[u8]) -> Option<WireVersion> {
     let r = ChainReader::open(PieceBytes::from(vec![bytes.to_vec()]), ReadMode::Prefix).expect("the piece reads alone");
-    r.described().format()
+    r.described().wire()
 }
 
 #[test]
-fn every_piece_of_a_project_file_and_a_stream_file_names_this_builds_format() {
+fn every_piece_of_a_project_file_and_a_stream_file_states_this_builds_wire() {
     let dir = tempfile::tempdir().expect("a folder");
     let mut w = common::start(dir.path(), 5, cut_often());
     common::push_events(&mut w, 400, 5);
@@ -59,7 +60,7 @@ fn every_piece_of_a_project_file_and_a_stream_file_names_this_builds_format() {
     let project_pieces = pieces(&project);
     assert!(project_pieces.len() > 1, "the project file is cut: {} pieces", project_pieces.len());
     for (i, p) in project_pieces.iter().enumerate() {
-        assert_eq!(format_of(p), Some(eventfull_core::VERSION), "piece {i} of the project file");
+        assert_eq!(wire_of(p), Some(eventfull_core::VERSION), "piece {i} of the project file");
     }
     assert!(!closed.streams.is_empty(), "the series have stream files");
     for (track, closed_pieces) in &closed.streams {
@@ -67,14 +68,34 @@ fn every_piece_of_a_project_file_and_a_stream_file_names_this_builds_format() {
         let stream = std::fs::read(path.as_ref().expect("a file")).expect("the stream file");
         let stream_pieces = pieces(&stream);
         for (i, p) in stream_pieces.iter().enumerate() {
-            assert_eq!(format_of(p), Some(eventfull_core::VERSION), "piece {i} of the stream file of {track:?}");
+            assert_eq!(wire_of(p), Some(eventfull_core::VERSION), "piece {i} of the stream file of {track:?}");
         }
     }
 }
 
-/// Write a project with one run under `root`, then append a piece naming file format `wire`, as a build of that format
-/// writes before its first entry.
-fn project_of_format(root: &Path, wire: WireVersion) -> Vec<u8> {
+/// The project track's definition as a build of wire `wire` puts it: `eventfull_core`'s entry type stating `wire`.
+fn project_track(clock: ww_tape::ClockNum, wire: Option<WireVersion>) -> TrackSpec<'static> {
+    let root = ww_tape::api_root_id("eventfull_store");
+    TrackSpec {
+        key: ww_tape::track_key(root, &[Segment::Name(eventfull_store::project::PROJECT_TRACK)]),
+        clock,
+        dimensions: RefVec::Slice { slice: &[] },
+        items: Items::ShrinkWrap(TypeRef {
+            wire,
+            ..eventfull_core::type_ref(eventfull_store::project::ENTRY_PATH)
+        }),
+        label: "project",
+        repeat: TrackRepeat::Stream,
+        kind: TrackKind::Events(EventsDef::INSTANTS),
+        relations: RefVec::Slice { slice: &[] },
+        owner: [0; 32],
+        defined_twice: false,
+    }
+}
+
+/// Write a project with one run under `root`, then append a piece defining its project track again on `wire`, as a
+/// build of that wire does when it opens the file.
+fn project_of_wire(root: &Path, wire: WireVersion) -> Vec<u8> {
     common::write(root, 20, 3, RunOptions::deterministic());
     let path = common::project_path(root);
     let project = ProjectFile::open(&path, ProjectOptions::deterministic()).expect("the project opens");
@@ -83,20 +104,25 @@ fn project_of_format(root: &Path, wire: WireVersion) -> Vec<u8> {
     let tapes = ww_tape_fs::FilePieces::file(&path);
     let options = ChainOptions { tapes: PieceTapes::One, ..ChainOptions::default() };
     let (mux, _) = TapeMux::resume(tapes, id.to_tape(), 0, options, MuxOptions::default()).expect("the writer resumes");
-    let value = FileFormat { wire }.to_ww_bytes_owned().expect("encodes");
-    let item = TypedItem {
-        ty: eventfull_core::type_ref(FILE_FORMAT_PATH),
-        value: RefVec::new_bytes(&value),
-    };
-    mux.put_item(&item, ItemCarry::Once).expect("the format is put");
+    let clock = mux
+        .define_clock(ClockSpec {
+            key: ww_tape::clock_key(ww_tape::api_root_id("eventfull_store"), &[Segment::Name(eventfull_store::project::ENTRY_CLOCK)], 1),
+            rate: Magnitude::pow10(9).into(),
+            resolution: Magnitude::pow10(-9).into(),
+            origin: ClockOrigin::UnixEpoch,
+            label: eventfull_store::project::ENTRY_CLOCK,
+        })
+        .expect("the entry clock");
+    let track = mux.define_track(project_track(clock, Some(wire))).expect("the project track again");
+    mux.put_definitions(&[track]).expect("its definition");
     mux.close().expect("closed");
     std::fs::read(&path).expect("the project file")
 }
 
-/// Every way of opening the project under `root` is refused for its format `file`, and leaves `bytes` as they were.
+/// Every way of opening the project under `root` is refused for its wire `file`, and leaves `bytes` as they were.
 fn assert_refused(root: &Path, bytes: &[u8], file: Option<WireVersion>) {
     let path = common::project_path(root);
-    let want = Refused::FileFormat { file, reads: eventfull_core::VERSION };
+    let want = Refused::WireLine { krate: "eventfull_core", file, reads: eventfull_core::VERSION };
     let refused = |what: &str, e: StoreError| match e {
         StoreError::Refused(r) => assert_eq!(r, want, "{what}"),
         e => panic!("{what}: {e}"),
@@ -123,80 +149,78 @@ fn assert_refused(root: &Path, bytes: &[u8], file: Option<WireVersion>) {
 fn a_file_of_a_newer_revision_is_refused_with_a_message() {
     let dir = tempfile::tempdir().expect("a folder");
     let newer = eventfull_core::VERSION.next_revision();
-    let bytes = project_of_format(dir.path(), newer);
+    let bytes = project_of_wire(dir.path(), newer);
     assert_refused(dir.path(), &bytes, Some(newer));
     let e = ProjectFile::open(&common::project_path(dir.path()), ProjectOptions::deterministic())
         .err()
         .expect("refused");
     let message = e.to_string();
-    assert!(message.contains(&format!("format {newer}")), "{message}");
+    assert!(message.contains(&format!("eventfull_core's types on wire {newer}")), "{message}");
     assert!(message.contains("open it with a newer eventfull"), "{message}");
 }
 
 #[test]
 fn a_file_of_another_line_is_refused() {
-    for wire in [eventfull_core::VERSION.next_line(), WireVersion::new(0, 3)] {
-        let dir = tempfile::tempdir().expect("a folder");
-        let bytes = project_of_format(dir.path(), wire);
-        assert_refused(dir.path(), &bytes, Some(wire));
-        let e = Store::open(&common::project_path(dir.path()), StoreOptions::deterministic()).expect_err("refused");
-        assert!(e.to_string().contains("of another line"), "{e}");
-    }
-}
-
-#[test]
-fn a_file_of_this_builds_format_reopens_and_reads() {
     let dir = tempfile::tempdir().expect("a folder");
-    let bytes = project_of_format(dir.path(), eventfull_core::VERSION);
-    let r = ChainReader::open(PieceBytes::from(vec![bytes]), ReadMode::Prefix).expect("reads");
-    assert_eq!(r.described().format(), Some(eventfull_core::VERSION));
-    let store = Store::open(&common::project_path(dir.path()), StoreOptions::deterministic()).expect("opens");
-    assert_eq!(store.project().state().runs.len(), 1, "its run");
-}
-
-/// A tape with the store's project track and one entry, and no file format: as the store wrote before w1.0.
-fn project_without_format() -> Vec<u8> {
-    let tapes = MemPieces::new();
-    let options = ChainOptions { tapes: PieceTapes::One, ..ChainOptions::default() };
-    let mux = TapeMux::create(tapes.clone(), OwnerId([7; 32]), 0, &[], options, MuxOptions::default()).expect("a mux");
-    let root = ww_tape::api_root_id("eventfull_store");
-    let clock = mux
-        .define_clock(ClockSpec {
-            key: ww_tape::clock_key(root, &[Segment::Name("wall")], 1),
-            rate: Magnitude::pow10(9).into(),
-            resolution: Magnitude::pow10(-9).into(),
-            origin: ClockOrigin::UnixEpoch,
-            label: "wall",
-        })
-        .expect("the clock");
-    let track = mux
-        .define_track(TrackSpec {
-            key: ww_tape::track_key(root, &[Segment::Name(eventfull_store::project::PROJECT_TRACK)]),
-            clock,
-            dimensions: RefVec::Slice { slice: &[] },
-            items: Items::ShrinkWrap(eventfull_core::type_ref(eventfull_store::project::ENTRY_PATH)),
-            label: "project",
-            repeat: TrackRepeat::Stream,
-            kind: TrackKind::Events(EventsDef::INSTANTS),
-            relations: RefVec::Slice { slice: &[] },
-            owner: [0; 32],
-            defined_twice: false,
-        })
-        .expect("the project track");
-    mux.put_definitions(&[track]).expect("its definition");
-    mux.close().expect("closed");
-    tapes.get(&0).expect("the file").expect("written").to_vec().expect("its bytes")
+    let wire = eventfull_core::VERSION.next_line();
+    let bytes = project_of_wire(dir.path(), wire);
+    assert_refused(dir.path(), &bytes, Some(wire));
+    let e = Store::open(&common::project_path(dir.path()), StoreOptions::deterministic()).expect_err("refused");
+    assert!(e.to_string().contains("of another line"), "{e}");
 }
 
 #[test]
-fn a_file_of_the_store_without_a_format_is_refused() {
-    let bytes = project_without_format();
-    for mode in [ReadMode::Prefix, ReadMode::Salvage] {
-        let e = ChainReader::open(PieceBytes::from(vec![bytes.clone()]), mode).err().expect("refused");
-        assert!(
-            matches!(e, StoreError::Refused(Refused::FileFormat { file: None, reads }) if reads == eventfull_core::VERSION),
-            "{mode:?}: {e}"
-        );
-        assert!(e.to_string().contains("written before format w1.0"), "{e}");
+fn a_file_of_this_builds_wire_or_an_older_revision_reopens_and_reads() {
+    let older = WireVersion::new(eventfull_core::VERSION.line.0, 0);
+    for wire in [eventfull_core::VERSION, older] {
+        let dir = tempfile::tempdir().expect("a folder");
+        let bytes = project_of_wire(dir.path(), wire);
+        let r = ChainReader::open(PieceBytes::from(vec![bytes]), ReadMode::Prefix).expect("reads");
+        assert_eq!(r.described().wire(), Some(eventfull_core::VERSION), "the newest wire stated");
+        let store = Store::open(&common::project_path(dir.path()), StoreOptions::deterministic()).expect("opens");
+        assert_eq!(store.project().state().runs.len(), 1, "its run");
     }
+}
+
+/// A writer refuses a type on the design line or stating no wire, so a file of one is one written before ww_tape
+/// 0.20.0: the definition read is refused, and nothing of it is taken.
+#[test]
+fn a_type_on_the_design_line_or_stating_none_is_refused() {
+    for wire in [None, Some(WireVersion::new(0, 3))] {
+        let item = ww_tape::TypedItemOwned {
+            ty: ww_tape::TypeRefOwned { wire, ..eventfull_core::type_ref_owned("RunDescribe") },
+            value: vec![1, 2, 3],
+        };
+        let mut d = Described::default();
+        d.take(&DescribeOwned::Item(item).to_ww_bytes_owned().expect("encodes")).expect("taken");
+        assert_eq!(
+            d.refused(),
+            Some(Refused::WireLine {
+                krate: "eventfull_core",
+                file: wire,
+                reads: eventfull_core::VERSION
+            })
+        );
+        assert_eq!((d.wire(), d.changes()), (None, 0), "nothing of it taken");
+        let e = StoreError::Refused(d.refused().expect("refused"));
+        let want = if wire.is_none() {
+            "no wire version stated"
+        } else {
+            "of another line"
+        };
+        assert!(e.to_string().contains(want), "{e}");
+    }
+}
+
+/// Another writer's typed item names no type of `eventfull_core`: the store does not check its wire.
+#[test]
+fn another_crates_type_is_not_the_stores_to_refuse() {
+    let krate = ww_version::FullVersionOwned::new("other".into(), ww_version::VersionOwned::new(1, 0, 0));
+    let item = ww_tape::TypedItemOwned {
+        ty: ww_tape::TypeRefOwned { krate, wire: None, ..eventfull_core::type_ref_owned("Thing") },
+        value: vec![],
+    };
+    let mut d = Described::default();
+    d.take(&DescribeOwned::Item(item).to_ww_bytes_owned().expect("encodes")).expect("taken");
+    assert_eq!((d.refused(), d.wire()), (None, None));
 }

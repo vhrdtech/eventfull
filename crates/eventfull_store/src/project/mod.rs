@@ -16,9 +16,9 @@
 //! naming the machine and eventfull's version; an open that makes no call leaves the file's bytes as they were, except
 //! that its close closes a last piece a stopped writer left unclosed, so the next open takes over no block of it.
 //!
-//! Before its first record the writer puts this build's [FileFormat](eventfull_core::FileFormat) item, carried into
-//! every piece it starts: an open, a reader and a follower refuse a file of a format this build doesn't read
-//! ([Refused::FileFormat]), and one of the store's that names none, before they take anything of it.
+//! Each entry track's definition states the wire version of `eventfull_core`'s types its entries are of, this build's
+//! once it writes: an open, a reader and a follower refuse a file holding them on a wire this build doesn't read
+//! ([Refused::WireLine]), or stating none, before they take an entry of it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -140,8 +140,6 @@ struct Written {
     facts: BTreeMap<RunId, TrackNum>,
     /// An entry applied to the model failed to be written ([Refused::EntryUnwritten])
     unwritten: bool,
-    /// The writer holds this build's [FileFormat](eventfull_core::FileFormat) item, put in every piece it starts
-    format: bool,
     /// In a project open to read, the state as of the store's last whole refresh: what [ProjectInner::state] gives
     /// while a refresh applies the entries it reads to the model one by one
     shown: Option<ProjectState>,
@@ -275,15 +273,15 @@ impl ProjectFile {
     }
 
     /// The id of the project whose file is at `path`, read from the file's start alone: at most [HEAD_BYTES_MAX] bytes,
-    /// no lock taken, nothing written. The first piece's head names the project; the format item that follows it is
-    /// checked first, so a file this build doesn't read is refused as an open refuses it. A file whose writer has put
-    /// its head and not yet its format reads as that project. The cheap lookup a catalogue makes, where
+    /// no lock taken, nothing written. The first piece's head names the project; the wire its project track's
+    /// definition states is checked first, so a file this build doesn't read is refused as an open refuses it. A file
+    /// whose writer has put its head and not yet its definitions reads as that project. The cheap lookup a catalogue makes, where
     /// [Store::open_read](crate::Store::open_read) reads every entry and run of the file.
     ///
     /// # Errors
     ///
-    /// [Refused::NotAProject] for a file whose first block names no project, [Refused::FileFormat] for a file of a
-    /// format this build doesn't read, or of the store's without one, and the I/O error of a file that doesn't open.
+    /// [Refused::NotAProject] for a file whose first block names no project, [Refused::WireLine] for a file holding
+    /// `eventfull_core`'s types on a wire this build doesn't read, or stating none, and the I/O error of a file that doesn't open.
     pub fn read_id(path: &Path) -> Result<ProjectId, StoreError> {
         file_project(path)
     }
@@ -524,7 +522,6 @@ impl ProjectInner {
                 wrote: false,
                 facts: BTreeMap::new(),
                 unwritten: false,
-                format: false,
                 shown: Some(ProjectModel::new(id).state),
                 shown_at: 0,
             }),
@@ -579,7 +576,6 @@ impl ProjectInner {
                 wrote: false,
                 facts: BTreeMap::new(),
                 unwritten: false,
-                format: false,
                 shown: None,
                 shown_at: 0,
             }),
@@ -795,7 +791,6 @@ impl ProjectInner {
             hook::HookVerdict::Adjust(_) => return Err(StoreError::Refused(Refused::Vetoed { why: PRUNE_ADJUSTED })),
             hook::HookVerdict::Veto(why) => return Err(StoreError::Refused(Refused::Vetoed { why })),
         }
-        put_format(&mux, &mut w)?;
         pending.write(&mux, self.options.wall().0)?;
         let at = self.call_locked(&mux, &mut w, self.options.actor, call)?;
         mux.sync().map_err(StoreError::Mux)?;
@@ -814,7 +809,7 @@ impl ProjectInner {
         // applied in place: a refused call changes nothing, and an accepted one that fails to be written stops the open
         let (at, inverse) = w.model.apply(wall, actor, &call).map_err(StoreError::Project)?;
         let entry = EntryOwned { wall, actor, open: self.open, call, inverse };
-        let written = put_format(mux, w).and_then(|()| self.write_entry(mux, w, at, &entry));
+        let written = self.write_entry(mux, w, at, &entry);
         w.unwritten = written.is_err();
         written?;
         self.trim_memory()?;
@@ -933,18 +928,6 @@ fn chain_options(tapes: PieceTapes, cut: ww_tape::CutPolicy, index: ww_tape::Ind
     ChainOptions { writer, tapes, cut }
 }
 
-/// Put this build's [FileFormat](eventfull_core::FileFormat) item before the first record of `mux`, which carries it
-/// into every piece it starts: a reader refuses a file it can't read before it reads an entry.
-fn put_format(mux: &TapeMux<RunTapes>, w: &mut Written) -> Result<(), StoreError> {
-    if !w.format {
-        let value = crate::describe::format_value()?;
-        mux.put_item(&crate::describe::format_item(&value), ww_tape_mux::ItemCarry::Every)
-            .map_err(StoreError::Mux)?;
-        w.format = true;
-    }
-    Ok(())
-}
-
 /// The clock of the entry tracks: wall nanoseconds since the Unix epoch.
 fn entry_clock() -> ClockSpec<'static> {
     ClockSpec {
@@ -1026,7 +1009,7 @@ fn read_model(path: &Path) -> Result<Option<(ProjectId, ProjectModel, EntriesLos
 }
 
 /// Bytes of a project file's start read at most for its id: the first piece's head block, then the few definition
-/// blocks before its [FileFormat](eventfull_core::FileFormat) item, a few hundred bytes in a file of this build.
+/// blocks before its first record, a few hundred bytes in a file of this build.
 pub const HEAD_BYTES_MAX: u64 = 64 << 10;
 
 /// The project whose file is at `path`, from its first [HEAD_BYTES_MAX] bytes alone ([ProjectFile::read_id]).
@@ -1041,7 +1024,8 @@ fn file_project(path: &Path) -> Result<ProjectId, StoreError> {
 }
 
 /// The project the start of a project file `bytes` names: the owner of its first block, the first piece's head, then
-/// the file format of the definitions after it, which come before any record of a track.
+/// the wire of `eventfull_core`'s types the definitions after it state (the project track's), which come before any
+/// record of a track.
 fn head_project(bytes: &[u8]) -> Result<ProjectId, StoreError> {
     let head_len = ww_tape::block_len(bytes).ok();
     let head = head_len
@@ -1051,8 +1035,8 @@ fn head_project(bytes: &[u8]) -> Result<ProjectId, StoreError> {
     let (Some(id), Some(mut at)) = (head.and_then(|h| ProjectId::from_tape(&h.ident.owner)), head_len) else {
         return Err(StoreError::Refused(Refused::NotAProject));
     };
-    let reads = eventfull_core::FileFormat::CURRENT.wire;
     let mut decoded = Vec::new();
+    let mut stated = false;
     // a block not yet whole ends the walk: the writer is still putting the definitions after the head
     while let Some(block) = bytes
         .get(at..)
@@ -1067,21 +1051,18 @@ fn head_project(bytes: &[u8]) -> Result<ProjectId, StoreError> {
         for record in block.records() {
             let record = record.map_err(StoreError::Block)?;
             if !record.track.is_definitions() {
-                // the writer names the format before its first record: a file of the store written before w1.0
-                return Err(StoreError::Refused(Refused::FileFormat { file: None, reads }));
+                // the project track is defined before its first record: a file of none states no wire
+                let none = Refused::WireLine {
+                    krate: eventfull_core::crate_version().crate_id,
+                    file: None,
+                    reads: eventfull_core::VERSION,
+                };
+                return if stated { Ok(id) } else { Err(StoreError::Refused(none)) };
             }
-            let Ok(ww_tape::Describe::Item(item)) = ww_tape::Describe::from_ww_bytes(record.item) else {
+            let Ok(d) = ww_tape::DescribeOwned::from_ww_bytes_owned(record.item) else {
                 continue;
             };
-            if item.ty.krate.crate_id != eventfull_core::crate_version().crate_id || item.ty.path != eventfull_core::FILE_FORMAT_PATH {
-                continue;
-            }
-            return match eventfull_core::FileFormat::from_ww_bytes_owned(item.value.as_slice()) {
-                Ok(f) if f.read_by(reads) => Ok(id),
-                Ok(f) => Err(StoreError::Refused(Refused::FileFormat { file: Some(f.wire), reads })),
-                // its field is first on every line: a format item that doesn't decode is not one this build reads
-                Err(_) => Err(StoreError::Refused(Refused::FileFormat { file: None, reads })),
-            };
+            stated |= crate::describe::own_wire(&d).map_err(StoreError::Refused)?.is_some();
         }
     }
     Ok(id)

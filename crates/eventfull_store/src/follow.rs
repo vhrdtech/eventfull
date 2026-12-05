@@ -286,8 +286,8 @@ impl StreamFollow {
                 _ => {}
             }
         }
-        // a stream file of a format this build doesn't read: its chunks are not read
-        if let Some(refused) = self.described.format_refused() {
+        // a stream file of eventfull_core's types on a wire this build doesn't read: its chunks are not read
+        if let Some(refused) = self.described.refused() {
             return Err(StoreError::Refused(refused));
         }
         let damage = stopped_at(&self.chain, &self.path, self.piece, self.end)?;
@@ -549,7 +549,8 @@ pub(crate) struct ProjectFollower {
     passed: u64,
     /// The project file's identity when the follow began: another one at its path is a compact's copy
     identity: Option<FileIdentity>,
-    /// Why the file is not read on: of a format this build doesn't read, met before the entry it holds back
+    /// Why the file is not read on: eventfull_core's types on a wire this build doesn't read, met before the entry it
+    /// holds back
     refused: Option<Refused>,
     /// What the walk didn't read, taken from the project file's index at the first refresh, then let go
     seed: Option<Seed>,
@@ -674,8 +675,8 @@ impl ProjectFollower {
                 Err(e) => self.failed(e)?,
             }
         }
-        // a format met after the entries before it: what follows is not read
-        self.refused = self.refused.or_else(|| self.entries.format_refused());
+        // a wire met after the entries before it: what follows is not read
+        self.refused = self.refused.or_else(|| self.entries.refused());
         if let Some(refused) = self.refused {
             return Err(StoreError::Refused(refused));
         }
@@ -967,8 +968,8 @@ impl ProjectFollower {
 
     /// Apply one entry, written at wall time `wall`; a run it names first is followed from here on.
     fn entry(&mut self, wall: i64, item: &[u8], walked: bool, out: &mut Refreshed) {
-        // the file's format comes before its entries: an entry of one this build doesn't read is not applied
-        if let Some(refused) = self.entries.format_refused() {
+        // the entry tracks' wire comes before their entries: an entry of one this build doesn't read is not applied
+        if let Some(refused) = self.entries.refused() {
             self.refused = Some(refused);
             return;
         }

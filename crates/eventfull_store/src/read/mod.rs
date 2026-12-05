@@ -510,8 +510,8 @@ impl<P: PieceSources> ChainReader<P> {
             ReadMode::Prefix => r.index_by_entries(entries)?,
             ReadMode::Salvage => r.index_by_walk()?,
         }
-        // nor a file of a format this build doesn't read: nothing of it is taken
-        if let Some(refused) = r.described.format_refused() {
+        // nor a file holding eventfull_core's types on a wire this build doesn't read: nothing of it is taken
+        if let Some(refused) = r.described.refused() {
             return Err(StoreError::Refused(refused));
         }
         for list in r.chunks.values_mut() {

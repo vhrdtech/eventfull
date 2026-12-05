@@ -212,8 +212,8 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             }
             return reopened;
         }
-        // a writer of a newer format took the file on: what it added is not read
-        if let Some(refused) = self.described.format_refused() {
+        // a writer of a newer wire took the file on: what it added is not read
+        if let Some(refused) = self.described.refused() {
             self.restore(saved);
             return Err(StoreError::Refused(refused));
         }

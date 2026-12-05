@@ -156,28 +156,13 @@ pub struct LineageOff {
     pub track: TrackId,
 }
 
-/// The format of a file the store writes: the wire version of this crate's types that its records are of. A typed
-/// item at [FILE_FORMAT_PATH] in every piece of a project file and of a stream file, before any other record of this
-/// crate, so that a reader refuses a file it can't read before it reads anything else of it.
-///
-/// Its field stays first on every wire line, so a build of any version reads it.
+/// Retired: the format a file of the store once named in a typed item of this type. Each track and typed item states
+/// the wire version of its type's crate now ([TypeRef::wire](ww_tape::TypeRef)), which the store's readers check; no
+/// file names this type any more. Removing a type takes a new wire line.
+// TODO(CORE-155): remove at the next wire line of this crate.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
 pub struct FileFormat {
     pub wire: WireVersion,
-}
-
-/// Path of [FileFormat] in this crate's bundle.
-pub const FILE_FORMAT_PATH: &str = "FileFormat";
-
-impl FileFormat {
-    /// The format this build writes: [crate::VERSION].
-    pub const CURRENT: Self = Self { wire: crate::VERSION };
-
-    /// Whether a reader of format `reader` reads a file of this format: one of its line and not of a newer revision.
-    /// A file of another line, older or newer, is not read: no reader of an older shape is written.
-    pub fn read_by(&self, reader: WireVersion) -> bool {
-        self.wire.same_line(&reader) && self.wire <= reader
-    }
 }
 
 /// A run as its files describe it: its whole id, its record, what the store noted about it and its chains. A typed

@@ -27,9 +27,9 @@ There is no run directory, no store journal and no separate catalogue: the proje
 ## Chains and pieces
 
 A **chain** is a sequence of **pieces**. The project file is one chain and each stream file is another. A piece is a
-stretch of its file that a reader can open alone, because each piece repeats the definitions it needs:
+stretch of its file that a reader can open alone, because each piece repeats the definitions it needs (each states
+the wire version of its type, which a reader checks first and refuses if newer or of another line):
 
-- the file format (`FileFormat`), which a reader checks first and refuses if it is newer;
 - the clocks and the clock maps;
 - the track definitions;
 - the run record.

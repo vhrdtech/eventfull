@@ -191,11 +191,12 @@ pub enum Refused {
     PartChanged { at: i64 },
     /// A piece of ww_tape format `version`, not the one this build reads ([ww_tape::VERSION]).
     OtherFormat { version: u8 },
-    /// A file of the store whose format ([FileFormat](eventfull_core::FileFormat)) is `file`, which this build, of
-    /// format `reads`, doesn't read: of a newer revision (a newer eventfull reads it) or another wire line. None: the
-    /// store wrote it before its format was named, on the design line (w0), or its format item doesn't read. Never
-    /// read in part, and never converted.
-    FileFormat {
+    /// A file holding values of crate `krate`'s types (`eventfull_core`) stored on wire `file`, as their track or typed
+    /// item states it, which this build, of wire `reads`, doesn't read: of a newer revision (a newer eventfull reads
+    /// it), another line, or the design line. None: the type states no wire version, as in files eventfull 0.61
+    /// and earlier wrote. Never read in part, and never converted.
+    WireLine {
+        krate: &'static str,
         file: Option<eventfull_core::WireVersion>,
         reads: eventfull_core::WireVersion,
     },
@@ -373,19 +374,21 @@ impl core::fmt::Display for StoreError {
             Self::Codec(e) => write!(f, "codec: {e:?}"),
             Self::Clock(e) => write!(f, "clock: {e}"),
             Self::BlockWrite(e) => write!(f, "writing a record block: {e:?}"),
-            Self::Refused(Refused::FileFormat { file: Some(file), reads }) if file.same_line(reads) => write!(
-                f,
-                "refused: the file is of eventfull's format {file}, newer than {reads}, which this build reads: open it with a newer eventfull"
-            ),
-            Self::Refused(Refused::FileFormat { file: Some(file), reads }) => {
+            Self::Refused(Refused::WireLine { krate, file: Some(file), reads }) if file.same_line(reads) && !file.is_design_line() => {
                 write!(
                     f,
-                    "refused: the file is of eventfull's format {file}, of another line than {reads}, which this build reads"
+                    "refused: the file holds {krate}'s types on wire {file}, newer than {reads}, which this build reads: open it with a newer eventfull"
                 )
             }
-            Self::Refused(Refused::FileFormat { file: None, reads }) => write!(
+            Self::Refused(Refused::WireLine { krate, file: Some(file), reads }) => {
+                write!(
+                    f,
+                    "refused: the file holds {krate}'s types on wire {file}, of another line than {reads}, which this build reads"
+                )
+            }
+            Self::Refused(Refused::WireLine { krate, file: None, reads }) => write!(
                 f,
-                "refused: the file names no eventfull format it reads: written before format w1.0 (on the design line), or damaged; this build reads {reads}"
+                "refused: the file holds {krate}'s types with no wire version stated, as eventfull 0.61 and earlier wrote them; this build reads {reads}"
             ),
             Self::Refused(r) => write!(f, "refused: {r:?}"),
             Self::Runs(r) => write!(f, "refused: {r:?}"),

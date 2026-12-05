@@ -160,10 +160,8 @@ impl ProjectInner {
         let mut w = self.lock();
         w.model = model;
         (w.opened, w.wrote) = (true, true);
-        // the new writer defines a run's facts track again at its next entry, under the same number, and puts the
-        // file format again before it
+        // the new writer defines a run's facts track again at its next entry, under the same number
         w.facts.clear();
-        w.format = false;
         drop(w);
         self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
         self.compacts.fetch_add(1, std::sync::atomic::Ordering::Release);
@@ -309,9 +307,6 @@ fn copy(
             }
         }
     }
-    // the copy's entries are this build's: its format goes before them
-    let format = crate::describe::format_value()?;
-    chain.writer()?.put_item(&defs, &crate::describe::format_item(&format))?;
     for entry in entries {
         let mut entry = entry.clone();
         ww_tape::set_id(&mut entry, chain.writer()?.next_id()).map_err(StoreError::Block)?;

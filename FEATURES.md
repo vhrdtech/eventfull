@@ -543,10 +543,9 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/compact.rs`, `project/compact.rs`, `layout.rs` (`compact_part`).
   - Tested: `tests/it/compact.rs`.
 - ✅ **CORE-135 saved-format-w1**
-  - Saved types on stable wire_weaver lines (w1, w2); `eventfull-evolution check` in `just lint`; each piece names its `FileFormat`.
-  - Where: `crates/eventfull_evolution/`; `eventfull_store/src/chain.rs`, `project/mod.rs`, `describe.rs`
-    (`format_refused`); AGENTS.md *Saved formats*.
-  - Tested: `eventfull_store/tests/it/format.rs`; `eventfull_core/tests/it/evolution.rs`.
+  - Saved types on stable wire_weaver lines (w1, w2); `eventfull-evolution check` in `just lint`; each piece states its wire (CORE-155).
+  - Where: `crates/eventfull_evolution/`; AGENTS.md *Saved formats*.
+  - Tested: `eventfull_core/tests/it/evolution.rs`.
 - ✅ **CORE-136 track-gaps**
   - A `Gap` entry says a track recorded nothing over a stretch (`EventsWriter::gap`, `PacketWriter::gap`); timeline
     shows a hole.
@@ -650,6 +649,12 @@ checked against the code on 3 Dec 2026.
     ww_tape 0.20.0 refuses a stored type on `w0` or stating none. The self-perf hitch items are a foreign format.
   - Where: `eventfull_core/src/lib.rs`; `eventfull_selfperf/src/tracks.rs` (`HITCH_FORMAT`).
   - Tested: `eventfull_core/tests/it/round_trip.rs` `type_ref_names_this_schema`.
+- ✅ **CORE-155 wire-check-on-read**
+  - One mechanism for a file's wire: readers check the wire each eventfull_core track and typed item states with
+    ww_tape's `check_read`, and refuse a newer revision too (`Refused::WireLine`, naming crate and both versions).
+    The `FileFormat` item is gone from files; its type stays until the next wire line.
+  - Where: `eventfull_store/src/describe.rs` (`own_wire`, `wire_refusal`), `project/mod.rs` (`head_project`), `error.rs`.
+  - Tested: `eventfull_store/tests/it/format.rs`, `read_id.rs`.
 
 ## Timeline widget (`TL`)
 
