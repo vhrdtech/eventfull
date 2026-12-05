@@ -29,7 +29,6 @@ fn layout_lane(run: &(SeriesRun, SeriesTrack), axis: &TimeAxis, o: Orientation, 
         width: eventfull_view::series::NumberWidth::Natural,
         readout: eventfull_view::series::CursorReadout::Held,
         end: None,
-        covered: None,
         axis,
         clock: run.0.clock(),
         map: None,
@@ -218,7 +217,6 @@ fn frame4_lanes_and_overlay_both_orientations() {
             width: eventfull_view::series::NumberWidth::Natural,
             readout: eventfull_view::series::CursorReadout::Held,
             end: None,
-            covered: None,
             axis: &a,
             clock: p.0.clock(),
             map: None,
@@ -267,7 +265,6 @@ fn lanes_hold_their_rules_over_random_windows() {
                 width: eventfull_view::series::NumberWidth::Natural,
                 readout: eventfull_view::series::CursorReadout::Held,
                 end: None,
-                covered: None,
                 axis: &a,
                 clock: p.0.clock(),
                 map: None,
@@ -419,7 +416,6 @@ fn a_followed_lane_zoomed_out_draws_to_its_newest_samples() {
             width: eventfull_view::series::NumberWidth::Natural,
             readout: eventfull_view::series::CursorReadout::Held,
             end: None,
-            covered: None,
             axis: &axis(&c, 0.0, f64::from(SECONDS), len),
             clock: &c,
             map: None,
@@ -885,20 +881,20 @@ fn lane_wide(
     (t, readout, end): (i64, CursorReadout, Option<i64>),
     ((digits, from, width), unit): ((Digits, DigitsFrom, NumberWidth), &str),
 ) -> SeriesLane {
-    lane_full(run, a, (t, readout, (end, None)), ((digits, from, width), unit))
+    lane_full(run, a, (t, readout, end), ((digits, from, width), unit))
 }
 
 /// `run`'s lane over `a` with the cursor at `t`, held, the run written up to `covered`, its end and live edge.
 fn lane_covered(run: &(SeriesRun, SeriesTrack), a: &TimeAxis, (t, covered): (i64, Option<i64>)) -> SeriesLane {
     let format = (Digits::DEFAULT, DigitsFrom::Span, NumberWidth::Natural);
-    lane_full(run, a, (t, CursorReadout::Held, (covered, covered)), (format, "A"))
+    lane_full(run, a, (t, CursorReadout::Held, covered), (format, "A"))
 }
 
-/// [lane_wide] with the run's live edge at `covered`.
+/// [lane_wide] with the run ending at `end`, its live edge.
 fn lane_full(
     run: &(SeriesRun, SeriesTrack),
     a: &TimeAxis,
-    (t, readout, (end, covered)): (i64, CursorReadout, (Option<i64>, Option<i64>)),
+    (t, readout, end): (i64, CursorReadout, Option<i64>),
     ((digits, from, width), unit): ((Digits, DigitsFrom, NumberWidth), &str),
 ) -> SeriesLane {
     let input = SeriesLaneInput {
@@ -907,7 +903,6 @@ fn lane_full(
         width,
         readout,
         end: end.map(Tick),
-        covered: covered.map(Tick),
         axis: a,
         clock: run.0.clock(),
         map: None,
@@ -1079,32 +1074,6 @@ fn the_cursor_past_the_last_sample_holds_it_up_to_the_run_s_end() {
     assert_eq!((gap.0, gap.1), (CursorSample::NoData, none), "a restart's gap");
 }
 
-/// A lane whose run is written up to an edge past the track's last sample draws each channel's last value held from
-/// that sample to the edge, where the cursor at the live edge sits; up to the sample or with no edge said, none
-/// (TRK-2).
-#[test]
-fn a_covered_lane_holds_each_channel_s_last_value_to_the_edge() {
-    let p = phase();
-    let last = p.1.stretches().last().expect("a stretch");
-    let tick = last.last_tick().expect("a sample");
-    #[expect(clippy::cast_precision_loss, reason = "a window around the last sample")]
-    let near = axis(p.0.clock(), tick as f64 * 1e-9 - 0.002, 0.003, PANEL_PX);
-    let edge = tick + 700_000;
-    let r = lane_covered(p, &near, (edge, Some(edge)));
-    let line_ends: Vec<TracePoint> = r.traces.iter().filter_map(|t| r.points_of(t).last().copied()).collect();
-    assert_eq!(line_ends.len(), 3, "a line per channel");
-    let cursor = r.cursor.clone().expect("on the axis");
-    let holds: Vec<(usize, f64, f64, f64)> = r.holds.iter().map(|h| (h.channel, h.along0, h.along1, h.value)).collect();
-    let want: Vec<(usize, f64, f64, f64)> = line_ends.iter().enumerate().map(|(c, q)| (c, q.along, cursor.along, q.value)).collect();
-    assert_eq!(holds, want, "from each line's last sample to the live edge, at its value");
-    assert!(line_ends.iter().all(|q| q.tick == tick), "the lines end at the last sample");
-    assert!(r.holds.iter().all(|h| h.along1 > h.along0), "a hold has length");
-    let traced: Vec<usize> = r.traces.iter().map(|t| t.lane).collect();
-    assert_eq!(r.holds.iter().map(|h| h.lane).collect::<Vec<_>>(), traced, "in each line's lane");
-    assert!(lane_covered(p, &near, (edge, None)).holds.is_empty(), "no edge said: none");
-    assert!(lane_covered(p, &near, (tick, Some(tick))).holds.is_empty(), "the edge on the last sample: none");
-}
-
 /// The value at the cursor gives its sample's age only once the next sample is due: a live edge less than a period
 /// past the last sample writes none, a late sample its age (TRK-2).
 #[test]
@@ -1186,7 +1155,6 @@ fn channel_names_name_lanes_and_cursor_values() {
         width: eventfull_view::series::NumberWidth::Natural,
         readout: eventfull_view::series::CursorReadout::Held,
         end: None,
-        covered: None,
         axis: &a,
         clock: p.0.clock(),
         map: None,
@@ -1228,7 +1196,6 @@ fn the_value_at_the_pointer_is_the_cursor_s_there() {
         digits_from: eventfull_view::series::DigitsFrom::Span,
         width: eventfull_view::series::NumberWidth::Natural,
         end: None,
-        covered: None,
         // as `lane_at` writes it
         readout: CursorReadout::Neighbours,
         axis: &a,
@@ -1307,7 +1274,6 @@ fn autorange_lane(value: &ValueAxisState, (start_s, span_s): (f64, f64)) -> Seri
         width: eventfull_view::series::NumberWidth::Natural,
         readout: eventfull_view::series::CursorReadout::Held,
         end: None,
-        covered: None,
         axis: &a,
         clock: p.0.clock(),
         map: None,

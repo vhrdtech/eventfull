@@ -95,9 +95,6 @@ pub struct Colors {
     pub palette: [Color32; PALETTE],
     /// Opacity of items outside a highlight or a search.
     pub dim: f32,
-    /// Opacity of a series value held from its last sample to the run's live edge, drawn dashed in its channel's
-    /// colour: lighter than the samples' line, which it continues.
-    pub hold: f32,
 }
 
 /// How many item categories the palette has.
@@ -195,7 +192,6 @@ impl Colors {
             rgb(0x6e1728),
         ],
         dim: 0.28,
-        hold: 0.55,
     };
 
     /// The dark values.
@@ -254,7 +250,6 @@ impl Colors {
             rgb(0xfec4b5),
         ],
         dim: 0.30,
-        hold: 0.6,
     };
 
     /// Entry `index` of the lane palette, counted modulo [PALETTE].

@@ -55,7 +55,6 @@ fn layout_lane(c: &Capture, start_s: f64, span_s: f64, channels: Channels) -> Se
         width: eventfull_view::series::NumberWidth::Natural,
         readout: eventfull_view::series::CursorReadout::Held,
         end: None,
-        covered: None,
         axis: &axis,
         clock: &c.clock,
         map: None,

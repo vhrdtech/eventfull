@@ -1354,6 +1354,14 @@ checked against the code on 3 Dec 2026.
   - Tested: `stretch.rs` unit tests (period, level, channels, chunking); `tests/it/play.rs`
     `sound_faster_than_real_time_is_heard_at_the_clock`,
     `each_speed_keeps_the_picture_on_the_clock_and_forward_the_sound`.
+- ✅ **TL-174 no-live-hold**
+  - A line lane draws nothing past a track's last sample, also while a live run's edge lies past it: no dashed hold,
+    no line. The cursor there still reads the last value held (TRK-2). A lane of bits still draws its last sample to
+    the edge.
+  - Where: `eventfull_view/src/series/mod.rs` (no `SeriesLane::holds`, no `SeriesLaneInput::covered`),
+    `eventfull_gpu/src/series.rs`.
+  - Tested: `eventfull_gpu/tests/it/series.rs` `a_live_line_lane_draws_nothing_past_its_last_sample`;
+    `eventfull_timeline/tests/ui/widget.rs` `a_covered_series_ends_at_the_live_line_every_frame`.
 - ✅ **TL-173 field-resolution**
   - The fields fallback writes no digit of a quantity finer than its resolution. An integer-stored quantity's is its
     step: the `Fixed` scale or the `Quantity` prefix.
@@ -1683,9 +1691,7 @@ that model; the new viewer starts here.
   - Between two samples each lane writes as `LaneDef::cursor_readout` (`CursorReadout`) says: held by default, the
     last sample, its dot ringed; interpolated; or neighbours, "a … b". Bits hold. Set from the lane menu and
     `lanes.cursor_readout`. The held sample's age ("12 ms ago") shows only from the tick its next sample is due.
-  - A lane covered to the run's live edge (`SeriesLaneInput::covered`) draws each channel's last value held from its
-    last sample to that edge, dashed in its colour at the theme's `hold` opacity, no point of its own
-    (`SeriesLane::holds`). A lane not covered ends at its last sample.
+  - A line lane ends at its last sample, also while the run's live edge lies past it (TL-174).
   - On a sample's tick the cursor takes that sample. Past the track's last sample the cursor and the pointer's
     tooltip hold it whatever the readout (`CursorSample::Past`): up to the run's live edge (`Store::covered`,
     CORE-153), else the frame's run end, else one period (`series::covered_to`). A lane of bits draws its last

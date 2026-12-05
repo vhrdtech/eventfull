@@ -139,7 +139,6 @@ fn series_lanes() -> Res<Vec<SeriesLane>> {
             width: eventfull_view::series::NumberWidth::Natural,
             readout: eventfull_view::series::CursorReadout::Held,
             end: None,
-            covered: None,
             axis: &axis,
             clock,
             map: None,

@@ -557,8 +557,8 @@ fn a_live_series_holds_its_newest_sample_up_to_the_written_edge() {
 }
 
 /// A coarse series of a run being written, its live edge moving on by less than its period each frame as a
-/// simulation's does: every frame its lane ends at the live line, its last value held there from its last sample,
-/// nothing drawn past it, and the value at the cursor gives no age while the next sample is not yet due (TRK-2).
+/// simulation's does: every frame its line ends at its last sample, nothing drawn past it, the cursor holding the last
+/// value, and the value at the cursor gives no age while the next sample is not yet due (TRK-2).
 #[test]
 fn a_covered_series_ends_at_the_live_line_every_frame() {
     const PERIOD_NS: i64 = 20_000_000;
@@ -592,12 +592,8 @@ fn a_covered_series_ends_at_the_live_line_every_frame() {
         };
         let c = l.cursor.as_ref().expect("the cursor on the axis");
         let line_end = l.points.iter().map(|p| p.along).reduce(f64::max).expect("a line");
-        let hold_end = l.holds.iter().map(|h| h.along1).reduce(f64::max);
-        let lane_end = hold_end.map_or(line_end, |e| e.max(line_end));
-        assert_eq!(lane_end, c.along, "frame {frame}: the lane ends at the live line");
         assert!(line_end <= c.along, "frame {frame}: no sample past the live line");
-        assert!(l.holds.iter().all(|h| h.along0 == line_end), "frame {frame}: held from the last sample");
-        held_frames += usize::from(!l.holds.is_empty());
+        held_frames += usize::from(matches!(c.at, CursorSample::Past(_)));
         let age = c.held.and_then(|h| h.age).map(|a| l.text(a).to_owned());
         assert_eq!(age, None, "frame {frame}: within the track's period, no age");
     }

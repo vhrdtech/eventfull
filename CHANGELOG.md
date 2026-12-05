@@ -16,6 +16,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - A quantity field too small for its resolution reads "≈0 mm"; only a zero reads "0 mm" (TL-173).
 
+### Removed
+
+- **Breaking:** the dashed hold past a line's last sample: `SeriesLane::holds`, `Hold`, `SeriesLaneInput::covered`, theme `hold` (TL-174).
+
 ## [0.64.0] - 2026-12-05
 
 ### Added

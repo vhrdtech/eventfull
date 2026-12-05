@@ -96,7 +96,7 @@ pub(crate) struct Panel {
     channels: Channels,
     /// The cursor, seconds from the run's start.
     cursor_s: Option<f64>,
-    /// The run's live edge, seconds from its start: its end, and each channel's last value held to it.
+    /// The run's live edge, seconds from its start: its end, the cursor holding the last value up to it.
     covered_s: Option<f64>,
     /// How the value axis spaces values.
     scale: ValueScale,
@@ -247,11 +247,11 @@ const CURSOR_PANELS: [Panel; 3] = [
     },
 ];
 
-/// A run written up to a live edge past its last sample: each channel's last value held there, dashed and lighter,
-/// with the cursor at the edge; a lane each.
+/// A run written up to a live edge past its last sample, the cursor at the edge: the lines end at the last sample, the
+/// cursor reads the value held there; a lane each.
 const HELD_PANELS: [Panel; 2] = [
     Panel {
-        caption: "Held to the live edge",
+        caption: "Live edge past the last sample",
         track: phase,
         name: "phase.current",
         unit: "A",
@@ -263,7 +263,7 @@ const HELD_PANELS: [Panel; 2] = [
         wrap: None,
     },
     Panel {
-        caption: "Held to the live edge, a lane each",
+        caption: "Live edge past the last sample, a lane each",
         track: phase,
         name: "phase.current",
         unit: "A",
@@ -412,7 +412,6 @@ fn panel(ui: &Ui, p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2
         width: eventfull_view::series::NumberWidth::Natural,
         readout: eventfull_view::series::CursorReadout::Held,
         end: panel.covered_s.map(seconds),
-        covered: panel.covered_s.map(seconds),
         axis: &axis,
         clock,
         map: None,
@@ -572,4 +571,40 @@ fn angle_h_light() {
 #[test]
 fn angle_v_dark() {
     snapshot(&Theme::DARK, Orientation::Vertical, "angle_v_dark", &ANGLE_PANELS);
+}
+
+/// Least spread between a pixel's channels that tells a channel's colour from the grid's grey.
+const CHROMA_MIN: u8 = 16;
+
+/// Past a run's last sample, up to its live edge, a line lane draws nothing: no line, dashed or solid. The cursor still
+/// reads the last value held there; its texts sit past the edge (TL-174).
+#[test]
+fn a_live_line_lane_draws_nothing_past_its_last_sample() {
+    let theme = Theme::LIGHT;
+    let o = Orientation::Horizontal;
+    let panels = &HELD_PANELS[..1];
+    let (builder, render_state) = gpu_harness();
+    let mut h = builder
+        .with_size(extent(&theme, o, panels))
+        .build_ui(with_lanes(render_state, move |ui| board(ui, &theme, o, panels)));
+    h.run();
+    let img = h.render().expect("render with wgpu (software renderer is fine)");
+    let panel = &HELD_PANELS[0];
+    let last = (panel.track)().1.stretches().last().and_then(|s| s.last_tick()).expect("a sample");
+    let (start_s, span_s) = panel.window_s;
+    let x_of = |s: f64| HEAD_H_PX + ((s - start_s) / span_s * f64::from(BODY_H_PX)) as f32;
+    #[expect(clippy::cast_precision_loss, reason = "a tick near 20 s in nanoseconds")]
+    let (x0, x1) = (x_of(last as f64 * 1e-9), x_of(panel.covered_s.expect("held panel")));
+    assert!(x1 - x0 > 100.0, "the edge lies well past the last sample: {x0} to {x1}");
+    // the last sample's ring and the cursor's line left out
+    let xs = (x0 + 8.0) as u32..(x1 - 4.0) as u32;
+    let top = CAPTION_PX + ruler::thickness(&theme, RulerStyle::Compact, o);
+    let ys = (top + 2.0) as u32..(top + LANE_H_PX - 2.0) as u32;
+    // a channel's colour, however light, against the grey of the lane's grid
+    let coloured = |[r, g, b, _]: [u8; 4]| r.max(g).max(b) - r.min(g).min(b) > CHROMA_MIN;
+    let drawn: Vec<(u32, u32)> = xs
+        .flat_map(|x| ys.clone().map(move |y| (x, y)))
+        .filter(|&(x, y)| coloured(img.get_pixel(x, y).0))
+        .collect();
+    assert!(drawn.is_empty(), "{} pixels drawn past the last sample, first {:?}", drawn.len(), drawn.first());
 }
