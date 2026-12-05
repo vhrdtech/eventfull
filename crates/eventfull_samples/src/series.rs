@@ -100,7 +100,11 @@ fn def_nodes(
             period,
             scale,
             // bits keep bit summaries: no statistics of their own
-            summaries: Some(SeriesSummarySpec { base_shift, stats: SeriesStats::all(ElementDesc::of(element)), clip: None }),
+            summaries: Some(SeriesSummarySpec {
+                base_shift,
+                stats: SeriesStats::all(ElementDesc::of(element)),
+                clip: None,
+            }),
             media: None,
             axes: Vec::new(),
         }),

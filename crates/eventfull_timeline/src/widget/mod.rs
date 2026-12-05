@@ -106,7 +106,11 @@ pub struct TimelineOptions {
 
 impl Default for TimelineOptions {
     fn default() -> Self {
-        Self { worker_start: None, bin_build_cost: BIN_BUILD_COST_PER_LIST, series_budget: SeriesBudget::default() }
+        Self {
+            worker_start: None,
+            bin_build_cost: BIN_BUILD_COST_PER_LIST,
+            series_budget: SeriesBudget::default(),
+        }
     }
 }
 

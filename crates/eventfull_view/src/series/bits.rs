@@ -72,7 +72,14 @@ impl Chan {
 }
 
 /// The bits of one clear sample.
-const ONE_CLEAR: BitStats = BitStats { first: false, last: false, ones: 0, transitions: 0, first_edge: 0, last_edge: 0 };
+const ONE_CLEAR: BitStats = BitStats {
+    first: false,
+    last: false,
+    ones: 0,
+    transitions: 0,
+    first_edge: 0,
+    last_edge: 0,
+};
 
 /// The bits of `n` samples all `v`.
 fn steady(v: bool, n: u64) -> BitStats {
@@ -135,7 +142,9 @@ impl<'a> Fold<'a> {
     /// into it ([BitStats::merge]); a wider one, from a level coarser than a group, is split at its first and last
     /// edge: the samples before the first edge and from the last on hold one value, those between draw as mixed.
     pub(super) fn add_node(&mut self, first: u64, items: u64, bits: &[BitStats]) {
-        let Some(end) = first.checked_add(items).filter(|_| items > 0) else { return };
+        let Some(end) = first.checked_add(items).filter(|_| items > 0) else {
+            return;
+        };
         for (c, b) in bits.iter().enumerate().take(self.chans.len()) {
             if first / self.width == (end - 1) / self.width {
                 self.merge(c, first / self.width, b, items);
@@ -148,7 +157,13 @@ impl<'a> Fold<'a> {
             self.piece(c, first..first + fe, |n| steady(b.first, n));
             // two transitions: the samples between the edges hold the other value
             let between = b.transitions == 2;
-            self.piece(c, first + fe..first + le, |n| if between { steady(!b.first, n) } else { BitStats { transitions: 1, ..steady(b.first, n) } });
+            self.piece(c, first + fe..first + le, |n| {
+                if between {
+                    steady(!b.first, n)
+                } else {
+                    BitStats { transitions: 1, ..steady(b.first, n) }
+                }
+            });
             self.piece(c, first + le..end, |n| steady(b.last, n));
         }
     }
@@ -284,7 +299,8 @@ impl NodeList {
 
     /// Takes `parts`, the samples no node covers, as far as they lie in `range`: read as samples.
     pub(super) fn uncovered(&mut self, parts: &[Range<u64>], range: &Range<u64>) {
-        self.raw.extend(parts.iter().map(|p| p.start.max(range.start)..p.end.min(range.end)).filter(|p| !p.is_empty()));
+        self.raw
+            .extend(parts.iter().map(|p| p.start.max(range.start)..p.end.min(range.end)).filter(|p| !p.is_empty()));
     }
 
     /// The pieces in sample order.
@@ -298,7 +314,9 @@ impl NodeList {
             if is_raw {
                 raw.get(k).cloned().map(NodePiece::Raw)
             } else {
-                nodes.get(k).map(|(first, items, b)| NodePiece::Node(*first, *items, bits.get(b.clone()).unwrap_or_default()))
+                nodes
+                    .get(k)
+                    .map(|(first, items, b)| NodePiece::Node(*first, *items, bits.get(b.clone()).unwrap_or_default()))
             }
         })
     }

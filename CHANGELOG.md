@@ -38,7 +38,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A lane's info sheet shows the track's and its run's bytes in memory and on disk, live (TL-169).
 - Track bytes count summary blocks and a stream file whole; the run's total on disk is its files whole (TL-169).
 - Bool series keep ww_tape bit summaries; zoomed-out digital lanes draw from them, not raw samples (TL-155).
-- `BitStats` and `BitState` are re-exported; `SeriesReads::visit_grouped` is public (TL-155).
+- `BitStats` and `BitState` are re-exported; `SeriesReads::visit_grouped` and `GROUP_SHIFT_MAX` are public (TL-155).
 - `TimelineOptions::series_budget` sets what a series lane reads per point: nodes and raw bytes (TL-172).
 
 ### Changed

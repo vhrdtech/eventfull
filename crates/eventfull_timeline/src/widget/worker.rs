@@ -26,7 +26,8 @@ use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconStates, IconTr
 use eventfull_view::jump::Neighbours;
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
 use eventfull_view::series::{
-    Channels, CursorReadout, Digits, DigitsFrom, DisplayUnit, Extents, NumberWidth, SeriesBudget, SeriesLane, SeriesLaneInput, ValueAxisState,
+    Channels, CursorReadout, Digits, DigitsFrom, DisplayUnit, Extents, NumberWidth, SeriesBudget, SeriesLane, SeriesLaneInput,
+    ValueAxisState,
 };
 use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};

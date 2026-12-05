@@ -95,7 +95,11 @@ impl NodeView<'_> {
             level: self.level,
             first_item: self.first_item,
             items: self.items,
-            node: SeriesNode { scale: self.scale, channels: self.channels.to_vec(), bits: self.bits.to_vec() },
+            node: SeriesNode {
+                scale: self.scale,
+                channels: self.channels.to_vec(),
+                bits: self.bits.to_vec(),
+            },
         }
     }
 }
@@ -127,8 +131,9 @@ struct Grouped {
     bits: Vec<BitStats>,
 }
 
-/// The largest group of nodes a block keeps merged, as a shift: 8 nodes, half a level's fan-out.
-pub(super) const GROUP_SHIFT_MAX: u8 = FANOUT_SHIFT - 1;
+/// The largest group of nodes a block keeps merged, as a shift: 8 nodes, half a level's fan-out. A read asking for a
+/// larger group ([SeriesReads::visit_grouped](super::SeriesReads::visit_grouped)) gets this one.
+pub const GROUP_SHIFT_MAX: u8 = FANOUT_SHIFT - 1;
 
 impl SeriesBlock {
     /// Bytes it holds, about, with the groups it may make: at most as many as its nodes.

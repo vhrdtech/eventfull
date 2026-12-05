@@ -41,7 +41,9 @@ use std::num::NonZeroU64;
 use std::ops::Range;
 
 use eventfull_core::TrackId;
-use eventfull_store::{Answered, ChainReader, LayerStretch, PieceSources, SeriesColumns, SeriesMerge, StoreError, SummaryRead};
+use eventfull_store::{
+    Answered, ChainReader, GROUP_SHIFT_MAX, LayerStretch, PieceSources, SeriesColumns, SeriesMerge, StoreError, SummaryRead,
+};
 use eventfull_time::{Clock, Rounding, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 use ww_tape::{Element, TrackKindOwned};
@@ -100,7 +102,10 @@ pub struct SeriesBudget {
 
 impl Default for SeriesBudget {
     fn default() -> Self {
-        Self { nodes_per_px: NODES_PER_PX_DEFAULT, raw_bytes_per_px: RAW_BYTES_PER_PX_DEFAULT }
+        Self {
+            nodes_per_px: NODES_PER_PX_DEFAULT,
+            raw_bytes_per_px: RAW_BYTES_PER_PX_DEFAULT,
+        }
     }
 }
 
@@ -1358,7 +1363,11 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     if digital {
         let group = if envelope { width.get() } else { 1 };
         out.column_samples = if envelope { group } else { 0 };
-        let level = if envelope { &level_of as &dyn Fn(usize) -> Option<usize> } else { &|_| None };
+        let level = if envelope {
+            &level_of as &dyn Fn(usize) -> Option<usize>
+        } else {
+            &|_| None
+        };
         fold_bits(chains, track, (group, input.end.map(|e| e.0), level), (&along, &mut reads), out)?;
     }
     for k in 0..out.scratch.visible.len() {
@@ -1534,7 +1543,9 @@ fn fold_bits<P: PieceSources, C: SeriesChains<P> + ?Sized>(
                 let most = u64::try_from(reads.nodes_left).unwrap_or(u64::MAX).saturating_mul(size);
                 let r = reads.clip(range, most, &at);
                 // a column's worth of nodes merged: at most the store's largest group
-                let g = u8::try_from((group / size.max(1)).checked_ilog2().unwrap_or(0)).unwrap_or(u8::MAX);
+                let g = u8::try_from((group / size.max(1)).checked_ilog2().unwrap_or(0))
+                    .unwrap_or(u8::MAX)
+                    .min(GROUP_SHIFT_MAX);
                 answered = Answered::Nodes { level: lvl, group: g };
                 let mut n = 0;
                 chain.series_reads(track.track)?.visit_grouped(lvl, r.clone(), g, summary, |node| {

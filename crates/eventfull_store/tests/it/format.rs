@@ -227,7 +227,12 @@ fn a_type_on_the_design_line_or_stating_none_is_refused() {
 #[test]
 fn a_tape_of_a_newer_ww_tape_line_is_refused_by_its_line() {
     let newer = WireVersion::new(ww_tape::WIRE.line.0 + 1, 0);
-    for (wire, refused) in [(Some(newer), true), (Some(ww_tape::WIRE), false), (Some(WireVersion::new(1, 1)), false), (None, false)] {
+    for (wire, refused) in [
+        (Some(newer), true),
+        (Some(ww_tape::WIRE), false),
+        (Some(WireVersion::new(1, 1)), false),
+        (None, false),
+    ] {
         let producer = ww_tape::ProducerOwned { name: "a producer".into(), wire };
         let mut d = Described::default();
         d.take(&DescribeOwned::Producer(producer).to_ww_bytes_owned().expect("encodes")).expect("taken");

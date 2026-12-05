@@ -84,8 +84,8 @@ pub use read::{
 };
 pub use read::{
     CONTEXT, ChainReader, ChunkChecks, ChunkRef, ColumnStats, ContextAt, Damage, EventCount, EventItem, EventReads, EventSummary,
-    ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, ItemsRead, LEAF_ITEMS, LeafNode, NodeView, Ordinals, PARENT, PieceAt, Placed,
-    RELATION_SCAN_CHUNKS_MAX, ReadMode, Refreshed, Related, Relations, Residency, ResidencyColumn, ResidencyRead, ResidencyVersion,
+    GROUP_SHIFT_MAX, ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, ItemsRead, LEAF_ITEMS, LeafNode, NodeView, Ordinals, PARENT, PieceAt,
+    Placed, RELATION_SCAN_CHUNKS_MAX, ReadMode, Refreshed, Related, Relations, Residency, ResidencyColumn, ResidencyRead, ResidencyVersion,
     RunReader, SERIES_BLOCKS_KEPT, SampleRun, SamplesRead, SamplesVisited, Scanned, SealedEnd, Segment, Segments, SeriesColumns,
     SeriesReads, StateAt, SummaryNode, SummaryRead, TimesBatch, TimesIter, TrackBytes, TreeNode, TreeRead, Verified, tree_node_items,
 };
@@ -102,8 +102,6 @@ pub use sources::{
 };
 pub use store::{Aborted, Change, Follow, HeldRelations, HeldRun, Store, StoreOptions, StoreSnapshot, StoreWriter, Subscription};
 pub use straighten::Straightened;
-/// A series of bits' summaries per channel and node, as [NodeView::bits] holds them.
-pub use ww_tape_summary::{BitState, BitStats};
 pub use threads::{
     AnchorState, Author, Edited, GoneWhy, Openness, Post, Resolution, ResolvedThread, Revision, Scope, Thread, ThreadFilter, ViewClock,
 };
@@ -113,3 +111,5 @@ pub use timeline::{
 pub use timeline_series::{LayerStretch, MergedColumns, SeriesMerge, SeriesPart, SeriesSource, TimelineSeries};
 pub use verdicts::{Backing, ChunkVerdict, Verdict, VerdictTable};
 pub use write::{CloseAs, EventsChain, EventsOptions, RunClosed, RunOptions, RunWriter, SeriesChain, WallClock, run_id, run_id_noted};
+/// A series of bits' summaries per channel and node, as [NodeView::bits] holds them.
+pub use ww_tape_summary::{BitState, BitStats};

@@ -5,11 +5,11 @@ use std::sync::OnceLock;
 
 use eventfull_samples::ns_clock;
 use eventfull_samples::series::{SeriesRun, bits_run};
+use eventfull_store::Answered;
 use eventfull_time::Tick;
 use eventfull_view::series::{
     self, BIT_ROW_MAX_PX, BitRun, Channels, CursorReadout, CursorSample, SeriesLane, SeriesLaneInput, SeriesTrack,
 };
-use eventfull_store::Answered;
 use eventfull_view::{Orientation, TimeAxis};
 
 use crate::events::axis;
@@ -224,7 +224,12 @@ fn a_long_track_of_bits_zoomed_out_draws_from_summaries() {
         assert_eq!(l.samples_read, 0, "{at}: no raw sample read");
         assert!(l.nodes_read > 0, "{at}: summary nodes read");
         assert!(matches!(l.answered, Some(Answered::Nodes { .. })), "{at}: {:?}", l.answered);
-        assert!(l.level.is_some() && l.truncated_at.is_none(), "{at}: level {:?}, cut at {:?}", l.level, l.truncated_at);
+        assert!(
+            l.level.is_some() && l.truncated_at.is_none(),
+            "{at}: level {:?}, cut at {:?}",
+            l.level,
+            l.truncated_at
+        );
     }
     let a = axis(run.clock(), 0.0, span_s, len);
     let l = layout_whole(run, track, &a);
@@ -235,11 +240,17 @@ fn a_long_track_of_bits_zoomed_out_draws_from_summaries() {
     assert!((s.along0 - 250.0).abs() < 1e-6 && (s.along1 - 500.0).abs() < 1e-6 && !s.mixed, "{s:?}");
     let toggled = runs(&l, 1);
     let t = toggled.first().expect("a run");
-    assert!(toggled.len() == 1 && t.mixed && (t.along0 - 750.0).abs() < 1e-6 && (t.along1 - 875.0).abs() < 1e-6, "{toggled:?}");
+    assert!(
+        toggled.len() == 1 && t.mixed && (t.along0 - 750.0).abs() < 1e-6 && (t.along1 - 875.0).abs() < 1e-6,
+        "{toggled:?}"
+    );
     let once = runs(&l, 2);
     let o = once.first().expect("the one set sample");
     let group_px = l.column_samples as f64 * len / LONG_SAMPLES as f64;
-    assert!(once.len() == 1 && o.mixed && o.along0 <= 125.0 && o.along1 >= 125.0 && o.along1 - o.along0 <= group_px + 1e-6, "{once:?}");
+    assert!(
+        once.len() == 1 && o.mixed && o.along0 <= 125.0 && o.along1 >= 125.0 && o.along1 - o.along0 <= group_px + 1e-6,
+        "{once:?}"
+    );
 }
 
 /// The lane of `track` over `a`, its channels unnamed.

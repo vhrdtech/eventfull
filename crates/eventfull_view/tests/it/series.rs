@@ -8,8 +8,8 @@ use eventfull_samples::ns_clock;
 use eventfull_samples::series::{COARSE_BASE_SHIFT, COARSE_RATE_HZ, COARSE_SPAN_S, GROWING_HALF, LiveSeries, SeriesRun, growing_count};
 use eventfull_time::Tick;
 use eventfull_view::series::{
-    self, Channels, CursorReadout, CursorSample, Digits, DigitsFrom, Extents, FIGURE_SPACE, LOG_DECADES_MAX, LaneDigits, NODES_PER_PX_DEFAULT,
-    NumberWidth, Off, Padding, RangeRule, Round, SeriesBudget, SeriesLane, SeriesLaneInput, SeriesTrack, TracePoint,
+    self, Channels, CursorReadout, CursorSample, Digits, DigitsFrom, Extents, FIGURE_SPACE, LOG_DECADES_MAX, LaneDigits,
+    NODES_PER_PX_DEFAULT, NumberWidth, Off, Padding, RangeRule, Round, SeriesBudget, SeriesLane, SeriesLaneInput, SeriesTrack, TracePoint,
     ValueAxisState, ValueMap, ValueRange, ValueScale, decade_text, round_up,
 };
 use eventfull_view::{Orientation, TextList, TimeAxis};
