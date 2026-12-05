@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.62.0] - 2026-12-05
+
 ### Added
 
 - `eventfull_core::type_ref_owned`; type refs to eventfull_core's types state its wire version (CORE-154).
