@@ -8,7 +8,7 @@ use eventfull_audio_out::{CpalOut, OpenError};
 use eventfull_ffmpeg::synth::{self, Recording};
 use eventfull_ffmpeg::{SoundReader, VideoOptions, VideoReader};
 use eventfull_picture::HwDecode;
-use eventfull_player::{AudioOut, Player, PlayerInput, PlayerSettings};
+use eventfull_player::{AudioOut, Player, PlayerInput, PlayerSettings, VideoInput};
 use eventfull_time::{ClockKey, Tick};
 use eventfull_view::{Speed, SystemPlayClock};
 use exact_units::Millis;
@@ -50,14 +50,17 @@ fn the_synth_tone_plays_on_the_default_device_as_the_clock() {
     };
     synth::write(&path, &rec).expect("a synthetic recording");
     let mut player = Player::new(PlayerInput {
-        video: VideoReader::open(&path, VideoOptions::only(HwDecode::Software)).expect("its video"),
-        thumbs: None,
+        video: Some(VideoInput {
+            video: VideoReader::open(&path, VideoOptions::only(HwDecode::Software)).expect("its video"),
+            thumbs: None,
+            index: None,
+            fast: None,
+        }),
         sound: Some(SoundReader::open(&path).expect("its sound")),
         out: Some(Arc::clone(&out) as Arc<dyn AudioOut>),
         wall: Arc::new(SystemPlayClock::new()),
         clock: ClockKey(1),
-        index: None,
-        fast: None,
+        extent: None,
         settings: PlayerSettings::default(),
         repaint: None,
     })

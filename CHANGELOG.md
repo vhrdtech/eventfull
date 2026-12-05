@@ -17,6 +17,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Bool series keep ww_tape bit summaries; zoomed-out digital lanes draw from them, not raw samples (TL-155).
 - `BitStats` and `BitState` are re-exported; `SeriesReads::visit_grouped` and `GROUP_SHIFT_MAX` are public (TL-155).
 - `TimelineOptions::series_budget` sets what a series lane reads per point: nodes and raw bytes (TL-172).
+- `eventfull_player` plays sound without video: `PlayerInput::<NoVideo, _>` with a host's `SoundRead` (TL-177).
+- `ExtentSource` gives a player its extent; a live one grows, and play waits at its edge (TL-177).
 
 ### Changed
 
@@ -28,6 +30,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A file of a newer wire line says so and asks for a newer eventfull (CORE-155).
 - A quantity field too small for its resolution reads "≈0 mm"; only a zero reads "0 mm" (TL-173).
 - **Breaking:** `eventfull_player`'s feature `fake` is now `test-support`; dev-dependencies rename it (TL-104).
+- **Breaking:** `PlayerInput` takes `video: Option<VideoInput>` and `extent`; `Player::frames` and `index` return `Option` (TL-177).
 
 ## [0.64.0] - 2026-12-05
 

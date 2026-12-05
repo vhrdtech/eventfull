@@ -106,6 +106,9 @@ struct FeedState {
     added: u64,
     /// The reader reached the end of the sound in this generation.
     ended: bool,
+    /// The reader read up to a live extent's end in this generation and waits for it to move on: the feed holds all
+    /// there is until the end moves.
+    at_edge: bool,
     stopped: bool,
 }
 
@@ -167,19 +170,24 @@ impl SoundFeed {
         self.lock().values.len() / usize::from(self.inner.shape.channels.get())
     }
 
-    /// Waits until the feed holds `samples` or holds all there is of this generation's sound, or until `timeout`:
-    /// whether it holds them. A device on a manual clock calls it before taking, so a test does not race the reader.
-    #[cfg_attr(not(feature = "test-support"), expect(dead_code, reason = "only FakeAudioOut waits for the reader"))]
+    /// Waits until the feed holds `samples` or holds all there is of this generation's sound, up to a live extent's
+    /// end or to the sound's end, or until `timeout`: whether it holds them. A device on a manual clock calls it before
+    /// taking, so a test does not race the reader.
+    #[cfg_attr(
+        not(feature = "test-support"),
+        expect(dead_code, reason = "only FakeAudioOut waits for the reader")
+    )]
     pub(crate) fn wait_for(&self, samples: usize, timeout: Duration) -> bool {
         let channels = usize::from(self.inner.shape.channels.get());
         let want = samples.saturating_mul(channels).min(self.inner.room_values);
+        let all = |s: &FeedState| !s.active || s.ended || s.at_edge || s.stopped || s.values.len() >= want;
         let s = self.lock();
         let (s, _) = self
             .inner
             .filled
-            .wait_timeout_while(s, timeout, |s| s.active && !s.ended && !s.stopped && s.values.len() < want)
+            .wait_timeout_while(s, timeout, |s| !all(s))
             .expect("the sound feed's lock is not poisoned");
-        !s.active || s.ended || s.stopped || s.values.len() >= want
+        all(&s)
     }
 
     /// Starts generation `generation`, dropping the waiting sound; `active` when it plays sound.
@@ -191,6 +199,7 @@ impl SoundFeed {
         s.taken = 0;
         s.added = 0;
         s.ended = false;
+        s.at_edge = false;
         drop(s);
         self.inner.room.notify_all();
         self.inner.filled.notify_all();
@@ -229,6 +238,21 @@ impl SoundFeed {
         }
         drop(s);
         self.inner.filled.notify_all();
+    }
+
+    /// Marks that generation `generation`'s reader read up to the live extent's end and waits for it to move on.
+    pub(crate) fn wait_at_edge(&self, generation: u64) {
+        let mut s = self.lock();
+        if s.generation == generation {
+            s.at_edge = true;
+        }
+        drop(s);
+        self.inner.filled.notify_all();
+    }
+
+    /// The live extent's end moved: the reader reads on, so the feed no longer holds all there is.
+    pub(crate) fn edge_moved(&self) {
+        self.lock().at_edge = false;
     }
 
     /// Stops the feed for good: a waiting reader or device returns.

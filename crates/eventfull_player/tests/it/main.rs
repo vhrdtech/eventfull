@@ -3,5 +3,6 @@
 
 mod fakes;
 mod fast;
+mod live;
 mod play;
 mod synth;

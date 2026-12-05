@@ -129,6 +129,9 @@ pub(crate) struct SoundOrder {
     pub(crate) from: Option<Tick>,
     /// How many times real time the sound plays, forward.
     pub(crate) times: u8,
+    /// The live extent's end: the reader reads the source up to it and waits there for it to move on. None while the
+    /// extent is not live: the reader reads on to the source's end.
+    pub(crate) edge: Option<Tick>,
     pub(crate) stopped: bool,
 }
 
@@ -178,7 +181,7 @@ impl Shared {
             }),
             picture_order: Condvar::new(),
             pushed: Condvar::new(),
-            sound: Mutex::new(SoundOrder { generation: 0, from: None, times: 1, stopped: false }),
+            sound: Mutex::new(SoundOrder { generation: 0, from: None, times: 1, edge: None, stopped: false }),
             sound_order: Condvar::new(),
             thumbs: Mutex::new(Thumbs {
                 requests: VecDeque::new(),
@@ -243,6 +246,22 @@ impl Shared {
         drop(s);
         self.sound_order.notify_all();
         generation
+    }
+
+    /// Tells the sound reader the live extent's end, none for an extent that is not live; a reader waiting there
+    /// reads on.
+    pub(crate) fn set_edge(&self, edge: Option<Tick>) {
+        let mut s = self.sound();
+        if s.edge == edge {
+            return;
+        }
+        s.edge = edge;
+        // under the order's lock, before the reader looks at the new end: a device waiting for the reader waits on
+        if let Some(feed) = &self.feed {
+            feed.edge_moved();
+        }
+        drop(s);
+        self.sound_order.notify_all();
     }
 
     pub(crate) fn fault(&self, fault: ReaderFault) {

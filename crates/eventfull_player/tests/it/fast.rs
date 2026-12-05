@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eventfull_picture::FixedRate;
-use eventfull_player::{FastVideo, OnScreen, Player, PlayerInput, PlayerSettings};
+use eventfull_player::{FastVideo, OnScreen, Player, PlayerInput, PlayerSettings, VideoInput};
 use eventfull_time::{ClockKey, Tick};
 use eventfull_view::frames::{FrameSource, PictureSize};
 use eventfull_view::{ManualPlayClock, Speed};
@@ -48,14 +48,17 @@ fn rig(proxy_len: Option<u64>) -> Rig {
     let index = video.index;
     let wall = ManualPlayClock::new();
     let player = Player::new(PlayerInput::<_, Sound> {
-        video,
-        thumbs: None,
+        video: Some(VideoInput {
+            video,
+            thumbs: None,
+            index: Some(Arc::new(index)),
+            fast: proxy_len.map(|len| proxy(len, &fast_log)),
+        }),
         sound: None,
         out: None,
         wall: Arc::new(wall.clone()),
         clock: ClockKey(1),
-        index: Some(Arc::new(index)),
-        fast: proxy_len.map(|len| proxy(len, &fast_log)),
+        extent: None,
         settings: PlayerSettings::default(),
         repaint: None,
     })
@@ -214,7 +217,7 @@ fn a_pause_after_fast_play_shows_the_videos_frame() {
 #[test]
 fn the_frame_source_gives_the_fast_picture_for_each_frame_it_stands_for() {
     let mut r = rig(Some(PROXY_FRAMES));
-    let frames = r.player.frames();
+    let frames = r.player.frames().expect("a player with video");
     r.player.play(Speed::new(4).expect("a speed"));
     for _ in 0..20 {
         r.step();

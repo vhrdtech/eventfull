@@ -11,7 +11,7 @@ use std::time::Duration;
 use eventfull_ffmpeg::synth::{self, Recording};
 use eventfull_ffmpeg::{FrameScan, MediaSource, MemoryPackets, Pump, PumpOptions, SoundReader, VideoOptions, VideoReader};
 use eventfull_picture::{FixedRate, FrameIndex, HwDecode};
-use eventfull_player::{AudioOut, FakeAudioOut, Player, PlayerInput, PlayerSettings, fixed_rate_of};
+use eventfull_player::{AudioOut, FakeAudioOut, Player, PlayerInput, PlayerSettings, VideoInput, fixed_rate_of};
 use eventfull_sound::SoundShape;
 use eventfull_time::{ClockKey, Tick};
 use eventfull_view::{ManualPlayClock, Speed};
@@ -78,14 +78,12 @@ fn plays_frame_exact(video: VideoReader, sound: SoundReader) {
     let out = Arc::new(FakeAudioOut::new(shape, 480, WAIT));
     let wall = ManualPlayClock::new();
     let mut player = Player::new(PlayerInput {
-        video,
-        thumbs: None,
+        video: Some(VideoInput { video, thumbs: None, index: Some(Arc::new(index)), fast: None }),
         sound: Some(sound),
         out: Some(Arc::clone(&out) as Arc<dyn AudioOut>),
         wall: Arc::new(wall.clone()),
         clock: ClockKey(1),
-        index: Some(Arc::new(index)),
-        fast: None,
+        extent: None,
         settings: PlayerSettings::default(),
         repaint: None,
     })
@@ -155,14 +153,17 @@ fn a_variable_rate_recording_plays_frame_exact_on_its_scanned_index() {
     let index = eventfull_ffmpeg::scan(&path).expect("a scan");
     let wall = ManualPlayClock::new();
     let mut player = Player::new(PlayerInput::<_, SoundReader> {
-        video,
-        thumbs: None,
+        video: Some(VideoInput {
+            video,
+            thumbs: None,
+            index: Some(Arc::clone(&index) as Arc<dyn FrameIndex>),
+            fast: None,
+        }),
         sound: None,
         out: None,
         wall: Arc::new(wall.clone()),
         clock: ClockKey(1),
-        index: Some(Arc::clone(&index) as Arc<dyn FrameIndex>),
-        fast: None,
+        extent: None,
         settings: PlayerSettings::default(),
         repaint: None,
     })
@@ -249,14 +250,17 @@ fn a_long_play_on_a_growing_scan_shows_every_frame_at_flat_memory() {
     let out = Arc::new(FakeAudioOut::new(shape, 480, WAIT));
     let wall = ManualPlayClock::new();
     let mut player = Player::new(PlayerInput {
-        video: VideoReader::open(&path, VideoOptions::only(HwDecode::Software)).expect("its video"),
-        thumbs: None,
+        video: Some(VideoInput {
+            video: VideoReader::open(&path, VideoOptions::only(HwDecode::Software)).expect("its video"),
+            thumbs: None,
+            index: Some(Arc::clone(&index) as Arc<dyn FrameIndex>),
+            fast: None,
+        }),
         sound: Some(SoundReader::open(&path).expect("its sound")),
         out: Some(Arc::clone(&out) as Arc<dyn AudioOut>),
         wall: Arc::new(wall.clone()),
         clock: ClockKey(1),
-        index: Some(Arc::clone(&index) as Arc<dyn FrameIndex>),
-        fast: None,
+        extent: None,
         settings: PlayerSettings::default(),
         repaint: None,
     })

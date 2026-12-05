@@ -8,7 +8,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use eventfull_picture::{FixedRate, PixelFormat};
-use eventfull_player::{FakeAudioOut, OnScreen, Player, PlayerInput, PlayerSettings};
+use eventfull_player::{FakeAudioOut, OnScreen, Player, PlayerInput, PlayerSettings, VideoInput};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick};
 use eventfull_view::frames::{FrameSource, PictureSize};
 use eventfull_view::{ManualPlayClock, PlaySource, Speed, ViewState, Window};
@@ -47,14 +47,17 @@ fn rig(thumbs: bool) -> Rig {
     let (tx, repainted) = channel();
     let tx = std::sync::Mutex::new(tx);
     let input = PlayerInput {
-        video,
-        thumbs: thumbs.then(|| Video::new(FRAMES, &log)),
+        video: Some(VideoInput {
+            video,
+            thumbs: thumbs.then(|| Video::new(FRAMES, &log)),
+            index: Some(Arc::new(index)),
+            fast: None,
+        }),
         sound: Some(Sound::new(length, &log)),
         out: Some(Arc::clone(&out) as Arc<dyn eventfull_player::AudioOut>),
         wall: Arc::new(wall.clone()),
         clock: ClockKey(1),
-        index: Some(Arc::new(index)),
-        fast: None,
+        extent: None,
         settings: PlayerSettings::default(),
         repaint: Some(Arc::new(move || {
             let _gone = tx.lock().expect("not poisoned").send(());
@@ -184,7 +187,7 @@ fn a_scrub_previews_the_keyframe_and_decodes_the_frame_once_still() {
     let preview = until_shown(&mut r, 219);
     assert_eq!((preview.ordinal, preview.last, preview.stand_in), (210, 219, true), "the keyframe before stands in");
     assert_eq!(r.decoded(), [210], "the exact frame waits for the playhead to stand still");
-    let frames = r.player.frames();
+    let frames = r.player.frames().expect("a player with video");
     let full = frames.full_picture(219).expect("a picture for the frame view");
     assert!(full.stand_in, "the frame view shows the keyframe as a stand-in");
 
@@ -368,7 +371,7 @@ fn play_stops_at_the_end_with_the_last_frame() {
 #[test]
 fn the_frame_source_gives_the_frame_on_screen_and_thumbnails() {
     let mut r = rig(true);
-    let frames = r.player.frames();
+    let frames = r.player.frames().expect("a player with video");
     r.player.seek(at(42));
     assert!(r.player.wait_ready(WAIT));
     let shown = r.shown();
@@ -394,7 +397,7 @@ fn thumbnails_of_a_group_decode_in_one_read_and_a_keyframe_alone() {
     let (arrived, at_gate) = channel();
     let (open, gate) = channel();
     *r.log.gate.lock().expect("not poisoned") = Some((arrived, gate));
-    let frames = r.player.frames();
+    let frames = r.player.frames().expect("a player with video");
     let thumb = PictureSize::Thumb { height_px: 40 };
     assert!(frames.picture(5, thumb).is_none());
     at_gate.recv_timeout(WAIT).expect("the reader took frame 5");
@@ -414,7 +417,7 @@ fn thumbnails_of_a_group_decode_in_one_read_and_a_keyframe_alone() {
 #[test]
 fn no_thread_outlives_the_player() {
     let mut r = rig(true);
-    let frames = r.player.frames();
+    let frames = r.player.frames().expect("a player with video");
     let _asked = frames.picture(3, PictureSize::Thumb { height_px: 30 });
     r.player.play(Speed::FORWARD);
     r.steps(5);
@@ -493,14 +496,17 @@ fn the_player_follows_an_index_that_grows() {
     let index = Arc::new(Growing { rate: fakes::index(FRAMES), len: 100.into() });
     let wall = ManualPlayClock::new();
     let mut player = Player::new(PlayerInput::<_, Sound> {
-        video: Video::new(FRAMES, &log),
-        thumbs: None,
+        video: Some(VideoInput {
+            video: Video::new(FRAMES, &log),
+            thumbs: None,
+            index: Some(Arc::clone(&index) as Arc<dyn eventfull_picture::FrameIndex>),
+            fast: None,
+        }),
         sound: None,
         out: None,
         wall: Arc::new(wall.clone()),
         clock: ClockKey(1),
-        index: Some(Arc::clone(&index) as Arc<dyn eventfull_picture::FrameIndex>),
-        fast: None,
+        extent: None,
         settings: PlayerSettings::default(),
         repaint: None,
     })
@@ -531,14 +537,17 @@ fn playing_on_follows_the_index_as_it_grows() {
     let index = Arc::new(Growing { rate: fakes::index(FRAMES), len: 100.into() });
     let wall = ManualPlayClock::new();
     let mut player = Player::new(PlayerInput::<_, Sound> {
-        video: Video::new(FRAMES, &log),
-        thumbs: None,
+        video: Some(VideoInput {
+            video: Video::new(FRAMES, &log),
+            thumbs: None,
+            index: Some(Arc::clone(&index) as Arc<dyn eventfull_picture::FrameIndex>),
+            fast: None,
+        }),
         sound: None,
         out: None,
         wall: Arc::new(wall.clone()),
         clock: ClockKey(1),
-        index: Some(Arc::clone(&index) as Arc<dyn eventfull_picture::FrameIndex>),
-        fast: None,
+        extent: None,
         settings: PlayerSettings::default(),
         repaint: None,
     })

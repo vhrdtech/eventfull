@@ -23,17 +23,23 @@
 //!   its keyframe, keeps it, and shows it last frame first.
 //! - [PlayerFrames] is the [FrameSource](eventfull_view::frames::FrameSource) of the frame view and the picture
 //!   lane; [Player::drive] puts a view's playhead as its host player (`PlaySource::Host`) and follows its transport.
+//! - Sound only: a player without video ([NoVideo]) plays a host's [SoundRead](eventfull_sound::SoundRead), sound it
+//!   makes from a run, over the extent an [ExtentSource] gives: a run's span. While the extent is live (a run being
+//!   written, its end at `Store::covered`) the sound reader reads up to its end and waits there, and play stands at
+//!   the end without pausing and goes on as it moves. A closed run's end pauses play.
 //!
 //! Ticks count the source's media clock, 1 ns each ([TICKS_PER_SECOND]), the clock of the view the player drives.
 //! Feature `test-support` gives `FakeAudioOut`, a sound device on a manual clock.
 //!
-//! Its item in `FEATURES.md`: `TL-104`.
+//! Its items in `FEATURES.md`: `TL-104`, sound only and live runs `TL-177`.
 
 mod audio;
+mod extent;
 #[cfg(feature = "test-support")]
 mod fake;
 mod frames;
 mod index;
+mod no_video;
 mod player;
 mod readers;
 mod settings;
@@ -41,11 +47,13 @@ mod shared;
 mod stretch;
 
 pub use audio::{AudioFault, AudioOut, Heard, SoundFeed, Taken};
+pub use extent::{Extent, ExtentSource};
 #[cfg(feature = "test-support")]
 pub use fake::{FAKE_KEPT_VALUES_MAX, FakeAudioOut};
 pub use frames::PlayerFrames;
 pub use index::fixed_rate_of;
-pub use player::{FastVideo, Player, PlayerError, PlayerInput};
+pub use no_video::NoVideo;
+pub use player::{FastVideo, Player, PlayerError, PlayerInput, VideoInput};
 pub use settings::{
     FAST_ABOVE, KEYFRAME_SEARCH_FRAMES_MAX, PICTURES_AHEAD, PlayerSettings, REVERSE_GROUP_FRAMES_MAX, REVERSE_GROUP_FRAMES_MIN,
     SCRUB_SETTLE_MS, SOUND_AHEAD_MS, SOUND_CHUNK_SAMPLES, STRETCH_FRAME_MS, STRETCH_SEEK_MS, THUMB_REQUESTS_MAX, THUMBS_KEPT_MAX,
