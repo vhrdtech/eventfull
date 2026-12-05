@@ -9,6 +9,7 @@ mod comment_panel;
 mod comments;
 mod edge_pan;
 mod edit;
+mod expected;
 mod jump;
 mod resize;
 mod ruler;

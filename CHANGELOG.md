@@ -28,6 +28,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Icon lanes: a series or state track drawn as icons sampled at regular, pan-stable times (TL-162).
 - `IconRenderer` paints a track's value; `Decoders::register_icons` registers one by track label or item type (TL-162).
 - Default icons: angle needle, point or pose in a box, flag dots, state swatch, gauge or bars (TL-162).
+- `Timeline::set_expected_lanes`: lanes of tracks not in the store yet show empty, saying "no data yet" (TL-171).
 - `LaneDef::form` (view wire w3.1), the lane menu's "Draw as" and `lanes.form` switch a lane to icons (TL-162).
 - Gallery page "Icons along a lane": each default renderer, the cursor's icon highlighted (TL-162).
 - Icon renderers read other tracks at each icon's tick; `PointIcon::pose_of` draws a pose from two tracks (TL-162).

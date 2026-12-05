@@ -1469,6 +1469,19 @@ checked against the code on 3 Dec 2026.
 - 📋 **TL-168 viewer-zoom**
   - The wheel over `FrameView` zooms the picture about the pointer, a drag pans it, a double-click fits it again. The
     zoom is a view only; it changes no clip.
+- ✅ **TL-171 expected-lanes**
+  - A host lists the lanes it expects before their tracks are in the store (`Timeline::set_expected_lanes`): each an
+    `ExpectedLane`, the track's identity, path, clock, relations and hints, and how its items will be stored. A track
+    enters the catalogue only once a run that writes it opens, so a producer that waits or never runs has a lane only
+    this way.
+  - Each listed track not in the catalogue shows as a lane placed as its track's lane will be: its glyph and name
+    muted, "no data yet" in its body and as its kind in the name's tooltip, a series lane at a series lane's size. Once
+    the track is in the catalogue, its facts draw the lane; an empty list shows none. `Timeline::awaits_data` tells a
+    host which lanes have no data, `head_rect` and `lane_rect` where they are.
+  - Where: `eventfull_timeline/src/widget/expected.rs`, `widget/mod.rs` (`upkeep`, `expected_head`, `expected_body`),
+    `widget/heads.rs`.
+  - Tested: timeline kittest `tests/ui/expected.rs` (`an_expected_lane_shows_before_its_track_has_data`), unit
+    `the_revision_moves_only_when_the_list_changes`.
 
 ## Interaction (`IX`)
 
