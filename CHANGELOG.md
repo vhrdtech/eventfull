@@ -52,6 +52,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The track dropdown in the view settings opens, and its choice applies; the popover stays open (TL-156).
 - A drag along time held past either end of the lanes pans the view, faster the further past (TL-159).
 - Live lanes draw nothing past the live edge their frame read, and the cursor's readout matches that frame (TRK-2).
+- The wheel and pointer over a lane's info window no longer reach the lanes under it (TL-143).
 
 ## [0.61.0] - 2026-12-05
 

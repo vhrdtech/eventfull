@@ -26,12 +26,19 @@ pub(super) struct InfoWindows {
     open: Vec<TrackId>,
     /// Where each window first shows, by track: beside its button once the button is drawn.
     placed: Vec<(TrackId, Pos2)>,
+    /// Where each window was shown last frame, by track.
+    shown: Vec<(TrackId, Rect)>,
 }
 
 impl InfoWindows {
     /// The tracks whose windows are open.
     pub(super) fn open(&self) -> &[TrackId] {
         &self.open
+    }
+
+    /// Where the window of `track` was shown last frame; None when it was not shown.
+    pub(super) fn rect(&self, track: TrackId) -> Option<Rect> {
+        self.shown.iter().find(|(t, _)| *t == track).map(|(_, r)| *r)
     }
 
     /// Opens the window of `track`, or closes it when open.
@@ -77,13 +84,14 @@ impl InfoWindows {
             }
         }
         let mut closed = None;
+        self.shown.clear();
         for &track in &self.open {
             let Some(facts) = tracks.get(track) else { continue };
             let Some(&(_, at)) = self.placed.iter().find(|(t, _)| *t == track) else {
                 continue;
             };
             let mut keep = true;
-            egui::Window::new(RichText::new(&facts.display).font(theme.label_font()))
+            let shown = egui::Window::new(RichText::new(&facts.display).font(theme.label_font()))
                 .id(Id::new(("eventfull-lane-info-window", track.0)))
                 .default_pos(at)
                 .open(&mut keep)
@@ -96,6 +104,9 @@ impl InfoWindows {
                         body(ui, theme, sheets.iter().find(|(t, _)| *t == track).map(|(_, s)| s), note.as_ref());
                     });
                 });
+            if let Some(shown) = shown {
+                self.shown.push((track, shown.response.rect));
+            }
             if !keep {
                 closed = Some(track);
             }

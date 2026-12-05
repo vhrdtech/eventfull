@@ -1279,7 +1279,9 @@ checked against the code on 3 Dec 2026.
   - An i button on a lane's name opens its track's full definition, a `Sheet` from `track_sheet`
     (`Timeline::toggle_info`).
   - Where: `eventfull_view/src/sheet.rs`, `eventfull_timeline/src/widget/info.rs`, `src/card.rs`.
-  - Tested: `eventfull_timeline/tests/ui/widget.rs` `the_i_button_opens_the_track_s_definition`.
+  - The window takes the wheel and the pointer over it (`window::hover_pos`); the lanes under it get none.
+  - Tested: `eventfull_timeline/tests/ui/widget.rs` `the_i_button_opens_the_track_s_definition`;
+    `tests/ui/info.rs` `the_wheel_over_an_info_window_leaves_the_timeline`.
 - ✅ **TL-144 rich-tooltips**
   - Every tooltip and the info window draw as one card: title, time, grouped rows with units and marks
     (`eventfull_view::card`).
