@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- A host puts its own commands at the top of a lane's menu; the response reports the one chosen (TL-176).
+
 ## [0.65.0] - 2026-12-06
 
 ### Added
@@ -22,7 +26,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `TimelineOptions::series_budget` sets what a series lane reads per point: nodes and raw bytes (TL-172).
 ### Added
 
-- A host puts its own commands at the top of a lane's menu; the response reports the one chosen (TL-176).
 
 ### Changed
 
