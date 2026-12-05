@@ -1117,7 +1117,8 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_audio_out/src/device.rs`, `src/position.rs`.
   - Tested: `eventfull_audio_out/src/position.rs` unit tests; `tests/it/device.rs`
     `the_synth_tone_plays_on_the_default_device_as_the_clock`.
-  - Open: a run on Windows and on a Mac.
+  - Open: a run on Windows and on a Mac. What a host adds for `alsa-sys` (spl `no-sys-crates`, ALSA's headers):
+    `eventfull_audio_out/README.md`.
 - 🚧 **TL-107 gallery-media-page**
   - The gallery's Media page plays a file with sound through `eventfull_ffmpeg`, `eventfull_player` and `CpalOut`.
   - Where: `eventfull_gallery/src/pages/media.rs`.

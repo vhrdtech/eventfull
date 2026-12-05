@@ -19,6 +19,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `TimelineOptions::series_budget` sets what a series lane reads per point: nodes and raw bytes (TL-172).
 - `eventfull_player` plays sound without video: `PlayerInput::<NoVideo, _>` with a host's `SoundRead` (TL-177).
 - `ExtentSource` gives a player its extent; a live one grows, and play waits at its edge (TL-177).
+- `eventfull_audio_out`'s README says what a host adds for `alsa-sys`: its spl allow line, ALSA's headers (TL-106).
 
 ### Changed
 
