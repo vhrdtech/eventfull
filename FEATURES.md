@@ -1564,6 +1564,12 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_player` `tests/it/live.rs`
     (`sound_only_play_stands_at_the_live_edge_and_goes_on_as_the_run_grows`,
     `seek_and_scrub_on_a_live_run_stay_within_its_edge`, `a_sound_only_player_drives_a_view_over_a_growing_run`).
+- 📋 **TL-178 ruler-run-offset**
+  - The ruler counts offsets from the start of the run under the cursor: an `OffsetReference` beside the cursor,
+    window start, pinned tick and play start.
+  - Why: a host that lays several runs one after another on one time axis wants each run's own time. `Pinned`
+    replaces the cursor and play-start offsets and has no UI to unpin; CORE-28 clock maps do not apply to event lanes.
+  - Where: `eventfull_view/src/ruler/` (`OffsetReference`, `Reference`).
 
 ## Interaction (`IX`)
 
