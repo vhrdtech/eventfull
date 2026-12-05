@@ -13,7 +13,7 @@ publish = false
 # Wire version of the wire forms (feature shrink_wrap): w1, saved data in eventfull's files. A change follows
 # wire_weaver's evolution rules and bumps it (AGENTS.md); `just lint` checks it against api_snapshots/
 [package.metadata.wire_weaver]
-wire = "w1.0"
+wire = "w1.1"
 
 [features]
 # Wire forms (wire_weaver's shrink_wrap) of the time types, and ClockDef / ClockMapDef for clocks and maps

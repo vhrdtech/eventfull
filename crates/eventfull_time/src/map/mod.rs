@@ -1,5 +1,6 @@
-//! Clock maps: piecewise linear, strictly increasing maps from the ticks of one clock to those of another, each
-//! segment with an exact slope and an error bound.
+//! Clock maps: piecewise linear maps from the ticks of one clock to those of another, each segment with an exact
+//! slope and an error bound. A two-way map is strictly increasing and inverts; a one-way map may map several source
+//! ranges onto one target range and converts forward only.
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -94,7 +95,13 @@ impl MapSegment {
 
     /// The smallest `a` whose line value is at least `b`.
     fn preimage_ceil(&self, b: i128) -> Option<i128> {
-        let d = mul_slope_rounded(b.checked_sub(i128::from(self.b0.0))?, self.slope.recip(), Rounding::Ceil)?;
+        self.preimage(b, Rounding::Ceil)
+    }
+
+    /// The source value of `b` on the line, rounded by `r`: floor gives the largest `a` at or below `b`, ceil the
+    /// smallest at or above it.
+    fn preimage(&self, b: i128, r: Rounding) -> Option<i128> {
+        let d = mul_slope_rounded(b.checked_sub(i128::from(self.b0.0))?, self.slope.recip(), r)?;
         d.checked_add(i128::from(self.a0.0))
     }
 
@@ -149,6 +156,51 @@ pub struct Mapped {
     pub error: u64,
 }
 
+/// How two points order once their error bounds are counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TimeOrder {
+    /// The first is earlier than the second by more than both bounds.
+    Before,
+    /// The first is later than the second by more than both bounds.
+    After,
+    /// Their bounds overlap: either may be first.
+    Within,
+}
+
+impl Mapped {
+    /// A point of the clock itself, known exactly.
+    pub fn exact(at: At) -> Self {
+        Self { at, error: 0 }
+    }
+
+    /// How `self` orders against `other` within their error bounds; `None` for points on two clocks.
+    pub fn order(&self, other: &Self) -> Option<TimeOrder> {
+        if self.at.clock != other.at.clock {
+            return None;
+        }
+        let (a, b) = (i128::from(self.at.tick.0), i128::from(other.at.tick.0));
+        let reach = i128::from(self.error) + i128::from(other.error);
+        Some(if a + reach < b {
+            TimeOrder::Before
+        } else if b + reach < a {
+            TimeOrder::After
+        } else {
+            TimeOrder::Within
+        })
+    }
+}
+
+/// A part of a map over a span of its target clock: the source ticks of one segment that land in the span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MapPiece {
+    /// Index of the segment in the map.
+    pub index: usize,
+    /// The segment, whole: its line draws the piece ([AxisAnchor::affine](crate::AxisAnchor::affine)).
+    pub segment: MapSegment,
+    /// The source ticks, rounded outward, inside the segment.
+    pub source: TickSpan,
+}
+
 /// Why a map was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MapError {
@@ -168,6 +220,8 @@ pub enum MapError {
         /// Index of the segment.
         index: usize,
     },
+    /// The map is one-way: it has no inverse.
+    OneWay,
 }
 
 impl fmt::Display for MapError {
@@ -176,6 +230,7 @@ impl fmt::Display for MapError {
             Self::Unordered { index } => write!(f, "map segment {index} overlaps the one before it"),
             Self::NotIncreasing { index } => write!(f, "map segment {index} starts below the end of the one before it"),
             Self::Overflow { index } => write!(f, "map segment {index} leaves i64"),
+            Self::OneWay => f.write_str("a one-way map has no inverse"),
         }
     }
 }
@@ -276,42 +331,66 @@ pub struct SpanImage {
     pub unmapped: Vec<TickSpan>,
 }
 
-/// A map from clock `from` to clock `to`: segments in ascending, non-overlapping order, strictly increasing.
+/// A map from clock `from` to clock `to`: segments in ascending, non-overlapping order of their source ranges.
 ///
 /// A tick in no segment is unmapped, and a conversion says so instead of guessing. A clock jump (an NTP step, a
-/// restart, a drift correction) is a new segment. A backward step can't be one, since the map would decrease: it is
-/// a gap in the map and a new segment from where the target clock passes its old reading again, or a new clock.
+/// restart, a drift correction) is a new segment.
+///
+/// A two-way map ([Self::new]) is strictly increasing across its segments, so it keeps the order of items and
+/// inverts. A backward clock step can't be a segment of it: it is a gap and a new segment from where the target
+/// clock passes its old reading again, or a new clock.
+///
+/// A one-way map ([Self::one_way]) may map several source ranges onto one target range: an edit timeline from a
+/// video clock to its source clock, removed ranges as gaps, speed as slope, a replay as a second segment onto the
+/// same source range. It converts forward only; a query on its target clock takes its [pieces](Self::pieces).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClockMap {
     from: ClockKey,
     to: ClockKey,
     segments: Vec<MapSegment>,
+    one_way: bool,
 }
 
 impl ClockMap {
-    /// A map, refused where segments overlap or the map would decrease from one segment to the next.
+    /// A two-way map, refused where segments overlap or the map would decrease from one segment to the next.
     pub fn new(from: ClockKey, to: ClockKey, segments: Vec<MapSegment>) -> Result<Self, MapError> {
-        for (index, pair) in segments.windows(2).enumerate() {
-            let [prev, next] = pair else { continue };
-            let index = index + 1;
-            let Some(a1) = prev.a1 else {
-                return Err(MapError::Unordered { index });
-            };
-            if next.a0 < a1 {
-                return Err(MapError::Unordered { index });
-            }
-            // the line of `prev` at its last tick must stay below next.b0
-            let last = prev.line(i128::from(a1.0) - 1).ok_or(MapError::Overflow { index: index - 1 })?;
-            if last.0 >= i128::from(next.b0.0) {
-                return Err(MapError::NotIncreasing { index });
-            }
+        check(&segments, false)?;
+        Ok(Self { from, to, segments, one_way: false })
+    }
+
+    /// A one-way map, refused where the source ranges of segments overlap; their images may.
+    pub fn one_way(from: ClockKey, to: ClockKey, segments: Vec<MapSegment>) -> Result<Self, MapError> {
+        check(&segments, true)?;
+        Ok(Self { from, to, segments, one_way: true })
+    }
+
+    /// A map of either kind: [Self::one_way] for `one_way`, else [Self::new].
+    pub fn of_kind(from: ClockKey, to: ClockKey, segments: Vec<MapSegment>, one_way: bool) -> Result<Self, MapError> {
+        if one_way {
+            Self::one_way(from, to, segments)
+        } else {
+            Self::new(from, to, segments)
         }
-        Ok(Self { from, to, segments })
     }
 
     /// One exact offset from `a0` on: `b = b0 + (a - a0)`.
     pub fn offset(from: ClockKey, to: ClockKey, a0: Tick, b0: Tick) -> Self {
-        Self { from, to, segments: alloc::vec![MapSegment::offset(a0, b0)] }
+        Self {
+            from,
+            to,
+            segments: alloc::vec![MapSegment::offset(a0, b0)],
+            one_way: false,
+        }
+    }
+
+    /// The same segments as a one-way map: every two-way map is also a valid one-way map.
+    pub fn into_one_way(self) -> Self {
+        Self { one_way: true, ..self }
+    }
+
+    /// Whether the map converts forward only.
+    pub fn is_one_way(&self) -> bool {
+        self.one_way
     }
 
     /// The source clock.
@@ -331,8 +410,9 @@ impl ClockMap {
 
     /// This map with the `manual` segments in force over their ranges: each replaces the estimated segments where it
     /// lies, and an estimated segment is cut at its ends. A cut piece whose first tick maps to no whole tick starts
-    /// at that image rounded down, its error bound one tick wider. Refused as [ClockMap::new] refuses a map, where
-    /// the manual segments overlap or the result would not increase.
+    /// at that image rounded down, its error bound one tick wider. The result has this map's kind ([Self::into_one_way]
+    /// first for a manual segment that maps back). Refused as [ClockMap::new] or [ClockMap::one_way] refuses a map,
+    /// where the manual segments overlap or a two-way result would not increase.
     pub fn with_manual(&self, manual: &[MapSegment]) -> Result<Self, MapError> {
         let mut segments = Vec::with_capacity(self.segments.len() + manual.len());
         for (index, s) in self.segments.iter().enumerate() {
@@ -346,7 +426,7 @@ impl ClockMap {
         }
         segments.extend_from_slice(manual);
         segments.sort_by_key(|s| s.a0);
-        Self::new(self.from, self.to, segments)
+        Self::of_kind(self.from, self.to, segments, self.one_way)
     }
 
     /// The segment holding `a`.
@@ -365,8 +445,11 @@ impl ClockMap {
         Ok(Mapped { at: At::new(self.to, tick), error: s.error })
     }
 
-    /// The inverse map, from `to` back to `from`, exact.
+    /// The inverse map, from `to` back to `from`, exact; refused for a one-way map.
     pub fn inverse(&self) -> Result<Self, MapError> {
+        if self.one_way {
+            return Err(MapError::OneWay);
+        }
         let mut segments = self
             .segments
             .iter()
@@ -385,7 +468,8 @@ impl ClockMap {
     /// Where `span` lands on the target clock, rounded outward (floor for the start, ceil for the end), so a query
     /// converted this way never misses an item; the unmapped parts are listed.
     ///
-    /// A query in a view's clock converts to a track's clock through the inverse map: `map.inverse()?.image(q)`.
+    /// A query in a view's clock converts to a track's clock through the inverse map: `map.inverse()?.image(q)`, or
+    /// by [Self::pieces], which a one-way map needs. The hull of a one-way map's image holds every piece's.
     pub fn image(&self, span: TickSpan) -> SpanImage {
         let mut out = SpanImage::default();
         let mut cursor = span.start();
@@ -420,16 +504,41 @@ impl ClockMap {
         out
     }
 
+    /// The parts of the map that land in `target`, a span of its target clock, in order of their source ticks: per
+    /// segment, the source ticks from the floor of `target.start()`'s preimage to the ceil of `target.end()`'s, inside
+    /// the segment, so a read of them never misses an item. A two-way map gives what [Self::inverse] then
+    /// [Self::image] give, split by segment; a one-way map may give several pieces landing on the same ticks.
+    pub fn pieces(&self, target: TickSpan) -> Vec<MapPiece> {
+        let mut out = Vec::new();
+        for (index, s) in self.segments.iter().enumerate() {
+            let lo = s.preimage(i128::from(target.start().0), Rounding::Floor);
+            let hi = s.preimage(i128::from(target.end().0), Rounding::Ceil);
+            let (Some(lo), Some(hi)) = (lo, hi) else { continue };
+            let lo = lo.max(i128::from(s.a0.0));
+            let hi = s.a1.map_or(hi, |a1| hi.min(i128::from(a1.0)));
+            let inside = lo < hi || (lo == hi && i64::try_from(lo).is_ok_and(|t| s.contains(Tick(t))));
+            if !inside {
+                continue;
+            }
+            if let Some(source) = tick(lo).zip(tick(hi)).and_then(|(lo, hi)| TickSpan::new(lo, hi)) {
+                out.push(MapPiece { index, segment: *s, source });
+            }
+        }
+        out
+    }
+
     /// `self` then `next`: a map from `self.from()` to `next.to()`.
     ///
     /// Segments compose as lines: the domain of a composed segment is where the first line lands in the second
     /// segment, its intercept is the composed line rounded to the nearest tick, and its error bound is the second
     /// error, plus the first scaled by the second slope, plus that rounding, rounded up. A composed slope with a
-    /// part past `u64` is refused or refitted as `refit` says, never rounded silently.
+    /// part past `u64` is refused or refitted as `refit` says, never rounded silently. The composition is one-way
+    /// where either map is.
     pub fn then(&self, next: &Self, refit: Refit) -> Result<Self, ComposeError> {
         if self.to != next.from {
             return Err(ComposeError::ClockMismatch { to: self.to, from: next.from });
         }
+        let one_way = self.one_way || next.one_way;
         let mut segments: Vec<MapSegment> = Vec::new();
         for (i, s) in self.segments.iter().enumerate() {
             for (j, n) in next.segments.iter().enumerate() {
@@ -437,14 +546,20 @@ impl ClockMap {
                 let Some(c) = compose_segments(s, n, refit).map_err(|e| e.at(i, j))? else {
                     continue;
                 };
-                push_increasing(&mut segments, c).ok_or(overflow)?;
+                if one_way {
+                    segments.push(c);
+                } else {
+                    push_increasing(&mut segments, c).ok_or(overflow)?;
+                }
             }
         }
+        // a one-way first map's segments come in source order, each landing in the second map's segments in order
+        segments.sort_by_key(|s| s.a0);
         debug_assert!(
-            Self::new(self.from, next.to, segments.clone()).is_ok(),
-            "composed segments are ordered and increasing"
+            Self::of_kind(self.from, next.to, segments.clone(), one_way).is_ok(),
+            "composed segments are ordered, and increasing for a two-way map"
         );
-        Ok(Self { from: self.from, to: next.to, segments })
+        Ok(Self { from: self.from, to: next.to, segments, one_way })
     }
 }
 
@@ -477,6 +592,30 @@ impl MapPath {
     pub fn map(&self) -> &ClockMap {
         &self.map
     }
+}
+
+/// Whether `segments` are in ascending order of source ranges without overlap, and for a two-way map, increasing from
+/// one to the next.
+fn check(segments: &[MapSegment], one_way: bool) -> Result<(), MapError> {
+    for (index, pair) in segments.windows(2).enumerate() {
+        let [prev, next] = pair else { continue };
+        let index = index + 1;
+        let Some(a1) = prev.a1 else {
+            return Err(MapError::Unordered { index });
+        };
+        if next.a0 < a1 {
+            return Err(MapError::Unordered { index });
+        }
+        if one_way {
+            continue;
+        }
+        // the line of `prev` at its last tick must stay below next.b0
+        let last = prev.line(i128::from(a1.0) - 1).ok_or(MapError::Overflow { index: index - 1 })?;
+        if last.0 >= i128::from(next.b0.0) {
+            return Err(MapError::NotIncreasing { index });
+        }
+    }
+    Ok(())
 }
 
 /// The outward image of the instant at `a`: `[floor, ceil)` of its line value.

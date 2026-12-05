@@ -5,8 +5,10 @@
 //!   [TickSpan] a half-open span.
 //! - A [Period] is an exact number of ticks per sample, so 48 kHz on a 1 ns clock (`62500/3`) and 60000/1001 fps on
 //!   its 60 kHz time base (`1001`) are exact. A position is rounded only where a caller names a [Rounding].
-//! - A [ClockMap] relates two clocks: strictly increasing [MapSegment]s with a [Ratio64] slope and an error bound,
-//!   gaps where nothing is known. Maps invert exactly, compose along a [MapPath], and convert query spans outward.
+//! - A [ClockMap] relates two clocks: [MapSegment]s with a [Ratio64] slope and an error bound, gaps where nothing is
+//!   known. A two-way map is strictly increasing, inverts exactly, composes along a [MapPath] and converts query spans
+//!   outward. A one-way map may map several source ranges onto one (an edit timeline's replay) and converts forward
+//!   only; a query on its target clock takes its [MapPiece]s. [Mapped::order] orders two points within their bounds.
 //! - An [EpochChain] joins clocks of one counter by exact offsets, read through an `i128` [WideTick], for captures
 //!   longer than an `i64` covers at their tick.
 //! - An [AxisAnchor] gives a view f64 seconds from a tick of its reference clock, and an [Affine] per map segment.
@@ -47,7 +49,7 @@ pub use axis::{ANCHOR_DISTANCE_SPANS_MAX, Affine, AxisAnchor};
 pub use clock::{Clock, ClockError, ClockKey, ClockOrigin, Rate, Resolution};
 pub use epoch::{Epoch, EpochChain, EpochError, WideTick};
 pub use exact_units::{Ratio64, Rounding};
-pub use map::{ClockMap, ComposeError, ConvertError, MapError, MapPath, MapSegment, Mapped, Refit, SpanImage};
+pub use map::{ClockMap, ComposeError, ConvertError, MapError, MapPath, MapPiece, MapSegment, Mapped, Refit, SpanImage, TimeOrder};
 pub use period::{Period, SampleRate, SeriesTiming};
 pub use text::PushArgs;
 pub use tick::{At, ClockSpan, Tick, TickSpan, Ticks, TimeError};

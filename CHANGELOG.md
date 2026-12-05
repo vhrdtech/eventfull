@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- One-way clock maps, `ClockMap::pieces` over a target span, `Mapped::order` within error bounds (time wire w1.1, CORE-28).
 - `eventfull_core::type_ref_owned`; type refs to eventfull_core's types state its wire version (CORE-154).
 - The fields fallback writes quantity fields with their unit and prefix in the lane's digits (TL-160).
 - `SeriesLook::kind`: "g" takes prefixes as a mass, none as an acceleration (TL-160).

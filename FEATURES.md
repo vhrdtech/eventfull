@@ -232,8 +232,10 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-62 time-types**
   - Crate `eventfull_time`: `Clock`, `Tick`, `TickSpan`, `Period`, `ClockMap` with exact inverse and composition,
     `EpochChain`, `AxisAnchor`; no_std, wasm32.
-  - Where: `crates/eventfull_time/src/`; wire forms under feature `shrink_wrap` (`wire.rs`, wire `w1.0`, CORE-135).
-  - Tested: `eventfull_time/tests/it/` (`map_props.rs`, `wire.rs`, `exact_positions.rs`), `map/tests.rs`.
+  - One-way maps (`ClockMap::one_way`) map several source ranges onto one and convert forward only; `ClockMap::pieces`
+    gives the source ranges over a target span, `Mapped::order` orders two points within their error bounds (CORE-28).
+  - Where: `crates/eventfull_time/src/`; wire forms under feature `shrink_wrap` (`wire.rs`, wire `w1.1`, CORE-135).
+  - Tested: `eventfull_time/tests/it/` (`map_props.rs`, `wire.rs`, `exact_positions.rs`, `drift.rs`), `map/tests.rs`.
 - ✅ **CORE-63 core-contract**
   - `eventfull_core` holds wire_weaver types only, no I/O: `TrackId`, `RunRecord`, `RunId`, the `Project` trait,
     `UserItem`s, media and hints types.

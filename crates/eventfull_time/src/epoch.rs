@@ -95,7 +95,7 @@ impl EpochChain {
             return Err(EpochError::NotAnOffset);
         };
         let exact = s.a0() == Tick(0) && s.a1().is_none() && s.slope() == exact_units::Ratio64::ONE && s.error() == 0;
-        if link.from() != clock.key() || link.to() != last.clock || !exact {
+        if link.from() != clock.key() || link.to() != last.clock || !exact || link.is_one_way() {
             return Err(EpochError::NotAnOffset);
         }
         if s.b0() <= Tick(0) {
