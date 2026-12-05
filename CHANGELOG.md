@@ -25,6 +25,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `SeriesLaneInput::map` draws a series lane through a clock map, a replay twice; hosts add `map: None` (CORE-28).
 - `Tracks::has_path` follows the clock graph: map tracks and manual segments join clocks (CORE-28).
 - **Breaking:** `Store::call` refuses a manual map segment closing a loop of maps: new `Refused::MapLoop` (CORE-28).
+### Fixed
+
+- Quantity fields show no digits finer than their resolution: float noise reads "0 mm" (TL-173).
 
 ## [0.63.0] - 2026-12-05
 

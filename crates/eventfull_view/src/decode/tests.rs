@@ -454,8 +454,11 @@ fn quantity_bundle() -> Vec<u8> {
     std::fs::write(dir.path().join("Cargo.lock"), locked).expect("writes the lock");
     std::fs::create_dir(dir.path().join("src")).expect("makes src");
     let source = "use ww_api::prelude::*;\nuse exact_units::Fixed;\nuse exact_units::prefix::One;\n\
-        use exact_units::units::{Acceleration, Gram};\n\
-        #[derive_shrink_wrap(owned)]\npub struct Weighing { pub mass: Fixed<Gram, One, f32>, pub push: Fixed<Acceleration, One, f32>, pub ok: bool }\n";
+        use exact_units::prefix::Milli;\nuse exact_units::units::{Acceleration, Gram, Meter};\n\
+        #[derive_shrink_wrap(owned)]\npub struct Weighing { pub mass: Fixed<Gram, One, f32>, pub push: Fixed<Acceleration, One, f32>, pub ok: bool }\n\
+        #[derive_shrink_wrap(owned)]\npub struct ComOffset { pub x: Fixed<Meter, One, f64>, pub y: Fixed<Meter, One, f64>, pub z: Fixed<Meter, One, f64> }\n\
+        #[derive_shrink_wrap(owned)]\npub struct Single { pub y: Fixed<Meter, One, f32> }\n\
+        #[derive_shrink_wrap(owned)]\npub struct Stepped { pub zero: Fixed<Meter, Milli, i32>, pub whole: Fixed<Meter, Milli, i32>, pub long: Fixed<Meter, Milli, i32> }\n";
     std::fs::write(dir.path().join("src/lib.rs"), source).expect("writes the source");
     let (_, walked) = wire_weaver_core::load_crate_with_notes(dir.path()).expect("walks the crate");
     ww_self::snapshot::encode(&walked.definitions).expect("encodes")
@@ -464,10 +467,15 @@ fn quantity_bundle() -> Vec<u8> {
 /// A `Weighing { mass, push, ok: true }` of [quantity_bundle], the quantities as `ww_quantity` reads them from text,
 /// written by the bundle.
 fn weighing(bundle: &[u8], (mass, push): (&str, &str)) -> Vec<u8> {
+    record(bundle, "Weighing", &[("mass", mass), ("push", push)], &[("ok", ww_self::ValueOwned::Bool(true))])
+}
+
+/// A `name` of [quantity_bundle]: the quantities `quantities` by field name, then the other fields `rest`.
+fn record(bundle: &[u8], name: &str, quantities: &[(&str, &str)], rest: &[(&str, ww_self::ValueOwned)]) -> Vec<u8> {
     use ww_self::{FieldsOwned, FieldsValueOwned, TypeOwned, ValueOwned};
     let b = Decoders::decode_bundle(bundle).expect("the crate's bundle");
     let own = b.ext_crates.first().expect("the crate's own version");
-    let idx = ww_self::inline::find_type(&b, own, "Weighing").expect("defines Weighing");
+    let idx = ww_self::inline::find_type(&b, own, name).expect("defines the type");
     let ty = TypeOwned::OutOfLine { type_idx: shrink_wrap::UNib32(idx) };
     let Ok(TypeOwned::Struct(s)) = ty.get_in_line(&b) else {
         panic!("a struct")
@@ -480,7 +488,8 @@ fn weighing(bundle: &[u8], (mass, push): (&str, &str)) -> Vec<u8> {
         let q = ww_quantity::parse_quantity(text, None).expect("a quantity");
         (name.to_owned(), q.to_value(&def.ty, &b).expect("fits the field"))
     };
-    let fields = vec![field("mass", mass), field("push", push), ("ok".to_owned(), ValueOwned::Bool(true))];
+    let mut fields: Vec<_> = quantities.iter().map(|(n, t)| field(n, t)).collect();
+    fields.extend(rest.iter().map(|(n, v)| ((*n).to_owned(), v.clone())));
     let v = ValueOwned::Struct { fields: FieldsValueOwned::Named(fields) };
     v.ser_shrink_wrap_dyn(&ty, &b).expect("encodes")
 }
@@ -515,4 +524,46 @@ fn fields_write_quantities_with_their_unit() {
     decoder.packet(&payload, 0, &mut p);
     let fields: Vec<(String, String, String)> = p.fields().map(|f| (f.name.to_owned(), f.value.to_owned(), f.unit.to_owned())).collect();
     assert_eq!(fields.first(), Some(&("mass".to_owned(), "12.53".to_owned(), "mg".to_owned())), "{fields:?}");
+}
+
+/// The decoder of the type `name` of [quantity_bundle].
+fn quantity_decoder(bytes: &[u8], name: &str) -> TrackDecoder {
+    let mut d = Decoders::default();
+    let added = d.add_bundle(bytes).expect("the crate's bundle");
+    let t = TypeRefOwned {
+        bundle: added.hash.to_vec(),
+        krate: d.newest.get(&added.krate).and_then(|b| b.ext_crates.first()).expect("taken").clone(),
+        path: name.to_owned(),
+        wire: Some(ww_tape::WireVersion::new(1, 0)),
+    };
+    d.for_track(&ItemsOwned::ShrinkWrap(t))
+}
+
+/// A float quantity that is noise beside the record's others of its dimension is zero in their prefix, a lone one is
+/// written as it is; an integer quantity has no digit finer than its step (TL-173).
+#[test]
+fn fields_write_quantities_to_their_resolution() {
+    let bytes = quantity_bundle();
+    let offset = record(&bytes, "ComOffset", &[("x", "0.012 m"), ("y", "5.9e-20 m"), ("z", "-0.0345 m")], &[]);
+    let d = quantity_decoder(&bytes, "ComOffset");
+    assert_eq!(tooltip(&d, &offset), pairs(&[("x", "12.00 mm"), ("y", "0 mm"), ("z", "\u{2212}34.50 mm")]));
+    assert_eq!(
+        labels(&d, &offset).first().map(String::as_str),
+        Some("ComOffset x=12.0 mm y=0 mm z=\u{2212}34.5 mm")
+    );
+    let mut p = Packet::default();
+    d.packet(&offset, 0, &mut p);
+    let y = p.fields().nth(1).map(|f| (f.value.to_owned(), f.unit.to_owned()));
+    assert_eq!(y, Some(("0".to_owned(), "mm".to_owned())));
+
+    let lone = record(&bytes, "Single", &[("y", "5.9e-20 m")], &[]);
+    assert_eq!(
+        tooltip(&quantity_decoder(&bytes, "Single"), &lone),
+        pairs(&[("y", "59.00 zm")]),
+        "nothing to compare with"
+    );
+
+    let stepped = record(&bytes, "Stepped", &[("zero", "0 m"), ("whole", "0.012 m"), ("long", "12.345 m")], &[]);
+    let d = quantity_decoder(&bytes, "Stepped");
+    assert_eq!(tooltip(&d, &stepped), pairs(&[("zero", "0 mm"), ("whole", "12 mm"), ("long", "12.35 m")]));
 }

@@ -1354,6 +1354,14 @@ checked against the code on 3 Dec 2026.
   - Tested: `stretch.rs` unit tests (period, level, channels, chunking); `tests/it/play.rs`
     `sound_faster_than_real_time_is_heard_at_the_clock`,
     `each_speed_keeps_the_picture_on_the_clock_and_forward_the_sound`.
+- ✅ **TL-173 field-resolution**
+  - The fields fallback writes no digit of a quantity finer than its resolution. An integer-stored quantity's is its
+    step: the `Fixed` scale or the `Quantity` prefix.
+  - A float's is its type's decimal digits (6 or 15) of the largest quantity of its dimension in the same struct,
+    variant, tuple or sequence; without a larger one it is written as it is. A bundle declares no float precision.
+  - A value under half its resolution is "0" in the step's or that neighbour's prefix: "0 mm", never "59 zm".
+  - Where: `eventfull_view/src/decode/resolution.rs`, `decode/fields.rs`, `series/scale.rs`.
+  - Tested: `decode/tests.rs` `fields_write_quantities_to_their_resolution`.
 - ✅ **TL-160 unit-kinds**
   - A unit whose symbol names several kinds takes an SI prefix by its kind (`DisplayUnit`, `SeriesLook::kind`): "g"
     of a mass is grams ("12.5 mg"), of an acceleration standard gravity (no prefix); with no kind, none.

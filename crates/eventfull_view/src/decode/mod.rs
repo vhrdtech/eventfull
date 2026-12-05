@@ -78,6 +78,7 @@ mod lane;
 mod looks;
 mod media;
 mod packet;
+mod resolution;
 mod tooltip;
 
 use std::collections::BTreeMap;
