@@ -10,7 +10,9 @@
 //! scroll bar.
 //!
 //! The pointer, the same in both orientations but for the wheel, whose axes turn with the window: a wheel turned up or
-//! down moves what it scrolls up or down on screen.
+//! down moves what it scrolls up or down on screen. The wheel's keys below are eventfull's preset; a host picks
+//! another with [set_input_map](crate::input::set_input_map) (IX-23): DaVinci Resolve's scrolls time with Ctrl, zooms
+//! with Alt and goes faster with Shift.
 //!
 //! | Input | Time across | Time down |
 //! |---|---|---|
@@ -56,6 +58,7 @@ use eventfull_view::arrange::{self, Area, Arrangement, Hit, ReadoutField, Slot, 
 use eventfull_view::ruler::{DateStyle, LabelFit, RulerInput, RulerLayout, RulerStyle};
 use eventfull_view::{GroupKeyOwned, Orientation, Spans, TimeAxis, ViewState, Viewport, WindowError};
 
+use crate::input::{self, WheelTurn};
 use crate::ruler;
 use crate::theme::Theme;
 
@@ -214,7 +217,7 @@ pub fn show(
     let (orientation, settings) = chrome::brand(ui, &painter, (origin, theme), a, (input.title, input.settings));
     let width_button = width::place(&painter, theme, r(a.readout), view);
     chrome::readout(&painter, origin, theme, view, input, width_button.left());
-    let hover = ui.input(|i| i.pointer.hover_pos()).and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
+    let hover = hover_pos(ui).and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
     let nav = navigate(ui, origin, view, input, scroll)?;
     // over the lanes' own response, so the chips and the bar take the pointer
     chrome::overflow(ui, &painter, origin, theme, a, scroll);
@@ -382,28 +385,38 @@ fn lane_buttons(
     Ok(clicked)
 }
 
+/// Where the pointer is while it is over `ui`'s layer: None while a window, popup or other area above that layer
+/// covers it, which takes the pointer there.
+pub(crate) fn hover_pos(ui: &Ui) -> Option<Pos2> {
+    let p = ui.input(|i| i.pointer.hover_pos())?;
+    ui.ctx().layer_id_at(p).is_none_or(|l| l == ui.layer_id()).then_some(p)
+}
+
 /// The wheel and pinch over the lanes, the ruler, the marker column (`timed`) and the heads: the lanes across, time,
-/// or a zoom about the pointer.
+/// or a zoom about the pointer, with the keys of the host's [input map](crate::input) (IX-23).
 fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arrangement, scroll: &mut f32) -> Result<(), WindowError> {
     let Some(vp) = Viewport::new(f64::from(a.along_len())) else {
         return Ok(());
     };
-    // the heads take the wheel too, for the lanes across; zoom needs a point along time
-    let Some(p) = ui.input(|i| i.pointer.hover_pos()).filter(|p| timed.union(rect(origin, a.heads)).contains(*p)) else {
+    // the heads take the wheel too, for the lanes across; zoom needs a point along time. A wheel over something drawn
+    // above the window, a popup or a fullscreen viewer, is that one's.
+    let over = timed.union(rect(origin, a.heads));
+    let Some(p) = hover_pos(ui).filter(|p| over.contains(*p) && ui.rect_contains_pointer(over)) else {
         return Ok(());
     };
+    let keys = input::input_map(ui.ctx()).wheel.keys();
     let (delta, mods, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers, i.zoom_delta()));
     if zoom != 1.0 && timed.contains(p) {
         view.zoom_about_px(f64::from(a.along_at(p.x - origin.x, p.y - origin.y)), f64::from(zoom), vp)?;
     }
-    let turn = last_turn(ui);
+    let turn = WheelTurn::last(ui, ui.id().with("eventfull-window-wheel-turn"));
     let delta = turn.own_axis(delta);
     match arrange::wheel(Wheel {
         dx: delta.x,
         dy: delta.y,
-        along: turn.modifiers.shift,
-        fast: turn.modifiers.alt,
-        zoom: mods.command,
+        along: input::holds(turn.modifiers, keys.along),
+        fast: input::holds(turn.modifiers, keys.fast),
+        zoom: input::holds(mods, keys.zoom),
         orientation: a.orientation,
     }) {
         Some(WheelAction::Time(d)) => view.pan_px(f64::from(d), vp)?,
@@ -411,46 +424,6 @@ fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arran
         None => {}
     }
     Ok(())
-}
-
-/// The last wheel event: the axis it was turned on and the modifiers held then.
-///
-/// Kept across frames, since egui's smoothing spreads one event over later ones, also past the modifier's release.
-#[derive(Debug, Clone, Copy, Default)]
-struct Turn {
-    sideways: bool,
-    modifiers: egui::Modifiers,
-}
-
-impl Turn {
-    /// `delta` on the axis the wheel was turned on.
-    ///
-    /// egui folds a wheel with Alt held onto y, and one with Shift held onto x (with both, neither). Shift scrolls time
-    /// from either axis, so only Alt's fold of a sideways wheel is undone.
-    fn own_axis(self, delta: egui::Vec2) -> egui::Vec2 {
-        if self.modifiers.alt && !self.modifiers.shift && self.sideways && delta.x == 0.0 {
-            egui::vec2(delta.y, 0.0)
-        } else {
-            delta
-        }
-    }
-}
-
-/// This frame's last wheel event, else the one kept from before.
-fn last_turn(ui: &Ui) -> Turn {
-    let key = ui.id().with("eventfull-window-wheel-turn");
-    let turned = ui.input(|i| {
-        i.raw.events.iter().rev().find_map(|e| match e {
-            egui::Event::MouseWheel { delta, modifiers, .. } => {
-                Some(Turn { sideways: delta.x.abs() > delta.y.abs(), modifiers: *modifiers })
-            }
-            _ => None,
-        })
-    });
-    if let Some(turn) = turned {
-        ui.data_mut(|d| d.insert_temp(key, turn));
-    }
-    ui.data(|d| d.get_temp::<Turn>(key)).unwrap_or_default()
 }
 
 /// Drags the cursor (a scrub); whether it moved.
@@ -477,7 +450,7 @@ fn drag_cursor(
         Some(x) => x.interact_pointer_pos().map(|p| along(p) + grab_offset(ui, x, cursor, near_line, along)),
         None => ruler_click.map(along),
     };
-    let over_line = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| timed.contains(p) && near_line(p));
+    let over_line = hover_pos(ui).is_some_and(|p| timed.contains(p) && near_line(p));
     if at.is_some() || (over_line && !ui.input(|i| i.pointer.any_down())) {
         ui.ctx().set_cursor_icon(match a.orientation {
             Orientation::Horizontal => egui::CursorIcon::ResizeHorizontal,

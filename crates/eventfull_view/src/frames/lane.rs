@@ -294,7 +294,7 @@ fn power_step(per_tile: f64) -> u64 {
 }
 
 /// Points along `axis` at `s`, past its ends at the same scale, so a tile that began before the window moves with it.
-fn along_of(axis: &TimeAxis, s: f64) -> f64 {
+pub(crate) fn along_of(axis: &TimeAxis, s: f64) -> f64 {
     let per = axis.s_per_px().max(f64::MIN_POSITIVE);
     if s < axis.start_s() {
         (s - axis.start_s()) / per

@@ -1,12 +1,14 @@
 //! An [EventReads]' explain (`read/explain.rs`): what its reads stand on, reading nothing.
 
 use std::ops::Range;
+use std::sync::atomic::Ordering;
 
 use eventfull_time::TickSpan;
 use ww_tape::bitpack::GROUP;
 use ww_tape::chunk::EndMode;
 
 use super::{EventReads, FINE_SHIFT, Ram};
+use crate::read::bytes::TrackBytes;
 use crate::read::explain::{
     self, BlockFacts, ChunkCodec, ChunkGroup, ChunksExplain, Columns, EXPLAIN_COLUMNS_MAX, Holding, LevelBlocks, Rung,
 };
@@ -61,6 +63,32 @@ impl EventReads<'_> {
             out.open = Some((o.len() as u64, *a, *b));
         }
         out
+    }
+
+    /// What its track takes ([TrackBytes]): the chunks its cache keeps of the track, its open items, the pieces when
+    /// they are in memory, the only copy; the item tree and the sums these reads keep; the chunk blocks in the file.
+    /// Its summary blocks and a stream file's other blocks are the chain's ([RunReader::track_bytes](crate::RunReader::track_bytes)).
+    /// O(log): counters, no look at the chunks. Reads with neither cache nor pieces in memory count no chunk they hold.
+    pub fn bytes(&self) -> TrackBytes {
+        let blocks = self.dir.bytes_before(self.dir.len());
+        let memory = match &self.ram {
+            Ram::All => true,
+            Ram::Own => false,
+            Ram::Cache { memory, .. } => *memory,
+        };
+        let cache = match (&self.kept, &self.ram) {
+            (Some(k), _) => Some((&k.cache, (k.key)(0))),
+            (None, Ram::Cache { cache, .. }) => Some((cache, None)),
+            (None, Ram::Own | Ram::All) => None,
+        };
+        // the cache counts a track's chunks per run: these reads' run is that of their first chunk, none without one
+        let cached = cache.and_then(|(c, key)| key.map(|k| c.track_bytes(k.0, self.track))).unwrap_or(0);
+        let tree = (self.dir.pyramid().blocks_total() * size_of::<Block>()) as u64;
+        TrackBytes {
+            data_ram: if memory { blocks } else { 0 } + cached + self.open.held_bytes(),
+            summaries_ram: tree + self.sums_bytes.load(Ordering::Relaxed) as u64,
+            disk: (!memory).then_some(blocks),
+        }
     }
 
     /// Bytes of the chunks a cache or pieces in memory hold: a chunk the reads' cache keeps parsed counts as it is held,

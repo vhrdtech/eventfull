@@ -64,6 +64,7 @@ fn lane_ending(
         digits_from: eventfull_view::series::DigitsFrom::Span,
         width: eventfull_view::series::NumberWidth::Natural,
         end: end.map(Tick),
+        covered: None,
         readout,
         axis: &a,
         clock: run.clock(),

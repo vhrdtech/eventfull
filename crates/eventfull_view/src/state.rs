@@ -55,6 +55,7 @@ pub struct ViewState {
     idle: IdleMode,
     offsets: OffsetReference,
     transport: Transport,
+    viewer_fullscreen: bool,
     /// A copy is another view with a number of its own; a view that unlinks or goes away takes its hover and skim
     /// with it.
     link: Option<ViewLink>,
@@ -75,6 +76,7 @@ impl ViewState {
             idle: IdleMode::Folded,
             offsets: OffsetReference::CursorElseStart,
             transport: Transport::new(),
+            viewer_fullscreen: false,
             link: None,
         };
         v.set_window(window)?;
@@ -89,6 +91,16 @@ impl ViewState {
     /// The navigation limits and steps.
     pub fn settings(&self) -> &ViewSettings {
         &self.settings
+    }
+
+    /// Whether the host's viewer fills the screen (IX-24).
+    pub fn viewer_fullscreen(&self) -> bool {
+        self.viewer_fullscreen
+    }
+
+    /// Shows the viewer fullscreen, or back in its place (IX-24). The view's own: linked views keep theirs.
+    pub fn set_viewer_fullscreen(&mut self, on: bool) {
+        self.viewer_fullscreen = on;
     }
 
     /// The visible window.

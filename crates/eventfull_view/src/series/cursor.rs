@@ -11,7 +11,7 @@ use exact_units::Magnitude;
 use shrink_wrap::prelude::*;
 use ww_tape::{Element, SeriesStretch};
 
-use super::scale::{Digits, DigitsFrom, FixedWidth, LaneDigits, NumberWidth, ValueAxis};
+use super::scale::{CountWidth, Digits, DigitsFrom, LaneDigits, NumberWidth, ValueAxis};
 use super::{DisplayUnit, SeriesChains, SeriesTrack, read};
 use crate::digits::{MinusSign, StackText};
 use crate::{Text, TextList, Texts};
@@ -64,8 +64,9 @@ pub struct HeldSample {
     pub tick: Tick,
     /// Its tick along the axis.
     pub along: f64,
-    /// How long before the cursor it was taken, "12 ms ago", shown faintly; none on the cursor's tick. In the lane's
-    /// texts ([super::SeriesLane::text]).
+    /// How long before the cursor it was taken, "12 ms ago", shown faintly; only from the tick the next sample is due,
+    /// a period on, when it is late: none within the track's period, on the cursor's tick among them. In the lane's texts
+    /// ([super::SeriesLane::text]).
     pub age: Option<Text>,
 }
 
@@ -195,12 +196,12 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     values.clear();
     read::visit_raw(chain, (track.track, track.element), range, raw, &mut |_, part| values.extend_from_slice(part))?;
     let readout_digits = digits.readout();
-    let lane = LaneDigits::of_lane(axis.range, (readout_digits, from), unit);
-    let fixed = FixedWidth::of_lane(axis.range, lane, width);
+    let lane = LaneDigits::of_lane_at(axis.range, (readout_digits, from), unit, width);
+    let fixed = matches!(width, NumberWidth::Fixed { .. });
     let scale = s.grid.scale;
     let float = matches!(track.element.scalar(), Element::F32 | Element::F64);
     // a count written exactly, in no prefix
-    let count_width = FixedWidth::of_lane(axis.range, LaneDigits { exp10: 0, decimals: 0 }, width);
+    let count_width = CountWidth::of_range(axis.range, width);
     let text = |v: f64| {
         fmt::from_fn(move |f| {
             if bits {
@@ -208,16 +209,16 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             }
             if unit.is_empty() && !float {
                 let n = value_shown(track.element, v, scale, "", readout_digits);
-                return write!(f, "{}", FixedWidth::shown(count_width, n));
+                return write!(f, "{}", CountWidth::shown(count_width, n));
             }
             // in the lane's prefix and digits; on a log axis each value in its own, unless the width is fixed
             let x = v * scale.to_f64();
-            let digits = if axis.log_floor.is_some() && fixed.is_none() {
+            let digits = if axis.log_floor.is_some() && !fixed {
                 LaneDigits::of_value(x, readout_digits, unit)
             } else {
                 lane
             };
-            write!(f, "{}", digits.fixed_shown(x, unit.symbol(), fixed))
+            write!(f, "{}", digits.value_shown(x, unit))
         })
     };
     for c in 0..channels {
@@ -233,6 +234,27 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         }
     }
     Ok((texts.list_since(start), held))
+}
+
+/// Each value of `track`'s sample held at tick `t`, read from its source's chain in `chains`, into `out` in the unit:
+/// the last sample at or before `t` wherever the cursor there would write one ([locate]), the run's live edge or end
+/// at `end`. Answers the held sample's tick; none, `out` left empty, where there is no data (TL-162).
+pub(crate) fn held_values<P: PieceSources, C: SeriesChains<P> + ?Sized>(
+    chains: &C,
+    track: &SeriesTrack,
+    (t, end): (i64, Option<i64>),
+    (out, raw): (&mut Vec<f64>, &mut read::RawBufs),
+) -> Result<Option<Tick>, StoreError> {
+    out.clear();
+    let (CursorSample::Exact(i) | CursorSample::Past(i) | CursorSample::Between(i, _), Some(ls)) = locate(track, t, end) else {
+        return Ok(None);
+    };
+    let Some(chain) = chains.chain(ls.source) else { return Ok(None) };
+    let k = ls.stretch.grid.scale.to_f64();
+    read::visit_raw(chain, (track.track, track.element), i..i + 1, raw, &mut |_, part| {
+        out.extend(part.iter().map(|v| v * k));
+    })?;
+    Ok(read::tick(&ls.stretch, ls.period, i).map(Tick).filter(|_| !out.is_empty()))
 }
 
 /// How long `age_s` seconds ago was, to two digits: "12 ms ago", "4.2 s ago".

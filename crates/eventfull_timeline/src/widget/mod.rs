@@ -14,6 +14,7 @@
 mod comments;
 mod convert;
 mod edit;
+mod expected;
 mod glyphs;
 mod heads;
 mod info;
@@ -31,7 +32,7 @@ use std::sync::Arc;
 
 use egui::{Align2, Painter, Pos2, Rect, Sense, Shape, Ui, layers::ShapeIdx, vec2};
 use eventfull_core::{ItemRef, TrackId};
-use eventfull_store::{ItemTimes, Store, TrackFacts, TrackShape, Tracks};
+use eventfull_store::{ItemTimes, Store, TrackShape, Tracks};
 use eventfull_time::{ClockKey, Rounding, Tick, TickSpan};
 use eventfull_view::arrange::{self, Arrangement, Hit, Input, LaneSize, NarrowRuler, Slot, SlotKind};
 use eventfull_view::lanes::{Lanes, TrackInfo};
@@ -43,8 +44,10 @@ use eventfull_view::{
 pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::{Checked, ItemTime, Mark};
+use eventfull_view::icons::LaneForm;
 use eventfull_view::packets::{LaneLook, RowRule};
 use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth};
+pub use expected::ExpectedLane;
 pub use heads::{LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneNote, LaneNotes, LaneResize};
 pub use jump::JUMP_REACH_PX;
 use layers::{Chip, Colours, Drawn, Part};
@@ -151,9 +154,11 @@ pub struct Timeline {
     worker: Worker,
     /// The list drawn, the newest the worker finished.
     shown: DrawList,
-    /// The lanes, and what they were built from: the catalogue's version and the layout.
+    /// The lanes, and what they were built from: the catalogue's version, the expected lanes' revision and the layout.
     lanes: Lanes,
-    built: Option<(u64, LayoutOwned)>,
+    built: Option<(u64, u64, LayoutOwned)>,
+    /// The lanes the host expects before their tracks are in the store (TL-171).
+    expected: expected::Expected,
     /// This frame's request, kept for its room.
     request: Request,
     /// The tracks the newest request's lanes were arranged from.
@@ -230,6 +235,7 @@ impl Timeline {
             asked_from: Arc::default(),
             lanes: Lanes::default(),
             built: None,
+            expected: expected::Expected::default(),
             request: Request {
                 clock: view.clock().clone(),
                 window: view.window(),
@@ -385,6 +391,23 @@ impl Timeline {
         self.notes = notes;
     }
 
+    /// Shows a lane for each of `lanes` whose track is not in the store yet, from the next frame on (TL-171): an empty
+    /// lane with a muted name, placed as its track's lane will be. Once its track is in the store, the catalogue's facts
+    /// draw it. An empty list shows none.
+    pub fn set_expected_lanes(&mut self, lanes: Vec<ExpectedLane>) {
+        self.expected.set(lanes);
+    }
+
+    /// The lanes the host expects, as last set.
+    pub fn expected_lanes(&self) -> &[ExpectedLane] {
+        self.expected.lanes()
+    }
+
+    /// Whether `track`'s lane is an expected one whose track the list drawn does not hold yet: it has no data.
+    pub fn awaits_data(&self, track: TrackId) -> bool {
+        self.expected.waiting(&self.shown.tracks, track).is_some()
+    }
+
     /// Opens the info window of `track`'s lane, or closes it when open (TL-143): what the i button on its name does.
     pub fn toggle_info(&mut self, track: TrackId) {
         self.info.toggle(track);
@@ -399,6 +422,11 @@ impl Timeline {
     /// room for it.
     pub fn info_button(&self, track: TrackId) -> Option<Rect> {
         self.info_buttons.iter().find(|(t, _)| *t == track).map(|(_, r)| *r)
+    }
+
+    /// Where `track`'s info window was shown last frame; None when it is closed or waits for its button.
+    pub fn info_rect(&self, track: TrackId) -> Option<Rect> {
+        self.info.rect(track)
     }
 
     /// The sheet of `track`'s open info window, as the worker last wrote it, without the host's note; None while
@@ -550,6 +578,7 @@ impl Timeline {
             LaneBody::Events(lane) => Some(Body::Events(lane)),
             LaneBody::Series(lane) => Some(Body::Series(lane)),
             LaneBody::Packets(lane) => Some(Body::Packets(lane)),
+            LaneBody::Icons(lane) => Some(Body::Icons(lane)),
             LaneBody::Empty | LaneBody::Failed(_) => None,
         }
     }
@@ -597,7 +626,9 @@ impl Timeline {
         let overlays = core::mem::take(&mut self.layers);
         let shown = &self.shown.lanes;
         let packets = |t: TrackId| matches!(shown.get(&t), Some(LaneBody::Packets(_)));
-        let lane = |t: TrackId, px: Option<u16>| lane_size(theme, (&tracks, t, overlays.get(&t)), (px, packets(t)), o);
+        let expected = &self.expected;
+        let shape = |t: TrackId| expected.shape(&tracks, t);
+        let lane = |t: TrackId, px: Option<u16>| lane_size(theme, (&shape, t, overlays.get(&t)), (px, packets(t)), o);
         let comments_px = self.comments.as_ref().map_or(0.0, |_| comments::lane_px(theme));
         let mut a = self.arrange(layout, frame, (rect, &sizes, comments_px), &lane);
         if let Some((track, into)) = self.anchor
@@ -620,7 +651,7 @@ impl Timeline {
         self.bodies.clear();
         self.bodies
             .extend(a.visible_slots().filter_map(|(_, s)| s.track().map(|t| (t, window::rect(rect.min, s.body)))));
-        let pointer = ui.input(|i| i.pointer.hover_pos()).and_then(|p| a.hit(p.x - rect.min.x, p.y - rect.min.y));
+        let pointer = window::hover_pos(ui).and_then(|p| a.hit(p.x - rect.min.x, p.y - rect.min.y));
         self.skim(ui, view, (&a, &axis), pointer.as_ref());
         let jump_lane = pointer.as_ref().and_then(|p| self.jump_lane(&a, rect.min, p));
         self.request.jump = jump_lane.filter(|l| l.main).map(|l| l.track);
@@ -656,6 +687,7 @@ impl Timeline {
             readout: &mut self.readout,
             cursor,
             focus: self.request.hover.as_ref().map(|h| (h.track, h.ordinals.start, h.ordinals.end)),
+            expected: &self.expected,
         };
         let before = view.cursor();
         let w = window::show(ui, rect.min, theme, view, &input, &mut content, &mut self.scroll)?;
@@ -670,17 +702,21 @@ impl Timeline {
             // this frame drew the window it left
             ui.ctx().request_repaint();
         }
-        let lanes = &self.shown.lanes;
-        let moves = |t: TrackId| match lanes.get(&t) {
-            Some(LaneBody::Events(lane)) => Some(lane.moves),
-            _ => None,
+        let (lanes, iconable, colours) = (&self.shown.lanes, &self.shown.iconable, &self.colours);
+        let moves = |t: TrackId| lane_menu::Laid {
+            moves: match lanes.get(&t) {
+                Some(LaneBody::Events(lane)) => Some(lane.moves),
+                _ => None,
+            },
+            iconable: iconable.get(&t).copied(),
+            colour: colours.get(&t).map(|h| h.colour),
         };
         let notes = self.notes.as_ref();
         let resized = self.heads.frame(
             ui,
             (rect.min, &a, &mut self.scroll),
             (theme, &self.shown.tracks, notes, &moves),
-            &self.shown.kinds,
+            (&self.shown.kinds, &self.expected),
             layout,
         );
         self.keep_scroll(&a);
@@ -904,10 +940,12 @@ impl Timeline {
     /// Rebuilds the lanes when the catalogue's version or the layout moved.
     fn upkeep(&mut self, layout: &LayoutOwned, reference: ClockKey) {
         let tracks = &self.shown.tracks;
-        if self.built.as_ref().is_some_and(|(v, l)| *v == tracks.version() && l == layout) {
+        let revision = self.expected.revision();
+        if self.built.as_ref().is_some_and(|(v, e, l)| *v == tracks.version() && *e == revision && l == layout) {
             return;
         }
-        let infos: Vec<TrackInfo> = tracks.facts().map(TrackInfo::from).collect();
+        let mut infos: Vec<TrackInfo> = tracks.facts().map(TrackInfo::from).collect();
+        infos.extend(self.expected.missing(tracks).map(|e| e.info.clone()));
         self.lanes = eventfull_view::lanes::build(&infos, layout, reference, |from, to| tracks.has_path(from, to));
         self.colours = eventfull_view::colour::lane_colours(&infos, &self.lanes, layout);
         self.layers.clear();
@@ -926,7 +964,7 @@ impl Timeline {
         }
         self.active
             .retain(|host, layer| self.layers.get(host).is_some_and(|l| l.iter().any(|(t, d)| t == layer && *d)));
-        self.built = Some((tracks.version(), layout.clone()));
+        self.built = Some((tracks.version(), revision, layout.clone()));
     }
 
     fn arrange(
@@ -1009,6 +1047,7 @@ impl Timeline {
                     digits_from: def.map_or(DigitsFrom::Span, |d| d.digits_from),
                     readout: def.map_or(CursorReadout::Held, |d| d.cursor_readout),
                     width: def.map_or(NumberWidth::Natural, |d| d.width),
+                    form: def.map_or(LaneForm::Auto, |d| d.form),
                 }
             }));
         }
@@ -1116,15 +1155,18 @@ fn anchor_at(a: &Arrangement, offset: f32) -> Option<(TrackId, f32)> {
         .find_map(|s| s.track().map(|t| (t, offset - s.across0)))
 }
 
+/// How a track's items are stored, where the catalogue or an expected lane says.
+type ShapeOf<'a> = &'a dyn Fn(TrackId) -> Option<TrackShape>;
+
 /// A lane's size: the layout's, else by its kind: a lane drawing a series is large, a packet column wide.
 fn lane_size(
     theme: &Theme,
-    (tracks, track, layers): (&Tracks, TrackId, Option<&Vec<Drawn>>),
+    (shape, track, layers): (ShapeOf<'_>, TrackId, Option<&Vec<Drawn>>),
     (px, packets): (Option<u16>, bool),
     o: Orientation,
 ) -> LaneSize {
     let s = &theme.sizes;
-    let is_series = |t: TrackId| matches!(tracks.get(t).map(|f: &TrackFacts| &f.kind), Some(TrackShape::Series { .. }));
+    let is_series = |t: TrackId| matches!(shape(t), Some(TrackShape::Series { .. }));
     let series = is_series(track) || layers.is_some_and(|l| l.iter().any(|(t, drawn)| *drawn && is_series(*t)));
     let kind = match (o, series) {
         (Orientation::Horizontal, true) => s.lane_large_px,
@@ -1138,6 +1180,29 @@ fn lane_size(
         grows: px.is_none(),
         default_across: kind,
     }
+}
+
+/// The head of an expected lane whose track is not in the store yet (TL-171): its glyph and name, muted.
+fn expected_head(painter: &Painter, theme: &Theme, e: &ExpectedLane, (slot, rect, o): (&Slot, Rect, Orientation)) {
+    let indent = if o == Orientation::Horizontal {
+        f32::from(slot.depth) * 12.0
+    } else {
+        0.0
+    };
+    let glyph = if matches!(e.shape, TrackShape::Series { .. }) { "~" } else { "◇" };
+    let at: Pos2 = rect.left_top() + vec2(8.0 + indent, 6.0);
+    let room = (rect.right() - 4.0 - at.x).max(0.0);
+    let text = elide(painter, &format!("{glyph} {}", e.name()), &theme.label_font(), room);
+    painter.text(at, Align2::LEFT_TOP, text, theme.label_font(), theme.colors.ink3);
+}
+
+/// The body of an expected lane whose track is not in the store yet (TL-171): a muted line saying so.
+fn expected_body(painter: &Painter, theme: &Theme, rect: Rect, o: Orientation) {
+    let (at, align) = match o {
+        Orientation::Horizontal => (rect.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER),
+        Orientation::Vertical => (rect.center_top() + vec2(0.0, 8.0), Align2::CENTER_TOP),
+    };
+    painter.text(at, align, expected::NO_DATA, theme.caption_font(), theme.colors.ink4);
 }
 
 /// The lanes of a frame, drawn from the worker's list.
@@ -1167,6 +1232,8 @@ struct Content<'a, 'p> {
     cursor: Option<f64>,
     /// The mark under the pointer: its track and its ordinals, from and to; the rest of its lane is drawn dimmed.
     focus: Option<(TrackId, u64, u64)>,
+    /// The lanes the host expects before their tracks are in the store (TL-171).
+    expected: &'a expected::Expected,
 }
 
 impl Content<'_, '_> {
@@ -1272,7 +1339,12 @@ impl LaneContent for Content<'_, '_> {
             return;
         }
         let SlotKind::Track(t) = slot.kind else { return };
-        let Some(facts) = self.list.tracks.get(t) else { return };
+        let Some(facts) = self.list.tracks.get(t) else {
+            if let Some(e) = self.expected.waiting(&self.list.tracks, t) {
+                expected_head(painter, self.theme, e, (slot, rect, o));
+            }
+            return;
+        };
         let indent = if o == Orientation::Horizontal {
             f32::from(slot.depth) * 12.0
         } else {
@@ -1334,6 +1406,10 @@ impl LaneContent for Content<'_, '_> {
             return;
         }
         let SlotKind::Track(host) = slot.kind else { return };
+        if self.expected.waiting(&self.list.tracks, host).is_some() {
+            expected_body(painter, self.theme, rect, o);
+            return;
+        }
         let thick = match o {
             Orientation::Horizontal => rect.height(),
             Orientation::Vertical => rect.width(),
@@ -1348,7 +1424,7 @@ impl LaneContent for Content<'_, '_> {
         if self.parts.len() > 1
             && let Some((part, lane)) = self.series_on(1)
         {
-            let colour = series::layer_colour(self.theme, part.layer, 0);
+            let colour = series::layer_colour(self.theme, part.layer, 0, &lane.axes);
             layers::paint_far_axis(&painter.with_clip_rect(rect.intersect(painter.clip_rect())), rect, o, self.theme, (lane, colour));
         }
     }
@@ -1377,6 +1453,7 @@ impl Content<'_, '_> {
             Some(LaneBody::Events(lane)) => Body::Events(lane),
             Some(LaneBody::Series(lane)) => Body::Series(lane),
             Some(LaneBody::Packets(lane)) => Body::Packets(lane),
+            Some(LaneBody::Icons(lane)) => Body::Icons(lane),
             Some(LaneBody::Failed(e)) => {
                 let at = rect.left_center() + vec2(8.0, 0.0);
                 painter.text(at, Align2::LEFT_CENTER, e.to_string(), self.theme.tick_font(), self.theme.colors.error);

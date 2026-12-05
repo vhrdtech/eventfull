@@ -6,6 +6,7 @@ use eventfull_core::{ItemRef, TrackId};
 use eventfull_time::{Tick, TickSpan};
 
 use crate::colour::LaneColour;
+use crate::icons::LaneForm;
 use crate::lanes::TrackInfo;
 use crate::layout::{GroupKeyOwned, LayoutOwned};
 use crate::overlay::OverlayStyle;
@@ -40,8 +41,10 @@ pub enum ArgKind {
     CursorSnap,
     /// How wide a lane writes its numbers (TL-157).
     NumberWidth,
-    /// A lane's colour: a family's shade or a colour of its own (TL-161).
+    /// A lane's colour: a palette entry or a colour of its own (TL-161).
     LaneColour,
+    /// How a lane draws its track: as its kind draws it, or as icons (TL-162).
+    LaneForm,
 }
 
 /// One argument value, as a palette or a script passes it.
@@ -69,8 +72,10 @@ pub enum CommandArg {
     CursorSnap(CursorSnap),
     /// How wide a lane writes its numbers (TL-157).
     NumberWidth(NumberWidth),
-    /// A lane's colour: a family's shade or a colour of its own (TL-161).
+    /// A lane's colour: a palette entry or a colour of its own (TL-161).
     LaneColour(LaneColour),
+    /// How a lane draws its track: as its kind draws it, or as icons (TL-162).
+    LaneForm(LaneForm),
 }
 
 /// A command as a palette lists it.
@@ -181,6 +186,8 @@ commands! {
     GoTo(Tick: Tick, "tick") => "view.go_to", "Go to tick", "Puts the cursor on a tick and centres the window there.", None;
     /// Pins the view to its own range, or unpins it.
     PinView(Bool: bool, "pinned") => "view.pin", "Pin view to its own range", "Keeps the view on its own range while linked, or follows the shared one again.", None;
+    /// Shows the viewer fullscreen, or back (IX-24).
+    ViewerFullscreen => "view.viewer_fullscreen", "Viewer fullscreen", "Shows the viewer fullscreen, or puts it back in its place.", None;
     /// Selects the next item from the cursor.
     NextItem => "nav.next_item", "Next item", "Selects the next item after the cursor and brings it into view.", Some("N");
     /// Selects the previous item from the cursor.
@@ -231,10 +238,12 @@ commands! {
     SetLaneReadout(Track: TrackId, "track"; CursorReadout: CursorReadout, "readout") => "lanes.cursor_readout", "Lane cursor readout", "Writes the last sample, the line between the two, or both where the cursor lies between two samples.", None;
     /// Sets how wide a track's series lane writes its numbers: natural, or fixed with figure spaces or zeros (TL-157).
     SetLaneWidth(Track: TrackId, "track"; NumberWidth: NumberWidth, "width") => "lanes.number_width", "Lane number width", "Writes a series lane's numbers as wide as each needs, or as wide as its range's bound with figure spaces or zeros.", None;
-    /// Sets the colour of a track's lane: a family's shade or a colour of its own (TL-161).
-    SetLaneColour(Track: TrackId, "track"; LaneColour: LaneColour, "colour") => "lanes.set_colour", "Set lane colour", "Draws a track's lane in a colour family's shade or in a colour of its own, over its producer's hint.", None;
-    /// Puts a track's lane back to its producer's colour hint, else the theme's palette (TL-161).
-    DefaultLaneColour(Track: TrackId, "track") => "lanes.default_colour", "Default lane colour", "Puts a track's lane back to the colour its producer hints, else the theme's palette.", None;
+    /// Sets the colour of a track's lane: a palette entry or a colour of its own (TL-161).
+    SetLaneColour(Track: TrackId, "track"; LaneColour: LaneColour, "colour") => "lanes.set_colour", "Set lane colour", "Draws a track's lane in a palette entry or in a colour of its own, over the hue the view picked.", None;
+    /// Puts a track's lane back to the hue the view picks: its producer's hint, else its name's (TL-161).
+    DefaultLaneColour(Track: TrackId, "track") => "lanes.default_colour", "Default lane colour", "Puts a track's lane back to the hue the view picks, by its producer's hint or its name.", None;
+    /// Draws a track's lane as its kind draws it, or as icons of its value at regular times (TL-162).
+    SetLaneForm(Track: TrackId, "track"; LaneForm: LaneForm, "form") => "lanes.form", "Lane form", "Draws a series or state track's lane as its kind draws it, or as icons of its value at regular times.", None;
     /// Sets where the pointer puts the cursor: on any tick, a track's samples or a period's multiples (TL-156).
     SetCursorSnap(CursorSnap: CursorSnap, "snap") => "view.cursor_snap", "Cursor snap", "Puts the cursor where the pointer is, on the nearest sample of a track, or on the nearest multiple of a period.", None;
 }
@@ -408,6 +417,7 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         Command::ZoomOut => view.zoom(1.0 / view.settings().zoom_step())?,
         Command::GoTo(t) => view.go_to(*t)?,
         Command::PinView(p) => view.set_pinned(*p),
+        Command::ViewerFullscreen => view.set_viewer_fullscreen(!view.viewer_fullscreen()),
         Command::NextItem => step(view, Direction::Forward, CommandError::NoItem, |a, b, c| env.step(a, b, c))?,
         Command::PreviousItem => step(view, Direction::Backward, CommandError::NoItem, |a, b, c| env.step(a, b, c))?,
         Command::NextError => step(view, Direction::Forward, CommandError::NoError, |a, b, c| env.step_error(a, b, c))?,
@@ -434,6 +444,7 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         Command::SetLaneWidth(t, w) => layout.lane_mut(*t).width = *w,
         Command::SetLaneColour(t, c) => layout.lane_mut(*t).colour = Some(*c),
         Command::DefaultLaneColour(t) => layout.lane_mut(*t).colour = None,
+        Command::SetLaneForm(t, f) => layout.lane_mut(*t).form = *f,
         Command::PlayPause => view.transport_mut().play_pause(),
         Command::Pause => view.transport_mut().pause(),
         Command::PlayForward => view.transport_mut().forward(),

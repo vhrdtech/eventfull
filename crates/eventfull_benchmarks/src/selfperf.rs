@@ -198,6 +198,7 @@ fn show<P: PieceSources + Clone>(
             width: eventfull_view::series::NumberWidth::Natural,
             readout: eventfull_view::series::CursorReadout::Held,
             end: None,
+            covered: None,
             axis: &axis,
             clock: &clock,
             map: None,

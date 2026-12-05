@@ -91,7 +91,7 @@ impl EventReads<'_> {
             if !held && let Some(t) = self.prefix_times(i)? {
                 let t = Arc::new(t);
                 if let Some((cache, key)) = kept {
-                    cache.keep_times(key, Arc::clone(&t));
+                    cache.keep_times((self.track, key), Arc::clone(&t));
                 }
                 return Ok(Timed::Apart(t));
             }
@@ -100,7 +100,7 @@ impl EventReads<'_> {
         if let Some((cache, key)) = kept
             && let Some(t) = ChunkTimes::of_body(&body)
         {
-            cache.keep_times(key, Arc::new(t));
+            cache.keep_times((self.track, key), Arc::new(t));
         }
         Ok(Timed::Body(body))
     }

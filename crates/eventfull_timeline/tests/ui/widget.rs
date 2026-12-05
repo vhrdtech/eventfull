@@ -556,6 +556,55 @@ fn a_live_series_holds_its_newest_sample_up_to_the_written_edge() {
     live.close().expect("close");
 }
 
+/// A coarse series of a run being written, its live edge moving on by less than its period each frame as a
+/// simulation's does: every frame its lane ends at the live line, its last value held there from its last sample,
+/// nothing drawn past it, and the value at the cursor gives no age while the next sample is not yet due (TRK-2).
+#[test]
+fn a_covered_series_ends_at_the_live_line_every_frame() {
+    const PERIOD_NS: i64 = 20_000_000;
+    const FRAME_NS: i64 = 17_000_000;
+    const FRAMES: i64 = 30;
+    let mut h = harness(7);
+    settle(&mut h, 8);
+    let period = u64::try_from(PERIOD_NS).expect("positive");
+    let mut live = h.state().sample.live_series_every("motor.coarse", SeriesChain::Own, period).expect("live run");
+    let track = live.track;
+    let mut written = 0;
+    let mut held_frames = 0;
+    for frame in 1..=FRAMES {
+        let edge = Tick(frame * FRAME_NS);
+        // every sample up to the edge, then the edge: as a writer that flushes and covers each step
+        let due = usize::try_from(edge.0 / PERIOD_NS + 1).expect("a count");
+        live.push(due - written).expect("push");
+        written = due;
+        live.cover_to(edge);
+        h.state_mut().view.set_cursor(Some(edge));
+        until(&mut h, "the lane at this frame's edge", |st| {
+            let Some(Body::Series(l)) = st.timeline.as_ref().and_then(|t| t.body(track)) else {
+                return false;
+            };
+            l.cursor.as_ref().is_some_and(|c| c.tick == edge)
+                && l.points.iter().map(|p| p.tick).max() == Some((edge.0 / PERIOD_NS) * PERIOD_NS)
+        });
+        let t = h.state().timeline.as_ref().expect("timeline");
+        let Some(Body::Series(l)) = t.body(track) else {
+            panic!("the live lane laid out")
+        };
+        let c = l.cursor.as_ref().expect("the cursor on the axis");
+        let line_end = l.points.iter().map(|p| p.along).reduce(f64::max).expect("a line");
+        let hold_end = l.holds.iter().map(|h| h.along1).reduce(f64::max);
+        let lane_end = hold_end.map_or(line_end, |e| e.max(line_end));
+        assert_eq!(lane_end, c.along, "frame {frame}: the lane ends at the live line");
+        assert!(line_end <= c.along, "frame {frame}: no sample past the live line");
+        assert!(l.holds.iter().all(|h| h.along0 == line_end), "frame {frame}: held from the last sample");
+        held_frames += usize::from(!l.holds.is_empty());
+        let age = c.held.and_then(|h| h.age).map(|a| l.text(a).to_owned());
+        assert_eq!(age, None, "frame {frame}: within the track's period, no age");
+    }
+    assert!(held_frames > 0, "the edge lay past the last sample");
+    live.close().expect("close");
+}
+
 /// Where the value at the cursor of `track`'s series lane falls among its samples.
 fn cursor_at(t: &Timeline, track: TrackId) -> Option<CursorSample> {
     let Some(Body::Series(l)) = t.body(track) else { return None };
@@ -1321,17 +1370,34 @@ fn a_hovered_packet_shows_its_card() {
     assert!(size.is_some(), "its size to the readout's four digits (TL-45)");
 }
 
-/// The sample video's sheet: its kind and items, its size on disk with a bar, its producer and its one run.
+/// The sample video's sheet: its kind and items, its size in memory and on disk with bars (TL-169), its producer and
+/// its one run with the run's total.
 fn video_sheet(sheet: &eventfull_view::sheet::Sheet) {
     assert_eq!(sheet.line, "packets · eventfull_core Packet");
     assert_eq!(sheet.value("Track", "kind"), Some("packets of spans, with flags"));
     assert_eq!(sheet.value("Content", "items"), Some("300"));
-    let disk = sheet.groups.iter().flat_map(|g| &g.rows).find(|r| r.name == "on disk").expect("its size on disk");
-    assert_eq!(disk.unit, "kB", "{sheet:?}");
-    assert!(matches!(disk.mark, Mark::Bar { fill_permille: 1..=1000 }), "a size bar: {disk:?}");
+    video_bytes(sheet);
     assert!(sheet.value("Content", "chunks").is_some(), "{sheet:?}");
     assert_eq!(sheet.value("Written by", "producer"), Some("samples 0.1.0"));
-    assert_eq!(sheet.groups.iter().find(|g| g.name == "Runs").map(|g| g.rows.len()), Some(1));
+    let runs = sheet.groups.iter().find(|g| g.name == "Runs").expect("the runs");
+    assert_eq!(runs.rows.len(), 1);
+    let total = &runs.rows[0].value;
+    assert!(total.contains("; the run: "), "the run's total: {runs:?}");
+    assert!(total.ends_with(" on disk"), "{runs:?}");
+}
+
+/// The sample video's sizes in its sheet (TL-169): in memory with a bar, its parts with their units, on disk with a bar.
+fn video_bytes(sheet: &eventfull_view::sheet::Sheet) {
+    let row = |name: &str| sheet.groups.iter().flat_map(|g| &g.rows).find(|r| r.name == name).expect(name);
+    let disk = row("on disk");
+    assert_eq!(disk.unit, "kB", "{sheet:?}");
+    assert!(matches!(disk.mark, Mark::Bar { fill_permille: 1..=1000 }), "a size bar: {disk:?}");
+    let ram = row("in memory");
+    assert!(["B", "kB", "MB"].contains(&ram.unit.as_str()), "{ram:?}");
+    assert!(matches!(ram.mark, Mark::Bar { .. }), "a size bar: {ram:?}");
+    for part in ["items in memory", "summaries in memory"] {
+        assert!(!row(part).unit.is_empty(), "{part} with its unit: {sheet:?}");
+    }
 }
 
 /// The i button on a lane's name opens a window with its track's full definition: kind and item type, clock, items,
@@ -1543,49 +1609,149 @@ fn layer_of(h: &Harness<'_, State>, track: TrackId) -> Layer {
     layer
 }
 
-/// A track its producer hints a colour family draws in the family's shade of its key (TL-161); a track without a hint
-/// keeps the category palette. The lane menu picks a shade or a colour of its own over the hint, kept in the layout,
-/// and "reset" takes the hint again; a layout with a colour of its own draws in it.
+/// A track its producer hints draws in the hue of its key (TL-161), a track without a hint in the hue of its name,
+/// each a hue of its own. The lane menu picks a palette entry or a colour of its own over it, kept in the layout, and
+/// "reset" takes the pick again; a layout with a colour of its own draws in it, its channels' axes off.
 #[test]
-fn a_hinted_lane_draws_in_its_family_and_the_menu_overrides_it() {
+fn a_hinted_lane_draws_in_its_hue_and_the_menu_overrides_it() {
     use eventfull_samples::store::{FRAMES_COLOUR, PHASE_COLOUR};
-    use eventfull_view::colour::LaneColour;
+    use eventfull_view::colour::{LaneColour, LaneHue};
     let sample = SampleStore::with_colour_hints(23).expect("sample store");
     let mut h = harness_of(state_of(sample), crate::alloc::count_this_thread);
     settle(&mut h, 8);
     let [frames, errors, phase] = h.state().sample.tracks;
-    assert_eq!(layer_of(&h, phase).colour, Some(LaneColour::of_hint(PHASE_COLOUR)), "the phase in its motion shade");
-    assert_eq!(
-        layer_of(&h, frames).colour,
-        Some(LaneColour::of_hint(FRAMES_COLOUR)),
-        "the frames in their sensors shade"
-    );
-    assert_eq!(layer_of(&h, errors), Layer::default(), "no hint: the category palette, as before");
+    let colour = |h: &Harness<'_, State>, t| layer_of(h, t).colour.map(|c: LaneHue| c.colour);
+    assert_eq!(colour(&h, phase), Some(LaneColour::of_hint(PHASE_COLOUR)), "the phase in its key's hue");
+    assert_eq!(colour(&h, frames), Some(LaneColour::of_hint(FRAMES_COLOUR)), "the frames in their key's hue");
+    let named = colour(&h, errors).expect("no hint: the hue of its name");
+    assert!(![colour(&h, phase), colour(&h, frames)].contains(&Some(named)), "a hue of its own");
     let theme = Theme::LIGHT;
     let hinted = LaneColour::of_hint(PHASE_COLOUR);
     assert_eq!(
-        eventfull_timeline::series::layer_colour(&theme, layer_of(&h, phase), 1),
+        eventfull_timeline::series::layer_colour(&theme, layer_of(&h, phase), 1, &[]),
         theme.colors.lane(hinted.channel(1)),
-        "a second channel takes the next shade"
+        "a second channel takes the next hue"
     );
+    assert_ne!(hinted.channel(1).index(), hinted.index());
 
     open_menu(&mut h, phase);
-    h.get_by_label("states 3").click();
+    h.get_by_label("purple").click();
     h.run_steps(2);
-    let states = LaneColour::Shade { family: eventfull_core::ColourFamily::States, shade: 2 };
-    assert_eq!(h.state().layout.lane(phase).and_then(|d| d.colour), Some(states), "kept in the layout");
+    let purple = LaneColour::palette(3);
+    assert_eq!(h.state().layout.lane(phase).and_then(|d| d.colour), Some(purple), "kept in the layout");
     settle(&mut h, 8);
-    assert_eq!(layer_of(&h, phase).colour, Some(states), "drawn in the shade picked");
+    assert_eq!(layer_of(&h, phase).colour, Some(LaneHue { colour: purple, axes: false }), "drawn in the hue picked");
     open_menu(&mut h, phase);
     h.get_by_label("reset").click();
     h.run_steps(2);
-    assert_eq!(h.state().layout.lane(phase).and_then(|d| d.colour), None, "back to the hint");
+    assert_eq!(h.state().layout.lane(phase).and_then(|d| d.colour), None, "back to the pick");
     settle(&mut h, 8);
-    assert_eq!(layer_of(&h, phase).colour, Some(hinted));
+    assert_eq!(colour(&h, phase), Some(hinted));
 
     // a colour of its own on a lane without a hint, as a layout read back gives it
     let own = LaneColour::rgb(0x3a, 0x7b, 0xd5);
     h.state_mut().layout.lane_mut(errors).colour = Some(own);
     settle(&mut h, 8);
-    assert_eq!(layer_of(&h, errors).colour, Some(own));
+    assert_eq!(colour(&h, errors), Some(own));
+}
+
+/// A lane's menu draws a series track as icons and back (TL-162), kept in the layout: the lane then holds icons at
+/// regular times, the one nearest the cursor marked. An events track that is not of states has the choice disabled.
+#[test]
+fn the_lane_menu_draws_a_series_as_icons_and_back() {
+    use egui_kittest::kittest::NodeT as _;
+    use eventfull_view::icons::LaneForm;
+    let mut h = harness(3);
+    settle(&mut h, 8);
+    let [_, errors, phase] = h.state().sample.tracks;
+    let form = |h: &Harness<'_, State>| h.state().layout.lane(phase).map_or(LaneForm::Auto, |d| d.form);
+    open_menu(&mut h, phase);
+    assert_eq!(form(&h), LaneForm::Auto, "as its kind by default");
+    h.get_by_label("icons").click();
+    h.run_steps(2);
+    assert_eq!(form(&h), LaneForm::Icons, "kept in the layout");
+    h.state_mut().view.set_cursor(Some(Tick(1_000_000_000)));
+    settle(&mut h, 8);
+    {
+        let t = h.state().timeline.as_ref().expect("timeline");
+        let Some(Body::Icons(lane)) = t.body(phase) else {
+            panic!("phase laid out as icons: {:?}", t.lane_error(phase))
+        };
+        assert!(lane.icons.len() > 1, "icons along the lane: {}", lane.icons.len());
+        assert!(lane.icons.windows(2).all(|w| w[1].tick.0 - w[0].tick.0 == lane.step), "at regular times");
+        assert!(lane.renderer.is_some(), "a renderer from the decoders");
+        let at = lane.at_cursor().expect("an icon at the cursor");
+        assert_eq!(lane.value(at).map(|v| v.tick), Some(Tick(1_000_000_000)), "the value at the cursor");
+    }
+    open_menu(&mut h, phase);
+    h.get_by_label("as its kind").click();
+    h.run_steps(2);
+    assert_eq!(form(&h), LaneForm::Auto);
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    assert!(matches!(t.body(phase), Some(Body::Series(_))), "a series lane again");
+
+    open_menu(&mut h, errors);
+    assert!(h.get_by_label("icons").accesskit_node().is_disabled(), "events of no state draw no icons");
+}
+
+/// A renderer that reads other tracks: the level by label, the mode by label, and a track the store lacks.
+struct Inputs([eventfull_view::icons::IconKey; 3]);
+
+impl eventfull_view::icons::IconRenderer for Inputs {
+    fn name(&self) -> &'static str {
+        "inputs"
+    }
+
+    fn inputs(&self) -> &[eventfull_view::icons::IconKey] {
+        &self.0
+    }
+
+    fn paint(
+        &self,
+        _: &eventfull_view::icons::IconTrack,
+        _: &eventfull_view::icons::IconValue<'_>,
+        _: (eventfull_view::icons::IconRect, &eventfull_view::icons::IconStyle),
+        _: &mut dyn eventfull_view::icons::IconPainter,
+    ) {
+    }
+}
+
+/// An icon lane binds its renderer's inputs to the store's tracks by label (TL-162): a series and a state track,
+/// each icon reading both at its tick; an input the store lacks stays empty.
+#[test]
+fn an_icon_lane_binds_its_renderers_inputs() {
+    use eventfull_view::decode::Decoders;
+    use eventfull_view::icons::{IconKey, LaneForm};
+    let sample = SampleStore::new(9).expect("sample store");
+    sample.chunk_series("pass.level", 2).expect("chunk runs");
+    let ms = 1_000_000;
+    let items: [(i64, &[u8]); 2] = [(100 * ms, b"idle"), (700 * ms, b"run")];
+    sample.state_events("robot.mode", &items).expect("a state track");
+    let mut h = harness_of(state_of(sample), crate::alloc::count_this_thread);
+    settle(&mut h, 8);
+    let phase = h.state().sample.tracks[2];
+    let keys = ["pass.level", "robot.mode", "no.such.track"].map(|l| IconKey::Label(l.to_owned()));
+    let mut decoders = Decoders::default();
+    decoders.register_icons(IconKey::Label("motor.phase".to_owned()), std::sync::Arc::new(Inputs(keys)));
+    h.state_mut().timeline.as_mut().expect("timeline").set_decoders(std::sync::Arc::new(decoders));
+    h.state_mut().layout.lane_mut(phase).form = LaneForm::Icons;
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Icons(lane)) = t.body(phase) else {
+        panic!("phase as icons: {:?}", t.lane_error(phase))
+    };
+    let labels: Vec<&str> = lane.track.inputs.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels, ["pass.level", "robot.mode", ""], "bound by label; the missing one empty");
+    let values: Vec<_> = lane.icons.iter().filter_map(|i| lane.value(i)).collect();
+    assert!(
+        values.iter().any(|v| v.inputs.get(0).is_some_and(|l| l.values.len() == 1)),
+        "the level read at some icon"
+    );
+    let modes: Vec<Option<&str>> = values.iter().map(|v| v.inputs.get(1).and_then(|m| m.label)).collect();
+    assert!(
+        modes.contains(&Some("idle")) && modes.contains(&Some("run")),
+        "the mode at each icon's tick: {modes:?}"
+    );
+    assert!(values.iter().all(|v| v.inputs.get(2).is_none()), "no track, no value");
 }

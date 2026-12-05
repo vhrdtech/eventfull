@@ -44,6 +44,7 @@ fn lane(axis: &TimeAxis, map: Option<LaneMap<'_>>) -> Result<SeriesLane, SeriesL
         width: series::NumberWidth::Natural,
         readout: series::CursorReadout::Held,
         end: None,
+        covered: None,
         axis,
         clock: run.clock(),
         map,

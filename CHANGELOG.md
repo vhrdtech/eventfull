@@ -18,6 +18,53 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `MapItem` and the map track identity: an estimated clock map as a result track (core wire w3.2, CORE-28).
 - `RunWriter::add_map_track` writes an estimated clock map as a map track (CORE-28).
 - `Store::clock_graph`: one current map per clock pair, a forest; routes and conversions report maps used (CORE-28).
+- `show_frame_view`: the wheel zooms the picture about the pointer, a drag pans, a double-click fits (TL-168).
+- `view.viewer_fullscreen` shows the viewer fullscreen and back; the host binds its key (IX-24).
+- `set_input_map` picks the wheel preset for every view: eventfull's or DaVinci Resolve's (IX-23).
+- Gallery: a "Wheel" switch; the Video and Media viewers zoom, F shows them fullscreen (TL-168).
+- A lane palette of twelve hues and three fault hues, checked for contrast and colour vision (TL-161).
+- `TrackHints::colour` (core wire w3.1): a producer hints a family and key; `ColourHint::with_hue` an entry (TL-161).
+- Gallery page "Lane palette": every entry of both themes with its contrast, and the axes (TL-161).
+- A series lane covered to the live edge draws each channel's last value dashed up to it (TRK-2).
+- `SeriesLaneInput::covered`, `SeriesLane::holds`, `Colors::hold` and `SampleStore::live_series_every` (TRK-2).
+- Every lane takes a hue by its key or name; lanes and channels of a group never share one (TL-161).
+- State lanes colour states by value's hue; packet lanes take their colour as accent (TL-161).
+- Channels or lanes named as axes, x/y/z and the like, take red, green, blue (TL-170).
+- A lane's info sheet shows the track's and its run's bytes in memory and on disk, live (TL-169).
+- Track bytes count summary blocks and a stream file whole; the run's total on disk is its files whole (TL-169).
+
+### Changed
+
+- **Breaking:** `PutMapSegment::one_way` (core wire w3.2): callers building it add `one_way: false` (CORE-28).
+- **Breaking:** `SeriesLaneInput::map` draws a series lane through a clock map, a replay twice; hosts add `map: None` (CORE-28).
+- `Tracks::has_path` follows the clock graph: map tracks and manual segments join clocks (CORE-28).
+- **Breaking:** `Store::call` refuses a manual map segment closing a loop of maps: new `Refused::MapLoop` (CORE-28).
+- **Breaking:** `Layer::colour`, `Colors::palette`, `ArgKind::LaneColour`, `CommandArg::LaneColour` are new (TL-161).
+- **Breaking:** `TrackInfo::channels` and `SeriesLane::axes` are new; `layer_colour` takes the channels' axes (TL-170).
+- **Breaking:** `Command` has `ViewerFullscreen`; exhaustive matches must handle it (IX-24).
+- An input map sets egui's zoom key for the whole context, the host's other widgets too (IX-23).
+- XY views take the whole wheel for zoom, and the fast key zooms five times as far (IX-23).
+- **Breaking:** `RunFigures::size_bytes` is replaced by `bytes` and `run_bytes`, `TrackBytes` each (TL-169).
+- **Breaking:** `SeriesLaneInput` has a `covered` field; callers building it by fields add `covered: None` (TRK-2).
+- A held sample's "ago" shows only once its next sample is due, not within the track's period (TRK-2).
+- **Breaking:** `LaneDigits` holds exact_units' `Format`; `of_lane_at` replaces `FixedWidth` and `fixed_text` (TL-45, TL-157).
+- **Breaking:** `DisplayUnit` is not `Eq` or `Hash`; exact_units reads it and chooses its prefix (TL-45).
+- Lane values, ticks, ranges and fields are written by exact_units' formatter: "NaN m/s", "inf" (TL-45).
+- Units without prefixes take a power of ten past 0.001 to 999999: "45.6e−9 °", not "0.00000 °" (TL-45).
+- Standard gravity is exact_units' `StandardGravity` ("g_n"), taking no prefix (TL-160).
+
+- **Breaking:** the saved layout is on view wire w4.0; layouts of 0.62.0 do not read (TL-161).
+
+### Fixed
+
+- A prefix takes its unit's power: 61.3e-6 m³ reads "61.3 cm³", not "61.3 µm³" (TL-45).
+- The wheel and pointer over a lane's info window no longer reach the lanes under it (TL-143).
+- The explain of a run being written no longer deadlocks once the cache keeps one of its chunks (CORE-94).
+
+## [0.62.0] - 2026-12-05
+
+### Added
+
 - `eventfull_core::type_ref_owned`; type refs to eventfull_core's types state its wire version (CORE-154).
 - The fields fallback writes quantity fields with their unit and prefix in the lane's digits (TL-160).
 - `SeriesLook::kind`: "g" takes prefixes as a mass, none as an acceleration (TL-160).
@@ -29,15 +76,20 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A multi-series lane in a custom colour steps each further channel's lightness, so channels stay apart (TL-161).
 - `ColourHint::with_shade` names a shade; lanes of one family in a group never share a shade (TL-161).
 - State lanes colour states with their family's shades by value; packet lanes take their colour as accent (TL-161).
+- Icon lanes: a series or state track drawn as icons sampled at regular, pan-stable times (TL-162).
+- `IconRenderer` paints a track's value; `Decoders::register_icons` registers one by track label or item type (TL-162).
+- Default icons: angle needle, point or pose in a box, flag dots, state swatch, gauge or bars (TL-162).
+- `Timeline::set_expected_lanes`: lanes of tracks not in the store yet show empty, saying "no data yet" (TL-171).
+- `LaneDef::form` (view wire w3.1), the lane menu's "Draw as" and `lanes.form` switch a lane to icons (TL-162).
+- Gallery page "Icons along a lane": each default renderer, the cursor's icon highlighted (TL-162).
+- Icon renderers read other tracks at each icon's tick; `PointIcon::pose_of` draws a pose from two tracks (TL-162).
+- A pose's icon box spans its x and y channels, not its heading; `SeriesTrack::value_range` gives that extent (TL-162).
 
 ### Changed
 
-- **Breaking:** `PutMapSegment::one_way` (core wire w3.2): callers building it add `one_way: false` (CORE-28).
-- **Breaking:** `SeriesLaneInput::map` draws a series lane through a clock map, a replay twice; hosts add `map: None` (CORE-28).
-- `Tracks::has_path` follows the clock graph: map tracks and manual segments join clocks (CORE-28).
-- **Breaking:** `Store::call` refuses a manual map segment closing a loop of maps: new `Refused::MapLoop` (CORE-28).
 - **Breaking:** `Layer::colour`, `Colors::families`, `ArgKind::LaneColour` and `CommandArg::LaneColour` are new (TL-161).
 - **Breaking:** `TrackHints` has a `colour` field; hosts building it by fields add `colour: None` (TL-161).
+- **Breaking:** `Body::Icons`, `LaneDef::form`, `ArgKind::LaneForm` and `CommandArg::LaneForm` are new (TL-162).
 - **Breaking:** takes ww_tape 0.20.0: `TypeRef` and `Items::WireWeaver` gain `wire`; w0 or unstated types are refused (CORE-154).
 - **Breaking:** core wire `w2.2` and view wire `w2.4`, for ww_tape's wire `w1.1` (CORE-154).
 - The self-perf hitch track's items are the foreign format `eventfull_selfperf.hitch`, not a made-up API (CORE-154).

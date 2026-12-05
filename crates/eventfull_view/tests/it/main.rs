@@ -16,6 +16,7 @@ mod events;
 mod evolution;
 mod follow;
 mod frames;
+mod icons;
 mod intents;
 mod jump;
 mod lanes;

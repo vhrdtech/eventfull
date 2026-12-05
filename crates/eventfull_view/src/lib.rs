@@ -22,7 +22,7 @@
 //!   lane's reads and timings, unread, lost and damaged stretches, from the store's explain; off by default.
 //! - [decode]: decoders keyed by item type (TL-90): an item's labels, colour category and tooltip lines, with a
 //!   fallback by field name from the type's API bundle, else text, else hex.
-//! - [colour]: a lane's colour (TL-161): a shade of the family its producer hints, or a colour a person picked.
+//! - [colour]: a lane's colour (TL-161): a hue of the palette by its key, axes in red, green, blue, or a person's pick.
 //! - [card]: a tooltip's and an info window's rows (TL-144): a title, groups under headings, units, colour swatches
 //!   and size bars.
 //! - [packets]: a packet lane's layout (E14, frame v02): with time down, items as rows of decoded fields, rows nearer
@@ -30,13 +30,17 @@
 //! - [Transport]: replay (IX-15, IX-22): play, pause, the J / K / L speed steps and follow, the playhead moved by a [PlayClock] or
 //!   put by the host's player (IX-21).
 //! - [frames]: video frames from the host (TL-38): the [FrameSource](frames::FrameSource) seam, YUV pictures, the
-//!   picture lane of frames at zoom and the frame view at the cursor.
+//!   picture lane of frames at zoom and the frame view at the cursor, with its zoom and pan (TL-168).
+//! - [InputMap]: the host's one input mapping for all its views (IX-23): which keys zoom, scroll or hurry the wheel,
+//!   by [WheelPreset].
 //! - [jump]: where a lane's previous and next data lie outside the window (TL-27), for its jump buttons.
 //! - [comments]: comment threads (MRK-5) read from the store, filtered, placed in rows on the commentary lane, one
 //!   focused with its anchors lit on their lanes, jumps between threads and anchors, and the composer's draft posted
 //!   through the [Editor](edit::Editor).
 //! - [snap]: where the pointer puts the cursor (TL-156): on any tick, a track's samples or a period's multiples.
 //! - [EditIntent]: an edit a person makes in a view, turned into an `eventfull_core` [Entry](eventfull_core::Entry).
+//! - [icons]: icon lanes (TL-162): a track's value as small icons at regular times, drawn by a renderer an app
+//!   registers by track label or type, or a default (an angle, a point or pose, bits, a state, a gauge).
 //! - [xy]: the XY view's model (TL-150): a path from x and y series with its heading, drawn at any zoom from a hierarchy
 //!   of boxes, the sample under the pointer, and world to screen.
 //!
@@ -61,6 +65,8 @@ pub mod edit;
 pub mod events;
 mod exact;
 pub mod frames;
+pub mod icons;
+mod input;
 mod intent;
 pub mod jump;
 pub mod lanes;
@@ -97,6 +103,7 @@ pub use command::{
 pub use context::{Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
 pub use dropped::DroppedMark;
 pub use exact::civil_from_days;
+pub use input::{InputMap, WheelKey, WheelKeys, WheelPreset};
 pub use intent::{EditIntent, EntryStamp, IntentError, ItemVersion, typed};
 pub use layout::{
     ClockMatch, ClockRef, ClockRefOwned, DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, LaneDef, LayerRef, Layout,

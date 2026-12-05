@@ -60,6 +60,7 @@ fn series_lane(live: &LiveSeries, axis: &TimeAxis) -> series::SeriesLane {
         width: eventfull_view::series::NumberWidth::Natural,
         readout: eventfull_view::series::CursorReadout::Held,
         end: None,
+        covered: None,
         axis,
         clock: &eventfull_samples::ns_clock().expect("the clock"),
         map: None,

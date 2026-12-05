@@ -177,6 +177,7 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
                 width: eventfull_view::series::NumberWidth::Natural,
                 readout: eventfull_view::series::CursorReadout::Held,
                 end: None,
+                covered: None,
                 axis: &a,
                 clock: run.clock(),
                 map: None,

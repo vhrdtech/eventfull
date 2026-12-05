@@ -53,14 +53,15 @@ use crate::dropped::DroppedMark;
 use crate::{Text, TextList, Texts};
 
 pub use bits::{BIT_ROW_GAP_PX, BIT_ROW_MAX_PX, BitRun};
+pub(crate) use cursor::held_values;
 pub use cursor::{CursorReadout, CursorSample, CursorValue, HeldSample, covered_to, value_text};
 pub use range::{RangeRule, Widening};
 pub use scale::{
-    Digits, DigitsFrom, Extents, FIGURE_SPACE, FixedWidth, LOG_DECADES_MAX, LaneDigits, NumberWidth, Padding, ROUND_SLACK, ROUND_TENTHS,
-    Round, ValueAxis, ValueMap, ValueRange, ValueScale, decade_text, round_up, worth_text,
+    Digits, DigitsFrom, Extents, FIGURE_SPACE, LOG_DECADES_MAX, LaneDigits, NumberWidth, Padding, ROUND_SLACK, ROUND_TENTHS, Round,
+    ValueAxis, ValueMap, ValueRange, ValueScale, decade_text, round_up, worth_text,
 };
 pub use through::LaneMap;
-pub use units::{DisplayUnit, UNPREFIXED, takes_prefix};
+pub use units::{DisplayUnit, UNPREFIXED, radians_per, takes_prefix};
 pub use wrap::Wrap;
 
 /// More samples than this per point draw as an envelope, fewer as a line through each sample.
@@ -203,6 +204,9 @@ pub struct SeriesTrack {
     levels: Vec<Vec<(u8, u64)>>,
     /// The data's extent per scale, of the samples before [Self::seen].
     extents: Extents,
+    /// The extent of each value of a sample, low and high in the unit, of the samples before [Self::seen]; empty
+    /// before any (TL-162).
+    value_extents: Vec<(f64, f64)>,
     /// The axes drawn, linear then log.
     axes: [ValueAxis; 2],
     rule: RangeRule,
@@ -276,6 +280,7 @@ impl SeriesTrack {
             parts,
             levels: vec![Vec::new(); sources],
             extents,
+            value_extents: Vec::new(),
             axes,
             rule,
             seen: vec![0; sources],
@@ -291,6 +296,11 @@ impl SeriesTrack {
     /// Values drawn per sample: each channel's parts in turn, so a complex channel draws its I and Q apart.
     pub fn channels(&self) -> usize {
         self.channels
+    }
+
+    /// The element one value is stored as.
+    pub fn element(&self) -> Element {
+        self.element
     }
 
     /// Whether its lanes drawn by `channels` give each value a lane: I and Q of a complex element by default.
@@ -378,6 +388,16 @@ impl SeriesTrack {
         &self.extents
     }
 
+    /// The extent of the values `values` of each sample, by their index in a sample ([Self::channels]), low and high
+    /// in the unit: a pose's x and y without its heading (TL-162). None where none of them has data yet.
+    pub fn value_range(&self, values: &[usize]) -> Option<(f64, f64)> {
+        values
+            .iter()
+            .filter_map(|v| self.value_extents.get(*v).filter(|(lo, hi)| lo <= hi))
+            .copied()
+            .reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))
+    }
+
     /// The samples from the last at or before tick `lo` to the first after tick `hi`, over the stretches between of
     /// the source of the first, with that source: what a lane of that window reads of it, for the store's explain of it
     /// ([SeriesReads::explain](eventfull_store::SeriesReads::explain)).
@@ -418,12 +438,15 @@ impl SeriesTrack {
 /// The lowest minimum and highest maximum over every channel of samples `part` of stretch `s`, in the unit, finite
 /// samples only: from its nodes at summary level `levels[top]`, the level below at its ends, and its samples under
 /// level 0.
+///
+/// Widens `per_value` to the extent of each value of a sample, `stride` values a sample.
 fn stretch_extent<P: PieceSources>(
     chain: &ChainReader<P>,
     (track, element): (TrackId, Element),
     s: &ww_tape::SeriesStretch,
     part: Range<u64>,
     (levels, top): (&[(u8, u64)], usize),
+    (per_value, stride): (&mut Vec<(f64, f64)>, usize),
 ) -> Result<(f64, f64), StoreError> {
     let parts = parts_of(element);
     let mut pieces = read::Pieces::default();
@@ -438,20 +461,26 @@ fn stretch_extent<P: PieceSources>(
     )?;
     pieces.sort();
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    let mut take = |a: f64, b: f64| {
+    per_value.resize(stride.max(per_value.len()), (f64::INFINITY, f64::NEG_INFINITY));
+    let mut take = |i: usize, a: f64, b: f64| {
         if a <= b {
             lo = lo.min(a);
             hi = hi.max(b);
+            if let Some(e) = per_value.get_mut(i) {
+                *e = (e.0.min(a), e.1.max(b));
+            }
         }
     };
     let mut raw = read::RawBufs::default();
     let k = s.grid.scale.to_f64();
     for p in pieces.in_order() {
         match p {
-            read::Piece::Column(_, stats) | read::Piece::Node(_, stats) => stats.iter().for_each(|(a, b, _)| take(*a, *b)),
+            read::Piece::Column(_, stats) | read::Piece::Node(_, stats) => {
+                stats.iter().enumerate().for_each(|(i, (a, b, _))| take(i, *a, *b));
+            }
             read::Piece::Raw(r) => read::visit_raw(chain, (track, element), r, &mut raw, &mut |_, values| {
-                for v in values.iter().filter(|v| v.is_finite()) {
-                    take(v * k, v * k);
+                for (i, v) in values.iter().enumerate().filter(|(_, v)| v.is_finite()) {
+                    take(i % stride.max(1), v * k, v * k);
                 }
             })?,
         }
@@ -539,6 +568,10 @@ pub struct SeriesLaneInput<'a> {
     /// Where the run ends on the track's clock, a live run's newest tick: from the track's last sample up to it, the
     /// value at the cursor and under the pointer holds the last sample ([CursorSample::Past]). None holds none past it.
     pub end: Option<Tick>,
+    /// The live edge of the run being written, as its writer said ([eventfull_store::Store::covered]): no sample newer
+    /// than the track's last exists up to it. The lane draws each channel's last value held to it ([SeriesLane::holds]);
+    /// None draws none.
+    pub covered: Option<Tick>,
 }
 
 /// A value tick on a lane's axis.
@@ -709,6 +742,26 @@ pub struct RangeMark {
     pub texts: TextList,
 }
 
+/// A channel's last value held from its last sample to the run's live edge ([SeriesLaneInput::covered]).
+///
+/// No newer sample exists there yet, so the value still stands. Drawn apart from the samples' lines, with no point of
+/// its own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hold {
+    /// The channel.
+    pub channel: usize,
+    /// Its lane.
+    pub lane: usize,
+    /// Where its value falls across.
+    pub map: ValueMap,
+    /// The last sample, along the axis.
+    pub along0: f64,
+    /// The live edge, along the axis.
+    pub along1: f64,
+    /// The last sample's value, in the unit.
+    pub value: f64,
+}
+
 /// A restart: no samples between its last sample before and its first after, along the axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cut {
@@ -794,6 +847,9 @@ impl ValueAxisState {
 pub struct SeriesLane {
     /// The lanes across the lane.
     pub lanes: Vec<Lane>,
+    /// The axis each channel's name names, by channel ([crate::colour::axes_of], TL-161): its colour where the lane
+    /// keeps the axis convention.
+    pub axes: Vec<Option<crate::colour::Axis>>,
     /// The lanes' value ticks ([Lane::ticks]).
     pub ticks: Vec<ValueTick>,
     /// Where a run kept in memory dropped the track's samples, drawn as dropped, never as no data.
@@ -812,6 +868,9 @@ pub struct SeriesLane {
     pub digital: bool,
     /// Where a channel of bits is set, zoomed out also where it is set and clear both.
     pub bits: Vec<BitRun>,
+    /// Each channel's last value held to the run's live edge ([SeriesLaneInput::covered]); none on a lane of bits,
+    /// whose last run reaches the edge itself.
+    pub holds: Vec<Hold>,
     /// Samples drawn as marks at a lane's edge: NaN and infinities, never folded into an envelope or a line, and
     /// values past the lane's range, drawn clipped.
     pub marks: Vec<EdgeMark>,
@@ -955,6 +1014,7 @@ impl SeriesLane {
     fn clear(&mut self) {
         let Self {
             lanes,
+            axes,
             ticks,
             dropped,
             envelopes,
@@ -964,6 +1024,7 @@ impl SeriesLane {
             dots,
             digital,
             bits,
+            holds,
             marks,
             widenings,
             rescales,
@@ -984,12 +1045,14 @@ impl SeriesLane {
             scratch: _,
         } = self;
         lanes.clear();
+        axes.clear();
         ticks.clear();
         envelopes.clear();
         columns.clear();
         traces.clear();
         points.clear();
         bits.clear();
+        holds.clear();
         marks.clear();
         widenings.clear();
         rescales.clear();
@@ -1084,17 +1147,16 @@ fn ticks(out: &mut Vec<ValueTick>, texts: &mut Texts, map: &ValueMap, (unit, wid
     let r = map.range();
     // without a unit the bounds are plain decimals, in no prefix
     let d = if unit.is_empty() {
-        LaneDigits { exp10: 0, decimals: 0 }
+        LaneDigits::exact_at(r, width)
     } else {
-        LaneDigits::of_range(r, Digits::DEFAULT.get(), unit)
+        LaneDigits::of_lane_at(r, (Digits::DEFAULT.get(), DigitsFrom::Bound), unit, width)
     };
-    let w = FixedWidth::of_lane(r, d, width);
     // the bounds in the lane's prefix, the upper with the prefixed unit: "250 mm", "−250"; round, written exactly
-    let hi = texts.push_fmt(format_args!("{}{}", d.round_fixed_shown(r.hi, w), d.unit_shown(unit.symbol())));
-    let lo = texts.push_fmt(format_args!("{}", d.round_fixed_shown(r.lo, w)));
+    let hi = texts.push_fmt(format_args!("{}{}", d.round_shown(r.hi, unit), d.unit_shown(unit)));
+    let lo = texts.push_fmt(format_args!("{}", d.round_shown(r.lo, unit)));
     out.push(ValueTick { across: map.across(r.hi.value()), text: hi });
     if r.lo.value() < 0.0 && r.hi.value() > 0.0 {
-        let zero = texts.push_fmt(format_args!("{}", d.round_fixed_shown(Round::ZERO, w)));
+        let zero = texts.push_fmt(format_args!("{}", d.round_shown(Round::ZERO, unit)));
         out.push(ValueTick { across: map.across(0.0), text: zero });
     }
     out.push(ValueTick { across: map.across(r.lo.value()), text: lo });
@@ -1285,6 +1347,9 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             lay_stretches(chains, (track, input), &how, (&piece_along, &mut reads), out)?;
         }
     }
+    if !digital {
+        holds(chains, track, (input.covered.map(|t| t.0), input.wrap), (&along, len), out)?;
+    }
     out.nodes_read = reads.nodes;
     out.samples_read = reads.samples;
     cuts((&mut out.cuts, &mut out.seams), stretches, (&along, len), first_shown);
@@ -1311,11 +1376,14 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             (input.unit, input.names, value_axis, (input.digits, input.digits_from, input.width)),
             (&mut out.texts, &mut scratch.values, &mut scratch.raw),
         )?;
+        let ls = at.1;
         let held = held.map(|(index, tick)| {
             let (per_s, den) = input.clock.ticks_per_second().parts();
             #[expect(clippy::cast_precision_loss, reason = "a sample's age, shown to two digits")]
             let age_s = (t.0 - tick) as f64 * den as f64 / per_s as f64;
-            let age = (tick < t.0).then(|| out.texts.push_fmt(format_args!("{}", cursor::age_shown(age_s))));
+            // the next sample is due a period on: until then the held one is no older than the track is fast
+            let late = ls.and_then(|ls| ls.tick(index + 1)).is_some_and(|due| t.0 >= due);
+            let age = late.then(|| out.texts.push_fmt(format_args!("{}", cursor::age_shown(age_s))));
             HeldSample { index, tick: Tick(tick), along: along(tick), age }
         });
         Ok(Some(CursorValue { tick: shown, along: a, at: at.0, texts, held }))
@@ -1404,6 +1472,7 @@ fn lay_lanes(out: &mut SeriesLane, track: &SeriesTrack, input: &SeriesLaneInput<
         let each = track.lane_each(input.channels);
         lanes(&mut out.lanes, &mut out.texts, input.across_px, (track.channels, track.parts, input.names), each);
     }
+    crate::colour::axes_into(input.names, &mut out.axes);
     out.digital = digital;
 }
 
@@ -1469,6 +1538,49 @@ fn fold_bits<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         })?;
         fold.finish();
         reads.took_raw(took);
+    }
+    Ok(())
+}
+
+/// Each channel's last value of `track` held from its last sample to `covered`, the run's live edge, into `out`'s
+/// holds, wrapped into `wrap` for a series of angles: where the edge lies past that sample and the stretch between
+/// meets the lane's length `len`. NaN and the infinities hold no line: the lane marks them at its edge.
+fn holds<P: PieceSources, C: SeriesChains<P> + ?Sized>(
+    chains: &C,
+    track: &SeriesTrack,
+    (covered, wrap): (Option<i64>, Option<Wrap>),
+    (along, len): (&dyn Fn(i64) -> f64, f64),
+    out: &mut SeriesLane,
+) -> Result<(), SeriesLaneError> {
+    let Some(ls) = track.stretches.last() else { return Ok(()) };
+    let (Some(edge), Some(last), Some(i)) = (covered, ls.last_tick(), ls.samples().end.checked_sub(1)) else {
+        return Ok(());
+    };
+    let (along0, along1) = (along(last), along(edge));
+    if edge <= last || along1 < 0.0 || along0 > len {
+        return Ok(());
+    }
+    let Scratch { raw, values, maps, .. } = &mut out.scratch;
+    values.clear();
+    read::visit_raw(chain_of(chains, ls.source)?, (track.track, track.element), i..i + 1, raw, &mut |_, part| {
+        values.extend_from_slice(part);
+    })?;
+    let scale = ls.stretch.grid.scale.to_f64();
+    let each = out.lanes.len() > 1;
+    for (channel, v) in values.iter().enumerate().take(track.channels.max(1)) {
+        let lane = if each { channel } else { 0 };
+        let value = wrap.map_or(*v * scale, |w| w.wrap(*v * scale));
+        let Some(map) = maps.get(lane).copied().filter(|_| value.is_finite()) else {
+            continue;
+        };
+        out.holds.push(Hold {
+            channel,
+            lane,
+            map,
+            along0: along0.max(0.0),
+            along1: along1.min(len),
+            value,
+        });
     }
     Ok(())
 }

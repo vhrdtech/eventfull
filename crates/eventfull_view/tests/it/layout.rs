@@ -56,6 +56,7 @@ fn layout(name: &str) -> LayoutOwned {
     l.overlay.levels = false;
     l.cursor_snap = CursorSnap::Samples { track: TrackId(3) };
     l.lane_mut(TrackId(4)).width = NumberWidth::Fixed { padding: Padding::Zeros };
+    l.lane_mut(TrackId(4)).form = eventfull_view::icons::LaneForm::Icons;
     l
 }
 

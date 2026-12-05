@@ -3,6 +3,7 @@
 mod commentary_lane;
 mod comments;
 mod events;
+mod icons;
 mod lane_info;
 mod live;
 pub mod media;
@@ -20,5 +21,6 @@ mod transport;
 mod unchecked;
 mod video;
 mod view_model;
+mod viewer;
 mod window;
 mod xy;

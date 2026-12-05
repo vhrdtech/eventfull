@@ -12,26 +12,39 @@
 //! How wide a series lane writes its numbers (TL-157): as each value needs, or fixed by its range's bound, padded with
 //! figure spaces or zeros.
 //!
-//! The lane's colour (TL-161): a shade of a colour family or a colour of its own over its producer's hint, and back to
-//! the hint.
+//! How the lane draws its track (TL-162): as its kind draws it, or as icons of its value at regular times, for a
+//! series or a state track; any other has the choice disabled, saying why.
+//!
+//! The lane's colour (TL-161): a palette entry or a colour of its own over the hue the view picked, and back to it.
 
 use egui::{Button, Color32, Sense, Stroke, StrokeKind, Ui, vec2};
-use eventfull_core::{ColourFamily, TrackId};
+use eventfull_core::TrackId;
 use eventfull_store::{TrackFacts, TrackShape};
-use eventfull_view::colour::{LaneColour, SHADES};
+use eventfull_view::colour::{HUES, LaneColour, PALETTE};
 use eventfull_view::events::ItemTime;
+use eventfull_view::icons::LaneForm;
 use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, Padding};
 use eventfull_view::{LaneDef, LayoutOwned};
 
 use crate::theme::Theme;
 
-/// What the menu knows of a lane besides its track: whether its items may show elsewhere than their start, as last
-/// laid out; None before its first layout or for a lane that is not an events lane.
-pub(super) type Moves = Option<bool>;
+/// What the menu knows of a lane besides its track, as last laid out.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Laid {
+    /// Whether its items may show elsewhere than their start; None before its first layout or for a lane that is not
+    /// an events lane.
+    pub moves: Option<bool>,
+    /// Whether its track draws as icons: a series or a state track (TL-162); None before its first layout.
+    pub iconable: Option<bool>,
+    /// The colour the view gave it (TL-161); None before its first layout.
+    pub colour: Option<LaneColour>,
+}
 
 /// The menu of `track`'s lane, its choices written into `layout`.
-pub(super) fn show(ui: &mut Ui, theme: &Theme, (track, facts): (TrackId, Option<&TrackFacts>), moves: Moves, layout: &mut LayoutOwned) {
-    let why = match (facts.map(|f| f.kind), moves) {
+pub(super) fn show(ui: &mut Ui, theme: &Theme, (track, facts): (TrackId, Option<&TrackFacts>), laid: Laid, layout: &mut LayoutOwned) {
+    form(ui, track, laid.iconable, layout);
+    ui.separator();
+    let why = match (facts.map(|f| f.kind), laid.moves) {
         (Some(TrackShape::Events { .. }), Some(true)) => None,
         (Some(TrackShape::Events { .. }), Some(false)) => Some("Its items show at their start: their decoder gives no other time."),
         (Some(TrackShape::Events { .. }), None) => Some("Not laid out yet: shown once the lane is drawn."),
@@ -60,39 +73,75 @@ pub(super) fn show(ui: &mut Ui, theme: &Theme, (track, facts): (TrackId, Option<
     ui.separator();
     readout(ui, (track, facts), layout);
     ui.separator();
-    colour(ui, theme, (track, facts), layout);
+    colour(ui, theme, (track, facts, laid.colour), layout);
 }
 
-/// The side of a shade's swatch in the menu, and the lanes' background around its colour, in points.
+/// How `track`'s lane draws its track (TL-162), written into `layout`: as its kind draws it, or as icons, where its
+/// track `iconable`; the menu closes on a change, as the lane changes under it.
+fn form(ui: &mut Ui, track: TrackId, iconable: Option<bool>, layout: &mut LayoutOwned) {
+    let why = match iconable {
+        Some(true) => None,
+        Some(false) => Some("Only a series or a state track draws as icons: other events have no value between items."),
+        None => Some("Not laid out yet: shown once the lane is drawn."),
+    };
+    let now = layout.lane(track).map_or(LaneForm::Auto, |d| d.form);
+    let mut chosen = now;
+    ui.label("Draw as");
+    ui.add_enabled_ui(why.is_none(), |ui| {
+        ui.radio_value(&mut chosen, LaneForm::Auto, LaneForm::Auto.name())
+            .on_hover_text("Lines and envelopes for a series, bands for states. The default.");
+        ui.radio_value(&mut chosen, LaneForm::Icons, LaneForm::Icons.name()).on_hover_text(
+            "Small icons of the value at regular times, like a video's thumbnails: an angle as a needle, x and y as a \
+             dot in a box, a state as its colour. The icon nearest the cursor shows the value there.",
+        );
+    })
+    .response
+    .on_disabled_hover_text(why.unwrap_or_default());
+    if chosen != now {
+        layout.lane_mut(track).form = chosen;
+        ui.close();
+    }
+}
+
+/// The side of a palette entry's swatch in the menu, and the lanes' background around its colour, in points.
 const SWATCH_PX: f32 = 14.0;
 const SWATCH_INSET_PX: f32 = 3.0;
 
-/// The colour of `track`'s lane (TL-161), written into `layout`: a family's shade, a colour of its own, or back to its
-/// producer's hint; the menu stays open.
-fn colour(ui: &mut Ui, theme: &Theme, (track, facts): (TrackId, Option<&TrackFacts>), layout: &mut LayoutOwned) {
+/// Swatches per row of the menu's palette: the general hues in two rows, the fault hues in a third.
+const SWATCHES_PER_ROW: u8 = HUES / 2;
+
+/// The colour of `track`'s lane (TL-161), now `now` as the view gave it, written into `layout`: a palette entry, a
+/// colour of its own, or back to what the view picks; the menu stays open.
+fn colour(ui: &mut Ui, theme: &Theme, (track, facts, now): (TrackId, Option<&TrackFacts>, Option<LaneColour>), layout: &mut LayoutOwned) {
     let hint = facts.and_then(|f| f.hints.colour);
     let chosen = layout.lane(track).and_then(|d| d.colour);
-    let now = LaneColour::of_lane(hint, chosen);
-    let from = match (chosen, hint) {
+    let now = chosen.or(now);
+    let from = match (chosen, hint.and_then(|h| h.hue)) {
         (Some(_), _) => "Lane colour, chosen here".to_owned(),
-        (None, Some(h)) => format!("Lane colour, from the producer: {}", LaneColour::of_hint(h).name()),
-        (None, None) => "Lane colour, the theme's palette".to_owned(),
+        (None, Some(_)) => "Lane colour, from the producer".to_owned(),
+        (None, None) => "Lane colour, picked by name".to_owned(),
     };
-    ui.label(from).on_hover_text(
-        "A shade of a colour family, so lanes of one kind read as one group; a lane of several channels takes the next          shades. Its producer may hint a family; a choice here wins over the hint.",
+    let label = match now {
+        Some(c) => format!("{from}: {}", c.name()),
+        None => from,
+    };
+    ui.label(label).on_hover_text(
+        "Each lane takes a hue of its own, picked by its name so it stays the same from run to run; lanes shown together \
+         take different hues while the palette has free ones. Channels named x, y, z take red, green and blue. A choice \
+         here wins over the pick and the producer's hint.",
     );
     let mut picked = None;
-    egui::Grid::new(("eventfull-lane-colours", track.0)).show(ui, |ui| {
-        for family in ColourFamily::ALL {
-            ui.label(family.name());
-            for shade in 0..SHADES {
-                let c = LaneColour::Shade { family, shade };
-                if swatch(ui, theme.colors.lane(c), (&c.name(), now == Some(c)), theme).clicked() {
-                    picked = Some(Some(c));
-                }
+    egui::Grid::new(("eventfull-lane-colours", track.0)).spacing(vec2(2.0, 2.0)).show(ui, |ui| {
+        for index in 0..PALETTE {
+            let c = LaneColour::palette(index);
+            if swatch(ui, theme.colors.lane(c), (&c.name(), now == Some(c)), theme).clicked() {
+                picked = Some(Some(c));
             }
-            ui.end_row();
+            if index + 1 == HUES || (index < HUES && (index + 1) % SWATCHES_PER_ROW == 0) {
+                ui.end_row();
+            }
         }
+        ui.end_row();
     });
     ui.horizontal(|ui| {
         let [r, g, b] = now.and_then(LaneColour::custom_rgb).unwrap_or_else(|| {
@@ -106,12 +155,16 @@ fn colour(ui: &mut Ui, theme: &Theme, (track, facts): (TrackId, Option<&TrackFac
             picked = Some(Some(LaneColour::rgb(rgb[0], rgb[1], rgb[2])));
         }
         ui.label("own colour");
-        let back = if hint.is_some() { "producer's hint" } else { "theme's palette" };
+        let back = if hint.and_then(|h| h.hue).is_some() {
+            "producer's hue"
+        } else {
+            "hue picked by name"
+        };
         let reset = ui
             // spirit-level: allow(ui-destructive-unconfirmed) it drops one colour choice, picked again with one click
             .add_enabled(chosen.is_some(), Button::new("reset"))
             .on_hover_text(format!("Back to the {back}"))
-            .on_disabled_hover_text(format!("The lane takes the {back}: a shade or an own colour enables it."));
+            .on_disabled_hover_text(format!("The lane takes the {back}: a swatch or an own colour enables it."));
         if reset.clicked() {
             picked = Some(None);
         }
