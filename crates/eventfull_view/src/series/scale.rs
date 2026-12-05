@@ -8,7 +8,7 @@
 
 use std::fmt::{self, Write as _};
 
-use exact_units::format::{Format, Minus};
+use exact_units::format::{Digits as Places, Format, Minus, Pad};
 use exact_units::{Fraction, Magnitude, Prefix};
 use shrink_wrap::prelude::*;
 
@@ -530,6 +530,16 @@ pub enum Padding {
     Zeros,
 }
 
+impl Padding {
+    /// exact_units' padding of the same kind.
+    fn pad(self) -> Pad {
+        match self {
+            Self::Zeros => Pad::Zero,
+            Self::FigureSpace | Self::Unknown(_) => Pad::FigureSpace,
+        }
+    }
+}
+
 /// A figure space: as wide as a digit in a font with tabular digits.
 pub const FIGURE_SPACE: char = exact_units::format::FIGURE_SPACE;
 
@@ -698,18 +708,27 @@ impl LaneDigits {
         self.fixed_shown(v, unit, Some(w)).to_string()
     }
 
-    /// [Self::value_text], at the fixed width `w` where there is one, written straight into a formatter.
+    /// [Self::value_text], at the fixed width `w` where there is one, written straight into a formatter: with a unit by
+    /// exact_units' formatter, in this prefix and these decimals, with a true minus sign; without one the digits and a
+    /// power of ten after them.
     pub(crate) fn fixed_shown<'u>(self, v: f64, unit: impl Into<DisplayUnit<'u>>, w: Option<FixedWidth>) -> impl fmt::Display + 'u {
         let unit = unit.into();
         fmt::from_fn(move |f| {
             let w = w.filter(|_| v.is_finite());
+            if let Some(t) = unit.tree() {
+                let places = Places::Decimals(u8::try_from(self.decimals).unwrap_or(u8::MAX));
+                let mut format = Format::new().minus(Minus::Sign).digits(places).prefix(self.prefix());
+                if let Some(w) = w {
+                    format = format.width(u8::try_from(w.ints).unwrap_or(u8::MAX), w.padding.pad());
+                }
+                return write!(f, "{}", format.value(v, &t));
+            }
             write!(f, "{}", FixedWidth::shown(w, self.number_shown(v)))?;
             // no power of ten after a name or a zero
-            let power = v.is_finite() && !self.rounds_to_zero(v);
-            if unit.is_empty() && !power {
-                return Ok(());
+            if v.is_finite() && !self.rounds_to_zero(v) {
+                write!(f, "{}", self.unit_shown(unit))?;
             }
-            write!(f, "{}", self.unit_shown(unit))
+            Ok(())
         })
     }
 
@@ -1022,7 +1041,7 @@ mod tests {
         assert_eq!(mm.value_text(0.701_234, "m/s"), "701 mm/s");
         assert_eq!(mm.value_text(-0.000_2, "m/s"), "0 mm/s", "a zero has no sign");
         assert_eq!(mm.value_text(-0.0123, "m/s"), "\u{2212}12 mm/s");
-        assert_eq!(mm.value_text(f64::NAN, "m/s"), "NaN mm/s");
+        assert_eq!(mm.value_text(f64::NAN, "m/s"), "NaN m/s", "a name in the unit itself");
         // ±1 m/s: no prefix, two decimals
         let one = LaneDigits::of_range(range((-10, -1), (10, -1)), three, "m/s");
         assert_eq!(one.value_text(0.7, "m/s"), "0.70 m/s");

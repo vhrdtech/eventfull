@@ -50,6 +50,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A live run that says no edge shows up to the frame's `Frame::run` end on the view's clock (TRK-2).
 - **Breaking:** `LaneDigits::prefix` is exact_units' `Prefix`; `LaneDigits::plain` builds one without a prefix (TL-45).
 - **Breaking:** `DisplayUnit` is not `Eq` or `Hash`; exact_units reads it and chooses its prefix (TL-45).
+- Lane and field values with a unit are written by exact_units' formatter; NaN reads "NaN m/s" (TL-45).
 - Standard gravity is exact_units' `StandardGravity` ("g_n"), taking no prefix (TL-160).
 
 ### Fixed
