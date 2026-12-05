@@ -1434,7 +1434,8 @@ checked against the code on 3 Dec 2026.
 - 📋 **TL-165 ripple-delete**
   - Delete of a clip leaves a gap (lift); ripple delete closes the gap and moves every later clip of every sync-locked
     track by the same time, so linked sound and picture stay in sync. One step, one undo.
-  - Open: which tracks a host locks by default; user items of other lanes (markers, comments) moving with the clips.
+  - Every lane is sync-locked by default, so a ripple moves all of them; a lane's lock is turned off by hand (a music bed
+    kept in place). Open: user items of other lanes (markers, comments) moving with the clips.
 - 📋 **TL-166 trim-edges**
   - A clip's edge drags either way within its source; the linked clip follows unless a modifier unlinks it; edges snap
     to the playhead and other edges (IX-6).
@@ -1561,6 +1562,8 @@ that model; the new viewer starts here.
 - 📋 **IX-23 wheel-presets**
   - A host picks the wheel's mapping from presets: eventfull's (Shift scrolls time, Ctrl zooms, Alt five times as far,
     TL-145) or DaVinci Resolve's (Ctrl+wheel scrolls time, Alt+wheel zooms). The first piece of IX-11's table.
+  - One mapping for every view of a host; a host's settings page picks a preset or binds keys and gestures by hand
+    (IX-11), and a key may mean different things in different contexts.
 - 📋 **IX-24 viewer-fullscreen**
   - A view command shows the viewer (`FrameView`) fullscreen and back; the host binds its key.
 
