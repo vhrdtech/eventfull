@@ -8,7 +8,8 @@
 
 use std::fmt::{self, Write as _};
 
-use exact_units::Magnitude;
+use exact_units::format::{Format, Minus};
+use exact_units::{Fraction, Magnitude, Prefix};
 use shrink_wrap::prelude::*;
 
 use crate::axis::Orientation;
@@ -229,7 +230,7 @@ impl ValueRange {
             } else {
                 write!(f, "{} to {}", d.round_shown(self.lo), d.round_shown(self.hi))?;
             }
-            write!(f, "{}", d.unit_shown(unit.symbol()))
+            write!(f, "{}", d.unit_shown(unit))
         })
     }
 }
@@ -339,19 +340,27 @@ impl ValueAxis {
 /// A round bound with its unit: a power of ten with a prefix ([decade_text]), any other as [Round::text].
 fn round_shown(r: Round, unit: DisplayUnit<'_>) -> impl fmt::Display + '_ {
     fmt::from_fn(move |f| match r.mantissa {
-        0 => write!(f, "0{}", Unit(unit.symbol())),
+        0 => write!(f, "0{}", unit_after(unit, Prefix::Unit)),
         1 => write!(f, "{}", decade_shown(r.exp10, unit)),
         -1 => write!(f, "{MINUS}{}", decade_shown(r.exp10, unit)),
-        _ => write!(f, "{}{}", r.shown(), Unit(unit.symbol())),
+        _ => write!(f, "{}{}", r.shown(), unit_after(unit, Prefix::Unit)),
     })
 }
 
-/// SI prefixes from atto to exa, by thousands.
-const PREFIXES: [&str; 13] = ["a", "f", "p", "n", "\u{b5}", "m", "", "k", "M", "G", "T", "P", "E"];
-/// Where the empty prefix sits in [PREFIXES].
+/// `unit` after a number in `prefix`, with the space before it, as exact_units writes it: " mm/s"; nothing without a
+/// unit.
+pub(crate) fn unit_after(unit: DisplayUnit<'_>, prefix: Prefix) -> impl fmt::Display + '_ {
+    fmt::from_fn(move |f| match unit.tree() {
+        Some(t) => write!(f, " {}", Format::new().prefix(prefix).unit(&t)),
+        None => Ok(()),
+    })
+}
+
+/// The power of ten by thousands a lane without a unit writes after its digits goes from 10^−18 to 10^18: this many
+/// thousands either side.
 const PREFIX_ONE: i32 = 6;
 
-/// Ten to `exp10` with `unit`, an SI prefix taking the thousands: "100 mA", "10 µA", "1 kV".
+/// Ten to `exp10` with `unit`, in the SI prefix exact_units chooses: "100 mA", "10 µA", "1 kV", "100 mm²".
 ///
 /// Without a unit, or with one that takes no prefix ([super::takes_prefix], [DisplayUnit]), plain decimals from 0.001 to 1000, else
 /// "1e−6": "0.01 °", "1e−6 °".
@@ -362,61 +371,20 @@ pub fn decade_text<'u>(exp10: i32, unit: impl Into<DisplayUnit<'u>>) -> String {
 /// [decade_text], written straight into a formatter.
 pub(crate) fn decade_shown<'u>(exp10: i32, unit: impl Into<DisplayUnit<'u>>) -> impl fmt::Display + 'u {
     let unit = unit.into();
-    fmt::from_fn(move |f| {
-        if !unit.takes_prefix() {
+    fmt::from_fn(move |f| match unit.tree() {
+        Some(t) if unit.takes_prefix() || (unit.read().is_some() && (-3..=3).contains(&exp10)) => {
+            write!(f, "{}", Format::new().minus(Minus::Sign).value(Fraction::pow10(exp10), &t))
+        }
+        _ => {
             if (-3..=3).contains(&exp10) {
                 write!(f, "{}", Round { mantissa: 1, exp10 }.shown())?;
             } else {
                 f.write_str("1e")?;
                 write!(MinusSign::new(f), "{exp10}")?;
             }
-            return write!(f, "{}", Unit(unit.symbol()));
+            write!(f, "{}", unit_after(unit, Prefix::Unit))
         }
-        let (prefix, worth) = prefix_of(exp10, unit);
-        write!(
-            f,
-            "{} {}{}",
-            Round { mantissa: 1, exp10: exp10 - worth }.shown(),
-            prefix_symbol(prefix),
-            unit.symbol()
-        )
     })
-}
-
-/// Centi's power of ten, which a power of the metre takes beside the prefixes by thousands ([DisplayUnit::takes_centi]).
-const CENTI: i32 = -2;
-
-/// The prefix of values whose leading digit is at ten to `decade`, in `unit`: its power of ten, and what a 1 written
-/// in the prefixed unit is worth, that times the unit's power ([DisplayUnit::power]): (−3, −6) for "mm²".
-///
-/// The prefix puts the leading digit from 1 to 999 where one does; of two that do, the one by thousands: 7.4e−4 m² is
-/// "740 mm²", not "7.40 cm²". Where none does, the one that comes closest in decades, and on a tie the one that writes
-/// a fraction: 0.5 m² is "0.500 m²", not "5000 cm²". A unit of power 1 gets the prefix by thousands it always got.
-fn prefix_of(decade: i32, unit: DisplayUnit<'_>) -> (i32, i32) {
-    let power = i32::from(unit.power());
-    let centi = unit.takes_centi().then_some(CENTI);
-    (-PREFIX_ONE..=PREFIX_ONE)
-        .map(|k| 3 * k)
-        .chain(centi)
-        .map(|p| (p, p * power))
-        .min_by_key(|&(p, worth)| {
-            let lead = decade - worth;
-            let off = (-lead).max(lead - 2).max(0);
-            (off, p == CENTI, lead > 2)
-        })
-        .unwrap_or((0, 0))
-}
-
-/// The symbol of the prefix of ten to `p`: "m", "c", "" for none.
-fn prefix_symbol(p: i32) -> &'static str {
-    if p == CENTI {
-        return "c";
-    }
-    usize::try_from(p.div_euclid(3) + PREFIX_ONE)
-        .ok()
-        .and_then(|i| PREFIXES.get(i))
-        .copied()
-        .unwrap_or("")
 }
 
 /// What one stored number is worth, with `unit`: a power of ten with its prefix ([decade_text]), else exactly; without
@@ -563,7 +531,7 @@ pub enum Padding {
 }
 
 /// A figure space: as wide as a digit in a font with tabular digits.
-pub const FIGURE_SPACE: char = '\u{2007}';
+pub const FIGURE_SPACE: char = exact_units::format::FIGURE_SPACE;
 
 /// Where a lane's fixed-width numbers put their digits (TL-157).
 ///
@@ -640,13 +608,12 @@ const UNPREFIXED_DECADE_MIN: i32 = -3;
 /// others carry a power of ten by thousands: "0.561", "561e−9".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LaneDigits {
-    /// What a 1 written in the prefixed unit is worth in the unit, as a power of ten: the prefix's power times the
-    /// unit's ([DisplayUnit::power]), −3 for "mm", −6 for "mm²"; without a unit the power of ten after the digits.
+    /// What a 1 written in the prefixed unit is worth in the unit, as a power of ten: the power of the prefix
+    /// exact_units chooses, on the whole unit ([Self::prefix]), −3 for "mm", −6 for "mm²"; without a unit the power
+    /// of ten after the digits.
     pub exp10: i32,
     /// Decimals after the point, in the prefixed unit.
     pub decimals: usize,
-    /// The prefix's power of ten: a multiple of 3 from −18 (atto) to 18 (exa), or −2 (centi) on a power of the metre.
-    pub prefix_exp10: i32,
 }
 
 impl LaneDigits {
@@ -685,48 +652,55 @@ impl LaneDigits {
     /// ([super::takes_prefix], [DisplayUnit]) writes plain decimals, counted from [UNPREFIXED_DECADE_MIN] at the least.
     fn of_decade(decade: Option<i32>, digits: u8, unit: DisplayUnit<'_>) -> Self {
         let e = decade.unwrap_or(0);
-        let (prefix_exp10, exp10) = if unit.is_empty() && PLAIN_DECADES.contains(&e) {
-            (0, 0)
-        } else if !unit.is_empty() && !unit.takes_prefix() {
-            let e = e.max(UNPREFIXED_DECADE_MIN);
-            let decimals = usize::try_from(i32::from(digits) - 1 - e).unwrap_or(0).min(LANE_DECIMALS_MAX);
-            return Self::plain(decimals);
+        let exp10 = match unit.tree() {
+            None if PLAIN_DECADES.contains(&e) => 0,
+            None => 3 * e.div_euclid(3).clamp(-PREFIX_ONE, PREFIX_ONE),
+            Some(_) => match unit.read() {
+                // every prefix exact_units chooses is a power of ten
+                Some(t) => Format::new().prefix_for(Fraction::pow10(e), &t).pow10().map_or(0, i32::from),
+                None => 0,
+            },
+        };
+        let e = if unit.is_empty() || unit.takes_prefix() {
+            e
         } else {
-            prefix_of(e, unit)
+            e.max(UNPREFIXED_DECADE_MIN)
         };
         let decimals = usize::try_from(i32::from(digits) - 1 - (e - exp10)).unwrap_or(0).min(LANE_DECIMALS_MAX);
-        Self { exp10, decimals, prefix_exp10 }
+        Self { exp10, decimals }
     }
 
     /// Without a prefix, with `decimals` after the point.
     pub const fn plain(decimals: usize) -> Self {
-        Self { exp10: 0, decimals, prefix_exp10: 0 }
+        Self { exp10: 0, decimals }
     }
 
-    /// The SI prefix: "m" for milli, "c" for centi, "" for none.
-    pub fn prefix(self) -> &'static str {
-        prefix_symbol(self.prefix_exp10)
+    /// The SI prefix of [Self::exp10], on the whole unit as exact_units writes it: `Micro` on m² is "mm²". A power of
+    /// ten no prefix names gives none: the value is then written in the unit itself.
+    pub fn prefix(self) -> Prefix {
+        i8::try_from(self.exp10).ok().and_then(Prefix::from_pow10).unwrap_or(Prefix::Unit)
     }
 
     /// `v`, in the unit, with the prefix, the decimals and `unit`: "700 mm/s", "−0.12 mm"; without a unit "0.561",
     /// "561e−9"; NaN and infinities by name.
-    pub fn value_text(self, v: f64, unit: &str) -> String {
+    pub fn value_text<'u>(self, v: f64, unit: impl Into<DisplayUnit<'u>>) -> String {
         self.value_shown(v, unit).to_string()
     }
 
     /// [Self::value_text], written straight into a formatter.
-    pub(crate) fn value_shown(self, v: f64, unit: &str) -> impl fmt::Display + '_ {
+    pub(crate) fn value_shown<'u>(self, v: f64, unit: impl Into<DisplayUnit<'u>>) -> impl fmt::Display + 'u {
         self.fixed_shown(v, unit, None)
     }
 
     /// [Self::value_text] at the fixed width `w` (TL-157): with figure spaces on ±50 V, "\u{2007}\u{2007}5.00 V" and
     /// "−12.30 V"; NaN and infinities at their natural width.
-    pub fn fixed_text(self, v: f64, unit: &str, w: FixedWidth) -> String {
+    pub fn fixed_text<'u>(self, v: f64, unit: impl Into<DisplayUnit<'u>>, w: FixedWidth) -> String {
         self.fixed_shown(v, unit, Some(w)).to_string()
     }
 
     /// [Self::value_text], at the fixed width `w` where there is one, written straight into a formatter.
-    pub(crate) fn fixed_shown(self, v: f64, unit: &str, w: Option<FixedWidth>) -> impl fmt::Display + '_ {
+    pub(crate) fn fixed_shown<'u>(self, v: f64, unit: impl Into<DisplayUnit<'u>>, w: Option<FixedWidth>) -> impl fmt::Display + 'u {
+        let unit = unit.into();
         fmt::from_fn(move |f| {
             let w = w.filter(|_| v.is_finite());
             write!(f, "{}", FixedWidth::shown(w, self.number_shown(v)))?;
@@ -782,12 +756,21 @@ impl LaneDigits {
         FixedWidth::shown(w, self.round_shown(r))
     }
 
-    /// `unit` with the prefix after a space: " mm/s"; without a unit the power of ten, "e−9", or nothing.
-    pub(crate) fn unit_shown(self, unit: &str) -> impl fmt::Display + '_ {
-        fmt::from_fn(move |f| match (unit.is_empty(), self.exp10) {
-            (true, 0) => Ok(()),
-            (true, e) => write!(MinusSign::new(f), "e{e}"),
-            (false, _) => write!(f, " {}{unit}", self.prefix()),
+    /// `unit` with the prefix after a space, as exact_units writes it: " mm/s"; without a unit the power of ten,
+    /// "e−9", or nothing.
+    pub(crate) fn unit_shown(self, unit: DisplayUnit<'_>) -> impl fmt::Display + '_ {
+        fmt::from_fn(move |f| match (unit.tree(), self.exp10) {
+            (Some(_), _) => write!(f, "{}", unit_after(unit, self.prefix())),
+            (None, 0) => Ok(()),
+            (None, e) => write!(MinusSign::new(f), "e{e}"),
+        })
+    }
+
+    /// `unit` with the prefix, without a space before it, as exact_units writes it: "mm²", for a column of numbers.
+    pub(crate) fn unit_alone(self, unit: DisplayUnit<'_>) -> impl fmt::Display + '_ {
+        fmt::from_fn(move |f| match unit.tree() {
+            Some(t) => write!(f, "{}", Format::new().prefix(self.prefix()).unit(&t)),
+            None => Ok(()),
         })
     }
 }
@@ -1034,7 +1017,7 @@ mod tests {
         let three = Digits::DEFAULT.get();
         // ±800 mm/s: millimetres, no decimals
         let mm = LaneDigits::of_range(range((-8, -1), (8, -1)), three, "m/s");
-        assert_eq!(mm, LaneDigits { exp10: -3, decimals: 0, prefix_exp10: -3 });
+        assert_eq!(mm, LaneDigits { exp10: -3, decimals: 0 });
         assert_eq!(mm.value_text(0.7, "m/s"), "700 mm/s");
         assert_eq!(mm.value_text(0.701_234, "m/s"), "701 mm/s");
         assert_eq!(mm.value_text(-0.000_2, "m/s"), "0 mm/s", "a zero has no sign");
@@ -1076,7 +1059,7 @@ mod tests {
         assert_eq!(unit.value_text(-0.000_02, ""), "0.000", "a zero has no sign");
         assert_eq!(unit.value_text(f64::INFINITY, ""), "+inf");
         let tiny = LaneDigits::of_range(range((-5, -7), (5, -7)), 4, "");
-        assert_eq!(tiny, LaneDigits { exp10: -9, decimals: 1, prefix_exp10: -9 });
+        assert_eq!(tiny, LaneDigits { exp10: -9, decimals: 1 });
         assert_eq!(tiny.value_text(-4.012_3e-7, ""), "\u{2212}401.2e\u{2212}9");
         assert_eq!(LaneDigits::of_range(range((0, 0), (25, 5)), 3, "").value_text(1_234_567.0, ""), "1.23e6");
         assert_eq!(LaneDigits::of_range(range((0, 0), (25, 3)), 3, "").value_text(1234.6, ""), "1235");
@@ -1226,7 +1209,7 @@ mod tests {
             (3.2e6, "m\u{b2}", "3.200 km\u{b2}", ""),
             (0.5, "m\u{b2}", "0.5000 m\u{b2}", "the fraction, not 5000 cm²"),
             (5e-3, "m\u{b3}", "5000 cm\u{b3}", "closer than 0.005 m³"),
-            (3e-12, "m^2", "3.000 \u{b5}m^2", "an ASCII power"),
+            (3e-12, "m^2", "3.000 \u{b5}m\u{b2}", "an ASCII power, written as exact_units writes it"),
             (2000.0, "m\u{207b}\u{b9}", "2.000 mm\u{207b}\u{b9}", "(mm)⁻¹ is 1000 m⁻¹"),
             // a power of a unit other than the metre takes the prefixes by thousands only: (µV)² is 1e−12 V²
             (4e-12, "V\u{b2}/Hz", "4.000 \u{b5}V\u{b2}/Hz", ""),
@@ -1276,7 +1259,7 @@ mod tests {
         assert_eq!(r.text("m\u{b2}"), "\u{b1}500 mm\u{b2}");
         assert_eq!(range((0, 0), (8, -5)).text("m\u{b3}"), "0 to 80 cm\u{b3}");
         let d = LaneDigits::of_range(r, 3, "m\u{b2}");
-        assert_eq!(d, LaneDigits { exp10: -6, decimals: 0, prefix_exp10: -3 });
+        assert_eq!(d, LaneDigits { exp10: -6, decimals: 0 });
         let w = FixedWidth::of_lane(r, d, NumberWidth::Fixed { padding: Padding::FigureSpace }).expect("fixed");
         assert_eq!(w.ints, 3);
         assert_eq!(d.fixed_text(-7.4e-5, "m\u{b2}", w), format!("{F}\u{2212}74 mm\u{b2}"));

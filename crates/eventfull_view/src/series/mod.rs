@@ -1111,7 +1111,7 @@ fn ticks(out: &mut Vec<ValueTick>, texts: &mut Texts, map: &ValueMap, (unit, wid
     };
     let w = FixedWidth::of_lane(r, d, width);
     // the bounds in the lane's prefix, the upper with the prefixed unit: "250 mm", "−250"; round, written exactly
-    let hi = texts.push_fmt(format_args!("{}{}", d.round_fixed_shown(r.hi, w), d.unit_shown(unit.symbol())));
+    let hi = texts.push_fmt(format_args!("{}{}", d.round_fixed_shown(r.hi, w), d.unit_shown(unit)));
     let lo = texts.push_fmt(format_args!("{}", d.round_fixed_shown(r.lo, w)));
     out.push(ValueTick { across: map.across(r.hi.value()), text: hi });
     if r.lo.value() < 0.0 && r.hi.value() > 0.0 {

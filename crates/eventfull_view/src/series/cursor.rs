@@ -217,7 +217,7 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             } else {
                 lane
             };
-            write!(f, "{}", digits.fixed_shown(x, unit.symbol(), fixed))
+            write!(f, "{}", digits.fixed_shown(x, unit, fixed))
         })
     };
     for c in 0..channels {

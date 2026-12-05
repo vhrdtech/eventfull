@@ -103,7 +103,7 @@ impl Fields {
         let field = |out: &mut Packet, name: &str, x: &ValueOwned, ty: Option<&TypeOwned>| match quantity(x, ty, &self.bundle) {
             Some(q) => {
                 let d = q.digits(digits);
-                out.field(name, format_args!("{}", d.number_shown(q.x)), &format!("{}{}", d.prefix(), q.symbol));
+                out.field(name, format_args!("{}", d.number_shown(q.x)), &d.unit_alone(q.unit()).to_string());
             }
             None => {
                 out.field(name, format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(x, ty, cx))), "");
@@ -300,15 +300,19 @@ struct Quantity {
 }
 
 impl Quantity {
+    /// Its unit, of its kind.
+    fn unit(&self) -> DisplayUnit<'_> {
+        DisplayUnit::new(&self.symbol, self.kind.as_ref().map(exact_units::DimOwned::as_dim))
+    }
+
     /// The lane's digits of the number, in a prefix where the unit of its kind takes one.
     fn digits(&self, digits: u8) -> LaneDigits {
-        let unit = DisplayUnit::new(&self.symbol, self.kind.as_ref().map(exact_units::DimOwned::as_dim));
-        LaneDigits::of_value(self.x, digits, unit)
+        LaneDigits::of_value(self.x, digits, self.unit())
     }
 
     /// The number and its unit with `digits` significant digits: "12.5 mg", "0.812 g".
     fn shown(&self, digits: u8) -> impl fmt::Display + '_ {
-        self.digits(digits).value_shown(self.x, &self.symbol)
+        self.digits(digits).value_shown(self.x, self.unit())
     }
 }
 
