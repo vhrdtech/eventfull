@@ -45,7 +45,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Units without prefixes take a power of ten past 0.001 to 999999: "45.6e−9 °", not "0.00000 °" (TL-45).
 - Standard gravity is exact_units' `StandardGravity` ("g_n"), taking no prefix (TL-160).
 
-- **Breaking:** the saved layout is on view wire w4.0: a lane colour saved by 0.62.0 does not read (TL-161).
+- **Breaking:** the saved layout is on view wire w4.0; layouts of 0.62.0 do not read (TL-161).
+
 ### Fixed
 
 - A prefix takes its unit's power: 61.3e-6 m³ reads "61.3 cm³", not "61.3 µm³" (TL-45).
