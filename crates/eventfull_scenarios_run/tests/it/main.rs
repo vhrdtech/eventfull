@@ -45,11 +45,16 @@ fn a_run_prints_its_tables_and_writes_the_report() {
             "crash-recovery.checks",
             "project-layers.steps",
             "project-layers.metrics",
-            "project-layers.checks"
+            "project-layers.checks",
+            "review-comments.steps",
+            "review-comments.metrics",
+            "review-comments.checks"
         ]
     );
-    let checks = report.get("project-layers.checks").expect("the checks table");
-    assert!(checks.rows.iter().all(|r| r.get(2).and_then(|c| c.as_text()) == Some("passed")));
+    for table in ["project-layers.checks", "review-comments.checks"] {
+        let checks = report.get(table).expect("the checks table");
+        assert!(checks.rows.iter().all(|r| r.get(2).and_then(|c| c.as_text()) == Some("passed")), "{table}");
+    }
 }
 
 #[test]

@@ -99,6 +99,8 @@ pub struct Stage {
     pub span: Option<TickSpan>,
     /// Lines of state: `layers of motor.phase: 2`.
     pub notes: Vec<String>,
+    /// Whether the window shows the commentary lane over the store.
+    pub comments: bool,
 }
 
 /// One story told in steps: the state the steps share, and each step.

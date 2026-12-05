@@ -286,6 +286,6 @@ impl Scenario for CrashRecovery {
             notes.push(format!("whole file reopened: {} of {written} items back", o.live.unwrap_or(0)));
         }
         let store = self.whole.clone().or_else(|| self.sample.as_ref().map(|s| Arc::clone(&s.store)));
-        Stage { store, span, notes }
+        Stage { store, span, notes, comments: false }
     }
 }

@@ -12,6 +12,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- A `review-comments` scenario: two actors, 500 threads, undo, a rerun, reload and export (SCN-14).
+- `Stage::comments` shows the commentary lane in the scenarios window; callers building `Stage` set it (SCN-14).
+
 ## [0.60.0] - 2026-12-05
 
 ### Added

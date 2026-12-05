@@ -21,6 +21,7 @@ members = ["crates/*"]
 eventfull_audio_out = { path = "crates/eventfull_audio_out" }
 eventfull_core = { path = "crates/eventfull_core" }
 eventfull_datagen = { path = "crates/eventfull_datagen" }
+eventfull_export = { path = "crates/eventfull_export" }
 eventfull_ffmpeg = { path = "crates/eventfull_ffmpeg" }
 eventfull_gallery = { path = "crates/eventfull_gallery" }
 eventfull_gpu = { path = "crates/eventfull_gpu" }

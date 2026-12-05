@@ -197,6 +197,7 @@ impl Scenario for ProjectLayers {
             store: Some(Arc::clone(&sample.store)),
             span: TickSpan::new(Tick(0), Tick(RUN_NS)),
             notes,
+            comments: false,
         }
     }
 }

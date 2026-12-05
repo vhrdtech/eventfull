@@ -1773,6 +1773,8 @@ steps; the same steps run in a window or headless with a report.
   - Moves `eventfull_benchmarks`' store and read benches into scenarios; codec and SIMD microbenchmarks stay.
 - 📋 **SCN-13 lane-render-benches**
   - Moves `eventfull_benchmarks`' lane benches into scenarios: layout headless, painting through SCN-11.
+- ✅ **SCN-14 review-comments**
+  - Two actors, 500 threads on a CAN and video sample: edits, resolve, undo and redo, a rerun under threads, reload, export and CSV import. `crates/eventfull_scenarios/src/review_comments.rs`.
 
 ## Build and CI (`BUILD`)
 
