@@ -12,7 +12,7 @@ use ww_self::{ApiBundleOwned, FieldsOwned, FieldsValueOwned, NumericBaseType, Ty
 
 use super::fallback::{Hex, LABEL_CHARS_MAX};
 use super::packet::Packet;
-use super::resolution::{Peers, Resolution};
+use super::resolution::{Peers, Resolution, Written};
 use super::tooltip::Tooltip;
 use crate::series::DisplayUnit;
 use crate::series::LaneDigits;
@@ -106,8 +106,9 @@ impl Fields {
         // a quantity's number in its prefix, the prefix and unit in the unit's column
         let field = |out: &mut Packet, name: &str, x: &ValueOwned, ty: Option<&TypeOwned>| match quantity(x, ty, &self.bundle) {
             Some(q) => {
-                let d = q.digits(digits, &peers);
-                out.field(name, format_args!("{}", d.number_shown(q.x, q.unit())), &d.unit_alone(q.unit()).to_string());
+                let w = q.digits(digits, &peers);
+                let number = w.digits.number_shown(q.x, q.unit());
+                out.field(name, format_args!("{}{number}", w.mark()), &w.digits.unit_alone(q.unit()).to_string());
             }
             None => {
                 out.field(name, format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(x, ty, cx.among(&peers)))), "");
@@ -336,13 +337,16 @@ impl Quantity {
     }
 
     /// The lane's digits of the number among `peers`, in a prefix where the unit of its kind takes one.
-    fn digits(&self, digits: u8, peers: &Peers) -> LaneDigits {
+    fn digits(&self, digits: u8, peers: &Peers) -> Written {
         self.resolution.digits(self.x, digits, self.unit(), peers)
     }
 
-    /// The number and its unit with `digits` significant digits: "12.5 mg", "0.812 g".
+    /// The number and its unit with `digits` significant digits: "12.5 mg", "0.812 g", "≈0 mm".
     fn shown(&self, digits: u8, peers: &Peers) -> impl fmt::Display + '_ {
-        self.digits(digits, peers).value_shown(self.x, self.unit())
+        let w = self.digits(digits, peers);
+        let mark = w.mark();
+        let value = w.digits.value_shown(self.x, self.unit());
+        fmt::from_fn(move |f| write!(f, "{mark}{value}"))
     }
 }
 
