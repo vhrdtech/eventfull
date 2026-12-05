@@ -849,12 +849,25 @@ checked against the code on 3 Dec 2026.
     derivative.
 - 🚧 **TL-46 state-track-rules**
   - A state track draws each state as a band from its start to the next state's, named inside where it fits; equal
-    neighbours merge, and the last state runs to the run's end (a live run's newest tick). The colour comes from the
+    neighbours merge, and the last state runs to the run's end (a live run's newest tick). A state holds only within
+    the stretch its run owns (TL-180). The colour comes from the
     decoder's category (TL-40), else from the value's bytes. States starting within one point make one mixed mark,
     so a frame reads a few items a point (`STATE_STEPS_PER_PX_MAX`).
   - Where: `eventfull_view/src/events/states.rs`, `Glyph::State`; gallery page "States as bands".
   - Open: value-to-label and value-to-colour maps, thresholds to named states, a hold or timeout policy, an "unknown"
     look, pending states, hideable labels, a choice between bands and ticks per lane.
+- ✅ **TL-180 state-within-run**
+  - A state holds only within the stretch of ticks its run owns: a band ends at the next state or at its stretch's
+    end, whichever is first. A gap between two runs shows no band, and equal states on its two sides stay apart.
+    The last state of a run being written ends at its live edge (`Store::covered`). An icon or the cursor in a gap
+    reads no state.
+  - Where: `eventfull_view/src/events/layers.rs` (`EventLayers::held_to`), `events/states.rs`, `icons/lane.rs`
+    (`read_state`).
+  - Tested: view `tests/it/states.rs` `a_state_ends_with_the_run_that_wrote_it`, `tests/it/icons.rs`
+    `a_state_icon_in_a_gap_between_runs_shows_nothing`; timeline `tests/ui/widget.rs`
+    `a_state_track_of_two_runs_draws_nothing_in_the_gap`.
+  - Open: a stretch of an older run that resumes after a newer layer shows nothing until its run's next state; the
+    state its run held there is not read.
 - 🚧 **TL-47 ruler-design**
   - `eventfull_view::ruler` lays out exact wall time and offsets on one ladder along a `TimeAxis`: styles A B C (S2),
     UTC dates, fades, size (S30).
@@ -1506,7 +1519,7 @@ checked against the code on 3 Dec 2026.
     as" or `lanes.form` sets it (`LaneDef::form`, view wire w3.1). Other tracks have the choice disabled, saying why.
   - Icons sit on multiples of the shortest 1-2-5 step that leaves an icon's side and gap, so a pan keeps each on its
     tick. Each holds the last sample or state at or before its tick, as the cursor readout does, up to the run's live
-    edge. The icon nearest the cursor shows the value at the cursor, outlined in the accent.
+    edge; a state only within its run's stretch (TL-180). The icon nearest the cursor shows the value at the cursor, outlined in the accent.
   - A renderer (`IconRenderer`) paints a value into a rect through an `IconPainter`, in the lane's colour and the
     theme's. `Decoders::register_icons` registers one by track label or item type; else `DefaultIcon` picks by what
     the track holds: a needle for an angle (the unit through exact_units, or the look's wrap), a dot in a box for x

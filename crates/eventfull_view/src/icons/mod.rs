@@ -5,7 +5,7 @@
 //! shortest of 1, 2 and 5 times a power of ten ticks that leaves an icon's width of room between samples, so a pan
 //! keeps every icon on its tick and only a zoom past a rung changes the step. At each sample the lane reads the
 //! track's value as a series lane's cursor holds it: the last sample at or before it, up to the run's live edge; a
-//! state track's state from its start to the next. The icon nearest the cursor shows the value at the cursor itself,
+//! state track's state from its start to the next, within its run's stretch. The icon nearest the cursor shows the value at the cursor itself,
 //! highlighted.
 //!
 //! An [IconRenderer] draws one value into a rect through an [IconPainter], the timeline's egui painter or a

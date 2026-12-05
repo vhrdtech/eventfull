@@ -558,20 +558,34 @@ impl SampleStore {
     ///
     /// The store refused.
     pub fn state_events(&self, label: &str, items: &[(i64, &[u8])]) -> Result<TrackId, SampleError> {
-        let (mut w, number) = self.chunk_run(label, 0)?;
-        // a state record has a tick and an item: instants without flags
-        let d = ww_tape::TrackDefOwned {
-            repeat: ww_tape::TrackRepeat::STATE,
-            items: ww_tape::ItemsOwned::RawBytes,
-            kind: ww_tape::TrackKindOwned::Events(ww_tape::EventsDef::INSTANTS),
-            ..def(label, number)
-        };
-        let mut e = w.add_events_track(&d)?;
-        for (t, payload) in items {
-            e.push(Tick(*t), Tick(*t), 0, payload)?;
+        self.state_runs(label, &[StateRun { span: (0, CHUNK_NS), items }])
+    }
+
+    /// Writes state events track `label` as a closed run per entry of `runs`, one after another, each put over its
+    /// span. Spans apart leave a gap that no run owns.
+    ///
+    /// # Errors
+    ///
+    /// No run, a span that ends before it starts, or the store refused.
+    pub fn state_runs(&self, label: &str, runs: &[StateRun<'_>]) -> Result<TrackId, SampleError> {
+        let mut track = None;
+        for (k, StateRun { span: (start, end), items }) in (0u32..).zip(runs) {
+            let (mut w, number) = self.chunk_run(label, k)?;
+            // a state record has a tick and an item: instants without flags
+            let d = ww_tape::TrackDefOwned {
+                repeat: ww_tape::TrackRepeat::STATE,
+                items: ww_tape::ItemsOwned::RawBytes,
+                kind: ww_tape::TrackKindOwned::Events(ww_tape::EventsDef::INSTANTS),
+                ..def(label, number)
+            };
+            let mut e = w.add_events_track(&d)?;
+            for (t, payload) in *items {
+                e.push(Tick(*t), Tick(*t), 0, payload)?;
+            }
+            drop(e);
+            track = Some(self.put_over(w, &d, (*start, *end))?);
         }
-        drop(e);
-        self.put_chunk(w, &d, 0)
+        track.ok_or(SampleError::Empty)
     }
 
     /// A run for chunk `k` of track `label`, and its clock's number.
@@ -584,15 +598,29 @@ impl SampleStore {
     }
 
     /// Closes run `w` of track `d` and puts it over the chunk from tick `start`.
-    fn put_chunk(&self, mut w: StoreWriter, d: &ww_tape::TrackDefOwned, start: i64) -> Result<TrackId, SampleError> {
+    fn put_chunk(&self, w: StoreWriter, d: &ww_tape::TrackDefOwned, start: i64) -> Result<TrackId, SampleError> {
+        self.put_over(w, d, (start, start + CHUNK_NS))
+    }
+
+    /// Closes run `w` of track `d` and puts it over the ticks from `start` to `end`, `end` excluded.
+    fn put_over(&self, mut w: StoreWriter, d: &ww_tape::TrackDefOwned, (start, end): (i64, i64)) -> Result<TrackId, SampleError> {
         let run = w.id();
         w.close(CloseAs::Closed)?;
-        let span = eventfull_time::TickSpan::new(Tick(start), Tick(start + CHUNK_NS)).ok_or(SampleError::Empty)?;
+        let span = eventfull_time::TickSpan::new(Tick(start), Tick(end)).ok_or(SampleError::Empty)?;
         let id = track_def_id(d);
         self.store
             .put(run, &[id], Some(eventfull_core::ClockSpan { clock: crate::HOST, span }), Aborted::Refuse)?;
         Ok(id)
     }
+}
+
+/// One run of a state track written by [SampleStore::state_runs].
+#[derive(Debug, Clone, Copy)]
+pub struct StateRun<'a> {
+    /// The ticks the run is put over, start to end, end excluded.
+    pub span: (i64, i64),
+    /// Its states: start tick and payload, each the track's state from its start on.
+    pub items: &'a [(i64, &'a [u8])],
 }
 
 /// A chunk of [SampleStore::chunk_events] and [SampleStore::chunk_series]: 1 s.

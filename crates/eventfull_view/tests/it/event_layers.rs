@@ -16,18 +16,18 @@ const CHUNKS: u32 = 4;
 const PER_CHUNK: u32 = 1000;
 
 /// The runs owning the track's ticks, in order, each with its owned span.
-fn owners(t: &TimelineTrack) -> Vec<(RunId, TickSpan)> {
+pub(crate) fn owners(t: &TimelineTrack) -> Vec<(RunId, TickSpan)> {
     let every = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("ordered");
     t.coverage(every).into_iter().filter_map(|c| Some((c.owner?.run, c.span))).collect()
 }
 
 /// Each run of `owned` opened.
-fn held(s: &SampleStore, owned: &[(RunId, TickSpan)]) -> Vec<HeldRun> {
+pub(crate) fn held(s: &SampleStore, owned: &[(RunId, TickSpan)]) -> Vec<HeldRun> {
     owned.iter().map(|(run, _)| s.store.read_run(*run).expect("the run reads")).collect()
 }
 
 /// The reads of track `t` in `run`.
-fn reads_of<'r>(run: &'r HeldRun, t: &TimelineTrack) -> EventReads<'r> {
+pub(crate) fn reads_of<'r>(run: &'r HeldRun, t: &TimelineTrack) -> EventReads<'r> {
     run.chain_of(t.id).event_reads(t.id).expect("event reads")
 }
 

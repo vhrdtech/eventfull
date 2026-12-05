@@ -4,9 +4,12 @@
 use std::ops::Range;
 use std::sync::OnceLock;
 
+use eventfull_samples::store::{SampleStore, StateRun};
 use eventfull_samples::{EventsRun, Item, events_run, ns_clock};
 use eventfull_time::Tick;
-use eventfull_view::events::{EventLane, EventLayers, Glyph, STATE_STEPS_PER_PX_MAX, StateLaneInput, layout_states_into, value_category};
+use eventfull_view::events::{
+    EventLane, EventLayer, EventLayers, Glyph, STATE_STEPS_PER_PX_MAX, StateLaneInput, layout_states_into, value_category,
+};
 use eventfull_view::{Texts, TimeAxis};
 
 use crate::events::{LINE_PX, axis, width};
@@ -42,12 +45,17 @@ fn run() -> &'static EventsRun {
 /// The state lane of `run` over `axis`, its last state to `end`.
 fn lane_of(run: &EventsRun, axis: &TimeAxis, end: Option<i64>) -> EventLane {
     let reads = run.reads().expect("reads");
+    lane_over(EventLayers::One(&reads), run.clock(), axis, end)
+}
+
+/// The state lane of `layers` over `axis`, its last state to `end`, each band named by its payload.
+fn lane_over(layers: EventLayers<'_, '_>, clock: &eventfull_time::Clock, axis: &TimeAxis, end: Option<i64>) -> EventLane {
     let look = |o: u64, _: u32, out: &mut Texts| {
-        reads.with_payload(o, |p| out.list_str(&String::from_utf8_lossy(p))).expect("a payload");
+        layers.with_payload(o, |p| out.list_str(&String::from_utf8_lossy(p))).expect("a payload");
     };
     let input = StateLaneInput {
         axis,
-        clock: run.clock(),
+        clock,
         across_px: 24.0,
         labels: true,
         width: &width,
@@ -57,7 +65,7 @@ fn lane_of(run: &EventsRun, axis: &TimeAxis, end: Option<i64>) -> EventLane {
         end: end.map(Tick),
     };
     let mut lane = EventLane::default();
-    layout_states_into(EventLayers::One(&reads), &input, &mut lane).expect("a state lane");
+    layout_states_into(layers, &input, &mut lane).expect("a state lane");
     lane
 }
 
@@ -153,4 +161,67 @@ fn a_dense_track_reads_a_few_steps_a_point() {
         "mixed marks where states crowd"
     );
     assert_eq!(l.truncated_at, None, "within the bound");
+}
+
+/// Two runs of a state track, one after another with a gap between them: run 1 put over 0 to 2 s, run 2 over 3 to
+/// 5 s, its first state at 3.5 s, equal to run 1's last.
+pub(crate) fn two_runs() -> (SampleStore, std::sync::Arc<eventfull_store::TimelineTrack>) {
+    let s = SampleStore::new(7).expect("a store");
+    let one: [(i64, &[u8]); 2] = [(0, b"a"), (S, b"b")];
+    let two: [(i64, &[u8]); 2] = [(3 * S + S / 2, b"b"), (4 * S, b"c")];
+    let id = s
+        .state_runs(
+            "mode",
+            &[
+                StateRun { span: (0, 2 * S), items: &one },
+                StateRun { span: (3 * S, 5 * S), items: &two },
+            ],
+        )
+        .expect("the runs");
+    let t = s.store.timeline().expect("timeline").track(id).expect("the track");
+    (s, t)
+}
+
+/// The layers of `t` over `runs`, `owned`'s runs opened: a stretch each.
+pub(crate) fn layers_of<'r>(
+    t: &eventfull_store::TimelineTrack,
+    owned: &[(eventfull_core::RunId, eventfull_time::TickSpan)],
+    runs: &'r [eventfull_store::HeldRun],
+) -> Vec<EventLayer<'r>> {
+    owned
+        .iter()
+        .zip(runs)
+        .map(|((_, span), run)| {
+            EventLayer::new(crate::event_layers::reads_of(run, t), span.start().0, Some(span.end().0)).expect("a layer")
+        })
+        .collect()
+}
+
+/// A state holds only within the stretch its run owns: run 1's last state ends at run 1's end, the gap and run 2's
+/// ticks before its first state show nothing, equal states on both sides of the gap stay apart, and run 2's last
+/// state ends at its run's end, not at another end the lane is given, later or earlier.
+#[test]
+fn a_state_ends_with_the_run_that_wrote_it() {
+    let (s, t) = two_runs();
+    let owned = crate::event_layers::owners(&t);
+    assert_eq!(owned.len(), 2, "a stretch per run: {owned:?}");
+    let runs = crate::event_layers::held(&s, &owned);
+    let layers = layers_of(&t, &owned, &runs);
+    let clock = ns_clock().expect("a clock");
+    let whole = axis(&clock, 0.0, 6.0, 600.0);
+    let l = lane_over(EventLayers::from(&layers), &clock, &whole, Some(6 * S));
+    let earlier = lane_over(EventLayers::from(&layers), &clock, &whole, Some(2 * S));
+    assert_eq!(marks(&earlier), marks(&l), "the stretches' own ends, whatever end the lane is given");
+    assert_eq!(
+        marks(&l),
+        [
+            (0, S, 0..1, false),
+            (S, 2 * S, 1..2, false),
+            (3 * S + S / 2, 4 * S, 2..3, false),
+            (4 * S, 5 * S, 3..4, false)
+        ],
+        "no band through the gap"
+    );
+    let gap = lane_over(EventLayers::from(&layers), &clock, &axis(&clock, 2.2, 1.0, 400.0), Some(6 * S));
+    assert_eq!(marks(&gap), [], "a window in the gap shows nothing");
 }

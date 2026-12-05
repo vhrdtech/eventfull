@@ -10,6 +10,9 @@
 //! first stretch keeps its run's ordinals, each next one goes on from where the one before ended. A lane, its
 //! hover and its decoder speak these ordinals; [EventLayers::locate] gives the run's reads and its own ordinal back.
 //! A track of one run is one layer of all its items, numbered as its run numbers them.
+//!
+//! A stretch keeps where it ends: an item holds nothing past it ([EventLayers::held_to]), so a state track's last
+//! state of a run ends with the run's stretch and a gap between two runs shows nothing.
 
 use std::ops::Range;
 
@@ -21,6 +24,8 @@ pub struct EventLayer<'r> {
     pub reads: EventReads<'r>,
     /// The ordinals of the items starting in the stretch, in the run's numbering.
     pub own: Range<u64>,
+    /// The tick where the stretch ends, excluded; None for a stretch reaching the track's end.
+    to: Option<i64>,
 }
 
 impl<'r> EventLayer<'r> {
@@ -35,7 +40,7 @@ impl<'r> EventLayer<'r> {
             Some(t) => reads.lower_bound(t)?,
             None => reads.end_ordinal(),
         };
-        Ok(Self { own: start..end.max(start), reads })
+        Ok(Self { own: start..end.max(start), reads, to })
     }
 
     /// Whether it shows every item its reads hold.
@@ -88,6 +93,8 @@ pub(crate) struct Part<'a, 'r> {
     pub reads: &'a EventReads<'r>,
     pub own: Range<u64>,
     pub base: u64,
+    /// Where its stretch ends, excluded; None for one reaching the track's end.
+    pub to: Option<i64>,
 }
 
 impl Part<'_, '_> {
@@ -133,16 +140,16 @@ impl<'a, 'r> Iterator for Parts<'a, 'r> {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            let (reads, own) = match self.layers {
+            let (reads, own, to) = match self.layers {
                 EventLayers::One(reads) => {
                     if self.next > 0 {
                         return None;
                     }
-                    (reads, reads.first_ordinal()?..reads.end_ordinal())
+                    (reads, reads.first_ordinal()?..reads.end_ordinal(), None)
                 }
                 EventLayers::Many(layers) => {
                     let l = layers.get(self.next)?;
-                    (&l.reads, l.own.clone())
+                    (&l.reads, l.own.clone(), l.to)
                 }
             };
             let index = self.next;
@@ -152,7 +159,7 @@ impl<'a, 'r> Iterator for Parts<'a, 'r> {
             }
             let base = *self.base.get_or_insert(own.start);
             self.base = Some(base + (own.end - own.start));
-            return Some(Part { index, reads, own, base });
+            return Some(Part { index, reads, own, base, to });
         }
     }
 }
@@ -181,6 +188,12 @@ impl<'a, 'r> EventLayers<'a, 'r> {
         let p = self.part_of(o)?;
         let at = p.run(o);
         (at < p.reads.open_first()).then_some((p.index, at))
+    }
+
+    /// The tick where the item at the lane's ordinal `o` holds no more, excluded: the end of the stretch its run owns.
+    /// None for an item of a layer reaching the track's end, of one run alone, and for an ordinal no layer has.
+    pub fn held_to(self, o: u64) -> Option<i64> {
+        self.part_of(o)?.to
     }
 
     /// The lane's ordinal of the first item shown; None when no layer holds one.

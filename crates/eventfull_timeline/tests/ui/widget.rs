@@ -9,7 +9,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use eventfull_core::TrackId;
 use eventfull_samples::SampleError;
-use eventfull_samples::store::{LiveSeries, SampleStore};
+use eventfull_samples::store::{CHUNK_NS, LiveSeries, SampleStore, StateRun};
 use eventfull_store::SeriesChain;
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
 use eventfull_timeline::frame::AlongMap;
@@ -1325,7 +1325,8 @@ fn a_series_of_chunk_runs_draws_no_seam() {
     assert_eq!(lane.envelopes.len(), 1, "one envelope over the chunks");
 }
 
-/// A state track draws each state as a band to the next state's start, the last to the run's end (TL-46).
+/// A state track draws each state as a band to the next state's start, the last to the end of its run's put, not to
+/// the main run's end (TL-46, TL-180).
 #[test]
 fn a_state_track_draws_its_states_as_bands() {
     let sample = SampleStore::new(9).expect("sample store");
@@ -1348,14 +1349,50 @@ fn a_state_track_draws_its_states_as_bands() {
         [
             (100 * ms, 300 * ms, 0..1, true),
             (300 * ms, 700 * ms, 1..2, true),
-            (700 * ms, RUN_NS, 2..3, true)
+            (700 * ms, CHUNK_NS, 2..3, true)
         ],
-        "a band per state, the last to the run's end; the store keeps no put of an equal state"
+        "a band per state, the last to its run's end; the store keeps no put of an equal state"
     );
     let texts: Vec<&str> = lane.labels.iter().map(|l| lane.text(l)).collect();
     assert_eq!(texts, ["idle", "run", "done"], "each band named inside it");
     let colour = |k: usize| lane.marks.get(k).and_then(|m| m.category);
     assert!(colour(0).is_some() && colour(0) != colour(1), "states of other values in other colours");
+}
+
+/// A state track of two runs with a gap between them draws each state only within its run: run 1's last state ends
+/// at run 1's end, the gap shows nothing (TL-180).
+#[test]
+fn a_state_track_of_two_runs_draws_nothing_in_the_gap() {
+    const S: i64 = 1_000_000_000;
+    let sample = SampleStore::new(9).expect("sample store");
+    let one: [(i64, &[u8]); 2] = [(0, b"idle"), (S / 2, b"run")];
+    let two: [(i64, &[u8]); 2] = [(3 * S + S / 2, b"run"), (4 * S, b"done")];
+    let track = sample
+        .state_runs(
+            "robot.mode",
+            &[
+                StateRun { span: (0, 2 * S), items: &one },
+                StateRun { span: (3 * S, 5 * S), items: &two },
+            ],
+        )
+        .expect("two runs");
+    let mut h = harness_of(over_seconds(state_of(sample), 6.0), crate::alloc::count_this_thread);
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Events(lane)) = t.body(track) else {
+        panic!("laid out: {:?}", t.lane_error(track))
+    };
+    let bands: Vec<(i64, i64, Range<u64>)> = lane.marks.iter().map(|m| (m.start.0, m.end.0, m.ordinals.clone())).collect();
+    assert_eq!(
+        bands,
+        [
+            (0, S / 2, 0..1),
+            (S / 2, 2 * S, 1..2),
+            (3 * S + S / 2, 4 * S, 2..3),
+            (4 * S, 5 * S, 3..4)
+        ],
+        "no band through the gap"
+    );
 }
 
 /// The glyph of item `ordinal` in the events lane of `track`, as last laid out.

@@ -1062,7 +1062,8 @@ fn lay_out_events(
 }
 
 /// Lays out the lane of the state events track `facts`, `across_px` thick, into `body`: each state a band to the next
-/// state's start, the last to the run's end on the view's axis (TL-46); its labels' floats to `digits`.
+/// state's start within the stretch its run owns, the last of a stretch reaching the track's end to the run's end on
+/// the view's axis (TL-46, TL-180); its labels' floats to `digits`.
 fn lay_out_states(
     store: &Store,
     readers: &mut Readers,

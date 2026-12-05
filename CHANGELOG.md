@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A state band ends with its run's stretch: nothing draws in a gap between two runs (TL-180).
+
 ## [0.65.1] - 2026-12-06
 
 ### Added

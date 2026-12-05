@@ -530,3 +530,43 @@ fn a_poses_box_spans_its_x_and_y_only() {
     track.range = Some((-2.0, 2.0));
     assert_eq!(lay(&track), (-2.0, 2.0), "declared, it wins");
 }
+
+/// An icon of a state track over two runs with a gap shows a state only within the run that wrote it: none in the
+/// gap, none in run 2's ticks before its first state, run 2's to its stretch's end past an earlier end the lane is
+/// given; the cursor in the gap reads no state.
+#[test]
+fn a_state_icon_in_a_gap_between_runs_shows_nothing() {
+    let (s, t) = crate::states::two_runs();
+    let owned = crate::event_layers::owners(&t);
+    let runs = crate::event_layers::held(&s, &owned);
+    let layers = crate::states::layers_of(&t, &owned, &runs);
+    let layers = EventLayers::from(&layers);
+    let look = |o: u64, _: u32, out: &mut Texts| {
+        layers.with_payload(o, |p| out.list_str(&String::from_utf8_lossy(p))).expect("a payload");
+    };
+    let clock = ns_clock().expect("a clock");
+    let a = axis(&clock, 0.0, 6.0, 300.0);
+    let input = IconLaneInput {
+        axis: &a,
+        clock: &clock,
+        across_px: 24.0,
+        cursor: Some(Tick(5 * S / 2)),
+        end: Some(Tick(2 * S)),
+        track: &IconTrack::states("mode"),
+    };
+    let mut lane = IconLane::default();
+    let states = IconStates { look: &look, category: &|_| None };
+    lane.layout_states(layers, &input, states).expect("an icon lane of states");
+    let expected = |t: i64| match t {
+        t if (0..S).contains(&t) => Some("a"),
+        t if (S..2 * S).contains(&t) => Some("b"),
+        t if (7 * S / 2..4 * S).contains(&t) => Some("b"),
+        t if (4 * S..5 * S).contains(&t) => Some("c"),
+        _ => None,
+    };
+    let shown: Vec<(i64, Option<&str>)> = lane.icons.iter().map(|i| (i.tick.0, lane.value(i).and_then(|v| v.label))).collect();
+    assert!(shown.iter().any(|(t, _)| (2 * S..7 * S / 2).contains(t)), "icons in the gap: {shown:?}");
+    for (t, label) in shown {
+        assert_eq!(label, expected(t), "at {t}");
+    }
+}

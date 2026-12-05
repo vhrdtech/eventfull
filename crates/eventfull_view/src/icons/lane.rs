@@ -319,7 +319,8 @@ impl IconLane {
     }
 
     /// Lays the lane out over `input`'s window from the state events track over `layers`: each icon shows the state
-    /// at its tick, from the state's start to the next state's, the last up to the run's end. `states` gives each
+    /// at its tick, from the state's start to the next state's within the stretch its run owns, the last up to the
+    /// run's end; a gap between runs shows none. `states` gives each
     /// state's label, the shortest its decoder lists, and its colour category, else one from its bytes.
     ///
     /// # Errors
@@ -373,7 +374,7 @@ impl IconLane {
         Ok(())
     }
 
-    /// The state over `layers` at `t`, up to `end`, into the lane's buffers.
+    /// The state over `layers` at `t`, up to `end` and within the stretch its run owns, into the lane's buffers.
     fn read_state(
         &mut self,
         layers: EventLayers<'_, '_>,
@@ -382,13 +383,19 @@ impl IconLane {
         states: IconStates<'_>,
     ) -> Result<Option<Read>, StoreError> {
         let Some(first) = layers.first_ordinal() else { return Ok(None) };
-        if end.is_some_and(|end| t > end) {
-            return Ok(None);
-        }
         let after = layers.lower_bound(t.0.saturating_add(1))?;
         let Some(o) = after.checked_sub(1).filter(|o| *o >= first) else {
             return Ok(None);
         };
+        // a state holds only within the stretch its run owns, none in a gap between runs; that of a stretch reaching
+        // the track's end up to `end`
+        let past = match layers.held_to(o) {
+            Some(h) => t.0 >= h,
+            None => end.is_some_and(|end| t > end),
+        };
+        if past {
+            return Ok(None);
+        }
         let Some(times) = layers.times(o)? else { return Ok(None) };
         self.labels.clear();
         let start = self.labels.list_start();

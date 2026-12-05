@@ -2,10 +2,12 @@
 //!
 //! An item of a state track is the track's state from its start on ([eventfull_store::ChainReader::state_at]). The
 //! lane draws the state in force at the window's start, then each state that follows, as a mark with
-//! [Glyph::State]; the last runs to the run's end ([StateLaneInput::end]). Of items with one start, the last written
-//! is in force. Neighbouring states of equal value merge into one band. A band's colour category comes from the
-//! decoder, else from its value's bytes, so a value keeps its colour wherever it shows. A label goes inside its band
-//! where it fits.
+//! [Glyph::State]. A state holds only within the stretch of ticks its run owns ([EventLayers::held_to]): a band ends
+//! at the next state or at its stretch's end, whichever comes first, so a gap between two runs shows nothing. The
+//! last state of a stretch reaching the track's end runs to the run's end ([StateLaneInput::end]). Of items with one
+//! start, the last written is in force. Neighbouring states of equal value merge into one band where they touch. A
+//! band's colour category comes from the decoder, else from its value's bytes, so a value keeps its colour wherever
+//! it shows. A label goes inside its band where it fits.
 //!
 //! What a frame reads follows the pixels, never the track's length: where several states start within one point, the
 //! lane draws one mixed mark for them and goes on at the first state starting in a later point, found by a binary
@@ -44,7 +46,8 @@ pub struct StateLaneInput<'a> {
     pub look: &'a dyn Fn(u64, u32, &mut Texts),
     /// The decoder's colour category of an item by its ordinal; None colours a state by its value's bytes.
     pub category: &'a dyn Fn(u64) -> Option<u8>,
-    /// Where the last state ends: the run's end, a live run's newest tick. None runs it to the window's end.
+    /// Where the last state of a stretch reaching the track's end ends: the run's end, a live run's newest tick. None
+    /// runs it to the window's end. A stretch with an end of its own ends its last state there.
     pub end: Option<Tick>,
 }
 
@@ -184,8 +187,12 @@ impl Walk<'_, '_> {
                 o = last;
                 continue;
             }
-            let to = next.unwrap_or(self.end.max(s));
             let in_force = past - 1;
+            // a state holds to the next state, within the stretch its run owns; the last of a stretch reaching the
+            // track's end to the run's end
+            let held = self.layers.held_to(in_force);
+            let reach = next.unwrap_or(held.unwrap_or(self.end));
+            let to = held.map_or(reach, |h| reach.min(h)).max(s);
             let same = self
                 .layers
                 .with_payload(in_force, |p| {
@@ -207,7 +214,8 @@ impl Walk<'_, '_> {
                 let category = (input.category)(in_force).or_else(|| Some(value_category(value)));
                 lane.marks.push(state_mark((s, to), (o..past, category, false), along, len));
             }
-            merging = true;
+            // a band cut short at its stretch's end leaves a gap the next band does not merge across
+            merging = next.is_some_and(|n| to >= n);
             o = past;
         }
         Ok(None)
