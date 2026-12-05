@@ -5,8 +5,7 @@ use eventfull_core::{EntryRef, ThreadState};
 use eventfull_store::{Author, Post, Store};
 use eventfull_time::Tick;
 
-use super::{CommentError, CommentView, ShownThread};
-use crate::edit::Editor;
+use super::{CommentError, CommentView, CommentWriter, ShownThread, Written};
 use crate::exact::{Grid, civil_from_days};
 use crate::ruler::fmt_wall_exact;
 use crate::state::ViewState;
@@ -14,11 +13,11 @@ use crate::state::ViewState;
 /// What a batch action did: each thread changed by one entry of its own, so an undo takes them back one at a time.
 #[derive(Debug, Default)]
 pub struct Batch {
-    /// The threads changed, in the order asked, each with the entry that changed it.
-    pub done: Vec<(EntryRef, EntryRef)>,
+    /// The threads changed, in the order asked, each with what the writer did.
+    pub done: Vec<(EntryRef, Written)>,
     /// The threads already as asked: resolved ones a resolve skips, open ones a reopen skips.
     pub skipped: Vec<EntryRef>,
-    /// The threads the editor or the view refused, with why.
+    /// The threads the writer or the view refused, with why.
     pub failed: Vec<(EntryRef, CommentError)>,
 }
 
@@ -53,13 +52,13 @@ impl CommentView {
     }
 
     /// Resolves or reopens each thread of `roots` the view shows, one entry each; threads already so are skipped.
-    pub fn set_state_all(&mut self, roots: &[EntryRef], state: ThreadState, editor: &mut Editor, store: &Store) -> Batch {
+    pub fn set_state_all(&mut self, roots: &[EntryRef], state: ThreadState, writer: &mut dyn CommentWriter, store: &Store) -> Batch {
         let mut batch = Batch::default();
         for &root in roots {
             let already = self.thread(root).map(|t| t.thread().is_resolved() == (state == ThreadState::Resolved));
             match already {
                 Some(true) => batch.skipped.push(root),
-                _ => match self.set_state(root, state, editor, store) {
+                _ => match self.set_state(root, state, writer, store) {
                     Ok(at) => batch.done.push((root, at)),
                     Err(e) => batch.failed.push((root, e)),
                 },
@@ -69,10 +68,10 @@ impl CommentView {
     }
 
     /// Deletes each thread of `roots` with its replies and drawings, one entry each.
-    pub fn delete_all(&mut self, roots: &[EntryRef], editor: &mut Editor, store: &Store) -> Batch {
+    pub fn delete_all(&mut self, roots: &[EntryRef], writer: &mut dyn CommentWriter, store: &Store) -> Batch {
         let mut batch = Batch::default();
         for &root in roots {
-            match self.delete(root, editor, store) {
+            match self.delete(root, writer, store) {
                 Ok(at) => batch.done.push((root, at)),
                 Err(e) => batch.failed.push((root, e)),
             }

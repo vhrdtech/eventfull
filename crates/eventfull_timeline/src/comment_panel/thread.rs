@@ -4,9 +4,9 @@
 use egui::{Button, CollapsingHeader, RichText, TextEdit, Ui};
 use eventfull_core::{EntryRef, OnOwned, ThreadState};
 use eventfull_store::{AnchorState, Post, Tracks};
-use eventfull_view::EditIntent;
-use eventfull_view::comments::{CommentError, Draft, DraftOf, author_name, post_author, state_change, thread_time, wall_text};
-use eventfull_view::edit::EditAction;
+use eventfull_view::comments::{
+    CommentError, CommentWrite, Draft, DraftOf, author_name, post_author, state_change, thread_time, wall_text,
+};
 
 use super::{Act, CommentPanel, TEXT_ROWS, track_name};
 use crate::theme::Theme;
@@ -128,7 +128,7 @@ fn post(ui: &mut Ui, theme: &Theme, post: &Post, root: bool, act: &mut Act<'_>) 
                 "Deletes this reply"
             };
             if ui.small_button(delete).on_hover_text(hint).clicked() {
-                match act.comments.delete(post.id, act.editor, act.store) {
+                match act.comments.delete(post.id, act.writer, act.store) {
                     Ok(_) => act.done(if root {
                         "thread deleted".to_owned()
                     } else {
@@ -191,7 +191,7 @@ fn edit_box(ui: &mut Ui, theme: &Theme, act: &mut Act<'_>) {
     }
     ui.horizontal(|ui| {
         if ui.button("Save").clicked() {
-            match act.comments.post(act.editor, act.store) {
+            match act.comments.post(act.writer, act.store) {
                 Ok(_) => act.done("edited".to_owned()),
                 Err(e) => act.failed(&e),
             }
@@ -254,12 +254,10 @@ fn reply_box(panel: &mut CommentPanel, ui: &mut Ui, theme: &Theme, root: EntryRe
     }
 }
 
-/// Posts a reply to the thread of `root` through the editor as one entry, past the composer: a draft open there stays.
+/// Posts a reply to the thread of `root` through the writer, past the composer: a draft open there stays.
 fn reply(root: EntryRef, text: String, state: Option<ThreadState>, act: &mut Act<'_>) -> Result<(), CommentError> {
     let draft = Draft { of: DraftOf::Reply { root }, text, tags: Vec::new(), state };
     let comment = draft.comment().map_err(CommentError::Limit)?;
-    let intent = EditIntent::Post { anchors: Vec::new(), parent: Some(root), comment };
-    act.editor.run(act.store, EditAction::Intent(intent))?;
-    act.comments.invalidate();
+    act.comments.write(act.writer, act.store, CommentWrite::Reply { root, comment })?;
     Ok(())
 }

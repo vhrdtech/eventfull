@@ -151,7 +151,8 @@ impl Poster<'_> {
         let key = self.view.clock().key();
         let mut comments = CommentView::new(key);
         comments.compose(&v, self.env)?.text = text.to_owned();
-        comments.post(&mut Editor::new(actor, key), self.store)
+        let written = comments.post(&mut Editor::new(actor, key), self.store)?;
+        Ok(written.made().expect("an editor makes the change in the project"))
     }
 
     /// A reply by `actor` to the thread of `root`, changing its state to `state`.
@@ -162,7 +163,8 @@ impl Poster<'_> {
         let d = comments.compose_reply(root)?;
         d.text = text.to_owned();
         d.state = state;
-        comments.post(&mut Editor::new(actor, key), self.store)
+        let written = comments.post(&mut Editor::new(actor, key), self.store)?;
+        Ok(written.made().expect("an editor makes the change in the project"))
     }
 }
 
@@ -211,7 +213,7 @@ impl Page for CommentsPage {
         let cx = PanelContext {
             store: &scene.sample.store,
             comments: &mut scene.comments,
-            editor: &mut scene.editor,
+            writer: &mut scene.editor,
             view: &mut scene.view,
             env: &scene.env,
             tracks: Some(timeline.tracks()),

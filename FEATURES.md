@@ -1587,7 +1587,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Open: one lane shows the host's point markers (`MarkerColumn`); user markers (MRK-1) draw over lanes.
 - 🚧 **MRK-4 marker-manager**
   - A marker table with jump, filter, batch edit, and CSV or Markdown export and import.
-  - The comments panel (`comment_panel::CommentPanel`), a widget beside the timeline on the host's `CommentView`: the
+  - The comments panel (`comment_panel::CommentPanel`), a widget beside the timeline on the host's `CommentView`, writing
+    through the host's `CommentWriter`: the
     thread list filtered by state, author, tag, text and scope (a track or the selection); a click focuses a thread
     and brings the view to it. The thread view: anchors as chips that jump, posts with state changes inline, edit with
     every earlier version (`Store::post_history`), delete, reply, resolve and reopen. Ticked threads take a batch
@@ -1618,20 +1619,22 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - One thread is focused: its anchors lit per lane, those off screen counted. Next and previous thread or anchor move
     the cursor (`CommentCommand`). The composer anchors a new thread to the
     selection, the hovered item or the cursor, merging item anchors past `ANCHORS_MAX`. Posts, replies, edits,
-    resolves, deletes, attach and detach go through the `Editor`, each one entry; a stale edit is a conflict.
+    resolves, deletes, attach and detach go to a `CommentWriter` as `CommentWrite`s: the `Editor` makes each one entry,
+    and a stale edit is a conflict; a host that follows a project another process writes sends them to that process.
   - The widget's commentary lane (`Timeline::set_comments`): under the ruler, or beside it with time down; marks in
     the author's colour, hollow when resolved, count marks that fit the window to their threads on a click, threads
     with no place listed from the lane's head. A click focuses a thread: its card (posts, anchor chips, Reply,
     Resolve, Show all), its anchors lit on their lanes, arrows at the lane's ends counting anchors off screen. C opens
-    the composer on the selection or the hovered item; Ctrl+Enter posts, Escape cancels, Discard asks first. Controls
-    that need an editor are disabled and say why.
+    the composer on the selection or the hovered item; Ctrl+Enter posts, Escape cancels, Discard asks first. A host's writer
+    (`Timeline::set_comment_writer`) takes the posts with editing off. Controls that need an editor or a writer are
+    disabled and say why.
   - Where: `eventfull_core/src/user.rs`, `eventfull_core/src/model.rs`, `eventfull_store/src/threads.rs`,
     `eventfull_view/src/comments/`, `eventfull_timeline/src/widget/comments/`; the gallery's Commentary lane page.
   - Tested: `eventfull_core/tests/it/thread.rs`, `eventfull_store/tests/it/threads.rs` (cascade delete undone over
     a reopen, 1000 threads cut at seeded bytes), `eventfull_view/tests/it/comments.rs` (a host creates on a
     selection, replies, resolves, filters, focuses, jumps and undoes; 500 overlapping threads in 3 rows),
     `eventfull_timeline/tests/ui/comments.rs` (create on a selection, focus by click, jump by keys, reply, discard,
-    disabled without an editor, time down).
+    disabled without an editor, time down, a host's writer with editing off).
   - Open: the widget reads no clock maps, so an anchor on another clock is listed in the card, not placed (the thread
     panel is MRK-4's); `[n]` links and
     `@name` mentions in the text, a re-anchor action, user lanes as saved filters (MRK-3), a focus shared by linked

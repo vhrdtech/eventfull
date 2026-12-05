@@ -5,7 +5,8 @@
 //! same focus. A click on a thread focuses it and brings the timeline to it ([CommentView::open_thread]). The opened
 //! thread shows its anchors, posts with state changes inline, edits with their history, and a reply box with resolve
 //! or reopen. Ticked threads take a batch resolve, reopen or delete, one entry each, so the actor's undo takes them
-//! back one thread at a time. Every change goes through the host's [Editor].
+//! back one thread at a time. Every change goes through the host's [CommentWriter]: its [Editor](eventfull_view::edit::Editor),
+//! or the commands of the process that writes the project.
 
 mod thread;
 
@@ -16,9 +17,8 @@ use eventfull_core::{ActorId, EntryRef, ThreadState, TrackId};
 use eventfull_store::{Openness, Scope, Store, ThreadFilter, Tracks, ViewClock};
 use eventfull_view::ViewState;
 use eventfull_view::comments::{
-    AnchorEnv, Batch, CommentFilter, CommentView, ShownThread, author_name, first_line, post_author, thread_time,
+    AnchorEnv, Batch, CommentFilter, CommentView, CommentWriter, ShownThread, author_name, first_line, post_author, thread_time,
 };
-use eventfull_view::edit::Editor;
 
 use crate::theme::Theme;
 
@@ -29,13 +29,13 @@ const CONTROL_PX: f32 = 200.0;
 /// Rows a text box shows before it scrolls.
 const TEXT_ROWS: usize = 3;
 
-/// What the panel works on for one frame: the host's store, comment view, editor and view.
+/// What the panel works on for one frame: the host's store, comment view, comment writer and view.
 pub struct PanelContext<'a> {
     pub store: &'a Store,
     /// The threads, their filter, the focus and the draft, shared with the commentary lane.
     pub comments: &'a mut CommentView,
-    /// The actor every change is made as.
-    pub editor: &'a mut Editor,
+    /// What every change goes to: the host's editor, or its writer over another process's commands.
+    pub writer: &'a mut dyn CommentWriter,
     /// The view a thread opened is brought into.
     pub view: &'a mut ViewState,
     /// The host's clock maps, to place anchors on the view's clock.
@@ -147,7 +147,7 @@ impl CommentPanel {
 
     /// Draws the panel into `ui`, filling it: filters, batch actions, the thread list, and the focused thread below.
     pub fn show(&mut self, ui: &mut Ui, theme: &Theme, cx: PanelContext<'_>) -> PanelResponse {
-        let PanelContext { store, comments, editor, view, env, tracks } = cx;
+        let PanelContext { store, comments, writer, view, env, tracks } = cx;
         let mut out = PanelResponse::default();
         comments.set_filter(self.filter(view));
         let view_clock = tracks.map(|tracks| ViewClock { clock: view.clock().key(), tracks });
@@ -162,7 +162,7 @@ impl CommentPanel {
         let mut act = Act {
             store,
             comments,
-            editor,
+            writer,
             view,
             out: &mut out,
             status: &mut status,
@@ -222,7 +222,7 @@ impl CommentPanel {
                     .button("Undo")
                     .on_hover_text("Takes back your newest edit: a post, a resolve, a delete or a batch's last thread");
                 if undo.clicked() {
-                    match act.comments.undo(act.editor, act.store) {
+                    match act.comments.undo(act.writer, act.store) {
                         Ok(_) => act.done("undone".to_owned()),
                         Err(e) => act.failed(&e),
                     }
@@ -307,15 +307,15 @@ impl CommentPanel {
                     .clicked()
             };
             if button(ui, "Resolve selected") {
-                let b = act.comments.set_state_all(&roots, ThreadState::Resolved, act.editor, act.store);
+                let b = act.comments.set_state_all(&roots, ThreadState::Resolved, act.writer, act.store);
                 act.batch(&b, "resolved");
             }
             if button(ui, "Reopen selected") {
-                let b = act.comments.set_state_all(&roots, ThreadState::Reopened, act.editor, act.store);
+                let b = act.comments.set_state_all(&roots, ThreadState::Reopened, act.writer, act.store);
                 act.batch(&b, "reopened");
             }
             if button(ui, "Delete selected") {
-                let b = act.comments.delete_all(&roots, act.editor, act.store);
+                let b = act.comments.delete_all(&roots, act.writer, act.store);
                 act.batch(&b, "deleted");
                 for (root, _) in &b.done {
                     self.ticked.remove(root);
@@ -412,11 +412,11 @@ fn row_text(t: &ShownThread, title: &str, view: &ViewState, theme: &Theme) -> eg
     job
 }
 
-/// What an action needs: the host's store, view and editor, and where it reports.
+/// What an action needs: the host's store, view and writer, and where it reports.
 struct Act<'a> {
     store: &'a Store,
     comments: &'a mut CommentView,
-    editor: &'a mut Editor,
+    writer: &'a mut dyn CommentWriter,
     view: &'a mut ViewState,
     out: &'a mut PanelResponse,
     status: &'a mut Option<Status>,

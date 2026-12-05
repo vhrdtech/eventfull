@@ -1,8 +1,9 @@
 //! The commentary lane (MRK-5): C on a selection opens the composer and posts a thread, a click on its mark focuses it
 //! and lights its anchor, the keys jump between threads and anchors, a reply goes through the thread's card, and the
-//! controls that need an editor are shown disabled without one.
+//! controls that need an editor are shown disabled without one. A host's comment writer takes the posts in place of the
+//! editor, with editing off.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
@@ -15,7 +16,7 @@ use eventfull_timeline::surface::{Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{EditEvent, Frame, Timeline, TimelineOptions};
 use eventfull_view::arrange::NarrowRuler;
-use eventfull_view::comments::{CommentView, DraftOf};
+use eventfull_view::comments::{CommentError, CommentView, CommentWrite, CommentWriter, DraftOf, Written};
 use eventfull_view::edit::Editor;
 use eventfull_view::{LayoutOwned, ViewState, Window};
 
@@ -42,11 +43,33 @@ struct State {
     view: ViewState,
     layout: LayoutOwned,
     editing: bool,
+    /// What the host's comment writer was sent, oldest first; none while the lane posts through the editor.
+    sent: Option<Sent>,
     /// Every edit event, oldest first.
     events: Vec<EditEvent>,
 }
 
+type Sent = Arc<Mutex<Vec<CommentWrite>>>;
+
+/// A host's comment writer that keeps what it is sent, as one over another process's commands would send it on.
+struct Sender(Sent);
+
+impl CommentWriter for Sender {
+    fn actor(&self) -> ActorId {
+        ActorId(11)
+    }
+
+    fn write(&mut self, _store: &eventfull_store::Store, write: CommentWrite) -> Result<Written, CommentError> {
+        self.0.lock().expect("not poisoned").push(write);
+        Ok(Written::Sent)
+    }
+}
+
 fn harness(seed: u64, editing: bool) -> Harness<'static, State> {
+    build(seed, editing, None)
+}
+
+fn build(seed: u64, editing: bool, sent: Option<Sent>) -> Harness<'static, State> {
     let sample = SampleStore::new(seed).expect("sample store");
     let clock = eventfull_samples::ns_clock().expect("clock");
     let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, 2.0).expect("window");
@@ -56,6 +79,7 @@ fn harness(seed: u64, editing: bool) -> Harness<'static, State> {
         view: ViewState::new(clock, window).expect("view"),
         layout: LayoutOwned::new("comments"),
         editing,
+        sent,
         events: Vec::new(),
     };
     let theme = Theme::of(eventfull_timeline::theme::Mode::Light);
@@ -70,6 +94,9 @@ fn harness(seed: u64, editing: bool) -> Harness<'static, State> {
                 if s.editing {
                     t.set_editor(Some(Editor::new(WIDGET, s.view.clock().key())));
                     t.set_actor_name(WIDGET.id, "ana");
+                }
+                if let Some(sent) = &s.sent {
+                    t.set_comment_writer(Some(Box::new(Sender(Arc::clone(sent)))));
                 }
                 t.set_comments(Some(CommentView::new(s.view.clock().key())));
                 t
@@ -331,6 +358,51 @@ fn without_an_editor_posting_is_disabled() {
     assert!(h.get_by_label("Reply").accesskit_node().is_disabled(), "Reply needs an editor");
     assert!(h.get_by_label("Resolve").accesskit_node().is_disabled(), "Resolve too");
     assert!(!h.get_by_label("Show all").accesskit_node().is_disabled(), "Show all does not");
+}
+
+/// With a host's comment writer and editing off, C opens the composer and Post sends the thread to the writer, which
+/// the lane shows once the project holds it; the card's Resolve is sent the same way.
+#[test]
+fn a_comment_writer_takes_the_posts_with_editing_off() {
+    let sent: Sent = Arc::default();
+    let mut h = build(47, false, Some(Arc::clone(&sent)));
+    let l = lane(&h);
+    let x = |f: f32| l.left() + l.width() * f;
+    drag(&mut h, pos2(x(0.2), l.center().y), pos2(x(0.3), l.center().y));
+    away(&mut h);
+    key(&mut h, Modifiers::NONE, Key::C);
+    assert!(
+        matches!(comments(&h).draft().map(|d| &d.of), Some(DraftOf::Thread { .. })),
+        "C opens the composer without an editor"
+    );
+    h.event(Event::Text("sent on".to_owned()));
+    h.step();
+    key(&mut h, Modifiers::COMMAND, Key::Enter);
+    assert_eq!(h.state().events.last(), Some(&EditEvent::Sent), "the post went to the writer");
+    assert!(comments(&h).draft().is_none(), "the composer closed");
+    assert!(comments(&h).threads().is_empty(), "nothing shows until the project holds it");
+    let post = sent.lock().expect("not poisoned").pop().expect("one write");
+    let CommentWrite::Post { anchors, comment } = &post else {
+        panic!("a new thread, got {post:?}")
+    };
+    let frames = h.state().sample.tracks[0];
+    assert_eq!(comment.text, "sent on");
+    assert!(anchors.iter().all(|a| a.on == OnOwned::Track(frames)), "on the selected track");
+
+    // the process that writes the project makes it, as its own actor
+    let clock = h.state().view.clock().key();
+    let mut other = Editor::new(Actor { id: ActorId(11), session: 2 }, clock);
+    let root = other.write(&h.state().sample.store, post).expect("made").made().expect("in the project");
+    h.step();
+    h.step();
+    let mark = timeline(&h).comment_mark_rect(root).expect("drawn once the project holds it");
+    click(&mut h, mark.center());
+    assert!(!h.get_by_label("Reply").accesskit_node().is_disabled(), "the writer takes replies");
+    h.get_by_label("Resolve").click();
+    h.step();
+    h.step();
+    let resolve = sent.lock().expect("not poisoned").pop();
+    assert_eq!(resolve, Some(CommentWrite::SetState { root, state: eventfull_core::ThreadState::Resolved }));
 }
 
 /// With time running down the lane stands beside the ruler, its marks along time and the card beside it.

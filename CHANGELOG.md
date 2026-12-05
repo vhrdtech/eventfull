@@ -12,6 +12,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `CommentWriter`: comment changes go to the host's writer; the `Editor` is the local one (MRK-5).
+- `Timeline::set_comment_writer`: a following host posts, replies and resolves with editing off (MRK-5).
+
+### Changed
+
+- **Breaking:** `CommentView` actions take a `CommentWriter` and return `Written`; `PanelContext.editor` is `writer` (MRK-4).
+
 ## [0.60.0] - 2026-12-05
 
 ### Added

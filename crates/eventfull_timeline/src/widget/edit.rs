@@ -36,6 +36,8 @@ pub enum EditEvent {
     Conflict,
     /// A key bound to a host's own command was pressed: the host makes its edit ([Timeline::edit](super::Timeline::edit)).
     Host(&'static str),
+    /// A comment's change went to the host's comment writer: the threads show it once the project holds it.
+    Sent,
 }
 
 impl EditEvent {

@@ -6,13 +6,14 @@
 //! host's clock maps ([AnchorEnv]). [CommentView::lane] lays the threads out in rows at the hull of their anchors,
 //! overlapping ones stacked and the rest grouped into count marks. A focused thread lights its anchors on their own
 //! lanes ([CommentView::lit]); [CommentCommand]s step between threads and between a thread's anchors. The composer's
-//! [Draft] turns the view's selection into anchors and posts through the [Editor], so every post, reply, edit,
-//! resolve and delete is one entry the actor's undo takes back.
+//! [Draft] turns the view's selection into anchors and posts through the host's [CommentWriter]: through the
+//! [Editor](crate::edit::Editor), every post, reply, edit, resolve and delete is one entry the actor's undo takes back.
 
 mod compose;
 mod focus;
 mod panel;
 mod place;
+mod write;
 
 use core::fmt;
 
@@ -24,8 +25,9 @@ pub use compose::{CommentLimit, Draft, DraftOf, tags_of};
 pub use focus::{COMMENT_COMMANDS, CommentCommand, Lit, OffScreen};
 pub use panel::{Batch, author_name, first_line, post_author, state_change, thread_time, wall_text};
 pub use place::{LaneLayout, LaneMark, MARK_GAP_PX, MARK_MIN_PX};
+pub use write::{CommentWrite, CommentWriter, ReadPost, Written};
 
-use crate::edit::{EditError, Editor};
+use crate::edit::EditError;
 use crate::selection::Selection;
 use crate::window::WindowError;
 
@@ -295,27 +297,21 @@ impl CommentView {
         self.threads.iter().filter(|t| t.hull.is_none())
     }
 
-    /// Undoes the newest edit of the editor's actor; the threads read again at the next refresh.
+    /// Undoes the newest change of the writer's actor; the threads read again at the next refresh.
     ///
     /// # Errors
     ///
-    /// The store refused: nothing to undo.
-    pub fn undo(&mut self, editor: &mut Editor, store: &Store) -> Result<EntryRef, CommentError> {
-        self.step(editor, store, crate::edit::EditAction::Undo)
+    /// The writer refused: nothing to undo.
+    pub fn undo(&mut self, writer: &mut dyn CommentWriter, store: &Store) -> Result<Written, CommentError> {
+        self.write(writer, store, CommentWrite::Undo)
     }
 
-    /// Redoes the newest undo of the editor's actor; the threads read again at the next refresh.
+    /// Redoes the newest undo of the writer's actor; the threads read again at the next refresh.
     ///
     /// # Errors
     ///
-    /// The store refused: nothing to redo.
-    pub fn redo(&mut self, editor: &mut Editor, store: &Store) -> Result<EntryRef, CommentError> {
-        self.step(editor, store, crate::edit::EditAction::Redo)
-    }
-
-    fn step(&mut self, editor: &mut Editor, store: &Store, action: crate::edit::EditAction) -> Result<EntryRef, CommentError> {
-        let at = editor.run(store, action)?;
-        self.read = None;
-        Ok(at)
+    /// The writer refused: nothing to redo.
+    pub fn redo(&mut self, writer: &mut dyn CommentWriter, store: &Store) -> Result<Written, CommentError> {
+        self.write(writer, store, CommentWrite::Redo)
     }
 }

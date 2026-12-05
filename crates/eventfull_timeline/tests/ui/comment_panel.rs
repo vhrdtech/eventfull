@@ -93,7 +93,7 @@ impl State {
         let mut comments = CommentView::new(self.view.clock().key());
         let mut editor = Editor::new(actor, self.view.clock().key());
         comments.compose(&v, &self.env).expect("a draft").text = text.to_owned();
-        comments.post(&mut editor, &self.sample.store).expect("posted")
+        comments.post(&mut editor, &self.sample.store).expect("posted").made().expect("made")
     }
 }
 
@@ -107,7 +107,7 @@ fn harness(state: State) -> Harness<'static, State> {
             let cx = PanelContext {
                 store: &s.sample.store,
                 comments: &mut s.comments,
-                editor: &mut s.editor,
+                writer: &mut s.editor,
                 view: &mut s.view,
                 env: &s.env,
                 tracks: Some(&s.tracks),

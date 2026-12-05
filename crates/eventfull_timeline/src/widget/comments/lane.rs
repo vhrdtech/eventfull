@@ -3,12 +3,14 @@
 //! for its anchors out of the window.
 
 use egui::{Align2, Color32, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, vec2};
-use eventfull_core::TrackId;
+use std::collections::BTreeMap;
+
+use eventfull_core::{ActorId, TrackId};
 use eventfull_time::TickSpan;
 use eventfull_view::comments::{LaneMark, ShownThread};
 use eventfull_view::{Orientation, TimeAxis, ViewState};
 
-use super::super::edit::{Editing, span_along};
+use super::super::edit::span_along;
 use super::super::elide;
 use super::{Commenting, LANE_PAD_PX, author, author_category};
 use crate::card::Card;
@@ -32,7 +34,10 @@ pub(in super::super) struct LaneScene<'a> {
     pub(in super::super) axis: &'a TimeAxis,
     /// The body of each lane on screen.
     pub(in super::super) bodies: &'a [(TrackId, Rect)],
-    pub(in super::super) editing: Option<&'a Editing>,
+    /// The names the host gave actors.
+    pub(in super::super) names: Option<&'a BTreeMap<ActorId, String>>,
+    /// Whether a writer takes posts: the editor, or the host's comment writer.
+    pub(in super::super) can_post: bool,
 }
 
 impl Commenting {
@@ -100,7 +105,7 @@ impl Commenting {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     for &i in &unplaced {
                         let Some(t) = self.view.threads().get(i) else { continue };
-                        let line = format!("{}: {}", author(&t.thread().root, s.editing), first_line(t));
+                        let line = format!("{}: {}", author(&t.thread().root, s.names), first_line(t));
                         if ui.selectable_label(self.view.focused() == Some(t.root()), line).clicked() {
                             focus = Some(t.root());
                         }
@@ -133,7 +138,7 @@ impl Commenting {
             }
         }
         if self.lane.marks.is_empty() && self.view.unplaced().next().is_none() {
-            let hint = if s.editing.is_some() {
+            let hint = if s.can_post {
                 "No comments here: select and press C"
             } else {
                 "No comments here"
@@ -216,7 +221,7 @@ impl Commenting {
             card.title(&format!("{} threads", m.threads.len()), eventfull_view::card::Mark::None, "click to part them");
             for t in m.threads.iter().filter_map(|&i| threads.get(i)) {
                 let root = &t.thread().root;
-                card.heading(&author(root, s.editing));
+                card.heading(&author(root, s.names));
                 card.text(first_line(t));
             }
             return;
@@ -227,14 +232,14 @@ impl Commenting {
         let thread = t.thread();
         let mark = eventfull_view::card::Mark::Category(author_category(&thread.root));
         let state = if thread.is_resolved() { "resolved" } else { "open" };
-        card.title(&author(&thread.root, s.editing), mark, state);
+        card.title(&author(&thread.root, s.names), mark, state);
         if !thread.root.comment.tags.is_empty() {
             let tags: Vec<String> = thread.root.comment.tags.iter().map(|t| format!("#{t}")).collect();
             card.line(&tags.join(" "));
         }
         for p in thread.posts() {
             if p.id != thread.root.id {
-                card.heading(&author(p, s.editing));
+                card.heading(&author(p, s.names));
             }
             if p.comment.text.is_empty() {
                 card.note(state_note(p));

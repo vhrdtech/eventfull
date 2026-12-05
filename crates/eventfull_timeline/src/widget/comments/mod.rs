@@ -3,8 +3,8 @@
 //!
 //! C (the editor's [EditCommand::Comment](eventfull_view::edit::EditCommand::Comment)) opens the composer on the
 //! view's selection, else the hovered item, else the cursor. The keys of [COMMENT_COMMANDS] step between threads and
-//! between the focused thread's anchors; Escape drops the focus. Every post is one edit of the timeline's editor, so
-//! its undo takes it back.
+//! between the focused thread's anchors; Escape drops the focus. Every post goes to the host's comment writer, else to
+//! the timeline's editor as one edit, which its undo takes back.
 //!
 //! The widget reads no clock maps: an anchor on a clock other than the view's is listed in the card, not placed.
 
@@ -15,13 +15,16 @@ pub(super) use card::CardScene;
 pub(super) use lane::LaneScene;
 
 use core::num::NonZeroUsize;
+use std::collections::BTreeMap;
 
 use egui::{Key, Modifiers, Rect, Ui};
-use eventfull_core::{ClockKey, EntryRef, ItemRef, OnOwned, TrackId};
+use eventfull_core::{ActorId, ClockKey, EntryRef, ItemRef, OnOwned, TrackId};
 use eventfull_store::{AnchorState, GoneWhy, Post, Store, Tracks, ViewClock};
 use eventfull_time::TickSpan;
-use eventfull_view::comments::{AnchorEnv, COMMENT_COMMANDS, CommentCommand, CommentError, CommentView, LaneLayout};
-use eventfull_view::edit::{EditError, KeyChord};
+use eventfull_view::comments::{
+    AnchorEnv, COMMENT_COMMANDS, CommentCommand, CommentError, CommentView, CommentWriter, LaneLayout, Written,
+};
+use eventfull_view::edit::{EDIT_COMMANDS, EditCommand, EditError, KeyChord};
 use eventfull_view::{TimeAxis, ViewState};
 
 use super::EditEvent;
@@ -62,6 +65,17 @@ pub(super) struct Commenting {
     chip_hover: Option<usize>,
     /// The keys of the comment commands, the chords with more modifiers first.
     keys: Vec<(Modifiers, Key, CommentCommand)>,
+    /// The editor's comment key, which opens the composer while a comment writer posts and editing is off.
+    compose_key: Option<(Modifiers, Key)>,
+    /// The comment key was pressed this frame while editing is off.
+    compose_asked: bool,
+}
+
+/// Who posts the cards' changes, and the names the host gave actors.
+pub(in super::super) struct Hand<'a> {
+    pub(in super::super) names: Option<&'a BTreeMap<ActorId, String>>,
+    /// The host's comment writer, else the editor; none while neither is on.
+    pub(in super::super) writer: Option<&'a mut dyn CommentWriter>,
 }
 
 impl Commenting {
@@ -86,6 +100,11 @@ impl Commenting {
             confirm_discard: false,
             chip_hover: None,
             keys,
+            compose_key: EDIT_COMMANDS
+                .iter()
+                .find(|s| s.command == EditCommand::Comment)
+                .and_then(|s| chord_keys(&KeyChord::parse(s.key?)?)),
+            compose_asked: false,
         }
     }
 
@@ -122,9 +141,18 @@ impl Commenting {
     }
 
     /// Runs the comment command of a key pressed this frame, and Escape drops the focus; none while a text edit has the
-    /// keys. `editing` is the timeline's, whose gesture or tool Escape leaves to the editor.
-    pub(super) fn keys(&mut self, ui: &Ui, view: &mut ViewState, editing: Option<&Editing>) {
+    /// keys. `editing` is the timeline's, whose gesture or tool Escape leaves to the editor; without it, the editor's
+    /// comment key opens the composer when `writer` says a comment writer takes the posts.
+    pub(super) fn keys(&mut self, ui: &Ui, view: &mut ViewState, editing: Option<&Editing>, writer: bool) {
         if ui.ctx().memory(|m| m.focused().is_some()) {
+            return;
+        }
+        if editing.is_none()
+            && writer
+            && let Some((m, k)) = self.compose_key
+            && ui.input_mut(|i| i.consume_key(m, k))
+        {
+            self.compose_asked = true;
             return;
         }
         let busy = editing.is_some_and(|e| e.editor.gesture().is_some() || e.editor.tool().is_some());
@@ -173,6 +201,11 @@ impl Commenting {
         }
     }
 
+    /// Whether the comment key asked for the composer since the last call, while editing is off.
+    pub(super) fn take_compose_asked(&mut self) -> bool {
+        core::mem::take(&mut self.compose_asked)
+    }
+
     /// Whether a new thread waits for the worker.
     pub(super) fn is_waiting(&self) -> bool {
         self.waiting.is_some()
@@ -190,11 +223,15 @@ impl Commenting {
     }
 
     /// The outcome of a comment action as the timeline reports it; a refusal is shown too.
-    fn outcome(&mut self, r: Result<EntryRef, CommentError>) -> EditEvent {
+    fn outcome(&mut self, r: Result<Written, CommentError>) -> EditEvent {
         match r {
-            Ok(at) => {
+            Ok(Written::Made(at)) => {
                 self.error = None;
                 EditEvent::Made(at)
+            }
+            Ok(Written::Sent) => {
+                self.error = None;
+                EditEvent::Sent
             }
             Err(e) => {
                 let text = refusal(&e);
@@ -248,13 +285,13 @@ impl AnchorEnv for Env<'_> {
     }
 }
 
-/// The name shown for a post's author: its definition's, else the timeline's, else its id.
-fn author(post: &Post, editing: Option<&Editing>) -> String {
+/// The name shown for a post's author: its definition's, else the one the host gave, else its id.
+fn author(post: &Post, names: Option<&BTreeMap<ActorId, String>>) -> String {
     let id = post.author.id;
     post.author
         .name
         .clone()
-        .or_else(|| editing.and_then(|e| e.names.get(&id).cloned()))
+        .or_else(|| names.and_then(|n| n.get(&id).cloned()))
         .unwrap_or_else(|| format!("actor {:x}", id.0))
 }
 

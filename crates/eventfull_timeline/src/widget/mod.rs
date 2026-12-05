@@ -199,6 +199,8 @@ pub struct Timeline {
     snapping: settings::Snapping,
     /// The commentary lane, while comments are on (MRK-5).
     comments: Option<comments::Commenting>,
+    /// What the commentary lane's posts go to in place of the editor.
+    comment_writer: Option<Box<dyn eventfull_view::comments::CommentWriter>>,
 }
 
 impl Timeline {
@@ -267,6 +269,7 @@ impl Timeline {
             skimmed: None,
             snapping: settings::Snapping::default(),
             comments: None,
+            comment_writer: None,
         })
     }
 
@@ -323,6 +326,13 @@ impl Timeline {
     /// only. None removes the lane.
     pub fn set_comments(&mut self, comments: Option<eventfull_view::comments::CommentView>) {
         self.comments = comments.map(comments::Commenting::new);
+    }
+
+    /// Sends the commentary lane's posts, replies, resolves and reopens to `writer` from the next frame on, in place of
+    /// the editor: a host that follows a project another process writes. With a writer, the lane posts and the comment
+    /// key opens the composer while editing is off. None posts through the editor again.
+    pub fn set_comment_writer(&mut self, writer: Option<Box<dyn eventfull_view::comments::CommentWriter>>) {
+        self.comment_writer = writer;
     }
 
     /// The comment view, while the commentary lane is on.
@@ -732,7 +742,7 @@ impl Timeline {
     /// The comment keys, then the edit keys, then the comments' upkeep: what this frame's keys edited.
     fn keys(&mut self, ui: &Ui, view: &mut ViewState) -> Option<EditEvent> {
         if let Some(c) = &mut self.comments {
-            c.keys(ui, view, self.editing.as_ref());
+            c.keys(ui, view, self.editing.as_ref(), self.comment_writer.is_some());
         }
         let edit = self.edit_keys(ui, view);
         self.comment_upkeep(ui, view);
@@ -805,9 +815,8 @@ impl Timeline {
     fn comment_upkeep(&mut self, ui: &Ui, view: &mut ViewState) {
         let Some(c) = &mut self.comments else { return };
         c.refresh(&self.store, view, &self.shown.tracks);
-        if let Some(e) = &mut self.editing
-            && core::mem::take(&mut e.compose_asked)
-        {
+        let asked = self.editing.as_mut().is_some_and(|e| core::mem::take(&mut e.compose_asked));
+        if c.take_compose_asked() || asked {
             let hovered = hovered_item(&self.shown, &self.request).map(|(track, run, i)| ItemRef { run, track, ordinal: i.ordinal });
             c.compose(view, hovered);
         }
@@ -836,11 +845,20 @@ impl Timeline {
             head: window::rect(min, a.comments_head),
             axis,
             bodies: &self.bodies,
-            editing: self.editing.as_ref(),
+            names: self.editing.as_ref().map(|e| &e.names),
+            can_post: self.editing.is_some() || self.comment_writer.is_some(),
         };
         c.paint(ui, view, &scene);
         let cards = comments::CardScene { theme, o, store: &self.store, tracks: &self.shown.tracks };
-        c.cards(ui, view, &cards, self.editing.as_mut())
+        let (names, editor) = match &mut self.editing {
+            Some(e) => (Some(&e.names), Some(&mut e.editor)),
+            None => (None, None),
+        };
+        let writer: Option<&mut dyn eventfull_view::comments::CommentWriter> = match &mut self.comment_writer {
+            Some(w) => Some(w.as_mut()),
+            None => editor.map(|e| e as &mut dyn eventfull_view::comments::CommentWriter),
+        };
+        c.cards(ui, view, &cards, comments::Hand { names, writer })
     }
 
     /// A click at `along` on `track`'s packet lane selects the row there, or lets go of it when it was selected.

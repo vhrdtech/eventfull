@@ -1,5 +1,5 @@
 //! The composer: a draft of a new thread anchored to the view's selection, of a reply or of an edit, posted through
-//! the [Editor] as one entry; resolve, reopen, delete, attach and detach the same way.
+//! the host's [CommentWriter]; resolve, reopen, delete, attach and detach the same way.
 //!
 //! A new thread's anchors come from the selection: selected items grouped by run and track, consecutive ordinals one
 //! [OnOwned::Items] anchor on the track's clock; a range over some tracks one [OnOwned::Track] anchor per track,
@@ -16,11 +16,12 @@ use eventfull_core::{
 use eventfull_store::Store;
 use eventfull_time::{Tick, TickSpan};
 
+use super::write::{CommentWrite, CommentWriter, ReadPost, Written};
 use super::{AnchorEnv, CommentError, CommentView};
-use crate::edit::{EditAction, EditError, Editor};
+use crate::edit::EditError;
 use crate::selection::Selection;
 use crate::state::ViewState;
-use crate::{EditIntent, ItemVersion, typed};
+use crate::{ItemVersion, typed};
 
 /// What a draft becomes when posted.
 #[derive(Debug, Clone, PartialEq)]
@@ -197,7 +198,7 @@ fn anchors_of(target: &Target<'_>, clock: ClockKey, env: &dyn AnchorEnv) -> Resu
             return Err(CommentError::NothingToAnchor);
         }
     }
-    let merged = merge_to_fit(&mut anchors)?;
+    let merged = fit_anchors(&mut anchors)?;
     Ok((anchors, merged))
 }
 
@@ -230,7 +231,7 @@ fn items_anchors(items: &[ItemRef], env: &dyn AnchorEnv) -> Result<Vec<AnchorOwn
 
 /// Merges the item anchors of one track at a time into one anchor on the track over their hull, the track with the
 /// most first, until at most [ANCHORS_MAX] remain; true when it merged.
-fn merge_to_fit(anchors: &mut Vec<AnchorOwned>) -> Result<bool, CommentError> {
+pub(super) fn fit_anchors(anchors: &mut Vec<AnchorOwned>) -> Result<bool, CommentError> {
     let mut merged = false;
     while anchors.len() > ANCHORS_MAX {
         let items_on = |t: TrackId, a: &AnchorOwned| matches!(a.on, OnOwned::Items { first, .. } if first.track == t);
@@ -259,13 +260,6 @@ fn merge_to_fit(anchors: &mut Vec<AnchorOwned>) -> Result<bool, CommentError> {
         merged = true;
     }
     Ok(merged)
-}
-
-/// A post as the view last read it: the item, its version and its comment.
-struct Read {
-    item: UserItemOwned,
-    version: ItemVersion,
-    comment: CommentOwned,
 }
 
 impl CommentView {
@@ -305,8 +299,7 @@ impl CommentView {
     ///
     /// [CommentError::NoThread] when the view shows no such post.
     pub fn compose_edit(&mut self, id: EntryRef) -> Result<&mut Draft, CommentError> {
-        let read = self.read_post(id)?;
-        let Read { item, version, comment } = read;
+        let (ReadPost { item, version }, comment) = self.read_comment(id)?;
         let of = DraftOf::Edit { read_at: version, item: Box::new(item) };
         Ok(self.open(Draft { of, text: comment.text, tags: comment.tags, state: comment.state }))
     }
@@ -350,59 +343,62 @@ impl CommentView {
         self.draft = None;
     }
 
-    /// Posts the draft through `editor` as one entry and closes the composer; a new thread is focused. The draft stays
-    /// open when nothing was posted.
+    /// Posts the draft through `writer` and closes the composer; a new thread the project holds at once is focused. The
+    /// draft stays open when nothing was posted.
     ///
     /// # Errors
     ///
-    /// [CommentError::NoDraft], [CommentError::Limit] for a draft past a limit, else what the editor refused: an
+    /// [CommentError::NoDraft], [CommentError::Limit] for a draft past a limit, else what the writer refused: an
     /// edit of a post another actor changed meanwhile is kept as the editor's conflict.
-    pub fn post(&mut self, editor: &mut Editor, store: &Store) -> Result<EntryRef, CommentError> {
+    pub fn post(&mut self, writer: &mut dyn CommentWriter, store: &Store) -> Result<Written, CommentError> {
         let draft = self.draft.as_ref().ok_or(CommentError::NoDraft)?;
         let comment = draft.comment().map_err(CommentError::Limit)?;
-        let intent = match &draft.of {
+        let write = match &draft.of {
             DraftOf::Thread { anchors, .. } => {
                 if anchors.len() > ANCHORS_MAX {
                     return Err(CommentError::Limit(CommentLimit::Anchors));
                 }
-                EditIntent::Post { anchors: anchors.clone(), parent: None, comment }
+                CommentWrite::Post { anchors: anchors.clone(), comment }
             }
-            DraftOf::Reply { root } => EditIntent::Post { anchors: Vec::new(), parent: Some(*root), comment },
+            DraftOf::Reply { root } => CommentWrite::Reply { root: *root, comment },
             DraftOf::Edit { read_at, item } => {
-                let payload = typed("Comment", &comment).map_err(EditError::Intent)?;
-                let item = UserItemOwned::clone(item);
-                let with = UserItemOwned { payload, ..item.clone() };
-                EditIntent::Replace { read_at: *read_at, item, with }
+                let post = ReadPost { item: UserItemOwned::clone(item), version: *read_at };
+                CommentWrite::Edit { post, comment }
             }
         };
         let new_thread = matches!(draft.of, DraftOf::Thread { .. });
-        let at = self.run(editor, store, intent)?;
+        let written = self.write(writer, store, write)?;
         self.draft = None;
-        if new_thread {
+        if new_thread && let Written::Made(at) = written {
             self.focus = Some(super::focus::Focus { root: at, hot: None });
         }
-        Ok(at)
+        Ok(written)
     }
 
     /// Resolves or reopens the thread of `root` with an empty reply that sets `state`: one entry.
     ///
     /// # Errors
     ///
-    /// [CommentError::NoThread] when the view does not show it, else what the editor refused.
-    pub fn set_state(&mut self, root: EntryRef, state: ThreadState, editor: &mut Editor, store: &Store) -> Result<EntryRef, CommentError> {
+    /// [CommentError::NoThread] when the view does not show it, else what the writer refused.
+    pub fn set_state(
+        &mut self,
+        root: EntryRef,
+        state: ThreadState,
+        writer: &mut dyn CommentWriter,
+        store: &Store,
+    ) -> Result<Written, CommentError> {
         self.thread(root).ok_or(CommentError::NoThread(root))?;
-        let comment = CommentOwned { text: String::new(), tags: Vec::new(), state: Some(state) };
-        self.run(editor, store, EditIntent::Post { anchors: Vec::new(), parent: Some(root), comment })
+        self.write(writer, store, CommentWrite::SetState { root, state })
     }
 
     /// Deletes post `id` at the version read: a root takes its replies and drawings with it, in one entry.
     ///
     /// # Errors
     ///
-    /// [CommentError::NoThread] when the view shows no such post, else what the editor refused.
-    pub fn delete(&mut self, id: EntryRef, editor: &mut Editor, store: &Store) -> Result<EntryRef, CommentError> {
-        let Read { item, version, .. } = self.read_post(id)?;
-        self.run(editor, store, EditIntent::Delete { read_at: version, item })
+    /// [CommentError::NoThread] when the view shows no such post, else what the writer refused.
+    pub fn delete(&mut self, id: EntryRef, writer: &mut dyn CommentWriter, store: &Store) -> Result<Written, CommentError> {
+        let post = self.read_post(id)?;
+        self.write(writer, store, CommentWrite::Delete { post })
     }
 
     /// Adds the anchors of `view`'s selection to the thread of `root`, those it has already left out, merged to stay
@@ -410,27 +406,24 @@ impl CommentView {
     ///
     /// # Errors
     ///
-    /// As [CommentView::compose], and what the editor refused.
+    /// As [CommentView::compose], and what the writer refused.
     pub fn attach(
         &mut self,
         root: EntryRef,
         view: &ViewState,
         env: &dyn AnchorEnv,
-        editor: &mut Editor,
+        writer: &mut dyn CommentWriter,
         store: &Store,
-    ) -> Result<EntryRef, CommentError> {
-        let Read { item, version, .. } = self.read_post(root)?;
+    ) -> Result<Written, CommentError> {
+        let read = self.read_post(root)?;
         let target = Target {
             selection: view.selection(),
             hover: view.hover(),
             cursor: view.cursor(),
         };
         let (more, _) = anchors_of(&target, self.clock, env)?;
-        let mut anchors = item.anchors.clone();
-        anchors.extend(more.into_iter().filter(|a| !item.anchors.contains(a)));
-        merge_to_fit(&mut anchors)?;
-        let with = UserItemOwned { anchors, ..item.clone() };
-        self.run(editor, store, EditIntent::Replace { read_at: version, item, with })
+        let more: Vec<AnchorOwned> = more.into_iter().filter(|a| !read.item.anchors.contains(a)).collect();
+        self.write(writer, store, CommentWrite::Attach { root: read, more })
     }
 
     /// Removes anchor `index` from the thread of `root`: one edit of the root.
@@ -438,25 +431,33 @@ impl CommentView {
     /// # Errors
     ///
     /// [CommentError::NoMark] for no such anchor, else as [CommentView::attach].
-    pub fn detach(&mut self, root: EntryRef, index: usize, editor: &mut Editor, store: &Store) -> Result<EntryRef, CommentError> {
-        let Read { item, version, .. } = self.read_post(root)?;
-        if index >= item.anchors.len() {
+    pub fn detach(&mut self, root: EntryRef, index: usize, writer: &mut dyn CommentWriter, store: &Store) -> Result<Written, CommentError> {
+        let read = self.read_post(root)?;
+        if index >= read.item.anchors.len() {
             return Err(CommentError::NoMark);
         }
-        let mut with = item.clone();
-        with.anchors.remove(index);
-        self.run(editor, store, EditIntent::Replace { read_at: version, item, with })
+        self.write(writer, store, CommentWrite::Detach { root: read, index })
     }
 
-    /// Runs `intent` through `editor`; the threads read again at the next refresh.
-    fn run(&mut self, editor: &mut Editor, store: &Store, intent: EditIntent) -> Result<EntryRef, CommentError> {
-        let at = editor.run(store, EditAction::Intent(intent))?;
+    /// Hands `write` to `writer`: a change made past the composer, such as a reply from a panel's own text box. The
+    /// threads read again at the next refresh.
+    ///
+    /// # Errors
+    ///
+    /// What the writer refused.
+    pub fn write(&mut self, writer: &mut dyn CommentWriter, store: &Store, write: CommentWrite) -> Result<Written, CommentError> {
+        let written = writer.write(store, write)?;
         self.read = None;
-        Ok(at)
+        Ok(written)
     }
 
     /// Post `id` as last read: a thread's root or a reply.
-    fn read_post(&self, id: EntryRef) -> Result<Read, CommentError> {
+    fn read_post(&self, id: EntryRef) -> Result<ReadPost, CommentError> {
+        Ok(self.read_comment(id)?.0)
+    }
+
+    /// Post `id` as last read, with its comment.
+    fn read_comment(&self, id: EntryRef) -> Result<(ReadPost, CommentOwned), CommentError> {
         for t in &self.threads {
             let thread = t.thread();
             let Some(post) = thread.posts().find(|p| p.id == id) else {
@@ -472,7 +473,7 @@ impl CommentView {
                 based_on: None,
             };
             let version = ItemVersion(post.edited.as_ref().map_or(post.made, |e| e.version));
-            return Ok(Read { item, version, comment: post.comment.clone() });
+            return Ok((ReadPost { item, version }, post.comment.clone()));
         }
         Err(CommentError::NoThread(id))
     }

@@ -8,9 +8,8 @@ use eventfull_view::comments::{CommentCommand, CommentLimit, DraftOf, ShownThrea
 use eventfull_view::{Orientation, ViewState};
 
 use super::super::EditEvent;
-use super::super::edit::Editing;
 use super::lane::{author_ink, state_note};
-use super::{Commenting, anchor_note, anchor_text, author};
+use super::{Commenting, Hand, anchor_note, anchor_text, author};
 use crate::theme::Theme;
 
 /// Width of the thread card and the composer, in points.
@@ -19,8 +18,8 @@ const CARD_PX: f32 = 320.0;
 const CARD_GAP_PX: f32 = 6.0;
 /// Rows of the composer's text box.
 const TEXT_ROWS: usize = 3;
-/// Why posting, replying and resolving are off without an editor.
-const NO_EDITOR: &str = "Needs an editor: the host has not turned editing on";
+/// Why posting, replying and resolving are off without a writer.
+const NO_EDITOR: &str = "Needs an editor: the host has not turned editing or a comment writer on";
 
 /// What one frame of the cards reads from the timeline.
 pub(in super::super) struct CardScene<'a> {
@@ -51,13 +50,7 @@ enum ComposerAction {
 
 impl Commenting {
     /// The focused thread's card and the composer, and what their clicks and keys did.
-    pub(in super::super) fn cards(
-        &mut self,
-        ui: &Ui,
-        view: &mut ViewState,
-        s: &CardScene<'_>,
-        mut editing: Option<&mut Editing>,
-    ) -> Option<EditEvent> {
+    pub(in super::super) fn cards(&mut self, ui: &Ui, view: &mut ViewState, s: &CardScene<'_>, mut hand: Hand<'_>) -> Option<EditEvent> {
         let mut event = None;
         // the card's width on screen: its text and the popup frame's margins
         let outer = CARD_PX + egui::Frame::popup(ui.style()).total_margin().sum().x;
@@ -66,7 +59,7 @@ impl Commenting {
         let focused = self.view.focused().and_then(|r| self.view.thread(r)).cloned();
         let reply_open = self.reply_open(focused.as_ref());
         if let Some(t) = &focused {
-            let names = editing.as_deref();
+            let can = hand.writer.is_some();
             let mut composed = None;
             egui::Area::new(ui.id().with("eventfull-comment-card"))
                 .fixed_pos(card_at)
@@ -74,23 +67,23 @@ impl Commenting {
                 .show(ui.ctx(), |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
                         ui.set_width(CARD_PX);
-                        action = self.thread_card(ui, s, t, names);
+                        action = self.thread_card(ui, s, t, &hand);
                         if reply_open {
                             ui.separator();
-                            composed = self.composer(ui, s, names.is_some());
+                            composed = self.composer(ui, s, can);
                         }
                     });
                 });
             if let Some(a) = composed {
-                event = self.composer_action(a, s, editing.as_deref_mut());
+                event = self.composer_action(a, s, &mut hand);
             }
         }
         if let Some(a) = action {
-            event = self.card_action(a, view, s, editing.as_deref_mut()).or(event);
+            event = self.card_action(a, view, s, &mut hand).or(event);
         }
         // a reply the card's button opened this frame shows in the card from the next frame on
         if self.view.draft().is_some() && !self.reply_open(focused.as_ref()) {
-            let can_post = editing.is_some();
+            let can_post = hand.writer.is_some();
             let mut composed = None;
             egui::Area::new(ui.id().with("eventfull-comment-composer"))
                 .fixed_pos(if focused.is_some() {
@@ -106,7 +99,7 @@ impl Commenting {
                     });
                 });
             if let Some(a) = composed {
-                event = self.composer_action(a, s, editing).or(event);
+                event = self.composer_action(a, s, &mut hand).or(event);
             }
         }
         event
@@ -145,12 +138,12 @@ impl Commenting {
     }
 
     /// The card of thread `t`: its posts, its anchors as chips, its buttons and the newest refusal.
-    fn thread_card(&mut self, ui: &mut Ui, s: &CardScene<'_>, t: &ShownThread, editing: Option<&Editing>) -> Option<CardAction> {
+    fn thread_card(&mut self, ui: &mut Ui, s: &CardScene<'_>, t: &ShownThread, hand: &Hand<'_>) -> Option<CardAction> {
         let theme = s.theme;
         let thread = t.thread();
         let mut action = None;
         ui.horizontal(|ui| {
-            let name = RichText::new(author(&thread.root, editing))
+            let name = RichText::new(author(&thread.root, hand.names))
                 .font(theme.caption_font())
                 .color(author_ink(theme, &thread.root));
             ui.label(name);
@@ -164,7 +157,7 @@ impl Commenting {
         for p in thread.posts() {
             if p.id != thread.root.id {
                 ui.add_space(ui.spacing().item_spacing.y);
-                ui.label(RichText::new(author(p, editing)).font(theme.heading_font()).color(author_ink(theme, p)));
+                ui.label(RichText::new(author(p, hand.names)).font(theme.heading_font()).color(author_ink(theme, p)));
             }
             if p.comment.text.is_empty() {
                 ui.label(RichText::new(state_note(p)).font(theme.ui_font()).weak());
@@ -200,7 +193,7 @@ impl Commenting {
             self.view.set_hot(hot);
         }
         ui.horizontal(|ui| {
-            let can = editing.is_some();
+            let can = hand.writer.is_some();
             let replying = matches!(self.view.draft().map(|d| &d.of), Some(DraftOf::Reply { root }) if *root == t.root());
             let reply = ui.add_enabled(can && !replying, egui::Button::new("Reply"));
             let reply = if can {
@@ -236,18 +229,12 @@ impl Commenting {
     }
 
     /// Runs a thread card's `action`.
-    fn card_action(
-        &mut self,
-        action: CardAction,
-        view: &mut ViewState,
-        s: &CardScene<'_>,
-        editing: Option<&mut Editing>,
-    ) -> Option<EditEvent> {
+    fn card_action(&mut self, action: CardAction, view: &mut ViewState, s: &CardScene<'_>, hand: &mut Hand<'_>) -> Option<EditEvent> {
         match action {
             CardAction::Reply(root) => self.compose_reply(root),
             CardAction::SetState(root, state) => {
-                let e = editing?;
-                let r = self.view.set_state(root, state, &mut e.editor, s.store);
+                let w = hand.writer.as_deref_mut()?;
+                let r = self.view.set_state(root, state, w, s.store);
                 return Some(self.outcome(r));
             }
             CardAction::GoTo(i) => self.error = self.view.go_to_anchor(i, view).err().map(|e| super::refusal(&e)),
@@ -339,13 +326,13 @@ impl Commenting {
         action
     }
 
-    /// Runs a composer's `action`; a post goes through the editor.
-    fn composer_action(&mut self, action: ComposerAction, s: &CardScene<'_>, editing: Option<&mut Editing>) -> Option<EditEvent> {
+    /// Runs a composer's `action`; a post goes through the writer.
+    fn composer_action(&mut self, action: ComposerAction, s: &CardScene<'_>, hand: &mut Hand<'_>) -> Option<EditEvent> {
         match action {
             ComposerAction::Post => {
                 self.confirm_discard = false;
-                let e = editing?;
-                let r = self.view.post(&mut e.editor, s.store);
+                let w = hand.writer.as_deref_mut()?;
+                let r = self.view.post(w, s.store);
                 Some(self.outcome(r))
             }
             ComposerAction::Cancel => {

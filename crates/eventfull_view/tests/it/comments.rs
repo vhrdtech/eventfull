@@ -12,8 +12,8 @@ use eventfull_core::{
 use eventfull_store::{Openness, Scope, Store, StoreOptions, ThreadFilter};
 use eventfull_time::{Tick, TickSpan};
 use eventfull_view::comments::{
-    AnchorEnv, COMMENT_COMMANDS, CommentCommand, CommentError, CommentFilter, CommentLimit, CommentView, DraftOf, LaneMark, Lit,
-    MARK_GAP_PX, OffScreen, tags_of,
+    AnchorEnv, COMMENT_COMMANDS, CommentCommand, CommentError, CommentFilter, CommentLimit, CommentView, CommentWrite, CommentWriter,
+    DraftOf, LaneMark, Lit, MARK_GAP_PX, OffScreen, Written, tags_of,
 };
 use eventfull_view::edit::{EditError, Editor};
 use eventfull_view::{Selection, ViewState};
@@ -110,12 +110,12 @@ impl Host {
     /// Posts a new thread with `text` on what `view` selects.
     fn thread(&mut self, store: &Store, env: &Env, view: &ViewState, text: &str) -> EntryRef {
         self.comments.compose(view, env).expect("a draft").text = text.to_owned();
-        self.comments.post(&mut self.editor, store).expect("posted")
+        self.comments.post(&mut self.editor, store).expect("posted").made().expect("made")
     }
 
     fn reply(&mut self, store: &Store, root: EntryRef, text: &str) -> EntryRef {
         self.comments.compose_reply(root).expect("a draft").text = text.to_owned();
-        self.comments.post(&mut self.editor, store).expect("posted")
+        self.comments.post(&mut self.editor, store).expect("posted").made().expect("made")
     }
 
     fn roots(&self) -> Vec<EntryRef> {
@@ -164,7 +164,7 @@ fn create_on_a_selection() {
     assert_eq!(anchors, &want, "one anchor per track, on the track's clock");
     "Spike on both #glitch #glitch".clone_into(&mut draft.text);
     let before = store.project().version();
-    let root = ana.comments.post(&mut ana.editor, &store).expect("posted");
+    let root = ana.comments.post(&mut ana.editor, &store).expect("posted").made().expect("made");
     assert_eq!(store.project().version(), before + 1, "one entry");
     assert_eq!(ana.comments.focused(), Some(root), "a new thread is focused");
     assert!(ana.comments.draft().is_none(), "the composer closed");
@@ -365,6 +365,95 @@ fn edit_delete_and_a_conflict() {
     assert_eq!((t.root.comment.text.as_str(), t.replies.len()), ("Bo's take", 1), "with its reply");
 }
 
+/// A host's comment writer that keeps what it is sent and makes nothing, as one over another process's commands.
+#[derive(Default)]
+struct Sender(Vec<CommentWrite>);
+
+impl CommentWriter for Sender {
+    fn actor(&self) -> ActorId {
+        BO.id
+    }
+
+    fn write(&mut self, _store: &Store, write: CommentWrite) -> Result<Written, CommentError> {
+        self.0.push(write);
+        Ok(Written::Sent)
+    }
+}
+
+/// The writes [a_writer_is_sent_each_action] sends, in order: a post, a reply, an edit, a resolve, an attach, a detach,
+/// a delete and an undo.
+fn sent_each(writes: &[CommentWrite], root: EntryRef) {
+    let at = |t: i64| AnchorOwned { clock: HOST, place: Place::At(Tick(t)), on: OnOwned::Time };
+    let [post, reply, edit, state, attach, detach, delete, undo] = writes else {
+        panic!("eight writes, got {writes:?}")
+    };
+    assert_eq!(*post, CommentWrite::Post { anchors: vec![at(20)], comment: text("second") });
+    assert_eq!(*reply, CommentWrite::Reply { root, comment: text("a reply") });
+    let CommentWrite::Edit { post, comment } = edit else {
+        panic!("an edit, got {edit:?}")
+    };
+    assert_eq!((post.item.id, comment), (root, &text("first, edited")));
+    assert_eq!(*state, CommentWrite::SetState { root, state: ThreadState::Resolved });
+    let CommentWrite::Attach { root: r, more } = attach else {
+        panic!("an attach, got {attach:?}")
+    };
+    assert_eq!((r.item.id, more.as_slice()), (root, [at(30)].as_slice()));
+    let CommentWrite::Detach { root: r, index } = detach else {
+        panic!("a detach, got {detach:?}")
+    };
+    assert_eq!((r.item.id, *index), (root, 0));
+    let CommentWrite::Delete { post } = delete else {
+        panic!("a delete, got {delete:?}")
+    };
+    assert_eq!(post.item.id, root);
+    assert_eq!(*undo, CommentWrite::Undo);
+}
+
+/// A comment of `text` with no tags or state.
+fn text(text: &str) -> eventfull_core::CommentOwned {
+    eventfull_core::CommentOwned { text: text.to_owned(), tags: Vec::new(), state: None }
+}
+
+/// Every action of the view goes to the host's writer as one write naming the post as read; a thread sent is not
+/// focused, nothing is made, and the editor makes the same writes once they arrive.
+#[test]
+fn a_writer_is_sent_each_action() {
+    let (_dir, store) = store();
+    let env = Env::new();
+    let mut ana = Host::new(ANA);
+    let root = ana.thread(&store, &env, &at(10), "first");
+    ana.refresh(&store, &env);
+    let mut sender = Sender::default();
+    let before = store.project().version();
+
+    ana.comments.compose(&at(20), &env).expect("a draft").text = "second".to_owned();
+    ana.comments.unfocus();
+    assert_eq!(ana.comments.post(&mut sender, &store).expect("sent"), Written::Sent);
+    assert_eq!(ana.comments.focused(), None, "a thread sent is not focused");
+    assert!(ana.comments.draft().is_none(), "the composer closed");
+    ana.comments.compose_reply(root).expect("a draft").text = "a reply".to_owned();
+    ana.comments.post(&mut sender, &store).expect("sent");
+    ana.comments.compose_edit(root).expect("a draft").text = "first, edited".to_owned();
+    ana.comments.post(&mut sender, &store).expect("sent");
+    ana.comments.set_state(root, ThreadState::Resolved, &mut sender, &store).expect("sent");
+    ana.comments.attach(root, &at(30), &env, &mut sender, &store).expect("sent");
+    ana.comments.detach(root, 0, &mut sender, &store).expect("sent");
+    ana.comments.delete(root, &mut sender, &store).expect("sent");
+    ana.comments.undo(&mut sender, &store).expect("sent");
+    assert_eq!(store.project().version(), before, "the writer made nothing");
+
+    sent_each(&sender.0, root);
+
+    // the writing process makes them through its own editor, in order
+    for write in sender.0.drain(..3) {
+        ana.editor.write(&store, write).expect("made");
+    }
+    ana.refresh(&store, &env);
+    let t = ana.comments.thread(root).expect("shown").thread();
+    assert_eq!((t.root.comment.text.as_str(), t.replies.len()), ("first, edited", 1));
+    assert_eq!(ana.comments.threads().len(), 2, "the thread sent is made");
+}
+
 /// Each filter narrows the threads: state, author, tag, text, track and a selection.
 #[test]
 fn filters_narrow_the_threads() {
@@ -436,7 +525,7 @@ fn focus_lights_anchors_and_counts_those_off_screen() {
 
     ana.comments.set_hot(Some(1));
     assert_eq!(ana.comments.lit().iter().map(|l| l.hot).collect::<Vec<_>>(), [false, true, false]);
-    let edit = ana.comments.detach(root, 2, &mut ana.editor, &store).expect("detached");
+    let edit = ana.comments.detach(root, 2, &mut ana.editor, &store).expect("detached").made().expect("made");
     ana.refresh(&store, &env);
     assert_eq!(ana.comments.lit().len(), 2, "the focus kept over the edit");
 
