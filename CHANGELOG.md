@@ -20,6 +20,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - **Breaking:** `CommentView` actions take a `CommentWriter` and return `Written`; `PanelContext.editor` is `writer` (MRK-4).
+- A `review-comments` scenario: two actors, 500 threads, undo, a rerun, reload and export (SCN-14).
+- Gallery page "Lane and panel": the commentary lane and the comments panel on one view (SCN-14).
+- `Stage::comments` shows the commentary lane in the scenarios window; callers building `Stage` set it (SCN-14).
 
 ## [0.60.0] - 2026-12-05
 

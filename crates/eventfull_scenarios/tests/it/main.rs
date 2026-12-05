@@ -3,7 +3,7 @@
 use eventfull_scenario::{Options, Size, entries, run};
 
 /// The scenarios there are, by name. A new scenario adds its name here.
-const EXPECTED: [&str; 2] = ["crash-recovery", "project-layers"];
+const EXPECTED: [&str; 3] = ["crash-recovery", "project-layers", "review-comments"];
 
 // Linking the crate registers its scenarios.
 use eventfull_scenarios as _;

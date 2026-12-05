@@ -9,6 +9,7 @@ use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
+use eventfull_view::comments::CommentView;
 use eventfull_view::{LayoutOwned, ViewState, Window};
 
 // Linked so its scenarios register.
@@ -319,6 +320,12 @@ fn shown(store: Arc<eventfull_store::Store>, stage: &Stage, ctx: &egui::Context)
     let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).map_err(|e| e.to_string())?;
     let view = ViewState::new(clock, window).map_err(|e| e.to_string())?;
     let timeline = Timeline::new(Arc::clone(&store), ctx, &view).map_err(|e| e.to_string());
+    let timeline = timeline.map(|mut t| {
+        if stage.comments {
+            t.set_comments(Some(CommentView::new(view.clock().key())));
+        }
+        t
+    });
     Ok(Shown { store, timeline, view, layout: LayoutOwned::new("scenario") })
 }
 

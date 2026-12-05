@@ -12,13 +12,16 @@ publish = false
 
 [dependencies]
 eventfull_core = { workspace = true }
-# The seeded random numbers of the crash points
+# The seeded random numbers of the crash points and the CAN starts of the sample store
 eventfull_datagen = { workspace = true }
+eventfull_export = { workspace = true }
 eventfull_samples = { workspace = true }
 eventfull_scenario = { workspace = true }
 eventfull_store = { workspace = true }
 eventfull_time = { workspace = true }
+eventfull_view = { workspace = true }
 inventory = { workspace = true }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

@@ -53,3 +53,10 @@ fn crash_recovery_runs_in_the_window() {
     run_to_the_end(&mut h);
     assert!(h.query_by_label_contains("whole file reopened").is_some(), "the stage's notes are shown");
 }
+
+#[test]
+fn review_comments_runs_in_the_window() {
+    let mut h = gallery("review-comments");
+    run_to_the_end(&mut h);
+    assert!(h.query_by_label_contains("threads: 500").is_some(), "the stage's notes are shown");
+}

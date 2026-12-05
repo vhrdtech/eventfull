@@ -1435,11 +1435,14 @@ version = "0.60.0"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
+ "eventfull_export",
  "eventfull_samples",
  "eventfull_scenario",
  "eventfull_store",
  "eventfull_time",
+ "eventfull_view",
  "inventory",
+ "tempfile",
 ]
 
 [[package]]

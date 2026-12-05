@@ -19,8 +19,8 @@ use crate::{SampleError, def, ns_clock, record};
 pub const FRAMES: usize = 20_000;
 /// Samples of the phase track, at 10 kHz: two seconds.
 pub const PHASE_SAMPLES: usize = 20_000;
-/// One error every this many frames.
-const ERROR_EVERY: usize = 97;
+/// One item of the errors track every this many CAN frames.
+pub const ERROR_EVERY: usize = 97;
 /// The ApiHash the errors track's item type names; no bundle with it is in the store.
 const ERROR_BUNDLE: [u8; 8] = *b"samples1";
 
@@ -211,6 +211,15 @@ impl SampleStore {
         Self::build(seed, Extras { video: true, ..Extras::default() }, None)
     }
 
+    /// [Self::with_video] in a folder in `scratch`, deleted with the store.
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn with_video_in(scratch: &std::path::Path, seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, Extras { video: true, ..Extras::default() }, Some(scratch))
+    }
+
     /// [Self::new] with `dev0.events`: [DEVICE_ITEMS] items [DEVICE_STEP_TICKS] apart from tick [DEVICE_FIRST_TICK] of
     /// [DEVICE_CLOCK], a 1 MHz clock with no map to the host's.
     ///
@@ -392,6 +401,32 @@ impl SampleStore {
         let span = eventfull_time::TickSpan::new(Tick(start), Tick(end)).ok_or(SampleError::Empty)?;
         let range = eventfull_core::ClockSpan { clock: crate::HOST, span };
         self.store.put(run, &[track_def_id(&phase)], Some(range), Aborted::Refuse)?;
+        Ok(run)
+    }
+}
+
+impl SampleStore {
+    /// Writes a rerun of the CAN frames whose starts lie in `span` as a closed run of its own, and puts it over the
+    /// first run's frames across `span`. `starts` are the first run's, from the same seed.
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    pub fn rerun_frames(&self, starts: &[i64], span: eventfull_time::TickSpan) -> Result<RunId, SampleError> {
+        let mut r = record();
+        r.producer.git_sha = "rerun-frames".to_owned();
+        let mut w = self.store.begin_run(&r, eventfull_store::RunOptions::deterministic())?;
+        let number = w.add_clock(&ns_clock()?)?;
+        let frames = numbered(def("can0.frames", number), 1);
+        let mut h = w.add_events_track(&frames)?;
+        for &s in starts.iter().filter(|s| (span.start().0..span.end().0).contains(*s)) {
+            h.push(Tick(s), Tick(s), 0, b"r")?;
+        }
+        drop(h);
+        let run = w.id();
+        w.close(CloseAs::Closed)?;
+        let range = eventfull_core::ClockSpan { clock: crate::HOST, span };
+        self.store.put(run, &[track_def_id(&frames)], Some(range), Aborted::Refuse)?;
         Ok(run)
     }
 }
