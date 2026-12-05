@@ -50,7 +50,7 @@ use eventfull_view::icons::LaneForm;
 use eventfull_view::packets::{LaneLook, RowRule};
 use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, SeriesBudget};
 pub use expected::ExpectedLane;
-pub use heads::{LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneNote, LaneNotes, LaneResize};
+pub use heads::{LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneAction, LaneActionChosen, LaneActions, LaneNote, LaneNotes, LaneResize};
 pub use jump::JUMP_REACH_PX;
 use layers::{Chip, Colours, Drawn, Part};
 use reads::Edge;
@@ -154,6 +154,8 @@ pub struct TimelineResponse {
     /// A drag or a double-click on a lane's lower edge changed its size in the layout this frame (TL-135): a host
     /// keeps it once [LaneResize::done].
     pub resized: Option<LaneResize>,
+    /// A host's entry chosen in a lane's menu this frame (TL-176), with [Timeline::set_lane_actions].
+    pub lane_action: Option<LaneActionChosen>,
     /// The worker finished turning the selection into a range or into items ([Timeline::selection_to_range],
     /// [Timeline::selection_to_items]) this frame: done, or why not (IX-2).
     pub converted: Option<Result<(), SelectionError>>,
@@ -215,6 +217,8 @@ pub struct Timeline {
     editing: Option<edit::Editing>,
     /// The host's notes on the lanes (TL-134).
     notes: Option<LaneNotes>,
+    /// The host's entries in the lanes' menus (TL-176).
+    actions: Option<LaneActions>,
     /// The track lanes' heads on screen and the drag on an edge (TL-135).
     heads: heads::Heads,
     /// The time under the pointer this widget last gave its view (IX-1).
@@ -294,6 +298,7 @@ impl Timeline {
             store,
             editing: None,
             notes: None,
+            actions: None,
             heads: heads::Heads::default(),
             skimmed: None,
             snapping: settings::Snapping::default(),
@@ -406,6 +411,12 @@ impl Timeline {
     /// the track carries, as its host knows it. None shows no note.
     pub fn set_lane_notes(&mut self, notes: Option<LaneNotes>) {
         self.notes = notes;
+    }
+
+    /// Puts `actions`' entries for a track at the top of its lane's menu, from the next frame on (TL-176): commands of the
+    /// host on the track. [`TimelineResponse::lane_action`] reports the one chosen. None puts none.
+    pub fn set_lane_actions(&mut self, actions: Option<LaneActions>) {
+        self.actions = actions;
     }
 
     /// Shows a lane for each of `lanes` whose track is not in the store yet, from the next frame on (TL-171): an empty
@@ -741,11 +752,11 @@ impl Timeline {
             iconable: iconable.get(&t).copied(),
             colour: colours.get(&t).map(|h| h.colour),
         };
-        let notes = self.notes.as_ref();
-        let resized = self.heads.frame(
+        let host = heads::Host { notes: self.notes.as_ref(), actions: self.actions.as_ref() };
+        let (resized, lane_action) = self.heads.frame(
             ui,
             (rect.min, &a, &mut self.scroll),
-            (theme, &self.shown.tracks, notes, &moves),
+            (theme, &self.shown.tracks, host, &moves),
             (&self.shown.kinds, &self.expected),
             layout,
         );
@@ -789,6 +800,7 @@ impl Timeline {
             transport_changed,
             edit,
             resized,
+            lane_action,
             converted,
         })
     }

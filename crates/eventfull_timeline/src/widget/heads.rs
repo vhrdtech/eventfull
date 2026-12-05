@@ -1,6 +1,6 @@
 //! The lane heads' own input: a host's note on a track's lane, shown while the pointer rests on its name (TL-134), the
-//! lane's menu on a secondary click there (TL-142), and a drag on a lane's lower edge, which sets its size in the layout
-//! (TL-135). A drag past either end of the lanes' area scrolls the lanes, faster the further past it goes.
+//! lane's menu on a secondary click there (TL-142) with the host's entries for its track (TL-176), and a drag on a
+//! lane's lower edge, which sets its size in the layout (TL-135). A drag past either end of the lanes' area scrolls the lanes, faster the further past it goes.
 
 use std::collections::BTreeMap;
 
@@ -36,6 +36,32 @@ impl LaneNote {
     }
 }
 
+/// A host's entries in the menu of a track's lane (TL-176), above the lane's own settings; empty: none. Called while
+/// the menu is open, for an expected lane's track too, before it is in the store.
+pub type LaneActions = Box<dyn Fn(TrackId) -> Vec<LaneAction>>;
+
+/// A host's entry in a lane's menu (TL-176): a command of the host on the lane's track.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaneAction {
+    /// The host's name of the command, reported back when it is chosen.
+    pub id: String,
+    /// What the entry says, a verb first: `Pause audio.vad`.
+    pub label: String,
+    /// What it does, shown on hover.
+    pub hover: String,
+    /// Why it does nothing now and what would let it; none: it can be chosen.
+    pub off: Option<String>,
+}
+
+/// A host's entry chosen in a lane's menu (TL-176).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaneActionChosen {
+    /// The lane's track.
+    pub track: TrackId,
+    /// The entry's [`LaneAction::id`].
+    pub id: String,
+}
+
 /// The smallest size a drag gives a lane, in points across the time axis (TL-135).
 pub const LANE_ACROSS_MIN_PX: u16 = 16;
 /// The largest size a drag gives a lane, in points across the time axis.
@@ -54,6 +80,13 @@ pub struct LaneResize {
     pub across_px: Option<u16>,
     /// The drag ended, or the size was reset, this frame: the size to keep.
     pub done: bool,
+}
+
+/// What the host gave the heads: its notes on the lanes (TL-134) and its entries in their menus (TL-176).
+#[derive(Clone, Copy)]
+pub(super) struct Host<'a> {
+    pub(super) notes: Option<&'a LaneNotes>,
+    pub(super) actions: Option<&'a LaneActions>,
 }
 
 /// The heads of the track lanes on screen, kept between frames.
@@ -81,16 +114,19 @@ struct EdgeDrag {
 impl Heads {
     /// Takes the pointer over the heads of `a` drawn at `origin`: a note on the hovered name from `notes` under its
     /// track's kind from `kinds`, an expected lane named by `expected` while its track is not in `tracks`, the lane's
-    /// menu, told by `moves` whether a lane's items move and its colour, a drag or a double-click on a lane's lower edge;
-    /// the menu and the edge write into `layout`. A drag on an edge past either end of the lanes' area moves `scroll`.
+    /// menu with the host's entries from `actions`, told by `moves` whether a lane's items move and its colour, a drag
+    /// or a double-click on a lane's lower edge; the menu and the edge write into `layout`. A drag on an edge past either
+    /// end of the lanes' area moves `scroll`. Gives the size an edge set and the host's entry chosen.
     pub(super) fn frame(
         &mut self,
         ui: &Ui,
         (origin, a, scroll): (Pos2, &Arrangement, &mut f32),
-        (theme, tracks, notes, moves): (&Theme, &Tracks, Option<&LaneNotes>, &dyn Fn(TrackId) -> lane_menu::Laid),
+        (theme, tracks, host, moves): (&Theme, &Tracks, Host<'_>, &dyn Fn(TrackId) -> lane_menu::Laid),
         (kinds, expected): (&BTreeMap<TrackId, String>, &Expected),
         layout: &mut LayoutOwned,
-    ) -> Option<LaneResize> {
+    ) -> (Option<LaneResize>, Option<LaneActionChosen>) {
+        let Host { notes, actions } = host;
+        let mut chosen = None;
         self.rects.clear();
         let area = window::rect(origin, a.heads);
         for (_, slot) in a.visible_slots() {
@@ -106,11 +142,17 @@ impl Heads {
                 // a secondary click opens the menu; the head takes no clicks, so chips and buttons over it keep theirs.
                 // A click inside leaves it open, so the digits step more than once; a choice of time closes it.
                 let open = resp.hovered() && ui.input(|i| i.pointer.secondary_clicked());
-                Popup::menu(&resp)
+                let picked = Popup::menu(&resp)
                     .open_memory(open.then_some(SetOpenCommand::Bool(true)))
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .at_pointer_fixed()
-                    .show(|ui| lane_menu::show(ui, theme, (track, tracks.get(track)), moves(track), layout));
+                    .show(|ui| {
+                        let host = actions.map(|a| a(track)).unwrap_or_default();
+                        lane_menu::show(ui, theme, (track, facts, &host), moves(track), layout)
+                    });
+                if let Some(id) = picked.and_then(|r| r.inner) {
+                    chosen = Some(LaneActionChosen { track, id });
+                }
             }
         }
         // the edges after every head, so the next lane's head does not cover the half of an edge inside it; the
@@ -132,7 +174,7 @@ impl Heads {
         if let Some(d) = self.drag {
             *scroll = auto_scroll(ui, a.orientation, area, d.p0).map_or(*scroll, |by| a.clamp_scroll(*scroll + by));
         }
-        resized
+        (resized, chosen)
     }
 
     /// The pointer on the lower edge of `track`'s lane, `size` across: the resize pointer over it, a drag sets the

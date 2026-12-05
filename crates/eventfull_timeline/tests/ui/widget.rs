@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use egui::{Rect, Shape, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use eventfull_core::TrackId;
 use eventfull_samples::SampleError;
 use eventfull_samples::store::{LiveSeries, SampleStore};
@@ -15,7 +15,7 @@ use eventfull_time::{AxisAnchor, Tick, TickSpan};
 use eventfull_timeline::frame::AlongMap;
 use eventfull_timeline::surface::{Body, Fresh, Layer, Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
-use eventfull_timeline::widget::{Click, CursorMove, Frame, LaneNote, LaneResize, Timeline, TimelineOptions};
+use eventfull_timeline::widget::{Click, CursorMove, Frame, LaneAction, LaneActionChosen, LaneNote, LaneResize, Timeline, TimelineOptions};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::card::Mark;
 use eventfull_view::events::Glyph;
@@ -86,6 +86,8 @@ pub(crate) struct State {
     recorder: Recorder,
     /// Each lane size a frame set, in order.
     pub(crate) resized: Vec<LaneResize>,
+    /// Each host's entry chosen in a lane's menu, in order.
+    pub(crate) lane_actions: Vec<LaneActionChosen>,
     /// Each conversion of the selection a frame finished, in order, or why it failed.
     pub(crate) converted: Vec<Result<(), String>>,
     /// Each click on a lane, in order, and each move of the cursor.
@@ -108,6 +110,7 @@ pub(crate) fn state_of(sample: SampleStore) -> State {
         layout: LayoutOwned::new("widget"),
         recorder: Recorder::default(),
         resized: Vec::new(),
+        lane_actions: Vec::new(),
         converted: Vec::new(),
         clicks: Vec::new(),
         moves: Vec::new(),
@@ -151,6 +154,7 @@ fn harness_with_options(state: State, options: TimelineOptions) -> Harness<'stat
                 .show(ui, rect, &theme, &mut s.view, &mut s.layout, &frame, Some(&mut s.recorder))
                 .expect("a frame");
             s.resized.extend(r.resized);
+            s.lane_actions.extend(r.lane_action);
             s.converted.extend(r.converted.map(|c| c.map_err(|e| e.to_string())));
             s.clicks.extend(r.click);
             s.moves.extend(r.cursor_moved);
@@ -759,6 +763,53 @@ fn a_lane_s_name_shows_the_host_s_note() {
     h.hover_at(egui::pos2(head.center().x, 4.0));
     h.run_steps(2);
     assert!(h.query_by_label(&note).is_none(), "off the heads");
+}
+
+/// A lane's menu shows the host's entries for its track first (TL-176): one that can run reports its choice and closes
+/// the menu; one that cannot shows disabled, saying why, and reports nothing.
+#[test]
+fn a_lane_s_menu_carries_the_host_s_entries_for_its_track() {
+    let mut h = harness(7);
+    settle(&mut h, 8);
+    let [frames, errors, _] = h.state().sample.tracks;
+    let t = h.state_mut().timeline.as_mut().expect("timeline");
+    t.set_lane_actions(Some(Box::new(move |track| {
+        vec![LaneAction {
+            id: "pause".to_owned(),
+            label: format!("Pause track {}", track.0),
+            hover: "Stops what writes the track".to_owned(),
+            off: (track == errors).then(|| "Nothing writes it now".to_owned()),
+        }]
+    })));
+    let label = |t: TrackId| format!("Pause track {}", t.0);
+    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+    open_menu(&mut h, errors);
+    let off = label(errors);
+    assert!(h.get_by_label(&off).accesskit_node().is_disabled(), "it cannot run now");
+    h.get_by_label(&off).hover();
+    tooltip(&mut h, "Nothing writes it now");
+    h.get_by_label(&off).click();
+    h.run_steps(2);
+    assert!(h.state().lane_actions.is_empty(), "a disabled entry reports nothing");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    open_menu(&mut h, frames);
+    let on = label(frames);
+    h.get_by_label(&on).click();
+    h.run_steps(2);
+    assert_eq!(h.state().lane_actions, [LaneActionChosen { track: frames, id: "pause".to_owned() }]);
+    assert!(h.query_by_label(&on).is_none(), "a choice closes the menu");
+}
+
+/// Steps while the pointer rests until a tooltip containing `text` shows, at most a second of frames.
+fn tooltip(h: &mut Harness<'_, State>, text: &str) {
+    for _ in 0..60 {
+        if h.query_by_label_contains(text).is_some() {
+            return;
+        }
+        h.step();
+    }
+    panic!("no tooltip says {text:?}");
 }
 
 /// A drag on a lane's lower edge sets its size in the layout and on screen, reported done on release; a double-click
@@ -1570,7 +1621,7 @@ fn amperes() -> (Harness<'static, State>, TrackId) {
 }
 
 /// Opens the menu of `track`'s lane with a secondary click on its head.
-fn open_menu(h: &mut Harness<'_, State>, track: TrackId) {
+pub(crate) fn open_menu(h: &mut Harness<'_, State>, track: TrackId) {
     let head = h.state().timeline.as_ref().and_then(|t| t.head_rect(track)).expect("the lane's head");
     drag(h, head.center(), egui::Vec2::ZERO, egui::PointerButton::Secondary);
     h.run_steps(2);

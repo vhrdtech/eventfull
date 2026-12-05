@@ -20,6 +20,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Bool series keep ww_tape bit summaries; zoomed-out digital lanes draw from them, not raw samples (TL-155).
 - `BitStats` and `BitState` are re-exported; `SeriesReads::visit_grouped` and `GROUP_SHIFT_MAX` are public (TL-155).
 - `TimelineOptions::series_budget` sets what a series lane reads per point: nodes and raw bytes (TL-172).
+### Added
+
+- A host puts its own commands at the top of a lane's menu; the response reports the one chosen (TL-176).
 
 ### Changed
 
