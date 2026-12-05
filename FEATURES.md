@@ -1775,6 +1775,7 @@ steps; the same steps run in a window or headless with a report.
   - Moves `eventfull_benchmarks`' lane benches into scenarios: layout headless, painting through SCN-11.
 - ✅ **SCN-14 review-comments**
   - Two actors, 500 threads on a CAN and video sample: edits, resolve, undo and redo, a rerun under threads, reload, export and CSV import. `crates/eventfull_scenarios/src/review_comments.rs`.
+  - Gallery page "Lane and panel" shows the commentary lane and the comments panel over one comment view: `crates/eventfull_gallery/src/pages/comments.rs`.
 
 ## Build and CI (`BUILD`)
 

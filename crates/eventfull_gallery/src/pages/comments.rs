@@ -1,5 +1,6 @@
 //! The comments panel page (MRK-4): the timeline over the sample store with the comments panel beside it, four threads
-//! by two people, one resolved, one open in the panel.
+//! by two people, one resolved, one open in the panel. The Lane and panel page adds the commentary lane, which reads the
+//! timeline's own comment view, as the panel then does.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,7 +39,27 @@ inventory::submit! {
                        reads, so a thread opened in either is open in both. Every change goes through the host's Editor \
                        as one entry; a batch is one entry per thread, so one undo takes back one thread.",
         },
-        make: || Box::new(CommentsPage::new()),
+        make: || Box::new(CommentsPage::new(false)),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "Lane and panel",
+        group: "Assembly",
+        element: "Comments",
+        order: 995,
+        story: Story {
+            problem: "A reviewer reads findings in a list and checks each against the data. Two separate views of the \
+                      threads would disagree on which one is open.",
+            setup: "The timeline with the commentary lane under its ruler and the comments panel beside it, over the \
+                    same four threads. Both read one comment view. Both act as Ana.",
+            try_it: "Click a mark on the lane: the panel opens that thread. Click a row of the panel: the lane focuses \
+                     it and the cursor jumps. Filter in the panel: the lane shows the same threads.",
+            solution: "The timeline owns the CommentView and the host lends it to the panel each frame, so filter, \
+                       focus and draft are one.",
+        },
+        make: || Box::new(CommentsPage::new(true)),
     }
 }
 
@@ -87,16 +108,19 @@ struct CommentsPage {
     layout: LayoutOwned,
     panel: CommentPanel,
     error: Option<String>,
+    /// Whether the timeline shows the commentary lane and lends its comment view to the panel.
+    lane: bool,
 }
 
 impl CommentsPage {
-    fn new() -> Self {
+    fn new(lane: bool) -> Self {
         Self {
             scene: scene().map_err(|e| e.to_string()),
             timeline: None,
             layout: LayoutOwned::new("comments"),
             panel: CommentPanel::new(),
             error: None,
+            lane,
         }
     }
 }
@@ -188,9 +212,19 @@ impl Page for CommentsPage {
         if let Some(e) = &self.error {
             ui.label(RichText::new(e).color(g.theme.colors.error));
         }
-        let timeline = self
-            .timeline
-            .get_or_insert_with(|| Timeline::new(Arc::clone(scene.store()), ui.ctx(), &scene.view).map_err(|e| e.to_string()));
+        let lane = self.lane;
+        let timeline = self.timeline.get_or_insert_with(|| {
+            let mut t = Timeline::new(Arc::clone(scene.store()), ui.ctx(), &scene.view).map_err(|e| e.to_string())?;
+            if lane {
+                let key = scene.view.clock().key();
+                t.set_editor(Some(Editor::new(ANA, key)));
+                for (actor, name) in [(ANA, "Ana"), (BO, "Bo")] {
+                    t.set_actor_name(actor.id, name);
+                }
+                t.set_comments(Some(CommentView::new(key)));
+            }
+            Ok(t)
+        });
         let Ok(timeline) = timeline else { return };
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         let split = (rect.right() - PANEL_PX).max(rect.left());
@@ -208,18 +242,23 @@ impl Page for CommentsPage {
             .err()
             .map(|e| e.to_string());
         let mut side = ui.new_child(UiBuilder::new().max_rect(right.shrink2(egui::vec2(8.0, 0.0))));
+        let tracks = Arc::clone(timeline.tracks());
+        let comments = match timeline.comments_mut() {
+            Some(shared) => shared,
+            None => &mut scene.comments,
+        };
         let cx = PanelContext {
             store: &scene.sample.store,
-            comments: &mut scene.comments,
+            comments: &mut *comments,
             editor: &mut scene.editor,
             view: &mut scene.view,
             env: &scene.env,
-            tracks: Some(timeline.tracks()),
+            tracks: Some(&tracks),
         };
         self.panel.show(&mut side, &g.theme, cx);
         // the first thread opens once the panel has read the threads
         if let Some(first) = scene.first.take()
-            && let Err(e) = scene.comments.focus(first)
+            && let Err(e) = comments.focus(first)
         {
             self.error = Some(e.to_string());
         }
