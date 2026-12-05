@@ -1,6 +1,10 @@
 //! The worker thread of a timeline: it follows the store, keeps the track catalogue and lays out the lanes a frame
 //! asks for into a draw list, while the UI thread draws the last list it finished.
 //!
+//! The worker lays a request out as of its frame: the store may have gained items and samples since, past the
+//! cursor the frame drew. The request carries the live edges its frame read, and every read of a run being written
+//! stops at its edge ([Readers::pin]).
+//!
 //! Two draw lists take turns: the UI thread draws one while the worker fills the other, and each returns to the other
 //! side through the exchange, so a warm frame allocates nothing on either thread.
 
@@ -28,7 +32,7 @@ use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window
 
 use super::convert::{self, ConvertAsk, Converted};
 use super::glyphs::Glyphs;
-use super::reads::{LaneError, Readers, Runs};
+use super::reads::{Edge, LaneError, Readers, Runs};
 use super::settings::SnapAsk;
 
 /// What one list may spend building bins from the store over all its lanes, in items walked (TL-94).
@@ -79,8 +83,11 @@ pub(crate) struct Request {
     /// None puts it at the window's anchor.
     pub origin: Option<Tick>,
     /// Where the run ends on the view's clock, a live run's newest tick: a state track's last state runs to it (TL-46).
-    /// None runs it to the window's end.
+    /// None runs it to the window's end. A run being written without an edge in [Self::edges] shows up to it.
     pub end: Option<Tick>,
+    /// The live edge of each run being written that the lanes show, read when the frame was built
+    /// ([Store::covered]): its tracks show nothing past it, whatever the store has gained since (TRK-2).
+    pub edges: Vec<Edge>,
     /// The lanes' length along the axis, in points.
     pub along_px: f64,
     /// Which way time runs.
@@ -155,6 +162,9 @@ impl Request {
         self.window = other.window;
         self.origin = other.origin;
         self.end = other.end;
+        if self.edges != other.edges {
+            self.edges.clone_from(&other.edges);
+        }
         self.along_px = other.along_px;
         self.orientation = other.orientation;
         self.cursor = other.cursor;
@@ -575,6 +585,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     let Lanes { tracks, axis, bins, glyphs, ranges, own, budget, now } = lanes;
     list.pending = false;
     list.jump = None;
+    readers.pin(&r.edges, r.end, r.clock.key());
     if !Arc::ptr_eq(&list.tracks, tracks) {
         list.tracks = Arc::clone(tracks);
         list.lanes.retain(|t, _| tracks.get(*t).is_some());
@@ -722,11 +733,11 @@ fn jump(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Request) 
     Some(Jump { track, window: r.window, ends })
 }
 
-/// How far the run of `facts` is written on the track's clock: the live edge its writer said
-/// ([Store::covered]), else the run's end the frame gives, which counts the view's clock and serves only a lane on
-/// it (`main`).
-fn run_end(store: &Store, c: &Common<'_>, (facts, main): (&TrackFacts, bool)) -> Option<Tick> {
-    store.covered(facts.run, facts.clock).or(c.r.end.filter(|_| main))
+/// How far the run of `facts` is written on the track's clock as the request's frame read it: the live edge its
+/// writer said ([Request::edges]), else the run's end the frame gives, which counts the view's clock and serves only
+/// a lane on it (`main`).
+fn run_end(readers: &Readers<'_>, c: &Common<'_>, (facts, main): (&TrackFacts, bool)) -> Option<Tick> {
+    readers.edge(facts.run, facts.clock).or(c.r.end.filter(|_| main))
 }
 
 /// Lays out the lane of `facts`, `across_px` thick, into `body`; a series on the shared range `value` draws its
@@ -768,7 +779,7 @@ fn lay_out_lane(
                 digits_from: ask.digits_from,
                 readout: ask.readout,
                 width: ask.width,
-                end: run_end(store, c, (facts, main)),
+                end: run_end(readers, c, (facts, main)),
                 axis,
                 clock,
                 orientation: c.r.orientation,
@@ -915,6 +926,7 @@ fn lay_out_states(
         unreachable!("set to an event lane above")
     };
     let decoder = readers.decoder(store, facts, &c.r.decoders.0)?.with_digits(digits);
+    let end = run_end(readers, c, (facts, core::ptr::eq(axis, c.main)));
     let reads = readers.reads(store, facts)?;
     let lane_decoder = LaneDecoder::new(&decoder, reads);
     let look = |o: u64, f: u32, out: &mut eventfull_view::Texts| lane_decoder.look(o, f, out);
@@ -930,7 +942,7 @@ fn lay_out_states(
         line_px: c.r.font.1,
         look: &look,
         category: &category,
-        end: run_end(store, c, (facts, core::ptr::eq(axis, c.main))),
+        end,
     };
     eventfull_view::events::layout_states_into(EventLayers::Many(reads), &input, lane)?;
     Ok(())

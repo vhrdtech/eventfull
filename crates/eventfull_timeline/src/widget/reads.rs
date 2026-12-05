@@ -12,6 +12,9 @@
 //! marked. The timeline is taken once per epoch; a run being written among the layers is read from its files and
 //! followed in place, its layer reaching its newer samples ([TimelineTrack::series_merge_with]). A track with no
 //! current pointer is its run alone.
+//!
+//! A run being written may have gained items and samples since the frame being laid out was built. The frame pins
+//! its reads to its edges ([Readers::pin]): a track of a run being written shows nothing past its run's edge (TRK-2).
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,7 +25,7 @@ use eventfull_store::{
     ChainReader, Change, Described, HeldRun, OpenSeries, ProjectPieces, SeriesMerge, Store, StoreError, StoreSnapshot, Timeline,
     TimelineTrack, TrackFacts, TrackShape, Tracks,
 };
-use eventfull_time::{Tick, TickSpan};
+use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, TrackDecoder};
 use eventfull_view::events::{EventLaneError, EventLayer, EventLayers};
 use eventfull_view::jump::{Neighbours, event_neighbours, series_blocks, series_neighbours};
@@ -180,9 +183,43 @@ fn stretches(track: &TimelineTrack, live: &BTreeSet<RunId>) -> Vec<Stretch> {
     out
 }
 
+/// How far a run being written shows on one of its clocks: its live edge as the frame read it ([Store::covered]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Edge {
+    /// The run.
+    pub run: RunId,
+    /// The clock the edge counts.
+    pub clock: ClockKey,
+    /// The tick its tracks show up to, inclusive.
+    pub at: Tick,
+}
+
+/// The edges reads are held to: the frame's.
+#[derive(Default)]
+struct Pin {
+    /// The live edges of the runs being written that the frame read.
+    edges: Vec<Edge>,
+    /// The frame's run end on the view's clock, for a run being written that said no edge.
+    end: Option<Tick>,
+    /// The view's clock.
+    view: Option<ClockKey>,
+    /// Counts the pins that changed: layers held to an older pin are held again.
+    generation: u64,
+}
+
+impl Pin {
+    /// How far run `run` shows on `clock`: its live edge, else the frame's run end where `clock` is the view's.
+    fn edge(&self, run: RunId, clock: ClockKey) -> Option<i64> {
+        let edge = self.edges.iter().find(|e| e.run == run && e.clock == clock).map(|e| e.at);
+        edge.or(self.end.filter(|_| self.view == Some(clock))).map(|t| t.0)
+    }
+}
+
 /// The reads of an epoch's tracks, kept between frames.
 pub(crate) struct Readers<'r> {
     runs: &'r Runs,
+    /// The edges of the frame being laid out.
+    pin: Pin,
     /// Each run's definitions.
     described: BTreeMap<RunId, Arc<Described>>,
     /// Each events track's layers, made on first use and kept: a layer of a run being written is taken again after
@@ -207,6 +244,10 @@ struct TrackLayers<'r> {
     layers: Vec<EventLayer<'r>>,
     /// The layers of runs being written, by index.
     live: Vec<usize>,
+    /// Each layer's end before it was held to an edge.
+    full: Vec<u64>,
+    /// The pin its layers of runs being written are held to; None when they were taken since.
+    pinned: Option<u64>,
     /// A change came since the layers of runs being written were taken.
     stale: bool,
 }
@@ -215,6 +256,7 @@ impl<'r> Readers<'r> {
     pub(crate) fn new(runs: &'r Runs) -> Self {
         Self {
             runs,
+            pin: Pin::default(),
             described: BTreeMap::new(),
             events: BTreeMap::new(),
             timeline: None,
@@ -272,6 +314,25 @@ impl<'r> Readers<'r> {
         }
     }
 
+    /// Holds every read from now on to the edges of a frame: the live `edges` it read, and its run's `end` on the
+    /// `view`'s clock for a run being written that said none.
+    pub(crate) fn pin(&mut self, edges: &[Edge], end: Option<Tick>, view: ClockKey) {
+        let p = &mut self.pin;
+        if p.edges != edges || p.end != end || p.view != Some(view) {
+            p.edges.clear();
+            p.edges.extend_from_slice(edges);
+            p.end = end;
+            p.view = Some(view);
+            p.generation += 1;
+        }
+    }
+
+    /// How far run `run` shows on `clock` in the frame pinned: its live edge, else the frame's run end where `clock`
+    /// is the view's.
+    pub(crate) fn edge(&self, run: RunId, clock: ClockKey) -> Option<Tick> {
+        self.pin.edge(run, clock).map(Tick)
+    }
+
     /// The definitions of `run`.
     pub(crate) fn described(&mut self, store: &Store, run: RunId) -> Result<Arc<Described>, LaneError> {
         if let Some(d) = self.described.get(&run) {
@@ -289,7 +350,7 @@ impl<'r> Readers<'r> {
     }
 
     /// The layers of `facts`' events track, made on first use and kept: a stretch of ticks each from the run owning
-    /// it, or the track's run alone where no put shows it.
+    /// it, or the track's run alone where no put shows it. A layer of a run being written is held to the run's edge.
     pub(crate) fn reads(&mut self, store: &Store, facts: &TrackFacts) -> Result<&[EventLayer<'r>], LaneError> {
         let runs = self.runs;
         let stretches: &[Stretch] = runs.stretches.get(&facts.id).map_or(&[], Vec::as_slice);
@@ -321,23 +382,44 @@ impl<'r> Readers<'r> {
                 Entry::Occupied(mut o) => {
                     let t = o.get_mut();
                     for (k, layer) in made {
+                        if let Some(full) = t.full.get_mut(k) {
+                            *full = layer.own.end;
+                        }
                         if let Some(slot) = t.layers.get_mut(k) {
                             *slot = layer;
                         }
                     }
                     t.stale = false;
+                    t.pinned = None;
                 }
                 Entry::Vacant(v) => {
                     let live = stretches.iter().enumerate().filter(|(_, s)| runs.live.contains(&s.run)).map(|(k, _)| k).collect();
+                    let layers: Vec<EventLayer<'r>> = made.into_iter().map(|(_, l)| l).collect();
                     v.insert(TrackLayers {
-                        layers: made.into_iter().map(|(_, l)| l).collect(),
+                        full: layers.iter().map(|l| l.own.end).collect(),
+                        layers,
                         live,
                         stale: false,
+                        pinned: None,
                     });
                 }
             }
         }
-        let t = self.events.get(&facts.id).ok_or(LaneError::NotReadable)?;
+        let pin = &self.pin;
+        let t = self.events.get_mut(&facts.id).ok_or(LaneError::NotReadable)?;
+        if t.pinned != Some(pin.generation) {
+            for &k in &t.live {
+                let (Some(layer), Some(&full), Some(st)) = (t.layers.get_mut(k), t.full.get(k), stretches.get(k)) else {
+                    continue;
+                };
+                let end = match pin.edge(st.run, facts.clock) {
+                    Some(edge) => layer.reads.lower_bound(edge.saturating_add(1))?.min(full),
+                    None => full,
+                };
+                layer.own.end = end.max(layer.own.start);
+            }
+            t.pinned = Some(pin.generation);
+        }
         Ok(&t.layers)
     }
 
@@ -491,7 +573,8 @@ impl<'r> Readers<'r> {
         }
     }
 
-    /// `facts`' series track, opened on first use and kept: over its current layers, else its run alone.
+    /// `facts`' series track, opened on first use and kept: over its current layers, else its run alone; a track of
+    /// a run being written held to the run's edge.
     fn series_of(&mut self, store: &Store, facts: &TrackFacts) -> Result<&mut Series, LaneError> {
         if !matches!(facts.kind, TrackShape::Series { .. }) {
             return Err(LaneError::NotReadable);
@@ -500,7 +583,12 @@ impl<'r> Readers<'r> {
             let s = self.open_series(store, facts)?;
             self.series.insert(facts.id, s);
         }
-        self.series.get_mut(&facts.id).ok_or(LaneError::NotReadable)
+        let pin = &self.pin;
+        let s = self.series.get_mut(&facts.id).ok_or(LaneError::NotReadable)?;
+        if s.track.hold_to(s.live.and_then(|run| pin.edge(run, facts.clock))) {
+            s.blocks_fresh = false;
+        }
+        Ok(s)
     }
 
     /// Opens `facts`' series track; a run being written is followed from its files.

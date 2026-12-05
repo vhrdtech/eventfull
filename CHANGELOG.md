@@ -21,6 +21,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `TrackHints::colour` (core wire w3.1): a producer hints a family and channel key, `ColourHint::named` (TL-161).
 - `LaneDef::colour` (view wire w3.1), the lane menu and `lanes.set_colour` set a lane's colour (TL-161, IX-12).
 - Gallery page "Lane colour families": every shade of both themes with its contrast (TL-161).
+- `SeriesTrack::hold_to` holds a track's samples, range and marks to an edge; `LiveSample::cover_to` (TRK-2).
 
 ### Changed
 
@@ -35,11 +36,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `Refused::FileFormat` is `Refused::WireLine`, naming the crate; `Described::format` is `Described::wire` (CORE-155).
 - **Breaking:** `FILE_FORMAT_PATH` is removed (CORE-155).
 - **Breaking:** `FileFormat` is removed: core and view wire `w3.0`; w2 files are refused (CORE-155).
+- A live run that says no edge shows up to the frame's `Frame::run` end on the view's clock (TRK-2).
 
 ### Fixed
 
 - The track dropdown in the view settings opens, and its choice applies; the popover stays open (TL-156).
 - A drag along time held past either end of the lanes pans the view, faster the further past (TL-159).
+- Live lanes draw nothing past the live edge their frame read, and the cursor's readout matches that frame (TRK-2).
 
 ## [0.61.0] - 2026-12-05
 

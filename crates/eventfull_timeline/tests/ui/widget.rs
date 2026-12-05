@@ -19,6 +19,7 @@ use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::card::Mark;
 use eventfull_view::events::Glyph;
 use eventfull_view::lanes::Entry;
+use eventfull_view::series::CursorSample;
 use eventfull_view::{LayoutOwned, ViewState, Window};
 
 use crate::cpu_harness;
@@ -553,6 +554,59 @@ fn a_live_series_holds_its_newest_sample_up_to_the_written_edge() {
     assert!(past.0 > 600_000_000 && past.0 < RUN_NS, "past the edge, before the frame's end: {past:?}");
     assert_eq!(none, ["no data"], "nothing past the written edge");
     live.close().expect("close");
+}
+
+/// Where the value at the cursor of `track`'s series lane falls among its samples.
+fn cursor_at(t: &Timeline, track: TrackId) -> Option<CursorSample> {
+    let Some(Body::Series(l)) = t.body(track) else { return None };
+    l.cursor.as_ref().map(|c| c.at)
+}
+
+/// A list answers its frame's request as of that frame: what the store gained since, past the live edge the frame
+/// read, draws nowhere, and the value at the cursor reads as it did, however late the worker lays the request out
+/// (TRK-2). The frames go on asking as before, so only the store moves.
+#[test]
+fn a_list_shows_nothing_past_the_edge_its_frame_read() {
+    let mut h = harness(7);
+    settle(&mut h, 8);
+    // each run written up to just before its next sample or item, the series' edge the cursor
+    let (edge, items_edge) = (Tick(499_950_000), Tick(299_500_000));
+    let mut series = h.state().sample.live_series("motor.pinned", SeriesChain::Own).expect("live run");
+    let mut events = h.state().sample.live("bus.pinned").expect("live run");
+    // a run that says no edge shows up to the frame's run end: its growth tells a list was laid out after the pushes
+    let mut witness = h.state().sample.live_series("motor.witness", SeriesChain::Own).expect("live run");
+    // samples to 0.4999 s and items to 0.299 s
+    series.push(5_000).expect("push");
+    series.cover_to(edge);
+    events.push(300).expect("push");
+    events.cover_to(items_edge);
+    witness.push(5_000).expect("push");
+    h.state_mut().view.set_cursor(Some(edge));
+    let (s, e, w) = (series.track, events.track, witness.track);
+    until(&mut h, "the live lanes", |st| {
+        st.timeline
+            .as_ref()
+            .is_some_and(|t| cursor_at(t, s).is_some() && series_reach(t, w).is_some() && count(t, e) == 300)
+    });
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let reach = series_reach(t, s).expect("drawn");
+    let grown_from = series_reach(t, w).expect("drawn");
+    assert_eq!(cursor_at(t, s), Some(CursorSample::Past(4_999)), "the newest sample held at the cursor");
+    // half a second more of samples and 0.3 s of items past the edges, which say what they said
+    series.push(5_000).expect("push");
+    events.push(300).expect("push");
+    witness.push(5_000).expect("push");
+    until(&mut h, "a list laid out after the pushes", |st| {
+        st.timeline.as_ref().and_then(|t| series_reach(t, w)).is_some_and(|r| r > grown_from + 100.0)
+    });
+    let t = h.state().timeline.as_ref().expect("timeline");
+    assert_eq!(series_reach(t, s), Some(reach), "no sample past the edge");
+    assert_eq!(cursor_at(t, s), Some(CursorSample::Past(4_999)), "the readout as of the frame");
+    assert_eq!(count(t, e), 300, "no item past the edge");
+    series.close().expect("close");
+    events.close().expect("close");
+    witness.close().expect("close");
 }
 
 /// The hovered mark is the focus of its lane's body, so the provider dims the rest of that lane; no other lane has one,

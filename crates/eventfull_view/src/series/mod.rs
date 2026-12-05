@@ -180,10 +180,18 @@ fn chain_of<P: PieceSources, C: SeriesChains<P> + ?Sized>(chains: &C, source: us
 /// Its stretches come from one chain ([Self::open]) or from the layers of a timeline track, each stretch from the
 /// layer owning its ticks ([Self::open_merged]); every list below that is per source is indexed by
 /// [LayerStretch::source].
+///
+/// A track being written may hold samples past the edge a frame shows: [Self::hold_to] keeps its lanes, cursor and
+/// axes to the samples up to that edge, whatever the chains have gained since (TRK-2).
 #[derive(Debug, Clone)]
 pub struct SeriesTrack {
     track: TrackId,
+    /// The stretches shown: [Self::taken] up to [Self::edge].
     stretches: Vec<LayerStretch>,
+    /// Every stretch the chains hold, as last taken.
+    taken: Vec<LayerStretch>,
+    /// The tick its samples are held to, inclusive; None holds every sample taken.
+    edge: Option<i64>,
     element: Element,
     /// Values drawn per sample: each channel's parts in turn (I, Q of a complex element).
     channels: usize,
@@ -259,6 +267,8 @@ impl SeriesTrack {
         Ok(Self {
             track,
             stretches: Vec::new(),
+            taken: Vec::new(),
+            edge: None,
             element,
             channels,
             parts,
@@ -294,9 +304,54 @@ impl SeriesTrack {
         &self.stretches
     }
 
-    /// The axis its lanes draw on, spaced by `scale`, around every scale's data.
+    /// The axis its lanes draw on, spaced by `scale`, around every scale's data up to its edge: the axis before the
+    /// first sample past the edge that widened it.
     pub fn axis(&self, scale: ValueScale) -> ValueAxis {
-        *self.axis_ref(scale)
+        let past = |w: &&Widening| {
+            let tick = self
+                .taken
+                .iter()
+                .find(|s| s.source == w.source && s.samples().contains(&w.index))
+                .and_then(|s| s.tick(w.index));
+            self.edge.zip(tick).is_some_and(|(edge, t)| t > edge)
+        };
+        self.widened
+            .iter()
+            .filter(|w| w.from.scale() == scale)
+            .find(past)
+            .map_or(*self.axis_ref(scale), |w| w.from)
+    }
+
+    /// Holds its samples to tick `edge`, inclusive: those past it are not shown, as if not yet written. None shows
+    /// every sample taken. Answers whether the samples shown changed.
+    pub fn hold_to(&mut self, edge: Option<i64>) -> bool {
+        if self.edge == edge {
+            return false;
+        }
+        self.edge = edge;
+        self.clip()
+    }
+
+    /// The tick its samples are held to ([Self::hold_to]).
+    pub fn edge(&self) -> Option<i64> {
+        self.edge
+    }
+
+    /// Sets the stretches shown from those taken, held to the edge; answers whether they changed.
+    fn clip(&mut self) -> bool {
+        let before = self.stretches.len();
+        let last = self.stretches.last().copied();
+        self.stretches.clone_from(&self.taken);
+        if let Some(edge) = self.edge {
+            let keep = self.stretches.partition_point(|s| s.first_tick().is_some_and(|t| t <= edge));
+            self.stretches.truncate(keep);
+            if let Some(ls) = self.stretches.last_mut() {
+                let to = TickSpan::new(Tick(i64::MIN), Tick(edge.saturating_add(1))).expect("ordered");
+                let end = ls.samples_in(to).end;
+                ls.stretch.end_item = ww_tape::ItemNum::new(end);
+            }
+        }
+        self.stretches.len() != before || self.stretches.last().copied() != last
     }
 
     /// The axis spaced by `scale`, to change.

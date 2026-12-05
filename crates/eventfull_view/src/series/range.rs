@@ -68,11 +68,12 @@ impl SeriesTrack {
             *levels = chain.series_levels(self.track)?;
             levels.sort_unstable();
         }
-        self.stretches = stretches;
+        self.taken = stretches;
+        self.clip();
         let mut widened = false;
         let mut ends = self.seen.clone();
-        for k in 0..self.stretches.len() {
-            let Some(ls) = self.stretches.get(k).copied() else { continue };
+        for k in 0..self.taken.len() {
+            let Some(ls) = self.taken.get(k).copied() else { continue };
             let seen = self.seen.get(ls.source).copied().unwrap_or(0);
             if ls.stretch.end_item.get() <= seen {
                 continue;
@@ -107,7 +108,7 @@ impl SeriesTrack {
                 continue;
             }
             for scale in [ValueScale::Linear, ValueScale::Log] {
-                let from = self.axis(scale);
+                let from = *self.axis_ref(scale);
                 let (fit_lo, fit_hi) = from.fit_bounds();
                 if lo >= fit_lo && hi <= fit_hi {
                     continue;

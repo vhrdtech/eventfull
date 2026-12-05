@@ -49,6 +49,7 @@ use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth};
 pub use heads::{LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneNote, LaneNotes, LaneResize};
 pub use jump::JUMP_REACH_PX;
 use layers::{Chip, Colours, Drawn, Part};
+use reads::Edge;
 pub use reads::LaneError;
 pub use settings::SETTINGS_LABEL;
 pub(crate) use settings::popover_open as settings_open;
@@ -235,6 +236,7 @@ impl Timeline {
                 window: view.window(),
                 origin: None,
                 end: None,
+                edges: Vec::new(),
                 along_px: 0.0,
                 orientation: Orientation::Horizontal,
                 cursor: None,
@@ -1015,6 +1017,7 @@ impl Timeline {
                 }
             }));
         }
+        edges(&self.store, &self.shown.tracks, r);
         if !Arc::ptr_eq(&self.asked_from, &self.shown.tracks) {
             self.asked_from = Arc::clone(&self.shown.tracks);
         }
@@ -1087,6 +1090,30 @@ const HOVER_REACH_PX: f64 = 3.0;
 
 /// The first track's lane at or past `offset` across, and how far into it `offset` lies: what keeps the lanes in place
 /// while the list changes.
+/// Fills `r`'s edges: the live edge of each run being written whose tracks it reads, as `store` says now, when the
+/// frame is built (TRK-2).
+fn edges(store: &Store, tracks: &Tracks, r: &mut Request) {
+    let mut edges = core::mem::take(&mut r.edges);
+    edges.clear();
+    let asked = r
+        .lanes
+        .iter()
+        .map(|a| a.track)
+        .chain(r.info.iter().copied())
+        .chain(r.jump)
+        .chain(r.snap.map(|(t, ..)| t));
+    for track in asked {
+        let Some(f) = tracks.get(track).filter(|f| f.live) else { continue };
+        if edges.iter().any(|e| e.run == f.run && e.clock == f.clock) {
+            continue;
+        }
+        if let Some(at) = store.covered(f.run, f.clock) {
+            edges.push(Edge { run: f.run, clock: f.clock, at });
+        }
+    }
+    r.edges = edges;
+}
+
 fn anchor_at(a: &Arrangement, offset: f32) -> Option<(TrackId, f32)> {
     a.slots
         .iter()

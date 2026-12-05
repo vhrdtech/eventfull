@@ -156,6 +156,7 @@ pub const DEVICE_STEP_TICKS: i64 = 10_000;
 pub struct LiveSample {
     events: EventsWriter,
     writer: StoreWriter,
+    clock: Clock,
     /// Its events track.
     pub track: TrackId,
     next: i64,
@@ -375,7 +376,7 @@ impl SampleStore {
         let number = writer.add_clock(&clock)?;
         let d = def(label, number);
         let events = writer.add_events_track(&d)?;
-        Ok(LiveSample { events, writer, track: track_def_id(&d), next: 0 })
+        Ok(LiveSample { events, writer, clock, track: track_def_id(&d), next: 0 })
     }
 }
 
@@ -608,6 +609,11 @@ impl LiveSample {
     /// The run's id.
     pub fn run(&self) -> RunId {
         self.writer.id()
+    }
+
+    /// Says the run is written up to tick `t`: its live edge ([eventfull_store::RunWriter::cover_to]).
+    pub fn cover_to(&self, t: Tick) {
+        self.writer.cover_to(&self.clock, t);
     }
 
     /// Closes the run.

@@ -1544,19 +1544,25 @@ that model; the new viewer starts here.
     tooltip hold it whatever the readout (`CursorSample::Past`): up to the run's live edge (`Store::covered`,
     CORE-153), else the frame's run end, else one period (`series::covered_to`). A lane of bits draws its last
     sample as far. "no data" only in a restart's gap, before the first sample and past that coverage.
+  - A frame reads each live run's edge as it is built and its request carries it; the worker holds every read of
+    a run being written to it: samples, items, states, the value range, the tooltip, snaps and jumps. A list laid
+    out after the store gained more shows nothing past the cursor the frame drew (`Readers::pin`,
+    `SeriesTrack::hold_to`).
   - The values keep one side of the cursor, sample, held or missing alike: after it, before it only near the lanes'
     far end, back after with hysteresis.
   - Where: `eventfull_view/src/series/cursor.rs`, `eventfull_timeline/src/series.rs`, `src/widget/layers.rs`,
-    `src/widget/lane_menu.rs`.
+    `src/widget/lane_menu.rs`, `src/widget/reads.rs` (`Pin`), `src/widget/worker.rs` (`Request::edges`).
   - Tested: `eventfull_view/tests/it/series.rs` (`the_value_at_the_cursor_is_a_sample_or_between_two`,
     `the_cursor_between_samples_reads_as_the_lane_says`, `the_cursor_past_the_last_sample_holds_it_up_to_the_run_s_end`,
-    `the_cursor_on_a_sample_s_tick_takes_that_sample`), `eventfull_timeline/tests/ui/widget.rs`
-    (`hovering_past_the_last_sample_holds_it_up_to_the_run_s_end`,
-    `a_live_series_holds_its_newest_sample_up_to_the_written_edge`), `src/series.rs`
+    `the_cursor_on_a_sample_s_tick_takes_that_sample`, `a_track_held_to_an_edge_shows_nothing_past_it`),
+    `eventfull_timeline/tests/ui/widget.rs` (`hovering_past_the_last_sample_holds_it_up_to_the_run_s_end`,
+    `a_live_series_holds_its_newest_sample_up_to_the_written_edge`, `a_list_shows_nothing_past_the_edge_its_frame_read`),
+    `src/series.rs`
     (`the_cursor_s_values_keep_one_side_and_flip_only_near_the_end`), `tests/it/series_bits.rs`
     (`bits_between_samples_read_one_value_held`, `the_last_bits_draw_as_far_as_the_cursor_holds_them`), `tests/it/layout.rs`, `tests/it/commands.rs`
     (`a_lanes_cursor_readout_is_set_by_command`); `eventfull_gpu` `frame4_cursor_*` snapshots.
-  - Open: event tracks' last item (`EventReads::last_at_or_before`, CORE-55), a column for every track, copy.
+  - Open: event tracks' last item (`EventReads::last_at_or_before`, CORE-55), a column for every track, copy; an
+    overlay lane's shared range still fits samples past the edge (`SeriesTrack::extents`).
 - 📋 **TRK-3 track-finder-and-filter**
   - A fuzzy track finder, a filter box and chips; tracks empty at this zoom hide (IX-17).
   - Open: today only `lanes.pin_matching` pins lanes by path text.

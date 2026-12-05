@@ -773,6 +773,32 @@ fn a_growing_track_widens_its_range_where_it_grew() {
     assert_eq!(track.widened().len(), 2, "the linear axis and the log one");
 }
 
+/// A track held to an edge shows the samples up to it alone, as if the rest were not yet written: its stretches end
+/// there, its range is the one before the first sample past the edge widened it, and no mark of that widening is
+/// drawn. Let go, it shows every sample again (TRK-2).
+#[test]
+#[expect(clippy::maybe_infinite_iter, reason = "the growing track passes 1 V within its samples")]
+fn a_track_held_to_an_edge_shows_nothing_past_it() {
+    let (run, mut track, widened) = grown(RangeRule::Widen);
+    assert!(widened);
+    let first_past = (GROWING_HALF..).find(|&i| growing_count(i).abs() > 1000).expect("a sample past 1 V") as u64;
+    let all = track.stretches().last().map(|s| s.samples().end);
+    let edge = track.tick_of(0, first_past - 1).expect("the tick before the widening");
+    assert!(track.hold_to(Some(edge)), "held");
+    assert!(!track.hold_to(Some(edge)), "held there already");
+    assert_eq!(track.stretches().last().map(|s| s.samples().end), Some(first_past), "the samples up to the edge");
+    assert_eq!(track.axis(ValueScale::Linear).text("V"), "\u{b1}1 V", "the range before the widening");
+    let p = (run, track.clone());
+    let r = layout_lane(&p, &axis(p.0.clock(), 0.0, 20.0, 1000.0), Orientation::Horizontal, Channels::Auto, "V");
+    assert_eq!(tick_texts(&r), [["1 V", "0", "\u{2212}1"]]);
+    assert!(r.widenings.is_empty(), "no widening past the edge: {:?}", r.widenings);
+    let reach = r.traces.iter().flat_map(|t| r.points_of(t)).map(|q| q.tick).max();
+    assert!(reach.is_none_or(|t| t <= edge), "{reach:?} past {edge}");
+    assert!(track.hold_to(None), "let go");
+    assert_eq!(track.stretches().last().map(|s| s.samples().end), all, "every sample again");
+    assert_eq!(track.axis(ValueScale::Linear).text("V"), "\u{b1}3 V", "the range widened");
+}
+
 /// Fixed: the range stays; samples past it are drawn clipped and marked at the lane's edge, counted where read one
 /// by one, not counted from summaries.
 #[test]
