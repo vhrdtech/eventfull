@@ -10,7 +10,7 @@
 //! and takes prefixes ("mg", "kg"). "g" of any other kind takes none, since a prefix would read as grams: an
 //! acceleration in g is exact_units' standard gravity, written "g_n", which takes none.
 
-use exact_units::format::Format;
+use exact_units::format::{Format, NoUnit};
 use exact_units::registry::ParsedUnit;
 use exact_units::tree::{Node, Tree};
 use exact_units::{Dim, Fraction, Prefix, Registry, UnitExpr};
@@ -28,13 +28,15 @@ static TABLES: [&[&UnitExpr]; 1] = [exact_units::units::ALL];
 /// The registry of [TABLES].
 static REGISTRY: Registry<'static> = Registry::new(&TABLES);
 
-/// A unit as exact_units writes it: read from its symbol, or known by that symbol only.
+/// A unit as exact_units writes it: read from its symbol, known by that symbol only, or none.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum UnitTree<'a> {
     /// A unit exact_units read, without a prefix on any factor.
     Read(ParsedUnit<'static>),
     /// A unit known by its symbol only: written as it is, without a prefix.
     Symbol(&'a str),
+    /// No unit: a plain number ([NoUnit]).
+    None,
 }
 
 impl<'a> Tree<'a> for UnitTree<'a> {
@@ -49,6 +51,7 @@ impl<'a> Tree<'a> for UnitTree<'a> {
                 dim: None,
                 scale: None,
             }),
+            Self::None => Some(NoUnit.node()?.map(|NoUnit| Self::None)),
         }
     }
 }
@@ -57,8 +60,7 @@ impl<'a> Tree<'a> for UnitTree<'a> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DisplayUnit<'a> {
     symbol: &'a str,
-    /// None without a unit.
-    tree: Option<UnitTree<'a>>,
+    tree: UnitTree<'a>,
 }
 
 impl<'a> DisplayUnit<'a> {
@@ -75,7 +77,11 @@ impl<'a> DisplayUnit<'a> {
                     .filter(bare)
             })
         };
-        let tree = (!symbol.is_empty()).then(|| read().map_or(UnitTree::Symbol(symbol), UnitTree::Read));
+        let tree = if symbol.is_empty() {
+            UnitTree::None
+        } else {
+            read().map_or(UnitTree::Symbol(symbol), UnitTree::Read)
+        };
         Self { symbol, tree }
     }
 
@@ -86,8 +92,8 @@ impl<'a> DisplayUnit<'a> {
 
     /// Whether exact_units writes it with an SI prefix for some value: for a thousandth or a thousand of it.
     pub fn takes_prefix(self) -> bool {
-        self.read()
-            .is_some_and(|t| [-3, 3].into_iter().any(|e| Format::new().prefix_for(Fraction::pow10(e), &t) != Prefix::Unit))
+        let t = self.tree;
+        [-3, 3].into_iter().any(|e| Format::new().prefix_for(Fraction::pow10(e), &t) != Prefix::Unit)
     }
 
     /// Whether there is no unit.
@@ -95,15 +101,9 @@ impl<'a> DisplayUnit<'a> {
         self.symbol.is_empty()
     }
 
-    /// The unit exact_units writes; None without a unit.
-    pub(crate) fn tree(self) -> Option<UnitTree<'a>> {
+    /// The unit exact_units writes, [UnitTree::None] without one.
+    pub(crate) fn tree(self) -> UnitTree<'a> {
         self.tree
-    }
-
-    /// The unit exact_units writes where it read it, and so chooses its prefix; None for one known by its symbol
-    /// only, which takes none.
-    pub(crate) fn read(self) -> Option<UnitTree<'a>> {
-        self.tree.filter(|t| matches!(t, UnitTree::Read(_)))
     }
 }
 
@@ -176,7 +176,10 @@ mod tests {
         assert!(!DisplayUnit::new("°", Some(exact_units::Dim::ONE)).takes_prefix());
         assert!(!DisplayUnit::new("", Some(Gram::DIM)).takes_prefix(), "no unit, no prefix");
         // a lane's value of 12.5 thousandths of a g
-        let text = |kind| crate::series::LaneDigits::of_value(0.0125, 3, DisplayUnit::new("g", kind)).value_text(0.0125, "g");
+        let text = |kind| {
+            let g = DisplayUnit::new("g", kind);
+            crate::series::LaneDigits::of_value(0.0125, 3, g).value_text(0.0125, g)
+        };
         assert_eq!(text(Some(Gram::DIM)), "12.5 mg");
         assert_eq!(text(Some(Acceleration::DIM)), "0.0125 g");
         assert_eq!(text(None), "0.0125 g");
@@ -201,7 +204,8 @@ mod tests {
         }
         let volume = exact_units::Dim::new(0, 3, 0, 0, 0, 0, 0);
         let v = 61.3e-6;
-        let text = crate::series::LaneDigits::of_value(v, 4, DisplayUnit::new("m\u{b3}", Some(volume))).value_text(v, "m\u{b3}");
+        let m3 = DisplayUnit::new("m\u{b3}", Some(volume));
+        let text = crate::series::LaneDigits::of_value(v, 4, m3).value_text(v, m3);
         assert_eq!(text, "61.30 cm\u{b3}");
     }
 }

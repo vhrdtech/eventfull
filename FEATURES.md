@@ -812,8 +812,8 @@ checked against the code on 3 Dec 2026.
     writes the unit (`exact_units::format`): a prefix binds to the first factor and takes its power, 7.4e-4 m² is
     "740 mm²", 6.1e-5 m³ "61 cm³", 3e-6 m²/s "3 mm²/s", 0.01 N·m "10 mN·m"; "kg·m²" takes none.
   - A unit without prefixes (`takes_prefix`: degrees, `g` as standard gravity, %, levels, units already prefixed, those
-    exact_units does not read and those it gives none) writes plain decimals, from 0.001 at the finest: noise reads
-    "0.00000 °", never "n°".
+    exact_units does not read and those it gives none) writes plain decimals from 0.001 to under a million, else a
+    power of ten by thousands, as a lane without a unit: noise reads "−23.9e−9 °", never "n°".
   - Each lane's significant digits are a setting (`LaneDef::digits`, `Digits`): 3 unless set, the cursor readout one
     more; its menu steps them. Floats without a unit and decoded fields' floats round too; integers stay exact.
   - Where a lane counts them is a setting too (`LaneDef::digits_from`, `DigitsFrom`): over the range's span by
@@ -1402,7 +1402,7 @@ checked against the code on 3 Dec 2026.
   - It applies to the value ticks, the value at the cursor and the tooltip under the pointer; a log axis keeps the
     bound's prefix too. A value past the bound takes the room it needs.
   - Set in the lane menu ("Number width") or by command `lanes.number_width` (IX-12).
-  - Where: `eventfull_view/src/series/scale.rs` (`NumberWidth`, `Padding`, `FixedWidth`), `series/cursor.rs`,
+  - Where: `eventfull_view/src/series/scale.rs` (`NumberWidth`, `Padding`, `LaneDigits::of_lane_at`), `series/cursor.rs`,
     `series/mod.rs` (`ticks`); `eventfull_timeline/src/widget/lane_menu.rs`.
   - Tested: `scale.rs` `a_fixed_width_number_keeps_its_digits_in_place`, `..._past_its_bound_takes_its_room`;
     `tests/it/series.rs` `a_fixed_width_lane_writes_its_numbers_at_one_width`; `tests/it/commands.rs`; kittest

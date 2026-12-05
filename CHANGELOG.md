@@ -48,9 +48,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `FILE_FORMAT_PATH` is removed (CORE-155).
 - **Breaking:** `FileFormat` is removed: core and view wire `w3.0`; w2 files are refused (CORE-155).
 - A live run that says no edge shows up to the frame's `Frame::run` end on the view's clock (TRK-2).
-- **Breaking:** `LaneDigits::prefix` is exact_units' `Prefix`; `LaneDigits::plain` builds one without a prefix (TL-45).
+- **Breaking:** `LaneDigits` holds exact_units' `Format`; `of_lane_at` replaces `FixedWidth` and `fixed_text` (TL-45, TL-157).
 - **Breaking:** `DisplayUnit` is not `Eq` or `Hash`; exact_units reads it and chooses its prefix (TL-45).
-- Lane and field values with a unit are written by exact_units' formatter; NaN reads "NaN m/s" (TL-45).
+- Lane values, ticks, ranges and fields are written by exact_units' formatter: "NaN m/s", "inf" (TL-45).
+- Units without prefixes take a power of ten past 0.001 to 999999: "45.6e−9 °", not "0.00000 °" (TL-45).
 - Standard gravity is exact_units' `StandardGravity` ("g_n"), taking no prefix (TL-160).
 
 ### Fixed

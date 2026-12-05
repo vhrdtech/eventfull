@@ -103,7 +103,7 @@ impl Fields {
         let field = |out: &mut Packet, name: &str, x: &ValueOwned, ty: Option<&TypeOwned>| match quantity(x, ty, &self.bundle) {
             Some(q) => {
                 let d = q.digits(digits);
-                out.field(name, format_args!("{}", d.number_shown(q.x)), &d.unit_alone(q.unit()).to_string());
+                out.field(name, format_args!("{}", d.number_shown(q.x, q.unit())), &d.unit_alone(q.unit()).to_string());
             }
             None => {
                 out.field(name, format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(x, ty, cx))), "");

@@ -56,8 +56,8 @@ pub(crate) use cursor::held_values;
 pub use cursor::{CursorReadout, CursorSample, CursorValue, HeldSample, covered_to, value_text};
 pub use range::{RangeRule, Widening};
 pub use scale::{
-    Digits, DigitsFrom, Extents, FIGURE_SPACE, FixedWidth, LOG_DECADES_MAX, LaneDigits, NumberWidth, Padding, ROUND_SLACK, ROUND_TENTHS,
-    Round, ValueAxis, ValueMap, ValueRange, ValueScale, decade_text, round_up, worth_text,
+    Digits, DigitsFrom, Extents, FIGURE_SPACE, LOG_DECADES_MAX, LaneDigits, NumberWidth, Padding, ROUND_SLACK, ROUND_TENTHS, Round,
+    ValueAxis, ValueMap, ValueRange, ValueScale, decade_text, round_up, worth_text,
 };
 pub use units::{DisplayUnit, UNPREFIXED, radians_per, takes_prefix};
 pub use wrap::Wrap;
@@ -1105,17 +1105,16 @@ fn ticks(out: &mut Vec<ValueTick>, texts: &mut Texts, map: &ValueMap, (unit, wid
     let r = map.range();
     // without a unit the bounds are plain decimals, in no prefix
     let d = if unit.is_empty() {
-        LaneDigits::plain(0)
+        LaneDigits::exact_at(r, width)
     } else {
-        LaneDigits::of_range(r, Digits::DEFAULT.get(), unit)
+        LaneDigits::of_lane_at(r, (Digits::DEFAULT.get(), DigitsFrom::Bound), unit, width)
     };
-    let w = FixedWidth::of_lane(r, d, width);
     // the bounds in the lane's prefix, the upper with the prefixed unit: "250 mm", "−250"; round, written exactly
-    let hi = texts.push_fmt(format_args!("{}{}", d.round_fixed_shown(r.hi, w), d.unit_shown(unit)));
-    let lo = texts.push_fmt(format_args!("{}", d.round_fixed_shown(r.lo, w)));
+    let hi = texts.push_fmt(format_args!("{}{}", d.round_shown(r.hi, unit), d.unit_shown(unit)));
+    let lo = texts.push_fmt(format_args!("{}", d.round_shown(r.lo, unit)));
     out.push(ValueTick { across: map.across(r.hi.value()), text: hi });
     if r.lo.value() < 0.0 && r.hi.value() > 0.0 {
-        let zero = texts.push_fmt(format_args!("{}", d.round_fixed_shown(Round::ZERO, w)));
+        let zero = texts.push_fmt(format_args!("{}", d.round_shown(Round::ZERO, unit)));
         out.push(ValueTick { across: map.across(0.0), text: zero });
     }
     out.push(ValueTick { across: map.across(r.lo.value()), text: lo });
