@@ -14,6 +14,11 @@
 //! ([DefaultIcon]): an angle as a needle, x and y as a dot in a box, a pose as a dot with a heading tick, bits as
 //! dots filled or empty, a state as a swatch of its colour, any other value as a gauge.
 //!
+//! A renderer may read tracks besides the lane's own ([IconRenderer::inputs]): a robot's pose from its position and
+//! its heading, two tracks. The host binds each input to a track of the lane's run and clock, by label or by type, and
+//! each icon reads every input's held value at its own tick, each up to that track's live edge
+//! ([IconValue::inputs]).
+//!
 //! ```
 //! use std::sync::Arc;
 //! use eventfull_view::decode::Decoders;
@@ -57,7 +62,7 @@ use crate::decode::ItemType;
 use crate::series::{Wrap, radians_per};
 
 pub use defaults::{AngleIcon, DefaultIcon, FlagIcon, GaugeIcon, PointIcon, StateIcon};
-pub use lane::{ICON_GAP_PX, ICON_MAX_PX, ICON_MIN_PX, ICONS_MAX, Icon, IconLane, IconLaneInput, IconStates, step_ticks};
+pub use lane::{ICON_GAP_PX, ICON_MAX_PX, ICON_MIN_PX, ICONS_MAX, Icon, IconInputs, IconLane, IconLaneInput, IconStates, step_ticks};
 pub use paint::{IconPainter, IconPoint, IconRecorder, IconRect, IconShape, IconStroke, IconStyle, Rgba};
 
 /// How a lane draws its track, saved per lane ([LaneDef::form](crate::LaneDef::form)).
@@ -116,6 +121,9 @@ pub struct IconTrack {
     pub wrap: Option<Wrap>,
     /// The type of its items (a state's) or of its values (a series' unit type), for renderers keyed by type.
     pub item: Option<ItemType>,
+    /// The tracks its renderer reads besides it, in the order of [IconRenderer::inputs], as the host bound them; an
+    /// input the host found no track for has an empty label, and its icons no value.
+    pub inputs: Vec<Self>,
 }
 
 impl IconTrack {
@@ -133,8 +141,8 @@ impl IconTrack {
         }
     }
 
-    /// What renderers know of the track `def` defines before it is laid out: its label and the type of its items, or
-    /// of a series' values.
+    /// What renderers know of the track `def` defines before it is laid out: its label, a series' element and
+    /// values per sample, and the type of its items or of a series' values.
     pub fn of_def(def: &TrackDefOwned) -> Self {
         let item = match &def.items {
             ItemsOwned::Numbers { unit: Some(t), .. } | ItemsOwned::ShrinkWrap(t) | ItemsOwned::WireWeaver { item: Some(t), .. } => {
@@ -142,7 +150,34 @@ impl IconTrack {
             }
             _ => None,
         };
-        Self { label: def.label.clone(), item, ..Self::default() }
+        let source = match (&def.kind, &def.items) {
+            (TrackKindOwned::Series(s), ItemsOwned::Numbers { element, .. }) => element.element().map(|element| {
+                let parts = if element.parts() == 2 { 2 } else { 1 };
+                let channels = usize::try_from(s.channels.0).unwrap_or(usize::MAX).saturating_mul(parts);
+                IconSource::Series { element, channels }
+            }),
+            _ => None,
+        };
+        Self {
+            label: def.label.clone(),
+            source: source.unwrap_or_default(),
+            item,
+            ..Self::default()
+        }
+    }
+
+    /// Whether `key` names it: by its label, or by its items' type.
+    pub fn is(&self, key: &IconKey) -> bool {
+        match key {
+            IconKey::Label(l) => *l == self.label,
+            IconKey::Type(t) => self.item.as_ref() == Some(t),
+        }
+    }
+
+    /// Its channels named x and y, after their last `.`: a point's or a pose's, which its box spans (TL-162).
+    pub fn xy(&self) -> Option<[usize; 2]> {
+        let at = |n: &str| (0..self.names.len()).find(|c| self.channel_is(*c, &[n]));
+        Some([at("x")?, at("y")?])
     }
 
     /// Whether the track `def` defines draws as icons: a series, or an events track of states.
@@ -200,6 +235,8 @@ pub struct IconValue<'a> {
     pub category: Option<u8>,
     /// A state's payload; empty for a series.
     pub payload: &'a [u8],
+    /// The values of the renderer's other tracks at the same tick ([IconRenderer::inputs]).
+    pub inputs: IconInputs<'a>,
 }
 
 /// Draws one value of a track as an icon: an app's own, or a default ([DefaultIcon]).
@@ -208,6 +245,12 @@ pub struct IconValue<'a> {
 pub trait IconRenderer: Send + Sync {
     /// Its name in a lane's menu and tooltips: "angle", "point".
     fn name(&self) -> &str;
+
+    /// The tracks it reads besides the lane's own, by label or type: a pose's heading beside its position. The lane
+    /// reads each at every icon's tick; [IconValue::inputs] gives them in this order. None by default.
+    fn inputs(&self) -> &[IconKey] {
+        &[]
+    }
 
     /// Draws `value` of `track` into `rect` through `painter`, in `style`'s colours: the lane's colour, the value's
     /// and the theme's.

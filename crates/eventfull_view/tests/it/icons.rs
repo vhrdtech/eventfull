@@ -1,6 +1,6 @@
 //! Icon lanes (TL-162): icons at multiples of a 1-2-5 step that a pan keeps in place, each holding its track's value at
 //! its tick, the icon nearest the cursor showing the cursor's value; renderers registered by label and type over the
-//! defaults; the lane's form saved.
+//! defaults; the lane's form saved; a renderer's other tracks read at each icon's tick; a pose's box from x and y.
 
 use std::sync::{Arc, OnceLock};
 
@@ -11,8 +11,8 @@ use eventfull_time::Tick;
 use eventfull_view::decode::{Decoders, ItemType};
 use eventfull_view::events::{CountScale, EventLayers, GroupGlyph, ItemTime, value_category};
 use eventfull_view::icons::{
-    AngleIcon, DefaultIcon, ICON_GAP_PX, IconKey, IconLane, IconLaneInput, IconPainter, IconRecorder, IconRect, IconRenderer, IconShape,
-    IconStates, IconStyle, IconTrack, IconValue, LaneForm, Rgba, step_ticks,
+    AngleIcon, DefaultIcon, ICON_GAP_PX, IconInputs, IconKey, IconLane, IconLaneInput, IconPainter, IconRecorder, IconRect, IconRenderer,
+    IconShape, IconStates, IconStyle, IconTrack, IconValue, LaneForm, PointIcon, Rgba, step_ticks,
 };
 use eventfull_view::packets::{LaneLook, RowRule};
 use eventfull_view::series::{Channels, CursorReadout, DigitsFrom, NumberWidth, RangeRule, SeriesTrack, ValueScale};
@@ -324,6 +324,7 @@ fn the_angle_icon_reads_its_unit() {
             label: None,
             category: None,
             payload: &[],
+            inputs: IconInputs::default(),
         };
         let mut r = IconRecorder::default();
         icon.paint(&track, &value, (rect, &style), &mut r);
@@ -383,4 +384,149 @@ fn the_lane_form_is_saved_and_reads_across_its_version() {
     layout.lane_mut(TrackId(4)).form = LaneForm::Icons;
     let back = LayoutOwned::from_ww_bytes_owned(&layout.to_ww_bytes_owned().expect("encodes")).expect("decodes");
     assert_eq!(back.lane(TrackId(4)).map(|d| d.form), Some(LaneForm::Icons));
+}
+
+/// The position's rate and the heading's, samples a second: apart, so each input holds its own sample.
+const POSITION_HZ: u32 = 50;
+const HEADING_HZ: u32 = 300;
+
+/// A robot's position, x and y on a circle 0.5 across once in 10 s at [POSITION_HZ], and its heading, sample `i`
+/// holding `i` thousandths of a radian at [HEADING_HZ]: two tracks of one clock, 10 s each.
+fn robot() -> &'static ((SeriesRun, SeriesTrack), (SeriesRun, SeriesTrack)) {
+    static RUNS: OnceLock<((SeriesRun, SeriesTrack), (SeriesRun, SeriesTrack))> = OnceLock::new();
+    RUNS.get_or_init(|| {
+        let clock = ns_clock().expect("a clock");
+        let position: Vec<f32> = (0..POSITION_HZ * 10)
+            .flat_map(|i| {
+                let a = core::f32::consts::TAU * i as f32 / (POSITION_HZ * 10) as f32;
+                [0.5 * a.cos(), 0.5 * a.sin()]
+            })
+            .collect();
+        let heading: Vec<f32> = (0..HEADING_HZ * 10).map(|i| i as f32 / 1000.0).collect();
+        let open = |run: SeriesRun| {
+            let track = SeriesTrack::open(run.chain(), run.track()).expect("a series opens");
+            (run, track)
+        };
+        let p = floats_run(clock.clone(), "physics.position", 2, POSITION_HZ, &position).expect("the position");
+        let h = floats_run(clock, "physics.heading", 1, HEADING_HZ, &heading).expect("the heading");
+        (open(p), open(h))
+    })
+}
+
+/// A pose of two tracks: the position's lane reads the heading at each icon's tick, the cursor's icon at the cursor,
+/// each held to the heading's own live edge; the pose renderer draws its heading from it.
+#[test]
+fn a_renderer_reads_its_other_tracks_at_each_icons_tick() {
+    let ((position, ptrack), (heading, htrack)) = robot();
+    let mut decoders = Decoders::default();
+    let pose = Arc::new(PointIcon::pose_of(IconKey::Label("physics.heading".to_owned())));
+    decoders.register_icons(IconKey::Label("physics.position".to_owned()), pose.clone());
+    let mut track = IconTrack::series("physics.position", Element::F32, 2);
+    track.names = vec!["x".to_owned(), "y".to_owned()];
+    let renderer = Arc::clone(decoders.icon_renderer(&track));
+    assert_eq!(renderer.inputs(), [IconKey::Label("physics.heading".to_owned())], "the heading, by label");
+    let mut input_track = IconTrack::series("physics.heading", Element::F32, 1);
+    input_track.unit = "rad".to_owned();
+    assert!(renderer.inputs().first().is_some_and(|k| input_track.is(k)));
+    track.inputs = vec![input_track];
+    let a = axis(position.clock(), 0.0, 10.0, 600.0);
+    let cursor = 3 * S + S / 7;
+    let input = IconLaneInput {
+        axis: &a,
+        clock: position.clock(),
+        across_px: ACROSS_PX,
+        cursor: Some(Tick(cursor)),
+        end: None,
+        track: &track,
+    };
+    let mut lane = IconLane::default();
+    lane.layout_series(position.chain(), ptrack, &input).expect("the position's lane");
+    // the heading's run ends, for the frame, at 5 s: its track held to that edge, as the frame pins it
+    let edge = 5 * S;
+    let mut held = htrack.clone();
+    held.hold_to(Some(edge));
+    lane.read_input_series(0, (heading.chain(), &held), (Some(Tick(cursor)), Some(Tick(edge))))
+        .expect("the heading");
+    assert_eq!(lane.track.inputs.first().map(IconTrack::channels), Some(1));
+    let heading_at = |t: i64| {
+        let mut i = (t * i64::from(HEADING_HZ)).div_euclid(S);
+        while (i + 1) * S / i64::from(HEADING_HZ) <= t {
+            i += 1;
+        }
+        while i * S / i64::from(HEADING_HZ) > t {
+            i -= 1;
+        }
+        i as f64 / 1000.0
+    };
+    let mut seen = 0;
+    for icon in &lane.icons {
+        let Some(v) = lane.value(icon) else { continue };
+        let at = if icon.at_cursor { cursor } else { icon.tick.0 };
+        assert_eq!(v.tick.0, at);
+        assert_eq!(v.values.len(), 2, "x and y at {at}");
+        let h = v.inputs.get(0).map(|h| h.values.to_vec());
+        if at > edge {
+            assert_eq!(h, None, "past the heading's edge at {at}");
+            continue;
+        }
+        let want = heading_at(at);
+        let got = h.as_ref().and_then(|h| h.first().copied()).expect("a heading");
+        assert!((got - want).abs() < 1e-6, "at {at}: {got} for {want}");
+        seen += 1;
+        let mut r = IconRecorder::default();
+        let style = IconStyle {
+            colour: Rgba::rgb(0, 0, 200),
+            value: Rgba::rgb(0, 0, 200),
+            ink: Rgba::rgb(0, 0, 0),
+            faint: Rgba::rgb(128, 128, 128),
+            background: Rgba::rgb(255, 255, 255),
+            line_px: 2.0,
+            hairline_px: 1.0,
+            at_cursor: false,
+        };
+        renderer.paint(&lane.track, &v, (IconRect::square([20.0, 20.0], 32.0), &style), &mut r);
+        assert!(r.shapes.iter().any(|s| matches!(s, IconShape::Line(..))), "a heading tick at {at}");
+    }
+    assert!(seen > 3, "headings read: {seen}");
+    let c = lane.at_cursor().and_then(|i| lane.value(i)).expect("the cursor's icon");
+    assert_eq!(c.inputs.get(0).map(|h| h.tick.0), Some(cursor), "read at the cursor");
+}
+
+/// A pose's box spans its x and y channels, never its heading's wider values; a range the host declares wins.
+#[test]
+fn a_poses_box_spans_its_x_and_y_only() {
+    let ((position, _), (heading, _)) = robot();
+    let _ = heading;
+    let pose: Vec<f32> = (0..500)
+        .flat_map(|i| {
+            let a = core::f32::consts::TAU * i as f32 / 500.0;
+            [0.5 * a.cos(), 0.5 * a.sin(), a - core::f32::consts::PI]
+        })
+        .collect();
+    let run = floats_run(position.clock().clone(), "robot.pose", 3, 50, &pose).expect("a pose");
+    let st = SeriesTrack::open(run.chain(), run.track()).expect("a series opens");
+    let mut track = IconTrack::series("robot.pose", Element::F32, 3);
+    track.names = ["x", "y", "heading"].map(str::to_owned).to_vec();
+    assert_eq!(track.xy(), Some([0, 1]));
+    assert_eq!(DefaultIcon::of(&track), DefaultIcon::Pose);
+    let a = axis(run.clock(), 0.0, 10.0, 600.0);
+    let lay = |track: &IconTrack| {
+        let input = IconLaneInput {
+            axis: &a,
+            clock: run.clock(),
+            across_px: ACROSS_PX,
+            cursor: None,
+            end: None,
+            track,
+        };
+        let mut lane = IconLane::default();
+        lane.layout_series(run.chain(), &st, &input).expect("a pose lane");
+        lane.track.range.expect("a range")
+    };
+    let (lo, hi) = lay(&track);
+    assert!((lo + 0.5).abs() < 1e-3 && (hi - 0.5).abs() < 1e-3, "x and y only: {lo} to {hi}");
+    let whole = st.axis(ValueScale::Linear).range;
+    assert!(whole.hi.value() > 3.0, "the heading widens the track's own range: {}", whole.hi.value());
+    track.range = Some((-2.0, 2.0));
+    assert_eq!(lay(&track), (-2.0, 2.0), "declared, it wins");
 }

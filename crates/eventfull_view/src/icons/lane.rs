@@ -1,4 +1,4 @@
-//! An icon lane's layout: where its icons sit along the axis and the value each shows.
+//! An icon lane's layout: where its icons sit along the axis, the value each shows and its inputs' values.
 
 use std::fmt;
 use std::ops::Range;
@@ -51,9 +51,9 @@ pub struct IconStates<'a> {
     pub category: &'a dyn Fn(u64) -> Option<u8>,
 }
 
-/// What an icon read: where, and its value in the lane's buffers.
+/// What an icon read of a track: where, and its value in the lane's buffers.
 #[derive(Debug, Clone, PartialEq)]
-struct Read {
+pub(super) struct Read {
     at: Tick,
     held: Tick,
     values: Range<usize>,
@@ -71,6 +71,8 @@ pub struct Icon {
     pub along: f64,
     /// Whether it is the icon nearest the cursor: it shows the value at the cursor, highlighted.
     pub at_cursor: bool,
+    /// Its place in the lane, for its inputs' reads.
+    n: usize,
     read: Option<Read>,
 }
 
@@ -92,8 +94,48 @@ pub struct IconLane {
     payloads: Vec<u8>,
     texts: Texts,
     labels: Texts,
+    /// Each icon's read of each input, icon by icon: [IconTrack::inputs] reads an icon.
+    input_reads: Vec<Option<Read>>,
     scratch: Vec<f64>,
     raw: RawBufs,
+}
+
+/// The values of an icon's inputs ([IconRenderer::inputs](super::IconRenderer::inputs)), at its tick.
+#[derive(Clone, Copy, Default)]
+pub struct IconInputs<'a> {
+    lane: Option<&'a IconLane>,
+    reads: &'a [Option<Read>],
+}
+
+impl<'a> IconInputs<'a> {
+    /// The inputs of an icon, read or not.
+    pub fn len(&self) -> usize {
+        self.reads.len()
+    }
+
+    /// Whether the icon has no inputs.
+    pub fn is_empty(&self) -> bool {
+        self.reads.is_empty()
+    }
+
+    /// The value of input `k` held at the icon's tick; none where its track was not found or has no data there.
+    pub fn get(&self, k: usize) -> Option<IconValue<'a>> {
+        let lane = self.lane?;
+        let r = self.reads.get(k)?.as_ref()?;
+        Some(lane.value_of(r, IconInputs::default()))
+    }
+}
+
+impl fmt::Debug for IconInputs<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries((0..self.len()).map(|k| self.get(k))).finish()
+    }
+}
+
+impl PartialEq for IconInputs<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && (0..self.len()).all(|k| self.get(k) == other.get(k))
+    }
 }
 
 impl fmt::Debug for IconLane {
@@ -131,17 +173,25 @@ pub fn step_ticks(axis: &TimeAxis, clock: &Clock, spacing_px: f64) -> Option<i64
 }
 
 impl IconLane {
-    /// The value `icon` shows; none where its track has no data there.
+    /// The value `icon` shows, with its inputs'; none where its track has no data there.
     pub fn value(&self, icon: &Icon) -> Option<IconValue<'_>> {
         let r = icon.read.as_ref()?;
-        Some(IconValue {
+        let n = self.track.inputs.len();
+        let reads = self.input_reads.get(icon.n * n..(icon.n + 1) * n).unwrap_or_default();
+        Some(self.value_of(r, IconInputs { lane: Some(self), reads }))
+    }
+
+    /// The value read `r` holds.
+    fn value_of<'a>(&'a self, r: &Read, inputs: IconInputs<'a>) -> IconValue<'a> {
+        IconValue {
             tick: r.at,
             held: r.held,
             values: self.values.get(r.values.clone()).unwrap_or_default(),
             label: r.label.map(|t| self.texts.get(t)),
             category: r.category,
             payload: self.payloads.get(r.payload.clone()).unwrap_or_default(),
-        })
+            inputs,
+        }
     }
 
     /// The icon nearest the cursor, if one is laid out.
@@ -180,8 +230,11 @@ impl IconLane {
             let Some(along) = axis.seconds_of(clock, tick).map(|s| along_of(axis, s)) else {
                 continue;
             };
-            self.icons.push(Icon { tick, along, at_cursor: nearest == Some(k), read: None });
+            let n = self.icons.len();
+            self.icons.push(Icon { tick, along, at_cursor: nearest == Some(k), n, read: None });
         }
+        self.input_reads.clear();
+        self.input_reads.resize(self.icons.len() * self.track.inputs.len(), None);
         !self.icons.is_empty()
     }
 
@@ -204,37 +257,65 @@ impl IconLane {
         input: &IconLaneInput<'_>,
     ) -> Result<(), SeriesLaneError> {
         let placed = self.place(input);
-        self.track.source = IconSource::Series { element: track.element(), channels: track.channels() };
-        if self.track.range.is_none() {
-            self.track.range = Some(if let Some(w) = self.track.wrap {
-                (w.lo(), w.hi())
-            } else {
-                let r = track.axis(ValueScale::Linear).range;
-                (r.lo.value(), r.hi.value())
-            });
-        }
+        series_facts(&mut self.track, track);
         if !placed {
             return Ok(());
         }
-        let end = input.end.map(|t| t.0);
         for i in 0..self.icons.len() {
             let Some(t) = self.read_at(i, input.cursor) else { continue };
-            let held = held_values(chains, track, (t.0, end), (&mut self.scratch, &mut self.raw))?;
-            let from = self.values.len();
-            self.values.extend_from_slice(&self.scratch);
-            let read = held.map(|held| Read {
-                at: t,
-                held,
-                values: from..self.values.len(),
-                label: None,
-                category: None,
-                payload: 0..0,
-            });
+            let read = self.read_series(chains, track, t, input.end)?;
             if let Some(icon) = self.icons.get_mut(i) {
                 icon.read = read;
             }
         }
         Ok(())
+    }
+
+    /// Reads input `k` of the lane ([IconTrack::inputs]) from series `track`, read from `chains`, at each icon's tick,
+    /// the cursor's at the cursor: each holds the last sample at or before it, up to `end`, the track's live edge.
+    /// Call it after the lane's own layout, which places the icons.
+    ///
+    /// # Errors
+    ///
+    /// The store failed a read; the input is left without values.
+    pub fn read_input_series<P: PieceSources, C: SeriesChains<P> + ?Sized>(
+        &mut self,
+        k: usize,
+        (chains, track): (&C, &SeriesTrack),
+        (cursor, end): (Option<Tick>, Option<Tick>),
+    ) -> Result<(), SeriesLaneError> {
+        let n = self.track.inputs.len();
+        let Some(it) = self.track.inputs.get_mut(k) else { return Ok(()) };
+        series_facts(it, track);
+        for i in 0..self.icons.len() {
+            let Some(t) = self.read_at(i, cursor) else { continue };
+            let read = self.read_series(chains, track, t, end)?;
+            if let Some(r) = self.input_reads.get_mut(i * n + k) {
+                *r = read;
+            }
+        }
+        Ok(())
+    }
+
+    /// The last sample of `track` at or before `t`, up to `end`, into the lane's buffers.
+    fn read_series<P: PieceSources, C: SeriesChains<P> + ?Sized>(
+        &mut self,
+        chains: &C,
+        track: &SeriesTrack,
+        t: Tick,
+        end: Option<Tick>,
+    ) -> Result<Option<Read>, StoreError> {
+        let held = held_values(chains, track, (t.0, end.map(|e| e.0)), (&mut self.scratch, &mut self.raw))?;
+        let from = self.values.len();
+        self.values.extend_from_slice(&self.scratch);
+        Ok(held.map(|held| Read {
+            at: t,
+            held,
+            values: from..self.values.len(),
+            label: None,
+            category: None,
+            payload: 0..0,
+        }))
     }
 
     /// Lays the lane out over `input`'s window from the state events track over `layers`: each icon shows the state
@@ -252,39 +333,97 @@ impl IconLane {
     ) -> Result<(), StoreError> {
         let placed = self.place(input);
         self.track.source = IconSource::States;
-        let Some(first) = layers.first_ordinal().filter(|_| placed) else {
+        if !placed {
             return Ok(());
-        };
+        }
         for i in 0..self.icons.len() {
             let Some(t) = self.read_at(i, input.cursor) else { continue };
-            if input.end.is_some_and(|end| t > end) {
-                continue;
-            }
-            let after = layers.lower_bound(t.0.saturating_add(1))?;
-            let Some(o) = after.checked_sub(1).filter(|o| *o >= first) else {
-                continue;
-            };
-            let Some(times) = layers.times(o)? else { continue };
-            self.labels.clear();
-            let start = self.labels.list_start();
-            (states.look)(o, times.flags, &mut self.labels);
-            let shortest = self.labels.list_texts(self.labels.list_since(start)).next_back();
-            let label = shortest.map(|s| self.texts.push(self.labels.get(s)));
-            let from = self.payloads.len();
-            layers.with_payload(o, |p| self.payloads.extend_from_slice(p))?;
-            let payload = from..self.payloads.len();
-            let category = (states.category)(o).or_else(|| self.payloads.get(payload.clone()).map(value_category));
+            let read = self.read_state(layers, t, input.end, states)?;
             if let Some(icon) = self.icons.get_mut(i) {
-                icon.read = Some(Read {
-                    at: t,
-                    held: Tick(times.start),
-                    values: 0..0,
-                    label,
-                    category,
-                    payload,
-                });
+                icon.read = read;
             }
         }
         Ok(())
     }
+
+    /// Reads input `k` of the lane ([IconTrack::inputs]) from the state events track over `layers` at each icon's
+    /// tick, the cursor's at the cursor, up to `end`, the track's live edge; `states` as [Self::layout_states] takes
+    /// it. Call it after the lane's own layout, which places the icons.
+    ///
+    /// # Errors
+    ///
+    /// The store failed a read; the input is left without values.
+    pub fn read_input_states(
+        &mut self,
+        k: usize,
+        layers: EventLayers<'_, '_>,
+        (cursor, end): (Option<Tick>, Option<Tick>),
+        states: IconStates<'_>,
+    ) -> Result<(), StoreError> {
+        let n = self.track.inputs.len();
+        let Some(it) = self.track.inputs.get_mut(k) else { return Ok(()) };
+        it.source = IconSource::States;
+        for i in 0..self.icons.len() {
+            let Some(t) = self.read_at(i, cursor) else { continue };
+            let read = self.read_state(layers, t, end, states)?;
+            if let Some(r) = self.input_reads.get_mut(i * n + k) {
+                *r = read;
+            }
+        }
+        Ok(())
+    }
+
+    /// The state over `layers` at `t`, up to `end`, into the lane's buffers.
+    fn read_state(
+        &mut self,
+        layers: EventLayers<'_, '_>,
+        t: Tick,
+        end: Option<Tick>,
+        states: IconStates<'_>,
+    ) -> Result<Option<Read>, StoreError> {
+        let Some(first) = layers.first_ordinal() else { return Ok(None) };
+        if end.is_some_and(|end| t > end) {
+            return Ok(None);
+        }
+        let after = layers.lower_bound(t.0.saturating_add(1))?;
+        let Some(o) = after.checked_sub(1).filter(|o| *o >= first) else {
+            return Ok(None);
+        };
+        let Some(times) = layers.times(o)? else { return Ok(None) };
+        self.labels.clear();
+        let start = self.labels.list_start();
+        (states.look)(o, times.flags, &mut self.labels);
+        let shortest = self.labels.list_texts(self.labels.list_since(start)).next_back();
+        let label = shortest.map(|s| self.texts.push(self.labels.get(s)));
+        let from = self.payloads.len();
+        layers.with_payload(o, |p| self.payloads.extend_from_slice(p))?;
+        let payload = from..self.payloads.len();
+        let category = (states.category)(o).or_else(|| self.payloads.get(payload.clone()).map(value_category));
+        Ok(Some(Read {
+            at: t,
+            held: Tick(times.start),
+            values: 0..0,
+            label,
+            category,
+            payload,
+        }))
+    }
+}
+
+/// Fills in what `it` takes from series `track`: its element and values per sample, and its range where none is
+/// declared: the range it wraps in, else its x and y channels' extent for a point or a pose, so a heading channel
+/// never widens the box, else the track's axis.
+fn series_facts(it: &mut IconTrack, track: &SeriesTrack) {
+    it.source = IconSource::Series { element: track.element(), channels: track.channels() };
+    if it.range.is_some() {
+        return;
+    }
+    it.range = Some(if let Some(w) = it.wrap {
+        (w.lo(), w.hi())
+    } else if let Some(xy) = it.xy().and_then(|xy| track.value_range(&xy)) {
+        xy
+    } else {
+        let r = track.axis(ValueScale::Linear).range;
+        (r.lo.value(), r.hi.value())
+    });
 }

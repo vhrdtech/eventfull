@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::{IconPainter, IconPoint, IconRect, IconRenderer, IconSource, IconStroke, IconStyle, IconTrack, IconValue};
+use super::{IconKey, IconPainter, IconPoint, IconRect, IconRenderer, IconSource, IconStroke, IconStyle, IconTrack, IconValue};
 
 /// Segments of a full circle drawn as a line: a gauge's arc.
 const ARC_SEGMENTS: usize = 32;
@@ -127,19 +127,33 @@ impl IconRenderer for AngleIcon {
 /// x and y as a dot in a box, and a pose's heading as a tick from the dot (TL-162).
 ///
 /// The box spans the bounds given, else the lane's value range on both axes, so a square box keeps the plane's
-/// aspect. y grows up. A dot past the bounds stays on the box's edge, hollow.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+/// aspect: the range of its x and y channels where they are named so, never widened by a heading. y grows up. A dot
+/// past the bounds stays on the box's edge, hollow.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct PointIcon {
     /// The box's bounds, x low and high, then y low and high; none takes the lane's value range for both.
     pub bounds: Option<[f64; 4]>,
-    /// The heading of a pose, the third value, in radians per its unit; none draws no heading.
+    /// The heading of a pose, the third value or the heading track's, in radians per its unit where the unit says
+    /// none; none draws no heading.
     pub heading: Option<f64>,
+    /// The track the heading is read from, where it is not the lane's third value: its one input.
+    pub heading_from: Option<IconKey>,
 }
 
 impl PointIcon {
     /// A pose: x, y and a heading in radians.
     pub fn pose() -> Self {
-        Self { bounds: None, heading: Some(1.0) }
+        Self { heading: Some(1.0), ..Self::default() }
+    }
+
+    /// A pose of two tracks: the lane's x and y, its heading from the track `heading` names, an angle by its unit
+    /// (radians where it has none). A robot's `physics.position` beside its `physics.heading`.
+    pub fn pose_of(heading: IconKey) -> Self {
+        Self {
+            heading: Some(1.0),
+            heading_from: Some(heading),
+            ..Self::default()
+        }
     }
 
     /// The same, in a box from `x0` to `x1` and `y0` to `y1`.
@@ -164,6 +178,10 @@ impl IconRenderer for PointIcon {
         if self.heading.is_some() { "pose" } else { "point" }
     }
 
+    fn inputs(&self) -> &[IconKey] {
+        self.heading_from.as_slice()
+    }
+
     fn paint(&self, track: &IconTrack, value: &IconValue<'_>, (rect, style): (IconRect, &IconStyle), p: &mut dyn IconPainter) {
         let rect = rect.square_in().shrink(style.hairline_px);
         p.rect(rect, 1.0, None, Some(IconStroke::new(style.hairline_px, style.faint)));
@@ -178,7 +196,13 @@ impl IconRenderer for PointIcon {
         let (u, v, inside) = Self::place(bounds, *x, *y);
         let at = rect.at(u, v);
         let r = (rect.side() * 0.09).max(2.0);
-        if let (Some(per), Some(h)) = (self.heading, rest.first().filter(|h| h.is_finite())) {
+        let (per, h) = if self.heading_from.is_some() {
+            let per = track.inputs.first().and_then(IconTrack::radians_per).or(self.heading);
+            (per, value.inputs.get(0).and_then(|v| v.values.first().copied()))
+        } else {
+            (self.heading, rest.first().copied())
+        };
+        if let (Some(per), Some(h)) = (per, h.filter(|h| h.is_finite())) {
             let d = AngleIcon::default().direction(h * per);
             p.line(at, toward(at, d, rect.side() * 0.35), IconStroke::new(style.line_px, style.value));
         }

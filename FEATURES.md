@@ -1438,8 +1438,13 @@ checked against the code on 3 Dec 2026.
   - Tested: view `tests/it/icons.rs` (step, pan, held value, live edge, cursor, states, registration, defaults,
     units, saved form), `commands.rs` (`a_lanes_form_is_set_by_command`); timeline kittest
     `the_lane_menu_draws_a_series_as_icons_and_back`; the gallery page's snapshot.
-  - Open: a pose split over two tracks (position and heading) needs a renderer reading both; the default pose box
-    takes the lane's range, which a heading channel widens, so a host declares bounds (`PointIcon::with_bounds`).
+  - A renderer may read other tracks (`IconRenderer::inputs`, by label or type): the lane binds each to a track on its
+    clock, and every icon reads each input's held value at its tick, up to that track's live edge
+    (`IconValue::inputs`). `PointIcon::pose_of` draws a pose from a position track and a heading track.
+  - A point's or pose's box spans its x and y channels only (`SeriesTrack::value_range`), never a heading's values;
+    a range the host declares, or `PointIcon::with_bounds`, wins.
+  - Tested also: view `a_renderer_reads_its_other_tracks_at_each_icons_tick`, `a_poses_box_spans_its_x_and_y_only`;
+    timeline kittest `an_icon_lane_binds_its_renderers_inputs`.
 - 📋 **TL-163 clip-tracks**
   - An edit track holds clips: each clip a range of a source placed at a time on the track. Video and audio clips of one
     source link in pairs; a video clip draws its pictures (TL-38), an audio clip its waveform.

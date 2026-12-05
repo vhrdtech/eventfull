@@ -591,6 +591,32 @@ impl<'r> Readers<'r> {
         Ok(())
     }
 
+    /// Reads `facts`' series track as input `k` of the icon lane `lane` at each icon's tick, the cursor's at `cursor`,
+    /// held to `end` (TL-162).
+    pub(crate) fn icon_input(
+        &mut self,
+        store: &Store,
+        facts: &TrackFacts,
+        (k, at): (usize, (Option<Tick>, Option<Tick>)),
+        lane: &mut IconLane,
+    ) -> Result<(), LaneError> {
+        self.series_of(store, facts)?;
+        let s = self.series.get(&facts.id).ok_or(LaneError::NotReadable)?;
+        if s.merge.sources.is_empty() {
+            let chain = self.alone(facts).ok_or(LaneError::NotReadable)?;
+            lane.read_input_series(k, (chain, &s.track), at)?;
+        } else {
+            let chains = LayerChains {
+                layers: &s.layers,
+                merge: &s.merge,
+                track: facts.id,
+                followed: &self.followed,
+            };
+            lane.read_input_series(k, (&chains, &s.track), at)?;
+        }
+        Ok(())
+    }
+
     /// The chain of `facts`' series track in its run alone: followed while written, else as the epoch opened it.
     fn alone(&self, facts: &TrackFacts) -> Option<&ChainReader<ProjectPieces>> {
         match self.followed.get(&facts.run) {

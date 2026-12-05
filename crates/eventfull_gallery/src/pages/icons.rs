@@ -12,7 +12,7 @@ use eventfull_timeline::surface::Layer;
 use eventfull_view::colour::LaneColour;
 use eventfull_view::decode::Decoders;
 use eventfull_view::events::EventLayers;
-use eventfull_view::icons::{IconLane, IconLaneInput, IconStates, IconTrack};
+use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconStates, IconTrack, PointIcon};
 use eventfull_view::ruler::RulerStyle;
 use eventfull_view::series::{SeriesTrack, Wrap};
 use eventfull_view::{Texts, ViewState, Window};
@@ -31,16 +31,17 @@ inventory::submit! {
             problem: "A robot's heading, pose and drive mode read badly as lines: a heading wraps, a pose is three \
                       numbers that mean one place, a mode is a word. A person wants to see the robot's state at a \
                       glance along the time axis, as a video's thumbnails show its pictures.",
-            setup: "Six tracks of a robot, each drawn as icons: its heading from −π to π, its pose on a circle 1 m \
-                    across, a point on a figure of eight, three state flags, its drive mode and a supply current. \
-                    The cursor sits at 6.2 s.",
+            setup: "Seven lanes of a robot, each drawn as icons: its heading from −π to π, its pose on a circle 1 m \
+                    across, the same pose from a position track and a heading track, a point on a figure of eight, \
+                    three state flags, its drive mode and a supply current. The cursor sits at 6.2 s.",
             try_it: "Drag a lane to pan: each icon keeps its tick and value. Zoom with Ctrl+wheel: the step between \
                      icons moves 1, 2, 5. Click to move the cursor: the icon nearest it shows the value there, \
                      outlined.",
             solution: "The lane samples its track at multiples of the shortest 1-2-5 step that leaves an icon's room, \
                        so a pan keeps every icon in place. Each holds the last sample at or before its tick, as a \
                        series lane's cursor does. A renderer an app registers by label or type draws each icon; \
-                       without one the track's kind picks a default.",
+                       without one the track's kind picks a default. A renderer may read other tracks too: the \
+                       pose of two tracks reads its heading at each icon's tick.",
         },
         make: || Box::new(IconsPage::new()),
     }
@@ -97,6 +98,9 @@ type Series = (SeriesRun, SeriesTrack);
 struct Runs {
     heading: Series,
     pose: Series,
+    /// The pose's x and y alone, and its heading alone: a pose of two tracks.
+    position: Series,
+    pose_heading: Series,
     point: Series,
     flags: Series,
     current: Series,
@@ -110,6 +114,11 @@ fn runs() -> &'static Result<Runs, String> {
         let clock = ns_clock().map_err(|e| e.to_string())?;
         let pose = floats_run(clock.clone(), "robot.pose", 3, PATH_RATE_HZ, &pose_values()).map_err(|e| e.to_string())?;
         let point = floats_run(clock.clone(), "robot.target", 2, PATH_RATE_HZ, &point_values()).map_err(|e| e.to_string())?;
+        let values = pose_values();
+        let xy: Vec<f32> = values.as_chunks::<3>().0.iter().flat_map(|&[x, y, _]| [x, y]).collect();
+        let yaw: Vec<f32> = values.as_chunks::<3>().0.iter().map(|&[_, _, h]| h).collect();
+        let position = floats_run(clock.clone(), "physics.position", 2, PATH_RATE_HZ, &xy).map_err(|e| e.to_string())?;
+        let pose_heading = floats_run(clock.clone(), "physics.heading", 1, PATH_RATE_HZ, &yaw).map_err(|e| e.to_string())?;
         let items = MODES.map(|(t, m)| Item {
             start: Tick(t),
             end: Tick(t),
@@ -119,6 +128,8 @@ fn runs() -> &'static Result<Runs, String> {
         Ok(Runs {
             heading: open(heading_run().map_err(|e| e.to_string())?)?,
             pose: open(pose)?,
+            position: open(position)?,
+            pose_heading: open(pose_heading)?,
             point: open(point)?,
             flags: open(flags_run().map_err(|e| e.to_string())?)?,
             current: open(autorange_run(7).map_err(|e| e.to_string())?)?,
@@ -132,6 +143,8 @@ fn runs() -> &'static Result<Runs, String> {
 enum Data {
     Heading,
     Pose,
+    /// A pose of two tracks: the position's lane reads the heading track.
+    TwoTracks,
     Point,
     Flags,
     Mode,
@@ -149,12 +162,20 @@ impl Data {
                 wrap: Some(Wrap::PlusMinusPi),
                 ..IconTrack::series("pose.yaw", f, 1)
             },
-            // the pose's box from its declared bounds, not the range its heading widens
+            // the pose's box spans its x and y, never the heading's wider values
             Self::Pose => IconTrack {
                 unit: "m".to_owned(),
                 names: names(&["x", "y", "heading"]),
-                range: Some((-0.6, 0.6)),
                 ..IconTrack::series("robot.pose", f, 3)
+            },
+            Self::TwoTracks => IconTrack {
+                unit: "m".to_owned(),
+                names: names(&["x", "y"]),
+                inputs: vec![IconTrack {
+                    unit: "rad".to_owned(),
+                    ..IconTrack::series("physics.heading", f, 1)
+                }],
+                ..IconTrack::series("physics.position", f, 2)
             },
             Self::Point => IconTrack {
                 unit: "m".to_owned(),
@@ -176,7 +197,7 @@ impl Data {
     /// Its lane's colour family.
     fn family(self) -> ColourFamily {
         match self {
-            Self::Heading | Self::Pose | Self::Point => ColourFamily::Motion,
+            Self::Heading | Self::Pose | Self::TwoTracks | Self::Point => ColourFamily::Motion,
             Self::Flags | Self::Mode => ColourFamily::States,
             Self::Current => ColourFamily::Sensors,
         }
@@ -184,9 +205,10 @@ impl Data {
 }
 
 /// The panels: caption, track and window span in seconds.
-const PANELS: [(&str, Data, f64); 6] = [
+const PANELS: [(&str, Data, f64); 7] = [
     ("A heading from −π to π as a needle, zero to the right", Data::Heading, 20.0),
-    ("A pose: a dot in its declared bounds, a tick for its heading", Data::Pose, 20.0),
+    ("A pose: a dot in the range of its x and y, a tick for its heading", Data::Pose, 20.0),
+    ("A pose of two tracks: the position's icons read the heading track", Data::TwoTracks, 20.0),
     ("A point: x and y in the lane's range", Data::Point, 20.0),
     ("Flags as dots: slipping, wall contact, in goal", Data::Flags, FLAGS_SPAN_S),
     ("A drive mode as its colour and its name", Data::Mode, 20.0),
@@ -240,7 +262,7 @@ impl IconsPage {
         };
         Self {
             panels,
-            decoders: Arc::new(Decoders::default()),
+            decoders: Arc::new(decoders()),
             ruler_style: RulerStyle::Compact,
             head: HeadFit::new(),
         }
@@ -304,12 +326,26 @@ impl IconsPage {
     }
 }
 
+/// The page's decoders: the pose of two tracks registered for the position, reading the heading by its label.
+fn decoders() -> Decoders {
+    let mut d = Decoders::default();
+    let pose = PointIcon::pose_of(IconKey::Label("physics.heading".to_owned()));
+    d.register_icons(IconKey::Label("physics.position".to_owned()), Arc::new(pose));
+    d
+}
+
 /// Lays `lane` out from the run of `data` over `input`.
 fn lay_out(lane: &mut IconLane, runs: &Runs, data: Data, input: &IconLaneInput<'_>) -> Result<(), String> {
     let series = |(run, track): &Series, lane: &mut IconLane| lane.layout_series(run.chain(), track, input).map_err(|e| e.to_string());
     match data {
         Data::Heading => series(&runs.heading, lane),
         Data::Pose => series(&runs.pose, lane),
+        Data::TwoTracks => {
+            series(&runs.position, lane)?;
+            let (run, track) = &runs.pose_heading;
+            lane.read_input_series(0, (run.chain(), track), (input.cursor, input.end))
+                .map_err(|e| e.to_string())
+        }
         Data::Point => series(&runs.point, lane),
         Data::Flags => series(&runs.flags, lane),
         Data::Current => series(&runs.current, lane),

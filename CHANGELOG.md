@@ -30,6 +30,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Default icons: angle needle, point or pose in a box, flag dots, state swatch, gauge or bars (TL-162).
 - `LaneDef::form` (view wire w3.1), the lane menu's "Draw as" and `lanes.form` switch a lane to icons (TL-162).
 - Gallery page "Icons along a lane": each default renderer, the cursor's icon highlighted (TL-162).
+- Icon renderers read other tracks at each icon's tick; `PointIcon::pose_of` draws a pose from two tracks (TL-162).
+- A pose's icon box spans its x and y channels, not its heading; `SeriesTrack::value_range` gives that extent (TL-162).
 
 ### Changed
 
