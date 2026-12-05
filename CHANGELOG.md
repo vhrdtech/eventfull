@@ -57,9 +57,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A live run that says no edge shows up to the frame's `Frame::run` end on the view's clock (TRK-2).
 - **Breaking:** `SeriesLaneInput` has a `covered` field; callers building it by fields add `covered: None` (TRK-2).
 - A held sample's "ago" shows only once its next sample is due, not within the track's period (TRK-2).
+- **Breaking:** `LaneDigits` holds exact_units' `Format`; `of_lane_at` replaces `FixedWidth` and `fixed_text` (TL-45, TL-157).
+- **Breaking:** `DisplayUnit` is not `Eq` or `Hash`; exact_units reads it and chooses its prefix (TL-45).
+- Lane values, ticks, ranges and fields are written by exact_units' formatter: "NaN m/s", "inf" (TL-45).
+- Units without prefixes take a power of ten past 0.001 to 999999: "45.6e−9 °", not "0.00000 °" (TL-45).
+- Standard gravity is exact_units' `StandardGravity` ("g_n"), taking no prefix (TL-160).
 
 ### Fixed
 
+- A prefix takes its unit's power: 61.3e-6 m³ reads "61.3 cm³", not "61.3 µm³" (TL-45).
 - The track dropdown in the view settings opens, and its choice applies; the popover stays open (TL-156).
 - A drag along time held past either end of the lanes pans the view, faster the further past (TL-159).
 - Live lanes draw nothing past the live edge their frame read, and the cursor's readout matches that frame (TRK-2).

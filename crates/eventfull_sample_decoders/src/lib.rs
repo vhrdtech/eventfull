@@ -104,12 +104,12 @@ impl fmt::Display for Value<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Some(v) = self.0.value(self.1) else { return f.write_str("-") };
         let lane = LaneDigits::of_value(v, self.2, "");
-        if lane.exp10 != 0 {
+        if lane.exponent() != 0 {
             // past plain decimals: a power of ten after the digits
             return write!(f, "{}", float(v, self.2));
         }
         // a finer decimal than the signal's scale gives would be noise of its float
-        let d = lane.decimals.min(self.0.decimals);
+        let d = lane.decimals().min(self.0.decimals);
         write!(f, "{v:.d$}")
     }
 }

@@ -11,7 +11,7 @@ use exact_units::Magnitude;
 use shrink_wrap::prelude::*;
 use ww_tape::{Element, SeriesStretch};
 
-use super::scale::{Digits, DigitsFrom, FixedWidth, LaneDigits, NumberWidth, ValueAxis};
+use super::scale::{CountWidth, Digits, DigitsFrom, LaneDigits, NumberWidth, ValueAxis};
 use super::{DisplayUnit, SeriesChains, SeriesTrack, read};
 use crate::digits::{MinusSign, StackText};
 use crate::{Text, TextList, Texts};
@@ -196,12 +196,12 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     values.clear();
     read::visit_raw(chain, (track.track, track.element), range, raw, &mut |_, part| values.extend_from_slice(part))?;
     let readout_digits = digits.readout();
-    let lane = LaneDigits::of_lane(axis.range, (readout_digits, from), unit);
-    let fixed = FixedWidth::of_lane(axis.range, lane, width);
+    let lane = LaneDigits::of_lane_at(axis.range, (readout_digits, from), unit, width);
+    let fixed = matches!(width, NumberWidth::Fixed { .. });
     let scale = s.grid.scale;
     let float = matches!(track.element.scalar(), Element::F32 | Element::F64);
     // a count written exactly, in no prefix
-    let count_width = FixedWidth::of_lane(axis.range, LaneDigits { exp10: 0, decimals: 0 }, width);
+    let count_width = CountWidth::of_range(axis.range, width);
     let text = |v: f64| {
         fmt::from_fn(move |f| {
             if bits {
@@ -209,16 +209,16 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             }
             if unit.is_empty() && !float {
                 let n = value_shown(track.element, v, scale, "", readout_digits);
-                return write!(f, "{}", FixedWidth::shown(count_width, n));
+                return write!(f, "{}", CountWidth::shown(count_width, n));
             }
             // in the lane's prefix and digits; on a log axis each value in its own, unless the width is fixed
             let x = v * scale.to_f64();
-            let digits = if axis.log_floor.is_some() && fixed.is_none() {
+            let digits = if axis.log_floor.is_some() && !fixed {
                 LaneDigits::of_value(x, readout_digits, unit)
             } else {
                 lane
             };
-            write!(f, "{}", digits.fixed_shown(x, unit.symbol(), fixed))
+            write!(f, "{}", digits.value_shown(x, unit))
         })
     };
     for c in 0..channels {

@@ -808,8 +808,12 @@ checked against the code on 3 Dec 2026.
     `ValueScale`, `RangeRule` and `CursorValue`.
   - A lane with a unit writes its cursor value, linear ticks and range texts in one SI prefix from its range's larger
     bound (`LaneDigits`): "700 mm/s", "0.12 mm". A log axis prefixes each value. Ticks and ranges stay exact.
-  - A unit without prefixes (`takes_prefix`: degrees, `g` as standard gravity, %, levels, units already prefixed, and
-    those exact_units marks) writes plain decimals, from 0.001 at the finest: noise reads "0.00000 °", never "n°".
+  - exact_units reads the unit's symbol, of the lane's kind where known (`DisplayUnit`), and chooses its prefix and
+    writes the unit (`exact_units::format`): a prefix binds to the first factor and takes its power, 7.4e-4 m² is
+    "740 mm²", 6.1e-5 m³ "61 cm³", 3e-6 m²/s "3 mm²/s", 0.01 N·m "10 mN·m"; "kg·m²" takes none.
+  - A unit without prefixes (`takes_prefix`: degrees, `g` as standard gravity, %, levels, units already prefixed, those
+    exact_units does not read and those it gives none) writes plain decimals from 0.001 to under a million, else a
+    power of ten by thousands, as a lane without a unit: noise reads "−23.9e−9 °", never "n°".
   - Each lane's significant digits are a setting (`LaneDef::digits`, `Digits`): 3 unless set, the cursor readout one
     more; its menu steps them. Floats without a unit and decoded fields' floats round too; integers stay exact.
   - Where a lane counts them is a setting too (`LaneDef::digits_from`, `DigitsFrom`): over the range's span by
@@ -820,7 +824,8 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/series.rs` (`a_lanes_digits_set_what_its_cursor_writes`), `tests/it/layout.rs`
     (`lane_digits_read_across_their_version`, `lane_digits_from_and_readout_read_across_their_version`),
     `tests/it/series.rs` (`a_narrow_range_counts_its_digits_over_its_span`), `eventfull_gallery/tests/it/series.rs`; `eventfull_gpu` `autorange_*`;
-    `series::scale::tests` (`a_unit_without_prefixes_writes_plain_decimals`), `series::units::tests`,
+    `series::scale::tests` (`a_unit_without_prefixes_writes_plain_decimals`, `a_prefix_on_a_power_takes_the_power`,
+    `a_round_number_on_a_power_takes_the_power`, `a_lane_in_a_power_picks_its_prefix_by_the_power`), `series::units::tests`,
     `decode::tests::fields_write_floats_to_the_lanes_digits`; `eventfull_timeline/tests/ui/widget.rs`
     `the_lane_menu_sets_the_digits_of_its_values`.
   - Open: hover min, mean and max; RMS band; step interpolation; gap policy; reference lines; axis drag and wheel;
@@ -1346,7 +1351,8 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/series/units.rs`, `series/scale.rs`, `decode/fields.rs`.
   - Tested: `units.rs` `g_takes_a_prefix_as_a_mass_and_none_as_an_acceleration`; `decode/tests.rs`
     `fields_write_quantities_with_their_unit`.
-  - Open: exact_units has no standard-gravity unit, so a field in g can't say so in its type.
+  - Standard gravity is exact_units' `StandardGravity`, written "g_n", which takes no prefix by exact_units' table;
+    a bare "g" of a kind other than mass takes none either.
 - ✅ **TL-159 edge-pan**
   - A drag along time (a scrub, a selection's drag, an edited item's) held past either end of the lanes pans the view
     that way, faster the further past, as a lane's edge past the lanes scrolls them (TL-135); the release stops it.
@@ -1398,7 +1404,7 @@ checked against the code on 3 Dec 2026.
   - It applies to the value ticks, the value at the cursor and the tooltip under the pointer; a log axis keeps the
     bound's prefix too. A value past the bound takes the room it needs.
   - Set in the lane menu ("Number width") or by command `lanes.number_width` (IX-12).
-  - Where: `eventfull_view/src/series/scale.rs` (`NumberWidth`, `Padding`, `FixedWidth`), `series/cursor.rs`,
+  - Where: `eventfull_view/src/series/scale.rs` (`NumberWidth`, `Padding`, `LaneDigits::of_lane_at`), `series/cursor.rs`,
     `series/mod.rs` (`ticks`); `eventfull_timeline/src/widget/lane_menu.rs`.
   - Tested: `scale.rs` `a_fixed_width_number_keeps_its_digits_in_place`, `..._past_its_bound_takes_its_room`;
     `tests/it/series.rs` `a_fixed_width_lane_writes_its_numbers_at_one_width`; `tests/it/commands.rs`; kittest

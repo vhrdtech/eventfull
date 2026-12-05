@@ -927,11 +927,7 @@ fn the_value_at_the_cursor_is_a_sample_or_between_two() {
     let a = axis(p.0.clock(), 14.4512, 0.003, PANEL_PX);
     let zoomed = layout_lane(p, &a, Orientation::Horizontal, Channels::Overlay, "A");
     let digits = LaneDigits::of_range(zoomed.axis.expect("an axis").range, Digits::DEFAULT.readout(), "A");
-    assert_eq!(
-        digits,
-        LaneDigits { exp10: 0, decimals: 2 },
-        "±12 A: four digits at the bound, the lane's three and one"
-    );
+    assert_eq!(digits, LaneDigits::plain(2), "±12 A: four digits at the bound, the lane's three and one");
     let text = |q: &TracePoint| digits.value_text(q.value, "A");
     let on = |k: usize| zoomed.traces.iter().map(|t| *zoomed.points_of(t).get(k).expect("a point")).collect::<Vec<_>>();
     let (q, next) = (on(10), on(11));
