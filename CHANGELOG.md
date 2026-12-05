@@ -39,6 +39,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Track bytes count summary blocks and a stream file whole; the run's total on disk is its files whole (TL-169).
 - Bool series keep ww_tape bit summaries; zoomed-out digital lanes draw from them, not raw samples (TL-155).
 - `BitStats` and `BitState` are re-exported; `SeriesReads::visit_grouped` is public (TL-155).
+- `TimelineOptions::series_budget` sets what a series lane reads per point: nodes and raw bytes (TL-172).
 
 ### Changed
 
@@ -65,6 +66,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Units without prefixes take a power of ten past 0.001 to 999999: "45.6e−9 °", not "0.00000 °" (TL-45).
 - Standard gravity is exact_units' `StandardGravity` ("g_n"), taking no prefix (TL-160).
 - **Breaking:** takes ww_tape 0.21.0; `NodeView` and `SeriesNode` gain `bits` (TL-155).
+- **Breaking:** `SeriesLaneInput::budget` is new; `NODES_PER_PX_MAX` and `RAW_SAMPLES_PER_PX_MAX` are removed (TL-172).
+- The raw read bound is 512 bytes a point, not 64 samples: narrow samples read more (TL-172).
 
 ### Fixed
 

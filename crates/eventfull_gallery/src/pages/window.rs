@@ -454,6 +454,7 @@ impl LaneContent for Samples<'_> {
             Kind::Phase(channels) => {
                 let (run, track) = self.phase;
                 let input = SeriesLaneInput {
+                    budget: Default::default(),
                     digits: eventfull_view::series::Digits::DEFAULT,
                     digits_from: eventfull_view::series::DigitsFrom::Span,
                     width: eventfull_view::series::NumberWidth::Natural,

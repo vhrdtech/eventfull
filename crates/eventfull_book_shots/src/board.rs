@@ -153,6 +153,7 @@ fn paint_panel(
                     _ => (&tapes.hour.reader, &tapes.hour.phase_a, "A", Channels::Overlay),
                 };
                 let input = SeriesLaneInput {
+                    budget: Default::default(),
                     digits: eventfull_view::series::Digits::DEFAULT,
                     digits_from: eventfull_view::series::DigitsFrom::Span,
                     width: eventfull_view::series::NumberWidth::Natural,

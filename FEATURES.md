@@ -1503,6 +1503,13 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_store/tests/it/bytes.rs` (memory run, file run, live run); `tests/ui/widget.rs`
     `the_i_button_opens_the_track_s_definition`; `widget/reads.rs` `a_run_followed_for_a_sheet_is_let_go_when_no_sheet_asks`.
   - Open: chunks a reader with neither a cache nor pieces in memory holds are not counted.
+- ✅ **TL-172 series-read-budget**
+  - A series lane reads per point of its length at most `SeriesBudget::nodes_per_px` summary nodes (16) and
+    `raw_bytes_per_px` bytes of raw samples (512), counted as the track stores a sample.
+  - A host sets it in `TimelineOptions::series_budget`; layouts take it in `SeriesLaneInput::budget`.
+  - Where: `eventfull_view/src/series/mod.rs` (`SeriesBudget`, `SeriesTrack::sample_bytes`),
+    `eventfull_timeline/src/widget/worker.rs`.
+  - Tested: `eventfull_view/tests/it/series.rs` (`the_raw_bound_counts_the_samples_bytes`).
 
 ## Interaction (`IX`)
 

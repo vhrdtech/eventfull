@@ -60,6 +60,7 @@ fn lane_ending(
     let a = axis(run.clock(), start_s, span_s, len_px);
     let names = ["slip".to_owned(), "wall".to_owned(), "on".to_owned()];
     let input = SeriesLaneInput {
+        budget: Default::default(),
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
         width: eventfull_view::series::NumberWidth::Natural,

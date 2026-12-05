@@ -50,6 +50,7 @@ fn phase() -> (SeriesRun, SeriesTrack) {
 fn series_frame((run, track): &(SeriesRun, SeriesTrack), a: &TimeAxis, settings: OverlaySettings) -> LaneOverlay {
     let stamp = run.chain().series_reads(track.track()).expect("series").stamp();
     let input = SeriesLaneInput {
+        budget: Default::default(),
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
         width: eventfull_view::series::NumberWidth::Natural,
@@ -209,6 +210,7 @@ fn no_style_reads_anything() {
             let a = axis(p.0.clock(), start, span, LEN_PX);
             let series = p.0.chain().series_reads(p.1.track()).expect("series");
             let input = SeriesLaneInput {
+                budget: Default::default(),
                 digits: eventfull_view::series::Digits::DEFAULT,
                 digits_from: eventfull_view::series::DigitsFrom::Span,
                 width: eventfull_view::series::NumberWidth::Natural,

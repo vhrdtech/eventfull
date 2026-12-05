@@ -79,6 +79,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
         for o in [Orientation::Horizontal, Orientation::Vertical] {
             for channels in [Channels::Overlay, Channels::Lanes] {
                 let input = SeriesLaneInput {
+                    budget: Default::default(),
                     digits: eventfull_view::series::Digits::DEFAULT,
                     digits_from: eventfull_view::series::DigitsFrom::Span,
                     width: eventfull_view::series::NumberWidth::Natural,
@@ -146,6 +147,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
         for _ in 0..COLD_FRAMES {
             let fresh = run.reopen()?;
             let input = SeriesLaneInput {
+                budget: Default::default(),
                 digits: eventfull_view::series::Digits::DEFAULT,
                 digits_from: eventfull_view::series::DigitsFrom::Span,
                 width: eventfull_view::series::NumberWidth::Natural,

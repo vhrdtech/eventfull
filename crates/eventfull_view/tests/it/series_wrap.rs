@@ -30,6 +30,7 @@ fn lane(start_s: f64, span_s: f64, len_px: f64, wrap: Option<Wrap>) -> (SeriesLa
     let (run, track) = yaw();
     let a = axis(run.clock(), start_s, span_s, len_px);
     let input = SeriesLaneInput {
+        budget: Default::default(),
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
         width: eventfull_view::series::NumberWidth::Natural,
