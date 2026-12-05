@@ -1335,6 +1335,12 @@ checked against the code on 3 Dec 2026.
   - Tested: `stretch.rs` unit tests (period, level, channels, chunking); `tests/it/play.rs`
     `sound_faster_than_real_time_is_heard_at_the_clock`,
     `each_speed_keeps_the_picture_on_the_clock_and_forward_the_sound`.
+- ✅ **TL-159 edge-pan**
+  - A drag along time (a scrub, a selection's drag, an edited item's) held past either end of the lanes pans the view
+    that way, faster the further past, as a lane's edge past the lanes scrolls them (TL-135); the release stops it.
+  - Where: `eventfull_timeline/src/window/mod.rs` (`edge_pan`, `past_edge_px`), `widget/mod.rs` (edited items).
+  - Tested: kittest `tests/ui/edge_pan.rs`.
+  - Open: no test drags an edited item past an end.
 - 🐛 **TL-158 path-page-timing**
   - The gallery's "Path beside the timeline" page prints the measured path time (`eventfull_gallery/src/pages/xy.rs`),
     so `snapshots::every_page_as_a_snapshot` fails when a loaded PC changes the digits.

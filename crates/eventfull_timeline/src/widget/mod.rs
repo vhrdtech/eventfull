@@ -771,6 +771,10 @@ impl Timeline {
                 focused: self.comments.as_ref().and_then(|c| c.view.focused()),
             };
             edit = e.frame(ui, &scene);
+            // an item dragged past the lanes' ends pans the view, as the window's drags along time do (TL-159)
+            if e.editor.gesture().is_some() {
+                crate::window::edge_pan(ui, origin, view, a);
+            }
         }
         self.comment_frame(ui, (theme, o), view, (origin, a, axis)).or(edit)
     }

@@ -26,6 +26,7 @@
 //! | Ctrl+drag (Cmd on a Mac) on the lanes | drags the cursor (a scrub); selects with [LaneDrag::Scrub] | same |
 //! | Drag on the ruler, or from the cursor's line | drags the cursor (a scrub) | same |
 //! | Middle-drag | pans time | same |
+//! | A drag along time held past an end of the lanes | pans time that way, faster the further past | same |
 //! | Right-drag | zooms about where it started, towards later time in | same |
 //! | Double-click on a lane | fits the run | same |
 //! | The "+N lanes" chips | scroll the lanes a page on, or back to the lanes scrolled past | same |
@@ -258,6 +259,48 @@ const DRAG_ZOOM_PX: f64 = 200.0;
 /// Points either side of the cursor's line that grab it.
 const CURSOR_GRAB_PX: f32 = 4.0;
 
+/// How fast a drag held past an end of an area moves what it drags along: points a second for each point past it.
+const PAST_EDGE_PER_S: f32 = 8.0;
+/// The slowest it moves, in points a second, so a pointer just past the end still moves it.
+const PAST_EDGE_MIN_PX_PER_S: f32 = 120.0;
+/// The longest frame it counts, in seconds, so a stalled frame does not jump.
+const PAST_EDGE_DT_MAX_S: f32 = 0.1;
+
+/// Points to move this frame while a drag holds the pointer at `at`, past an end of `range`: faster the further past;
+/// none while the pointer is inside it. Asks for the next frame, which moves on. The lanes scroll this way while a
+/// lane's edge is dragged past them (TL-135), and the view pans while a drag along time is (TL-159).
+pub(crate) fn past_edge_px(ui: &Ui, at: f32, range: egui::Rangef) -> Option<f32> {
+    let past = if at < range.min {
+        at - range.min
+    } else if at > range.max {
+        at - range.max
+    } else {
+        return None;
+    };
+    let dt = ui.input(|i| i.stable_dt).min(PAST_EDGE_DT_MAX_S);
+    ui.ctx().request_repaint();
+    Some(past.signum() * (past.abs() * PAST_EDGE_PER_S).max(PAST_EDGE_MIN_PX_PER_S) * dt)
+}
+
+/// Pans the view while a drag along time holds the pointer past either end of the lanes of `a` drawn at `origin`:
+/// towards later time past the far end, earlier past the near one, faster the further past (TL-159). The drag puts
+/// what it moves at the lanes' end, which shows later or earlier time each frame. Whether it panned: a window the view
+/// can't pan to stays where it was.
+pub(crate) fn edge_pan(ui: &Ui, origin: Pos2, view: &mut ViewState, a: &Arrangement) -> bool {
+    let Some(vp) = Viewport::new(f64::from(a.along_len())) else {
+        return false;
+    };
+    let Some(p) = ui.input(|i| i.pointer.latest_pos()) else {
+        return false;
+    };
+    let body = rect(origin, a.body);
+    let (at, range) = match a.orientation {
+        Orientation::Horizontal => (p.x, body.x_range()),
+        Orientation::Vertical => (p.y, body.y_range()),
+    };
+    past_edge_px(ui, at, range).is_some_and(|by| view.pan_px(f64::from(by), vp).is_ok())
+}
+
 /// What a frame's pointer did over the lanes, the ruler and the marker column.
 #[derive(Default)]
 struct Nav {
@@ -290,6 +333,11 @@ fn navigate(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowInput, sc
     let does = select::does(ui, origin, view, input, &lanes);
     let selected = does == select::Does::Select && select::drag(ui, origin, view, input, &lanes)?;
     let scrubbed = drag_cursor(ui, (origin, timed), view, input, ([&lanes, &ruler, &marks], does == select::Does::Scrub))?;
+    // a drag along time past the lanes' ends pans the view; the next frame's drag goes on from there
+    let along_time = does != select::Does::Nothing || ruler.dragged_by(PointerButton::Primary) || marks.dragged_by(PointerButton::Primary);
+    if along_time {
+        edge_pan(ui, origin, view, a);
+    }
     wheel(ui, (origin, timed), view, a, scroll)?;
     Ok(Nav { clicked, scrubbed, selected })
 }

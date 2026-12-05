@@ -41,12 +41,6 @@ pub const LANE_ACROSS_MIN_PX: u16 = 16;
 pub const LANE_ACROSS_MAX_PX: u16 = 800;
 /// Points either side of a lane's lower edge that grab it.
 const EDGE_GRAB_PX: f32 = 3.0;
-/// How fast a drag past an end of the lanes' area scrolls them: points a second for each point past it.
-const AUTO_SCROLL_PER_S: f32 = 8.0;
-/// The slowest it scrolls, in points a second, so a pointer just past the end still moves the lanes.
-const AUTO_SCROLL_MIN_PX_PER_S: f32 = 120.0;
-/// The longest frame the scroll counts, in seconds, so a stalled frame does not jump the lanes.
-const AUTO_SCROLL_DT_MAX_S: f32 = 0.1;
 
 /// A lane's size, set by a drag on its lower edge or reset by a double-click there (TL-135).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,20 +211,10 @@ fn edge_band(o: Orientation, head: Rect) -> Rect {
 /// across the time axis; none while the pointer is inside it. Asks for the next frame, which scrolls on.
 fn auto_scroll(ui: &Ui, o: Orientation, area: Rect, p0: Pos2) -> Option<f32> {
     let p = ui.input(|i| i.pointer.latest_pos()).unwrap_or(p0);
-    let (at, range) = match o {
-        Orientation::Horizontal => (p.y, area.y_range()),
-        Orientation::Vertical => (p.x, area.x_range()),
-    };
-    let past = if at < range.min {
-        at - range.min
-    } else if at > range.max {
-        at - range.max
-    } else {
-        return None;
-    };
-    let dt = ui.input(|i| i.stable_dt).min(AUTO_SCROLL_DT_MAX_S);
-    ui.ctx().request_repaint();
-    Some(past.signum() * (past.abs() * AUTO_SCROLL_PER_S).max(AUTO_SCROLL_MIN_PX_PER_S) * dt)
+    match o {
+        Orientation::Horizontal => window::past_edge_px(ui, p.y, area.y_range()),
+        Orientation::Vertical => window::past_edge_px(ui, p.x, area.x_range()),
+    }
 }
 
 /// A dragged size as whole points, within [LANE_ACROSS_MIN_PX] and [LANE_ACROSS_MAX_PX].
