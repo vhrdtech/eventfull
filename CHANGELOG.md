@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.65.0] - 2026-12-06
+
 ### Added
 
 - A live series lane's newest segment fades in over the theme's `Motion::new_segment_fade_s`, 30 ms (TL-179).
