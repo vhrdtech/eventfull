@@ -36,7 +36,7 @@
 //! | Drag on the overview's window box | pans time | same |
 //! | Drag on either end of the overview's box | moves that end of the window: a zoom about the other | same |
 //! | Click on the overview beside its box | centres the window there | same |
-//! | The gear in the overview's head cell | opens the host's view settings (TL-156) | same |
+//! | The gear, third cell of the orientation switch's group | opens the host's view settings (TL-156) | same |
 
 mod chrome;
 mod follow;
@@ -109,8 +109,8 @@ pub struct WindowInput<'a> {
     pub readout: &'a [ReadoutField],
     /// What a plain primary drag on the lanes does; none while something else takes it, such as a drawing tool.
     pub lane_drag: Option<LaneDrag>,
-    /// Whether the overview's head cell shows the settings gear; its click comes back in [WindowResponse::settings]
-    /// for the host's popover (TL-156).
+    /// Whether the brand cell shows the settings gear beside the orientation switch; its click comes back in
+    /// [WindowResponse::settings] for the host's popover (TL-156).
     pub settings: bool,
 }
 
@@ -133,7 +133,7 @@ pub struct WindowResponse {
     pub scrubbed: bool,
     /// A drag on the lanes changed the view's selection this frame (IX-2).
     pub selected: bool,
-    /// The settings gear, where [WindowInput::settings] asked for it and the head cell had room: a host opens its
+    /// The settings gear, where [WindowInput::settings] asked for it and the brand cell had room: a host opens its
     /// popover under it (TL-156).
     pub settings: Option<egui::Response>,
 }

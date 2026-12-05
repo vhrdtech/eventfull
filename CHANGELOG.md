@@ -21,6 +21,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** takes ww_tape 0.20.0: `TypeRef` and `Items::WireWeaver` gain `wire`; w0 or unstated types are refused (CORE-154).
 - **Breaking:** core wire `w2.2` and view wire `w2.4`, for ww_tape's wire `w1.1` (CORE-154).
 - The self-perf hitch track's items are the foreign format `eventfull_selfperf.hitch`, not a made-up API (CORE-154).
+- The view settings gear sits beside the orientation switch, a third button of its group (TL-156).
 - **Breaking:** files state their wire per track, not in `FileFormat` items; 0.61 and earlier files are refused (CORE-155).
 - **Breaking:** `Refused::FileFormat` is `Refused::WireLine`, naming the crate; `Described::format` is `Described::wire` (CORE-155).
 - **Breaking:** `FILE_FORMAT_PATH` is removed; `FileFormat` stays retired until the next wire line (CORE-155).

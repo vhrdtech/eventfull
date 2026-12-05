@@ -1359,7 +1359,8 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/series_bits.rs`; the gallery's page snapshot.
   - Open: bits keep no summaries in ww_tape, so past 64 samples a point the lane stops at the raw read bound.
 - ✅ **TL-156 view-settings**
-  - A gear in the overview's head cell opens a popover of view settings that the layout saves.
+  - A gear, a third button beside the orientation switch's → and ↓, opens a popover of view settings that the layout
+    saves.
   - Its first setting is where the pointer puts the cursor (`Layout::cursor_snap`, wire w2.2): free by default, the
     nearest sample or item start of a chosen track, or the nearest multiple of a period (1 µs to 1 s) from tick 0.
   - A period snaps at once. A track snaps through the worker: the cursor moves when the worker answers.
@@ -1368,7 +1369,8 @@ checked against the code on 3 Dec 2026.
   - The popover holds its own open state, not egui's one open popup, so a dropdown in it opens over it.
   - Where: `eventfull_view/src/snap.rs`; `eventfull_timeline/src/widget/settings.rs`, `window/chrome.rs` (the gear).
   - Tested: `snap.rs` `a_period_snaps_to_its_nearest_multiple`; `tests/it/snap.rs`; `tests/it/commands.rs`
-    `the_cursor_snap_is_set_by_command`; kittest `tests/ui/settings.rs` (`the_track_dropdown_opens_inside_the_popover`)
+    `the_cursor_snap_is_set_by_command`; kittest `tests/ui/settings.rs` (`the_track_dropdown_opens_inside_the_popover`,
+    `the_gear_sits_beside_the_orientation_switch`)
     and its `view_settings` snapshot.
   - Open: the snap applies to clicks and cursor drags, not to the hover line; a track on another clock does not snap.
 - ✅ **TL-157 fixed-width-numbers**

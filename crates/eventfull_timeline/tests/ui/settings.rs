@@ -120,3 +120,16 @@ fn a_click_outside_closes_the_popover() {
     h.run_steps(2);
     assert!(h.query_by_label("Free").is_none(), "closed");
 }
+
+/// The gear is a third button of the orientation switch's group: the same size, right after "time down".
+#[test]
+fn the_gear_sits_beside_the_orientation_switch() {
+    let mut h = harness(3);
+    settle(&mut h, 8);
+    let gear = h.get_by_label(SETTINGS_LABEL).rect();
+    let (across, down) = (h.get_by_label("time across").rect(), h.get_by_label("time down").rect());
+    assert!((across.right() - down.left()).abs() <= 0.5, "the switch's cells touch: {across:?} {down:?}");
+    assert!((down.right() - gear.left()).abs() <= 0.5, "the gear right after them: {down:?} {gear:?}");
+    assert!((gear.size() - down.size()).length() <= 0.5, "of a cell's size: {gear:?}");
+    assert!((gear.center().y - down.center().y).abs() <= 0.5, "on their row: {gear:?}");
+}

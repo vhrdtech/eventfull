@@ -1,4 +1,4 @@
-//! The timeline's view settings (TL-156): the gear in the overview's head cell opens a popover of settings the layout
+//! The timeline's view settings (TL-156): the gear beside the orientation switch opens a popover of settings the layout
 //! saves, so they stay out of the main view. Its first: where the pointer puts the cursor ([CursorSnap]).
 //!
 //! A snap to a period is worked out at once. A snap to a track's samples needs the track's reads, which the worker

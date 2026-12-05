@@ -347,16 +347,15 @@ pub(super) fn brand(
         Rect::from_min_size(first, size),
         Rect::from_min_size(first + vec2(size.x, 0.0), size),
     ];
-    let mark = Rect::from_min_size(pos2(cells[1].right() + 12.0, mid - 7.0), vec2(3.0, 14.0));
+    // the settings gear: a third cell of the switch's group, where the cell has room for it
+    let gear = gear.then(|| Rect::from_min_size(cells[1].right_top(), size)).filter(|g| cell.contains_rect(*g));
+    let group_end = gear.unwrap_or(cells[1]).right();
+    let mark = Rect::from_min_size(pos2(group_end + 12.0, mid - 7.0), vec2(3.0, 14.0));
     painter.rect_filled(mark, 0.0, c.accent);
-    // the settings gear at the cell's right end, where the cell has room for it after the switch
-    let gear = gear
-        .then(|| gear_rect(cell, cells))
-        .filter(|g| cell.contains_rect(*g) && g.left() >= cells[1].right() + GEAR_GAP_PX);
     let mut name = mark;
     let galley = painter.layout_no_wrap("eventfull".to_owned(), theme.caption_font(), c.ink);
     let at = pos2(mark.right() + 5.0, mid - galley.size().y / 2.0);
-    if at.x + galley.size().x + PAD_PX <= gear.map_or(cell.right(), |g| g.left()) {
+    if at.x + galley.size().x + PAD_PX <= cell.right() {
         name = name.union(Rect::from_min_size(at, galley.size()));
         painter.galley(at, galley, c.ink);
     }
@@ -386,15 +385,6 @@ pub(super) fn brand(
     }
     painter.line_segment([pos2(cell.left(), cell.bottom() - 0.5), pos2(cell.right(), cell.bottom() - 0.5)], edge);
     (picked, gear.map(|r| gear_button(ui, painter, theme, r)))
-}
-
-/// Gap between the settings gear and the orientation switch.
-const GEAR_GAP_PX: f32 = 4.0;
-
-/// Where the settings gear sits in the brand `cell`: a square as tall as the switch's `cells`, at the cell's right end.
-fn gear_rect(cell: Rect, cells: [Rect; 2]) -> Rect {
-    let side = cells[0].height();
-    Rect::from_min_size(pos2(cell.right() - PAD_PX - side, cells[0].top()), vec2(side, side)).intersect(cell)
 }
 
 /// The settings gear at `r`: a toothed wheel, lit while hovered or while its popover is open.
