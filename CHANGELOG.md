@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.64.0] - 2026-12-05
+
 ### Added
 
 - One-way clock maps, `ClockMap::pieces` over a target span, `Mapped::order` within error bounds (time wire w1.1, CORE-28).
