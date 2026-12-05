@@ -796,6 +796,7 @@ fn lay_out_lane(
                 readout: ask.readout,
                 width: ask.width,
                 end: run_end(readers, c, (facts, main)),
+                covered: readers.covered(facts.run, facts.clock),
                 axis,
                 clock,
                 orientation: c.r.orientation,

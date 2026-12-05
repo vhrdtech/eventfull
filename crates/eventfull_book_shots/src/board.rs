@@ -158,6 +158,7 @@ fn paint_panel(
                     width: eventfull_view::series::NumberWidth::Natural,
                     readout: eventfull_view::series::CursorReadout::Held,
                     end: None,
+                    covered: None,
                     axis: &axis,
                     clock,
                     orientation: ORIENTATION,

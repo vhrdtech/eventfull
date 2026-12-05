@@ -334,6 +334,12 @@ impl<'r> Readers<'r> {
         self.pin.edge(run, clock).map(Tick)
     }
 
+    /// The live edge of run `run` on `clock` as its writer said when the frame was built ([Store::covered]); None for
+    /// a run that said none, whatever the frame's run end.
+    pub(crate) fn covered(&self, run: RunId, clock: ClockKey) -> Option<Tick> {
+        self.pin.edges.iter().find(|e| e.run == run && e.clock == clock).map(|e| e.at)
+    }
+
     /// The definitions of `run`.
     pub(crate) fn described(&mut self, store: &Store, run: RunId) -> Result<Arc<Described>, LaneError> {
         if let Some(d) = self.described.get(&run) {

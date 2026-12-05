@@ -95,6 +95,9 @@ pub struct Colors {
     pub families: [[Color32; SHADES]; FAMILIES],
     /// Opacity of items outside a highlight or a search.
     pub dim: f32,
+    /// Opacity of a series value held from its last sample to the run's live edge, drawn dashed in its channel's
+    /// colour: lighter than the samples' line, which it continues.
+    pub hold: f32,
 }
 
 /// How many item categories the palette has.
@@ -185,6 +188,7 @@ impl Colors {
             [rgb(0x292929), rgb(0x3d3d3d), rgb(0x525252), rgb(0x696969)],
         ],
         dim: 0.28,
+        hold: 0.55,
     };
 
     /// The dark values.
@@ -233,6 +237,7 @@ impl Colors {
             [rgb(0xb7b7b7), rgb(0x9e9e9e), rgb(0x868686), rgb(0x6f6f6f)],
         ],
         dim: 0.30,
+        hold: 0.6,
     };
 
     /// Shade `shade` of `family`, counted modulo [SHADES]; a family of a newer version, unknown here, is neutral's.

@@ -556,6 +556,55 @@ fn a_live_series_holds_its_newest_sample_up_to_the_written_edge() {
     live.close().expect("close");
 }
 
+/// A coarse series of a run being written, its live edge moving on by less than its period each frame as a
+/// simulation's does: every frame its lane ends at the live line, its last value held there from its last sample,
+/// nothing drawn past it, and the value at the cursor gives no age while the next sample is not yet due (TRK-2).
+#[test]
+fn a_covered_series_ends_at_the_live_line_every_frame() {
+    const PERIOD_NS: i64 = 20_000_000;
+    const FRAME_NS: i64 = 17_000_000;
+    const FRAMES: i64 = 30;
+    let mut h = harness(7);
+    settle(&mut h, 8);
+    let period = u64::try_from(PERIOD_NS).expect("positive");
+    let mut live = h.state().sample.live_series_every("motor.coarse", SeriesChain::Own, period).expect("live run");
+    let track = live.track;
+    let mut written = 0;
+    let mut held_frames = 0;
+    for frame in 1..=FRAMES {
+        let edge = Tick(frame * FRAME_NS);
+        // every sample up to the edge, then the edge: as a writer that flushes and covers each step
+        let due = usize::try_from(edge.0 / PERIOD_NS + 1).expect("a count");
+        live.push(due - written).expect("push");
+        written = due;
+        live.cover_to(edge);
+        h.state_mut().view.set_cursor(Some(edge));
+        until(&mut h, "the lane at this frame's edge", |st| {
+            let Some(Body::Series(l)) = st.timeline.as_ref().and_then(|t| t.body(track)) else {
+                return false;
+            };
+            l.cursor.as_ref().is_some_and(|c| c.tick == edge)
+                && l.points.iter().map(|p| p.tick).max() == Some((edge.0 / PERIOD_NS) * PERIOD_NS)
+        });
+        let t = h.state().timeline.as_ref().expect("timeline");
+        let Some(Body::Series(l)) = t.body(track) else {
+            panic!("the live lane laid out")
+        };
+        let c = l.cursor.as_ref().expect("the cursor on the axis");
+        let line_end = l.points.iter().map(|p| p.along).reduce(f64::max).expect("a line");
+        let hold_end = l.holds.iter().map(|h| h.along1).reduce(f64::max);
+        let lane_end = hold_end.map_or(line_end, |e| e.max(line_end));
+        assert_eq!(lane_end, c.along, "frame {frame}: the lane ends at the live line");
+        assert!(line_end <= c.along, "frame {frame}: no sample past the live line");
+        assert!(l.holds.iter().all(|h| h.along0 == line_end), "frame {frame}: held from the last sample");
+        held_frames += usize::from(!l.holds.is_empty());
+        let age = c.held.and_then(|h| h.age).map(|a| l.text(a).to_owned());
+        assert_eq!(age, None, "frame {frame}: within the track's period, no age");
+    }
+    assert!(held_frames > 0, "the edge lay past the last sample");
+    live.close().expect("close");
+}
+
 /// Where the value at the cursor of `track`'s series lane falls among its samples.
 fn cursor_at(t: &Timeline, track: TrackId) -> Option<CursorSample> {
     let Some(Body::Series(l)) = t.body(track) else { return None };

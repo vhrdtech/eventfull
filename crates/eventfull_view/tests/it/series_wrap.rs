@@ -35,6 +35,7 @@ fn lane(start_s: f64, span_s: f64, len_px: f64, wrap: Option<Wrap>) -> (SeriesLa
         width: eventfull_view::series::NumberWidth::Natural,
         readout: eventfull_view::series::CursorReadout::Held,
         end: None,
+        covered: None,
         axis: &a,
         clock: run.clock(),
         orientation: Orientation::Horizontal,

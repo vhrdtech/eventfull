@@ -36,6 +36,7 @@ fn lane(t: &TimelineTrack, clock: &Clock, (start_s, span_s): (f64, f64)) -> (Ser
         width: eventfull_view::series::NumberWidth::Natural,
         readout: eventfull_view::series::CursorReadout::Held,
         end: None,
+        covered: None,
         axis: &a,
         clock,
         orientation: Orientation::Horizontal,

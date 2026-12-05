@@ -64,8 +64,9 @@ pub struct HeldSample {
     pub tick: Tick,
     /// Its tick along the axis.
     pub along: f64,
-    /// How long before the cursor it was taken, "12 ms ago", shown faintly; none on the cursor's tick. In the lane's
-    /// texts ([super::SeriesLane::text]).
+    /// How long before the cursor it was taken, "12 ms ago", shown faintly; only from the tick the next sample is due,
+    /// a period on, when it is late: none within the track's period, on the cursor's tick among them. In the lane's texts
+    /// ([super::SeriesLane::text]).
     pub age: Option<Text>,
 }
 

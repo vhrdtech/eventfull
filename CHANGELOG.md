@@ -32,6 +32,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Gallery page "Icons along a lane": each default renderer, the cursor's icon highlighted (TL-162).
 - Icon renderers read other tracks at each icon's tick; `PointIcon::pose_of` draws a pose from two tracks (TL-162).
 - A pose's icon box spans its x and y channels, not its heading; `SeriesTrack::value_range` gives that extent (TL-162).
+- A series lane covered to the live edge draws each channel's last value dashed up to it (TRK-2).
+- `SeriesLaneInput::covered`, `SeriesLane::holds`, `Colors::hold` and `SampleStore::live_series_every` (TRK-2).
 
 ### Changed
 
@@ -48,6 +50,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `FILE_FORMAT_PATH` is removed (CORE-155).
 - **Breaking:** `FileFormat` is removed: core and view wire `w3.0`; w2 files are refused (CORE-155).
 - A live run that says no edge shows up to the frame's `Frame::run` end on the view's clock (TRK-2).
+- **Breaking:** `SeriesLaneInput` has a `covered` field; callers building it by fields add `covered: None` (TRK-2).
+- A held sample's "ago" shows only once its next sample is due, not within the track's period (TRK-2).
 
 ### Fixed
 
