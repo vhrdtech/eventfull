@@ -6,7 +6,9 @@ use eventfull_store::TrackShape;
 use eventfull_timeline::widget::ExpectedLane;
 use eventfull_view::lanes::{Entry, TrackInfo};
 
-use crate::widget::{harness, settle};
+use eventfull_timeline::widget::{LaneAction, LaneActionChosen};
+
+use crate::widget::{harness, open_menu, settle};
 
 /// A track no run of the sample store writes.
 const WORDS: TrackId = TrackId(0xE071);
@@ -65,4 +67,27 @@ fn an_expected_lane_shows_before_its_track_has_data() {
     let t = h.state().timeline.as_ref().expect("timeline");
     assert_eq!((lanes_of(t, WORDS), lanes_of(t, LOUDNESS), lanes_of(t, frames)), (0, 0, 1));
     assert!(t.head_rect(WORDS).is_none(), "gone once no longer expected");
+}
+
+/// An expected lane's menu carries the host's entries for its track before the track has data (TL-176).
+#[test]
+fn an_expected_lane_s_menu_carries_the_host_s_entries() {
+    let mut h = harness(176);
+    settle(&mut h, 8);
+    let t = h.state_mut().timeline.as_mut().expect("timeline");
+    t.set_expected_lanes(vec![expected(WORDS, &["asr", "words"], events())]);
+    t.set_lane_actions(Some(Box::new(|track| {
+        vec![LaneAction {
+            id: "pause".to_owned(),
+            label: format!("Pause track {}", track.0),
+            hover: "Stops what writes the track".to_owned(),
+            off: None,
+        }]
+    })));
+    settle(&mut h, 8);
+    open_menu(&mut h, WORDS);
+    let label = format!("Pause track {}", WORDS.0);
+    h.get_by_label(&label).click();
+    h.run_steps(2);
+    assert_eq!(h.state().lane_actions, [LaneActionChosen { track: WORDS, id: "pause".to_owned() }]);
 }

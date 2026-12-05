@@ -1,4 +1,8 @@
-//! A lane's menu, opened by a secondary click on its name: the lane's own settings of the layout.
+//! A lane's menu, opened by a secondary click on its name: the host's entries for the lane's track (TL-176), then the
+//! lane's own settings of the layout.
+//!
+//! A host's entry is a command of the host on the track: a choice closes the menu and the widget reports it. An entry
+//! that does nothing now shows disabled, saying why.
 //!
 //! Where an events lane draws an item alone (TL-142): where it shows, a packet at its presentation time, or at its
 //! start, the packets in decode order. A lane whose items show at their start has the choice disabled, saying why.
@@ -26,6 +30,7 @@ use eventfull_view::icons::LaneForm;
 use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, Padding};
 use eventfull_view::{LaneDef, LayoutOwned};
 
+use super::heads::LaneAction;
 use crate::theme::Theme;
 
 /// What the menu knows of a lane besides its track, as last laid out.
@@ -40,8 +45,16 @@ pub(super) struct Laid {
     pub colour: Option<LaneColour>,
 }
 
-/// The menu of `track`'s lane, its choices written into `layout`.
-pub(super) fn show(ui: &mut Ui, theme: &Theme, (track, facts): (TrackId, Option<&TrackFacts>), laid: Laid, layout: &mut LayoutOwned) {
+/// The menu of `track`'s lane with the host's entries `host`, its choices written into `layout`; the id of the host's
+/// entry chosen.
+pub(super) fn show(
+    ui: &mut Ui,
+    theme: &Theme,
+    (track, facts, host): (TrackId, Option<&TrackFacts>, &[LaneAction]),
+    laid: Laid,
+    layout: &mut LayoutOwned,
+) -> Option<String> {
+    let picked = host_entries(ui, host);
     form(ui, track, laid.iconable, layout);
     ui.separator();
     let why = match (facts.map(|f| f.kind), laid.moves) {
@@ -74,6 +87,27 @@ pub(super) fn show(ui: &mut Ui, theme: &Theme, (track, facts): (TrackId, Option<
     readout(ui, (track, facts), layout);
     ui.separator();
     colour(ui, theme, (track, facts, laid.colour), layout);
+    picked
+}
+
+/// The host's entries, a separator after them; the id of the one chosen, which closes the menu.
+fn host_entries(ui: &mut Ui, host: &[LaneAction]) -> Option<String> {
+    let mut chosen = None;
+    for entry in host {
+        let resp = ui.add_enabled(entry.off.is_none(), Button::new(entry.label.as_str()));
+        let resp = match &entry.off {
+            Some(why) => resp.on_disabled_hover_text(format!("{why}\n{}", entry.hover)),
+            None => resp.on_hover_text(entry.hover.as_str()),
+        };
+        if resp.clicked() {
+            chosen = Some(entry.id.clone());
+            ui.close();
+        }
+    }
+    if !host.is_empty() {
+        ui.separator();
+    }
+    chosen
 }
 
 /// How `track`'s lane draws its track (TL-162), written into `layout`: as its kind draws it, or as icons, where its
