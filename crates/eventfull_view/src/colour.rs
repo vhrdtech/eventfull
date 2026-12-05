@@ -96,6 +96,17 @@ impl LaneColour {
         }
     }
 
+    /// The colour of a state whose value has colour category `category` in a lane of this colour: the family's shade
+    /// at `category` modulo [SHADES], the same for one value in every lane of the family; in a custom colour, the
+    /// channel `category` modulo [SHADES] takes.
+    #[must_use]
+    pub fn value(self, category: u8) -> Self {
+        match self {
+            Self::Shade { family, .. } => Self::Shade { family, shade: category % SHADES },
+            Self::Custom { .. } | Self::Unknown(_) => self.channel(usize::from(category % SHADES)),
+        }
+    }
+
     /// The shade's place in its family, `0..SHADES`; none for any other colour.
     pub fn shade(self) -> Option<usize> {
         match self {

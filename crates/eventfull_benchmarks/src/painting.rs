@@ -91,7 +91,7 @@ impl Painting {
                     events::paint_texts(p, (rect, o), theme, lane, None);
                 }
                 Body::Series(lane) => series::paint_over(p, rect, o, theme, lane),
-                Body::Packets(lane) => eventfull_timeline::packets::paint_texts(p, (rect, o), theme, lane),
+                Body::Packets(lane) => eventfull_timeline::packets::paint_texts(p, (rect, o), theme, (lane, None)),
             }
         })
     }

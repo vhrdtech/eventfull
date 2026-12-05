@@ -40,13 +40,20 @@ const OVER_HIGH_PX: f32 = 3.0;
 /// Opacity of the fill of a mark drawn in its lane's colour (TL-161).
 const OWN_FILL_ALPHA: f32 = 0.18;
 
-/// The stroke and fill of `m`, of a lane drawn in colour `own` (TL-161): marks with no category of their own take it.
-fn colours(c: &Colors, m: &Mark, own: Option<Color32>) -> (Color32, Color32) {
-    match (m.severity, m.category) {
-        (Severity::Error, _) => (c.error, c.error_bg),
-        (_, None) => own.map_or((c.ink2, c.stripe), |o| (o, o.gamma_multiply(OWN_FILL_ALPHA))),
-        (Severity::Warning, Some(_)) => (c.warn, c.warn_bg),
-        (Severity::Normal, Some(k)) => {
+/// The stroke and fill of `m`, of a lane drawn in `colour` (TL-161): marks with no category of their own take it, and
+/// a state takes the colour of its value's category in it ([LaneColour::value]).
+fn colours(c: &Colors, m: &Mark, colour: Option<LaneColour>) -> (Color32, Color32) {
+    let own = |l: LaneColour| {
+        let o = c.lane(l);
+        (o, o.gamma_multiply(OWN_FILL_ALPHA))
+    };
+    match (m.severity, m.category, colour) {
+        (Severity::Error, _, _) => (c.error, c.error_bg),
+        (_, None, Some(l)) => own(l),
+        (_, None, None) => (c.ink2, c.stripe),
+        (Severity::Warning, Some(_), _) => (c.warn, c.warn_bg),
+        (Severity::Normal, Some(k), Some(l)) if matches!(m.glyph, Glyph::State { .. }) => own(l.value(k)),
+        (Severity::Normal, Some(k), _) => {
             let k = usize::from(k) % CATEGORIES;
             (c.cat.get(k).copied().unwrap_or(c.ink2), c.cat_bg.get(k).copied().unwrap_or(c.stripe))
         }
@@ -64,13 +71,12 @@ pub(crate) fn draw(
     ppp: f32,
 ) {
     let band = (lane.band.0 as f32, lane.band.1 as f32);
-    let own = colour.map(|c| theme.colors.lane(c));
     let (normal, errors) = lane.marks.split_at(lane.errors_from.min(lane.marks.len()));
     if let Some(d) = &lane.dropped {
         dropped(b, f, theme, d, ppp);
     }
     for m in normal {
-        mark(b, (f, ppp), (theme, own), (lane, m), band);
+        mark(b, (f, ppp), (theme, colour), (lane, m), band);
     }
     if let Some(at) = lane.truncated_at {
         let r = f.rect(at, f.len(), band.0, band.1);
@@ -78,7 +84,7 @@ pub(crate) fn draw(
         hatch(b, r, hatch_anchor(f, (at, f.len()), band, ppp), Slant::Falling, theme.colors.ink4, ppp);
     }
     for m in errors {
-        mark(b, (f, ppp), (theme, own), (lane, m), band);
+        mark(b, (f, ppp), (theme, colour), (lane, m), band);
     }
     if focus.is_some() {
         veil(b, f, theme, lane, focus);
@@ -146,7 +152,13 @@ pub(crate) fn dropped(b: &mut Batch, f: &Frame, theme: &Theme, d: &DroppedMark, 
     b.gradient(fade, draw::axis(f.o), theme.colors.stripe, Color32::TRANSPARENT);
 }
 
-fn mark(b: &mut Batch, (f, ppp): (&Frame, f32), (theme, own): (&Theme, Option<Color32>), (lane, m): (&EventLane, &Mark), band: (f32, f32)) {
+fn mark(
+    b: &mut Batch,
+    (f, ppp): (&Frame, f32),
+    (theme, own): (&Theme, Option<LaneColour>),
+    (lane, m): (&EventLane, &Mark),
+    band: (f32, f32),
+) {
     let (fg, bg) = colours(&theme.colors, m, own);
     let hair = Stroke::new(theme.sizes.hairline_px, fg);
     match &m.glyph {
@@ -203,7 +215,7 @@ fn from_foot(f: &Frame, along: (f64, f64), band: (f32, f32), share: f32) -> Rect
 fn group(
     b: &mut Batch,
     (f, ppp): (&Frame, f32),
-    (theme, own): (&Theme, Option<Color32>),
+    (theme, own): (&Theme, Option<LaneColour>),
     m: &Mark,
     (g, bins): (&GroupMark, &[f64]),
     band: (f32, f32),

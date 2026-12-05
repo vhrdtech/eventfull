@@ -5,6 +5,7 @@
 use egui::{Color32, Stroke};
 use eventfull_timeline::frame::Frame;
 use eventfull_timeline::theme::{CATEGORIES, Colors, Theme};
+use eventfull_view::colour::LaneColour;
 use eventfull_view::events::{BIN_PX, Severity};
 use eventfull_view::packets::{BARS_PX, Group, PacketLane, ROW_PX, Row, TICK_PX};
 use ve_gpu::Batch;
@@ -36,8 +37,10 @@ fn category(c: &Colors, k: u8) -> Color32 {
 }
 
 /// Draws `lane`'s bodies over `f`'s body: the dropped stretch and the stretch past the read bound, the normal groups
-/// and rows, then the errors over them.
-pub(crate) fn draw(b: &mut Batch, f: &Frame, theme: &Theme, lane: &PacketLane, ppp: f32) {
+/// and rows, then the errors over them. A lane in a colour of its own (TL-161) takes it as its accent: the ticks of rows
+/// without a category, and its groups' bars and brackets.
+pub(crate) fn draw(b: &mut Batch, f: &Frame, theme: &Theme, (lane, colour): (&PacketLane, Option<LaneColour>), ppp: f32) {
+    let accent = colour.map_or(theme.colors.ink2, |c| theme.colors.lane(c));
     let ev = lane.events();
     if let Some(d) = &ev.dropped {
         crate::events::dropped(b, f, theme, d, ppp);
@@ -49,17 +52,17 @@ pub(crate) fn draw(b: &mut Batch, f: &Frame, theme: &Theme, lane: &PacketLane, p
     }
     for error in [false, true] {
         for g in lane.groups.iter().filter(|g| g.error == error) {
-            group(b, (f, ppp), theme, lane, g);
+            group(b, (f, ppp), (theme, accent), lane, g);
         }
         for r in lane.rows.iter().filter(|r| r.error == error) {
-            row(b, f, theme, r);
+            row(b, f, (theme, accent), r);
         }
     }
 }
 
 /// A row: its fill when it warns or errs, its tick at its exact time, its outline when selected; fill and outline over
 /// its wrapped lines too.
-fn row(b: &mut Batch, f: &Frame, theme: &Theme, r: &Row) {
+fn row(b: &mut Batch, f: &Frame, (theme, accent): (&Theme, Color32), r: &Row) {
     let c = &theme.colors;
     let w = f.thick();
     let half = ROW_PX / 2.0;
@@ -67,7 +70,7 @@ fn row(b: &mut Batch, f: &Frame, theme: &Theme, r: &Row) {
         (Severity::Error, _) => c.error,
         (Severity::Warning, _) => c.warn,
         (Severity::Normal, Some(k)) => category(c, k),
-        (Severity::Normal, None) => c.ink2,
+        (Severity::Normal, None) => accent,
     };
     let last = r.last_line();
     let line_rect = f.rect(r.line - half + 1.0, last + half - 1.0, SIDE_PX, w - SIDE_PX);
@@ -90,13 +93,13 @@ fn row(b: &mut Batch, f: &Frame, theme: &Theme, r: &Row) {
 
 /// A group: its band over its extent, a bar across per bin whose length is its share, the bracket down its items'
 /// extent, a warning strip, and a hatch where its items were not all read.
-fn group(b: &mut Batch, (f, ppp): (&Frame, f32), theme: &Theme, lane: &PacketLane, g: &Group) {
+fn group(b: &mut Batch, (f, ppp): (&Frame, f32), (theme, accent): (&Theme, Color32), lane: &PacketLane, g: &Group) {
     let c = &theme.colors;
     let w = f.thick();
     let (fg, band, edge) = if g.error {
         (c.error, c.error_bg, c.error)
     } else {
-        (c.ink2, c.stripe, c.grid)
+        (accent, c.stripe, c.grid)
     };
     let r = f.rect(g.along0, g.along1, SIDE_PX, w - SIDE_PX);
     if g.error {

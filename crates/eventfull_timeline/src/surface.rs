@@ -113,7 +113,7 @@ pub fn paint_texts(painter: &Painter, theme: &Theme, surface: &Surface<'_>) -> V
             Vec::new()
         }
         Body::Packets(lane) => {
-            crate::packets::paint_texts(painter, (rect, o), theme, lane);
+            crate::packets::paint_texts(painter, (rect, o), theme, (lane, surface.layer.colour));
             Vec::new()
         }
     }

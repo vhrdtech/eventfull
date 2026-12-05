@@ -220,3 +220,17 @@ fn a_hinted_shade_is_kept_and_taken_first() {
     ];
     assert_eq!(shades(&tracks, &layout), vec![(2, Some(1)), (9, Some(0))], "the chosen shade is taken first");
 }
+
+/// A state's colour in a lane of a family (Q171) is the family's shade of its value's category, the same whatever the
+/// lane's own shade; in a custom colour, the channel the category takes.
+#[test]
+fn a_states_value_takes_its_shade_of_the_family() {
+    let lane = |shade| LaneColour::Shade { family: ColourFamily::States, shade };
+    for k in [0_u8, 1, 6, 255] {
+        let want = LaneColour::Shade { family: ColourFamily::States, shade: k % SHADES };
+        assert_eq!(lane(0).value(k), want, "category {k}");
+        assert_eq!(lane(3).value(k), want, "category {k}, whatever the lane's shade");
+    }
+    let own = LaneColour::rgb(0x20, 0x40, 0x80);
+    assert_eq!(own.value(6), own.channel(2), "a custom colour steps as its channels");
+}

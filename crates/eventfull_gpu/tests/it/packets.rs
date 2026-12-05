@@ -11,7 +11,9 @@ use eventfull_samples::EventsRun;
 use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_error_s, packets_run};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::ruler;
+use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Theme;
+use eventfull_view::colour::LaneColour;
 use eventfull_view::events::{CategoryBits, CountScale, FlagMasks, FlagTable};
 use eventfull_view::packets::{self, PacketLane, PacketLaneInput, RowRule};
 use eventfull_view::ruler::RulerStyle;
@@ -45,14 +47,14 @@ fn can() -> &'static FlagTable {
 }
 
 /// One panel at `x`: caption, compact ruler and the packet column of `run` from `start_s` for `span_s`, `across`
-/// wide, the item at `select` selected; its layout.
+/// wide, the item at `select` selected, in lane colour `colour`; its layout.
 fn panel(
     ui: &Ui,
     p: &Painter,
     theme: &Theme,
     x: f32,
     (caption, start_s, span_s): (&str, f64, f64),
-    (across, select): (f32, Option<f64>),
+    (across, select, colour): (f32, Option<f64>, Option<LaneColour>),
 ) -> PacketLane {
     let o = Orientation::Vertical;
     p.text(egui::pos2(x + 4.0, 2.0), Align2::LEFT_TOP, caption, theme.ui_font(), theme.colors.ink);
@@ -98,7 +100,7 @@ fn panel(
     };
     let mut lane = PacketLane::default();
     packets::layout_into(&reads, &input, &eventfull_sample_decoders::can(), None, &mut lane).expect("a lane");
-    crate::paint_packets(p, body, theme, &lane);
+    crate::paint_coloured(p, theme, (body, Orientation::Vertical), (Body::Packets(&lane), colour));
     lane
 }
 
@@ -117,7 +119,7 @@ fn zooms(ui: &Ui, theme: &Theme) {
         ("1.5 ms", te - 0.0009, 0.0015),
     ];
     for (k, (name, start, span)) in zooms.into_iter().enumerate() {
-        let lane = panel(ui, &p, theme, k as f32 * panel_px(COLUMN_PX), (name, start, span), (COLUMN_PX, None));
+        let lane = panel(ui, &p, theme, k as f32 * panel_px(COLUMN_PX), (name, start, span), (COLUMN_PX, None, None));
         assert!(!lane.rows.is_empty() || !lane.groups.is_empty(), "{name}: something drawn");
     }
 }
@@ -133,7 +135,7 @@ fn cards(ui: &Ui, theme: &Theme) {
         theme,
         at(0.0),
         ("a selected row grows its card", te - 0.0009, 0.0015),
-        (COLUMN_PX, Some(te - 0.0006)),
+        (COLUMN_PX, Some(te - 0.0006), None),
     );
     assert!(l.card().is_some(), "the selected row's card");
     let l = panel(
@@ -142,10 +144,17 @@ fn cards(ui: &Ui, theme: &Theme) {
         theme,
         at(1.0),
         ("one tick, and a 64-byte frame", te - 0.0035, 0.0055),
-        (COLUMN_PX, Some(te + 0.0015)),
+        (COLUMN_PX, Some(te + 0.0015), None),
     );
     assert!(l.card().is_some_and(|c| c.hex.len() == 4), "the long frame's card");
-    panel(ui, &p, theme, at(2.0), ("220 points: no raw bytes, no fields", te - 0.05, 0.1), (NARROW_PX, None));
+    panel(
+        ui,
+        &p,
+        theme,
+        at(2.0),
+        ("220 points: no raw bytes, no fields", te - 0.05, 0.1),
+        (NARROW_PX, None, None),
+    );
 }
 
 fn size(columns: &[f32]) -> egui::Vec2 {
@@ -170,4 +179,22 @@ fn v02_card_light() {
 #[test]
 fn v02_card_dark() {
     snapshot("v02_card_dark", size(&[COLUMN_PX, COLUMN_PX, NARROW_PX]), |ui| cards(ui, &Theme::DARK));
+}
+
+/// A packet lane in a colour of its own (TL-161) takes it as its accent: its groups' bars and brackets, the ticks and
+/// ids of rows without a category. Without one, nothing is drawn in it.
+#[test]
+fn a_packet_lane_takes_its_colour_as_accent() {
+    let own = LaneColour::rgb(0xe0, 0x10, 0xe0);
+    let accented = |colour: Option<LaneColour>| {
+        let theme = Theme::LIGHT;
+        let img = crate::colours::render(size(&[COLUMN_PX]), move |ui| {
+            if let Some(p) = background(ui, &theme) {
+                panel(ui, &p, &theme, 0.0, ("2 min", 0.0, 120.0), (COLUMN_PX, None, colour));
+            }
+        });
+        img.pixels.iter().filter(|p| p.r() >= 0xb0 && p.b() >= 0xb0 && p.g() <= 0x60).count()
+    };
+    assert_eq!(accented(None), 0, "nothing in the accent without a colour");
+    assert!(accented(Some(own)) >= 50, "the groups' bars and brackets in it");
 }

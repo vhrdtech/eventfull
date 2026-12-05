@@ -105,7 +105,7 @@ fn draw(batch: &mut Batch, theme: &Theme, surface: &Surface<'_>, ppp: f32) {
         Body::Events(lane) if surface.layer.bands => events::bands(batch, &f, theme, lane, surface.layer),
         Body::Events(lane) => events::draw(batch, &f, theme, (lane, surface.focus, surface.layer.colour), ppp),
         Body::Series(lane) => series::draw(batch, (&f, surface.clip), theme, (lane, surface.layer), ppp),
-        Body::Packets(lane) => packets::draw(batch, &f, theme, lane, ppp),
+        Body::Packets(lane) => packets::draw(batch, &f, theme, (lane, surface.layer.colour), ppp),
     }
 }
 

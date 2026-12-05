@@ -7,6 +7,7 @@
 #![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 
 mod allocs;
+mod colours;
 mod dropped;
 mod events;
 mod overlay;
@@ -27,6 +28,7 @@ use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
 
 use eventfull_timeline::theme::Theme;
 use eventfull_view::Orientation;
+use eventfull_view::colour::LaneColour;
 use eventfull_view::events::EventLane;
 use eventfull_view::series::SeriesLane;
 
@@ -81,6 +83,16 @@ fn allocations() -> u64 {
 
 /// Paints `lane` over `body`: its body through the lent lanes, counted, then its texts with `p`.
 fn paint(p: &Painter, theme: &Theme, (body, o): (Rect, Orientation), lane: Body<'_>) -> Vec<Cut> {
+    paint_coloured(p, theme, (body, o), (lane, None))
+}
+
+/// [paint] for a lane in `colour` (TL-161).
+pub(crate) fn paint_coloured(
+    p: &Painter,
+    theme: &Theme,
+    (body, o): (Rect, Orientation),
+    (lane, colour): (Body<'_>, Option<LaneColour>),
+) -> Vec<Cut> {
     let shape = LANES.with(|l| {
         let mut l = l.borrow_mut();
         let lanes = l.as_mut().expect("painted inside with_lanes");
@@ -90,7 +102,7 @@ fn paint(p: &Painter, theme: &Theme, (body, o): (Rect, Orientation), lane: Body<
             clip: body.intersect(p.clip_rect()),
             orientation: o,
             body: lane,
-            layer: Layer::default(),
+            layer: Layer { colour, ..Layer::default() },
             focus: None,
         };
         let before = allocations();
@@ -111,7 +123,7 @@ fn paint(p: &Painter, theme: &Theme, (body, o): (Rect, Orientation), lane: Body<
             Vec::new()
         }
         Body::Packets(lane) => {
-            eventfull_timeline::packets::paint_texts(p, (body, o), theme, lane);
+            eventfull_timeline::packets::paint_texts(p, (body, o), theme, (lane, colour));
             Vec::new()
         }
     }
@@ -120,11 +132,6 @@ fn paint(p: &Painter, theme: &Theme, (body, o): (Rect, Orientation), lane: Body<
 /// Paints an event lane over `body`: its glyphs on the GPU, its texts with `p`.
 pub fn paint_events(p: &Painter, body: Rect, o: Orientation, theme: &Theme, lane: &EventLane) -> Vec<Cut> {
     paint(p, theme, (body, o), Body::Events(lane))
-}
-
-/// Paints a packet lane over `body`: its bands, bars and ticks on the GPU, its texts and card with `p`.
-pub fn paint_packets(p: &Painter, body: Rect, theme: &Theme, lane: &eventfull_view::packets::PacketLane) {
-    paint(p, theme, (body, Orientation::Vertical), Body::Packets(lane));
 }
 
 /// Paints a series lane over `body`: its envelopes and traces on the GPU, its texts with `p`.

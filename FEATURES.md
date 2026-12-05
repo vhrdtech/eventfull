@@ -1419,7 +1419,9 @@ checked against the code on 3 Dec 2026.
   - A hint may name its shade (`ColourHint::with_shade`). Lanes of one family under one group header, or a lane and
     its layers, never share a shade while one is free: the later lane by path moves to the next free shade
     (`colour::lane_colours`; tested by `lanes_of_a_group_and_family_never_share_a_shade`).
-  - Open: state lanes keep colouring states by value; packet lanes ignore the colour.
+  - A state lane in a family colours each state by its value's category in that family (`LaneColour::value`);
+    a packet lane takes its colour as accent: group bars, brackets and ids, rows without a category. Tested by gpu
+    `colours.rs` and `packets.rs` (`a_packet_lane_takes_its_colour_as_accent`).
 
 ## Interaction (`IX`)
 

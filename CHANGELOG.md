@@ -24,6 +24,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `SeriesTrack::hold_to` holds a track's samples, range and marks to an edge; `LiveSample::cover_to` (TRK-2).
 - A multi-series lane in a custom colour steps each further channel's lightness, so channels stay apart (TL-161).
 - `ColourHint::with_shade` names a shade; lanes of one family in a group never share a shade (TL-161).
+- State lanes colour states with their family's shades by value; packet lanes take their colour as accent (TL-161).
 
 ### Changed
 
