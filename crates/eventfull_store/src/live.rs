@@ -1917,10 +1917,17 @@ impl ChunkCache {
     }
 
     /// Call `f` with each chunk the cache holds from `from` to `to`, both chunks of one run and chain, in order of
-    /// place: O(log + those held).
+    /// place: O(log + those held). `f` runs with the cache unlocked, so it may look in the cache itself.
     pub(crate) fn held_between(&self, from: &ChunkLoc, to: &ChunkLoc, mut f: impl FnMut(u64, u64)) {
-        let inner = self.lock();
-        for (_, _, _, seq, offset) in inner.kept.keys_in(Self::key(from)..=Self::key(to)) {
+        let held: Vec<(u64, u64)> = {
+            let inner = self.lock();
+            inner
+                .kept
+                .keys_in(Self::key(from)..=Self::key(to))
+                .map(|(_, _, _, seq, offset)| (seq, offset))
+                .collect()
+        };
+        for (seq, offset) in held {
             f(seq, offset);
         }
     }

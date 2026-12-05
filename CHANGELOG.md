@@ -55,6 +55,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A drag along time held past either end of the lanes pans the view, faster the further past (TL-159).
 - Live lanes draw nothing past the live edge their frame read, and the cursor's readout matches that frame (TRK-2).
 - The wheel and pointer over a lane's info window no longer reach the lanes under it (TL-143).
+- The explain of a run being written no longer deadlocks once the cache keeps one of its chunks (CORE-94).
 
 ## [0.61.0] - 2026-12-05
 
