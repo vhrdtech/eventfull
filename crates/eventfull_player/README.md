@@ -8,4 +8,4 @@ A media player over eventfull's media contracts, generic over `VideoRead` and `S
 - `PlayerFrames`: an `eventfull_view::frames::FrameSource` for the frame view and the picture lane.
 - `Player::drive`: puts the view's playhead (`PlaySource::Host`) and follows its transport.
 
-Pure Rust, no async runtime. `eventfull_audio_out` implements `AudioOut` on a real device; feature `fake` gives `FakeAudioOut`.
+Pure Rust, no async runtime. `eventfull_audio_out` implements `AudioOut` on a real device; feature `test-support` gives `FakeAudioOut`.

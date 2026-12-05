@@ -25,12 +25,12 @@
 //!   lane; [Player::drive] puts a view's playhead as its host player (`PlaySource::Host`) and follows its transport.
 //!
 //! Ticks count the source's media clock, 1 ns each ([TICKS_PER_SECOND]), the clock of the view the player drives.
-//! Feature `fake` gives `FakeAudioOut`, a sound device on a manual clock.
+//! Feature `test-support` gives `FakeAudioOut`, a sound device on a manual clock.
 //!
 //! Its item in `FEATURES.md`: `TL-104`.
 
 mod audio;
-#[cfg(feature = "fake")]
+#[cfg(feature = "test-support")]
 mod fake;
 mod frames;
 mod index;
@@ -41,7 +41,7 @@ mod shared;
 mod stretch;
 
 pub use audio::{AudioFault, AudioOut, Heard, SoundFeed, Taken};
-#[cfg(feature = "fake")]
+#[cfg(feature = "test-support")]
 pub use fake::{FAKE_KEPT_VALUES_MAX, FakeAudioOut};
 pub use frames::PlayerFrames;
 pub use index::fixed_rate_of;
