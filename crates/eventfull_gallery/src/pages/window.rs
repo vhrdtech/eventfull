@@ -11,9 +11,11 @@ use eventfull_samples::EventsRun;
 use eventfull_samples::can::{frame2_run, write_labels_of};
 use eventfull_samples::series::{SeriesRun, frame4_phase_run};
 use eventfull_time::{AxisAnchor, ClockKey, Tick, TickSpan};
+use eventfull_timeline::input::input_map;
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::window::{self, LaneContent, Marker, WindowInput};
 use eventfull_timeline::{events, series};
+use eventfull_view::WheelPreset;
 use eventfull_view::arrange::{self, Input, LaneSize, MarkerColumn, NarrowRuler, OverviewPlace, Slot, SlotKind};
 use eventfull_view::events::{CountScale, EventLaneInput, GroupGlyph};
 use eventfull_view::lanes::{TrackInfo, build};
@@ -228,6 +230,20 @@ struct WindowPage {
     error: Option<String>,
 }
 
+/// The Window page's line of help under the wheel preset `preset` (IX-23).
+fn wheel_help(preset: WheelPreset) -> &'static str {
+    match preset {
+        WheelPreset::Eventfull => {
+            "wheel: lanes, time down: time · sideways: the other · Shift: time · Alt: 5× as far · Ctrl+wheel: zoom · click: cursor · \
+             drag: select · Ctrl+drag: scrub · group head: fold"
+        }
+        WheelPreset::Resolve => {
+            "wheel: lanes, time down: time · sideways: the other · Ctrl: time · Shift: 5× as far · Alt+wheel: zoom · click: cursor · \
+             drag: select · Ctrl+drag: scrub · group head: fold"
+        }
+    }
+}
+
 impl WindowPage {
     fn new(variant: Variant) -> Self {
         let runs = (|| {
@@ -265,14 +281,8 @@ impl WindowPage {
     }
 
     fn controls(&mut self, ui: &mut Ui, theme: &Theme) {
-        ui.label(
-            RichText::new(
-                "wheel: lanes, time down: time · sideways: the other · Shift: time · Alt: 5× as far · Ctrl+wheel: zoom · click: cursor · \
-                 drag: select · Ctrl+drag: scrub · group head: fold",
-            )
-            .font(theme.ui_font())
-            .color(theme.colors.ink2),
-        );
+        let help = wheel_help(input_map(ui.ctx()).wheel);
+        ui.label(RichText::new(help).font(theme.ui_font()).color(theme.colors.ink2));
         let a = &mut self.layout.arrangement;
         ui.horizontal_wrapped(|ui| {
             ui.label("Overview, time down:");

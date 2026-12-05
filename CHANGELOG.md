@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `set_input_map` picks the wheel preset for every view: eventfull's or DaVinci Resolve's (IX-23).
 - `eventfull_core::type_ref_owned`; type refs to eventfull_core's types state its wire version (CORE-154).
 - The fields fallback writes quantity fields with their unit and prefix in the lane's digits (TL-160).
 - `SeriesLook::kind`: "g" takes prefixes as a mass, none as an acceleration (TL-160).
@@ -28,6 +29,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- An input map sets egui's zoom key for the whole context, the host's other widgets too (IX-23).
+- XY views take the whole wheel for zoom, and the fast key zooms five times as far (IX-23).
 - **Breaking:** `Layer::colour`, `Colors::families`, `ArgKind::LaneColour` and `CommandArg::LaneColour` are new (TL-161).
 - **Breaking:** `TrackHints` has a `colour` field; hosts building it by fields add `colour: None` (TL-161).
 - **Breaking:** takes ww_tape 0.20.0: `TypeRef` and `Items::WireWeaver` gain `wire`; w0 or unstated types are refused (CORE-154).

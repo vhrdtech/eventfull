@@ -1288,8 +1288,8 @@ checked against the code on 3 Dec 2026.
     `a_hovered_packet_shows_its_card`.
 - ✅ **TL-145 wheel-modifiers**
   - Shift+wheel scrolls time; Alt goes `FAST_WHEEL` (5) times as far; Alt+Shift both; Ctrl zooms.
-  - Where: `eventfull_view/src/arrange/mod.rs` (`Wheel::along`, `Wheel::fast`), `eventfull_timeline/src/window/mod.rs`
-    (`Turn` undoes egui's Alt fold).
+  - Where: `eventfull_view/src/arrange/mod.rs` (`Wheel::along`, `Wheel::fast`), `eventfull_timeline/src/window/mod.rs`,
+    `src/input.rs` (`WheelTurn` undoes egui's folds). These are eventfull's preset (IX-23).
   - Tested: `eventfull_timeline/tests/ui/window.rs` (`shift_turns_either_wheel_along_time`, `alt_*`);
     `eventfull_view/tests/it/arrange.rs`.
   - Open: with time down, a mouse without a sideways wheel scrolls lane columns by the chips and scroll bar only.
@@ -1512,6 +1512,7 @@ that model; the new viewer starts here.
     defaults.
 - 📋 **IX-11 input-mapping**
   - A host-replaceable table maps context, button, modifiers and gesture to commands, with presets per tool family.
+  - The wheel's mapping has presets (IX-23).
   - Open: the pointer table (fixed, TL-119); keys only today (`Timeline::set_edit_keys`, `set_transport_keys`).
 - 🚧 **IX-12 command-registry**
   - View commands by stable id and typed arguments (`Command`, `CommandArg`) in `COMMANDS`, run by `apply` on a
@@ -1559,11 +1560,17 @@ that model; the new viewer starts here.
   - Where: `eventfull_view/src/transport.rs`; `eventfull_timeline/src/widget/transport.rs`; gallery page Transport.
   - Tested: `eventfull_view/tests/it/transport.rs` (`l_and_j_step_one_times_each_way_and_k_pauses`,
     `the_top_speed_bounds_the_steps_and_slows_faster_play`).
-- 📋 **IX-23 wheel-presets**
-  - A host picks the wheel's mapping from presets: eventfull's (Shift scrolls time, Ctrl zooms, Alt five times as far,
-    TL-145) or DaVinci Resolve's (Ctrl+wheel scrolls time, Alt+wheel zooms). The first piece of IX-11's table.
-  - One mapping for every view of a host; a host's settings page picks a preset or binds keys and gestures by hand
-    (IX-11), and a key may mean different things in different contexts.
+- ✅ **IX-23 wheel-presets**
+  - A host picks the wheel's mapping from `WheelPreset`: eventfull's (Shift scrolls time, Ctrl zooms, Alt five times as
+    far, TL-145) or DaVinci Resolve's (Ctrl scrolls time, Alt zooms, Shift five times as far). The first piece of
+    IX-11's table.
+  - One `InputMap` for every view of an egui context (`set_input_map`). A key may mean different things in different
+    contexts: over a picture or an XY plane every wheel zooms, and only the fast key changes it.
+  - Setting a map sets egui's zoom key, for the host's other widgets too.
+  - Where: `eventfull_view/src/input.rs`; `eventfull_timeline/src/input.rs`; gallery switch "Wheel".
+  - Tested: `eventfull_timeline/tests/ui/window.rs` (`under_resolve_s_preset_*`, `a_host_that_goes_back_*`);
+    `eventfull_gpu/tests/it/viewer.rs`; `eventfull_view/tests/it/arrange.rs`; `eventfull_gallery/tests/it/viewer.rs`.
+  - Open: keys and gestures bound by hand (IX-11).
 - 📋 **IX-24 viewer-fullscreen**
   - A view command shows the viewer (`FrameView`) fullscreen and back; the host binds its key.
 
