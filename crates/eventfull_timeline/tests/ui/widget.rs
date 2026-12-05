@@ -12,6 +12,7 @@ use eventfull_samples::SampleError;
 use eventfull_samples::store::{LiveSeries, SampleStore};
 use eventfull_store::SeriesChain;
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_timeline::frame::AlongMap;
 use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Click, CursorMove, Frame, LaneNote, LaneResize, Timeline, TimelineOptions};
@@ -20,7 +21,7 @@ use eventfull_view::card::Mark;
 use eventfull_view::events::Glyph;
 use eventfull_view::lanes::Entry;
 use eventfull_view::series::CursorSample;
-use eventfull_view::{LayoutOwned, ViewState, Window};
+use eventfull_view::{LayoutOwned, ViewState, Viewport, Window};
 
 use crate::cpu_harness;
 
@@ -37,6 +38,9 @@ struct Recorder {
     last: Vec<TrackId>,
     bodies: Vec<(TrackId, Rect, Layer)>,
     last_bodies: Vec<(TrackId, Rect, Layer)>,
+    /// Each body's map along, this frame and the last finished (TL-175).
+    maps: Vec<(TrackId, AlongMap)>,
+    last_maps: Vec<(TrackId, AlongMap)>,
     /// Each body's focus, this frame and the last finished.
     focus: Vec<(TrackId, Option<(u64, u64)>)>,
     last_focus: Vec<(TrackId, Option<(u64, u64)>)>,
@@ -47,6 +51,7 @@ impl SurfaceProvider for Recorder {
     fn begin(&mut self) {
         self.frame.clear();
         self.bodies.clear();
+        self.maps.clear();
         self.focus.clear();
     }
     fn surface(&mut self, _theme: &Theme, s: &Surface<'_>) {
@@ -54,12 +59,14 @@ impl SurfaceProvider for Recorder {
         self.frame.push(s.track);
         self.bodies.push((s.track, s.rect, s.layer));
         self.focus.push((s.track, s.focus));
+        self.maps.push((s.track, s.along));
     }
     fn finish(&mut self) -> Option<Shape> {
         self.frames += 1;
         self.last.clone_from(&self.frame);
         self.last_bodies.clone_from(&self.bodies);
         self.last_focus.clone_from(&self.focus);
+        self.last_maps.clone_from(&self.maps);
         None
     }
 }
@@ -1750,4 +1757,65 @@ fn an_icon_lane_binds_its_renderers_inputs() {
         "the mode at each icon's tick: {modes:?}"
     );
     assert!(values.iter().all(|v| v.inputs.get(2).is_none()), "no track, no value");
+}
+
+/// The screen point along a series lane's sample at `tick` was drawn at last frame: the body's place the provider took
+/// plus the sample's place in the list, by the body's map.
+fn drawn_along(s: &State, track: TrackId, tick: i64) -> Option<f32> {
+    let rect = s.recorder.last_bodies.iter().find(|b| b.0 == track)?.1;
+    let map = s.recorder.last_maps.iter().find(|m| m.0 == track)?.1;
+    let Some(Body::Series(l)) = s.timeline.as_ref()?.body(track) else {
+        return None;
+    };
+    let along = l.points.iter().find(|p| p.tick == tick)?.along;
+    Some(rect.min.x + map.to_screen(along) as f32)
+}
+
+/// Where the current window puts `tick` of the host clock along `track`'s lane, in screen points.
+fn true_along(s: &State, track: TrackId, tick: i64) -> Option<f32> {
+    let lane = s.timeline.as_ref()?.lane_rect(track)?;
+    let w = s.view.window();
+    let at = (tick as f64 * 1e-9 - w.start_s()) / w.span_s() * f64::from(lane.width());
+    Some(lane.min.x + at as f32)
+}
+
+/// Settles the timeline, moves its window by `step`, and draws one frame: the frame takes the list laid out before
+/// the move, then asks for the new window. Asserts the sample at `tick` moved with the window and lies on its tick.
+fn moved_frame(h: &mut Harness<'_, State>, track: TrackId, tick: i64, what: &str, step: impl FnOnce(&mut ViewState, Viewport)) {
+    settle(h, 8);
+    let s = h.state();
+    let (before, want) = (drawn_along(s, track, tick).expect("drawn"), true_along(s, track, tick).expect("on the axis"));
+    assert!(
+        (before - want).abs() < 0.01,
+        "{what}: a settled list draws the sample on its tick: {before} vs {want}"
+    );
+    let answered = s.timeline.as_ref().and_then(|t| t.body(track)).map(|b| format!("{b:?}"));
+    let vp = Viewport::new(f64::from(s.timeline.as_ref().and_then(|t| t.lane_rect(track)).expect("a lane").width())).expect("vp");
+    step(&mut h.state_mut().view, vp);
+    h.step();
+    let s = h.state();
+    let now = s.timeline.as_ref().and_then(|t| t.body(track)).map(|b| format!("{b:?}"));
+    assert_eq!(now, answered, "{what}: the frame drew the list laid out before");
+    let (drawn, want) = (drawn_along(s, track, tick).expect("drawn"), true_along(s, track, tick).expect("on the axis"));
+    assert!((want - before).abs() > 40.0, "{what}: the sample's tick moved: {before} to {want}");
+    assert!((drawn - want).abs() < 0.01, "{what}: the old list draws the sample on its tick: {drawn} vs {want}");
+}
+
+/// A list laid out for an older window is drawn by the map from that window to the window drawn: a sample stays on its
+/// tick of the ruler after a pan or a zoom, in the frames before the worker lays out the new window (TL-175).
+#[test]
+fn a_list_from_before_a_pan_or_a_zoom_draws_each_sample_on_its_tick() {
+    const SAMPLE: i64 = 400_000_000;
+    let mut h = harness(7);
+    settle(&mut h, 8);
+    let mut series = h.state().sample.live_series_every("motor.pan", SeriesChain::Own, 20_000_000).expect("live run");
+    series.push(50).expect("push");
+    series.cover_to(Tick(990_000_000));
+    let track = series.track;
+    h.state_mut().view.set_span_s(2.0).expect("span");
+    until(&mut h, "the sample drawn", |st| drawn_along(st, track, SAMPLE).is_some());
+    moved_frame(&mut h, track, SAMPLE, "a pan", |v, vp| v.pan_px(48.0, vp).expect("pan"));
+    moved_frame(&mut h, track, SAMPLE, "a zoom in", |v, vp| v.zoom_about_px(0.0, 1.6, vp).expect("zoom"));
+    moved_frame(&mut h, track, SAMPLE, "a zoom out", |v, vp| v.zoom_about_px(vp.len_px(), 0.7, vp).expect("zoom"));
+    series.close().expect("close");
 }

@@ -1354,6 +1354,15 @@ checked against the code on 3 Dec 2026.
   - Tested: `stretch.rs` unit tests (period, level, channels, chunking); `tests/it/play.rs`
     `sound_faster_than_real_time_is_heard_at_the_clock`,
     `each_speed_keeps_the_picture_on_the_clock_and_forward_the_sound`.
+- ✅ **TL-175 stale-list-map**
+  - The widget draws the worker's last list in the frame that asks for a new window, so a list is often laid out for an
+    older window. Each body is drawn by the map from the window it was laid out over to the window drawn: a scale and
+    an offset along. A pan, a zoom or a resize keeps samples, marks, texts and the pointer's hover on their ticks;
+    glyphs keep their size.
+  - Where: `eventfull_timeline/src/widget/pan.rs`, `frame.rs` (`AlongMap`, `Frame::along`), `surface.rs`
+    (`Surface::along`), `widget/worker.rs` (`DrawList::laid_over`).
+  - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_list_from_before_a_pan_or_a_zoom_draws_each_sample_on_its_tick`;
+    unit tests in `widget/pan.rs`.
 - ✅ **TL-174 no-live-hold**
   - A line lane draws nothing past a track's last sample, also while a live run's edge lies past it: no dashed hold,
     no line. The cursor there still reads the last value held (TRK-2). A lane of bits still draws its last sample to

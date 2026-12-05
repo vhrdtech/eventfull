@@ -18,6 +18,7 @@ use eventfull_view::packets::PacketLane;
 use eventfull_view::series::SeriesLane;
 
 use crate::cut::Cut;
+use crate::frame::{AlongMap, Frame};
 use crate::theme::Theme;
 use crate::{events, series};
 
@@ -68,6 +69,8 @@ pub struct Surface<'a> {
     pub body: Body<'a>,
     /// How it draws among an overlay lane's layers.
     pub layer: Layer,
+    /// Where its along lies in `rect`: other than [AlongMap::SAME] for a body laid out over an older window (TL-175).
+    pub along: AlongMap,
     /// The items under the pointer, by ordinal from and to (exclusive): an event lane draws every other mark and label
     /// dimmed. None draws them all alike.
     pub focus: Option<(u64, u64)>,
@@ -107,20 +110,20 @@ pub fn paint_lane(painter: &Painter, provider: &mut dyn SurfaceProvider, theme: 
 /// Draws the texts of `surface` over its body with `painter`, as its [Layer] says; answers the labels the lane's edge
 /// cuts.
 pub fn paint_texts(painter: &Painter, theme: &Theme, surface: &Surface<'_>) -> Vec<Cut> {
-    let (rect, o) = (surface.rect, surface.orientation);
+    let f = Frame::body(surface.rect, surface.orientation, surface.along);
     match surface.body {
         Body::Events(_) if surface.layer.bands => Vec::new(),
-        Body::Events(lane) => events::paint_texts(painter, (rect, o), theme, lane, surface.focus),
+        Body::Events(lane) => events::paint_texts(painter, &f, theme, lane, surface.focus),
         Body::Series(lane) => {
-            series::paint_layer_over(painter, (rect, o), theme, lane, surface.layer);
+            series::paint_layer_over(painter, &f, theme, lane, surface.layer);
             Vec::new()
         }
         Body::Packets(lane) => {
-            crate::packets::paint_texts(painter, (rect, o), theme, (lane, surface.layer.colour.map(|h| h.colour)));
+            crate::packets::paint_texts(painter, &f, theme, (lane, surface.layer.colour.map(|h| h.colour)));
             Vec::new()
         }
         Body::Icons(lane) => {
-            crate::icons::paint(painter, (rect, o), theme, lane, surface.layer);
+            crate::icons::paint(painter, &f, theme, lane, surface.layer);
             Vec::new()
         }
     }

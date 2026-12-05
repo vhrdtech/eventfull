@@ -194,6 +194,7 @@ fn surface(body: Rect, lane: Body<'_>) -> Surface<'_> {
         body: lane,
         layer: Layer::default(),
         focus: None,
+        along: eventfull_timeline::frame::AlongMap::SAME,
     }
 }
 

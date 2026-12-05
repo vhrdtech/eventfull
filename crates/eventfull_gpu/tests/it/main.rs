@@ -108,6 +108,7 @@ pub(crate) fn paint_coloured(
                 ..Layer::default()
             },
             focus: None,
+            along: eventfull_timeline::frame::AlongMap::SAME,
         };
         let before = allocations();
         lanes.begin();
@@ -120,19 +121,20 @@ pub(crate) fn paint_coloured(
     if let Some(shape) = shape {
         p.add(shape);
     }
+    let frame = eventfull_timeline::frame::Frame::body(body, o, eventfull_timeline::frame::AlongMap::SAME);
     match lane {
-        Body::Events(lane) => eventfull_timeline::events::paint_texts(p, (body, o), theme, lane, None),
+        Body::Events(lane) => eventfull_timeline::events::paint_texts(p, &frame, theme, lane, None),
         Body::Series(lane) => {
             eventfull_timeline::series::paint_over(p, body, o, theme, lane);
             Vec::new()
         }
         Body::Packets(lane) => {
-            eventfull_timeline::packets::paint_texts(p, (body, o), theme, (lane, colour));
+            eventfull_timeline::packets::paint_texts(p, &frame, theme, (lane, colour));
             Vec::new()
         }
         Body::Icons(lane) => {
             let colour = colour.map(|c| eventfull_view::colour::LaneHue { colour: c, axes: true });
-            eventfull_timeline::icons::paint(p, (body, o), theme, lane, Layer { colour, ..Layer::default() });
+            eventfull_timeline::icons::paint(p, &frame, theme, lane, Layer { colour, ..Layer::default() });
             Vec::new()
         }
     }

@@ -19,7 +19,7 @@ use eventfull_view::overlay::{
     Residency, StretchKind, bytes,
 };
 
-use crate::frame::{Frame, PixelGrid};
+use crate::frame::{AlongMap, Frame};
 use crate::theme::{CATEGORIES, Colors, Theme};
 
 /// A strip's thickness across the lane, in points.
@@ -32,7 +32,7 @@ const PAD_PX: f32 = 3.0;
 /// Paints `overlay` over `body`, the lane's body as its painter had it.
 pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, overlay: &LaneOverlay) {
     let painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
-    let f = Frame { rect: body, o, k: 1.0, pixels: PixelGrid::POINTS };
+    let f = Frame::body(body, o, AlongMap::SAME);
     let thick = f.thick();
     let outer = (thick - STRIP_PX, thick);
     let inner = (thick - 2.0 * STRIP_PX - 1.0, thick - STRIP_PX - 1.0);
@@ -157,12 +157,7 @@ fn legend(painter: &Painter, at: Pos2, theme: &Theme) -> f32 {
     }
     let s = swatch(x);
     painter.rect_filled(s, CornerRadius::ZERO, c.held);
-    let f = Frame {
-        rect: s,
-        o: Orientation::Horizontal,
-        k: 1.0,
-        pixels: PixelGrid::POINTS,
-    };
+    let f = Frame::body(s, Orientation::Horizontal, AlongMap::SAME);
     merge_mark(painter, &f, (0.0, f64::from(px)), px / 2.0, c.surface);
     x = name(x + px + 2.0, "merged");
     let s = swatch(x);
@@ -289,7 +284,7 @@ fn drawn_end(along0: f64, along1: f64) -> f64 {
 /// Paints `bands` in `under`, the cell [split_lane] gave, with time across or down.
 pub fn paint_lane(painter: &Painter, under: Rect, o: Orientation, theme: &Theme, settings: OverlaySettings, bands: &LaneBands) {
     let painter = painter.with_clip_rect(under.intersect(painter.clip_rect()));
-    let f = Frame { rect: under, o, k: 1.0, pixels: PixelGrid::POINTS };
+    let f = Frame::body(under, o, AlongMap::SAME);
     let sl = slots(theme, settings);
     painter.rect_filled(under, CornerRadius::ZERO, theme.colors.surface);
     if let Some(slot) = sl.pieces {

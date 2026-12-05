@@ -21,6 +21,7 @@ mod info;
 mod jump;
 mod lane_menu;
 mod layers;
+mod pan;
 mod reads;
 mod select;
 mod settings;
@@ -60,6 +61,7 @@ pub use worker::BIN_BUILD_COST_PER_LIST;
 use worker::{DrawList, HoverAsk, LaneAsk, LaneBody, Request, Worker};
 
 use crate::card::ItemsCard;
+use crate::frame::AlongMap;
 use crate::surface::{Body, Surface, SurfaceProvider};
 use crate::theme::Theme;
 use crate::window::{self, LaneContent, LaneDrag, Marker, WindowInput};
@@ -168,6 +170,9 @@ pub struct Timeline {
     anchor: Option<(TrackId, f32)>,
     /// The body of each lane on screen last frame.
     bodies: Vec<(TrackId, Rect)>,
+    /// The map from each body's along to the window drawn: the pan and zoom since its list was laid out (TL-175). A
+    /// track without an entry draws as laid out.
+    panned: BTreeMap<TrackId, AlongMap>,
     /// The layers each overlay lane draws, by its host, as last built.
     layers: BTreeMap<TrackId, Vec<Drawn>>,
     /// Each track's lane colour (TL-161), as last built: the layout's choice, else its producer's hint.
@@ -261,6 +266,7 @@ impl Timeline {
             scroll: 0.0,
             anchor: None,
             bodies: Vec::new(),
+            panned: BTreeMap::new(),
             layers: BTreeMap::new(),
             colours: BTreeMap::new(),
             active: BTreeMap::new(),
@@ -645,6 +651,14 @@ impl Timeline {
             return Err(WindowError::NotPositive);
         };
         let axis = TimeAxis::new(view.clock(), view.window(), vp, NO_SPANS, eventfull_view::IdleMode::Folded)?;
+        let now = view.window();
+        self.panned.clear();
+        self.panned.extend(
+            self.shown
+                .laid_over
+                .iter()
+                .filter_map(|(t, (w, px))| pan::along_map((w, *px), &now, view.clock(), vp.len_px()).map(|m| (*t, m))),
+        );
         if let Some(c) = &mut self.comments {
             c.lay_out(&axis, view);
         }
@@ -688,6 +702,7 @@ impl Timeline {
             cursor,
             focus: self.request.hover.as_ref().map(|h| (h.track, h.ordinals.start, h.ordinals.end)),
             expected: &self.expected,
+            panned: &self.panned,
         };
         let before = view.cursor();
         let w = window::show(ui, rect.min, theme, view, &input, &mut content, &mut self.scroll)?;
@@ -1062,7 +1077,7 @@ impl Timeline {
     fn under(&self, a: &Arrangement, hit: &Hit) -> Option<HoverAsk> {
         let Hit::Lane { slot, along, .. } = *hit else { return None };
         let track = self.active_layer(a.slots.get(slot)?.track()?);
-        let along = f64::from(along);
+        let along = self.panned.get(&track).map_or(f64::from(along), |m| m.to_layout(f64::from(along)));
         let lane = match self.shown.lanes.get(&track) {
             Some(LaneBody::Events(lane)) => lane,
             Some(LaneBody::Packets(lane)) => return lane.at(along).map(|ordinals| HoverAsk { track, ordinals }),
@@ -1234,6 +1249,8 @@ struct Content<'a, 'p> {
     focus: Option<(TrackId, u64, u64)>,
     /// The lanes the host expects before their tracks are in the store (TL-171).
     expected: &'a expected::Expected,
+    /// The map from each body's along to the window drawn (TL-175).
+    panned: &'a BTreeMap<TrackId, AlongMap>,
 }
 
 impl Content<'_, '_> {
@@ -1471,6 +1488,7 @@ impl Content<'_, '_> {
             body,
             layer: part.layer,
             focus,
+            along: self.panned.get(&track).copied().unwrap_or(AlongMap::SAME),
         };
         if let Some(p) = self.provider.as_deref_mut() {
             p.surface(self.theme, &surface);

@@ -119,6 +119,7 @@ fn surface(body: Rect, laid: &Laid) -> Surface<'_> {
         body: lane,
         layer: Layer::default(),
         focus: None,
+        along: eventfull_timeline::frame::AlongMap::SAME,
     }
 }
 
@@ -127,7 +128,13 @@ fn texts(p: &egui::Painter, body: Rect, theme: &Theme, laid: &Laid) {
         Laid::Series(lane) => series::paint_over(p, body, Orientation::Horizontal, theme, lane),
         // the bench draws no cuts
         Laid::Events(lane) => {
-            events::paint_texts(p, (body, Orientation::Horizontal), theme, lane, None);
+            events::paint_texts(
+                p,
+                &eventfull_timeline::frame::Frame::body(body, Orientation::Horizontal, eventfull_timeline::frame::AlongMap::SAME),
+                theme,
+                lane,
+                None,
+            );
         }
     }
 }

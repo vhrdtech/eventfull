@@ -17,7 +17,7 @@ use std::sync::Arc;
 use egui::{Align2, Color32, Painter, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
 use egui_wgpu::RenderState;
 use eventfull_picture::Picture;
-use eventfull_timeline::frame::{Frame, PixelGrid};
+use eventfull_timeline::frame::{AlongMap, Frame};
 use eventfull_timeline::theme::Theme;
 use eventfull_view::Orientation;
 use eventfull_view::frames::{FrameView, PictureLane};
@@ -201,7 +201,7 @@ pub fn paint_frame_view(painter: &Painter, rect: Rect, theme: &Theme, pictures: 
 /// Tiles whose frames are still read are not in the lane: their room is left bare.
 pub fn paint_picture_lane(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, pictures: &mut GpuPictures, lane: &PictureLane) {
     let c = &theme.colors;
-    let f = Frame { rect: body, o, k: 1.0, pixels: PixelGrid::POINTS };
+    let f = Frame::body(body, o, AlongMap::SAME);
     let thick = f.thick();
     let shown = painter.clip_rect().intersect(body);
     painter.rect_filled(body, 0.0, c.surface);

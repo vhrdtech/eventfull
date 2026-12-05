@@ -14,11 +14,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** text painters take a `Frame`; `Surface::along` and `Frame::along` map a body's along (TL-175).
 - A quantity field too small for its resolution reads "≈0 mm"; only a zero reads "0 mm" (TL-173).
 
 ### Removed
 
 - **Breaking:** the dashed hold past a line's last sample: `SeriesLane::holds`, `Hold`, `SeriesLaneInput::covered`, theme `hold` (TL-174).
+
+### Fixed
+
+- Lanes laid out for an older window draw on the ruler's ticks after a pan or zoom (TL-175).
 
 ## [0.64.0] - 2026-12-05
 

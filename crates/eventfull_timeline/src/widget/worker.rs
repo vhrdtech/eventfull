@@ -219,6 +219,9 @@ pub(crate) struct DrawList {
     pub tracks: Arc<Tracks>,
     /// Each track's body, kept for tracks out of view too until the catalogue drops them.
     pub lanes: BTreeMap<TrackId, LaneBody>,
+    /// The window and the length along, in points, each body was laid out over: a list drawn after the window moved
+    /// is drawn moved with it (TL-175).
+    pub laid_over: BTreeMap<TrackId, (Window, f64)>,
     /// The items under the pointer.
     pub hovered: Hovered,
     /// The window of each lane group on a clock of its own that the request asked for (TL-23).
@@ -272,6 +275,7 @@ impl DrawList {
             answered: 0,
             tracks,
             lanes: BTreeMap::new(),
+            laid_over: BTreeMap::new(),
             hovered: Hovered::default(),
             clocks: Vec::new(),
             pending: false,
@@ -599,6 +603,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     if !Arc::ptr_eq(&list.tracks, tracks) {
         list.tracks = Arc::clone(tracks);
         list.lanes.retain(|t, _| tracks.get(*t).is_some());
+        list.laid_over.retain(|t, _| tracks.get(*t).is_some());
         list.kinds.retain(|t, _| tracks.get(*t).is_some());
         list.iconable.retain(|t, _| tracks.get(*t).is_some());
         bins.retain(|t, _| tracks.get(*t).is_some());
@@ -649,6 +654,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         };
         let laid = on.and_then(|on| lay_out_lane(store, readers, (&common, on), (lane, ask), (body, &mut *bins, &mut budget)));
         list.lane_times.push((ask.track, started.elapsed()));
+        list.laid_over.insert(ask.track, (r.window, r.along_px));
         match laid {
             Err(e) => *body = LaneBody::Failed(Arc::new(e)),
             Ok(()) => {

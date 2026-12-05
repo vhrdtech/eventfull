@@ -107,7 +107,7 @@ fn bits(b: &mut Batch, f: &Frame, theme: &Theme, drawn: &SeriesLane, colour: &dy
         let Some(l) = drawn.lanes.get(r.lane) else { continue };
         let c = colour(r.channel);
         let c = if r.mixed { c.gamma_multiply(BITS_MIXED_ALPHA) } else { c };
-        let along1 = r.along1.max(r.along0 + BITS_MIN_PX);
+        let along1 = r.along1.max(r.along0 + f.px(BITS_MIN_PX));
         fill(b, f.rect(r.along0, along1, l.across0 as f32, l.across1 as f32), 0.0, c);
     }
 }
@@ -142,6 +142,7 @@ fn origin(f: &Frame) -> (f32, f32) {
 /// An envelope: its band, the band's edges and its mean line, the columns mapped to points across here.
 fn envelope(b: &mut Batch, (f, ppp): (&Frame, f32), colour: Color32, (e, columns): (&Envelope, &[LaneColumn]), alpha: f32) {
     let (along0, across0) = origin(f);
+    let along = |a: f64| along0 + f.along.to_screen(a) as f32;
     let style = ColumnStyle {
         axis: draw::axis(f.o),
         clip: Rect::EVERYTHING,
@@ -158,7 +159,7 @@ fn envelope(b: &mut Batch, (f, ppp): (&Frame, f32), colour: Color32, (e, columns
         &style,
         ppp,
         columns.iter().map(|c| Column {
-            along: along0 + c.along as f32,
+            along: along(c.along),
             min: across(c.min),
             max: across(c.max),
             mean: across(c.mean),

@@ -24,7 +24,7 @@ use std::fmt;
 
 use egui::{Rect, Shape};
 use egui_wgpu::RenderState;
-use eventfull_timeline::frame::{Frame, PixelGrid};
+use eventfull_timeline::frame::Frame;
 use eventfull_timeline::surface::{Body, Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
 use ve_gpu::Batch;
@@ -94,12 +94,7 @@ impl GpuLanes {
 
 /// Draws `surface` into `batch` at `ppp` pixels a point, clipped to the surface's clip.
 fn draw(batch: &mut Batch, theme: &Theme, surface: &Surface<'_>, ppp: f32) {
-    let f = Frame {
-        rect: surface.rect,
-        o: surface.orientation,
-        k: 1.0,
-        pixels: PixelGrid::POINTS,
-    };
+    let f = Frame::body(surface.rect, surface.orientation, surface.along);
     batch.set_clip(surface.clip);
     match surface.body {
         Body::Events(lane) if surface.layer.bands => events::bands(batch, &f, theme, lane, surface.layer),
@@ -201,6 +196,7 @@ mod tests {
             body,
             layer,
             focus: None,
+            along: eventfull_timeline::frame::AlongMap::SAME,
         }
     }
 
