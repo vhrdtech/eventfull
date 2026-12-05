@@ -8,7 +8,7 @@ use crate::gallery;
 /// The pages there are, in list order: group, element, title. A new page adds its line here.
 const EXPECTED: [(&str, &str, &str); 68] = [
     ("Foundations", "Theme", "Colour tokens"),
-    ("Foundations", "Theme", "Lane colour families"),
+    ("Foundations", "Theme", "Lane palette"),
     ("Foundations", "Theme", "Fonts and text sizes"),
     ("Foundations", "Theme", "Pixel grid"),
     ("Foundations", "View model", "View model"),

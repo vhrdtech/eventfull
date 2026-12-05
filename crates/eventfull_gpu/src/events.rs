@@ -124,7 +124,7 @@ const LAYER_BAND_MIN_PX: f64 = 1.0;
 /// stretch past the read bound is the stripe.
 pub(crate) fn bands(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, layer: Layer) {
     let c = &theme.colors;
-    let normal = layer_colour(theme, layer, 0);
+    let normal = layer_colour(theme, layer, 0, &[]);
     let thick = f.thick();
     for m in &lane.marks {
         let (along0, along1) = (m.along0, m.along1.max(m.along0 + LAYER_BAND_MIN_PX));

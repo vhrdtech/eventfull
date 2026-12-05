@@ -1,11 +1,11 @@
-//! The theme pages (E1), one per part: the swatch board live, the lane colour families (TL-161), every font at its
+//! The theme pages (E1), one per part: the swatch board live, the lane palette (TL-161), every font at its
 //! sizes, and a pixel grid to judge crispness.
 
 use egui::epaint::PathStroke;
 use egui::{Align2, Color32, FontFamily, FontId, Mesh, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
-use eventfull_core::ColourFamily;
 use eventfull_timeline::theme::board::{self, BOARD_PX, COLUMN_PX};
-use eventfull_timeline::theme::{FAMILY_MONO, FAMILY_MONO_BOLD, FAMILY_SANS, FAMILY_SANS_SEMIBOLD, SHADES, Theme, contrast};
+use eventfull_timeline::theme::{FAMILY_MONO, FAMILY_MONO_BOLD, FAMILY_SANS, FAMILY_SANS_SEMIBOLD, PALETTE, Theme, contrast};
+use eventfull_view::colour::{Axis, HUE_NAMES};
 
 use crate::{Globals, Orientation, Page, PageEntry, Story};
 
@@ -32,24 +32,25 @@ inventory::submit! {
 
 inventory::submit! {
     PageEntry {
-        name: "Lane colour families",
+        name: "Lane palette",
         group: "Foundations",
         element: "Theme",
         order: 11,
         story: Story {
-            problem: "A run with dozens of lanes reads faster when lanes of one kind share a colour: every sensor in one \
-                      group of colours, every motion signal in another. Colours picked by lane order change when a track \
-                      is added, and red and green apart by hue alone vanish for a colour-blind person.",
-            setup: "Each colour family of both themes: its shades as traces on a lane's background and on the alternate \
-                    lanes' stripe, with each shade's contrast against the background.",
+            problem: "A run with dozens of lanes reads faster when each lane keeps a colour of its own: walls, ranges and \
+                      motion apart at a glance, x, y and z of one signal told apart by hue, not by shades of one. Colours \
+                      picked by lane order change when a track is added, and red and green apart by hue alone vanish for \
+                      a colour-blind person.",
+            setup: "Each palette entry of both themes as traces on a lane's background and on the alternate lanes' stripe, \
+                    with its contrast against the background; the last row the hues of fault lanes, then the axes.",
             try_it: "Switch Light and Dark on top: the page follows, the board keeps both themes side by side. Switch the \
                      orientation to stack them.",
-            solution: "A producer hints a family and a channel key (ColourHint); the view maps the key to a shade, the same \
-                       one in every run. The families differ in hue and lightness, every shade keeps 3:1 against both lane \
-                       backgrounds, and a lane of several channels takes the family's next shades. The lane menu sets a \
-                       shade or an own colour over the hint.",
+            solution: "Twelve hues and three fault hues, chosen to stay apart under protan, deutan and tritan vision, each \
+                       at 3:1 or more on both lane backgrounds. A lane's name picks its hue, the same in every run; lanes \
+                       shown together take different hues, a lane's channels each one of their own, and channels named \
+                       x, y, z take red, green, blue. The lane menu sets an entry or an own colour.",
         },
-        make: || Box::new(ThemePage::Families),
+        make: || Box::new(ThemePage::Palette),
     }
 }
 
@@ -98,7 +99,7 @@ inventory::submit! {
 #[derive(Clone, Copy)]
 enum ThemePage {
     Swatches,
-    Families,
+    Palette,
     Fonts,
     Grid,
 }
@@ -107,7 +108,7 @@ impl Page for ThemePage {
     fn ui(&mut self, ui: &mut Ui, g: &Globals) {
         ScrollArea::both().auto_shrink(false).show(ui, |ui| match self {
             Self::Swatches => swatch_board(ui, g),
-            Self::Families => families(ui, g),
+            Self::Palette => palette(ui, g),
             Self::Fonts => fonts(ui, g),
             Self::Grid => pixel_grid(ui, g),
         });
@@ -127,29 +128,31 @@ fn swatch_board(ui: &mut Ui, g: &Globals) {
     board::column(p, &Theme::DARK, Rect::from_min_size(rect.min + step, column));
 }
 
-/// Width of one theme's column of families.
-const FAMILY_COLUMN_PX: f32 = 420.0;
-/// Height of one family's row: a band on the background and one on the stripe.
-const FAMILY_ROW_PX: f32 = 64.0;
-/// Room for a family's name.
-const FAMILY_NAME_PX: f32 = 80.0;
+/// Width of one theme's column of the palette.
+const PALETTE_COLUMN_PX: f32 = 420.0;
+/// Height of one row of entries: a band on the background and one on the stripe.
+const PALETTE_ROW_PX: f32 = 64.0;
+/// Entries per row.
+const PALETTE_PER_ROW: usize = 3;
+/// Rows: the palette's, then the axes'.
+const PALETTE_ROWS: usize = PALETTE.div_ceil(PALETTE_PER_ROW) + 1;
 
-/// The lane colour families of both themes, side by side or one above the other.
-fn families(ui: &mut Ui, g: &Globals) {
-    let column = vec2(FAMILY_COLUMN_PX, 40.0 + FAMILY_ROW_PX * ColourFamily::ALL.len() as f32);
+/// The lane palette of both themes, side by side or one above the other.
+fn palette(ui: &mut Ui, g: &Globals) {
+    let column = vec2(PALETTE_COLUMN_PX, 40.0 + PALETTE_ROW_PX * PALETTE_ROWS as f32);
     let step = match g.orientation {
-        Orientation::Horizontal => vec2(FAMILY_COLUMN_PX + 12.0, 0.0),
+        Orientation::Horizontal => vec2(PALETTE_COLUMN_PX + 12.0, 0.0),
         Orientation::Vertical => vec2(0.0, column.y + 12.0),
     };
     let (rect, _) = ui.allocate_exact_size(column + step, Sense::hover());
     for (k, theme) in [Theme::LIGHT, Theme::DARK].iter().enumerate() {
-        family_column(ui, theme, Rect::from_min_size(rect.min + step * k as f32, column));
+        palette_column(ui, theme, Rect::from_min_size(rect.min + step * k as f32, column));
     }
 }
 
-/// One theme's families in `rect`: per family its name, then a trace per shade over a band of the lane background and
-/// one of the stripe, each shade's contrast against the background under it.
-fn family_column(ui: &Ui, theme: &Theme, rect: Rect) {
+/// One theme's palette in `rect`: per entry its name and a trace over a band of the lane background and one of the
+/// stripe, its contrast against the background under it; the last row the axes x, y and z.
+fn palette_column(ui: &Ui, theme: &Theme, rect: Rect) {
     let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     let c = &theme.colors;
     p.rect_filled(rect, 0.0, c.bg);
@@ -158,31 +161,32 @@ fn family_column(ui: &Ui, theme: &Theme, rect: Rect) {
         eventfull_timeline::theme::Mode::Dark => "Dark",
     };
     p.text(rect.left_top() + vec2(12.0, 10.0), Align2::LEFT_TOP, title, theme.caption_font(), c.ink);
-    let traces = rect.width() - FAMILY_NAME_PX - 24.0;
-    let width = traces / SHADES as f32;
-    for (row, family) in ColourFamily::ALL.iter().enumerate() {
-        let top = rect.top() + 40.0 + row as f32 * FAMILY_ROW_PX;
-        let left = rect.left() + 12.0;
-        p.text(pos2(left, top + 4.0), Align2::LEFT_TOP, family.name(), theme.ui_font(), c.ink2);
-        let x0 = left + FAMILY_NAME_PX;
-        let stripe = Rect::from_min_size(pos2(x0, top + FAMILY_ROW_PX / 2.0 - 4.0), vec2(traces, FAMILY_ROW_PX / 2.0 - 4.0));
+    let width = (rect.width() - 24.0) / PALETTE_PER_ROW as f32;
+    let entries = HUE_NAMES.iter().enumerate().map(|(k, n)| ((*n).to_owned(), c.hue(k)));
+    let axes = Axis::ALL.iter().map(|a| (format!("axis {}", a.name()), c.lane(a.colour())));
+    for (k, (name, colour)) in entries.chain(axes).enumerate() {
+        let (row, col) = (k / PALETTE_PER_ROW, k % PALETTE_PER_ROW);
+        // the axes start a row of their own
+        let row = if k >= PALETTE { PALETTE_ROWS - 1 } else { row };
+        let col = if k >= PALETTE { k - PALETTE } else { col };
+        let top = rect.top() + 40.0 + row as f32 * PALETTE_ROW_PX;
+        let a = rect.left() + 12.0 + col as f32 * width + 4.0;
+        let w = width - 8.0;
+        let band = PALETTE_ROW_PX / 2.0 - 10.0;
+        let stripe = Rect::from_min_size(pos2(a - 4.0, top + 16.0 + band), vec2(width, band + 4.0));
         p.rect_filled(stripe, 0.0, c.stripe);
-        for k in 0..SHADES {
-            let shade = c.shade(*family, k);
-            let a = x0 + k as f32 * width + 4.0;
-            let w = width - 8.0;
-            for (band_top, h) in [(top + 2.0, FAMILY_ROW_PX / 2.0 - 10.0), (stripe.top() + 3.0, stripe.height() - 6.0)] {
-                let points: Vec<Pos2> = (0..=24)
-                    .map(|i| {
-                        let t = i as f32 / 24.0;
-                        pos2(a + t * w, band_top + h * (0.5 - 0.45 * (t * core::f32::consts::TAU + k as f32).sin()))
-                    })
-                    .collect();
-                p.add(Shape::line(points, PathStroke::new(1.5, shade)));
-            }
-            let ratio = format!("{:.1}:1", contrast(shade, c.bg));
-            p.text(pos2(a, top + FAMILY_ROW_PX - 4.0), Align2::LEFT_BOTTOM, ratio, theme.tick_font(), c.ink3);
+        p.text(pos2(a, top), Align2::LEFT_TOP, &name, theme.tick_font(), c.ink2);
+        for band_top in [top + 14.0, stripe.top() + 2.0] {
+            let points: Vec<Pos2> = (0..=24)
+                .map(|i| {
+                    let t = i as f32 / 24.0;
+                    pos2(a + t * w * 0.7, band_top + band * (0.5 - 0.45 * (t * core::f32::consts::TAU + k as f32).sin()))
+                })
+                .collect();
+            p.add(Shape::line(points, PathStroke::new(1.5, colour)));
         }
+        let ratio = format!("{:.1}:1", contrast(colour, c.bg));
+        p.text(pos2(a + w, top), Align2::RIGHT_TOP, ratio, theme.tick_font(), c.ink3);
     }
 }
 

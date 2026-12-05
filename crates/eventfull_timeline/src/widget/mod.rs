@@ -672,13 +672,14 @@ impl Timeline {
             // this frame drew the window it left
             ui.ctx().request_repaint();
         }
-        let (lanes, iconable) = (&self.shown.lanes, &self.shown.iconable);
+        let (lanes, iconable, colours) = (&self.shown.lanes, &self.shown.iconable, &self.colours);
         let moves = |t: TrackId| lane_menu::Laid {
             moves: match lanes.get(&t) {
                 Some(LaneBody::Events(lane)) => Some(lane.moves),
                 _ => None,
             },
             iconable: iconable.get(&t).copied(),
+            colour: colours.get(&t).map(|h| h.colour),
         };
         let notes = self.notes.as_ref();
         let resized = self.heads.frame(
@@ -1354,7 +1355,7 @@ impl LaneContent for Content<'_, '_> {
         if self.parts.len() > 1
             && let Some((part, lane)) = self.series_on(1)
         {
-            let colour = series::layer_colour(self.theme, part.layer, 0);
+            let colour = series::layer_colour(self.theme, part.layer, 0, &lane.axes);
             layers::paint_far_axis(&painter.with_clip_rect(rect.intersect(painter.clip_rect())), rect, o, self.theme, (lane, colour));
         }
     }

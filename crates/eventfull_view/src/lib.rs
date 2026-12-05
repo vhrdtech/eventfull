@@ -22,7 +22,7 @@
 //!   lane's reads and timings, unread, lost and damaged stretches, from the store's explain; off by default.
 //! - [decode]: decoders keyed by item type (TL-90): an item's labels, colour category and tooltip lines, with a
 //!   fallback by field name from the type's API bundle, else text, else hex.
-//! - [colour]: a lane's colour (TL-161): a shade of the family its producer hints, or a colour a person picked.
+//! - [colour]: a lane's colour (TL-161): a hue of the palette by its key, axes in red, green, blue, or a person's pick.
 //! - [card]: a tooltip's and an info window's rows (TL-144): a title, groups under headings, units, colour swatches
 //!   and size bars.
 //! - [packets]: a packet lane's layout (E14, frame v02): with time down, items as rows of decoded fields, rows nearer
