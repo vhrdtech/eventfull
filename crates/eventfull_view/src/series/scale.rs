@@ -618,13 +618,13 @@ impl LaneDigits {
         self.format.exponent_for(0.0, &NoUnit)
     }
 
-    /// The decimals after the point, as exact_units writes this lane's zero.
+    /// The decimals after the point.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken invariant of this type: every constructor fixes the format with a count of decimals.
     pub fn decimals(self) -> usize {
-        let mut t = StackText::<320>::new();
-        if write!(t, "{}", self.format.number(0.0, &NoUnit)).is_err() {
-            return 0;
-        }
-        t.as_str().split_once('.').map_or(0, |(_, d)| d.chars().take_while(char::is_ascii_digit).count())
+        usize::from(self.format.decimals().expect("a lane's format is fixed with a count of decimals"))
     }
 
     /// `v` with `unit`, in the prefix, the decimals and the power of ten of the lane: "700 mm/s", "−0.12 mm"; without a
