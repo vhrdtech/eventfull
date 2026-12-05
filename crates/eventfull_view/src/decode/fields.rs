@@ -15,7 +15,6 @@ use super::packet::Packet;
 use super::resolution::{Peers, Resolution, Written};
 use super::tooltip::Tooltip;
 use crate::series::DisplayUnit;
-use crate::series::LaneDigits;
 use crate::texts::Texts;
 
 /// Lines of fields in a tooltip; more are counted in a last line.
