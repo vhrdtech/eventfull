@@ -200,7 +200,7 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     let scale = s.grid.scale;
     let float = matches!(track.element.scalar(), Element::F32 | Element::F64);
     // a count written exactly, in no prefix
-    let count_width = FixedWidth::of_lane(axis.range, LaneDigits { exp10: 0, decimals: 0 }, width);
+    let count_width = FixedWidth::of_lane(axis.range, LaneDigits::plain(0), width);
     let text = |v: f64| {
         fmt::from_fn(move |f| {
             if bits {

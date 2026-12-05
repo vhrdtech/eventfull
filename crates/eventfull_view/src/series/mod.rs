@@ -1076,7 +1076,7 @@ fn ticks(out: &mut Vec<ValueTick>, texts: &mut Texts, map: &ValueMap, (unit, wid
     let r = map.range();
     // without a unit the bounds are plain decimals, in no prefix
     let d = if unit.is_empty() {
-        LaneDigits { exp10: 0, decimals: 0 }
+        LaneDigits::plain(0)
     } else {
         LaneDigits::of_range(r, Digits::DEFAULT.get(), unit)
     };

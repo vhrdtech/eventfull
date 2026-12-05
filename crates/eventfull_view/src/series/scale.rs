@@ -372,11 +372,51 @@ pub(crate) fn decade_shown<'u>(exp10: i32, unit: impl Into<DisplayUnit<'u>>) -> 
             }
             return write!(f, "{}", Unit(unit.symbol()));
         }
-        let k = exp10.div_euclid(3).clamp(-PREFIX_ONE, PREFIX_ONE);
-        let rest = exp10 - 3 * k;
-        let prefix = usize::try_from(k + PREFIX_ONE).ok().and_then(|i| PREFIXES.get(i)).copied().unwrap_or("");
-        write!(f, "{} {prefix}{}", Round { mantissa: 1, exp10: rest }.shown(), unit.symbol())
+        let (prefix, worth) = prefix_of(exp10, unit);
+        write!(
+            f,
+            "{} {}{}",
+            Round { mantissa: 1, exp10: exp10 - worth }.shown(),
+            prefix_symbol(prefix),
+            unit.symbol()
+        )
     })
+}
+
+/// Centi's power of ten, which a power of the metre takes beside the prefixes by thousands ([DisplayUnit::takes_centi]).
+const CENTI: i32 = -2;
+
+/// The prefix of values whose leading digit is at ten to `decade`, in `unit`: its power of ten, and what a 1 written
+/// in the prefixed unit is worth, that times the unit's power ([DisplayUnit::power]): (−3, −6) for "mm²".
+///
+/// The prefix puts the leading digit from 1 to 999 where one does; of two that do, the one by thousands: 7.4e−4 m² is
+/// "740 mm²", not "7.40 cm²". Where none does, the one that comes closest in decades, and on a tie the one that writes
+/// a fraction: 0.5 m² is "0.500 m²", not "5000 cm²". A unit of power 1 gets the prefix by thousands it always got.
+fn prefix_of(decade: i32, unit: DisplayUnit<'_>) -> (i32, i32) {
+    let power = i32::from(unit.power());
+    let centi = unit.takes_centi().then_some(CENTI);
+    (-PREFIX_ONE..=PREFIX_ONE)
+        .map(|k| 3 * k)
+        .chain(centi)
+        .map(|p| (p, p * power))
+        .min_by_key(|&(p, worth)| {
+            let lead = decade - worth;
+            let off = (-lead).max(lead - 2).max(0);
+            (off, p == CENTI, lead > 2)
+        })
+        .unwrap_or((0, 0))
+}
+
+/// The symbol of the prefix of ten to `p`: "m", "c", "" for none.
+fn prefix_symbol(p: i32) -> &'static str {
+    if p == CENTI {
+        return "c";
+    }
+    usize::try_from(p.div_euclid(3) + PREFIX_ONE)
+        .ok()
+        .and_then(|i| PREFIXES.get(i))
+        .copied()
+        .unwrap_or("")
 }
 
 /// What one stored number is worth, with `unit`: a power of ten with its prefix ([decade_text]), else exactly; without
@@ -600,10 +640,13 @@ const UNPREFIXED_DECADE_MIN: i32 = -3;
 /// others carry a power of ten by thousands: "0.561", "561e−9".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LaneDigits {
-    /// The prefix's power of ten: a multiple of 3 from −18 (atto) to 18 (exa).
+    /// What a 1 written in the prefixed unit is worth in the unit, as a power of ten: the prefix's power times the
+    /// unit's ([DisplayUnit::power]), −3 for "mm", −6 for "mm²"; without a unit the power of ten after the digits.
     pub exp10: i32,
     /// Decimals after the point, in the prefixed unit.
     pub decimals: usize,
+    /// The prefix's power of ten: a multiple of 3 from −18 (atto) to 18 (exa), or −2 (centi) on a power of the metre.
+    pub prefix_exp10: i32,
 }
 
 impl LaneDigits {
@@ -642,26 +685,27 @@ impl LaneDigits {
     /// ([super::takes_prefix], [DisplayUnit]) writes plain decimals, counted from [UNPREFIXED_DECADE_MIN] at the least.
     fn of_decade(decade: Option<i32>, digits: u8, unit: DisplayUnit<'_>) -> Self {
         let e = decade.unwrap_or(0);
-        let k = if unit.is_empty() && PLAIN_DECADES.contains(&e) {
-            0
+        let (prefix_exp10, exp10) = if unit.is_empty() && PLAIN_DECADES.contains(&e) {
+            (0, 0)
         } else if !unit.is_empty() && !unit.takes_prefix() {
             let e = e.max(UNPREFIXED_DECADE_MIN);
             let decimals = usize::try_from(i32::from(digits) - 1 - e).unwrap_or(0).min(LANE_DECIMALS_MAX);
-            return Self { exp10: 0, decimals };
+            return Self::plain(decimals);
         } else {
-            e.div_euclid(3).clamp(-PREFIX_ONE, PREFIX_ONE)
+            prefix_of(e, unit)
         };
-        let decimals = usize::try_from(i32::from(digits) - 1 - (e - 3 * k)).unwrap_or(0).min(LANE_DECIMALS_MAX);
-        Self { exp10: 3 * k, decimals }
+        let decimals = usize::try_from(i32::from(digits) - 1 - (e - exp10)).unwrap_or(0).min(LANE_DECIMALS_MAX);
+        Self { exp10, decimals, prefix_exp10 }
     }
 
-    /// The SI prefix: "m" for milli, "" for none.
+    /// Without a prefix, with `decimals` after the point.
+    pub const fn plain(decimals: usize) -> Self {
+        Self { exp10: 0, decimals, prefix_exp10: 0 }
+    }
+
+    /// The SI prefix: "m" for milli, "c" for centi, "" for none.
     pub fn prefix(self) -> &'static str {
-        usize::try_from(self.exp10.div_euclid(3) + PREFIX_ONE)
-            .ok()
-            .and_then(|i| PREFIXES.get(i))
-            .copied()
-            .unwrap_or("")
+        prefix_symbol(self.prefix_exp10)
     }
 
     /// `v`, in the unit, with the prefix, the decimals and `unit`: "700 mm/s", "−0.12 mm"; without a unit "0.561",
@@ -713,7 +757,7 @@ impl LaneDigits {
         })
     }
 
-    /// `v` in the prefixed unit: a power of ten up to 10^18 is exact in f64, one rounding in the multiplication or the
+    /// `v` in the prefixed unit: a power of ten up to 10^22 is exact in f64, one rounding in the multiplication or the
     /// division.
     fn in_prefix(self, v: f64) -> f64 {
         if self.exp10 <= 0 {
@@ -990,7 +1034,7 @@ mod tests {
         let three = Digits::DEFAULT.get();
         // ±800 mm/s: millimetres, no decimals
         let mm = LaneDigits::of_range(range((-8, -1), (8, -1)), three, "m/s");
-        assert_eq!(mm, LaneDigits { exp10: -3, decimals: 0 });
+        assert_eq!(mm, LaneDigits { exp10: -3, decimals: 0, prefix_exp10: -3 });
         assert_eq!(mm.value_text(0.7, "m/s"), "700 mm/s");
         assert_eq!(mm.value_text(0.701_234, "m/s"), "701 mm/s");
         assert_eq!(mm.value_text(-0.000_2, "m/s"), "0 mm/s", "a zero has no sign");
@@ -1032,7 +1076,7 @@ mod tests {
         assert_eq!(unit.value_text(-0.000_02, ""), "0.000", "a zero has no sign");
         assert_eq!(unit.value_text(f64::INFINITY, ""), "+inf");
         let tiny = LaneDigits::of_range(range((-5, -7), (5, -7)), 4, "");
-        assert_eq!(tiny, LaneDigits { exp10: -9, decimals: 1 });
+        assert_eq!(tiny, LaneDigits { exp10: -9, decimals: 1, prefix_exp10: -9 });
         assert_eq!(tiny.value_text(-4.012_3e-7, ""), "\u{2212}401.2e\u{2212}9");
         assert_eq!(LaneDigits::of_range(range((0, 0), (25, 5)), 3, "").value_text(1_234_567.0, ""), "1.23e6");
         assert_eq!(LaneDigits::of_range(range((0, 0), (25, 3)), 3, "").value_text(1234.6, ""), "1235");
@@ -1085,7 +1129,7 @@ mod tests {
         let of = |lo, hi, digits, unit| LaneDigits::of_range(range(lo, hi), digits, unit);
         // a slip angle of noise: ±100 n° writes the decimals of 0.001 ° at the most
         let noise = of((-1, -7), (1, -7), 4, "\u{b0}");
-        assert_eq!(noise, LaneDigits { exp10: 0, decimals: 6 });
+        assert_eq!(noise, LaneDigits::plain(6));
         assert_eq!(noise.value_text(-23.9e-9, "\u{b0}"), "0.000000 \u{b0}");
         assert_eq!(noise.value_text(-0.000_012_34, "\u{b0}"), "\u{2212}0.000012 \u{b0}");
         assert_eq!(of((-25, 0), (25, 0), 4, "\u{b0}").value_text(-23.94, "\u{b0}"), "\u{2212}23.94 \u{b0}");
@@ -1163,6 +1207,81 @@ mod tests {
         assert_eq!(range((0, 0), (15, -4)).text("m"), "0 to 1.5 mm");
         assert_eq!(range((-12, 0), (12, 0)).text("A"), "\u{b1}12 A");
         assert_eq!(range((-3, 0), (9, 0)).text(""), "\u{2212}3 to 9");
+    }
+
+    /// TL-45: a prefix on a unit with a power takes the power too: 6.13e−5 m³ is "61.30 cm³", not "61.30 µm³", and
+    /// 7.401e−4 m² "740.1 mm²", not "740.1 µm²". Of two prefixes that put the leading digit from 1 to 999, the one
+    /// by thousands; where none does, the closest, and on a tie the fraction.
+    #[test]
+    fn a_prefix_on_a_power_takes_the_power() {
+        let cases: [(f64, &str, &str, &str); 23] = [
+            (61.3e-6, "m\u{b3}", "61.30 cm\u{b3}", "not µm³"),
+            (740.1e-6, "m\u{b2}", "740.1 mm\u{b2}", "not µm²"),
+            (-740.1e-6, "m\u{b2}", "\u{2212}740.1 mm\u{b2}", "negative"),
+            (-61.3e-6, "m\u{b3}", "\u{2212}61.30 cm\u{b3}", "negative"),
+            (0.0, "m\u{b3}", "0.000 m\u{b3}", "zero"),
+            (0.0, "m\u{b2}", "0.000 m\u{b2}", "zero"),
+            (2.5e-3, "m\u{b2}", "25.00 cm\u{b2}", "centi where no prefix by thousands fits"),
+            (4.2e-9, "m\u{b3}", "4.200 mm\u{b3}", ""),
+            (3.2e6, "m\u{b2}", "3.200 km\u{b2}", ""),
+            (0.5, "m\u{b2}", "0.5000 m\u{b2}", "the fraction, not 5000 cm²"),
+            (5e-3, "m\u{b3}", "5000 cm\u{b3}", "closer than 0.005 m³"),
+            (3e-12, "m^2", "3.000 \u{b5}m^2", "an ASCII power"),
+            (2000.0, "m\u{207b}\u{b9}", "2.000 mm\u{207b}\u{b9}", "(mm)⁻¹ is 1000 m⁻¹"),
+            // a power of a unit other than the metre takes the prefixes by thousands only: (µV)² is 1e−12 V²
+            (4e-12, "V\u{b2}/Hz", "4.000 \u{b5}V\u{b2}/Hz", ""),
+            (4e-4, "V\u{b2}", "400.0 mV\u{b2}", ""),
+            // compound units: the prefix on the first factor, its power applied
+            (3e-6, "m\u{b2}/s", "3.000 mm\u{b2}/s", ""),
+            (61.3e-6, "m\u{b3}/s", "61.30 cm\u{b3}/s", ""),
+            (0.0125, "m/s\u{b2}", "12.50 mm/s\u{b2}", "a power after the first factor changes nothing"),
+            (0.0125, "N\u{b7}m", "12.50 mN\u{b7}m", ""),
+            (0.0125, "kg\u{b7}m\u{b2}", "0.01250 kg\u{b7}m\u{b2}", "a kilogram takes no second prefix"),
+            (0.7, "m/s", "700.0 mm/s", "a power of 1 as before"),
+            (0.07, "m", "70.00 mm", "no centi on the metre itself"),
+            (1.5e-5, "m", "15.00 \u{b5}m", ""),
+        ];
+        for (v, unit, want, why) in cases {
+            let got = LaneDigits::of_value(v, Digits::DEFAULT.readout(), unit).value_text(v, unit);
+            assert_eq!(got, want, "{v} {unit}: {why}");
+        }
+    }
+
+    /// TL-45: the round numbers of a log axis' ticks and of what a stored number is worth take the power the same way.
+    #[test]
+    fn a_round_number_on_a_power_takes_the_power() {
+        let cases: [(i32, &str, &str); 10] = [
+            (-6, "m\u{b2}", "1 mm\u{b2}"),
+            (-4, "m\u{b2}", "100 mm\u{b2}"),
+            (-3, "m\u{b2}", "10 cm\u{b2}"),
+            (6, "m\u{b2}", "1 km\u{b2}"),
+            (-6, "m\u{b3}", "1 cm\u{b3}"),
+            (-9, "m\u{b3}", "1 mm\u{b3}"),
+            (-5, "m\u{b3}", "10 cm\u{b3}"),
+            (-1, "m\u{b2}", "0.1 m\u{b2}"),
+            (-3, "m", "1 mm"),
+            (-2, "m", "10 mm"),
+        ];
+        for (e, unit, want) in cases {
+            assert_eq!(decade_text(e, unit), want, "10^{e} {unit}");
+        }
+    }
+
+    /// TL-45, TL-157: a lane in a unit with a power picks one prefix the same way, from its larger bound; its range
+    /// text and fixed-width numbers take it.
+    #[test]
+    fn a_lane_in_a_power_picks_its_prefix_by_the_power() {
+        const F: char = FIGURE_SPACE;
+        let r = range((-5, -4), (5, -4));
+        assert_eq!(r.text("m\u{b2}"), "\u{b1}500 mm\u{b2}");
+        assert_eq!(range((0, 0), (8, -5)).text("m\u{b3}"), "0 to 80 cm\u{b3}");
+        let d = LaneDigits::of_range(r, 3, "m\u{b2}");
+        assert_eq!(d, LaneDigits { exp10: -6, decimals: 0, prefix_exp10: -3 });
+        let w = FixedWidth::of_lane(r, d, NumberWidth::Fixed { padding: Padding::FigureSpace }).expect("fixed");
+        assert_eq!(w.ints, 3);
+        assert_eq!(d.fixed_text(-7.4e-5, "m\u{b2}", w), format!("{F}\u{2212}74 mm\u{b2}"));
+        assert_eq!(d.fixed_text(4.0e-4, "m\u{b2}", w), format!("{F}400 mm\u{b2}"));
+        assert_eq!(d.round_fixed_shown(r.hi, Some(w)).to_string(), format!("{F}500"));
     }
 
     /// TL-67: a map parses its bounds when it is made, never per call.

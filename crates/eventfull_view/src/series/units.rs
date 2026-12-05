@@ -8,6 +8,10 @@
 //! A symbol of more than one kind of quantity decides by the kind when it is known (TL-160, [DisplayUnit::new]): "g" of
 //! a mass is a gram and takes prefixes ("mg", "kg"), "g" of an acceleration is standard gravity and takes none. Without
 //! a kind such a symbol takes none, since a prefix would read as the other unit.
+//!
+//! A prefix binds to the first factor and its power applies to both, as the SI writes it: "mm²" is (mm)², 10⁻⁶ m², and
+//! "cm³/s" is 10⁻⁶ m³/s ([DisplayUnit::power]). The power is read from the symbol, since that is what a reader applies.
+//! A power of the metre takes centi too, as "cm²" and "cm³" are common ([DisplayUnit::takes_centi]).
 
 use exact_units::{Dim, PrefixPolicy, UnitExpr};
 
@@ -23,10 +27,11 @@ const OTHER_KINDS: [(&str, Dim<'static>, bool); 1] = [("g", <exact_units::units:
 
 /// A unit as a lane or a field writes it: its symbol, and whether it takes an SI prefix there ([takes_prefix], or the
 /// kind of quantity it is of where the symbol names several).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DisplayUnit<'a> {
     symbol: &'a str,
     prefixes: bool,
+    power: i8,
 }
 
 impl<'a> DisplayUnit<'a> {
@@ -39,9 +44,11 @@ impl<'a> DisplayUnit<'a> {
             let other = OTHER_KINDS.iter().find(|(s, d, _)| *s == symbol && *d == kind).map(|(.., p)| *p);
             other.or_else(|| policy_of_kind(symbol, kind).map(|p| !matches!(p, PrefixPolicy::None)))
         });
+        let power = power_of(symbol);
         Self {
             symbol,
-            prefixes: by_kind.unwrap_or_else(|| takes_prefix(symbol)),
+            prefixes: power != 0 && by_kind.unwrap_or_else(|| takes_prefix(symbol)),
+            power,
         }
     }
 
@@ -58,6 +65,25 @@ impl<'a> DisplayUnit<'a> {
     /// Whether there is no unit.
     pub fn is_empty(self) -> bool {
         self.symbol.is_empty()
+    }
+
+    /// The power of its first factor, which a prefix takes too: 1 for "m" and "m/s²", 2 for "m²", 3 for "m³/s", −1
+    /// for "m⁻¹". A prefix of ten to `p` on it scales the unit by ten to `p` times this.
+    pub fn power(self) -> i8 {
+        self.power
+    }
+
+    /// Whether it takes centi beside the prefixes by thousands: a power of the metre other than the first, "cm²",
+    /// "cm³".
+    pub fn takes_centi(self) -> bool {
+        self.prefixes && self.power != 1 && first_factor(self.symbol) == "m"
+    }
+}
+
+/// No unit.
+impl Default for DisplayUnit<'_> {
+    fn default() -> Self {
+        Self::from("")
     }
 }
 
@@ -102,6 +128,36 @@ fn first_factor(unit: &str) -> &str {
         })
         .map_or(unit.len(), |(i, _)| i);
     unit.get(..end).unwrap_or(unit)
+}
+
+/// The power written after the first factor of `unit`: superscript digits, or digits after an optional `^`, with an
+/// optional minus; 1 where none is written ("m", "m/s²", "N·m").
+fn power_of(unit: &str) -> i8 {
+    let rest = unit.get(first_factor(unit).len()..).unwrap_or("");
+    let rest = rest.strip_prefix('^').unwrap_or(rest);
+    let (negative, rest) = match rest.strip_prefix(['-', '\u{207b}']) {
+        Some(r) => (true, r),
+        None => (false, rest),
+    };
+    let digit = |c: char| match c {
+        '0'..='9' => c.to_digit(10),
+        '\u{2070}' => Some(0),
+        '\u{b9}' => Some(1),
+        '\u{b2}' => Some(2),
+        '\u{b3}' => Some(3),
+        '\u{2074}'..='\u{2079}' => Some(u32::from(c) - 0x2070),
+        _ => None,
+    };
+    let mut n: Option<i8> = None;
+    for d in rest.chars().map_while(digit) {
+        let Ok(d) = i8::try_from(d) else { break };
+        n = Some(n.unwrap_or(0).saturating_mul(10).saturating_add(d));
+    }
+    match n {
+        Some(n) if negative => n.saturating_neg(),
+        Some(n) => n,
+        None => 1,
+    }
 }
 
 /// The prefixes exact_units gives the named unit written `symbol`, by its symbol or an alias; None for a symbol it does
@@ -161,5 +217,40 @@ mod tests {
         assert_eq!(text(Some(Gram::DIM)), "12.5 mg");
         assert_eq!(text(Some(Acceleration::DIM)), "0.0125 g");
         assert_eq!(text(None), "0.0125 g");
+    }
+
+    /// TL-45: a unit's first factor carries its power, which a prefix takes too; centi only on a power of the metre.
+    /// A field of a known kind reads the same: 6.13e−5 m³ of a volume is "61.30 cm³" (TL-160).
+    #[test]
+    fn a_prefix_takes_the_power_of_its_factor() {
+        let powers = [
+            ("m", 1),
+            ("m/s\u{b2}", 1),
+            ("N\u{b7}m", 1),
+            ("m\u{b2}", 2),
+            ("m\u{b3}/s", 3),
+            ("m^2", 2),
+            ("m\u{207b}\u{b9}", -1),
+            ("m^-2", -2),
+            ("", 1),
+        ];
+        for (unit, power) in powers {
+            assert_eq!(DisplayUnit::from(unit).power(), power, "{unit}");
+        }
+        let centi = [
+            ("m\u{b2}", true),
+            ("m\u{b3}/s", true),
+            ("m", false),
+            ("V\u{b2}", false),
+            ("mm\u{b2}", false),
+        ];
+        for (unit, takes) in centi {
+            assert_eq!(DisplayUnit::from(unit).takes_centi(), takes, "{unit}: centi on a power of the metre only");
+        }
+        assert!(!DisplayUnit::from("m\u{2070}").takes_prefix(), "a power of zero takes none");
+        let volume = exact_units::Dim::new(0, 3, 0, 0, 0, 0, 0);
+        let v = 61.3e-6;
+        let text = crate::series::LaneDigits::of_value(v, 4, DisplayUnit::new("m\u{b3}", Some(volume))).value_text(v, "m\u{b3}");
+        assert_eq!(text, "61.30 cm\u{b3}");
     }
 }

@@ -810,6 +810,10 @@ checked against the code on 3 Dec 2026.
     bound (`LaneDigits`): "700 mm/s", "0.12 mm". A log axis prefixes each value. Ticks and ranges stay exact.
   - A unit without prefixes (`takes_prefix`: degrees, `g` as standard gravity, %, levels, units already prefixed, and
     those exact_units marks) writes plain decimals, from 0.001 at the finest: noise reads "0.00000 °", never "n°".
+  - A prefix binds to the unit's first factor and takes its power (`DisplayUnit::power`): 7.4e-4 m² is "740 mm²",
+    6.1e-5 m³ "61 cm³", 3e-6 m²/s "3 mm²/s", 0.01 N·m "10 mN·m"; "kg·m²" takes none. A power of the metre takes centi
+    too; the prefix puts the leading digit from 1 to 999, by thousands before centi, else the closest, the fraction
+    on a tie ("0.5 m²", not "5000 cm²"). Lanes, fixed widths, log ticks and fields alike.
   - Each lane's significant digits are a setting (`LaneDef::digits`, `Digits`): 3 unless set, the cursor readout one
     more; its menu steps them. Floats without a unit and decoded fields' floats round too; integers stay exact.
   - Where a lane counts them is a setting too (`LaneDef::digits_from`, `DigitsFrom`): over the range's span by
@@ -820,7 +824,8 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/series.rs` (`a_lanes_digits_set_what_its_cursor_writes`), `tests/it/layout.rs`
     (`lane_digits_read_across_their_version`, `lane_digits_from_and_readout_read_across_their_version`),
     `tests/it/series.rs` (`a_narrow_range_counts_its_digits_over_its_span`), `eventfull_gallery/tests/it/series.rs`; `eventfull_gpu` `autorange_*`;
-    `series::scale::tests` (`a_unit_without_prefixes_writes_plain_decimals`), `series::units::tests`,
+    `series::scale::tests` (`a_unit_without_prefixes_writes_plain_decimals`, `a_prefix_on_a_power_takes_the_power`,
+    `a_round_number_on_a_power_takes_the_power`, `a_lane_in_a_power_picks_its_prefix_by_the_power`), `series::units::tests`,
     `decode::tests::fields_write_floats_to_the_lanes_digits`; `eventfull_timeline/tests/ui/widget.rs`
     `the_lane_menu_sets_the_digits_of_its_values`.
   - Open: hover min, mean and max; RMS band; step interpolation; gap policy; reference lines; axis drag and wheel;

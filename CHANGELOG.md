@@ -40,9 +40,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `FILE_FORMAT_PATH` is removed (CORE-155).
 - **Breaking:** `FileFormat` is removed: core and view wire `w3.0`; w2 files are refused (CORE-155).
 - A live run that says no edge shows up to the frame's `Frame::run` end on the view's clock (TRK-2).
+- **Breaking:** `LaneDigits` has a `prefix_exp10` field; `LaneDigits::plain` builds one without a prefix (TL-45).
 
 ### Fixed
 
+- A prefix takes its unit's power: 61.3e-6 m³ reads "61.3 cm³", not "61.3 µm³" (TL-45).
 - The track dropdown in the view settings opens, and its choice applies; the popover stays open (TL-156).
 - A drag along time held past either end of the lanes pans the view, faster the further past (TL-159).
 - Live lanes draw nothing past the live edge their frame read, and the cursor's readout matches that frame (TRK-2).
