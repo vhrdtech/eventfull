@@ -1057,6 +1057,7 @@ mod tests {
                 path: vec![UNib32(1)],
                 keys: vec![],
                 item: None,
+                wire: Some(ww_tape::WireVersion::new(1, 0)),
             },
             label: "ev".into(),
             repeat: ww_tape::TrackRepeat::Stream,

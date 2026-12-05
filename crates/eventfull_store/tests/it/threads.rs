@@ -28,14 +28,7 @@ fn open(path: &std::path::Path) -> Store {
 }
 
 fn typed(path: &str, value: Vec<u8>) -> TypedItemOwned {
-    TypedItemOwned {
-        ty: eventfull_core::TypeRefOwned {
-            bundle: eventfull_core::SNAPSHOT_API_HASH.to_vec(),
-            krate: eventfull_core::crate_version().make_owned(),
-            path: path.into(),
-        },
-        value,
-    }
+    TypedItemOwned { ty: eventfull_core::type_ref_owned(path), value }
 }
 
 fn comment(text: &str, tags: &[&str], state: Option<ThreadState>) -> CommentOwned {

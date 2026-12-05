@@ -39,7 +39,7 @@ use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::*;
 use ww_tape::piece::TrackHash;
-use ww_tape::{EventsDef, TrackDefOwned, TrackKindOwned, TypeRefOwned};
+use ww_tape::{EventsDef, TrackDefOwned, TrackKindOwned};
 
 use crate::error::{Refused, StoreError};
 use crate::events::{EventTrack, EventsWriter};
@@ -499,17 +499,12 @@ fn lineage_key() -> ww_tape::TrackKey {
 
 /// The lineage track's definition, on clock number `clock`.
 pub(crate) fn lineage_def(clock: u32) -> TrackDefOwned {
-    let krate = eventfull_core::crate_version().make_owned();
     TrackDefOwned {
         number: ww_tape::TrackNum::new(LINEAGE_TRACK),
         key: lineage_key(),
         clock: ww_tape::ClockNum::new(clock),
         dimensions: Vec::new(),
-        items: ww_tape::ItemsOwned::ShrinkWrap(TypeRefOwned {
-            bundle: eventfull_core::SNAPSHOT_API_HASH.to_vec(),
-            krate,
-            path: CHECKPOINT_PATH.to_owned(),
-        }),
+        items: ww_tape::ItemsOwned::ShrinkWrap(eventfull_core::type_ref_owned(CHECKPOINT_PATH)),
         label: "eventfull.lineage".to_owned(),
         repeat: ww_tape::TrackRepeat::Stream,
         kind: TrackKindOwned::Events(EventsDef::INSTANTS),

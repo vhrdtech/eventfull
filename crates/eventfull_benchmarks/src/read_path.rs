@@ -67,6 +67,7 @@ fn def(n: u32) -> TrackDefOwned {
             path: vec![UNib32(1)],
             keys: vec![],
             item: None,
+            wire: Some(ww_tape::WireVersion::new(1, 0)),
         },
         label: "rx".into(),
         repeat: ww_tape::TrackRepeat::Stream,

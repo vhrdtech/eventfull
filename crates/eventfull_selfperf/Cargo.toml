@@ -17,7 +17,6 @@ eventfull_time = { workspace = true, features = ["std"] }
 exact_units = { workspace = true }
 shrink_wrap = { workspace = true, features = ["std"] }
 ww_tape = { workspace = true, features = ["std"] }
-ww_version = { workspace = true, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["time", "param", "std"] }
@@ -25,6 +24,7 @@ rustix = { workspace = true, features = ["time", "param", "std"] }
 [dev-dependencies]
 tempfile = { workspace = true }
 ve_alloc_count = { workspace = true }
+ww_version = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true

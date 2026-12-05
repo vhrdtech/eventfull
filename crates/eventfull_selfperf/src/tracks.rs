@@ -3,8 +3,9 @@
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
 use ww_tape::summary::{SeriesStats, SeriesSummarySpec};
-use ww_tape::{ClockNum, DimensionOwned, Element, ElementDesc, GridDefOwned, ItemsOwned, TrackDefOwned, TrackKindOwned, TrackNum};
-use ww_version::{FullVersionOwned, VersionOwned};
+use ww_tape::{
+    ClockNum, DimensionOwned, Element, ElementDesc, ForeignOwned, GridDefOwned, ItemsOwned, TrackDefOwned, TrackKindOwned, TrackNum,
+};
 
 /// The frame track: milliseconds a frame takes.
 ///
@@ -31,6 +32,8 @@ pub const INGEST_CHANNELS: [&str; 1] = ["items"];
 pub const SERIES: [&str; 4] = [FRAME, STORE, MEMORY, INGEST];
 /// The hitch track: one span per frame over budget, payload [crate::Hitch].
 pub const HITCH: &str = "selfperf.hitch";
+/// The name of the hitch payload's format: [crate::Hitch]'s own byte layout, not a wire_weaver type.
+pub const HITCH_FORMAT: &str = "eventfull_selfperf.hitch";
 
 /// A summary node at level 0 holds 2^this samples.
 const BASE_SHIFT: u8 = 6;
@@ -78,15 +81,14 @@ pub(crate) fn series(
     base(number, clock, label, (items, kind))
 }
 
-/// The hitch track: spans with flags.
+/// The hitch track: spans with flags, items in [HITCH_FORMAT].
 pub(crate) fn hitch(number: u32, clock: u32) -> TrackDefOwned {
     let kind = TrackKindOwned::Events(eventfull_core::EventsDef { ends: eventfull_core::Ends::Spans, flags: true });
-    let items = ItemsOwned::WireWeaver {
-        api: FullVersionOwned::new("eventfull_selfperf".into(), VersionOwned::new(1, 0, 0)),
-        bundle: vec![],
-        path: vec![UNib32(number)],
-        keys: vec![],
-        item: None,
-    };
+    let items = ItemsOwned::Foreign(ForeignOwned {
+        name: HITCH_FORMAT.to_owned(),
+        media_type: String::new(),
+        version: "1".to_owned(),
+        schema: Vec::new(),
+    });
     base(number, clock, HITCH, (items, kind))
 }

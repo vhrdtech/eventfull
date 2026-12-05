@@ -6,7 +6,7 @@
 
 use eventfull_core::{
     EventsDef, FrameType, ItemsOwned, KEY_PATH, Key, PACKET_PATH, PacketOwned, Ratio32, RunId, StreamKind, StreamMediaOwned,
-    StreamParamsOwned, StreamSetupOwned, TypeRefOwned, VideoParamsOwned,
+    StreamParamsOwned, StreamSetupOwned, VideoParamsOwned,
 };
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
@@ -174,11 +174,7 @@ fn media_def(label: &str, (clock, number): (u32, u32), path: &str, kind: EventsD
         key: ww_tape::track_key(0x5a3e, &[ww_tape::Segment::Name(label)]),
         clock: ww_tape::ClockNum::new(clock),
         dimensions: vec![DimensionOwned { name: "input".into(), value: label.into() }],
-        items: ItemsOwned::ShrinkWrap(TypeRefOwned {
-            bundle: eventfull_core::SNAPSHOT_API_HASH.to_vec(),
-            krate: eventfull_core::crate_version().make_owned(),
-            path: path.to_owned(),
-        }),
+        items: ItemsOwned::ShrinkWrap(eventfull_core::type_ref_owned(path)),
         label: label.into(),
         repeat: ww_tape::TrackRepeat::Stream,
         kind: TrackKindOwned::Events(kind),

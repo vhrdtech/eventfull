@@ -645,6 +645,11 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/live.rs`, `write.rs`, `store.rs`.
   - Tested: `store::a_run_s_live_edge_is_what_its_writer_said` on both backings.
   - Open: a run another process writes has none: the follower reads no live edge.
+- ✅ **CORE-154 stored-type-wire**
+  - Every track and typed item of eventfull_core's types states its wire version (`type_ref`, `type_ref_owned`);
+    ww_tape 0.20.0 refuses a stored type on `w0` or stating none. The self-perf hitch items are a foreign format.
+  - Where: `eventfull_core/src/lib.rs`; `eventfull_selfperf/src/tracks.rs` (`HITCH_FORMAT`).
+  - Tested: `eventfull_core/tests/it/round_trip.rs` `type_ref_names_this_schema`.
 
 ## Timeline widget (`TL`)
 

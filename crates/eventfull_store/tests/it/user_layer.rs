@@ -41,14 +41,7 @@ fn marker(project: &ProjectFile, n: u64, at: i64) -> UserItemOwned {
         id: EntryRef::Project(ProjectRef { project: project.id(), ordinal: 1000 + n }),
         anchors: vec![AnchorOwned { clock: HOST, place: Place::At(Tick(at)), on: OnOwned::Time }],
         parent: None,
-        payload: TypedItemOwned {
-            ty: eventfull_core::TypeRefOwned {
-                bundle: eventfull_core::SNAPSHOT_API_HASH.to_vec(),
-                krate: eventfull_core::crate_version().make_owned(),
-                path: "Marker".into(),
-            },
-            value: Vec::new(),
-        },
+        payload: TypedItemOwned { ty: eventfull_core::type_ref_owned("Marker"), value: Vec::new() },
         based_on: None,
     }
 }

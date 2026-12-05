@@ -50,6 +50,7 @@ pub fn track(number: u32, clock: u32, label: &str, input: &str, kind: EventsDef)
             path: vec![UNib32(number)],
             keys: vec![],
             item: None,
+            wire: Some(ww_tape::WireVersion::new(1, 0)),
         },
         label: label.into(),
         repeat: ww_tape::TrackRepeat::Stream,

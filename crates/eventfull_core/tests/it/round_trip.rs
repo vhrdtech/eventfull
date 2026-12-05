@@ -27,16 +27,8 @@ pub(crate) fn version() -> FullVersionOwned {
     FullVersionOwned::new("vad".into(), VersionOwned::new(0, 4, 1))
 }
 
-fn type_ref(path: &str) -> TypeRefOwned {
-    TypeRefOwned {
-        bundle: SNAPSHOT_API_HASH.to_vec(),
-        krate: crate_version().make_owned(),
-        path: path.into(),
-    }
-}
-
 pub(crate) fn typed(path: &str, value: Vec<u8>) -> TypedItemOwned {
-    TypedItemOwned { ty: type_ref(path), value }
+    TypedItemOwned { ty: eventfull_core::type_ref_owned(path), value }
 }
 
 pub(crate) fn span(a: i64, b: i64) -> TickSpan {
@@ -390,12 +382,13 @@ fn track_id_is_ww_tapes() {
 
 #[test]
 fn type_ref_names_this_schema() {
-    let r = type_ref("RunRecord");
-    let lib = eventfull_core::type_ref("RunRecord");
-    assert_eq!(lib.path, r.path);
+    let owned = type_ref_owned("RunRecord");
+    let lib = type_ref("RunRecord");
+    assert_eq!(lib.path, owned.path);
     assert_eq!(lib.krate.crate_id, "eventfull_core");
     assert_eq!(lib.krate, crate_version());
     assert_eq!(lib.bundle.as_slice(), SNAPSHOT_API_HASH.as_slice());
+    assert_eq!((lib.wire, owned.wire), (Some(VERSION), Some(VERSION)), "the crate's wire version");
 }
 
 #[test]

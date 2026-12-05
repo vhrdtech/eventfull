@@ -12,9 +12,7 @@ use eventfull_core::{ChainEntryOwned, ChainRef, RunDescribeOwned, RunId, RunReco
 use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::open::DescribeError;
-use ww_tape::{
-    ClockDefOwned, ClockMapOwned, ClockNum, Describe, DescribeOwned, ItemsOwned, TrackDefOwned, TrackNum, TypeRefOwned, TypedItemOwned,
-};
+use ww_tape::{ClockDefOwned, ClockMapOwned, ClockNum, Describe, DescribeOwned, ItemsOwned, TrackDefOwned, TrackNum, TypedItemOwned};
 
 use crate::error::{Refused, StoreError};
 use crate::livelog::{LIVE_LOG_CLOCK, LIVE_LOG_TRACK};
@@ -128,11 +126,7 @@ pub(crate) fn store_track(number: u32, clock: u32, name: &str, item: &str) -> Tr
         key: store_key(name),
         clock: ClockNum::new(clock),
         dimensions: Vec::new(),
-        items: ItemsOwned::ShrinkWrap(TypeRefOwned {
-            bundle: eventfull_core::SNAPSHOT_API_HASH.to_vec(),
-            krate: eventfull_core::crate_version().make_owned(),
-            path: item.to_owned(),
-        }),
+        items: ItemsOwned::ShrinkWrap(eventfull_core::type_ref_owned(item)),
         label: name.to_owned(),
         repeat: ww_tape::TrackRepeat::Stream,
         kind: ww_tape::TrackKindOwned::Events(ww_tape::EventsDef::INSTANTS),
@@ -786,12 +780,7 @@ const MANIFEST_TRACKS_MAX: usize = 64;
 
 /// A typed item of `eventfull_core`'s type at `path`.
 fn eventfull_item(path: &str, value: Vec<u8>) -> TypedItemOwned {
-    let ty = TypeRefOwned {
-        bundle: eventfull_core::SNAPSHOT_API_HASH.to_vec(),
-        krate: eventfull_core::crate_version().make_owned(),
-        path: path.to_owned(),
-    };
-    TypedItemOwned { ty, value }
+    TypedItemOwned { ty: eventfull_core::type_ref_owned(path), value }
 }
 
 /// Whether a typed item is of `eventfull_core`'s type at `path`, of whatever version.

@@ -291,6 +291,7 @@ fn own_track(number: u32, clock: u32) -> ww_tape::TrackDefOwned {
             path: vec![UNib32(number)],
             keys: vec![],
             item: None,
+            wire: Some(ww_tape::WireVersion::new(1, 0)),
         },
         label: "app".into(),
         repeat: ww_tape::TrackRepeat::Stream,

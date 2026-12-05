@@ -46,6 +46,7 @@ pub(crate) fn def(number: u32, label: &str, relations: Vec<RelationDefOwned>) ->
             path: vec![UNib32(number)],
             keys: vec![],
             item: None,
+            wire: Some(ww_tape::WireVersion::new(1, 0)),
         },
         label: label.into(),
         repeat: ww_tape::TrackRepeat::Stream,

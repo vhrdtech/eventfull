@@ -31,7 +31,7 @@ use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 use ww_tape::{
     BlockId, BlockKind, BlockWriter, ChainOptions, ClockNum, ClockOrigin, ClockSpec, ClockTime, EventsDef, Items, Magnitude, PieceTapes,
-    Segment, TrackKind, TrackNum, TrackRepeat, TrackSpec, TypeRef,
+    Segment, TrackKind, TrackNum, TrackRepeat, TrackSpec,
 };
 use ww_tape_fs::FilePieces;
 use ww_tape_mux::{MuxOptions, TapeMux};
@@ -962,11 +962,7 @@ fn entry_track(clock: ClockNum, name: &'static str, owner: [u8; 32]) -> TrackSpe
         key: store_key(name),
         clock,
         dimensions: RefVec::Slice { slice: &[] },
-        items: Items::ShrinkWrap(TypeRef {
-            bundle: RefVec::Slice { slice: &eventfull_core::SNAPSHOT_API_HASH },
-            krate: eventfull_core::crate_version(),
-            path: ENTRY_PATH,
-        }),
+        items: Items::ShrinkWrap(eventfull_core::type_ref(ENTRY_PATH)),
         label: name,
         repeat: TrackRepeat::Stream,
         kind: TrackKind::Events(EventsDef::INSTANTS),

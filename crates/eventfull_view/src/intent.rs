@@ -7,7 +7,7 @@ use core::fmt;
 
 use eventfull_core::{
     Actor, AnchorOwned, CallOwned, CommentOwned, DeleteItem, DrawOn, DrawingOwned, EntryOwned, EntryRef, GradeOwned, ItemRef, LabelOwned,
-    MarkerOwned, OnOwned, OpenId, Place, SNAPSHOT_API_HASH, Tick, TickSpan, TypeRefOwned, TypedItemOwned, UserItemOwned, crate_version,
+    MarkerOwned, OnOwned, OpenId, Place, Tick, TickSpan, TypedItemOwned, UserItemOwned,
 };
 use shrink_wrap::prelude::{SerializeShrinkWrapOwned, ShrinkWrapError};
 
@@ -307,10 +307,5 @@ fn replaced(old: &UserItemOwned, new: UserItemOwned) -> (CallOwned, Vec<CallOwne
 /// The value did not encode.
 pub fn typed(path: &str, value: &impl SerializeShrinkWrapOwned) -> Result<TypedItemOwned, IntentError> {
     let value = value.to_ww_bytes_owned().map_err(IntentError::Encode)?;
-    let ty = TypeRefOwned {
-        bundle: SNAPSHOT_API_HASH.to_vec(),
-        krate: crate_version().make_owned(),
-        path: path.to_owned(),
-    };
-    Ok(TypedItemOwned { ty, value })
+    Ok(TypedItemOwned { ty: eventfull_core::type_ref_owned(path), value })
 }

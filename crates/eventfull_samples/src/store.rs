@@ -30,6 +30,7 @@ pub fn error_type() -> ww_tape::TypeRefOwned {
         bundle: ERROR_BUNDLE.to_vec(),
         krate: ww_version::FullVersionOwned::new("samples".into(), ww_version::VersionOwned::new(1, 0, 0)),
         path: "can::Error".to_owned(),
+        wire: Some(ww_version::WireVersion::new(1, 0)),
     }
 }
 

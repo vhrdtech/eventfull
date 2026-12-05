@@ -32,11 +32,7 @@ fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
 
 /// An item type of `eventfull_core`'s bundle at `path`.
 fn core_type(path: &str) -> TypeRefOwned {
-    TypeRefOwned {
-        bundle: eventfull_core::SNAPSHOT_API_HASH.to_vec(),
-        krate: eventfull_core::crate_version().make_owned(),
-        path: path.to_owned(),
-    }
+    eventfull_core::type_ref_owned(path)
 }
 
 fn with_core_bundle() -> Decoders {
@@ -51,7 +47,12 @@ fn with_core_bundle() -> Decoders {
 fn older_core_type(path: &str) -> TypeRefOwned {
     let mut krate = eventfull_core::crate_version().make_owned();
     krate.version.minor = shrink_wrap::UNib32(krate.version.minor.0 + 1000);
-    TypeRefOwned { bundle: vec![0x01; 8], krate, path: path.to_owned() }
+    TypeRefOwned {
+        bundle: vec![0x01; 8],
+        krate,
+        path: path.to_owned(),
+        wire: Some(eventfull_core::VERSION),
+    }
 }
 
 #[test]
@@ -324,6 +325,7 @@ fn fields_of_a_generic_type_decode() {
         bundle: added.hash.to_vec(),
         krate: d.newest.get(&added.krate).and_then(|b| b.ext_crates.first()).expect("taken").clone(),
         path: "Reading".to_owned(),
+        wire: Some(ww_tape::WireVersion::new(1, 0)),
     };
     let decoder = d.for_track(&ItemsOwned::ShrinkWrap(t));
     assert_eq!(decoder.kind(), DecoderKind::Fields);
@@ -363,6 +365,7 @@ fn fields_write_floats_to_the_lanes_digits() {
         bundle: added.hash.to_vec(),
         krate: d.newest.get(&added.krate).and_then(|b| b.ext_crates.first()).expect("taken").clone(),
         path: "Sensor".to_owned(),
+        wire: Some(ww_tape::WireVersion::new(1, 0)),
     };
     let decoder = d.for_track(&ItemsOwned::ShrinkWrap(t));
     assert_eq!((decoder.kind(), decoder.digits()), (DecoderKind::Fields, Digits::DEFAULT));

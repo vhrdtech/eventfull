@@ -6,7 +6,7 @@ use eventfull_store::{CloseAs, ProjectFile, ProjectOptions, Refused, RunOptions,
 use shrink_wrap::prelude::*;
 use ww_tape::{
     BlockId, BlockKind, BlockWriter, ChainOptions, ClockOrigin, ClockSpec, ClockTime, EventsDef, Items, Magnitude, MemPieces, PieceTapes,
-    Segment, SessionTag, TrackKind, TrackRepeat, TrackSpec, TypeRef, TypedItem,
+    Segment, SessionTag, TrackKind, TrackRepeat, TrackSpec, TypedItem,
 };
 use ww_tape_mux::{ItemCarry, MuxOptions, TapeMux};
 
@@ -44,11 +44,7 @@ fn head_of(wire: Option<WireVersion>) -> Vec<u8> {
             key: ww_tape::track_key(root, &[Segment::Name(eventfull_store::project::PROJECT_TRACK)]),
             clock,
             dimensions: RefVec::Slice { slice: &[] },
-            items: Items::ShrinkWrap(TypeRef {
-                bundle: RefVec::Slice { slice: &eventfull_core::SNAPSHOT_API_HASH },
-                krate: eventfull_core::crate_version(),
-                path: eventfull_store::project::ENTRY_PATH,
-            }),
+            items: Items::ShrinkWrap(eventfull_core::type_ref(eventfull_store::project::ENTRY_PATH)),
             label: "project",
             repeat: TrackRepeat::Stream,
             kind: TrackKind::Events(EventsDef::INSTANTS),

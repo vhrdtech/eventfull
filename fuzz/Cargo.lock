@@ -278,7 +278,7 @@ dependencies = [
 [[package]]
 name = "exact_units"
 version = "0.1.0"
-source = "git+https://github.com/romixlab/exact_units#59fe9c7604097b5825718c9b32f41f14b12aa31f"
+source = "git+https://github.com/romixlab/exact_units#05a86f5fa2353254b585391a4317f4f8f2274615"
 dependencies = [
  "libm",
  "serde",
@@ -940,8 +940,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape"
-version = "0.19.0"
-source = "git+https://github.com/vhrdtech/ww_tape#db5b583499e86ccc64f4dba44d5f127231976045"
+version = "0.20.0"
+source = "git+https://github.com/vhrdtech/ww_tape#e60d18bddaf37cc7497629f3a8e66c950d1edd3c"
 dependencies = [
  "blake3",
  "exact_units",
@@ -953,8 +953,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_codecs"
-version = "0.19.0"
-source = "git+https://github.com/vhrdtech/ww_tape#db5b583499e86ccc64f4dba44d5f127231976045"
+version = "0.20.0"
+source = "git+https://github.com/vhrdtech/ww_tape#e60d18bddaf37cc7497629f3a8e66c950d1edd3c"
 dependencies = [
  "crc",
  "lz4_flex",
@@ -962,8 +962,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_fs"
-version = "0.19.0"
-source = "git+https://github.com/vhrdtech/ww_tape#db5b583499e86ccc64f4dba44d5f127231976045"
+version = "0.20.0"
+source = "git+https://github.com/vhrdtech/ww_tape#e60d18bddaf37cc7497629f3a8e66c950d1edd3c"
 dependencies = [
  "libc",
  "rustix",
@@ -976,8 +976,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_mux"
-version = "0.19.0"
-source = "git+https://github.com/vhrdtech/ww_tape#db5b583499e86ccc64f4dba44d5f127231976045"
+version = "0.20.0"
+source = "git+https://github.com/vhrdtech/ww_tape#e60d18bddaf37cc7497629f3a8e66c950d1edd3c"
 dependencies = [
  "exact_units",
  "shrink_wrap",
@@ -987,8 +987,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_summary"
-version = "0.19.0"
-source = "git+https://github.com/vhrdtech/ww_tape#db5b583499e86ccc64f4dba44d5f127231976045"
+version = "0.20.0"
+source = "git+https://github.com/vhrdtech/ww_tape#e60d18bddaf37cc7497629f3a8e66c950d1edd3c"
 dependencies = [
  "exact_units",
  "ww_tape",

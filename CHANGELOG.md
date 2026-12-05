@@ -12,6 +12,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_core::type_ref_owned`; type refs to eventfull_core's types state its wire version (CORE-154).
+
+### Changed
+
+- **Breaking:** takes ww_tape 0.20.0: `TypeRef` and `Items::WireWeaver` gain `wire`; w0 or unstated types are refused (CORE-154).
+- **Breaking:** core wire `w2.2` and view wire `w2.4`, for ww_tape's wire `w1.1` (CORE-154).
+- The self-perf hitch track's items are the foreign format `eventfull_selfperf.hitch`, not a made-up API (CORE-154).
+
 ## [0.61.0] - 2026-12-05
 
 ### Added

@@ -118,6 +118,7 @@ fn track_def(run: usize, track: usize, (number, clock): (u32, u32), spans: bool)
             path: vec![UNib32(number)],
             keys: vec![],
             item: None,
+            wire: Some(ww_tape::WireVersion::new(1, 0)),
         },
         label,
         repeat: ww_tape::TrackRepeat::Stream,

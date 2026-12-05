@@ -23,7 +23,7 @@ use std::sync::Arc;
 use eventfull_core::{Ends, EventsDef, ItemRef, OriginStretch, RunId, StoreNote, TrackId};
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
-use ww_tape::{DimensionOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
+use ww_tape::{DimensionOwned, TrackDefOwned, TrackKindOwned};
 
 use crate::error::{RunRefused, StoreError, io};
 use crate::events::EventsWriter;
@@ -71,17 +71,12 @@ pub(crate) fn origin_defs(def: &TrackDefOwned, number: u32) -> OriginDefs {
         let mut dimensions = def.dimensions.clone();
         dimensions.push(DimensionOwned { name: ORIGIN_DIMENSION.0.to_owned(), value: value.to_owned() });
         dimensions.sort_by(|a, b| a.name.cmp(&b.name));
-        let krate = eventfull_core::crate_version().make_owned();
         TrackDefOwned {
             number: ww_tape::TrackNum::new(number),
             key: def.key,
             clock: def.clock,
             dimensions,
-            items: ww_tape::ItemsOwned::ShrinkWrap(TypeRefOwned {
-                bundle: eventfull_core::SNAPSHOT_API_HASH.to_vec(),
-                krate,
-                path: ORIGIN_PATH.to_owned(),
-            }),
+            items: ww_tape::ItemsOwned::ShrinkWrap(eventfull_core::type_ref_owned(ORIGIN_PATH)),
             label: format!("{}.{label}", def.label),
             repeat: ww_tape::TrackRepeat::Stream,
             kind: TrackKindOwned::Events(EventsDef { ends, flags: false }),

@@ -76,11 +76,7 @@ fn def(number: u32, spec: &PacketTrackSpec, key: TrackKey, label: &str, item: &s
 
 /// The type of `eventfull_core` at `path`, as a track names its items' type.
 pub fn item_type(path: &str) -> TypeRefOwned {
-    TypeRefOwned {
-        bundle: eventfull_core::SNAPSHOT_API_HASH.to_vec(),
-        krate: eventfull_core::crate_version().make_owned(),
-        path: path.to_owned(),
-    }
+    eventfull_core::type_ref_owned(path)
 }
 
 /// Whether `def`'s items are `eventfull_core`'s type at `path`, of any version of the crate.

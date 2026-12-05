@@ -94,11 +94,7 @@ fn items() -> Vec<Item> {
 #[test]
 fn a_packet_track_reads_as_frame_types_and_sizes() {
     let decoders = Decoders::default();
-    let ty = eventfull_core::TypeRefOwned {
-        bundle: eventfull_core::SNAPSHOT_API_HASH.to_vec(),
-        krate: eventfull_core::crate_version().make_owned(),
-        path: PACKET_PATH.to_owned(),
-    };
+    let ty = eventfull_core::type_ref_owned(PACKET_PATH);
     let track = decoders.for_track(&eventfull_core::ItemsOwned::ShrinkWrap(ty));
     assert_eq!(track.kind(), DecoderKind::Registered, "eventfull's own packet type has a decoder by default");
     let run = events_run(ns_clock().expect("a clock"), "src.video", items()).expect("a run");
