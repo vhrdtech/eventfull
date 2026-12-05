@@ -102,6 +102,8 @@ pub use sources::{
 };
 pub use store::{Aborted, Change, Follow, HeldRelations, HeldRun, Store, StoreOptions, StoreSnapshot, StoreWriter, Subscription};
 pub use straighten::Straightened;
+/// A series of bits' summaries per channel and node, as [NodeView::bits] holds them.
+pub use ww_tape_summary::{BitState, BitStats};
 pub use threads::{
     AnchorState, Author, Edited, GoneWhy, Openness, Post, Resolution, ResolvedThread, Revision, Scope, Thread, ThreadFilter, ViewClock,
 };

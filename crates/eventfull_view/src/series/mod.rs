@@ -19,8 +19,9 @@
 //! raw samples per point, and [STRETCHES_PER_PX_MAX] stretches; past a bound the lane says where it stopped
 //! ([SeriesLane::truncated_at]).
 //!
-//! A series of bits draws as a digital lane: a thin row per channel, filled where a bit is set ([BitRun]). Bits keep
-//! no summaries, so zoomed out its samples are read raw within the same bound, folded into groups of samples.
+//! A series of bits draws as a digital lane: a thin row per channel, filled where a bit is set ([BitRun]). Zoomed out,
+//! it folds the track's bit summaries into groups of samples as an envelope folds statistics, the same level picked;
+//! samples are read only where no node covers.
 //!
 //! A series of angles that wraps ([Wrap]) draws on the wrap's range: a line and an envelope that pass one end go on from
 //! the other, never across the lane ([Wrap] says how its columns are folded from summaries).
@@ -1073,6 +1074,7 @@ struct Scratch {
     block: Vec<read::Acc>,
     raw: read::RawBufs,
     bits: bits::FoldBufs,
+    bit_nodes: bits::NodeList,
     columns: SeriesColumns,
     summary: SummaryRead,
     /// The samples at the cursor.
@@ -1309,7 +1311,7 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     if let Some(s) = first {
         out.level = level_of(s.source).and_then(|i| track.levels_of(s.source).get(i)).map(|(l, _)| *l);
     }
-    if !envelope || digital {
+    if !envelope {
         out.answered = Some(Answered::Samples);
     }
     let mut reads = Reads {
@@ -1321,7 +1323,8 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     if digital {
         let group = if envelope { width.get() } else { 1 };
         out.column_samples = if envelope { group } else { 0 };
-        fold_bits(chains, track, (group, input.end.map(|e| e.0)), (&along, &mut reads), out)?;
+        let level = if envelope { &level_of as &dyn Fn(usize) -> Option<usize> } else { &|_| None };
+        fold_bits(chains, track, (group, input.end.map(|e| e.0), level), (&along, &mut reads), out)?;
     }
     for k in 0..out.scratch.visible.len() {
         if digital {
@@ -1457,15 +1460,17 @@ fn value_ticks(out: &mut SeriesLane, value_axis: ValueAxis, input: &SeriesLaneIn
 }
 
 /// Folds the samples of every stretch `out` shows into its bits, `group` samples a group, within what `reads` has
-/// left: whole groups on the grid from sample 0, each sample holding until the next.
+/// left: whole groups on the grid from sample 0, each sample holding until the next. A stretch where `level` names a
+/// summary level folds that level's bit summaries, merged in groups as wide as a column where whole blocks lie in
+/// range; samples are read only where no node covers. The first stretch's answer goes to `out.answered`.
 fn fold_bits<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     chains: &C,
     track: &SeriesTrack,
-    (group, end): (u64, Option<i64>),
+    (group, end, level): (u64, Option<i64>, &dyn Fn(usize) -> Option<usize>),
     (along, reads): (&dyn Fn(i64) -> f64, &mut Reads),
     out: &mut SeriesLane,
 ) -> Result<(), SeriesLaneError> {
-    let Scratch { visible, raw, bits: bufs, .. } = &mut out.scratch;
+    let Scratch { visible, raw, bits: bufs, summary, bit_nodes, .. } = &mut out.scratch;
     let last = track.stretches.len().checked_sub(1);
     for v in visible.iter() {
         let Some(ls) = track.stretches.get(v.stretch) else { continue };
@@ -1484,16 +1489,47 @@ fn fold_bits<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         };
         let start = (v.range.start / group * group).max(samples.start);
         let end = v.range.end.div_ceil(group).saturating_mul(group).min(samples.end);
-        let r = reads.clip_raw(start..end.max(start), &at);
-        let mut fold = bits::Fold::new(bufs, &mut out.bits, (track.channels, group), samples, &along_of);
-        let mut took = 0;
+        let range = start..end.max(start);
+        let levels = track.levels_of(ls.source);
         let ch = track.channels.max(1);
-        read::visit_raw(chain, (track.track, track.element), r, raw, &mut |first, values| {
-            took += values.len() / ch;
-            fold.add(first, values);
-        })?;
+        bit_nodes.clear();
+        let mut answered = Answered::Samples;
+        match level(ls.source).and_then(|i| levels.get(i)) {
+            Some(&(lvl, size)) => {
+                let most = u64::try_from(reads.nodes_left).unwrap_or(u64::MAX).saturating_mul(size);
+                let r = reads.clip(range, most, &at);
+                // a column's worth of nodes merged: at most the store's largest group
+                let g = u8::try_from((group / size.max(1)).checked_ilog2().unwrap_or(0)).unwrap_or(u8::MAX);
+                answered = Answered::Nodes { level: lvl, group: g };
+                let mut n = 0;
+                chain.series_reads(track.track)?.visit_grouped(lvl, r.clone(), g, summary, |node| {
+                    n += 1;
+                    bit_nodes.push(node.first_item, node.items, node.bits, &samples);
+                })?;
+                reads.took_nodes(n);
+                bit_nodes.uncovered(&summary.uncovered, &r);
+            }
+            None => bit_nodes.uncovered(std::slice::from_ref(&range), &range),
+        }
+        if out.answered.is_none() {
+            out.answered = Some(answered);
+        }
+        let mut fold = bits::Fold::new(bufs, &mut out.bits, (track.channels, group), samples, &along_of);
+        for piece in bit_nodes.in_order() {
+            match piece {
+                bits::NodePiece::Node(first, items, b) => fold.add_node(first, items, b),
+                bits::NodePiece::Raw(r) => {
+                    let r = reads.clip_raw(r, &at);
+                    let mut took = 0;
+                    read::visit_raw(chain, (track.track, track.element), r, raw, &mut |first, values| {
+                        took += values.len() / ch;
+                        fold.add(first, values);
+                    })?;
+                    reads.took_raw(took);
+                }
+            }
+        }
         fold.finish();
-        reads.took_raw(took);
     }
     Ok(())
 }

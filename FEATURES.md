@@ -1378,10 +1378,11 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-155 bit-lanes**
   - A series of bits is a digital lane: a thin named row per channel, filled where set; zoomed out, a group of samples
     set and clear both is lighter. The cursor reads each bit as true or false.
-  - Where: `eventfull_view/src/series/bits.rs` (`BitRun`), `eventfull_gpu/src/series.rs`; gallery page "Bits as a
-    digital lane".
+  - Zoomed out, the lane folds ww_tape's bit summaries (`BitStats`, SUM-5) at the level an envelope would read;
+    samples are read only where no node covers.
+  - Where: `eventfull_view/src/series/bits.rs` (`BitRun`, `NodeList`), `eventfull_gpu/src/series.rs`;
+    `eventfull_store/src/read/series_summaries.rs` (`NodeView::bits`); gallery page "Bits as a digital lane".
   - Tested: `eventfull_view/tests/it/series_bits.rs`; the gallery's page snapshot.
-  - Open: bits keep no summaries in ww_tape, so past 64 samples a point the lane stops at the raw read bound.
 - ✅ **TL-156 view-settings**
   - A gear, a third button beside the orientation switch's → and ↓, opens a popover of view settings that the layout
     saves.

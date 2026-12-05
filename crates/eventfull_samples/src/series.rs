@@ -99,12 +99,8 @@ fn def_nodes(
             channels: UNib32(u32::from(channels)),
             period,
             scale,
-            // ww_tape keeps no summaries of bits
-            summaries: (element != Element::Bool).then(|| SeriesSummarySpec {
-                base_shift,
-                stats: SeriesStats::all(ElementDesc::of(element)),
-                clip: None,
-            }),
+            // bits keep bit summaries: no statistics of their own
+            summaries: Some(SeriesSummarySpec { base_shift, stats: SeriesStats::all(ElementDesc::of(element)), clip: None }),
             media: None,
             axes: Vec::new(),
         }),
@@ -228,7 +224,7 @@ pub fn floats_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, valu
 }
 
 /// A finished run of one stretch of bits from 0 s on `clock`, `channels` per sample at `rate_hz`, each sample's
-/// channels in turn: a series without summaries.
+/// channels in turn, with bit summaries.
 pub fn bits_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, values: &[bool]) -> Result<SeriesRun, SampleError> {
     let mut key = series_key("bits", &clock, label, (channels, rate_hz)).u64(values.len() as u64);
     for chunk in values.chunks(8) {
