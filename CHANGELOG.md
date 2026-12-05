@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.61.0] - 2026-12-05
+
 ### Added
 
 - `CommentWriter`: comment changes go to the host's writer; the `Editor` is the local one (MRK-5).
