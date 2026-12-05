@@ -19,7 +19,9 @@ use eventfull_selfperf::{LaneCost, SelfPerf};
 use eventfull_store::{CloseAs, MemoryBound, RunFile, RunOptions};
 use eventfull_time::Tick;
 use eventfull_timeline::cut::Cut;
+use eventfull_timeline::input::set_input_map;
 use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider, paint_lane};
+use eventfull_view::{InputMap, WheelPreset};
 use ww_version::{FullVersionOwned, VersionOwned};
 
 /// Light or dark, as the theme switch shows it.
@@ -226,6 +228,8 @@ pub struct Settings {
     pub theme: ThemeChoice,
     /// Which way time runs.
     pub orientation: Orientation,
+    /// The wheel preset's id (IX-23); an unknown one is eventfull's.
+    pub wheel: String,
     /// The UI zoom, relative to the display's native scale.
     pub scale: Scale,
     /// The text size, relative to the design's.
@@ -595,6 +599,8 @@ impl Gallery {
         if self.settings.continuous {
             ctx.request_repaint();
         }
+        let wheel = WheelPreset::from_id(&self.settings.wheel).unwrap_or_default();
+        set_input_map(&ctx, InputMap { wheel });
         let fonts_bound = theme::install_fonts(&ctx);
         theme::install_tooltip_delay(&ctx);
         let render_state = self.render_state.as_ref();
@@ -684,6 +690,8 @@ impl Gallery {
                 ui.selectable_value(&mut s.orientation, o, o.label());
             }
             ui.separator();
+            wheel_switch(ui, &mut s.wheel);
+            ui.separator();
             ui.label("Zoom");
             let native = ui.ctx().native_pixels_per_point().unwrap_or(1.0);
             for sc in Scale::ALL {
@@ -756,6 +764,28 @@ impl Gallery {
         if let Some(name) = picked {
             name.clone_into(&mut self.settings.page);
         }
+    }
+}
+
+/// The wheel presets in a menu, which keeps the switches on their lines.
+fn wheel_switch(ui: &mut Ui, id: &mut String) {
+    let chosen = WheelPreset::from_id(id).unwrap_or_default();
+    let shown = ui.menu_button(format!("Wheel: {}", chosen.title()), |ui| {
+        for p in WheelPreset::ALL {
+            if ui.selectable_label(chosen == p, p.title()).on_hover_text(wheel_hover(p)).clicked() {
+                p.id().clone_into(id);
+                ui.close();
+            }
+        }
+    });
+    shown.response.on_hover_text(wheel_hover(chosen));
+}
+
+/// What `preset`'s keys do over a timeline, for its switch's hover.
+fn wheel_hover(preset: WheelPreset) -> &'static str {
+    match preset {
+        WheelPreset::Eventfull => "Over a timeline: Ctrl and the wheel zoom, Shift scrolls time, Alt scrolls five times as far",
+        WheelPreset::Resolve => "Over a timeline: Alt and the wheel zoom, Ctrl scrolls time, Shift scrolls five times as far",
     }
 }
 

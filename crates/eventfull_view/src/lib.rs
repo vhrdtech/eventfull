@@ -30,7 +30,9 @@
 //! - [Transport]: replay (IX-15, IX-22): play, pause, the J / K / L speed steps and follow, the playhead moved by a [PlayClock] or
 //!   put by the host's player (IX-21).
 //! - [frames]: video frames from the host (TL-38): the [FrameSource](frames::FrameSource) seam, YUV pictures, the
-//!   picture lane of frames at zoom and the frame view at the cursor.
+//!   picture lane of frames at zoom and the frame view at the cursor, with its zoom and pan (TL-168).
+//! - [InputMap]: the host's one input mapping for all its views (IX-23): which keys zoom, scroll or hurry the wheel,
+//!   by [WheelPreset].
 //! - [jump]: where a lane's previous and next data lie outside the window (TL-27), for its jump buttons.
 //! - [comments]: comment threads (MRK-5) read from the store, filtered, placed in rows on the commentary lane, one
 //!   focused with its anchors lit on their lanes, jumps between threads and anchors, and the composer's draft posted
@@ -64,6 +66,7 @@ pub mod events;
 mod exact;
 pub mod frames;
 pub mod icons;
+mod input;
 mod intent;
 pub mod jump;
 pub mod lanes;
@@ -100,6 +103,7 @@ pub use command::{
 pub use context::{Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
 pub use dropped::DroppedMark;
 pub use exact::civil_from_days;
+pub use input::{InputMap, WheelKey, WheelKeys, WheelPreset};
 pub use intent::{EditIntent, EntryStamp, IntentError, ItemVersion, typed};
 pub use layout::{
     ClockMatch, ClockRef, ClockRefOwned, DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, LaneDef, LayerRef, Layout,

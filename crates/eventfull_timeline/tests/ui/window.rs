@@ -12,10 +12,11 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_timeline::input::set_input_map;
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline, TimelineResponse};
 use eventfull_view::arrange::{Hit, NarrowRuler};
-use eventfull_view::{CursorBy, LayoutOwned, Orientation, ViewState, Window};
+use eventfull_view::{CursorBy, InputMap, LayoutOwned, Orientation, ViewState, WheelPreset, Window};
 
 use crate::cpu_harness;
 
@@ -275,6 +276,59 @@ fn ctrl_wheel_zooms_and_scrolls_nothing() {
         assert!(span_s(&h) < span, "{o:?}: the wheel up zooms in: {} from {span}", span_s(&h));
         assert_eq!(first_edge(&h, o), edge, "{o:?}: and leaves the lanes");
     }
+}
+
+/// [wheeled] with the host's wheel preset `preset` (IX-23).
+fn mapped(o: Orientation, preset: WheelPreset) -> (Harness<'static, State>, Pos2) {
+    let (mut h, at) = wheeled(o);
+    set_input_map(&h.ctx, InputMap { wheel: preset });
+    h.step();
+    (h, at)
+}
+
+#[test]
+fn under_resolve_s_preset_ctrl_scrolls_time_alt_zooms_and_shift_goes_faster() {
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        let (mut h, at) = mapped(o, WheelPreset::Resolve);
+        let (plain_t, _) = scrolled(&mut h, o, at, turn(o, true), Modifiers::NONE);
+        let (_, plain_lanes) = scrolled(&mut h, o, at, turn(o, false), Modifiers::NONE);
+        assert!(plain_t > 0.0 && plain_lanes > 0.0, "{o:?}: the wheel alone keeps its axis");
+        for along_time in [false, true] {
+            let span = span_s(&h);
+            let (t, lanes) = scrolled(&mut h, o, at, turn(o, along_time), Modifiers::COMMAND);
+            assert_eq!((lanes, span_s(&h)), (0.0, span), "{o:?} {along_time}: Ctrl neither moves lanes nor zooms");
+            assert!((t / plain_t - 1.0).abs() < 0.01, "{o:?} {along_time}: Ctrl scrolls time: {t} for {plain_t}");
+            let (t, lanes) = scrolled(&mut h, o, at, turn(o, along_time), Modifiers::COMMAND | Modifiers::SHIFT);
+            assert_eq!(lanes, 0.0, "{o:?} {along_time}");
+            assert!((t / plain_t - 5.0).abs() < 0.01, "{o:?} {along_time}: Ctrl+Shift five times as far: {t}");
+        }
+        let (t, lanes) = scrolled(&mut h, o, at, turn(o, false), Modifiers::SHIFT);
+        assert_eq!(t, 0.0, "{o:?}: Shift keeps the wheel across");
+        assert!((lanes - 5.0 * plain_lanes).abs() < 0.5, "{o:?}: lanes {plain_lanes} then {lanes}");
+        let (span, edge) = (span_s(&h), first_edge(&h, o));
+        wheel(&mut h, at, vec2(0.0, 60.0), Modifiers::ALT);
+        assert!(span_s(&h) < span, "{o:?}: Alt and the wheel up zoom in: {} from {span}", span_s(&h));
+        assert_eq!(first_edge(&h, o), edge, "{o:?}: and leave the lanes");
+        let span = span_s(&h);
+        h.event(Event::PointerMoved(at));
+        h.event(Event::Zoom(1.5));
+        h.step();
+        assert!(span_s(&h) < span, "{o:?}: a pinch still zooms");
+    }
+}
+
+#[test]
+fn a_host_that_goes_back_to_eventfull_s_preset_has_ctrl_zoom_again() {
+    let o = Orientation::Horizontal;
+    let (mut h, at) = mapped(o, WheelPreset::Resolve);
+    set_input_map(&h.ctx, InputMap::default());
+    h.step();
+    let span = span_s(&h);
+    wheel(&mut h, at, vec2(0.0, 60.0), Modifiers::COMMAND);
+    assert!(span_s(&h) < span, "Ctrl zooms");
+    let (span, t) = (span_s(&h), start_s(&h));
+    wheel(&mut h, at, vec2(0.0, -4.0), Modifiers::SHIFT);
+    assert!(span_s(&h) == span && start_s(&h) > t, "Shift scrolls time");
 }
 
 #[test]

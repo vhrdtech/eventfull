@@ -11,7 +11,7 @@ use std::sync::Arc;
 use egui::{RichText, Sense, Ui, UiBuilder, vec2};
 use eventfull_audio_out::CpalOut;
 use eventfull_ffmpeg::{DecodeThreads, SoundReader, VideoOptions, VideoReader, probe};
-use eventfull_gpu::pictures::{paint_frame_view, paint_picture_lane};
+use eventfull_gpu::pictures::paint_picture_lane;
 use eventfull_picture::HwDecode;
 use eventfull_player::{AudioOut, Player, PlayerFrames, PlayerInput, PlayerSettings};
 use eventfull_store::{Store, StoreOptions};
@@ -23,6 +23,7 @@ use eventfull_view::frames::{FrameView, PictureLane, PictureLaneInput};
 use eventfull_view::{Follow, IdleMode, LayoutOwned, NO_SPANS, Orientation, SystemPlayClock, TimeAxis, ViewState, Viewport, Window};
 
 use super::ruler::view_orientation;
+use super::viewer;
 use crate::{Globals, Page, PageEntry, Story};
 
 inventory::submit! {
@@ -37,7 +38,8 @@ inventory::submit! {
             setup: "A file played with sound: eventfull_player over eventfull_ffmpeg and the sound device. The frame \
                     view shows the frame, the picture lane its thumbnails, and the timeline drives it.",
             try_it: "Type a file's path and press Open, or drop a file on the window. Press Space to play with sound, \
-                     J, K and L for speed; click on the timeline to seek.",
+                     J, K and L for speed; click on the timeline to seek. Over the frame view the wheel zooms the picture, \
+                     and F shows it fullscreen.",
             solution: "The player owns time while playing (the host player as source), and the timeline only shows it. \
                        Decoding runs on the player's threads, so the window keeps its frame rate.",
         },
@@ -378,6 +380,7 @@ impl Page for MediaPage {
         if session.view.transport().playing().is_some() {
             ui.ctx().request_repaint();
         }
+        viewer::keys(ui, &mut session.view);
         controls(ui, &g.theme, session);
         let timeline = session
             .timeline
@@ -415,7 +418,8 @@ impl Page for MediaPage {
         }
         if let Some(pictures) = g.pictures.as_ref() {
             self.frame_view.update(&session.frames, session.view.cursor());
-            paint_frame_view(ui.painter(), top.shrink2(vec2(0.0, 2.0)), &g.theme, &mut pictures.borrow_mut(), &self.frame_view);
+            let fv = top.shrink2(vec2(0.0, 2.0));
+            viewer::show(ui, fv, &g.theme, &mut pictures.borrow_mut(), &mut self.frame_view, &mut session.view);
         }
         self.picture_lane(ui, g, strip, along);
     }

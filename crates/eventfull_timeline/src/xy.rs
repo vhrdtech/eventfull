@@ -10,7 +10,7 @@
 //! | Click on the path | puts the cursor at the nearest sample's time |
 //! | Drag along the path | scrubs the cursor, keeping to the branch it came along where the path crosses itself |
 //! | Drag off the path, middle-drag, right-drag | pans |
-//! | Wheel, pinch | zooms about the pointer |
+//! | Wheel, pinch | zooms about the pointer, five times as far a turn with the host's fast key (IX-23) |
 //! | Double-click off the path, the Fit button | fits the paths in the view |
 //!
 //! From the context it draws the cursor as the pose there (a heading arrow, or a dot without one), each ghost where it
@@ -26,6 +26,7 @@ use eventfull_time::Tick;
 use eventfull_view::xy::{Bounds, Trace, TraceView, XyPath, XyTransform, YAxis};
 use eventfull_view::{Shared, ViewContext, ViewLink};
 
+use crate::input;
 use crate::theme::Theme;
 
 /// How near the path the pointer marks, clicks or drags a sample, in points.
@@ -36,8 +37,6 @@ pub const STEP_PX: f64 = 1.0;
 pub const POINTS_MAX: usize = 16_384;
 /// A trace at a kept step with fewer than this share of [POINTS_MAX] points starts again at [STEP_PX].
 const COARSE_SHARE: usize = 4;
-/// Points of wheel scroll that zoom by a factor of e.
-const WHEEL_ZOOM_PX: f32 = 200.0;
 /// The Fit button's size and its distance from the view's corner.
 const FIT_SIZE_PX: [f32; 2] = [36.0, 20.0];
 const FIT_PAD_PX: f32 = 6.0;
@@ -451,8 +450,7 @@ impl XyView {
 
 /// The wheel and a pinch zoom about the pointer at `p`.
 fn zoom(ui: &Ui, frame: &mut XyFrame, p: Pos2) {
-    let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
-    let factor = f64::from(pinch) * f64::from((scroll.y / WHEEL_ZOOM_PX).exp());
+    let factor = input::zoom_factor(ui, ui.id().with("eventfull-xy-wheel-turn"));
     if factor != 1.0 {
         let d = p - frame.rect.center();
         frame.transform = frame.transform.zoomed_about([f64::from(d.x), f64::from(d.y)], factor);

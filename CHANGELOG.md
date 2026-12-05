@@ -16,6 +16,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `show_frame_view`: the wheel zooms the picture about the pointer, a drag pans, a double-click fits (TL-168).
+- `view.viewer_fullscreen` shows the viewer fullscreen and back; the host binds its key (IX-24).
+- `set_input_map` picks the wheel preset for every view: eventfull's or DaVinci Resolve's (IX-23).
+- Gallery: a "Wheel" switch; the Video and Media viewers zoom, F shows them fullscreen (TL-168).
 - `eventfull_core::type_ref_owned`; type refs to eventfull_core's types state its wire version (CORE-154).
 - The fields fallback writes quantity fields with their unit and prefix in the lane's digits (TL-160).
 - `SeriesLook::kind`: "g" takes prefixes as a mass, none as an acceleration (TL-160).
@@ -45,6 +49,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - **Breaking:** `Layer::colour`, `Colors::palette`, `ArgKind::LaneColour`, `CommandArg::LaneColour` are new (TL-161).
 - **Breaking:** `TrackInfo::channels` and `SeriesLane::axes` are new; `layer_colour` takes the channels' axes (TL-170).
+- **Breaking:** `Command` has `ViewerFullscreen`; exhaustive matches must handle it (IX-24).
+- An input map sets egui's zoom key for the whole context, the host's other widgets too (IX-23).
+- XY views take the whole wheel for zoom, and the fast key zooms five times as far (IX-23).
+- **Breaking:** `Layer::colour`, `Colors::families`, `ArgKind::LaneColour` and `CommandArg::LaneColour` are new (TL-161).
 - **Breaking:** `TrackHints` has a `colour` field; hosts building it by fields add `colour: None` (TL-161).
 - **Breaking:** `Body::Icons`, `LaneDef::form`, `ArgKind::LaneForm` and `CommandArg::LaneForm` are new (TL-162).
 - **Breaking:** takes ww_tape 0.20.0: `TypeRef` and `Items::WireWeaver` gain `wire`; w0 or unstated types are refused (CORE-154).
