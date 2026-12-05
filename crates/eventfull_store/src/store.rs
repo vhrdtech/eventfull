@@ -592,8 +592,10 @@ impl Store {
     }
 
     /// Make `call` on the project ([ProjectFile::call]): a user item, a pin, a map segment, any edit. Subscribers
-    /// hear of it.
+    /// hear of it. A manual map segment that would close a loop of maps is refused ([Refused::MapLoop]); one an undo
+    /// or redo brings back is not, and the clock graph leaves it out ([ClockGraph::loops](crate::ClockGraph::loops)).
     pub fn call(&self, call: CallOwned) -> Result<eventfull_core::EntryRef, StoreError> {
+        self.check_map_loop(&call)?;
         let at = self.inner.project.call(call)?;
         self.inner.raise();
         Ok(at)
@@ -601,6 +603,7 @@ impl Store {
 
     /// [Store::call] made by `actor` ([ProjectFile::call_as]): a widget's edit, an agent's op. Subscribers hear of it.
     pub fn call_as(&self, actor: eventfull_core::Actor, call: CallOwned) -> Result<eventfull_core::EntryRef, StoreError> {
+        self.check_map_loop(&call)?;
         let at = self.inner.project.call_as(actor, call)?;
         self.inner.raise();
         Ok(at)
@@ -615,6 +618,16 @@ impl Store {
         let at = self.inner.project.call_made_as(actor, make)?;
         self.inner.raise();
         Ok(at)
+    }
+
+    /// [Refused::MapLoop] for a manual map segment of a pair with no current map whose clocks are joined already.
+    fn check_map_loop(&self, call: &CallOwned) -> Result<(), StoreError> {
+        let CallOwned::PutMapSegment(p) = call else { return Ok(()) };
+        let graph = self.clock_graph()?;
+        if graph.current(p.from, p.to).is_none() && graph.has_path(p.from, p.to) {
+            return Err(StoreError::Refused(Refused::MapLoop { from: p.from, to: p.to }));
+        }
+        Ok(())
     }
 
     /// Undo `actor`'s newest edit in force ([ProjectFile::undo_as]). Subscribers hear of it.

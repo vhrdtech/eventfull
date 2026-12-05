@@ -58,6 +58,7 @@ fn layout_lane(c: &Capture, start_s: f64, span_s: f64, channels: Channels) -> Se
         covered: None,
         axis: &axis,
         clock: &c.clock,
+        map: None,
         orientation: Orientation::Horizontal,
         across_px: 120.0,
         channels,

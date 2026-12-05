@@ -34,6 +34,7 @@ mod cursor;
 mod range;
 pub(crate) mod read;
 mod scale;
+mod through;
 mod units;
 mod wrap;
 
@@ -42,7 +43,7 @@ use std::ops::Range;
 
 use eventfull_core::TrackId;
 use eventfull_store::{Answered, ChainReader, LayerStretch, PieceSources, SeriesColumns, SeriesMerge, StoreError, SummaryRead};
-use eventfull_time::{Clock, Rounding, Tick, TickSpan};
+use eventfull_time::{Clock, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 use ww_tape::{Element, TrackKindOwned};
 
@@ -59,6 +60,7 @@ pub use scale::{
     Digits, DigitsFrom, Extents, FIGURE_SPACE, LOG_DECADES_MAX, LaneDigits, NumberWidth, Padding, ROUND_SLACK, ROUND_TENTHS, Round,
     ValueAxis, ValueMap, ValueRange, ValueScale, decade_text, round_up, worth_text,
 };
+pub use through::LaneMap;
 pub use units::{DisplayUnit, UNPREFIXED, radians_per, takes_prefix};
 pub use wrap::Wrap;
 
@@ -527,8 +529,12 @@ fn element_extent(element: Element, scale: f64) -> (f64, f64) {
 pub struct SeriesLaneInput<'a> {
     /// The view's axis.
     pub axis: &'a TimeAxis,
-    /// The track's clock, the axis' clock.
+    /// The track's clock: the axis' clock, or the source of `map`.
     pub clock: &'a Clock,
+    /// The map from the track's clock to the axis' clock, when they differ: a route of the store's clock graph. A
+    /// one-way map draws each piece the window shows, a replay twice. The cursor and the pointer are ticks of the
+    /// axis' clock; the lane gives the value of the earliest track tick there.
+    pub map: Option<LaneMap<'a>>,
     /// Which way time runs.
     pub orientation: Orientation,
     /// The lane's thickness across the axis, in points.
@@ -1065,6 +1071,8 @@ impl SeriesLane {
 #[derive(Default)]
 struct Scratch {
     visible: Vec<read::Visible>,
+    /// The ranges of the track's ticks the window shows, each with its line.
+    drawn: Vec<through::Drawn>,
     maps: Vec<ValueMap>,
     /// Each lane's edge of its highest values and of its lowest, across.
     edges: Vec<(f64, f64)>,
@@ -1258,29 +1266,30 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
 ) -> Result<(), SeriesLaneError> {
     out.clear();
     let axis = input.axis;
-    let aff = axis.anchor().same_clock(input.clock).ok_or(SeriesLaneError::OtherClock)?;
-    let anchor = axis.anchor();
     let digital = track.element == Element::Bool;
+    through::drawn(input, &mut out.scratch.drawn)?;
     lay_lanes(out, track, input, digital);
+    let seconds = through::seconds_of(input);
     let newest = track.levels.len().saturating_sub(1);
-    out.dropped = chains.chain(newest).and_then(|c| crate::dropped::mark(c.dropped(track.track), axis, &aff));
-    let (Some(lo), Some(hi)) = (
-        anchor.tick_at(input.clock, axis.start_s(), Rounding::Floor),
-        anchor.tick_at(input.clock, axis.end_s(), Rounding::Ceil),
-    ) else {
+    out.dropped = chains.chain(newest).and_then(|c| crate::dropped::mark_by(c.dropped(track.track), axis, &seconds));
+    let Some(&first_drawn) = out.scratch.drawn.first() else {
         return Ok(());
     };
-    let along = |t: i64| along_ext(axis, aff.x(Tick(t)));
+    let along = |t: i64| along_ext(axis, seconds(t));
     let stretches = track.stretches.as_slice();
     let len = axis.len_px();
-    let scratch = &mut out.scratch;
-    let cut_at = read::visible(stretches, (lo.0, hi.0), budget(len, STRETCHES_PER_PX_MAX), &mut scratch.visible);
+    let first_cut = read::visible(
+        stretches,
+        (first_drawn.lo, first_drawn.hi),
+        budget(len, STRETCHES_PER_PX_MAX),
+        &mut out.scratch.visible,
+    );
     // the scale of the first stretch drawn: layers of one track may differ in period
-    let first = scratch.visible.first().and_then(|v| stretches.get(v.stretch)).or(stretches.last());
+    let first = out.scratch.visible.first().and_then(|v| stretches.get(v.stretch)).or(stretches.last());
     out.samples_per_px = first.map_or(0.0, |s| {
         let (p_num, p_den) = s.period.parts();
         #[expect(clippy::cast_precision_loss, reason = "a drawn scale")]
-        let sample_s = p_num as f64 / p_den as f64 * aff.per_tick;
+        let sample_s = p_num as f64 / p_den as f64 * first_drawn.aff.per_tick.abs();
         axis.s_per_px() / sample_s
     });
     let value_axis = input.wrap.map_or_else(|| input.value.axis(track), Wrap::axis);
@@ -1315,64 +1324,27 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     let mut reads = Reads {
         nodes_left: budget(len, NODES_PER_PX_MAX),
         raw_left: budget(len, RAW_SAMPLES_PER_PX_MAX),
-        stop: cut_at.map(along),
         ..Reads::default()
     };
+    let first_shown = out.scratch.visible.first().map(|v| v.stretch);
+    let group = if envelope { width.get() } else { 1 };
     if digital {
-        let group = if envelope { width.get() } else { 1 };
         out.column_samples = if envelope { group } else { 0 };
-        fold_bits(chains, track, (group, input.end.map(|e| e.0)), (&along, &mut reads), out)?;
     }
-    for k in 0..out.scratch.visible.len() {
-        if digital {
-            break;
-        }
-        let scratch = &mut out.scratch;
-        let Some(v) = scratch.visible.get(k).cloned() else { continue };
-        let Some(ls) = stretches.get(v.stretch) else { continue };
-        let (s, chain) = (&ls.stretch, chain_of(chains, ls.source)?);
-        let at = |i: u64| ls.tick(i).map(|t| (along(t), t));
-        // a stretch that continues the one drawn before goes on with its channels' lines
-        let continues = |w: Option<&read::Visible>, i: usize| {
-            w.is_some_and(|w| w.stretch + 1 == i)
-                && i.checked_sub(1)
-                    .and_then(|h| stretches.get(h))
-                    .zip(stretches.get(i))
-                    .is_some_and(|(b, a)| joined(b, a))
-        };
-        let goes_on = continues(k.checked_sub(1).and_then(|h| scratch.visible.get(h)), v.stretch);
-        let to_next = scratch.visible.get(k + 1).is_some_and(|n| continues(Some(&v), n.stretch));
-        if !goes_on {
-            read::Chan::reset(&mut scratch.chans, track.channels);
-        }
-        if envelope {
-            let (answered, width) = fold_stretch(
-                chain,
-                (track, track.levels_of(ls.source)),
-                (s, v.range.clone(), width),
-                (level_of(ls.source), fit, input.wrap),
-                (&at, len),
-                (&mut reads, !to_next),
-                scratch,
-            )?;
-            // the first stretch's: what the store answered and the grid it drew, never a guess from the width asked
-            if out.answered.is_none() {
-                out.answered = Some(answered);
-                out.column_samples = width;
-            }
+    let how = Lay { envelope, width, fit, level_of: &level_of };
+    for p in 0..out.scratch.drawn.len() {
+        let Some(&d) = out.scratch.drawn.get(p) else { continue };
+        let piece_along = |t: i64| along_ext(axis, d.aff.x(Tick(t)));
+        let cut_at = if p == 0 {
+            first_cut
         } else {
-            let r = reads.clip_raw(v.range.clone(), &at);
-            let mut lines = read::Lines::new(&mut scratch.chans, (s.grid.scale.to_f64(), fit), &at, len).wrapping(input.wrap);
-            let ch = track.channels.max(1);
-            let mut took = 0;
-            read::visit_raw(chain, (track.track, track.element), r, &mut scratch.raw, &mut |first, values| {
-                took += values.len() / ch;
-                lines.add(first, values);
-            })?;
-            reads.took_raw(took);
-        }
-        if !to_next {
-            out.add_chans(s.grid.scale, (envelope, input.wrap), len);
+            read::visible(stretches, (d.lo, d.hi), budget(len, STRETCHES_PER_PX_MAX), &mut out.scratch.visible)
+        };
+        reads.stop = reads.stop.or_else(|| cut_at.map(piece_along));
+        if digital {
+            fold_bits(chains, track, (group, input.end.map(|e| e.0)), (&piece_along, &mut reads), out)?;
+        } else {
+            lay_stretches(chains, (track, input), &how, (&piece_along, &mut reads), out)?;
         }
     }
     if !digital {
@@ -1380,16 +1352,17 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     }
     out.nodes_read = reads.nodes;
     out.samples_read = reads.samples;
-    let scratch = &mut out.scratch;
-    let first = scratch.visible.first().map(|v| v.stretch);
-    cuts((&mut out.cuts, &mut out.seams), stretches, (&along, len), first);
+    cuts((&mut out.cuts, &mut out.seams), stretches, (&along, len), first_shown);
     if input.value.fitted.is_none() && input.wrap.is_none() {
         widenings((&mut out.widenings, &mut out.texts), track, input.value.scale, (&along, len), input.unit);
     }
     rescales((&mut out.rescales, &mut out.texts), stretches, (&along, len), input.unit);
     out.truncated_at = reads.stop;
     let value_at = |t: Option<Tick>, out: &mut SeriesLane| -> Result<Option<CursorValue>, StoreError> {
-        let Some(t) = t else { return Ok(None) };
+        let Some(shown) = t else { return Ok(None) };
+        let Some(t) = through::track_tick(input, shown) else {
+            return Ok(None);
+        };
         let a = along(t.0);
         if !(0.0..=len).contains(&a) {
             return Ok(None);
@@ -1413,10 +1386,81 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             let age = late.then(|| out.texts.push_fmt(format_args!("{}", cursor::age_shown(age_s))));
             HeldSample { index, tick: Tick(tick), along: along(tick), age }
         });
-        Ok(Some(CursorValue { tick: t, along: a, at: at.0, texts, held }))
+        Ok(Some(CursorValue { tick: shown, along: a, at: at.0, texts, held }))
     };
     out.cursor = value_at(input.cursor, out)?;
     out.hover = value_at(input.hover, out)?;
+    Ok(())
+}
+
+/// How a frame lays its stretches out: as envelopes or lines, its column width, the values it fits, and the summary
+/// level of each source.
+struct Lay<'a> {
+    envelope: bool,
+    width: NonZeroU64,
+    fit: (f64, f64),
+    level_of: &'a dyn Fn(usize) -> Option<usize>,
+}
+
+/// Lays out the stretches `out` shows, placed by `along`, as `how` says, within what `reads` has left.
+fn lay_stretches<P: PieceSources, C: SeriesChains<P> + ?Sized>(
+    chains: &C,
+    (track, input): (&SeriesTrack, &SeriesLaneInput<'_>),
+    how: &Lay<'_>,
+    (along, reads): (&dyn Fn(i64) -> f64, &mut Reads),
+    out: &mut SeriesLane,
+) -> Result<(), SeriesLaneError> {
+    let stretches = track.stretches.as_slice();
+    let len = input.axis.len_px();
+    for k in 0..out.scratch.visible.len() {
+        let scratch = &mut out.scratch;
+        let Some(v) = scratch.visible.get(k).cloned() else { continue };
+        let Some(ls) = stretches.get(v.stretch) else { continue };
+        let (s, chain) = (&ls.stretch, chain_of(chains, ls.source)?);
+        let at = |i: u64| ls.tick(i).map(|t| (along(t), t));
+        // a stretch that continues the one drawn before goes on with its channels' lines
+        let continues = |w: Option<&read::Visible>, i: usize| {
+            w.is_some_and(|w| w.stretch + 1 == i)
+                && i.checked_sub(1)
+                    .and_then(|h| stretches.get(h))
+                    .zip(stretches.get(i))
+                    .is_some_and(|(b, a)| joined(b, a))
+        };
+        let goes_on = continues(k.checked_sub(1).and_then(|h| scratch.visible.get(h)), v.stretch);
+        let to_next = scratch.visible.get(k + 1).is_some_and(|n| continues(Some(&v), n.stretch));
+        if !goes_on {
+            read::Chan::reset(&mut scratch.chans, track.channels);
+        }
+        if how.envelope {
+            let (answered, width) = fold_stretch(
+                chain,
+                (track, track.levels_of(ls.source)),
+                (s, v.range.clone(), how.width),
+                ((how.level_of)(ls.source), how.fit, input.wrap),
+                (&at, len),
+                (&mut *reads, !to_next),
+                scratch,
+            )?;
+            // the first stretch's: what the store answered and the grid it drew, never a guess from the width asked
+            if out.answered.is_none() {
+                out.answered = Some(answered);
+                out.column_samples = width;
+            }
+        } else {
+            let r = reads.clip_raw(v.range.clone(), &at);
+            let mut lines = read::Lines::new(&mut scratch.chans, (s.grid.scale.to_f64(), how.fit), &at, len).wrapping(input.wrap);
+            let ch = track.channels.max(1);
+            let mut took = 0;
+            read::visit_raw(chain, (track.track, track.element), r, &mut scratch.raw, &mut |first, values| {
+                took += values.len() / ch;
+                lines.add(first, values);
+            })?;
+            reads.took_raw(took);
+        }
+        if !to_next {
+            out.add_chans(s.grid.scale, (how.envelope, input.wrap), len);
+        }
+    }
     Ok(())
 }
 

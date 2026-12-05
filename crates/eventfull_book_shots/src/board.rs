@@ -161,6 +161,7 @@ fn paint_panel(
                     covered: None,
                     axis: &axis,
                     clock,
+                    map: None,
                     orientation: ORIENTATION,
                     across_px: f64::from(lane_px(*lane)),
                     channels,

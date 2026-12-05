@@ -63,6 +63,7 @@ fn series_lane(live: &LiveSeries, axis: &TimeAxis) -> series::SeriesLane {
         covered: None,
         axis,
         clock: &eventfull_samples::ns_clock().expect("the clock"),
+        map: None,
         orientation: Orientation::Horizontal,
         across_px: LANE_PX,
         channels: Channels::Overlay,

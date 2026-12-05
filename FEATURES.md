@@ -114,8 +114,17 @@ checked against the code on 3 Dec 2026.
 - 🚧 **CORE-28 clock-domains**
   - Clocks, maps with error bounds and manual map segments relate clock domains (CORE-62, CORE-125); `Tracks::has_path`
     finds a join.
+  - A manual segment may be one-way (an edit of a source); core wire w3.2. A map track holds an estimated map as
+    `MapItem`s, its pair in the dimensions (`eventfull_core/src/map_track.rs`).
+  - `Store::clock_graph` takes per pair the map track, else the runs' maps (a differing one is a conflict), with the
+    manual segments in force. The pairs form a forest: a map closing a loop is left out and named, a manual one
+    refused. A route composes the path's maps and reports them; a one-way map is walked forward only.
+  - A manual segment from a tick on shifts a track's tail without rewriting an item (legacy `Track::timeshift`).
+  - Where: `eventfull_store/src/clock_graph.rs`, `map_track.rs`. Tested: `eventfull_store/tests/it/clock_maps.rs`.
   - Where: `eventfull_store/src/catalogue.rs`, `timeline.rs`; eventfull_view `ruler/clock.rs`; TL-23 the widget side.
-  - Open: reads apply no map (`Missing::OtherClock`); map tracks; stretch-to-fit with a warning; clock sync over CAN.
+  - A series lane draws through a map from its clock to the axis' (`SeriesLaneInput::map`), each piece by its own
+    segment, a replay twice (`eventfull_view/src/series/through.rs`, tested in `tests/it/series_through.rs`).
+  - Open: event lanes and reads apply no map (`Missing::OtherClock`); the widget passes no route yet (TL-23); stretch-to-fit with a warning; clock sync over CAN.
 - 🚧 **CORE-29 wall-clock-timestamps**
   - The wall clock is a `Clock` with `ClockOrigin::UnixEpoch`; a jump is a new map segment, a backward step a gap
     (CORE-62).
@@ -232,8 +241,10 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-62 time-types**
   - Crate `eventfull_time`: `Clock`, `Tick`, `TickSpan`, `Period`, `ClockMap` with exact inverse and composition,
     `EpochChain`, `AxisAnchor`; no_std, wasm32.
-  - Where: `crates/eventfull_time/src/`; wire forms under feature `shrink_wrap` (`wire.rs`, wire `w1.0`, CORE-135).
-  - Tested: `eventfull_time/tests/it/` (`map_props.rs`, `wire.rs`, `exact_positions.rs`), `map/tests.rs`.
+  - One-way maps (`ClockMap::one_way`) map several source ranges onto one and convert forward only; `ClockMap::pieces`
+    gives the source ranges over a target span, `Mapped::order` orders two points within their error bounds (CORE-28).
+  - Where: `crates/eventfull_time/src/`; wire forms under feature `shrink_wrap` (`wire.rs`, wire `w1.1`, CORE-135).
+  - Tested: `eventfull_time/tests/it/` (`map_props.rs`, `wire.rs`, `exact_positions.rs`, `drift.rs`), `map/tests.rs`.
 - ✅ **CORE-63 core-contract**
   - `eventfull_core` holds wire_weaver types only, no I/O: `TrackId`, `RunRecord`, `RunId`, the `Project` trait,
     `UserItem`s, media and hints types.
@@ -1729,6 +1740,7 @@ that model; the new viewer starts here.
   - One lane holds alternative versions (test runs, decoder settings), switched in place.
 - 📋 **TRK-15 time-shift-gestures**
   - Ctrl+drag shifts a track in time; "align these" from event pairs; an offset badge; UI of CORE-28 and TL-23.
+  - Storage side: a shift is a manual map segment with an author over the estimate (CORE-28).
   - Open: the UI; the store has manual map segments (`PutMapSegment`, `DropMapSegment`).
 - 📋 **TRK-16 value-formats-and-maps**
   - Per-track value formats without code, value-to-name maps from a file; beside TL-90's decoders.

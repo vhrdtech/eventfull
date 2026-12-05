@@ -14,7 +14,7 @@ publish = false
 # eventfull's files. A change follows wire_weaver's evolution rules and bumps it (AGENTS.md); `just lint` checks it
 # against api_snapshots/
 [package.metadata.wire_weaver]
-wire = "w3.1"
+wire = "w3.2"
 
 [features]
 default = ["std"]

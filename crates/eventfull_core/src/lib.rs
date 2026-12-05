@@ -18,6 +18,8 @@
 //!   its run.
 //! - Time: `eventfull_time`'s own types, which carry their wire form (re-exported here).
 //! - Media: [MediaRef], the [Frame] item of a frame index, and a packet track's [Packet] and [Key] items.
+//! - Map tracks: a producer's estimate of a clock map, one [MapItem] per segment, one identity per clock pair
+//!   ([map_track_identity]).
 //!
 //! Item types come from wire_weaver bundles, named by a [TypeRef]; there is no value type model of eventfull's own.
 //! The crate does no I/O.
@@ -36,6 +38,7 @@ mod hints;
 mod ids;
 #[cfg(feature = "std")]
 mod layers;
+mod map_track;
 mod media;
 #[cfg(feature = "std")]
 mod model;
@@ -58,6 +61,11 @@ pub use eventfull_time::{
 pub use head::{ByteSpan, HeadBytes, TrackHead};
 pub use hints::{ColourFamily, ColourHint, HintedTrack, PlaceHint, ShownHint, SizeClass, TrackHints};
 pub use ids::{BlobRef, ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
+pub use map_track::{
+    MAP_FROM_DIMENSION, MAP_ITEM_PATH, MAP_TO_DIMENSION, MAP_TRACK_NAME, MAP_TRACK_ROOT, MapItem, map_track_key, map_track_pair,
+};
+#[cfg(feature = "std")]
+pub use map_track::{clock_hex, map_of_items, map_track_identity};
 pub use media::{
     Frame, FrameType, KEY_PATH, Key, MediaRef, MediaStream, PACKET_PADDING, PACKET_PATH, Packet, Ratio32, SideData, SoundParams,
     StreamKind, StreamMedia, StreamParams, StreamSetup, VideoParams,
@@ -92,7 +100,7 @@ pub use media::{
     VideoParamsOwned,
 };
 #[cfg(feature = "std")]
-pub use model::{CutState, ProjectModel, ProjectState, PutState, RunState};
+pub use model::{CutState, ManualSegment, ProjectModel, ProjectState, PutState, RunState};
 #[cfg(feature = "std")]
 pub use run::{
     ChainEntryOwned, DeclaredOwned, InputReadOwned, ProducerOwned, RepeatedSequenceOwned, RunDescribeOwned, RunRecordOwned, TrackReadOwned,

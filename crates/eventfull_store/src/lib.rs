@@ -16,6 +16,7 @@ pub mod catalogue;
 mod chain;
 pub mod checkpoints;
 pub mod claims;
+pub mod clock_graph;
 mod compact;
 pub mod describe;
 mod error;
@@ -28,6 +29,7 @@ pub mod layout;
 pub mod lineage;
 pub mod live;
 pub mod livelog;
+pub mod map_track;
 pub(crate) mod merge;
 pub mod notify;
 mod open_series;
@@ -55,6 +57,9 @@ pub use catalogue::{Catalogue, RelationFact, TrackFacts, TrackShape, Tracks, Val
 pub use chain::ClosedPiece;
 pub use checkpoints::{LineageCheck, ReaderCheck, SourceProofs, SpanCheck, SpanVerdict, StaleRead, check_lineage, check_span};
 pub use claims::{AmbiguousRead, Claim, ReadBy};
+pub use clock_graph::{
+    ClockGraph, Conversion, CurrentMap, Estimate, MapConflict, MapFailure, MapFault, MapLoop, MapSource, MapUse, Route, RouteRefused,
+};
 pub use compact::Compacted;
 pub use describe::{Described, TrackOwner};
 pub use error::{BlockWriteError, CodecError, ItemRule, Neighbour, Refused, RepeatRefused, RunRefused, StoreError};
@@ -69,6 +74,7 @@ pub use live::{
     PieceHome, PieceLoc, RunSnapshot, TrackSnapshot,
 };
 pub use livelog::{LiveClock, LiveLog, LogReader};
+pub use map_track::{MAP_TRACK_LABEL, MapTrackWriter, map_track_def};
 pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};
 pub use open_series::OpenSeries;
 pub use parts::RUN_READERS_MAX;

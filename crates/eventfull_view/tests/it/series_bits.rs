@@ -68,6 +68,7 @@ fn lane_ending(
         readout,
         axis: &a,
         clock: run.clock(),
+        map: None,
         orientation: Orientation::Horizontal,
         across_px: 60.0,
         channels: Channels::Auto,
