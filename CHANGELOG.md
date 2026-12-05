@@ -15,11 +15,20 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - A live series lane's newest segment fades in over the theme's `Motion::new_segment_fade_s`, 30 ms (TL-179).
+- Bool series keep ww_tape bit summaries; zoomed-out digital lanes draw from them, not raw samples (TL-155).
+- `BitStats` and `BitState` are re-exported; `SeriesReads::visit_grouped` and `GROUP_SHIFT_MAX` are public (TL-155).
+- `TimelineOptions::series_budget` sets what a series lane reads per point: nodes and raw bytes (TL-172).
 
 ### Changed
 
 - **Breaking:** text painters take a `Frame`; `Surface::along` and `Frame::along` map a body's along (TL-175).
 - **Breaking:** `Surface::fresh` and `Theme::motion` are new fields (TL-179).
+- **Breaking:** takes ww_tape 0.21.0; `NodeView` and `SeriesNode` gain `bits` (TL-155).
+- **Breaking:** core wire `w4.0`, view wire `w5.0` for ww_tape's w2 line; older files and layouts are refused (CORE-155).
+- **Breaking:** `SeriesLaneInput::budget` is new; `NODES_PER_PX_MAX` and `RAW_SAMPLES_PER_PX_MAX` are removed (TL-172).
+- The raw read bound is 512 bytes a point, not 64 samples: narrow samples read more (TL-172).
+- A tape of a newer ww_tape wire line than w2 is refused as `Refused::WireLine`, naming the line (CORE-155).
+- A file of a newer wire line says so and asks for a newer eventfull (CORE-155).
 - A quantity field too small for its resolution reads "≈0 mm"; only a zero reads "0 mm" (TL-173).
 
 ### Removed

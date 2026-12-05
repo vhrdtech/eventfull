@@ -31,6 +31,7 @@ fn lane(t: &TimelineTrack, clock: &Clock, (start_s, span_s): (f64, f64)) -> (Ser
     let a = axis(clock, start_s, span_s, 1320.0);
     let value = ValueAxisState::default();
     let input = SeriesLaneInput {
+        budget: Default::default(),
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
         width: eventfull_view::series::NumberWidth::Natural,

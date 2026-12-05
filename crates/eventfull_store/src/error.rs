@@ -197,7 +197,8 @@ pub enum Refused {
     /// A file holding values of crate `krate`'s types (`eventfull_core`) stored on wire `file`, as their track or typed
     /// item states it, which this build, of wire `reads`, doesn't read: of a newer revision (a newer eventfull reads
     /// it), another line, or the design line. None: the type states no wire version, as in files eventfull 0.61
-    /// and earlier wrote. Never read in part, and never converted.
+    /// and earlier wrote. Never read in part, and never converted. For crate `ww_tape`, the tape's own line as its
+    /// producer states it: a newer major line than ww_tape's [WIRE](ww_tape::WIRE) is refused, an older one reads.
     WireLine {
         krate: &'static str,
         file: Option<eventfull_core::WireVersion>,
@@ -381,6 +382,12 @@ impl core::fmt::Display for StoreError {
                 write!(
                     f,
                     "refused: the file holds {krate}'s types on wire {file}, newer than {reads}, which this build reads: open it with a newer eventfull"
+                )
+            }
+            Self::Refused(Refused::WireLine { krate, file: Some(file), reads }) if file.line.0 > reads.line.0 => {
+                write!(
+                    f,
+                    "refused: the file holds {krate}'s types on wire {file}, a newer line than {reads}, which this build reads: open it with a newer eventfull"
                 )
             }
             Self::Refused(Refused::WireLine { krate, file: Some(file), reads }) => {

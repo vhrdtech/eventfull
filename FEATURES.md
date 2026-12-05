@@ -554,7 +554,7 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/compact.rs`, `project/compact.rs`, `layout.rs` (`compact_part`).
   - Tested: `tests/it/compact.rs`.
 - ✅ **CORE-135 saved-format-w1**
-  - Saved types on stable wire_weaver lines (w1, w2, w3); `eventfull-evolution check` in `just lint`; each piece states its wire (CORE-155).
+  - Saved types on stable wire_weaver lines (w1 to w4); `eventfull-evolution check` in `just lint`; each piece states its wire (CORE-155).
   - Where: `crates/eventfull_evolution/`; AGENTS.md *Saved formats*.
   - Tested: `eventfull_core/tests/it/evolution.rs`.
 - ✅ **CORE-136 track-gaps**
@@ -664,8 +664,13 @@ checked against the code on 3 Dec 2026.
   - One mechanism for a file's wire: readers check the wire each eventfull_core track and typed item states with
     ww_tape's `check_read`, and refuse a newer revision too (`Refused::WireLine`, naming crate and both versions).
     The `FileFormat` item and type are gone; core and view moved to wire `w3.0` for it.
-  - Where: `eventfull_store/src/describe.rs` (`own_wire`, `wire_refusal`), `project/mod.rs` (`head_project`), `error.rs`.
-  - Tested: `eventfull_store/tests/it/format.rs`, `read_id.rs`.
+  - A tape's producer states ww_tape's own line: w2.0 and older read, a newer major line is refused by its line
+    (`Refused::WireLine` of crate `ww_tape`), from a piece head or a definition.
+    Core moved to wire `w4.0` and view to `w5.0` with it: typed items and dimensions are ww_tape's w2 line.
+  - Where: `eventfull_store/src/describe.rs` (`own_wire`, `wire_refusal`, `tape_line_refusal`), `read/mod.rs`
+    (`read_err`), `project/mod.rs` (`head_project`), `error.rs`.
+  - Tested: `eventfull_store/tests/it/format.rs` (`a_tape_of_a_newer_ww_tape_line_is_refused_by_its_line`), `read_id.rs`,
+    `read/mod.rs` unit test.
 
 ## Timeline widget (`TL`)
 
@@ -1423,10 +1428,12 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-155 bit-lanes**
   - A series of bits is a digital lane: a thin named row per channel, filled where set; zoomed out, a group of samples
     set and clear both is lighter. The cursor reads each bit as true or false.
-  - Where: `eventfull_view/src/series/bits.rs` (`BitRun`), `eventfull_gpu/src/series.rs`; gallery page "Bits as a
-    digital lane".
-  - Tested: `eventfull_view/tests/it/series_bits.rs`; the gallery's page snapshot.
-  - Open: bits keep no summaries in ww_tape, so past 64 samples a point the lane stops at the raw read bound.
+  - Zoomed out, the lane folds ww_tape's bit summaries (`BitStats`, SUM-5) at the level an envelope would read;
+    samples are read only where no node covers.
+  - Where: `eventfull_view/src/series/bits.rs` (`BitRun`, `NodeList`), `eventfull_gpu/src/series.rs`;
+    `eventfull_store/src/read/series_summaries.rs` (`NodeView::bits`); gallery page "Bits as a digital lane".
+  - Tested: `eventfull_view/tests/it/series_bits.rs` (`a_long_track_of_bits_zoomed_out_draws_from_summaries`: no raw
+    read); the gallery's page snapshot.
 - ✅ **TL-156 view-settings**
   - A gear, a third button beside the orientation switch's → and ↓, opens a popover of view settings that the layout
     saves.
@@ -1564,6 +1571,13 @@ checked against the code on 3 Dec 2026.
     `widget/heads.rs`.
   - Tested: timeline kittest `tests/ui/expected.rs` (`an_expected_lane_shows_before_its_track_has_data`), unit
     `the_revision_moves_only_when_the_list_changes`.
+- ✅ **TL-172 series-read-budget**
+  - A series lane reads per point of its length at most `SeriesBudget::nodes_per_px` summary nodes (16) and
+    `raw_bytes_per_px` bytes of raw samples (512), counted as the track stores a sample.
+  - A host sets it in `TimelineOptions::series_budget`; layouts take it in `SeriesLaneInput::budget`.
+  - Where: `eventfull_view/src/series/mod.rs` (`SeriesBudget`, `SeriesTrack::sample_bytes`),
+    `eventfull_timeline/src/widget/worker.rs`.
+  - Tested: `eventfull_view/tests/it/series.rs` (`the_raw_bound_counts_the_samples_bytes`).
 
 ## Interaction (`IX`)
 

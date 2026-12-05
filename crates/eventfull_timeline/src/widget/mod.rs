@@ -48,7 +48,7 @@ use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::{Checked, ItemTime, Mark};
 use eventfull_view::icons::LaneForm;
 use eventfull_view::packets::{LaneLook, RowRule};
-use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth};
+use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, SeriesBudget};
 pub use expected::ExpectedLane;
 pub use heads::{LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneNote, LaneNotes, LaneResize};
 pub use jump::JUMP_REACH_PX;
@@ -104,11 +104,18 @@ pub struct TimelineOptions {
     /// What one draw list may spend building event lanes' bins from the store, in items walked (TL-94); lanes not
     /// built by then draw the store's segments, and the next list builds on.
     pub bin_build_cost: u64,
+    /// What a series lane may read per point of its length in one frame: summary nodes and bytes of raw samples
+    /// (TL-172).
+    pub series_budget: SeriesBudget,
 }
 
 impl Default for TimelineOptions {
     fn default() -> Self {
-        Self { worker_start: None, bin_build_cost: BIN_BUILD_COST_PER_LIST }
+        Self {
+            worker_start: None,
+            bin_build_cost: BIN_BUILD_COST_PER_LIST,
+            series_budget: SeriesBudget::default(),
+        }
     }
 }
 

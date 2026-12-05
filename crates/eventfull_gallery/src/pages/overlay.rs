@@ -528,6 +528,7 @@ fn series_lane(
     settings: OverlaySettings,
 ) -> Result<LaneOverlay, String> {
     let input = SeriesLaneInput {
+        budget: Default::default(),
         digits: eventfull_view::series::Digits::DEFAULT,
         digits_from: eventfull_view::series::DigitsFrom::Span,
         width: eventfull_view::series::NumberWidth::Natural,

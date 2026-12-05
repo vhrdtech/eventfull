@@ -90,7 +90,7 @@ pub use sealed::SealedEnd;
 pub use segments::{Segment, Segments};
 pub use series_columns::{ColumnStats, SeriesColumns};
 pub use series_reads::SeriesReads;
-pub use series_summaries::{NodeView, SERIES_BLOCKS_KEPT, SummaryNode, SummaryRead};
+pub use series_summaries::{GROUP_SHIFT_MAX, NodeView, SERIES_BLOCKS_KEPT, SummaryNode, SummaryRead};
 
 /// How a reader takes damage.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -358,8 +358,17 @@ where
     }
 }
 
+/// A failed tape read as a store error: a tape of a newer ww_tape wire line is [Refused::WireLine], naming the line.
 pub(crate) fn read_err<E: core::fmt::Debug + Send + Sync + 'static>(e: ww_tape::ReadError<E>) -> StoreError {
-    StoreError::Read(Box::new(e))
+    match e {
+        ww_tape::ReadError::WireLine { error, .. }
+            if error.krate == crate::describe::TAPE_CRATE
+                && let Some(r) = error.wire.and_then(crate::describe::tape_line_refusal) =>
+        {
+            StoreError::Refused(r)
+        }
+        e => StoreError::Read(Box::new(e)),
+    }
 }
 
 fn source_err<E: core::fmt::Debug + Send + Sync + 'static>(e: E) -> StoreError {
@@ -2279,5 +2288,28 @@ impl RunReader {
             };
             chain.set_open_series(track, o);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tape the reader refuses for a newer ww_tape line is the store's refusal by that line; another crate's is not.
+    #[test]
+    fn a_tape_of_a_newer_line_reads_as_a_refusal_by_its_line() {
+        let newer = ww_tape::WireVersion::new(ww_tape::WIRE.line.0 + 1, 0);
+        let error = |krate: &str| ww_tape::WireLineError {
+            krate: krate.to_owned(),
+            version: String::new(),
+            path: "Describe".to_owned(),
+            wire: Some(newer),
+            read: Some(ww_tape::WIRE),
+        };
+        let e = read_err::<std::io::Error>(ww_tape::ReadError::WireLine { piece: 0, error: Box::new(error("ww_tape")) });
+        let want = Refused::WireLine { krate: "ww_tape", file: Some(newer), reads: ww_tape::WIRE };
+        assert!(matches!(&e, StoreError::Refused(r) if *r == want), "{e}");
+        let other = read_err::<std::io::Error>(ww_tape::ReadError::WireLine { piece: 0, error: Box::new(error("other")) });
+        assert!(matches!(other, StoreError::Read(_)), "{other}");
     }
 }
