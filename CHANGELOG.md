@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- A quantity field too small for its resolution reads "≈0 mm"; only a zero reads "0 mm" (TL-173).
+
 ## [0.64.0] - 2026-12-05
 
 ### Added
