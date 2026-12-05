@@ -187,6 +187,8 @@ impl<P: PieceSources + Clone> ChainReader<P> {
     pub fn refresh(&mut self) -> Result<Refreshed, StoreError> {
         // the open frames were of the chain as it was: newer chunks hold them now
         self.drop_open();
+        // summary blocks come and go with pieces: summed again on the next ask; a sum a panic left is let go too
+        self.summary_bytes.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
         if self.mode == ReadMode::Salvage {
             return self.reopen();
         }

@@ -81,8 +81,8 @@ struct EdgeDrag {
 impl Heads {
     /// Takes the pointer over the heads of `a` drawn at `origin`: a note on the hovered name from `notes` under its
     /// track's kind from `kinds`, an expected lane named by `expected` while its track is not in `tracks`, the lane's
-    /// menu, told by `moves` whether a lane's items move, a drag or a double-click on a lane's lower edge; the menu and
-    /// the edge write into `layout`. A drag on an edge past either end of the lanes' area moves `scroll`.
+    /// menu, told by `moves` whether a lane's items move and its colour, a drag or a double-click on a lane's lower edge;
+    /// the menu and the edge write into `layout`. A drag on an edge past either end of the lanes' area moves `scroll`.
     pub(super) fn frame(
         &mut self,
         ui: &Ui,

@@ -14,6 +14,7 @@ use egui::{
     Align2, Color32, CornerRadius, Id, Key, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, vec2,
 };
 use eventfull_view::Orientation;
+use eventfull_view::colour::Axis;
 use eventfull_view::series::{CursorSample, CursorValue, EdgeMark, Off, RangeMark, SeriesLane, ValueAxisState, ValueScale};
 
 use crate::frame::{Frame, PixelGrid};
@@ -52,11 +53,13 @@ pub fn channel_colour(theme: &Theme, c: usize) -> Color32 {
     theme.colors.cat.get(c % CATEGORIES).copied().unwrap_or(theme.colors.ink2)
 }
 
-/// The colour of channel `channel` of a body drawn as `layer`: its lane colour's shade that many steps on (TL-161),
-/// else the category palette's after the channels drawn under it.
-pub fn layer_colour(theme: &Theme, layer: Layer, channel: usize) -> Color32 {
+/// The colour of channel `channel` of a body drawn as `layer`, its channels naming `axes` ([SeriesLane::axes]).
+///
+/// Its lane colour's for that channel (TL-161, [eventfull_view::colour::LaneHue::channel]), else the category palette's
+/// after the channels drawn under it.
+pub fn layer_colour(theme: &Theme, layer: Layer, channel: usize, axes: &[Option<Axis>]) -> Color32 {
     match layer.colour {
-        Some(c) => theme.colors.lane(c.channel(channel)),
+        Some(c) => theme.colors.lane(c.channel(channel, axes)),
         None => channel_colour(theme, usize::from(layer.colour_from) + channel),
     }
 }
@@ -272,7 +275,7 @@ fn cursor_value(painter: &Painter, f: &Frame, theme: &Theme, (drawn, c): (&Serie
             let colour = if c.at == CursorSample::NoData {
                 theme.colors.ink3
             } else {
-                layer_colour(theme, layer, ch)
+                layer_colour(theme, layer, ch, &drawn.axes)
             };
             let g = painter.layout_no_wrap(text.to_owned(), theme.tick_font(), colour);
             let size = g.size();
@@ -308,7 +311,7 @@ fn held_rings(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane, (
         if !across.is_finite() {
             continue;
         }
-        let colour = layer_colour(theme, layer, t.channel);
+        let colour = layer_colour(theme, layer, t.channel, &drawn.axes);
         painter.circle_stroke(f.pt(p.along, across as f32), HELD_RING_PX, Stroke::new(theme.sizes.hairline_px * 1.5, colour));
     }
 }

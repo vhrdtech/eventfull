@@ -1,4 +1,4 @@
-//! The theme (E1): every token in both themes on one board, text contrast, the lane colour families (TL-161), and the
+//! The theme (E1): every token in both themes on one board, text contrast, the lane palette (TL-161), and the
 //! fonts not touching egui's own.
 //!
 //! The board ([theme::board]) is the "Visual language" section of the UI prototype note as pixels: put
@@ -10,7 +10,8 @@ use egui_kittest::SnapshotOptions;
 use eventfull_timeline::theme::board::{self, BOARD_PX, COLUMN_PX, SWATCH_ROW_PX};
 use eventfull_timeline::theme::{self, Colors, Mode, Theme};
 
-use eventfull_timeline::theme::{FAMILIES, LANE_CONTRAST_MIN, SHADES, contrast};
+use eventfull_timeline::theme::{LANE_CONTRAST_MIN, PALETTE, contrast};
+use eventfull_view::colour::{Axis, HUE_NAMES};
 
 #[test]
 fn text_inks_reach_4_5_to_1_on_bg_and_surface() {
@@ -31,22 +32,17 @@ fn contrast_matches_known_pairs() {
     assert!((contrast(Color32::WHITE, Color32::WHITE) - 1.0).abs() < 1e-6);
 }
 
-/// Every shade of every lane colour family (TL-161) keeps 3 to 1 against both lane backgrounds, the canvas and the
-/// alternate lanes' stripe, in both themes.
+/// Every entry of the lane palette (TL-161) keeps 3 to 1 against both lane backgrounds, the canvas and the alternate
+/// lanes' stripe, in both themes.
 #[test]
-fn every_family_shade_reaches_3_to_1_on_both_lane_backgrounds() {
+fn every_palette_entry_reaches_3_to_1_on_both_lane_backgrounds() {
     for theme in [Theme::LIGHT, Theme::DARK] {
         let c = theme.colors;
-        for (f, shades) in c.families.iter().enumerate() {
-            for (k, shade) in shades.iter().enumerate() {
-                for (ground, ground_c) in [("bg", c.bg), ("stripe", c.stripe)] {
-                    let r = contrast(*shade, ground_c);
-                    assert!(r >= LANE_CONTRAST_MIN, "{:?}: family {f} shade {k} on {ground} is {r:.2}:1", theme.mode);
-                }
+        for (k, hue) in c.palette.iter().enumerate() {
+            for (ground, ground_c) in [("bg", c.bg), ("stripe", c.stripe)] {
+                let r = contrast(*hue, ground_c);
+                assert!(r >= LANE_CONTRAST_MIN, "{:?}: {} on {ground} is {r:.2}:1", theme.mode, HUE_NAMES[k]);
             }
-            // the shade that stands out most comes first
-            let r: Vec<f32> = shades.iter().map(|s| contrast(*s, c.bg)).collect();
-            assert!(r.windows(2).all(|w| w[0] > w[1]), "{:?}: family {f} ordered by contrast: {r:?}", theme.mode);
         }
     }
 }
@@ -111,34 +107,39 @@ const CVD: [(&str, [[f32; 3]; 3]); 3] = [
     ),
 ];
 
-/// Families differ: each pair's shades of one place stay apart in OKLab for normal vision and, by hue and lightness
-/// together, under simulated protanopia, deuteranopia and tritanopia; a family's neighbouring shades differ too.
+/// Any two palette entries, so any two lanes of a group and any two channels of a lane, stay apart in OKLab for
+/// normal vision and under simulated protanopia, deuteranopia and tritanopia; the axes x, y and z among them.
 #[test]
-fn families_differ_also_without_full_colour_vision() {
-    /// The least OKLab distance of two families' shades of one place, normal vision and with a deficiency.
+fn palette_entries_differ_also_without_full_colour_vision() {
+    /// The least OKLab distance of two entries, normal vision and with a deficiency.
     const NORMAL_MIN: f32 = 0.10;
     const CVD_MIN: f32 = 0.05;
-    /// The least OKLab distance of a family's neighbouring shades.
-    const STEP_MIN: f32 = 0.07;
-    assert_eq!((FAMILIES, SHADES), (eventfull_core::ColourFamily::ALL.len(), 4));
+    assert_eq!(PALETTE, 15);
     for theme in [Theme::LIGHT, Theme::DARK] {
-        let fam = &theme.colors.families;
-        for (f, shades) in fam.iter().enumerate() {
-            for k in 1..SHADES {
-                let d = apart(shades[k - 1], shades[k], None);
-                assert!(d >= STEP_MIN, "{:?}: family {f} shades {} and {k} are {d:.3} apart", theme.mode, k - 1);
-            }
-            for (g, other) in fam.iter().enumerate().skip(f + 1) {
-                for k in 0..SHADES {
-                    let d = apart(shades[k], other[k], None);
-                    assert!(d >= NORMAL_MIN, "{:?}: families {f} and {g}, shade {k}: {d:.3}", theme.mode);
-                    for (name, m) in CVD {
-                        let d = apart(shades[k], other[k], Some(m));
-                        assert!(d >= CVD_MIN, "{:?} {name}: families {f} and {g}, shade {k}: {d:.3}", theme.mode);
-                    }
+        let p = &theme.colors.palette;
+        for (i, a) in p.iter().enumerate() {
+            for (j, b) in p.iter().enumerate().skip(i + 1) {
+                let (x, y) = (HUE_NAMES[i], HUE_NAMES[j]);
+                let d = apart(*a, *b, None);
+                assert!(d >= NORMAL_MIN, "{:?}: {x} and {y} are {d:.3} apart", theme.mode);
+                for (name, m) in CVD {
+                    let d = apart(*a, *b, Some(m));
+                    assert!(d >= CVD_MIN, "{:?} {name}: {x} and {y} are {d:.3} apart", theme.mode);
                 }
             }
         }
+    }
+}
+
+/// The axes keep their convention: x the reddest of the three, y the greenest, z the bluest, in both themes.
+#[test]
+fn axes_are_red_green_blue() {
+    for theme in [Theme::LIGHT, Theme::DARK] {
+        let [x, y, z] = Axis::ALL.map(|a| theme.colors.lane(a.colour()));
+        let share = |c: Color32, k: usize| f32::from([c.r(), c.g(), c.b()][k]) / (f32::from(c.r()) + f32::from(c.g()) + f32::from(c.b()));
+        assert!(share(x, 0) > share(y, 0) && share(x, 0) > share(z, 0), "{:?}: x {x:?}", theme.mode);
+        assert!(share(y, 1) > share(x, 1) && share(y, 1) > share(z, 1), "{:?}: y {y:?}", theme.mode);
+        assert!(share(z, 2) > share(x, 2) && share(z, 2) > share(y, 2), "{:?}: z {z:?}", theme.mode);
     }
 }
 

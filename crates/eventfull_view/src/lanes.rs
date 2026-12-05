@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use eventfull_core::{PlaceHint, ShownHint, TrackHints, TrackId};
-use eventfull_store::{TrackFacts, ValueType};
+use eventfull_store::{TrackFacts, TrackShape, ValueType};
 use eventfull_time::ClockKey;
 
 use crate::layout::{GroupKeyOwned, LaneDef, LayerRef, LayoutOwned, OverlayDefOwned};
@@ -54,6 +54,8 @@ pub struct TrackInfo {
     pub hints: TrackHints,
     /// The type of one value of a series; series of one type share a value range in an overlay.
     pub values: Option<ValueType>,
+    /// Its values per sample, each a channel of its lane with a colour of its own (TL-161); 1 for an events track.
+    pub channels: usize,
 }
 
 impl TrackInfo {
@@ -67,6 +69,7 @@ impl TrackInfo {
             source: None,
             hints: TrackHints::default(),
             values: None,
+            channels: 1,
         }
     }
 }
@@ -83,6 +86,10 @@ impl From<&TrackFacts> for TrackInfo {
             source: target("source"),
             hints: f.hints,
             values: f.values.clone(),
+            channels: match f.kind {
+                TrackShape::Series { channels } => usize::from(channels),
+                TrackShape::Events { .. } => 1,
+            },
         }
     }
 }

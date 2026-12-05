@@ -17,7 +17,7 @@
 //! blocks over it again from their backing.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -176,9 +176,11 @@ pub(super) struct KeptBlock {
 
 #[derive(Debug, Default)]
 pub(super) struct SeriesBlocks {
-    kept: HashMap<(usize, u64), (Arc<SeriesBlock>, u64)>,
+    kept: HashMap<(usize, u64), (Arc<SeriesBlock>, u64, TrackId)>,
     order: VecDeque<(usize, u64)>,
     bytes: usize,
+    /// Of [Self::bytes], those of each track's blocks; none for a track without one
+    by_track: BTreeMap<TrackId, usize>,
     /// The last stamp given: one per block a read took
     stamp: u64,
 }
@@ -188,45 +190,67 @@ impl SeriesBlocks {
     pub(super) fn drop_before(&mut self, piece: usize) {
         self.kept.retain(|(p, _), _| *p >= piece);
         self.order.retain(|(p, _)| *p >= piece);
-        self.bytes = self.kept.values().map(|(b, _)| b.bytes()).sum();
+        self.bytes = self.kept.values().map(|(b, ..)| b.bytes()).sum();
+        // a sum per track: the order the blocks come in changes nothing
+        self.by_track = self.kept.values().fold(BTreeMap::new(), |mut by, (b, _, track)| {
+            *by.entry(*track).or_default() += b.bytes();
+            by
+        });
+    }
+
+    /// Bytes of track `track`'s blocks kept decoded.
+    pub(super) fn track_bytes(&self, track: TrackId) -> u64 {
+        self.by_track.get(&track).map_or(0, |b| *b as u64)
+    }
+
+    /// Take `bytes` of track `track`'s off the count.
+    fn uncount(&mut self, track: TrackId, bytes: usize) {
+        self.bytes -= bytes;
+        if let std::collections::btree_map::Entry::Occupied(mut t) = self.by_track.entry(track) {
+            *t.get_mut() -= bytes;
+            if *t.get() == 0 {
+                t.remove();
+            }
+        }
     }
 
     /// Drop the block at `key`, found bad.
     fn drop_block(&mut self, key: (usize, u64)) {
-        if let Some((b, _)) = self.kept.remove(&key) {
-            self.bytes -= b.bytes();
+        if let Some((b, _, track)) = self.kept.remove(&key) {
+            self.uncount(track, b.bytes());
             self.order.retain(|k| *k != key);
         }
     }
 
     /// The block at `key`, kept, at `level`: stamped as taken by a read.
     fn take(&mut self, key: (usize, u64), level: u8) -> Option<Arc<SeriesBlock>> {
-        let (b, stamp) = self.kept.get_mut(&key).filter(|(b, _)| b.level == level)?;
+        let (b, stamp, _) = self.kept.get_mut(&key).filter(|(b, ..)| b.level == level)?;
         self.stamp += 1;
         *stamp = self.stamp;
         Some(Arc::clone(b))
     }
 
-    /// Keep `block`, taken by a read, dropping the oldest blocks past [SERIES_BLOCKS_KEPT] bytes.
-    fn keep(&mut self, key: (usize, u64), block: &Arc<SeriesBlock>) {
+    /// Keep `block` of track `track`, taken by a read, dropping the oldest blocks past [SERIES_BLOCKS_KEPT] bytes.
+    fn keep(&mut self, (track, key): (TrackId, (usize, u64)), block: &Arc<SeriesBlock>) {
         self.stamp += 1;
-        if self.kept.insert(key, (Arc::clone(block), self.stamp)).is_some() {
+        if self.kept.insert(key, (Arc::clone(block), self.stamp, track)).is_some() {
             return;
         }
         self.order.push_back(key);
         self.bytes += block.bytes();
+        *self.by_track.entry(track).or_default() += block.bytes();
         while self.bytes > SERIES_BLOCKS_KEPT
             && let Some(old) = self.order.pop_front()
         {
-            if let Some((b, _)) = self.kept.remove(&old) {
-                self.bytes -= b.bytes();
+            if let Some((b, _, t)) = self.kept.remove(&old) {
+                self.uncount(t, b.bytes());
             }
         }
     }
 
     /// Each block kept: its key, level, first sample, decoded bytes and read stamp, in no order.
     pub(super) fn each(&self) -> impl Iterator<Item = KeptBlock> + '_ {
-        self.kept.iter().map(|(key, (b, stamp))| KeptBlock {
+        self.kept.iter().map(|(key, (b, stamp, _))| KeptBlock {
             key: *key,
             level: b.level,
             first: b.places.first().map_or(0, |p| p.0),
@@ -457,7 +481,7 @@ impl<P: PieceSources> ChainReader<P> {
             found.clear();
             let level_blocks = blocks.len();
             for r in picked_refs.iter().filter_map(|i| refs.get(*i)) {
-                let b = match self.series_block(&verdicts, r, l, node_shift(spec.base_shift, l), &prefetch)? {
+                let b = match self.series_block((track, &verdicts), r, l, node_shift(spec.base_shift, l), &prefetch)? {
                     Ok(b) => b,
                     Err(d) if self.mode == ReadMode::Prefix => {
                         visit.stopped = Some(d);
@@ -519,7 +543,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// block any reader of the run root found bad is bad here too, and the kept copy is dropped.
     fn series_block(
         &self,
-        verdicts: &Arc<TrackVerdicts>,
+        (track, verdicts): (TrackId, &Arc<TrackVerdicts>),
         r: &ChunkRef,
         level: u8,
         shift: Option<u8>,
@@ -543,7 +567,7 @@ impl<P: PieceSources> ChainReader<P> {
         match &read {
             Ok(b) => {
                 cell.advance(Verdict::Intact);
-                lock().keep(key, b);
+                lock().keep((track, key), b);
             }
             Err(_) => cell.advance(Verdict::Failed),
         }
@@ -965,11 +989,20 @@ mod tests {
         };
         let mut kept = SeriesBlocks::default();
         for offset in 0..3 {
-            kept.keep((0, offset), &block());
+            kept.keep((TrackId(offset + 1), (0, offset)), &block());
             assert!(kept.bytes <= SERIES_BLOCKS_KEPT, "{} bytes", kept.bytes);
         }
         assert!(!kept.kept.contains_key(&(0, 0)), "the oldest dropped");
         assert!(kept.kept.contains_key(&(0, 1)) && kept.kept.contains_key(&(0, 2)));
+        let each = block().bytes() as u64;
+        assert_eq!(
+            [1, 2, 3].map(|t| kept.track_bytes(TrackId(t))),
+            [0, each, each],
+            "each track's blocks counted apart"
+        );
+        kept.drop_block((0, 1));
+        kept.drop_before(0);
+        assert_eq!([2, 3].map(|t| kept.track_bytes(TrackId(t))), [0, each], "a block dropped leaves its track's count");
     }
 
     #[test]

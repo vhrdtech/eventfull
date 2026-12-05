@@ -3,7 +3,7 @@
 //! [SampleStore::new] writes one closed run, made current: bursty CAN frames, sparse errors with flags, and a phase
 //! current as a series; [SampleStore::with_more_series] adds two series to draw over the phase (TRK-18);
 //! [SampleStore::with_device_clock] an events track on a device clock without a map to the host's (TL-23);
-//! [SampleStore::with_colour_hints] hints the CAN frames and the phase a colour family (TL-161). [SampleStore::live] starts a second run whose one events track grows while it is written; [SampleStore::rerun_phase] layers a rerun over part of the phase (CORE-116).
+//! [SampleStore::with_colour_hints] hints the CAN frames and the phase a colour family and key (TL-161). [SampleStore::live] starts a second run whose one events track grows while it is written; [SampleStore::rerun_phase] layers a rerun over part of the phase (CORE-116).
 
 use std::sync::Arc;
 
@@ -57,7 +57,8 @@ pub struct SampleStore {
     _dir: tempfile::TempDir,
 }
 
-/// A run being written, its one series track growing: i16 samples at 10 kHz from tick 0.
+/// A run being written, its one series track growing: i16 samples at 10 kHz from tick 0, or at the period
+/// [SampleStore::live_series_every] gives.
 pub struct LiveSeries {
     series: eventfull_store::SeriesWriter,
     writer: StoreWriter,
@@ -387,12 +388,21 @@ impl SampleStore {
     ///
     /// The store refused.
     pub fn live_series(&self, label: &str, chain: SeriesChain) -> Result<LiveSeries, SampleError> {
+        self.live_series_every(label, chain, 100_000)
+    }
+
+    /// Starts a run of one series track `label`, i16 every `period_ns` nanoseconds in `chain`, and pushes nothing yet.
+    ///
+    /// # Errors
+    ///
+    /// The store refused, or `period_ns` is 0.
+    pub fn live_series_every(&self, label: &str, chain: SeriesChain, period_ns: u64) -> Result<LiveSeries, SampleError> {
         let clock = ns_clock()?;
         let mut r = record();
         r.producer.git_sha = label.to_owned();
         let mut writer = self.store.begin_run(&r, eventfull_store::RunOptions::deterministic())?;
         let number = writer.add_clock(&clock)?;
-        let period = Ratio64::new(100_000, 1).ok_or(SampleError::Empty)?;
+        let period = Ratio64::new(period_ns, 1).ok_or(SampleError::Empty)?;
         let d = crate::series::def(label, number, (1, Element::I16), period, Magnitude::pow10(-3))?;
         let series = writer.add_series_track(&d, Tick(0), None, chain)?;
         Ok(LiveSeries { series, writer, clock, track: track_def_id(&d), written: 0 })

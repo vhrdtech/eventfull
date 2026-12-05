@@ -3,7 +3,8 @@
 //! An envelope is a run of range columns: its band of whole pixels from each column's lowest to highest value, the
 //! two edges along them and the mean line. Values are mapped to points here, with the lane's value map, so a log
 //! axis draws as a linear one does; the batch maps them one to one. Zoomed in, a trace is a line through the samples
-//! with a ring on each when they are far enough apart. Each lane clips what it draws, so values past its range reach
+//! with a ring on each when they are far enough apart. A channel's last value held to a live run's edge continues it
+//! dashed and lighter. Each lane clips what it draws, so values past its range reach
 //! its edge, never the next lane.
 
 use egui::{Color32, Pos2, Rect, Stroke, vec2};
@@ -34,7 +35,7 @@ const DOT_RADIUS_PX: f32 = 2.0;
 const DOT_STROKE_PX: f32 = 1.2;
 
 /// Draws `drawn` over `f`'s body, `clip` the part on screen: the dropped stretch, the zero lines, the envelopes and
-/// traces each in its lane, the edge marks' bars, the restarts' cuts, the range marks' lines, the cursor's line and
+/// traces each in its lane, the values held to the live edge, the edge marks' bars, the restarts' cuts, the range marks' lines, the cursor's line and
 /// the stripe past the read bound. A layer over others (`layer`'s index past 0) draws in the colours past theirs and
 /// leaves the zero lines and the cursor's line to the host.
 pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, (drawn, layer): (&SeriesLane, Layer), ppp: f32) {
@@ -43,7 +44,7 @@ pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, (dra
     }
     let hair = theme.sizes.hairline_px;
     let host = layer.index == 0;
-    let colour = |channel: usize| layer_colour(theme, layer, channel);
+    let colour = |channel: usize| layer_colour(theme, layer, channel, &drawn.axes);
     for l in drawn.lanes.iter().filter(|_| host) {
         if let Some(zero) = drawn.ticks_of(l).iter().find(|t| drawn.text(t.text) == "0") {
             let across = zero.across as f32;
@@ -69,6 +70,13 @@ pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, (dra
     for t in &drawn.traces {
         b.set_clip(lane(t.lane));
         trace(b, f, (theme, colour(t.channel)), t, drawn);
+    }
+    for h in &drawn.holds {
+        // the last value, still standing up to the live edge: dashed and lighter, no point of its own
+        b.set_clip(lane(h.lane));
+        let across = h.map.across(h.value) as f32;
+        let stroke = Stroke::new(LINE_PX, colour(h.channel).gamma_multiply(theme.colors.hold));
+        dashed(b, [f.pt(h.along0, across), f.pt(h.along1, across)], stroke);
     }
     b.set_clip(clip);
     for m in &drawn.marks {

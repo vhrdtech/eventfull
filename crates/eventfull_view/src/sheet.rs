@@ -5,7 +5,7 @@
 //! its chunks, the runs and who wrote them. A host adds its own rows ([Sheet::group]).
 
 use eventfull_core::{RunId, RunRecordOwned};
-use eventfull_store::TrackFacts;
+use eventfull_store::{TrackBytes, TrackFacts};
 use eventfull_time::{Clock, Rounding, Tick};
 use ww_tape::{Ends, ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
 
@@ -115,10 +115,12 @@ pub struct RunFigures {
     pub first: Option<Tick>,
     /// The last one's.
     pub last: Option<Tick>,
-    /// The block bytes of its chunks of the track, as stored; None where they are not read (a series).
-    pub size_bytes: Option<u64>,
     /// Its chunks of the track; None where the reads do not say.
     pub chunks: Option<u64>,
+    /// What the track takes of the run: in memory, by what holds it, and in the run's file (TL-169).
+    pub bytes: TrackBytes,
+    /// What the whole run takes, every track of it; None where the run is not read.
+    pub run_bytes: Option<TrackBytes>,
 }
 
 /// What [track_sheet] writes a track's sheet from.
@@ -234,21 +236,25 @@ fn content(sheet: &mut Sheet, clock: &Clock, runs: &[RunFigures], def: &TrackDef
     let items: u64 = runs.iter().map(|r| r.items).sum();
     let first = runs.iter().filter_map(|r| r.first).min();
     let last = runs.iter().filter_map(|r| r.last).max();
-    let bytes = runs.iter().map(|r| r.size_bytes).sum::<Option<u64>>();
+    let bytes = runs.iter().map(|r| r.bytes).fold(TrackBytes::default(), TrackBytes::plus);
     let chunks = runs.iter().map(|r| r.chunks).sum::<Option<u64>>();
     let g = sheet.group("Content");
     g.row(unit, group_digits(items));
     if let (Some(a), Some(b)) = (first, last) {
         g.row("from", tick(clock, a)).row("to", tick(clock, b));
     }
-    match (bytes, chunks) {
-        (Some(b), Some(c)) => {
-            let s = Size(b);
-            g.measure("on disk", (s.value().to_string(), s.unit()), Mark::Bar { fill_permille: size_fill_permille(b) });
-            g.row("chunks", group_digits(c))
-        }
-        _ => g.row("on disk", "not read for this kind of track"),
+    let bar = |b: u64| Mark::Bar { fill_permille: size_fill_permille(b) };
+    let size = |b: u64| (Size(b).value().to_string(), Size(b).unit());
+    g.measure("in memory", size(bytes.ram()), bar(bytes.ram()))
+        .measure(&format!("{unit} in memory"), size(bytes.data_ram), Mark::None)
+        .measure("summaries in memory", size(bytes.summaries_ram), Mark::None);
+    match bytes.disk {
+        Some(b) => g.measure("on disk", size(b), bar(b)),
+        None => g.row("on disk", "none, kept in memory"),
     };
+    if let Some(c) = chunks {
+        g.row("chunks", group_digits(c));
+    }
     let r = sheet.group("Runs");
     for f in runs {
         let state = if f.live { "being written" } else { "closed" };
@@ -256,7 +262,11 @@ fn content(sheet: &mut Sheet, clock: &Clock, runs: &[RunFigures], def: &TrackDef
             (Some(a), Some(b)) => format!(", {} to {}", tick(clock, a), tick(clock, b)),
             _ => String::new(),
         };
-        r.row(&run_name(f.run), format!("{state}, {} {unit}{span}", group_digits(f.items)));
+        let total = f.run_bytes.map_or_else(String::new, |b| match b.disk {
+            Some(d) => format!("; the run: {} in memory, {} on disk", Size(b.ram()), Size(d)),
+            None => format!("; the run: {} in memory", Size(b.ram())),
+        });
+        r.row(&run_name(f.run), format!("{state}, {} {unit}{span}{total}", group_digits(f.items)));
     }
 }
 

@@ -42,6 +42,7 @@ use crate::relations::StoredValues;
 use crate::sync::Guarded;
 use crate::verdicts::VerdictTable;
 
+mod bytes;
 pub(crate) mod check;
 pub(crate) mod chunk;
 mod directory;
@@ -62,6 +63,7 @@ mod series_columns;
 mod series_reads;
 mod series_summaries;
 use crate::sources::{ChainPlace, OpenFiles, PieceBytes, PieceFiles, PieceSources, ProjectPieces};
+pub use bytes::TrackBytes;
 pub(crate) use check::{Copy, Fetched, Keep};
 pub(crate) use chunk::{ChunkTimes, ItemColumns, ParsedChunk, decode_items, read_items};
 pub(crate) use directory::{Directory, Entry};
@@ -267,6 +269,8 @@ pub struct ChainReader<P: PieceSources> {
     directories: Mutex<BTreeMap<TrackId, (Arc<Directory>, bool)>>,
     /// The series summary blocks read, decoded, up to a bound ([series_summaries::SERIES_BLOCKS_KEPT])
     series_blocks: Mutex<series_summaries::SeriesBlocks>,
+    /// Bytes of each track's summary blocks, every level, summed on first ask after a refresh ([bytes])
+    summary_bytes: Mutex<BTreeMap<TrackId, u64>>,
     /// Where the chunks' verdicts are kept, the run they are kept as, and the generation of its files read
     verdicts: Arc<VerdictTable>,
     run: RunId,
@@ -431,6 +435,7 @@ impl<P: PieceSources> ChainReader<P> {
             timelines: Mutex::default(),
             directories: Mutex::default(),
             series_blocks: Mutex::default(),
+            summary_bytes: Mutex::default(),
             verdicts: VerdictTable::new(),
             run: RunId { record: [0; 16], nonce: 0 },
             generation: 0,
@@ -1624,7 +1629,7 @@ impl<P: PieceSources> ChainReader<P> {
         if let Some((cache, key)) = cached.filter(|_| !(hit.get() && read.is_ok())) {
             match &read {
                 Ok(good) => {
-                    cache.keep_parsed(key, Arc::clone(&good.chunk));
+                    cache.keep_parsed((track, key), Arc::clone(&good.chunk));
                 }
                 Err(_) => cache.forget(&key),
             }

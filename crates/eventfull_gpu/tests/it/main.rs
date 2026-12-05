@@ -102,7 +102,10 @@ pub(crate) fn paint_coloured(
             clip: body.intersect(p.clip_rect()),
             orientation: o,
             body: lane,
-            layer: Layer { colour, ..Layer::default() },
+            layer: Layer {
+                colour: colour.map(|c| eventfull_view::colour::LaneHue { colour: c, axes: true }),
+                ..Layer::default()
+            },
             focus: None,
         };
         let before = allocations();
@@ -127,6 +130,7 @@ pub(crate) fn paint_coloured(
             Vec::new()
         }
         Body::Icons(lane) => {
+            let colour = colour.map(|c| eventfull_view::colour::LaneHue { colour: c, axes: true });
             eventfull_timeline::icons::paint(p, (body, o), theme, lane, Layer { colour, ..Layer::default() });
             Vec::new()
         }

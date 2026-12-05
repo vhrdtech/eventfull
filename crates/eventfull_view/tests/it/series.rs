@@ -29,6 +29,7 @@ fn layout_lane(run: &(SeriesRun, SeriesTrack), axis: &TimeAxis, o: Orientation, 
         width: eventfull_view::series::NumberWidth::Natural,
         readout: eventfull_view::series::CursorReadout::Held,
         end: None,
+        covered: None,
         axis,
         clock: run.0.clock(),
         orientation: o,
@@ -216,6 +217,7 @@ fn frame4_lanes_and_overlay_both_orientations() {
             width: eventfull_view::series::NumberWidth::Natural,
             readout: eventfull_view::series::CursorReadout::Held,
             end: None,
+            covered: None,
             axis: &a,
             clock: p.0.clock(),
             orientation: o,
@@ -263,6 +265,7 @@ fn lanes_hold_their_rules_over_random_windows() {
                 width: eventfull_view::series::NumberWidth::Natural,
                 readout: eventfull_view::series::CursorReadout::Held,
                 end: None,
+                covered: None,
                 axis: &a,
                 clock: p.0.clock(),
                 orientation: o,
@@ -413,6 +416,7 @@ fn a_followed_lane_zoomed_out_draws_to_its_newest_samples() {
             width: eventfull_view::series::NumberWidth::Natural,
             readout: eventfull_view::series::CursorReadout::Held,
             end: None,
+            covered: None,
             axis: &axis(&c, 0.0, f64::from(SECONDS), len),
             clock: &c,
             orientation: Orientation::Horizontal,
@@ -877,12 +881,29 @@ fn lane_wide(
     (t, readout, end): (i64, CursorReadout, Option<i64>),
     ((digits, from, width), unit): ((Digits, DigitsFrom, NumberWidth), &str),
 ) -> SeriesLane {
+    lane_full(run, a, (t, readout, (end, None)), ((digits, from, width), unit))
+}
+
+/// `run`'s lane over `a` with the cursor at `t`, held, the run written up to `covered`, its end and live edge.
+fn lane_covered(run: &(SeriesRun, SeriesTrack), a: &TimeAxis, (t, covered): (i64, Option<i64>)) -> SeriesLane {
+    let format = (Digits::DEFAULT, DigitsFrom::Span, NumberWidth::Natural);
+    lane_full(run, a, (t, CursorReadout::Held, (covered, covered)), (format, "A"))
+}
+
+/// [lane_wide] with the run's live edge at `covered`.
+fn lane_full(
+    run: &(SeriesRun, SeriesTrack),
+    a: &TimeAxis,
+    (t, readout, (end, covered)): (i64, CursorReadout, (Option<i64>, Option<i64>)),
+    ((digits, from, width), unit): ((Digits, DigitsFrom, NumberWidth), &str),
+) -> SeriesLane {
     let input = SeriesLaneInput {
         digits,
         digits_from: from,
         width,
         readout,
         end: end.map(Tick),
+        covered: covered.map(Tick),
         axis: a,
         clock: run.0.clock(),
         orientation: Orientation::Horizontal,
@@ -906,11 +927,7 @@ fn the_value_at_the_cursor_is_a_sample_or_between_two() {
     let a = axis(p.0.clock(), 14.4512, 0.003, PANEL_PX);
     let zoomed = layout_lane(p, &a, Orientation::Horizontal, Channels::Overlay, "A");
     let digits = LaneDigits::of_range(zoomed.axis.expect("an axis").range, Digits::DEFAULT.readout(), "A");
-    assert_eq!(
-        digits,
-        LaneDigits { exp10: 0, decimals: 2 },
-        "±12 A: four digits at the bound, the lane's three and one"
-    );
+    assert_eq!(digits, LaneDigits::plain(2), "±12 A: four digits at the bound, the lane's three and one");
     let text = |q: &TracePoint| digits.value_text(q.value, "A");
     let on = |k: usize| zoomed.traces.iter().map(|t| *zoomed.points_of(t).get(k).expect("a point")).collect::<Vec<_>>();
     let (q, next) = (on(10), on(11));
@@ -939,7 +956,7 @@ fn the_value_at_the_cursor_is_a_sample_or_between_two() {
 }
 
 /// Between two samples the cursor writes one value under the held readout, the default: the last sample, its dot
-/// ringed and its age given; the line between them interpolated; or both, as neighbours. On a sample's tick each
+/// ringed, no age within the track's period; the line between them interpolated; or both, as neighbours. On a sample's tick each
 /// writes that sample, held with no age (TRK-2).
 #[test]
 fn the_cursor_between_samples_reads_as_the_lane_says() {
@@ -960,11 +977,7 @@ fn the_cursor_between_samples_reads_as_the_lane_says() {
     let (held, h, age) = read(mid, CursorReadout::Held);
     assert_eq!(held, q.iter().map(|x| digits.value_text(x.value, "A")).collect::<Vec<_>>(), "the last sample");
     assert_eq!(h, Some((first.index, Tick(first.tick), first.along)), "its dot ringed");
-    let age_ns = mid - first.tick;
-    assert!(
-        age.as_deref().is_some_and(|t| t.ends_with(" ago") && t.contains("\u{b5}s")),
-        "{age:?}: {age_ns} ns ago"
-    );
+    assert_eq!(age, None, "within the track's period: no age");
     assert_eq!(read(mid, CursorReadout::default()).0, held, "held by default");
     let (lerp, h, _) = read(mid, CursorReadout::Interpolated);
     #[expect(clippy::cast_precision_loss, reason = "ticks between two samples")]
@@ -1061,6 +1074,55 @@ fn the_cursor_past_the_last_sample_holds_it_up_to_the_run_s_end() {
     assert_eq!((gap.0, gap.1), (CursorSample::NoData, none), "a restart's gap");
 }
 
+/// A lane whose run is written up to an edge past the track's last sample draws each channel's last value held from
+/// that sample to the edge, where the cursor at the live edge sits; up to the sample or with no edge said, none
+/// (TRK-2).
+#[test]
+fn a_covered_lane_holds_each_channel_s_last_value_to_the_edge() {
+    let p = phase();
+    let last = p.1.stretches().last().expect("a stretch");
+    let tick = last.last_tick().expect("a sample");
+    #[expect(clippy::cast_precision_loss, reason = "a window around the last sample")]
+    let near = axis(p.0.clock(), tick as f64 * 1e-9 - 0.002, 0.003, PANEL_PX);
+    let edge = tick + 700_000;
+    let r = lane_covered(p, &near, (edge, Some(edge)));
+    let line_ends: Vec<TracePoint> = r.traces.iter().filter_map(|t| r.points_of(t).last().copied()).collect();
+    assert_eq!(line_ends.len(), 3, "a line per channel");
+    let cursor = r.cursor.clone().expect("on the axis");
+    let holds: Vec<(usize, f64, f64, f64)> = r.holds.iter().map(|h| (h.channel, h.along0, h.along1, h.value)).collect();
+    let want: Vec<(usize, f64, f64, f64)> = line_ends.iter().enumerate().map(|(c, q)| (c, q.along, cursor.along, q.value)).collect();
+    assert_eq!(holds, want, "from each line's last sample to the live edge, at its value");
+    assert!(line_ends.iter().all(|q| q.tick == tick), "the lines end at the last sample");
+    assert!(r.holds.iter().all(|h| h.along1 > h.along0), "a hold has length");
+    let traced: Vec<usize> = r.traces.iter().map(|t| t.lane).collect();
+    assert_eq!(r.holds.iter().map(|h| h.lane).collect::<Vec<_>>(), traced, "in each line's lane");
+    assert!(lane_covered(p, &near, (edge, None)).holds.is_empty(), "no edge said: none");
+    assert!(lane_covered(p, &near, (tick, Some(tick))).holds.is_empty(), "the edge on the last sample: none");
+}
+
+/// The value at the cursor gives its sample's age only once the next sample is due: a live edge less than a period
+/// past the last sample writes none, a late sample its age (TRK-2).
+#[test]
+fn the_age_shows_only_once_the_next_sample_is_due() {
+    let p = phase();
+    let last = p.1.stretches().last().expect("a stretch");
+    let (tick, index) = (last.last_tick().expect("a sample"), last.samples().end - 1);
+    let period = last.tick(index + 1).expect("one period past") - tick;
+    #[expect(clippy::cast_precision_loss, reason = "a window around the last sample")]
+    let near = axis(p.0.clock(), tick as f64 * 1e-9 - 0.002, 0.003, PANEL_PX);
+    let age = |edge: i64| {
+        let r = lane_covered(p, &near, (edge, Some(edge)));
+        let c = r.cursor.clone().expect("on the axis");
+        assert_eq!(c.at, CursorSample::Past(index), "the last sample held");
+        c.held.and_then(|h| h.age).map(|t| r.text(t).to_owned())
+    };
+    for k in [1, period / 2, period - 1] {
+        assert_eq!(age(tick + k), None, "{k} ticks past a sample of period {period}");
+    }
+    assert_eq!(age(tick + period).as_deref(), Some("21 \u{b5}s ago"), "the next sample due: late");
+    assert_eq!(age(tick + 10 * period).as_deref(), Some("208 \u{b5}s ago"), "ten periods");
+}
+
 /// On a sample's tick the cursor takes that sample, its value and its ring: a sample holds from its own tick on. One
 /// tick before, it still holds the sample before (TRK-2).
 #[test]
@@ -1119,6 +1181,7 @@ fn channel_names_name_lanes_and_cursor_values() {
         width: eventfull_view::series::NumberWidth::Natural,
         readout: eventfull_view::series::CursorReadout::Held,
         end: None,
+        covered: None,
         axis: &a,
         clock: p.0.clock(),
         orientation: Orientation::Horizontal,
@@ -1159,6 +1222,7 @@ fn the_value_at_the_pointer_is_the_cursor_s_there() {
         digits_from: eventfull_view::series::DigitsFrom::Span,
         width: eventfull_view::series::NumberWidth::Natural,
         end: None,
+        covered: None,
         // as `lane_at` writes it
         readout: CursorReadout::Neighbours,
         axis: &a,
@@ -1236,6 +1300,7 @@ fn autorange_lane(value: &ValueAxisState, (start_s, span_s): (f64, f64)) -> Seri
         width: eventfull_view::series::NumberWidth::Natural,
         readout: eventfull_view::series::CursorReadout::Held,
         end: None,
+        covered: None,
         axis: &a,
         clock: p.0.clock(),
         orientation: Orientation::Horizontal,

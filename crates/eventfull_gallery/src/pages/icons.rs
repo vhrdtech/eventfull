@@ -4,12 +4,11 @@
 use std::sync::{Arc, OnceLock};
 
 use egui::{Ui, UiBuilder};
-use eventfull_core::ColourFamily;
 use eventfull_samples::series::{FLAGS_NAMES, FLAGS_SPAN_S, SeriesRun, autorange_run, flags_run, floats_run, heading_run};
 use eventfull_samples::{Item, StoredEvents, ns_clock};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::surface::Layer;
-use eventfull_view::colour::LaneColour;
+use eventfull_view::colour::{LaneColour, LaneHue};
 use eventfull_view::decode::Decoders;
 use eventfull_view::events::EventLayers;
 use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconStates, IconTrack, PointIcon};
@@ -194,12 +193,12 @@ impl Data {
         }
     }
 
-    /// Its lane's colour family.
-    fn family(self) -> ColourFamily {
+    /// Its lane's palette entry (TL-161): blue for motion, purple for states, green for sensors.
+    const fn hue(self) -> u8 {
         match self {
-            Self::Heading | Self::Pose | Self::TwoTracks | Self::Point => ColourFamily::Motion,
-            Self::Flags | Self::Mode => ColourFamily::States,
-            Self::Current => ColourFamily::Sensors,
+            Self::Heading | Self::Pose | Self::TwoTracks | Self::Point => 0,
+            Self::Flags | Self::Mode => 3,
+            Self::Current => 2,
         }
     }
 }
@@ -312,7 +311,7 @@ impl IconsPage {
                     let painter = child.painter();
                     painter.rect_filled(band.body, 0.0, g.theme.colors.bg);
                     let layer = Layer {
-                        colour: Some(LaneColour::Shade { family: panel.data.family(), shade: 0 }),
+                        colour: Some(LaneHue { colour: LaneColour::palette(panel.data.hue()), axes: true }),
                         ..Layer::default()
                     };
                     eventfull_timeline::icons::paint(painter, (band.body, vo), &g.theme, l, layer);

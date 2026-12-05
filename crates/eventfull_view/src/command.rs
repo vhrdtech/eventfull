@@ -41,7 +41,7 @@ pub enum ArgKind {
     CursorSnap,
     /// How wide a lane writes its numbers (TL-157).
     NumberWidth,
-    /// A lane's colour: a family's shade or a colour of its own (TL-161).
+    /// A lane's colour: a palette entry or a colour of its own (TL-161).
     LaneColour,
     /// How a lane draws its track: as its kind draws it, or as icons (TL-162).
     LaneForm,
@@ -72,7 +72,7 @@ pub enum CommandArg {
     CursorSnap(CursorSnap),
     /// How wide a lane writes its numbers (TL-157).
     NumberWidth(NumberWidth),
-    /// A lane's colour: a family's shade or a colour of its own (TL-161).
+    /// A lane's colour: a palette entry or a colour of its own (TL-161).
     LaneColour(LaneColour),
     /// How a lane draws its track: as its kind draws it, or as icons (TL-162).
     LaneForm(LaneForm),
@@ -236,10 +236,10 @@ commands! {
     SetLaneReadout(Track: TrackId, "track"; CursorReadout: CursorReadout, "readout") => "lanes.cursor_readout", "Lane cursor readout", "Writes the last sample, the line between the two, or both where the cursor lies between two samples.", None;
     /// Sets how wide a track's series lane writes its numbers: natural, or fixed with figure spaces or zeros (TL-157).
     SetLaneWidth(Track: TrackId, "track"; NumberWidth: NumberWidth, "width") => "lanes.number_width", "Lane number width", "Writes a series lane's numbers as wide as each needs, or as wide as its range's bound with figure spaces or zeros.", None;
-    /// Sets the colour of a track's lane: a family's shade or a colour of its own (TL-161).
-    SetLaneColour(Track: TrackId, "track"; LaneColour: LaneColour, "colour") => "lanes.set_colour", "Set lane colour", "Draws a track's lane in a colour family's shade or in a colour of its own, over its producer's hint.", None;
-    /// Puts a track's lane back to its producer's colour hint, else the theme's palette (TL-161).
-    DefaultLaneColour(Track: TrackId, "track") => "lanes.default_colour", "Default lane colour", "Puts a track's lane back to the colour its producer hints, else the theme's palette.", None;
+    /// Sets the colour of a track's lane: a palette entry or a colour of its own (TL-161).
+    SetLaneColour(Track: TrackId, "track"; LaneColour: LaneColour, "colour") => "lanes.set_colour", "Set lane colour", "Draws a track's lane in a palette entry or in a colour of its own, over the hue the view picked.", None;
+    /// Puts a track's lane back to the hue the view picks: its producer's hint, else its name's (TL-161).
+    DefaultLaneColour(Track: TrackId, "track") => "lanes.default_colour", "Default lane colour", "Puts a track's lane back to the hue the view picks, by its producer's hint or its name.", None;
     /// Draws a track's lane as its kind draws it, or as icons of its value at regular times (TL-162).
     SetLaneForm(Track: TrackId, "track"; LaneForm: LaneForm, "form") => "lanes.form", "Lane form", "Draws a series or state track's lane as its kind draws it, or as icons of its value at regular times.", None;
     /// Sets where the pointer puts the cursor: on any tick, a track's samples or a period's multiples (TL-156).

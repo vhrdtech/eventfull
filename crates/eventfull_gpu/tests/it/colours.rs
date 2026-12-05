@@ -1,13 +1,12 @@
-//! Lanes in a colour family (TL-161): a state lane's bands take the shade of their value's category in the lane's
-//! family, read back from the rendered frame.
+//! Lanes in a palette hue (TL-161): a state lane's bands take the hue of their value's category, read back from the
+//! rendered frame.
 
 use egui::{Rect, Ui, pos2, vec2};
-use eventfull_core::ColourFamily;
 use eventfull_samples::{Item, events_run, ns_clock};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Theme;
-use eventfull_view::colour::{LaneColour, SHADES};
+use eventfull_view::colour::{HUES, LaneColour};
 use eventfull_view::events::{EventLane, EventLayers, StateLaneInput, layout_states_into, value_category};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, Texts, TimeAxis, Viewport, Window};
 
@@ -75,25 +74,25 @@ fn over(fill: egui::Color32, under: egui::Color32) -> [u8; 3] {
     [ch(fill.r(), under.r()), ch(fill.g(), under.g()), ch(fill.b(), under.b())]
 }
 
-/// A state lane hinted a family (Q171) fills each state's band in its value's shade of that family, the same whatever
-/// the lane's own shade, in both themes.
+/// A state lane in a palette hue (Q171) fills each state's band in its value's hue, the same whatever the lane's own
+/// hue, in both themes.
 #[test]
-fn a_state_lane_takes_its_values_shades_of_its_family() {
+fn a_state_lane_takes_its_values_hues() {
     let far = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).map(|(x, y)| u32::from(x.abs_diff(y))).max().unwrap_or(0);
     for theme in [Theme::LIGHT, Theme::DARK] {
-        // each shade's band fill over the lane's background
-        let fills: Vec<[u8; 3]> = (0..usize::from(SHADES))
-            .map(|s| over(theme.colors.shade(ColourFamily::States, s).gamma_multiply(FILL_ALPHA), theme.colors.bg))
+        // each hue's band fill over the lane's background
+        let fills: Vec<[u8; 3]> = (0..usize::from(HUES))
+            .map(|s| over(theme.colors.hue(s).gamma_multiply(FILL_ALPHA), theme.colors.bg))
             .collect();
-        for own in [0, 2] {
-            let colour = LaneColour::Shade { family: ColourFamily::States, shade: own };
+        for own in [0, 7] {
+            let colour = LaneColour::palette(own);
             let img = render(vec2(LEN_PX, LANE_PX), move |ui| states(ui, &theme, colour));
             let px_per_s = LEN_PX as usize / MODES.len();
             for (k, mode) in MODES.iter().enumerate() {
-                let shade = usize::from(value_category(mode.as_bytes()) % SHADES);
+                let shade = usize::from(value_category(mode.as_bytes()) % HUES);
                 let [r, g, b, _] = img[(k * px_per_s + px_per_s / 2, LANE_PX as usize / 2)].to_array();
                 let nearest = (0..fills.len()).min_by_key(|s| far([r, g, b], fills[*s]));
-                assert_eq!(nearest, Some(shade), "{mode}: shade {shade}'s fill {:?}, got {:?}", fills[shade], [r, g, b]);
+                assert_eq!(nearest, Some(shade), "{mode}: hue {shade}'s fill {:?}, got {:?}", fills[shade], [r, g, b]);
                 assert!(far([r, g, b], fills[shade]) <= 1, "{mode}: {:?} is its fill {:?}", [r, g, b], fills[shade]);
             }
         }

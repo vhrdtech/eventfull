@@ -1,9 +1,11 @@
 //! Producer hints: what a producer may say about how one of its tracks is placed and shown as a lane.
 //!
 //! A small generic vocabulary, never pixels, colours, painters or group names: a producer groups its tracks by
-//! its label path, and names a colour by its role ([ColourHint]: a family and a channel key), never by its value. A person's Layout wins over every hint. The hints travel with the run as a typed describe item
-//! ([HintedTrack]), one per track that has hints; they are not part of ww_tape's `TrackDef`, which describes the
-//! identity, and not part of the [RunRecord](crate::RunRecord), so the [RunId](crate::RunId) doesn't depend on them.
+//! its label path, and names a colour by its role ([ColourHint]: a family and a channel key, at most an entry of the
+//! view's palette), never by its value. A person's Layout wins over every hint. The hints travel with the run as a
+//! typed describe item ([HintedTrack]), one per track that has hints; they are not part of ww_tape's `TrackDef`, which
+//! describes the identity, and not part of the [RunRecord](crate::RunRecord), so the [RunId](crate::RunId) doesn't
+//! depend on them.
 
 use shrink_wrap::prelude::*;
 
@@ -15,7 +17,7 @@ pub struct TrackHints {
     pub place: PlaceHint,
     pub shown: ShownHint,
     pub size: SizeClass,
-    /// The colour family of its lane and its channel key in it (TL-161); none keeps the view's own palette.
+    /// The colour family of its lane and its channel key in it (TL-161); none lets the view pick by the track's name.
     #[default = None]
     #[since = "w3.1"]
     pub colour: Option<ColourHint>,
@@ -77,8 +79,8 @@ pub enum SizeClass {
     Large,
 }
 
-/// What a track's values are about, as a group of related colours (TL-161): the view's theme holds a few shades of
-/// each, telling the families apart by hue and lightness, so lanes of one kind read as one group.
+/// What a track's values are about (TL-161). The view gives each lane its own hue of one palette: a family orders the
+/// pick, its own hues first, and [Self::Faults] alone takes the palette's reserved warm and red hues.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
 pub enum ColourFamily {
     /// Positions, speeds, accelerations, wheel and motor motion.
@@ -89,7 +91,7 @@ pub enum ColourFamily {
     Commands,
     /// Modes and states of a machine.
     States,
-    /// Faults, limits and alarms; muted beside the theme's error colour, which marks error items.
+    /// Faults, limits and alarms: the palette's reserved warm and red hues, apart from the theme's error colour.
     Faults,
     /// Anything else: counters, timings, statistics.
     Neutral,
@@ -133,29 +135,29 @@ impl ColourFamily {
 }
 
 /// A producer's colour hint for a track's lane (TL-161): its family and a channel key in it. The view maps the key to
-/// one of the family's shades, the same for the same key in every run and session, whatever the lanes' order.
+/// a hue of its palette, the same for the same key in every run and session, whatever the lanes' order.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
 pub struct ColourHint {
     pub family: ColourFamily,
     /// The channel's key: [ColourHint::key_of] its name (FNV-1a, 32 bits), so `front_left` is one key everywhere.
     pub key: u32,
-    /// The shade the producer asks for, counted from the one that stands out most; none lets the view pick it from
-    /// [Self::key], moving a lane whose shade another lane of its group and family took first.
+    /// The palette entry the producer asks for, counted modulo the view's palette; none lets the view pick it from
+    /// [Self::key], moving a lane whose hue another lane of its group took first.
     #[default = None]
     #[since = "w3.1"]
-    pub shade: Option<u8>,
+    pub hue: Option<u8>,
 }
 
 impl ColourHint {
     /// The hint of family `family` for the channel named `channel`, as `("sensors", "front_left")`.
     pub const fn named(family: ColourFamily, channel: &str) -> Self {
-        Self { family, key: Self::key_of(channel), shade: None }
+        Self { family, key: Self::key_of(channel), hue: None }
     }
 
-    /// The hint with shade `shade` of its family, in place of the one its key gives.
+    /// The hint with entry `hue` of the view's palette, in place of the one its key gives.
     #[must_use]
-    pub const fn with_shade(mut self, shade: u8) -> Self {
-        self.shade = Some(shade);
+    pub const fn with_hue(mut self, hue: u8) -> Self {
+        self.hue = Some(hue);
         self
     }
 

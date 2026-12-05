@@ -808,8 +808,12 @@ checked against the code on 3 Dec 2026.
     `ValueScale`, `RangeRule` and `CursorValue`.
   - A lane with a unit writes its cursor value, linear ticks and range texts in one SI prefix from its range's larger
     bound (`LaneDigits`): "700 mm/s", "0.12 mm". A log axis prefixes each value. Ticks and ranges stay exact.
-  - A unit without prefixes (`takes_prefix`: degrees, `g` as standard gravity, %, levels, units already prefixed, and
-    those exact_units marks) writes plain decimals, from 0.001 at the finest: noise reads "0.00000 °", never "n°".
+  - exact_units reads the unit's symbol, of the lane's kind where known (`DisplayUnit`), and chooses its prefix and
+    writes the unit (`exact_units::format`): a prefix binds to the first factor and takes its power, 7.4e-4 m² is
+    "740 mm²", 6.1e-5 m³ "61 cm³", 3e-6 m²/s "3 mm²/s", 0.01 N·m "10 mN·m"; "kg·m²" takes none.
+  - A unit without prefixes (`takes_prefix`: degrees, `g` as standard gravity, %, levels, units already prefixed, those
+    exact_units does not read and those it gives none) writes plain decimals from 0.001 to under a million, else a
+    power of ten by thousands, as a lane without a unit: noise reads "−23.9e−9 °", never "n°".
   - Each lane's significant digits are a setting (`LaneDef::digits`, `Digits`): 3 unless set, the cursor readout one
     more; its menu steps them. Floats without a unit and decoded fields' floats round too; integers stay exact.
   - Where a lane counts them is a setting too (`LaneDef::digits_from`, `DigitsFrom`): over the range's span by
@@ -820,7 +824,8 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/series.rs` (`a_lanes_digits_set_what_its_cursor_writes`), `tests/it/layout.rs`
     (`lane_digits_read_across_their_version`, `lane_digits_from_and_readout_read_across_their_version`),
     `tests/it/series.rs` (`a_narrow_range_counts_its_digits_over_its_span`), `eventfull_gallery/tests/it/series.rs`; `eventfull_gpu` `autorange_*`;
-    `series::scale::tests` (`a_unit_without_prefixes_writes_plain_decimals`), `series::units::tests`,
+    `series::scale::tests` (`a_unit_without_prefixes_writes_plain_decimals`, `a_prefix_on_a_power_takes_the_power`,
+    `a_round_number_on_a_power_takes_the_power`, `a_lane_in_a_power_picks_its_prefix_by_the_power`), `series::units::tests`,
     `decode::tests::fields_write_floats_to_the_lanes_digits`; `eventfull_timeline/tests/ui/widget.rs`
     `the_lane_menu_sets_the_digits_of_its_values`.
   - Open: hover min, mean and max; RMS band; step interpolation; gap policy; reference lines; axis drag and wheel;
@@ -886,7 +891,7 @@ checked against the code on 3 Dec 2026.
   - `Theme` holds light and dark colour tokens, sizes and bundled fonts; `Theme::text_scaled` scales the text.
   - Where: `eventfull_timeline/src/theme/`.
   - Tested: `eventfull_timeline` `tests/ui/theme.rs`.
-  - Lane colour families with contrast and colour-vision checks: TL-161.
+  - Lane palette with contrast and colour-vision checks: TL-161; axes in red, green, blue: TL-170.
   - Open: colour-blind and print palettes for the item categories.
 - 📋 **TL-60 smooth-feel**
   - Will animate zoom and reveal, draw the last result stretched while computing, and give handles drag thresholds and
@@ -1279,7 +1284,9 @@ checked against the code on 3 Dec 2026.
   - An i button on a lane's name opens its track's full definition, a `Sheet` from `track_sheet`
     (`Timeline::toggle_info`).
   - Where: `eventfull_view/src/sheet.rs`, `eventfull_timeline/src/widget/info.rs`, `src/card.rs`.
-  - Tested: `eventfull_timeline/tests/ui/widget.rs` `the_i_button_opens_the_track_s_definition`.
+  - The window takes the wheel and the pointer over it (`window::hover_pos`); the lanes under it get none.
+  - Tested: `eventfull_timeline/tests/ui/widget.rs` `the_i_button_opens_the_track_s_definition`;
+    `tests/ui/info.rs` `the_wheel_over_an_info_window_leaves_the_timeline`.
 - ✅ **TL-144 rich-tooltips**
   - Every tooltip and the info window draw as one card: title, time, grouped rows with units and marks
     (`eventfull_view::card`).
@@ -1344,7 +1351,8 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/series/units.rs`, `series/scale.rs`, `decode/fields.rs`.
   - Tested: `units.rs` `g_takes_a_prefix_as_a_mass_and_none_as_an_acceleration`; `decode/tests.rs`
     `fields_write_quantities_with_their_unit`.
-  - Open: exact_units has no standard-gravity unit, so a field in g can't say so in its type.
+  - Standard gravity is exact_units' `StandardGravity`, written "g_n", which takes no prefix by exact_units' table;
+    a bare "g" of a kind other than mass takes none either.
 - ✅ **TL-159 edge-pan**
   - A drag along time (a scrub, a selection's drag, an edited item's) held past either end of the lanes pans the view
     that way, faster the further past, as a lane's edge past the lanes scrolls them (TL-135); the release stops it.
@@ -1396,32 +1404,43 @@ checked against the code on 3 Dec 2026.
   - It applies to the value ticks, the value at the cursor and the tooltip under the pointer; a log axis keeps the
     bound's prefix too. A value past the bound takes the room it needs.
   - Set in the lane menu ("Number width") or by command `lanes.number_width` (IX-12).
-  - Where: `eventfull_view/src/series/scale.rs` (`NumberWidth`, `Padding`, `FixedWidth`), `series/cursor.rs`,
+  - Where: `eventfull_view/src/series/scale.rs` (`NumberWidth`, `Padding`, `LaneDigits::of_lane_at`), `series/cursor.rs`,
     `series/mod.rs` (`ticks`); `eventfull_timeline/src/widget/lane_menu.rs`.
   - Tested: `scale.rs` `a_fixed_width_number_keeps_its_digits_in_place`, `..._past_its_bound_takes_its_room`;
     `tests/it/series.rs` `a_fixed_width_lane_writes_its_numbers_at_one_width`; `tests/it/commands.rs`; kittest
     `the_lane_menu_sets_the_width_of_its_numbers` and its `lane_menu_width` snapshot.
   - Open: an events lane's labels and tooltips come from its decoder, which writes them at their natural width.
 - ✅ **TL-161 lane-colour-families**
-  - Six colour families in the theme (motion, sensors, commands, states, faults, neutral), four shades each, light and
-    dark; families differ in hue and lightness, every shade keeps 3:1 against both lane backgrounds.
-  - A producer hints a family and a channel key (`TrackHints::colour`, `ColourHint::named`, core wire w3.1); the view
-    maps the key to a shade, the same in every run. Channels take consecutive shades; event lanes colour marks without
-    a category. The lane menu or `lanes.set_colour` sets a shade or an own colour (`LaneDef::colour`, view wire w3.1);
-    "reset" and `lanes.default_colour` return to the hint. Lanes without either keep the category palette.
-  - Where: `eventfull_core/src/hints.rs`, `eventfull_view/src/colour.rs`, `eventfull_timeline/src/theme/mod.rs`
-    (`Colors::families`), `widget/lane_menu.rs`, `widget/layers.rs`; gallery page "Lane colour families".
-  - Tested: core `round_trip.rs` (`colour_hints_read_across_their_version`); view `tests/it/colour.rs`, `commands.rs`
-    (`a_lanes_colour_is_set_by_command`); timeline `tests/ui/theme.rs` (contrast, simulated colour vision),
-    `widget.rs` (`a_hinted_lane_draws_in_its_family_and_the_menu_overrides_it`); store `catalogue.rs`.
+  - One lane palette in the theme, light and dark: twelve hues every lane may take and three warm and red hues of
+    fault lanes. Any two entries stay apart in OKLab for normal vision and simulated protan, deutan and tritan vision;
+    each keeps 3:1 against both lane backgrounds.
+  - Each lane takes its own hue by its key: its producer's hint (`TrackHints::colour`, `ColourHint::named`, core wire
+    w3.1), else its track's name; the same in every run. The six families (motion, sensors, commands, states, faults,
+    neutral) only order the pick, faults alone take the fault hues. Lanes under one group header, or a lane and its
+    layers, never share a hue while one is free, each channel of a lane counting (`colour::lane_colours`); a lane of
+    several channels gives each the next hue, never a shade of one.
+  - A hint may name its palette entry (`ColourHint::with_hue`). The lane menu or `lanes.set_colour` sets an entry or an
+    own colour (`LaneDef::colour`, view wire w3.1); "reset" and `lanes.default_colour` return to the pick.
   - A lane of several channels in a custom colour steps each further channel 22 % toward white, or black for a light
-    colour.
-  - A hint may name its shade (`ColourHint::with_shade`). Lanes of one family under one group header, or a lane and
-    its layers, never share a shade while one is free: the later lane by path moves to the next free shade
-    (`colour::lane_colours`; tested by `lanes_of_a_group_and_family_never_share_a_shade`).
-  - A state lane in a family colours each state by its value's category in that family (`LaneColour::value`);
-    a packet lane takes its colour as accent: group bars, brackets and ids, rows without a category. Tested by gpu
-    `colours.rs` and `packets.rs` (`a_packet_lane_takes_its_colour_as_accent`).
+    colour (Q170).
+  - A state lane colours each state by its value's category, the hue at that place (`LaneColour::value`, Q171); a
+    packet lane takes its colour as accent: group bars, brackets and ids, rows without a category.
+  - Where: `eventfull_core/src/hints.rs`, `eventfull_view/src/colour.rs`, `eventfull_timeline/src/theme/mod.rs`
+    (`Colors::palette`), `widget/lane_menu.rs`, `widget/layers.rs`; gallery page "Lane palette".
+  - Tested: core `round_trip.rs` (`a_colour_hints_hue_reads_across_its_version`); view `tests/it/colour.rs`
+    (`a_group_of_twelve_takes_every_hue`, `lanes_of_a_group_never_share_a_hue`, `a_lanes_channels_reserve_their_hues`),
+    `commands.rs`; timeline `tests/ui/theme.rs` (`every_palette_entry_reaches_3_to_1_on_both_lane_backgrounds`,
+    `palette_entries_differ_also_without_full_colour_vision`), `widget.rs`
+    (`a_hinted_lane_draws_in_its_hue_and_the_menu_overrides_it`); gpu `colours.rs`, `packets.rs`.
+- ✅ **TL-170 axis-colours**
+  - Channels or lanes named as axes take x red, y green, z blue (vermilion, green and blue of the palette): x/y/z,
+    u/v/w, roll/pitch/yaw, whole or as the last word (`accel_x`), and r/g/b whole. A triad counts where two of its
+    axes are named; a quaternion's w takes none. Other channels of the lane take hues the axes left.
+  - Applies to the channels of one series lane (`SeriesLane::axes`, `colour::axes_of`) and to the lanes of one group by
+    their names; a person's chosen colour turns it off (`LaneHue::axes`).
+  - Where: `eventfull_view/src/colour.rs` (`Axis`, `LaneHue`), `eventfull_timeline/src/series.rs` (`layer_colour`).
+  - Tested: view `tests/it/colour.rs` (`names_name_axes`, `axes_take_red_green_blue`); timeline `tests/ui/theme.rs`
+    (`axes_are_red_green_blue`).
 - ✅ **TL-162 icon-lanes**
   - A series or a state track's lane draws as icons of its value, like a video's thumbnails: the lane menu's "Draw
     as" or `lanes.form` sets it (`LaneDef::form`, view wire w3.1). Other tracks have the choice disabled, saying why.
@@ -1469,6 +1488,20 @@ checked against the code on 3 Dec 2026.
 - 📋 **TL-168 viewer-zoom**
   - The wheel over `FrameView` zooms the picture about the pointer, a drag pans it, a double-click fits it again. The
     zoom is a view only; it changes no clip.
+- ✅ **TL-169 sheet-bytes**
+  - A lane's info sheet shows the track's bytes in memory (items or samples, summaries) and on disk, or "kept in
+    memory" for a run with no file; each run's row adds the whole run's total.
+  - A track counts every block it owns: its chunks and summary blocks, or a stream file of its own whole. The run's
+    total on disk is its files whole, the project file's shared index, definitions and records included.
+  - Counters, no scan: the chunk cache counts bytes per run and track (`ChunkCache::track_bytes`), the series blocks
+    per track; the chunk blocks come from the directory, the summary blocks are summed once per refresh. A run being
+    written grows as it seals; a run followed only for a sheet is let go the pass after no sheet asks.
+  - Where: `eventfull_store/src/read/bytes.rs` (`TrackBytes`, `ChainReader::track_bytes`, `RunReader::bytes`),
+    `src/read/events/explain.rs` (`EventReads::bytes`), `eventfull_timeline/src/widget/reads.rs` (`figures`),
+    `eventfull_view/src/sheet.rs`.
+  - Tested: `eventfull_store/tests/it/bytes.rs` (memory run, file run, live run); `tests/ui/widget.rs`
+    `the_i_button_opens_the_track_s_definition`; `widget/reads.rs` `a_run_followed_for_a_sheet_is_let_go_when_no_sheet_asks`.
+  - Open: chunks a reader with neither a cache nor pieces in memory holds are not counted.
 - ✅ **TL-171 expected-lanes**
   - A host lists the lanes it expects before their tracks are in the store (`Timeline::set_expected_lanes`): each an
     `ExpectedLane`, the track's identity, path, clock, relations and hints, and how its items will be stored. A track
@@ -1612,8 +1645,11 @@ that model; the new viewer starts here.
 - 🚧 **TRK-2 value-at-cursor**
   - Series lanes draw each channel's value at the cursor (`series::CursorValue`); overlay chips give each layer's value.
   - Between two samples each lane writes as `LaneDef::cursor_readout` (`CursorReadout`) says: held by default, the
-    last sample, its dot ringed and its age faint ("12 ms ago"); interpolated; or neighbours, "a … b". Bits hold.
-    Set from the lane menu and `lanes.cursor_readout`.
+    last sample, its dot ringed; interpolated; or neighbours, "a … b". Bits hold. Set from the lane menu and
+    `lanes.cursor_readout`. The held sample's age ("12 ms ago") shows only from the tick its next sample is due.
+  - A lane covered to the run's live edge (`SeriesLaneInput::covered`) draws each channel's last value held from its
+    last sample to that edge, dashed in its colour at the theme's `hold` opacity, no point of its own
+    (`SeriesLane::holds`). A lane not covered ends at its last sample.
   - On a sample's tick the cursor takes that sample. Past the track's last sample the cursor and the pointer's
     tooltip hold it whatever the readout (`CursorSample::Past`): up to the run's live edge (`Store::covered`,
     CORE-153), else the frame's run end, else one period (`series::covered_to`). A lane of bits draws its last
@@ -1628,13 +1664,15 @@ that model; the new viewer starts here.
     `src/widget/lane_menu.rs`, `src/widget/reads.rs` (`Pin`), `src/widget/worker.rs` (`Request::edges`).
   - Tested: `eventfull_view/tests/it/series.rs` (`the_value_at_the_cursor_is_a_sample_or_between_two`,
     `the_cursor_between_samples_reads_as_the_lane_says`, `the_cursor_past_the_last_sample_holds_it_up_to_the_run_s_end`,
-    `the_cursor_on_a_sample_s_tick_takes_that_sample`, `a_track_held_to_an_edge_shows_nothing_past_it`),
+    `the_cursor_on_a_sample_s_tick_takes_that_sample`, `a_track_held_to_an_edge_shows_nothing_past_it`,
+    `a_covered_lane_holds_each_channel_s_last_value_to_the_edge`, `the_age_shows_only_once_the_next_sample_is_due`),
     `eventfull_timeline/tests/ui/widget.rs` (`hovering_past_the_last_sample_holds_it_up_to_the_run_s_end`,
-    `a_live_series_holds_its_newest_sample_up_to_the_written_edge`, `a_list_shows_nothing_past_the_edge_its_frame_read`),
+    `a_live_series_holds_its_newest_sample_up_to_the_written_edge`, `a_list_shows_nothing_past_the_edge_its_frame_read`,
+    `a_covered_series_ends_at_the_live_line_every_frame`),
     `src/series.rs`
     (`the_cursor_s_values_keep_one_side_and_flip_only_near_the_end`), `tests/it/series_bits.rs`
     (`bits_between_samples_read_one_value_held`, `the_last_bits_draw_as_far_as_the_cursor_holds_them`), `tests/it/layout.rs`, `tests/it/commands.rs`
-    (`a_lanes_cursor_readout_is_set_by_command`); `eventfull_gpu` `frame4_cursor_*` snapshots.
+    (`a_lanes_cursor_readout_is_set_by_command`); `eventfull_gpu` `frame4_cursor_*`, `frame4_held_*` snapshots.
   - Open: event tracks' last item (`EventReads::last_at_or_before`, CORE-55), a column for every track, copy; an
     overlay lane's shared range still fits samples past the edge (`SeriesTrack::extents`).
 - 📋 **TRK-3 track-finder-and-filter**

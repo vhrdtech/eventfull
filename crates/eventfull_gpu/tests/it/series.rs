@@ -96,6 +96,8 @@ pub(crate) struct Panel {
     channels: Channels,
     /// The cursor, seconds from the run's start.
     cursor_s: Option<f64>,
+    /// The run's live edge, seconds from its start: its end, and each channel's last value held to it.
+    covered_s: Option<f64>,
     /// How the value axis spaces values.
     scale: ValueScale,
     /// The range the values wrap in, for angles.
@@ -111,6 +113,7 @@ pub(crate) const PANELS: [Panel; 4] = [
         window_s: (0.0, FRAME4_SPAN_S),
         channels: Channels::Overlay,
         cursor_s: None,
+        covered_s: None,
         scale: ValueScale::Linear,
         wrap: None,
     },
@@ -122,6 +125,7 @@ pub(crate) const PANELS: [Panel; 4] = [
         window_s: (14.4512, 0.003),
         channels: Channels::Overlay,
         cursor_s: None,
+        covered_s: None,
         scale: ValueScale::Linear,
         wrap: None,
     },
@@ -133,6 +137,7 @@ pub(crate) const PANELS: [Panel; 4] = [
         window_s: (0.0, 0.09),
         channels: Channels::Auto,
         cursor_s: None,
+        covered_s: None,
         scale: ValueScale::Linear,
         wrap: None,
     },
@@ -144,6 +149,7 @@ pub(crate) const PANELS: [Panel; 4] = [
         window_s: (0.0, FRAME4_SPAN_S),
         channels: Channels::Auto,
         cursor_s: None,
+        covered_s: None,
         scale: ValueScale::Linear,
         wrap: None,
     },
@@ -159,6 +165,7 @@ const OFF_RANGE_PANELS: [Panel; 4] = [
         window_s: (0.0, 20.0),
         channels: Channels::Overlay,
         cursor_s: None,
+        covered_s: None,
         scale: ValueScale::Linear,
         wrap: None,
     },
@@ -170,6 +177,7 @@ const OFF_RANGE_PANELS: [Panel; 4] = [
         window_s: (4.99, 0.02),
         channels: Channels::Overlay,
         cursor_s: None,
+        covered_s: None,
         scale: ValueScale::Linear,
         wrap: None,
     },
@@ -181,6 +189,7 @@ const OFF_RANGE_PANELS: [Panel; 4] = [
         window_s: (0.0, 20.0),
         channels: Channels::Overlay,
         cursor_s: None,
+        covered_s: None,
         scale: ValueScale::Linear,
         wrap: None,
     },
@@ -192,6 +201,7 @@ const OFF_RANGE_PANELS: [Panel; 4] = [
         window_s: (0.0, 20.0),
         channels: Channels::Overlay,
         cursor_s: None,
+        covered_s: None,
         scale: ValueScale::Linear,
         wrap: None,
     },
@@ -207,6 +217,7 @@ const CURSOR_PANELS: [Panel; 3] = [
         window_s: (14.4512, 0.003),
         channels: Channels::Overlay,
         cursor_s: Some(14.452_51),
+        covered_s: None,
         scale: ValueScale::Linear,
         wrap: None,
     },
@@ -218,6 +229,7 @@ const CURSOR_PANELS: [Panel; 3] = [
         window_s: (0.0, FRAME4_SPAN_S),
         channels: Channels::Auto,
         cursor_s: Some(3.0),
+        covered_s: None,
         scale: ValueScale::Linear,
         wrap: None,
     },
@@ -229,6 +241,36 @@ const CURSOR_PANELS: [Panel; 3] = [
         window_s: (14.0, 3.0),
         channels: Channels::Overlay,
         cursor_s: Some(15.5),
+        covered_s: None,
+        scale: ValueScale::Linear,
+        wrap: None,
+    },
+];
+
+/// A run written up to a live edge past its last sample: each channel's last value held there, dashed and lighter,
+/// with the cursor at the edge; a lane each.
+const HELD_PANELS: [Panel; 2] = [
+    Panel {
+        caption: "Held to the live edge",
+        track: phase,
+        name: "phase.current",
+        unit: "A",
+        window_s: (19.9985, 0.003),
+        channels: Channels::Overlay,
+        cursor_s: Some(20.001),
+        covered_s: Some(20.001),
+        scale: ValueScale::Linear,
+        wrap: None,
+    },
+    Panel {
+        caption: "Held to the live edge, a lane each",
+        track: phase,
+        name: "phase.current",
+        unit: "A",
+        window_s: (19.9985, 0.003),
+        channels: Channels::Auto,
+        cursor_s: Some(20.001),
+        covered_s: Some(20.001),
         scale: ValueScale::Linear,
         wrap: None,
     },
@@ -245,6 +287,7 @@ const AUTORANGE_PANELS: [Panel; 3] = [
         window_s: (0.0, 20.0),
         channels: Channels::Overlay,
         cursor_s: None,
+        covered_s: None,
         scale: ValueScale::Linear,
         wrap: None,
     },
@@ -256,6 +299,7 @@ const AUTORANGE_PANELS: [Panel; 3] = [
         window_s: (0.0, 20.0),
         channels: Channels::Overlay,
         cursor_s: None,
+        covered_s: None,
         scale: ValueScale::Log,
         wrap: None,
     },
@@ -267,6 +311,7 @@ const AUTORANGE_PANELS: [Panel; 3] = [
         window_s: (7.97, 0.06),
         channels: Channels::Overlay,
         cursor_s: None,
+        covered_s: None,
         scale: ValueScale::Log,
         wrap: None,
     },
@@ -282,6 +327,7 @@ const ANGLE_PANELS: [Panel; 3] = [
         window_s: (0.0, HEADING_SPAN_S),
         channels: Channels::Overlay,
         cursor_s: None,
+        covered_s: None,
         scale: ValueScale::Linear,
         wrap: Some(Wrap::PlusMinusPi),
     },
@@ -293,6 +339,7 @@ const ANGLE_PANELS: [Panel; 3] = [
         window_s: (HEADING_PARTS_S[0], 2.0),
         channels: Channels::Overlay,
         cursor_s: None,
+        covered_s: None,
         scale: ValueScale::Linear,
         wrap: Some(Wrap::PlusMinusPi),
     },
@@ -304,6 +351,7 @@ const ANGLE_PANELS: [Panel; 3] = [
         window_s: (HEADING_PARTS_S[0], 0.4),
         channels: Channels::Overlay,
         cursor_s: None,
+        covered_s: None,
         scale: ValueScale::Linear,
         wrap: Some(Wrap::PlusMinusPi),
     },
@@ -363,7 +411,8 @@ fn panel(ui: &Ui, p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2
         digits_from: eventfull_view::series::DigitsFrom::Span,
         width: eventfull_view::series::NumberWidth::Natural,
         readout: eventfull_view::series::CursorReadout::Held,
-        end: None,
+        end: panel.covered_s.map(seconds),
+        covered: panel.covered_s.map(seconds),
         axis: &axis,
         clock,
         orientation: o,
@@ -372,7 +421,7 @@ fn panel(ui: &Ui, p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2
         unit: panel.unit.into(),
         names: &[],
         value: &ValueAxisState { scale: panel.scale, fitted: None },
-        cursor: panel.cursor_s.map(|s| Tick((s * 1e9).round() as i64)),
+        cursor: panel.cursor_s.map(seconds),
         hover: None,
         wrap: panel.wrap,
     };
@@ -380,6 +429,11 @@ fn panel(ui: &Ui, p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2
     assert!(lane.truncated_at.is_none(), "{}: read whole", panel.caption);
     series::paint_value_axis(p, head, o, theme, &lane);
     crate::paint_series(p, body, o, theme, &lane);
+}
+
+/// `s` seconds from the run's start, in its nanosecond ticks.
+fn seconds(s: f64) -> Tick {
+    Tick((s * 1e9).round() as i64)
 }
 
 /// Each panel's thickness across, with its caption.
@@ -472,6 +526,16 @@ fn frame4_off_range_v_dark() {
 #[test]
 fn frame4_cursor_h_light() {
     snapshot(&Theme::LIGHT, Orientation::Horizontal, "frame4_cursor_h_light", &CURSOR_PANELS);
+}
+
+#[test]
+fn frame4_held_h_light() {
+    snapshot(&Theme::LIGHT, Orientation::Horizontal, "frame4_held_h_light", &HELD_PANELS);
+}
+
+#[test]
+fn frame4_held_v_dark() {
+    snapshot(&Theme::DARK, Orientation::Vertical, "frame4_held_v_dark", &HELD_PANELS);
 }
 
 #[test]

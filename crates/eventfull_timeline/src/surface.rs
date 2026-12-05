@@ -11,7 +11,7 @@
 use egui::{Painter, Rect, Shape};
 use eventfull_core::TrackId;
 use eventfull_view::Orientation;
-use eventfull_view::colour::LaneColour;
+use eventfull_view::colour::LaneHue;
 use eventfull_view::events::EventLane;
 use eventfull_view::icons::IconLane;
 use eventfull_view::packets::PacketLane;
@@ -44,9 +44,9 @@ pub struct Layer {
     /// Its colours start at this category: one for each channel of the series and each event track drawn under it.
     /// Only a body without a [Self::colour] counts it.
     pub colour_from: u8,
-    /// Its lane colour (TL-161): the person's choice, else its producer's hint; its channels take consecutive shades.
-    /// None draws in the category palette from [Self::colour_from].
-    pub colour: Option<LaneColour>,
+    /// Its lane colour (TL-161): the person's choice, else its producer's hint, else its name's hue; each channel takes
+    /// a hue of its own. None draws in the category palette from [Self::colour_from].
+    pub colour: Option<LaneHue>,
     /// Its values at the cursor start below this many lines: the channels of the series drawn under it.
     pub lines_from: u8,
     /// Its event marks as bands across the whole lane, under a series' lines, not as glyphs; no labels.
@@ -116,7 +116,7 @@ pub fn paint_texts(painter: &Painter, theme: &Theme, surface: &Surface<'_>) -> V
             Vec::new()
         }
         Body::Packets(lane) => {
-            crate::packets::paint_texts(painter, (rect, o), theme, (lane, surface.layer.colour));
+            crate::packets::paint_texts(painter, (rect, o), theme, (lane, surface.layer.colour.map(|h| h.colour)));
             Vec::new()
         }
         Body::Icons(lane) => {

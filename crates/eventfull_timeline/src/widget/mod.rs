@@ -424,6 +424,11 @@ impl Timeline {
         self.info_buttons.iter().find(|(t, _)| *t == track).map(|(_, r)| *r)
     }
 
+    /// Where `track`'s info window was shown last frame; None when it is closed or waits for its button.
+    pub fn info_rect(&self, track: TrackId) -> Option<Rect> {
+        self.info.rect(track)
+    }
+
     /// The sheet of `track`'s open info window, as the worker last wrote it, without the host's note; None while
     /// its window is closed or not read yet.
     pub fn sheet(&self, track: TrackId) -> Option<&eventfull_view::sheet::Sheet> {
@@ -646,7 +651,7 @@ impl Timeline {
         self.bodies.clear();
         self.bodies
             .extend(a.visible_slots().filter_map(|(_, s)| s.track().map(|t| (t, window::rect(rect.min, s.body)))));
-        let pointer = ui.input(|i| i.pointer.hover_pos()).and_then(|p| a.hit(p.x - rect.min.x, p.y - rect.min.y));
+        let pointer = window::hover_pos(ui).and_then(|p| a.hit(p.x - rect.min.x, p.y - rect.min.y));
         self.skim(ui, view, (&a, &axis), pointer.as_ref());
         let jump_lane = pointer.as_ref().and_then(|p| self.jump_lane(&a, rect.min, p));
         self.request.jump = jump_lane.filter(|l| l.main).map(|l| l.track);
@@ -697,13 +702,14 @@ impl Timeline {
             // this frame drew the window it left
             ui.ctx().request_repaint();
         }
-        let (lanes, iconable) = (&self.shown.lanes, &self.shown.iconable);
+        let (lanes, iconable, colours) = (&self.shown.lanes, &self.shown.iconable, &self.colours);
         let moves = |t: TrackId| lane_menu::Laid {
             moves: match lanes.get(&t) {
                 Some(LaneBody::Events(lane)) => Some(lane.moves),
                 _ => None,
             },
             iconable: iconable.get(&t).copied(),
+            colour: colours.get(&t).map(|h| h.colour),
         };
         let notes = self.notes.as_ref();
         let resized = self.heads.frame(
@@ -1418,7 +1424,7 @@ impl LaneContent for Content<'_, '_> {
         if self.parts.len() > 1
             && let Some((part, lane)) = self.series_on(1)
         {
-            let colour = series::layer_colour(self.theme, part.layer, 0);
+            let colour = series::layer_colour(self.theme, part.layer, 0, &lane.axes);
             layers::paint_far_axis(&painter.with_clip_rect(rect.intersect(painter.clip_rect())), rect, o, self.theme, (lane, colour));
         }
     }

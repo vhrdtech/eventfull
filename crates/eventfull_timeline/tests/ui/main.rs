@@ -10,6 +10,7 @@ mod comments;
 mod edge_pan;
 mod edit;
 mod expected;
+mod info;
 mod jump;
 mod resize;
 mod ruler;
