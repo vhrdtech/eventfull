@@ -1543,51 +1543,50 @@ fn layer_of(h: &Harness<'_, State>, track: TrackId) -> Layer {
     layer
 }
 
-/// A track its producer hints a colour family draws in the family's shade of its key (TL-161); a track without a hint
-/// keeps the category palette. The lane menu picks a shade or a colour of its own over the hint, kept in the layout,
-/// and "reset" takes the hint again; a layout with a colour of its own draws in it.
+/// A track its producer hints draws in the hue of its key (TL-161), a track without a hint in the hue of its name,
+/// each a hue of its own. The lane menu picks a palette entry or a colour of its own over it, kept in the layout, and
+/// "reset" takes the pick again; a layout with a colour of its own draws in it, its channels' axes off.
 #[test]
-fn a_hinted_lane_draws_in_its_family_and_the_menu_overrides_it() {
+fn a_hinted_lane_draws_in_its_hue_and_the_menu_overrides_it() {
     use eventfull_samples::store::{FRAMES_COLOUR, PHASE_COLOUR};
-    use eventfull_view::colour::LaneColour;
+    use eventfull_view::colour::{LaneColour, LaneHue};
     let sample = SampleStore::with_colour_hints(23).expect("sample store");
     let mut h = harness_of(state_of(sample), crate::alloc::count_this_thread);
     settle(&mut h, 8);
     let [frames, errors, phase] = h.state().sample.tracks;
-    assert_eq!(layer_of(&h, phase).colour, Some(LaneColour::of_hint(PHASE_COLOUR)), "the phase in its motion shade");
-    assert_eq!(
-        layer_of(&h, frames).colour,
-        Some(LaneColour::of_hint(FRAMES_COLOUR)),
-        "the frames in their sensors shade"
-    );
-    assert_eq!(layer_of(&h, errors), Layer::default(), "no hint: the category palette, as before");
+    let colour = |h: &Harness<'_, State>, t| layer_of(h, t).colour.map(|c: LaneHue| c.colour);
+    assert_eq!(colour(&h, phase), Some(LaneColour::of_hint(PHASE_COLOUR)), "the phase in its key's hue");
+    assert_eq!(colour(&h, frames), Some(LaneColour::of_hint(FRAMES_COLOUR)), "the frames in their key's hue");
+    let named = colour(&h, errors).expect("no hint: the hue of its name");
+    assert!(![colour(&h, phase), colour(&h, frames)].contains(&Some(named)), "a hue of its own");
     let theme = Theme::LIGHT;
     let hinted = LaneColour::of_hint(PHASE_COLOUR);
     assert_eq!(
-        eventfull_timeline::series::layer_colour(&theme, layer_of(&h, phase), 1),
+        eventfull_timeline::series::layer_colour(&theme, layer_of(&h, phase), 1, &[]),
         theme.colors.lane(hinted.channel(1)),
-        "a second channel takes the next shade"
+        "a second channel takes the next hue"
     );
+    assert_ne!(hinted.channel(1).index(), hinted.index());
 
     open_menu(&mut h, phase);
-    h.get_by_label("states 3").click();
+    h.get_by_label("purple").click();
     h.run_steps(2);
-    let states = LaneColour::Shade { family: eventfull_core::ColourFamily::States, shade: 2 };
-    assert_eq!(h.state().layout.lane(phase).and_then(|d| d.colour), Some(states), "kept in the layout");
+    let purple = LaneColour::palette(3);
+    assert_eq!(h.state().layout.lane(phase).and_then(|d| d.colour), Some(purple), "kept in the layout");
     settle(&mut h, 8);
-    assert_eq!(layer_of(&h, phase).colour, Some(states), "drawn in the shade picked");
+    assert_eq!(layer_of(&h, phase).colour, Some(LaneHue { colour: purple, axes: false }), "drawn in the hue picked");
     open_menu(&mut h, phase);
     h.get_by_label("reset").click();
     h.run_steps(2);
-    assert_eq!(h.state().layout.lane(phase).and_then(|d| d.colour), None, "back to the hint");
+    assert_eq!(h.state().layout.lane(phase).and_then(|d| d.colour), None, "back to the pick");
     settle(&mut h, 8);
-    assert_eq!(layer_of(&h, phase).colour, Some(hinted));
+    assert_eq!(colour(&h, phase), Some(hinted));
 
     // a colour of its own on a lane without a hint, as a layout read back gives it
     let own = LaneColour::rgb(0x3a, 0x7b, 0xd5);
     h.state_mut().layout.lane_mut(errors).colour = Some(own);
     settle(&mut h, 8);
-    assert_eq!(layer_of(&h, errors).colour, Some(own));
+    assert_eq!(colour(&h, errors), Some(own));
 }
 
 /// A lane's menu draws a series track as icons and back (TL-162), kept in the layout: the lane then holds icons at

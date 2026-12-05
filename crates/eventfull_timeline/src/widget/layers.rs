@@ -10,7 +10,7 @@ use egui::{Align2, Painter, Pos2, Rect, Stroke, StrokeKind, vec2};
 use eventfull_core::TrackId;
 use eventfull_store::{TrackShape, Tracks};
 use eventfull_view::Orientation;
-use eventfull_view::colour::LaneColour;
+use eventfull_view::colour::LaneHue;
 use eventfull_view::events::EventLane;
 use eventfull_view::series::SeriesLane;
 
@@ -52,8 +52,8 @@ impl Part {
 /// A layer of an overlay lane: its track, and whether it is drawn.
 pub(crate) type Drawn = (TrackId, bool);
 
-/// Each track's lane colour (TL-161): the layout's choice, else its producer's hint; tracks with neither are left out.
-pub(crate) type Colours = BTreeMap<TrackId, LaneColour>;
+/// Each track's lane colour (TL-161): the layout's choice, else its producer's hint, else its name's hue.
+pub(crate) type Colours = BTreeMap<TrackId, LaneHue>;
 
 /// Fills `out` with the parts of `host`'s lane, `thick` points across, drawing `layers` over it, each in its colour
 /// of `colours`; a lane without layers is its host alone, as a lane is. Tracks the catalogue does not list are left
@@ -151,7 +151,7 @@ pub(crate) fn paint_chip(painter: &Painter, theme: &Theme, at: Pos2, room: Rect,
     painter.rect(r, theme.sizes.corner_px, c.bg, stroke, StrokeKind::Inside);
     let swatch = Rect::from_center_size(Pos2::new(r.left() + CHIP_PAD_PX + SWATCH_PX / 2.0, r.center().y), vec2(SWATCH_PX, SWATCH_PX));
     let colour = if chip.part.drawn {
-        layer_colour(theme, chip.part.layer, 0)
+        layer_colour(theme, chip.part.layer, 0, &[])
     } else {
         c.ink4
     };

@@ -3,7 +3,7 @@
 //! [SampleStore::new] writes one closed run, made current: bursty CAN frames, sparse errors with flags, and a phase
 //! current as a series; [SampleStore::with_more_series] adds two series to draw over the phase (TRK-18);
 //! [SampleStore::with_device_clock] an events track on a device clock without a map to the host's (TL-23);
-//! [SampleStore::with_colour_hints] hints the CAN frames and the phase a colour family (TL-161). [SampleStore::live] starts a second run whose one events track grows while it is written; [SampleStore::rerun_phase] layers a rerun over part of the phase (CORE-116).
+//! [SampleStore::with_colour_hints] hints the CAN frames and the phase a colour family and key (TL-161). [SampleStore::live] starts a second run whose one events track grows while it is written; [SampleStore::rerun_phase] layers a rerun over part of the phase (CORE-116).
 
 use std::sync::Arc;
 

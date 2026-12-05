@@ -305,7 +305,7 @@ fn a_lanes_number_width_is_set_by_command() {
     assert_eq!(layout.lane(TrackId(3)).map(|d| d.width), None, "no lane set before");
 }
 
-/// A lane's colour (TL-161) is set by a two-argument command, a shade or a colour of its own; "default" takes it back
+/// A lane's colour (TL-161) is set by a two-argument command, a palette entry or a colour of its own; "default" takes it back
 /// to the producer's hint, and undo to what it was.
 #[test]
 fn a_lanes_colour_is_set_by_command() {
@@ -313,7 +313,7 @@ fn a_lanes_colour_is_set_by_command() {
     let mut v = view(0.0, 1.0);
     let mut layout = LayoutOwned::new("x");
     let mut h = CommandHistory::new();
-    let shade = LaneColour::Shade { family: eventfull_core::ColourFamily::Motion, shade: 2 };
+    let shade = LaneColour::palette(2);
     let args = vec![CommandArg::Track(TrackId(3)), CommandArg::LaneColour(shade)];
     let cmd = Command::from_id("lanes.set_colour", args.clone()).expect("a command");
     assert_eq!((cmd.args(), cmd.clone()), (args, Command::SetLaneColour(TrackId(3), shade)));

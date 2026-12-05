@@ -187,8 +187,8 @@ pub struct LaneDef {
     #[default = NumberWidth::Natural]
     #[since = "w2.2"]
     pub width: NumberWidth,
-    /// The lane's colour as a person picked it: a family's shade or a colour of its own ([LaneColour], TL-161); none
-    /// takes the producer's hint, else the theme's category palette.
+    /// The lane's colour as a person picked it: a palette entry or a colour of its own ([LaneColour], TL-161); none
+    /// takes the hue the view picks by the producer's hint, else by the track's name.
     #[default = None]
     #[since = "w3.1"]
     pub colour: Option<LaneColour>,

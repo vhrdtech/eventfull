@@ -95,7 +95,7 @@ impl IconPainter for EguiIcons<'_> {
 /// The style of `lane`'s icons as `layer` colours it: its lane colour, else the category palette's.
 fn style(theme: &Theme, layer: Layer) -> IconStyle {
     let c = theme.colors;
-    let lane = layer_colour(theme, layer, 0);
+    let lane = layer_colour(theme, layer, 0, &[]);
     IconStyle {
         colour: rgba(lane),
         value: rgba(lane),
@@ -108,11 +108,11 @@ fn style(theme: &Theme, layer: Layer) -> IconStyle {
     }
 }
 
-/// The colour of a state of colour category `k` in a lane drawn as `layer` says: its shade in the lane's family, else
+/// The colour of a state of colour category `k` in a lane drawn as `layer` says: its category's hue (TL-161), else
 /// the category palette's.
 fn value_colour(theme: &Theme, layer: Layer, k: u8) -> Color32 {
     match layer.colour {
-        Some(l) => theme.colors.lane(l.value(k)),
+        Some(l) => theme.colors.lane(l.colour.value(k)),
         None => crate::series::channel_colour(theme, usize::from(k)),
     }
 }

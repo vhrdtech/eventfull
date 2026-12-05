@@ -817,6 +817,9 @@ impl ValueAxisState {
 pub struct SeriesLane {
     /// The lanes across the lane.
     pub lanes: Vec<Lane>,
+    /// The axis each channel's name names, by channel ([crate::colour::axes_of], TL-161): its colour where the lane
+    /// keeps the axis convention.
+    pub axes: Vec<Option<crate::colour::Axis>>,
     /// The lanes' value ticks ([Lane::ticks]).
     pub ticks: Vec<ValueTick>,
     /// Where a run kept in memory dropped the track's samples, drawn as dropped, never as no data.
@@ -978,6 +981,7 @@ impl SeriesLane {
     fn clear(&mut self) {
         let Self {
             lanes,
+            axes,
             ticks,
             dropped,
             envelopes,
@@ -1007,6 +1011,7 @@ impl SeriesLane {
             scratch: _,
         } = self;
         lanes.clear();
+        axes.clear();
         ticks.clear();
         envelopes.clear();
         columns.clear();
@@ -1389,6 +1394,7 @@ fn lay_lanes(out: &mut SeriesLane, track: &SeriesTrack, input: &SeriesLaneInput<
         let each = track.lane_each(input.channels);
         lanes(&mut out.lanes, &mut out.texts, input.across_px, (track.channels, track.parts, input.names), each);
     }
+    crate::colour::axes_into(input.names, &mut out.axes);
     out.digital = digital;
 }
 

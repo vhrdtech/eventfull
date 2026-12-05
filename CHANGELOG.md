@@ -17,14 +17,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_core::type_ref_owned`; type refs to eventfull_core's types state its wire version (CORE-154).
 - The fields fallback writes quantity fields with their unit and prefix in the lane's digits (TL-160).
 - `SeriesLook::kind`: "g" takes prefixes as a mass, none as an acceleration (TL-160).
-- Lane colour families in the theme: six families of four shades, checked for contrast and colour vision (TL-161).
-- `TrackHints::colour` (core wire w3.1): a producer hints a family and channel key, `ColourHint::named` (TL-161).
+- A lane palette of twelve hues and three fault hues, checked for contrast and colour vision (TL-161).
+- `TrackHints::colour` (core wire w3.1): a producer hints a family and key; `ColourHint::with_hue` an entry (TL-161).
 - `LaneDef::colour` (view wire w3.1), the lane menu and `lanes.set_colour` set a lane's colour (TL-161, IX-12).
-- Gallery page "Lane colour families": every shade of both themes with its contrast (TL-161).
+- Gallery page "Lane palette": every entry of both themes with its contrast, and the axes (TL-161).
 - `SeriesTrack::hold_to` holds a track's samples, range and marks to an edge; `LiveSample::cover_to` (TRK-2).
 - A multi-series lane in a custom colour steps each further channel's lightness, so channels stay apart (TL-161).
-- `ColourHint::with_shade` names a shade; lanes of one family in a group never share a shade (TL-161).
-- State lanes colour states with their family's shades by value; packet lanes take their colour as accent (TL-161).
 - Icon lanes: a series or state track drawn as icons sampled at regular, pan-stable times (TL-162).
 - `IconRenderer` paints a track's value; `Decoders::register_icons` registers one by track label or item type (TL-162).
 - Default icons: angle needle, point or pose in a box, flag dots, state swatch, gauge or bars (TL-162).
@@ -32,10 +30,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Gallery page "Icons along a lane": each default renderer, the cursor's icon highlighted (TL-162).
 - Icon renderers read other tracks at each icon's tick; `PointIcon::pose_of` draws a pose from two tracks (TL-162).
 - A pose's icon box spans its x and y channels, not its heading; `SeriesTrack::value_range` gives that extent (TL-162).
+- Every lane takes a hue by its key or name; lanes and channels of a group never share one (TL-161).
+- State lanes colour states by value's hue; packet lanes take their colour as accent (TL-161).
+- Channels or lanes named as axes, x/y/z and the like, take red, green, blue (TL-170).
 
 ### Changed
 
-- **Breaking:** `Layer::colour`, `Colors::families`, `ArgKind::LaneColour` and `CommandArg::LaneColour` are new (TL-161).
+- **Breaking:** `Layer::colour`, `Colors::palette`, `ArgKind::LaneColour`, `CommandArg::LaneColour` are new (TL-161).
+- **Breaking:** `TrackInfo::channels` and `SeriesLane::axes` are new; `layer_colour` takes the channels' axes (TL-170).
 - **Breaking:** `TrackHints` has a `colour` field; hosts building it by fields add `colour: None` (TL-161).
 - **Breaking:** `Body::Icons`, `LaneDef::form`, `ArgKind::LaneForm` and `CommandArg::LaneForm` are new (TL-162).
 - **Breaking:** takes ww_tape 0.20.0: `TypeRef` and `Items::WireWeaver` gain `wire`; w0 or unstated types are refused (CORE-154).

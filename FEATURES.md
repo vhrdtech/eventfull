@@ -886,7 +886,7 @@ checked against the code on 3 Dec 2026.
   - `Theme` holds light and dark colour tokens, sizes and bundled fonts; `Theme::text_scaled` scales the text.
   - Where: `eventfull_timeline/src/theme/`.
   - Tested: `eventfull_timeline` `tests/ui/theme.rs`.
-  - Lane colour families with contrast and colour-vision checks: TL-161.
+  - Lane palette with contrast and colour-vision checks: TL-161; axes in red, green, blue: TL-170.
   - Open: colour-blind and print palettes for the item categories.
 - 📋 **TL-60 smooth-feel**
   - Will animate zoom and reveal, draw the last result stretched while computing, and give handles drag thresholds and
@@ -1403,25 +1403,36 @@ checked against the code on 3 Dec 2026.
     `the_lane_menu_sets_the_width_of_its_numbers` and its `lane_menu_width` snapshot.
   - Open: an events lane's labels and tooltips come from its decoder, which writes them at their natural width.
 - ✅ **TL-161 lane-colour-families**
-  - Six colour families in the theme (motion, sensors, commands, states, faults, neutral), four shades each, light and
-    dark; families differ in hue and lightness, every shade keeps 3:1 against both lane backgrounds.
-  - A producer hints a family and a channel key (`TrackHints::colour`, `ColourHint::named`, core wire w3.1); the view
-    maps the key to a shade, the same in every run. Channels take consecutive shades; event lanes colour marks without
-    a category. The lane menu or `lanes.set_colour` sets a shade or an own colour (`LaneDef::colour`, view wire w3.1);
-    "reset" and `lanes.default_colour` return to the hint. Lanes without either keep the category palette.
-  - Where: `eventfull_core/src/hints.rs`, `eventfull_view/src/colour.rs`, `eventfull_timeline/src/theme/mod.rs`
-    (`Colors::families`), `widget/lane_menu.rs`, `widget/layers.rs`; gallery page "Lane colour families".
-  - Tested: core `round_trip.rs` (`colour_hints_read_across_their_version`); view `tests/it/colour.rs`, `commands.rs`
-    (`a_lanes_colour_is_set_by_command`); timeline `tests/ui/theme.rs` (contrast, simulated colour vision),
-    `widget.rs` (`a_hinted_lane_draws_in_its_family_and_the_menu_overrides_it`); store `catalogue.rs`.
+  - One lane palette in the theme, light and dark: twelve hues every lane may take and three warm and red hues of
+    fault lanes. Any two entries stay apart in OKLab for normal vision and simulated protan, deutan and tritan vision;
+    each keeps 3:1 against both lane backgrounds.
+  - Each lane takes its own hue by its key: its producer's hint (`TrackHints::colour`, `ColourHint::named`, core wire
+    w3.1), else its track's name; the same in every run. The six families (motion, sensors, commands, states, faults,
+    neutral) only order the pick, faults alone take the fault hues. Lanes under one group header, or a lane and its
+    layers, never share a hue while one is free, each channel of a lane counting (`colour::lane_colours`); a lane of
+    several channels gives each the next hue, never a shade of one.
+  - A hint may name its palette entry (`ColourHint::with_hue`). The lane menu or `lanes.set_colour` sets an entry or an
+    own colour (`LaneDef::colour`, view wire w3.1); "reset" and `lanes.default_colour` return to the pick.
   - A lane of several channels in a custom colour steps each further channel 22 % toward white, or black for a light
-    colour.
-  - A hint may name its shade (`ColourHint::with_shade`). Lanes of one family under one group header, or a lane and
-    its layers, never share a shade while one is free: the later lane by path moves to the next free shade
-    (`colour::lane_colours`; tested by `lanes_of_a_group_and_family_never_share_a_shade`).
-  - A state lane in a family colours each state by its value's category in that family (`LaneColour::value`);
-    a packet lane takes its colour as accent: group bars, brackets and ids, rows without a category. Tested by gpu
-    `colours.rs` and `packets.rs` (`a_packet_lane_takes_its_colour_as_accent`).
+    colour (Q170).
+  - A state lane colours each state by its value's category, the hue at that place (`LaneColour::value`, Q171); a
+    packet lane takes its colour as accent: group bars, brackets and ids, rows without a category.
+  - Where: `eventfull_core/src/hints.rs`, `eventfull_view/src/colour.rs`, `eventfull_timeline/src/theme/mod.rs`
+    (`Colors::palette`), `widget/lane_menu.rs`, `widget/layers.rs`; gallery page "Lane palette".
+  - Tested: core `round_trip.rs` (`a_colour_hints_hue_reads_across_its_version`); view `tests/it/colour.rs`
+    (`a_group_of_twelve_takes_every_hue`, `lanes_of_a_group_never_share_a_hue`, `a_lanes_channels_reserve_their_hues`),
+    `commands.rs`; timeline `tests/ui/theme.rs` (`every_palette_entry_reaches_3_to_1_on_both_lane_backgrounds`,
+    `palette_entries_differ_also_without_full_colour_vision`), `widget.rs`
+    (`a_hinted_lane_draws_in_its_hue_and_the_menu_overrides_it`); gpu `colours.rs`, `packets.rs`.
+- ✅ **TL-170 axis-colours**
+  - Channels or lanes named as axes take x red, y green, z blue (vermilion, green and blue of the palette): x/y/z,
+    u/v/w, roll/pitch/yaw, whole or as the last word (`accel_x`), and r/g/b whole. A triad counts where two of its
+    axes are named; a quaternion's w takes none. Other channels of the lane take hues the axes left.
+  - Applies to the channels of one series lane (`SeriesLane::axes`, `colour::axes_of`) and to the lanes of one group by
+    their names; a person's chosen colour turns it off (`LaneHue::axes`).
+  - Where: `eventfull_view/src/colour.rs` (`Axis`, `LaneHue`), `eventfull_timeline/src/series.rs` (`layer_colour`).
+  - Tested: view `tests/it/colour.rs` (`names_name_axes`, `axes_take_red_green_blue`); timeline `tests/ui/theme.rs`
+    (`axes_are_red_green_blue`).
 - ✅ **TL-162 icon-lanes**
   - A series or a state track's lane draws as icons of its value, like a video's thumbnails: the lane menu's "Draw
     as" or `lanes.form` sets it (`LaneDef::form`, view wire w3.1). Other tracks have the choice disabled, saying why.

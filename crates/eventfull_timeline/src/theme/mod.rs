@@ -16,8 +16,7 @@ mod fonts;
 pub use fonts::{FAMILY_MONO, FAMILY_MONO_BOLD, FAMILY_SANS, FAMILY_SANS_SEMIBOLD, install_fonts};
 
 use egui::{Color32, FontFamily, FontId};
-use eventfull_core::ColourFamily;
-use eventfull_view::colour::{LaneColour, SHADES as SHADE_COUNT};
+use eventfull_view::colour::{LaneColour, PALETTE as PALETTE_COUNT};
 
 /// Seconds the pointer rests before a tooltip shows: shorter than egui's 0.5 s, as the timeline's item and lane
 /// tooltips are read while moving along a lane.
@@ -90,9 +89,10 @@ pub struct Colors {
     pub cat: [Color32; CATEGORIES],
     /// Item fill per category.
     pub cat_bg: [Color32; CATEGORIES],
-    /// Lane colours by family (TL-161), in the order of [ColourFamily::ALL]: each family's shades, the one that stands
-    /// out most against the lane's background first. Every shade keeps [LANE_CONTRAST_MIN] against `bg` and `stripe`.
-    pub families: [[Color32; SHADES]; FAMILIES],
+    /// The lane palette (TL-161), in the order of [eventfull_view::colour::HUE_NAMES]: the hues every lane may take,
+    /// then the warm and red hues of fault lanes. Every entry keeps [LANE_CONTRAST_MIN] against `bg` and `stripe`, and
+    /// any two stay apart also without full colour vision.
+    pub palette: [Color32; PALETTE],
     /// Opacity of items outside a highlight or a search.
     pub dim: f32,
 }
@@ -100,13 +100,10 @@ pub struct Colors {
 /// How many item categories the palette has.
 pub const CATEGORIES: usize = 6;
 
-/// How many lane colour families the theme has: one per [ColourFamily].
-pub const FAMILIES: usize = ColourFamily::ALL.len();
+/// How many entries the lane palette has.
+pub const PALETTE: usize = PALETTE_COUNT as usize;
 
-/// How many shades each lane colour family has.
-pub const SHADES: usize = SHADE_COUNT as usize;
-
-/// The least contrast of a lane colour's shade against the lanes' backgrounds: 3 to 1, what WCAG 2.1 asks of
+/// The least contrast of a lane palette entry against the lanes' backgrounds: 3 to 1, what WCAG 2.1 asks of
 /// graphics that carry meaning.
 pub const LANE_CONTRAST_MIN: f32 = 3.0;
 
@@ -176,13 +173,23 @@ impl Colors {
             rgb(0xf3e6d3),
             rgb(0xe8e8ea),
         ],
-        families: [
-            [rgb(0x0037a8), rgb(0x1650c6), rgb(0x2e6ae1), rgb(0x4683fd)],
-            [rgb(0x004942), rgb(0x006159), rgb(0x017b71), rgb(0x029589)],
-            [rgb(0x673c01), rgb(0x854f01), rgb(0xa46301), rgb(0xc27916)],
-            [rgb(0x612b78), rgb(0x794291), rgb(0x915aaa), rgb(0xaa72c4)],
-            [rgb(0x520600), rgb(0x6b2014), rgb(0x84372a), rgb(0x9e4e40)],
-            [rgb(0x292929), rgb(0x3d3d3d), rgb(0x525252), rgb(0x696969)],
+        // blue, orange, green, purple, olive, sky, vermilion, teal, magenta, violet, brown, slate; faults: red, rose, maroon
+        palette: [
+            rgb(0x142e9d),
+            rgb(0xbf8115),
+            rgb(0x419961),
+            rgb(0x6d45a1),
+            rgb(0x6f7122),
+            rgb(0x0b98de),
+            rgb(0xd82e03),
+            rgb(0x076b6f),
+            rgb(0xe832bd),
+            rgb(0x763df3),
+            rgb(0x6b4b3c),
+            rgb(0x757e8c),
+            rgb(0xa01d0b),
+            rgb(0xbb2664),
+            rgb(0x6e1728),
         ],
         dim: 0.28,
     };
@@ -224,37 +231,45 @@ impl Colors {
             rgb(0x33281a),
             rgb(0x262628),
         ],
-        families: [
-            [rgb(0xb9d1ff), rgb(0x90b7fe), rgb(0x679bff), rgb(0x417ef8)],
-            [rgb(0x0efce9), rgb(0x0bdecd), rgb(0x08c2b2), rgb(0x05a699)],
-            [rgb(0xfeb361), rgb(0xe59941), rgb(0xca8021), rgb(0xad6904)],
-            [rgb(0xd79df2), rgb(0xbd84d8), rgb(0xa36cbd), rgb(0x8b54a4)],
-            [rgb(0xffd2c9), rgb(0xfeac9c), rgb(0xe8907f), rgb(0xcd7867)],
-            [rgb(0xb7b7b7), rgb(0x9e9e9e), rgb(0x868686), rgb(0x6f6f6f)],
+        // blue, orange, green, purple, olive, sky, vermilion, teal, magenta, violet, brown, slate; faults: red, rose, maroon
+        palette: [
+            rgb(0x63b1fd),
+            rgb(0xfdb12c),
+            rgb(0x75b46c),
+            rgb(0xb94dfb),
+            rgb(0xd5ec6e),
+            rgb(0x3499ba),
+            rgb(0xfe701b),
+            rgb(0x78f1f8),
+            rgb(0xd266a1),
+            rgb(0x9983e9),
+            rgb(0xa3876e),
+            rgb(0xb0bbc9),
+            rgb(0xff2041),
+            rgb(0xff8b9a),
+            rgb(0xfec4b5),
         ],
         dim: 0.30,
     };
 
-    /// Shade `shade` of `family`, counted modulo [SHADES]; a family of a newer version, unknown here, is neutral's.
+    /// Entry `index` of the lane palette, counted modulo [PALETTE].
     ///
     /// # Panics
     ///
-    /// Never: [ColourFamily::index] is below [FAMILIES] and a shade modulo [SHADES] below [SHADES].
-    pub fn shade(&self, family: ColourFamily, shade: usize) -> Color32 {
-        let shades = self.families.get(family.index()).expect("ColourFamily::index is below FAMILIES");
-        *shades.get(shade % SHADES).expect("a shade modulo SHADES")
+    /// Never: an index modulo [PALETTE] is below [PALETTE].
+    pub fn hue(&self, index: usize) -> Color32 {
+        *self.palette.get(index % PALETTE).expect("an index modulo PALETTE")
     }
 
-    /// The colour `c` names: its family's shade, or its own sRGB; a colour of a newer version, unknown here, is the
-    /// neutral family's first shade.
+    /// The colour `c` names: its palette entry, or its own sRGB; a colour of a newer version, unknown here, is `ink2`.
     pub fn lane(&self, c: LaneColour) -> Color32 {
         match c {
             LaneColour::Custom { rgb } => {
                 let [_, r, g, b] = rgb.to_be_bytes();
                 Color32::from_rgb(r, g, b)
             }
-            LaneColour::Shade { family, shade } => self.shade(family, usize::from(shade)),
-            LaneColour::Unknown(_) => self.shade(ColourFamily::Neutral, 0),
+            LaneColour::Palette { index } => self.hue(usize::from(index)),
+            LaneColour::Unknown(_) => self.ink2,
         }
     }
 
