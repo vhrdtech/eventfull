@@ -166,7 +166,7 @@ fn a_file_of_another_line_is_refused() {
     let bytes = project_of_wire(dir.path(), wire);
     assert_refused(dir.path(), &bytes, Some(wire));
     let e = Store::open(&common::project_path(dir.path()), StoreOptions::deterministic()).expect_err("refused");
-    assert!(e.to_string().contains("of another line"), "{e}");
+    assert!(e.to_string().contains("a newer line"), "{e}");
 }
 
 /// Files of wire w2.2, the last line that knew `FileFormat`, are of another line now.
@@ -219,6 +219,26 @@ fn a_type_on_the_design_line_or_stating_none_is_refused() {
             "of another line"
         };
         assert!(e.to_string().contains(want), "{e}");
+    }
+}
+
+/// A tape's producer states ww_tape's wire line: this line (w2.0), an older one and none read; a newer major line is
+/// refused, the line named in the error the user sees.
+#[test]
+fn a_tape_of_a_newer_ww_tape_line_is_refused_by_its_line() {
+    let newer = WireVersion::new(ww_tape::WIRE.line.0 + 1, 0);
+    for (wire, refused) in [(Some(newer), true), (Some(ww_tape::WIRE), false), (Some(WireVersion::new(1, 1)), false), (None, false)] {
+        let producer = ww_tape::ProducerOwned { name: "a producer".into(), wire };
+        let mut d = Described::default();
+        d.take(&DescribeOwned::Producer(producer).to_ww_bytes_owned().expect("encodes")).expect("taken");
+        if !refused {
+            assert_eq!(d.refused(), None, "{wire:?} reads");
+            continue;
+        }
+        let want = Refused::WireLine { krate: "ww_tape", file: wire, reads: ww_tape::WIRE };
+        assert_eq!(d.refused(), Some(want));
+        let e = StoreError::Refused(want).to_string();
+        assert!(e.contains(&format!("wire {newer}")) && e.contains("a newer line"), "{e}");
     }
 }
 

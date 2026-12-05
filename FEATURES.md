@@ -653,8 +653,12 @@ checked against the code on 3 Dec 2026.
   - One mechanism for a file's wire: readers check the wire each eventfull_core track and typed item states with
     ww_tape's `check_read`, and refuse a newer revision too (`Refused::WireLine`, naming crate and both versions).
     The `FileFormat` item and type are gone; core and view moved to wire `w3.0` for it.
-  - Where: `eventfull_store/src/describe.rs` (`own_wire`, `wire_refusal`), `project/mod.rs` (`head_project`), `error.rs`.
-  - Tested: `eventfull_store/tests/it/format.rs`, `read_id.rs`.
+  - A tape's producer states ww_tape's own line: w2.0 and older read, a newer major line is refused by its line
+    (`Refused::WireLine` of crate `ww_tape`), from a piece head or a definition.
+  - Where: `eventfull_store/src/describe.rs` (`own_wire`, `wire_refusal`, `tape_line_refusal`), `read/mod.rs`
+    (`read_err`), `project/mod.rs` (`head_project`), `error.rs`.
+  - Tested: `eventfull_store/tests/it/format.rs` (`a_tape_of_a_newer_ww_tape_line_is_refused_by_its_line`), `read_id.rs`,
+    `read/mod.rs` unit test.
 
 ## Timeline widget (`TL`)
 

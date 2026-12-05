@@ -68,6 +68,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** takes ww_tape 0.21.0; `NodeView` and `SeriesNode` gain `bits` (TL-155).
 - **Breaking:** `SeriesLaneInput::budget` is new; `NODES_PER_PX_MAX` and `RAW_SAMPLES_PER_PX_MAX` are removed (TL-172).
 - The raw read bound is 512 bytes a point, not 64 samples: narrow samples read more (TL-172).
+- A tape of a newer ww_tape wire line than w2 is refused as `Refused::WireLine`, naming the line (CORE-155).
+- A file of a newer wire line says so and asks for a newer eventfull (CORE-155).
 
 ### Fixed
 
