@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.70.0] - 2026-12-06
+
 ### Added
 
 - The timeline draws a series on a mapped clock through the store's route, in the view's group (TL-23).
