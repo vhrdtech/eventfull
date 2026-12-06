@@ -12,6 +12,7 @@ mod edit;
 mod expected;
 mod info;
 mod jump;
+mod media;
 mod resize;
 mod ruler;
 mod selection;

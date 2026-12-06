@@ -22,8 +22,8 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{
-    ChainReader, Change, Described, HeldRun, OpenSeries, ProjectPieces, RunReader, SeriesMerge, Store, StoreError, StoreSnapshot, Timeline,
-    TimelineTrack, TrackBytes, TrackFacts, TrackShape, Tracks,
+    ChainReader, Change, Described, HeldRun, OpenSeries, ProjectPieces, RouteRefused, RunReader, SeriesMerge, Store, StoreError,
+    StoreSnapshot, Timeline, TimelineTrack, TrackBytes, TrackFacts, TrackShape, Tracks,
 };
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, TrackDecoder};
@@ -48,6 +48,8 @@ pub enum LaneError {
     NotReadable,
     /// The track's run could not be opened when its tracks were last listed.
     RunFailed,
+    /// No route of maps joins the track's clock to the view's (TL-23).
+    Route(RouteRefused),
 }
 
 impl core::fmt::Display for LaneError {
@@ -59,6 +61,7 @@ impl core::fmt::Display for LaneError {
             Self::NoClock => f.write_str("the track's run names no clock with its key"),
             Self::NotReadable => f.write_str("the track is not readable from its run yet"),
             Self::RunFailed => f.write_str("the track's run could not be opened"),
+            Self::Route(e) => write!(f, "no map to the view's clock: {e}"),
         }
     }
 }
@@ -69,6 +72,7 @@ impl std::error::Error for LaneError {
             Self::Store(e) => Some(e),
             Self::Events(e) => Some(e),
             Self::Series(e) => Some(e),
+            Self::Route(e) => Some(e),
             Self::NoClock | Self::NotReadable | Self::RunFailed => None,
         }
     }

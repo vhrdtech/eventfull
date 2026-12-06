@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use egui::{Context, FontId};
 use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_store::{Catalogue, ItemTimes, Store, Subscription, TrackFacts, TrackShape, Tracks};
-use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, Tick, TickSpan};
 use eventfull_view::decode::{DecoderKind, Decoders, ItemLooks, LaneDecoder, TOOLTIP_ITEMS_MAX, Tooltip};
 use eventfull_view::events::{
     BinCache, CountScale, EventLane, EventLaneInput, EventLayers, FlagTable, GroupGlyph, ItemTime, StateLaneInput,
@@ -30,11 +30,12 @@ use eventfull_view::series::{
     ValueAxisState,
 };
 use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
-use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
+use eventfull_view::{IdleMode, LaneMap, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 use super::convert::{self, ConvertAsk, Converted};
 use super::glyphs::Glyphs;
 use super::reads::{Edge, LaneError, Readers, Runs};
+use super::routes::Routes;
 use super::settings::SnapAsk;
 
 /// What one list may spend building bins from the store over all its lanes, in items walked (TL-94).
@@ -449,6 +450,8 @@ struct State {
     ranges: Vec<(RangeKey, ValueAxisState)>,
     /// The lane groups on clocks of their own, kept across epochs: each keeps its origin once found.
     own: Vec<OwnAxis>,
+    /// The maps from the lanes' clocks to the view's (TL-23).
+    routes: Routes,
     /// What a list may spend building bins.
     bin_build_cost: u64,
     /// What a series lane may read per point.
@@ -487,6 +490,7 @@ fn run(store: &Store, ctx: &Context, shared: &Arc<Shared>, (bin_build_cost, seri
         glyphs: Glyphs::new(),
         ranges: Vec::new(),
         own: Vec::new(),
+        routes: Routes::default(),
         bin_build_cost,
         series_budget,
         started: Instant::now(),
@@ -554,6 +558,7 @@ fn epoch(store: &Store, ctx: &Context, shared: &Shared, st: &mut State, (runs, r
                 glyphs: &mut st.glyphs,
                 ranges: &mut st.ranges,
                 own: &mut st.own,
+                routes: &mut st.routes,
                 budget: st.bin_build_cost,
                 series: st.series_budget,
                 now: st.started.elapsed(),
@@ -595,6 +600,7 @@ struct Lanes<'a> {
     glyphs: &'a mut Glyphs,
     ranges: &'a mut Vec<(RangeKey, ValueAxisState)>,
     own: &'a mut Vec<OwnAxis>,
+    routes: &'a mut Routes,
     /// What the list may spend building bins.
     budget: u64,
     /// What a series lane may read per point.
@@ -605,7 +611,18 @@ struct Lanes<'a> {
 
 /// Lays out every lane `r` asks for into `list`.
 fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>, r: &Request, list: &mut DrawList) {
-    let Lanes { tracks, axis, bins, glyphs, ranges, own, budget, series, now } = lanes;
+    let Lanes {
+        tracks,
+        axis,
+        bins,
+        glyphs,
+        ranges,
+        own,
+        routes,
+        budget,
+        series,
+        now,
+    } = lanes;
     list.pending = false;
     list.jump = None;
     readers.pin(&r.edges, r.end, r.clock.key());
@@ -662,7 +679,10 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
             None => Ok(axis),
             Some(k) => own.iter().find(|o| o.key == k).and_then(|o| o.axis.as_ref()).ok_or(LaneError::NoClock),
         };
-        let laid = on.and_then(|on| lay_out_lane(store, readers, (&common, on), (lane, ask), (body, &mut *bins, &mut budget)));
+        // a lane of the view's group on another clock is drawn through its route to the view's clock
+        let to = if ask.clock.is_none() { r.clock.key() } else { facts.clock };
+        let map = routes.get(tracks.clock_graph(), facts.clock, to).map_err(LaneError::Route);
+        let laid = on.and_then(|on| lay_out_lane(store, readers, (&common, on, map), (lane, ask), (body, &mut *bins, &mut budget)));
         list.lane_times.push((ask.track, started.elapsed()));
         list.laid_over.insert(ask.track, (r.window, r.along_px));
         match laid {
@@ -767,15 +787,16 @@ fn jump(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Request) 
 /// writer said ([Request::edges]), else the run's end the frame gives, which counts the view's clock and serves only
 /// a lane on it (`main`).
 fn run_end(readers: &Readers<'_>, c: &Common<'_>, (facts, main): (&TrackFacts, bool)) -> Option<Tick> {
-    readers.edge(facts.run, facts.clock).or(c.r.end.filter(|_| main))
+    readers.edge(facts.run, facts.clock).or(c.r.end.filter(|_| main && facts.clock == c.r.clock.key()))
 }
 
 /// Lays out the lane of `facts`, `across_px` thick, into `body`; a series on the shared range `value` draws its
-/// channels in one lane; an events track with time down draws packet rows where `ask` or its decoder says so.
+/// channels in one lane; an events track with time down draws packet rows where `ask` or its decoder says so. A series
+/// on another clock than its axis' is drawn through `map`, its route to the axis' clock.
 fn lay_out_lane(
     store: &Store,
     readers: &mut Readers,
-    (c, axis): (&Common<'_>, &TimeAxis),
+    (c, axis, map): (&Common<'_>, &TimeAxis, Result<Option<&Arc<ClockMap>>, LaneError>),
     ((facts, across_px, value), ask): ((&TrackFacts, f64, Option<&ValueAxisState>), &LaneAsk),
     (body, bins, budget): (&mut LaneBody, &mut BTreeMap<TrackId, LayerBins>, &mut u64),
 ) -> Result<(), LaneError> {
@@ -816,7 +837,7 @@ fn lay_out_lane(
                 end: run_end(readers, c, (facts, main)),
                 axis,
                 clock,
-                map: None,
+                map: map?.map(|m| LaneMap { map: m, axis_clock: &c.r.clock }),
                 orientation: c.r.orientation,
                 across_px,
                 channels: match (value, look.as_ref()) {

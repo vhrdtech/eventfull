@@ -735,8 +735,12 @@ checked against the code on 3 Dec 2026.
 - 🚧 **TL-23 clock-domain-ui**
   - A clock with no map to the view's reference clock gets its own lane group, axis, comb and named head (TL-92,
     CORE-28).
+  - A series on a clock with a map to the view's draws in the view's group through the store's route
+    (`eventfull_timeline/src/widget/routes.rs`).
   - Where: `eventfull_view::lanes`.
-  - Open: a separator with drag handles between domains; tracks kept in their domain; a clock's tracks highlighted.
+  - Tested: `eventfull_timeline/tests/ui/media.rs`.
+  - Open: event, packet, state and icon lanes through a route (they refuse another clock); a separator with drag
+    handles between domains; tracks kept in their domain; a clock's tracks highlighted.
 - 🚧 **TL-24 comments-annotations**
   - User items at an instant or range (notes, flags, labels, grades) and drawings (strokes, shapes, arrows) (API-5,
     MRK-1).
