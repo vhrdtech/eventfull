@@ -1344,10 +1344,19 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/transport.rs`; `eventfull_timeline/tests/ui/transport.rs`
     `a_zoom_keeps_follow_about_the_handle`.
 - ✅ **TL-141 offsets-from-play-start**
-  - While playing, cursor offsets count from where play began (`ViewState::played_from`, `Reference::PlayStart`).
+  - While playing with the playhead crossing the page, cursor offsets count from where play began
+    (`ViewState::played_from`, `Reference::PlayStart`); at follow's place they count from the playhead (TL-185).
   - Where: `eventfull_view/src/state.rs`, `src/ruler/mod.rs`.
   - Tested: `eventfull_view/tests/it/ruler.rs` `offsets_count_from_where_play_began_while_playing`;
     `eventfull_timeline/tests/ui/transport.rs` `the_offset_comb_holds_still_while_playing`.
+- ✅ **TL-185 offsets-at-follow-place**
+  - While follow holds the playhead at its place (`Follow::Place`, the default), the page scrolls under a playhead
+    that stands still, and the ruler's offsets count from it: the offset comb holds still with the playhead, readable
+    at any zoom. Let go by a pan, or turning pages, the playhead crosses the page and offsets count from play start.
+  - Before, offsets counted from play start at follow's place too, so zoomed in the comb scrolled with the page.
+  - Where: `eventfull_view/src/state.rs` (`ViewState::played_from`).
+  - Tested: `eventfull_view/tests/it/transport.rs` `the_playhead_held_at_follows_place_is_no_play_start`;
+    `eventfull_timeline/tests/ui/transport.rs` `the_offset_comb_holds_still_with_the_playhead_at_follows_place`.
 - ✅ **TL-142 packet-lane-time**
   - A packet lane draws each packet at its presentation tick (`Decoder::shown_at`); the menu offers decode order.
   - Where: `eventfull_view/src/decode/media.rs`, `src/events/mod.rs`; `eventfull_timeline/src/widget/lane_menu.rs`.

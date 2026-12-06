@@ -423,8 +423,8 @@ fn a_zoom_keeps_follow_about_the_handle() {
 }
 
 /// TL-141: zoomed in and playing, the offset comb holds still while the playhead crosses the page: its offsets count
-/// from where play began. Paused, they count from the cursor again. Follow turns pages here: the default follow
-/// place (TL-140) scrolls the page, and the comb with it.
+/// from where play began. Paused, they count from the cursor again. Follow turns pages here: at the default follow
+/// place the playhead holds still and the offsets count from it (TL-185).
 #[test]
 fn the_offset_comb_holds_still_while_playing() {
     use eventfull_view::ruler::{Reference, Scale};
@@ -449,4 +449,38 @@ fn the_offset_comb_holds_still_while_playing() {
     h.key_press(Key::K);
     let paused = tick(&mut h);
     assert_eq!(paused.window.ruler.reference, Reference::Cursor);
+}
+
+/// TL-185: zoomed in and playing at the default follow place, the page scrolls under the playhead, which holds still:
+/// the offsets count from it, so the offset comb holds still with it. A pan lets go of follow; the playhead then
+/// crosses the page and the offsets count from where play began (TL-141).
+#[test]
+fn the_offset_comb_holds_still_with_the_playhead_at_follows_place() {
+    use eventfull_view::ruler::{Reference, Scale};
+    let offsets = |r: &TimelineResponse| -> Vec<(String, f64)> {
+        let labels = r.window.ruler.labels.iter().filter(|l| l.scale == Scale::Offset);
+        labels.map(|l| (l.text.clone(), l.along)).collect()
+    };
+    let still = |a: &[(String, f64)], b: &[(String, f64)]| {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.0 == y.0 && (x.1 - y.1).abs() < 1e-6)
+    };
+    let mut h = harness((0.0, 0.2));
+    settle(&mut h);
+    assert_eq!(h.state().view.transport().follow(), Follow::Place, "the default follow");
+    h.state_mut().view.set_cursor(Some(Tick(S / 10)));
+    h.key_press(Key::L);
+    tick(&mut h);
+    let first = tick(&mut h);
+    assert_eq!(first.window.ruler.reference, Reference::Cursor);
+    assert!(!offsets(&first).is_empty(), "offsets shown");
+    for _ in 0..3 {
+        let r = tick(&mut h);
+        assert!(r.cursor_moved.is_some(), "the playhead moves");
+        assert!(still(&offsets(&r), &offsets(&first)), "the offset labels hold still: {:?}", offsets(&r));
+    }
+    let l = lane(&h);
+    drag(&mut h, l.center(), &[l.center() + vec2(-120.0, 0.0)]);
+    let let_go = tick(&mut h);
+    assert!(h.state().view.transport().is_detached(), "the pan lets go of follow");
+    assert_eq!(let_go.window.ruler.reference, Reference::PlayStart);
 }
