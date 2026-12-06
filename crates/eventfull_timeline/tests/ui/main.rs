@@ -10,6 +10,7 @@ mod comments;
 mod edge_pan;
 mod edit;
 mod expected;
+mod held_ring;
 mod info;
 mod jump;
 mod live;

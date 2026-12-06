@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- The held sample's ring draws only where the series lane draws sample dots, not over dense lines or envelopes (TRK-2).
+
 ## [0.67.0] - 2026-12-06
 
 ### Added
