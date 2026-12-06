@@ -560,6 +560,15 @@ checked against the code on 3 Dec 2026.
   - Saved types on stable wire_weaver lines (w1 to w4); `eventfull-evolution check` in `just lint`; each piece states its wire (CORE-155).
   - Where: `crates/eventfull_evolution/`; AGENTS.md *Saved formats*.
   - Tested: `eventfull_core/tests/it/evolution.rs`.
+- ✅ **CORE-157 memory-only-tracks**
+  - `SeriesChain::Memory`: a series track of the run kept in memory beside the project file, never written to it, no
+    entry naming it. Read as any track of its run, live and after the close; shown wherever its run is put.
+  - One bound covers every such track (`ProjectFile::set_memory_tracks_bound`, 256 MiB at first): past it the oldest
+    finished pieces are dropped and the track reads from its first piece held. A memory project keeps the track in its
+    pieces.
+  - Where: `eventfull_store/src/project/memory_tracks.rs`; `write.rs` (`add_memory_track`); `series_writer.rs`;
+    `read/mod.rs` (`RunReader::memory`); `eventfull_core/src/layers.rs` (`run_layers`).
+  - Tested: `eventfull_store/tests/it/memory_tracks.rs`; `project/memory_tracks.rs` unit test.
 - ✅ **CORE-136 track-gaps**
   - A `Gap` entry says a track recorded nothing over a stretch (`EventsWriter::gap`, `PacketWriter::gap`); timeline
     shows a hole.

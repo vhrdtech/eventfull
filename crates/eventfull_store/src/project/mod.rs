@@ -185,6 +185,8 @@ pub(crate) struct ProjectInner {
     holes: std::sync::OnceLock<Vec<RunHole>>,
     /// The host's check of the calls made through the project
     hook: Mutex<Option<Arc<dyn hook::CallHook>>>,
+    /// The runs' memory-only tracks: never written to the project's pieces
+    memory_tracks: Mutex<memory_tracks::MemoryTracks>,
 }
 
 impl ProjectFile {
@@ -299,6 +301,30 @@ impl ProjectFile {
     /// The project's state as of every call made so far.
     pub fn state(&self) -> ProjectState {
         self.inner.state()
+    }
+
+    /// The bound of the runs' memory-only tracks ([SeriesChain::Memory](crate::SeriesChain::Memory)), all of them
+    /// together: [MEMORY_TRACKS_BYTES_DEFAULT] until set.
+    pub fn memory_tracks_bound(&self) -> MemoryBound {
+        self.inner.memory_tracks().bound()
+    }
+
+    /// Bound the runs' memory-only tracks by `bound` from now on: past it the oldest finished pieces of any of them are
+    /// dropped, at once and at each later write, and their tracks read from their first piece held. A track whose
+    /// every piece was dropped is listed by its run no more. Refused below [MEMORY_BYTES_MIN].
+    pub fn set_memory_tracks_bound(&self, bound: MemoryBound) -> Result<(), StoreError> {
+        self.inner.memory_tracks().set_bound(bound)
+    }
+
+    /// What the runs' memory-only tracks hold now, all of them, and what their bound dropped since the open.
+    pub fn memory_tracks_held(&self) -> Result<MemoryHeld, StoreError> {
+        self.inner.memory_tracks().held()
+    }
+
+    /// What memory-only track `track` of run `run` holds now and what the bound dropped of it; None for a track that
+    /// is not one.
+    pub fn memory_track_held(&self, run: RunId, track: eventfull_core::TrackId) -> Option<Result<MemoryHeld, StoreError>> {
+        self.inner.memory_tracks().track_held((run, track))
     }
 
     /// The state of the project file at `path` as its entries say, read without opening it to write: no lock taken,
@@ -530,6 +556,7 @@ impl ProjectInner {
             lost: EntriesLost::default(),
             holes: std::sync::OnceLock::from(Vec::new()),
             hook: Mutex::new(None),
+            memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound { bytes_max: MEMORY_TRACKS_BYTES_DEFAULT })),
         })
     }
 
@@ -584,6 +611,7 @@ impl ProjectInner {
             lost: EntriesLost::default(),
             holes: std::sync::OnceLock::new(),
             hook: Mutex::new(None),
+            memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound { bytes_max: MEMORY_TRACKS_BYTES_DEFAULT })),
         })
     }
 
@@ -644,6 +672,11 @@ impl ProjectInner {
         self.path().map(crate::layout::files_dir)
     }
 
+    /// The runs' memory-only tracks.
+    pub(crate) fn memory_tracks(&self) -> std::sync::MutexGuard<'_, memory_tracks::MemoryTracks> {
+        self.memory_tracks.held("no panic holds the memory-only tracks")
+    }
+
     /// The bound of a memory project; None for a file.
     pub(crate) fn memory_bound(&self) -> Option<MemoryBound> {
         match &self.home {
@@ -676,10 +709,19 @@ impl ProjectInner {
 
     /// The layers of every track some put shows, oldest first.
     pub(crate) fn layers(&self) -> BTreeMap<eventfull_core::TrackId, Vec<eventfull_core::Layer>> {
+        // the memory-only tracks are shown wherever their runs are put: no entry names them
+        let memory = self.memory_tracks().runs_by_track();
         let w = self.lock();
         let puts = w.model.state.puts.values().flat_map(|p| p.tracks.iter().copied());
         let tracks: std::collections::BTreeSet<eventfull_core::TrackId> = puts.chain(w.model.state.pins.keys().map(|(t, _)| *t)).collect();
-        tracks.into_iter().map(|t| (t, w.model.layers(t))).filter(|(_, l)| !l.is_empty()).collect()
+        let mut layers: BTreeMap<_, _> = tracks.into_iter().map(|t| (t, w.model.layers(t))).filter(|(_, l)| !l.is_empty()).collect();
+        for (track, runs) in memory {
+            let shown = w.model.run_layers(&runs);
+            if !shown.is_empty() {
+                layers.entry(track).or_insert(shown);
+            }
+        }
+        layers
     }
 
     /// The puts on top of `tracks` now: the newest layer of each and those concurrent with it, each once. A put over
@@ -1141,6 +1183,8 @@ pub(crate) mod compact;
 pub mod hook;
 pub use compact::COMPACT_ADJUSTED;
 pub(crate) mod memory;
+pub(crate) mod memory_tracks;
+pub use memory_tracks::MEMORY_TRACKS_BYTES_DEFAULT;
 pub(crate) mod resume;
 pub(crate) mod run;
 mod run_file;

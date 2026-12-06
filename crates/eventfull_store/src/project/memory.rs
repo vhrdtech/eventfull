@@ -92,7 +92,7 @@ pub(crate) struct Ring {
     newest: Option<u64>,
 }
 
-fn mem_err(what: &'static str) -> impl FnOnce(MemError) -> StoreError {
+pub(crate) fn mem_err(what: &'static str) -> impl FnOnce(MemError) -> StoreError {
     move |e| StoreError::Write(ww_tape::WriteError::Sink { what, error: SinkError::Memory(e) })
 }
 

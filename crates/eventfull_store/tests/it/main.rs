@@ -27,6 +27,7 @@ mod live_series;
 mod livelog;
 mod lone;
 mod memory;
+mod memory_tracks;
 mod owners;
 #[cfg(unix)]
 mod procs;

@@ -227,11 +227,12 @@ impl RunHolds {
 }
 
 /// What a kept reader of a run was opened at: the number of sessions closed on the run then, of its tracks pruned,
-/// and of the project's compacts. A run's bytes in the project file change only while a writer writes it, and each
-/// such session ends with a close; a prune replaces a stream file by its head; a compact writes the project file
-/// anew, every run's bytes at other places.
+/// of the project's compacts, and of the pieces dropped of its memory-only tracks. A run's bytes in the project file
+/// change only while a writer writes it, and each such session ends with a close; a prune replaces a stream file by
+/// its head; a compact writes the project file anew, every run's bytes at other places; a reader of a memory-only
+/// track holds the pieces it found until it is opened again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Stamp(pub u64, pub usize, pub u64);
+pub(crate) struct Stamp(pub u64, pub usize, pub u64, pub u64);
 
 /// The opened runs a store keeps, see the [module docs](self).
 #[derive(Default)]
@@ -684,7 +685,7 @@ mod tests {
         let mut r = Readers::default();
         let id = |n: usize| RunId { record: [0; 16], nonce: n as u64 + 1 };
         let i = index(root.path());
-        let stamp = Stamp(0, 0, 0);
+        let stamp = Stamp(0, 0, 0, 0);
         for n in 0..RUN_READERS_MAX {
             r.put(id(n), Arc::clone(&i), stamp);
         }

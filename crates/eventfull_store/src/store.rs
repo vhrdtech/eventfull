@@ -362,8 +362,9 @@ impl Inner {
             for track in heads.keys() {
                 self.files.forget(&crate::layout::stream_file(&files, id, *track));
             }
+            let memory = project.memory_tracks().chains_of(id);
             return RunReader::open_project(path, id, ReadMode::Prefix, (&self.files, &self.cache), &self.verdicts, project.grows())
-                .map(|r| r.with_heads(&heads));
+                .map(|r| r.with_heads(&heads).with_memory(memory, &self.cache));
         }
         let tapes = project.ring().expect("a project without a file is kept in memory").tapes.clone();
         RunReader::open_memory(tapes, id, ReadMode::Prefix, &self.cache, &self.verdicts)
@@ -1917,7 +1918,9 @@ impl Subscription {
                     }
                 }
                 Entry::Followed(s, _) => versions.extend(s.tracks.values().map(|t| (t.id, t.version))),
-                Entry::Closed | Entry::Claimed => {}
+                // a closed run's memory-only tracks change as their bound drops their oldest pieces
+                Entry::Closed => inner.project.inner().memory_tracks().drops_of(run, &mut versions),
+                Entry::Claimed => {}
             }
             for (track, version) in &versions {
                 if self.tracks.insert((run, *track), *version) != Some(*version) {

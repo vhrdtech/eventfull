@@ -106,6 +106,19 @@ pub(crate) enum Retaken {
 struct Own {
     chain: Chain,
     summaries: Box<dyn AnySummaries>,
+    /// The chain is kept in memory only ([SeriesChain::Memory])
+    memory: bool,
+}
+
+/// Where a series' chunks go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// The shared chain, through the project's mux
+    Shared,
+    /// A stream file of its own
+    Own,
+    /// A memory chain of its own, beside the project file
+    Memory,
 }
 
 /// One series track's writer: what its handle holds, and the run while no handle does.
@@ -180,7 +193,7 @@ impl SeriesTrack {
         match place {
             Retaken::Own(chain) => {
                 summaries.begin(t.start_at(next_index))?;
-                t.own = Some(Own { chain: *chain, summaries });
+                t.own = Some(Own { chain: *chain, summaries, memory: false });
             }
             Retaken::Out(out) => t.out = Some(*out),
         }
@@ -276,6 +289,9 @@ impl SeriesTrack {
             let mut out = own.chain.out()?;
             chunk.write(&mut out, self.open.as_ref())?;
             own.summaries.push(&mut out, self.open.as_ref())?;
+            if own.memory {
+                shared.memory_wrote(self.id, false)?;
+            }
         }
         self.next_index += frames;
         // written first: a reader that took the frames open finds them in the chain, one that comes later too
@@ -339,6 +355,11 @@ impl SeriesTrack {
         Ok(())
     }
 
+    /// Whether the series is in a memory chain of its own ([SeriesChain::Memory]).
+    pub fn is_memory(&self) -> bool {
+        self.own.as_ref().is_some_and(|o| o.memory)
+    }
+
     /// Close the stream file for `close`: summaries ended, what the run added since it last took it, the close. None
     /// for a series in the project file, which ends with it.
     pub fn finish_own(self: Box<Self>, describe: &DescribeState, close: CloseReason) -> Result<Option<Vec<ClosedPiece>>, StoreError> {
@@ -392,13 +413,13 @@ impl SeriesWriter {
         // checks the element, channels and summaries as a decoded definition is checked
         let bytes = series.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         ww_tape::GridDef::from_ww_bytes(&bytes).map_err(|_e| series_err(ww_tape::SeriesError::Def("an invalid series definition")))?;
-        let own = Self::reserve_own(shared, def, shape, series.period, chain)?;
-        let made = Self::make(shared, def, series, first_tick, codec, own);
-        if made.is_err() && own {
+        let place = Self::place(shared, def, shape, series.period, chain)?;
+        let made = Self::make(shared, def, series, first_tick, codec, place != Place::Shared);
+        if made.is_err() && place == Place::Own {
             shared.core().own_chains -= 1;
         }
         let (t, summaries) = made?;
-        Self::start(shared, def, t, summaries, own)
+        Self::start(shared, def, t, summaries, place)
     }
 
     /// The track of series `def` before it is added, and its summaries begun; `own`: in a chain of its own.
@@ -443,19 +464,21 @@ impl SeriesWriter {
         Ok((t, summaries))
     }
 
-    /// Add track `t` of `def` to the run, in a chain of its own when `own`, and make its handle.
+    /// Add track `t` of `def` to the run, in the chain `place` names, and make its handle.
     fn start(
         shared: &Arc<Shared>,
         def: &TrackDefOwned,
         mut t: SeriesTrack,
         summaries: Box<dyn AnySummaries>,
-        own: bool,
+        place: Place,
     ) -> Result<Self, StoreError> {
         let (id, number, shape) = (t.id, t.number, t.shape);
         let note = shape.element.scalar().is_float().then_some(StoreNote::FloatSeries { track: TrackId(id) });
-        let own_chain = if own {
+        let own_chain = if place == Place::Own {
             // its definition put at once: a reader knows the series before its first chunk, its open frames with it
             Some(shared.add_stream_track(def, note)?.0)
+        } else if place == Place::Memory {
+            Some(shared.add_memory_track(def, note)?)
         } else {
             let mut core = shared.core();
             shared.add_track(&mut core, def, Scope::Shared, note)?;
@@ -472,26 +495,25 @@ impl SeriesWriter {
             None
         };
         if let Some(chain) = own_chain {
-            t.own = Some(Own { chain, summaries });
+            t.own = Some(Own { chain, summaries, memory: place == Place::Memory });
         }
         shared.live.add_series(TrackId(id), t.open.frames());
         Ok(Self::new(Arc::clone(shared), Box::new(t)))
     }
 
-    /// Whether the series gets a chain of its own, the chain counted when it does ([Shared::reserve_stream]):
+    /// Where the series' chunks go, a stream file counted when they go to one ([Shared::reserve_stream]):
     /// [SeriesChain::Own] is refused past [RunOptions::own_chains_max](crate::RunOptions::own_chains_max),
     /// [SeriesChain::Auto] goes to the shared chain then, and when its rate is below the threshold or not known. A
-    /// memory project keeps no stream file: every series goes to its pieces, whatever `chain` asks.
-    fn reserve_own(
-        shared: &Shared,
-        def: &TrackDefOwned,
-        shape: SampleShape,
-        period: Ratio64,
-        chain: SeriesChain,
-    ) -> Result<bool, StoreError> {
+    /// memory project keeps every series in its pieces, whatever `chain` asks.
+    fn place(shared: &Shared, def: &TrackDefOwned, shape: SampleShape, period: Ratio64, chain: SeriesChain) -> Result<Place, StoreError> {
+        let own = |reserved: bool| if reserved { Place::Own } else { Place::Shared };
         match chain {
-            SeriesChain::Own => shared.reserve_stream(),
-            SeriesChain::Shared => Ok(false),
+            SeriesChain::Memory => {
+                let in_memory = shared.core().project.project().memory_bound().is_some();
+                Ok(if in_memory { Place::Shared } else { Place::Memory })
+            }
+            SeriesChain::Own => shared.reserve_stream().map(own),
+            SeriesChain::Shared => Ok(Place::Shared),
             SeriesChain::Auto => {
                 let fast = {
                     let core = shared.core();
@@ -500,8 +522,8 @@ impl SeriesWriter {
                     declared_bytes_per_s(clock, shape, period).is_some_and(|b| b >= u128::from(shared.options.own_chain_bytes_per_s))
                 };
                 match fast.then(|| shared.reserve_stream()) {
-                    None | Some(Err(StoreError::Refused(Refused::OwnChainsMax { .. }))) => Ok(false),
-                    Some(r) => r,
+                    None | Some(Err(StoreError::Refused(Refused::OwnChainsMax { .. }))) => Ok(Place::Shared),
+                    Some(r) => r.map(own),
                 }
             }
         }
