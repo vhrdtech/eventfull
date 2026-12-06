@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.77.0] - 2026-12-06
+
 ### Changed
 
 - **Breaking:** `CpalOut::open` and `open_default` take `OutputSettings`: a 256-frame period by default, not the device's (TL-191).
