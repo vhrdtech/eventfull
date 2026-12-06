@@ -12,6 +12,7 @@ use eventfull_samples::SampleError;
 use eventfull_samples::store::{CHUNK_NS, LiveSeries, SampleStore, StateRun};
 use eventfull_store::SeriesChain;
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_timeline::ruler::RulerPick;
 use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{
@@ -79,6 +80,8 @@ pub(crate) struct State {
     /// Each click on a lane, in order, and each move of the cursor.
     pub(crate) clicks: Vec<Click>,
     pub(crate) moves: Vec<CursorMove>,
+    /// Where the last frame's ruler opens a fold or skips an idle stretch on a click (TL-50).
+    pub(crate) picks: Vec<(Rect, RulerPick)>,
 }
 
 pub(crate) fn state(seed: u64) -> State {
@@ -100,6 +103,7 @@ pub(crate) fn state_of(sample: SampleStore) -> State {
         converted: Vec::new(),
         clicks: Vec::new(),
         moves: Vec::new(),
+        picks: Vec::new(),
     }
 }
 
@@ -145,6 +149,7 @@ fn harness_with_options(state: State, options: TimelineOptions) -> Harness<'stat
             s.converted.extend(r.converted.map(|c| c.map_err(|e| e.to_string())));
             s.clicks.extend(r.click);
             s.moves.extend(r.cursor_moved);
+            s.picks = r.window.picks;
         },
         state,
     )

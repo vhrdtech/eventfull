@@ -30,12 +30,13 @@ use eventfull_view::series::{
     ValueAxisState,
 };
 use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
-use eventfull_view::{IdleMode, LaneMap, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
+use eventfull_view::{IdleMode, LaneMap, NO_SPANS, Orientation, Spans, TimeAxis, Viewport, Window};
 
 use super::clips::{ClipAsk, ClipInput, ClipLane};
 use super::convert::{self, ConvertAsk, Converted};
 use super::glyphs::Glyphs;
 use super::pictures::Pictured;
+use super::quiet::Quiet;
 use super::reads::{Edge, LaneError, Readers, Runs};
 use super::routes::Routes;
 use super::settings::SnapAsk;
@@ -93,6 +94,8 @@ pub(crate) struct Request {
     pub clock: Clock,
     /// The view's window.
     pub window: Window,
+    /// The idle stretches the view folds, and whether it folds them (TL-50): the lanes' axis is the window's.
+    pub idle: (FoldingRef, IdleMode),
     /// Where the run starts on the view's clock: a lane group on a clock of its own has its first item there (TL-23).
     /// None puts it at the window's anchor.
     pub origin: Option<Tick>,
@@ -141,6 +144,17 @@ pub(crate) struct Request {
     pub waveforms: BTreeMap<TrackId, TrackId>,
 }
 
+/// The idle stretches a view folds, compared by identity: the view replaces them when they change
+/// ([ViewState::folding](eventfull_view::ViewState::folding)).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FoldingRef(pub Arc<Spans>);
+
+impl PartialEq for FoldingRef {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// Decoders compared by identity: a request changes when they are replaced.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DecodersRef(pub Arc<Decoders>);
@@ -180,6 +194,9 @@ impl Request {
             self.clock.clone_from(&other.clock);
         }
         self.window = other.window;
+        if self.idle != other.idle {
+            self.idle.clone_from(&other.idle);
+        }
         self.origin = other.origin;
         self.end = other.end;
         if self.edges != other.edges {
@@ -360,6 +377,8 @@ pub(crate) struct ListLayout {
     own: Vec<OwnAxis>,
     /// The maps from the lanes' clocks to the view's (TL-23).
     routes: Routes,
+    /// Where no track has data, for the view to fold (TL-50).
+    quiet: Quiet,
     /// What a list may spend building bins.
     bin_build_cost: u64,
     /// What a series lane may read per point.
@@ -398,6 +417,7 @@ impl ListLayout {
             ranges: Vec::new(),
             own: Vec::new(),
             routes: Routes::default(),
+            quiet: Quiet::default(),
             bin_build_cost: options.bin_build_cost,
             series_budget: options.series_budget,
             around: options.around_layout,
@@ -415,6 +435,7 @@ impl ListLayout {
             self.epoch.with_dependent_mut(|_, readers| readers.changed(store));
             // a failed snapshot leaves the catalogue as it was; the next change tries again
             let moved = self.catalogue.refresh(store, &changes).unwrap_or(false);
+            self.quiet.changed(moved, &changes);
             if moved || self.epoch.borrow_owner().touched(&changes) {
                 // what the epoch read is let go before the runs are opened again
                 self.epoch = Epoch::new(Runs::default(), |runs| Readers::new(runs));
@@ -430,6 +451,12 @@ impl ListLayout {
             list.iconable.retain(|t, _| tracks.get(*t).is_some());
             self.bins.retain(|t, _| tracks.get(*t).is_some());
         }
+    }
+
+    /// Where no track of the catalogue has data on the view's clock `to` (TL-50), found again only after a change of
+    /// the store's timeline or of `to`.
+    pub(crate) fn quiet(&mut self, store: &Store, to: ClockKey) -> &Arc<Spans> {
+        self.quiet.spans(store, self.catalogue.tracks(), &mut self.routes, to)
     }
 
     /// Lays `r` out into `list`, as of the store now; false when `list` already answers it: the request is the one
@@ -529,8 +556,8 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     }
     let Some(vp) = Viewport::new(r.along_px) else { return };
     let renewed = match axis {
-        Some(a) => a.renew(&r.clock, r.window, vp, NO_SPANS, IdleMode::Folded).is_ok(),
-        None => TimeAxis::new(&r.clock, r.window, vp, NO_SPANS, IdleMode::Folded).map(|a| *axis = Some(a)).is_ok(),
+        Some(a) => a.renew(&r.clock, r.window, vp, &r.idle.0.0, r.idle.1).is_ok(),
+        None => TimeAxis::new(&r.clock, r.window, vp, &r.idle.0.0, r.idle.1).map(|a| *axis = Some(a)).is_ok(),
     };
     let Some(axis) = axis.as_ref().filter(|_| renewed) else { return };
     own_axes(store, readers, (tracks, r, vp), own, &mut list.clocks);

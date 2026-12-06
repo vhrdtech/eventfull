@@ -143,7 +143,7 @@ pub struct Fold {
 /// stretches (frame 12, OQ7).
 ///
 /// Positions are f64 seconds from the anchor; exact times are [Instant]s on the clock's [Grid], for the ruler.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct TimeAxis {
     anchor: AxisAnchor,
     /// The clock's exact unit.
@@ -157,28 +157,50 @@ pub struct TimeAxis {
     mode: IdleMode,
     pieces: Vec<Piece>,
     folds: Vec<Fold>,
+    /// The stretches looked at while folding, kept for their room: a warm [Self::renew] allocates nothing.
+    scratch: Vec<Candidate>,
 }
 
-/// The idle stretches of `window` drawn at least `min_px` long at `per_s` points per second, held to the
-/// window, with their whole span; not one covering the whole window.
-fn foldable(clock: &Clock, window: &Window, per_s: f64, min_px: f64, idle: &Spans) -> Vec<(f64, f64, TickSpan)> {
+impl PartialEq for TimeAxis {
+    fn eq(&self, o: &Self) -> bool {
+        (self.anchor, self.grid, self.anchor_at, self.len_px, self.s_per_px, self.mode)
+            == (o.anchor, o.grid, o.anchor_at, o.len_px, o.s_per_px, o.mode)
+            && self.pieces == o.pieces
+            && self.folds == o.folds
+    }
+}
+
+/// An idle stretch that may fold: `a` to `b` seconds from the anchor, held to the window, its whole span, then how
+/// closed it folds and its band's length.
+#[derive(Debug, Clone, Copy)]
+struct Candidate {
+    a: f64,
+    b: f64,
+    span: TickSpan,
+    closed: f64,
+    band: f64,
+}
+
+/// Puts into `out` the idle stretches of `window` drawn at least `min_px` long at `per_s` points per second, held to
+/// the window, with their whole span; not one covering the whole window.
+fn foldable(clock: &Clock, window: &Window, (per_s, min_px): (f64, f64), idle: &Spans, out: &mut Vec<Candidate>) {
+    out.clear();
     let (t0, t1) = (window.start_s(), window.end_s());
     let anchor = window.anchor();
     let (Some(lo), Some(hi)) = (anchor.tick_at(clock, t0, Rounding::Floor), anchor.tick_at(clock, t1, Rounding::Ceil)) else {
-        return Vec::new();
+        return;
     };
     let spans = within(idle.as_slice(), lo, hi);
-    let mut out: Vec<(f64, f64, TickSpan)> = Vec::new();
     let mut take = |s: &TickSpan| {
         let (Ok(a), Ok(b)) = (window.seconds_of(clock, s.start()), window.seconds_of(clock, s.end())) else {
             return;
         };
-        if (a <= t0 && b >= t1) || out.last().is_some_and(|l| l.2 == *s) {
+        if (a <= t0 && b >= t1) || out.last().is_some_and(|l| l.span == *s) {
             return;
         }
         let (a, b) = (a.max(t0), b.min(t1));
         if (b - a) * per_s >= min_px {
-            out.push((a, b, *s));
+            out.push(Candidate { a, b, span: *s, closed: 0.0, band: 0.0 });
         }
     };
     // a stretch min_px long holds one of the points every half of it
@@ -186,7 +208,7 @@ fn foldable(clock: &Clock, window: &Window, per_s: f64, min_px: f64, idle: &Span
     let samples = (t1 - t0) / step_s + 1.0;
     if (spans.len() as f64) <= samples {
         spans.iter().for_each(take);
-        return out;
+        return;
     }
     let mut i = 0;
     for k in 0..=samples as usize {
@@ -198,7 +220,6 @@ fn foldable(clock: &Clock, window: &Window, per_s: f64, min_px: f64, idle: &Span
             take(s);
         }
     }
-    out
 }
 
 impl TimeAxis {
@@ -227,31 +248,90 @@ impl TimeAxis {
         mode: IdleMode,
         o: &FoldOptions,
     ) -> Result<Self, WindowError> {
-        let anchor = window.anchor();
         let grid = Grid::of(clock).ok_or(WindowError::Overflow)?;
-        let (t0, t1, len) = (window.start_s(), window.end_s(), vp.len_px());
+        let anchor = window.anchor();
         let mut axis = Self {
             anchor,
             grid,
             anchor_at: grid.tick(anchor.tick),
-            len_px: len,
-            s_per_px: window.span_s() / len,
+            len_px: vp.len_px(),
+            s_per_px: window.span_s() / vp.len_px(),
             mode,
-            pieces: vec![Piece { t0_s: t0, t1_s: t1, along0: 0.0, along1: len }],
+            pieces: Vec::new(),
             folds: Vec::new(),
+            scratch: Vec::new(),
         };
-        if mode == IdleMode::TrueTime {
-            return Ok(axis);
+        axis.fill(clock, &window, idle, o);
+        Ok(axis)
+    }
+
+    /// Makes this the axis [Self::new] gives, keeping its room: once warm it allocates nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [Self::new]; this axis is left as it was.
+    pub fn renew(&mut self, clock: &Clock, window: Window, vp: Viewport, idle: &Spans, mode: IdleMode) -> Result<(), WindowError> {
+        let grid = Grid::of(clock).ok_or(WindowError::Overflow)?;
+        let anchor = window.anchor();
+        self.anchor = anchor;
+        self.grid = grid;
+        self.anchor_at = grid.tick(anchor.tick);
+        self.len_px = vp.len_px();
+        self.s_per_px = window.span_s() / vp.len_px();
+        self.mode = mode;
+        self.fill(clock, &window, idle, &FoldOptions::default());
+        Ok(())
+    }
+
+    /// Lays the pieces and folds out over the length and scale already set.
+    fn fill(&mut self, clock: &Clock, window: &Window, idle: &Spans, o: &FoldOptions) {
+        let (t0, t1, len) = (window.start_s(), window.end_s(), self.len_px);
+        self.pieces.clear();
+        self.folds.clear();
+        self.scratch.clear();
+        if self.mode == IdleMode::TrueTime || idle.is_empty() || !self.fold(clock, window, idle, o) {
+            self.pieces.push(Piece { t0_s: t0, t1_s: t1, along0: 0.0, along1: len });
+            return;
         }
+        let (room, rest_s) = self.scratch.iter().fold((len, window.span_s()), |(r, s), c| (r - c.band, s - (c.b - c.a)));
+        let scale = room / rest_s;
+        let (mut t, mut along) = (t0, 0.0);
+        for c in &self.scratch {
+            if c.a > t {
+                let end = along + (c.a - t) * scale;
+                self.pieces.push(Piece { t0_s: t, t1_s: c.a, along0: along, along1: end });
+                along = end;
+            }
+            self.folds.push(Fold {
+                span: c.span,
+                t0_s: c.a,
+                t1_s: c.b,
+                along0: along,
+                along1: along + c.band,
+                closed: c.closed,
+            });
+            along += c.band;
+            t = c.b;
+        }
+        if t1 > t {
+            self.pieces.push(Piece { t0_s: t, t1_s: t1, along0: along, along1: len });
+        }
+        self.s_per_px = rest_s / room;
+    }
+
+    /// Picks the folds of `idle` into the scratch, in order of time, each with how closed it is and its band;
+    /// whether any folds.
+    fn fold(&mut self, clock: &Clock, window: &Window, idle: &Spans, o: &FoldOptions) -> bool {
+        let len = self.len_px;
         let per_s = len / window.span_s();
-        let mut kept = foldable(clock, &window, per_s, o.min_px, idle);
-        kept.sort_by(|x, y| (y.1 - y.0).total_cmp(&(x.1 - x.0)));
+        let kept = &mut self.scratch;
+        foldable(clock, window, (per_s, o.min_px), idle, kept);
+        kept.sort_by(|x, y| (y.b - y.a).total_cmp(&(x.b - x.a)));
         // the room and the true time left beside the folds so far, each band as long as it is closed
         let (mut room, mut rest_s, mut taken) = (len, window.span_s(), 0.0);
         let (budget, most) = (len * o.share_max, o.stretch_max * per_s);
-        let mut closed: Vec<(f64, f64, TickSpan, f64, f64)> = Vec::new();
-        for (a, b, span) in kept {
-            let (d, true_px) = (b - a, (b - a) * per_s);
+        for c in kept.iter_mut() {
+            let (d, true_px) = (c.b - c.a, (c.b - c.a) * per_s);
             // a band shrinks from `true_px` at 0 to `along_px` at 1; one no shorter saves nothing
             let gain = true_px - o.along_px;
             if gain <= 0.0 || rest_s - d <= 0.0 {
@@ -263,73 +343,15 @@ impl TimeAxis {
             if k <= 0.0 {
                 continue;
             }
-            let band = true_px - k * gain;
-            room -= band;
+            c.closed = k;
+            c.band = true_px - k * gain;
+            room -= c.band;
             rest_s -= d;
             taken += k * o.along_px;
-            closed.push((a, b, span, k, band));
         }
-        if closed.is_empty() {
-            return Ok(axis);
-        }
-        closed.sort_by(|x, y| x.0.total_cmp(&y.0));
-        let scale = room / rest_s;
-        let (mut pieces, mut folds) = (Vec::new(), Vec::new());
-        let (mut t, mut along) = (t0, 0.0);
-        for (a, b, span, k, band) in closed {
-            if a > t {
-                let end = along + (a - t) * scale;
-                pieces.push(Piece { t0_s: t, t1_s: a, along0: along, along1: end });
-                along = end;
-            }
-            folds.push(Fold {
-                span,
-                t0_s: a,
-                t1_s: b,
-                along0: along,
-                along1: along + band,
-                closed: k,
-            });
-            along += band;
-            t = b;
-        }
-        if t1 > t {
-            pieces.push(Piece { t0_s: t, t1_s: t1, along0: along, along1: len });
-        }
-        axis.pieces = pieces;
-        axis.folds = folds;
-        axis.s_per_px = rest_s / room;
-        Ok(axis)
-    }
-
-    /// Makes this the axis [Self::new] gives, keeping its room: with no idle stretch to fold it allocates nothing.
-    ///
-    /// # Errors
-    ///
-    /// As [Self::new]; this axis is left as it was.
-    pub fn renew(&mut self, clock: &Clock, window: Window, vp: Viewport, idle: &Spans, mode: IdleMode) -> Result<(), WindowError> {
-        if !idle.is_empty() && mode == IdleMode::Folded {
-            *self = Self::new(clock, window, vp, idle, mode)?;
-            return Ok(());
-        }
-        let anchor = window.anchor();
-        let grid = Grid::of(clock).ok_or(WindowError::Overflow)?;
-        let len = vp.len_px();
-        self.anchor = anchor;
-        self.grid = grid;
-        self.anchor_at = grid.tick(anchor.tick);
-        self.len_px = len;
-        self.s_per_px = window.span_s() / len;
-        self.mode = mode;
-        self.pieces.clear();
-        self.pieces.push(Piece {
-            t0_s: window.start_s(),
-            t1_s: window.end_s(),
-            along0: 0.0,
-            along1: len,
-        });
-        self.folds.clear();
-        Ok(())
+        kept.retain(|c| c.closed > 0.0);
+        kept.sort_by(|x, y| x.a.total_cmp(&y.a));
+        !kept.is_empty()
     }
 
     /// The anchor time counts from.
@@ -414,6 +436,20 @@ impl TimeAxis {
         }
         let p = self.pieces.iter().find(|p| along <= p.along1).or(self.pieces.last());
         p.map_or(self.start_s(), |p| p.seconds(along))
+    }
+
+    /// Seconds from the anchor at `along`; inside a fold, the time across its band in proportion, as
+    /// [Self::along_clamped] draws it.
+    pub fn seconds_through(&self, along: f64) -> f64 {
+        match self.folds.iter().find(|f| along >= f.along0 && along < f.along1) {
+            Some(f) => f.t0_s + (along - f.along0) / (f.along1 - f.along0) * (f.t1_s - f.t0_s),
+            None => self.seconds_at(along),
+        }
+    }
+
+    /// The fold whose band holds `along`.
+    pub fn fold_at(&self, along: f64) -> Option<&Fold> {
+        self.folds.iter().find(|f| along >= f.along0 && along < f.along1)
     }
 
     /// Seconds from the anchor to tick `t` of `clock`, the axis' clock.

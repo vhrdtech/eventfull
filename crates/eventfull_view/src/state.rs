@@ -1,17 +1,24 @@
 //! One view's state: reference clock, window, cursor, hover, selection, and its link to a shared context.
 
 use core::fmt;
+use std::sync::Arc;
 
 use eventfull_core::ItemRef;
 use eventfull_time::{AxisAnchor, Clock, ClockKey, Rounding, Tick, TickSpan};
 
-use crate::axis::IdleMode;
+use crate::axis::{IdleMode, TimeAxis};
 use crate::context::{Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
 use crate::layout::{ClockMatch, ClockRefOwned, LayoutOwned, SavedWindow};
 use crate::ruler::OffsetReference;
 use crate::selection::Selection;
+use crate::spans::Spans;
 use crate::transport::{FOLLOW_PAGE_LEAD, Follow, PlayClock, PlaySource, Transport};
 use crate::window::{ViewSettings, Viewport, Window, WindowError};
+
+/// Points the time under the pointer may stand from it after a zoom over folds ([ViewState::zoom_about_px]).
+pub const ZOOM_HOLD_PX: f64 = 0.5;
+/// Moves of the window a zoom over folds takes at most to bring the time under the pointer back.
+const ZOOM_HOLD_STEPS: usize = 4;
 
 /// Why a view could not link to a context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +60,12 @@ pub struct ViewState {
     selection: Selection,
     pinned: bool,
     idle: IdleMode,
+    /// The stretches where no shown track has data, on the reference clock (TL-50), as the host last set them.
+    quiet: Arc<Spans>,
+    /// The quiet stretches the person opened: they keep true time while folded.
+    opened: Vec<TickSpan>,
+    /// The quiet stretches that fold: as long as the settings' shortest, and not opened.
+    folding: Arc<Spans>,
     offsets: OffsetReference,
     transport: Transport,
     viewer_fullscreen: bool,
@@ -74,6 +87,9 @@ impl ViewState {
             selection: Selection::default(),
             pinned: false,
             idle: IdleMode::Folded,
+            quiet: Arc::default(),
+            opened: Vec::new(),
+            folding: Arc::default(),
             offsets: OffsetReference::CursorElseStart,
             transport: Transport::new(),
             viewer_fullscreen: false,
@@ -145,9 +161,76 @@ impl ViewState {
         self.idle
     }
 
-    /// Folds idle stretches or shows them in true time.
+    /// Folds idle stretches or shows them in true time. A change to [IdleMode::Folded] folds the stretches opened
+    /// before again.
     pub fn set_idle(&mut self, idle: IdleMode) {
+        if idle == IdleMode::Folded && self.idle != idle {
+            self.fold_all();
+        }
         self.idle = idle;
+    }
+
+    /// The stretches where no shown track has data, on the reference clock (TL-50).
+    pub fn quiet(&self) -> &Arc<Spans> {
+        &self.quiet
+    }
+
+    /// Sets the stretches where no shown track has data: the widget sets them from the store each frame, cheap when
+    /// they are the ones already set.
+    pub fn set_quiet(&mut self, quiet: &Arc<Spans>) {
+        if !Arc::ptr_eq(&self.quiet, quiet) {
+            self.quiet = Arc::clone(quiet);
+            self.refold();
+        }
+    }
+
+    /// The idle stretches the axis folds, or the ruler offers to skip in true time: the quiet ones as long as
+    /// [ViewSettings::idle_min_s], less those opened.
+    pub fn folding(&self) -> &Arc<Spans> {
+        &self.folding
+    }
+
+    /// The quiet stretches opened so far, which keep true time while folded.
+    pub fn opened(&self) -> &[TickSpan] {
+        &self.opened
+    }
+
+    /// Opens the fold of `span`: the quiet stretches it overlaps keep true time until [Self::fold_all].
+    pub fn open_fold(&mut self, span: TickSpan) {
+        if !self.opened.contains(&span) {
+            self.opened.push(span);
+            self.refold();
+        }
+    }
+
+    /// Folds every stretch opened before again.
+    pub fn fold_all(&mut self) {
+        if !self.opened.is_empty() {
+            self.opened.clear();
+            self.refold();
+        }
+    }
+
+    /// The folding stretches from the quiet ones, the settings and those opened.
+    fn refold(&mut self) {
+        let min_s = self.settings.idle_min_s();
+        let clock = &self.clock;
+        let long = |s: &TickSpan| AxisAnchor::new(clock.key(), s.start()).seconds(clock, s.end()).is_some_and(|d| d >= min_s);
+        let open = |s: &TickSpan| self.opened.iter().any(|o| o.start() < s.end() && s.start() < o.end());
+        let folding: Spans = self.quiet.as_slice().iter().copied().filter(|s| long(s) && !open(s)).collect();
+        if folding != *self.folding {
+            self.folding = Arc::new(folding);
+        }
+    }
+
+    /// The time axis of the window over `vp`: the folding stretches folded or in true time, as [Self::idle] says.
+    pub fn axis(&self, vp: Viewport) -> Result<TimeAxis, WindowError> {
+        TimeAxis::new(&self.clock, self.window, vp, &self.folding, self.idle)
+    }
+
+    /// Whether the axis may fold: a stretch folds and the view folds them.
+    fn folds(&self) -> bool {
+        self.idle == IdleMode::Folded && !self.folding.is_empty()
     }
 
     /// What the ruler's offsets count from (S26): the cursor, else the window start, by default.
@@ -182,7 +265,9 @@ impl ViewState {
         }
         let before = self.settings;
         self.settings = settings;
-        self.set_window(self.window).inspect_err(|_| self.settings = before)
+        self.set_window(self.window).inspect_err(|_| self.settings = before)?;
+        self.refold();
+        Ok(())
     }
 
     /// Shows `window`, its span held inside the limits and the window moved onto the reference clock's range.
@@ -206,21 +291,53 @@ impl ViewState {
     }
 
     /// Moves the window by `d_along_px` points along the axis, stopping at the clock's ends: a positive move shows
-    /// later time.
+    /// later time. Beside folds a point is a point of the true time drawn ([TimeAxis::s_per_px]).
     ///
     /// A pan is the person's: follow, while on, lets go (IX-14).
     pub fn pan_px(&mut self, d_along_px: f64, vp: Viewport) -> Result<(), WindowError> {
+        let s_per_px = if self.folds() {
+            self.axis(vp)?.s_per_px()
+        } else {
+            self.window.span_s() / vp.len_px()
+        };
+        self.pan_s(d_along_px * s_per_px)
+    }
+
+    /// Moves the window by `d_s` seconds, stopping at the clock's ends: a positive move shows later time. A pan, as
+    /// [Self::pan_px].
+    pub fn pan_s(&mut self, d_s: f64) -> Result<(), WindowError> {
         self.transport.let_go();
-        self.set_window(self.window.panned(d_along_px / vp.len_px() * self.window.span_s())?)
+        self.set_window(self.window.panned(d_s)?)
     }
 
     /// Zooms in by `factor` (out below 1) about `along_px` points along the axis from the start edge, which stays put.
     ///
     /// A zoom keeps follow (TL-140): while follow moves the window ([Follow::Place], playing or to a host's follow
     /// time), the zoom is about the follow handle instead, so the followed time stays where it stands.
+    ///
+    /// Over folds the time under `along_px` stays under it: the folds change with the window, so the window moves
+    /// after the zoom until that time is back, to within [ZOOM_HOLD_PX].
     pub fn zoom_about_px(&mut self, along_px: f64, factor: f64, vp: Viewport) -> Result<(), WindowError> {
-        let about_s = self.follow_about_s().unwrap_or_else(|| self.window.seconds_at_px(along_px, vp));
-        self.zoom_about_s(about_s, factor)
+        if let Some(about_s) = self.follow_about_s() {
+            return self.zoom_about_s(about_s, factor);
+        }
+        if !self.folds() {
+            return self.zoom_about_s(self.window.seconds_at_px(along_px, vp), factor);
+        }
+        let axis = self.axis(vp)?;
+        let about_s = axis.seconds_through(along_px);
+        // as a tick: the zoomed window may count from another anchor
+        let about = self.window.tick_at(&self.clock, about_s, Rounding::NearestEven)?;
+        self.zoom_about_s(about_s, factor)?;
+        for _ in 0..ZOOM_HOLD_STEPS {
+            let axis = self.axis(vp)?;
+            let at = axis.along_clamped(self.window.seconds_of(&self.clock, about)?);
+            if (at - along_px).abs() <= ZOOM_HOLD_PX {
+                break;
+            }
+            self.set_window(self.window.panned((at - along_px) * axis.s_per_px())?)?;
+        }
+        Ok(())
     }
 
     /// Zooms in by `factor` (out below 1) about the middle, or about the follow handle as for [Self::zoom_about_px].
@@ -376,14 +493,23 @@ impl ViewState {
         }
     }
 
-    /// The tick at `along_px` points along the axis from the start edge, rounded by `r`.
+    /// The tick at `along_px` points along the axis from the start edge, rounded by `r`; in a fold, its start.
     pub fn tick_at_px(&self, along_px: f64, vp: Viewport, r: Rounding) -> Result<Tick, WindowError> {
-        self.window.tick_at(&self.clock, self.window.seconds_at_px(along_px, vp), r)
+        let s = if self.folds() {
+            self.axis(vp)?.seconds_at(along_px)
+        } else {
+            self.window.seconds_at_px(along_px, vp)
+        };
+        self.window.tick_at(&self.clock, s, r)
     }
 
-    /// Points along the axis from the start edge at tick `t`.
+    /// Points along the axis from the start edge at tick `t`; in a fold, across its band in proportion.
     pub fn px_at_tick(&self, t: Tick, vp: Viewport) -> Result<f64, WindowError> {
-        Ok(self.window.px_at_seconds(self.window.seconds_of(&self.clock, t)?, vp))
+        let s = self.window.seconds_of(&self.clock, t)?;
+        if self.folds() {
+            return Ok(self.axis(vp)?.along_clamped(s));
+        }
+        Ok(self.window.px_at_seconds(s, vp))
     }
 
     /// The ticks the window covers, rounded outward.

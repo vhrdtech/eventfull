@@ -12,6 +12,8 @@ pub const ZOOM_STEP_DEFAULT: f64 = 2.0;
 pub const FIT_MARGIN_DEFAULT: f64 = 0.05;
 /// The largest fit margin: half the range on each side would leave no room for the range itself.
 pub const FIT_MARGIN_MAX: f64 = 0.5;
+/// How long a stretch where no track has data lasts at least, in seconds, before the default settings fold it (TL-50).
+pub const IDLE_MIN_S_DEFAULT: f64 = 0.5;
 
 /// Limits and steps of navigation, checked when made: [ViewSettings::default] or [ViewSettings::new].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -20,6 +22,7 @@ pub struct ViewSettings {
     span_max_s: Option<f64>,
     zoom_step: f64,
     fit_margin: f64,
+    idle_min_s: f64,
 }
 
 /// Why settings were refused.
@@ -35,6 +38,8 @@ pub enum SettingsError {
     ZoomStep,
     /// A fit margin below zero or from [FIT_MARGIN_MAX] up.
     FitMargin,
+    /// A shortest idle stretch below zero.
+    IdleMin,
 }
 
 impl fmt::Display for SettingsError {
@@ -45,6 +50,7 @@ impl fmt::Display for SettingsError {
             Self::SpanOrder => write!(f, "the longest span is below the shortest"),
             Self::ZoomStep => write!(f, "the zoom step is not above 1"),
             Self::FitMargin => write!(f, "the fit margin is outside 0 to {FIT_MARGIN_MAX}"),
+            Self::IdleMin => write!(f, "the shortest idle stretch to fold is below zero"),
         }
     }
 }
@@ -53,7 +59,8 @@ impl core::error::Error for SettingsError {}
 
 impl ViewSettings {
     /// Spans from `span_min_s` to `span_max_s` seconds, a zoom step of `zoom_step` and a fit margin of `fit_margin`.
-    /// No longest span leaves the reference clock's whole `i64` range as the limit.
+    /// No longest span leaves the reference clock's whole `i64` range as the limit. Idle stretches fold from
+    /// [IDLE_MIN_S_DEFAULT] up; [Self::with_idle_min_s] sets another length.
     pub fn new(span_min_s: f64, span_max_s: Option<f64>, zoom_step: f64, fit_margin: f64) -> Result<Self, SettingsError> {
         let max = span_max_s.unwrap_or(f64::MAX);
         if ![span_min_s, max, zoom_step, fit_margin].iter().all(|v| v.is_finite()) {
@@ -71,7 +78,25 @@ impl ViewSettings {
         if !(0.0..FIT_MARGIN_MAX).contains(&fit_margin) {
             return Err(SettingsError::FitMargin);
         }
-        Ok(Self { span_min_s, span_max_s, zoom_step, fit_margin })
+        Ok(Self {
+            span_min_s,
+            span_max_s,
+            zoom_step,
+            fit_margin,
+            idle_min_s: IDLE_MIN_S_DEFAULT,
+        })
+    }
+
+    /// These settings with idle stretches folded from `idle_min_s` seconds up (TL-50): a stretch where no track has
+    /// data and shorter than that keeps true time. Refused below zero or not finite.
+    pub fn with_idle_min_s(self, idle_min_s: f64) -> Result<Self, SettingsError> {
+        if !idle_min_s.is_finite() {
+            return Err(SettingsError::NotFinite);
+        }
+        if idle_min_s < 0.0 {
+            return Err(SettingsError::IdleMin);
+        }
+        Ok(Self { idle_min_s, ..self })
     }
 
     /// The shortest visible span, in seconds.
@@ -93,6 +118,11 @@ impl ViewSettings {
     pub fn fit_margin(&self) -> f64 {
         self.fit_margin
     }
+
+    /// How long a stretch where no track has data lasts at least, in seconds, to fold (TL-50).
+    pub fn idle_min_s(&self) -> f64 {
+        self.idle_min_s
+    }
 }
 
 impl Default for ViewSettings {
@@ -102,6 +132,7 @@ impl Default for ViewSettings {
             span_max_s: None,
             zoom_step: ZOOM_STEP_DEFAULT,
             fit_margin: FIT_MARGIN_DEFAULT,
+            idle_min_s: IDLE_MIN_S_DEFAULT,
         }
     }
 }

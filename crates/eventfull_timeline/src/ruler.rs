@@ -6,6 +6,7 @@
 //! count from and the A B C style switch; in a window, the follow button after it (TL-140).
 
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2, vec2};
+use eventfull_time::TickSpan;
 use eventfull_view::Orientation;
 use eventfull_view::ruler::{
     ClockComb, FoldMark, LabelFit, LandmarkKind, Reference, RulerLayout, RulerStyle, Scale, SpineKind, THIN_SPACE, split_prefix,
@@ -184,12 +185,7 @@ pub fn paint(painter: &Painter, body: Rect, theme: &Theme, ruler: &RulerLayout) 
         paint_fold(painter, &f, theme, fold);
     }
     for s in &ruler.skips {
-        let mid = f64::midpoint(s.along0, s.along1);
-        let at = match f.o {
-            Orientation::Horizontal => f.pt(mid, f.u(3.0 + PILL_PX / 2.0)),
-            Orientation::Vertical => f.pt(mid, f.thick() / 2.0),
-        };
-        pill(painter, &f, theme, at, &s.text, c.ink2, 1.0);
+        pill(painter, &f, theme, skip_at(&f, s.along0, s.along1), &s.text, c.ink2, 1.0);
     }
     paint_cursor(painter, &f, theme, ruler, &g);
     let edge = match f.o {
@@ -320,13 +316,53 @@ fn paint_fold(painter: &Painter, f: &Frame, theme: &Theme, fold: &FoldMark) {
     pill(painter, f, theme, f.pt(f64::midpoint(along0, along1), f.thick() / 2.0), &fold.text, c.ink2, fade);
 }
 
+/// What a click on the ruler picks in place of putting the cursor (TL-50).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RulerPick {
+    /// A fold's band: the click opens the idle stretch.
+    Open(TickSpan),
+    /// A skip pill over an idle stretch in true time: the click moves the view past it.
+    Skip(TickSpan),
+}
+
+/// Where a click on `ruler`, painted over `body`, picks something ([RulerPick]): each fold's band and each skip pill.
+pub fn picks(painter: &Painter, body: Rect, theme: &Theme, ruler: &RulerLayout) -> Vec<(Rect, RulerPick)> {
+    let theme = &theme.ruler_sized(ruler.scale);
+    let pixels = PixelGrid { ppp: painter.pixels_per_point(), anchor: ruler.pan_anchor };
+    let f = Frame { rect: body, o: ruler.orientation, k: ruler.scale as f32, pixels };
+    let folds = ruler
+        .folds
+        .iter()
+        .filter(|m| m.alpha > 0.0)
+        .map(|m| (f.rect(m.along0, m.along1, 0.0, f.thick()), RulerPick::Open(m.span)));
+    let skips = ruler.skips.iter().map(|s| {
+        let galley = painter.layout_no_wrap(s.text.clone(), theme.tick_bold_font(), theme.colors.ink2);
+        (pill_rect(&f, skip_at(&f, s.along0, s.along1), galley.size().x), RulerPick::Skip(s.span))
+    });
+    folds.chain(skips).collect()
+}
+
+/// Where the skip pill over the stretch from `along0` to `along1` centres.
+fn skip_at(f: &Frame, along0: f64, along1: f64) -> Pos2 {
+    let mid = f64::midpoint(along0, along1);
+    match f.o {
+        Orientation::Horizontal => f.pt(mid, f.u(3.0 + PILL_PX / 2.0)),
+        Orientation::Vertical => f.pt(mid, f.thick() / 2.0),
+    }
+}
+
+/// A pill's rect centred on `at` around a text `text_px` wide.
+fn pill_rect(f: &Frame, at: Pos2, text_px: f32) -> Rect {
+    Rect::from_center_size(at, vec2(text_px + 8.0, f.u(PILL_PX)))
+}
+
 /// A pill with `text`, centred on `at`, `fade` opaque.
 fn pill(painter: &Painter, f: &Frame, theme: &Theme, at: Pos2, text: &str, colour: Color32, fade: f32) {
     let c = &theme.colors;
     let colour = colour.gamma_multiply(fade);
     let galley = painter.layout_no_wrap(text.to_owned(), theme.tick_bold_font(), colour);
-    let h = f.u(PILL_PX);
-    let rect = Rect::from_center_size(at, vec2(galley.size().x + 8.0, h));
+    let rect = pill_rect(f, at, galley.size().x);
+    let h = rect.height();
     painter.rect_filled(rect, h / 2.0, c.raised.gamma_multiply(fade));
     painter.rect_stroke(rect, h / 2.0, Stroke::new(theme.sizes.hairline_px, c.ink4.gamma_multiply(fade)), StrokeKind::Inside);
     painter.galley(rect.center() - galley.size() / 2.0, galley, colour);

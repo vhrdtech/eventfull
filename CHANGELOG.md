@@ -21,11 +21,24 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Timeline::icon_row`: a paired lane's icon row as last laid out (TL-186).
 - A gear on each lane head opens the lane's menu on a click, beside the right click (TL-187).
 - A faint hover line at the pointer's time across the lanes; `Colors::hover_line`, `Sizes::hover_line_px` (TL-188).
+### Added
+
+- A gear on each lane head opens the lane's menu on a click, beside the right click (TL-187).
+- A faint hover line at the pointer's time across the lanes; `Colors::hover_line`, `Sizes::hover_line_px` (TL-188).
+- The widget folds stretches where no track has data, such as the gaps between runs; never a live edge (TL-50).
+- A click on a fold opens it; a skip pill in true time moves the view past its stretch (TL-50).
+- The settings popover switches folded and true time, sets the shortest stretch that folds, folds again (TL-50).
+- `ViewSettings::idle_min_s`, `ViewState::set_quiet`, `folding`, `open_fold`, `fold_all`, `axis`, `pan_s` (TL-50).
+- `WindowResponse::picks` and `ruler::picks`: where a ruler click opens a fold or skips (TL-50).
+- `Spans::between`, `TimeAxis::seconds_through`, `fold_at`; `FoldMark::span` (TL-50).
+- `SampleStore::live_put`: a live run put from a tick on, as a recorder does (TL-50).
 
 ### Changed
 
 - **Breaking:** `LaneForm::IconsAndData` and `LaneDef::icons_px` are new; view wire w5.3 (TL-186).
 - **Breaking:** `arrange::WheelAction` is a struct of `time` and `across`; `arrange::wheel` returns it, not an `Option` (IX-25).
+- Pan, zoom, cursor and scrub over folds move at the scale of the time drawn (TL-50).
+- **Breaking:** `TimeAxis` compares without its scratch room; `FoldMark` has a `span` field (TL-50).
 
 ### Fixed
 
