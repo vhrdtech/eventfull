@@ -1668,10 +1668,24 @@ mod every_shape {
                                 e
                             })
                             .collect();
-                        let head = ww_tape::IndexHead { kind: ix.kind(), self_offset: ix.self_offset(), prev: ix.prev() };
+                        let head = ww_tape::IndexHead {
+                            kind: ix.kind(),
+                            self_offset: ix.self_offset(),
+                            prev: ix.prev(),
+                            page_entries: u32::try_from(ix.entries_per_page()).expect("a page size the block states"),
+                        };
+                        let rows: Vec<(ww_tape::TrackId, Vec<ww_tape::StretchRow>)> = ix
+                            .tracks()
+                            .filter_map(|list| {
+                                let rows = ix.stretches(&list).expect("stretches of a block that reads")?;
+                                Some((list.track_id, rows.collect()))
+                            })
+                            .collect();
+                        let stretches: Vec<_> =
+                            rows.iter().map(|(track_id, rows)| ww_tape::index::TrackStretches { track_id: *track_id, rows }).collect();
                         let mut buf = vec![0u8; len];
                         let id = ww_tape::BlockId::new(b.session, b.seq);
-                        let n = ww_tape::index::write_index(&mut buf, id, &head, &entries).expect("an index");
+                        let n = ww_tape::index::write_index(&mut buf, id, &head, &entries, &stretches).expect("an index");
                         assert_eq!(n, len, "the same entries, the same length");
                         Some(buf)
                     }
