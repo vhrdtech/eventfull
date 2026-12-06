@@ -15,7 +15,7 @@ use eventfull_timeline::input::input_map;
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::window::{self, LaneContent, Marker, WindowInput};
 use eventfull_timeline::{events, series};
-use eventfull_view::WheelPreset;
+use eventfull_view::WheelKeys;
 use eventfull_view::arrange::{self, Input, LaneSize, MarkerColumn, NarrowRuler, OverviewPlace, Slot, SlotKind};
 use eventfull_view::events::{CountScale, EventLaneInput, GroupGlyph};
 use eventfull_view::lanes::{TrackInfo, build};
@@ -230,18 +230,15 @@ struct WindowPage {
     error: Option<String>,
 }
 
-/// The Window page's line of help under the wheel preset `preset` (IX-23).
-fn wheel_help(preset: WheelPreset) -> &'static str {
-    match preset {
-        WheelPreset::Eventfull => {
-            "wheel: lanes, time down: time · sideways: the other · Shift: time · Alt: 5× as far · Ctrl+wheel: zoom · click: cursor · \
-             drag: select · Ctrl+drag: scrub · group head: fold"
-        }
-        WheelPreset::Resolve => {
-            "wheel: lanes, time down: time · sideways: the other · Ctrl: time · Shift: 5× as far · Alt+wheel: zoom · click: cursor · \
-             drag: select · Ctrl+drag: scrub · group head: fold"
-        }
-    }
+/// The Window page's line of help under the wheel's keys `keys` (IX-11, IX-23).
+fn wheel_help(keys: WheelKeys) -> String {
+    format!(
+        "wheel: lanes, time down: time · sideways: the other · {}: time · {}: 5× as far · {}+wheel: zoom · click: cursor · \
+         drag: select · Ctrl+drag: scrub · group head: fold",
+        keys.along().name(),
+        keys.fast().name(),
+        keys.zoom().name()
+    )
 }
 
 impl WindowPage {

@@ -601,7 +601,7 @@ impl Gallery {
             ctx.request_repaint();
         }
         let wheel = WheelPreset::from_id(&self.settings.wheel).unwrap_or_default();
-        set_input_map(&ctx, InputMap { wheel });
+        set_input_map(&ctx, InputMap::preset(wheel));
         let fonts_bound = theme::install_fonts(&ctx);
         theme::install_tooltip_delay(&ctx);
         let render_state = self.render_state.as_ref();

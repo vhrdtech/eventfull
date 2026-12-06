@@ -8,6 +8,7 @@ use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::widget::JUMP_REACH_PX;
+use eventfull_view::edit::KeyChord;
 use eventfull_view::{ViewState, Window};
 
 use crate::widget::{State, drag, harness_of, settle, state_of};
@@ -145,4 +146,37 @@ fn a_series_lane_jumps_between_stretches_across_gaps() {
     let want = centred(&h.state().view, 599 * MS);
     drag(&mut h, prev.center(), egui::Vec2::ZERO, egui::PointerButton::Primary);
     assert_eq!(h.state().view.window(), want, "centred on the last sample of the stretch before");
+}
+
+#[test]
+fn a_jump_key_the_host_rebinds_jumps_and_its_old_key_does_not() {
+    let sample = SampleStore::new(41).expect("sample store");
+    let frames = sample.tracks[0];
+    let starts = starts(&sample, frames);
+    let mut h = harness_of(zoomed(sample, -0.01, 0.01));
+    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+    let mut map = eventfull_view::InputMap::default();
+    map.keys
+        .bind("lanes.jump_after", vec![KeyChord::parse("Period").expect("a chord")])
+        .expect("a free chord");
+    eventfull_timeline::input::set_input_map(&h.ctx, map);
+    settle(&mut h, 8);
+    let body = lane(&h, frames);
+    let right = pos2(body.right() - JUMP_REACH_PX / 2.0, body.center().y);
+    assert_eq!(
+        eventfull_timeline::input::key_label(&h.ctx, "lanes.jump_after").as_deref(),
+        Some("."),
+        "the jump button's tooltip names the new key"
+    );
+    button(&mut h, right, "Next item", true);
+    let window = h.state().view.window();
+    h.key_press(egui::Key::CloseBracket);
+    h.step();
+    assert_eq!(h.state().view.window(), window, "] is no jump key any more");
+    let end = h.state().view.window().visible(h.state().view.clock()).expect("ticks").end().0;
+    let after = *starts.iter().find(|t| **t >= end).expect("an item past the window");
+    let want = centred(&h.state().view, after);
+    h.key_press(egui::Key::Period);
+    h.step();
+    assert_eq!(h.state().view.window(), want, ". centres the next item outside the window");
 }

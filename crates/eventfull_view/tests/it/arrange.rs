@@ -595,10 +595,11 @@ fn the_commentary_lane_sits_beside_the_ruler_in_both_orientations() {
 fn each_wheel_preset_gives_the_keys_apart() {
     for p in WheelPreset::ALL {
         let k = p.keys();
-        assert!(k.zoom != k.along && k.zoom != k.fast && k.along != k.fast, "{p:?}: {k:?}");
+        assert!(k.zoom() != k.along() && k.zoom() != k.fast() && k.along() != k.fast(), "{p:?}: {k:?}");
         assert_eq!(WheelPreset::from_id(p.id()), Some(p));
+        assert_eq!(k.preset(), Some(p));
     }
-    assert_eq!(InputMap::default().wheel, WheelPreset::Eventfull);
+    assert_eq!(InputMap::default().wheel.preset(), Some(WheelPreset::Eventfull));
     let resolve = WheelPreset::Resolve.keys();
-    assert_eq!((resolve.zoom, resolve.along), (WheelKey::Alt, WheelKey::Command));
+    assert_eq!((resolve.zoom(), resolve.along()), (WheelKey::Alt, WheelKey::Command));
 }

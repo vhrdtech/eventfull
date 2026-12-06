@@ -404,7 +404,7 @@ fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arran
     let Some(p) = hover_pos(ui).filter(|p| over.contains(*p) && ui.rect_contains_pointer(over)) else {
         return Ok(());
     };
-    let keys = input::input_map(ui.ctx()).wheel.keys();
+    let keys = input::input_map(ui.ctx()).wheel;
     let (delta, mods, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers, i.zoom_delta()));
     if zoom != 1.0 && timed.contains(p) {
         view.zoom_about_px(f64::from(a.along_at(p.x - origin.x, p.y - origin.y)), f64::from(zoom), vp)?;
@@ -414,9 +414,9 @@ fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arran
     match arrange::wheel(Wheel {
         dx: delta.x,
         dy: delta.y,
-        along: input::holds(turn.modifiers, keys.along),
-        fast: input::holds(turn.modifiers, keys.fast),
-        zoom: input::holds(mods, keys.zoom),
+        along: input::holds(turn.modifiers, keys.along()),
+        fast: input::holds(turn.modifiers, keys.fast()),
+        zoom: input::holds(mods, keys.zoom()),
         orientation: a.orientation,
     }) {
         Some(WheelAction::Time(d)) => view.pan_px(f64::from(d), vp)?,
