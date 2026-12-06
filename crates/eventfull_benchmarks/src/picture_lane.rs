@@ -92,6 +92,7 @@ fn layout(lane: &mut PictureLane, source: &Tape, clock: &Clock, (mid_s, span_s):
     let axis = TimeAxis::new(clock, window, Viewport::new(LANE_PX).ok_or("a lane length")?, NO_SPANS, IdleMode::Folded)?;
     let input = PictureLaneInput {
         clock,
+        map: None,
         axis: &axis,
         orientation: Orientation::Horizontal,
         thickness: THICK_PX,

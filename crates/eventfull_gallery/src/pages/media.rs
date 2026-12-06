@@ -166,6 +166,7 @@ impl MediaPage {
         };
         let input = PictureLaneInput {
             clock: s.view.clock(),
+            map: None,
             axis: &axis,
             orientation: o,
             thickness: LANE_PX,

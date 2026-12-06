@@ -9,15 +9,19 @@
 //!
 //! The layout asks the index only what it answers from memory (its `poll_` calls and its keys). A frame it does not
 //! hold is read by the host off the thread, which repaints when it has; the tiles waiting for it are counted.
+//!
+//! Frames on another clock than the axis' (a video's media clock beside a host's sensors) are placed through a map from
+//! their clock to the axis' ([LaneMap], a route of the store's clock graph), piece by piece as a series lane is: each
+//! piece of the map over the window is tiled on its own, so a one-way map that shows a stretch twice tiles it twice.
 
 use std::sync::Arc;
 use std::task::Poll;
 
 use eventfull_picture::FrameIndex;
-use eventfull_time::{Clock, Rounding, Tick};
+use eventfull_time::{Affine, Clock, Rounding, Tick, TickSpan};
 
 use super::{FrameSource, FramesError, Picture, PictureSize};
-use crate::{Orientation, TimeAxis};
+use crate::{LaneMap, Orientation, TimeAxis};
 
 /// The fewest points a tile takes along, however thin the lane.
 pub const TILE_ALONG_MIN: f64 = 8.0;
@@ -51,8 +55,10 @@ impl PictureTile {
 /// What a picture lane is laid out from.
 #[derive(Debug, Clone, Copy)]
 pub struct PictureLaneInput<'a> {
-    /// The view's reference clock, which the source's frames must count.
+    /// The clock the source's frames count: the axis' clock, or the source of [Self::map].
     pub clock: &'a Clock,
+    /// The map from the frames' clock to the axis' clock, when they differ: a route of the store's clock graph.
+    pub map: Option<LaneMap<'a>>,
     /// The window along the lane.
     pub axis: &'a TimeAxis,
     /// Which way time runs.
@@ -61,7 +67,7 @@ pub struct PictureLaneInput<'a> {
     pub thickness: f32,
     /// Pixels a point: thumbnails are asked for at the lane's height in pixels.
     pub pixels_per_point: f32,
-    /// The cursor, whose tile is marked.
+    /// The cursor on the axis' clock, whose tile is marked.
     pub cursor: Option<Tick>,
 }
 
@@ -72,9 +78,10 @@ pub struct PictureLane {
     pub tiles: Vec<PictureTile>,
     /// A picture's length along, points.
     pub tile_along: f64,
-    /// Frames a tile stands for, or keys where [Self::by_keys]: a power of two.
+    /// Frames a tile stands for, or keys where [Self::by_keys]: a power of two. Through a map of several pieces over
+    /// the window, the longest piece's.
     pub step: u64,
-    /// Whether a tile stands for keys: zoomed out to a key or more a tile.
+    /// Whether a tile stands for keys: zoomed out to a key or more a tile; the longest piece's.
     pub by_keys: bool,
     /// Tiles whose picture the host is still decoding.
     pub waiting: usize,
@@ -82,41 +89,86 @@ pub struct PictureLane {
     pub reading: usize,
 }
 
+/// A stretch of the frames' clock the window shows, placed along the axis by one line.
+#[derive(Debug, Clone, Copy)]
+struct Stretch {
+    /// Seconds from the axis' anchor of a tick of the frames' clock.
+    aff: Affine,
+    /// The stretch's ends on the frames' clock.
+    t0: Tick,
+    t1: Tick,
+    /// The cursor on the frames' clock, where it lies in the stretch's line.
+    cursor: Option<Tick>,
+}
+
 /// What both ways of tiling share.
 struct Tiling<'a> {
     index: &'a dyn FrameIndex,
     source: &'a dyn FrameSource,
-    input: &'a PictureLaneInput<'a>,
-    /// The window's ends on the clock
-    t0: Tick,
-    t1: Tick,
+    axis: &'a TimeAxis,
+    stretch: Stretch,
+    /// Points along the axis the stretch takes.
+    len_px: f64,
     size: PictureSize,
 }
 
 impl Tiling<'_> {
     /// Points along the axis at `t`.
-    fn along(&self, t: Tick) -> Option<f64> {
-        let axis = self.input.axis;
-        axis.seconds_of(self.input.clock, t).map(|s| along_of(axis, s))
+    fn along(&self, t: Tick) -> f64 {
+        along_of(self.axis, self.stretch.aff.x(t))
     }
 
-    /// The tile from `start` to `end` showing frame `ordinal`, `frames` of them; none where the axis cannot place it.
-    fn tile(&self, ordinal: u64, frames: u64, start: Tick, end: Tick) -> Option<PictureTile> {
-        let (along0, along1) = (self.along(start)?, self.along(end)?);
-        Some(PictureTile {
-            along0,
-            along1,
+    /// The tile from `start` to `end` showing frame `ordinal`, `frames` of them.
+    fn tile(&self, ordinal: u64, frames: u64, start: Tick, end: Tick) -> PictureTile {
+        PictureTile {
+            along0: self.along(start),
+            along1: self.along(end),
             ordinal,
             frames,
             picture: self.source.picture(ordinal, self.size),
-            at_cursor: self.input.cursor.is_some_and(|c| start <= c && c < end),
-        })
+            at_cursor: self.stretch.cursor.is_some_and(|c| start <= c && c < end),
+        }
     }
 
-    /// Frames a tile stands for where `count` are in the window: up to the next power of two.
+    /// Frames a tile stands for where `count` are in the stretch: up to the next power of two.
     fn step(&self, count: u64, tile_along: f64) -> u64 {
-        power_step(count as f64 * tile_along / self.input.axis.len_px().max(1.0))
+        power_step(count as f64 * tile_along / self.len_px.max(1.0))
     }
+}
+
+/// The stretches of the frames' clock `input`'s window shows, into `out`: one for frames on the axis' clock, a piece
+/// each of a map's.
+fn stretches(input: &PictureLaneInput<'_>, out: &mut Vec<Stretch>) -> Result<(), FramesError> {
+    let axis = input.axis;
+    let anchor = axis.anchor();
+    let window = |clock: &Clock| {
+        let t0 = anchor.tick_at(clock, axis.start_s(), Rounding::Floor).ok_or(FramesError::Overflow)?;
+        let t1 = anchor.tick_at(clock, axis.end_s(), Rounding::Ceil).ok_or(FramesError::Overflow)?;
+        Ok::<_, FramesError>((t0, t1))
+    };
+    let Some(m) = input.map else {
+        let aff = anchor
+            .same_clock(input.clock)
+            .ok_or(FramesError::Clock { view: anchor.clock, source: input.clock.key() })?;
+        let (t0, t1) = window(input.clock)?;
+        out.push(Stretch { aff, t0, t1, cursor: input.cursor });
+        return Ok(());
+    };
+    let refused = FramesError::Map { view: anchor.clock, from: m.map.from(), to: m.map.to() };
+    if m.map.from() != input.clock.key() || m.map.to() != m.axis_clock.key() || anchor.clock != m.axis_clock.key() {
+        return Err(refused);
+    }
+    let (lo, hi) = window(m.axis_clock)?;
+    let Some(span) = TickSpan::new(lo, hi) else { return Ok(()) };
+    for p in m.map.pieces(span) {
+        let aff = anchor.affine(m.axis_clock, &p.segment).ok_or(refused)?;
+        let cursor = input
+            .cursor
+            .and_then(|c| p.segment.inverse()?.map(c, Rounding::Floor))
+            .filter(|c| p.segment.contains(*c));
+        out.push(Stretch { aff, t0: p.source.start(), t1: p.source.end(), cursor });
+    }
+    Ok(())
 }
 
 impl PictureLane {
@@ -125,7 +177,8 @@ impl PictureLane {
     ///
     /// # Errors
     ///
-    /// The source counts another clock, gives no size, or the window lies past the clock's ticks.
+    /// The source counts another clock than the input's, which is neither the axis' nor the map's source; the map does
+    /// not end on the axis' clock; the source gives no size; or the window lies past the clock's ticks.
     pub fn layout(&mut self, source: &dyn FrameSource, input: &PictureLaneInput<'_>) -> Result<(), FramesError> {
         self.tiles.clear();
         self.waiting = 0;
@@ -136,6 +189,8 @@ impl PictureLane {
         if source.clock() != key {
             return Err(FramesError::Clock { view: key, source: source.clock() });
         }
+        let mut found = Vec::new();
+        stretches(input, &mut found)?;
         let [w, h] = source.size();
         if w == 0 || h == 0 {
             return Err(FramesError::NoSize);
@@ -148,37 +203,63 @@ impl PictureLane {
         }
         .max(TILE_ALONG_MIN);
         let axis = input.axis;
-        let anchor = axis.anchor();
-        let t0 = anchor.tick_at(input.clock, axis.start_s(), Rounding::Floor).ok_or(FramesError::Overflow)?;
-        let t1 = anchor.tick_at(input.clock, axis.end_s(), Rounding::Ceil).ok_or(FramesError::Overflow)?;
-        let index = source.index();
         let height_px = match input.orientation {
             Orientation::Horizontal => thick,
             Orientation::Vertical => self.tile_along,
         } * f64::from(input.pixels_per_point);
         let size = PictureSize::Thumb { height_px: (height_px.ceil() as u32).max(1) };
-        let tiling = Tiling { index, source, input, t0, t1, size };
-        // the keys about the window's ends; pending only while frame 0 is read, before the second key
+        let single = input.map.is_none();
+        let mut longest = (f64::NEG_INFINITY, 1, false);
+        for stretch in found {
+            let mut tiling = Tiling {
+                index: source.index(),
+                source,
+                axis,
+                stretch,
+                len_px: axis.len_px(),
+                size,
+            };
+            if !single {
+                tiling.len_px = (tiling.along(stretch.t1) - tiling.along(stretch.t0)).clamp(0.0, axis.len_px());
+            }
+            self.step = 1;
+            self.by_keys = false;
+            self.lay_stretch(&tiling);
+            if tiling.len_px > longest.0 {
+                longest = (tiling.len_px, self.step, self.by_keys);
+            }
+        }
+        (_, self.step, self.by_keys) = longest;
+        if !single {
+            self.tiles.sort_by(|a, b| a.along0.total_cmp(&b.along0));
+        }
+        Ok(())
+    }
+
+    /// Tiles over `tiling`'s stretch, by keys or by frames as its zoom asks.
+    fn lay_stretch(&mut self, tiling: &Tiling<'_>) {
+        let index = tiling.index;
+        let Stretch { t0, t1, .. } = tiling.stretch;
+        // the keys about the stretch's ends; pending only while frame 0 is read, before the second key
         let k0 = match index.poll_key_at(t0) {
             Poll::Ready(Some(k)) => k.index,
             Poll::Ready(None) | Poll::Pending => 0,
         };
         let k1 = match index.poll_key_at(t1) {
             Poll::Ready(Some(k)) => k.index,
-            Poll::Ready(None) => return Ok(()),
+            Poll::Ready(None) => return,
             Poll::Pending => 0,
         };
         // a key index that grows backwards along time is the host's fault: the window then has one key
         let k1 = k1.max(k0);
-        let keys_per_tile = (k1 - k0 + 1) as f64 * self.tile_along / axis.len_px().max(1.0);
+        let keys_per_tile = (k1 - k0 + 1) as f64 * self.tile_along / tiling.len_px.max(1.0);
         if keys_per_tile >= 1.0 || keys_reached(index, (k0, k1), keys_per_tile) {
             self.by_keys = true;
             self.step = tiling.step(k1 - k0 + 1, self.tile_along);
-            self.lay_keys(&tiling, k0, k1);
+            self.lay_keys(tiling, k0, k1);
         } else {
-            self.lay_frames(&tiling, k0, k1);
+            self.lay_frames(tiling, k0, k1);
         }
-        Ok(())
     }
 
     /// Tiles at every `step`-th key from the one at or before `k0` to `k1`.
@@ -204,9 +285,7 @@ impl PictureLane {
             };
             match (key, end) {
                 (Some(k), Some((end, upto))) => {
-                    let Some(tile) = tiling.tile(k.ordinal, upto.saturating_sub(k.ordinal), k.start, end) else {
-                        break;
-                    };
+                    let tile = tiling.tile(k.ordinal, upto.saturating_sub(k.ordinal), k.start, end);
                     self.waiting += usize::from(tile.picture.is_none());
                     self.tiles.push(tile);
                 }
@@ -222,12 +301,13 @@ impl PictureLane {
     fn lay_frames(&mut self, tiling: &Tiling<'_>, k0: u64, k1: u64) {
         let index = tiling.index;
         let len = index.len();
-        let o1 = match index.poll_ordinal_at(tiling.t1) {
+        let Stretch { t0, t1, .. } = tiling.stretch;
+        let o1 = match index.poll_ordinal_at(t1) {
             Poll::Ready(Some(o)) => Some(o),
             Poll::Ready(None) => return,
             Poll::Pending => None,
         };
-        let o0 = match index.poll_ordinal_at(tiling.t0) {
+        let o0 = match index.poll_ordinal_at(t0) {
             Poll::Ready(o) => Some(o.unwrap_or(0)),
             Poll::Pending => None,
         };
@@ -251,10 +331,8 @@ impl PictureLane {
                 (Poll::Ready(Some(first)), Poll::Ready(Some(end))) => {
                     let (start, end) = (first.span.start(), end.span.end());
                     // bounds from the keys reach past the window
-                    if exact || (end > tiling.t0 && start <= tiling.t1) {
-                        let Some(tile) = tiling.tile(k, last - k + 1, start, end) else {
-                            break;
-                        };
+                    if exact || (end > t0 && start <= t1) {
+                        let tile = tiling.tile(k, last - k + 1, start, end);
                         self.waiting += usize::from(tile.picture.is_none());
                         self.tiles.push(tile);
                     }

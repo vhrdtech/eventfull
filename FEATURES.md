@@ -790,10 +790,16 @@ checked against the code on 3 Dec 2026.
 - 🚧 **TL-38 media-tracks**
   - Video from a host's `FrameSource` (`FrameIndex`, `FixedRate`): `PictureLane` lays frames out at zoom (TL-130),
     `FrameView` shows the cursor's frame; `GpuPictures` converts YUV in WGSL.
+  - Frames on their media clock line up with the host's tracks through a map from the media clock to the view's
+    (`PictureLaneInput::map`, a route of the clock graph), each piece of the map tiled on its own; the frame view takes
+    the cursor through the route back. A capture fits the map to its packets' arrival (`MapFit`, CORE-28).
   - Where: `eventfull_view/src/frames/`, `eventfull_gpu/src/pictures/` (TL-108).
   - Tested: `eventfull_view/tests/it/frames.rs`, `eventfull_gpu/tests/it/pictures.rs`; gallery pages Video and Media.
-  - Open: the picture lane in the widget over a packet track (TL-124, TL-125), the media clock's map, thumbnails as
-    results, jump to the source file, 3D orientation, stack traces.
+    Through a map: `eventfull_view/tests/it/frames_through.rs` (a 60000/1001 fps proxy beside a 1 kHz sensor, 80 ppm
+    drift); `eventfull_packets/tests/it/host_map.rs` (a stored proxy, its map track fitted to arrivals, the store's
+    route, a seek to frames by id).
+  - Open: the picture lane in the widget over a packet track (TL-124, TL-125) with the widget's route (TL-23),
+    thumbnails as results, jump to the source file, 3D orientation, stack traces.
 - 🚧 **TL-39 builtin-track-renderers**
   - Items without a decoder show fields by name, else text, else hex (`eventfull_view::decode`, TL-90); media packet and
     key items decode by default.

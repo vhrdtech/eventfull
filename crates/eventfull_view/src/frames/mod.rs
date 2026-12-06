@@ -6,8 +6,9 @@
 //! lane's height for the picture lane. A picture not decoded yet answers `None`, and so does a frame the index has
 //! not read: the host decodes or reads it on its own thread and asks egui for a repaint, and the next frame finds it.
 //!
-//! The frames' ticks count the view's reference clock: a single asset's media clock is the run's clock. A source on
-//! another clock is refused until clock maps compose (TL-38's rest).
+//! The frames' ticks count the source's clock. A source on another clock than the view's, a video's media clock beside a
+//! host's sensors, is placed through a map from its clock to the view's ([PictureLaneInput::map]), a route of the
+//! store's clock graph; the frame view takes the cursor on the source's clock, through the route back.
 
 mod lane;
 mod view;
@@ -87,12 +88,21 @@ pub trait FrameSource: Send + Sync {
 /// Why frames could not be laid out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FramesError {
-    /// The source's frames count another clock than the view's reference clock.
+    /// The source's frames count another clock than the lane's input names, or than the axis' with no map.
     Clock {
-        /// The view's reference clock.
+        /// The clock the input names, or the axis' clock.
         view: ClockKey,
         /// The source's clock.
         source: ClockKey,
+    },
+    /// The map runs from another clock than the frames', or to another than the axis'.
+    Map {
+        /// The axis' clock.
+        view: ClockKey,
+        /// The map's source clock.
+        from: ClockKey,
+        /// The map's target clock.
+        to: ClockKey,
     },
     /// The source's frame size has a side of 0.
     NoSize,
@@ -104,10 +114,13 @@ impl core::fmt::Display for FramesError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Clock { view, source } => {
+                write!(f, "the frames count clock {:x} and the view clock {:x}, with no map between them", source.0, view.0)
+            }
+            Self::Map { view, from, to } => {
                 write!(
                     f,
-                    "the frames count clock {} and the view clock {}: a clock map is not composed yet",
-                    source.0, view.0
+                    "a map from clock {:x} to clock {:x} does not place frames on the view clock {:x}",
+                    from.0, to.0, view.0
                 )
             }
             Self::NoSize => f.write_str("the frame source gives a size of 0"),

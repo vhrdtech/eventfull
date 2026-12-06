@@ -354,6 +354,7 @@ fn lane(
         let axis = TimeAxis::new(&c, w, Viewport::new(f64::from(along)).expect("a length"), NO_SPANS, IdleMode::Folded).expect("an axis");
         let input = PictureLaneInput {
             clock: &c,
+            map: None,
             axis: &axis,
             orientation: o,
             thickness: across,
