@@ -133,7 +133,7 @@ fn harness(preset: WheelPreset) -> (Harness<'static, State>, Arc<Mutex<Vec<Viewp
         },
         state,
     );
-    set_input_map(&h.ctx, InputMap { wheel: preset });
+    set_input_map(&h.ctx, InputMap::preset(preset));
     let sent = Arc::new(Mutex::new(Vec::new()));
     for _ in 0..4 {
         step(&mut h, &sent);

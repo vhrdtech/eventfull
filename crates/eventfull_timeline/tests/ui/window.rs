@@ -15,7 +15,7 @@ use eventfull_timeline::input::set_input_map;
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline, TimelineResponse};
 use eventfull_view::arrange::{Hit, NarrowRuler};
-use eventfull_view::{CursorBy, InputMap, LayoutOwned, Orientation, ViewState, WheelPreset, Window};
+use eventfull_view::{CursorBy, InputMap, LayoutOwned, Orientation, ViewState, WheelKey, WheelKeys, WheelPreset, Window};
 
 use crate::cpu_harness;
 
@@ -277,7 +277,7 @@ fn ctrl_wheel_zooms_and_scrolls_nothing() {
 /// [wheeled] with the host's wheel preset `preset` (IX-23).
 fn mapped(o: Orientation, preset: WheelPreset) -> (Harness<'static, State>, Pos2) {
     let (mut h, at) = wheeled(o);
-    set_input_map(&h.ctx, InputMap { wheel: preset });
+    set_input_map(&h.ctx, InputMap::preset(preset));
     h.step();
     (h, at)
 }
@@ -325,6 +325,26 @@ fn a_host_that_goes_back_to_eventfull_s_preset_has_ctrl_zoom_again() {
     let (span, t) = (span_s(&h), start_s(&h));
     wheel(&mut h, at, vec2(0.0, -4.0), Modifiers::SHIFT);
     assert!(span_s(&h) == span && start_s(&h) > t, "Shift scrolls time");
+}
+
+#[test]
+fn wheel_keys_bound_by_hand_zoom_scroll_and_hurry_as_bound() {
+    let o = Orientation::Horizontal;
+    let (mut h, at) = wheeled(o);
+    let keys = WheelKeys::new(WheelKey::Shift, WheelKey::Alt, WheelKey::Command).expect("three keys apart");
+    set_input_map(&h.ctx, InputMap { wheel: keys, ..InputMap::default() });
+    h.step();
+    let (span, edge) = (span_s(&h), first_edge(&h, o));
+    wheel(&mut h, at, vec2(0.0, 60.0), Modifiers::SHIFT);
+    assert!(span_s(&h) < span, "Shift and the wheel up zoom in: {} from {span}", span_s(&h));
+    assert_eq!(first_edge(&h, o), edge, "and leave the lanes");
+    let span = span_s(&h);
+    let (plain_t, _) = scrolled(&mut h, o, at, turn(o, true), Modifiers::NONE);
+    let (t, lanes) = scrolled(&mut h, o, at, turn(o, false), Modifiers::ALT);
+    assert_eq!((lanes, span_s(&h)), (0.0, span), "Alt neither moves lanes nor zooms");
+    assert!((t / plain_t - 1.0).abs() < 0.01, "Alt scrolls time: {t} for {plain_t}");
+    let (t, _) = scrolled(&mut h, o, at, turn(o, true), Modifiers::COMMAND);
+    assert!((t / plain_t - 5.0).abs() < 0.01, "Ctrl five times as far: {t}");
 }
 
 #[test]

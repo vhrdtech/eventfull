@@ -104,6 +104,18 @@ impl KeyChord {
     }
 }
 
+impl core::fmt::Display for KeyChord {
+    /// As [KeyChord::parse] reads it: `Ctrl+Alt+Shift+Z`.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        for (held, name) in [(self.command, "Ctrl+"), (self.alt, "Alt+"), (self.shift, "Shift+")] {
+            if held {
+                f.write_str(name)?;
+            }
+        }
+        f.write_str(&self.key)
+    }
+}
+
 /// The keys bound to edit commands; a host rebinds them (IX-11) and binds its own [EditCommand::Host] commands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditKeys {

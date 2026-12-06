@@ -10,9 +10,7 @@
 //! painted in the lane's head ([paint_value_axis]) and is its control there ([value_axis_control]): linear or log,
 //! fitted to the window or to the whole track.
 
-use egui::{
-    Align2, Color32, CornerRadius, Id, Key, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, vec2,
-};
+use egui::{Align2, Color32, CornerRadius, Id, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, vec2};
 use eventfull_view::Orientation;
 use eventfull_view::colour::Axis;
 use eventfull_view::series::{CursorSample, CursorValue, EdgeMark, Off, RangeMark, SeriesLane, ValueAxisState, ValueScale};
@@ -469,8 +467,9 @@ pub enum ValueAxisChange {
     WholeTrack,
 }
 
-/// The key that toggles linear and log while the pointer is over the value axis.
-pub const VALUE_SCALE_KEY: Key = Key::L;
+/// The widget key that toggles linear and log while the pointer is over the value axis: L unless the host's input map
+/// binds another (IX-11).
+pub const VALUE_SCALE_KEY: &str = "series.value_scale";
 
 /// Makes `head`, where [paint_value_axis] paints `drawn`'s ticks, the control of its value axis `state`, named
 /// "`name` value axis" for assistive technology.
@@ -495,7 +494,7 @@ pub fn value_axis_control(
             ValueAxisChange::WholeTrack
         });
     }
-    if r.hovered() && ui.input(|i| i.key_pressed(VALUE_SCALE_KEY) && i.modifiers.is_none()) {
+    if r.hovered() && crate::input::pressed(ui, VALUE_SCALE_KEY) {
         state.toggle();
         change = Some(ValueAxisChange::Scale(state.scale));
     }

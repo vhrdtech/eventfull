@@ -1712,10 +1712,19 @@ that model; the new viewer starts here.
   - A full keyboard map (W/S zoom, A/D pan, F, 0, Ctrl+F find); `?` lists the keys.
   - Open: the widget binds only transport, edit and lane jump (`[` / `]`, TL-27) keys, not the `CommandSpec::key`
     defaults.
-- 📋 **IX-11 input-mapping**
+- 🚧 **IX-11 input-mapping**
   - A host-replaceable table maps context, button, modifiers and gesture to commands, with presets per tool family.
-  - The wheel's mapping has presets (IX-23).
-  - Open: the pointer table (fixed, TL-119); keys only today (`Timeline::set_edit_keys`, `set_transport_keys`).
+  - The wheel's mapping has presets (IX-23) and is bound by hand: `WheelKeys::new`, `WheelKeys::with` per
+    `WheelGesture` (zoom, scroll time, five times as far), refusing a key another gesture holds and naming it;
+    `WheelKeys::swapped` gives that gesture the old key instead, so a settings page changes one of three.
+  - `WIDGET_KEYS` lists every key the widgets take themselves (transport, lane jumps, comment commands and the
+    composer, a value axis's linear or log), each with its id, title, `KeyContext` and default chord. `InputMap::keys`
+    (`KeyBindings`) binds them by hand, refusing a chord another key of the same context holds and naming it; the
+    widgets read their chords from the map each frame, and a jump button's tooltip names the bound key.
+  - Where: `eventfull_view/src/input.rs`; `eventfull_timeline/src/input.rs` (`pressed`, `key_label`).
+  - Tested: `eventfull_view/tests/it/input.rs`; `eventfull_timeline/tests/ui/jump.rs`
+    (`a_jump_key_the_host_rebinds_*`), `tests/ui/window.rs` (`wheel_keys_bound_by_hand_*`).
+  - Open: the pointer table (fixed, TL-119); the edit keys stay per widget (`Timeline::set_edit_keys`).
 - 🚧 **IX-12 command-registry**
   - View commands by stable id and typed arguments (`Command`, `CommandArg`) in `COMMANDS`, run by `apply` on a
     `CommandEnv`; layout undo through `CommandHistory`; edit commands in `EDIT_COMMANDS`.
@@ -1773,7 +1782,7 @@ that model; the new viewer starts here.
   - Where: `eventfull_view/src/input.rs`; `eventfull_timeline/src/input.rs`; gallery switch "Wheel".
   - Tested: `eventfull_timeline/tests/ui/window.rs` (`under_resolve_s_preset_*`, `a_host_that_goes_back_*`);
     `eventfull_gpu/tests/it/viewer.rs`; `eventfull_view/tests/it/arrange.rs`; `eventfull_gallery/tests/it/viewer.rs`.
-  - Open: keys and gestures bound by hand (IX-11).
+  - Bound by hand: IX-11.
 - ✅ **IX-24 viewer-fullscreen**
   - `view.viewer_fullscreen` shows the viewer (`FrameView`) fullscreen and back (`ViewState::viewer_fullscreen`); the
     host binds its key. The widget also asks the window to go fullscreen, and has an "Exit fullscreen" button.

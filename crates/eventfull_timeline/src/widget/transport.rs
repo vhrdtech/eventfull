@@ -1,6 +1,6 @@
 //! The cursor and the replay transport in the widget (API-3, IX-15): the keys, and what a frame tells the host.
 
-use egui::{Key, Ui};
+use egui::Ui;
 use eventfull_core::TrackId;
 use eventfull_time::Tick;
 use eventfull_view::{CursorBy, ViewState};
@@ -23,22 +23,21 @@ pub struct CursorMove {
     pub by: CursorBy,
 }
 
-/// The transport keys of the command table (IX-12): Space plays or pauses, K pauses, L steps one times faster and J one
-/// times slower, past 0 into reverse (IX-22). True when one was pressed. A text field taking the keyboard keeps them.
+/// The transport keys of the command table (IX-12), as the host's input map binds them (IX-11): by default Space plays
+/// or pauses, K pauses, L steps one times faster and J one times slower, past 0 into reverse (IX-22). True when one was pressed. A text field taking the keyboard keeps them.
 pub(super) fn keys(ui: &Ui, view: &mut ViewState) -> bool {
     if ui.ctx().egui_wants_keyboard_input() {
         return false;
     }
-    let pressed = |k| ui.input(|i| i.key_pressed(k));
     let t = view.transport_mut();
     let mut any = false;
-    for (key, f) in [
-        (Key::Space, eventfull_view::Transport::play_pause as fn(&mut eventfull_view::Transport)),
-        (Key::K, eventfull_view::Transport::pause),
-        (Key::L, eventfull_view::Transport::forward),
-        (Key::J, eventfull_view::Transport::reverse),
+    for (id, f) in [
+        ("transport.play_pause", eventfull_view::Transport::play_pause as fn(&mut eventfull_view::Transport)),
+        ("transport.pause", eventfull_view::Transport::pause),
+        ("transport.forward", eventfull_view::Transport::forward),
+        ("transport.reverse", eventfull_view::Transport::reverse),
     ] {
-        if pressed(key) {
+        if crate::input::pressed(ui, id) {
             f(t);
             any = true;
         }
