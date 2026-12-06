@@ -5,6 +5,7 @@
 //! undo and redo are the actor's own stack in the store. An edit of an item another actor changed or took away since
 //! it was read is kept as a [Conflict] to pick from in place. A [Gesture] turns a drag into an intent, [Snap] holds the
 //! edges a drag snaps to, and [EditKeys] binds keys to [EditCommand]s. A [Clipboard] holds what was copied (TL-167).
+//! A [ClipWriter] takes the edits of clips: the editor itself, or a host's writer over another process (TL-192).
 
 mod clipboard;
 mod conflict;
@@ -12,6 +13,7 @@ mod gesture;
 mod keys;
 mod payload;
 mod snap;
+mod write;
 
 use core::fmt;
 use std::collections::BTreeSet;
@@ -29,6 +31,7 @@ pub use gesture::{Gesture, Handle, STROKE_POINTS_MAX, Tool, start_of};
 pub use keys::{EDIT_COMMANDS, EditCommand, EditCommandSpec, EditKeys, KeyChord};
 pub use payload::UserPayload;
 pub use snap::{SNAP_PX, Snap};
+pub use write::{ClipWrite, ClipWriter};
 
 use crate::clips::{Edge, Trim};
 use crate::{EditIntent, IntentError, ItemChange, ItemVersion};
@@ -346,7 +349,17 @@ impl Editor {
     ///
     /// As [Editor::edit_items]; as [Clipboard::paste_at]; [IntentError::Overlap] for a clip landing on another.
     pub fn paste(&mut self, store: &Store, at: Tick) -> Result<EntryRef, EditError> {
-        let changes = self.clipboard.paste_at(at).map_err(EditError::Intent)?;
+        let copied = self.clipboard.clone();
+        self.paste_from(store, &copied, at)
+    }
+
+    /// Pastes the items `copied` holds with their first tick at `at`, as [Editor::paste] pastes the clipboard's.
+    ///
+    /// # Errors
+    ///
+    /// As [Editor::paste].
+    pub fn paste_from(&mut self, store: &Store, copied: &Clipboard, at: Tick) -> Result<EntryRef, EditError> {
+        let changes = copied.paste_at(at).map_err(EditError::Intent)?;
         let made = self.edit_items(store, changes)?;
         self.select_new(made, 0);
         Ok(made)

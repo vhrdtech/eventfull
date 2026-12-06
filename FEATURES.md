@@ -1470,6 +1470,16 @@ checked against the code on 3 Dec 2026.
   - `CpalOut::period` says what was asked, the device's range, and what the stream and its callbacks run at.
   - Where: `eventfull_audio_out/src/device.rs` (`OutputSettings`, `OutputPeriod`, `range_of`, `build_in_range`).
   - Tested: `eventfull_audio_out/tests/it/device.rs` on the desk's PipeWire device: 256 frames asked, 256 run.
+- ✅ **TL-192 clip-writer**
+  - A host that follows a project another process writes sets a `ClipWriter` on the widget (`Timeline::set_clip_writer`):
+    the blade's cut, a clip's move, its copy by an Alt-drag, the trim of its edges, and the keys' split, delete, ripple
+    delete, cut, paste, duplicate and undo go to it as a `ClipWrite`, naming each clip as read. The edit shows once
+    the project holds it (`EditEvent::Sent`). The `Editor` is the writer without one, so both take the same path.
+  - `Timeline::command` runs an edit command as its key would, for a host's own keys and buttons.
+  - Where: `eventfull_view/src/edit/write.rs` (`ClipWrite`, `ClipWriter`, `Editor::clip_write`, `finish_clip`),
+    `edit/mod.rs` (`Editor::paste_from`); `eventfull_timeline/src/widget/edit.rs`, `widget/mod.rs`.
+  - Tested: timeline kittest `a_clip_writer_takes_every_clip_edit_and_the_project_stays`; the TL-164 to TL-167 kittests
+    through the editor's own writer.
 - ✅ **TL-184 steady-series-pan**
   - A pan moves a series lane's picture and changes none of it, a pan by a part of a point too: a window that follows
     a live run draws each frame the one before, moved by whole pixels.

@@ -3,7 +3,9 @@
 //! [Editor] keeps shown as cards to pick from. A clip's edge drags to trim it, Alt held trimming one half of a linked
 //! pair (TL-166); an Alt-drag of an item moves a copy, and copy, cut and paste reach the editor's clipboard (TL-167).
 //!
-//! Every edit is a project call under the editor's actor ([Editor::run]); the project's hook may veto or adjust it.
+//! Every edit is a project call under the editor's actor ([Editor::run]); the project's hook may veto or adjust it. A
+//! clip's edit goes to the host's [ClipWriter] where one is set, which may send it to the process that writes the
+//! project (TL-192).
 //! Items on a clock other than the view's reference clock are not drawn (TL-112).
 
 use std::collections::BTreeMap;
@@ -13,8 +15,10 @@ use eventfull_core::{ActorId, DrawingOwned, EntryRef, ItemRef, MarkerKind, Place
 use eventfull_store::Store;
 use eventfull_time::{Rounding, Tick, TickSpan};
 use eventfull_view::clips::Edge;
+use eventfull_view::comments::Written;
 use eventfull_view::edit::{
-    Conflict, EditCommand, EditError, EditKeys, Editor, Gesture, Handle, KeyChord, Pick, SNAP_PX, ShownItem, Snap, Target, UserPayload,
+    ClipWrite, ClipWriter, Conflict, EditCommand, EditError, EditKeys, Editor, Gesture, Handle, KeyChord, Pick, SNAP_PX, ShownItem, Snap,
+    Target, UserPayload,
 };
 use eventfull_view::{Orientation, TimeAxis, ViewState};
 
@@ -68,6 +72,8 @@ pub(super) struct Editing {
     focus: bool,
     /// The comment key was pressed this frame: the timeline opens the composer (MRK-5).
     pub(super) compose_asked: bool,
+    /// Where the clips' edits go when another process writes the project (TL-192); none makes them through the editor.
+    pub(super) writer: Option<Box<dyn ClipWriter>>,
 }
 
 /// What one frame of editing reads from the timeline.
@@ -97,6 +103,7 @@ impl Editing {
             row: None,
             focus: false,
             compose_asked: false,
+            writer: None,
         }
     }
 
@@ -135,10 +142,23 @@ impl Editing {
             self.compose_asked = true;
             return None;
         }
-        let r = self.editor.command(store, command, target);
-        self.focus = self.editor.renaming().is_some();
-        if matches!(command, EditCommand::Copy | EditCommand::Cut) && r.is_ok() {
-            // the system clipboard holds text, so the next Ctrl+V reaches the widget as a paste
+        self.command(ui.ctx(), store, command, target)
+    }
+
+    /// Runs `command` at `target`: a clip's edit through the clip writer, any other through the editor. A copy or a cut
+    /// puts the copied items' names on the system clipboard, so the next Ctrl+V reaches the widget as a paste.
+    pub(super) fn command(&mut self, ctx: &egui::Context, store: &Store, command: EditCommand, target: &Target) -> Option<EditEvent> {
+        let event = match self.editor.clip_write(command, target) {
+            Ok(Some(write)) => self.write(store, write),
+            Ok(None) => {
+                let r = self.editor.command(store, command, target);
+                self.focus = self.editor.renaming().is_some();
+                EditEvent::of(r)
+            }
+            Err(e) => Some(EditEvent::Refused(e.to_string())),
+        };
+        let copied = !matches!(event, Some(EditEvent::Refused(_) | EditEvent::Conflict));
+        if matches!(command, EditCommand::Copy | EditCommand::Cut) && copied {
             let text: Vec<String> = self
                 .editor
                 .clipboard()
@@ -147,10 +167,25 @@ impl Editing {
                 .map(|i| payload_label(&UserPayload::of(&i.payload)))
                 .collect();
             if !text.is_empty() {
-                ui.ctx().copy_text(text.join("\n"));
+                ctx.copy_text(text.join("\n"));
             }
         }
-        EditEvent::of(r)
+        event
+    }
+
+    /// Makes or sends clip edit `write` through the host's clip writer, else through the editor (TL-192).
+    fn write(&mut self, store: &Store, write: ClipWrite) -> Option<EditEvent> {
+        let r = match &mut self.writer {
+            Some(w) => w.write(store, write),
+            None => ClipWriter::write(&mut self.editor, store, write),
+        };
+        match r {
+            Ok(Some(Written::Made(at))) => Some(EditEvent::Made(at)),
+            Ok(Some(Written::Sent)) => Some(EditEvent::Sent),
+            Ok(None) => None,
+            Err(EditError::Conflict) => Some(EditEvent::Conflict),
+            Err(e) => Some(EditEvent::Refused(e.to_string())),
+        }
     }
 
     /// The command bound to Ctrl+C, Ctrl+X or Ctrl+V for the copy, cut or paste event of this frame, consumed: a
@@ -375,7 +410,8 @@ impl Editing {
             return None;
         }
         let t = resp.interact_pointer_pos().and_then(|p| tick_at(s, row, p))?;
-        EditEvent::of(self.editor.blade(s.store, id, t))
+        let clip = self.editor.item(id)?.clone();
+        self.write(s.store, ClipWrite::Blade { clip, at: t })
     }
 
     /// A drag of `shown` by `handle` begins where the pointer was pressed.
@@ -450,6 +486,13 @@ impl Editing {
             return None;
         }
         self.row = None;
+        if self.editor.dragging_clip() {
+            return match self.editor.finish_clip() {
+                Ok(Some(write)) => self.write(s.store, write),
+                Ok(None) => None,
+                Err(e) => Some(EditEvent::Refused(e.to_string())),
+            };
+        }
         let made = self.editor.finish(s.store);
         let named = made.as_ref().ok().and_then(|m| *m).is_some_and(|at| {
             let fresh = self.editor.item(at).is_some_and(|i| i.payload.text() == Some(""));
