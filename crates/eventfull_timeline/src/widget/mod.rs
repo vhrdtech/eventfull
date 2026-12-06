@@ -15,7 +15,6 @@ mod comments;
 mod convert;
 mod edit;
 mod expected;
-mod fresh;
 mod glyphs;
 mod heads;
 mod info;
@@ -183,8 +182,6 @@ pub struct Timeline {
     /// The map from each body's along to the window drawn: the pan and zoom since its list was laid out (TL-175). A
     /// track without an entry draws as laid out.
     panned: BTreeMap<TrackId, AlongMap>,
-    /// Each series lane's newest sample, and those fading in (TL-179).
-    fresh: fresh::FreshSamples,
     /// The layers each overlay lane draws, by its host, as last built.
     layers: BTreeMap<TrackId, Vec<Drawn>>,
     /// Each track's lane colour (TL-161), as last built: the layout's choice, else its producer's hint.
@@ -281,7 +278,6 @@ impl Timeline {
             anchor: None,
             bodies: Vec::new(),
             panned: BTreeMap::new(),
-            fresh: fresh::FreshSamples::default(),
             layers: BTreeMap::new(),
             colours: BTreeMap::new(),
             active: BTreeMap::new(),
@@ -647,9 +643,6 @@ impl Timeline {
         let transport_changed = self.transport_keys && transport::keys(ui, view);
         let mut edit = self.keys(ui, view);
         let played = view.advance(&*self.play_clock, frame.run)?;
-        if self.fresh.note(&self.shown, self.play_clock.now_s(), theme.motion.new_segment_fade_s) {
-            ui.ctx().request_repaint();
-        }
         self.upkeep(layout, view.clock().key());
         let o = layout.arrangement.orientation;
         let sizes = window::sizes(theme, o);
@@ -728,7 +721,6 @@ impl Timeline {
             focus: self.request.hover.as_ref().map(|h| (h.track, h.ordinals.start, h.ordinals.end)),
             expected: &self.expected,
             panned: &self.panned,
-            fresh: &self.fresh,
         };
         let before = view.cursor();
         let w = window::show(ui, rect.min, theme, view, &input, &mut content, &mut self.scroll)?;
@@ -1278,8 +1270,6 @@ struct Content<'a, 'p> {
     expected: &'a expected::Expected,
     /// The map from each body's along to the window drawn (TL-175).
     panned: &'a BTreeMap<TrackId, AlongMap>,
-    /// The series lanes' newest samples fading in (TL-179).
-    fresh: &'a fresh::FreshSamples,
 }
 
 impl Content<'_, '_> {
@@ -1518,7 +1508,6 @@ impl Content<'_, '_> {
             layer: part.layer,
             focus,
             along: self.panned.get(&track).copied().unwrap_or(AlongMap::SAME),
-            fresh: self.fresh.of(track),
         };
         if let Some(p) = self.provider.as_deref_mut() {
             p.surface(self.theme, &surface);

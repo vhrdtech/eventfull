@@ -1380,14 +1380,12 @@ checked against the code on 3 Dec 2026.
   - Tested: `stretch.rs` unit tests (period, level, channels, chunking); `tests/it/play.rs`
     `sound_faster_than_real_time_is_heard_at_the_clock`,
     `each_speed_keeps_the_picture_on_the_clock_and_forward_the_sound`.
-- ✅ **TL-179 new-segment-fade**
+- 📋 **TL-179 new-segment-fade**
   - A sample that arrives on a live series track draws its segment, from the sample before, fading in by opacity
-    over the theme's `Motion::new_segment_fade_s` (30 ms) of the timeline's play clock. The segment is in its true
-    place from the first frame; values draw only between real samples. A lane's first samples draw whole.
-  - Where: `eventfull_timeline/src/widget/fresh.rs`, `surface.rs` (`Fresh`, `Surface::fresh`), `theme/mod.rs`
-    (`Motion`), `eventfull_gpu/src/series.rs` (`trace`).
-  - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_new_sample_s_segment_fades_in_on_the_play_clock`;
-    `eventfull_gpu/tests/it/series.rs` `a_fresh_segment_draws_at_its_opacity`.
+    over a theme setting of wall time. The segment is in its true place from the first frame; values draw only
+    between real samples.
+  - Open: the first build was taken out again. It faded on the play clock, so a step while paused never showed the
+    new segment, and during play a track sampled every 20 ms never showed its newest segment.
 - ✅ **TL-175 stale-list-map**
   - The widget draws the worker's last list in the frame that asks for a new window, so a list is often laid out for an
     older window. Each body is drawn by the map from the window it was laid out over to the window drawn: a scale and

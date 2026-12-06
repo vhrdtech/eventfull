@@ -12,6 +12,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking:** the newest segment no longer fades in: paused, a step never showed it (TL-179).
+- **Breaking:** `Surface::fresh` and `Theme::motion` are removed (TL-179).
+
 ### Fixed
 
 - A state band ends with its run's stretch: nothing draws in a gap between two runs (TL-180).
