@@ -4,9 +4,10 @@
 //! linked pair at a click, Delete lifts one piece and Shift+Delete ripple-deletes another, every later clip of both
 //! tracks moving back by its length, each undone in one step (TL-164, TL-165). A clip's edge drags either way, Alt
 //! trimming one half, never past what its source holds (TL-166); a copied pair pastes at the playhead and an Alt-drag
-//! leaves a copy (TL-167).
+//! leaves a copy (TL-167). With a host's clip writer, every one of these edits goes to the writer and the project stays
+//! as it was (TL-192).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use egui::{Key, Modifiers, PointerButton, Pos2, Rect, Vec2, vec2};
 use egui_kittest::Harness;
@@ -14,13 +15,15 @@ use egui_kittest::kittest::Queryable;
 use eventfull_core::{Actor, ActorId, AnchorOwned, ClipOwned, ClipSource, EntryRef, OnOwned, Place, Tick, TickSpan, TrackId};
 use eventfull_sample_decoders::video::SampleVideo;
 use eventfull_samples::store::{MEDIA_CLOCK, MEDIA_FRAMES, SampleStore};
+use eventfull_store::Store;
 use eventfull_time::{AxisAnchor, SampleRate};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{EditEvent, Frame, Timeline, TimelineOptions};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::clips::clips_on;
-use eventfull_view::edit::Editor;
+use eventfull_view::comments::Written;
+use eventfull_view::edit::{ClipWrite, ClipWriter, EditCommand, EditError, Editor};
 use eventfull_view::{LayoutOwned, ViewState, Window};
 use exact_units::Magnitude;
 
@@ -42,9 +45,29 @@ struct State {
     layout: LayoutOwned,
     /// What each frame's edits did, oldest first.
     edits: Vec<EditEvent>,
+    /// The clip edits a host's writer was sent, oldest first; none while the editor makes them.
+    sent: Option<Sent>,
+}
+
+/// The clip edits a writer took.
+type Sent = Arc<Mutex<Vec<ClipWrite>>>;
+
+/// A host's clip writer that keeps every edit it takes, as one sending them to another process does.
+struct Sender(Sent);
+
+impl ClipWriter for Sender {
+    fn write(&mut self, _store: &Store, write: ClipWrite) -> Result<Option<Written>, EditError> {
+        self.0.lock().expect("no test panics holding it").push(write);
+        Ok(Some(Written::Sent))
+    }
 }
 
 fn harness() -> Harness<'static, State> {
+    harness_sending(None)
+}
+
+/// As [harness], the clips' edits sent to a writer that keeps them in `sent`.
+fn harness_sending(sent: Option<Sent>) -> Harness<'static, State> {
     let sample = SampleStore::with_clips(3).expect("sample store");
     let clock = eventfull_samples::ns_clock().expect("clock");
     let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), WINDOW.0, WINDOW.1).expect("window");
@@ -54,6 +77,7 @@ fn harness() -> Harness<'static, State> {
         view: ViewState::new(clock, window).expect("view"),
         layout: LayoutOwned::new("clips"),
         edits: Vec::new(),
+        sent,
     };
     let theme = Theme::of(eventfull_timeline::theme::Mode::Light);
     let mut h = cpu_harness().with_size(vec2(SIZE[0], SIZE[1])).with_step_dt(1.0 / 60.0).build_ui_state(
@@ -64,6 +88,7 @@ fn harness() -> Harness<'static, State> {
             let timeline = s.timeline.get_or_insert_with(|| {
                 let mut t = Timeline::with_options(Arc::clone(&s.sample.store), ui.ctx(), &s.view, TimelineOptions::default());
                 t.set_editor(Some(Editor::new(HOST, s.view.clock().key())));
+                t.set_clip_writer(s.sent.clone().map(|sent| Box::new(Sender(sent)) as Box<dyn ClipWriter>));
                 t
             });
             let rect = Rect::from_min_size(ui.min_rect().min, vec2(SIZE[0], SIZE[1]));
@@ -456,4 +481,178 @@ fn an_alt_drag_leaves_a_copy() {
     assert_eq!(h.query_all_by_label("clip short").count(), 4, "two linked clips");
     key(&mut h, Modifiers::COMMAND, Key::Z);
     assert_eq!(spans(&h), placed, "the copy undone in one step");
+}
+
+/// A window with a host's clip writer over one placed clip: the harness, what the writer took, the clip, its spans and
+/// the project's version.
+struct Sending {
+    h: Harness<'static, State>,
+    sent: Sent,
+    id: EntryRef,
+    placed: [Vec<(i64, i64)>; 2],
+    version: u64,
+}
+
+/// The window of [Sending], its clip placed.
+fn sending() -> Sending {
+    let sent: Sent = Arc::default();
+    let mut h = harness_sending(Some(Arc::clone(&sent)));
+    let id = place(&mut h);
+    let placed = spans(&h);
+    let version = h.state().sample.store.project().version();
+    Sending { h, sent, id, placed, version }
+}
+
+/// The edits the writer took since the last take.
+fn take(sent: &Sent) -> Vec<ClipWrite> {
+    core::mem::take(&mut *sent.lock().expect("no test panics holding it"))
+}
+
+/// Each of the `n` frame events said sent, and the clips and the project are as they were.
+fn sent_only(h: &Harness<'_, State>, n: usize, placed: &[Vec<(i64, i64)>; 2], version: u64) {
+    assert!(h.state().edits.iter().all(|e| *e == EditEvent::Sent), "each sent: {:?}", h.state().edits);
+    assert_eq!(h.state().edits.len(), n, "one event per edit: {:?}", h.state().edits);
+    assert_eq!(&spans(h), placed, "the clips stay where they were");
+    assert_eq!(h.state().sample.store.project().version(), version, "the project took no call");
+}
+
+/// With a host's clip writer, the blade's cut, Delete, Shift+Delete, Ctrl+D, a cut, a paste and Ctrl+B each go to the
+/// writer as one clip edit naming the clip as read, each frame's event says it was sent, and the project stays as it
+/// was: the process that writes it makes them (TL-192).
+#[test]
+fn a_clip_writer_takes_the_blade_and_the_keys_and_the_project_stays() {
+    let Sending { mut h, sent, id, placed, version } = sending();
+    let [v1, a1] = edit(&h);
+    let rect = clip_rect(&h, v1).expect("on screen");
+
+    key(&mut h, Modifiers::NONE, Key::B);
+    click(&mut h, rect.center());
+    key(&mut h, Modifiers::NONE, Key::Escape);
+    let blade = take(&sent);
+    let [ClipWrite::Blade { clip, at }] = blade.as_slice() else {
+        panic!("one cut: {blade:?}")
+    };
+    assert_eq!(clip.item.id, id, "the clip clicked, as read");
+    assert!((at.0 - 200_000_000).abs() < 1_000_000, "at the click, about 0.2 s: {at:?}");
+
+    click(&mut h, rect.center());
+    key(&mut h, Modifiers::NONE, Key::Delete);
+    key(&mut h, Modifiers::SHIFT, Key::Delete);
+    key(&mut h, Modifiers::COMMAND, Key::D);
+    h.event(egui::Event::Cut);
+    settle(&mut h);
+    let keyed = take(&sent);
+    assert!(
+        matches!(
+            keyed.as_slice(),
+            [
+                ClipWrite::Lift { clip: a },
+                ClipWrite::RippleDelete { clip: b, unlocked },
+                ClipWrite::Duplicate { clips },
+                ClipWrite::Lift { clip: c },
+            ] if [a, b, c].iter().all(|s| s.item.id == id) && unlocked.is_empty() && clips.len() == 1
+        ),
+        "lift, ripple delete, duplicate, a cut's lift: {keyed:?}"
+    );
+
+    let lane = timeline(&h).lane_rect(a1).expect("on screen");
+    let empty = egui::pos2(lane.left() + px(&h, a1, 170.0), lane.center().y);
+    click(&mut h, empty);
+    let playhead = h.state().view.cursor().expect("a click puts the playhead");
+    h.hover_at(egui::pos2(SIZE[0] / 2.0, SIZE[1] - 2.0));
+    h.event(egui::Event::Paste("clip take 1".into()));
+    settle(&mut h);
+    h.state_mut().view.set_cursor(Some(Tick(200_000_000)));
+    key(&mut h, Modifiers::COMMAND, Key::B);
+    let pasted = take(&sent);
+    assert!(
+        matches!(
+            pasted.as_slice(),
+            [ClipWrite::Paste { copied, at }, ClipWrite::Split { at: split }]
+                if copied.items().len() == 1 && *at == playhead && *split == Tick(200_000_000)
+        ),
+        "the cut clip pasted at the playhead, a split at it: {pasted:?}"
+    );
+    sent_only(&h, 7, &placed, version);
+}
+
+/// With a host's clip writer, a drag of a clip, a drag of its edge, the same with Alt, an Alt-drag of the clip and
+/// Ctrl+Z go to the writer: a move, a linked trim, a trim of one half, a copy pasted where it was dropped, an undo.
+#[test]
+fn a_clip_writer_takes_the_drags_and_the_undo() {
+    let Sending { mut h, sent, placed, version, .. } = sending();
+    let [v1, a1] = edit(&h);
+    let rect = clip_rect(&h, v1).expect("on screen");
+    let end = clip_rect(&h, a1).expect("on screen");
+    let end = egui::pos2(end.right() - 2.0, end.center().y);
+    let (ten, sixty) = (px(&h, a1, 10.0), px(&h, v1, 60.0));
+
+    drag(&mut h, rect.center(), vec2(120.0, 0.0));
+    drag(&mut h, end, vec2(ten, 0.0));
+    drag_with(&mut h, end, vec2(ten, 0.0), Modifiers::ALT);
+    drag_with(&mut h, rect.center(), vec2(sixty, 0.0), Modifiers::ALT);
+    key(&mut h, Modifiers::COMMAND, Key::Z);
+    let dragged = take(&sent);
+    assert!(
+        matches!(
+            dragged.as_slice(),
+            [
+                ClipWrite::Move { by, .. },
+                ClipWrite::Trim { trim: linked, .. },
+                ClipWrite::Trim { trim: alone, .. },
+                ClipWrite::Paste { at, .. },
+                ClipWrite::Undo,
+            ] if by.0 > 10_000_000 && linked.linked && !alone.linked && at.0 > AT_NS.0 + 50_000_000
+        ),
+        "a move, a linked trim, an Alt trim, an Alt-drag's copy, an undo: {dragged:?}"
+    );
+    sent_only(&h, 5, &placed, version);
+}
+
+/// `command` run as a host's own key or button would: at the selection, the hovered item and the playhead.
+fn command(h: &mut Harness<'_, State>, command: EditCommand) -> Option<EditEvent> {
+    let ctx = h.ctx.clone();
+    let s = h.state_mut();
+    let timeline = s.timeline.as_mut().expect("shown");
+    timeline.command(&ctx, &s.view, command)
+}
+
+/// A host's own keys run the clip commands through the timeline: each goes to the clip writer as the timeline's key
+/// would send it, and a copy puts the clip's name on the system clipboard (TL-192).
+#[test]
+fn a_hosts_commands_go_to_the_clip_writer() {
+    let Sending { mut h, sent, id, placed, version } = sending();
+    let rect = clip_rect(&h, edit(&h)[0]).expect("on screen");
+    click(&mut h, rect.center());
+    let made = [
+        EditCommand::Delete,
+        EditCommand::RippleDelete,
+        EditCommand::Duplicate,
+        EditCommand::Cut,
+    ]
+    .map(|c| command(&mut h, c));
+    assert!(made.iter().all(|e| *e == Some(EditEvent::Sent)), "each sent: {made:?}");
+    let copied = h.ctx.output(|o| o.commands.clone());
+    assert!(
+        copied.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(t) if t.contains("take 1"))),
+        "the cut clip's name on the clipboard: {copied:?}"
+    );
+    h.state_mut().view.set_cursor(Some(Tick(350_000_000)));
+    assert_eq!(command(&mut h, EditCommand::Paste), Some(EditEvent::Sent));
+    let sent = take(&sent);
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [
+                ClipWrite::Lift { clip: a },
+                ClipWrite::RippleDelete { clip: b, .. },
+                ClipWrite::Duplicate { .. },
+                ClipWrite::Lift { clip: c },
+                ClipWrite::Paste { at: Tick(350_000_000), .. },
+            ] if [a, b, c].iter().all(|s| s.item.id == id)
+        ),
+        "lift, ripple delete, duplicate, a cut's lift, a paste at the playhead: {sent:?}"
+    );
+    assert_eq!(spans(&h), placed, "the clips stay where they were");
+    assert_eq!(h.state().sample.store.project().version(), version, "the project took no call");
 }

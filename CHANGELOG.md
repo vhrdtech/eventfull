@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Timeline::set_clip_writer` sends clip edits to a host's `ClipWriter`; `Timeline::command` runs an edit command (TL-192).
+
 ## [0.78.0] - 2026-12-06
 
 ### Added

@@ -351,6 +351,27 @@ impl Timeline {
         e.editor.run(&self.store, action)
     }
 
+    /// Sends the clips' edits to `writer` from the next frame on, in place of the editor (TL-192): the blade's cuts,
+    /// a clip's move, its copy by an Alt-drag, the trim of its edges, and the keys' split, delete, ripple delete, cut,
+    /// paste and duplicate of clips. A host that follows a project another process writes sends them there. None
+    /// makes them through the editor again. Nothing happens while editing is off.
+    pub fn set_clip_writer(&mut self, writer: Option<Box<dyn eventfull_view::edit::ClipWriter>>) {
+        if let Some(e) = &mut self.editing {
+            e.writer = writer;
+        }
+    }
+
+    /// Runs edit `command` as its key would, at the target `view` and the hovered item give: a host's own key or
+    /// button for it. A clip's edit goes to the clip writer ([Self::set_clip_writer]); a copy or a cut puts the items'
+    /// names on `ctx`'s clipboard. None while editing is off or when it did nothing.
+    pub fn command(&mut self, ctx: &egui::Context, view: &ViewState, command: eventfull_view::edit::EditCommand) -> Option<EditEvent> {
+        let e = self.editing.as_mut()?;
+        e.editor.set_clock(view.clock().key());
+        e.editor.refresh(&self.store);
+        let target = edit::target(view, hovered_item(&self.shown, &self.request));
+        e.command(ctx, &self.store, command, &target)
+    }
+
     /// Shows the commentary lane over `comments` from the next frame on (MRK-5): a row of threads under the ruler (beside
     /// it when time runs down), the focused thread's anchors lit on their lanes, its card, and the composer the edit
     /// key C opens on the selection. Posting needs an editor ([Self::set_editor]); without one the threads are read
