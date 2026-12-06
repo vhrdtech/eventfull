@@ -5,7 +5,7 @@ pub(crate) mod probe;
 
 use std::path::Path;
 
-use eventfull_picture::{FrameShape, HwDecode, Step, VideoFrame, VideoInfo, VideoRead};
+use eventfull_picture::{FrameRate, FrameShape, HwDecode, Step, TICKS_PER_SECOND, VideoFrame, VideoInfo, VideoRead};
 use eventfull_time::{Tick, TickSpan};
 use ffmpeg_next::format::Pixel;
 use ffmpeg_next::{Dictionary, Rational, codec, decoder};
@@ -110,6 +110,49 @@ pub struct Fallback {
     pub cause: FfmpegCause,
 }
 
+/// Which frames a [`VideoReader`] gives: every frame of the stream, or only those on a grid.
+///
+/// A stream coded so that its frames on a grid are its only reference frames, the frames between them B-frames
+/// that no frame refers to, reads at the grid's rate for the cost of decoding the grid's frames alone: a 12 fps
+/// video with a reference frame every sixth frame reads as 2 fps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum FrameSet {
+    /// Every frame.
+    #[default]
+    Every,
+    /// Only the frames that start on a slot of `rate` from tick 0 ([`FrameRate::slot`]), each on screen until the
+    /// next slot; the others are decoded where frames on the grid refer to them, and never given.
+    Grid {
+        /// The grid's rate.
+        rate: FrameRate,
+        /// The decoder skips the frames no other frame refers to, FFmpeg's `skip_frame` at `nonref`.
+        references_only: bool,
+    },
+}
+
+impl FrameSet {
+    /// Where the frame that starts at `t` stays on screen until, when it is given: its own `end` for every frame;
+    /// on a grid the next slot, and `None` for a frame off the grid.
+    pub(crate) fn end_of(self, t: i64, end: i64) -> Option<i64> {
+        let Self::Grid { rate, .. } = self else {
+            return Some(end);
+        };
+        let (num, den) = (i128::from(rate.num.get()), i128::from(rate.den.get()));
+        // the last slot at or before t, slots rounded down to a tick, then whether t is that slot exactly
+        let i = u64::try_from(((i128::from(t) + 1) * num - 1) / (den * i128::from(TICKS_PER_SECOND))).ok()?;
+        let slot = rate.slot(Tick(0), i)?;
+        if slot.0 != t {
+            return None;
+        }
+        rate.slot(Tick(0), i + 1).map(|next| next.0)
+    }
+
+    /// Whether the decoder skips the frames no other frame refers to.
+    pub(crate) fn references_only(self) -> bool {
+        matches!(self, Self::Grid { references_only: true, .. })
+    }
+}
+
 /// The GPU the video decoder runs on.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Device {
@@ -139,6 +182,8 @@ pub struct VideoReader {
     fallback: Option<Fallback>,
     /// The generation of the stream's parameters the decoder opened on ([`Input::generation`]).
     pub(crate) generation: u32,
+    /// The frames it gives.
+    pub(crate) set: FrameSet,
 }
 
 impl VideoReader {
@@ -180,6 +225,7 @@ impl VideoReader {
             proven: false,
             fallback: None,
             generation,
+            set: FrameSet::Every,
         })
     }
 
@@ -209,6 +255,16 @@ impl VideoReader {
     /// The video stream.
     pub fn info(&self) -> &VideoInfo {
         &self.info
+    }
+
+    /// The frames it gives from now on: every frame, as it opens, or only those on a grid.
+    pub fn set_frames(&mut self, set: FrameSet) {
+        self.set = set;
+    }
+
+    /// The frames it gives.
+    pub fn frame_set(&self) -> FrameSet {
+        self.set
     }
 
     /// The stream's codec as FFmpeg names it: `h264`, `hevc`, `av1`.

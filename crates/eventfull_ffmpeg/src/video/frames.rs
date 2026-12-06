@@ -256,7 +256,9 @@ impl<'r> Frames<'r> {
                     continue;
                 };
                 let t = r.input.clock.at(ts, r.tb);
-                let end = frame_end(&frame, ts, r.tb, r.input.clock, r.rate);
+                let Some(end) = r.set.end_of(t, frame_end(&frame, ts, r.tb, r.input.clock, r.rate)) else {
+                    continue;
+                };
                 return Ok(Some(Held { frame, t, end }));
             }
             if let Some(packet) = self.deferred.take() {
@@ -282,7 +284,8 @@ impl<'r> Frames<'r> {
                     let hidden = start.zip(self.target).is_some_and(|(start, target)| {
                         start < target && self.seen.range((Excluded(start), Included(target))).next().is_some()
                     });
-                    r.decoder.skip_frame(if hidden { Discard::NonReference } else { Discard::Default });
+                    let skip = hidden || r.set.references_only();
+                    r.decoder.skip_frame(if skip { Discard::NonReference } else { Discard::Default });
                     self.seen.extend(start);
                     r.decoder.send_packet(&self.packet).map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
                     if self.alone {

@@ -1146,6 +1146,12 @@ checked against the code on 3 Dec 2026.
   - Where: `crates/eventfull_ffmpeg/src/` (`source.rs`, `video/`, `sound/`, `hw.rs`).
   - Tested: `eventfull_ffmpeg` `tests/it/` (`read.rs`, `contracts.rs`); bench `media-read`.
   - Open: Windows decode (TL-103).
+- ✅ **TL-189 grid-frames**
+  - `VideoReader::set_frames(FrameSet::Grid { rate, references_only })` gives only the frames on a rate's slots, each
+    on screen to the next slot. With `references_only` the decoder skips the frames no other refers to: a 12 fps
+    stream with a reference frame every sixth frame reads as 2 fps for the cost of its reference frames.
+  - Where: `crates/eventfull_ffmpeg/src/video/mod.rs` (`FrameSet`), `video/frames.rs`.
+  - Tested: `eventfull_ffmpeg` `tests/it/grid.rs`.
 - 📋 **TL-103 windows-decode**
   - Will add D3D11VA hardware decode on Windows, a cross-build check and a Windows run.
   - Where: `eventfull_ffmpeg/src/hw.rs` (`TODO(TL-103)`); decoders plan piece 9.

@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `VideoReader::set_frames` and `FrameSet::Grid`: only the frames on a rate's grid, reference frames alone decoded (TL-189).
+
 ### Changed
 
 - **Breaking:** `arrange::WheelAction` is a struct of `time` and `across`; `arrange::wheel` returns it, not an `Option` (IX-25).
