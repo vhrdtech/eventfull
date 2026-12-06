@@ -29,8 +29,8 @@ use crate::ids::{RunId, TrackId};
 use crate::layers::Made;
 use crate::project::{Limit, Missing, Refusal, UserRefusal};
 use crate::user::{
-    ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDefOwned, ActorId, AnchorOwned, OnOwned, PUT_ITEMS_MAX, TAG_BYTES_MAX, TAGS_MAX,
-    TEXT_BYTES_MAX, UserItemOwned,
+    ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDefOwned, ActorId, AnchorOwned, CLIP_EFFECTS_MAX, CLIP_NAME_BYTES_MAX, CLIP_SOURCES_MAX,
+    ClipOwned, ClipSource, OnOwned, PUT_ITEMS_MAX, Place, TAG_BYTES_MAX, TAGS_MAX, TEXT_BYTES_MAX, UserItemOwned,
 };
 
 /// A manual map segment in force ([PutMapSegment]).
@@ -1006,6 +1006,11 @@ fn check_item(item: &UserItemOwned) -> Result<(), Refusal> {
         return Err(over(Limit::Anchors));
     }
     // a refusal is a wire value: the decode error's detail does not cross it
+    match item.clip() {
+        Some(Ok(clip)) => return check_clip(item, &clip),
+        Some(Err(_)) => return Err(Refusal::User(UserRefusal::BadClip)),
+        None => {}
+    }
     let comment = match item.comment() {
         None => return Ok(()),
         Some(Ok(c)) => c,
@@ -1019,6 +1024,32 @@ fn check_item(item: &UserItemOwned) -> Result<(), Refusal> {
     }
     if comment.tags.iter().any(|t| t.len() > TAG_BYTES_MAX) {
         return Err(over(Limit::TagBytes));
+    }
+    Ok(())
+}
+
+/// Refused for a clip that breaks a rule of [Clip](crate::Clip) on `item`'s anchors.
+fn check_clip(item: &UserItemOwned, clip: &ClipOwned) -> Result<(), Refusal> {
+    let bad = Err(Refusal::User(UserRefusal::BadClip));
+    if clip.name.len() > CLIP_NAME_BYTES_MAX {
+        return Err(over(Limit::ClipNameBytes));
+    }
+    if clip.sources.len() > CLIP_SOURCES_MAX {
+        return Err(over(Limit::ClipSources));
+    }
+    if clip.effects.len() > CLIP_EFFECTS_MAX {
+        return Err(over(Limit::ClipEffects));
+    }
+    if clip.sources.is_empty() {
+        return bad;
+    }
+    let on_track = |a: &AnchorOwned| matches!(a.on, OnOwned::Track(_)) && matches!(a.place, Place::Span(s) if !s.is_instant());
+    if !item.anchors.iter().all(on_track) {
+        return bad;
+    }
+    let plays = |s: &ClipSource| item.anchors.len() > usize::from(s.anchor) && !s.range.is_instant();
+    if !clip.sources.iter().all(plays) {
+        return bad;
     }
     Ok(())
 }

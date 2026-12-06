@@ -15,6 +15,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - **Breaking:** `ChunkRef` gains `grid_start`, the grid start mark of its index entry (TL-98).
+- `Clip`: a user item playing ranges of source tracks over its anchors on edit tracks; core wire w4.1 (TL-163).
+- The store refuses a malformed clip: `UserRefusal::BadClip`, limits on sources, effects and name (TL-163).
 
 ### Changed
 

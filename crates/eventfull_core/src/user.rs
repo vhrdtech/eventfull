@@ -46,6 +46,14 @@ pub const TAGS_MAX: usize = 16;
 pub const TAG_BYTES_MAX: usize = 48;
 /// Bytes of an actor's name ([ActorDef::name]).
 pub const ACTOR_NAME_BYTES_MAX: usize = 128;
+/// Sources one clip may play ([Clip::sources]).
+pub const CLIP_SOURCES_MAX: usize = 16;
+/// Effects one clip may hold ([Clip::effects]).
+pub const CLIP_EFFECTS_MAX: usize = 32;
+/// Bytes of a clip's name ([Clip::name]).
+pub const CLIP_NAME_BYTES_MAX: usize = 256;
+/// The path [type_ref](crate::type_ref) names [Clip] by: the payload of a clip, the item type of an edit track.
+pub const CLIP_PATH: &str = "Clip";
 
 /// A user item: authoritative, apart from derived tracks, surviving any rerun.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
@@ -123,6 +131,18 @@ impl UserItemOwned {
     pub fn comment(&self) -> Option<Result<CommentOwned, ShrinkWrapError>> {
         is_comment(&self.payload.ty).then(|| CommentOwned::from_ww_bytes_owned(&self.payload.value))
     }
+
+    /// The [Clip] this item holds; none for another payload. A clip that does not decode is an error, and one the
+    /// [ProjectModel](crate::ProjectModel) refuses to put.
+    pub fn clip(&self) -> Option<Result<ClipOwned, ShrinkWrapError>> {
+        is_clip(&self.payload.ty).then(|| ClipOwned::from_ww_bytes_owned(&self.payload.value))
+    }
+}
+
+/// Whether a payload of type `ty` is eventfull's own [Clip].
+#[cfg(feature = "std")]
+pub fn is_clip(ty: &crate::TypeRefOwned) -> bool {
+    ty.krate.crate_id == env!("CARGO_PKG_NAME") && ty.path == CLIP_PATH
 }
 
 /// Whether a payload of type `ty` is eventfull's own [Comment].
@@ -263,4 +283,34 @@ pub struct Colour {
     pub g: u8,
     pub b: u8,
     pub a: u8,
+}
+
+/// A clip of an edit (TL-163): ranges of sources, each played over the span of one of its item's anchors.
+///
+/// Each anchor of a clip's item is a span of an edit track ([On::Track]), on the edit's clock. A clip on several
+/// tracks is one item: video and sound of one source linked, moved and deleted together. Each source plays its range
+/// over its anchor's span, its start at the span's start and its end at the span's end; a range longer or shorter than
+/// the span plays faster or slower. The item's entry gives its author; its parent, a group it belongs to.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+pub struct Clip<'i> {
+    /// Shown on the clip; empty shows its first source's track. At most [CLIP_NAME_BYTES_MAX] bytes.
+    pub name: &'i str,
+    pub colour: Option<Colour>,
+    /// What it plays, at least one and at most [CLIP_SOURCES_MAX]; an anchor may play several, layered first on top.
+    pub sources: RefVec<'i, ClipSource>,
+    /// What changes its pictures or sound, in order: an application's own types. At most [CLIP_EFFECTS_MAX].
+    pub effects: RefVec<'i, TypedItem<'i>>,
+}
+
+/// A range of a source track a [Clip] plays over one of its item's anchors.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct ClipSource {
+    /// The anchor it plays over: its index among the item's anchors.
+    pub anchor: u16,
+    /// The track it plays: a picture or packet track, a sound or a series track.
+    pub track: TrackId,
+    /// The track's clock, which `range` counts.
+    pub clock: ClockKey,
+    /// The ticks played: the first at the anchor span's start, the end at its end. Never an instant.
+    pub range: TickSpan,
 }
