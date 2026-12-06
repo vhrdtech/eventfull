@@ -1863,6 +1863,13 @@ that model; the new viewer starts here.
     Media (F, Esc).
   - Tested: `eventfull_view/tests/it/commands.rs`; `eventfull_gpu/tests/it/viewer.rs`;
     `eventfull_gallery/tests/it/viewer.rs`.
+- ✅ **IX-25 two-axis-scroll**
+  - A touchpad moved diagonally pans time and scrolls the lanes across in the same frame, with time across or down.
+    The fast key keeps both ways (`WheelTurn` splits egui's fold back); the along key scrolls time the larger way only.
+  - Where: `eventfull_view/src/arrange/mod.rs` (`wheel`, `WheelAction`); `eventfull_timeline/src/input.rs`
+    (`WheelTurn::own_axis`), `src/window/mod.rs`.
+  - Tested: `eventfull_timeline/tests/ui/window.rs` (`a_diagonal_trackpad_scroll_*`, `under_resolve_s_preset_a_diagonal_*`);
+    `eventfull_view/tests/it/arrange.rs`.
 
 ## Tracks and layout (`TRK`)
 
