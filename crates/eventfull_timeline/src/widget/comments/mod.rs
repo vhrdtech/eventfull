@@ -1,9 +1,10 @@
 //! The commentary lane (MRK-5): threads drawn from a [CommentView] under the ruler, a focused thread's anchors lit on
 //! their lanes, its card with the posts and anchors, and the composer that posts a new thread, a reply or an edit.
 //!
-//! C (the editor's [EditCommand::Comment](eventfull_view::edit::EditCommand::Comment)) opens the composer on the
-//! view's selection, else the hovered item, else the cursor. The keys of [COMMENT_COMMANDS] step between threads and
-//! between the focused thread's anchors; Escape drops the focus. Every post goes to the host's comment writer, else to
+//! C (the editor's [EditCommand::Comment](eventfull_view::edit::EditCommand::Comment), else the input map's
+//! `comments.compose`) opens the composer on the view's selection, else the hovered item, else the cursor. The keys of
+//! [COMMENT_COMMANDS], as the host's input map binds them (IX-11), step between threads and between the focused
+//! thread's anchors; Escape drops the focus. Every post goes to the host's comment writer, else to
 //! the timeline's editor as one edit, which its undo takes back.
 //!
 //! The widget reads no clock maps: an anchor on a clock other than the view's is listed in the card, not placed.
@@ -24,7 +25,7 @@ use eventfull_time::TickSpan;
 use eventfull_view::comments::{
     AnchorEnv, COMMENT_COMMANDS, CommentCommand, CommentError, CommentView, CommentWriter, LaneLayout, Written,
 };
-use eventfull_view::edit::{EDIT_COMMANDS, EditCommand, EditError, KeyChord};
+use eventfull_view::edit::EditError;
 use eventfull_view::{TimeAxis, ViewState};
 
 use super::EditEvent;
@@ -63,10 +64,6 @@ pub(super) struct Commenting {
     confirm_discard: bool,
     /// The anchor chip of the focused thread's card under the pointer.
     chip_hover: Option<usize>,
-    /// The keys of the comment commands, the chords with more modifiers first.
-    keys: Vec<(Modifiers, Key, CommentCommand)>,
-    /// The editor's comment key, which opens the composer while a comment writer posts and editing is off.
-    compose_key: Option<(Modifiers, Key)>,
     /// The comment key was pressed this frame while editing is off.
     compose_asked: bool,
 }
@@ -80,14 +77,6 @@ pub(in super::super) struct Hand<'a> {
 
 impl Commenting {
     pub(super) fn new(view: CommentView) -> Self {
-        let mut keys: Vec<(Modifiers, Key, CommentCommand)> = COMMENT_COMMANDS
-            .iter()
-            .filter_map(|(c, spec)| {
-                let (m, k) = chord_keys(&KeyChord::parse(spec.key?)?)?;
-                Some((m, k, *c))
-            })
-            .collect();
-        keys.sort_by_key(|(m, ..)| core::cmp::Reverse(u8::from(m.command) + u8::from(m.shift) + u8::from(m.alt)));
         Self {
             view,
             lane: LaneLayout::default(),
@@ -99,11 +88,6 @@ impl Commenting {
             unplaced_open: false,
             confirm_discard: false,
             chip_hover: None,
-            keys,
-            compose_key: EDIT_COMMANDS
-                .iter()
-                .find(|s| s.command == EditCommand::Comment)
-                .and_then(|s| chord_keys(&KeyChord::parse(s.key?)?)),
             compose_asked: false,
         }
     }
@@ -147,11 +131,7 @@ impl Commenting {
         if ui.ctx().memory(|m| m.focused().is_some()) {
             return;
         }
-        if editing.is_none()
-            && writer
-            && let Some((m, k)) = self.compose_key
-            && ui.input_mut(|i| i.consume_key(m, k))
-        {
+        if editing.is_none() && writer && crate::input::pressed(ui, "comments.compose") {
             self.compose_asked = true;
             return;
         }
@@ -160,7 +140,10 @@ impl Commenting {
             self.view.unfocus();
             return;
         }
-        let pressed = self.keys.iter().find(|(m, k, _)| ui.input_mut(|i| i.consume_key(*m, *k))).map(|(.., c)| *c);
+        let pressed = command_keys(ui.ctx())
+            .into_iter()
+            .find(|(m, k, _)| ui.input_mut(|i| i.consume_key(*m, *k)))
+            .map(|(.., c)| c);
         if let Some(c) = pressed {
             self.command(c, view);
         }
@@ -254,13 +237,14 @@ fn refusal(e: &CommentError) -> String {
     }
 }
 
-/// `chord` as egui's modifiers and key; none for a key egui does not name.
-pub(super) fn chord_keys(chord: &KeyChord) -> Option<(Modifiers, Key)> {
-    let mut m = Modifiers::NONE;
-    m.command = chord.command;
-    m.shift = chord.shift;
-    m.alt = chord.alt;
-    Some((m, Key::from_name(&chord.key)?))
+/// The chords of the comment commands in `ctx`'s input map, the chords with more modifiers first.
+fn command_keys(ctx: &egui::Context) -> Vec<(Modifiers, Key, CommentCommand)> {
+    let mut keys: Vec<(Modifiers, Key, CommentCommand)> = COMMENT_COMMANDS
+        .iter()
+        .flat_map(|(c, spec)| crate::input::key_chords(ctx, spec.id).into_iter().map(|(m, k)| (m, k, *c)))
+        .collect();
+    keys.sort_by_key(|(m, ..)| core::cmp::Reverse(u8::from(m.command) + u8::from(m.shift) + u8::from(m.alt)));
+    keys
 }
 
 /// What the comment view needs of the timeline's data: track clocks from the catalogue, item spans the layout read.

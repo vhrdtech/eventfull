@@ -42,11 +42,11 @@ fn f_shows_the_video_page_s_viewer_fullscreen_and_f_or_escape_puts_it_back() {
 #[test]
 fn the_wheel_switch_picks_the_preset_for_the_window_s_views() {
     let mut h = video();
-    assert_eq!(input_map(&h.ctx).wheel, WheelPreset::Eventfull);
+    assert_eq!(input_map(&h.ctx).wheel.preset(), Some(WheelPreset::Eventfull));
     h.get_by_label_contains("Wheel: eventfull").click();
     h.run_steps(3);
     h.get_by_label("DaVinci Resolve").click();
     h.run_steps(3);
     assert_eq!(h.state().settings().wheel, "resolve", "kept with the switches");
-    assert_eq!(input_map(&h.ctx).wheel, WheelPreset::Resolve);
+    assert_eq!(input_map(&h.ctx).wheel.preset(), Some(WheelPreset::Resolve));
 }
