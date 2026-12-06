@@ -14,6 +14,9 @@
 //!   the device fails before its first frame ([`Fallback`]); a frame the GPU decodes is copied to memory, so frames
 //!   are the same either way. [`devices`] says which decode on this PC. On the CPU the decoder runs the
 //!   [`DecodeThreads`] the options give: one by default, or frame and slice threads up to one a core, the same frames.
+//! - [`FrameSet`]: a reader gives every frame, or only the frames on a grid, the decoder skipping the frames no
+//!   other refers to: a stream whose grid frames are its only reference frames reads at the grid's rate for the cost
+//!   of decoding those alone.
 //! - [`SoundReader`]: the sound of any span resampled to a rate and channel count, sample `k` at
 //!   `start + k / rate`, with a pre-roll before the span and silence where the file has no sound.
 //! - [`probe`]: a file's streams and length without decoding; [`runtime`]: the FFmpeg libraries in use.
@@ -100,7 +103,9 @@ pub use crate::sinks::{
 };
 pub use crate::sound::{SoundReader, SoundSpan};
 pub use crate::source::{SourceInfo, probe};
-pub use crate::video::{DecodeThreads, Fallback, Frame, FrameIter, Frames, PlaneRef, ThreadKind, VideoOptions, VideoReader, devices};
+pub use crate::video::{
+    DecodeThreads, Fallback, Frame, FrameIter, FrameSet, Frames, PlaneRef, ThreadKind, VideoOptions, VideoReader, devices,
+};
 
 /// The FFmpeg libraries this build runs on, as a run record names them: `libavcodec 62.11.100`.
 pub fn runtime() -> String {

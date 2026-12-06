@@ -13,6 +13,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 ## [Unreleased]
 
 ## [0.77.0] - 2026-12-06
+### Added
+
+- `VideoReader::set_frames` and `FrameSet::Grid`: only the frames on a rate's grid, reference frames alone decoded (TL-189).
 
 ### Changed
 
