@@ -9,6 +9,7 @@
 //!   known. A two-way map is strictly increasing, inverts exactly, composes along a [MapPath] and converts query spans
 //!   outward. A one-way map may map several source ranges onto one (an edit timeline's replay) and converts forward
 //!   only; a query on its target clock takes its [MapPiece]s. [Mapped::order] orders two points within their bounds.
+//!   [MapFit] fits a map to pairs of ticks seen on both clocks, such as a capture's frames and their arrival.
 //! - An [EpochChain] joins clocks of one counter by exact offsets, read through an `i128` [WideTick], for captures
 //!   longer than an `i64` covers at their tick.
 //! - An [AxisAnchor] gives a view f64 seconds from a tick of its reference clock, and an [Affine] per map segment.
@@ -49,7 +50,9 @@ pub use axis::{ANCHOR_DISTANCE_SPANS_MAX, Affine, AxisAnchor};
 pub use clock::{Clock, ClockError, ClockKey, ClockOrigin, Rate, Resolution};
 pub use epoch::{Epoch, EpochChain, EpochError, WideTick};
 pub use exact_units::{Ratio64, Rounding};
-pub use map::{ClockMap, ComposeError, ConvertError, MapError, MapPath, MapPiece, MapSegment, Mapped, Refit, SpanImage, TimeOrder};
+pub use map::{
+    ClockMap, ComposeError, ConvertError, FitError, MapError, MapFit, MapPath, MapPiece, MapSegment, Mapped, Refit, SpanImage, TimeOrder,
+};
 pub use period::{Period, SampleRate, SeriesTiming};
 pub use text::PushArgs;
 pub use tick::{At, ClockSpan, Tick, TickSpan, Ticks, TimeError};

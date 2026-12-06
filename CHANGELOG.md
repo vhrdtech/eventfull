@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `MapFit` fits a clock map to pairs of ticks seen on both clocks, within an error bound (CORE-28).
+
 ### Removed
 
 - **Breaking:** the newest segment no longer fades in: paused, a step never showed it (TL-179).

@@ -121,6 +121,9 @@ checked against the code on 3 Dec 2026.
     refused. A route composes the path's maps and reports them; a one-way map is walked forward only.
   - A manual segment from a tick on shifts a track's tail without rewriting an item (legacy `Track::timeshift`).
   - Where: `eventfull_store/src/clock_graph.rs`, `map_track.rs`. Tested: `eventfull_store/tests/it/clock_maps.rs`.
+  - `MapFit` fits pairs of ticks seen on both clocks (a capture's frames and their arrival) into continuous segments
+    within an error bound, the nominal rate kept where the pairs allow; a producer pushes them to a map track.
+    Where: `eventfull_time/src/map/fit.rs`. Tested: its unit tests; `eventfull_packets/tests/it/host_map.rs`.
   - Where: `eventfull_store/src/catalogue.rs`, `timeline.rs`; eventfull_view `ruler/clock.rs`; TL-23 the widget side.
   - A series lane draws through a map from its clock to the axis' (`SeriesLaneInput::map`), each piece by its own
     segment, a replay twice (`eventfull_view/src/series/through.rs`, tested in `tests/it/series_through.rs`).
