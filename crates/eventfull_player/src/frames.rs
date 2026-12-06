@@ -76,16 +76,19 @@ impl FrameSource for PlayerFrames {
         }
     }
 
-    /// The frame on screen or decoded ahead that stands for `ordinal`, the video's own frame before a stand-in.
+    /// The frame on screen or decoded ahead that stands for `ordinal`, the video's own frame before a stand-in; of
+    /// stand-ins the one that starts last, the nearest to the frame, the one on screen where two start together.
     fn full_picture(&self, ordinal: u64) -> Option<FullPicture> {
         let p = self.shared.pictures();
         let held = p.on_screen.iter().chain(p.queue.iter()).filter(|f| f.stands_for(ordinal));
-        let mut stand_in = None;
+        let mut stand_in: Option<&crate::OnScreen> = None;
         for f in held {
             if !f.stand_in {
                 return Some(FullPicture { picture: Arc::clone(&f.picture), stand_in: false });
             }
-            stand_in = Some(f);
+            if stand_in.is_none_or(|s| f.start > s.start) {
+                stand_in = Some(f);
+            }
         }
         stand_in.map(|f| FullPicture { picture: Arc::clone(&f.picture), stand_in: true })
     }

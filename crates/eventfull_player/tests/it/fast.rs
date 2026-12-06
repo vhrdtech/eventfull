@@ -37,12 +37,22 @@ struct Rig {
 }
 
 fn proxy(len: u64, log: &Log) -> FastVideo<Video> {
-    let index = fakes::index_at(len, PROXY_FPS, PROXY_GOP);
-    FastVideo { video: Video::at(index, PROXY_FPS, log), index: Arc::new(index) }
+    proxy_at(len, PROXY_FPS, log)
+}
+
+/// A fast video `len` frames long at `fps`, a keyframe every two seconds.
+fn proxy_at(len: u64, fps: u32, log: &Log) -> FastVideo<Video> {
+    let index = fakes::index_at(len, fps, 2 * u64::from(fps));
+    FastVideo { video: Video::at(index, fps, log), index: Arc::new(index) }
 }
 
 /// A player of the video without sound, the fast video `proxy_len` frames long, or none.
 fn rig(proxy_len: Option<u64>) -> Rig {
+    rig_at(proxy_len.map(|len| (len, PROXY_FPS)))
+}
+
+/// A player of the video without sound, the fast video `(frames, fps)`, or none.
+fn rig_at(fast: Option<(u64, u32)>) -> Rig {
     let (log, fast_log) = (Log::default(), Log::default());
     let video = Video::new(FRAMES, &log);
     let index = video.index;
@@ -52,7 +62,7 @@ fn rig(proxy_len: Option<u64>) -> Rig {
             video,
             thumbs: None,
             index: Some(Arc::new(index)),
-            fast: proxy_len.map(|len| proxy(len, &fast_log)),
+            fast: fast.map(|(len, fps)| proxy_at(len, fps, &fast_log)),
         }),
         sound: None,
         out: None,
@@ -69,7 +79,9 @@ fn rig(proxy_len: Option<u64>) -> Rig {
         log,
         fast_log,
         index,
-        proxy: fakes::index_at(proxy_len.unwrap_or(PROXY_FRAMES), PROXY_FPS, PROXY_GOP),
+        proxy: fast.map_or(fakes::index_at(PROXY_FRAMES, PROXY_FPS, PROXY_GOP), |(len, fps)| {
+            fakes::index_at(len, fps, 2 * u64::from(fps))
+        }),
     };
     assert!(r.player.wait_ready(WAIT));
     r
@@ -228,6 +240,32 @@ fn the_frame_source_gives_the_fast_picture_for_each_frame_it_stands_for() {
     for o in shown.ordinal..=shown.last {
         let full = frames.picture(o, PictureSize::Full).expect("the fast picture");
         assert!(Arc::ptr_eq(&full, &shown.picture), "frame {o}: the picture on screen");
+    }
+}
+
+#[test]
+fn of_two_fast_frames_standing_for_a_frame_the_frame_source_gives_the_later() {
+    // at 12 fps over 30 fps a fast frame's span ends inside a frame of the video, which the next fast frame starts:
+    // both stand for it, and the later picture is the nearer one, in either direction of play
+    let mut r = rig_at(Some((120, 12)));
+    let frames = r.player.frames().expect("a player with video");
+    for (times, from) in [(8, S), (-8, 9 * S)] {
+        r.seek(Tick(from));
+        r.player.play(Speed::new(times).expect("a speed"));
+        for _ in 0..30 {
+            r.step();
+            let shown = r.shown();
+            assert!(shown.fast, "{times}x: the fast video's picture");
+            for o in shown.ordinal..=shown.last {
+                let full = frames.picture(o, PictureSize::Full).expect("the fast picture");
+                let own = r.proxy.ordinal_at(shown.start).expect("a frame of the fast video");
+                assert!(
+                    ordinal_of(&full) >= own,
+                    "{times}x, frame {o}: fast frame {} before the {own} on screen",
+                    ordinal_of(&full)
+                );
+            }
+        }
     }
 }
 

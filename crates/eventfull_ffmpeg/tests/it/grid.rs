@@ -40,7 +40,12 @@ fn rate(num: u32) -> FrameRate {
 /// The recording re-encoded at 12 fps, a keyframe every 2 s from a fresh encoder, five B-frames that nothing refers
 /// to between reference frames: x264 with fixed B-frames and no pyramid.
 fn twelve_fps(dir: &Path) -> PathBuf {
-    let source = dir.join("recording.mp4");
+    twelve_fps_from(dir, "mp4")
+}
+
+/// [`twelve_fps`] of the recording written in the container `extension` names.
+fn twelve_fps_from(dir: &Path, extension: &str) -> PathBuf {
+    let source = dir.join("recording").with_extension(extension);
     synth::write(&source, &stamped()).expect("a synthetic recording");
     let out = dir.join("proxy.mkv");
     let options = |k: &str, v: &str| (k.to_owned(), v.to_owned());
@@ -140,4 +145,21 @@ fn the_reference_before_a_keyframe_is_never_on_screen() {
         .expect("seek");
     let frame = frames.next_frame().expect("read").expect("a frame on screen");
     assert_eq!(index(&frame), 165);
+}
+
+#[test]
+fn a_slot_between_a_frame_s_end_and_the_next_start_shows_that_frame() {
+    // Matroska keeps whole milliseconds: a 30 fps frame lasts 33 ms, and the next starts at 34 ms at times. The 12 fps
+    // slot at 166.67 ms falls after frame 4's 133 to 166 ms and before frame 5's 167 ms: frame 4 is still on screen.
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = twelve_fps_from(dir.path(), "mkv");
+    let mut proxy = VideoReader::open(&path, VideoOptions::only(HwDecode::Software)).expect("open");
+    let encoded: Vec<u32> = every(&mut proxy, whole()).into_iter().map(|(_, i)| i).collect();
+    let mut source = VideoReader::open(&dir.path().join("recording.mkv"), VideoOptions::only(HwDecode::Software)).expect("open");
+    let mut frames = source.frames(whole(), FrameShape::Planes, Step::Rate(rate(12))).expect("seek");
+    let mut on_screen = Vec::new();
+    while let Some(frame) = frames.next_frame().expect("read") {
+        on_screen.push(index(&frame));
+    }
+    assert_eq!(encoded, on_screen, "the encoder's slots show what a reader at 12 fps shows");
 }
