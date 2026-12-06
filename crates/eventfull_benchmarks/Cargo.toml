@@ -100,6 +100,7 @@ undocumented_unsafe_blocks = "warn"          # every unsafe block says in a SAFE
 unimplemented = "warn"                       # no stop-gaps: an unimplemented!() is a panic waiting in shipped code
 unnecessary_safety_doc = "warn"              # a # Safety section on a safe function sends readers looking for a contract that is not there
 cargo_common_metadata = "allow"              # keywords and categories matter only for published crates; package-description covers the rest
+redundant_feature_names = "allow"            # fakes sit behind a feature named test-support in every crate, a name the lint calls redundant
 multiple_crate_versions = "allow"            # spl's duplicate-versions checks this, with deny.toml's skip list
 indexing_slicing = "warn"                    # an index past the end panics; get() makes the miss a case the code handles
 float_cmp_const = "warn"                     # comparing a float to a constant exactly is almost always a bug

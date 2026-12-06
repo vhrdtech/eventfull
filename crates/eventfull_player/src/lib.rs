@@ -32,10 +32,6 @@
 //! Feature `test-support` gives `FakeAudioOut`, a sound device on a manual clock.
 //!
 //! Its items in `FEATURES.md`: `TL-104`, sound only and live runs `TL-177`.
-#![expect(
-    clippy::redundant_feature_names,
-    reason = "test-support is the name the rules give a crate's fakes feature"
-)]
 
 mod audio;
 mod extent;
