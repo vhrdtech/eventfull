@@ -1940,7 +1940,7 @@ impl ChunkCache {
         c: &ChunkLoc,
         cell: &dyn VerdictCell,
     ) -> Result<Result<Arc<ParsedChunk>, Damage>, StoreError> {
-        let read = read_checked(track, &c.entry(), false, cell, &|copy| self.copy((track, c), copy, Keep::Yes))?;
+        let read = read_checked(track, (&c.entry(), None), false, cell, &|copy| self.copy((track, c), copy, Keep::Yes))?;
         if read.is_err() {
             self.lock().remove(&Self::key(c));
             self.changes.fetch_add(1, Ordering::Release);

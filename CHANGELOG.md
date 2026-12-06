@@ -12,6 +12,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- **Breaking:** `ChunkRef` gains `grid_start`, the grid start mark of its index entry (TL-98).
+
+### Changed
+
+- A series timeline reads a chunk head per grid, not per chunk: other chunks go on by their entries (TL-98).
+- A damaged head inside a grid shows at samples, strict summaries or verify, not in timeline damage (TL-98).
+- ww_tape gains `GridFollow`, the rule series timelines follow grids by (TL-98).
+
 ## [0.67.0] - 2026-12-06
 
 ### Added

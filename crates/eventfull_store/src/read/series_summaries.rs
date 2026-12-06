@@ -1015,6 +1015,7 @@ mod tests {
             latest_end: 0,
             range: None,
             relation_break: false,
+            grid_start: false,
         }
     }
 

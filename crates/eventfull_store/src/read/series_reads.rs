@@ -123,9 +123,10 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
         skipped.clear();
         let chunks = self.chunks_in(&range);
         if self.checks == ChunkChecks::Strict {
-            self.check_unverified(chunks.clone())?;
-            // a chunk's grid is judged against the chunks before it: their heads, none of their bodies
+            // a chunk's grid is judged against the chunks before it, from their entries and the heads they don't
+            // tell, none of their bodies; the check then holds each chunk's head to the grid the timeline took
             self.chain.series_read_to(self.track, range.end)?;
+            self.check_unverified(chunks.clone())?;
         }
         let answer = |ci: usize| self.dir.answer(ci, self.salvage);
         // a pruned track's nodes are all there is of its samples: they hold, their chunks are gone, not bad
@@ -184,15 +185,17 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
     /// Check now the blocks of the chunks holding samples `range`, as [EventReads::verify](super::EventReads::verify)
     /// does: each chunk whose verdict doesn't answer damage already is read again from its backing, an intact one
     /// too, and what was found recorded for every reader of the track's verdicts. The series timeline judges a chunk by
-    /// the chunks before it, so verify also builds it up to the range's end: the heads of the chunks before the range,
-    /// never their bodies, once per reader ([ChainReader::series_timeline] gives the cost); a refusal is recorded as
-    /// the chunk failing.
+    /// the chunks before it, so verify first builds it up to the range's end, from the index entries and the heads they
+    /// don't tell, never a body, once per reader ([ChainReader::series_timeline] gives the cost); a refusal, or a head
+    /// that says another grid than the one the timeline took, is recorded as the chunk failing.
     ///
     /// # Panics
     ///
     /// Only on a broken invariant of this crate: each chunk index names a chunk of the directory.
     pub fn verify(&self, range: Range<u64>) -> Result<Verified, StoreError> {
         let chunks = self.chunks_in(&range);
+        // the timeline first: the check holds each chunk's head to the grid it took
+        self.chain.series_read_to(self.track, range.end)?;
         let mut checked = 0;
         for ci in chunks.clone() {
             if self.dir.answer(ci, self.salvage) == Answer::Read {
@@ -200,7 +203,6 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
                 checked += 1;
             }
         }
-        self.chain.series_read_to(self.track, range.end)?;
         // a pruned chunk is not damage: its payload is gone on purpose, its summaries hold
         let mut damaged: Vec<Damage> = chunks
             .filter(|ci| self.dir.answer(*ci, self.salvage) == Answer::Damage && self.dir.verdict(*ci) != Verdict::Pruned)

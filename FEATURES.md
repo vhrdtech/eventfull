@@ -1097,8 +1097,12 @@ checked against the code on 3 Dec 2026.
   - Open: layers pinned to another run (TRK-19).
 - 🚧 **TL-98 series-first-list**
   - The widget's first list over a 10 h series at full zoom-out; 64 KiB summary blocks, kept definitions cut it.
-  - Where: `eventfull_store/src/write.rs`, `parts.rs`.
-  - Open: `ChainReader::series_timeline` reads every chunk's head; waits for ww_tape grid marks in index entries.
+  - `ChainReader::series_timeline` reads a head per grid: chunks inside a grid go on by their entries' marks
+    (ww_tape `GridFollow`).
+  - The one chunk check holds a series chunk's head to the grid the timeline took it on.
+  - Where: `eventfull_store/src/write.rs`, `parts.rs`, `read/mod.rs` (`series_read_to`), `read/check.rs`.
+  - Tested: `tests/it/series_verdicts.rs` (`a_timeline_reads_a_head_per_grid_not_per_chunk`), `tests/it/grid_marks.rs`.
+  - Open: the open cost at 1 TB (about 1 M index entries) is not measured yet.
     Since TL-181 that read is in the frame that first shows the lane: 2 ms at 1 h, 0.2 to 3.4 s at 3 h and 10 h.
 - ✅ **TL-99 packet-rows**
   - With time down, events draw as packet rows (`packets::layout_into`, `Decoder::packet`); a selected row opens an

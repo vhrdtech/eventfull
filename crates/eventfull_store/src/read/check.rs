@@ -12,7 +12,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eventfull_core::TrackId;
-use ww_tape::BlockKind;
+use ww_tape::{BlockKind, SeriesGrid};
 
 use crate::error::StoreError;
 use crate::read::directory::Entry;
@@ -57,10 +57,12 @@ pub(crate) struct Good {
 }
 
 /// Whether parsed chunk `p` is chunk `e` of track `track`: its head says what the entry says and its columns read,
-/// an events chunk's times and payloads, a series chunk's samples column.
-pub(crate) fn matches(p: &ParsedChunk, track: TrackId, e: &Entry) -> bool {
+/// an events chunk's times and payloads, a series chunk's samples column. A series chunk's head carries `grid` when
+/// given: the grid its track's timeline took it on from the index entries alone, its head unread
+/// ([ww_tape::GridFollow]).
+pub(crate) fn matches(p: &ParsedChunk, track: TrackId, e: &Entry, grid: Option<SeriesGrid>) -> bool {
     let Some(h) = p.head() else { return false };
-    let same = head_matches(&h, track, e);
+    let same = head_matches(&h, track, e) && grid.is_none_or(|g| h.grid == Some(g));
     let readable = || match h.kind {
         BlockKind::Events => {
             p.times().is_some_and(|t| t.as_ref().is_ok_and(|t| t.len() as u64 == e.count)) && p.payloads().is_some_and(|p| p.is_ok())
@@ -81,11 +83,11 @@ pub(crate) fn head_matches(h: &ww_tape::ChunkHead, track: TrackId, e: &Entry) ->
         && h.latest_end == e.latest_end
 }
 
-/// Chunk `e` of track `track`, fetched by `fetch`, checked, a salvage taken in a `salvage` read; its damage
-/// when it doesn't read or its verdict answers damage. What was found moves `verdict` forward.
+/// Chunk `e` of track `track`, fetched by `fetch`, checked ([matches] with `grid`), a salvage taken in a `salvage`
+/// read; its damage when it doesn't read or its verdict answers damage. What was found moves `verdict` forward.
 pub(crate) fn read_checked(
     track: TrackId,
-    e: &Entry,
+    (e, grid): (&Entry, Option<SeriesGrid>),
     salvage: bool,
     verdict: &dyn VerdictCell,
     fetch: &dyn Fn(Copy) -> Result<Fetched, StoreError>,
@@ -102,7 +104,7 @@ pub(crate) fn read_checked(
             Fetched::Parsed(p) => Some(p),
             Fetched::Bad => None,
         };
-        match p.filter(|p| matches(p, track, e)) {
+        match p.filter(|p| matches(p, track, e, grid)) {
             Some(p) if p.is_intact() => return Ok(found(verdict, Verdict::Intact, salvage, e, Good { chunk: p })),
             // a read that doesn't salvage takes no salvaged copy, whoever salvaged it
             Some(p) if salvage => salvaged = Some(p),
@@ -174,7 +176,7 @@ mod tests {
             last_tick: 3,
             latest_end: 3,
         };
-        assert!(matches(&series_chunk(ColumnKind::Samples), TrackId(7), &e));
-        assert!(!matches(&series_chunk(ColumnKind::Other(200)), TrackId(7), &e));
+        assert!(matches(&series_chunk(ColumnKind::Samples), TrackId(7), &e, None));
+        assert!(!matches(&series_chunk(ColumnKind::Other(200)), TrackId(7), &e, None));
     }
 }

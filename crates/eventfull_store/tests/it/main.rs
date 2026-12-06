@@ -19,6 +19,7 @@ mod fixed_rate;
 mod follow;
 mod format;
 mod gaps;
+mod grid_marks;
 mod handles;
 mod input;
 mod live;

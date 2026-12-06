@@ -690,7 +690,7 @@ impl<'a> EventReads<'a> {
             }
             self.fetched((self.fetch)(given, copy, Keep::Yes))
         };
-        let read = read_checked(self.track, e, self.salvage, &self.dir.cell(i), &fetch)?;
+        let read = read_checked(self.track, (e, None), self.salvage, &self.dir.cell(i), &fetch)?;
         // a kept copy that read again is kept already, its use counted by the fetch
         if let Some((cache, key)) = kept.filter(|_| !(hit.get() && read.is_ok())) {
             // a copy that read is kept for the reads after this one; one found bad is let go
@@ -733,7 +733,7 @@ impl<'a> EventReads<'a> {
         let given = self.dir.given(i);
         let fetch = |copy| self.fetched((self.fetch)(given, if backing { Copy::Backing } else { copy }, Keep::No));
         // the damage found is the verdict's
-        let _found = read_checked(self.track, e, self.salvage, &self.dir.cell(i), &fetch)?;
+        let _found = read_checked(self.track, (e, None), self.salvage, &self.dir.cell(i), &fetch)?;
         Ok(())
     }
 
