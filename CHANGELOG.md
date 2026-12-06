@@ -12,6 +12,19 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- A clip's edge drags to trim it within its sources; Alt trims one half of a linked pair (TL-166).
+- `Editor::trim`, `begin_trim`, `clips::trim_clip`, `source_reach`, `Edge`, `Trim`, `Gesture::Trim` (TL-166).
+- Copy, cut, paste at the playhead and duplicate of user items (Ctrl+C, X, V, D): `Editor::copy`, `Clipboard` (TL-167).
+- An Alt-drag of a user item moves a copy and leaves it: `Gesture::copying` (TL-167).
+- Drags snap to the playhead too, and to every anchor of a clip (IX-6).
+
+### Changed
+
+- **Breaking:** `Gesture::finish` returns a `Result`; `Gesture::Move` has a `copy` field (TL-166, TL-167).
+- **Breaking:** `EditCommand::Copy`, `Cut`, `Paste`, `Duplicate`, `IntentError::PastSource`, `NothingCopied` (TL-166, TL-167).
+
 ## [0.73.0] - 2026-12-06
 
 ### Added

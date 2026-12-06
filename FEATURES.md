@@ -1635,13 +1635,25 @@ checked against the code on 3 Dec 2026.
   - Tested: as TL-164; view `a_ripple_leaves_an_unlocked_track_in_place`, `a_lanes_sync_lock_is_set_by_command`,
     `a_lane_saved_before_its_sync_lock_is_locked`. Open: user items of other lanes (markers, comments) moving with the
     clips; a ripple of a selected gap.
-- 📋 **TL-166 trim-edges**
-  - A clip's edge drags either way within its source; the linked clip follows unless a modifier unlinks it; edges snap
-    to the playhead and other edges (IX-6).
-- 📋 **TL-167 clip-clipboard**
-  - Copy, cut and paste of the selected clips and user items, pasted at the playhead; duplicate in place; an Alt-drag
-    moves a copy and leaves the original.
-  - Open: paste across projects; the lane cut, copy and paste of TRK keep their own commands.
+- ✅ **TL-166 trim-edges**
+  - A clip's edge drags either way; what each source plays grows or shrinks with it at the clip's speed, rounded down
+    to a source tick. It never plays past what its source's track holds (`IntentError::PastSource`), nor over another
+    clip. The linked anchors whose edge lies with it follow; with Alt held only the dragged half moves, the item staying
+    linked (an L or J cut). Edges snap to the playhead and other edges (IX-6). One entry per trim, one undo.
+  - Where: `eventfull_view/src/clips.rs` (`trim_clip`, `source_reach`, `Edge`, `Trim`), `edit/gesture.rs`
+    (`Gesture::Trim`), `edit/mod.rs` (`Editor::trim`, `begin_trim`); `eventfull_timeline/src/widget/edit.rs`.
+  - Tested: view `tests/it/trim.rs`; timeline kittest `an_audio_clip_trims_both_ways_and_not_past_its_source`.
+  - Open: a ripple trim that moves the later clips; a roll of two touching edges; a slip of the source under a clip.
+- ✅ **TL-167 clip-clipboard**
+  - Copy (Ctrl+C), cut (Ctrl+X) and paste (Ctrl+V) of the selected clip or user item with its children, pasted with
+    its first tick at the playhead on the tracks it came from; duplicate (Ctrl+D) puts a copy right after it. An
+    Alt-drag of an item moves a copy and leaves the item. Each is one entry, one undo; a clip pasted onto another is
+    refused (`IntentError::Overlap`). A window's copy, cut and paste events reach the same commands.
+  - Where: `eventfull_view/src/edit/clipboard.rs` (`Clipboard`, `deletes`), `edit/mod.rs` (`Editor::copy`, `cut`,
+    `paste`, `duplicate`), `edit/gesture.rs` (`Gesture::copying`), `edit/keys.rs`; `eventfull_timeline/src/widget/edit.rs`.
+  - Tested: view `tests/it/trim.rs`; timeline kittest `a_copied_pair_pastes_at_the_playhead`, `an_alt_drag_leaves_a_copy`.
+  - Open: a selection of several items; paste across projects; paste onto other tracks; the lane cut, copy and paste
+    of TRK keep their own commands.
 - ✅ **TL-168 viewer-zoom**
   - The wheel over `FrameView` zooms the picture about the pointer, up to 64 times; a drag pans it; a double-click fits
     it again. The zoom is a view only; it changes no clip.
@@ -1742,7 +1754,8 @@ that model; the new viewer starts here.
 - 📋 **IX-5 hover-measurement**
   - Hovering an event shows its duration, gaps to its kind's neighbours and local rate; click, move, click spans tracks.
 - 🚧 **IX-6 snapping**
-  - User item moves, resizes and new spans snap to event and user item edges within `SNAP_PX` (6 points) (`Snap`).
+  - User item moves, resizes, clip trims and new spans snap to event and user item edges, every anchor of a clip, and
+    the playhead within `SNAP_PX` (6 points) (`Snap`).
   - Where: `eventfull_view/src/edit/snap.rs`, `eventfull_timeline/src/widget/edit.rs`.
   - Tested: `eventfull_view/tests/it/edit.rs` (`snapping_to_item_edges`), `eventfull_timeline/tests/ui/edit.rs`
     (`a_drag_snaps_to_an_item_edge`).

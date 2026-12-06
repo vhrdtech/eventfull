@@ -24,6 +24,14 @@ pub enum EditCommand {
     RippleDelete,
     /// Every clip under the cursor, the playhead, cut there (TL-164).
     Split,
+    /// The selected item copied with its children (TL-167).
+    Copy,
+    /// The selected item copied and deleted with its children (TL-167).
+    Cut,
+    /// What was copied pasted at the cursor, the playhead, on the tracks it came from (TL-167).
+    Paste,
+    /// The selected item copied in place: a clip's copy right after it, on its tracks (TL-167).
+    Duplicate,
     /// The blade picked: a click on a clip cuts it and every clip linked to it at the click, until the tool is dropped
     /// (TL-164).
     Blade,
@@ -73,6 +81,10 @@ pub const EDIT_COMMANDS: &[EditCommandSpec] = &[
     spec(EditCommand::RippleDelete, "edit.ripple_delete", "Ripple delete", Some("Shift+Delete")),
     spec(EditCommand::Split, "edit.split", "Split at playhead", Some("Ctrl+B")),
     spec(EditCommand::Blade, "edit.blade", "Blade", Some("B")),
+    spec(EditCommand::Copy, "edit.copy", "Copy", Some("Ctrl+C")),
+    spec(EditCommand::Cut, "edit.cut", "Cut", Some("Ctrl+X")),
+    spec(EditCommand::Paste, "edit.paste", "Paste at playhead", Some("Ctrl+V")),
+    spec(EditCommand::Duplicate, "edit.duplicate", "Duplicate", Some("Ctrl+D")),
     spec(EditCommand::Undo, "edit.undo", "Undo edit", Some("Ctrl+Z")),
     spec(EditCommand::Redo, "edit.redo", "Redo edit", Some("Ctrl+Shift+Z")),
     spec(EditCommand::DrawStroke, "edit.draw_stroke", "Draw a stroke", Some("D")),
