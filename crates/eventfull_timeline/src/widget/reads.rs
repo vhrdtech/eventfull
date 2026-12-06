@@ -28,6 +28,7 @@ use eventfull_store::{
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, TrackDecoder};
 use eventfull_view::events::{EventLaneError, EventLayer, EventLayers};
+use eventfull_view::frames::FramesError;
 use eventfull_view::icons::{IconLane, IconLaneInput};
 use eventfull_view::jump::{Neighbours, event_neighbours, series_blocks, series_neighbours};
 use eventfull_view::series::{Extents, RangeRule, SeriesChains, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
@@ -50,6 +51,8 @@ pub enum LaneError {
     RunFailed,
     /// No route of maps joins the track's clock to the view's (TL-23).
     Route(RouteRefused),
+    /// The picture lane's frames could not be tiled (TL-38).
+    Frames(FramesError),
 }
 
 impl core::fmt::Display for LaneError {
@@ -62,6 +65,7 @@ impl core::fmt::Display for LaneError {
             Self::NotReadable => f.write_str("the track is not readable from its run yet"),
             Self::RunFailed => f.write_str("the track's run could not be opened"),
             Self::Route(e) => write!(f, "no map to the view's clock: {e}"),
+            Self::Frames(e) => write!(f, "picture lane: {e}"),
         }
     }
 }
@@ -73,6 +77,7 @@ impl std::error::Error for LaneError {
             Self::Events(e) => Some(e),
             Self::Series(e) => Some(e),
             Self::Route(e) => Some(e),
+            Self::Frames(e) => Some(e),
             Self::NoClock | Self::NotReadable | Self::RunFailed => None,
         }
     }

@@ -18,6 +18,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A picture lane draws frames on their media clock through a clock map to the view's clock (TL-38).
 - The timeline draws a series on a mapped clock through the store's route, in the view's group (TL-23).
 - `SampleStore::with_media_clock`: a camera's frames and sound level on a media clock mapped to the host's (TL-23).
+- `Timeline::set_frames` shows a track's lane as a host's frames, through the route to the view's clock (TL-38).
+- `GpuLanes` draws picture lanes' pictures; `eventfull_timeline::pictures` paints their marks (TL-38).
 
 ### Changed
 
@@ -25,6 +27,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `FramesError::Map` refuses a map that does not run from the frames' clock to the view's (TL-38).
 - **Breaking:** `eventfull_packets::synth::Stream` takes a frame rate and a time base; `Stream::at_fps` makes the old shape (TL-38).
 - **Breaking:** `LaneError::Route` says why a lane has no map to the view's clock (TL-23).
+- **Breaking:** `Body::Pictures` is a new lane body for surface providers; `LaneError::Frames` a picture lane's failure (TL-38).
 
 ## [0.66.0] - 2026-12-06
 

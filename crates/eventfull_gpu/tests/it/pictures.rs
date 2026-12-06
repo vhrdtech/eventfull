@@ -6,11 +6,14 @@ use std::sync::{Arc, Mutex};
 
 use egui::{Painter, Rect, Ui, pos2, vec2};
 use egui_kittest::SnapshotOptions;
-use eventfull_gpu::GpuPictures;
+use eventfull_core::TrackId;
 use eventfull_gpu::pictures::{fit, paint_frame_view, paint_picture_lane};
+use eventfull_gpu::{GpuLanes, GpuPictures};
 use eventfull_picture::{Matrix, Picture, PixelFormat, Plane, Range, YuvColour};
 use eventfull_sample_decoders::video::SampleVideo;
 use eventfull_time::{AxisAnchor, Clock, SampleRate, Tick};
+use eventfull_timeline::frame::AlongMap;
+use eventfull_timeline::surface::{Body, Layer, Surface, paint_lane};
 use eventfull_timeline::theme::Theme;
 use eventfull_view::frames::{FrameView, PictureLane, PictureLaneInput};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
@@ -334,6 +337,27 @@ fn frame_view_off_the_frames_says_so() {
     snapshot(h, "frame_view_none");
 }
 
+/// Lays `lane` out of `video` over `window` seconds, `cursor` marked, for a body of `size` with time along `o`.
+fn lay(lane: &mut PictureLane, video: &SampleVideo, p: &Painter, (o, size): (Orientation, [f32; 2]), window: (f64, f64), cursor: Tick) {
+    let c = clock();
+    let w = Window::new(AxisAnchor::new(c.key(), Tick(0)), window.0, window.1).expect("a window");
+    let (along, across) = match o {
+        Orientation::Horizontal => (size[0], size[1]),
+        Orientation::Vertical => (size[1], size[0]),
+    };
+    let axis = TimeAxis::new(&c, w, Viewport::new(f64::from(along)).expect("a length"), NO_SPANS, IdleMode::Folded).expect("an axis");
+    let input = PictureLaneInput {
+        clock: &c,
+        map: None,
+        axis: &axis,
+        orientation: o,
+        thickness: across,
+        pixels_per_point: p.ctx().pixels_per_point(),
+        cursor: Some(cursor),
+    };
+    lane.layout(video, &input).expect("laid out");
+}
+
 /// The picture lane over `window` seconds, `cursor` marked, in a body of `size`.
 fn lane(
     theme: &Theme,
@@ -345,26 +369,59 @@ fn lane(
     let (video, theme) = (video(), *theme);
     let mut lane = PictureLane::default();
     render(size, &theme, move |p, pictures| {
-        let c = clock();
-        let w = Window::new(AxisAnchor::new(c.key(), Tick(0)), window.0, window.1).expect("a window");
-        let (along, across) = match o {
-            Orientation::Horizontal => (size[0], size[1]),
-            Orientation::Vertical => (size[1], size[0]),
-        };
-        let axis = TimeAxis::new(&c, w, Viewport::new(f64::from(along)).expect("a length"), NO_SPANS, IdleMode::Folded).expect("an axis");
-        let input = PictureLaneInput {
-            clock: &c,
-            map: None,
-            axis: &axis,
-            orientation: o,
-            thickness: across,
-            pixels_per_point: p.ctx().pixels_per_point(),
-            cursor: Some(cursor),
-        };
-        lane.layout(&*video, &input).expect("laid out");
+        lay(&mut lane, &video, p, (o, size), window, cursor);
         let body = Rect::from_min_size(pos2(0.0, 0.0), vec2(size[0], size[1]));
         paint_picture_lane(p, body, o, &theme, pictures, &lane);
     })
+}
+
+/// The picture lane of [lane] as the widget draws it (TL-38): its body handed to [GpuLanes] as a surface, its marks
+/// painted over it.
+fn lane_in_provider(theme: &Theme, o: Orientation, size: [f32; 2], window: (f64, f64), cursor: Tick) -> egui::ColorImage {
+    let (video, theme) = (video(), *theme);
+    let mut lane = PictureLane::default();
+    let (builder, render_state) = gpu_harness();
+    let mut lanes: Option<GpuLanes> = None;
+    let mut h = builder.with_size(vec2(size[0], size[1])).build_ui(move |ui: &mut Ui| {
+        if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
+            return;
+        }
+        let p = ui.ctx().layer_painter(egui::LayerId::background());
+        p.rect_filled(ui.ctx().content_rect(), 0.0, theme.colors.bg);
+        let provider = lanes.get_or_insert_with(|| GpuLanes::new(ui.ctx(), Some(&render_state)).expect("a wgpu render state"));
+        lay(&mut lane, &video, &p, (o, size), window, cursor);
+        let body = Rect::from_min_size(pos2(0.0, 0.0), vec2(size[0], size[1]));
+        p.rect_filled(body, 0.0, theme.colors.surface);
+        let surface = Surface {
+            track: TrackId(1),
+            rect: body,
+            clip: body,
+            orientation: o,
+            body: Body::Pictures(&lane),
+            layer: Layer::default(),
+            along: AlongMap::SAME,
+            focus: None,
+        };
+        paint_lane(&p, provider, &theme, &surface);
+    });
+    h.run();
+    let img = h.render().expect("render with wgpu");
+    let px = [img.width() as usize, img.height() as usize];
+    egui::ColorImage::from_rgba_unmultiplied(px, img.as_raw())
+}
+
+/// The widget's picture lane, drawn by [GpuLanes], shows what [paint_picture_lane] draws: the same pictures and the
+/// cursor's outline, pixel for pixel.
+#[test]
+fn gpu_lanes_draw_a_picture_lane_as_its_painter_does() {
+    let at = (Orientation::Horizontal, [600.0, 36.0], (1.0, 0.25), Tick(S + S / 10));
+    let (alone, _) = lane(&Theme::LIGHT, at.0, at.1, at.2, at.3);
+    let through = lane_in_provider(&Theme::LIGHT, at.0, at.1, at.2, at.3);
+    assert_eq!(alone.size, through.size);
+    let differ = alone.pixels.iter().zip(&through.pixels).filter(|(a, b)| a != b).count();
+    assert_eq!(differ, 0, "{differ} pixels differ");
+    let lit = through.pixels.iter().filter(|c| **c != Theme::LIGHT.colors.surface).count();
+    assert!(lit > through.pixels.len() / 2, "pictures drawn: {lit} pixels off the surface colour");
 }
 
 /// Zoomed in: a quarter second over 600 points, 80 a frame, tiles of 64: each frame its own tile; the cursor's frame

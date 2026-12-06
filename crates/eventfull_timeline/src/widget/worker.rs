@@ -34,6 +34,7 @@ use eventfull_view::{IdleMode, LaneMap, NO_SPANS, Orientation, TimeAxis, Viewpor
 
 use super::convert::{self, ConvertAsk, Converted};
 use super::glyphs::Glyphs;
+use super::pictures::Pictured;
 use super::reads::{Edge, LaneError, Readers, Runs};
 use super::routes::Routes;
 use super::settings::SnapAsk;
@@ -72,6 +73,8 @@ pub(crate) struct LaneAsk {
     pub width: NumberWidth,
     /// How the lane draws its track: as its kind draws it, or as icons (TL-162).
     pub form: LaneForm,
+    /// The host handed frames for its track: the lane shows them as tiles (TL-38).
+    pub pictures: bool,
 }
 
 /// A shared value range of a request: an overlay lane's host and which of its two ranges.
@@ -208,6 +211,8 @@ pub(crate) enum LaneBody {
     Packets(Box<PacketLane>),
     /// An icon lane (TL-162).
     Icons(Box<IconLane>),
+    /// A picture lane, tiled on the UI thread from what the worker found (TL-38).
+    Pictures(Box<Pictured>),
     /// Why it could not be laid out.
     Failed(Arc<LaneError>),
 }
@@ -691,7 +696,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
                 list.pending |= match body {
                     LaneBody::Events(l) => l.bins_pending,
                     LaneBody::Packets(l) => l.events().bins_pending,
-                    LaneBody::Series(_) | LaneBody::Icons(_) | LaneBody::Empty | LaneBody::Failed(_) => false,
+                    LaneBody::Series(_) | LaneBody::Icons(_) | LaneBody::Pictures(_) | LaneBody::Empty | LaneBody::Failed(_) => false,
                 }
             }
         }
@@ -802,6 +807,9 @@ fn lay_out_lane(
 ) -> Result<(), LaneError> {
     let described = readers.described(store, facts.run)?;
     let clock = described.clocks.values().find(|k| k.key() == facts.clock).ok_or(LaneError::NoClock)?;
+    if ask.pictures {
+        return lay_out_pictures((clock, map), ask.clock, body);
+    }
     let def = described.track_by_id(facts.id);
     let states = def.is_some_and(|d| d.repeat.state().is_some());
     if ask.form == LaneForm::Icons && def.is_some_and(IconTrack::drawable) {
@@ -855,6 +863,27 @@ fn lay_out_lane(
             readers.series(store, facts, &input, lane)
         }
     }
+}
+
+/// Finds what a picture lane is tiled from on the UI thread, into `body` (TL-38): its track's `clock`, which its frames
+/// count, the route `map` to the view's clock, and its group's `own` clock when it is laid out on that clock's axis.
+fn lay_out_pictures(
+    (clock, map): (&Clock, Result<Option<&Arc<ClockMap>>, LaneError>),
+    own: Option<ClockKey>,
+    body: &mut LaneBody,
+) -> Result<(), LaneError> {
+    let map = map?.cloned();
+    match body {
+        LaneBody::Pictures(p) => {
+            if p.clock != *clock {
+                p.clock.clone_from(clock);
+            }
+            p.map = map;
+            p.own = own;
+        }
+        _ => *body = LaneBody::Pictures(Box::new(Pictured { clock: clock.clone(), map, own })),
+    }
+    Ok(())
 }
 
 /// Lays out the icon lane of `facts`, a series or a state track, `across_px` thick, into `body` (TL-162): its renderer

@@ -9,7 +9,8 @@
 //! pills, counts, cuts) stay with `eventfull_timeline`'s egui painters, drawn after the bodies.
 //!
 //! Video frames (TL-38) are [pictures]: a frame's YUV planes uploaded as textures and turned into RGB in the shader
-//! by [GpuPictures], for the frame view at the cursor and a picture lane's tiles.
+//! by [GpuPictures], for the frame view at the cursor and a picture lane's tiles. [GpuLanes] draws the picture lanes
+//! of the widget through a [GpuPictures] of its own.
 //!
 //! Drawing needs eframe's wgpu renderer: [GpuLanes::new] and [GpuPictures::new] refuse without its render state, as
 //! under glow.
@@ -49,10 +50,16 @@ impl std::error::Error for NoWgpu {}
 ///
 /// Keep one with the timeline and hand it to the widget each frame. Each [SurfaceProvider::begin] to
 /// [SurfaceProvider::finish] fills a batch of its own, so lanes drawn one by one in a frame
-/// ([paint_lane](eventfull_timeline::surface::paint_lane)) each get theirs. A warm frame allocates nothing.
+/// ([paint_lane](eventfull_timeline::surface::paint_lane)) each get theirs. Picture lanes' bodies (TL-38) go to a
+/// [GpuPictures] callback of their own beside the batch. A warm frame allocates nothing; one with pictures among its
+/// bodies allocates the list of its two shapes.
 pub struct GpuLanes {
     ctx: egui::Context,
     batches: Vec<Batch>,
+    /// The picture lanes' pictures.
+    pictures: GpuPictures,
+    /// Pictures began since [SurfaceProvider::begin].
+    pictured: bool,
     /// Batches taken in the current pass.
     used: usize,
     pass: u64,
@@ -78,6 +85,8 @@ impl GpuLanes {
         Ok(Self {
             ctx: ctx.clone(),
             batches: Vec::new(),
+            pictures: GpuPictures::new(ctx, Some(render_state))?,
+            pictured: false,
             used: 0,
             pass: u64::MAX,
             bounds: Rect::NOTHING,
@@ -101,8 +110,9 @@ fn draw(batch: &mut Batch, theme: &Theme, surface: &Surface<'_>, ppp: f32) {
         Body::Events(lane) => events::draw(batch, &f, theme, (lane, surface.focus, surface.layer.colour.map(|h| h.colour)), ppp),
         Body::Series(lane) => series::draw(batch, (&f, surface.clip), theme, (lane, surface.layer), ppp),
         Body::Packets(lane) => packets::draw(batch, &f, theme, (lane, surface.layer.colour.map(|h| h.colour)), ppp),
-        // icons are drawn by their renderers through egui's painter (TL-162)
-        Body::Icons(_) => {}
+        // icons are drawn by their renderers through egui's painter (TL-162); pictures are textures of their own, drawn
+        // by GpuPictures (TL-38)
+        Body::Icons(_) | Body::Pictures(_) => {}
     }
 }
 
@@ -136,10 +146,20 @@ impl SurfaceProvider for GpuLanes {
             (self.pass, self.used) = (pass, 0);
         }
         self.bounds = Rect::NOTHING;
+        self.pictured = false;
         self.batch().clear();
     }
 
     fn surface(&mut self, theme: &Theme, surface: &Surface<'_>) {
+        if let Body::Pictures(lane) = surface.body {
+            if !self.pictured {
+                self.pictures.begin();
+                self.pictured = true;
+            }
+            let f = Frame::body(surface.rect, surface.orientation, surface.along);
+            pictures::draw_tiles(&mut self.pictures, &f, surface.clip, lane);
+            return;
+        }
         let ppp = self.ctx.pixels_per_point();
         self.bounds = self.bounds.union(surface.clip);
         draw(self.batch(), theme, surface, ppp);
@@ -150,7 +170,12 @@ impl SurfaceProvider for GpuLanes {
         let batch = self.batch();
         let shape = (!batch.is_empty()).then(|| batch.paint(bounds));
         self.used += 1;
-        shape
+        let pictures = if self.pictured { self.pictures.finish() } else { None };
+        self.pictured = false;
+        match (shape, pictures) {
+            (Some(lanes), Some(pictures)) => Some(Shape::Vec(vec![lanes, pictures])),
+            (lanes, pictures) => lanes.or(pictures),
+        }
     }
 }
 

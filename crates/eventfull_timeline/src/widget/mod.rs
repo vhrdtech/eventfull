@@ -22,6 +22,7 @@ mod jump;
 mod lane_menu;
 mod layers;
 mod pan;
+mod pictures;
 mod reads;
 mod routes;
 mod select;
@@ -46,6 +47,7 @@ use eventfull_view::{
 pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::{Checked, ItemTime, Mark};
+use eventfull_view::frames::FrameSource;
 use eventfull_view::icons::LaneForm;
 use eventfull_view::packets::{LaneLook, RowRule};
 use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, SeriesBudget};
@@ -227,6 +229,8 @@ pub struct Timeline {
     comments: Option<comments::Commenting>,
     /// What the commentary lane's posts go to in place of the editor.
     comment_writer: Option<Box<dyn eventfull_view::comments::CommentWriter>>,
+    /// The frame sources the host handed and the picture lanes tiled from them (TL-38).
+    pictures: pictures::Pictures,
 }
 
 impl Timeline {
@@ -301,6 +305,7 @@ impl Timeline {
             snapping: settings::Snapping::default(),
             comments: None,
             comment_writer: None,
+            pictures: pictures::Pictures::default(),
         })
     }
 
@@ -547,6 +552,15 @@ impl Timeline {
         Some((track, v.tick, lane.list(v.texts)))
     }
 
+    /// Shows `track`'s lane as the frames of `frames` from the next frame on (TL-38), or as its kind draws it when None.
+    ///
+    /// The frames count the track's clock. A lane of the view's group on another clock places them through the
+    /// store's route to the view's clock: a clip of a source lands where the map puts it. The source answers from
+    /// memory, and the host repaints when a picture it was asked for is decoded.
+    pub fn set_frames(&mut self, track: TrackId, frames: Option<Arc<dyn FrameSource>>) {
+        self.pictures.set(track, frames);
+    }
+
     /// Decodes the items of event lanes by `decoders` from the next frame on: their labels, colour categories and
     /// tooltip lines. Until then, and without it, items show as text or hex.
     pub fn set_decoders(&mut self, decoders: Arc<Decoders>) {
@@ -604,6 +618,7 @@ impl Timeline {
             LaneBody::Series(lane) => Some(Body::Series(lane)),
             LaneBody::Packets(lane) => Some(Body::Packets(lane)),
             LaneBody::Icons(lane) => Some(Body::Icons(lane)),
+            LaneBody::Pictures(_) => self.pictures.lane(track)?.ok().map(Body::Pictures),
             LaneBody::Empty | LaneBody::Failed(_) => None,
         }
     }
@@ -612,6 +627,7 @@ impl Timeline {
     pub fn lane_error(&self, track: TrackId) -> Option<&LaneError> {
         match self.shown.lanes.get(&track) {
             Some(LaneBody::Failed(e)) => Some(e),
+            Some(LaneBody::Pictures(_)) => self.pictures.lane(track)?.err(),
             _ => None,
         }
     }
@@ -650,10 +666,15 @@ impl Timeline {
         let tracks = Arc::clone(&self.shown.tracks);
         let overlays = core::mem::take(&mut self.layers);
         let shown = &self.shown.lanes;
-        let packets = |t: TrackId| matches!(shown.get(&t), Some(LaneBody::Packets(_)));
+        let pictures = &self.pictures;
+        let laid = |t: TrackId| match shown.get(&t) {
+            _ if pictures.has(t) => Laid::Pictures,
+            Some(LaneBody::Packets(_)) => Laid::Packets,
+            _ => Laid::Other,
+        };
         let expected = &self.expected;
         let shape = |t: TrackId| expected.shape(&tracks, t);
-        let lane = |t: TrackId, px: Option<u16>| lane_size(theme, (&shape, t, overlays.get(&t)), (px, packets(t)), o);
+        let lane = |t: TrackId, px: Option<u16>| lane_size(theme, (&shape, t, overlays.get(&t)), (px, laid(t)), o);
         let comments_px = self.comments.as_ref().map_or(0.0, |_| comments::lane_px(theme));
         let mut a = self.arrange(layout, frame, (rect, &sizes, comments_px), &lane);
         if let Some((track, into)) = self.anchor
@@ -722,6 +743,13 @@ impl Timeline {
             focus: self.request.hover.as_ref().map(|h| (h.track, h.ordinals.start, h.ordinals.end)),
             expected: &self.expected,
             panned: &self.panned,
+            pictures: &mut self.pictures,
+            tiling: pictures::Tiling {
+                view: &self.request.clock,
+                orientation: o,
+                pixels_per_point: ui.ctx().pixels_per_point(),
+                cursor: view.cursor(),
+            },
         };
         let before = view.cursor();
         let w = window::show(ui, rect.min, theme, view, &input, &mut content, &mut self.scroll)?;
@@ -1083,6 +1111,7 @@ impl Timeline {
                     readout: def.map_or(CursorReadout::Held, |d| d.cursor_readout),
                     width: def.map_or(NumberWidth::Natural, |d| d.width),
                     form: def.map_or(LaneForm::Auto, |d| d.form),
+                    pictures: self.pictures.has(p.track),
                 }
             }));
         }
@@ -1194,19 +1223,30 @@ fn anchor_at(a: &Arrangement, offset: f32) -> Option<(TrackId, f32)> {
 type ShapeOf<'a> = &'a dyn Fn(TrackId) -> Option<TrackShape>;
 
 /// A lane's size: the layout's, else by its kind: a lane drawing a series is large, a packet column wide.
+/// What a lane shows, as far as its size goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Laid {
+    /// Packet rows (E14).
+    Packets,
+    /// Pictures (TL-38): as large as a series.
+    Pictures,
+    /// Anything else.
+    Other,
+}
+
 fn lane_size(
     theme: &Theme,
     (shape, track, layers): (ShapeOf<'_>, TrackId, Option<&Vec<Drawn>>),
-    (px, packets): (Option<u16>, bool),
+    (px, laid): (Option<u16>, Laid),
     o: Orientation,
 ) -> LaneSize {
     let s = &theme.sizes;
     let is_series = |t: TrackId| matches!(shape(t), Some(TrackShape::Series { .. }));
     let series = is_series(track) || layers.is_some_and(|l| l.iter().any(|(t, drawn)| *drawn && is_series(*t)));
-    let kind = match (o, series) {
+    let kind = match (o, series || laid == Laid::Pictures) {
         (Orientation::Horizontal, true) => s.lane_large_px,
         (Orientation::Horizontal, false) => s.lane_medium_px,
-        (Orientation::Vertical, _) if packets => PACKET_COLUMN_PX,
+        (Orientation::Vertical, _) if laid == Laid::Packets => PACKET_COLUMN_PX,
         (Orientation::Vertical, _) => LANE_COLUMN_PX,
     };
     LaneSize {
@@ -1271,6 +1311,10 @@ struct Content<'a, 'p> {
     expected: &'a expected::Expected,
     /// The map from each body's along to the window drawn (TL-175).
     panned: &'a BTreeMap<TrackId, AlongMap>,
+    /// The picture lanes, tiled as they are drawn (TL-38).
+    pictures: &'a mut pictures::Pictures,
+    /// What they are tiled with.
+    tiling: pictures::Tiling<'a>,
 }
 
 impl Content<'_, '_> {
@@ -1456,7 +1500,7 @@ impl LaneContent for Content<'_, '_> {
             let Some(part) = self.parts.get(k).copied().filter(|p| p.drawn) else {
                 continue;
             };
-            self.part(painter, &part, part.rect(rect, o), o);
+            self.part(painter, &part, part.rect(rect, o), (o, axis));
         }
         if self.parts.len() > 1
             && let Some((part, lane)) = self.series_on(1)
@@ -1468,38 +1512,56 @@ impl LaneContent for Content<'_, '_> {
 }
 
 impl Content<'_, '_> {
+    /// The axis of the lane group on clock `key`, as long as `main`: its own time from its own origin (TL-23).
+    fn own_axis(&self, key: ClockKey, main: &TimeAxis) -> Option<(&eventfull_time::Clock, TimeAxis)> {
+        let own = self.list.clocks.iter().find(|c| c.clock.key() == key)?;
+        let vp = Viewport::new(main.len_px())?;
+        let axis = TimeAxis::new(&own.clock, own.window, vp, NO_SPANS, eventfull_view::IdleMode::Folded).ok()?;
+        Some((&own.clock, axis))
+    }
+
     /// Draws the comb of the lane group on clock `key` in `rect`: its own time from its own origin (TL-23).
     fn comb(&self, painter: &Painter, key: ClockKey, (rect, o): (Rect, Orientation), main: &TimeAxis) {
-        let Some(own) = self.list.clocks.iter().find(|c| c.clock.key() == key) else {
-            return;
-        };
-        let Some(vp) = Viewport::new(main.len_px()) else { return };
-        let Ok(axis) = TimeAxis::new(&own.clock, own.window, vp, NO_SPANS, eventfull_view::IdleMode::Folded) else {
-            return;
-        };
+        let Some((clock, axis)) = self.own_axis(key, main) else { return };
         let width = crate::ruler::tick_width(painter, self.theme);
         let fit = eventfull_view::ruler::LabelFit::new(o, &width);
-        let comb = eventfull_view::ruler::own_comb(&axis, &own.clock, &fit);
+        let comb = eventfull_view::ruler::own_comb(&axis, clock, &fit);
         crate::ruler::paint_clock_comb(painter, rect, o, self.theme, &comb);
     }
 
-    /// Draws one part of a lane in `rect`, its row: its body through the provider, its texts over it.
-    fn part(&mut self, painter: &Painter, part: &Part, rect: Rect, o: Orientation) {
+    /// Draws one part of a lane in `rect`, its row: its body through the provider, its texts over it. A picture lane is
+    /// tiled here, along `axis` or its group's own (TL-38).
+    fn part(&mut self, painter: &Painter, part: &Part, rect: Rect, (o, axis): (Orientation, &TimeAxis)) {
         let track = part.track;
-        let body = match self.list.lanes.get(&track) {
+        let list = self.list;
+        let body = match list.lanes.get(&track) {
             Some(LaneBody::Events(lane)) => Body::Events(lane),
             Some(LaneBody::Series(lane)) => Body::Series(lane),
             Some(LaneBody::Packets(lane)) => Body::Packets(lane),
             Some(LaneBody::Icons(lane)) => Body::Icons(lane),
-            Some(LaneBody::Failed(e)) => {
-                let at = rect.left_center() + vec2(8.0, 0.0);
-                painter.text(at, Align2::LEFT_CENTER, e.to_string(), self.theme.tick_font(), self.theme.colors.error);
-                return;
+            Some(LaneBody::Pictures(found)) => {
+                let thick = match o {
+                    Orientation::Horizontal => rect.height(),
+                    Orientation::Vertical => rect.width(),
+                };
+                match found.own.map(|k| self.own_axis(k, axis).map(|(_, a)| a)) {
+                    None => self.pictures.tile(track, found, (axis, thick), &self.tiling),
+                    Some(Some(own)) => self.pictures.tile(track, found, (&own, thick), &self.tiling),
+                    Some(None) => return,
+                }
+                match self.pictures.lane(track) {
+                    Some(Ok(lane)) => Body::Pictures(lane),
+                    Some(Err(e)) => return failed(painter, self.theme, rect, e),
+                    None => return,
+                }
             }
+            Some(LaneBody::Failed(e)) => return failed(painter, self.theme, rect, e),
             Some(LaneBody::Empty) | None => return,
         };
         let clip = rect.intersect(painter.clip_rect());
         let focus = self.focus.filter(|(t, ..)| *t == track).map(|(_, from, to)| (from, to));
+        // a picture lane is tiled over this frame's window, never drawn moved
+        let laid_now = matches!(body, Body::Pictures(_));
         let surface = Surface {
             track,
             rect,
@@ -1508,13 +1570,19 @@ impl Content<'_, '_> {
             body,
             layer: part.layer,
             focus,
-            along: self.panned.get(&track).copied().unwrap_or(AlongMap::SAME),
+            along: self.panned.get(&track).copied().filter(|_| !laid_now).unwrap_or(AlongMap::SAME),
         };
         if let Some(p) = self.provider.as_deref_mut() {
             p.surface(self.theme, &surface);
         }
         crate::surface::paint_texts(painter, self.theme, &surface);
     }
+}
+
+/// Writes why a lane could not be laid out over its `rect`.
+fn failed(painter: &Painter, theme: &Theme, rect: Rect, e: &LaneError) {
+    let at = rect.left_center() + vec2(8.0, 0.0);
+    painter.text(at, Align2::LEFT_CENTER, e.to_string(), theme.tick_font(), theme.colors.error);
 }
 
 #[cfg(test)]

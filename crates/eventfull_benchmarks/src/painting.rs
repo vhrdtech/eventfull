@@ -95,6 +95,7 @@ impl Painting {
                 Body::Series(lane) => series::paint_over(p, rect, o, theme, lane),
                 Body::Packets(lane) => eventfull_timeline::packets::paint_texts(p, &frame, theme, (lane, None)),
                 Body::Icons(lane) => eventfull_timeline::icons::paint(p, &frame, theme, lane, Layer::default()),
+                Body::Pictures(lane) => eventfull_timeline::pictures::paint_marks(p, &frame, theme, lane),
             }
         })
     }
