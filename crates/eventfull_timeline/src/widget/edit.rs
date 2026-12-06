@@ -1,6 +1,7 @@
 //! Editing on the timeline (API-5, MRK-1, TL-25): the store's user items drawn over the lanes, dragged to move and
-//! resize with snapping to item edges, drawn on rows with a tool, named in place, and the conflicts an [Editor] keeps
-//! shown as cards to pick from.
+//! resize with snapping to item edges and the playhead, drawn on rows with a tool, named in place, and the conflicts an
+//! [Editor] keeps shown as cards to pick from. A clip's edge drags to trim it, Alt held trimming one half of a linked
+//! pair (TL-166); an Alt-drag of an item moves a copy, and copy, cut and paste reach the editor's clipboard (TL-167).
 //!
 //! Every edit is a project call under the editor's actor ([Editor::run]); the project's hook may veto or adjust it.
 //! Items on a clock other than the view's reference clock are not drawn (TL-112).
@@ -11,8 +12,9 @@ use egui::{Align2, Color32, Key, Modifiers, Pos2, Rect, Sense, Shape, Stroke, Ui
 use eventfull_core::{ActorId, DrawingOwned, EntryRef, ItemRef, MarkerKind, Place, ShapeOwned, TrackId};
 use eventfull_store::Store;
 use eventfull_time::{Rounding, Tick, TickSpan};
+use eventfull_view::clips::Edge;
 use eventfull_view::edit::{
-    Conflict, EditCommand, EditError, EditKeys, Editor, Gesture, Handle, Pick, SNAP_PX, ShownItem, Snap, Target, UserPayload,
+    Conflict, EditCommand, EditError, EditKeys, Editor, Gesture, Handle, KeyChord, Pick, SNAP_PX, ShownItem, Snap, Target, UserPayload,
 };
 use eventfull_view::{Orientation, TimeAxis, ViewState};
 
@@ -122,7 +124,10 @@ impl Editing {
             })
             .collect();
         bound.sort_by_key(|(m, ..)| core::cmp::Reverse(u8::from(m.command) + u8::from(m.shift) + u8::from(m.alt)));
-        let (_, _, command) = bound.into_iter().find(|(m, k, _)| ui.ctx().input_mut(|i| i.consume_key(*m, *k)))?;
+        let command = match self.clipboard_event(ui) {
+            Some(c) => c,
+            None => bound.into_iter().find(|(m, k, _)| ui.ctx().input_mut(|i| i.consume_key(*m, *k)))?.2,
+        };
         if let EditCommand::Host(id) = command {
             return Some(EditEvent::Host(id));
         }
@@ -132,7 +137,37 @@ impl Editing {
         }
         let r = self.editor.command(store, command, target);
         self.focus = self.editor.renaming().is_some();
+        if matches!(command, EditCommand::Copy | EditCommand::Cut) && r.is_ok() {
+            // the system clipboard holds text, so the next Ctrl+V reaches the widget as a paste
+            let text: Vec<String> = self
+                .editor
+                .clipboard()
+                .items()
+                .iter()
+                .map(|i| payload_label(&UserPayload::of(&i.payload)))
+                .collect();
+            if !text.is_empty() {
+                ui.ctx().copy_text(text.join("\n"));
+            }
+        }
         EditEvent::of(r)
+    }
+
+    /// The command bound to Ctrl+C, Ctrl+X or Ctrl+V for the copy, cut or paste event of this frame, consumed: a
+    /// window's integration sends those in place of the keys (TL-167).
+    fn clipboard_event(&self, ui: &Ui) -> Option<EditCommand> {
+        ui.ctx().input_mut(|i| {
+            let (n, key) = i.events.iter().enumerate().find_map(|(n, e)| match e {
+                egui::Event::Copy => Some((n, "C")),
+                egui::Event::Cut => Some((n, "X")),
+                egui::Event::Paste(_) => Some((n, "V")),
+                _ => None,
+            })?;
+            let chord = KeyChord { command: true, shift: false, alt: false, key: key.to_owned() };
+            let command = self.keys.command(&chord)?;
+            i.events.remove(n);
+            Some(command)
+        })
     }
 
     /// Draws the items, takes this frame's drags and clicks on them, the text edit and the conflict cards.
@@ -200,16 +235,28 @@ impl Editing {
             }
         }
         let dragged = match self.editor.gesture() {
-            Some(Gesture::Move { item, .. } | Gesture::Resize { item, .. }) => Some(item.id),
+            Some(Gesture::Move { item, .. } | Gesture::Resize { item, .. } | Gesture::Trim { item, .. }) => Some(item.id),
             _ => None,
         };
+        if let Some(at) = s.view.cursor().and_then(|t| along_of(s, t).map(|a| (a, t))) {
+            self.snap.add(at.0, at.1);
+        }
         let view_clock = s.view.clock().key();
+        // every anchor of a clip, the first of another item
+        let anchors = |i: &ShownItem| {
+            let n = if matches!(i.payload, UserPayload::Clip(_)) {
+                i.item.anchors.len()
+            } else {
+                1
+            };
+            i.item.anchors.iter().take(n).filter(|a| a.clock == view_clock).cloned().collect::<Vec<_>>()
+        };
         for anchor in self
             .editor
             .items()
             .iter()
             .filter(|i| Some(i.item.id) != dragged && drawn(i, s.focused))
-            .filter_map(|i| i.item.anchor().filter(|a| a.clock == view_clock))
+            .flat_map(anchors)
         {
             let (t0, t1) = match anchor.place {
                 Place::At(t) => (t, t),
@@ -242,8 +289,11 @@ impl Editing {
         let mut handle = Handle::Body;
         // a clip's edges are trimmed by TL-166, not stretched here
         let clip = matches!(shown.payload, UserPayload::Clip(_));
-        if clip && self.editor.blading() {
-            return self.cut(ui, s, &resp, shown.item.id, frame.rect);
+        if clip {
+            if self.editor.blading() {
+                return self.cut(ui, s, &resp, shown.item.id, frame.rect);
+            }
+            self.trim_handles(ui, s, (shown, anchor), (frame, id, a, b));
         }
         if !clip && shown.item.anchor().is_some_and(|a| matches!(a.place, Place::Span(_))) && b - a >= f64::from(3.0 * HANDLE_PX) {
             for (h, at) in [(Handle::Start, a), (Handle::End, b)] {
@@ -273,6 +323,49 @@ impl Editing {
         None
     }
 
+    /// The edges of anchor `anchor` of a clip drawn from `a` to `b` on `frame`: a drag trims its edge, the linked
+    /// anchors following unless Alt is held (TL-166). An edge cut off at the axis' end takes no drag, nor does a clip
+    /// too short on screen to hold both.
+    fn trim_handles(
+        &mut self,
+        ui: &Ui,
+        s: &Scene<'_>,
+        (shown, anchor): (&ShownItem, usize),
+        (frame, id, a, b): (&Frame, egui::Id, f64, f64),
+    ) {
+        let Some(eventfull_core::AnchorOwned { place: Place::Span(span), clock, .. }) = shown.item.anchors.get(anchor) else {
+            return;
+        };
+        let on_screen = |t: Tick| {
+            s.axis
+                .seconds_of(s.view.clock(), t)
+                .is_some_and(|sec| sec >= s.axis.start_s() && sec <= s.axis.end_s())
+        };
+        if *clock != s.view.clock().key() || b - a < f64::from(3.0 * HANDLE_PX) {
+            return;
+        }
+        for (edge, at, tick) in [(Edge::Start, a, span.start()), (Edge::End, b, span.end())] {
+            if !on_screen(tick) {
+                continue;
+            }
+            let r = frame.rect(at - f64::from(HANDLE_PX), at + f64::from(HANDLE_PX), 0.0, frame.thick());
+            let handle = ui.interact(r, id.with(("trim", edge == Edge::Start)), Sense::drag());
+            if handle.hovered() || handle.dragged() {
+                ui.ctx().set_cursor_icon(match s.o {
+                    Orientation::Horizontal => egui::CursorIcon::ResizeHorizontal,
+                    Orientation::Vertical => egui::CursorIcon::ResizeVertical,
+                });
+            }
+            if handle.drag_started() {
+                let linked = !ui.input(|i| i.modifiers.alt);
+                self.editor.select(Some(shown.item.id));
+                if self.editor.begin_trim(s.store, shown.item.id, (anchor, edge), linked) {
+                    self.row = Some((frame.rect, shown.item.anchors.get(anchor).and_then(|a| a.on.track())));
+                }
+            }
+        }
+    }
+
     /// With the blade picked, a click on clip `id` on `row` cuts it and every track it lies on at the click (TL-164).
     fn cut(&mut self, ui: &Ui, s: &Scene<'_>, resp: &egui::Response, id: EntryRef, row: Rect) -> Option<EditEvent> {
         if resp.hovered() {
@@ -294,7 +387,9 @@ impl Editing {
         let Some(gesture) = Gesture::grab(shown.item.clone(), shown.version, handle, t) else {
             return;
         };
-        self.editor.begin(gesture);
+        // Alt held moves a copy and leaves the item (TL-167)
+        let copy = handle == Handle::Body && ui.input(|i| i.modifiers.alt);
+        self.editor.begin(if copy { gesture.copying() } else { gesture });
         self.row = Some((row, shown.item.anchor().and_then(|a| a.on.track())));
     }
 
@@ -303,6 +398,11 @@ impl Editing {
         let tool = self.editor.tool();
         let alt = ui.input(|i| i.modifiers.alt);
         if tool.is_none() && !alt {
+            return None;
+        }
+        // Alt over an item copies or trims it: only a drag from an empty place drags out a span
+        let over_item = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| self.rects.iter().any(|(_, r)| r.contains(p)));
+        if tool.is_none() && over_item {
             return None;
         }
         for &(track, body) in s.bodies {
@@ -559,7 +659,12 @@ fn tick_at(s: &Scene<'_>, row: Rect, p: Pos2) -> Option<Tick> {
 
 /// What a screen reader and a test call an item.
 fn item_label(shown: &ShownItem) -> String {
-    match &shown.payload {
+    payload_label(&shown.payload)
+}
+
+/// What a screen reader and a test call an item of `payload`.
+fn payload_label(payload: &UserPayload) -> String {
+    match payload {
         UserPayload::Marker(m) if m.kind == MarkerKind::Flag => format!("flag {}", m.name),
         UserPayload::Marker(m) => format!("marker {}", m.name),
         UserPayload::Label(l) => format!("label {}", l.text),

@@ -1,9 +1,14 @@
-//! A drag in progress, in ticks of the anchor's clock: a move, a resize, a new span or a drawing.
+//! A drag in progress, in ticks of the anchor's clock: a move or a copy, a resize, a clip's trim, a new span or a
+//! drawing.
 
-use eventfull_core::{AnchorOwned, DrawOn, DrawingOwned, MarkerKind, MarkerOwned, Place, Point, ShapeOwned, UserItemOwned};
+use eventfull_core::{
+    AnchorOwned, ClipSource, DrawOn, DrawingOwned, MarkerKind, MarkerOwned, Place, Point, ShapeOwned, TrackId, UserItemOwned,
+};
 use eventfull_time::{Tick, TickSpan};
 
-use crate::{EditIntent, ItemVersion};
+use super::clipboard::Clipboard;
+use crate::clips::{Edge, Trim, trim_clip};
+use crate::{EditIntent, IntentError, ItemChange, ItemVersion};
 
 /// Points a stroke keeps at most; a longer drag keeps its first ones.
 pub const STROKE_POINTS_MAX: usize = 4096;
@@ -41,6 +46,8 @@ pub enum Gesture {
         grab: i64,
         /// Where it goes.
         to: Place,
+        /// A copy goes there and the item stays (TL-167).
+        copy: bool,
     },
     /// A span given a new start or end.
     Resize {
@@ -52,6 +59,17 @@ pub enum Gesture {
         handle: Handle,
         /// Its span now.
         span: TickSpan,
+    },
+    /// A clip's edge trimmed (TL-166).
+    Trim {
+        /// The clip as read.
+        item: UserItemOwned,
+        /// Its version then.
+        read_at: ItemVersion,
+        /// Which anchor's edge, where it is now, and whether the linked anchors follow.
+        trim: Trim,
+        /// The ticks each source's track held when the drag began, by track; none for a track holding nothing.
+        reach: Vec<(TrackId, Option<TickSpan>)>,
     },
     /// A new marker span dragged out on time.
     Span {
@@ -82,9 +100,39 @@ impl Gesture {
             (Place::Span(span), Handle::Start | Handle::End) if !clip => Self::Resize { item, read_at, handle, span },
             (place, _) => {
                 let grab = start_of(place).map_or(0, |start| at.0.saturating_sub(start.0));
-                Self::Move { grab, to: place, item, read_at }
+                Self::Move { grab, to: place, item, read_at, copy: false }
             }
         })
+    }
+
+    /// This drag moving a copy and leaving the item (TL-167); another drag unchanged.
+    #[must_use]
+    pub fn copying(mut self) -> Self {
+        if let Self::Move { copy, .. } = &mut self {
+            *copy = true;
+        }
+        self
+    }
+
+    /// A trim of `edge` of anchor `anchor` of clip `item`, read at `read_at`, the linked anchors following when
+    /// `linked` (TL-166). `reach` is the ticks each source's track holds, by track: a trim never plays a source past
+    /// them. None for an item that holds no clip or lacks the anchor.
+    pub fn trim(
+        item: UserItemOwned,
+        read_at: ItemVersion,
+        (anchor, edge): (usize, Edge),
+        linked: bool,
+        reach: Vec<(TrackId, Option<TickSpan>)>,
+    ) -> Option<Self> {
+        item.clip()?.ok()?;
+        let Place::Span(span) = item.anchors.get(anchor)?.place else {
+            return None;
+        };
+        let to = match edge {
+            Edge::Start => span.start(),
+            Edge::End => span.end(),
+        };
+        Some(Self::Trim { item, read_at, trim: Trim { anchor, edge, to, linked }, reach })
     }
 
     /// A drag out of a new marker span on `anchor`'s clock and track, from `at`.
@@ -122,6 +170,7 @@ impl Gesture {
                     *span = new;
                 }
             }
+            Self::Trim { trim, .. } => trim.to = at,
             Self::Span { to, .. } => *to = at,
             Self::Draw { tool, points, .. } => match tool {
                 Tool::Stroke => {
@@ -142,30 +191,58 @@ impl Gesture {
         match self {
             Self::Move { to, .. } => Some(*to),
             Self::Resize { span, .. } => Some(Place::Span(*span)),
+            Self::Trim { item, trim, .. } => {
+                let Place::Span(span) = item.anchors.get(trim.anchor)?.place else {
+                    return None;
+                };
+                match trim.edge {
+                    Edge::Start => TickSpan::new(trim.to.min(span.end()), span.end()),
+                    Edge::End => TickSpan::new(span.start(), trim.to.max(span.start())),
+                }
+                .map(Place::Span)
+            }
             Self::Span { from, to, .. } => TickSpan::new(*from.min(to), *from.max(to)).map(Place::Span),
             Self::Draw { points, .. } => extent(points).map(Place::Span),
         }
     }
 
-    /// The edit the drag makes when let go; none when it changed nothing or drew nothing.
-    pub fn finish(self) -> Option<EditIntent> {
-        match self {
-            Self::Move { item, read_at, to, .. } => {
+    /// The edit the drag makes when let go; Ok(None) when it changed nothing or drew nothing.
+    ///
+    /// # Errors
+    ///
+    /// A copy or a trim that makes no edit: as [Clipboard::copies] and [trim_clip].
+    pub fn finish(self) -> Result<Option<EditIntent>, IntentError> {
+        Ok(match self {
+            Self::Move { item, read_at, to, copy, .. } => {
                 let from = item.anchor().map(|a| a.place);
                 if Some(to) == from {
-                    return None;
+                    return Ok(None);
+                }
+                let by = from.and_then(start_of).zip(start_of(to)).and_then(|(a, b)| b.checked_since(a));
+                if copy {
+                    let changes = Clipboard::one(item).copies(by.ok_or(IntentError::OutOfRange)?)?;
+                    return Ok(Some(EditIntent::Items { changes }));
                 }
                 if item.clip().is_some() {
-                    let by = start_of(to)?.checked_since(start_of(from?)?)?;
-                    return Some(EditIntent::MoveClip { read_at, item, by, onto: None });
+                    return Ok(by.map(|by| EditIntent::MoveClip { read_at, item, by, onto: None }));
                 }
                 Some(EditIntent::Move { read_at, item, to })
             }
             Self::Resize { item, read_at, span, .. } => {
                 (Some(Place::Span(span)) != item.anchor().map(|a| a.place)).then_some(EditIntent::Resize { read_at, item, span })
             }
+            Self::Trim { item, read_at, trim, reach } => {
+                let held = |s: &ClipSource| reach.iter().find(|(t, _)| *t == s.track).and_then(|(_, r)| *r);
+                let with = trim_clip(&item, &trim, &held)?;
+                if with == item {
+                    return Ok(None);
+                }
+                Some(EditIntent::Items { changes: vec![ItemChange::Replace { read_at, item, with }] })
+            }
             Self::Span { mut anchor, from, to } => {
-                let span = TickSpan::new(from.min(to), from.max(to)).filter(|s| !s.is_instant())?;
+                let Some(span) = TickSpan::new(from.min(to), from.max(to)).filter(|s| !s.is_instant()) else {
+                    return Ok(None);
+                };
                 anchor.place = Place::Span(span);
                 let marker = MarkerOwned {
                     name: String::new(),
@@ -176,21 +253,25 @@ impl Gesture {
                 Some(EditIntent::CreateMarker { anchor, marker })
             }
             Self::Draw { mut anchor, tool, points } => {
-                let span = extent(&points).filter(|s| !s.is_instant())?;
+                let Some(span) = extent(&points).filter(|s| !s.is_instant()) else {
+                    return Ok(None);
+                };
                 let x = |t: Tick| t.0.saturating_sub(span.start().0) as f64 / span.end().0.saturating_sub(span.start().0) as f64;
                 let p = |(t, y): (Tick, f64)| Point::at(x(t), y);
                 let shape = match tool {
                     Tool::Stroke => ShapeOwned::Stroke(points.iter().copied().map(p).collect()),
                     Tool::Rect => {
-                        let (first, last) = (*points.first()?, *points.last()?);
-                        ShapeOwned::Rect { a: p(first), b: p(last) }
+                        let (Some(first), Some(last)) = (points.first(), points.last()) else {
+                            return Ok(None);
+                        };
+                        ShapeOwned::Rect { a: p(*first), b: p(*last) }
                     }
                 };
                 anchor.place = Place::Span(span);
                 let drawing = DrawingOwned { on: DrawOn::Row, shape, colour: None, width: 2 };
                 Some(EditIntent::Draw { anchor, drawing })
             }
-        }
+        })
     }
 }
 

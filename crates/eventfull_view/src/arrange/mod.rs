@@ -593,13 +593,14 @@ pub struct Wheel {
     pub orientation: Orientation,
 }
 
-/// What a wheel event does to a view (frame v10's table, turned with the window).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum WheelAction {
-    /// Scroll time by points along it: positive is later.
-    Time(f32),
-    /// Scroll the lanes across by points: positive shows lanes further on.
-    Across(f32),
+/// What a wheel event does to a view (frame v10's table, turned with the window): a scroll of time and of the lanes
+/// across, both in the same event when a touchpad moved both ways at once (IX-25).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct WheelAction {
+    /// Points to scroll time along it: positive is later.
+    pub time: f32,
+    /// Points to scroll the lanes across: positive shows lanes further on.
+    pub across: f32,
 }
 
 /// How many times as far the wheel moves with the fast key held (TL-145).
@@ -615,27 +616,22 @@ pub const FAST_WHEEL: f32 = 5.0;
 /// swiped across) moves it sideways. Time across ([Orientation::Horizontal]): up and down scroll the
 /// lanes, down showing lanes further on; sideways scrolls time, right and down being later. Time down
 /// ([Orientation::Vertical]): up and down scroll time, down being later; sideways scrolls the lane columns, right
-/// showing lanes further on. With the along key, down and right are later in both. None with the zoom key held, or
-/// with no delta. A delta both ways goes the larger way only.
-pub fn wheel(w: Wheel) -> Option<WheelAction> {
+/// showing lanes further on. A delta both ways (a touchpad moved diagonally) scrolls both at once (IX-25). With the
+/// along key, down and right are later in both, and a delta both ways scrolls time the larger way only. Nothing with
+/// the zoom key held.
+pub fn wheel(w: Wheel) -> WheelAction {
     if w.zoom {
-        return None;
+        return WheelAction::default();
     }
-    let sideways = w.dx.abs() > w.dy.abs();
-    let d = if sideways { w.dx } else { w.dy };
-    if d == 0.0 {
-        return None;
-    }
+    let fast = if w.fast { FAST_WHEEL } else { 1.0 };
     // egui reports the content's motion: a wheel turned down moves content up, a negative dy
-    let along_time = w.along
-        || match w.orientation {
-            Orientation::Horizontal => sideways,
-            Orientation::Vertical => !sideways,
-        };
-    let d = if w.fast { d * FAST_WHEEL } else { d };
-    Some(if along_time {
-        WheelAction::Time(-d)
-    } else {
-        WheelAction::Across(-d)
-    })
+    let (dx, dy) = (-w.dx * fast, -w.dy * fast);
+    if w.along {
+        let time = if dx.abs() > dy.abs() { dx } else { dy };
+        return WheelAction { time, across: 0.0 };
+    }
+    match w.orientation {
+        Orientation::Horizontal => WheelAction { time: dx, across: dy },
+        Orientation::Vertical => WheelAction { time: dy, across: dx },
+    }
 }

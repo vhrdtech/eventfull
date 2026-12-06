@@ -464,7 +464,7 @@ enum Held {
 }
 
 /// A wheel event in `o` with `held`.
-fn turned(o: Orientation, (dx, dy): (f32, f32), held: Held) -> Option<WheelAction> {
+fn turned(o: Orientation, (dx, dy): (f32, f32), held: Held) -> WheelAction {
     wheel(Wheel {
         dx,
         dy,
@@ -475,40 +475,41 @@ fn turned(o: Orientation, (dx, dy): (f32, f32), held: Held) -> Option<WheelActio
     })
 }
 
+/// Points of time and of the lanes across.
+fn moves(time: f32, across: f32) -> WheelAction {
+    WheelAction { time, across }
+}
+
 #[test]
 fn the_wheel_scrolls_lanes_and_sideways_scrolls_time() {
     let w = |dx, dy| turned(Orientation::Horizontal, (dx, dy), Held::Nothing);
-    assert_eq!(w(0.0, -40.0), Some(WheelAction::Across(40.0)), "down shows lanes further on");
-    assert_eq!(w(0.0, 40.0), Some(WheelAction::Across(-40.0)));
-    assert_eq!(w(-40.0, 0.0), Some(WheelAction::Time(40.0)), "a touchpad swiped left: later");
-    assert_eq!(w(-10.0, -40.0), Some(WheelAction::Across(40.0)), "the larger way only");
-    assert_eq!(w(-40.0, -10.0), Some(WheelAction::Time(40.0)));
-    assert_eq!(w(0.0, 0.0), None);
+    assert_eq!(w(0.0, -40.0), moves(0.0, 40.0), "down shows lanes further on");
+    assert_eq!(w(0.0, 40.0), moves(0.0, -40.0));
+    assert_eq!(w(-40.0, 0.0), moves(40.0, 0.0), "a touchpad swiped left: later");
+    assert_eq!(w(-10.0, -40.0), moves(10.0, 40.0), "a touchpad moved both ways scrolls both");
+    assert_eq!(w(-40.0, 10.0), moves(40.0, -10.0));
+    assert_eq!(w(0.0, 0.0), WheelAction::default());
 }
 
 #[test]
 fn the_wheels_axes_turn_with_the_window_when_time_runs_down() {
     let w = |dx, dy| turned(Orientation::Vertical, (dx, dy), Held::Nothing);
-    assert_eq!(w(0.0, -40.0), Some(WheelAction::Time(40.0)), "down scrolls time down: later");
-    assert_eq!(w(0.0, 40.0), Some(WheelAction::Time(-40.0)));
-    assert_eq!(w(-40.0, 0.0), Some(WheelAction::Across(40.0)), "a touchpad swiped left: lanes further right");
-    assert_eq!(w(40.0, 0.0), Some(WheelAction::Across(-40.0)));
-    assert_eq!(w(-10.0, -40.0), Some(WheelAction::Time(40.0)), "the larger way only");
-    assert_eq!(w(-40.0, -10.0), Some(WheelAction::Across(40.0)));
+    assert_eq!(w(0.0, -40.0), moves(40.0, 0.0), "down scrolls time down: later");
+    assert_eq!(w(0.0, 40.0), moves(-40.0, 0.0));
+    assert_eq!(w(-40.0, 0.0), moves(0.0, 40.0), "a touchpad swiped left: lanes further right");
+    assert_eq!(w(40.0, 0.0), moves(0.0, -40.0));
+    assert_eq!(w(-10.0, -40.0), moves(40.0, 10.0), "a touchpad moved both ways scrolls both");
+    assert_eq!(w(-40.0, 10.0), moves(-10.0, 40.0));
 }
 
 #[test]
 fn shift_scrolls_time_alt_scrolls_faster_and_ctrl_leaves_the_wheel_to_zoom() {
     for o in [Orientation::Horizontal, Orientation::Vertical] {
-        for d in [(0.0, -40.0), (-40.0, 0.0)] {
-            assert_eq!(turned(o, d, Held::Shift), Some(WheelAction::Time(40.0)), "{o:?} {d:?}: Shift");
-            assert_eq!(turned(o, d, Held::AltShift), Some(WheelAction::Time(200.0)), "{o:?} {d:?}: Alt+Shift");
-            let own = match turned(o, d, Held::Nothing) {
-                Some(WheelAction::Time(v)) => Some(WheelAction::Time(5.0 * v)),
-                Some(WheelAction::Across(v)) => Some(WheelAction::Across(5.0 * v)),
-                None => None,
-            };
-            assert_eq!(turned(o, d, Held::Alt), own, "{o:?} {d:?}: Alt keeps the axis");
+        for d in [(0.0, -40.0), (-40.0, 0.0), (-10.0, -40.0), (-40.0, -10.0)] {
+            assert_eq!(turned(o, d, Held::Shift), moves(40.0, 0.0), "{o:?} {d:?}: Shift, the larger way only");
+            assert_eq!(turned(o, d, Held::AltShift), moves(200.0, 0.0), "{o:?} {d:?}: Alt+Shift");
+            let own = turned(o, d, Held::Nothing);
+            assert_eq!(turned(o, d, Held::Alt), moves(5.0 * own.time, 5.0 * own.across), "{o:?} {d:?}: Alt keeps the axes");
         }
         let zoom = Wheel {
             dy: -40.0,
@@ -517,7 +518,7 @@ fn shift_scrolls_time_alt_scrolls_faster_and_ctrl_leaves_the_wheel_to_zoom() {
             orientation: o,
             ..Wheel::default()
         };
-        assert_eq!(wheel(zoom), None);
+        assert_eq!(wheel(zoom), WheelAction::default());
     }
 }
 

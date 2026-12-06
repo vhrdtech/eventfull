@@ -160,10 +160,13 @@ impl ViewState {
         self.offsets = reference;
     }
 
-    /// While the transport plays, where play began: the cursor when play started or the person last put it. The
-    /// ruler's offsets count from it in place of the moving cursor; none while paused.
+    /// While the transport plays and the playhead crosses the page, where play began: the cursor when play started or
+    /// the person last put it. The ruler's offsets count from it in place of the moving cursor. None while paused, and
+    /// while follow holds the playhead at its place ([Follow::Place]): the offsets then count from the playhead, which
+    /// stands still on screen while the page scrolls under it.
     pub fn played_from(&self) -> Option<Tick> {
-        self.transport.playing().and(self.transport.from)
+        let held = self.transport.steers() && self.transport.follow() == Follow::Place;
+        self.transport.playing().and(self.transport.from).filter(|_| !held)
     }
 
     /// The context this view is linked to.

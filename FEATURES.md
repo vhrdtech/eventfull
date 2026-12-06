@@ -1344,10 +1344,19 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/transport.rs`; `eventfull_timeline/tests/ui/transport.rs`
     `a_zoom_keeps_follow_about_the_handle`.
 - ✅ **TL-141 offsets-from-play-start**
-  - While playing, cursor offsets count from where play began (`ViewState::played_from`, `Reference::PlayStart`).
+  - While playing with the playhead crossing the page, cursor offsets count from where play began
+    (`ViewState::played_from`, `Reference::PlayStart`); at follow's place they count from the playhead (TL-185).
   - Where: `eventfull_view/src/state.rs`, `src/ruler/mod.rs`.
   - Tested: `eventfull_view/tests/it/ruler.rs` `offsets_count_from_where_play_began_while_playing`;
     `eventfull_timeline/tests/ui/transport.rs` `the_offset_comb_holds_still_while_playing`.
+- ✅ **TL-185 offsets-at-follow-place**
+  - While follow holds the playhead at its place (`Follow::Place`, the default), the page scrolls under a playhead
+    that stands still, and the ruler's offsets count from it: the offset comb holds still with the playhead, readable
+    at any zoom. Let go by a pan, or turning pages, the playhead crosses the page and offsets count from play start.
+  - Before, offsets counted from play start at follow's place too, so zoomed in the comb scrolled with the page.
+  - Where: `eventfull_view/src/state.rs` (`ViewState::played_from`).
+  - Tested: `eventfull_view/tests/it/transport.rs` `the_playhead_held_at_follows_place_is_no_play_start`;
+    `eventfull_timeline/tests/ui/transport.rs` `the_offset_comb_holds_still_with_the_playhead_at_follows_place`.
 - ✅ **TL-142 packet-lane-time**
   - A packet lane draws each packet at its presentation tick (`Decoder::shown_at`); the menu offers decode order.
   - Where: `eventfull_view/src/decode/media.rs`, `src/events/mod.rs`; `eventfull_timeline/src/widget/lane_menu.rs`.
@@ -1627,13 +1636,25 @@ checked against the code on 3 Dec 2026.
   - Tested: as TL-164; view `a_ripple_leaves_an_unlocked_track_in_place`, `a_lanes_sync_lock_is_set_by_command`,
     `a_lane_saved_before_its_sync_lock_is_locked`. Open: user items of other lanes (markers, comments) moving with the
     clips; a ripple of a selected gap.
-- 📋 **TL-166 trim-edges**
-  - A clip's edge drags either way within its source; the linked clip follows unless a modifier unlinks it; edges snap
-    to the playhead and other edges (IX-6).
-- 📋 **TL-167 clip-clipboard**
-  - Copy, cut and paste of the selected clips and user items, pasted at the playhead; duplicate in place; an Alt-drag
-    moves a copy and leaves the original.
-  - Open: paste across projects; the lane cut, copy and paste of TRK keep their own commands.
+- ✅ **TL-166 trim-edges**
+  - A clip's edge drags either way; what each source plays grows or shrinks with it at the clip's speed, rounded down
+    to a source tick. It never plays past what its source's track holds (`IntentError::PastSource`), nor over another
+    clip. The linked anchors whose edge lies with it follow; with Alt held only the dragged half moves, the item staying
+    linked (an L or J cut). Edges snap to the playhead and other edges (IX-6). One entry per trim, one undo.
+  - Where: `eventfull_view/src/clips.rs` (`trim_clip`, `source_reach`, `Edge`, `Trim`), `edit/gesture.rs`
+    (`Gesture::Trim`), `edit/mod.rs` (`Editor::trim`, `begin_trim`); `eventfull_timeline/src/widget/edit.rs`.
+  - Tested: view `tests/it/trim.rs`; timeline kittest `an_audio_clip_trims_both_ways_and_not_past_its_source`.
+  - Open: a ripple trim that moves the later clips; a roll of two touching edges; a slip of the source under a clip.
+- ✅ **TL-167 clip-clipboard**
+  - Copy (Ctrl+C), cut (Ctrl+X) and paste (Ctrl+V) of the selected clip or user item with its children, pasted with
+    its first tick at the playhead on the tracks it came from; duplicate (Ctrl+D) puts a copy right after it. An
+    Alt-drag of an item moves a copy and leaves the item. Each is one entry, one undo; a clip pasted onto another is
+    refused (`IntentError::Overlap`). A window's copy, cut and paste events reach the same commands.
+  - Where: `eventfull_view/src/edit/clipboard.rs` (`Clipboard`, `deletes`), `edit/mod.rs` (`Editor::copy`, `cut`,
+    `paste`, `duplicate`), `edit/gesture.rs` (`Gesture::copying`), `edit/keys.rs`; `eventfull_timeline/src/widget/edit.rs`.
+  - Tested: view `tests/it/trim.rs`; timeline kittest `a_copied_pair_pastes_at_the_playhead`, `an_alt_drag_leaves_a_copy`.
+  - Open: a selection of several items; paste across projects; paste onto other tracks; the lane cut, copy and paste
+    of TRK keep their own commands.
 - ✅ **TL-168 viewer-zoom**
   - The wheel over `FrameView` zooms the picture about the pointer, up to 64 times; a drag pans it; a double-click fits
     it again. The zoom is a view only; it changes no clip.
@@ -1734,7 +1755,8 @@ that model; the new viewer starts here.
 - 📋 **IX-5 hover-measurement**
   - Hovering an event shows its duration, gaps to its kind's neighbours and local rate; click, move, click spans tracks.
 - 🚧 **IX-6 snapping**
-  - User item moves, resizes and new spans snap to event and user item edges within `SNAP_PX` (6 points) (`Snap`).
+  - User item moves, resizes, clip trims and new spans snap to event and user item edges, every anchor of a clip, and
+    the playhead within `SNAP_PX` (6 points) (`Snap`).
   - Where: `eventfull_view/src/edit/snap.rs`, `eventfull_timeline/src/widget/edit.rs`.
   - Tested: `eventfull_view/tests/it/edit.rs` (`snapping_to_item_edges`), `eventfull_timeline/tests/ui/edit.rs`
     (`a_drag_snaps_to_an_item_edge`).
@@ -1833,6 +1855,13 @@ that model; the new viewer starts here.
     Media (F, Esc).
   - Tested: `eventfull_view/tests/it/commands.rs`; `eventfull_gpu/tests/it/viewer.rs`;
     `eventfull_gallery/tests/it/viewer.rs`.
+- ✅ **IX-25 two-axis-scroll**
+  - A touchpad moved diagonally pans time and scrolls the lanes across in the same frame, with time across or down.
+    The fast key keeps both ways (`WheelTurn` splits egui's fold back); the along key scrolls time the larger way only.
+  - Where: `eventfull_view/src/arrange/mod.rs` (`wheel`, `WheelAction`); `eventfull_timeline/src/input.rs`
+    (`WheelTurn::own_axis`), `src/window/mod.rs`.
+  - Tested: `eventfull_timeline/tests/ui/window.rs` (`a_diagonal_trackpad_scroll_*`, `under_resolve_s_preset_a_diagonal_*`);
+    `eventfull_view/tests/it/arrange.rs`.
 
 ## Tracks and layout (`TRK`)
 

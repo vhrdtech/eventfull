@@ -5,9 +5,9 @@
 //! wall-time labels, one comb, the spine, the offset comb and landmarks), [RulerStyle::Vernier] (a wall comb and an
 //! offset comb facing across a hairline) and [RulerStyle::Compact] (wall labels over one comb of offsets). Offsets
 //! count from the cursor, else from the window start (OQ14 (a)). The painter places each part across the ruler by
-//! style and [Orientation]; the layout only answers along the axis, tick lengths and texts. While the transport plays,
-//! offsets that count from the cursor count from where play began instead, so the offset comb holds still under the
-//! moving playhead.
+//! style and [Orientation]; the layout only answers along the axis, tick lengths and texts. Offsets count from whichever
+//! stands still on screen while the transport plays: the playhead while follow holds it at its place and the page
+//! scrolls under it, else where play began, so the offset comb holds still under a playhead that crosses the page.
 //!
 //! Ticks, labels and offsets are exact: each clock's [Grid] holds its ticks and every ladder step down to its tick.
 //! Above a day, wall time is a UTC calendar on clocks counting from the Unix epoch (days of 86 400 s, no leap
@@ -156,7 +156,7 @@ pub enum Reference {
     WindowStart,
     /// The pinned reference.
     Pinned,
-    /// Where play began: the cursor's place while the transport plays.
+    /// Where play began: the cursor's place while the transport plays and the playhead crosses the page.
     PlayStart,
 }
 
@@ -346,8 +346,9 @@ pub struct RulerInput<'a> {
     pub idle: &'a Spans,
     /// What offsets count from (S26).
     pub reference: OffsetReference,
-    /// While the transport plays, where play began ([ViewState::played_from](crate::ViewState::played_from)):
-    /// offsets that would count from the moving cursor count from it.
+    /// While the transport plays and the playhead crosses the page, where play began
+    /// ([ViewState::played_from](crate::ViewState::played_from)): offsets that would count from the moving cursor
+    /// count from it.
     pub played_from: Option<Tick>,
     /// How dates read (S29).
     pub date: DateStyle,

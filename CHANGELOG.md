@@ -17,6 +17,31 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** the new-segment fade: `Surface::fresh`, `Fresh`, `fresh_alpha`, `Timeline::fresh` (TL-179).
 - **Breaking:** `Motion::new_segment_fade_s` and `new_segment_from`; a live step's segment draws whole at once (TL-179).
 
+## [0.74.0] - 2026-12-06
+
+### Fixed
+
+- Playing at follow's place, ruler offsets count from the playhead, so the offset comb holds still (TL-185).
+### Added
+
+- A clip's edge drags to trim it within its sources; Alt trims one half of a linked pair (TL-166).
+- `Editor::trim`, `begin_trim`, `clips::trim_clip`, `source_reach`, `Edge`, `Trim`, `Gesture::Trim` (TL-166).
+- Copy, cut, paste at the playhead and duplicate of user items (Ctrl+C, X, V, D): `Editor::copy`, `Clipboard` (TL-167).
+- An Alt-drag of a user item moves a copy and leaves it: `Gesture::copying` (TL-167).
+- Drags snap to the playhead too, and to every anchor of a clip (IX-6).
+
+### Changed
+
+- **Breaking:** `Gesture::finish` returns a `Result`; `Gesture::Move` has a `copy` field (TL-166, TL-167).
+- **Breaking:** `EditCommand::Copy`, `Cut`, `Paste`, `Duplicate`, `IntentError::PastSource`, `NothingCopied` (TL-166, TL-167).
+### Changed
+
+- **Breaking:** `arrange::WheelAction` is a struct of `time` and `across`; `arrange::wheel` returns it, not an `Option` (IX-25).
+
+### Fixed
+
+- A diagonal touchpad scroll pans time and scrolls the lanes together, not only the larger way (IX-25).
+
 ## [0.73.0] - 2026-12-06
 
 ### Added
