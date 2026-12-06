@@ -12,7 +12,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
-## [0.66.0] - 2026-12-06
 ### Added
 
 - `MapFit` fits a clock map to pairs of ticks seen on both clocks, within an error bound (CORE-28).
@@ -23,6 +22,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `PictureLaneInput` takes a `map`; `None` keeps the frames on the view's clock (TL-38).
 - **Breaking:** `FramesError::Map` refuses a map that does not run from the frames' clock to the view's (TL-38).
 - **Breaking:** `eventfull_packets::synth::Stream` takes a frame rate and a time base; `Stream::at_fps` makes the old shape (TL-38).
+
+## [0.66.0] - 2026-12-06
 
 ### Removed
 
