@@ -158,7 +158,7 @@ fn a_compact_removes_the_hidden_runs_bytes_and_keeps_the_others() {
     restore_refused(&store, a);
     restore_refused(&store, c);
     match store.read_run(a) {
-        Ok(r) => assert!(r.chain_of(id(&volts())).chunks(id(&volts())).is_empty(), "a removed run holds no data"),
+        Ok(r) => assert!(r.chain_of(id(&volts())).chunks(id(&volts())).unwrap().is_empty(), "a removed run holds no data"),
         Err(e) => panic!("a removed run reads empty: {e:?}"),
     }
 

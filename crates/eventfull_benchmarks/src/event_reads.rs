@@ -258,7 +258,7 @@ fn time(
     let raw_get = ns_per(QUERIES, |i| starts[c.idx[i] as usize] as u64);
     // the codec alone: every chunk's bytes in memory, parsed once, found by division
     let blocks: Vec<Vec<u8>> = r
-        .chunks(id)
+        .chunks(id)?
         .iter()
         .map(|c| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
             use eventfull_store::PieceSources;
@@ -277,7 +277,7 @@ fn time(
             Ok(ww_tape::times::EventTimes::read(&chunk).map_err(|e| format!("{e:?}"))?)
         })
         .collect::<Result<_, _>>()?;
-    let per = r.chunks(id)[0].count as usize;
+    let per = r.chunks(id)?[0].count as usize;
     let direct_get = ns_per(QUERIES, |i| {
         let o = c.idx[i] as usize;
         parsed[o / per].start(o % per) as u64

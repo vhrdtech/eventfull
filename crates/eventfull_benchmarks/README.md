@@ -212,6 +212,8 @@ a 10 min run takes 25 ms.
 
 All three grow with the entries: the open parses each (186 ns), the timeline walks each chunk, the summaries build the chunk directory. TL-98's lazy index targets them.
 
+With a series track's chunks paged (TL-98), the open reads index page rows only. At 64 Ki chunks it fell from 18 ms to 2 ms, and the first look from 32 ms to 22 ms: the timeline still builds the whole list (3 ms before, 10 ms after).
+
 ## Series lane
 
 `series-lane SCRATCH [HOURS]` times the series lane's layout (eventfull_view, frame 4) on a 2000 point lane over frame 4's

@@ -203,7 +203,7 @@ fn an_entry_with_other_ticks_or_another_first_item_is_damage() {
 fn an_entry_past_u64_or_with_ticks_backwards_is_refused() {
     let root = tempfile::tempdir().expect("scratch");
     let r = run(root.path());
-    let at = r.chunks(crate::describe::track_def_id(&def()))[1];
+    let at = r.chunks(crate::describe::track_def_id(&def())).unwrap()[1];
     let e = changed(&r, |dir| dir[1].first_item = u64::MAX - 5).expect_err("past u64");
     assert!(matches!(e, StoreError::Damaged(d) if d.offset == at.offset), "{e:?}");
     let e = changed(&r, |dir| dir[1].last_tick = dir[1].first_tick - 1).expect_err("backwards");
@@ -320,7 +320,7 @@ fn a_damaged_chunk_past_the_range_fails_no_overview() {
     let root = tempfile::tempdir().expect("scratch");
     let clean = run_with(root.path(), 256, 20_000);
     let id = crate::describe::track_def_id(&def());
-    let c = clean.chunks(id)[21];
+    let c = clean.chunks(id).unwrap()[21];
     let mut bytes = std::fs::read(project_file(root.path())).expect("the project file");
     bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
     let r = from_bytes(vec![bytes], ReadMode::Prefix).expect("open");
@@ -471,7 +471,7 @@ fn a_damaged_chunk_stays_damaged() {
 fn prefix_and_salvage_reads_agree_in_either_order() {
     let id = crate::describe::track_def_id(&def());
     let mut bytes = damage_rule::PIECE.clone();
-    let c = from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id)[3];
+    let c = from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id).unwrap()[3];
     bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
     let hit = c.first_item;
     let run = eventfull_core::RunId { record: [9; 16], nonce: 0 };
@@ -503,7 +503,7 @@ fn prefix_and_salvage_reads_agree_in_either_order() {
 fn a_whole_block_over_a_salvaged_chunk_takes_its_items() {
     let id = crate::describe::track_def_id(&def());
     let mut bytes = damage_rule::PIECE.clone();
-    let c = from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id)[3];
+    let c = from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id).unwrap()[3];
     bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
     let r = from_bytes(vec![bytes], ReadMode::Salvage).expect("open");
     let EventReads { track, dir, fetch, open, open_first, open_suspect, salvage, .. } = r.event_reads(id).expect("reads");
@@ -1019,7 +1019,7 @@ fn a_lost_last_chunk_is_never_a_smaller_count() {
     let clean = std::fs::read(project_file(root.path())).expect("the project file");
     let id = crate::describe::track_def_id(&def());
     let r = from_bytes(vec![clean.clone()], ReadMode::Salvage).expect("open");
-    let last = *r.chunks(id).last().expect("chunks");
+    let last = *r.chunks(id).unwrap().last().expect("chunks");
     let blocks = blocks_of(&clean);
     let of = |kind: ww_tape::BlockKind| blocks.iter().filter(move |(_, k, _)| *k == kind).map(|(o, _, _)| *o);
     assert!(
@@ -1142,7 +1142,7 @@ mod damage_rule {
     pub(super) static PIECE: LazyLock<Vec<u8>> = LazyLock::new(|| {
         let root = tempfile::tempdir().expect("scratch");
         let r = run_with(root.path(), CHUNK, ITEMS.cast_signed());
-        assert_eq!(r.chunks(crate::describe::track_def_id(&def())).len(), CHUNKS);
+        assert_eq!(r.chunks(crate::describe::track_def_id(&def())).unwrap().len(), CHUNKS);
         let pieces = vec![project_file(root.path())];
         let [piece] = pieces.as_slice() else {
             panic!("one piece: {pieces:?}")
@@ -1165,7 +1165,7 @@ mod damage_rule {
         let clean = from_bytes(vec![bytes.clone()], mode).expect("open");
         for (ci, h) in hurt {
             if let Hurt::Crc = h {
-                let c = clean.chunks(id)[*ci];
+                let c = clean.chunks(id).unwrap()[*ci];
                 bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
             }
         }
@@ -1681,8 +1681,10 @@ mod every_shape {
                                 Some((list.track_id, rows.collect()))
                             })
                             .collect();
-                        let stretches: Vec<_> =
-                            rows.iter().map(|(track_id, rows)| ww_tape::index::TrackStretches { track_id: *track_id, rows }).collect();
+                        let stretches: Vec<_> = rows
+                            .iter()
+                            .map(|(track_id, rows)| ww_tape::index::TrackStretches { track_id: *track_id, rows })
+                            .collect();
                         let mut buf = vec![0u8; len];
                         let id = ww_tape::BlockId::new(b.session, b.seq);
                         let n = ww_tape::index::write_index(&mut buf, id, &head, &entries, &stretches).expect("an index");
@@ -1706,7 +1708,7 @@ mod every_shape {
     fn hurt_piece(hurt: &Hurt) -> Vec<u8> {
         let id = crate::describe::track_def_id(&def());
         let mut bytes = PIECE.clone();
-        let chunks = from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id).to_vec();
+        let chunks = from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id).unwrap().to_vec();
         for ci in &hurt.heads {
             wrong_entry(&mut bytes, chunks[*ci].offset);
         }
@@ -1769,7 +1771,7 @@ mod every_shape {
             }
             Shape::Columns(ci) => {
                 let r = r.expect("a chain reader's shape");
-                let c = r.chunks(id)[*ci];
+                let c = r.chunks(id).unwrap()[*ci];
                 let got = r.chunk_columns(id, &c, 0, None, &|_| true).expect("columns");
                 let o = match got {
                     Ok(cols) => Out::Value(format!("{:?}", (0..cols.len()).map(|i| cols.key(i)).collect::<Vec<_>>())),
@@ -2034,7 +2036,7 @@ mod every_shape {
                 last = steps.next().expect("a step").expect("good before the damage");
             }
             // the chunk in hand, its bytes on disk flipped and found bad by another reader of the store
-            let chunks = walking.events.chunks(id);
+            let chunks = walking.events.chunks(id).unwrap();
             let c = *chunks.iter().find(|c| c.first_item <= last && last < c.end_item()).expect("the held chunk");
             let piece = project_file(root.path());
             let mut bytes = std::fs::read(&piece).expect("the piece");

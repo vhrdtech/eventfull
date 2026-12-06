@@ -67,6 +67,8 @@ impl Refreshed {
 pub(super) struct Added {
     pub chunks: BTreeMap<u64, Vec<ChunkRef>>,
     pub summaries: BTreeMap<(u64, u8), Vec<ChunkRef>>,
+    /// Series tracks' pages of closed pieces, their entries unread ([super::chunk_list])
+    pub pages: BTreeMap<u64, Vec<super::chunk_list::PagedPiece>>,
 }
 
 /// Pieces found after the last one of a source read before: a chain whose pieces follow each other in one file.
@@ -170,6 +172,26 @@ impl<P: PieceSources> ChainReader<P> {
         for e in found.entries.iter().filter(|e| e.kind == BlockKind::Summary && self.described.reads(e.number)) {
             added.summaries.entry((e.track_id.get(), e.level)).or_default().push(chunk_ref(i, info.start, e));
         }
+        let mut by_track: BTreeMap<u64, Vec<ww_tape::IndexPage>> = BTreeMap::new();
+        for page in &found.pages {
+            by_track.entry(page.track_id.get()).or_default().push(*page);
+        }
+        for (id, pages) in by_track {
+            // the numbers the definitions in force at the piece's end give the id, as its entries are taken above
+            let (numbers, lineage) = self.described.numbers_of(eventfull_core::TrackId(id));
+            if numbers.is_empty() && !lineage {
+                continue;
+            }
+            let piece = super::chunk_list::PagedPiece {
+                piece: i,
+                source: at.source,
+                start: info.start,
+                numbers,
+                lineage,
+                pages,
+            };
+            added.pages.entry(id).or_default().push(piece);
+        }
         Ok(())
     }
 }
@@ -192,6 +214,8 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         if self.mode == ReadMode::Salvage {
             return self.reopen();
         }
+        // what follows changes the lists: a series track's paged list is held whole first, as an open held it before
+        self.hold_paged()?;
         self.sources.rescan()?;
         let mut out = Refreshed::default();
         let mut unreported = std::mem::take(&mut self.unreported);
@@ -375,8 +399,9 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             self.generation,
         );
         fresh.cache = self.cache.take();
+        fresh.set_index_pages_bytes_max(self.index_pages_bytes_max());
         *self = fresh;
-        let mut tracks: BTreeSet<TrackId> = self.chunks.keys().map(|id| TrackId(*id)).collect();
+        let mut tracks: BTreeSet<TrackId> = self.listed_track_ids().into_iter().map(TrackId).collect();
         tracks.extend(self.described.tracks.values().map(track_def_id));
         Ok(Refreshed { tracks, described: true, reopened: true })
     }
@@ -542,7 +567,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         if t.pieces().len() > from {
             // only the new pieces' indexes are read: those before were taken
             for piece in from..t.pieces().len() {
-                found.push(super::piece_found(&t, piece, source, &mut self.damage)?);
+                found.push(super::piece_found(&t, (piece, source), false, &mut self.damage)?);
             }
         }
         let len = self.lens.get(source).copied();
@@ -578,7 +603,8 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         let mut found = Vec::new();
         // a source that doesn't open fails the refresh: the next one looks at it again
         for i in from..self.sources.count() {
-            let (infos, len, f) = self.find(i)?;
+            // a refresh holds every list whole ([Self::hold_paged]): new pieces too
+            let (infos, len, f) = self.find(i, false)?;
             self.infos.push(infos);
             self.lens.push(len);
             found.push(f);
@@ -932,8 +958,12 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             return;
         };
         // what the directory takes is read before it leaves the map, so no read in between makes another one
-        let entries: Vec<_> = self.chunks(track).iter_in(from.unwrap_or(usize::MAX)..usize::MAX).map(|c| self.entry(c)).collect();
-        let end = self.chunks(track).last().map_or(0, ChunkRef::end_item);
+        let entries: Vec<_> = self
+            .held_chunks(track)
+            .iter_in(from.unwrap_or(usize::MAX)..usize::MAX)
+            .map(|c| self.entry(c))
+            .collect();
+        let end = self.held_chunks(track).last().map_or(0, ChunkRef::end_item);
         let leaves = if nodes && end > start {
             self.leaf_nodes_in(track, start..end)
         } else {

@@ -63,8 +63,8 @@ fn a_times_read_pulls_no_payload_bytes() {
     let root = tempfile::tempdir().expect("scratch");
     let done = pushed(root.path()).close(CloseAs::Closed).expect("close");
     let r = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
-    let chunks = r.events.chunks(track_id()).len() as u64;
-    let on_disk: u64 = r.events.chunks(track_id()).iter().map(|c| u64::from(c.len)).sum();
+    let chunks = r.events.chunks(track_id()).unwrap().len() as u64;
+    let on_disk: u64 = r.events.chunks(track_id()).unwrap().iter().map(|c| u64::from(c.len)).sum();
     assert_eq!(chunks, ITEMS / u64::from(CHUNK));
     assert!(on_disk > ITEMS * PAYLOAD as u64, "payloads not compressed: {on_disk} bytes");
     for reads in [
@@ -121,7 +121,7 @@ fn damaged<T>(e: &Result<T, StoreError>) -> bool {
 fn flip(root: &std::path::Path, done: &eventfull_store::RunClosed, k: usize, at: u64) {
     let path = &common::project_path(root);
     let r = RunReader::open(path, done.id, ReadMode::Prefix).expect("open");
-    let c = r.events.chunks(track_id())[k];
+    let c = r.events.chunks(track_id()).expect("the chain reads")[k];
     let was = std::fs::metadata(path).expect("piece").modified().expect("mtime");
     let mut bytes = std::fs::read(path).expect("piece");
     bytes[(c.offset + at) as usize] ^= 0x10;
@@ -139,7 +139,7 @@ fn rotten_chunks_answer_as_their_verdicts() {
     let path = common::project_path(root.path());
     let len = |k: usize| {
         let r = RunReader::open(&path, done.id, ReadMode::Prefix).expect("open");
-        u64::from(r.events.chunks(track_id())[k].len)
+        u64::from(r.events.chunks(track_id()).unwrap()[k].len)
     };
     flip(root.path(), &done, 2, len(2) - 100);
     flip(root.path(), &done, 5, HEAD_MAX + 100);
@@ -179,7 +179,7 @@ fn a_times_read_leaves_no_chunk_unread() {
     let strict = r.events.event_reads(track_id()).expect("reads").without_cache().with_checks(ChunkChecks::Strict);
     let before = strict.counters();
     assert_eq!(strict.start(3).expect("chunk 0"), Some(start(3)));
-    let len0 = u64::from(r.events.chunks(track_id())[0].len);
+    let len0 = u64::from(r.events.chunks(track_id()).unwrap()[0].len);
     assert_eq!(strict.counters().since(&before).bytes_read, len0, "strict: chunk 0 read whole after its times");
 
     let root = tempfile::tempdir().expect("scratch");

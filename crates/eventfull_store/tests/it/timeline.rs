@@ -362,7 +362,7 @@ fn damage_in_an_older_layer_leaves_a_hole_and_the_rest_reads() {
     store.close().expect("close");
     // flip a byte inside the old run's second chunk (items 4 to 7)
     let r = common::RunAt::new(root.path(), old).open(eventfull_store::ReadMode::Prefix).expect("read");
-    let c = r.events.chunks(track_id())[1];
+    let c = r.events.chunks(track_id()).unwrap()[1];
     let piece = common::project_path(root.path());
     let mut bytes = std::fs::read(&piece).expect("piece");
     bytes[(c.offset + u64::from(c.len) / 2) as usize] ^= 0xff;
@@ -394,7 +394,7 @@ fn a_read_that_fails_gives_what_it_found_then_the_error_then_goes_on() {
     let bytes = std::fs::read(&piece).expect("piece");
     let r = common::RunAt::new(root.path(), run).open(eventfull_store::ReadMode::Prefix).expect("read");
     // cut the file inside the third chunk (items 8 to 11): reading it fails, it is not damage
-    let c = r.events.chunks(track_id())[2];
+    let c = r.events.chunks(track_id()).unwrap()[2];
     std::fs::OpenOptions::new()
         .write(true)
         .open(&piece)
@@ -1031,7 +1031,7 @@ fn a_read_of_1000_overlapping_chunks_decodes_each_item_once() {
     let mut all = Vec::new();
     for dir in [backfill, common::RunAt::new(root.path(), main)] {
         let r = dir.open(ReadMode::Prefix).expect("open");
-        all.extend(r.events.chunks(track_id()).iter().map(|c| (c.first_tick, c.last_tick, u64::from(c.len))));
+        all.extend(r.events.chunks(track_id()).unwrap().iter().map(|c| (c.first_tick, c.last_tick, u64::from(c.len))));
     }
     assert!(all.len() >= 1000 + 125, "{} chunks", all.len());
     // instants: a chunk reaches from its first start to its last

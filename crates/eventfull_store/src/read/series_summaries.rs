@@ -397,7 +397,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// the chain's directory and the track's definition: no block is read.
     pub fn series_levels(&self, track: TrackId) -> Result<Vec<(u8, u64)>, StoreError> {
         let spec = self.summary_spec(track)?;
-        let levels: Vec<u8> = self.summaries.range((track.0, 0)..=(track.0, u8::MAX)).map(|((_, l), _)| *l).collect();
+        let levels: Vec<u8> = self.summary_levels(track)?.map(|(l, _)| l).collect();
         let Some(spec) = spec else {
             return if levels.is_empty() { Ok(Vec::new()) } else { Err(undeclared()) };
         };
@@ -411,7 +411,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// [Self::series_levels] without the list.
     pub(super) fn series_level_within(&self, track: TrackId, samples: u64) -> Result<Option<(u8, u64)>, StoreError> {
         let spec = self.summary_spec(track)?;
-        let mut levels = self.summaries.range((track.0, 0)..=(track.0, u8::MAX)).map(|((_, l), _)| *l).peekable();
+        let mut levels = self.summary_levels(track)?.map(|(l, _)| l).peekable();
         let Some(spec) = spec else {
             return if levels.peek().is_none() { Ok(None) } else { Err(undeclared()) };
         };
@@ -495,7 +495,7 @@ impl<P: PieceSources> ChainReader<P> {
         };
         let mut visit = SeriesVisit::default();
         for l in (0..=level.min(LEVEL_MAX)).rev() {
-            let refs = self.summary_refs(track, l);
+            let refs = self.summary_refs(track, l)?;
             let verdicts = self.verdicts.summaries_in(self.run, self.generation, track, l);
             picks(refs, gaps, picked_refs);
             let prefetch = self.prefetch_series_blocks(refs, picked_refs)?;
@@ -750,14 +750,14 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// The summary blocks of series track `track` at every level that reach into samples `range`, with their level.
-    pub fn series_blocks_in(&self, track: TrackId, range: &Range<u64>) -> Vec<(u8, ChunkRef)> {
+    pub fn series_blocks_in(&self, track: TrackId, range: &Range<u64>) -> Result<Vec<(u8, ChunkRef)>, StoreError> {
         let (mut out, mut picked) = (Vec::new(), Vec::new());
         for l in 0..=LEVEL_MAX {
-            let refs = self.summary_refs(track, l);
+            let refs = self.summary_refs(track, l)?;
             picks(refs, std::slice::from_ref(range), &mut picked);
             out.extend(picked.iter().filter_map(|i| refs.get(*i)).map(|r| (l, *r)));
         }
-        out
+        Ok(out)
     }
 
     /// The nodes of `track`'s stored tree at `level` covering items `range`, made by `node` from block, node index,
@@ -782,7 +782,7 @@ impl<P: PieceSources> ChainReader<P> {
         let (mut gaps, mut next_gaps) = (vec![range], Vec::new());
         let (mut buf, mut picked) = (Vec::new(), Vec::new());
         for l in (0..=level.min(LEVEL_MAX)).rev() {
-            let refs = self.summary_refs(track, l);
+            let refs = self.summary_refs(track, l)?;
             let mut found = Vec::new();
             picks(refs, &gaps, &mut picked);
             for r in picked.iter().filter_map(|i| refs.get(*i)) {
@@ -836,12 +836,6 @@ impl<P: PieceSources> ChainReader<P> {
         let taken = take_block_nodes(&block, (level, shift), gaps, node, out).ok_or(bad);
         t.parse();
         Ok(taken)
-    }
-
-    /// The summary blocks of `track` at `level`, by first sample.
-    pub(super) fn summary_refs(&self, track: TrackId, level: u8) -> &Held<ChunkRef> {
-        static NONE: Held<ChunkRef> = Held::new();
-        self.summaries.get(&(track.0, level)).unwrap_or(&NONE)
     }
 }
 

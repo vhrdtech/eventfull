@@ -138,6 +138,7 @@ fn chunk_of(root: &Path, source: RunId, item: u64) -> (std::path::PathBuf, u64, 
     let c = *r
         .events
         .chunks(track_id())
+        .expect("the chain reads")
         .iter()
         .find(|c| c.first_item <= item && item < c.first_item + c.count)
         .expect("a chunk");
@@ -270,6 +271,7 @@ fn a_damaged_lineage_chunk_is_a_fault_and_the_checkpoints_after_it_stand() {
     let c = *r
         .events
         .chunks(id)
+        .unwrap()
         .iter()
         .find(|c| c.first_item <= ordinal && ordinal < c.first_item + c.count)
         .expect("a chunk");

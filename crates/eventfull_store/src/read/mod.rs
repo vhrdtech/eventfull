@@ -47,6 +47,7 @@ use crate::verdicts::VerdictTable;
 mod bytes;
 pub(crate) mod check;
 pub(crate) mod chunk;
+mod chunk_list;
 mod directory;
 mod event_tree;
 mod events;
@@ -68,6 +69,7 @@ use crate::sources::{ChainPlace, OpenFiles, PieceBytes, PieceFiles, PieceSources
 pub use bytes::TrackBytes;
 pub(crate) use check::{Copy, Fetched, Keep};
 pub(crate) use chunk::{ChunkTimes, ItemColumns, ParsedChunk, decode_items, read_items};
+pub use chunk_list::INDEX_PAGES_BYTES_DEFAULT;
 pub(crate) use directory::{Directory, Entry};
 pub use event_tree::{TreeNode, TreeRead, tree_node_items};
 pub use events::{
@@ -255,6 +257,13 @@ pub struct ChainReader<P: PieceSources> {
     chunks: BTreeMap<u64, Held<ChunkRef>>,
     /// Summary blocks by (track id, level), by first item: read by [series_summaries] and [event_tree]
     summaries: BTreeMap<(u64, u8), Held<ChunkRef>>,
+    /// Series tracks' chunks and summary blocks in closed pieces, by identity id, as pages of their index entries read
+    /// on demand: those held of other pieces are in [Self::chunks] and [Self::summaries]
+    paged: BTreeMap<u64, chunk_list::ChunkList>,
+    /// The pages read for ranges of items, up to a budget
+    page_cache: Mutex<chunk_list::PageCache>,
+    /// Pages whose entries didn't read when a read needed them
+    late_damage: Mutex<Vec<Damage>>,
     /// Records of every track by number, as (tick, item), in the order found: record blocks of data, and the puts of
     /// state tracks (an item once per piece and copy)
     records: BTreeMap<u32, Vec<(i64, Vec<u8>)>>,
@@ -398,6 +407,9 @@ fn source_err<E: core::fmt::Debug + Send + Sync + 'static>(e: E) -> StoreError {
 #[derive(Debug)]
 pub(crate) struct PieceFound {
     pub(crate) entries: Vec<IndexEntry>,
+    /// The pages of the series tracks' lists whose entries were not read ([chunk_list]): a closed piece's, read for
+    /// a reader of its chunks
+    pub(crate) pages: Vec<ww_tape::IndexPage>,
     /// Each definition slot's newest record that reads, as ww_tape looks them up by the index ([TapeReader::definitions_at]):
     /// its items, in slot order (tracks, clocks, maps, then bundles and typed items)
     pub(crate) definitions: Arc<[Vec<u8>]>,
@@ -450,6 +462,9 @@ impl<P: PieceSources> ChainReader<P> {
             described: Arc::new(Described::of(owner)),
             chunks: BTreeMap::new(),
             summaries: BTreeMap::new(),
+            paged: BTreeMap::new(),
+            page_cache: Mutex::default(),
+            late_damage: Mutex::default(),
             records: BTreeMap::new(),
             entry_order: Vec::new(),
             record_marks: Numbered::starting_at(first),
@@ -486,7 +501,7 @@ impl<P: PieceSources> ChainReader<P> {
                     r.damage.extend_from_slice(index.damage());
                     Ok(index.of(o))
                 }
-                None => r.find(i),
+                None => r.find(i, true),
             };
             let (infos, len, found) = match found {
                 Ok(f) => f,
@@ -571,10 +586,16 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(r)
     }
 
-    /// The pieces ww_tape finds in source `i`, its length, and in [ReadMode::Prefix] each piece's index entries.
-    fn find(&mut self, i: usize) -> Result<SourceFound, StoreError> {
+    /// The pieces ww_tape finds in source `i`, its length, and in [ReadMode::Prefix] each piece's index entries, a
+    /// closed piece's series lists as their pages when `paged`.
+    fn find(&mut self, i: usize, paged: bool) -> Result<SourceFound, StoreError> {
         let src = self.sources.open(i)?;
-        find_pieces(&*src, i, self.mode == ReadMode::Prefix, &mut self.damage)
+        let entries = match self.mode {
+            ReadMode::Salvage => Entries::None,
+            ReadMode::Prefix if paged => Entries::Paged,
+            ReadMode::Prefix => Entries::Whole,
+        };
+        find_pieces(&*src, i, entries, &mut self.damage)
     }
 
     /// The chunk and record blocks each piece's index lists, see [index_piece].
@@ -593,6 +614,7 @@ impl<P: PieceSources> ChainReader<P> {
         }
         self.chunks = added.chunks.into_iter().map(|(k, v)| (k, Held::from(v))).collect();
         self.summaries = added.summaries.into_iter().map(|(k, v)| (k, Held::from(v))).collect();
+        self.paged = added.pages.into_iter().map(|(k, v)| (k, chunk_list::ChunkList::new(v))).collect();
         Ok(())
     }
 
@@ -822,7 +844,7 @@ impl<P: PieceSources> ChainReader<P> {
             .iter()
             .filter(|s| s.next_item > ww_tape::ItemNum::ZERO && self.described.reads(s.track_number.get()))
             .map(|s| s.track_id.get());
-        let ids: BTreeSet<u64> = self.chunks.keys().copied().chain(dropped).collect();
+        let ids: BTreeSet<u64> = self.listed_track_ids().into_iter().chain(dropped).collect();
         ids.into_iter().map(|id| (TrackId(id), self.described.track_by_id(TrackId(id))))
     }
 
@@ -845,13 +867,15 @@ impl<P: PieceSources> ChainReader<P> {
 
     /// The items of track `track` that a run kept in memory dropped with its oldest pieces; None when none was. The
     /// writer's [TrackSnapshot::dropped](crate::TrackSnapshot::dropped) names the same.
-    pub fn dropped(&self, track: TrackId) -> Option<Dropped> {
-        let (end, last_tick_dropped) = self.dropped_end(track)?;
-        Some(Dropped {
+    pub fn dropped(&self, track: TrackId) -> Result<Option<Dropped>, StoreError> {
+        let Some((end, last_tick_dropped)) = self.dropped_end(track) else {
+            return Ok(None);
+        };
+        Ok(Some(Dropped {
             items: 0..end,
             last_tick_dropped,
-            first_tick_held: self.chunks(track).first().map(|c| c.first_tick),
-        })
+            first_tick_held: self.first_chunk(track)?.map(|c| c.first_tick),
+        }))
     }
 
     /// What the block sums kept for this reader's run root hold: chunks, bytes, the most bytes kept.
@@ -878,14 +902,16 @@ impl<P: PieceSources> ChainReader<P> {
     /// definitions only of the tracks it has data of).
     fn knows(&self, track: TrackId) -> bool {
         self.described.track_by_id(track).is_some()
-            || !self.chunks(track).is_empty()
+            || self.has_chunks(track)
             || self.described.manifest.values().any(|t| t.contains(&track))
     }
 
     /// Bytes skipped and chunks salvaged ([ReadMode::Salvage]); blocks of puts and record blocks a [ReadMode::Prefix]
-    /// read passed over, and pieces whose index doesn't read.
-    pub fn damage(&self) -> &[Damage] {
-        &self.damage
+    /// read passed over, pieces whose index doesn't read, and pages of a piece's index whose entries didn't read when
+    /// a read needed them.
+    pub fn damage(&self) -> Vec<Damage> {
+        let late = self.late_damage.held("no panic holds the pages' damage");
+        self.damage.iter().chain(late.iter()).copied().collect()
     }
 
     /// Sources that didn't open or hold no tape ww_tape reads, by index, with why.
@@ -924,12 +950,6 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(None)
     }
 
-    /// The chunks of track `track`, by first item.
-    pub fn chunks(&self, track: TrackId) -> &Held<ChunkRef> {
-        static NONE: Held<ChunkRef> = Held::new();
-        self.chunks.get(&track.0).unwrap_or(&NONE)
-    }
-
     /// Reads of events track `track` on its packed chunks ([EventReads]), with the items of the live log past its
     /// last chunk ([Self::unsealed]) after them; a state track's items are all open items, those a lost block of puts
     /// may hide suspect. Refuses a track of another kind, and a track whose chunks overlap in time (a backfill run's).
@@ -954,7 +974,7 @@ impl<P: PieceSources> ChainReader<P> {
             let dir = Directory::new(self.verdicts.track_in(self.run, self.generation, track));
             return EventReads::new(track, Arc::new(dir), fetch, open, false);
         }
-        let chunks = self.chunks(track);
+        let chunks = self.chunks(track)?;
         let dir = self.directory(track)?;
         let (open_first, open) = match self.unsealed(track) {
             Some((first, open)) => (first, open),
@@ -978,7 +998,7 @@ impl<P: PieceSources> ChainReader<P> {
         } else {
             events::Ram::Own
         };
-        let (lost, unknown, places) = self.lost_tail(track);
+        let (lost, unknown, places) = self.lost_tail(track)?;
         let flagged = match self.described.track_by_id(track).map(|d| &d.kind) {
             Some(ww_tape::TrackKindOwned::Events(e)) => e.flags,
             _ => true,
@@ -1002,16 +1022,16 @@ impl<P: PieceSources> ChainReader<P> {
     /// Items of events track `track` lost past its last chunk, to the furthest end its item tree, an index entry or
     /// a chunk head names; and the damage after its last chunk and tree blocks that nothing ties to a block, after
     /// which the track may go on.
-    fn lost_tail(&self, track: TrackId) -> (Option<Range<u64>>, Vec<Damage>, u64) {
-        let chunks = self.chunks(track);
+    fn lost_tail(&self, track: TrackId) -> Result<LostTail, StoreError> {
+        let chunks = self.chunks(track)?;
         let held = chunks.last().map_or(0, ChunkRef::end_item);
-        let tree: Vec<&ChunkRef> = self.summaries.range((track.0, 0)..=(track.0, u8::MAX)).filter_map(|(_, v)| v.last()).collect();
+        let tree: Vec<&ChunkRef> = self.summary_levels(track)?.filter_map(|(_, v)| v.last()).collect();
         let named = tree.iter().map(|c| c.end_item()).chain(self.named_end.get(&track.0).copied()).max();
         let lost = named.filter(|e| *e > held).map(|e| held..e);
         let place = |c: &ChunkRef| self.pieces.get(c.piece).map(|p| (p.source, c.offset));
         let after = chunks.last().into_iter().chain(tree).filter_map(place).max();
         let (unknown, places) = unowned_after(&self.damage, &self.attributed, after);
-        (lost, unknown, places)
+        Ok((lost, unknown, places))
     }
 
     /// The chunk directory of events track `track` with its leaf nodes, as summaries take it, refused when a chunk
@@ -1020,12 +1040,12 @@ impl<P: PieceSources> ChainReader<P> {
     /// made with them: the next call reads the whole tree again.
     fn directory(&self, track: TrackId) -> Result<Arc<Directory>, StoreError> {
         let lock = || self.directories.held("no panic holds the directories");
-        let kept = self.directory_kept(track);
+        let kept = self.directory_kept(track)?;
         kept.checked(track)?;
         if let Some((d, true)) = lock().get(&track) {
             return Ok(Arc::clone(d));
         }
-        let Some(nodes) = self.leaf_nodes(track) else {
+        let Some(nodes) = self.leaf_nodes(track)? else {
             return Ok(kept);
         };
         let d = Arc::new(kept.with_nodes(|| nodes));
@@ -1041,12 +1061,12 @@ impl<P: PieceSources> ChainReader<P> {
     /// The chunk directory of events track `track`, made at its first reads and kept, also when a chunk failed it:
     /// it gives each chunk of the track its verdict cell, in order of first item. Reads of items take it as it is,
     /// with leaf nodes only when a summary added them.
-    pub(crate) fn directory_kept(&self, track: TrackId) -> Arc<Directory> {
+    pub(crate) fn directory_kept(&self, track: TrackId) -> Result<Arc<Directory>, StoreError> {
         let lock = || self.directories.held("no panic holds the directories");
         if let Some((d, _)) = lock().get(&track) {
-            return Arc::clone(d);
+            return Ok(Arc::clone(d));
         }
-        let entries = self.chunks(track).iter().map(|c| self.entry(c)).collect::<Vec<_>>();
+        let entries = self.chunks(track)?.iter().map(|c| self.entry(c)).collect::<Vec<_>>();
         let verdicts = self.verdicts.track_in(self.run, self.generation, track);
         let series = self.described.track_by_id(track).is_some_and(|d| matches!(d.kind, TrackKindOwned::Series(_)));
         let mut d = if series {
@@ -1063,7 +1083,7 @@ impl<P: PieceSources> ChainReader<P> {
             }
         }
         let d = Arc::new(d);
-        Arc::clone(&lock().entry(track).or_insert((d, false)).0)
+        Ok(Arc::clone(&lock().entry(track).or_insert((d, false)).0))
     }
 
     /// Mark where the records found before piece number `piece` end, as the piece is taken.
@@ -1085,11 +1105,11 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// The level-0 nodes of events track `track`'s item tree, in order; None when the tree doesn't read.
-    fn leaf_nodes(&self, track: TrackId) -> Option<Vec<LeafNode>> {
-        let Some(end) = self.chunks(track).last().map(|c| c.first_item.saturating_add(c.count)) else {
-            return Some(Vec::new());
+    fn leaf_nodes(&self, track: TrackId) -> Result<Option<Vec<LeafNode>>, StoreError> {
+        let Some(end) = self.chunks(track)?.last().map(|c| c.first_item.saturating_add(c.count)) else {
+            return Ok(Some(Vec::new()));
         };
-        self.leaf_nodes_of(track, 0..end)
+        Ok(self.leaf_nodes_of(track, 0..end))
     }
 
     /// The level-0 nodes of events track `track`'s item tree covering `items`, in order; None when the tree doesn't
@@ -1118,7 +1138,7 @@ impl<P: PieceSources> ChainReader<P> {
             let shown = |i: &EventItem| range.is_none_or(|r| i.start >= r.start().0 && i.start < r.end().0);
             return Ok(ItemsRead { items: items.into_iter().filter(shown).collect(), stopped: None });
         }
-        let chunks = self.chunks(track);
+        let chunks = self.chunks(track)?;
         let ordered = chunks.iter().zip(chunks.iter().skip(1)).all(|(a, b)| a.last_tick <= b.first_tick);
         let by_start;
         let chunks: Box<dyn Iterator<Item = &ChunkRef>> = if ordered {
@@ -1167,7 +1187,7 @@ impl<P: PieceSources> ChainReader<P> {
         let mut items = Vec::new();
         let mut faults = Vec::new();
         let mut next = 0u64;
-        for c in self.chunks(track) {
+        for c in self.chunks(track)? {
             if c.first_item > next {
                 faults.push((next..c.first_item, None));
             }
@@ -1295,7 +1315,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// Reads of series track `track` by its chunks' verdicts: summaries, checks and verify ([SeriesReads]).
     pub fn series_reads(&self, track: TrackId) -> Result<SeriesReads<'_, P>, StoreError> {
         self.series_def(track)?;
-        Ok(SeriesReads::new(self, track))
+        SeriesReads::new(self, track)
     }
 
     /// The timeline of series track `track`, all of it ([Self::series_timeline]).
@@ -1310,7 +1330,7 @@ impl<P: PieceSources> ChainReader<P> {
     fn series_read_to(&self, track: TrackId, end: u64) -> Result<Arc<SeriesRead>, StoreError> {
         let lock = || self.timelines.held("no panic holds the timelines");
         // a track's chunks are kept by first item
-        let order = self.chunks(track);
+        let order = self.chunks(track)?;
         let upto = order.partition_point(|c| c.first_item < end);
         // the open frames follow every chunk: a read reaching them takes them after the last
         let open = self.open.get(&track).filter(|o| upto == order.len() && end > o.samples().start);
@@ -1372,7 +1392,7 @@ impl<P: PieceSources> ChainReader<P> {
                         && let ChunkParsed::Read(chunk) = self.parsed_chunk(track, c)?
                         && chunk.head() == Some(h)
                     {
-                        self.chunk_failed(track, c);
+                        self.chunk_failed(track, c)?;
                     }
                     taken.is_none()
                 }
@@ -1489,7 +1509,7 @@ impl<P: PieceSources> ChainReader<P> {
         let range = range.unwrap_or(0..u64::MAX);
         let series = self.series_read_to(track, range.end)?;
         let mut next = range.start;
-        let chunks = self.chunks(track);
+        let chunks = self.chunks(track)?;
         // chunks the timeline took don't overlap, so their ends ascend as their first items do: the read starts at
         // the first ending past the range's start; one it refused may reach past later ones' ends, so then from the
         // first
@@ -1545,8 +1565,8 @@ impl<P: PieceSources> ChainReader<P> {
     /// # Panics
     ///
     /// When another thread panicked while holding the reader's timelines (a poisoned lock).
-    pub fn set_open_series(&mut self, track: TrackId, open: OpenSeries) {
-        let sealed = self.chunks(track).last().map_or(0, |c| c.end_item());
+    pub fn set_open_series(&mut self, track: TrackId, open: OpenSeries) -> Result<(), StoreError> {
+        let sealed = self.last_chunk(track)?.map_or(0, |c| c.end_item());
         let timelines = self.timelines.get_mut().expect("no panic holds the timelines");
         if timelines.get(&track).is_some_and(|r| r.open) {
             timelines.remove(&track);
@@ -1555,6 +1575,7 @@ impl<P: PieceSources> ChainReader<P> {
             Some(o) => self.open.insert(track, o),
             None => self.open.remove(&track),
         };
+        Ok(())
     }
 
     /// The open frames of series track `track` this reader was given ([Self::set_open_series]).
@@ -1620,38 +1641,41 @@ impl<P: PieceSources> ChainReader<P> {
 
     /// Whether chunk `c` of events track `track` still reads, asked of its verdict as this reader's mode answers it:
     /// what a part held by the timeline's merge is asked while it is handed out.
-    pub(crate) fn readable(&self, track: TrackId, c: &ChunkRef) -> crate::merge::Readable {
-        let cell = self.directory_kept(track).verdicts().cell(c.first_item);
+    pub(crate) fn readable(&self, track: TrackId, c: &ChunkRef) -> Result<crate::merge::Readable, StoreError> {
+        let cell = self.directory_kept(track)?.verdicts().cell(c.first_item);
         let salvage = self.mode == ReadMode::Salvage;
-        Box::new(move || crate::verdicts::VerdictCell::get(&cell).answer(salvage) == crate::verdicts::Answer::Read)
+        Ok(Box::new(move || {
+            crate::verdicts::VerdictCell::get(&cell).answer(salvage) == crate::verdicts::Answer::Read
+        }))
     }
 
     /// Chunk `c` of events track `track` read and checked ([read_checked](check::read_checked)), salvaged in
     /// [ReadMode::Salvage]; what was found moves its verdict forward.
     /// Record that chunk `c` of track `track`, whose bytes passed the one check, fails it: the series timeline refused
     /// its head. The cell is the one [Self::parsed_chunk] records in.
-    fn chunk_failed(&self, track: TrackId, c: &ChunkRef) {
+    fn chunk_failed(&self, track: TrackId, c: &ChunkRef) -> Result<(), StoreError> {
         use crate::verdicts::{Verdict, VerdictCell};
-        let d = self.directory_kept(track);
+        let d = self.directory_kept(track)?;
         let i = d.ending_after(c.first_item);
         if d.entry(i).is_some_and(|e| e.first_item == c.first_item) {
             d.cell(i).advance(Verdict::Failed);
         } else {
             d.verdicts().cell(c.first_item).advance(Verdict::Failed);
         }
+        Ok(())
     }
 
     /// Chunk `c` of track `track` read and checked, kept parsed in the reader's [ChunkCache] for the reads after it:
     /// a lane reading the same window each frame parses and copies nothing, and readers of one run share one copy. A
     /// kept chunk's verdict is asked on each read.
     fn parsed_chunk(&self, track: TrackId, c: &ChunkRef) -> Result<ChunkParsed, StoreError> {
-        self.parsed_chunk_in(track, c, &self.directory_kept(track), Keep::Yes)
+        self.parsed_chunk_in(track, c, &*self.directory_kept(track)?, Keep::Yes)
     }
 
     /// Chunk `c` of track `track` checked from its backing, an intact one too, keeping nothing and leaving a kept copy
     /// as it is: what a verify and a strict check read. What was found moves its verdict for every reader.
     pub(crate) fn check_chunk(&self, track: TrackId, c: &ChunkRef) -> Result<(), StoreError> {
-        self.parsed_chunk_in(track, c, &self.directory_kept(track), Keep::No).map(drop)
+        self.parsed_chunk_in(track, c, &*self.directory_kept(track)?, Keep::No).map(drop)
     }
 
     /// Chunk `c`'s key in the reader's cache, and the cache; None for a reader that keeps nothing.
@@ -1843,18 +1867,32 @@ pub(crate) fn unowned_after(damage: &[Damage], attributed: &BTreeSet<(usize, u64
     (first, places)
 }
 
+/// What [ChainReader::lost_tail] finds: the items lost, the damage nothing ties to a block, and its places.
+type LostTail = (Option<Range<u64>>, Vec<Damage>, u64);
+
 /// Take `end` as the end of track `track`'s items in `ends` when it is further.
 fn named(ends: &mut BTreeMap<u64, u64>, track: u64, end: u64) {
     let e = ends.entry(track).or_insert(end);
     *e = (*e).max(end);
 }
 
-/// The pieces ww_tape finds in `src`, source number `source`, its length, and with `prefix` each piece's index entries
-/// and its definitions; a piece whose index doesn't read is damage, a source that fails an error.
+/// Which index entries [find_pieces] reads of each piece.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Entries {
+    /// None: a salvage walks the blocks
+    None,
+    /// Every entry
+    Whole,
+    /// Every entry but a closed piece's series lists, given as their pages ([chunk_list])
+    Paged,
+}
+
+/// The pieces ww_tape finds in `src`, source number `source`, its length, and each piece's index entries and
+/// definitions as `which` says; a piece whose index doesn't read is damage, a source that fails an error.
 pub(crate) fn find_pieces<S: ByteSource + ?Sized>(
     src: &S,
     source: usize,
-    prefix: bool,
+    which: Entries,
     damage: &mut Vec<Damage>,
 ) -> Result<SourceFound, StoreError>
 where
@@ -1862,9 +1900,9 @@ where
 {
     let t = TapeReader::open(src).map_err(read_err)?;
     let mut entries = Vec::new();
-    if prefix {
+    if which != Entries::None {
         for piece in 0..t.pieces().len() {
-            entries.push(piece_found(&t, piece, source, damage)?);
+            entries.push(piece_found(&t, (piece, source), which == Entries::Paged, damage)?);
         }
     }
     // the entries go with each piece found: a reader keeps the pieces without them
@@ -1872,25 +1910,36 @@ where
 }
 
 /// What pass one finds of piece `piece` of `t`, source `source`: None where its index doesn't read, which is damage.
+/// With `paged`, a closed piece's series tracks' lists are given as their pages ([chunk_list]), their entries unread.
 pub(crate) fn piece_found<S: ByteSource + ?Sized>(
     t: &TapeReader<&S>,
-    piece: usize,
-    source: usize,
+    (piece, source): (usize, usize),
+    paged: bool,
     damage: &mut Vec<Damage>,
 ) -> Result<Option<PieceFound>, StoreError>
 where
     S::Error: core::fmt::Debug + Send + Sync + 'static,
 {
     let Some(info) = t.pieces().get(piece) else { return Ok(None) };
-    match t.entries(piece) {
-        Ok(e) => {
-            // a lookup never fails on damage: what didn't read is listed, an older record taken
-            let at = t.definitions_at(piece, u64::MAX).map_err(read_err)?;
+    // a piece found by its tail has its entries in its final index only, in pages a later read takes alone
+    let found = if paged && info.found == ww_tape::reader::Found::Tail && info.close.is_some() {
+        chunk_list::paged_entries(t, piece)
+    } else {
+        t.entries(piece).map(|e| (e, Vec::new(), None)).map_err(chunk_list::Found::Read)
+    };
+    match found {
+        Ok((entries, pages, at)) => {
+            let at = match at {
+                Some(at) => at,
+                // a lookup never fails on damage: what didn't read is listed, an older record taken
+                None => t.definitions_at(piece, u64::MAX).map_err(read_err)?,
+            };
             let lost = at.lost.iter().map(|l| l.offset).collect();
             let partial = !at.uncovered.is_empty() || at.spent;
             let (hashes, definitions): (Vec<ItemHash>, Vec<Vec<u8>>) = at.items.into_values().map(|s| (s.hash, s.item)).unzip();
             Ok(Some(PieceFound {
-                entries: e,
+                entries,
+                pages,
                 definitions: definitions.into(),
                 hashes: hashes.into(),
                 passed: Arc::from([]),
@@ -1899,9 +1948,10 @@ where
             }))
         }
         // the source failing is no fact of the piece: the read fails, and the next one reads it again
-        Err(ww_tape::ReadError::Source(e)) => Err(source_err(e)),
+        Err(chunk_list::Found::Read(ww_tape::ReadError::Source(e))) => Err(source_err(e)),
+        Err(chunk_list::Found::Definitions(e)) => Err(read_err(e)),
         // any other error is of the piece's bytes
-        Err(_) => {
+        Err(chunk_list::Found::Read(_)) => {
             // an index that doesn't read: the piece gives nothing after its head
             damage.push(Damage::new(source, info.start, info.end - info.start));
             Ok(None)
@@ -2370,14 +2420,24 @@ impl RunReader {
 
     /// Give each series track of `open` its open frames, in the chain that holds the track
     /// ([ChainReader::set_open_series]).
-    pub fn set_open_series(&mut self, open: BTreeMap<TrackId, OpenSeries>) {
+    /// Keep at most `bytes` bytes of index pages in each chain's page cache
+    /// ([ChainReader::set_index_pages_bytes_max]).
+    pub fn set_index_pages_bytes_max(&mut self, bytes: usize) {
+        self.events.set_index_pages_bytes_max(bytes);
+        for chain in self.streams.values_mut() {
+            chain.set_index_pages_bytes_max(bytes);
+        }
+    }
+
+    pub fn set_open_series(&mut self, open: BTreeMap<TrackId, OpenSeries>) -> Result<(), StoreError> {
         for (track, o) in open {
             let chain = match self.streams.get_mut(&track) {
                 Some(c) => c,
                 None => &mut self.events,
             };
-            chain.set_open_series(track, o);
+            chain.set_open_series(track, o)?;
         }
+        Ok(())
     }
 }
 

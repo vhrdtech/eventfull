@@ -58,13 +58,13 @@ impl RunIndex {
         Ok(Arc::clone(self.described.get_or_init(|| d)))
     }
 
-    pub(crate) fn order(&self, track: TrackId) -> Arc<ChunkOrder<ChunkRef>> {
-        let mut orders = self.orders.held("no panic holds the chunk orders");
-        Arc::clone(
-            orders
-                .entry(track)
-                .or_insert_with(|| Arc::new(ChunkOrder::new(self.reader.chain_of(track).chunks(track).iter()))),
-        )
+    pub(crate) fn order(&self, track: TrackId) -> Result<Arc<ChunkOrder<ChunkRef>>, StoreError> {
+        if let Some(o) = self.orders.held("no panic holds the chunk orders").get(&track) {
+            return Ok(Arc::clone(o));
+        }
+        let order = Arc::new(ChunkOrder::new(self.reader.chain_of(track).chunks(track)?.iter()));
+        // a race made it first: both are the same, the one kept is taken
+        Ok(Arc::clone(self.orders.held("no panic holds the chunk orders").entry(track).or_insert(order)))
     }
 }
 
@@ -594,7 +594,7 @@ fn chain_chunk(index: &Arc<RunIndex>, track: TrackId, c: &ChunkRef, filter: &Arc
     };
     let mut loaded = read(index, c, filter, 0)?;
     if let Loaded::Items { again, .. } = &mut loaded {
-        let readable = index.reader.chain_of(track).readable(track, c);
+        let readable = index.reader.chain_of(track).readable(track, c)?;
         let (index, c, filter) = (Arc::clone(index), *c, Arc::clone(filter));
         *again = Some(Sealed {
             again: Box::new(move |from| read(&index, &c, &filter, from)),

@@ -811,12 +811,16 @@ impl Timeline {
         }
         let chain = index.reader.chain_of(track);
         let Some(def) = chain.described().track_by_id(track) else {
-            if !chain.chunks(track).is_empty() {
+            if chain.has_chunks(track) {
+                let Ok(order) = index.order(track) else {
+                    at.state = TrackState::Missing(Missing::Unreadable);
+                    return;
+                };
                 at.sources.push(Source::Chain {
                     run: id,
                     index: Arc::clone(index),
                     track,
-                    order: index.order(track),
+                    order,
                     unsealed: None,
                     suspect: Arc::from([]),
                 });
@@ -846,11 +850,15 @@ impl Timeline {
             Some((o, suspect)) => ((!o.is_empty()).then(|| (0, Arc::new(o))), Arc::from(suspect)),
             None => (chain.unsealed(track).map(|(first, o)| (first, Arc::new(o))), Arc::from([])),
         };
+        let Ok(order) = index.order(track) else {
+            at.state = TrackState::Missing(Missing::Unreadable);
+            return;
+        };
         at.sources.push(Source::Chain {
             run: id,
             index: Arc::clone(index),
             track,
-            order: index.order(track),
+            order,
             unsealed,
             suspect,
         });
@@ -1009,7 +1017,7 @@ impl Inner {
         let open = self.live_of(id).map(|l| l.series_snapshot());
         let mut reader = self.open_run(id)?;
         if let Some(open) = open {
-            reader.set_open_series(open);
+            reader.set_open_series(open)?;
         }
         let index = Arc::new(RunIndex::new(reader, self.hold(id)));
         if !changing {

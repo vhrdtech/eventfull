@@ -1070,7 +1070,7 @@ fn stream_seed(path: &Path) -> Option<(ww_tape_fs::follow::FollowFrom, Vec<Seede
     let mut damage = Vec::new();
     let mut records_at = None;
     for (piece, info) in t.pieces().iter().enumerate().take_while(|(_, i)| i.start < at) {
-        let found = crate::read::piece_found(&t, piece, 0, &mut damage).ok()??;
+        let found = crate::read::piece_found(&t, (piece, 0), false, &mut damage).ok()??;
         if !damage.is_empty() {
             return None;
         }

@@ -164,7 +164,7 @@ fn damage_in_a_finished_chunk_is_passed_and_the_rest_read() {
     let run = written(root.path(), 13, 4);
     let want = in_file(root.path(), run);
     let read = common::read_run(root.path(), run);
-    let first = read.chunks(track_id()).first().copied().expect("a chunk");
+    let first = read.chunks(track_id()).unwrap().first().copied().expect("a chunk");
     let at = (first.offset + u64::from(first.len) / 2) as usize;
     let other = tempfile::tempdir().expect("scratch");
     let to = common::project_path(other.path());
@@ -305,7 +305,7 @@ fn a_followers_count_says_the_damage_after_a_lost_last_chunk() {
     let root = tempfile::tempdir().expect("scratch");
     let run = written(root.path(), 14, 4);
     let read = common::read_run(root.path(), run);
-    let last = *read.chunks(track_id()).last().expect("chunks");
+    let last = *read.chunks(track_id()).unwrap().last().expect("chunks");
     let path = common::project_path(root.path());
     let mut bytes = std::fs::read(&path).expect("read");
     bytes[(last.offset + 12) as usize] ^= 0x5a;

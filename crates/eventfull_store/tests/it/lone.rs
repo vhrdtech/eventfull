@@ -23,8 +23,8 @@ fn a_lone_tape_reads_by_its_index() {
         .find(|t| t.key == example_capture::rf::iq_key())
         .map(track_def_id)
         .expect("the track iq is defined");
-    assert_eq!(r.chunks(id).len() as u64, captured.chunks, "every chunk is found by the index");
+    assert_eq!(r.chunks(id).unwrap().len() as u64, captured.chunks, "every chunk is found by the index");
 
     let salvaged = common::from_bytes(vec![captured.bytes], ReadMode::Salvage).expect("open");
-    assert_eq!(salvaged.chunks(id).len(), r.chunks(id).len(), "a walk finds the same chunks");
+    assert_eq!(salvaged.chunks(id).unwrap().len(), r.chunks(id).unwrap().len(), "a walk finds the same chunks");
 }

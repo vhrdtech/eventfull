@@ -90,7 +90,7 @@ fn lanes_mark_what_the_bound_dropped() {
         ("events", live.events(), event_lane(&live, &a).dropped),
         ("series", *live.series().first().expect("a series"), series_lane(&live, &a).dropped),
     ] {
-        let d = r.dropped(track).expect("dropped");
+        let d = r.dropped(track).expect("reads").expect("dropped");
         let mark = mark.unwrap_or_else(|| panic!("{what}: a dropped mark"));
         assert_eq!(mark.items, d.items.end, "{what}: every item before the first held");
         assert!(mark.items > 0, "{what}: some dropped");
@@ -120,7 +120,7 @@ fn a_quiet_track_wholly_dropped_marks_only_what_it_dropped() {
         live.second_without_events().expect("a second");
     }
     let r = live.memory_reader().expect("in memory").expect("a reader");
-    let d = r.dropped(live.events()).expect("the events dropped");
+    let d = r.dropped(live.events()).expect("reads").expect("the events dropped");
     assert_eq!(d.first_tick_held, None, "none held: {d:?}");
     let clock = eventfull_samples::ns_clock().expect("the clock");
     #[expect(clippy::cast_precision_loss, reason = "a few hundred seconds")]

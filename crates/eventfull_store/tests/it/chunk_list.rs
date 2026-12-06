@@ -1,0 +1,195 @@
+//! A series track's chunks paged (TL-98): an open reads the index pages' rows, not their entries; reads by ranges of
+//! items read only the pages that hold them, through a bounded cache, and list what the whole list lists. Each test
+//! is one rule.
+
+use std::ops::Range;
+use std::path::Path;
+
+use eventfull_store::{ChainReader, ChunkRef, CloseAs, ProjectPieces, ReadMode, RunClosed, RunOptions, RunReader};
+use eventfull_time::Tick;
+use exact_units::{Count, Magnitude, Ratio64};
+use ww_tape::{Element, SampleShape};
+
+use crate::common;
+use crate::series::{id, series_track, wave_i32};
+
+/// Samples written.
+const SAMPLES: usize = 40_000;
+
+fn volts() -> ww_tape::TrackDefOwned {
+    series_track(
+        10,
+        1,
+        "adc.v",
+        SampleShape::scalar(ww_tape::ElementDesc::of(Element::I32)),
+        Ratio64::new(1000, 1).expect("positive"),
+        Magnitude::ONE,
+    )
+}
+
+/// A run of one i32 series of [SAMPLES] samples in its own chain: chunks of about 500 samples, a piece cut every 30
+/// chunks, each piece's index in pages of 4 entries.
+fn write(root: &Path) -> RunClosed {
+    let mut o = RunOptions::deterministic();
+    o.chunk_bytes = 2048;
+    o.summary_block_bytes = 2048;
+    o.index.page_entries = Count::new(4);
+    o.cut.chunks = Count::new(30);
+    let mut w = common::start(root, 3, o);
+    w.chain = eventfull_store::SeriesChain::Own;
+    w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(Element::I32)))
+        .expect("track");
+    for part in wave_i32(SAMPLES, 1).chunks(7000) {
+        w.push_samples(10, part).expect("samples");
+    }
+    w.close(CloseAs::Closed).expect("close")
+}
+
+fn open(root: &Path, done: &RunClosed, mode: ReadMode) -> RunReader {
+    RunReader::open(&common::project_path(root), done.id, mode).expect("open")
+}
+
+fn chain(r: &RunReader) -> &ChainReader<ProjectPieces> {
+    &r.streams[&id(&volts())]
+}
+
+/// What identifies a chunk's block, whichever piece number a reader gave it.
+fn blocks<'a>(chunks: impl IntoIterator<Item = &'a ChunkRef>) -> Vec<(u64, u64, u64, u32)> {
+    chunks.into_iter().map(|c| (c.first_item, c.count, c.offset, c.len)).collect()
+}
+
+/// One past chunk `c`'s last item.
+fn end(c: &ChunkRef) -> u64 {
+    c.first_item + c.count
+}
+
+/// The chunks of `all` holding an item of `range`.
+fn within(all: &[ChunkRef], range: &Range<u64>) -> Vec<ChunkRef> {
+    all.iter().filter(|k| k.first_item < range.end && end(k) > range.start).copied().collect()
+}
+
+/// The ranges the tests ask: an empty one, single items at the ends and inside, spans over chunk and piece ends.
+fn ranges(total: u64) -> Vec<Range<u64>> {
+    vec![
+        0..0,
+        0..1,
+        total - 1..total,
+        0..total,
+        1..2,
+        499..1501,
+        6999..7001,
+        13_000..27_500,
+        39_000..80_000,
+        total..total + 9,
+    ]
+}
+
+/// A paged open lists the chunks a salvage, which walks every block, lists. Fails with a page's entries lost or taken
+/// twice.
+#[test]
+fn a_paged_open_lists_what_a_walk_lists() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path());
+    let paged = open(root.path(), &done, ReadMode::Prefix);
+    let walked = open(root.path(), &done, ReadMode::Salvage);
+    assert!(chain(&paged).pieces().len() >= 3, "several pieces: {}", chain(&paged).pieces().len());
+    let listed = chain(&paged).chunks(id(&volts())).expect("chunks");
+    assert!(listed.len() > 60, "many pages of chunks: {}", listed.len());
+    assert_eq!(blocks(listed), blocks(chain(&walked).chunks(id(&volts())).expect("chunks")));
+    assert!(chain(&paged).damage().is_empty(), "a clean run: {:?}", chain(&paged).damage());
+}
+
+/// Before the whole list is read, the first and last chunks and the chunks of a range are those the whole list gives,
+/// read from the pages that hold them. Fails with a page's row taken for its chunks' range, as summary entries and
+/// entries of other numbers widen it.
+#[test]
+fn reads_by_range_agree_with_the_whole_list() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path());
+    let whole = open(root.path(), &done, ReadMode::Prefix);
+    let all = chain(&whole).chunks(id(&volts())).expect("chunks").to_vec();
+    let total = end(all.last().expect("chunks"));
+    assert_eq!(total, SAMPLES as u64);
+    let r = open(root.path(), &done, ReadMode::Prefix);
+    let c = chain(&r);
+    assert_eq!(c.index_pages_bytes(), 0, "an open reads no page's entries");
+    assert_eq!(c.first_chunk(id(&volts())).expect("first"), all.first().copied());
+    assert_eq!(c.last_chunk(id(&volts())).expect("last"), all.last().copied());
+    for range in ranges(total) {
+        let want = within(&all, &range);
+        assert_eq!(blocks(&c.chunks_in(id(&volts()), range.clone()).expect("range")), blocks(&want), "{range:?}");
+    }
+    assert!(c.index_pages_bytes() > 0, "the ranges read pages");
+    assert_eq!(
+        blocks(c.chunks(id(&volts())).expect("chunks")),
+        blocks(&all),
+        "the whole list read after the ranges"
+    );
+    for range in ranges(total) {
+        let want = within(&all, &range);
+        assert_eq!(blocks(&c.chunks_in(id(&volts()), range.clone()).expect("range")), blocks(&want), "whole: {range:?}");
+    }
+}
+
+/// The page cache keeps at most the bytes it is given, whatever is read through it, and reads give the same chunks
+/// at any size. Fails with pages kept past the budget.
+#[test]
+fn the_page_cache_stays_within_its_budget() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path());
+    let whole = open(root.path(), &done, ReadMode::Prefix);
+    let all = chain(&whole).chunks(id(&volts())).expect("chunks").to_vec();
+    let budget = 3 * 4 * std::mem::size_of::<ww_tape::index::IndexEntry>();
+    let mut r = open(root.path(), &done, ReadMode::Prefix);
+    r.set_index_pages_bytes_max(budget);
+    let c = chain(&r);
+    for start in (0..SAMPLES as u64).step_by(733) {
+        let range = start..start + 1200;
+        let want = within(&all, &range);
+        assert_eq!(blocks(&c.chunks_in(id(&volts()), range.clone()).expect("range")), blocks(&want), "{range:?}");
+        assert!(c.index_pages_bytes() <= budget, "{} of {budget} bytes", c.index_pages_bytes());
+    }
+    assert!(c.index_pages_bytes() > 0, "pages kept");
+}
+
+/// A page whose entries are bad is damage of that page, found when a read reaches it, and its chunks are not listed;
+/// the other pages read. Fails with a page read without its check, or its failure lost.
+#[test]
+fn a_bad_page_is_damage_where_a_read_reaches_it() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path());
+    let path = common::stream_path(root.path(), done.id, id(&volts()));
+    let whole = open(root.path(), &done, ReadMode::Prefix);
+    let all = chain(&whole).chunks(id(&volts())).expect("chunks").to_vec();
+    // a chunk in the middle: its index entry found by its length at byte 8, first item at 32 and count at 40; the
+    // entry's first byte, of its offset, flipped
+    let hit = all[all.len() / 2];
+    let mut bytes = std::fs::read(&path).expect("the stream file");
+    let is_entry = |i: usize| {
+        bytes[i + 8..i + 12] == hit.len.to_le_bytes()
+            && bytes[i + 32..i + 40] == hit.first_item.to_le_bytes()
+            && bytes[i + 40..i + 48] == hit.count.to_le_bytes()
+    };
+    let at = (0..bytes.len() - 48).find(|&i| is_entry(i)).expect("the chunk's entry in its piece's index");
+    bytes[at] ^= 0x40;
+    std::fs::write(&path, bytes).expect("rot");
+
+    let r = open(root.path(), &done, ReadMode::Prefix);
+    let c = chain(&r);
+    assert!(c.damage().is_empty(), "an open reads no page's entries: {:?}", c.damage());
+    let far = c.chunks_in(id(&volts()), 0..1).expect("range");
+    assert_eq!(blocks(&far), blocks(&all[..1]), "a page away from the damage reads");
+    assert!(c.damage().is_empty(), "{:?}", c.damage());
+    let near = c.chunks_in(id(&volts()), hit.first_item..end(&hit)).expect("range");
+    assert!(near.is_empty(), "the bad page's chunks are not listed: {near:?}");
+    let damage = c.damage();
+    assert_eq!(damage.len(), 1, "{damage:?}");
+    let d = &damage[0];
+    assert!(d.offset <= at as u64 && (at as u64) < d.offset + d.len, "the page's bytes: {d:?} at {at}");
+    let listed = c.chunks(id(&volts())).expect("chunks");
+    assert!(
+        listed.len() < all.len() && !listed.iter().any(|k| k.first_item == hit.first_item),
+        "the whole list lacks the page"
+    );
+    assert_eq!(c.damage().len(), 1, "found once: {:?}", c.damage());
+}

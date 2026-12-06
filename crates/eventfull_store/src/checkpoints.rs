@@ -305,7 +305,7 @@ pub fn check_span<P: PieceSources + Sync>(
     if let Some(owner) = chain.described().others.get(&track).copied() {
         return Ok(SpanCheck::Absent(Absent::ForeignOwner { owner }));
     }
-    let all = chain.chunks(track);
+    let all = chain.chunks(track)?;
     let lo = all.partition_point(|k| k.first_item.saturating_add(k.count) <= items.start);
     let hi = all.partition_point(|k| k.first_item < items.end);
     let chunks: Vec<crate::ChunkRef> = all.iter_in(lo..hi).copied().collect();

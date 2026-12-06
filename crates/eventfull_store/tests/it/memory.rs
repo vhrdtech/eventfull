@@ -122,9 +122,10 @@ fn a_drop_lets_go_of_the_verdict_cells_of_its_chunks() {
         let series = id(&ms_series(0));
         let held = r
             .chunks(series)
+            .unwrap()
             .first()
             .map(|c| c.first_item)
-            .zip(r.chunks(series).last().map(|c| c.first_item + c.count));
+            .zip(r.chunks(series).unwrap().last().map(|c| c.first_item + c.count));
         if let Some((from, to)) = held {
             for (level, _) in r.series_levels(series).expect("levels") {
                 r.series_summaries(series, level, from..to).expect("summaries");
@@ -141,7 +142,7 @@ fn a_drop_lets_go_of_the_verdict_cells_of_its_chunks() {
         "the writer holds {} cells for {held} chunks",
         w.live().verdict_cells()
     );
-    let reader_held: usize = r.tracks().map(|(t, _)| r.chunks(t).len()).sum();
+    let reader_held: usize = r.tracks().map(|(t, _)| r.chunks(t).unwrap().len()).sum();
     assert!(
         r.verdict_cells() <= reader_held,
         "the reader holds {} cells for {reader_held} chunks",
@@ -174,13 +175,13 @@ fn a_memory_chain_refreshed_across_drops_reads_what_a_fresh_open_reads() {
         assert_same(&r, &fresh, &format!("second {s}"));
         let ev = eventfull_store::describe::track_def_id(&events_track());
         let writer = w.live().snapshot().tracks[&ev].dropped();
-        assert_eq!(r.dropped(ev), fresh.dropped(ev), "second {s}");
+        assert_eq!(r.dropped(ev).unwrap(), fresh.dropped(ev).unwrap(), "second {s}");
         assert_eq!(
-            r.dropped(ev).map(|d| d.items),
+            r.dropped(ev).unwrap().map(|d| d.items),
             writer.map(|d| d.items),
             "second {s}: the writer drops what the reader does"
         );
-        if let Some(d) = r.dropped(ev) {
+        if let Some(d) = r.dropped(ev).unwrap() {
             let all = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("a span");
             let count = r.event_reads(ev).expect("reads").count(all).expect("count");
             assert_eq!((count.dropped.clone(), count.lost_at_ends.len()), (Some(d.items), 0), "second {s}: {count:?}");
@@ -516,7 +517,11 @@ fn a_refresh_that_drops_pieces_costs_what_a_cut_costs_whatever_the_bound() {
 fn assert_reads_go_on_from_the_drop<P: PieceSources + Sync>(r: &ChainReader<P>, who: &str, quiet: TrackId, dropped: &Dropped) {
     let all = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("a span");
     assert!(r.tracks().any(|(id, _)| id == quiet), "a track wholly dropped is still one of the chain's ({who})");
-    assert_eq!(r.dropped(quiet), Some(dropped.clone()), "{who} names what the writer dropped");
+    assert_eq!(
+        r.dropped(quiet).expect("the chain reads"),
+        Some(dropped.clone()),
+        "{who} names what the writer dropped"
+    );
     let reads = r.event_reads(quiet).expect("reads");
     assert_eq!(
         (reads.end_ordinal(), reads.extent(), reads.len()),

@@ -138,7 +138,7 @@ fn voltage_timeline<P: eventfull_store::PieceSources + Sync>(v: &ChainReader<P>)
     assert_eq!(timeline.tick(ww_tape::ItemNum::new(4001)), Some(V_GAP + 20_833));
     assert_eq!(timeline.scale(ww_tape::ItemNum::new(5499)), Some(Magnitude::pow10(-3)));
     assert_eq!(timeline.scale(ww_tape::ItemNum::new(5500)), Some(Magnitude::pow10(-6)));
-    for c in v.chunks(id(&voltage())) {
+    for c in v.chunks(id(&voltage())).expect("the chain reads") {
         let s = timeline.stretch_of(ww_tape::ItemNum::new(c.first_item)).expect("a stretch");
         assert_eq!(
             timeline.stretch_of(ww_tape::ItemNum::new(c.first_item + c.count - 1)),
@@ -211,7 +211,7 @@ fn a_run_with_events_and_two_series_round_trips() {
 
     let v = &r.streams[&id(&voltage())];
     assert_eq!(v.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Closed });
-    assert!(v.chunks(id(&voltage())).len() > 5, "several chunks");
+    assert!(v.chunks(id(&voltage())).unwrap().len() > 5, "several chunks");
     let all = volts.all();
     assert_eq!(
         v.samples::<i32>(id(&voltage()), None).expect("samples").runs,
@@ -490,8 +490,8 @@ fn series_chunks_stay_within_a_block() {
     w.push_samples(10, &values).expect("samples");
     let done = w.close(CloseAs::Closed).expect("close");
     let r = common::open_stream(root.path(), done.id, id(&def), ReadMode::Prefix).expect("open");
-    assert!(r.chunks(id(&def)).len() >= 2);
-    assert!(r.chunks(id(&def)).iter().all(|c| c.len as usize <= ww_tape::MAX_BLOCK_LEN));
+    assert!(r.chunks(id(&def)).unwrap().len() >= 2);
+    assert!(r.chunks(id(&def)).unwrap().iter().all(|c| c.len as usize <= ww_tape::MAX_BLOCK_LEN));
     let runs = r.samples::<i64>(id(&def), None).expect("samples").runs;
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].values, values);
@@ -529,7 +529,7 @@ fn damage_in_one_chain_hides_no_other() {
     let (done, written, volts, iq_values) = write_all(root.path(), small_chunks());
     let clean = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
     let v = &clean.streams[&id(&voltage())];
-    let hit = v.chunks(id(&voltage()))[3];
+    let hit = v.chunks(id(&voltage())).unwrap()[3];
     let at = v.pieces()[hit.piece];
     let path = &done.streams[&id(&voltage())][at.source].path.as_ref().expect("a file");
     let mut bytes = std::fs::read(path).expect("read");
@@ -705,7 +705,7 @@ fn series_in_the_shared_chain_round_trip_across_cuts() {
             eventfull_store::TrackOwner::Of(done.id.to_tape()),
         )
         .expect("alone");
-        if !alone.chunks(id(&voltage())).is_empty() {
+        if !alone.chunks(id(&voltage())).unwrap().is_empty() {
             pieces_with_chunks += 1;
             let (timeline, errors) = alone.series_timeline(id(&voltage())).expect("timeline");
             assert!(errors.is_empty() && !timeline.stretches().is_empty(), "the grids in piece {i}");
@@ -764,6 +764,7 @@ fn a_chunk_whose_head_is_damaged_is_named_by_the_timeline() {
     let clean = common::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
     let second = clean
         .chunks(id(&def))
+        .unwrap()
         .iter()
         .find(|c| c.first_item == 100)
         .copied()
@@ -804,6 +805,7 @@ fn a_chunk_the_timeline_refuses_gives_no_samples() {
         let r = common::from_bytes(vec![a[0].clone(), b[1].clone()], mode).expect("open");
         let over = r
             .chunks(id(&voltage()))
+            .unwrap()
             .iter()
             .find(|c| c.first_item == 60)
             .copied()

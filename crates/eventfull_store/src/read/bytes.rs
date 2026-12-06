@@ -6,6 +6,7 @@
 use eventfull_core::TrackId;
 
 use super::{ChainReader, RunReader};
+use crate::error::StoreError;
 use crate::live::OpenChunk;
 use crate::read::pyramid::Block;
 use crate::sources::PieceSources;
@@ -66,30 +67,31 @@ impl<P: PieceSources> ChainReader<P> {
     /// ([EventReads::bytes](crate::EventReads::bytes)). O(log) once the track's directory is made and its summary blocks
     /// summed; its first ask after a refresh sums them, O(summary blocks of the track), and makes the directory once,
     /// O(chunks of the track).
-    pub fn track_bytes(&self, track: TrackId) -> TrackBytes {
-        let d = self.directory_kept(track);
+    pub fn track_bytes(&self, track: TrackId) -> Result<TrackBytes, StoreError> {
+        let d = self.directory_kept(track)?;
         let chunks = d.bytes_before(d.len());
-        let summary_blocks = self.summary_block_bytes(track);
+        let summary_blocks = self.summary_block_bytes(track)?;
         let memory = self.sources.in_memory();
         let cached = self.cache.as_ref().map_or(0, |(c, p)| c.track_bytes(p.run, track));
         let open = self.open.get(&track).map_or(0, crate::OpenSeries::held_bytes);
         let tree = (d.pyramid().blocks_total() * size_of::<Block>()) as u64;
         let series = self.series_blocks.held("no panic holds the series blocks").track_bytes(track);
         let in_memory = |n: u64| if memory { n } else { 0 };
-        TrackBytes {
+        Ok(TrackBytes {
             data_ram: in_memory(chunks) + cached + open,
             summaries_ram: in_memory(summary_blocks) + tree + series,
             disk: (!memory).then_some(chunks + summary_blocks),
-        }
+        })
     }
 
     /// Bytes of track `track`'s summary blocks in the chain, every level: summed once after each refresh, then kept.
-    pub fn summary_block_bytes(&self, track: TrackId) -> u64 {
-        let mut kept = self.summary_bytes.held("no panic holds the summary bytes");
-        *kept.entry(track).or_insert_with(|| {
-            let levels = self.summaries.range((track.0, 0)..=(track.0, u8::MAX));
-            levels.flat_map(|(_, refs)| refs.iter()).map(|r| u64::from(r.len)).sum()
-        })
+    pub fn summary_block_bytes(&self, track: TrackId) -> Result<u64, StoreError> {
+        if let Some(b) = self.summary_bytes.held("no panic holds the summary bytes").get(&track) {
+            return Ok(*b);
+        }
+        let b = self.summary_levels(track)?.flat_map(|(_, refs)| refs.iter()).map(|r| u64::from(r.len)).sum();
+        self.summary_bytes.held("no panic holds the summary bytes").insert(track, b);
+        Ok(b)
     }
 
     /// Bytes of the chain's pieces held, up to where each one's good bytes end: every block of the chain, those no
@@ -100,49 +102,55 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// Bytes of track `track`'s blocks in the chain, chunks and summaries.
-    fn track_bytes_stored(&self, track: TrackId) -> u64 {
-        let d = self.directory_kept(track);
-        d.bytes_before(d.len()) + self.summary_block_bytes(track)
+    fn track_bytes_stored(&self, track: TrackId) -> Result<u64, StoreError> {
+        let d = self.directory_kept(track)?;
+        Ok(d.bytes_before(d.len()) + self.summary_block_bytes(track)?)
     }
 
     /// The tracks of this chain with chunks, by id.
     fn track_ids(&self) -> impl Iterator<Item = TrackId> + '_ {
-        self.chunks.keys().map(|id| TrackId(*id))
+        self.listed_track_ids().into_iter().map(TrackId)
     }
 }
 
 impl RunReader {
     /// What track `track` of the run takes: [ChainReader::track_bytes] of the chain holding it; for a track in a stream
     /// file of its own, the whole file, its index and definitions too.
-    pub fn track_bytes(&self, track: TrackId) -> TrackBytes {
+    pub fn track_bytes(&self, track: TrackId) -> Result<TrackBytes, StoreError> {
         let Some(own) = self.streams.get(&track) else {
             return self.events.track_bytes(track);
         };
-        let mut bytes = own.track_bytes(track);
+        let mut bytes = own.track_bytes(track)?;
         let blocks = own.file_bytes();
         match &mut bytes.disk {
             Some(disk) => *disk = blocks,
             // a stream kept in memory: what no track owns counts with its data
-            None => bytes.data_ram += blocks.saturating_sub(own.track_bytes_stored(track)),
+            None => bytes.data_ram += blocks.saturating_sub(own.track_bytes_stored(track)?),
         }
-        bytes
+        Ok(bytes)
     }
 
     /// What the run takes: [Self::track_bytes] of every track in memory; on disk its files whole, the project file's
     /// blocks no track owns (its index, the definitions, the records, other runs') too. A run in memory counts those
     /// blocks in memory, with its data. Makes the directory of each track not read yet, once.
-    pub fn bytes(&self) -> TrackBytes {
+    pub fn bytes(&self) -> Result<TrackBytes, StoreError> {
         let events: Vec<TrackId> = self.events.track_ids().filter(|t| !self.streams.contains_key(t)).collect();
         let tracks = events.iter().copied().chain(self.streams.keys().copied());
-        let mut out = tracks.map(|t| self.track_bytes(t)).fold(TrackBytes::default(), TrackBytes::plus);
+        let mut out = TrackBytes::default();
+        for t in tracks {
+            out = out.plus(self.track_bytes(t)?);
+        }
         let file = self.events.file_bytes();
         if self.events.sources.in_memory() {
-            let owned: u64 = events.iter().map(|t| self.events.track_bytes_stored(*t)).sum();
+            let mut owned = 0u64;
+            for t in &events {
+                owned += self.events.track_bytes_stored(*t)?;
+            }
             out.data_ram += file.saturating_sub(owned);
         } else {
             let streams: u64 = self.streams.values().map(ChainReader::file_bytes).sum();
             out.disk = Some(file + streams);
         }
-        out
+        Ok(out)
     }
 }

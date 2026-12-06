@@ -1034,7 +1034,7 @@ fn read_model(path: &Path) -> Result<Option<(ProjectId, ProjectModel, EntriesLos
         };
     }
     let mut model = ProjectModel::new(id);
-    let mut lost = EntriesLost { damage: r.damage().to_vec(), refused: Vec::new() };
+    let mut lost = EntriesLost { damage: r.damage(), refused: Vec::new() };
     let mut next: BTreeMap<u32, usize> = BTreeMap::new();
     for &track in r.entry_order() {
         let n = next.entry(track).or_insert(0);

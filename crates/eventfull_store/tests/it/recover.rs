@@ -592,7 +592,7 @@ fn a_lost_last_chunk_before_the_live_log_costs_no_item() {
     let clock = Arc::new(AtomicU64::new(0));
     let (at, want) = stopped(root.path(), 7, 100, logged_options(&clock, 1000), &clock);
     let r = at.open(ReadMode::Prefix).expect("open");
-    let last = *r.events.chunks(track_id()).last().expect("chunks");
+    let last = *r.events.chunks(track_id()).unwrap().last().expect("chunks");
     let (first, _) = r.events.unsealed(track_id()).expect("the live log holds items past the chunks");
     assert_eq!(first, last.first_item + last.count, "the log follows the last chunk");
     drop(r);
@@ -602,7 +602,7 @@ fn a_lost_last_chunk_before_the_live_log_costs_no_item() {
     std::fs::write(&path, &bytes).expect("hurt");
     let r = at.open(ReadMode::Salvage).expect("open");
     assert_eq!(
-        r.events.chunks(track_id()).last().map(|c| c.first_item + c.count),
+        r.events.chunks(track_id()).unwrap().last().map(|c| c.first_item + c.count),
         Some(last.first_item),
         "the chunk lost"
     );

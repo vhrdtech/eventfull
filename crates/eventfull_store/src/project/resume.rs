@@ -143,8 +143,8 @@ pub(crate) fn reopen(
                     (chain, path)
                 });
                 let sealed = match &stream {
-                    Some((chain, path)) => sealed_list(&shared, (chain, track), (&PieceHome::File(path.clone()), track.0)),
-                    None => sealed_list(&shared, (&reader.events, track), (&home, crate::write::EVENTS_CHAIN)),
+                    Some((chain, path)) => sealed_list(&shared, (chain, track), (&PieceHome::File(path.clone()), track.0))?,
+                    None => sealed_list(&shared, (&reader.events, track), (&home, crate::write::EVENTS_CHAIN))?,
                 };
                 let rules = TrackRules {
                     window: shared.options.window,
@@ -348,10 +348,10 @@ fn sealed_list<P: crate::PieceSources>(
     shared: &Shared,
     (reader, track): (&crate::ChainReader<P>, TrackId),
     (home, number): (&PieceHome, u64),
-) -> ChunkList {
+) -> Result<ChunkList, StoreError> {
     let mut list = ChunkList::new(shared.live.verdicts().track(shared.id, track));
     let mut piece: Option<(usize, Arc<PieceLoc>)> = None;
-    for c in reader.chunks(track) {
+    for c in reader.chunks(track)? {
         let loc = match &piece {
             Some((i, loc)) if *i == c.piece => Arc::clone(loc),
             _ => {
@@ -379,7 +379,7 @@ fn sealed_list<P: crate::PieceSources>(
             None,
         );
     }
-    list
+    Ok(list)
 }
 
 /// The last stretch of series `track`'s samples in `chain`: its grid and where it ends; None when it has no sample.

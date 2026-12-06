@@ -516,7 +516,7 @@ fn a_bad_chunk_is_damage_to_the_queries_that_reach_it() {
     let (_root, mut bytes, written) = damaged_run();
     let w = &written[2];
     let id = eventfull_store::describe::track_def_id(&w.def);
-    let hit = common::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id)[3];
+    let hit = common::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id).unwrap()[3];
     let at = (hit.offset + u64::from(hit.len) - 40) as usize;
     bytes[at] ^= 0x10;
     let bad = Damage::new(0, hit.offset, u64::from(hit.len)).with_ordinals(hit.first_item, hit.first_item + hit.count);
@@ -551,7 +551,7 @@ fn a_lost_chunk_is_a_gap_the_queries_step_over() {
     let (_root, mut bytes, written) = damaged_run();
     let w = &written[0];
     let id = eventfull_store::describe::track_def_id(&w.def);
-    let hit = common::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id)[2];
+    let hit = common::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id).unwrap()[2];
     bytes[hit.offset as usize + 60] ^= 0x01;
     let r = common::from_bytes(vec![bytes], ReadMode::Salvage).expect("open");
     let reads = r.event_reads(id).expect("reads");
