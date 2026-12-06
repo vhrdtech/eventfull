@@ -1171,8 +1171,11 @@ checked against the code on 3 Dec 2026.
     `eventfull_audio_out/README.md`.
 - 🚧 **TL-107 gallery-media-page**
   - The gallery's Media page plays a file with sound through `eventfull_ffmpeg`, `eventfull_player` and `CpalOut`.
+  - Play moves the playhead from the press on the wall clock and joins the sound heard (TL-190); the frame shown is the
+    playhead's. `MediaPage::with_wall` puts the player on a test's clock.
   - Where: `eventfull_gallery/src/pages/media.rs`.
-  - Tested: `eventfull_gallery/tests/it/media.rs` `the_playhead_follows_the_sound_the_player_hears`,
+  - Tested: `eventfull_gallery/tests/it/media.rs`
+    `the_playhead_moves_from_the_press_and_joins_the_sound_the_player_hears`,
     `a_click_on_the_media_lane_seeks_and_the_frame_follows`; ignored `plays_a_long_recording_on_this_pcs_device`.
   - Open: frame view and thumbnails checked by eye; no TL-109 index for variable-rate files; no lanes of its tracks.
 - ✅ **TL-108 still-images**
