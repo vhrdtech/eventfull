@@ -169,6 +169,25 @@ fn keys_bind_to_edit_commands() {
     assert_eq!(keys.command(&chord("A")), Some(EditCommand::Host("review.accept")));
 }
 
+/// No two edit commands share a default key, and none takes a view command's key except the layout's undo and redo,
+/// which an editing host binds elsewhere, and Escape, which cancels both; the clip keys among them (TL-164, TL-165).
+#[test]
+fn default_edit_keys_do_not_collide() {
+    let keys = EditKeys::default();
+    let chord = |t| KeyChord::parse(t).expect("parses");
+    assert_eq!(keys.command(&chord("B")), Some(EditCommand::Blade));
+    assert_eq!(keys.command(&chord("Ctrl+B")), Some(EditCommand::Split));
+    assert_eq!(keys.command(&chord("Shift+Delete")), Some(EditCommand::RippleDelete));
+    let mut seen = std::collections::BTreeSet::new();
+    for spec in eventfull_view::edit::EDIT_COMMANDS {
+        let Some(key) = spec.key else { continue };
+        assert!(seen.insert(key), "{key} bound twice");
+        let shared: Vec<&str> = eventfull_view::COMMANDS.iter().filter(|c| c.key == Some(key)).map(|c| c.id).collect();
+        let allowed = matches!(spec.command, EditCommand::Undo | EditCommand::Redo | EditCommand::Cancel);
+        assert!(shared.is_empty() || allowed, "{} takes {key} of {shared:?}", spec.id);
+    }
+}
+
 /// A rename that meets another actor's rename keeps both texts to pick from; picking mine puts it over theirs, and
 /// picking theirs keeps theirs.
 #[test]

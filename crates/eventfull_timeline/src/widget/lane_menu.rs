@@ -20,6 +20,8 @@
 //! series or a state track; any other has the choice disabled, saying why.
 //!
 //! The lane's colour (TL-161): a palette entry or a colour of its own over the hue the view picked, and back to it.
+//!
+//! An edit track's sync lock (TL-165): whether a ripple on another edit track moves its clips too.
 
 use egui::{Button, Color32, Sense, Stroke, StrokeKind, Ui, vec2};
 use eventfull_core::TrackId;
@@ -43,6 +45,8 @@ pub(super) struct Laid {
     pub iconable: Option<bool>,
     /// The colour the view gave it (TL-161); None before its first layout.
     pub colour: Option<LaneColour>,
+    /// Whether it is an edit track, whose clips a ripple moves (TL-165).
+    pub clips: bool,
 }
 
 /// The menu of `track`'s lane with the host's entries `host`, its choices written into `layout`; the id of the host's
@@ -55,6 +59,10 @@ pub(super) fn show(
     layout: &mut LayoutOwned,
 ) -> Option<String> {
     let picked = host_entries(ui, host);
+    if laid.clips {
+        sync_lock(ui, track, layout);
+        ui.separator();
+    }
     form(ui, track, laid.iconable, layout);
     ui.separator();
     let why = match (facts.map(|f| f.kind), laid.moves) {
@@ -108,6 +116,19 @@ fn host_entries(ui: &mut Ui, host: &[LaneAction]) -> Option<String> {
         ui.separator();
     }
     chosen
+}
+
+/// Whether a ripple on another edit track moves `track`'s clips (TL-165), written into `layout`.
+fn sync_lock(ui: &mut Ui, track: TrackId, layout: &mut LayoutOwned) {
+    let now = layout.lane(track).is_none_or(LaneDef::sync_locked);
+    let mut on = now;
+    ui.checkbox(&mut on, "Sync lock").on_hover_text(
+        "A ripple delete on another edit track moves this lane's clips too, so picture and sound stay in sync. Off \
+         keeps them in place: a music bed under the cuts.",
+    );
+    if on != now {
+        layout.lane_mut(track).sync_off = !on;
+    }
 }
 
 /// How `track`'s lane draws its track (TL-162), written into `layout`: as its kind draws it, or as icons, where its

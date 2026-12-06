@@ -14,11 +14,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
-- `Call::EditItems`: user items put and deleted in one entry, all or none, one undo; core wire w4.2 (TL-164, TL-165).
+- `Call::EditItems`: user items put and deleted in one entry, all or none; core wire w4.2 (TL-164, TL-165).
+- `Editor::edit_items`, `EditIntent::Items`, `ItemChange`: several items changed in one entry by a host (TL-164, TL-165).
+- The blade (B) cuts a clip at a click; Ctrl+B splits clips at the playhead: `Editor::blade`, `split_at` (TL-164).
+- Ripple delete (Shift+Delete) closes a clip's gap across sync-locked tracks: `Editor::ripple_delete` (TL-165).
+- A lane's sync lock: `LaneDef::sync_off`, `lanes.sync_lock`, a lane menu entry; view wire w5.2 (TL-165).
 
 ### Changed
 
 - **Breaking:** `Call::EditItems`, `UserRefusal::UnknownEdit`, `Limit::EditItems`: new variants to match (TL-164, TL-165).
+- **Breaking:** `EditCommand::RippleDelete`, `Split`, `Blade`, `EditIntent::Items`, `IntentError::TooMany`, `Clocks` (TL-164, TL-165).
 
 ## [0.72.0] - 2026-12-06
 

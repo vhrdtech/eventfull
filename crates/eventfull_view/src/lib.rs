@@ -109,7 +109,7 @@ pub use input::{
     CHORDS_PER_KEY_MAX, COMMENT_KEYS, InputMap, KeyBindError, KeyBindings, KeyContext, LANE_KEYS, TRANSPORT_KEYS, VALUE_AXIS_KEYS,
     WIDGET_KEYS, WheelGesture, WheelKey, WheelKeys, WheelKeysError, WheelPreset, WidgetKey, widget_key,
 };
-pub use intent::{EditIntent, EntryStamp, IntentError, ItemVersion, typed};
+pub use intent::{EditIntent, EntryStamp, IntentError, ItemChange, ItemVersion, typed};
 pub use lane_map::LaneMap;
 pub use layout::{
     ClockMatch, ClockRef, ClockRefOwned, DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, LaneDef, LayerRef, Layout,

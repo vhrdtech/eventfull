@@ -17,8 +17,16 @@ pub enum EditCommand {
     GradeDown,
     /// The selected item's text edited in place.
     Rename,
-    /// The selected item deleted.
+    /// The selected item deleted; of a clip, a lift that leaves its gap (TL-165).
     Delete,
+    /// The selected clip deleted and its gap closed: every later clip of its tracks and of the sync-locked tracks
+    /// moves back by its length (TL-165). Another item is deleted.
+    RippleDelete,
+    /// Every clip under the cursor, the playhead, cut there (TL-164).
+    Split,
+    /// The blade picked: a click on a clip cuts it and every clip linked to it at the click, until the tool is dropped
+    /// (TL-164).
+    Blade,
     /// The widget's actor's newest edit undone.
     Undo,
     /// The widget's actor's newest undo redone.
@@ -51,7 +59,8 @@ pub struct EditCommandSpec {
 /// Every edit command of eventfull with its default key.
 ///
 /// The defaults keep clear of the view's commands and the transport keys, except Ctrl+Z and Ctrl+Shift+Z, which the
-/// view binds to its layout undo: a host that edits binds that elsewhere.
+/// view binds to its layout undo: a host that edits binds that elsewhere; and Escape, which also clears the view's
+/// selection.
 pub const EDIT_COMMANDS: &[EditCommandSpec] = &[
     spec(EditCommand::Marker, "edit.marker", "Marker", Some("M")),
     spec(EditCommand::Flag, "edit.flag", "Flag", Some("F")),
@@ -61,6 +70,9 @@ pub const EDIT_COMMANDS: &[EditCommandSpec] = &[
     spec(EditCommand::GradeDown, "edit.grade_down", "Grade down", Some("Shift+G")),
     spec(EditCommand::Rename, "edit.rename", "Rename", Some("F2")),
     spec(EditCommand::Delete, "edit.delete", "Delete", Some("Delete")),
+    spec(EditCommand::RippleDelete, "edit.ripple_delete", "Ripple delete", Some("Shift+Delete")),
+    spec(EditCommand::Split, "edit.split", "Split at playhead", Some("Ctrl+B")),
+    spec(EditCommand::Blade, "edit.blade", "Blade", Some("B")),
     spec(EditCommand::Undo, "edit.undo", "Undo edit", Some("Ctrl+Z")),
     spec(EditCommand::Redo, "edit.redo", "Redo edit", Some("Ctrl+Shift+Z")),
     spec(EditCommand::DrawStroke, "edit.draw_stroke", "Draw a stroke", Some("D")),

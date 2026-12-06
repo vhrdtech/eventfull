@@ -13,6 +13,7 @@ mod payload;
 mod snap;
 
 use core::fmt;
+use std::collections::BTreeSet;
 
 use eventfull_core::{
     Actor, AnchorOwned, CallOwned, ClipOwned, ClockKey, DeleteItem, EntryRef, GradeOwned, ItemRef, LabelOwned, MarkerKind, MarkerOwned,
@@ -27,7 +28,7 @@ pub use keys::{EDIT_COMMANDS, EditCommand, EditCommandSpec, EditKeys, KeyChord};
 pub use payload::UserPayload;
 pub use snap::{SNAP_PX, Snap};
 
-use crate::{EditIntent, IntentError, ItemVersion};
+use crate::{EditIntent, IntentError, ItemChange, ItemVersion};
 
 /// Conflicts an editor keeps at most; an older one goes when a new one comes past it.
 pub const CONFLICTS_MAX: usize = 32;
@@ -124,8 +125,10 @@ impl Target {
     }
 }
 
-/// What the editor holds between frames: its actor, the items as last read, the selection, a drag, a drawing tool,
-/// a text edit and the conflicts not yet picked.
+/// What the editor holds between frames.
+///
+/// Its actor, the items as last read, the selection, a drag, a drawing tool or the blade, a text edit, the conflicts
+/// not yet picked and the tracks a ripple leaves in place.
 #[derive(Debug, Clone)]
 pub struct Editor {
     actor: Actor,
@@ -136,6 +139,10 @@ pub struct Editor {
     selected: Option<EntryRef>,
     gesture: Option<Gesture>,
     tool: Option<Tool>,
+    /// The blade is picked: a click on a clip cuts it (TL-164).
+    blade: bool,
+    /// The tracks whose lanes' sync lock is off: a ripple moves their clips only when it starts there (TL-165).
+    unlocked: BTreeSet<TrackId>,
     /// The item as read when its text edit began, and the text so far.
     renaming: Option<(ShownItem, String)>,
     conflicts: Vec<Conflict>,
@@ -152,6 +159,8 @@ impl Editor {
             selected: None,
             gesture: None,
             tool: None,
+            blade: false,
+            unlocked: BTreeSet::new(),
             renaming: None,
             conflicts: Vec::new(),
         }
@@ -249,6 +258,19 @@ impl Editor {
         self.tool
     }
 
+    /// Whether the blade is picked: a click on a clip cuts it there ([Editor::blade]) until [EditCommand::Cancel] or
+    /// another tool drops it (TL-164).
+    pub fn blading(&self) -> bool {
+        self.blade
+    }
+
+    /// The tracks whose lanes' sync lock is off ([LaneDef::sync_off](crate::LaneDef::sync_off)): a ripple leaves
+    /// their clips in place unless it starts on them (TL-165). The widget sets them from the layout each frame.
+    pub fn set_unlocked(&mut self, tracks: impl IntoIterator<Item = TrackId>) {
+        self.unlocked.clear();
+        self.unlocked.extend(tracks);
+    }
+
     /// The text edit in place: the item and the text so far.
     pub fn renaming(&self) -> Option<(EntryRef, &str)> {
         self.renaming.as_ref().map(|(s, t)| (s.item.id, t.as_str()))
@@ -341,8 +363,10 @@ impl Editor {
                 let made = store.call_made_as(actor, |m, next| {
                     let now = |id| m.item_version(id).map(ItemVersion);
                     // a conflict is read under the same lock as the refusal: the state that refused it
+                    // a change of several items is refused whole: a person reads them again and repeats it
+                    let keeps = !matches!(intent, EditIntent::Items { .. });
                     intent.call(next, &now).map(|(call, _)| call).map_err(|e| {
-                        let conflict = Conflict::of(&intent, &e, m);
+                        let conflict = if keeps { Conflict::of(&intent, &e, m) } else { None };
                         Box::new((e, conflict))
                     })
                 });
@@ -410,6 +434,28 @@ impl Editor {
                 }
             }
             EditCommand::Delete => selected.map(|s| EditIntent::Delete { read_at: s.version, item: s.item }),
+            EditCommand::RippleDelete => match selected {
+                Some(s) if matches!(s.payload, UserPayload::Clip(_)) => {
+                    let unlocked = &self.unlocked;
+                    let changes =
+                        crate::clips::ripple_delete(&self.items, s.item.id, &|t| !unlocked.contains(&t)).map_err(EditError::Intent)?;
+                    Some(EditIntent::Items { changes })
+                }
+                Some(s) => Some(EditIntent::Delete { read_at: s.version, item: s.item }),
+                None => None,
+            },
+            EditCommand::Split => match target.cursor {
+                Some(at) => {
+                    let changes = crate::clips::split_at(&self.items, at, self.clock).map_err(EditError::Intent)?;
+                    (!changes.is_empty()).then_some(EditIntent::Items { changes })
+                }
+                None => None,
+            },
+            EditCommand::Blade => {
+                self.blade = true;
+                self.tool = None;
+                None
+            }
             EditCommand::Undo => return self.run(store, EditAction::Undo).map(Some),
             EditCommand::Redo => return self.run(store, EditAction::Redo).map(Some),
             EditCommand::Rename => {
@@ -420,15 +466,18 @@ impl Editor {
             }
             EditCommand::DrawStroke => {
                 self.tool = Some(Tool::Stroke);
+                self.blade = false;
                 None
             }
             EditCommand::DrawRect => {
                 self.tool = Some(Tool::Rect);
+                self.blade = false;
                 None
             }
             EditCommand::Cancel => {
                 self.gesture = None;
                 self.tool = None;
+                self.blade = false;
                 self.renaming = None;
                 None
             }
@@ -476,6 +525,64 @@ impl Editor {
         let shown = self.item(id).ok_or(EditError::Intent(IntentError::Gone { item: id }))?;
         let intent = EditIntent::Delete { read_at: shown.version, item: shown.item.clone() };
         self.run(store, EditAction::Intent(intent))
+    }
+
+    /// Changes several user items in one entry, in order, all or none, undone as one: a split, a ripple delete, a
+    /// paste (TL-164, TL-165). Each item changed is checked against the version it was read at, and every clip put
+    /// against the clips as they would be after it.
+    ///
+    /// # Errors
+    ///
+    /// As [Editor::run], except that an item changed or gone since it was read is refused as [IntentError::Stale] or
+    /// [IntentError::Gone], not kept as a conflict; [IntentError::Overlap] for a clip that would lie over another.
+    pub fn edit_items(&mut self, store: &Store, changes: Vec<ItemChange>) -> Result<EntryRef, EditError> {
+        self.run(store, EditAction::Intent(EditIntent::Items { changes }))
+    }
+
+    /// Cuts clip `id` as last read at tick `at` of its clock, every track it lies on alike (TL-164): one entry. Ok(None)
+    /// when `at` lies inside none of its spans.
+    ///
+    /// # Errors
+    ///
+    /// As [Editor::edit_items]; [IntentError::Gone] for an item not read, as [split_clip](crate::clips::split_clip)
+    /// for a clip that does not cut there.
+    pub fn blade(&mut self, store: &Store, id: EntryRef, at: Tick) -> Result<Option<EntryRef>, EditError> {
+        let shown = self.item(id).ok_or(EditError::Intent(IntentError::Gone { item: id }))?;
+        let Some((before, after)) = crate::clips::split_clip(&shown.item, at, ItemChange::placeholder(0)).map_err(EditError::Intent)?
+        else {
+            return Ok(None);
+        };
+        let changes = vec![
+            ItemChange::Replace { read_at: shown.version, item: shown.item.clone(), with: before },
+            ItemChange::New(after),
+        ];
+        self.edit_items(store, changes).map(Some)
+    }
+
+    /// Cuts every clip on the editor's clock that tick `at` lies inside, at `at`: a split at the playhead (TL-164), one
+    /// entry. Ok(None) when `at` lies inside no clip.
+    ///
+    /// # Errors
+    ///
+    /// As [Editor::blade].
+    pub fn split_at(&mut self, store: &Store, at: Tick) -> Result<Option<EntryRef>, EditError> {
+        let changes = crate::clips::split_at(&self.items, at, self.clock).map_err(EditError::Intent)?;
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        self.edit_items(store, changes).map(Some)
+    }
+
+    /// Deletes clip `id` as last read and closes its gap (TL-165): every later clip of its tracks and of every track
+    /// not set unlocked ([Editor::set_unlocked]) moves back by the gap's length. One entry, undone as one.
+    ///
+    /// # Errors
+    ///
+    /// As [Editor::edit_items]; as [ripple_delete](crate::clips::ripple_delete) for a clip that does not ripple.
+    pub fn ripple_delete(&mut self, store: &Store, id: EntryRef) -> Result<EntryRef, EditError> {
+        let unlocked = &self.unlocked;
+        let changes = crate::clips::ripple_delete(&self.items, id, &|t| !unlocked.contains(&t)).map_err(EditError::Intent)?;
+        self.edit_items(store, changes)
     }
 
     /// The items whose first anchor is on `track`, or on time alone for none, placed on the editor's clock.
