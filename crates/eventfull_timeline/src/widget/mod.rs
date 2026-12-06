@@ -34,7 +34,7 @@ mod transport;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use egui::{Align2, Painter, Pos2, Rect, Sense, Shape, Ui, layers::ShapeIdx, vec2};
+use egui::{Align2, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, layers::ShapeIdx, vec2};
 use eventfull_core::{EntryRef, ItemRef, TrackId};
 use eventfull_store::{ItemTimes, Store, TrackShape, Tracks};
 use eventfull_time::{ClockKey, Rounding, Tick, TickSpan};
@@ -49,7 +49,7 @@ pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::{Checked, ItemTime, Mark};
 use eventfull_view::frames::FrameSource;
-use eventfull_view::icons::LaneForm;
+use eventfull_view::icons::{IconLane, LaneForm};
 use eventfull_view::packets::{LaneLook, RowRule};
 use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, SeriesBudget};
 pub use expected::ExpectedLane;
@@ -65,7 +65,7 @@ pub(crate) use settings::popover_open as settings_open;
 pub use transport::{Click, CursorMove};
 
 use crate::card::ItemsCard;
-use crate::surface::{Body, Surface, SurfaceProvider};
+use crate::surface::{Body, Layer, Surface, SurfaceProvider};
 use crate::theme::Theme;
 use crate::window::{self, LaneContent, LaneDrag, Marker, WindowInput};
 use crate::{events, series};
@@ -74,6 +74,10 @@ use crate::{events, series};
 const LANE_COLUMN_PX: f32 = 110.0;
 /// A packet lane's width with time running down, unless the layout sets one: frame v01's can0.frames.
 pub const PACKET_COLUMN_PX: f32 = 384.0;
+
+/// The least a lane drawn as icons and data leaves its data row, in points, however large its icon row is set
+/// (TL-186).
+pub const PAIR_DATA_MIN_PX: f32 = 12.0;
 
 /// How a timeline runs.
 #[derive(Debug, Clone, Copy)]
@@ -611,6 +615,15 @@ impl Timeline {
         }
     }
 
+    /// The icon row of `track`'s lane as last laid out, where the lane draws as icons and data (TL-186); its data is
+    /// [Self::body].
+    pub fn icon_row(&self, track: TrackId) -> Option<&IconLane> {
+        match self.shown.icon_rows.get(&track)? {
+            LaneBody::Icons(lane) => Some(lane),
+            _ => None,
+        }
+    }
+
     /// What each clip of the edit track `track` showed under its frame as last drawn, in time order (TL-163): its
     /// pictures or its waveform, or why not; None for a clip that shows nothing.
     pub fn clip_bodies(&self, track: TrackId) -> Vec<(EntryRef, Option<Result<Body<'_>, &LaneError>>)> {
@@ -697,7 +710,9 @@ impl Timeline {
         };
         let expected = &self.expected;
         let shape = |t: TrackId| expected.shape(&tracks, t);
-        let lane = |t: TrackId, px: Option<u16>| lane_size(theme, (&shape, t, overlays.get(&t)), (px, laid(t)), o);
+        let iconable = &self.shown.iconable;
+        let pair = |t: TrackId| pair_icons_px(theme, layout.lane(t), iconable.get(&t).copied());
+        let lane = |t: TrackId, px: Option<u16>| lane_size(theme, (&shape, t, overlays.get(&t)), (px, laid(t), pair(t)), o);
         let comments_px = self.comments.as_ref().map_or(0.0, |_| comments::lane_px(theme));
         let mut a = self.arrange(layout, frame, (rect, &sizes, comments_px), &lane);
         if let Some((track, into)) = self.anchor
@@ -754,6 +769,7 @@ impl Timeline {
             layers: &self.layers,
             colours: &self.colours,
             active: &self.active,
+            asks: &self.request.lanes,
             parts: &mut self.parts,
             chips: &mut self.chips,
             info_buttons: &mut self.info_buttons,
@@ -786,6 +802,15 @@ impl Timeline {
             ui.ctx().request_repaint();
         }
         let (lanes, iconable, colours) = (&self.shown.lanes, &self.shown.iconable, &self.colours);
+        let asks = &self.request.lanes;
+        let thick = |t: TrackId| {
+            let s = a.slots.iter().find(|s| s.track() == Some(t))?;
+            Some(match o {
+                Orientation::Horizontal => s.body.height(),
+                Orientation::Vertical => s.body.width(),
+            })
+        };
+        let icons = |t: TrackId| asks.iter().find(|l| l.track == t).map(|l| l.icons_px).filter(|i| *i > 0.0);
         let moves = |t: TrackId| lane_menu::Laid {
             moves: match lanes.get(&t) {
                 Some(LaneBody::Events(lane)) => Some(lane.moves),
@@ -794,6 +819,9 @@ impl Timeline {
             iconable: iconable.get(&t).copied(),
             colour: colours.get(&t).map(|h| h.colour),
             clips: matches!(lanes.get(&t), Some(LaneBody::Clips(_))),
+            thick: thick(t),
+            icons: icons(t),
+            orientation: o,
         };
         let host = heads::Host { notes: self.notes.as_ref(), actions: self.actions.as_ref() };
         let (resized, lane_action) = self.heads.frame(
@@ -1124,7 +1152,8 @@ impl Timeline {
                 Orientation::Vertical => s.body.width(),
             };
             let over = self.layers.get(&host).map_or(&[][..], Vec::as_slice);
-            layers::plan((&self.shown.tracks, &self.colours), host, over, thick, &mut self.parts);
+            let icons = icon_row_px(pair_icons_px(theme, layout.lane(host), self.shown.iconable.get(&host).copied()), thick);
+            layers::plan((&self.shown.tracks, &self.colours), host, over, (icons, thick), &mut self.parts);
             let shared = self.parts.len() > 1;
             let clock = self.lanes.groups.get(s.lane_group).filter(|g| !g.main).map(|g| g.clock);
             r.lanes.extend(self.parts.iter().filter(|p| p.drawn).map(|p| {
@@ -1142,6 +1171,7 @@ impl Timeline {
                     readout: def.map_or(CursorReadout::Held, |d| d.cursor_readout),
                     width: def.map_or(NumberWidth::Natural, |d| d.width),
                     form: def.map_or(LaneForm::Auto, |d| d.form),
+                    icons_px: if p.track == host { icons } else { 0.0 },
                     pictures: self.pictures.has(p.track),
                 }
             }));
@@ -1268,10 +1298,25 @@ enum Laid {
     Other,
 }
 
+/// The icon row's size a lane drawn as `def` says wants, in points (TL-186): its setting, else the theme's medium
+/// lane; none for a lane that draws no icon row over its data, a track not `iconable` among them.
+fn pair_icons_px(theme: &Theme, def: Option<&LaneDef>, iconable: Option<bool>) -> Option<f32> {
+    let def = def.filter(|d| d.form == LaneForm::IconsAndData && iconable == Some(true))?;
+    Some(def.icons_px.map_or(theme.sizes.lane_medium_px, f32::from))
+}
+
+/// The icon row of a lane `thick` points across that wants `wanted` (TL-186), leaving its data row at least
+/// [PAIR_DATA_MIN_PX]; 0 for a lane without one.
+fn icon_row_px(wanted: Option<f32>, thick: f32) -> f32 {
+    wanted.map_or(0.0, |w| w.min(thick - PAIR_DATA_MIN_PX).max(0.0))
+}
+
+/// The size of `track`'s lane: `px` as a person set it, else its kind's default, an icon row `pair` points across
+/// added for a lane drawn as icons and data (TL-186).
 fn lane_size(
     theme: &Theme,
     (shape, track, layers): (ShapeOf<'_>, TrackId, Option<&Vec<Drawn>>),
-    (px, laid): (Option<u16>, Laid),
+    (px, laid, pair): (Option<u16>, Laid, Option<f32>),
     o: Orientation,
 ) -> LaneSize {
     let s = &theme.sizes;
@@ -1282,7 +1327,7 @@ fn lane_size(
         (Orientation::Horizontal, false) => s.lane_medium_px,
         (Orientation::Vertical, _) if laid == Laid::Packets => PACKET_COLUMN_PX,
         (Orientation::Vertical, _) => LANE_COLUMN_PX,
-    };
+    } + pair.unwrap_or(0.0);
     LaneSize {
         across: px.map_or(kind, f32::from),
         tall_head: series,
@@ -1327,6 +1372,8 @@ struct Content<'a, 'p> {
     colours: &'a Colours,
     /// The track each overlay lane's pointer reads, by its host.
     active: &'a BTreeMap<TrackId, TrackId>,
+    /// The lanes the list was asked for: each one's icon row (TL-186).
+    asks: &'a [LaneAsk],
     /// One lane's parts.
     parts: &'a mut Vec<Part>,
     /// The chips painted: the lane's host, the chip's track and where it is.
@@ -1352,10 +1399,53 @@ struct Content<'a, 'p> {
 }
 
 impl Content<'_, '_> {
-    /// Fills [Self::parts] with the parts of `host`'s lane, `thick` across.
+    /// Fills [Self::parts] with the parts of `host`'s lane, `thick` across, after its icon row.
     fn plan(&mut self, host: TrackId, thick: f32) {
         let over = self.layers.get(&host).map_or(&[][..], Vec::as_slice);
-        layers::plan((&self.list.tracks, self.colours), host, over, thick, self.parts);
+        let icons = self.icons_px(host).min(thick);
+        layers::plan((&self.list.tracks, self.colours), host, over, (icons, thick), self.parts);
+    }
+
+    /// The thickness of `host`'s icon row, as the list was asked for it (TL-186); 0 for a lane without one.
+    fn icons_px(&self, host: TrackId) -> f32 {
+        self.asks.iter().find(|a| a.track == host).map_or(0.0, |a| a.icons_px)
+    }
+
+    /// Draws `host`'s icon row in the first `icons` points across `rect`, its lane's body, and a separator after it
+    /// (TL-186). Answers the rest of `rect`: its data row.
+    fn icon_row(&mut self, painter: &Painter, host: TrackId, (rect, o): (Rect, Orientation)) -> Rect {
+        let icons = self.icons_px(host);
+        if icons <= 0.0 {
+            return rect;
+        }
+        let (row, rest) = split_across(rect, icons, o);
+        let clip = row.intersect(painter.clip_rect());
+        match self.list.icon_rows.get(&host) {
+            Some(LaneBody::Icons(lane)) => {
+                let surface = Surface {
+                    track: host,
+                    rect: row,
+                    clip,
+                    orientation: o,
+                    body: Body::Icons(lane),
+                    layer: Layer { colour: self.colours.get(&host).copied(), ..Layer::default() },
+                    focus: None,
+                };
+                if let Some(p) = self.provider.as_deref_mut() {
+                    p.surface(self.theme, &surface);
+                }
+                crate::surface::paint_texts(painter, self.theme, &surface);
+            }
+            Some(LaneBody::Failed(e)) => failed(&painter.with_clip_rect(clip), self.theme, row, e),
+            _ => {}
+        }
+        let stroke = Stroke::new(self.theme.sizes.hairline_px, self.theme.colors.grid);
+        let (a, b) = match o {
+            Orientation::Horizontal => (rest.left_top(), rest.right_top()),
+            Orientation::Vertical => (rest.left_top(), rest.left_bottom()),
+        };
+        painter.with_clip_rect(rect.intersect(painter.clip_rect())).line_segment([a, b], stroke);
+        rest
     }
 
     /// The series lane drawn on value range `scale` of the lane planned: its first part on it.
@@ -1514,7 +1604,9 @@ impl LaneContent for Content<'_, '_> {
         let text = elide(painter, &format!("{glyph} {name}"), &self.theme.label_font(), room);
         let named = painter.text(at, Align2::LEFT_TOP, text, self.theme.label_font(), self.theme.colors.ink);
         if let Some(lane) = lane {
-            series::paint_value_axis(painter, rect, o, self.theme, lane);
+            // in a lane drawn as icons and data, the data row's axis (TL-186)
+            let data = split_across(rect, self.icons_px(t).min(thick), o).1;
+            series::paint_value_axis(painter, data, o, self.theme, lane);
         }
         if self.parts.len() > 1 {
             self.paint_chips(painter, t, named, rect);
@@ -1555,11 +1647,12 @@ impl LaneContent for Content<'_, '_> {
             };
             self.part(painter, &part, part.rect(rect, o), (o, axis));
         }
+        let data = self.icon_row(painter, host, (rect, o));
         if self.parts.len() > 1
             && let Some((part, lane)) = self.series_on(1)
         {
             let colour = series::layer_colour(self.theme, part.layer, 0, &lane.axes);
-            layers::paint_far_axis(&painter.with_clip_rect(rect.intersect(painter.clip_rect())), rect, o, self.theme, (lane, colour));
+            layers::paint_far_axis(&painter.with_clip_rect(data.intersect(painter.clip_rect())), data, o, self.theme, (lane, colour));
         }
     }
 }
@@ -1704,6 +1797,26 @@ fn clip_asks(editor: Option<&mut eventfull_view::edit::Editor>, store: &Store, c
 }
 
 /// Writes why a lane could not be laid out over its `rect`.
+/// `rect` cut `at` points across the time axis running as `o` says: what lies before, and the rest.
+fn split_across(rect: Rect, at: f32, o: Orientation) -> (Rect, Rect) {
+    match o {
+        Orientation::Horizontal => {
+            let y = rect.top() + at;
+            (
+                Rect::from_min_max(rect.min, Pos2::new(rect.right(), y)),
+                Rect::from_min_max(Pos2::new(rect.left(), y), rect.max),
+            )
+        }
+        Orientation::Vertical => {
+            let x = rect.left() + at;
+            (
+                Rect::from_min_max(rect.min, Pos2::new(x, rect.bottom())),
+                Rect::from_min_max(Pos2::new(x, rect.top()), rect.max),
+            )
+        }
+    }
+}
+
 fn failed(painter: &Painter, theme: &Theme, rect: Rect, e: &LaneError) {
     let at = rect.left_center() + vec2(8.0, 0.0);
     painter.text(at, Align2::LEFT_CENTER, e.to_string(), theme.tick_font(), theme.colors.error);

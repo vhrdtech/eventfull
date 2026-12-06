@@ -76,6 +76,9 @@ pub(crate) struct LaneAsk {
     pub width: NumberWidth,
     /// How the lane draws its track: as its kind draws it, or as icons (TL-162).
     pub form: LaneForm,
+    /// The thickness of its icon row in points, drawn before its body across the axis (TL-186): a lane drawn as icons
+    /// and data; 0 for any other.
+    pub icons_px: f32,
     /// The host handed frames for its track: the lane shows them as tiles (TL-38).
     pub pictures: bool,
 }
@@ -244,6 +247,9 @@ pub(crate) struct DrawList {
     pub tracks: Arc<Tracks>,
     /// Each track's body, kept for tracks out of view too until the catalogue drops them.
     pub lanes: BTreeMap<TrackId, LaneBody>,
+    /// The icon row of each lane drawn as icons and data, its data in [Self::lanes] (TL-186): an icon lane, or why it
+    /// failed.
+    pub icon_rows: BTreeMap<TrackId, LaneBody>,
     /// The items under the pointer.
     pub hovered: Hovered,
     /// The window of each lane group on a clock of its own that the request asked for (TL-23).
@@ -298,6 +304,7 @@ impl DrawList {
         Self {
             tracks,
             lanes: BTreeMap::new(),
+            icon_rows: BTreeMap::new(),
             hovered: Hovered::default(),
             clocks: Vec::new(),
             pending: false,
@@ -418,6 +425,7 @@ impl ListLayout {
         if !Arc::ptr_eq(&list.tracks, tracks) {
             list.tracks = Arc::clone(tracks);
             list.lanes.retain(|t, _| tracks.get(*t).is_some());
+            list.icon_rows.retain(|t, _| tracks.get(*t).is_some());
             list.kinds.retain(|t, _| tracks.get(*t).is_some());
             list.iconable.retain(|t, _| tracks.get(*t).is_some());
             self.bins.retain(|t, _| tracks.get(*t).is_some());
@@ -565,6 +573,20 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         };
         // a lane of the view's group on another clock is drawn through its route to the view's clock
         let to = if ask.clock.is_none() { r.clock.key() } else { facts.clock };
+        if ask.icons_px > 0.0 {
+            let row = list.icon_rows.entry(ask.track).or_default();
+            // without the lane's clock the data row shows why; the icon row stays empty
+            match on {
+                Ok(on) => {
+                    if let Err(e) = lay_out_icon_row(store, readers, (&common, on), (facts, f64::from(ask.icons_px), value), row) {
+                        *row = LaneBody::Failed(Arc::new(e));
+                    }
+                }
+                Err(_) => *row = LaneBody::Empty,
+            }
+        } else {
+            list.icon_rows.remove(&ask.track);
+        }
         let map = routes.get(tracks.clock_graph(), facts.clock, to).map_err(LaneError::Route);
         let laid = on.and_then(|on| lay_out_lane(store, readers, (&common, on, map), (lane, ask), (body, &mut *bins, &mut budget)));
         list.lane_times.push((ask.track, started.elapsed()));
@@ -801,6 +823,25 @@ fn lay_out_pictures(
         _ => *body = LaneBody::Pictures(Box::new(Pictured { clock: clock.clone(), map, own })),
     }
     Ok(())
+}
+
+/// Lays out the icon row of `facts`' lane drawn as icons and data, `across_px` thick, into `row` (TL-186): an icon lane
+/// where the track draws as icons, else nothing.
+fn lay_out_icon_row(
+    store: &Store,
+    readers: &mut Readers,
+    (c, axis): (&Common<'_>, &TimeAxis),
+    lane: (&TrackFacts, f64, Option<&ValueAxisState>),
+    row: &mut LaneBody,
+) -> Result<(), LaneError> {
+    let facts = lane.0;
+    let described = readers.described(store, facts.run)?;
+    if !described.track_by_id(facts.id).is_some_and(IconTrack::drawable) {
+        *row = LaneBody::Empty;
+        return Ok(());
+    }
+    let clock = described.clocks.values().find(|k| k.key() == facts.clock).ok_or(LaneError::NoClock)?;
+    lay_out_icons(store, readers, (c, axis, clock), lane, row)
 }
 
 /// Lays out the icon lane of `facts`, a series or a state track, `across_px` thick, into `body` (TL-162): its renderer

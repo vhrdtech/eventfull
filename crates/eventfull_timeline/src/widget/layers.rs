@@ -55,10 +55,18 @@ pub(crate) type Drawn = (TrackId, bool);
 /// Each track's lane colour (TL-161): the layout's choice, else its producer's hint, else its name's hue.
 pub(crate) type Colours = BTreeMap<TrackId, LaneHue>;
 
-/// Fills `out` with the parts of `host`'s lane, `thick` points across, drawing `layers` over it, each in its colour
-/// of `colours`; a lane without layers is its host alone, as a lane is. Tracks the catalogue does not list are left
-/// out.
-pub(crate) fn plan((tracks, colours): (&Tracks, &Colours), host: TrackId, layers: &[Drawn], thick: f32, out: &mut Vec<Part>) {
+/// Fills `out` with the parts of `host`'s lane, drawn from `from` to `to` points across, drawing `layers` over it,
+/// each in its colour of `colours`; a lane without layers is its host alone, as a lane is. Tracks the catalogue does
+/// not list are left out. What lies before `from` is the lane's icon row, in a lane drawn as icons and data (TL-186).
+pub(crate) fn plan((tracks, colours): (&Tracks, &Colours), host: TrackId, layers: &[Drawn], (from, to): (f32, f32), out: &mut Vec<Part>) {
+    plan_rows((tracks, colours), host, layers, to - from, out);
+    for p in out.iter_mut() {
+        p.across = (p.across.0 + from, p.across.1 + from);
+    }
+}
+
+/// Fills `out` as [plan] does, the parts `thick` points across from the lane's start.
+fn plan_rows((tracks, colours): (&Tracks, &Colours), host: TrackId, layers: &[Drawn], thick: f32, out: &mut Vec<Part>) {
     out.clear();
     let members = || {
         core::iter::once((host, true))
