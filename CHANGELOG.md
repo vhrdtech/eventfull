@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A sink at a rate shows a frame at slots past its end until the next frame starts (TL-105).
+- The frame view shows the latest-starting of two stand-ins for one frame, in either direction of play (TL-104).
 
 ## [0.79.0] - 2026-12-06
 
