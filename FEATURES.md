@@ -1399,6 +1399,14 @@ checked against the code on 3 Dec 2026.
   - Tested: `stretch.rs` unit tests (period, level, channels, chunking); `tests/it/play.rs`
     `sound_faster_than_real_time_is_heard_at_the_clock`,
     `each_speed_keeps_the_picture_on_the_clock_and_forward_the_sound`.
+- ✅ **TL-182 steady-hover-card**
+  - One card at the pointer over the lanes: it stays up from one lane or item to the next, its content changed in
+    place, and follows the pointer. It goes when the pointer leaves the timeline or presses, or after
+    `Motion::hover_grace_s` (150 ms of wall time) over nothing, with one repaint for its end.
+  - An `egui::Area` on the tooltip layer in the theme's raised colour; its size only grows while it is up.
+  - Where: `eventfull_timeline/src/widget/hover.rs` (`HoverPopup`), `widget/mod.rs` (`hover_card`,
+    `Timeline::hover_popup`), `theme/mod.rs` (`Motion::hover_grace_s`).
+  - Tested: `eventfull_timeline/tests/ui/hover.rs`.
 - ✅ **TL-181 frame-layout**
   - The widget lays its draw list out in the frame that draws it, on the UI thread: each lane holds the store's
     newest sample at its place in the window drawn, playing, stepping, paused, panning and zooming. No worker.
@@ -1782,8 +1790,9 @@ that model; the new viewer starts here.
 - 🚧 **TRK-2 value-at-cursor**
   - Series lanes draw each channel's value at the cursor (`series::CursorValue`); overlay chips give each layer's value.
   - Between two samples each lane writes as `LaneDef::cursor_readout` (`CursorReadout`) says: held by default, the
-    last sample, its dot ringed; interpolated; or neighbours, "a … b". Bits hold. Set from the lane menu and
-    `lanes.cursor_readout`. The held sample's age ("12 ms ago") shows only from the tick its next sample is due.
+    last sample, its dot ringed where the lane draws dots; interpolated; or neighbours, "a … b". Bits hold. Set from
+    the lane menu and `lanes.cursor_readout`. The held sample's age ("12 ms ago") shows only from the tick its next
+    sample is due.
   - A line lane ends at its last sample, also while the run's live edge lies past it (TL-174).
   - On a sample's tick the cursor takes that sample. Past the track's last sample the cursor and the pointer's
     tooltip hold it whatever the readout (`CursorSample::Past`): up to the run's live edge (`Store::covered`,
@@ -1803,7 +1812,7 @@ that model; the new viewer starts here.
     `a_covered_lane_holds_each_channel_s_last_value_to_the_edge`, `the_age_shows_only_once_the_next_sample_is_due`),
     `eventfull_timeline/tests/ui/widget.rs` (`hovering_past_the_last_sample_holds_it_up_to_the_run_s_end`,
     `a_live_series_holds_its_newest_sample_up_to_the_written_edge`, `a_list_shows_nothing_past_the_edge_its_frame_read`,
-    `a_covered_series_ends_at_the_live_line_every_frame`),
+    `a_covered_series_ends_at_the_live_line_every_frame`), `tests/ui/held_ring.rs`,
     `src/series.rs`
     (`the_cursor_s_values_keep_one_side_and_flip_only_near_the_end`), `tests/it/series_bits.rs`
     (`bits_between_samples_read_one_value_held`, `the_last_bits_draw_as_far_as_the_cursor_holds_them`), `tests/it/layout.rs`, `tests/it/commands.rs`

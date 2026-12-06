@@ -254,8 +254,8 @@ pub(crate) fn cursor_after(ctx: &egui::Context, f: &Frame, theme: &Theme, along:
 }
 
 /// Beside the cursor's line (the surface provider's), at the top of each lane, its channels' values in their colours,
-/// one under the other, on the side [cursor_after] keeps. A held sample (TRK-2) has its dots ringed and its age
-/// faintly under the values, where it fits in the lane.
+/// one under the other, on the side [cursor_after] keeps. A held sample (TRK-2) has its dots ringed where the lane
+/// draws dots, and its age faintly under the values where it fits in the lane.
 fn cursor_value(painter: &Painter, f: &Frame, theme: &Theme, (drawn, c): (&SeriesLane, &CursorValue), layer: Layer) {
     if let Some(h) = &c.held {
         held_rings(painter, f, theme, drawn, (h.index, layer));
@@ -301,8 +301,12 @@ fn cursor_value(painter: &Painter, f: &Frame, theme: &Theme, (drawn, c): (&Serie
     }
 }
 
-/// A ring about the dot of sample `index` in each channel's trace, in the channel's colour.
+/// A ring about the dot of sample `index` in each channel's trace, in the channel's colour; none where the lane draws
+/// no dots (dense samples, an envelope), so the ring never marks a dot that is not there.
 fn held_rings(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane, (index, layer): (u64, Layer)) {
+    if !drawn.dots {
+        return;
+    }
     for t in &drawn.traces {
         let Some(p) = drawn.points_of(t).iter().find(|p| p.index == index) else {
             continue;
