@@ -9,7 +9,7 @@
 use std::time::Instant;
 
 use eventfull_ffmpeg::PacketSource;
-use eventfull_packets::synth::{Faults, Stream};
+use eventfull_packets::synth::Stream;
 use eventfull_packets::{TapePackets, TrackIds};
 use eventfull_time::Tick;
 
@@ -25,14 +25,7 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     for hours in HOURS {
         let dir = tempfile::tempdir_in(scratch)?;
         let frames = hours * 3600 * 60;
-        let stream = Stream {
-            frames,
-            fps: 60,
-            gop: 120,
-            b_frames: 2,
-            faults: Faults::default(),
-            seed: 1,
-        };
+        let stream = Stream { b_frames: 2, seed: 1, ..Stream::at_fps(frames, 60, 120) };
         let t = Instant::now();
         let (store, run) = written(dir.path(), &stream, payload)?;
         let defs = defs();

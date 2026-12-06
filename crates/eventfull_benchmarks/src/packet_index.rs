@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use eventfull_core::RunId;
-use eventfull_packets::synth::{Faults, Stream};
+use eventfull_packets::synth::Stream;
 use eventfull_packets::{KEYS, PACKETS, PacketTrackDefs, PacketTrackSpec, PacketWriter, TapeFrames, TrackFile, TrackIds};
 use eventfull_picture::FrameIndex;
 use eventfull_store::{CloseAs, RunOptions, Store, StoreOptions};
@@ -78,14 +78,7 @@ fn median_ms(mut f: impl FnMut()) -> f64 {
 pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     let payload = std::env::var("PAYLOAD").ok().map(|p| p.parse()).transpose()?.unwrap_or(4096);
     let dir = tempfile::tempdir_in(scratch)?;
-    let stream = Stream {
-        frames: FRAMES,
-        fps: 60,
-        gop: 120,
-        b_frames: 2,
-        faults: Faults::default(),
-        seed: 1,
-    };
+    let stream = Stream { b_frames: 2, seed: 1, ..Stream::at_fps(FRAMES, 60, 120) };
     let t = Instant::now();
     let (store, run) = written(dir.path(), &stream, payload)?;
     let defs = defs();
