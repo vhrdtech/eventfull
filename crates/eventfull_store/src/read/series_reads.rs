@@ -187,21 +187,27 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
     /// too, and what was found recorded for every reader of the track's verdicts. The series timeline judges a chunk by
     /// the chunks before it, so verify first builds it up to the range's end, from the index entries and the heads they
     /// don't tell, never a body, once per reader ([ChainReader::series_timeline] gives the cost); a refusal, or a head
-    /// that says another grid than the one the timeline took, is recorded as the chunk failing.
+    /// that says another grid than the one the timeline took, is recorded as the chunk failing. A chunk of the range
+    /// that this timeline fails counts as checked: its verdict did not answer damage when the verify began.
     ///
     /// # Panics
     ///
     /// Only on a broken invariant of this crate: each chunk index names a chunk of the directory.
     pub fn verify(&self, range: Range<u64>) -> Result<Verified, StoreError> {
         let chunks = self.chunks_in(&range);
+        let unanswered: Vec<bool> = chunks.clone().map(|ci| self.dir.answer(ci, self.salvage) == Answer::Read).collect();
         // the timeline first: the check holds each chunk's head to the grid it took
         self.chain.series_read_to(self.track, range.end)?;
         let mut checked = 0;
-        for ci in chunks.clone() {
+        for (ci, unanswered) in chunks.clone().zip(unanswered) {
+            if !unanswered {
+                continue;
+            }
+            // a chunk the timeline failed just now was read by the one check: nothing is left to read of it
             if self.dir.answer(ci, self.salvage) == Answer::Read {
                 self.check_only(ci)?;
-                checked += 1;
             }
+            checked += 1;
         }
         // a pruned chunk is not damage: its payload is gone on purpose, its summaries hold
         let mut damaged: Vec<Damage> = chunks
