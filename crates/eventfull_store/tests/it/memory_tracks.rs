@@ -4,8 +4,8 @@
 
 use eventfull_core::{EventsDef, TrackId};
 use eventfull_store::{
-    Aborted, CloseAs, MEMORY_BYTES_MIN, MEMORY_PIECE_BYTES_MAX, MemoryBound, Refused, SeriesChain, Store, StoreError, StoreOptions,
-    StoreWriter,
+    Aborted, CloseAs, MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MemoryBound, Refused, SeriesChain, Store,
+    StoreError, StoreOptions, StoreWriter,
 };
 use eventfull_time::{Tick, TickSpan};
 use exact_units::{Magnitude, Ratio64};
@@ -16,10 +16,10 @@ use crate::common::{self, Backing, HOST, on_both};
 /// Ticks per sample of the series.
 const PERIOD: u64 = 1000;
 
-/// A run of `store` with one `i32` series in `chain`, 64 samples a chunk, put on the timeline.
-fn begin(store: &Store, chain: SeriesChain) -> (common::W<StoreWriter>, TrackId) {
+/// A run of `store` with one `i32` series in `chain`, chunks of `chunk_bytes` at most, put on the timeline.
+fn begin(store: &Store, chain: SeriesChain, chunk_bytes: usize) -> (common::W<StoreWriter>, TrackId) {
     let mut o = crate::live::options(4, 0);
-    o.chunk_bytes = 256;
+    o.chunk_bytes = chunk_bytes;
     let mut w = common::W::new(store.begin_run(&common::run_record(5), o).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let events = common::track(1, 1, "rx", "a", EventsDef { ends: eventfull_core::Ends::Instants, flags: true });
@@ -63,7 +63,7 @@ on_both! {
 fn a_memory_track_reads_as_any_track(b) {
     let root = common::At::new(b);
     let store = root.store(StoreOptions::deterministic());
-    let (mut w, id) = begin(&store, SeriesChain::Memory);
+    let (mut w, id) = begin(&store, SeriesChain::Memory, 256);
     let run = w.id();
     let values: Vec<i32> = (0..1000).collect();
     for part in values.chunks(77) {
@@ -101,7 +101,7 @@ fn the_bound_drops_the_oldest_pieces() {
     let project = store.project();
     let bound = MemoryBound { bytes_max: 2 * MEMORY_BYTES_MIN };
     project.set_memory_tracks_bound(bound).expect("bound");
-    let (mut w, id) = begin(&store, SeriesChain::Memory);
+    let (mut w, id) = begin(&store, SeriesChain::Memory, 256);
     let run = w.id();
     // 4 bytes a sample: four times the bound
     let n = (8 * MEMORY_BYTES_MIN / 4) as i32;
@@ -118,6 +118,8 @@ fn the_bound_drops_the_oldest_pieces() {
     assert!(held.dropped_pieces > 0 && held.dropped_bytes > 0, "{held:?}");
     let (first, got) = read_all(&store, id);
     assert!(first > 0, "the oldest samples dropped");
+    let described = store.described(run).expect("described");
+    assert!(described.track_by_id(id).is_some(), "its definition outlives its first piece");
     assert_eq!(got.as_slice(), &values[first as usize..], "the rest reads whole to the newest");
     let small = project.set_memory_tracks_bound(MemoryBound { bytes_max: MEMORY_BYTES_MIN / 2 });
     assert!(
@@ -131,5 +133,31 @@ fn the_bound_drops_the_oldest_pieces() {
     assert!(held.bytes <= tight.bytes_max, "trimmed at once: {held:?}");
     let (later, got) = read_all(&store, id);
     assert!(later > first, "more dropped: {later} after {first}");
+    assert!(store.described(run).expect("described").track_by_id(id).is_some(), "and once closed");
     assert_eq!(got.as_slice(), &values[later as usize..], "the closed run reads what is held");
+}
+
+/// A memory-only track seals a chunk every [MEMORY_CHUNK_BYTES_MAX] of values whatever the run's chunk bytes: what it
+/// holds grows as it is written, long before a chunk of the run's would be sealed.
+#[test]
+fn a_memory_track_seals_small_chunks() {
+    let root = common::At::new(Backing::File);
+    let store = root.store(StoreOptions::deterministic());
+    let chunk_bytes = eventfull_store::RunOptions::deterministic().chunk_bytes;
+    let (mut w, id) = begin(&store, SeriesChain::Memory, chunk_bytes);
+    let run = w.id();
+    // 4 bytes a sample: a run's chunk of samples, sixteen of a memory track's
+    let values: Vec<i32> = (0..i32::try_from(chunk_bytes / 4).expect("a chunk of i32")).collect();
+    // the writer's buffer holds a few chunks before they reach the piece
+    let (mut bytes, mut grew_at) = (0, 0);
+    for part in values.chunks(4096) {
+        w.push_samples(10, part).expect("samples");
+        let held = store.project().memory_track_held(run, id).expect("a memory-only track").expect("held");
+        let written = 4 * (part.last().copied().unwrap_or(0) as u64 + 1);
+        if held.bytes > bytes {
+            (bytes, grew_at) = (held.bytes, written);
+        }
+        assert!(written - grew_at <= 8 * MEMORY_CHUNK_BYTES_MAX, "{written} written: {held:?}");
+    }
+    assert_eq!(read_all(&store, id), (0, values), "every sample once");
 }

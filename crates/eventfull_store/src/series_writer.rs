@@ -414,7 +414,7 @@ impl SeriesWriter {
         let bytes = series.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         ww_tape::GridDef::from_ww_bytes(&bytes).map_err(|_e| series_err(ww_tape::SeriesError::Def("an invalid series definition")))?;
         let place = Self::place(shared, def, shape, series.period, chain)?;
-        let made = Self::make(shared, def, series, first_tick, codec, place != Place::Shared);
+        let made = Self::make(shared, def, series, (first_tick, codec), place);
         if made.is_err() && place == Place::Own {
             shared.core().own_chains -= 1;
         }
@@ -422,25 +422,35 @@ impl SeriesWriter {
         Self::start(shared, def, t, summaries, place)
     }
 
-    /// The track of series `def` before it is added, and its summaries begun; `own`: in a chain of its own.
+    /// The track of series `def` before it is added to the chain `place` names, and its summaries begun.
     fn make(
         shared: &Shared,
         def: &TrackDefOwned,
         series: &ww_tape::GridDefOwned,
-        first_tick: Tick,
-        codec: Option<Codec>,
-        own: bool,
+        (first_tick, codec): (Tick, Option<Codec>),
+        place: Place,
     ) -> Result<(SeriesTrack, Box<dyn AnySummaries>), StoreError> {
         let shape = crate::series::series_shape(def).ok_or(series_err(ww_tape::SeriesError::Def("a series' items are numbers")))?;
         // samples in their device format in a chain of their own, read in place; compact in the shared chain
-        let codec = codec.unwrap_or(if own { Codec::RAW } else { default_codec(shape.element) });
+        let codec = codec.unwrap_or(if place == Place::Shared {
+            default_codec(shape.element)
+        } else {
+            Codec::RAW
+        });
         ww_tape::samples::max_encoded_len(codec, shape, 1).map_err(|e| StoreError::Codec(CodecError::Samples(e)))?;
         let (open, mut summaries) = series_buf(shape, series.summaries, shared.options.summary_block_bytes)
             .ok_or(series_err(ww_tape::SeriesError::Def("an element this writer doesn't know")))?;
         let grid = SeriesGrid::start(0, first_tick.0, series.scale);
         grid.chunk_ticks(series.period, ww_tape::ItemNum::ZERO, 1).map_err(series_err)?;
         let frame_bits = u64::from(shape.element.container_bits()) * shape.lanes().map_or(1, u64::from);
-        let wanted = ((shared.options.chunk_bytes as u64).saturating_mul(8) / frame_bits.max(1)).clamp(1, u64::from(u32::MAX));
+        // a memory chain's chunk is small: the bound counts it once sealed and drops in steps of it
+        let chunk_bytes = shared.options.chunk_bytes as u64;
+        let chunk_bytes = if place == Place::Memory {
+            chunk_bytes.min(crate::project::MEMORY_CHUNK_BYTES_MAX)
+        } else {
+            chunk_bytes
+        };
+        let wanted = (chunk_bytes.saturating_mul(8) / frame_bits.max(1)).clamp(1, u64::from(u32::MAX));
         let chunk_frames =
             series_chunk_frames(codec, shape, wanted).ok_or(series_err(ww_tape::SeriesError::Def("a sample too large for a block")))?;
         let id = shared.check_track(def)?;

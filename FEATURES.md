@@ -566,6 +566,8 @@ checked against the code on 3 Dec 2026.
   - One bound covers every such track (`ProjectFile::set_memory_tracks_bound`, 256 MiB at first): past it the oldest
     finished pieces are dropped and the track reads from its first piece held. A memory project keeps the track in its
     pieces.
+  - Its chunks hold 64 KiB of values at most (`MEMORY_CHUNK_BYTES_MAX`), whatever the run's chunk bytes: the bound
+    counts a track as it is written and drops it in small steps.
   - Where: `eventfull_store/src/project/memory_tracks.rs`; `write.rs` (`add_memory_track`); `series_writer.rs`;
     `read/mod.rs` (`RunReader::memory`); `eventfull_core/src/layers.rs` (`run_layers`).
   - Tested: `eventfull_store/tests/it/memory_tracks.rs`; `project/memory_tracks.rs` unit test.

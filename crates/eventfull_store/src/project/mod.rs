@@ -42,7 +42,7 @@ use crate::read::{ChainReader, ReadMode};
 use crate::sink::RunTapes;
 use crate::sources::{OpenFiles, PieceFiles};
 use crate::sync::{Guarded, Shared};
-pub use memory::{MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld};
+pub use memory::{MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld};
 
 /// Path of an entry in `eventfull_core`'s bundle: the item of the project track and of every facts track.
 pub const ENTRY_PATH: &str = "Entry";

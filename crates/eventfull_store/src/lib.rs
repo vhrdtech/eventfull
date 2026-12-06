@@ -80,9 +80,9 @@ pub use open_series::OpenSeries;
 pub use parts::RUN_READERS_MAX;
 pub use project::hook::{CallHook, HookVerdict};
 pub use project::{
-    COMPACT_ADJUSTED, CallMadeError, EntriesLost, LostEntry, MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_PIECE_BYTES_MAX,
-    MEMORY_TRACKS_BYTES_DEFAULT, MemoryBound, MemoryHeld, PROJECT_CUT_BYTES_DEFAULT, PRUNE_ADJUSTED, PUT_TRACKS_MAX, ProjectFile,
-    ProjectOptions, RunFile, RunHole,
+    COMPACT_ADJUSTED, CallMadeError, EntriesLost, LostEntry, MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX,
+    MEMORY_PIECE_BYTES_MAX, MEMORY_TRACKS_BYTES_DEFAULT, MemoryBound, MemoryHeld, PROJECT_CUT_BYTES_DEFAULT, PRUNE_ADJUSTED,
+    PUT_TRACKS_MAX, ProjectFile, ProjectOptions, RunFile, RunHole,
 };
 pub use read::project_index::PROJECT_INDEXES_MAX;
 pub use read::{

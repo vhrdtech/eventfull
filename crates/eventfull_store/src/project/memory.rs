@@ -53,6 +53,11 @@ pub const MEMORY_BYTES_MIN: u64 = 1 << 20;
 /// whatever its bound.
 pub const MEMORY_PIECE_BYTES_MAX: u64 = 1 << 20;
 
+/// Most bytes of sample values in a chunk of a memory-only track ([crate::SeriesChain::Memory]): 64 KiB.
+///
+/// Whatever the run's chunk bytes, the bound counts all but that of a track written and drops in steps of it.
+pub const MEMORY_CHUNK_BYTES_MAX: u64 = 64 << 10;
+
 impl Default for MemoryBound {
     fn default() -> Self {
         Self { bytes_max: MEMORY_BYTES_DEFAULT }
