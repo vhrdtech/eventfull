@@ -24,6 +24,8 @@ use crate::theme::Theme;
 const HANDLE_PX: f32 = 5.0;
 /// Width of a conflict card.
 const CARD_PX: f32 = 280.0;
+/// Opacity of a clip's colour over its pictures or waveform.
+const CLIP_TINT: f32 = 0.12;
 
 /// What an edit on the timeline did this frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +77,8 @@ pub(super) struct Scene<'a> {
     pub(super) o: Orientation,
     /// The body of each lane on screen.
     pub(super) bodies: &'a [(TrackId, Rect)],
+    /// The lanes' area on screen: a clip on a lane scrolled part way out is cut to it.
+    pub(super) area: Rect,
     pub(super) lanes: &'a BTreeMap<TrackId, LaneBody>,
     /// The root of the focused comment thread, whose drawings are drawn (MRK-5).
     pub(super) focused: Option<EntryRef>,
@@ -141,24 +145,31 @@ impl Editing {
         let items: Vec<ShownItem> = self.editor.items().to_vec();
         let conflicted: Vec<EntryRef> = self.editor.conflicts().iter().map(Conflict::item).collect();
         for shown in items.iter().filter(|i| drawn(i, s.focused)) {
-            let Some(anchor) = shown.item.anchor() else {
-                continue;
-            };
-            let Some((row, a, b)) = place_on(s, &anchor.place, anchor.on.track(), anchor.clock) else {
-                continue;
-            };
-            let frame = Frame { rect: row, o: s.o, k: 1.0, pixels: PixelGrid::POINTS };
-            let selected = self.editor.selected() == Some(shown.item.id);
-            let warn = conflicted.contains(&shown.item.id);
-            paint_item(&painter, s.theme, &frame, (a, b), shown, (selected, warn));
-            let hit = if b - a < f64::from(2.0 * HANDLE_PX) {
-                frame.rect(a - f64::from(HANDLE_PX), b + f64::from(HANDLE_PX), 0.0, frame.thick())
+            // a clip is drawn on every track it lies on (TL-163), another item on its first anchor's
+            let clip = matches!(shown.payload, UserPayload::Clip(_));
+            let shown_on = if clip { shown.item.anchors.len() } else { 1 };
+            let painter = if clip {
+                painter.with_clip_rect(s.area.intersect(painter.clip_rect()))
             } else {
-                frame.rect(a, b, 0.0, frame.thick())
+                painter.clone()
             };
-            self.rects.push((shown.item.id, hit));
-            if let Some(e) = self.interact(ui, s, shown, (hit, &frame, a, b)) {
-                event = Some(e);
+            for (k, anchor) in shown.item.anchors.iter().enumerate().take(shown_on) {
+                let Some((row, a, b)) = place_on(s, &anchor.place, anchor.on.track(), anchor.clock) else {
+                    continue;
+                };
+                let frame = Frame { rect: row, o: s.o, k: 1.0, pixels: PixelGrid::POINTS };
+                let selected = self.editor.selected() == Some(shown.item.id);
+                let warn = conflicted.contains(&shown.item.id);
+                paint_item(&painter, s.theme, &frame, (a, b), shown, (selected, warn));
+                let hit = if b - a < f64::from(2.0 * HANDLE_PX) {
+                    frame.rect(a - f64::from(HANDLE_PX), b + f64::from(HANDLE_PX), 0.0, frame.thick())
+                } else {
+                    frame.rect(a, b, 0.0, frame.thick())
+                };
+                self.rects.push((shown.item.id, hit));
+                if let Some(e) = self.interact(ui, s, (shown, k), (hit, &frame, a, b)) {
+                    event = Some(e);
+                }
             }
         }
         if let Some(e) = self.tools(ui, s) {
@@ -214,15 +225,23 @@ impl Editing {
     }
 
     /// Presses, drags and clicks on one item: a click selects, a double click renames, a drag moves or resizes.
-    fn interact(&mut self, ui: &Ui, s: &Scene<'_>, shown: &ShownItem, (hit, frame, a, b): (Rect, &Frame, f64, f64)) -> Option<EditEvent> {
-        let id = ui.id().with(("eventfull-user-item", shown.item.id));
+    fn interact(
+        &mut self,
+        ui: &Ui,
+        s: &Scene<'_>,
+        (shown, anchor): (&ShownItem, usize),
+        (hit, frame, a, b): (Rect, &Frame, f64, f64),
+    ) -> Option<EditEvent> {
+        let id = ui.id().with(("eventfull-user-item", shown.item.id, anchor));
         let resp = ui.interact(hit, id, Sense::click_and_drag());
         let label = item_label(shown);
         resp.widget_info(|| {
             egui::WidgetInfo::selected(egui::WidgetType::Button, true, self.editor.selected() == Some(shown.item.id), &label)
         });
         let mut handle = Handle::Body;
-        if shown.item.anchor().is_some_and(|a| matches!(a.place, Place::Span(_))) && b - a >= f64::from(3.0 * HANDLE_PX) {
+        // a clip's edges are trimmed by TL-166, not stretched here
+        let clip = matches!(shown.payload, UserPayload::Clip(_));
+        if !clip && shown.item.anchor().is_some_and(|a| matches!(a.place, Place::Span(_))) && b - a >= f64::from(3.0 * HANDLE_PX) {
             for (h, at) in [(Handle::Start, a), (Handle::End, b)] {
                 let r = frame.rect(at - f64::from(HANDLE_PX), at + f64::from(HANDLE_PX), 0.0, frame.thick());
                 let edge = ui.interact(r, id.with(h == Handle::Start), Sense::drag());
@@ -452,9 +471,13 @@ pub(super) fn target(view: &ViewState, hovered: Option<(TrackId, eventfull_core:
 }
 
 /// Whether the items layer draws `shown`: not a comment, which the commentary lane draws, and nothing of a comment
-/// thread's but the focused one's (MRK-5).
+/// thread's but the focused one's (MRK-5); a clip always, whatever group it belongs to (TL-163).
 fn drawn(shown: &ShownItem, focused: Option<EntryRef>) -> bool {
-    !matches!(shown.payload, UserPayload::Comment(_)) && shown.item.parent.is_none_or(|p| Some(p) == focused)
+    match shown.payload {
+        UserPayload::Comment(_) => false,
+        UserPayload::Clip(_) => true,
+        _ => shown.item.parent.is_none_or(|p| Some(p) == focused),
+    }
 }
 
 /// The row an item is drawn on and where it is along it; none when it is not on screen or not on the view's clock.
@@ -527,6 +550,7 @@ fn item_label(shown: &ShownItem) -> String {
         UserPayload::Grade(g) => format!("grade {:+}", g.score),
         UserPayload::Drawing(_) => "drawing".to_owned(),
         UserPayload::Comment(_) => "comment".to_owned(),
+        UserPayload::Clip(c) => format!("clip {}", c.name),
         UserPayload::Other => "user item".to_owned(),
     }
 }
@@ -558,6 +582,7 @@ fn colour_of(theme: &Theme, payload: &UserPayload) -> Color32 {
         UserPayload::Grade(g) if g.score < 0 => c.error,
         UserPayload::Drawing(d) => own(d.colour).unwrap_or(c.accent),
         UserPayload::Comment(_) => c.accent,
+        UserPayload::Clip(clip) => own(clip.colour).unwrap_or(c.accent),
         UserPayload::Grade(_) | UserPayload::Other => c.ink3,
     }
 }
@@ -589,6 +614,11 @@ fn paint_item(
             let pennant = vec![tip, tip + vec2(9.0, 4.0), tip + vec2(0.0, 8.0)];
             painter.add(Shape::convex_polygon(pennant, colour, Stroke::NONE));
         }
+    } else if let UserPayload::Clip(_) = &shown.payload {
+        // the clip lane draws its pictures or waveform under the frame
+        let band = frame.rect(a, b, 0.0, thick);
+        painter.rect_filled(band, 2.0, colour.gamma_multiply(CLIP_TINT));
+        painter.rect_stroke(band, 2.0, Stroke::new(1.0, colour), egui::StrokeKind::Inside);
     } else {
         let band = frame.rect(a, b, 0.0, thick);
         painter.rect_filled(band, 0.0, colour.gamma_multiply(0.18));
@@ -598,10 +628,15 @@ fn paint_item(
     }
     let text = match &shown.payload {
         UserPayload::Grade(g) => format!("{:+}", g.score),
+        UserPayload::Clip(c) => c.name.clone(),
         p => p.text().unwrap_or_default().to_owned(),
     };
     if !text.is_empty() {
-        painter.text(frame.pt(a, 0.0) + vec2(3.0, 10.0), Align2::LEFT_TOP, text, font, theme.colors.ink);
+        let at = painter.text(frame.pt(a, 0.0) + vec2(3.0, 10.0), Align2::LEFT_TOP, text, font, theme.colors.ink);
+        // a linked clip's name is underlined, as editors mark linked picture and sound
+        if matches!(shown.payload, UserPayload::Clip(_)) && shown.item.anchors.len() > 1 {
+            painter.line_segment([at.left_bottom(), at.right_bottom()], Stroke::new(1.0, theme.colors.ink));
+        }
     }
     if selected {
         let r = frame.rect(a - 2.0, b + 2.0, 0.0, thick);

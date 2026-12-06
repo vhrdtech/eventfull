@@ -15,8 +15,8 @@ mod snap;
 use core::fmt;
 
 use eventfull_core::{
-    Actor, AnchorOwned, CallOwned, ClockKey, DeleteItem, EntryRef, GradeOwned, ItemRef, LabelOwned, MarkerKind, MarkerOwned, OnOwned,
-    Place, Revert, TickSpan, TrackId, UserItemOwned,
+    Actor, AnchorOwned, CallOwned, ClipOwned, ClockKey, DeleteItem, EntryRef, GradeOwned, ItemRef, LabelOwned, MarkerKind, MarkerOwned,
+    OnOwned, Place, Revert, TickSpan, Ticks, TrackId, UserItemOwned,
 };
 use eventfull_store::{CallMadeError, Store, StoreError};
 use eventfull_time::Tick;
@@ -335,6 +335,9 @@ impl Editor {
         let actor = self.actor;
         let made = match action {
             EditAction::Intent(intent) => {
+                if let Some(with) = crate::clips::overlap(&intent, &self.items) {
+                    return Err(EditError::Intent(IntentError::Overlap { with }));
+                }
                 let made = store.call_made_as(actor, |m, next| {
                     let now = |id| m.item_version(id).map(ItemVersion);
                     // a conflict is read under the same lock as the refusal: the state that refused it
@@ -440,6 +443,39 @@ impl Editor {
             self.rename(at);
         }
         Ok(Some(at))
+    }
+
+    /// Places a new clip on `anchors`, a span of each edit track it lies on (TL-163): one entry, undone as one.
+    ///
+    /// # Errors
+    ///
+    /// As [Editor::run]; [IntentError::Overlap] for a clip that would lie over another one of its tracks.
+    pub fn place_clip(&mut self, store: &Store, anchors: Vec<AnchorOwned>, clip: ClipOwned) -> Result<EntryRef, EditError> {
+        self.run(store, EditAction::Intent(EditIntent::PlaceClip { anchors, clip }))
+    }
+
+    /// Moves clip `id` as last read `by` ticks along, every track it lies on alike, and its anchor `onto` onto
+    /// another track: one entry.
+    ///
+    /// # Errors
+    ///
+    /// As [Editor::place_clip]; [IntentError::Gone] for an item not read, [IntentError::NotAClip] for one that holds
+    /// no clip.
+    pub fn move_clip(&mut self, store: &Store, id: EntryRef, by: Ticks, onto: Option<(usize, TrackId)>) -> Result<EntryRef, EditError> {
+        let shown = self.item(id).ok_or(EditError::Intent(IntentError::Gone { item: id }))?;
+        let intent = EditIntent::MoveClip { read_at: shown.version, item: shown.item.clone(), by, onto };
+        self.run(store, EditAction::Intent(intent))
+    }
+
+    /// Deletes user item `id` as last read, a clip with every track it lies on: one entry.
+    ///
+    /// # Errors
+    ///
+    /// As [Editor::run]; [IntentError::Gone] for an item not read.
+    pub fn delete(&mut self, store: &Store, id: EntryRef) -> Result<EntryRef, EditError> {
+        let shown = self.item(id).ok_or(EditError::Intent(IntentError::Gone { item: id }))?;
+        let intent = EditIntent::Delete { read_at: shown.version, item: shown.item.clone() };
+        self.run(store, EditAction::Intent(intent))
     }
 
     /// The items whose first anchor is on `track`, or on time alone for none, placed on the editor's clock.

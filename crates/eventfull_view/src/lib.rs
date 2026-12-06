@@ -54,6 +54,7 @@
 pub mod arrange;
 mod axis;
 pub mod card;
+pub mod clips;
 pub mod colour;
 mod command;
 pub mod comments;

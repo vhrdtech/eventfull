@@ -75,10 +75,11 @@ pub enum Gesture {
 
 impl Gesture {
     /// A drag of `item`, read at `read_at`, taken by `handle` at tick `at`: its first anchor moves, a tick item by any
-    /// handle. None for an item with no anchor.
+    /// handle; a clip moves by any handle, every anchor alike (TL-163). None for an item with no anchor.
     pub fn grab(item: UserItemOwned, read_at: ItemVersion, handle: Handle, at: Tick) -> Option<Self> {
+        let clip = item.clip().is_some();
         Some(match (item.anchor()?.place, handle) {
-            (Place::Span(span), Handle::Start | Handle::End) => Self::Resize { item, read_at, handle, span },
+            (Place::Span(span), Handle::Start | Handle::End) if !clip => Self::Resize { item, read_at, handle, span },
             (place, _) => {
                 let grab = start_of(place).map_or(0, |start| at.0.saturating_sub(start.0));
                 Self::Move { grab, to: place, item, read_at }
@@ -150,7 +151,15 @@ impl Gesture {
     pub fn finish(self) -> Option<EditIntent> {
         match self {
             Self::Move { item, read_at, to, .. } => {
-                (Some(to) != item.anchor().map(|a| a.place)).then_some(EditIntent::Move { read_at, item, to })
+                let from = item.anchor().map(|a| a.place);
+                if Some(to) == from {
+                    return None;
+                }
+                if item.clip().is_some() {
+                    let by = start_of(to)?.checked_since(start_of(from?)?)?;
+                    return Some(EditIntent::MoveClip { read_at, item, by, onto: None });
+                }
+                Some(EditIntent::Move { read_at, item, to })
             }
             Self::Resize { item, read_at, span, .. } => {
                 (Some(Place::Span(span)) != item.anchor().map(|a| a.place)).then_some(EditIntent::Resize { read_at, item, span })

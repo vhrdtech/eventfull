@@ -20,6 +20,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `SeriesChain::Memory`: a series track kept in memory only, read as any track, under one bound (CORE-157).
 - **Breaking:** `RunReader` gains `memory`, the run's memory-only tracks (CORE-157).
 - A memory-only track seals a chunk every 64 KiB of values: the bound counts it as it grows (CORE-157).
+- `Clip`: a user item playing ranges of source tracks over its anchors on edit tracks; core wire w4.1 (TL-163).
+- The store refuses a malformed clip: `UserRefusal::BadClip`, limits on sources, effects and name (TL-163).
+- **Breaking:** `EditIntent::PlaceClip`, `MoveClip`, `IntentError::Overlap`, `UserPayload::Clip`: new variants to match (TL-163).
+- `Editor::place_clip`, `move_clip` and `delete`: linked clips placed, moved and removed in one entry each (TL-163).
+- Edit tracks draw each clip's pictures or waveform under its frame; `Timeline::set_waveform`, `clip_bodies` (TL-163).
+- `SampleStore::with_clips` and the gallery page Clips (TL-163).
 
 ### Changed
 
