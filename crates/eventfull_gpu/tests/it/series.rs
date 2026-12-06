@@ -37,14 +37,14 @@ const CAPTION_PX: f32 = 18.0;
 const CAPTION_V_PX: f32 = 34.0;
 const GAP: f32 = 10.0;
 
-type Track = (SeriesRun, SeriesTrack);
+pub(crate) type Track = (SeriesRun, SeriesTrack);
 
 fn open(run: SeriesRun) -> Track {
     let t = SeriesTrack::open(run.chain(), run.track()).expect("a series track");
     (run, t)
 }
 
-fn phase() -> &'static Track {
+pub(crate) fn phase() -> &'static Track {
     static RUN: OnceLock<Track> = OnceLock::new();
     RUN.get_or_init(|| open(frame4_phase_run(4).expect("frame 4's phase run")))
 }

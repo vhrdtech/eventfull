@@ -299,6 +299,8 @@ pub(super) struct Columns<'a> {
     along: &'a dyn Fn(u64) -> Option<f64>,
     /// Whether neighbouring columns of the grid whose middles fall in one point along fold into one.
     per_point: bool,
+    /// The point along that the points columns fold in are counted from ([Columns::anchored]).
+    anchor: f64,
     /// The column being folded: the first and last column of the grid it folds, and its first and last sample.
     at: Option<(u64, u64, u64, u64)>,
     /// Per channel, its fold.
@@ -325,11 +327,20 @@ impl<'a> Columns<'a> {
             range,
             along,
             per_point,
+            anchor: 0.0,
             at: None,
             chans,
             block,
             wrap: None,
         }
+    }
+
+    /// The columns folded in points counted from `anchor` along, a point that moves with the samples while the view
+    /// pans ([TimeAxis::pan_anchor](crate::axis::TimeAxis::pan_anchor)): a pan by any distance, a part of a point too,
+    /// folds the same columns of the grid together.
+    pub fn anchored(mut self, anchor: f64) -> Self {
+        self.anchor = anchor;
+        self
     }
 
     /// The columns of a series that wraps in `wrap`, when it does: each column is folded unwrapped and drawn in pieces
@@ -360,14 +371,14 @@ impl<'a> Columns<'a> {
         }
     }
 
-    /// The point along that the middle of column `j` of the grid falls in.
+    /// The point from the anchor that the middle of column `j` of the grid falls in.
     fn point_of(&self, j: u64) -> Option<f64> {
-        (self.along)(self.grid.start(j) + self.grid.width.get() / 2).map(|a| (a + POINT_SLACK_PX).floor())
+        (self.along)(self.grid.start(j) + self.grid.width.get() / 2).map(|a| (a - self.anchor + POINT_SLACK_PX).floor())
     }
 
     /// Makes column `j` the one folded, holding samples `first` to `last` too. The grid's next column whose middle
-    /// falls in the same point along folds into the same column: a lane draws one column a point, on the store's grid,
-    /// and a pan by whole points moves no column.
+    /// falls in the same point from the anchor folds into the same column: a lane draws one column a point, on the
+    /// store's grid, and a pan moves no column.
     fn enter(&mut self, j: u64, (first, last): (u64, u64)) {
         let same = |k: u64| self.per_point && j == k + 1 && self.point_of(j).is_some_and(|p| self.point_of(k) == Some(p));
         match self.at {

@@ -68,13 +68,15 @@ pub(crate) fn draw(
             .get(k)
             .map_or(clip, |l| f.rect(0.0, f.len(), l.across0 as f32, l.across1 as f32).intersect(clip))
     };
+    // the samples' picture moves by whole pixels as the view pans: the same picture, moved (TL-184)
+    let moved = f.on_pixels(ppp, drawn.pan_anchor);
     for e in &drawn.envelopes {
         b.set_clip(lane(e.lane));
-        envelope(b, (f, ppp), colour(e.channel), (e, drawn.columns_of(e)), alpha);
+        envelope(b, (&moved, ppp), colour(e.channel), (e, drawn.columns_of(e)), alpha);
     }
     for t in &drawn.traces {
         b.set_clip(lane(t.lane));
-        trace(b, f, (theme, colour(t.channel)), (t, fresh), drawn);
+        trace(b, &moved, (theme, colour(t.channel)), (t, fresh), drawn);
     }
     b.set_clip(clip);
     for m in &drawn.marks {
