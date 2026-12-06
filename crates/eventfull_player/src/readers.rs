@@ -10,6 +10,7 @@ use eventfull_picture::{FrameIndex, FrameRef, FrameShape, PixelFormat, Step, Vid
 use eventfull_sound::{SoundRead, SoundShape, SoundStream};
 use eventfull_time::{Tick, TickSpan};
 
+use crate::audio::SoundFeed;
 use crate::index::{extent_of, keyframe_at_or_after, keyframe_at_or_before};
 use crate::settings::PlayerSettings;
 use crate::shared::{OnScreen, Pace, PictureOrder, Pictures, ReaderFault, ReaderKind, Shared};
@@ -362,13 +363,20 @@ pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: S
             Stretch::new(channels, times, hop, samples_of(shape, settings.stretch_seek_ms))
         });
         let ran = (|| {
-            // to the sound's end: the clock stops at the extent, which grows with the index
+            // to the sound's end, or a live extent's end: the clock stops at the extent
             let Some(span) = TickSpan::new(from, OPEN_END.max(from)) else {
                 return Ok(());
             };
             let mut stream = sound.sound(span, shape).map_err(cause)?;
+            // samples of the source read from `from`
+            let mut read = 0u64;
             loop {
-                let n = stream.read(&mut buf).map_err(cause)?;
+                let room = room_before_edge(shared, feed, generation, (shape, from, read))?;
+                let room = room.map_or(usize::MAX, |r| usize::try_from(r).unwrap_or(usize::MAX).saturating_mul(channels));
+                let room = room.min(buf.len());
+                let (ask, _) = buf.split_at_mut(room);
+                let n = stream.read(ask).map_err(cause)?;
+                read += (n / channels) as u64;
                 let Some(values) = buf.get(..n).filter(|v| !v.is_empty()) else {
                     if let Some(s) = &mut stretch {
                         out.clear();
@@ -401,6 +409,38 @@ pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: S
             }
         }
     }
+}
+
+/// Samples the reader may read before a live extent's end, more than 0, once there are some: it waits at the end
+/// until the end moves on. None while the extent is not live. `at` is the sound's shape, its sample 0's tick and the
+/// samples read.
+fn room_before_edge(shared: &Shared, feed: &SoundFeed, generation: u64, at: (SoundShape, Tick, u64)) -> Result<Option<u64>, Halt> {
+    let (shape, from, read) = at;
+    let mut s = shared.sound();
+    loop {
+        if s.stopped || s.generation != generation {
+            return Err(Halt::Stale);
+        }
+        let Some(edge) = s.edge else { return Ok(None) };
+        let room = samples_before(shape, from, edge).saturating_sub(read);
+        if room > 0 {
+            return Ok(Some(room));
+        }
+        // marked under the order's lock: a new end clears the mark before the next look at it
+        feed.wait_at_edge(generation);
+        s = shared.sound_order.wait(s).expect("the sound order's lock is not poisoned");
+    }
+}
+
+/// Samples of sound whose sample 0 is at `from` that start before `edge`: those at `from + k / rate < edge`.
+fn samples_before(shape: SoundShape, from: Tick, edge: Tick) -> u64 {
+    let ticks = i128::from(edge.0) - i128::from(from.0);
+    if ticks <= 0 {
+        return 0;
+    }
+    let n = (ticks * i128::from(shape.rate.get())).div_euclid(i128::from(crate::TICKS_PER_SECOND));
+    let whole = n * i128::from(crate::TICKS_PER_SECOND) == ticks * i128::from(shape.rate.get());
+    u64::try_from(if whole { n } else { n + 1 }).unwrap_or(u64::MAX)
 }
 
 /// Samples of `ms` milliseconds at `shape`'s rate.

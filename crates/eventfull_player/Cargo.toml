@@ -12,7 +12,7 @@ publish = false
 
 [features]
 # FakeAudioOut: a sound device that takes samples only when told, for tests and the gallery's kittests
-fake = []
+fakes = []
 
 [dependencies]
 eventfull_picture = { workspace = true }
@@ -26,7 +26,7 @@ libm = { workspace = true }
 
 [dev-dependencies]
 eventfull_ffmpeg = { workspace = true, features = ["synth"] }
-eventfull_player = { workspace = true, features = ["fake"] }
+eventfull_player = { workspace = true, features = ["fakes"] }
 exact_units = { workspace = true }
 tempfile = { workspace = true }
 

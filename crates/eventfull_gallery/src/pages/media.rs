@@ -13,7 +13,7 @@ use eventfull_audio_out::CpalOut;
 use eventfull_ffmpeg::{DecodeThreads, SoundReader, VideoOptions, VideoReader, probe};
 use eventfull_gpu::pictures::paint_picture_lane;
 use eventfull_picture::HwDecode;
-use eventfull_player::{AudioOut, Player, PlayerFrames, PlayerInput, PlayerSettings};
+use eventfull_player::{AudioOut, Player, PlayerFrames, PlayerInput, PlayerSettings, VideoInput};
 use eventfull_store::{Store, StoreOptions};
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
 use eventfull_timeline::surface::SurfaceProvider;
@@ -254,14 +254,12 @@ impl Session {
         let clock = eventfull_samples::ns_clock().map_err(|e| e.to_string())?;
         let repaint_ctx = ctx.clone();
         let player = Player::new(PlayerInput {
-            video,
-            thumbs: Some(thumbs),
+            video: Some(VideoInput { video, thumbs: Some(thumbs), index: None, fast: None }),
             sound,
             out,
             wall: Arc::new(SystemPlayClock::default()),
             clock: clock.key(),
-            index: None,
-            fast: None,
+            extent: None,
             settings: PlayerSettings::default(),
             repaint: Some(Arc::new(move || repaint_ctx.request_repaint())),
         })
@@ -277,7 +275,7 @@ impl Session {
         let store = Store::open(&dir.path().join("media.project"), StoreOptions::deterministic()).map_err(|e| e.to_string())?;
         Ok(Self {
             path: path.to_owned(),
-            frames: player.frames(),
+            frames: player.frames().ok_or("the player has no video")?,
             player,
             view,
             timeline: None,

@@ -37,6 +37,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `TimelineOptions::series_budget` sets what a series lane reads per point: nodes and raw bytes (TL-172).
 ### Added
 
+- `eventfull_player` plays sound without video: `PlayerInput::<NoVideo, _>` with a host's `SoundRead` (TL-177).
+- `ExtentSource` gives a player its extent; a live one grows, and play waits at its edge (TL-177).
+- `eventfull_audio_out`'s README says what a host adds for `alsa-sys`: its spl allow line, ALSA's headers (TL-106).
 
 ### Changed
 
@@ -49,6 +52,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A tape of a newer ww_tape wire line than w2 is refused as `Refused::WireLine`, naming the line (CORE-155).
 - A file of a newer wire line says so and asks for a newer eventfull (CORE-155).
 - A quantity field too small for its resolution reads "≈0 mm"; only a zero reads "0 mm" (TL-173).
+- **Breaking:** `eventfull_player`'s feature `fake` is now `fakes`; dev-dependencies rename it (TL-104).
+- **Breaking:** `PlayerInput` takes `video: Option<VideoInput>` and `extent`; `Player::frames` and `index` return `Option` (TL-177).
 
 ### Removed
 

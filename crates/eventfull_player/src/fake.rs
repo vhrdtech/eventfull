@@ -1,4 +1,4 @@
-//! A sound device on a manual clock (feature `fake`): it takes samples only when told.
+//! A sound device on a manual clock (feature `fakes`): it takes samples only when told.
 
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;

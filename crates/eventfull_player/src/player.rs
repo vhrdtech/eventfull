@@ -12,6 +12,7 @@ use eventfull_view::{PlayClock, PlaySource, Speed, ViewState, WindowError};
 
 use crate::TICKS_PER_SECOND;
 use crate::audio::{AudioFault, AudioOut, SoundFeed};
+use crate::extent::{Extent, ExtentSource};
 use crate::frames::PlayerFrames;
 use eventfull_picture::FrameIndex;
 
@@ -20,29 +21,45 @@ use crate::readers::{PictureJob, picture_thread, sound_thread, thumbs_thread};
 use crate::settings::PlayerSettings;
 use crate::shared::{OnScreen, Pace, PictureOrder, Pictures, ReaderFault, Repaint, Shared};
 
-/// What a player is made of: its readers, its sound device, its clocks and its limits.
+/// What a player is made of: its video, its sound, its sound device, its clocks, its extent and its limits.
+///
+/// A player with sound only has no video: `PlayerInput::<NoVideo, _>` with `video: None`, and an extent source.
+/// A player with video only names its sound type and has `sound: None`.
 pub struct PlayerInput<V, S> {
-    /// The picture reader's source.
-    pub video: V,
-    /// The thumbnail reader's source: a second reader of the same video; none for no thumbnails.
-    pub thumbs: Option<V>,
+    /// The video and its readers; none for sound only.
+    pub video: Option<VideoInput<V>>,
     /// The sound reader's source; none for a video without sound.
+    ///
+    /// A host that makes its sound (from a run's tracks) implements [SoundRead] itself: the sound of a span at the
+    /// device's shape, read on in order from a seek. The player reads it only within the extent while the extent is
+    /// live, so a source of a run being written is never asked past the run's live edge.
     pub sound: Option<S>,
     /// The sound device; none to play without sound on the wall clock.
     pub out: Option<Arc<dyn AudioOut>>,
     /// The wall clock: the clock while no sound plays (paused sound, muted, backward).
     pub wall: Arc<dyn PlayClock>,
-    /// The view's reference clock the video's ticks count: a single asset's media clock is the run's clock.
+    /// The view's reference clock the media's ticks count: a single asset's media clock is the run's clock.
     pub clock: ClockKey,
+    /// The extent the playhead stays within: a run's span, growing while the run is written; none for the video's
+    /// frame index. A player without video needs one.
+    pub extent: Option<Arc<dyn ExtentSource>>,
+    /// Its limits.
+    pub settings: PlayerSettings,
+    /// Called from a reader thread when a picture arrives, so a host repaints (egui's `request_repaint`).
+    pub repaint: Option<Repaint>,
+}
+
+/// A player's video: the picture reader's source and what goes with it.
+pub struct VideoInput<V> {
+    /// The picture reader's source.
+    pub video: V,
+    /// The thumbnail reader's source: a second reader of the same video; none for no thumbnails.
+    pub thumbs: Option<V>,
     /// The frame index; none for the fixed rate the video's info gives.
     pub index: Option<Arc<dyn FrameIndex>>,
     /// The fast video, shown above [PlayerSettings::fast_above]; none to show the video's keyframes there. A fast video
     /// that comes later is given with [Player::give_fast].
     pub fast: Option<FastVideo<V>>,
-    /// Its limits.
-    pub settings: PlayerSettings,
-    /// Called from a reader thread when a picture arrives, so a host repaints (egui's `request_repaint`).
-    pub repaint: Option<Repaint>,
 }
 
 /// A second, lighter video of the same picture on the same clock: a proxy at a low frame rate.
@@ -66,6 +83,10 @@ pub enum PlayerError {
     NoIndex,
     /// The index holds no frame.
     NoFrames,
+    /// Neither a video nor an extent source was given: the player has no extent.
+    NoExtent,
+    /// A fast video was given to a player without video.
+    NoVideo,
     /// A setting that bounds a queue is 0.
     Setting(&'static str),
     /// A reader thread could not start.
@@ -77,6 +98,8 @@ impl core::fmt::Display for PlayerError {
         match self {
             Self::NoIndex => f.write_str("the video gives no frame rate or length and no frame index was given"),
             Self::NoFrames => f.write_str("the frame index holds no frame"),
+            Self::NoExtent => f.write_str("a player without video needs an extent source"),
+            Self::NoVideo => f.write_str("a fast video needs a player with video"),
             Self::Setting(name) => write!(f, "the player's setting {name} is 0"),
             Self::Spawn(e) => write!(f, "a reader thread could not start: {e}"),
         }
@@ -122,6 +145,15 @@ enum Mode {
     Play { reverse: bool, pace: Pace },
 }
 
+/// Where a player's extent comes from.
+enum Reach {
+    /// The host's extent source.
+    Host(Arc<dyn ExtentSource>),
+    /// The video's frame index; `opened` is the extent when the player was made, the extent while the index answers
+    /// none.
+    Index { index: Arc<dyn FrameIndex>, opened: TickSpan },
+}
+
 /// A media player: readers on threads, the sound device or the wall clock as its clock, seek, scrub and speed.
 ///
 /// The host calls [Player::update] (or [Player::drive] with a view) once a frame: it reads the clock and takes the
@@ -131,11 +163,11 @@ pub struct Player {
     threads: Vec<JoinHandle<()>>,
     out: Option<Arc<dyn AudioOut>>,
     wall: Arc<dyn PlayClock>,
-    index: Arc<dyn FrameIndex>,
+    /// The video's frame index; none without video.
+    index: Option<Arc<dyn FrameIndex>>,
     /// The fast video's index, once one is given.
     fast: Option<Arc<dyn FrameIndex>>,
-    /// The extent when the player was made: the extent while an index answers none.
-    opened: TickSpan,
+    reach: Reach,
     settings: PlayerSettings,
     clock: ClockKey,
     size: [u32; 2],
@@ -155,56 +187,55 @@ pub struct Player {
 }
 
 impl Player {
-    /// Starts the readers, paused at the first frame.
+    /// Starts the readers, paused at the extent's start: the first frame of a video.
     ///
     /// # Errors
     ///
-    /// No index, an empty index, a setting of 0, or a thread that could not start.
+    /// No index, an empty index, neither video nor extent source, a setting of 0, or a thread that could not start.
     pub fn new<V, S>(input: PlayerInput<V, S>) -> Result<Self, PlayerError>
     where
         V: VideoRead + Send + 'static,
         S: SoundRead + Send + 'static,
     {
-        let PlayerInput {
-            video,
-            thumbs,
-            sound,
-            out,
-            wall,
-            clock,
-            index,
-            fast,
-            settings,
-            repaint,
-        } = input;
+        let PlayerInput { video, sound, out, wall, clock, extent, settings, repaint } = input;
         check(&settings)?;
-        let info = *video.info();
-        let index: Arc<dyn FrameIndex> = match index {
-            Some(i) => i,
-            None => Arc::new(fixed_rate_of(&info).ok_or(PlayerError::NoIndex)?),
+        let info = video.as_ref().map(|v| *v.video.info());
+        let index: Option<Arc<dyn FrameIndex>> = match (video.as_ref().and_then(|v| v.index.clone()), info) {
+            (Some(i), _) => Some(i),
+            (None, Some(info)) => Some(Arc::new(fixed_rate_of(&info).ok_or(PlayerError::NoIndex)?)),
+            (None, None) => None,
         };
-        let extent = extent_of(&*index).ok_or(PlayerError::NoFrames)?;
+        let reach = match (extent, &index) {
+            (Some(e), _) => Reach::Host(e),
+            (None, Some(i)) => Reach::Index {
+                index: Arc::clone(i),
+                opened: extent_of(&**i).ok_or(PlayerError::NoFrames)?,
+            },
+            (None, None) => return Err(PlayerError::NoExtent),
+        };
+        let extent = reach.extent();
         let shape = out.as_ref().map(|o| o.shape());
         let has_sound = sound.is_some() && shape.is_some();
         let feed = shape
             .filter(|_| has_sound)
             .map(|shape| SoundFeed::new(shape, ahead_samples(shape, settings.sound_ahead_ms)));
         let shared = Arc::new(Shared::new(feed.clone(), repaint));
+        shared.set_edge(extent.live.then_some(extent.span.end()));
         let mut player = Self {
             shared: Arc::clone(&shared),
             threads: Vec::new(),
             out: out.filter(|_| has_sound),
             wall,
-            index: Arc::clone(&index),
+            index: index.clone(),
             fast: None,
-            opened: extent,
+            reach,
             settings,
             clock,
-            size: [info.width, info.height],
+            size: info.map_or([0, 0], |i| [i.width, i.height]),
             has_sound,
             speed: None,
             muted: false,
-            base: TimeBase::Still(extent.start()),
+            base: TimeBase::Still(extent.span.start()),
             mode: Mode::Exact,
             shown: None,
             renewed: false,
@@ -212,31 +243,33 @@ impl Player {
             driven: None,
             settle: None,
         };
-        let job = || PictureJob {
-            shared: Arc::clone(&shared),
-            index: Arc::clone(&index),
-            settings,
-            fast: None,
-        };
-        let picture = job();
-        player.spawn("eventfull-player-picture", move || picture_thread(video, &picture))?;
-        if let Some(thumbs) = thumbs {
-            let (job, size) = (job(), player.size);
-            player.spawn("eventfull-player-thumbs", move || thumbs_thread(thumbs, &job, size))?;
+        if let (Some(VideoInput { video, thumbs, index: _, fast }), Some(index)) = (video, index) {
+            let job = || PictureJob {
+                shared: Arc::clone(&shared),
+                index: Arc::clone(&index),
+                settings,
+                fast: None,
+            };
+            let picture = job();
+            player.spawn("eventfull-player-picture", move || picture_thread(video, &picture))?;
+            if let Some(thumbs) = thumbs {
+                let (job, size) = (job(), player.size);
+                player.spawn("eventfull-player-thumbs", move || thumbs_thread(thumbs, &job, size))?;
+            }
+            if let Some(fast) = fast {
+                player.give_fast(fast)?;
+            }
         }
         if let (Some(sound), Some(shape)) = (sound.filter(|_| has_sound), shape) {
             let sh = Arc::clone(&shared);
             player.spawn("eventfull-player-sound", move || sound_thread(sound, &sh, shape, settings))?;
-        }
-        if let Some(fast) = fast {
-            player.give_fast(fast)?;
         }
         if let (Some(out), Some(feed)) = (&player.out, feed)
             && let Err(fault) = out.start(feed)
         {
             player.fault = Some(fault);
         }
-        player.seek(extent.start());
+        player.seek(extent.span.start());
         Ok(player)
     }
 
@@ -245,9 +278,12 @@ impl Player {
     ///
     /// # Errors
     ///
-    /// Its reader's thread could not start: fast play then shows the video's keyframes.
+    /// The player has no video, or its reader's thread could not start: fast play then shows the video's keyframes.
     pub fn give_fast<V: VideoRead + Send + 'static>(&mut self, fast: FastVideo<V>) -> Result<(), PlayerError> {
         let FastVideo { video, index } = fast;
+        let Some(video_index) = self.index.clone() else {
+            return Err(PlayerError::NoVideo);
+        };
         let number = {
             let mut p = self.shared.pictures();
             p.fast += 1;
@@ -260,7 +296,7 @@ impl Player {
             shared: Arc::clone(&self.shared),
             index: Arc::clone(&index),
             settings: self.settings,
-            fast: Some((Arc::clone(&self.index), number)),
+            fast: Some((video_index, number)),
         };
         let spawned = self.spawn("eventfull-player-fast", move || picture_thread(video, &job));
         if spawned.is_ok() {
@@ -284,12 +320,24 @@ impl Player {
         Ok(())
     }
 
-    /// The ticks the video covers: from its first frame's start to its last frame's end, as the index holds now.
+    /// The ticks the playhead stays within: the extent source's span, else from the video's first frame's start to its
+    /// last frame's end, as the index holds now.
     ///
-    /// A scanned index of a file still being written grows: the extent grows with it. It is taken from what the index
-    /// holds in memory, so it never waits for a read.
+    /// A run being written and a scanned index of a file still being written grow: the extent grows with them. It is
+    /// taken from what they hold in memory, so it never waits for a read.
     pub fn extent(&self) -> TickSpan {
-        extent_held(&*self.index, self.opened)
+        self.reach.extent().span
+    }
+
+    /// Whether the extent's end still moves on: play stops there without pausing and goes on as it moves
+    /// ([Extent::live]).
+    pub fn is_live(&self) -> bool {
+        self.reach.extent().live
+    }
+
+    /// Whether the player has video; without video it plays sound only, and nothing is on screen.
+    pub fn has_video(&self) -> bool {
+        self.index.is_some()
     }
 
     /// The speed while playing; none while paused.
@@ -317,14 +365,15 @@ impl Player {
         self.shared.pictures().fault.clone()
     }
 
-    /// The frame index the player reads by.
-    pub fn index(&self) -> &Arc<dyn FrameIndex> {
-        &self.index
+    /// The frame index the player reads by; none without video.
+    pub fn index(&self) -> Option<&Arc<dyn FrameIndex>> {
+        self.index.as_ref()
     }
 
-    /// The frame source for the frame view and the picture lane.
-    pub fn frames(&self) -> PlayerFrames {
-        PlayerFrames::new(Arc::clone(&self.shared), Arc::clone(&self.index), self.clock, self.size, self.settings)
+    /// The frame source for the frame view and the picture lane; none without video.
+    pub fn frames(&self) -> Option<PlayerFrames> {
+        let index = Arc::clone(self.index.as_ref()?);
+        Some(PlayerFrames::new(Arc::clone(&self.shared), index, self.clock, self.size, self.settings))
     }
 
     /// The frame on screen as of the last [Player::update].
@@ -409,7 +458,9 @@ impl Player {
     }
 
     fn jump(&mut self, t: Tick, preview: bool) {
-        let t = t.clamp(self.extent().start(), self.last_tick());
+        let span = self.reach.extent().span;
+        let t = t.clamp(span.start(), last_tick(span));
+        let preview = preview && self.index.is_some();
         self.shared.playhead.store(t.0, Ordering::Release);
         if let Some(speed) = self.speed {
             self.order_play(t, self.mode_of(speed, t));
@@ -451,7 +502,7 @@ impl Player {
             return;
         }
         self.settle = None;
-        let o = self.index.ordinal_at(s.at);
+        let o = self.index.as_ref().and_then(|i| i.ordinal_at(s.at));
         let p = self.shared.pictures();
         let exact = o.is_some_and(|o| p.queue.back().is_some_and(|f| !f.stand_in && f.stands_for(o)));
         drop(p);
@@ -492,14 +543,11 @@ impl Player {
         }
     }
 
-    /// The last tick inside the video.
-    fn last_tick(&self) -> Tick {
-        let extent = self.extent();
-        Tick(extent.end().0.saturating_sub(1)).max(extent.start())
-    }
-
-    /// The playhead now, by the clock: it pauses at either end of the video.
+    /// The playhead now, by the clock, within the extent. Play pauses at either end, except at the end of a live
+    /// extent: there the playhead stands until the end moves on, still playing.
     pub fn position(&mut self) -> Tick {
+        let extent = self.reach.extent();
+        self.shared.set_edge(extent.live.then_some(extent.span.end()));
         let t = match self.base {
             TimeBase::Still(t) => t,
             TimeBase::Sound { from, generation, heard, times } => self.sound_position(from, generation, heard, times),
@@ -508,9 +556,9 @@ impl Player {
                 Tick(from.0.saturating_add((ds * TICKS_PER_SECOND as f64).round() as i64))
             }
         };
-        let (start, last) = (self.extent().start(), self.last_tick());
+        let (start, last) = (extent.span.start(), last_tick(extent.span));
         let reverse = self.speed.is_some_and(|s| s.is_reverse());
-        if self.speed.is_some() && ((!reverse && t >= last) || (reverse && t <= start)) {
+        if self.speed.is_some() && ((!reverse && t >= last && !extent.live) || (reverse && t <= start)) {
             let t = t.clamp(start, last);
             self.halt(t);
             return t;
@@ -562,9 +610,11 @@ impl Player {
                 self.order_play(t, mode);
             }
         }
+        // without video nothing is on screen
+        let Some(index) = &self.index else { return None };
         // the index of the reader that serves the order: the fast video's for fast play
         let fast = self.fast.as_ref().filter(|_| matches!(self.mode, Mode::Play { pace: Pace::Fast, .. }));
-        let len = fast.unwrap_or(&self.index).len();
+        let len = fast.unwrap_or(index).len();
         let mut p = self.shared.pictures();
         p.index_len = len;
         let mut took = false;
@@ -605,9 +655,10 @@ impl Player {
     }
 
     /// Whether the frame on screen is the one at the playhead `t`: the reader has decoded past it, or has finished and
-    /// no scrub's exact frame waits to be ordered.
+    /// no scrub's exact frame waits to be ordered. Without video there is no frame to wait for.
     fn ready(&self, p: &Pictures, t: Tick) -> bool {
-        self.settle.is_none() && p.done
+        self.index.is_none()
+            || self.settle.is_none() && p.done
             || match self.mode {
                 Mode::Exact => false,
                 Mode::Play { reverse: false, .. } => p.queue.back().is_some_and(|f| f.start > t),
@@ -690,6 +741,20 @@ impl Drop for Player {
             let _panicked = t.join();
         }
     }
+}
+
+impl Reach {
+    fn extent(&self) -> Extent {
+        match self {
+            Self::Host(source) => source.extent(),
+            Self::Index { index, opened } => Extent { span: extent_held(&**index, *opened), live: false },
+        }
+    }
+}
+
+/// The last tick inside `span`.
+fn last_tick(span: TickSpan) -> Tick {
+    Tick(span.end().0.saturating_sub(1)).max(span.start())
 }
 
 /// Seconds a scrub's settle may fall short by and still be over: the wall clock's seconds are floats, which round,

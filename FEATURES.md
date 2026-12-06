@@ -1118,7 +1118,7 @@ checked against the code on 3 Dec 2026.
   - `eventfull_player`: plays any `VideoRead` and `SoundRead` on reader threads, clocked by the sound heard; seek,
     scrub, J/K/L; sound at every forward speed (TL-154).
   - Where: `crates/eventfull_player/src/` (`player.rs`, `readers.rs`, `audio.rs`, `frames.rs`).
-  - Tested: `eventfull_player` `tests/it/` (`play.rs`, `synth.rs`, `fast.rs`).
+  - Tested: `eventfull_player` `tests/it/` (`play.rs`, `synth.rs`, `fast.rs`; sound only and live runs `live.rs`, TL-177).
   - Open: reverse and fast play measured on a real recording.
 - ✅ **TL-105 ffmpeg-write**
   - `eventfull_ffmpeg::Pump` reads a file once into `PacketSink`s and `FrameSink`s: remux, encoders, JPEG, raw video and
@@ -1130,7 +1130,8 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_audio_out/src/device.rs`, `src/position.rs`.
   - Tested: `eventfull_audio_out/src/position.rs` unit tests; `tests/it/device.rs`
     `the_synth_tone_plays_on_the_default_device_as_the_clock`.
-  - Open: a run on Windows and on a Mac.
+  - Open: a run on Windows and on a Mac. What a host adds for `alsa-sys` (spl `no-sys-crates`, ALSA's headers):
+    `eventfull_audio_out/README.md`.
 - 🚧 **TL-107 gallery-media-page**
   - The gallery's Media page plays a file with sound through `eventfull_ffmpeg`, `eventfull_player` and `CpalOut`.
   - Where: `eventfull_gallery/src/pages/media.rs`.
@@ -1597,6 +1598,22 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/series/mod.rs` (`SeriesBudget`, `SeriesTrack::sample_bytes`),
     `eventfull_timeline/src/widget/worker.rs`.
   - Tested: `eventfull_view/tests/it/series.rs` (`the_raw_bound_counts_the_samples_bytes`).
+- ✅ **TL-177 sound-only-player**
+  - A player without video (`PlayerInput::<NoVideo, _>`) plays a host's `SoundRead`, such as sound it makes from a
+    run, over the extent the host's `ExtentSource` gives: a run's span.
+  - A live extent (a run being written, its end at `Store::covered`) grows: the sound reader reads up to its end and
+    waits there, play stands at the end without pausing and goes on as it moves. A closed run's end pauses play.
+  - Where: `eventfull_player/src/extent.rs`, `no_video.rs`, `player.rs` (`Reach`), `readers.rs` (`room_before_edge`),
+    `shared.rs` (`set_edge`), `audio.rs` (`at_edge`).
+  - Tested: `eventfull_player` `tests/it/live.rs`
+    (`sound_only_play_stands_at_the_live_edge_and_goes_on_as_the_run_grows`,
+    `seek_and_scrub_on_a_live_run_stay_within_its_edge`, `a_sound_only_player_drives_a_view_over_a_growing_run`).
+- 📋 **TL-178 ruler-run-offset**
+  - The ruler counts offsets from the start of the run under the cursor: an `OffsetReference` beside the cursor,
+    window start, pinned tick and play start.
+  - Why: a host that lays several runs one after another on one time axis wants each run's own time. `Pinned`
+    replaces the cursor and play-start offsets and has no UI to unpin; CORE-28 clock maps do not apply to event lanes.
+  - Where: `eventfull_view/src/ruler/` (`OffsetReference`, `Reference`).
 
 ## Interaction (`IX`)
 
