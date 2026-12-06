@@ -29,13 +29,13 @@
 //!   the end without pausing and goes on as it moves. A closed run's end pauses play.
 //!
 //! Ticks count the source's media clock, 1 ns each ([TICKS_PER_SECOND]), the clock of the view the player drives.
-//! Feature `test-support` gives `FakeAudioOut`, a sound device on a manual clock.
+//! Feature `fakes` gives `FakeAudioOut`, a sound device on a manual clock.
 //!
 //! Its items in `FEATURES.md`: `TL-104`, sound only and live runs `TL-177`.
 
 mod audio;
 mod extent;
-#[cfg(feature = "test-support")]
+#[cfg(feature = "fakes")]
 mod fake;
 mod frames;
 mod index;
@@ -48,7 +48,7 @@ mod stretch;
 
 pub use audio::{AudioFault, AudioOut, Heard, SoundFeed, Taken};
 pub use extent::{Extent, ExtentSource};
-#[cfg(feature = "test-support")]
+#[cfg(feature = "fakes")]
 pub use fake::{FAKE_KEPT_VALUES_MAX, FakeAudioOut};
 pub use frames::PlayerFrames;
 pub use index::fixed_rate_of;

@@ -30,7 +30,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A tape of a newer ww_tape wire line than w2 is refused as `Refused::WireLine`, naming the line (CORE-155).
 - A file of a newer wire line says so and asks for a newer eventfull (CORE-155).
 - A quantity field too small for its resolution reads "≈0 mm"; only a zero reads "0 mm" (TL-173).
-- **Breaking:** `eventfull_player`'s feature `fake` is now `test-support`; dev-dependencies rename it (TL-104).
+- **Breaking:** `eventfull_player`'s feature `fake` is now `fakes`; dev-dependencies rename it (TL-104).
 - **Breaking:** `PlayerInput` takes `video: Option<VideoInput>` and `extent`; `Player::frames` and `index` return `Option` (TL-177).
 
 ## [0.64.0] - 2026-12-05

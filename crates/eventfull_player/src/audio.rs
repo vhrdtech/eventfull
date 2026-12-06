@@ -173,10 +173,7 @@ impl SoundFeed {
     /// Waits until the feed holds `samples` or holds all there is of this generation's sound, up to a live extent's
     /// end or to the sound's end, or until `timeout`: whether it holds them. A device on a manual clock calls it before
     /// taking, so a test does not race the reader.
-    #[cfg_attr(
-        not(feature = "test-support"),
-        expect(dead_code, reason = "only FakeAudioOut waits for the reader")
-    )]
+    #[cfg_attr(not(feature = "fakes"), expect(dead_code, reason = "only FakeAudioOut waits for the reader"))]
     pub(crate) fn wait_for(&self, samples: usize, timeout: Duration) -> bool {
         let channels = usize::from(self.inner.shape.channels.get());
         let want = samples.saturating_mul(channels).min(self.inner.room_values);

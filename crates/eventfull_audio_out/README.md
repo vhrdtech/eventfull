@@ -15,7 +15,7 @@ A host that depends on `eventfull_audio_out` builds `alsa-sys` on Linux; eventfu
 
 - A host that runs spirit_level names `alsa-sys` in its `no-sys-crates` allow list, with the reason: it links the system's ALSA library through cpal, the sound devices on Linux (ALSA, PipeWire through its ALSA plugin).
 - Its build machines and CI need ALSA's development files (`alsa-lib` on Arch, `libasound2-dev` on Debian and Ubuntu).
-- A host without a sound device in a build or a test (CI, headless) leaves `CpalOut` out: the player takes any `AudioOut`, and `eventfull_player`'s feature `test-support` gives `FakeAudioOut`.
+- A host without a sound device in a build or a test (CI, headless) leaves `CpalOut` out: the player takes any `AudioOut`, and `eventfull_player`'s feature `fakes` gives `FakeAudioOut`.
 
 ```toml
 [lints.no-sys-crates]

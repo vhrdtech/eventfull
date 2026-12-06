@@ -45,7 +45,7 @@ egui_kittest = { workspace = true, features = ["snapshot"] }
 eventfull_headless = { workspace = true }
 # The synthetic recording and the sound device on a manual clock, for the Media page's kittest
 eventfull_ffmpeg = { workspace = true, features = ["synth"] }
-eventfull_player = { workspace = true, features = ["test-support"] }
+eventfull_player = { workspace = true, features = ["fakes"] }
 eventfull_sound = { workspace = true }
 # The page snapshots, cut below the switches (tests/it/snapshots.rs)
 image = { workspace = true }
