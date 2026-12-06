@@ -4,7 +4,6 @@
 //! bring the lanes past either edge in.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use egui::{Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPhase, Vec2, pos2, vec2};
 use egui_kittest::Harness;
@@ -20,7 +19,6 @@ use eventfull_view::{CursorBy, InputMap, LayoutOwned, Orientation, ViewState, Wh
 
 use crate::cpu_harness;
 
-const SETTLE: Duration = Duration::from_secs(30);
 /// Short, so the five lanes overflow the window.
 const SIZE: [f32; 2] = [1000.0, 280.0];
 const RUN_NS: i64 = 10_000_000_000;
@@ -52,9 +50,7 @@ fn harness(o: Orientation, size: [f32; 2]) -> Harness<'static, State> {
             if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
                 return;
             }
-            let timeline = s
-                .timeline
-                .get_or_insert_with(|| Timeline::new(Arc::clone(&s.sample.store), ui.ctx(), &s.view).expect("timeline"));
+            let timeline = s.timeline.get_or_insert_with(|| Timeline::new(Arc::clone(&s.sample.store), ui.ctx(), &s.view));
             let rect = Rect::from_min_size(ui.min_rect().min, vec2(size[0], size[1]));
             let frame = Frame {
                 title: "https://example.org/window.wwt",
@@ -70,7 +66,7 @@ fn harness(o: Orientation, size: [f32; 2]) -> Harness<'static, State> {
     );
     for _ in 0..8 {
         h.step();
-        if h.state_mut().timeline.as_mut().is_some_and(|t| t.settle(SETTLE)) {
+        if h.state_mut().timeline.as_mut().is_some_and(|t| t.settled()) {
             h.step();
             h.state_mut().responses.clear();
             return h;

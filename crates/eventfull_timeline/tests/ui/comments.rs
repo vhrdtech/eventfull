@@ -4,7 +4,6 @@
 //! editor, with editing off.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -22,7 +21,6 @@ use eventfull_view::{LayoutOwned, ViewState, Window};
 
 use crate::cpu_harness;
 
-const SETTLE: Duration = Duration::from_secs(30);
 const SIZE: [f32; 2] = [1200.0, 700.0];
 const RUN_NS: i64 = 2_000_000_000;
 const WIDGET: Actor = Actor { id: ActorId(7), session: 1 };
@@ -89,8 +87,7 @@ fn build(seed: u64, editing: bool, sent: Option<Sent>) -> Harness<'static, State
                 return;
             }
             let timeline = s.timeline.get_or_insert_with(|| {
-                let mut t =
-                    Timeline::with_options(Arc::clone(&s.sample.store), ui.ctx(), &s.view, TimelineOptions::default()).expect("timeline");
+                let mut t = Timeline::with_options(Arc::clone(&s.sample.store), ui.ctx(), &s.view, TimelineOptions::default());
                 if s.editing {
                     t.set_editor(Some(Editor::new(WIDGET, s.view.clock().key())));
                     t.set_actor_name(WIDGET.id, "ana");
@@ -123,7 +120,7 @@ fn build(seed: u64, editing: bool, sent: Option<Sent>) -> Harness<'static, State
 fn settle(h: &mut Harness<'_, State>) {
     for _ in 0..8 {
         h.step();
-        if h.state_mut().timeline.as_mut().is_some_and(|t| t.settle(SETTLE)) {
+        if h.state_mut().timeline.as_mut().is_some_and(|t| t.settled()) {
             h.step();
             return;
         }

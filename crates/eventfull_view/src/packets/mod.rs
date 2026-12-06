@@ -370,6 +370,14 @@ pub fn layout_layers_into(
     layout_by(EventLayers::Many(layers), input, decoder, bins, lane)
 }
 
+/// Builds the bins [layout_layers_into] reads for this lane into `bins` and lays nothing out, as
+/// [crate::events::build_bins] does for a glyph lane: whether their budget ran out first.
+pub fn build_bins(layers: &[EventLayer<'_>], input: &PacketLaneInput<'_>, bins: &mut [BinCache]) -> Result<bool, EventLaneError> {
+    let mut events = EventLane::default();
+    merged(EventLayers::Many(layers), input, bins, &mut events)?;
+    Ok(events.bins_pending)
+}
+
 /// Lays out the packet lane of `layers` into `lane`.
 fn layout_by(
     layers: EventLayers<'_, '_>,

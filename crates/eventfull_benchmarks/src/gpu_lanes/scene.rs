@@ -233,7 +233,7 @@ fn painted(theme: &Theme, lane: &EventLane) -> usize {
         body: Body::Events(lane),
         layer: Layer::default(),
         focus: None,
-        along: eventfull_timeline::frame::AlongMap::SAME,
+        fresh: &[],
     };
     eventfull_gpu::instances(theme, &surface, 1.0)
 }

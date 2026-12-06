@@ -30,7 +30,7 @@ inventory::submit! {
                     each track carries and which pass wrote it. The video's info window is open.",
             try_it: "Rest the pointer on a lane's name: a compact summary. Click the i at the end of a name: its info \
                      window. Click it again, or the window's cross, to close it.",
-            solution: "The widget's worker writes a sheet for each open window from the track's definition, its clock, \
+            solution: "The widget writes a sheet for each open window from the track's definition, its clock, \
                        its runs' reads and their chunk directory, reading nothing a lane does not. The host's note adds \
                        what it knows: the track's meaning, the pass and its settings.",
         },
@@ -47,7 +47,7 @@ const RUN_NS: i64 = 10_000_000_000;
 
 struct LaneInfoPage {
     sample: Result<SampleStore, String>,
-    timeline: Option<Result<Timeline, String>>,
+    timeline: Option<Timeline>,
     view: Option<ViewState>,
     layout: LayoutOwned,
     /// The gallery's orientation last frame: when it turns, the window follows.
@@ -104,8 +104,8 @@ impl LaneInfoPage {
 }
 
 impl Page for LaneInfoPage {
-    fn settle(&self, timeout: Duration) -> bool {
-        super::store::settled(self.timeline.as_ref(), timeout)
+    fn settle(&self, _timeout: Duration) -> bool {
+        super::store::settled(self.timeline.as_ref())
     }
 
     fn ui(&mut self, ui: &mut Ui, g: &Globals) {
@@ -120,15 +120,14 @@ impl Page for LaneInfoPage {
             return;
         };
         let timeline = self.timeline.get_or_insert_with(|| {
-            let mut t = Timeline::new(Arc::clone(&sample.store), ui.ctx(), view).map_err(|e| e.to_string())?;
+            let mut t = Timeline::new(Arc::clone(&sample.store), ui.ctx(), view);
             t.set_lane_notes(Some(Box::new(note)));
             // the video's window open from the start
             if let Some(video) = sample.more.first() {
                 t.toggle_info(*video);
             }
-            Ok(t)
+            t
         });
-        let Ok(timeline) = timeline else { return };
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         let frame = Frame {
             title: "lane info",

@@ -1609,6 +1609,8 @@ dependencies = [
  "eventfull_time",
  "eventfull_view",
  "exact_units",
+ "rayon",
+ "self_cell",
 ]
 
 [[package]]

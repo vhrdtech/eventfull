@@ -33,7 +33,7 @@ use crate::window::WindowError;
 
 /// What the view needs of the data behind it to place anchors: track clocks, clock maps and item spans.
 ///
-/// The host implements it over what its worker reads; a view whose tracks all count its reference clock maps a span
+/// The host implements it over what its layout reads; a view whose tracks all count its reference clock maps a span
 /// to itself.
 pub trait AnchorEnv {
     /// The clock `track` counts; none for a track the view does not know.

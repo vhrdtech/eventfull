@@ -61,7 +61,7 @@ const FRAME_VIEW_SHARE: f32 = 0.4;
 struct VideoPage {
     sample: Result<SampleStore, String>,
     video: Option<Arc<SampleVideo>>,
-    timeline: Option<Result<Timeline, String>>,
+    timeline: Option<Timeline>,
     view: Option<ViewState>,
     layout: LayoutOwned,
     frame_view: FrameView,
@@ -132,8 +132,8 @@ impl VideoPage {
 }
 
 impl Page for VideoPage {
-    fn settle(&self, timeout: Duration) -> bool {
-        super::store::settled(self.timeline.as_ref(), timeout)
+    fn settle(&self, _timeout: Duration) -> bool {
+        super::store::settled(self.timeline.as_ref())
     }
 
     fn ui(&mut self, ui: &mut Ui, g: &Globals) {
@@ -154,10 +154,7 @@ impl Page for VideoPage {
         if let Some(e) = &self.error {
             ui.label(RichText::new(e).color(g.theme.colors.error));
         }
-        let timeline = self
-            .timeline
-            .get_or_insert_with(|| Timeline::new(Arc::clone(&sample.store), ui.ctx(), view).map_err(|e| e.to_string()));
-        let Ok(timeline) = timeline else { return };
+        let timeline = self.timeline.get_or_insert_with(|| Timeline::new(Arc::clone(&sample.store), ui.ctx(), view));
         let area = ui.available_rect_before_wrap();
         let (top, rest) = area.split_top_bottom_at_y(area.top() + (area.height() * FRAME_VIEW_SHARE).round());
         let rest = rest.with_min_y(rest.min.y + 4.0);

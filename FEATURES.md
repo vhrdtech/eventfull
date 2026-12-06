@@ -215,7 +215,7 @@ checked against the code on 3 Dec 2026.
 - 🚧 **CORE-54 bucket-representative**
   - Zoomed-out groups (`Segment::Group`) carry count, first start, latest end and flags OR, in nesting `2^k` blocks
     (CORE-4).
-  - Where: eventfull_timeline `widget/worker.rs` (prepared off the UI thread).
+  - Where: eventfull_timeline `widget/list.rs`.
   - Open: a representative item per segment (longest or most severe) and its rate; drawn by TL-42.
 - ✅ **CORE-55 last-at-or-before**
   - `EventReads::last_at_or_before` gives a track's last event at or before a time (CORE-77); feeds TRK-2 and IX-15.
@@ -1070,8 +1070,8 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/events/bins.rs`, `events/labels.rs`; design `time-storage.md`; first build TL-94.
   - Tested: `eventfull_view` `tests/it/bins.rs` (against a naive model); bench `view-bins`.
 - ✅ **TL-92 widget-on-store**
-  - `widget::Timeline` draws a store in the window (TL-85), laying out lanes on a worker thread with two draw lists.
-  - Where: `eventfull_timeline/src/widget/` (`mod.rs`, `worker.rs`, `reads.rs`, `glyphs.rs`).
+  - `widget::Timeline` draws a store in the window (TL-85), laying out lanes in the frame (TL-181).
+  - Where: `eventfull_timeline/src/widget/` (`mod.rs`, `list.rs`, `reads.rs`, `glyphs.rs`).
   - Tested: `eventfull_timeline` `tests/ui/widget.rs`; bench `widget`.
 - 📋 **TL-93 bundles-from-the-run**
   - `ChainReader` will give a run's bundle bytes by hash, so `Decoders` reads any run's types (TL-90).
@@ -1079,7 +1079,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-94 bins-first-build**
   - `BinCache::set_budget` limits a first build; lanes with tiles pending draw store segments
     (`EventLane::bins_pending`).
-  - Where: `eventfull_view/src/events/bins.rs`; `eventfull_timeline/src/widget/worker.rs`.
+  - Where: `eventfull_view/src/events/bins.rs`; `eventfull_timeline/src/widget/list.rs`.
   - Tested: `a_budget_spreads_the_first_build_over_layouts`; `tests/ui/widget.rs`
     `a_small_bin_budget_builds_over_several_lists`.
 - ✅ **TL-95 gpu-lane-bodies**
@@ -1099,6 +1099,7 @@ checked against the code on 3 Dec 2026.
   - The widget's first list over a 10 h series at full zoom-out; 64 KiB summary blocks, kept definitions cut it.
   - Where: `eventfull_store/src/write.rs`, `parts.rs`.
   - Open: `ChainReader::series_timeline` reads every chunk's head; waits for ww_tape grid marks in index entries.
+    Since TL-181 that read is in the frame that first shows the lane: 2 ms at 1 h, 0.2 to 3.4 s at 3 h and 10 h.
 - ✅ **TL-99 packet-rows**
   - With time down, events draw as packet rows (`packets::layout_into`, `Decoder::packet`); a selected row opens an
     inspector card.
@@ -1362,7 +1363,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-148 kept-looks**
   - An event lane decodes each sealed item's labels, colour category and shown place once and keeps them across layouts.
   - Where: `eventfull_view/src/decode/looks.rs` (`ItemLooks`, two generations of `LOOKS_ITEMS_MAX` 4096),
-    `LaneDecoder::with_looks`; the timeline worker keeps one per lane.
+    `LaneDecoder::with_looks`; the timeline's layout keeps one per lane.
   - Tested: `eventfull_view/tests/it/decode.rs` `kept_looks_decode_each_item_once`.
 - ✅ **TL-149 vertical-text**
   - With time down, a packet row's line wraps over the free lines before the next item (`packets/text.rs` `wrap`).
@@ -1390,21 +1391,29 @@ checked against the code on 3 Dec 2026.
   - Tested: `stretch.rs` unit tests (period, level, channels, chunking); `tests/it/play.rs`
     `sound_faster_than_real_time_is_heard_at_the_clock`,
     `each_speed_keeps_the_picture_on_the_clock_and_forward_the_sound`.
-- 📋 **TL-179 new-segment-fade**
-  - A sample that arrives on a live series track draws its segment, from the sample before, fading in by opacity
-    over a theme setting of wall time. The segment is in its true place from the first frame; values draw only
-    between real samples.
-  - Open: the first build was taken out again. It faded on the play clock, so a step while paused never showed the
-    new segment, and during play a track sampled every 20 ms never showed its newest segment.
-- ✅ **TL-175 stale-list-map**
-  - The widget draws the worker's last list in the frame that asks for a new window, so a list is often laid out for an
-    older window. Each body is drawn by the map from the window it was laid out over to the window drawn: a scale and
-    an offset along. A pan, a zoom or a resize keeps samples, marks, texts and the pointer's hover on their ticks;
-    glyphs keep their size.
-  - Where: `eventfull_timeline/src/widget/pan.rs`, `frame.rs` (`AlongMap`, `Frame::along`), `surface.rs`
-    (`Surface::along`), `widget/worker.rs` (`DrawList::laid_over`).
-  - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_list_from_before_a_pan_or_a_zoom_draws_each_sample_on_its_tick`;
-    unit tests in `widget/pan.rs`.
+- ✅ **TL-181 frame-layout**
+  - The widget lays its draw list out in the frame that draws it, on the UI thread: each lane holds the store's
+    newest sample at its place in the window drawn, playing, stepping, paused, panning and zooming. No worker.
+  - A frame lays out only when its request or the store changed, or bins are left to build; it then asks for the
+    next frame. `Timeline::settled` says the last frame kept its list.
+  - Lanes new to the list or at a new scale get their bins built first, a lane a thread of rayon's pool, joined in
+    the frame (`events::build_bins`); the lanes are then laid out in order on the UI thread, so nothing drawn
+    depends on the threads.
+  - Measured (bench `widget`, 24 threads): warm pans 0.3 ms (10 M events), 0.4 ms (packets), 0.8 ms (10 h series),
+    8.7 ms (100 tracks, 65 lanes) a frame at the 95th percentile. 100 tracks open cold in one 44 ms frame
+    (bins 21 ms on the pool; 96 ms on one thread).
+  - Where: `eventfull_timeline/src/widget/list.rs` (`ListLayout`, `build_bins`), `widget/mod.rs`; bench `widget`.
+  - Tested: `eventfull_timeline/tests/ui/live.rs` `every_frame_of_a_live_run_draws_the_store_s_newest_sample`;
+    `eventfull_view/tests/it/bins.rs` `bins_built_ahead_on_a_thread_leave_the_layout_nothing_to_build`.
+  - Open: a 10 h series opens in one frame of 0.2 to 3.4 s, read from disk (TL-98).
+- ✅ **TL-179 new-segment-fade**
+  - The samples a live series track gained since the frame before draw at their places at once; the segments to
+    them fade in by opacity over `Theme::motion` (30 ms of wall time, from 0.3), paused or not. Never at 0.
+  - The widget asks for frames only while a fade runs. Lanes of envelopes and of bits do not fade.
+  - Where: `eventfull_timeline/src/widget/fresh.rs`, `surface.rs` (`Fresh`), `theme/mod.rs` (`Motion`),
+    `eventfull_gpu/src/series.rs`.
+  - Tested: `eventfull_timeline/tests/ui/live.rs` `a_step_s_samples_fade_in_on_wall_time_while_paused`;
+    `eventfull_gpu/tests/it/series.rs` `a_fresh_segment_draws_at_its_opacity`.
 - ✅ **TL-174 no-live-hold**
   - A line lane draws nothing past a track's last sample, also while a live run's edge lies past it: no dashed hold,
     no line. The cursor there still reads the last value held (TRK-2). A lane of bits still draws its last sample to
@@ -1468,7 +1477,7 @@ checked against the code on 3 Dec 2026.
     saves.
   - Its first setting is where the pointer puts the cursor (`Layout::cursor_snap`, wire w2.2): free by default, the
     nearest sample or item start of a chosen track, or the nearest multiple of a period (1 µs to 1 s) from tick 0.
-  - A period snaps at once. A track snaps through the worker: the cursor moves when the worker answers.
+  - A period snaps at once. A track snaps through the layout: the cursor moves when the next list answers.
   - Keys, commands and the playhead never snap; command `view.cursor_snap` sets it (IX-12).
   - No existing toggle moved into it: orientation, ruler style and follow stay where they are seen.
   - The popover holds its own open state, not egui's one open popup, so a dropdown in it opens over it.
@@ -1533,7 +1542,7 @@ checked against the code on 3 Dec 2026.
     the track holds: a needle for an angle (the unit through exact_units, or the look's wrap), a dot in a box for x
     and y, a pose's heading as a tick, bits as dots, a state as its colour and name, a gauge or bars otherwise.
   - Where: `eventfull_view/src/icons/` (`lane.rs` sampling, `defaults.rs`, `paint.rs`), `series/units.rs`
-    (`radians_per`); `eventfull_timeline/src/icons.rs` (egui painter), `widget/worker.rs`, `widget/lane_menu.rs`;
+    (`radians_per`); `eventfull_timeline/src/icons.rs` (egui painter), `widget/list.rs`, `widget/lane_menu.rs`;
     gallery page "Icons along a lane".
   - Tested: view `tests/it/icons.rs` (step, pan, held value, live edge, cursor, states, registration, defaults,
     units, saved form), `commands.rs` (`a_lanes_form_is_set_by_command`); timeline kittest
@@ -1605,7 +1614,7 @@ checked against the code on 3 Dec 2026.
     `raw_bytes_per_px` bytes of raw samples (512), counted as the track stores a sample.
   - A host sets it in `TimelineOptions::series_budget`; layouts take it in `SeriesLaneInput::budget`.
   - Where: `eventfull_view/src/series/mod.rs` (`SeriesBudget`, `SeriesTrack::sample_bytes`),
-    `eventfull_timeline/src/widget/worker.rs`.
+    `eventfull_timeline/src/widget/list.rs`.
   - Tested: `eventfull_view/tests/it/series.rs` (`the_raw_bound_counts_the_samples_bytes`).
 - ✅ **TL-177 sound-only-player**
   - A player without video (`PlayerInput::<NoVideo, _>`) plays a host's `SoundRead`, such as sound it makes from a
@@ -1644,7 +1653,7 @@ that model; the new viewer starts here.
   - `Selection` holds items and a range, the hover apart (`ViewState::hover`); linked views share both.
   - A range covers every track or only some (`Selection::range_on`, `covers`); Shift's extension moves the nearer end.
   - Items turn into a range over their tracks and back (`items_as_range`, `range_as_items`), at most
-    `SELECTION_ITEMS_MAX` items; the widget reads their times on its worker (`Timeline::selection_to_range`,
+    `SELECTION_ITEMS_MAX` items; the widget reads their times in its layout (`Timeline::selection_to_range`,
     `selection_to_items`).
   - In the widget a drag on the lanes selects a range on the tracks it crosses, Shift extends it, Ctrl (Cmd) scrubs
     instead (`LaneDrag`, `Timeline::set_lane_drag`); a click selects a mark's items, Shift the run from the last one
@@ -1772,14 +1781,14 @@ that model; the new viewer starts here.
     tooltip hold it whatever the readout (`CursorSample::Past`): up to the run's live edge (`Store::covered`,
     CORE-153), else the frame's run end, else one period (`series::covered_to`). A lane of bits draws its last
     sample as far. "no data" only in a restart's gap, before the first sample and past that coverage.
-  - A frame reads each live run's edge as it is built and its request carries it; the worker holds every read of
+  - A frame reads each live run's edge as it is built and its request carries it; the layout holds every read of
     a run being written to it: samples, items, states, the value range, the tooltip, snaps and jumps. A list laid
     out after the store gained more shows nothing past the cursor the frame drew (`Readers::pin`,
     `SeriesTrack::hold_to`).
   - The values keep one side of the cursor, sample, held or missing alike: after it, before it only near the lanes'
     far end, back after with hysteresis.
   - Where: `eventfull_view/src/series/cursor.rs`, `eventfull_timeline/src/series.rs`, `src/widget/layers.rs`,
-    `src/widget/lane_menu.rs`, `src/widget/reads.rs` (`Pin`), `src/widget/worker.rs` (`Request::edges`).
+    `src/widget/lane_menu.rs`, `src/widget/reads.rs` (`Pin`), `src/widget/list.rs` (`Request::edges`).
   - Tested: `eventfull_view/tests/it/series.rs` (`the_value_at_the_cursor_is_a_sample_or_between_two`,
     `the_cursor_between_samples_reads_as_the_lane_says`, `the_cursor_past_the_last_sample_holds_it_up_to_the_run_s_end`,
     `the_cursor_on_a_sample_s_tick_takes_that_sample`, `a_track_held_to_an_edge_shows_nothing_past_it`,
@@ -1847,8 +1856,8 @@ that model; the new viewer starts here.
   - Tested: `eventfull_view/tests/it/overlays.rs`.
 - 📋 **TRK-19 pinned-run-layers**
   - A layer pinned to another run (`LayerRef::run`) will be read in that run; today it is not drawn (TL-97).
-  - Where: `eventfull_timeline/src/widget/layers.rs`, `worker.rs`.
-  - Open: the worker reads one run per track and keys lanes by track.
+  - Where: `eventfull_timeline/src/widget/layers.rs`, `list.rs`.
+  - Open: the layout reads one run per track and keys lanes by track.
 
 ## Markers and annotations (`MRK`)
 
@@ -2052,7 +2061,7 @@ steps; the same steps run in a window or headless with a report.
 - 📋 **SCN-10 report-upload**
   - Sends the headless report to a results server.
 - 📋 **SCN-11 headless-frames**
-  - The window binary draws the scenario page headless after each step; UI and worker time per frame as metrics.
+  - The window binary draws the scenario page headless after each step; frame and layout time as metrics.
 - 📋 **SCN-12 store-read-benches**
   - Moves `eventfull_benchmarks`' store and read benches into scenarios; codec and SIMD microbenchmarks stay.
 - 📋 **SCN-13 lane-render-benches**
@@ -2181,6 +2190,8 @@ They use the timeline but know a protocol, a device or an app's UI, so they are 
 
 ## Dropped and superseded
 
+- ❌ **TL-175 stale-list-map**: a list laid out for an older window was drawn by a map to the window drawn;
+  the list is now laid out in its frame (TL-181).
 - ❌ **CORE-11 pre-existing-clippy-warnings**: a one-off clippy cleanup of the removed legacy crate (`track.rs`,
   `Track::sink_blocking`); `just lint` runs clippy with `-D warnings`.
 - ❌ **CORE-65 tape-provisions-swap**: a ww_tape format migration; sticky records and `TapeReader::describe_set` are

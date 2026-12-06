@@ -127,7 +127,7 @@ pub(crate) fn bands(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, l
     let normal = layer_colour(theme, layer, 0, &[]);
     let thick = f.thick();
     for m in &lane.marks {
-        let (along0, along1) = (m.along0, m.along1.max(m.along0 + f.px(LAYER_BAND_MIN_PX)));
+        let (along0, along1) = (m.along0, m.along1.max(m.along0 + LAYER_BAND_MIN_PX));
         let fill_colour = match m.severity {
             Severity::Error => c.error.gamma_multiply(LAYER_ERROR_BAND_ALPHA),
             Severity::Warning => c.warn.gamma_multiply(LAYER_BAND_ALPHA),
@@ -189,7 +189,7 @@ const STATE_EDGE_PX: f32 = 1.5;
 /// A state in force: its band in its category's fill with a line in its colour where it starts; several states within
 /// a point are one mark in the ink colour.
 fn state(b: &mut Batch, f: &Frame, theme: &Theme, (m, mixed): (&Mark, bool), (fg, bg): (Color32, Color32), band: (f32, f32)) {
-    let along1 = m.along1.max(m.along0 + f.px(if mixed { STATE_MIXED_MIN_PX } else { STATE_MIN_PX }));
+    let along1 = m.along1.max(m.along0 + if mixed { STATE_MIXED_MIN_PX } else { STATE_MIN_PX });
     let r = f.rect(m.along0, along1, band.0, band.1);
     if mixed {
         fill(b, r, 0.0, theme.colors.ink3);
@@ -198,7 +198,7 @@ fn state(b: &mut Batch, f: &Frame, theme: &Theme, (m, mixed): (&Mark, bool), (fg
     fill(b, r, 0.0, bg);
     // the start, where the lane shows it
     if m.reach.0 >= m.along0 {
-        let edge = f.rect(m.along0, m.along0 + f.px(f64::from(STATE_EDGE_PX)), band.0, band.1);
+        let edge = f.rect(m.along0, m.along0 + f64::from(STATE_EDGE_PX), band.0, band.1);
         fill(b, edge, 0.0, fg);
     }
 }

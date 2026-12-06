@@ -29,7 +29,7 @@ fn wheel(h: &mut Harness<'_, State>, at: Pos2, delta: Vec2, modifiers: Modifiers
 
 /// The harness over the video sample with the video lane's info window open and read; the video track.
 fn opened() -> (Harness<'static, State>, TrackId) {
-    let mut h = harness_of(state_of(SampleStore::with_video(5).expect("sample store")), crate::alloc::count_this_thread);
+    let mut h = harness_of(state_of(SampleStore::with_video(5).expect("sample store")));
     settle(&mut h, 8);
     let video = h.state().sample.more[0];
     h.state_mut().timeline.as_mut().expect("timeline").toggle_info(video);

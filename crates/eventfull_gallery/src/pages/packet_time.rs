@@ -48,7 +48,7 @@ const RUN_NS: i64 = 10_000_000_000;
 
 struct PacketTimePage {
     sample: Result<SampleStore, String>,
-    timeline: Option<Result<Timeline, String>>,
+    timeline: Option<Timeline>,
     view: Option<ViewState>,
     layout: LayoutOwned,
     /// The gallery's orientation last frame: when it turns, the window follows.
@@ -98,8 +98,8 @@ impl PacketTimePage {
 }
 
 impl Page for PacketTimePage {
-    fn settle(&self, timeout: Duration) -> bool {
-        super::store::settled(self.timeline.as_ref(), timeout)
+    fn settle(&self, _timeout: Duration) -> bool {
+        super::store::settled(self.timeline.as_ref())
     }
 
     fn ui(&mut self, ui: &mut Ui, g: &Globals) {
@@ -113,10 +113,7 @@ impl Page for PacketTimePage {
             ui.label("No sample store.");
             return;
         };
-        let timeline = self
-            .timeline
-            .get_or_insert_with(|| Timeline::new(Arc::clone(&sample.store), ui.ctx(), view).map_err(|e| e.to_string()));
-        let Ok(timeline) = timeline else { return };
+        let timeline = self.timeline.get_or_insert_with(|| Timeline::new(Arc::clone(&sample.store), ui.ctx(), view));
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         let frame = Frame {
             title: "video packets",

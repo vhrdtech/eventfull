@@ -84,17 +84,16 @@ impl Painting {
                 body,
                 layer: Layer::default(),
                 focus: None,
-                along: eventfull_timeline::frame::AlongMap::SAME,
+                fresh: &[],
             };
             std::hint::black_box(self.instances.borrow_mut().fill(theme, &surface, 1.0));
-            let frame = eventfull_timeline::frame::Frame::body(rect, o, eventfull_timeline::frame::AlongMap::SAME);
             match body {
                 Body::Events(lane) => {
-                    events::paint_texts(p, &frame, theme, lane, None);
+                    events::paint_texts(p, (rect, o), theme, lane, None);
                 }
                 Body::Series(lane) => series::paint_over(p, rect, o, theme, lane),
-                Body::Packets(lane) => eventfull_timeline::packets::paint_texts(p, &frame, theme, (lane, None)),
-                Body::Icons(lane) => eventfull_timeline::icons::paint(p, &frame, theme, lane, Layer::default()),
+                Body::Packets(lane) => eventfull_timeline::packets::paint_texts(p, (rect, o), theme, (lane, None)),
+                Body::Icons(lane) => eventfull_timeline::icons::paint(p, (rect, o), theme, lane, Layer::default()),
             }
         })
     }

@@ -14,7 +14,7 @@ use eventfull_view::colour::LaneHue;
 use eventfull_view::events::EventLane;
 use eventfull_view::series::SeriesLane;
 
-use super::worker::LaneBody;
+use super::list::LaneBody;
 use crate::series::layer_colour;
 use crate::surface::Layer;
 use crate::theme::Theme;

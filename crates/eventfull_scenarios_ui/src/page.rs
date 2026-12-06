@@ -92,7 +92,7 @@ struct Running {
 /// The timeline over one store, with its view.
 struct Shown {
     store: Arc<eventfull_store::Store>,
-    timeline: Result<Timeline, String>,
+    timeline: Timeline,
     view: ViewState,
     layout: LayoutOwned,
 }
@@ -295,7 +295,7 @@ impl ScenariosPage {
             }
         }
         let Some(s) = self.shown.as_mut() else { return };
-        let Ok(timeline) = s.timeline.as_mut() else { return };
+        let timeline = &mut s.timeline;
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         let frame = Frame {
             title: self.entry.map_or("scenario", |e| e.name),
@@ -319,13 +319,10 @@ fn shown(store: Arc<eventfull_store::Store>, stage: &Stage, ctx: &egui::Context)
         .map_or((0.0, 2.0), |s| (s.start().0 as f64 * 1e-9, (s.end().0 - s.start().0) as f64 * 1e-9));
     let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).map_err(|e| e.to_string())?;
     let view = ViewState::new(clock, window).map_err(|e| e.to_string())?;
-    let timeline = Timeline::new(Arc::clone(&store), ctx, &view).map_err(|e| e.to_string());
-    let timeline = timeline.map(|mut t| {
-        if stage.comments {
-            t.set_comments(Some(CommentView::new(view.clock().key())));
-        }
-        t
-    });
+    let mut timeline = Timeline::new(Arc::clone(&store), ctx, &view);
+    if stage.comments {
+        timeline.set_comments(Some(CommentView::new(view.clock().key())));
+    }
     Ok(Shown { store, timeline, view, layout: LayoutOwned::new("scenario") })
 }
 

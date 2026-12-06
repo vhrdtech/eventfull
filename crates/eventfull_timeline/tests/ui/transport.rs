@@ -2,7 +2,6 @@
 //! follow, the J / K / L keys, a playhead the host drives, and what a frame tells the host.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use egui::{Key, Pos2, Rect, pos2, vec2};
 use egui_kittest::Harness;
@@ -16,7 +15,6 @@ use eventfull_view::{CursorBy, Follow, LayoutOwned, ManualPlayClock, PlaySource,
 
 use crate::cpu_harness;
 
-const SETTLE: Duration = Duration::from_secs(30);
 const SIZE: [f32; 2] = [1000.0, 500.0];
 const S: i64 = 1_000_000_000;
 /// The run play stops at.
@@ -54,7 +52,7 @@ fn harness(window_s: (f64, f64)) -> Harness<'static, State> {
                 return;
             }
             let timeline = s.timeline.get_or_insert_with(|| {
-                let mut t = Timeline::new(Arc::clone(&s.sample.store), ui.ctx(), &s.view).expect("timeline");
+                let mut t = Timeline::new(Arc::clone(&s.sample.store), ui.ctx(), &s.view);
                 t.set_play_clock(Arc::new(s.clock.clone()));
                 t
             });
@@ -79,7 +77,7 @@ fn harness(window_s: (f64, f64)) -> Harness<'static, State> {
 fn settle(h: &mut Harness<'_, State>) {
     for _ in 0..8 {
         h.step();
-        if h.state_mut().timeline.as_mut().is_some_and(|t| t.settle(SETTLE)) {
+        if h.state_mut().timeline.as_mut().is_some_and(|t| t.settled()) {
             h.step();
             h.state_mut().responses.clear();
             return;

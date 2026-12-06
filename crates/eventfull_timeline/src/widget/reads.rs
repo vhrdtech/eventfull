@@ -1,4 +1,4 @@
-//! What the worker reads tracks through: closed runs opened once per epoch, and the reads kept between frames.
+//! What the layout reads tracks through: closed runs opened once per epoch, and the reads kept between frames.
 //!
 //! An epoch lasts from one structural change to the next. Its [Runs] are opened at its start and never change, so the
 //! event reads of their tracks, which borrow them, are kept for the whole epoch and a warm frame allocates nothing.
@@ -426,6 +426,11 @@ impl<'r> Readers<'r> {
             t.pinned = Some(pin.generation);
         }
         Ok(&t.layers)
+    }
+
+    /// The layers of events track `track` as the last [Self::reads] of it left them; None before one.
+    pub(crate) fn layers(&self, track: TrackId) -> Option<&[EventLayer<'r>]> {
+        self.events.get(&track).map(|t| t.layers.as_slice())
     }
 
     /// The runs of `facts`' events track's layers, in order, as [Self::reads] gives them.

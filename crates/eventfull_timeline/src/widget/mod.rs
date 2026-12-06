@@ -1,9 +1,9 @@
-//! The timeline over a store: lanes from the track catalogue, laid out on a worker thread, drawn in the [window].
+//! The timeline over a store: lanes from the track catalogue, laid out and drawn in the frame, in the [window].
 //!
-//! [Timeline] follows the store through its worker: the worker keeps the [track catalogue](eventfull_store::Catalogue)
-//! and lays out the lanes each frame asks for, while the frame draws the last list the worker finished. Lanes are
-//! rebuilt only when the catalogue's version or the layout moves, never on new items, and the scroll keeps the first
-//! lane in view where it was. Lane bodies go to the app's [SurfaceProvider]; the texts over them are drawn here.
+//! [Timeline] follows the store: each frame takes in what the store changed, keeps the
+//! [track catalogue](eventfull_store::Catalogue), lays out the lanes in view and draws them (TL-181). A frame draws
+//! what the store held as it began, on its own window. Lanes are rebuilt only when the catalogue's version or the
+//! layout moves, never on new items, and the scroll keeps the first lane in view where it was. Lane bodies go to the app's [SurfaceProvider]; the texts over them are drawn here.
 //!
 //! An overlay lane (TRK-18) hands the provider a body per track it draws, its host's first. Its head lists them as
 //! chips, each with its value at the cursor; a click on a chip makes that track the one the pointer reads.
@@ -15,18 +15,18 @@ mod comments;
 mod convert;
 mod edit;
 mod expected;
+mod fresh;
 mod glyphs;
 mod heads;
 mod info;
 mod jump;
 mod lane_menu;
 mod layers;
-mod pan;
+mod list;
 mod reads;
 mod select;
 mod settings;
 mod transport;
-mod worker;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -52,16 +52,15 @@ pub use expected::ExpectedLane;
 pub use heads::{LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneAction, LaneActionChosen, LaneActions, LaneNote, LaneNotes, LaneResize};
 pub use jump::JUMP_REACH_PX;
 use layers::{Chip, Colours, Drawn, Part};
+pub use list::BIN_BUILD_COST_PER_LIST;
+use list::{DrawList, HoverAsk, LaneAsk, LaneBody, ListLayout, Request};
 use reads::Edge;
 pub use reads::LaneError;
 pub use settings::SETTINGS_LABEL;
 pub(crate) use settings::popover_open as settings_open;
 pub use transport::{Click, CursorMove};
-pub use worker::BIN_BUILD_COST_PER_LIST;
-use worker::{DrawList, HoverAsk, LaneAsk, LaneBody, Request, Worker};
 
 use crate::card::ItemsCard;
-use crate::frame::AlongMap;
 use crate::surface::{Body, Surface, SurfaceProvider};
 use crate::theme::Theme;
 use crate::window::{self, LaneContent, LaneDrag, Marker, WindowInput};
@@ -72,48 +71,34 @@ const LANE_COLUMN_PX: f32 = 110.0;
 /// A packet lane's width with time running down, unless the layout sets one: frame v01's can0.frames.
 pub const PACKET_COLUMN_PX: f32 = 384.0;
 
-/// Why a timeline could not start.
-#[derive(Debug)]
-pub enum TimelineError {
-    /// Its worker thread could not be spawned.
-    Spawn(std::io::Error),
-}
-
-impl core::fmt::Display for TimelineError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Spawn(e) => write!(f, "spawning the timeline's worker: {e}"),
-        }
-    }
-}
-
-impl std::error::Error for TimelineError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Spawn(e) => Some(e),
-        }
-    }
-}
-
 /// How a timeline runs.
 #[derive(Debug, Clone, Copy)]
 pub struct TimelineOptions {
-    /// Run first on the worker thread: to register it with a profiler, or count what it allocates.
-    pub worker_start: Option<fn()>,
     /// What one draw list may spend building event lanes' bins from the store, in items walked (TL-94); lanes not
     /// built by then draw the store's segments, and the next list builds on.
     pub bin_build_cost: u64,
     /// What a series lane may read per point of its length in one frame: summary nodes and bytes of raw samples
     /// (TL-172).
     pub series_budget: SeriesBudget,
+    /// What a test or a benchmark counts of the layout alone, its allocations for one.
+    pub around_layout: Option<AroundLayout>,
+}
+
+/// Called on the UI thread around each list laid out.
+#[derive(Debug, Clone, Copy)]
+pub struct AroundLayout {
+    /// Right before the layout.
+    pub before: fn(),
+    /// Right after it.
+    pub after: fn(),
 }
 
 impl Default for TimelineOptions {
     fn default() -> Self {
         Self {
-            worker_start: None,
             bin_build_cost: BIN_BUILD_COST_PER_LIST,
             series_budget: SeriesBudget::default(),
+            around_layout: None,
         }
     }
 }
@@ -155,16 +140,19 @@ pub struct TimelineResponse {
     pub resized: Option<LaneResize>,
     /// A host's entry chosen in a lane's menu this frame (TL-176), with [Timeline::set_lane_actions].
     pub lane_action: Option<LaneActionChosen>,
-    /// The worker finished turning the selection into a range or into items ([Timeline::selection_to_range],
+    /// The layout finished turning the selection into a range or into items ([Timeline::selection_to_range],
     /// [Timeline::selection_to_items]) this frame: done, or why not (IX-2).
     pub converted: Option<Result<(), SelectionError>>,
 }
 
 /// The timeline widget over a store: keep it between frames.
 pub struct Timeline {
-    worker: Worker,
-    /// The list drawn, the newest the worker finished.
+    /// The layout of the list drawn, kept across frames.
+    list_layout: ListLayout,
+    /// The list drawn, laid out in its frame.
     shown: DrawList,
+    /// The last frame kept its list: nothing it asked or read had changed.
+    still: bool,
     /// The lanes, and what they were built from: the catalogue's version, the expected lanes' revision and the layout.
     lanes: Lanes,
     built: Option<(u64, u64, LayoutOwned)>,
@@ -172,16 +160,13 @@ pub struct Timeline {
     expected: expected::Expected,
     /// This frame's request, kept for its room.
     request: Request,
-    /// The tracks the newest request's lanes were arranged from.
-    asked_from: Arc<Tracks>,
     /// Points scrolled across, and the lane at the top of the lanes' area with how far into it the scroll is.
     scroll: f32,
     anchor: Option<(TrackId, f32)>,
     /// The body of each lane on screen last frame.
     bodies: Vec<(TrackId, Rect)>,
-    /// The map from each body's along to the window drawn: the pan and zoom since its list was laid out (TL-175). A
-    /// track without an entry draws as laid out.
-    panned: BTreeMap<TrackId, AlongMap>,
+    /// Each series lane's newest sample, and those fading in (TL-179).
+    fresh: fresh::FreshSamples,
     /// The layers each overlay lane draws, by its host, as last built.
     layers: BTreeMap<TrackId, Vec<Drawn>>,
     /// Each track's lane colour (TL-161), as last built: the layout's choice, else its producer's hint.
@@ -208,7 +193,7 @@ pub struct Timeline {
     play_clock: Arc<dyn PlayClock>,
     /// Whether the widget takes the transport keys.
     transport_keys: bool,
-    /// The store the worker reads, which edits are made in.
+    /// The store the layout reads, which edits are made in.
     store: Arc<Store>,
     /// The editor and what it drew, while editing is on.
     editing: Option<edit::Editing>,
@@ -220,7 +205,7 @@ pub struct Timeline {
     heads: heads::Heads,
     /// The time under the pointer this widget last gave its view (IX-1).
     skimmed: Option<Tick>,
-    /// Snaps of the cursor to a track's samples on their way through the worker (TL-156).
+    /// Snaps of the cursor to a track's samples on their way through the layout (TL-156).
     snapping: settings::Snapping,
     /// The commentary lane, while comments are on (MRK-5).
     comments: Option<comments::Commenting>,
@@ -229,26 +214,17 @@ pub struct Timeline {
 }
 
 impl Timeline {
-    /// A timeline over `store`, whose worker asks `ctx` for a repaint when a new list is ready.
-    ///
-    /// # Errors
-    ///
-    /// The worker thread could not be spawned.
-    pub fn new(store: Arc<Store>, ctx: &egui::Context, view: &ViewState) -> Result<Self, TimelineError> {
+    /// A timeline over `store`; a change in the store asks `ctx` for a repaint.
+    pub fn new(store: Arc<Store>, ctx: &egui::Context, view: &ViewState) -> Self {
         Self::with_options(store, ctx, view, TimelineOptions::default())
     }
 
     /// [Self::new] with `options`.
-    ///
-    /// # Errors
-    ///
-    /// The worker thread could not be spawned.
-    pub fn with_options(store: Arc<Store>, ctx: &egui::Context, view: &ViewState, options: TimelineOptions) -> Result<Self, TimelineError> {
-        let worker = Worker::start(Arc::clone(&store), ctx.clone(), options).map_err(TimelineError::Spawn)?;
-        Ok(Self {
-            worker,
+    pub fn with_options(store: Arc<Store>, ctx: &egui::Context, view: &ViewState, options: TimelineOptions) -> Self {
+        Self {
+            list_layout: ListLayout::new(&store, ctx, options),
             shown: DrawList::new(Arc::default()),
-            asked_from: Arc::default(),
+            still: false,
             lanes: Lanes::default(),
             built: None,
             expected: expected::Expected::default(),
@@ -266,7 +242,7 @@ impl Timeline {
                 lanes: Vec::new(),
                 hover: None,
                 pointed: None,
-                decoders: worker::DecodersRef::default(),
+                decoders: list::DecodersRef::default(),
                 selected: None,
                 info: Vec::new(),
                 jump: None,
@@ -277,7 +253,7 @@ impl Timeline {
             scroll: 0.0,
             anchor: None,
             bodies: Vec::new(),
-            panned: BTreeMap::new(),
+            fresh: fresh::FreshSamples::default(),
             layers: BTreeMap::new(),
             colours: BTreeMap::new(),
             active: BTreeMap::new(),
@@ -300,7 +276,7 @@ impl Timeline {
             snapping: settings::Snapping::default(),
             comments: None,
             comment_writer: None,
-        })
+        }
     }
 
     /// Edits the store's user items with `editor` from the next frame on (API-5, MRK-1, TL-25): the items drawn over the
@@ -453,7 +429,7 @@ impl Timeline {
         self.info.rect(track)
     }
 
-    /// The sheet of `track`'s open info window, as the worker last wrote it, without the host's note; None while
+    /// The sheet of `track`'s open info window, as the layout last wrote it, without the host's note; None while
     /// its window is closed or not read yet.
     pub fn sheet(&self, track: TrackId) -> Option<&eventfull_view::sheet::Sheet> {
         self.shown.info.iter().find(|(t, _)| *t == track).and_then(|(_, s)| s.as_ref().ok())
@@ -469,21 +445,28 @@ impl Timeline {
         &self.shown.tracks
     }
 
-    /// Whether the list drawn answers the newest request, arranged from the tracks it holds, with every lane's bins
-    /// built: nothing is being laid out, and the next frame asks nothing new unless the view or the layout moves.
+    /// Whether the last frame kept its list: it asked what the frame before laid out, the store had not changed and
+    /// every lane's bins were built. The next frame lays nothing out unless the store, the view or the layout moves.
     pub fn settled(&self) -> bool {
-        self.shown.answered != 0
-            && !self.shown.pending
-            && self.shown.answered == self.worker.asked()
-            && Arc::ptr_eq(&self.shown.tracks, &self.asked_from)
+        self.still
     }
 
-    /// How long the worker took to lay out the list drawn: its lanes, their reads and the hover's.
+    /// The samples of `track`'s series lane fading in this frame, by their first (TL-179).
+    pub fn fresh(&self, track: TrackId) -> &[crate::surface::Fresh] {
+        self.fresh.of(track)
+    }
+
+    /// How long the list drawn took to lay out, in its frame: its lanes, their reads and the hover's.
     pub fn list_time(&self) -> std::time::Duration {
         self.shown.took
     }
 
-    /// How long each lane of the list drawn took the worker, its reads included, in the order the lanes were asked.
+    /// Of [Self::list_time], how long the bins of the lanes that did not hold them took to build, on several threads.
+    pub fn bins_time(&self) -> std::time::Duration {
+        self.shown.bins_took
+    }
+
+    /// How long each lane of the list drawn took to lay out, its reads included, in the order the lanes were asked.
     pub fn lane_times(&self) -> &[(TrackId, std::time::Duration)] {
         &self.shown.lane_times
     }
@@ -491,21 +474,6 @@ impl Timeline {
     /// Whether a lane of the list drawn shows the store's segments while its bins are being built (TL-94).
     pub fn bins_pending(&self) -> bool {
         self.shown.pending
-    }
-
-    /// Takes the newest list the worker finished, waiting up to `timeout` for one; true when the list drawn then answers
-    /// the newest request and the worker is parked, done with its repaint request and every read. For hosts that draw
-    /// on demand and for tests: a frame never waits.
-    pub fn settle(&mut self, timeout: std::time::Duration) -> bool {
-        if !self.settled() && self.worker.wait(timeout) {
-            self.worker.take(&mut self.shown);
-        }
-        self.settled() && self.worker.wait_parked(timeout)
-    }
-
-    /// Waits up to `timeout` for the worker to finish a list the next frame takes; true when one is there.
-    pub fn wait(&self, timeout: std::time::Duration) -> bool {
-        self.worker.wait(timeout)
     }
 
     /// Where the body of `track`'s lane was on screen last frame, if it was.
@@ -549,7 +517,7 @@ impl Timeline {
     /// Decodes the items of event lanes by `decoders` from the next frame on: their labels, colour categories and
     /// tooltip lines. Until then, and without it, items show as text or hex.
     pub fn set_decoders(&mut self, decoders: Arc<Decoders>) {
-        self.request.decoders = worker::DecodersRef(decoders);
+        self.request.decoders = list::DecodersRef(decoders);
     }
 
     /// The selected item, its track and ordinal: its packet row is outlined and grows its card (E14).
@@ -636,7 +604,7 @@ impl Timeline {
         frame: &Frame<'_>,
         provider: Option<&mut dyn SurfaceProvider>,
     ) -> Result<TimelineResponse, WindowError> {
-        self.worker.take(&mut self.shown);
+        self.list_layout.follow(&self.store, &mut self.shown);
         let first = view.cursor();
         let linked = view.sync();
         let converted = self.take_converted(view);
@@ -669,14 +637,6 @@ impl Timeline {
             return Err(WindowError::NotPositive);
         };
         let axis = TimeAxis::new(view.clock(), view.window(), vp, NO_SPANS, eventfull_view::IdleMode::Folded)?;
-        let now = view.window();
-        self.panned.clear();
-        self.panned.extend(
-            self.shown
-                .laid_over
-                .iter()
-                .filter_map(|(t, (w, px))| pan::along_map((w, *px), &now, view.clock(), vp.len_px()).map(|m| (*t, m))),
-        );
         if let Some(c) = &mut self.comments {
             c.lay_out(&axis, view);
         }
@@ -688,6 +648,14 @@ impl Timeline {
         let jump_lane = pointer.as_ref().and_then(|p| self.jump_lane(&a, rect.min, p));
         self.request.jump = jump_lane.filter(|l| l.main).map(|l| l.track);
         self.ask((&a, &axis), (view, frame.run, layout), theme, pointer.as_ref());
+        if !self.still {
+            // what a new list holds may move the next frame: a lane's size by its kind, the mark under the pointer
+            ui.ctx().request_repaint();
+        }
+        let now_s = ui.input(|i| i.time);
+        if self.fresh.note(&self.shown, self.request.along_px, now_s, &theme.motion) {
+            ui.ctx().request_repaint();
+        }
         let input = WindowInput {
             arrangement: &a,
             axis: &axis,
@@ -720,7 +688,7 @@ impl Timeline {
             cursor,
             focus: self.request.hover.as_ref().map(|h| (h.track, h.ordinals.start, h.ordinals.end)),
             expected: &self.expected,
-            panned: &self.panned,
+            fresh: &self.fresh,
         };
         let before = view.cursor();
         let w = window::show(ui, rect.min, theme, view, &input, &mut content, &mut self.scroll)?;
@@ -760,13 +728,13 @@ impl Timeline {
         let snap = (&mut self.request.snap, self.shown.snapped);
         let snapped = self.snapping.frame(view, layout.cursor_snap, (before, pointed), snap);
         if snapped == settings::Snapped::Waiting {
-            // the next frame sends the snap to the worker, whose answer asks for the one after
+            // the next frame's list answers the snap
             ui.ctx().request_repaint();
         }
         if let Some(gear) = &w.settings {
             settings::popover(gear, theme, layout, (&self.lanes, &self.shown.tracks));
         }
-        // a snap that waits for the worker left the cursor where it was: it moves when the answer comes
+        // a snap that waits for its answer left the cursor where it was: it moves when the answer comes
         let by = if snapped == settings::Snapped::Moved || (snapped == settings::Snapped::Not && (click.is_some() || w.scrubbed)) {
             Some(CursorBy::Pointer)
         } else if played {
@@ -855,7 +823,7 @@ impl Timeline {
         self.comment_frame(ui, (theme, o), view, (origin, a, axis)).or(edit)
     }
 
-    /// The card under the pointer: the hovered items once the worker read them, else the series values pointed at.
+    /// The card under the pointer: the hovered items once the layout read them, else the series values pointed at.
     fn hover_card(&self, area: &egui::Response, theme: &Theme, view: &ViewState) {
         let h = &self.shown.hovered;
         if h.ask.is_some() && h.ask == self.request.hover && !h.items.is_empty() {
@@ -892,7 +860,7 @@ impl Timeline {
     }
 
     /// The comments' upkeep before the lanes are arranged: the threads read again, the composer opened that the
-    /// comment key asked for, once the worker read the spans of the items it anchors.
+    /// comment key asked for, once the layout read the spans of the items it anchors.
     fn comment_upkeep(&mut self, ui: &Ui, view: &mut ViewState) {
         let Some(c) = &mut self.comments else { return };
         c.refresh(&self.store, view, &self.shown.tracks);
@@ -905,7 +873,7 @@ impl Timeline {
         self.request.spans.clear();
         self.request.spans.extend_from_slice(c.spans_asked());
         if c.is_waiting() {
-            // the next frame sends the items to the worker, whose answer asks for the one after
+            // the next frame's list holds the items' spans
             ui.ctx().request_repaint();
         }
     }
@@ -1030,7 +998,7 @@ impl Timeline {
         }
     }
 
-    /// Asks the worker for the visible lanes of `a`.
+    /// Lays out the visible lanes of `a` into the list drawn, as of the store now.
     fn ask(
         &mut self,
         (a, axis): (&Arrangement, &TimeAxis),
@@ -1086,17 +1054,14 @@ impl Timeline {
             }));
         }
         edges(&self.store, &self.shown.tracks, r);
-        if !Arc::ptr_eq(&self.asked_from, &self.shown.tracks) {
-            self.asked_from = Arc::clone(&self.shown.tracks);
-        }
-        self.worker.ask(&self.request);
+        self.still = !self.list_layout.lay_out(&self.store, &self.request, &mut self.shown);
     }
 
     /// The mark of an event lane under `hit`: the nearest within [HOVER_REACH_PX] along.
     fn under(&self, a: &Arrangement, hit: &Hit) -> Option<HoverAsk> {
         let Hit::Lane { slot, along, .. } = *hit else { return None };
         let track = self.active_layer(a.slots.get(slot)?.track()?);
-        let along = self.panned.get(&track).map_or(f64::from(along), |m| m.to_layout(f64::from(along)));
+        let along = f64::from(along);
         let lane = match self.shown.lanes.get(&track) {
             Some(LaneBody::Events(lane)) => lane,
             Some(LaneBody::Packets(lane)) => return lane.at(along).map(|ordinals| HoverAsk { track, ordinals }),
@@ -1239,7 +1204,7 @@ fn expected_body(painter: &Painter, theme: &Theme, rect: Rect, o: Orientation) {
     painter.text(at, align, expected::NO_DATA, theme.caption_font(), theme.colors.ink4);
 }
 
-/// The lanes of a frame, drawn from the worker's list.
+/// The lanes of a frame, drawn from the layout's list.
 struct Content<'a, 'p> {
     theme: &'a Theme,
     list: &'a DrawList,
@@ -1268,8 +1233,8 @@ struct Content<'a, 'p> {
     focus: Option<(TrackId, u64, u64)>,
     /// The lanes the host expects before their tracks are in the store (TL-171).
     expected: &'a expected::Expected,
-    /// The map from each body's along to the window drawn (TL-175).
-    panned: &'a BTreeMap<TrackId, AlongMap>,
+    /// The series lanes' new samples fading in (TL-179).
+    fresh: &'a fresh::FreshSamples,
 }
 
 impl Content<'_, '_> {
@@ -1342,7 +1307,7 @@ fn switches(w: &window::WindowResponse, layout: &mut LayoutOwned) {
     }
 }
 
-/// The item under the pointer as the worker read it: its track, its run and its times; none while the read answers
+/// The item under the pointer as the layout read it: its track, its run and its times; none while the read answers
 /// where the pointer was, not where it is.
 fn hovered_item<'a>(shown: &'a DrawList, request: &Request) -> Option<(TrackId, eventfull_core::RunId, &'a ItemTimes)> {
     let h = &shown.hovered;
@@ -1506,8 +1471,8 @@ impl Content<'_, '_> {
             orientation: o,
             body,
             layer: part.layer,
+            fresh: self.fresh.of(track),
             focus,
-            along: self.panned.get(&track).copied().unwrap_or(AlongMap::SAME),
         };
         if let Some(p) = self.provider.as_deref_mut() {
             p.surface(self.theme, &surface);
