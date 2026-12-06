@@ -244,6 +244,8 @@ commands! {
     DefaultLaneColour(Track: TrackId, "track") => "lanes.default_colour", "Default lane colour", "Puts a track's lane back to the hue the view picks, by its producer's hint or its name.", None;
     /// Draws a track's lane as its kind draws it, or as icons of its value at regular times (TL-162).
     SetLaneForm(Track: TrackId, "track"; LaneForm: LaneForm, "form") => "lanes.form", "Lane form", "Draws a series or state track's lane as its kind draws it, or as icons of its value at regular times.", None;
+    /// Turns a track's sync lock on or off: whether a ripple on an edit track moves its clips too (TL-165).
+    SetLaneSyncLock(Track: TrackId, "track"; Bool: bool, "on") => "lanes.sync_lock", "Sync lock", "Moves a lane's clips with a ripple on another edit track so they stay in sync, or keeps them in place.", None;
     /// Sets where the pointer puts the cursor: on any tick, a track's samples or a period's multiples (TL-156).
     SetCursorSnap(CursorSnap: CursorSnap, "snap") => "view.cursor_snap", "Cursor snap", "Puts the cursor where the pointer is, on the nearest sample of a track, or on the nearest multiple of a period.", None;
 }
@@ -445,6 +447,7 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         Command::SetLaneColour(t, c) => layout.lane_mut(*t).colour = Some(*c),
         Command::DefaultLaneColour(t) => layout.lane_mut(*t).colour = None,
         Command::SetLaneForm(t, f) => layout.lane_mut(*t).form = *f,
+        Command::SetLaneSyncLock(t, on) => layout.lane_mut(*t).sync_off = !*on,
         Command::PlayPause => view.transport_mut().play_pause(),
         Command::Pause => view.transport_mut().pause(),
         Command::PlayForward => view.transport_mut().forward(),

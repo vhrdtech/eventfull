@@ -21,16 +21,16 @@ use eventfull_time::{ClockKey, ClockMap, ClockSpan, MapError, MapSegment, Tick, 
 
 use crate::entry::Actor;
 use crate::entry::{
-    AttachOwned, CallOwned, CutOwned, DeleteItem, DropMapSegment, EndMirrorOwned, EntryRef, EntryTrack, FactRef, FileId, Frontier, Gap,
-    HeadRef, KeepOwned, Pin, ProjectId, ProjectRef, PruneTrack, PutItemsOwned, PutMapSegment, PutOwned, Reach, Redo, RelinkOwned, RunOnly,
-    SetMirrorOwned, Stretch, Undo, Unpin, WithdrawOwned,
+    AttachOwned, CallOwned, CutOwned, DeleteItem, DropMapSegment, EditItemsOwned, EndMirrorOwned, EntryRef, EntryTrack, FactRef, FileId,
+    Frontier, Gap, HeadRef, ItemEditOwned, KeepOwned, Pin, ProjectId, ProjectRef, PruneTrack, PutItemsOwned, PutMapSegment, PutOwned,
+    Reach, Redo, RelinkOwned, RunOnly, SetMirrorOwned, Stretch, Undo, Unpin, WithdrawOwned,
 };
 use crate::ids::{RunId, TrackId};
 use crate::layers::Made;
 use crate::project::{Limit, Missing, Refusal, UserRefusal};
 use crate::user::{
     ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDefOwned, ActorId, AnchorOwned, CLIP_EFFECTS_MAX, CLIP_NAME_BYTES_MAX, CLIP_SOURCES_MAX,
-    ClipOwned, ClipSource, OnOwned, PUT_ITEMS_MAX, Place, TAG_BYTES_MAX, TAGS_MAX, TEXT_BYTES_MAX, UserItemOwned,
+    ClipOwned, ClipSource, EDIT_ITEMS_MAX, OnOwned, PUT_ITEMS_MAX, Place, TAG_BYTES_MAX, TAGS_MAX, TEXT_BYTES_MAX, UserItemOwned,
 };
 
 /// A manual map segment in force ([PutMapSegment]).
@@ -472,6 +472,9 @@ impl ProjectModel {
         if let CallOwned::PutItems(p) = call {
             return self.put_items(at, p);
         }
+        if let CallOwned::EditItems(e) = call {
+            return self.edit_items(at, e);
+        }
         if let Some(r) = self.user_call(call) {
             return r;
         }
@@ -882,6 +885,52 @@ impl ProjectModel {
         Ok(undo)
     }
 
+    /// User items put and deleted by the entry at `at`, in order, all or none; the inverses of the edits, the last
+    /// edit's first, undo it.
+    fn edit_items(&mut self, at: EntryRef, edit: &EditItemsOwned) -> Applied {
+        if edit.edits.len() > EDIT_ITEMS_MAX {
+            return Err(over(Limit::EditItems));
+        }
+        let mut undo: Vec<CallOwned> = Vec::new();
+        for (k, e) in edit.edits.iter().enumerate() {
+            let step = match e {
+                ItemEditOwned::Put(item) => {
+                    let known = self.state.items.contains_key(&item.id) || self.touched.contains_key(&Subject::Item(item.id));
+                    if known || at.item_id(k) == Some(item.id) {
+                        self.put_item(item)
+                    } else {
+                        Err(Refusal::User(UserRefusal::ForeignId { id: item.id }))
+                    }
+                }
+                ItemEditOwned::Delete(DeleteItem { id }) => self.delete_item(*id),
+                ItemEditOwned::Unknown(_) => Err(Refusal::User(UserRefusal::UnknownEdit)),
+            };
+            match step {
+                Ok(mut u) => {
+                    u.append(&mut undo);
+                    undo = u;
+                }
+                Err(r) => {
+                    self.roll_back(&undo);
+                    return Err(r);
+                }
+            }
+        }
+        Ok(undo)
+    }
+
+    /// The edits of a refused [EditItems](crate::EditItems) taken back by `undo`, their inverses, newest first.
+    fn roll_back(&mut self, undo: &[CallOwned]) {
+        for call in undo {
+            let back = match call {
+                CallOwned::PutItem(item) => self.put_item(item),
+                CallOwned::DeleteItem(DeleteItem { id }) => self.delete_item(*id),
+                _ => unreachable!("the inverse of a put or a delete of a user item is a put or a delete"),
+            };
+            back.expect("an inverse applied newest first meets the state its edit left");
+        }
+    }
+
     /// A user item deleted with its children; puts of it and then of each child undo it.
     fn delete_item(&mut self, id: EntryRef) -> Applied {
         let old = self.state.items.remove(&id).ok_or(Refusal::Missing(Missing::Entry(id)))?;
@@ -1076,6 +1125,21 @@ fn subjects(at: EntryRef, call: &CallOwned, inverse: &[CallOwned]) -> Vec<Subjec
         CallOwned::MirrorFailed(m) => vec![Subject::Mirror(m.path.clone())],
         CallOwned::PutItem(i) => vec![Subject::Item(i.id)],
         CallOwned::PutItems(p) => p.items.iter().map(|n| Subject::Item(n.item.id)).collect(),
+        CallOwned::EditItems(e) => {
+            // the deleted items' children come back by the inverse's puts
+            let named = e.edits.iter().filter_map(|x| match x {
+                ItemEditOwned::Put(i) => Some(i.id),
+                ItemEditOwned::Delete(d) => Some(d.id),
+                ItemEditOwned::Unknown(_) => None,
+            });
+            let undone = inverse.iter().filter_map(|c| match c {
+                CallOwned::PutItem(i) => Some(i.id),
+                CallOwned::DeleteItem(d) => Some(d.id),
+                _ => None,
+            });
+            let ids: BTreeSet<EntryRef> = named.chain(undone).collect();
+            ids.into_iter().map(Subject::Item).collect()
+        }
         CallOwned::DeleteItem(d) => {
             let children = inverse.iter().filter_map(|c| match c {
                 CallOwned::PutItem(i) if i.id != d.id => Some(Subject::Item(i.id)),

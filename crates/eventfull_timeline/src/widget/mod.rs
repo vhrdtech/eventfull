@@ -666,6 +666,10 @@ impl Timeline {
         let linked = view.sync();
         let converted = self.take_converted(view);
         let transport_changed = self.transport_keys && transport::keys(ui, view);
+        if let Some(e) = &mut self.editing {
+            // a ripple leaves the clips of a lane whose sync lock is off in place (TL-165)
+            e.editor.set_unlocked(layout.lanes.iter().filter(|l| l.sync_off).map(|l| l.track));
+        }
         let mut edit = self.keys(ui, view);
         let played = view.advance(&*self.play_clock, frame.run)?;
         self.upkeep(layout, view.clock().key());
@@ -782,6 +786,7 @@ impl Timeline {
             },
             iconable: iconable.get(&t).copied(),
             colour: colours.get(&t).map(|h| h.colour),
+            clips: matches!(lanes.get(&t), Some(LaneBody::Clips(_))),
         };
         let host = heads::Host { notes: self.notes.as_ref(), actions: self.actions.as_ref() };
         let (resized, lane_action) = self.heads.frame(

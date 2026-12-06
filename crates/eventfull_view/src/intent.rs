@@ -6,8 +6,9 @@
 use core::fmt;
 
 use eventfull_core::{
-    Actor, AnchorOwned, CLIP_PATH, CallOwned, ClipOwned, CommentOwned, DeleteItem, DrawOn, DrawingOwned, EntryOwned, EntryRef, GradeOwned,
-    ItemRef, LabelOwned, MarkerOwned, OnOwned, OpenId, Place, Tick, TickSpan, Ticks, TrackId, TypedItemOwned, UserItemOwned,
+    Actor, AnchorOwned, CLIP_PATH, CallOwned, ClipOwned, CommentOwned, DeleteItem, DrawOn, DrawingOwned, EDIT_ITEMS_MAX, EditItemsOwned,
+    EntryOwned, EntryRef, FactRef, GradeOwned, ItemEditOwned, ItemRef, LabelOwned, MarkerOwned, OnOwned, OpenId, Place, RunId, Tick,
+    TickSpan, Ticks, TrackId, TypedItemOwned, UserItemOwned,
 };
 use shrink_wrap::prelude::{SerializeShrinkWrapOwned, ShrinkWrapError};
 
@@ -131,6 +132,52 @@ pub enum EditIntent {
         /// The item as it is now, kept in the inverse.
         item: UserItemOwned,
     },
+    /// Several user items changed in one entry, in order, all or none: a split, a ripple delete, a paste (TL-164,
+    /// TL-165). One undo takes them all back.
+    Items {
+        /// The changes, at most [EDIT_ITEMS_MAX].
+        changes: Vec<ItemChange>,
+    },
+}
+
+/// One change of an [EditIntent::Items].
+#[derive(Debug, Clone, PartialEq)]
+#[expect(clippy::large_enum_variant, reason = "one is made per item an edit changes")]
+pub enum ItemChange {
+    /// `item` put again as `with`, the same item edited.
+    Replace {
+        /// The version the item was read at.
+        read_at: ItemVersion,
+        /// The item as it is now.
+        item: UserItemOwned,
+        /// The item as it is to be; its id is `item`'s.
+        with: UserItemOwned,
+    },
+    /// A user item deleted with its children.
+    Delete {
+        /// The version the item was read at.
+        read_at: ItemVersion,
+        /// The item as it is now, kept in the inverse.
+        item: UserItemOwned,
+    },
+    /// A new item. Its id is a placeholder ([ItemChange::placeholder]) the entry swaps for the item id of the change's
+    /// place ([EntryRef::item_id]); a parent naming a placeholder of the same intent follows it.
+    New(UserItemOwned),
+}
+
+impl ItemChange {
+    /// The `k`th placeholder id of a new item: an entry of a run's facts track, which never names a user item.
+    pub fn placeholder(k: u64) -> EntryRef {
+        EntryRef::Fact(FactRef { run: RunId { record: [0; 16], nonce: 0 }, ordinal: k })
+    }
+
+    /// The item it changes as read, and the version it was read at; none for a new item.
+    pub fn read(&self) -> Option<(&UserItemOwned, ItemVersion)> {
+        match self {
+            Self::Replace { item, read_at, .. } | Self::Delete { item, read_at } => Some((item, *read_at)),
+            Self::New(_) => None,
+        }
+    }
 }
 
 /// What the project's writer gives a new entry: where it goes, when, by whom and in which open.
@@ -155,7 +202,8 @@ pub enum IntentError {
     NotASpan,
     /// A move of a span to a span of another length; a length changes by [EditIntent::Resize].
     LengthChanged,
-    /// A resize to an instant; an item at one tick is placed with [Place::At].
+    /// A resize to an instant, an item at one tick is placed with [Place::At]; or a split that leaves a piece or a
+    /// source's range an instant.
     Instant,
     /// The item was edited since it was read: its version is not the one the intent carries.
     Stale {
@@ -188,6 +236,10 @@ pub enum IntentError {
     },
     /// A move past the clock's first or last tick, or onto an anchor the clip lacks.
     OutOfRange,
+    /// More changes than one entry makes ([EDIT_ITEMS_MAX]).
+    TooMany,
+    /// A clip whose anchors lie on several clocks: its tracks have no one time to split or close a gap at.
+    Clocks,
 }
 
 impl fmt::Display for IntentError {
@@ -196,7 +248,7 @@ impl fmt::Display for IntentError {
             Self::PlaceKind => write!(f, "a move keeps a tick a tick and a span a span"),
             Self::NotASpan => write!(f, "only a span item resizes"),
             Self::LengthChanged => write!(f, "a move keeps a span's length"),
-            Self::Instant => write!(f, "a span item resizes to a span longer than an instant"),
+            Self::Instant => write!(f, "a span would become an instant"),
             Self::Stale { .. } => write!(f, "the item was edited since it was read"),
             Self::Gone { .. } => write!(f, "the item is gone"),
             Self::OtherItem => write!(f, "a replace keeps the item's id"),
@@ -206,6 +258,8 @@ impl fmt::Display for IntentError {
             Self::NotAClip => write!(f, "the item is not a clip"),
             Self::Overlap { .. } => write!(f, "a clip may not lie over another clip of its track"),
             Self::OutOfRange => write!(f, "the move goes past the clock's range or names an anchor the clip lacks"),
+            Self::TooMany => write!(f, "an edit changes at most {EDIT_ITEMS_MAX} items"),
+            Self::Clocks => write!(f, "the clip lies on several clocks"),
         }
     }
 }
@@ -229,10 +283,11 @@ impl EditIntent {
         | Self::Delete { item, read_at }
         | Self::Replace { item, read_at, .. } = self
         {
-            match now(item.id) {
-                None => return Err(IntentError::Gone { item: item.id }),
-                Some(v) if v != *read_at => return Err(IntentError::Stale { item: item.id, read_at: *read_at, now: v }),
-                Some(_) => {}
+            check_version(item, *read_at, now)?;
+        }
+        if let Self::Items { changes } = self {
+            for (item, read_at) in changes.iter().filter_map(ItemChange::read) {
+                check_version(item, read_at, now)?;
             }
         }
         let created = |anchor: &AnchorOwned, payload: TypedItemOwned| {
@@ -323,6 +378,7 @@ impl EditIntent {
             }
             Self::MoveClip { item, by, onto, .. } => replaced(item, moved_clip(item, *by, *onto)?),
             Self::Delete { item, .. } => (CallOwned::DeleteItem(DeleteItem { id: item.id }), vec![CallOwned::PutItem(item.clone())]),
+            Self::Items { changes } => edited(id, changes)?,
         })
     }
 
@@ -357,6 +413,61 @@ pub(crate) fn moved_clip(item: &UserItemOwned, by: Ticks, onto: Option<(usize, T
         moved.anchors.get_mut(index).ok_or(IntentError::OutOfRange)?.on = OnOwned::Track(track);
     }
     Ok(moved)
+}
+
+/// Refused when `item` read at `read_at` is gone or at another version `now`.
+fn check_version(item: &UserItemOwned, read_at: ItemVersion, now: &dyn Fn(EntryRef) -> Option<ItemVersion>) -> Result<(), IntentError> {
+    match now(item.id) {
+        None => Err(IntentError::Gone { item: item.id }),
+        Some(v) if v != read_at => Err(IntentError::Stale { item: item.id, read_at, now: v }),
+        Some(_) => Ok(()),
+    }
+}
+
+/// The [EditItems](eventfull_core::EditItems) call of `changes` as entry `id` makes it, with the calls that undo it.
+fn edited(id: EntryRef, changes: &[ItemChange]) -> Result<(CallOwned, Vec<CallOwned>), IntentError> {
+    if changes.len() > EDIT_ITEMS_MAX {
+        return Err(IntentError::TooMany);
+    }
+    let mut ids = std::collections::BTreeMap::new();
+    for (k, c) in changes.iter().enumerate() {
+        if let ItemChange::New(item) = c {
+            ids.insert(item.id, id.item_id(k).ok_or(IntentError::TooMany)?);
+        }
+    }
+    let real = |mut item: UserItemOwned| {
+        if let Some(r) = ids.get(&item.id) {
+            item.id = *r;
+        }
+        if let Some(p) = item.parent.and_then(|p| ids.get(&p)) {
+            item.parent = Some(*p);
+        }
+        item
+    };
+    let mut edits = Vec::with_capacity(changes.len());
+    let mut undo = Vec::with_capacity(changes.len());
+    for c in changes {
+        match c {
+            ItemChange::Replace { item, with, .. } => {
+                if with.id != item.id {
+                    return Err(IntentError::OtherItem);
+                }
+                edits.push(ItemEditOwned::Put(real(with.clone())));
+                undo.push(CallOwned::PutItem(item.clone()));
+            }
+            ItemChange::Delete { item, .. } => {
+                edits.push(ItemEditOwned::Delete(DeleteItem { id: item.id }));
+                undo.push(CallOwned::PutItem(item.clone()));
+            }
+            ItemChange::New(item) => {
+                let item = real(item.clone());
+                undo.push(CallOwned::DeleteItem(DeleteItem { id: item.id }));
+                edits.push(ItemEditOwned::Put(item));
+            }
+        }
+    }
+    undo.reverse();
+    Ok((CallOwned::EditItems(EditItemsOwned { edits }), undo))
 }
 
 fn replaced(old: &UserItemOwned, new: UserItemOwned) -> (CallOwned, Vec<CallOwned>) {

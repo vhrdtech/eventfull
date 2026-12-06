@@ -197,6 +197,12 @@ pub struct LaneDef {
     #[default = LaneForm::Auto]
     #[since = "w3.1"]
     pub form: LaneForm,
+    /// The lane's sync lock is off: a ripple on another edit track leaves its clips in place, a music bed under the
+    /// cuts (TL-165). Every lane is sync-locked by default, so a ripple keeps picture and sound in sync. Read by
+    /// [Self::sync_locked].
+    #[default = false]
+    #[since = "w5.2"]
+    pub sync_off: bool,
 }
 
 /// A lane with other tracks drawn over it (TRK-18): its host track and the layers, bottom first.
@@ -289,7 +295,13 @@ impl LaneDef {
             width: NumberWidth::Natural,
             colour: None,
             form: LaneForm::Auto,
+            sync_off: false,
         }
+    }
+
+    /// Whether a ripple on another edit track moves this lane's clips too (TL-165).
+    pub fn sync_locked(&self) -> bool {
+        !self.sync_off
     }
 
     /// The significant digits it writes its values with: as set, else [Digits::DEFAULT].

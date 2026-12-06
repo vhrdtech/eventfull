@@ -321,3 +321,63 @@ fn lanes_of_gone_tracks_are_dropped() {
     assert!(l.overlay_of(TrackId(6)).is_some(), "one made empty stays: it takes out hinted layers");
     assert_eq!(l.drop_gone(|_| false), 0);
 }
+
+/// [LaneDef] as wire w5.1 saved it, before [LaneDef::sync_off].
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
+struct LaneDefForm {
+    track: TrackId,
+    across_px: Option<u16>,
+    hidden: bool,
+    pinned: bool,
+    detach: bool,
+    channels: Channels,
+    glyph: GroupGlyph,
+    range: RangeRule,
+    scale: CountScale,
+    values: ValueScale,
+    look: LaneLook,
+    rows: RowRule,
+    time: ItemTime,
+    down_px: Option<u16>,
+    digits: Option<u8>,
+    digits_from: DigitsFrom,
+    cursor_readout: CursorReadout,
+    width: NumberWidth,
+    colour: Option<eventfull_view::colour::LaneColour>,
+    form: eventfull_view::icons::LaneForm,
+}
+
+/// A lane saved before its sync lock reads as locked (TL-165); one turned off reads back off.
+#[test]
+fn a_lane_saved_before_its_sync_lock_is_locked() {
+    let new = LaneDef::new(TrackId(5));
+    assert!(new.sync_locked(), "a new lane is sync-locked");
+    let old = LaneDefForm {
+        track: TrackId(5),
+        across_px: None,
+        hidden: false,
+        pinned: false,
+        detach: false,
+        channels: Channels::Auto,
+        glyph: GroupGlyph::Histogram,
+        range: RangeRule::Widen,
+        scale: CountScale::To1M,
+        values: ValueScale::Linear,
+        look: LaneLook::Auto,
+        rows: RowRule::Line,
+        time: ItemTime::Shown,
+        down_px: None,
+        digits: None,
+        digits_from: DigitsFrom::Span,
+        cursor_readout: CursorReadout::Held,
+        width: NumberWidth::Natural,
+        colour: None,
+        form: eventfull_view::icons::LaneForm::Auto,
+    };
+    let bytes = old.to_ww_bytes_owned().expect("encodes");
+    assert_eq!(LaneDef::from_ww_bytes_owned(&bytes).expect("reads"), new);
+    let free = LaneDef { sync_off: true, ..new };
+    let bytes = free.to_ww_bytes_owned().expect("encodes");
+    assert_eq!(LaneDef::from_ww_bytes_owned(&bytes).expect("reads"), free);
+    assert_eq!(LaneDefForm::from_ww_bytes_owned(&bytes).expect("reads"), old, "an older reader leaves it out");
+}

@@ -2,16 +2,24 @@
 //! tracks over them.
 //!
 //! [clips_on] lists the clips of one track as a lane draws them, [source_map] gives the map a source's ticks are drawn
-//! through onto the edit's clock, and [overlap] finds the clip a place or a move would lie over.
+//! through onto the edit's clock, and [overlap] finds the clip a place, a move or a change of several items would lie
+//! over.
+//!
+//! The edits of several clips at once are lists of [ItemChange]s, one entry each: [split_clip] cuts one clip in two
+//! (TL-164), [split_at] every clip under a tick, [ripple_delete] takes a clip away and closes its gap (TL-165).
 
 use core::fmt;
+use std::collections::BTreeSet;
 
-use eventfull_core::{AnchorOwned, ClipSource, ClockKey, Colour, EntryRef, OnOwned, Place, TickSpan, TrackId};
+use eventfull_core::{
+    AnchorOwned, CLIP_PATH, ClipOwned, ClipSource, ClockKey, Colour, EntryRef, OnOwned, Place, Tick, TickSpan, Ticks, TrackId,
+    UserItemOwned,
+};
 use eventfull_time::{ClockMap, MapError, MapSegment};
 use exact_units::Ratio64;
 
 use crate::edit::{ShownItem, UserPayload};
-use crate::{EditIntent, ItemVersion};
+use crate::{EditIntent, IntentError, ItemChange, ItemVersion};
 
 /// One clip as one track's lane draws it: the span of its anchor on that track and the sources playing there.
 #[derive(Debug, Clone, PartialEq)]
@@ -96,8 +104,11 @@ pub fn source_map(source: &ClipSource, span: TickSpan, edit: ClockKey) -> Result
     ClockMap::new(source.clock, edit, vec![segment]).map_err(SourceMapError::Map)
 }
 
-/// The clip among `items` that the clip `intent` places or moves would lie over on one of its tracks; none for
-/// another intent, or for a clip that lies clear. Clips that only touch lie clear.
+/// The clip among `items` that the clip `intent` places or moves would lie over on one of its tracks.
+///
+/// None for another intent, or for a clip that lies clear; clips that only touch lie clear. Of an
+/// [EditIntent::Items], every clip it puts is checked against the clips as they would be after it: those it leaves and
+/// those it puts.
 pub fn overlap(intent: &EditIntent, items: &[ShownItem]) -> Option<EntryRef> {
     let (anchors, own) = match intent {
         EditIntent::PlaceClip { anchors, .. } => (anchors.clone(), None),
@@ -105,6 +116,7 @@ pub fn overlap(intent: &EditIntent, items: &[ShownItem]) -> Option<EntryRef> {
             let moved = crate::intent::moved_clip(item, *by, *onto).ok()?;
             (moved.anchors, Some(item.id))
         }
+        EditIntent::Items { changes } => return overlap_after(changes, items),
         _ => return None,
     };
     items
@@ -112,6 +124,197 @@ pub fn overlap(intent: &EditIntent, items: &[ShownItem]) -> Option<EntryRef> {
         .filter(|s| Some(s.item.id) != own && matches!(s.payload, UserPayload::Clip(_)))
         .find(|s| s.item.anchors.iter().any(|b| anchors.iter().any(|a| lies_over(a, b))))
         .map(|s| s.item.id)
+}
+
+/// The clip a clip that `changes` put would lie over, among the clips of `items` it leaves and those it puts.
+fn overlap_after(changes: &[ItemChange], items: &[ShownItem]) -> Option<EntryRef> {
+    let mut changed = BTreeSet::new();
+    let mut put = Vec::new();
+    for c in changes {
+        match c {
+            ItemChange::Replace { item, with, .. } => {
+                changed.insert(item.id);
+                put.push(with);
+            }
+            ItemChange::Delete { item, .. } => _ = changed.insert(item.id),
+            ItemChange::New(item) => put.push(item),
+        }
+    }
+    let put: Vec<&UserItemOwned> = put.into_iter().filter(|i| i.clip().is_some()).collect();
+    let kept = items.iter().filter(|s| !changed.contains(&s.item.id) && matches!(s.payload, UserPayload::Clip(_)));
+    let over = |a: &UserItemOwned, b: &UserItemOwned| a.anchors.iter().any(|x| b.anchors.iter().any(|y| lies_over(x, y)));
+    for (k, a) in put.iter().enumerate() {
+        if let Some(b) = kept.clone().find(|b| over(a, &b.item)) {
+            return Some(b.item.id);
+        }
+        if let Some(b) = put.iter().skip(k + 1).find(|b| over(a, b)) {
+            return Some(b.id);
+        }
+    }
+    None
+}
+
+/// Clip `item` cut at tick `at` of its anchors' clock (TL-164).
+///
+/// The piece before keeps its id, the piece after takes `id`. Each anchor `at` lies inside is cut there, and each source over it at the matching tick of its range, rounded
+/// down to a tick of the source's clock; an anchor wholly on one side goes with that piece, and both keep the name,
+/// colour, effects and parent. None when `at` lies inside no anchor.
+///
+/// # Errors
+///
+/// [IntentError::NotAClip] for an item that holds no clip, [IntentError::Clocks] for anchors on several clocks,
+/// [IntentError::Instant] for a source whose piece would be an instant.
+pub fn split_clip(item: &UserItemOwned, at: Tick, id: EntryRef) -> Result<Option<(UserItemOwned, UserItemOwned)>, IntentError> {
+    let clip = clip_of(item)?;
+    let spans = spans_of(item)?;
+    if !spans.iter().any(|s| s.start() < at && at < s.end()) {
+        return Ok(None);
+    }
+    let mut before = Piece::default();
+    let mut after = Piece::default();
+    for (k, span) in spans.iter().enumerate() {
+        let anchor = item.anchors.get(k).ok_or(IntentError::NotAClip)?;
+        let sources = clip.sources.iter().filter(|s| usize::from(s.anchor) == k);
+        if span.end() <= at {
+            before.add(anchor, *span, sources.copied())?;
+        } else if span.start() >= at {
+            after.add(anchor, *span, sources.copied())?;
+        } else {
+            let mut early = Vec::new();
+            let mut late = Vec::new();
+            for s in sources {
+                let mid = cut_range(s.range, *span, at)?;
+                early.push(ClipSource {
+                    range: TickSpan::new(s.range.start(), mid).ok_or(IntentError::Instant)?,
+                    ..*s
+                });
+                late.push(ClipSource {
+                    range: TickSpan::new(mid, s.range.end()).ok_or(IntentError::Instant)?,
+                    ..*s
+                });
+            }
+            before.add(anchor, TickSpan::new(span.start(), at).ok_or(IntentError::Instant)?, early)?;
+            after.add(anchor, TickSpan::new(at, span.end()).ok_or(IntentError::Instant)?, late)?;
+        }
+    }
+    let piece = |p: Piece, id: EntryRef| -> Result<UserItemOwned, IntentError> {
+        let payload = crate::typed(CLIP_PATH, &ClipOwned { sources: p.sources, ..clip.clone() })?;
+        Ok(UserItemOwned { id, anchors: p.anchors, payload, ..item.clone() })
+    };
+    Ok(Some((piece(before, item.id)?, piece(after, id)?)))
+}
+
+/// The changes that cut every clip of `items` on `clock` that `at` lies inside, at `at` (TL-164): each clip put again
+/// as its piece before, and its piece after new. Empty when `at` lies inside no clip.
+///
+/// # Errors
+///
+/// As [split_clip].
+pub fn split_at(items: &[ShownItem], at: Tick, clock: ClockKey) -> Result<Vec<ItemChange>, IntentError> {
+    let mut changes = Vec::new();
+    let mut k = 0;
+    for shown in items.iter().filter(|s| matches!(s.payload, UserPayload::Clip(_))) {
+        if shown.item.anchors.first().is_none_or(|a| a.clock != clock) {
+            continue;
+        }
+        if let Some((before, after)) = split_clip(&shown.item, at, ItemChange::placeholder(k))? {
+            k += 1;
+            changes.push(ItemChange::Replace { read_at: shown.version, item: shown.item.clone(), with: before });
+            changes.push(ItemChange::New(after));
+        }
+    }
+    Ok(changes)
+}
+
+/// The changes that delete clip `id` of `items` and close its gap (TL-165).
+///
+/// Every later clip on its clock that lies on one of its tracks, or on a track `locked` holds in sync, moves back by the gap's length, all its tracks alike so
+/// linked picture and sound stay together. The gap runs from the first to the last tick of the clip's anchors; a clip
+/// is later when none of its anchors starts before the gap ends.
+///
+/// # Errors
+///
+/// [IntentError::Gone] for an item not among `items`, [IntentError::NotAClip] for one that holds no clip,
+/// [IntentError::Clocks] for anchors on several clocks, [IntentError::OutOfRange] for a move past the clock's start.
+pub fn ripple_delete(items: &[ShownItem], id: EntryRef, locked: &dyn Fn(TrackId) -> bool) -> Result<Vec<ItemChange>, IntentError> {
+    let shown = items.iter().find(|s| s.item.id == id).ok_or(IntentError::Gone { item: id })?;
+    clip_of(&shown.item)?;
+    let spans = spans_of(&shown.item)?;
+    let gap = spans.iter().copied().reduce(|a, b| a.hull(b)).ok_or(IntentError::NotAClip)?;
+    let len = gap.len().ok_or(IntentError::OutOfRange)?;
+    let back = Ticks(len.0.checked_neg().ok_or(IntentError::OutOfRange)?);
+    let clock = shown.item.anchors.first().map(|a| a.clock);
+    let own: BTreeSet<TrackId> = shown.item.anchors.iter().filter_map(|a| a.on.track()).collect();
+    let rippled = |t: TrackId| own.contains(&t) || locked(t);
+    let mut later: Vec<(Tick, &ShownItem)> = Vec::new();
+    for s in items.iter().filter(|s| s.item.id != id && matches!(s.payload, UserPayload::Clip(_))) {
+        if s.item.anchors.iter().any(|a| Some(a.clock) != clock) || !s.item.anchors.iter().any(|a| a.on.track().is_some_and(rippled)) {
+            continue;
+        }
+        let Ok(spans) = spans_of(&s.item) else { continue };
+        let Some(start) = spans.iter().map(|sp| sp.start()).min() else {
+            continue;
+        };
+        if start >= gap.end() {
+            later.push((start, s));
+        }
+    }
+    later.sort_by_key(|(start, s)| (*start, s.item.id));
+    let mut changes = vec![ItemChange::Delete { read_at: shown.version, item: shown.item.clone() }];
+    for (_, s) in later {
+        let with = crate::intent::moved_clip(&s.item, back, None)?;
+        changes.push(ItemChange::Replace { read_at: s.version, item: s.item.clone(), with });
+    }
+    Ok(changes)
+}
+
+/// The anchors and sources of one piece of a split clip, the sources' anchors counted in the piece.
+#[derive(Default)]
+struct Piece {
+    anchors: Vec<AnchorOwned>,
+    sources: Vec<ClipSource>,
+}
+
+impl Piece {
+    /// `anchor` over `span`, with `sources`.
+    fn add(&mut self, anchor: &AnchorOwned, span: TickSpan, sources: impl IntoIterator<Item = ClipSource>) -> Result<(), IntentError> {
+        let k = u16::try_from(self.anchors.len()).ok().ok_or(IntentError::TooMany)?;
+        self.anchors.push(AnchorOwned { place: Place::Span(span), ..anchor.clone() });
+        self.sources.extend(sources.into_iter().map(|s| ClipSource { anchor: k, ..s }));
+        Ok(())
+    }
+}
+
+/// The clip `item` holds.
+fn clip_of(item: &UserItemOwned) -> Result<ClipOwned, IntentError> {
+    item.clip().and_then(Result::ok).ok_or(IntentError::NotAClip)
+}
+
+/// The span of each anchor of clip `item`, all on one clock.
+fn spans_of(item: &UserItemOwned) -> Result<Vec<TickSpan>, IntentError> {
+    let clock = item.anchors.first().map(|a| a.clock);
+    item.anchors
+        .iter()
+        .map(|a| match a.place {
+            Place::Span(s) if Some(a.clock) == clock => Ok(s),
+            Place::Span(_) => Err(IntentError::Clocks),
+            _ => Err(IntentError::NotAClip),
+        })
+        .collect()
+}
+
+/// The tick of `range` that plays at `at` of `span`, rounded down to a tick of the range's clock; refused where it
+/// leaves either piece of the range an instant.
+fn cut_range(range: TickSpan, span: TickSpan, at: Tick) -> Result<Tick, IntentError> {
+    let into = i128::from(at.0) - i128::from(span.start().0);
+    let span_len = i128::from(span.end().0) - i128::from(span.start().0);
+    let range_len = i128::from(range.end().0) - i128::from(range.start().0);
+    let offset = (into * range_len).div_euclid(span_len);
+    let mid = i64::try_from(i128::from(range.start().0) + offset).ok().ok_or(IntentError::OutOfRange)?;
+    if mid <= range.start().0 || mid >= range.end().0 {
+        return Err(IntentError::Instant);
+    }
+    Ok(Tick(mid))
 }
 
 /// Whether two anchors lie over each other: spans of one track on one clock sharing more than a tick's edge.
@@ -122,7 +325,7 @@ fn lies_over(a: &AnchorOwned, b: &AnchorOwned) -> bool {
     ta == tb && a.clock == b.clock && sa.start() < sb.end() && sb.start() < sa.end()
 }
 
-/// Whether `def` defines an edit track: its items are clips ([CLIP_PATH](eventfull_core::CLIP_PATH)), a producer's
+/// Whether `def` defines an edit track: its items are clips ([CLIP_PATH]), a producer's
 /// derived ones, and a person's clips are user items on it.
 pub fn is_clip_track(def: &ww_tape::TrackDefOwned) -> bool {
     matches!(&def.items, ww_tape::ItemsOwned::WireWeaver { item: Some(t), .. } if eventfull_core::is_clip(t))

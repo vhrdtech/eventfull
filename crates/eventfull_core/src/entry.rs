@@ -112,7 +112,7 @@ impl EntryRef {
     /// above it, so it never names an entry. None for a run's entry, or an ordinal or `k` past that room.
     pub fn item_id(&self, k: usize) -> Option<Self> {
         let Self::Project(p) = self else { return None };
-        if p.ordinal >> SHIFT != 0 || k >= crate::PUT_ITEMS_MAX {
+        if p.ordinal >> SHIFT != 0 || k >= crate::PUT_ITEMS_MAX.max(crate::EDIT_ITEMS_MAX) {
             return None;
         }
         let k = u64::try_from(k).ok()?.checked_add(1)?;
@@ -228,6 +228,26 @@ pub enum Call<'i> {
     /// New user items put by one entry, so one undo takes them all back: an import.
     #[since = "w2.1"]
     PutItems(PutItems<'i>),
+    /// User items put and deleted by one entry, in order, so one undo takes them all back: a split, a ripple delete.
+    #[since = "w4.2"]
+    EditItems(EditItems<'i>),
+}
+
+/// User items one entry changes, in order and all or none, at most [EDIT_ITEMS_MAX](crate::EDIT_ITEMS_MAX). A new item
+/// put by edit `k` has the id [EntryRef::item_id] of the entry and `k`; a put of an item the project held before keeps
+/// its id.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+pub struct EditItems<'i> {
+    pub edits: RefVec<'i, ItemEdit<'i>>,
+}
+
+/// One change of an [EditItems].
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq), ww_repr = u4)]
+pub enum ItemEdit<'i> {
+    /// A user item put: new, or over the one with its id.
+    Put(UserItem<'i>),
+    /// A user item deleted with its children.
+    Delete(DeleteItem),
 }
 
 /// New user items one entry puts, at most [PUT_ITEMS_MAX](crate::PUT_ITEMS_MAX). Item `k` of them has the id

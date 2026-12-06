@@ -1610,15 +1610,31 @@ checked against the code on 3 Dec 2026.
     `eventfull_timeline/src/widget/clips.rs`, `widget/edit.rs`; gallery page Clips; `SampleStore::with_clips`.
   - Tested: core `tests/it/clip.rs`; view `tests/it/clips.rs` (place, move, remove, undo, redo, reopen); timeline
     kittest `tests/ui/clips.rs`. Open: clips on another clock than the view's (TL-112); a derived clip's drawing; unlink.
-- 📋 **TL-164 blade**
-  - Blade splits every linked clip under the pointer at the click; a split at the playhead needs no tool.
-  - Open: a blade tool that stays picked breaks "No modes for navigation" (survey); the host chooses whether a blade key
-    picks a tool or splits once.
-- 📋 **TL-165 ripple-delete**
-  - Delete of a clip leaves a gap (lift); ripple delete closes the gap and moves every later clip of every sync-locked
-    track by the same time, so linked sound and picture stay in sync. One step, one undo.
-  - Every lane is sync-locked by default, so a ripple moves all of them; a lane's lock is turned off by hand (a music bed
-    kept in place). Open: user items of other lanes (markers, comments) moving with the clips.
+- ✅ **TL-164 blade**
+  - The blade (B) stays picked until Escape: a click on a clip cuts it at the click on every track it lies on. A split at
+    the playhead (Ctrl+B) needs no tool and cuts every clip under it. A host binds either key; neither is a mode for
+    navigation.
+  - A cut is one entry (`Call::EditItems`): the piece before keeps the clip's id, the piece after is new, both linked
+    and with the name, colour, effects and parent. Each source is cut at the tick of its range its span reaches,
+    rounded down to a source tick; a cut that would leave a source an instant is refused.
+  - Where: `eventfull_core/src/entry.rs` (`EditItems`), `model.rs`; `eventfull_view/src/clips.rs` (`split_clip`,
+    `split_at`), `intent.rs` (`EditIntent::Items`, `ItemChange`), `edit/mod.rs` (`Editor::edit_items`, `blade`,
+    `split_at`); `eventfull_timeline/src/widget/edit.rs`.
+  - Tested: core `tests/it/clip.rs`; view `tests/it/clips.rs`; timeline kittest
+    `a_blade_cuts_a_pair_and_a_ripple_closes_the_gap_on_both_tracks`.
+- ✅ **TL-165 ripple-delete**
+  - Delete of a clip leaves a gap (lift); ripple delete (Shift+Delete) closes it: every later clip of the clip's tracks
+    and of every sync-locked track moves back by the gap's length, all its tracks alike, so linked sound and picture
+    stay in sync. One entry, one undo; a move onto a clip lying over the gap is refused (`IntentError::Overlap`).
+  - Every lane is sync-locked by default; a lane's lock is turned off in its menu or by `lanes.sync_lock`
+    (`LaneDef::sync_off`, view wire w5.2), keeping its clips in place unless the ripple starts on it.
+  - `Editor::edit_items` changes several items in one entry for a host's own edits; an item changed since it was read
+    is refused, not kept as a conflict.
+  - Where: `eventfull_view/src/clips.rs` (`ripple_delete`), `edit/mod.rs` (`Editor::ripple_delete`,
+    `set_unlocked`), `layout.rs`, `command.rs`; `eventfull_timeline/src/widget/lane_menu.rs`.
+  - Tested: as TL-164; view `a_ripple_leaves_an_unlocked_track_in_place`, `a_lanes_sync_lock_is_set_by_command`,
+    `a_lane_saved_before_its_sync_lock_is_locked`. Open: user items of other lanes (markers, comments) moving with the
+    clips; a ripple of a selected gap.
 - 📋 **TL-166 trim-edges**
   - A clip's edge drags either way within its source; the linked clip follows unless a modifier unlinks it; edges snap
     to the playhead and other edges (IX-6).

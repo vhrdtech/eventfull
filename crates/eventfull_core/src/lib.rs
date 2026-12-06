@@ -48,10 +48,10 @@ mod run;
 mod user;
 
 pub use entry::{
-    Abort, Actor, Attach, Call, Combine, Compact, Create, Cut, DeleteItem, Detach, DropMapSegment, EndMirror, Entry, EntryRef, EntryTrack,
-    FactRef, FileId, Frontier, Gap, HeadRef, Keep, MirrorFailed, NewItem, OpenId, Opened, Pin, ProjectId, ProjectRef, Prune, PruneTrack,
-    Put, PutItems, PutMapSegment, Reach, Redo, Relink, RestorePoint, Revert, RunOnly, SavedAs, SetMirror, StoreTransaction, Stretch,
-    Tracks, Undo, Unpin, Withdraw,
+    Abort, Actor, Attach, Call, Combine, Compact, Create, Cut, DeleteItem, Detach, DropMapSegment, EditItems, EndMirror, Entry, EntryRef,
+    EntryTrack, FactRef, FileId, Frontier, Gap, HeadRef, ItemEdit, Keep, MirrorFailed, NewItem, OpenId, Opened, Pin, ProjectId, ProjectRef,
+    Prune, PruneTrack, Put, PutItems, PutMapSegment, Reach, Redo, Relink, RestorePoint, Revert, RunOnly, SavedAs, SetMirror,
+    StoreTransaction, Stretch, Tracks, Undo, Unpin, Withdraw,
 };
 /// The time model, with its wire forms (feature `shrink_wrap` of `eventfull_time`).
 pub use eventfull_time;
@@ -78,15 +78,15 @@ pub use run::{
 };
 pub use user::{
     ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDef, ActorId, ActorKind, Anchor, CLIP_EFFECTS_MAX, CLIP_NAME_BYTES_MAX, CLIP_PATH,
-    CLIP_SOURCES_MAX, Clip, ClipSource, Colour, Comment, DrawOn, Drawing, Grade, Label, Marker, MarkerKind, On, PUT_ITEMS_MAX, Place,
-    Point, Shape, TAG_BYTES_MAX, TAGS_MAX, TEXT_BYTES_MAX, ThreadState, UserItem,
+    CLIP_SOURCES_MAX, Clip, ClipSource, Colour, Comment, DrawOn, Drawing, EDIT_ITEMS_MAX, Grade, Label, Marker, MarkerKind, On,
+    PUT_ITEMS_MAX, Place, Point, Shape, TAG_BYTES_MAX, TAGS_MAX, TEXT_BYTES_MAX, ThreadState, UserItem,
 };
 
 #[cfg(feature = "std")]
 pub use entry::{
-    AbortOwned, AttachOwned, CallOwned, CombineOwned, CompactOwned, CreateOwned, CutOwned, EndMirrorOwned, EntryOwned, KeepOwned,
-    MirrorFailedOwned, NewItemOwned, OpenedOwned, PruneOwned, PutItemsOwned, PutOwned, RelinkOwned, RestorePointOwned, SetMirrorOwned,
-    StoreTransactionOwned, TracksOwned, WithdrawOwned,
+    AbortOwned, AttachOwned, CallOwned, CombineOwned, CompactOwned, CreateOwned, CutOwned, EditItemsOwned, EndMirrorOwned, EntryOwned,
+    ItemEditOwned, KeepOwned, MirrorFailedOwned, NewItemOwned, OpenedOwned, PruneOwned, PutItemsOwned, PutOwned, RelinkOwned,
+    RestorePointOwned, SetMirrorOwned, StoreTransactionOwned, TracksOwned, WithdrawOwned,
 };
 #[cfg(feature = "std")]
 pub use eventfull_time::{ClockDefOwned, ClockMapDefOwned};
@@ -266,4 +266,9 @@ pub trait Project {
     /// one that breaks a rule of user items; then none is put.
     #[since = "w2.1"]
     fn put_items(items: PutItems<'i>) -> Result<EntryRef, Refusal>;
+    /// User items put and deleted, in order, one entry. Refused past [EDIT_ITEMS_MAX], for a new item with another id
+    /// than its edit's place gives, a delete of an item the project lacks, or an item that breaks a rule of user items;
+    /// then none is changed.
+    #[since = "w4.2"]
+    fn edit_items(items: EditItems<'i>) -> Result<EntryRef, Refusal>;
 }

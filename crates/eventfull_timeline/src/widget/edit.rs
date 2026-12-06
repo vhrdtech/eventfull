@@ -224,7 +224,8 @@ impl Editing {
         }
     }
 
-    /// Presses, drags and clicks on one item: a click selects, a double click renames, a drag moves or resizes.
+    /// Presses, drags and clicks on one item: a click selects, a double click renames, a drag moves or resizes; with
+    /// the blade picked, a click on a clip cuts it there (TL-164).
     fn interact(
         &mut self,
         ui: &Ui,
@@ -241,6 +242,9 @@ impl Editing {
         let mut handle = Handle::Body;
         // a clip's edges are trimmed by TL-166, not stretched here
         let clip = matches!(shown.payload, UserPayload::Clip(_));
+        if clip && self.editor.blading() {
+            return self.cut(ui, s, &resp, shown.item.id, frame.rect);
+        }
         if !clip && shown.item.anchor().is_some_and(|a| matches!(a.place, Place::Span(_))) && b - a >= f64::from(3.0 * HANDLE_PX) {
             for (h, at) in [(Handle::Start, a), (Handle::End, b)] {
                 let r = frame.rect(at - f64::from(HANDLE_PX), at + f64::from(HANDLE_PX), 0.0, frame.thick());
@@ -267,6 +271,18 @@ impl Editing {
             self.focus = true;
         }
         None
+    }
+
+    /// With the blade picked, a click on clip `id` on `row` cuts it and every track it lies on at the click (TL-164).
+    fn cut(&mut self, ui: &Ui, s: &Scene<'_>, resp: &egui::Response, id: EntryRef, row: Rect) -> Option<EditEvent> {
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
+        if !resp.clicked() {
+            return None;
+        }
+        let t = resp.interact_pointer_pos().and_then(|p| tick_at(s, row, p))?;
+        EditEvent::of(self.editor.blade(s.store, id, t))
     }
 
     /// A drag of `shown` by `handle` begins where the pointer was pressed.

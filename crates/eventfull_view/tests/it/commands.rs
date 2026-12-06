@@ -116,6 +116,7 @@ fn ids_are_unique_and_parse_back() {
         Command::SetLaneColour(TrackId(4), LaneColour::rgb(0x3a, 0x7b, 0xd5)),
         Command::DefaultLaneColour(TrackId(4)),
         Command::SetLaneForm(TrackId(4), eventfull_view::icons::LaneForm::Icons),
+        Command::SetLaneSyncLock(TrackId(4), false),
     ];
     assert_eq!(samples.iter().map(Command::id).collect::<BTreeSet<_>>(), ids, "every listed command has a variant");
     for c in samples {
@@ -467,4 +468,20 @@ fn the_fullscreen_command_shows_the_viewer_and_puts_it_back() {
         assert_eq!(v.viewer_fullscreen(), on);
     }
     assert!(!history.can_undo(), "no layout change");
+}
+
+/// `lanes.sync_lock` turns a lane's sync lock off and on (TL-165); undo takes it back.
+#[test]
+fn a_lanes_sync_lock_is_set_by_command() {
+    let env = Env::new();
+    let mut v = view(0.0, 1.0);
+    let mut layout = LayoutOwned::new("x");
+    let mut h = CommandHistory::new();
+    let args = vec![CommandArg::Track(TrackId(3)), CommandArg::Bool(false)];
+    let cmd = Command::from_id("lanes.sync_lock", args.clone()).expect("a command");
+    assert_eq!((cmd.args(), cmd.clone()), (args, Command::SetLaneSyncLock(TrackId(3), false)));
+    apply(&cmd, &mut v, &mut layout, &mut h, &env).expect("off");
+    assert_eq!(layout.lane(TrackId(3)).map(LaneDef::sync_locked), Some(false));
+    apply(&Command::UndoLayout, &mut v, &mut layout, &mut h, &env).expect("undoes");
+    assert!(layout.lane(TrackId(3)).is_none_or(LaneDef::sync_locked), "locked again");
 }

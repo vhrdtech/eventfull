@@ -1,6 +1,8 @@
 //! Clips of edit tracks in the widget (TL-163): a host places a linked clip of a camera on a picture and a sound
 //! track; the picture track draws its frames, the sound track the camera's level as a waveform, both cut to the clip;
-//! a drag moves both halves, Delete removes both, and each step is undone by the actor's undo key.
+//! a drag moves both halves, Delete removes both, and each step is undone by the actor's undo key. The blade cuts a
+//! linked pair at a click, Delete lifts one piece and Shift+Delete ripple-deletes another, every later clip of both
+//! tracks moving back by its length, each undone in one step (TL-164, TL-165).
 
 use std::sync::Arc;
 
@@ -104,15 +106,20 @@ fn video() -> Arc<SampleVideo> {
 
 /// The host places the camera's frames and level, [PLAYS_NS] of them, at [AT_NS] on both edit tracks.
 fn place(h: &mut Harness<'_, State>) -> EntryRef {
+    place_at(h, AT_NS, "take 1")
+}
+
+/// The host places the camera's frames and level, [PLAYS_NS] of them, at `at_ns` on both edit tracks, named `name`.
+fn place_at(h: &mut Harness<'_, State>, at_ns: (i64, i64), name: &str) -> EntryRef {
     let [v1, a1] = edit(h);
     let [frames, level] = h.state().sample.media.expect("the camera");
-    let span = TickSpan::new(Tick(AT_NS.0), Tick(AT_NS.1)).expect("a span");
+    let span = TickSpan::new(Tick(at_ns.0), Tick(at_ns.1)).expect("a span");
     let range = TickSpan::new(Tick(PLAYS_NS.0), Tick(PLAYS_NS.1)).expect("a range");
     let host = h.state().view.clock().key();
     let on = |track| AnchorOwned { clock: host, place: Place::Span(span), on: OnOwned::Track(track) };
     let source = |anchor, track| ClipSource { anchor, track, clock: MEDIA_CLOCK, range };
     let clip = ClipOwned {
-        name: "take 1".into(),
+        name: name.into(),
         colour: None,
         sources: vec![source(0, frames), source(1, level)],
         effects: Vec::new(),
@@ -125,11 +132,16 @@ fn place(h: &mut Harness<'_, State>) -> EntryRef {
     id
 }
 
-/// Where clip `id` lies on `track`'s lane on screen, from the clips the editor read.
+/// Where the first clip lies on `track`'s lane on screen, from the clips the editor read.
 fn clip_rect(h: &Harness<'_, State>, track: TrackId) -> Option<Rect> {
+    clip_rect_at(h, track, 0)
+}
+
+/// Where clip `n` in time order lies on `track`'s lane on screen, from the clips the editor read.
+fn clip_rect_at(h: &Harness<'_, State>, track: TrackId, n: usize) -> Option<Rect> {
     let t = timeline(h);
     let on = clips_on(t.editor().expect("editing").items(), track, h.state().view.clock().key());
-    let span = on.first()?.span;
+    let span = on.get(n)?.span;
     let lane = t.lane_rect(track)?;
     let w = h.state().view.window();
     let x = |tick: Tick| lane.left() + ((tick.0 as f64 * 1e-9 - w.start_s()) / w.span_s()) as f32 * lane.width();
@@ -233,4 +245,70 @@ fn a_drag_moves_both_halves_and_delete_removes_both() {
     assert_eq!(spans(&h), moved, "the remove undone");
     key(&mut h, Modifiers::COMMAND, Key::Z);
     assert_eq!(spans(&h), before, "the move undone");
+}
+
+fn click(h: &mut Harness<'_, State>, at: Pos2) {
+    let press = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(at));
+    h.step();
+    h.event(press(true));
+    h.event(press(false));
+    h.step();
+    settle(h);
+}
+
+/// B picks the blade and a click cuts the linked pair at the click on both tracks; Escape drops it. Delete lifts the
+/// first piece and leaves its gap; Shift+Delete on the second closes its gap, the later clip moving back on both
+/// tracks by the piece's length. Ctrl+Z undoes each step in one.
+#[test]
+fn a_blade_cuts_a_pair_and_a_ripple_closes_the_gap_on_both_tracks() {
+    let mut h = harness();
+    let [v1, a1] = edit(&h);
+    place(&mut h);
+    place_at(&mut h, (270_000_000, 290_000_000), "take 2");
+    let placed = spans(&h);
+    assert_eq!(placed[0], placed[1], "linked: the same spans on both tracks");
+
+    key(&mut h, Modifiers::NONE, Key::B);
+    assert!(timeline(&h).editor().expect("editing").blading(), "B picks the blade");
+    let rect = clip_rect(&h, v1).expect("on screen");
+    click(&mut h, rect.center());
+    let cut = spans(&h);
+    assert_eq!(cut[0].len(), 3, "the first clip cut in two: {cut:?}");
+    assert_eq!(cut[0], cut[1], "both tracks cut at the same tick");
+    let at = cut[0][0].1;
+    assert!((at - 200_000_000).abs() < 1_000_000, "cut where clicked, about 0.2 s: {at}");
+    assert_eq!(cut[0][1].0, at, "the pieces touch");
+    key(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(!timeline(&h).editor().expect("editing").blading(), "Escape drops the blade");
+
+    let first = clip_rect_at(&h, a1, 0).expect("on screen").center();
+    click(&mut h, first);
+    key(&mut h, Modifiers::NONE, Key::Delete);
+    let lifted = spans(&h);
+    assert_eq!(lifted[0], vec![cut[0][1], cut[0][2]], "a lift leaves its gap");
+    assert_eq!(lifted[1], lifted[0], "on both tracks");
+
+    let second = clip_rect_at(&h, v1, 0).expect("on screen").center();
+    click(&mut h, second);
+    key(&mut h, Modifiers::SHIFT, Key::Delete);
+    let rippled = spans(&h);
+    let piece = cut[0][1].1 - cut[0][1].0;
+    let later = cut[0][2];
+    assert_eq!(
+        rippled[0],
+        vec![(later.0 - piece, later.1 - piece)],
+        "the later clip moved back by the piece's length"
+    );
+    assert_eq!(rippled[1], rippled[0], "on both tracks");
+
+    for (step, want) in [("ripple", &lifted), ("lift", &cut), ("blade", &placed)] {
+        key(&mut h, Modifiers::COMMAND, Key::Z);
+        assert_eq!(&spans(&h), want, "{step} undone in one step");
+    }
 }
