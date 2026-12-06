@@ -59,7 +59,7 @@ use eventfull_view::ruler::{DateStyle, LabelFit, RulerInput, RulerLayout, RulerS
 use eventfull_view::{GroupKeyOwned, Orientation, Spans, TimeAxis, ViewState, Viewport, WindowError};
 
 use crate::input::{self, WheelTurn};
-use crate::ruler;
+use crate::ruler::{self, RulerPick};
 use crate::theme::Theme;
 
 /// What fills the lanes: the host's lane painters.
@@ -143,6 +143,8 @@ pub struct WindowResponse {
     /// Where the hover line was drawn this frame, in points along time from the lanes' start (TL-188); none while the
     /// pointer is not over the lanes, the marker column or the ruler.
     pub hover_line: Option<f32>,
+    /// Where on screen a click on the ruler opens a fold or skips an idle stretch, laid out this frame (TL-50).
+    pub picks: Vec<(Rect, RulerPick)>,
 }
 
 /// An [Area] of the arrangement as a screen rect from `origin`.
@@ -222,7 +224,8 @@ pub fn show(
     let width_button = width::place(&painter, theme, r(a.readout), view);
     chrome::readout(&painter, origin, theme, view, input, width_button.left());
     let hover = hover_pos(ui).and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
-    let nav = navigate(ui, origin, view, input, scroll)?;
+    let picks = ruler::picks(&painter, r(a.ruler), theme, &ruler_layout);
+    let nav = navigate(ui, origin, view, (input, &picks), scroll)?;
     // over the lanes' own response, so the chips and the bar take the pointer
     chrome::overflow(ui, &painter, origin, theme, a, scroll);
     width::show(ui, &painter, theme, width_button, view)?;
@@ -239,6 +242,7 @@ pub fn show(
         selected: nav.selected,
         settings,
         hover_line,
+        picks,
     })
 }
 
@@ -321,7 +325,13 @@ struct Nav {
 }
 
 /// The wheel, drags and clicks over the lanes, the ruler and the marker column.
-fn navigate(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowInput, scroll: &mut f32) -> Result<Nav, WindowError> {
+fn navigate(
+    ui: &Ui,
+    origin: Pos2,
+    view: &mut ViewState,
+    (input, picks): (&WindowInput, &[(Rect, RulerPick)]),
+    scroll: &mut f32,
+) -> Result<Nav, WindowError> {
     let a = input.arrangement;
     let Some(vp) = Viewport::new(f64::from(a.along_len())) else {
         return Ok(Nav::default());
@@ -340,7 +350,9 @@ fn navigate(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowInput, sc
     }
     let does = select::does(ui, origin, view, input, &lanes);
     let selected = does == select::Does::Select && select::drag(ui, origin, view, input, &lanes)?;
-    let scrubbed = drag_cursor(ui, (origin, timed), view, input, ([&lanes, &ruler, &marks], does == select::Does::Scrub))?;
+    let picked = ruler_pick(ui, view, &ruler, picks)?;
+    let scrubs = (does == select::Does::Scrub, !picked);
+    let scrubbed = drag_cursor(ui, (origin, timed), view, input, ([&lanes, &ruler, &marks], scrubs))?;
     // a drag along time past the lanes' ends pans the view; the next frame's drag goes on from there
     let along_time = does != select::Does::Nothing || ruler.dragged_by(PointerButton::Primary) || marks.dragged_by(PointerButton::Primary);
     if along_time {
@@ -348,6 +360,28 @@ fn navigate(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowInput, sc
     }
     wheel(ui, (origin, timed), view, a, scroll)?;
     Ok(Nav { clicked, scrubbed, selected })
+}
+
+/// A click on the ruler over a fold's band opens its idle stretch; over a skip pill, it moves the view past the
+/// stretch by its length (TL-50). The pointer shows a hand over either. Whether a click picked one.
+fn ruler_pick(ui: &Ui, view: &mut ViewState, ruler: &egui::Response, picks: &[(Rect, RulerPick)]) -> Result<bool, WindowError> {
+    // a pill lies over a band: the last laid out is on top
+    let pick_at = |p: Pos2| picks.iter().rev().find(|(r, _)| r.contains(p)).map(|(_, k)| *k);
+    if ruler.hovered() && ruler.hover_pos().and_then(pick_at).is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let Some(pick) = ruler.clicked().then(|| ruler.interact_pointer_pos()).flatten().and_then(pick_at) else {
+        return Ok(false);
+    };
+    match pick {
+        RulerPick::Open(span) => view.open_fold(span),
+        RulerPick::Skip(span) => {
+            let (w, clock) = (view.window(), view.clock());
+            let d = w.seconds_of(clock, span.end())? - w.seconds_of(clock, span.start())?;
+            view.pan_s(d)?;
+        }
+    }
+    Ok(true)
 }
 
 /// A click on the lanes puts the cursor, a double-click fits the run, a right-drag zooms; where a click was.
@@ -437,14 +471,14 @@ fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arran
 /// Drags the cursor (a scrub); whether it moved.
 ///
 /// A primary drag on the lanes (when `lanes_scrub`), the ruler or the marker column (`over`, in that order), or a click
-/// on the ruler, puts the cursor under the pointer; a drag from the cursor's line keeps its distance. The resize pointer
+/// on the ruler that picked nothing else (`ruler_scrub`), puts the cursor under the pointer; a drag from the cursor's line keeps its distance. The resize pointer
 /// shows over the line and while dragging.
 fn drag_cursor(
     ui: &Ui,
     (origin, timed): (Pos2, Rect),
     view: &mut ViewState,
     input: &WindowInput,
-    (over, lanes_scrub): ([&egui::Response; 3], bool),
+    (over, (lanes_scrub, ruler_scrub)): ([&egui::Response; 3], (bool, bool)),
 ) -> Result<bool, WindowError> {
     let a = input.arrangement;
     let len = f64::from(a.along_len());
@@ -452,7 +486,7 @@ fn drag_cursor(
     let cursor = along_cursor(view, input);
     let near_line = |p: Pos2| cursor.is_some_and(|c| (c - along(p)).abs() <= f64::from(CURSOR_GRAB_PX));
     let [_, ruler, _] = over;
-    let ruler_click = ruler.clicked().then(|| ruler.interact_pointer_pos()).flatten();
+    let ruler_click = (ruler_scrub && ruler.clicked()).then(|| ruler.interact_pointer_pos()).flatten();
     let scrubs = over.into_iter().enumerate().filter(|(i, _)| *i > 0 || lanes_scrub).map(|(_, x)| x);
     let at = match scrubs.into_iter().find(|x| x.dragged_by(PointerButton::Primary)) {
         Some(x) => x.interact_pointer_pos().map(|p| along(p) + grab_offset(ui, x, cursor, near_line, along)),

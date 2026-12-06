@@ -49,6 +49,12 @@ impl Spans {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// The stretches between these, each from one's end to the next one's start: what lies before the first and
+    /// after the last is not between two. Two meeting at an instant of these, which holds no tick, join.
+    pub fn between(&self) -> Self {
+        Self::new(self.0.windows(2).filter_map(|w| TickSpan::new(w.first()?.end(), w.get(1)?.start())))
+    }
 }
 
 impl FromIterator<TickSpan> for Spans {
@@ -104,5 +110,17 @@ mod tests {
         assert_eq!(NO_SPANS.len(), 0);
         assert_eq!(within(x.as_slice(), Tick(8), Tick(31)), [s(10, 30), s(31, 35)]);
         assert_eq!(gallop(x.as_slice(), 0, |v| v.end() <= Tick(32)), 2);
+    }
+
+    #[test]
+    fn the_stretches_between() {
+        let x = Spans::new([s(0, 7), s(10, 30), s(31, 35), s(40, 40), s(50, 60)]);
+        assert_eq!(
+            x.between().as_slice(),
+            [s(7, 10), s(30, 31), s(35, 50)],
+            "each gap, not the ends; an instant joins two"
+        );
+        assert!(Spans::new([s(0, 7)]).between().is_empty(), "one stretch has nothing between");
+        assert!(NO_SPANS.between().is_empty(), "none has nothing between");
     }
 }

@@ -425,6 +425,21 @@ impl SampleStore {
         let events = writer.add_events_track(&d)?;
         Ok(LiveSample { events, writer, clock, track: track_def_id(&d), next: 0 })
     }
+
+    /// Starts a run of one events track `label`, its items from tick `from` on, and puts it over every tick from
+    /// `from` on while it is written, as a recorder does with the run it writes. Pushes nothing yet.
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    pub fn live_put(&self, label: &str, from: i64) -> Result<LiveSample, SampleError> {
+        let mut live = self.live(label)?;
+        live.next = from;
+        let span = eventfull_time::TickSpan::new(Tick(from), Tick(i64::MAX)).ok_or(SampleError::Empty)?;
+        let clock_span = eventfull_core::ClockSpan { clock: crate::HOST, span };
+        self.store.put(live.run(), &[live.track], Some(clock_span), Aborted::Refuse)?;
+        Ok(live)
+    }
 }
 
 impl SampleStore {

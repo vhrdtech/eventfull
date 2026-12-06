@@ -912,9 +912,17 @@ checked against the code on 3 Dec 2026.
 - 🚧 **TL-50 gap-collapse**
   - `TimeAxis` folds idle stretches (`Spans`) into `FOLD_ALONG_PX` bands (`IdleMode::Folded`, S4) without jumps on a
     pan; the ruler marks folds and skip pills.
-  - Where: `eventfull_view/src/axis.rs`, `eventfull_timeline/src/ruler.rs`; TL-26, TL-31.
-  - Open: finding idle stretches (the widget passes `NO_SPANS`), click to expand, the true-time toggle, the list of
-    bursts.
+  - The widget finds where no track has data from the timeline's coverage, once per put, run or catalogue change;
+    a gap a producer recorded is quiet too. A run being written reaches on past its newest item: its live edge never
+    folds. A track no layer covers holds every tick, so nothing folds.
+  - `ViewState` folds stretches of at least `ViewSettings::idle_min_s` (0.5 s); a click on a band opens it
+    (`open_fold`), a skip pill moves the view past its stretch. The gear's popover switches folded and true time,
+    sets the threshold and folds again what was opened.
+  - Pan, zoom, the cursor and a scrub work at the scale of the time drawn (`ViewState::axis`, `pan_s`).
+  - Where: `eventfull_view/src/axis.rs`, `state.rs`, `eventfull_timeline/src/ruler.rs` (`picks`),
+    `widget/quiet.rs`, `widget/settings.rs`, `window/mod.rs` (`ruler_pick`); TL-26, TL-31.
+  - Tested: `eventfull_view/tests/it/folds.rs`, `eventfull_timeline/tests/ui/folds.rs`.
+  - Open: the list of bursts.
 - 🚧 **TL-51 overview-content**
   - The strip (TL-21) shows the window's box, dragged and clicked; content comes from the host through
     `LaneContent::overview`.

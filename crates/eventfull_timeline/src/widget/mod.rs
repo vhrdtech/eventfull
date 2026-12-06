@@ -25,6 +25,7 @@ mod lane_menu;
 mod layers;
 mod list;
 mod pictures;
+mod quiet;
 mod reads;
 mod routes;
 mod select;
@@ -60,8 +61,8 @@ pub use list::BIN_BUILD_COST_PER_LIST;
 use list::{DrawList, HoverAsk, LaneAsk, LaneBody, ListLayout, Request};
 use reads::Edge;
 pub use reads::LaneError;
-pub use settings::SETTINGS_LABEL;
 pub(crate) use settings::popover_open as settings_open;
+pub use settings::{FOLD_AGAIN_LABEL, FOLDED_LABEL, SETTINGS_LABEL, TRUE_TIME_LABEL};
 pub use transport::{Click, CursorMove};
 
 use crate::card::ItemsCard;
@@ -243,6 +244,7 @@ impl Timeline {
             request: Request {
                 clock: view.clock().clone(),
                 window: view.window(),
+                idle: (list::FoldingRef(Arc::clone(view.folding())), view.idle()),
                 origin: None,
                 end: None,
                 edges: Vec::new(),
@@ -671,6 +673,7 @@ impl Timeline {
         provider: Option<&mut dyn SurfaceProvider>,
     ) -> Result<TimelineResponse, WindowError> {
         self.list_layout.follow(&self.store, &mut self.shown);
+        view.set_quiet(self.list_layout.quiet(&self.store, view.clock().key()));
         let first = view.cursor();
         let linked = view.sync();
         let converted = self.take_converted(view);
@@ -713,7 +716,7 @@ impl Timeline {
         let Some(vp) = Viewport::new(f64::from(a.along_len())) else {
             return Err(WindowError::NotPositive);
         };
-        let axis = TimeAxis::new(view.clock(), view.window(), vp, NO_SPANS, eventfull_view::IdleMode::Folded)?;
+        let axis = view.axis(vp)?;
         if let Some(c) = &mut self.comments {
             c.lay_out(&axis, view);
         }
@@ -729,6 +732,7 @@ impl Timeline {
             // what a new list holds may move the next frame: a lane's size by its kind, the mark under the pointer
             ui.ctx().request_repaint();
         }
+        let folding = Arc::clone(view.folding());
         let input = WindowInput {
             arrangement: &a,
             axis: &axis,
@@ -736,7 +740,7 @@ impl Timeline {
             clock_name: frame.clock_name,
             markers: frame.markers,
             data: NO_SPANS,
-            idle: NO_SPANS,
+            idle: &folding,
             run: frame.run,
             readout: &[],
             lane_drag: (!self.edit_takes_drags(ui)).then_some(self.lane_drag),
@@ -816,7 +820,7 @@ impl Timeline {
             ui.ctx().request_repaint();
         }
         if let Some(gear) = &w.settings {
-            settings::popover(gear, theme, layout, (&self.lanes, &self.shown.tracks));
+            settings::popover(gear, theme, (layout, view), (&self.lanes, &self.shown.tracks));
         }
         // a snap that waits for its answer left the cursor where it was: it moves when the answer comes
         let by = if snapped == settings::Snapped::Moved || (snapped == settings::Snapped::Not && (click.is_some() || w.scrubbed)) {
@@ -1110,6 +1114,10 @@ impl Timeline {
         r.info.clear();
         r.info.extend_from_slice(self.info.open());
         r.window = view.window();
+        if !Arc::ptr_eq(&r.idle.0.0, view.folding()) {
+            r.idle.0 = list::FoldingRef(Arc::clone(view.folding()));
+        }
+        r.idle.1 = view.idle();
         r.origin = run.map(|s| s.start());
         r.end = run.map(|s| s.end());
         r.along_px = f64::from(a.along_len());

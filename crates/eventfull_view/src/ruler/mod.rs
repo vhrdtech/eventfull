@@ -263,6 +263,8 @@ pub struct FoldMark {
     pub text: String,
     /// The pill's opacity, 0 to 1: how closed the fold is ([Fold::closed](crate::Fold::closed)).
     pub alpha: f64,
+    /// The whole idle stretch: a click on the band opens it (TL-50).
+    pub span: TickSpan,
 }
 
 /// The pill over an idle stretch shown in true time, which skips it.
@@ -1106,6 +1108,7 @@ fn fold_marks(axis: &TimeAxis, wall_slots: &mut Slots, off_slots: &mut Slots, ou
             along1: f.along1,
             text: span_text(axis.grid(), f.span),
             alpha: f.closed,
+            span: f.span,
         });
         wall_slots.take(f.along0 - 1.0, f.along1 + 1.0);
         off_slots.take(f.along0 - 1.0, f.along1 + 1.0);

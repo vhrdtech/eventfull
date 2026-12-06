@@ -117,7 +117,7 @@ pub use layout::{
 };
 pub use selection::{SELECTION_ITEMS_MAX, Selection, SelectionError, items_in, span_of};
 pub use spans::{NO_SPANS, Spans};
-pub use state::{LinkError, ViewState};
+pub use state::{LinkError, ViewState, ZOOM_HOLD_PX};
 pub use texts::{Text, TextList, Texts};
 pub use transport::{
     CursorBy, FOLLOW_PAGE_LEAD, FOLLOW_PLACE_DEFAULT, Follow, ManualPlayClock, PlayClock, PlaySource, SPEED_LIMIT, SPEED_TOP_DEFAULT,
@@ -125,5 +125,6 @@ pub use transport::{
 };
 pub use width::{VIEW_WIDTHS, ViewWidth};
 pub use window::{
-    FIT_MARGIN_DEFAULT, FIT_MARGIN_MAX, SPAN_MIN_S_DEFAULT, SettingsError, ViewSettings, Viewport, Window, WindowError, ZOOM_STEP_DEFAULT,
+    FIT_MARGIN_DEFAULT, FIT_MARGIN_MAX, IDLE_MIN_S_DEFAULT, SPAN_MIN_S_DEFAULT, SettingsError, ViewSettings, Viewport, Window, WindowError,
+    ZOOM_STEP_DEFAULT,
 };

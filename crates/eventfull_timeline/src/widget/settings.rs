@@ -1,5 +1,6 @@
 //! The timeline's view settings (TL-156): the gear beside the orientation switch opens a popover of settings the layout
-//! saves, so they stay out of the main view. Its first: where the pointer puts the cursor ([CursorSnap]).
+//! saves, so they stay out of the main view. Its first: where the pointer puts the cursor ([CursorSnap]). Then how the
+//! view shows stretches where no track has data (TL-50): folded or in true time, and the shortest it folds.
 //!
 //! A snap to a period is worked out at once. A snap to a track's samples needs the track's reads, which the layout
 //! holds: the cursor stays where it was until the layout answers with the nearest sample, then goes there. While a
@@ -11,12 +12,20 @@ use eventfull_store::Tracks;
 use eventfull_time::Tick;
 use eventfull_view::lanes::{Entry, Lanes};
 use eventfull_view::snap::{CursorSnap, SNAP_PERIODS_NS, snap_to_period};
-use eventfull_view::{LayoutOwned, ViewState};
+use eventfull_view::{IdleMode, LayoutOwned, ViewState};
 
 use crate::theme::Theme;
 
 /// What the gear is named for assistive technology.
 pub const SETTINGS_LABEL: &str = "view settings";
+/// The radio button that folds idle stretches (TL-50).
+pub const FOLDED_LABEL: &str = "Folded";
+/// The radio button that shows idle stretches in true time (TL-50).
+pub const TRUE_TIME_LABEL: &str = "True time";
+/// The button that folds again every idle stretch a click opened (TL-50).
+pub const FOLD_AGAIN_LABEL: &str = "Fold again";
+/// The shortest idle stretch a drag on its value sets, in seconds.
+const IDLE_MIN_DRAG_MIN_S: f64 = 0.001;
 /// The popover's gap under the gear.
 const POPOVER_GAP_PX: f32 = 2.0;
 /// The popover's width.
@@ -95,12 +104,17 @@ impl Snapping {
     }
 }
 
-/// The popover the gear `gear` opens: where the pointer puts the cursor, set in `layout`; the tracks to snap to are
-/// the lanes' of `lanes`, named from `tracks`.
+/// The popover the gear `gear` opens: where the pointer puts the cursor, set in `layout`, the tracks to snap to the
+/// lanes' of `lanes`, named from `tracks`; how `view` shows idle stretches.
 ///
 /// Its open state is its own, not egui's one open popup: a dropdown inside opens that one, which would close the
 /// popover under it. A click outside closes it, except one that a dropdown open since the last frame takes.
-pub(super) fn popover(gear: &egui::Response, theme: &Theme, layout: &mut LayoutOwned, (lanes, tracks): (&Lanes, &Tracks)) {
+pub(super) fn popover(
+    gear: &egui::Response,
+    theme: &Theme,
+    (layout, view): (&mut LayoutOwned, &mut ViewState),
+    (lanes, tracks): (&Lanes, &Tracks),
+) {
     let ctx = gear.ctx.clone();
     let id = egui::Popup::default_response_id(gear);
     let was_open = is_open(&ctx, id);
@@ -120,6 +134,9 @@ pub(super) fn popover(gear: &egui::Response, theme: &Theme, layout: &mut LayoutO
         .show(|ui| {
             ui.label(egui::RichText::new("Cursor").font(theme.label_font()).strong());
             snap_choice(ui, layout, (lanes, tracks));
+            ui.separator();
+            ui.label(egui::RichText::new("Idle time").font(theme.label_font()).strong());
+            idle_choice(ui, view);
         });
     if let Some(shown) = shown {
         let outside = ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|p| !shown.response.rect.contains(p)));
@@ -138,6 +155,48 @@ fn is_open(ctx: &egui::Context, id: egui::Id) -> bool {
 /// Whether the popover of the gear `gear` is open: it lights the gear.
 pub(crate) fn popover_open(gear: &egui::Response) -> bool {
     is_open(&gear.ctx, egui::Popup::default_response_id(gear))
+}
+
+/// Whether idle stretches fold, the shortest that folds, and a button that folds again those a click opened.
+fn idle_choice(ui: &mut Ui, view: &mut ViewState) {
+    let idle = view.idle();
+    if ui
+        .radio(idle == IdleMode::Folded, FOLDED_LABEL)
+        .on_hover_text("Each stretch where no track has data shows as a narrow band with its length; a click on it opens it.")
+        .clicked()
+    {
+        view.set_idle(IdleMode::Folded);
+    }
+    if ui
+        .radio(idle == IdleMode::TrueTime, TRUE_TIME_LABEL)
+        .on_hover_text("Time stays proportional; a pill on the ruler skips each idle stretch.")
+        .clicked()
+    {
+        view.set_idle(IdleMode::TrueTime);
+    }
+    ui.horizontal(|ui| {
+        ui.label("Fold from");
+        let mut s = view.settings().idle_min_s();
+        let drag = egui::DragValue::new(&mut s).range(IDLE_MIN_DRAG_MIN_S..=f64::MAX).speed(0.01).suffix(" s");
+        let r = ui.add_enabled(idle == IdleMode::Folded, drag).on_disabled_hover_text("True time folds nothing.");
+        if r.changed()
+            && let Ok(settings) = view.settings().with_idle_min_s(s)
+        {
+            // a threshold changes no window: nothing to refuse
+            view.set_settings(settings).ok();
+        }
+    });
+    let again = ui
+        .add_enabled(idle == IdleMode::Folded && !view.opened().is_empty(), egui::Button::new(FOLD_AGAIN_LABEL))
+        .on_hover_text("Folds every idle stretch a click opened.")
+        .on_disabled_hover_text(if idle == IdleMode::Folded {
+            "No fold was opened."
+        } else {
+            "True time folds nothing."
+        });
+    if again.clicked() {
+        view.fold_all();
+    }
 }
 
 /// The kind of snap, its track and its period, as radio buttons and lists.

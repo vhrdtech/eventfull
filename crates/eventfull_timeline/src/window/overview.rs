@@ -49,7 +49,7 @@ pub(super) fn drag(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowIn
         let grab = map.grab(at);
         if grab.is_none() {
             // a drag from beside the box takes the box there first
-            map.centre_at(view, vp, at)?;
+            map.centre_at(view, at)?;
         }
         ui.data_mut(|d| d.insert_temp(key, grab.unwrap_or(Grab::Body)));
     }
@@ -66,7 +66,7 @@ pub(super) fn drag(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowIn
         && let Some(p) = resp.interact_pointer_pos()
         && map.grab(map.along(p)).is_none()
     {
-        map.centre_at(view, vp, map.along(p))?;
+        map.centre_at(view, map.along(p))?;
     }
     Ok(())
 }
@@ -147,7 +147,7 @@ impl StripMap {
         let ds = d * self.s_per_px;
         let span = view.window().span_s();
         match grab {
-            Grab::Body => view.pan_px(ds / span * vp.len_px(), vp),
+            Grab::Body => view.pan_s(ds),
             Grab::Start | Grab::End => {
                 let new_span = if grab == Grab::Start { span - ds } else { span + ds };
                 // an end dragged past the other, or closer than a point of the strip, stops there
@@ -161,9 +161,9 @@ impl StripMap {
     }
 
     /// Pans the window so its middle is at `at` points along the strip.
-    fn centre_at(&self, view: &mut ViewState, vp: Viewport, at: f32) -> Result<(), WindowError> {
+    fn centre_at(&self, view: &mut ViewState, at: f32) -> Result<(), WindowError> {
         let w = view.window();
         let ds = self.run0_s + f64::from(at) * self.s_per_px - w.center_s();
-        view.pan_px(ds / w.span_s() * vp.len_px(), vp)
+        view.pan_s(ds)
     }
 }

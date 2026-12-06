@@ -15,6 +15,7 @@ mod event_allocs;
 mod event_layers;
 mod events;
 mod evolution;
+mod folds;
 mod follow;
 mod frames;
 mod frames_through;
