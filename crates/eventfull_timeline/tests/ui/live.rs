@@ -1,6 +1,6 @@
 //! A live run drawn exact on every frame (TL-181): each frame writes, moves the view and draws once, and each lane
 //! holds the store's newest sample at its true place in that same frame. The segments to new samples fade in on wall
-//! time (TL-179).
+//! time (TL-179). A window that follows the live edge moves the columns drawn and changes none (TL-184).
 
 use egui_kittest::Harness;
 use eventfull_core::TrackId;
@@ -265,6 +265,83 @@ fn a_step_s_samples_fade_in_on_wall_time_while_paused() {
     assert!(h.state().timeline.as_ref().expect("shown").settled(), "nothing left to lay out");
     assert!(!h.ctx.has_requested_repaint(), "no frame asked for once the fade is over");
     run.check();
+    let Run { coarse, fine, events, .. } = run;
+    coarse.live.close().expect("close");
+    fine.live.close().expect("close");
+    events.close().expect("close");
+}
+
+/// The columns the 1 kHz lane drew and the window it drew them in.
+struct Drawn {
+    start_s: f64,
+    columns: Vec<eventfull_view::series::Column>,
+}
+
+fn drawn(h: &Harness<'_, State>, track: TrackId) -> Drawn {
+    let s = h.state();
+    let Some(Body::Series(l)) = s.timeline.as_ref().and_then(|t| t.body(track)) else {
+        panic!("no series lane laid out")
+    };
+    Drawn { start_s: s.view.window().start_s(), columns: l.columns.clone() }
+}
+
+/// The columns of `before` that `after` drew otherwise than moved with the window: other samples folded, other
+/// values, or another place. The newest column is left out: it grows with the samples that arrive.
+fn changed(h: &Harness<'_, State>, track: TrackId, before: &Drawn, after: &Drawn) -> Vec<String> {
+    let lane = h.state().timeline.as_ref().and_then(|t| t.lane_rect(track)).expect("the lane on screen");
+    let moved = (after.start_s - before.start_s) / h.state().view.window().span_s() * f64::from(lane.width());
+    let newest = before.columns.iter().map(|c| c.last).max().unwrap_or(0);
+    let mut said = Vec::new();
+    for c in before.columns.iter().filter(|c| c.last < newest && c.along - moved > 1.0) {
+        match after.columns.iter().find(|a| a.first == c.first) {
+            None => said.push(format!("samples {}..={} start no column", c.first, c.last)),
+            Some(a) if (a.last, a.min, a.max, a.mean) != (c.last, c.min, c.max, c.mean) => {
+                said.push(format!("samples {}..={} folded as {}..={}", c.first, c.last, a.first, a.last));
+            }
+            Some(a) if (a.along - (c.along - moved)).abs() > 1e-6 => {
+                said.push(format!("samples {}..={} at {} for {}", c.first, c.last, a.along, c.along - moved));
+            }
+            Some(_) => {}
+        }
+    }
+    said
+}
+
+/// A window that follows the live edge moves the columns of a zoomed-out series lane and changes none of them: the
+/// same samples fold into each column, with the same values, in every frame, while the run plays at 60 Hz, steps a
+/// solver step at a time and stands paused, though the window moves by parts of a point (TL-184).
+#[test]
+fn a_followed_live_run_moves_its_columns_and_changes_none() {
+    let mut h = harness(7);
+    settle(&mut h, 8);
+    let mut run = Run::new(&h);
+    run.frame(&mut h, "start", 0, |_| {});
+    settle(&mut h, 8);
+    h.state_mut().view.transport_mut().set_follow_place(0.9).expect("a place");
+    h.state_mut().view.set_following(true).expect("follow");
+    let track = run.fine.live.track;
+    let follow = |run: &mut Run, h: &mut Harness<'_, State>, what: &'static str, by: i64| {
+        let edge = Tick(run.edge.0 + by);
+        run.frame(h, what, by, |s| s.view.follow_to(edge).expect("follow"));
+    };
+    // the run reaches past the follow place: the window moves from here on
+    follow(&mut run, &mut h, "start", 2_000_000_000);
+    let mut before = drawn(&h, track);
+    assert!(before.columns.len() > 100, "an envelope: {} columns", before.columns.len());
+    let mut jumps = Vec::new();
+    let frames = std::iter::repeat_n(("playing", FRAME_NS), 24)
+        .chain(std::iter::repeat_n(("paused", 0), 3))
+        .chain([("stepping", STEP_NS), ("paused", 0), ("paused", 0)].into_iter().cycle().take(18));
+    for (k, (what, by)) in frames.enumerate() {
+        follow(&mut run, &mut h, what, by);
+        let after = drawn(&h, track);
+        let said = changed(&h, track, &before, &after);
+        if let Some(first) = said.first() {
+            jumps.push(format!("frame {k} ({what}): {} columns changed, first: {first}", said.len()));
+        }
+        before = after;
+    }
+    assert!(jumps.is_empty(), "{} frames changed columns drawn before:\n{}", jumps.len(), jumps.join("\n"));
     let Run { coarse, fine, events, .. } = run;
     coarse.live.close().expect("close");
     fine.live.close().expect("close");

@@ -35,6 +35,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - **Breaking:** `LaneError::Route` says why a lane has no map to the view's clock (TL-23).
 - **Breaking:** `Body::Pictures` is a new lane body for surface providers; `LaneError::Frames` a picture lane's failure (TL-38).
+- `SeriesLane::pan_anchor` and `Frame::on_pixels`: a series lane's picture placed on whole pixels from the pan anchor (TL-184).
+
+### Fixed
+
+- A pan by a part of a point, as live follow makes, refolded a series lane's columns (TL-184).
 
 ## [0.69.0] - 2026-12-06
 

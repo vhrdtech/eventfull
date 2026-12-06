@@ -1406,6 +1406,16 @@ checked against the code on 3 Dec 2026.
   - Tested: `stretch.rs` unit tests (period, level, channels, chunking); `tests/it/play.rs`
     `sound_faster_than_real_time_is_heard_at_the_clock`,
     `each_speed_keeps_the_picture_on_the_clock_and_forward_the_sound`.
+- ✅ **TL-184 steady-series-pan**
+  - A pan moves a series lane's picture and changes none of it, a pan by a part of a point too: a window that follows
+    a live run draws each frame the one before, moved by whole pixels.
+  - Columns of the grid fold per point counted from the axis' pan anchor, not from the window's start: the same samples
+    fold into each column wherever the window stands. Before, a followed 1 kHz lane refolded most columns each frame.
+  - The envelopes and traces are placed on whole pixels from the pan anchor (`Frame::on_pixels`), as the ruler's ticks
+    are: under half a pixel from a sample's true place.
+  - Where: `eventfull_view/src/series/read.rs` (`Columns::anchored`), `series/mod.rs` (`SeriesLane::pan_anchor`),
+    `eventfull_timeline/src/frame.rs` (`Frame::on_pixels`), `eventfull_gpu/src/series.rs`.
+  - Tested: `eventfull_gpu/tests/it/steady.rs` (pixels), `eventfull_timeline/tests/ui/live.rs` (columns: play, step, pause).
 - ✅ **TL-182 steady-hover-card**
   - One card at the pointer over the lanes: it stays up from one lane or item to the next, its content changed in
     place, and follows the pointer. It goes when the pointer leaves the timeline or presses, or after

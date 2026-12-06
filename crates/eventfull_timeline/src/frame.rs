@@ -73,6 +73,28 @@ impl Frame {
         self.pt(px / ppp - start, across)
     }
 
+    /// The frame moved along by less than a pixel, so `anchor` points along lies on a whole pixel at `ppp` pixels a
+    /// point. With an anchor that moves with a pan ([TimeAxis::pan_anchor](eventfull_view::TimeAxis::pan_anchor)),
+    /// what is drawn through it moves by whole pixels as the view pans: the same picture, moved.
+    pub fn on_pixels(&self, ppp: f32, anchor: f64) -> Self {
+        let start = f64::from(match self.o {
+            Orientation::Horizontal => self.rect.left(),
+            Orientation::Vertical => self.rect.top(),
+        });
+        let ppp = f64::from(ppp);
+        if !(ppp > 0.0 && anchor.is_finite()) {
+            return *self;
+        }
+        let at = (start + anchor) * ppp;
+        #[expect(clippy::cast_possible_truncation, reason = "less than a pixel")]
+        let by = ((at.round() - at) / ppp) as f32;
+        let by = match self.o {
+            Orientation::Horizontal => egui::vec2(by, 0.0),
+            Orientation::Vertical => egui::vec2(0.0, by),
+        };
+        Self { rect: self.rect.translate(by), ..*self }
+    }
+
     /// The screen rect from `along0` to `along1` and from `across0` to `across1`.
     pub fn rect(&self, along0: f64, along1: f64, across0: f32, across1: f32) -> Rect {
         Rect::from_two_pos(self.pt(along0, across0), self.pt(along1, across1))

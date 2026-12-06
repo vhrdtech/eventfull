@@ -14,6 +14,7 @@ mod overlay;
 mod packets;
 mod pictures;
 mod series;
+mod steady;
 mod viewer;
 mod window;
 
@@ -97,14 +98,14 @@ pub(crate) fn paint_coloured(
     paint_with(p, theme, (body, o), (lane, colour, &[]))
 }
 
-/// [paint_coloured] with a series lane's new samples fading in (TL-179).
-pub(crate) fn paint_with(
+/// The shape of `lane`'s body over `body` through the lent lanes, counted: none of its texts.
+pub(crate) fn body_shape(
     p: &Painter,
     theme: &Theme,
     (body, o): (Rect, Orientation),
     (lane, colour, fresh): (Body<'_>, Option<LaneColour>, &[Fresh]),
-) -> Vec<Cut> {
-    let shape = LANES.with(|l| {
+) -> Option<egui::Shape> {
+    LANES.with(|l| {
         let mut l = l.borrow_mut();
         let lanes = l.as_mut().expect("painted inside with_lanes");
         let surface = Surface {
@@ -127,7 +128,17 @@ pub(crate) fn paint_with(
         let spent = allocations() - before;
         DRAWN.with(|d| d.set((d.get().0 + u64::from(shape.is_some()), d.get().1 + spent)));
         shape
-    });
+    })
+}
+
+/// [paint_coloured] with a series lane's new samples fading in (TL-179).
+pub(crate) fn paint_with(
+    p: &Painter,
+    theme: &Theme,
+    (body, o): (Rect, Orientation),
+    (lane, colour, fresh): (Body<'_>, Option<LaneColour>, &[Fresh]),
+) -> Vec<Cut> {
+    let shape = body_shape(p, theme, (body, o), (lane, colour, fresh));
     if let Some(shape) = shape {
         p.add(shape);
     }

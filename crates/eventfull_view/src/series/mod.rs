@@ -906,6 +906,9 @@ pub struct SeriesLane {
     pub texts: Texts,
     /// Samples per point of true time.
     pub samples_per_px: f64,
+    /// [TimeAxis::pan_anchor] of the axis the lane was laid out on: the painter rounds the lane's place relative to
+    /// it, so a pan moves the lane's picture by whole pixels and changes none (TL-184).
+    pub pan_anchor: f64,
     /// The summary level read; None when samples were read.
     pub level: Option<u8>,
     /// Summary nodes read.
@@ -1047,6 +1050,7 @@ impl SeriesLane {
             seams,
             texts,
             samples_per_px,
+            pan_anchor,
             level,
             nodes_read,
             samples_read,
@@ -1071,7 +1075,7 @@ impl SeriesLane {
         seen.clear();
         texts.clear();
         (*dropped, *dots, *digital, *axis, *samples_per_px, *level) = (None, false, false, None, 0.0, None);
-        (*cursor, *hover) = (None, None);
+        (*cursor, *hover, *pan_anchor) = (None, None, 0.0);
         (*nodes_read, *samples_read, *column_samples, *answered, *truncated_at) = (0, 0, 0, None, None);
     }
 }
@@ -1277,6 +1281,7 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
 ) -> Result<(), SeriesLaneError> {
     out.clear();
     let axis = input.axis;
+    out.pan_anchor = axis.pan_anchor();
     let digital = track.element == Element::Bool;
     through::drawn(input, &mut out.scratch.drawn)?;
     lay_lanes(out, track, input, digital);
@@ -1446,7 +1451,7 @@ fn lay_stretches<P: PieceSources, C: SeriesChains<P> + ?Sized>(
                 (track, track.levels_of(ls.source)),
                 (s, v.range.clone(), how.width),
                 ((how.level_of)(ls.source), how.fit, input.wrap),
-                (&at, len),
+                (&at, len, input.axis.pan_anchor()),
                 (&mut *reads, !to_next),
                 scratch,
             )?;
@@ -1669,7 +1674,7 @@ fn fold_stretch<P: PieceSources>(
     (track, levels): (&SeriesTrack, &[(u8, u64)]),
     (s, range, width): (&ww_tape::SeriesStretch, Range<u64>, NonZeroU64),
     (level, fit, wrap): (Option<usize>, (f64, f64), Option<Wrap>),
-    (at, len_px): (At<'_>, f64),
+    (at, len_px, anchor): (At<'_>, f64, f64),
     (reads, ends): (&mut Reads, bool),
     scratch: &mut Scratch,
 ) -> Result<(Answered, u64), StoreError> {
@@ -1707,7 +1712,9 @@ fn fold_stretch<P: PieceSources>(
         None => pieces.raw_range(range),
     }
     pieces.sort();
-    let mut cols = read::Columns::new((grid, true), len_px, (chans, block), &along, fit).wrapping(wrap);
+    let mut cols = read::Columns::new((grid, true), len_px, (chans, block), &along, fit)
+        .anchored(anchor)
+        .wrapping(wrap);
     let scale = s.grid.scale.to_f64();
     for p in pieces.in_order() {
         match p {
