@@ -27,6 +27,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - The held sample's ring draws only where the series lane draws sample dots, not over dense lines or envelopes (TRK-2).
+- The wheel's keys bound by hand: `WheelKeys::new`, `with`, `swapped`, `WheelGesture` (IX-11).
+- `WIDGET_KEYS` and `InputMap::keys`: the widgets' own keys rebound by the host, conflicts refused per context (IX-11).
+
+### Changed
+
+- **Breaking:** `InputMap { wheel: WheelKeys, keys }` replaces `InputMap { wheel: WheelPreset }`; `InputMap::preset` builds one (IX-11).
+- **Breaking:** `WheelKeys`' fields are private, `input_map` returns an `Arc`, `VALUE_SCALE_KEY` is a widget key id (IX-11).
 
 ## [0.67.0] - 2026-12-06
 

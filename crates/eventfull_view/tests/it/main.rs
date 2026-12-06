@@ -18,6 +18,7 @@ mod follow;
 mod frames;
 mod frames_through;
 mod icons;
+mod input;
 mod intents;
 mod jump;
 mod lanes;
