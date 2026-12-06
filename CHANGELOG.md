@@ -12,6 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `arrange::WheelAction` is a struct of `time` and `across`; `arrange::wheel` returns it, not an `Option` (IX-25).
+
+### Fixed
+
+- A diagonal touchpad scroll pans time and scrolls the lanes together, not only the larger way (IX-25).
+
 ### Removed
 
 - **Breaking:** the new-segment fade: `Surface::fresh`, `Fresh`, `fresh_alpha`, `Timeline::fresh` (TL-179).
@@ -34,13 +42,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - **Breaking:** `Gesture::finish` returns a `Result`; `Gesture::Move` has a `copy` field (TL-166, TL-167).
 - **Breaking:** `EditCommand::Copy`, `Cut`, `Paste`, `Duplicate`, `IntentError::PastSource`, `NothingCopied` (TL-166, TL-167).
-### Changed
-
-- **Breaking:** `arrange::WheelAction` is a struct of `time` and `across`; `arrange::wheel` returns it, not an `Option` (IX-25).
-
-### Fixed
-
-- A diagonal touchpad scroll pans time and scrolls the lanes together, not only the larger way (IX-25).
 
 ## [0.73.0] - 2026-12-06
 
