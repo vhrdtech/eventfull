@@ -8,6 +8,10 @@
 //! state track's state from its start to the next, within its run's stretch. The icon nearest the cursor shows the value at the cursor itself,
 //! highlighted.
 //!
+//! A lane set to [LaneForm::IconsAndData] draws both (TL-186): a row of icons, and after it across the lane its track
+//! as its kind draws it, on one time axis with one cursor and one hover. The icon row takes its own size
+//! ([LaneDef::icons_px](crate::LaneDef::icons_px)), the data row the rest of the lane's.
+//!
 //! An [IconRenderer] draws one value into a rect through an [IconPainter], the timeline's egui painter or a
 //! recorder in a test. An app registers its renderers in [Decoders](crate::decode::Decoders) by track label or by
 //! item type ([IconKey]), as it registers decoders; a track without one takes a default by what it holds
@@ -75,15 +79,26 @@ pub enum LaneForm {
     /// Icons of its value at regular times (TL-162), where its track is a series or a state track; any other track
     /// draws as [Self::Auto] does.
     Icons,
+    /// Both in one lane (TL-186): a row of icons, and under it the track as its kind draws it, on one time axis.
+    /// Each row's size is the lane's setting ([LaneDef::icons_px](crate::LaneDef::icons_px)); any other track than a
+    /// series or a state track draws as [Self::Auto] does.
+    #[since = "w5.3"]
+    IconsAndData,
 }
 
 impl LaneForm {
-    /// Its name in a menu: "as its kind", "icons".
+    /// Its name in a menu: "as its kind", "icons", "icons and data".
     pub fn name(self) -> &'static str {
         match self {
             Self::Auto | Self::Unknown(_) => "as its kind",
             Self::Icons => "icons",
+            Self::IconsAndData => "icons and data",
         }
+    }
+
+    /// Whether it draws a row of icons, alone or over the data (TL-186).
+    pub fn icons(self) -> bool {
+        matches!(self, Self::Icons | Self::IconsAndData)
     }
 }
 

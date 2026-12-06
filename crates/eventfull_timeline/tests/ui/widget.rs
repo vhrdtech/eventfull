@@ -1064,7 +1064,7 @@ fn overlay_harness(seed: u64, layers: impl Fn(&SampleStore) -> (TrackId, Vec<Tra
 }
 
 /// The bodies handed over last frame of `tracks`, in paint order.
-fn bodies_of(h: &Harness<'_, State>, tracks: &[TrackId]) -> Vec<(TrackId, Rect, Layer)> {
+pub(crate) fn bodies_of(h: &Harness<'_, State>, tracks: &[TrackId]) -> Vec<(TrackId, Rect, Layer)> {
     h.state().recorder.last_bodies.iter().filter(|(t, ..)| tracks.contains(t)).copied().collect()
 }
 

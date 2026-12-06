@@ -386,6 +386,26 @@ fn the_lane_form_is_saved_and_reads_across_its_version() {
     assert_eq!(back.lane(TrackId(4)).map(|d| d.form), Some(LaneForm::Icons));
 }
 
+/// A lane drawn as icons and data keeps its form and its icon row's size (TL-186); a new lane sets no size.
+#[test]
+fn a_pair_and_its_icon_row_are_saved() {
+    let mut pair = LaneDef::new(TrackId(4));
+    assert_eq!(pair.icons_px, None, "the widget's default size");
+    pair.form = LaneForm::IconsAndData;
+    pair.icons_px = Some(40);
+    let bytes = pair.to_ww_bytes_owned().expect("encodes");
+    assert_eq!(LaneDef::from_ww_bytes_owned(&bytes).expect("reads"), pair);
+    let mut layout = LayoutOwned::new("pair");
+    *layout.lane_mut(TrackId(4)) = pair;
+    let back = LayoutOwned::from_ww_bytes_owned(&layout.to_ww_bytes_owned().expect("encodes")).expect("decodes");
+    assert_eq!(back.lane(TrackId(4)).map(|d| (d.form, d.icons_px)), Some((LaneForm::IconsAndData, Some(40))));
+    let named: Vec<(&str, bool)> = [LaneForm::Auto, LaneForm::Icons, LaneForm::IconsAndData]
+        .iter()
+        .map(|f| (f.name(), f.icons()))
+        .collect();
+    assert_eq!(named, [("as its kind", false), ("icons", true), ("icons and data", true)]);
+}
+
 /// The position's rate and the heading's, samples a second: apart, so each input holds its own sample.
 const POSITION_HZ: u32 = 50;
 const HEADING_HZ: u32 = 300;

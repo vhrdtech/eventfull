@@ -203,6 +203,12 @@ pub struct LaneDef {
     #[default = false]
     #[since = "w5.2"]
     pub sync_off: bool,
+    /// Size of the icon row across the time axis in points, in a lane drawn as icons and data
+    /// ([LaneForm::IconsAndData], TL-186); the data row takes the rest of the lane's size. None is the widget's
+    /// default.
+    #[default = None]
+    #[since = "w5.3"]
+    pub icons_px: Option<u16>,
 }
 
 /// A lane with other tracks drawn over it (TRK-18): its host track and the layers, bottom first.
@@ -296,6 +302,7 @@ impl LaneDef {
             colour: None,
             form: LaneForm::Auto,
             sync_off: false,
+            icons_px: None,
         }
     }
 

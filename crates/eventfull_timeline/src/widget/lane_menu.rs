@@ -16,21 +16,22 @@
 //! How wide a series lane writes its numbers (TL-157): as each value needs, or fixed by its range's bound, padded with
 //! figure spaces or zeros.
 //!
-//! How the lane draws its track (TL-162): as its kind draws it, or as icons of its value at regular times, for a
-//! series or a state track; any other has the choice disabled, saying why.
+//! How the lane draws its track (TL-162): as its kind draws it, as icons of its value at regular times, or as both in
+//! two rows (TL-186), for a series or a state track; any other has the choice disabled, saying why. A lane drawn as
+//! both sets each row's size; any other lane has the sizes disabled, saying why.
 //!
 //! The lane's colour (TL-161): a palette entry or a colour of its own over the hue the view picked, and back to it.
 //!
 //! An edit track's sync lock (TL-165): whether a ripple on another edit track moves its clips too.
 
-use egui::{Button, Color32, Sense, Stroke, StrokeKind, Ui, vec2};
+use egui::{Button, Color32, DragValue, Sense, Stroke, StrokeKind, Ui, vec2};
 use eventfull_core::TrackId;
 use eventfull_store::{TrackFacts, TrackShape};
 use eventfull_view::colour::{HUES, LaneColour, PALETTE};
 use eventfull_view::events::ItemTime;
 use eventfull_view::icons::LaneForm;
 use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, Padding};
-use eventfull_view::{LaneDef, LayoutOwned};
+use eventfull_view::{LaneDef, LayoutOwned, Orientation};
 
 use super::heads::LaneAction;
 use crate::theme::Theme;
@@ -47,6 +48,12 @@ pub(super) struct Laid {
     pub colour: Option<LaneColour>,
     /// Whether it is an edit track, whose clips a ripple moves (TL-165).
     pub clips: bool,
+    /// Its size across in points as last drawn, its icon row's included.
+    pub thick: Option<f32>,
+    /// Its icon row's size in points as last drawn, where it draws as icons and data (TL-186).
+    pub icons: Option<f32>,
+    /// Which way time runs: the lane's size is set for it.
+    pub orientation: Orientation,
 }
 
 /// The menu of `track`'s lane with the host's entries `host`, its choices written into `layout`; the id of the host's
@@ -64,6 +71,7 @@ pub(super) fn show(
         ui.separator();
     }
     form(ui, track, laid.iconable, layout);
+    rows(ui, theme, track, laid, layout);
     ui.separator();
     let why = match (facts.map(|f| f.kind), laid.moves) {
         (Some(TrackShape::Events { .. }), Some(true)) => None,
@@ -149,12 +157,61 @@ fn form(ui: &mut Ui, track: TrackId, iconable: Option<bool>, layout: &mut Layout
             "Small icons of the value at regular times, like a video's thumbnails: an angle as a needle, x and y as a \
              dot in a box, a state as its colour. The icon nearest the cursor shows the value there.",
         );
+        ui.radio_value(&mut chosen, LaneForm::IconsAndData, LaneForm::IconsAndData.name()).on_hover_text(
+            "Both in one lane: a row of icons, and under it the lines or bands as its kind draws them, on one time \
+             axis with one cursor.",
+        );
     })
     .response
     .on_disabled_hover_text(why.unwrap_or_default());
     if chosen != now {
         layout.lane_mut(track).form = chosen;
         ui.close();
+    }
+}
+
+/// The largest size the menu sets a row of a lane drawn as icons and data to, in points.
+const ROW_MAX_PX: u16 = 600;
+
+/// The sizes of the icon row and the data row of `track`'s lane (TL-186), as `laid` last drew it, written into
+/// `layout`: the icon row's own setting and the lane's size, their sum. Disabled, saying why, for a lane drawn
+/// otherwise, with the sizes it would take drawn as both.
+fn rows(ui: &mut Ui, theme: &Theme, track: TrackId, laid: Laid, layout: &mut LayoutOwned) {
+    let Some(thick) = laid.thick else { return };
+    let o = laid.orientation;
+    let def = layout.lane(track);
+    let (rows, why) = if let Some(icons) = laid.icons {
+        ((icons, thick - icons), None)
+    } else {
+        // drawn as both, a lane of its default size adds the icon row, one of a set size splits it
+        let icons = def.and_then(|d| d.icons_px).map_or(theme.sizes.lane_medium_px, f32::from);
+        let set = def.and_then(|d| d.size_px(o)).is_some();
+        let data = if set { (thick - icons).max(super::PAIR_DATA_MIN_PX) } else { thick };
+        ((icons, data), Some("Only a lane drawn as icons and data has rows: choose it above."))
+    };
+    let px = |v: f32| v.round().clamp(0.0, f32::from(ROW_MAX_PX)) as u16;
+    let (icons, data) = (px(rows.0), px(rows.1));
+    let (mut new_icons, mut new_data) = (icons, data);
+    let data_min = super::PAIR_DATA_MIN_PX as u16;
+    let icon_range = eventfull_view::icons::ICON_MIN_PX as u16..=ROW_MAX_PX;
+    ui.add_enabled_ui(why.is_none(), |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Icon row");
+            ui.add(DragValue::new(&mut new_icons).range(icon_range).suffix(" pt"))
+                .on_hover_text("The icon row's size across the lane; the data row keeps its own.");
+        });
+        ui.horizontal(|ui| {
+            ui.label("Data row");
+            ui.add(DragValue::new(&mut new_data).range(data_min..=ROW_MAX_PX).suffix(" pt"))
+                .on_hover_text("The data row's size across the lane; the icon row keeps its own.");
+        });
+    })
+    .response
+    .on_disabled_hover_text(why.unwrap_or_default());
+    if why.is_none() && (new_icons, new_data) != (icons, data) {
+        let lane = layout.lane_mut(track);
+        lane.icons_px = Some(new_icons);
+        lane.set_size_px(o, Some(new_icons.saturating_add(new_data)));
     }
 }
 

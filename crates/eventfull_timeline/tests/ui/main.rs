@@ -17,6 +17,7 @@ mod info;
 mod jump;
 mod live;
 mod media;
+mod pair;
 mod resize;
 mod ruler;
 mod selection;

@@ -1599,6 +1599,20 @@ checked against the code on 3 Dec 2026.
     a range the host declares, or `PointIcon::with_bounds`, wins.
   - Tested also: view `a_renderer_reads_its_other_tracks_at_each_icons_tick`, `a_poses_box_spans_its_x_and_y_only`;
     timeline kittest `an_icon_lane_binds_its_renderers_inputs`.
+- ✅ **TL-186 icon-data-pair**
+  - A series or a state track's lane draws as icons and data: a row of icons (TL-162) at the lane's top (its left with
+    time down), and the track as its kind draws it in the rest, lines or envelopes or bands. One slot: one time axis,
+    one cursor, one hover; it hides, moves and resizes as one. The lane menu's "Draw as" offers it beside its kind and
+    icons, and `lanes.form` sets it (`LaneForm::IconsAndData`, view wire w5.3).
+  - Each row's size is a setting: the icon row's `LaneDef::icons_px` (default the theme's medium lane), the data row
+    the rest of the lane's size; the menu sets both, disabled with a reason for a lane drawn otherwise. The data row
+    keeps at least `PAIR_DATA_MIN_PX`.
+  - Where: `eventfull_view/src/icons/mod.rs`, `layout.rs`; `eventfull_timeline/src/widget/list.rs` (`icon_rows`,
+    `lay_out_icon_row`), `widget/mod.rs` (`icon_row_px`, `Content::icon_row`, `Timeline::icon_row`), `layers.rs`
+    (`plan` after the icon row), `widget/lane_menu.rs` (`rows`).
+  - Tested: view `tests/it/icons.rs` (`a_pair_and_its_icon_row_are_saved`); timeline kittest `tests/ui/pair.rs`
+    (`a_pair_draws_icons_over_the_data_on_one_axis`, `a_pair_shares_its_cursor_and_hover`,
+    `the_lane_menu_switches_a_pair_and_back`).
 - ✅ **TL-163 clip-tracks**
   - An edit track (an events track of `Clip` items) holds clips as user items: a `Clip` plays ranges of source tracks
     over its anchors' spans, one anchor per track, so linked picture and sound are one item. The store refuses a
@@ -2103,7 +2117,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Open: the widget's hover and selection through the context; stacked views aligned to the pixel; a table and plots.
 - 🚧 **API-2 view-state**
   - `Layout` and named `Layouts` save lanes (`LaneDef`), groups, overlays, the reference clock (`ClockRef`), the window.
-  - Where: `eventfull_view/src/layout.rs`, `state.rs`; the bundle by `source_bundle!` in `lib.rs`; wire `w3.1` (CORE-135); `LaneDef::digits`, `digits_from` (TL-45), `cursor_readout` (TRK-2) w2.1, `colour` (TL-161), `form` (TL-162) w3.1.
+  - Where: `eventfull_view/src/layout.rs`, `state.rs`; the bundle by `source_bundle!` in `lib.rs`; wire `w3.1` (CORE-135); `LaneDef::digits`, `digits_from` (TL-45), `cursor_readout` (TRK-2) w2.1, `colour` (TL-161), `form` (TL-162) w3.1, `icons_px` (TL-186) w5.3.
   - Tested: `eventfull_view/tests/it/layout.rs`; `tests/it/evolution.rs` (`version_and_bundle_follow_the_source`).
   - Open: formats, colour rules, markers and selections in the layout; picking a layout by a capture's content.
 - 🚧 **API-3 navigation-and-events**

@@ -12,8 +12,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- Lanes draw as icons and data: an icon row over the series or states, one axis, cursor and hover (TL-186).
+- The lane menu sets a paired lane's icon row and data row sizes (TL-186).
+- `Timeline::icon_row`: a paired lane's icon row as last laid out (TL-186).
+
 ### Changed
 
+- **Breaking:** `LaneForm::IconsAndData` and `LaneDef::icons_px` are new; view wire w5.3 (TL-186).
 - **Breaking:** `arrange::WheelAction` is a struct of `time` and `across`; `arrange::wheel` returns it, not an `Option` (IX-25).
 
 ### Fixed
