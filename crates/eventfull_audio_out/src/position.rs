@@ -60,6 +60,8 @@ pub(crate) struct Position {
     heard_max: f64,
     /// The last callback, or the start: the stall watch counts from it. `None` while stopped.
     active_s: Option<f64>,
+    /// Frames the latest callback wrote.
+    frames_last: Option<u64>,
 }
 
 impl Position {
@@ -74,7 +76,13 @@ impl Position {
             line: None,
             heard_max: 0.0,
             active_s: None,
+            frames_last: None,
         }
+    }
+
+    /// Frames the latest callback wrote; none before the first.
+    pub(crate) fn frames_last(&self) -> Option<u64> {
+        self.frames_last
     }
 
     /// The stream started at `now_s`: the stall watch runs from here.
@@ -122,6 +130,7 @@ impl Position {
         });
         self.written += frames;
         self.sound += sound;
+        self.frames_last = Some(frames);
         if self.active_s.is_some() {
             self.active_s = Some(now_s);
         }
@@ -148,6 +157,14 @@ impl Position {
             },
             None => Heard::default(),
         }
+    }
+
+    /// Seconds from `now_s` until the next frame written is heard, on the line; zero before the first callback and
+    /// once the device played all it was given.
+    pub(crate) fn latency_s(&self, now_s: f64) -> f64 {
+        let Some(line) = self.line else { return 0.0 };
+        let heard_s = line.at_s + (self.written as f64 - line.frame) / self.rate;
+        (heard_s - now_s).max(0.0)
     }
 
     /// Whether a started stream went [STALL_MAX_S] without a callback by `now_s`.
@@ -210,6 +227,17 @@ mod tests {
         // the last callback at 0.99 s: its buffer heard from 1.02 s, 3 periods and itself ahead of 0.99 s
         assert_eq!(latency(&mut p, 0.99), 4 * PERIOD);
         assert_eq!(latency(&mut p, 1.0), 4 * PERIOD - 480);
+    }
+
+    #[test]
+    fn the_latency_is_the_time_until_the_next_frame_written_is_heard() {
+        let mut p = Position::new(RATE);
+        assert_eq!(p.latency_s(0.0), 0.0, "nothing written");
+        run(&mut p, 0, 100, 3.0, |_| 0.0);
+        // the last callback at 0.99 s wrote frames heard from 1.02 s to 1.03 s: the next frame is heard at 1.03 s
+        assert!((p.latency_s(0.99) - 0.04).abs() < 1e-9, "four periods ahead");
+        assert!((p.latency_s(0.995) - 0.035).abs() < 1e-9);
+        assert_eq!(p.latency_s(2.0), 0.0, "all heard");
     }
 
     #[test]

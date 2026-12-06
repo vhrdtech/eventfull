@@ -1448,6 +1448,19 @@ checked against the code on 3 Dec 2026.
   - Tested: `stretch.rs` unit tests (period, level, channels, chunking); `tests/it/play.rs`
     `sound_faster_than_real_time_is_heard_at_the_clock`,
     `each_speed_keeps_the_picture_on_the_clock_and_forward_the_sound`.
+- ✅ **TL-190 play-from-the-press**
+  - Play on the sound moves the playhead on the wall clock from the press and joins the sound heard without a step.
+  - The sound starts the device's latency ahead (`AudioOut::latency`, `Player::latency`); a gap closes at 10 %.
+  - Where: `eventfull_player/src/player.rs` (`Join`, `joined`), `src/fake.rs` (`PacedAudioOut`, `DevicePace`);
+    `eventfull_audio_out/src/position.rs` (`latency_s`).
+  - Tested: `eventfull_player/tests/it/join.rs`; `eventfull_audio_out/tests/it/device.rs` on the desk's PipeWire
+    device: the clock keeps within 0.5 ms of the wall after a pause.
+- ✅ **TL-191 output-period**
+  - The sound output's period is a setting (`OutputSettings::period_frames`, 256 frames by default), clamped to the
+    device's range.
+  - `CpalOut::period` says what was asked, the device's range, and what the stream and its callbacks run at.
+  - Where: `eventfull_audio_out/src/device.rs` (`OutputSettings`, `OutputPeriod`, `range_of`, `build_in_range`).
+  - Tested: `eventfull_audio_out/tests/it/device.rs` on the desk's PipeWire device: 256 frames asked, 256 run.
 - ✅ **TL-184 steady-series-pan**
   - A pan moves a series lane's picture and changes none of it, a pan by a part of a point too: a window that follows
     a live run draws each frame the one before, moved by whole pixels.

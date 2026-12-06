@@ -145,7 +145,8 @@ fn play_pause_and_seek_follow_the_sound() {
     r.player.play(Speed::FORWARD);
     r.steps(60);
     assert!(r.player.on_sound_clock(), "forward at 1 plays on the sound");
-    let heard = (60 * STEP_SAMPLES) as u64 - LATENCY;
+    // the sound started the device's latency ahead, so the samples heard since play are the wall's time
+    let heard = (60 * STEP_SAMPLES) as u64;
     let want = Tick(S + i64::try_from(heard).expect("small") * S / i64::from(RATE));
     assert!((r.player.position().0 - want.0).abs() <= 1, "the clock is the samples heard");
 
@@ -234,14 +235,9 @@ fn each_speed_keeps_the_picture_on_the_clock_and_forward_the_sound() {
         let t = r.player.position();
         assert_eq!(r.player.on_sound_clock(), times > 0, "sound forward at {times}x, none backward");
         let moved = (t.0 - from.0) as f64 / S as f64;
+        // forward, the sound started the device's latency ahead: the clock moves with the wall all along
         let want = 36.0 * STEP_S * f64::from(times);
-        // the device's latency, each sample of it `times` of the source
-        let lag = if times > 0 {
-            LATENCY as f64 / f64::from(RATE) * f64::from(times)
-        } else {
-            0.0
-        };
-        assert!((moved - want + lag).abs() < 1e-6, "{times}x moved {moved} s, want {want}");
+        assert!((moved - want).abs() < 1e-6, "{times}x moved {moved} s, want {want}");
         if times.unsigned_abs() > PlayerSettings::default().fast_above {
             let d = r.decoded();
             assert!(d.iter().all(|o| o % GOP == 0), "keyframes only at {times}x: {d:?}");
