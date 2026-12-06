@@ -2,7 +2,9 @@
 //! track; the picture track draws its frames, the sound track the camera's level as a waveform, both cut to the clip;
 //! a drag moves both halves, Delete removes both, and each step is undone by the actor's undo key. The blade cuts a
 //! linked pair at a click, Delete lifts one piece and Shift+Delete ripple-deletes another, every later clip of both
-//! tracks moving back by its length, each undone in one step (TL-164, TL-165).
+//! tracks moving back by its length, each undone in one step (TL-164, TL-165). A clip's edge drags either way, Alt
+//! trimming one half, never past what its source holds (TL-166); a copied pair pastes at the playhead and an Alt-drag
+//! leaves a copy (TL-167).
 
 use std::sync::Arc;
 
@@ -15,7 +17,7 @@ use eventfull_samples::store::{MEDIA_CLOCK, MEDIA_FRAMES, SampleStore};
 use eventfull_time::{AxisAnchor, SampleRate};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Theme;
-use eventfull_timeline::widget::{Frame, Timeline, TimelineOptions};
+use eventfull_timeline::widget::{EditEvent, Frame, Timeline, TimelineOptions};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::clips::clips_on;
 use eventfull_view::edit::Editor;
@@ -38,6 +40,8 @@ struct State {
     timeline: Option<Timeline>,
     view: ViewState,
     layout: LayoutOwned,
+    /// What each frame's edits did, oldest first.
+    edits: Vec<EditEvent>,
 }
 
 fn harness() -> Harness<'static, State> {
@@ -49,6 +53,7 @@ fn harness() -> Harness<'static, State> {
         timeline: None,
         view: ViewState::new(clock, window).expect("view"),
         layout: LayoutOwned::new("clips"),
+        edits: Vec::new(),
     };
     let theme = Theme::of(eventfull_timeline::theme::Mode::Light);
     let mut h = cpu_harness().with_size(vec2(SIZE[0], SIZE[1])).with_step_dt(1.0 / 60.0).build_ui_state(
@@ -69,7 +74,8 @@ fn harness() -> Harness<'static, State> {
                 run: TickSpan::new(Tick(0), Tick(400_000_000)),
                 narrow_ruler: NarrowRuler::AsSet,
             };
-            timeline.show(ui, rect, &theme, &mut s.view, &mut s.layout, &frame, None).expect("a frame");
+            let shown = timeline.show(ui, rect, &theme, &mut s.view, &mut s.layout, &frame, None).expect("a frame");
+            s.edits.extend(shown.edit);
         },
         state,
     );
@@ -111,10 +117,15 @@ fn place(h: &mut Harness<'_, State>) -> EntryRef {
 
 /// The host places the camera's frames and level, [PLAYS_NS] of them, at `at_ns` on both edit tracks, named `name`.
 fn place_at(h: &mut Harness<'_, State>, at_ns: (i64, i64), name: &str) -> EntryRef {
+    place_playing(h, at_ns, PLAYS_NS, name)
+}
+
+/// The host places the camera's frames and level, `plays_ns` of them, at `at_ns` on both edit tracks, named `name`.
+fn place_playing(h: &mut Harness<'_, State>, at_ns: (i64, i64), plays_ns: (i64, i64), name: &str) -> EntryRef {
     let [v1, a1] = edit(h);
     let [frames, level] = h.state().sample.media.expect("the camera");
     let span = TickSpan::new(Tick(at_ns.0), Tick(at_ns.1)).expect("a span");
-    let range = TickSpan::new(Tick(PLAYS_NS.0), Tick(PLAYS_NS.1)).expect("a range");
+    let range = TickSpan::new(Tick(plays_ns.0), Tick(plays_ns.1)).expect("a range");
     let host = h.state().view.clock().key();
     let on = |track| AnchorOwned { clock: host, place: Place::Span(span), on: OnOwned::Track(track) };
     let source = |anchor, track| ClipSource { anchor, track, clock: MEDIA_CLOCK, range };
@@ -156,12 +167,13 @@ fn spans(h: &Harness<'_, State>) -> [Vec<(i64, i64)>; 2] {
 }
 
 fn drag(h: &mut Harness<'_, State>, at: Pos2, by: Vec2) {
-    let press = |pos, pressed| egui::Event::PointerButton {
-        pos,
-        button: PointerButton::Primary,
-        pressed,
-        modifiers: Modifiers::NONE,
-    };
+    drag_with(h, at, by, Modifiers::NONE);
+}
+
+/// Presses the primary button at `at` with `modifiers` held, moves by `by` in two steps, releases it.
+fn drag_with(h: &mut Harness<'_, State>, at: Pos2, by: Vec2, modifiers: Modifiers) {
+    let press = |pos, pressed| egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+    h.event(egui::Event::ModifiersChanged(modifiers));
     h.event(egui::Event::PointerMoved(at));
     h.event(press(at, true));
     h.step();
@@ -170,6 +182,8 @@ fn drag(h: &mut Harness<'_, State>, at: Pos2, by: Vec2) {
     h.event(egui::Event::PointerMoved(at + by));
     h.step();
     h.event(press(at + by, false));
+    h.step();
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
     h.step();
 }
 
@@ -311,4 +325,135 @@ fn a_blade_cuts_a_pair_and_a_ripple_closes_the_gap_on_both_tracks() {
         key(&mut h, Modifiers::COMMAND, Key::Z);
         assert_eq!(&spans(&h), want, "{step} undone in one step");
     }
+}
+
+/// The level's samples, 1 ms apart from 0, reach one tick past the last one's at 1.599 s of the media clock.
+const LEVEL_END_NS: i64 = 1_599_000_001;
+
+/// Points along `track`'s lane for `ms` of the window.
+fn px(h: &Harness<'_, State>, track: TrackId, ms: f64) -> f32 {
+    let lane = timeline(h).lane_rect(track).expect("on screen");
+    (ms * 1e-3 / h.state().view.window().span_s()) as f32 * lane.width()
+}
+
+/// What each clip on `track` plays of its source, media ns, in time order.
+fn plays(h: &Harness<'_, State>, track: TrackId) -> Vec<(i64, i64)> {
+    let clock = h.state().view.clock().key();
+    let items = timeline(h).editor().expect("editing").items();
+    clips_on(items, track, clock)
+        .iter()
+        .map(|c| c.sources.first().map_or((0, 0), |s| (s.range.start().0, s.range.end().0)))
+        .collect()
+}
+
+/// The sound half's end drags later and earlier, the picture following, what it plays growing and shrinking with it;
+/// with Alt held only the sound's end moves. A drag past what the level holds is refused and changes nothing. Ctrl+Z
+/// undoes each trim in one step.
+#[test]
+fn an_audio_clip_trims_both_ways_and_not_past_its_source() {
+    let mut h = harness();
+    let [v1, a1] = edit(&h);
+    place(&mut h);
+    place_playing(&mut h, (270_000_000, 290_000_000), (LEVEL_END_NS - 20_000_000, LEVEL_END_NS), "end");
+    let placed = spans(&h);
+    let end = |h: &Harness<'_, State>, track, n| {
+        let r = clip_rect_at(h, track, n).expect("on screen");
+        egui::pos2(r.right() - 2.0, r.center().y)
+    };
+
+    let at = end(&h, a1, 0);
+    let by = px(&h, a1, 10.0);
+    drag(&mut h, at, vec2(by, 0.0));
+    settle(&mut h);
+    let longer = spans(&h);
+    let grown = longer[1][0].1 - placed[1][0].1;
+    assert!((8_000_000..12_000_000).contains(&grown), "about 10 ms later: {longer:?}");
+    assert_eq!(longer[0], longer[1], "the picture follows");
+    let p = plays(&h, a1)[0];
+    assert_eq!(p, (PLAYS_NS.0, PLAYS_NS.1 + grown), "the level plays as much longer");
+
+    let at = end(&h, a1, 0);
+    let by = -px(&h, a1, 30.0);
+    drag(&mut h, at, vec2(by, 0.0));
+    settle(&mut h);
+    let shorter = spans(&h);
+    assert!(shorter[1][0].1 < placed[1][0].1 - 15_000_000, "earlier than placed: {shorter:?}");
+    assert_eq!(shorter[0], shorter[1], "the picture follows");
+
+    let at = end(&h, a1, 0);
+    let by = px(&h, a1, 10.0);
+    drag_with(&mut h, at, vec2(by, 0.0), Modifiers::ALT);
+    settle(&mut h);
+    let split = spans(&h);
+    assert!(split[1][0].1 > shorter[1][0].1 + 8_000_000, "the sound's end later: {split:?}");
+    assert_eq!(split[0], shorter[0], "Alt leaves the picture");
+    assert_eq!(h.query_all_by_label("clip take 1").count(), 2, "still one linked clip");
+
+    let at = end(&h, v1, 1);
+    let by = px(&h, v1, 5.0);
+    h.state_mut().edits.clear();
+    drag(&mut h, at, vec2(by, 0.0));
+    settle(&mut h);
+    assert_eq!(spans(&h), split, "past what the level holds: refused");
+    assert!(
+        matches!(h.state().edits.as_slice(), [EditEvent::Refused(why)] if why.contains("past what its source holds")),
+        "{:?}",
+        h.state().edits
+    );
+
+    for (step, want) in [("alt trim", &shorter), ("shorter", &longer), ("longer", &placed)] {
+        key(&mut h, Modifiers::COMMAND, Key::Z);
+        assert_eq!(&spans(&h), want, "{step} undone in one step");
+    }
+}
+
+/// A click selects the pair and a copy takes it; a click on an empty place of the lane puts the playhead there and a
+/// paste puts the pair at it, on both tracks, as a window sends Ctrl+C and Ctrl+V. Ctrl+Z undoes the paste in one step.
+#[test]
+fn a_copied_pair_pastes_at_the_playhead() {
+    let mut h = harness();
+    let [v1, a1] = edit(&h);
+    place(&mut h);
+    let placed = spans(&h);
+    let at = clip_rect(&h, a1).expect("on screen").center();
+    click(&mut h, at);
+    h.event(egui::Event::Copy);
+    settle(&mut h);
+    let lane = timeline(&h).lane_rect(a1).expect("on screen");
+    let empty = egui::pos2(lane.left() + px(&h, a1, 170.0), lane.center().y);
+    click(&mut h, empty);
+    let playhead = h.state().view.cursor().expect("a click puts the playhead").0;
+    assert!((260_000_000..280_000_000).contains(&playhead), "about 0.27 s: {playhead}");
+    h.hover_at(egui::pos2(SIZE[0] / 2.0, SIZE[1] - 2.0));
+    h.event(egui::Event::Paste("clip take 1".into()));
+    settle(&mut h);
+    let pasted = spans(&h);
+    let len = AT_NS.1 - AT_NS.0;
+    let want = vec![(AT_NS.0, AT_NS.1), (playhead, playhead + len)];
+    assert_eq!(pasted, [want.clone(), want], "the pair at the playhead on both tracks");
+    assert_eq!(plays(&h, v1), vec![PLAYS_NS, PLAYS_NS], "playing what the original plays");
+    key(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(spans(&h), placed, "the paste undone in one step");
+}
+
+/// An Alt-drag of the picture half moves a copy of the pair and leaves it in place; Ctrl+Z takes the copy away.
+#[test]
+fn an_alt_drag_leaves_a_copy() {
+    let mut h = harness();
+    let [v1, _] = edit(&h);
+    place_at(&mut h, (150_000_000, 180_000_000), "short");
+    let placed = spans(&h);
+    let rect = clip_rect(&h, v1).expect("on screen");
+    let by = px(&h, v1, 60.0);
+    drag_with(&mut h, rect.center(), vec2(by, 0.0), Modifiers::ALT);
+    settle(&mut h);
+    let copied = spans(&h);
+    assert_eq!(copied[0].len(), 2, "the original and its copy: {copied:?}");
+    assert_eq!(copied[0][0], placed[0][0], "the original stays");
+    let by = copied[0][1].0 - placed[0][0].0;
+    assert!((50_000_000..70_000_000).contains(&by), "the copy about 60 ms later: {copied:?}");
+    assert_eq!(copied[0], copied[1], "both halves copied");
+    assert_eq!(h.query_all_by_label("clip short").count(), 4, "two linked clips");
+    key(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(spans(&h), placed, "the copy undone in one step");
 }

@@ -7,6 +7,7 @@
 //!
 //! The edits of several clips at once are lists of [ItemChange]s, one entry each: [split_clip] cuts one clip in two
 //! (TL-164), [split_at] every clip under a tick, [ripple_delete] takes a clip away and closes its gap (TL-165).
+//! [trim_clip] moves an edge of a clip within what its sources hold (TL-166), [source_reach] tells what that is.
 
 use core::fmt;
 use std::collections::BTreeSet;
@@ -15,6 +16,7 @@ use eventfull_core::{
     AnchorOwned, CLIP_PATH, ClipOwned, ClipSource, ClockKey, Colour, EntryRef, OnOwned, Place, Tick, TickSpan, Ticks, TrackId,
     UserItemOwned,
 };
+use eventfull_store::Store;
 use eventfull_time::{ClockMap, MapError, MapSegment};
 use exact_units::Ratio64;
 
@@ -268,6 +270,104 @@ pub fn ripple_delete(items: &[ShownItem], id: EntryRef, locked: &dyn Fn(TrackId)
     Ok(changes)
 }
 
+/// Which edge of a clip's span a trim moves (TL-166).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edge {
+    /// Its first tick: what it plays begins earlier or later.
+    Start,
+    /// Its end: what it plays ends earlier or later.
+    End,
+}
+
+/// A trim of one edge of a clip (TL-166): where the edge of one anchor goes, and whether the linked anchors follow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Trim {
+    /// The anchor whose edge is taken, by its index in the item.
+    pub anchor: usize,
+    /// The edge.
+    pub edge: Edge,
+    /// Where it goes, a tick of the anchors' clock.
+    pub to: Tick,
+    /// Whether every other anchor whose same edge lies where this one's does moves with it: linked picture and sound
+    /// stay in sync. False trims this anchor alone and leaves the item linked: an L or J cut.
+    pub linked: bool,
+}
+
+/// Clip `item` with an edge of one anchor trimmed to `trim.to` (TL-166).
+///
+/// With `trim.linked`, every other anchor whose same edge lies at the same tick moves too. Each source over a span
+/// that moved plays from or to the matching tick of its source, at the clip's speed, rounded down to a source tick.
+///
+/// An edge may go either way. Growing what a source plays is allowed within `reach` of that source, the ticks its
+/// track holds on its own clock; none refuses every growth of that source. Shrinking is always allowed.
+///
+/// # Errors
+///
+/// [IntentError::NotAClip] for an item that holds no clip, [IntentError::Clocks] for anchors on several clocks,
+/// [IntentError::OutOfRange] for an anchor the clip lacks, [IntentError::Instant] for a span or a source's range that
+/// would become an instant or turn round, [IntentError::PastSource] for a source that would play past what its track
+/// holds.
+pub fn trim_clip(item: &UserItemOwned, trim: &Trim, reach: &dyn Fn(&ClipSource) -> Option<TickSpan>) -> Result<UserItemOwned, IntentError> {
+    let clip = clip_of(item)?;
+    let spans = spans_of(item)?;
+    let taken = *spans.get(trim.anchor).ok_or(IntentError::OutOfRange)?;
+    let edge_of = |s: &TickSpan| match trim.edge {
+        Edge::Start => s.start(),
+        Edge::End => s.end(),
+    };
+    let from = edge_of(&taken);
+    let moves = |k: usize, s: &TickSpan| k == trim.anchor || (trim.linked && edge_of(s) == from);
+    let mut out = item.clone();
+    let mut sources = clip.sources.clone();
+    for (k, span) in spans.iter().enumerate() {
+        if !moves(k, span) {
+            continue;
+        }
+        if let Some(a) = out.anchors.get_mut(k) {
+            a.place = Place::Span(with_edge(*span, trim.edge, trim.to)?);
+        }
+        for s in sources.iter_mut().filter(|s| usize::from(s.anchor) == k) {
+            s.range = trimmed_range(s, *span, trim, reach(s))?;
+        }
+    }
+    out.payload = crate::typed(CLIP_PATH, &ClipOwned { sources, ..clip })?;
+    Ok(out)
+}
+
+/// `span` with its `edge` at `to`; refused where it would become an instant or turn round.
+fn with_edge(span: TickSpan, edge: Edge, to: Tick) -> Result<TickSpan, IntentError> {
+    match edge {
+        Edge::Start => TickSpan::new(to, span.end()),
+        Edge::End => TickSpan::new(span.start(), to),
+    }
+    .filter(|s| !s.is_instant())
+    .ok_or(IntentError::Instant)
+}
+
+/// What `source`, playing over `span`, plays once the span's edge is trimmed by `trim`; refused where it grows past
+/// `held`, the ticks its track holds, or would become an instant.
+fn trimmed_range(source: &ClipSource, span: TickSpan, trim: &Trim, held: Option<TickSpan>) -> Result<TickSpan, IntentError> {
+    let old = source.range;
+    let range = with_edge(old, trim.edge, range_at(old, span, trim.to)?)?;
+    let past_start = range.start() < old.start() && held.is_none_or(|h| range.start() < h.start());
+    let past_end = range.end() > old.end() && held.is_none_or(|h| range.end() > h.end());
+    if past_start || past_end {
+        return Err(IntentError::PastSource { track: source.track });
+    }
+    Ok(range)
+}
+
+/// The ticks `track` holds on `clock`, its own clock: the hull of what each of its layers reaches in the store's
+/// timeline. None when it holds nothing, counts another clock or the timeline could not be read.
+pub fn source_reach(store: &Store, track: TrackId, clock: ClockKey) -> Option<TickSpan> {
+    let timeline = store.timeline().ok()?;
+    let t = timeline.track(track).ok()?;
+    if t.clock != Some(clock) {
+        return None;
+    }
+    t.layers.iter().filter_map(|l| l.reach).reduce(TickSpan::hull)
+}
+
 /// The anchors and sources of one piece of a split clip, the sources' anchors counted in the piece.
 #[derive(Default)]
 struct Piece {
@@ -306,15 +406,25 @@ fn spans_of(item: &UserItemOwned) -> Result<Vec<TickSpan>, IntentError> {
 /// The tick of `range` that plays at `at` of `span`, rounded down to a tick of the range's clock; refused where it
 /// leaves either piece of the range an instant.
 fn cut_range(range: TickSpan, span: TickSpan, at: Tick) -> Result<Tick, IntentError> {
+    let mid = range_at(range, span, at)?;
+    if mid <= range.start() || mid >= range.end() {
+        return Err(IntentError::Instant);
+    }
+    Ok(mid)
+}
+
+/// The tick of `range`'s clock that plays at `at` when `range` plays over `span`, at the speed of their lengths: `at`
+/// may lie outside the span. Rounded down to a tick of the range's clock.
+fn range_at(range: TickSpan, span: TickSpan, at: Tick) -> Result<Tick, IntentError> {
     let into = i128::from(at.0) - i128::from(span.start().0);
     let span_len = i128::from(span.end().0) - i128::from(span.start().0);
     let range_len = i128::from(range.end().0) - i128::from(range.start().0);
-    let offset = (into * range_len).div_euclid(span_len);
-    let mid = i64::try_from(i128::from(range.start().0) + offset).ok().ok_or(IntentError::OutOfRange)?;
-    if mid <= range.start().0 || mid >= range.end().0 {
+    if span_len == 0 {
         return Err(IntentError::Instant);
     }
-    Ok(Tick(mid))
+    let offset = into.checked_mul(range_len).ok_or(IntentError::OutOfRange)?.div_euclid(span_len);
+    let tick = i64::try_from(i128::from(range.start().0) + offset).ok().ok_or(IntentError::OutOfRange)?;
+    Ok(Tick(tick))
 }
 
 /// Whether two anchors lie over each other: spans of one track on one clock sharing more than a tick's edge.

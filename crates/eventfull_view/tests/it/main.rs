@@ -42,6 +42,7 @@ mod series_wrap;
 mod snap;
 mod states;
 mod transport;
+mod trim;
 mod window;
 mod xy;
 

@@ -238,8 +238,16 @@ pub enum IntentError {
     OutOfRange,
     /// More changes than one entry makes ([EDIT_ITEMS_MAX]).
     TooMany,
-    /// A clip whose anchors lie on several clocks: its tracks have no one time to split or close a gap at.
+    /// A clip whose anchors lie on several clocks: its tracks have no one time to split or close a gap at; or items
+    /// copied from several clocks, which no one offset moves.
     Clocks,
+    /// A trim that would play a source past what its track holds (TL-166).
+    PastSource {
+        /// The source's track.
+        track: TrackId,
+    },
+    /// A paste with nothing copied (TL-167).
+    NothingCopied,
 }
 
 impl fmt::Display for IntentError {
@@ -259,7 +267,9 @@ impl fmt::Display for IntentError {
             Self::Overlap { .. } => write!(f, "a clip may not lie over another clip of its track"),
             Self::OutOfRange => write!(f, "the move goes past the clock's range or names an anchor the clip lacks"),
             Self::TooMany => write!(f, "an edit changes at most {EDIT_ITEMS_MAX} items"),
-            Self::Clocks => write!(f, "the clip lies on several clocks"),
+            Self::Clocks => write!(f, "the items lie on several clocks"),
+            Self::PastSource { .. } => write!(f, "the clip would play past what its source holds"),
+            Self::NothingCopied => write!(f, "nothing is copied"),
         }
     }
 }

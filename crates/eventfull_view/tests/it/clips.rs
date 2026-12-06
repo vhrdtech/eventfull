@@ -144,7 +144,7 @@ fn a_drag_moves_a_clip_by_any_handle() {
     let shown = e.item(id).expect("read").clone();
     let mut g = Gesture::grab(shown.item, shown.version, Handle::End, Tick(1_990)).expect("a gesture");
     g.drag(Tick(2_990), 0.5);
-    assert!(matches!(g.clone().finish(), Some(EditIntent::MoveClip { by: Ticks(1_000), onto: None, .. })));
+    assert!(matches!(g.clone().finish(), Ok(Some(EditIntent::MoveClip { by: Ticks(1_000), onto: None, .. }))));
     e.begin(g);
     e.finish(&store).expect("moved").expect("an entry");
     assert_eq!(tracks(&e), [vec![(1_000, 3_000)], vec![], vec![(1_000, 3_000)]]);

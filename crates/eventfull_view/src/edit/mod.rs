@@ -4,8 +4,9 @@
 //! An [Editor] runs each edit through the store ([Store::call_made_as]): the project's hook may veto or adjust it, and
 //! undo and redo are the actor's own stack in the store. An edit of an item another actor changed or took away since
 //! it was read is kept as a [Conflict] to pick from in place. A [Gesture] turns a drag into an intent, [Snap] holds the
-//! edges a drag snaps to, and [EditKeys] binds keys to [EditCommand]s.
+//! edges a drag snaps to, and [EditKeys] binds keys to [EditCommand]s. A [Clipboard] holds what was copied (TL-167).
 
+mod clipboard;
 mod conflict;
 mod gesture;
 mod keys;
@@ -22,12 +23,14 @@ use eventfull_core::{
 use eventfull_store::{CallMadeError, Store, StoreError};
 use eventfull_time::Tick;
 
+pub use clipboard::{Clipboard, deletes};
 pub use conflict::{Conflict, Pick, Resolve};
 pub use gesture::{Gesture, Handle, STROKE_POINTS_MAX, Tool, start_of};
 pub use keys::{EDIT_COMMANDS, EditCommand, EditCommandSpec, EditKeys, KeyChord};
 pub use payload::UserPayload;
 pub use snap::{SNAP_PX, Snap};
 
+use crate::clips::{Edge, Trim};
 use crate::{EditIntent, IntentError, ItemChange, ItemVersion};
 
 /// Conflicts an editor keeps at most; an older one goes when a new one comes past it.
@@ -146,6 +149,8 @@ pub struct Editor {
     /// The item as read when its text edit began, and the text so far.
     renaming: Option<(ShownItem, String)>,
     conflicts: Vec<Conflict>,
+    /// What was copied or cut last (TL-167).
+    clipboard: Clipboard,
 }
 
 impl Editor {
@@ -163,6 +168,7 @@ impl Editor {
             unlocked: BTreeSet::new(),
             renaming: None,
             conflicts: Vec::new(),
+            clipboard: Clipboard::default(),
         }
     }
 
@@ -242,15 +248,131 @@ impl Editor {
     ///
     /// As [Editor::run].
     pub fn finish(&mut self, store: &Store) -> Result<Option<EntryRef>, EditError> {
-        let Some(intent) = self.gesture.take().and_then(Gesture::finish) else {
+        let Some(gesture) = self.gesture.take() else {
             return Ok(None);
         };
+        let Some(intent) = gesture.finish().map_err(EditError::Intent)? else {
+            return Ok(None);
+        };
+        let pasted = matches!(&intent, EditIntent::Items { changes } if changes.iter().all(|c| matches!(c, ItemChange::New(_))));
         let drawn = matches!(intent, EditIntent::Draw { .. });
         let at = self.run(store, EditAction::Intent(intent))?;
         if drawn {
             self.tool = None;
         }
+        if pasted {
+            self.select_new(at, 0);
+        }
         Ok(Some(at))
+    }
+
+    /// Selects the item that change `k` of entry `at` put new, when the project holds it.
+    fn select_new(&mut self, at: EntryRef, k: usize) {
+        if let Some(id) = at.item_id(k).filter(|id| self.item(*id).is_some()) {
+            self.selected = Some(id);
+        }
+    }
+
+    /// A drag of an edge of anchor `anchor` of clip `id` as last read (TL-166), begun: the linked anchors follow when
+    /// `linked`. Each source is held to the ticks its track holds in `store` now. False for an item not read, not a
+    /// clip or lacking the anchor.
+    pub fn begin_trim(&mut self, store: &Store, id: EntryRef, (anchor, edge): (usize, Edge), linked: bool) -> bool {
+        let Some(shown) = self.item(id).cloned() else {
+            return false;
+        };
+        let reach = source_reaches(store, &shown.item);
+        match Gesture::trim(shown.item, shown.version, (anchor, edge), linked, reach) {
+            Some(g) => {
+                self.gesture = Some(g);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Trims clip `id` as last read (TL-166): the edge of an anchor to a tick, the linked anchors following unless
+    /// unlinked, within what each source's track holds in `store`. One entry; Ok(None) when the edge is already there.
+    ///
+    /// # Errors
+    ///
+    /// As [Editor::edit_items]; [IntentError::Gone] for an item not read, as [trim_clip](crate::clips::trim_clip) for
+    /// a trim it refuses.
+    pub fn trim(&mut self, store: &Store, id: EntryRef, trim: &Trim) -> Result<Option<EntryRef>, EditError> {
+        let shown = self.item(id).cloned().ok_or(EditError::Intent(IntentError::Gone { item: id }))?;
+        let reach = source_reaches(store, &shown.item);
+        let held = |s: &eventfull_core::ClipSource| reach.iter().find(|(t, _)| *t == s.track).and_then(|(_, r)| *r);
+        let with = crate::clips::trim_clip(&shown.item, trim, &held).map_err(EditError::Intent)?;
+        if with == shown.item {
+            return Ok(None);
+        }
+        self.edit_items(store, vec![ItemChange::Replace { read_at: shown.version, item: shown.item, with }])
+            .map(Some)
+    }
+
+    /// What was copied or cut last.
+    pub fn clipboard(&self) -> &Clipboard {
+        &self.clipboard
+    }
+
+    /// Copies items `ids` as last read, each with its children (TL-167); false when none of them was read, and the
+    /// clipboard keeps what it held.
+    pub fn copy(&mut self, ids: &[EntryRef]) -> bool {
+        let copied = Clipboard::of(&self.items, ids);
+        if copied.is_empty() {
+            return false;
+        }
+        self.clipboard = copied;
+        true
+    }
+
+    /// Copies items `ids` as last read and deletes them with their children (TL-167): one entry. Ok(None) when none
+    /// of them was read.
+    ///
+    /// # Errors
+    ///
+    /// As [Editor::edit_items].
+    pub fn cut(&mut self, store: &Store, ids: &[EntryRef]) -> Result<Option<EntryRef>, EditError> {
+        if !self.copy(ids) {
+            return Ok(None);
+        }
+        let changes = deletes(&self.items, ids);
+        self.edit_items(store, changes).map(Some)
+    }
+
+    /// Pastes the copied items with their first tick at `at`, on the tracks they were copied from (TL-167): one entry;
+    /// the first one pasted is selected.
+    ///
+    /// # Errors
+    ///
+    /// As [Editor::edit_items]; as [Clipboard::paste_at]; [IntentError::Overlap] for a clip landing on another.
+    pub fn paste(&mut self, store: &Store, at: Tick) -> Result<EntryRef, EditError> {
+        let changes = self.clipboard.paste_at(at).map_err(EditError::Intent)?;
+        let made = self.edit_items(store, changes)?;
+        self.select_new(made, 0);
+        Ok(made)
+    }
+
+    /// Duplicates items `ids` as last read in place, each with its children (TL-167): copies on the same tracks, later
+    /// by the length the items take, so a clip's copy follows it and a marker's lies on it. One entry; the clipboard
+    /// is left as it is. Ok(None) when none of them was read.
+    ///
+    /// # Errors
+    ///
+    /// As [Editor::paste].
+    pub fn duplicate(&mut self, store: &Store, ids: &[EntryRef]) -> Result<Option<EntryRef>, EditError> {
+        let copied = Clipboard::of(&self.items, ids);
+        if copied.is_empty() {
+            return Ok(None);
+        }
+        let by = copied
+            .extent()
+            .map_err(EditError::Intent)?
+            .and_then(|(_, span)| span.len())
+            .ok_or(EditError::Intent(IntentError::NoAnchor))?;
+        let changes = copied.copies(by).map_err(EditError::Intent)?;
+        let made = self.edit_items(store, changes)?;
+        self.select_new(made, 0);
+        Ok(Some(made))
     }
 
     /// The drawing tool the next drag on a row takes.
@@ -451,6 +573,9 @@ impl Editor {
                 }
                 None => None,
             },
+            EditCommand::Copy | EditCommand::Cut | EditCommand::Paste | EditCommand::Duplicate => {
+                return self.clipboard_command(store, command, selected.map(|s| s.item.id), target.cursor);
+            }
             EditCommand::Blade => {
                 self.blade = true;
                 self.tool = None;
@@ -492,6 +617,27 @@ impl Editor {
             self.rename(at);
         }
         Ok(Some(at))
+    }
+
+    /// What clipboard command `command` does to item `selected` and at `cursor`, run (TL-167); Ok(None) for one that
+    /// made no call.
+    fn clipboard_command(
+        &mut self,
+        store: &Store,
+        command: EditCommand,
+        selected: Option<EntryRef>,
+        cursor: Option<Tick>,
+    ) -> Result<Option<EntryRef>, EditError> {
+        match (command, selected, cursor) {
+            (EditCommand::Copy, Some(id), _) => {
+                self.copy(&[id]);
+                Ok(None)
+            }
+            (EditCommand::Cut, Some(id), _) => self.cut(store, &[id]),
+            (EditCommand::Paste, _, Some(at)) if !self.clipboard.is_empty() => self.paste(store, at).map(Some),
+            (EditCommand::Duplicate, Some(id), _) => self.duplicate(store, &[id]),
+            _ => Ok(None),
+        }
     }
 
     /// Places a new clip on `anchors`, a span of each edit track it lies on (TL-163): one entry, undone as one.
@@ -594,4 +740,18 @@ impl Editor {
         };
         self.items.iter().filter(move |i| i.item.anchor().is_some_and(|a| on(a) && a.clock == clock))
     }
+}
+
+/// The ticks each source track of clip `item` holds in `store`, on the source's clock, by track.
+fn source_reaches(store: &Store, item: &UserItemOwned) -> Vec<(TrackId, Option<TickSpan>)> {
+    let Some(Ok(clip)) = item.clip() else {
+        return Vec::new();
+    };
+    let mut out: Vec<(TrackId, Option<TickSpan>)> = Vec::new();
+    for s in &clip.sources {
+        if !out.iter().any(|(t, _)| *t == s.track) {
+            out.push((s.track, crate::clips::source_reach(store, s.track, s.clock)));
+        }
+    }
+    out
 }
