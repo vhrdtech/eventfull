@@ -40,7 +40,7 @@ fn median_ms(mut f: impl FnMut() -> Result<(), Box<dyn std::error::Error>>) -> R
 }
 
 /// The size of the project file at `path` and of its stream files, in bytes.
-fn bytes_on_disk(path: &std::path::Path) -> Result<u64, Box<dyn std::error::Error>> {
+pub(crate) fn bytes_on_disk(path: &std::path::Path) -> Result<u64, Box<dyn std::error::Error>> {
     let mut bytes = std::fs::metadata(path)?.len();
     let files = eventfull_store::layout::files_dir(path);
     if files.exists() {

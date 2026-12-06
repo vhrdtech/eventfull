@@ -13,6 +13,8 @@
 //! - `widths DATA_DIR`: how many groups need more than 32 bits.
 //! - `series-ingest [SCRATCH]`: MB/s of one high-rate series through its handle, by codec and summaries.
 //! - `series-read [SCRATCH]`: summary nodes and samples of a finished series per frame, reader kept or new.
+//! - `series-open [SCRATCH]`: the open, the series timeline and a zoomed-out lane's summaries of a fresh reader over
+//!   about a million index entries (`CHUNKS=`, `GAPS=`).
 //! - `series-lane [SCRATCH [HOURS]]`: a series lane's frame (layout, painting, tessellation) over a 10 h, 48 kHz,
 //!   three channel track at five zooms.
 //! - `series-sweep [SCRATCH [HOURS]]`: the store's series columns over every octave of window, warm and cold.
@@ -81,6 +83,7 @@ mod run_file;
 mod selfperf;
 mod series_ingest;
 mod series_lane;
+mod series_open;
 mod series_read;
 mod series_sweep;
 mod simd;
@@ -462,6 +465,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("event-reads") => event_reads::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-ingest") => series_ingest::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-read") => series_read::run(args.get(2).map_or(".", String::as_str))?,
+        Some("series-open") => series_open::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-lane") => {
             series_lane::run(Path::new(args.get(2).map_or(".", String::as_str)), args.get(3).map(|s| s.parse()).transpose()?)?;
         }
