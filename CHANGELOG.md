@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.79.1] - 2026-12-07
+
 ### Fixed
 
 - A sink at a rate shows a frame at slots past its end until the next frame starts (TL-105).
