@@ -12,6 +12,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking:** the new-segment fade: `Surface::fresh`, `Fresh`, `fresh_alpha`, `Timeline::fresh` (TL-179).
+- **Breaking:** `Motion::new_segment_fade_s` and `new_segment_from`; a live step's segment draws whole at once (TL-179).
+
 ## [0.74.0] - 2026-12-06
 
 ### Fixed

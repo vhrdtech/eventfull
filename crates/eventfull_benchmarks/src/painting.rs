@@ -84,7 +84,6 @@ impl Painting {
                 body,
                 layer: Layer::default(),
                 focus: None,
-                fresh: &[],
             };
             std::hint::black_box(self.instances.borrow_mut().fill(theme, &surface, 1.0));
             match body {

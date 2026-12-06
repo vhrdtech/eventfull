@@ -195,7 +195,6 @@ fn surface(body: Rect, lane: Body<'_>) -> Surface<'_> {
         body: lane,
         layer: Layer::default(),
         focus: None,
-        fresh: &[],
     }
 }
 

@@ -1459,14 +1459,6 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_timeline/tests/ui/live.rs` `every_frame_of_a_live_run_draws_the_store_s_newest_sample`;
     `eventfull_view/tests/it/bins.rs` `bins_built_ahead_on_a_thread_leave_the_layout_nothing_to_build`.
   - Open: a 10 h series opens in one frame of 0.2 to 3.4 s, read from disk (TL-98).
-- ✅ **TL-179 new-segment-fade**
-  - The samples a live series track gained since the frame before draw at their places at once; the segments to
-    them fade in by opacity over `Theme::motion` (30 ms of wall time, from 0.3), paused or not. Never at 0.
-  - The widget asks for frames only while a fade runs. Lanes of envelopes and of bits do not fade.
-  - Where: `eventfull_timeline/src/widget/fresh.rs`, `surface.rs` (`Fresh`), `theme/mod.rs` (`Motion`),
-    `eventfull_gpu/src/series.rs`.
-  - Tested: `eventfull_timeline/tests/ui/live.rs` `a_step_s_samples_fade_in_on_wall_time_while_paused`;
-    `eventfull_gpu/tests/it/series.rs` `a_fresh_segment_draws_at_its_opacity`.
 - ✅ **TL-174 no-live-hold**
   - A line lane draws nothing past a track's last sample, also while a live run's edge lies past it: no dashed hold,
     no line. The cursor there still reads the last value held (TRK-2). A lane of bits still draws its last sample to
@@ -2296,6 +2288,9 @@ They use the timeline but know a protocol, a device or an app's UI, so they are 
 
 ## Dropped and superseded
 
+- ❌ **TL-179 new-segment-fade**: removed. Stepping a live run zoomed in, each new segment landed on pixels the
+  segment before held at full brightness and faded in from transparent over 30 ms, so the line blinked on every step.
+  A step's segment draws whole in its first frame (`eventfull_gpu/tests/it/live.rs`).
 - ❌ **TL-175 stale-list-map**: a list laid out for an older window was drawn by a map to the window drawn;
   the list is now laid out in its frame (TL-181).
 - ❌ **CORE-11 pre-existing-clippy-warnings**: a one-off clippy cleanup of the removed legacy crate (`track.rs`,

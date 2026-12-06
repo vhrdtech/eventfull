@@ -10,6 +10,7 @@ mod allocs;
 mod colours;
 mod dropped;
 mod events;
+mod live;
 mod overlay;
 mod packets;
 mod pictures;
@@ -26,7 +27,7 @@ use egui_wgpu::RenderState;
 use eventfull_core::TrackId;
 use eventfull_gpu::GpuLanes;
 use eventfull_timeline::cut::Cut;
-use eventfull_timeline::surface::{Body, Fresh, Layer, Surface, SurfaceProvider};
+use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
 
 use eventfull_timeline::theme::Theme;
 use eventfull_view::Orientation;
@@ -95,50 +96,7 @@ pub(crate) fn paint_coloured(
     (body, o): (Rect, Orientation),
     (lane, colour): (Body<'_>, Option<LaneColour>),
 ) -> Vec<Cut> {
-    paint_with(p, theme, (body, o), (lane, colour, &[]))
-}
-
-/// The shape of `lane`'s body over `body` through the lent lanes, counted: none of its texts.
-pub(crate) fn body_shape(
-    p: &Painter,
-    theme: &Theme,
-    (body, o): (Rect, Orientation),
-    (lane, colour, fresh): (Body<'_>, Option<LaneColour>, &[Fresh]),
-) -> Option<egui::Shape> {
-    LANES.with(|l| {
-        let mut l = l.borrow_mut();
-        let lanes = l.as_mut().expect("painted inside with_lanes");
-        let surface = Surface {
-            track: TrackId(0),
-            rect: body,
-            clip: body.intersect(p.clip_rect()),
-            orientation: o,
-            body: lane,
-            layer: Layer {
-                colour: colour.map(|c| eventfull_view::colour::LaneHue { colour: c, axes: true }),
-                ..Layer::default()
-            },
-            focus: None,
-            fresh,
-        };
-        let before = allocations();
-        lanes.begin();
-        lanes.surface(theme, &surface);
-        let shape = lanes.finish();
-        let spent = allocations() - before;
-        DRAWN.with(|d| d.set((d.get().0 + u64::from(shape.is_some()), d.get().1 + spent)));
-        shape
-    })
-}
-
-/// [paint_coloured] with a series lane's new samples fading in (TL-179).
-pub(crate) fn paint_with(
-    p: &Painter,
-    theme: &Theme,
-    (body, o): (Rect, Orientation),
-    (lane, colour, fresh): (Body<'_>, Option<LaneColour>, &[Fresh]),
-) -> Vec<Cut> {
-    let shape = body_shape(p, theme, (body, o), (lane, colour, fresh));
+    let shape = body_shape(p, theme, (body, o), (lane, colour));
     if let Some(shape) = shape {
         p.add(shape);
     }
@@ -162,6 +120,38 @@ pub(crate) fn paint_with(
             Vec::new()
         }
     }
+}
+
+/// The shape of `lane`'s body over `body` through the lent lanes, counted: none of its texts.
+pub(crate) fn body_shape(
+    p: &Painter,
+    theme: &Theme,
+    (body, o): (Rect, Orientation),
+    (lane, colour): (Body<'_>, Option<LaneColour>),
+) -> Option<egui::Shape> {
+    LANES.with(|l| {
+        let mut l = l.borrow_mut();
+        let lanes = l.as_mut().expect("painted inside with_lanes");
+        let surface = Surface {
+            track: TrackId(0),
+            rect: body,
+            clip: body.intersect(p.clip_rect()),
+            orientation: o,
+            body: lane,
+            layer: Layer {
+                colour: colour.map(|c| eventfull_view::colour::LaneHue { colour: c, axes: true }),
+                ..Layer::default()
+            },
+            focus: None,
+        };
+        let before = allocations();
+        lanes.begin();
+        lanes.surface(theme, &surface);
+        let shape = lanes.finish();
+        let spent = allocations() - before;
+        DRAWN.with(|d| d.set((d.get().0 + u64::from(shape.is_some()), d.get().1 + spent)));
+        shape
+    })
 }
 
 /// Paints an event lane over `body`: its glyphs on the GPU, its texts with `p`.

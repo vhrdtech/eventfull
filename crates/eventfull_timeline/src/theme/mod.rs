@@ -456,10 +456,6 @@ pub struct Theme {
 /// How things move, in seconds of wall time.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Motion {
-    /// The segments to a series lane's new samples fade in over this long (TL-179); 0 draws them whole at once.
-    pub new_segment_fade_s: f64,
-    /// The opacity they start at, above 0: a new sample is on screen in the frame it arrives in.
-    pub new_segment_from: f32,
     /// The card under the pointer stays up this long over nothing before it goes (TL-182); 0 takes it down at once.
     ///
     /// 0.15 s by default: longer than a swipe takes to cross the gap between two lanes or a sparse lane's empty
@@ -470,11 +466,7 @@ pub struct Motion {
 
 impl Motion {
     /// The design's motion.
-    pub const DEFAULT: Self = Self {
-        new_segment_fade_s: 0.030,
-        new_segment_from: 0.3,
-        hover_grace_s: 0.150,
-    };
+    pub const DEFAULT: Self = Self { hover_grace_s: 0.150 };
 }
 
 impl Default for Motion {
