@@ -392,8 +392,9 @@ pub(crate) fn hover_pos(ui: &Ui) -> Option<Pos2> {
     ui.ctx().layer_id_at(p).is_none_or(|l| l == ui.layer_id()).then_some(p)
 }
 
-/// The wheel and pinch over the lanes, the ruler, the marker column (`timed`) and the heads: the lanes across, time,
-/// or a zoom about the pointer, with the keys of the host's [input map](crate::input) (IX-23).
+/// The wheel and pinch over the lanes, the ruler, the marker column (`timed`) and the heads: the lanes across and time,
+/// both at once for a touchpad moved diagonally (IX-25), or a zoom about the pointer, with the keys of the host's
+/// [input map](crate::input) (IX-23).
 fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arrangement, scroll: &mut f32) -> Result<(), WindowError> {
     let Some(vp) = Viewport::new(f64::from(a.along_len())) else {
         return Ok(());
@@ -411,17 +412,19 @@ fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arran
     }
     let turn = WheelTurn::last(ui, ui.id().with("eventfull-window-wheel-turn"));
     let delta = turn.own_axis(delta);
-    match arrange::wheel(Wheel {
+    let WheelAction { time, across } = arrange::wheel(Wheel {
         dx: delta.x,
         dy: delta.y,
         along: input::holds(turn.modifiers, keys.along()),
         fast: input::holds(turn.modifiers, keys.fast()),
         zoom: input::holds(mods, keys.zoom()),
         orientation: a.orientation,
-    }) {
-        Some(WheelAction::Time(d)) => view.pan_px(f64::from(d), vp)?,
-        Some(WheelAction::Across(d)) => *scroll = a.clamp_scroll(*scroll + d),
-        None => {}
+    });
+    if time != 0.0 {
+        view.pan_px(f64::from(time), vp)?;
+    }
+    if across != 0.0 {
+        *scroll = a.clamp_scroll(*scroll + across);
     }
     Ok(())
 }

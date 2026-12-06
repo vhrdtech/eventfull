@@ -86,10 +86,15 @@ pub fn holds(held: Modifiers, key: WheelKey) -> bool {
     held.matches_any(modifiers(key))
 }
 
-/// The last wheel event: the axis it was turned on and the modifiers held then.
+/// How many times its folded sum a turn may be split back into, at most: a turn whose two ways nearly cancel lost them
+/// in egui's sum, and goes back the larger way only.
+const UNFOLD_GAIN_MAX: f32 = 4.0;
+
+/// The last wheel event: its delta as the platform reported it and the modifiers held then.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WheelTurn {
-    sideways: bool,
+    /// The event's delta before egui folded it.
+    delta: Vec2,
     /// The modifiers held at the event.
     pub modifiers: Modifiers,
 }
@@ -100,9 +105,7 @@ impl WheelTurn {
     pub fn last(ui: &Ui, id: Id) -> Self {
         let turned = ui.input(|i| {
             i.raw.events.iter().rev().find_map(|e| match e {
-                egui::Event::MouseWheel { delta, modifiers, .. } => {
-                    Some(Self { sideways: delta.x.abs() > delta.y.abs(), modifiers: *modifiers })
-                }
+                egui::Event::MouseWheel { delta, modifiers, .. } => Some(Self { delta: *delta, modifiers: *modifiers }),
                 _ => None,
             })
         });
@@ -112,17 +115,27 @@ impl WheelTurn {
         ui.data(|d| d.get_temp::<Self>(id)).unwrap_or_default()
     }
 
-    /// `delta` on the axis the wheel was turned on.
+    /// `delta` on the axes the wheel was turned on.
     ///
-    /// egui folds a wheel with Alt held onto y, and one with Shift held onto x (with both, neither).
+    /// egui folds a wheel with Alt held onto y, and one with Shift held onto x (with both, neither), as the sum of its
+    /// two ways. The sum goes back onto both in the proportions of the turn, so a touchpad moved diagonally keeps both
+    /// ways (IX-25); a turn whose ways nearly cancel goes back the larger way only.
     pub fn own_axis(self, delta: Vec2) -> Vec2 {
-        let (alt, shift) = (self.modifiers.alt, self.modifiers.shift);
-        if alt && !shift && self.sideways && delta.x == 0.0 {
-            vec2(delta.y, 0.0)
-        } else if shift && !alt && !self.sideways && delta.y == 0.0 {
-            vec2(0.0, delta.x)
-        } else {
+        let folded = match (self.modifiers.alt, self.modifiers.shift) {
+            (true, false) if delta.x == 0.0 => delta.y,
+            (false, true) if delta.y == 0.0 => delta.x,
+            _ => return delta,
+        };
+        let r = self.delta;
+        let (sum, size) = (r.x + r.y, r.x.abs() + r.y.abs());
+        if size == 0.0 {
             delta
+        } else if sum.abs() * UNFOLD_GAIN_MAX >= size {
+            r * (folded / sum)
+        } else if r.x.abs() > r.y.abs() {
+            vec2(folded, 0.0)
+        } else {
+            vec2(0.0, folded)
         }
     }
 }

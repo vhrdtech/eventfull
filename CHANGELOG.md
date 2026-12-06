@@ -12,6 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `arrange::WheelAction` is a struct of `time` and `across`; `arrange::wheel` returns it, not an `Option` (IX-25).
+
+### Fixed
+
+- A diagonal touchpad scroll pans time and scrolls the lanes together, not only the larger way (IX-25).
+
 ## [0.73.0] - 2026-12-06
 
 ### Added

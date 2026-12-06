@@ -236,6 +236,48 @@ fn shift_turns_either_wheel_along_time() {
 }
 
 #[test]
+fn a_diagonal_trackpad_scroll_moves_time_and_the_lanes_together() {
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        let (mut h, at) = wheeled(o);
+        let (plain_t, _) = scrolled(&mut h, o, at, turn(o, true), Modifiers::NONE);
+        let (_, plain_lanes) = scrolled(&mut h, o, at, turn(o, false), Modifiers::NONE);
+        assert!(plain_t > 0.0 && plain_lanes > 0.0, "{o:?}: each axis alone moves its own");
+        // two fingers moved down and right at once: both turns of 4 points in one event, unsmoothed
+        let (t, lanes) = scrolled(&mut h, o, at, turn(o, true) + turn(o, false), Modifiers::NONE);
+        assert!((t / plain_t - 1.0).abs() < 0.01, "{o:?}: time pans as far as alone: {t} for {plain_t}");
+        assert!(
+            (lanes - plain_lanes).abs() < 0.5,
+            "{o:?}: the lanes scroll as far as alone: {lanes} for {plain_lanes}"
+        );
+        // a steeper one: the smaller component still moves its axis
+        let (t, lanes) = scrolled(&mut h, o, at, turn(o, true) * 0.5 + turn(o, false), Modifiers::NONE);
+        assert!((t / plain_t - 0.5).abs() < 0.01, "{o:?}: half a turn along time: {t} for {plain_t}");
+        assert!((lanes - plain_lanes).abs() < 0.5, "{o:?}: and a whole one across: {lanes} for {plain_lanes}");
+        // egui folds a wheel with Alt held onto one axis; the fast key keeps both
+        let (t, lanes) = scrolled(&mut h, o, at, turn(o, true) * 0.5 + turn(o, false), Modifiers::ALT);
+        assert!((t / plain_t - 2.5).abs() < 0.01, "{o:?}: Alt, time five times as far: {t} for {plain_t}");
+        assert!((lanes - 5.0 * plain_lanes).abs() < 0.5, "{o:?}: Alt, the lanes too: {lanes} for {plain_lanes}");
+        // the along key: time the larger way only
+        let (t, lanes) = scrolled(&mut h, o, at, turn(o, true) * 0.5 + turn(o, false), Modifiers::SHIFT);
+        assert_eq!(lanes, 0.0, "{o:?}: Shift leaves the lanes");
+        assert!((t / plain_t - 1.0).abs() < 0.01, "{o:?}: Shift pans by the larger way: {t} for {plain_t}");
+    }
+}
+
+#[test]
+fn under_resolve_s_preset_a_diagonal_scroll_with_shift_moves_both_five_times_as_far() {
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        let (mut h, at) = mapped(o, WheelPreset::Resolve);
+        let (plain_t, _) = scrolled(&mut h, o, at, turn(o, true), Modifiers::NONE);
+        let (_, plain_lanes) = scrolled(&mut h, o, at, turn(o, false), Modifiers::NONE);
+        // egui folds a wheel with Shift held onto x
+        let (t, lanes) = scrolled(&mut h, o, at, turn(o, true) + turn(o, false) * 0.5, Modifiers::SHIFT);
+        assert!((t / plain_t - 5.0).abs() < 0.01, "{o:?}: time five times as far: {t} for {plain_t}");
+        assert!((lanes - 2.5 * plain_lanes).abs() < 0.5, "{o:?}: the lanes too: {lanes} for {plain_lanes}");
+    }
+}
+
+#[test]
 fn alt_keeps_the_wheels_axis_and_moves_five_times_as_far() {
     for o in [Orientation::Horizontal, Orientation::Vertical] {
         let (mut h, at) = wheeled(o);
