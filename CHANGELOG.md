@@ -12,10 +12,24 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- The segments to a live series lane's new samples fade in on wall time, never hidden (TL-179).
+- `Surface::fresh`, `Fresh`, `Theme::motion` and `Timeline::fresh` carry the fade (TL-179).
+- `TimelineOptions::around_layout` brackets each layout, for a test's or a benchmark's counters (TL-181).
+- `events::build_bins` and `packets::build_bins` build a lane's bins alone, on any thread (TL-181).
+- The widget builds the bins of lanes new to a list on rayon's pool, inside the frame (TL-181).
+
+### Changed
+
+- The widget lays its list out in the frame that draws it: no worker thread (TL-181).
+- **Breaking:** `Timeline::new` and `with_options` return the timeline, not a `Result` (TL-181).
+- `Timeline::settled` says the last frame kept its list (TL-181).
+
 ### Removed
 
-- **Breaking:** the newest segment no longer fades in: paused, a step never showed it (TL-179).
-- **Breaking:** `Surface::fresh` and `Theme::motion` are removed (TL-179).
+- **Breaking:** `Timeline::settle` and `wait`, `TimelineError`, `TimelineOptions::worker_start` (TL-181).
+- **Breaking:** `AlongMap`, `Surface::along`, `Frame::along`; text painters take rect and orientation again (TL-175).
 
 ### Fixed
 

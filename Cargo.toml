@@ -90,6 +90,9 @@ ffmpeg-next = { version = "9.1", default-features = false, features = ["codec", 
 exact_units = { git = "https://github.com/romixlab/exact_units", default-features = false, features = ["time", "counting"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile = { version = "3", default-features = false }
+self_cell = { version = "1", default-features = false }
+# The timeline's lanes built on several threads inside a frame; rayon-core's `links` key only, pure Rust
+rayon = { version = "1", default-features = false }
 egui = { version = "0.36", default-features = false, features = ["default_fonts"] }
 # The gallery's window: wgpu (the renderer egui_kittest already builds), Wayland and X11 through winit, eframe's
 # persistence (ron) for the gallery's switches and window size; no glow, no accesskit, no web

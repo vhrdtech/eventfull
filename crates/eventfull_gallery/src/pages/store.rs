@@ -1,5 +1,5 @@
 //! The store page (TL-92): the timeline widget over a store of sample runs, lanes from its track catalogue, laid out
-//! on the widget's worker. A switch starts a run being written that grows every frame. Lane bodies are drawn by a
+//! in the widget's frame. A switch starts a run being written that grows every frame. Lane bodies are drawn by a
 //! surface provider the gallery does not install yet, so lanes show their texts over their backgrounds.
 
 use std::sync::Arc;
@@ -24,15 +24,15 @@ inventory::submit! {
         order: 700,
         story: Story {
             problem: "An app opens a project file holding several runs, each with dozens of tracks, and one run is still \
-                      being recorded. Laying out every lane on the UI thread would stall the window whenever a track \
-                      grows.",
+                      being recorded. A lane has to show what the store holds in the very frame that draws it, and \
+                      the window may not stall when a track grows.",
             setup: "The timeline widget over a store of sample runs: lanes come from the store's track catalogue and are \
-                    laid out on the widget's worker thread. Lane bodies are not drawn here yet, so lanes show their \
+                    laid out in the widget's frame. Lane bodies are not drawn here yet, so lanes show their \
                     texts over their backgrounds.",
             try_it: "Tick a run being written grows: a new run starts and grows every frame, and the catalogue version \
                      and track count update. Pan and zoom while it grows.",
-            solution: "The widget subscribes to the store's changes, and its worker lays out lanes from the store's reads \
-                       off the UI thread. A frame only paints the last finished layout.",
+            solution: "The widget subscribes to the store's changes, and each frame lays out its lanes from the store's \
+                       reads and paints them: bins and summaries keep a frame's work bounded.",
         },
         make: || Box::new(StorePage::new(false)),
     }
@@ -74,7 +74,7 @@ const LIVE_PER_FRAME: usize = 20;
 
 struct StorePage {
     sample: Result<SampleStore, String>,
-    timeline: Option<Result<Timeline, String>>,
+    timeline: Option<Timeline>,
     view: Option<ViewState>,
     layout: LayoutOwned,
     live: Option<LiveSample>,
@@ -120,7 +120,7 @@ impl StorePage {
         );
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.grow, "a run being written grows");
-            if let Some(Ok(t)) = &self.timeline {
+            if let Some(t) = &self.timeline {
                 ui.label(format!("catalogue version {}, {} tracks", t.tracks().version(), t.tracks().facts().len()));
             }
         });
@@ -156,17 +156,14 @@ impl StorePage {
     }
 }
 
-/// Whether a page's widget draws its newest layout, after waiting up to `timeout` for the worker; true without one.
-pub(super) fn settled(timeline: Option<&Result<Timeline, String>>, timeout: Duration) -> bool {
-    match timeline {
-        Some(Ok(t)) => t.settled() || (t.wait(timeout) && t.settled()),
-        _ => true,
-    }
+/// Whether a page's widget kept its list in its last frame; true without one.
+pub(super) fn settled(timeline: Option<&Timeline>) -> bool {
+    timeline.is_none_or(Timeline::settled)
 }
 
 impl Page for StorePage {
-    fn settle(&self, timeout: Duration) -> bool {
-        super::store::settled(self.timeline.as_ref(), timeout)
+    fn settle(&self, _timeout: Duration) -> bool {
+        super::store::settled(self.timeline.as_ref())
     }
 
     fn ui(&mut self, ui: &mut Ui, g: &Globals) {
@@ -188,10 +185,7 @@ impl Page for StorePage {
             ui.label("No sample store.");
             return;
         };
-        let timeline = self
-            .timeline
-            .get_or_insert_with(|| Timeline::new(Arc::clone(&sample.store), ui.ctx(), view).map_err(|e| e.to_string()));
-        let Ok(timeline) = timeline else { return };
+        let timeline = self.timeline.get_or_insert_with(|| Timeline::new(Arc::clone(&sample.store), ui.ctx(), view));
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         let frame = Frame {
             title: "sample store",

@@ -65,30 +65,30 @@ memory follows the screen.
 
 ## The widget
 
-`eventfull_timeline::widget::Timeline` is the egui widget over a store. A frame never reads the store itself. The
-figure shows the two threads and the two draw lists that take turns between them.
+`eventfull_timeline::widget::Timeline` is the egui widget over a store. Each frame reads the store, lays the lanes
+out and draws them, on the UI thread: what a frame draws is the store as of that frame.
 
 ```mermaid
 sequenceDiagram
     participant S as Store
-    participant W as Worker thread
-    participant U as UI thread
-    S-->>W: subscription: something changed
-    U->>W: request: window, lanes
-    W->>S: segments, summaries, bins
-    W-->>U: draw list A ready, repaint
-    U->>U: draw list A
-    U->>W: list B back to fill
+    participant U as UI thread, one frame
+    S-->>U: subscription: something changed, repaint
+    U->>S: segments, summaries, bins
+    U->>U: lay out the draw list
+    U->>U: draw the list
 ```
 
-The worker does the reading and the layout:
+The frame does the reading and the layout:
 
-1. A **worker thread** follows the store through a subscription and keeps the catalogue.
-2. It lays out the visible lanes with `eventfull_view` into a **draw list**. Two lists take turns: the UI thread
-   draws the last finished one while the worker fills the other. A warm pan allocates nothing on the worker.
+1. The widget follows the store through a subscription and keeps the catalogue; a change asks for a repaint.
+2. A frame lays out the visible lanes with `eventfull_view` into the **draw list** and draws it. A frame whose
+   request and store are unchanged keeps its list. A warm pan's layout allocates nothing.
+   Lanes new to the list or at a new scale first get their bins built, a lane a thread of a pool, joined before
+   the layout: the lanes are laid out in order on the UI thread, so the list does not depend on the threads.
 3. Lanes are rebuilt only when the catalogue's version or the layout changes, never because new items arrived.
-4. The first frame's bin building has a budget per list (`BIN_BUILD_COST_PER_LIST`, 200 000 items walked). A lane
-   whose bins are not built yet draws the store's segments, and the next list continues.
+4. Bin building has a budget (`BIN_BUILD_COST_PER_LIST`, 200 000 items walked): each lane built on the pool may
+   spend it, and the list what they left of one. A lane
+   whose bins are not built yet draws the store's segments, and the next frame continues.
 
 The person steers the view with the pointer:
 
@@ -97,7 +97,7 @@ The person steers the view with the pointer:
 | Primary drag | Pans |
 | Right drag | Zooms |
 | Double click | Fits the run |
-| Hover over a mark | Lists its first 16 items in a tooltip, read on the worker |
+| Hover over a mark | Lists its first 16 items in a tooltip |
 
 A decoder chosen per item type (`Timeline::set_decoders`) supplies labels, a lone item's colour category and the
 tooltip lines. A series of a run still being written is read from the files as far as they hold it and followed in

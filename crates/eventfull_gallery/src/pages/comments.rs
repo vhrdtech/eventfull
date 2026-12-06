@@ -104,7 +104,7 @@ struct Scene {
 
 struct CommentsPage {
     scene: Result<Scene, String>,
-    timeline: Option<Result<Timeline, String>>,
+    timeline: Option<Timeline>,
     layout: LayoutOwned,
     panel: CommentPanel,
     error: Option<String>,
@@ -199,8 +199,8 @@ impl Scene {
 }
 
 impl Page for CommentsPage {
-    fn settle(&self, timeout: Duration) -> bool {
-        super::store::settled(self.timeline.as_ref(), timeout)
+    fn settle(&self, _timeout: Duration) -> bool {
+        super::store::settled(self.timeline.as_ref())
     }
 
     fn ui(&mut self, ui: &mut Ui, g: &Globals) {
@@ -216,7 +216,7 @@ impl Page for CommentsPage {
         }
         let lane = self.lane;
         let timeline = self.timeline.get_or_insert_with(|| {
-            let mut t = Timeline::new(Arc::clone(scene.store()), ui.ctx(), &scene.view).map_err(|e| e.to_string())?;
+            let mut t = Timeline::new(Arc::clone(scene.store()), ui.ctx(), &scene.view);
             if lane {
                 let key = scene.view.clock().key();
                 t.set_editor(Some(Editor::new(ANA, key)));
@@ -225,9 +225,8 @@ impl Page for CommentsPage {
                 }
                 t.set_comments(Some(CommentView::new(key)));
             }
-            Ok(t)
+            t
         });
-        let Ok(timeline) = timeline else { return };
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         let split = (rect.right() - PANEL_PX).max(rect.left());
         let (left, right) = (rect.with_max_x(split), rect.with_min_x(split));

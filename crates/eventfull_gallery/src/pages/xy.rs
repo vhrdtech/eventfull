@@ -74,7 +74,7 @@ struct XyPage {
 struct Data {
     pose: PoseStore,
     view: ViewState,
-    timeline: Option<Result<Timeline, String>>,
+    timeline: Option<Timeline>,
     layout: LayoutOwned,
     xy: XyView,
     ghosts: Vec<XyLayer>,
@@ -164,9 +164,9 @@ impl Data {
 }
 
 impl Page for XyPage {
-    fn settle(&self, timeout: Duration) -> bool {
+    fn settle(&self, _timeout: Duration) -> bool {
         match &self.data {
-            Ok(d) => super::store::settled(d.timeline.as_ref(), timeout),
+            Ok(d) => super::store::settled(d.timeline.as_ref()),
             Err(_) => true,
         }
     }
@@ -191,11 +191,11 @@ impl Page for XyPage {
         let right = Rect::from_min_max(pos2(split + 4.0, rect.min.y), rect.max);
         d.view.sync();
         let timeline = d.timeline.get_or_insert_with(|| {
-            let mut t = Timeline::new(Arc::clone(&d.pose.store), ui.ctx(), &d.view).map_err(|e| e.to_string())?;
+            let mut t = Timeline::new(Arc::clone(&d.pose.store), ui.ctx(), &d.view);
             t.set_decoders(Arc::new(pose_looks()));
-            Ok(t)
+            t
         });
-        if let Ok(timeline) = timeline {
+        {
             let frame = Frame {
                 title: "robot pose",
                 clock_name: "host · 1 ns",

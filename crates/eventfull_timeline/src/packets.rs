@@ -6,13 +6,14 @@
 //!
 //! The card is drawn here whole, its fill too, as it lies over the rows' texts, which egui draws after every body.
 
-use egui::{Align2, Color32, CornerRadius, FontId, Painter, Stroke, StrokeKind};
+use egui::{Align2, Color32, CornerRadius, FontId, Painter, Rect, Stroke, StrokeKind};
+use eventfull_view::Orientation;
 use eventfull_view::colour::LaneColour;
 use eventfull_view::decode::Direction;
 use eventfull_view::events::Severity;
 use eventfull_view::packets::{Card, DELTA_PX, GROUP_TEXT_FROM_PX, Group, PacketLane, Placed, ROW_PX, Row, TEXT_FROM_PX};
 
-use crate::frame::Frame;
+use crate::frame::{Frame, PixelGrid};
 use crate::theme::{CATEGORIES, Colors, Theme};
 
 /// The card's outline, in points.
@@ -28,25 +29,26 @@ fn category(c: &Colors, k: u8) -> (Color32, Color32) {
     (c.cat.get(k).copied().unwrap_or(c.ink2), c.cat_bg.get(k).copied().unwrap_or(c.stripe))
 }
 
-/// Paints `lane`'s texts over the body of `f`, then the selected row's card over them. A lane in a colour of its own (TL-161)
+/// Paints `lane`'s texts over `body`, then the selected row's card over them. A lane in a colour of its own (TL-161)
 /// takes it as its accent: the ids of rows without a category, and its groups' ids.
-pub fn paint_texts(painter: &Painter, f: &Frame, theme: &Theme, (lane, colour): (&PacketLane, Option<LaneColour>)) {
+pub fn paint_texts(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, (lane, colour): (&PacketLane, Option<LaneColour>)) {
     let accent = colour.map_or(theme.colors.ink2, |c| theme.colors.lane(c));
-    let painter = painter.with_clip_rect(f.rect.intersect(painter.clip_rect()));
+    let painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
+    let f = Frame { rect: body, o, k: 1.0, pixels: PixelGrid::POINTS };
     if let Some(d) = &lane.events().dropped {
-        crate::events::dropped_text(&painter, f, theme, d, (0.0, f.thick()));
+        crate::events::dropped_text(&painter, &f, theme, d, (0.0, f.thick()));
     }
     // normal groups and rows, then errors over them, as the bodies are drawn
     for error in [false, true] {
         for g in lane.groups.iter().filter(|g| g.error == error) {
-            group(&painter, f, (theme, accent), lane, g);
+            group(&painter, &f, (theme, accent), lane, g);
         }
         for r in lane.rows.iter().filter(|r| r.error == error && r.shown) {
-            row(&painter, f, (theme, accent), lane, r);
+            row(&painter, &f, (theme, accent), lane, r);
         }
     }
     if let Some(card) = lane.card() {
-        paint_card(&painter, f, theme, lane, card);
+        paint_card(&painter, &f, theme, lane, card);
     }
 }
 

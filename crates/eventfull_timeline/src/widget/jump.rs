@@ -7,7 +7,7 @@ use eventfull_core::TrackId;
 use eventfull_time::{Rounding, Tick};
 use eventfull_view::{Orientation, ViewState, WindowError};
 
-use super::worker::Jump;
+use super::list::Jump;
 use crate::theme::Theme;
 
 /// How near a lane's start or end along the axis the pointer shows its button there, in points.
@@ -39,7 +39,7 @@ pub(super) struct JumpLane {
     pub series: bool,
 }
 
-/// One frame of the jumps of `lane`, from where the worker found them (`answer`): its buttons near the pointer, and
+/// One frame of the jumps of `lane`, from where the layout found them (`answer`): its buttons near the pointer, and
 /// `[` and `]`. True when the view moved.
 ///
 /// # Errors

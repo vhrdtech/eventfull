@@ -58,7 +58,7 @@ struct Player {
 
 struct TransportPage {
     sample: Result<SampleStore, String>,
-    timeline: Option<Result<Timeline, String>>,
+    timeline: Option<Timeline>,
     view: Option<ViewState>,
     layout: LayoutOwned,
     player: Player,
@@ -217,8 +217,8 @@ fn tick_s(t: Tick) -> f64 {
 }
 
 impl Page for TransportPage {
-    fn settle(&self, timeout: Duration) -> bool {
-        super::store::settled(self.timeline.as_ref(), timeout)
+    fn settle(&self, _timeout: Duration) -> bool {
+        super::store::settled(self.timeline.as_ref())
     }
 
     fn ui(&mut self, ui: &mut Ui, g: &Globals) {
@@ -236,10 +236,7 @@ impl Page for TransportPage {
         if let Some(e) = &self.error {
             ui.label(RichText::new(e).color(g.theme.colors.error));
         }
-        let timeline = self
-            .timeline
-            .get_or_insert_with(|| Timeline::new(Arc::clone(&sample.store), ui.ctx(), view).map_err(|e| e.to_string()));
-        let Ok(timeline) = timeline else { return };
+        let timeline = self.timeline.get_or_insert_with(|| Timeline::new(Arc::clone(&sample.store), ui.ctx(), view));
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         let frame = Frame {
             title: "transport",

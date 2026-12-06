@@ -3,7 +3,7 @@
 //!
 //! The lanes read one track: the store's parsed chunks are shared, as the readers of one run share them, while each
 //! lane builds and keeps its own bins, as a widget showing that many tracks would. Cases, each a whole frame of every
-//! lane laid out in turn on one thread, as the widget's worker does: the first frame (every bin built), warm frames
+//! lane laid out in turn on one thread, as the widget's frame does: the first frame (every bin built), warm frames
 //! over kept bins, the same warm frames read from the store's segments with no cache, a pan by a tenth of the window
 //! (its new tiles built, the rest reused), and a zoom out by two from a window four times narrower (its bins joined
 //! from the finer level kept). Each prints the frame's time, the tiles built and reused, and the allocations of one

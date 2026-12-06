@@ -314,13 +314,7 @@ impl IconsPage {
                         colour: Some(LaneHue { colour: LaneColour::palette(panel.data.hue()), axes: true }),
                         ..Layer::default()
                     };
-                    eventfull_timeline::icons::paint(
-                        painter,
-                        &eventfull_timeline::frame::Frame::body(band.body, vo, eventfull_timeline::frame::AlongMap::SAME),
-                        &g.theme,
-                        l,
-                        layer,
-                    );
+                    eventfull_timeline::icons::paint(painter, (band.body, vo), &g.theme, l, layer);
                 }
                 panel.lane = Some(laid);
             }

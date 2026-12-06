@@ -19,7 +19,7 @@
 //!
 //! [Decoders::for_track] picks one per track, once; [LaneDecoder] reads payloads by ordinal from a track's
 //! [EventReads](eventfull_store::EventReads) and gives `look` and tooltips, a group's listing up to [TOOLTIP_ITEMS_MAX] items. Everything is
-//! `Send + Sync`, for a lane laid out on a worker thread. A registered decoder, the text and the hex fallback allocate
+//! `Send + Sync`, for a lane laid out on any thread. A registered decoder, the text and the hex fallback allocate
 //! nothing once the buffers they write into have grown; the fields fallback builds a value tree per call.
 //!
 //! ```
@@ -151,7 +151,7 @@ impl AddedBundle {
 
 /// What a lane shows of the items of one type, from their payloads.
 ///
-/// Called on a lane's worker thread, often: write into the buffers given and keep any scratch in the decoder, so a
+/// Called while a lane is laid out, often: write into the buffers given and keep any scratch in the decoder, so a
 /// warm frame allocates nothing.
 ///
 /// The texts take the lane's significant digits ([crate::LaneDef::digits], TL-45) in `digits`: a label the lane's

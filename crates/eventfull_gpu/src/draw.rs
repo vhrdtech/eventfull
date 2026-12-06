@@ -116,8 +116,12 @@ mod tests {
     fn a_hatch_anchor_moves_with_its_glyph() {
         let band = (4.0, 30.0);
         for o in [Orientation::Horizontal, Orientation::Vertical] {
-            let rect = Rect::from_min_max(pos2(20.0, 10.0), pos2(420.0, 410.0));
-            let f = Frame::body(rect, o, eventfull_timeline::frame::AlongMap::SAME);
+            let f = Frame {
+                rect: Rect::from_min_max(pos2(20.0, 10.0), pos2(420.0, 410.0)),
+                o,
+                k: 1.0,
+                pixels: eventfull_timeline::frame::PixelGrid::POINTS,
+            };
             for ppp in [1.0f32, 2.0] {
                 let at = |d: f64| hatch_anchor(&f, (-30.0 + d, 50.0 + d), band, ppp);
                 assert_eq!(at(0.0), at(4.0), "{o:?} at {ppp}: a whole period");

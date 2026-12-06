@@ -21,7 +21,7 @@ fn grouped(o: Orientation) -> (Harness<'static, State>, [TrackId; 4]) {
         .map(|label| sample.chunk_events(label, 1, ITEMS).expect("an events track"));
     let mut state = state_of(sample);
     state.layout.arrangement.orientation = o;
-    let mut h = harness_of(state, crate::alloc::count_this_thread);
+    let mut h = harness_of(state);
     settle(&mut h, 8);
     (h, tracks)
 }

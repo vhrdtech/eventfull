@@ -1,8 +1,8 @@
 //! Tests only: [Counting], a global allocator over the system's that counts allocations and their bytes per thread.
 //!
 //! A thread reads its own counts ([count], [counts]), so tests side by side in one binary see only their own. A
-//! thread that calls [count_this_thread] also adds its allocations to one shared count ([counted]), for a worker
-//! thread a test starts. A `realloc` counts as one allocation of its new size. [live_bytes] counts the bytes held by
+//! thread that calls [count_this_thread] also adds its allocations to one shared count ([counted]) until it calls
+//! [count_no_more]: a stretch of a thread's work counted apart from the rest. A `realloc` counts as one allocation of its new size. [live_bytes] counts the bytes held by
 //! every thread of the process: a test run alone in its process (nextest) sees its own.
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 thread_local! {
     // Owned by the allocator below; each thread reads its own counts.
     static ALLOCATED: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
-    // Owned by the allocator below; set once by the thread it marks.
+    // Owned by the allocator below; set by the thread it marks.
     static SHARED: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -89,6 +89,11 @@ pub fn counts() -> (u64, u64) {
 /// Adds this thread's allocations from now on to the shared count.
 pub fn count_this_thread() {
     SHARED.with(|c| c.set(true));
+}
+
+/// Ends what [count_this_thread] began on this thread.
+pub fn count_no_more() {
+    SHARED.with(|c| c.set(false));
 }
 
 /// Allocations of every thread that called [count_this_thread], so far.

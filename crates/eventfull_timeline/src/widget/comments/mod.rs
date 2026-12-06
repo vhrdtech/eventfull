@@ -53,7 +53,7 @@ pub(super) struct Commenting {
     area: Option<(Rect, Rect)>,
     /// What the last comment action refused, shown in the open card or composer until the next action.
     error: Option<String>,
-    /// A new thread waits for the worker to read the spans of these items, sorted.
+    /// A new thread waits for the layout to read the spans of these items, sorted.
     waiting: Option<Vec<ItemRef>>,
     /// The composer's text takes the keyboard focus on its next frame.
     focus_text: bool,
@@ -120,7 +120,7 @@ impl Commenting {
         self.rects.get(at).copied()
     }
 
-    /// The items whose spans the worker is asked to read: a new thread's, while it waits for them.
+    /// The items whose spans the layout is asked to read: a new thread's, while it waits for them.
     pub(super) fn spans_asked(&self) -> &[ItemRef] {
         self.waiting.as_deref().unwrap_or_default()
     }
@@ -172,7 +172,7 @@ impl Commenting {
     }
 
     /// Opens the composer on a new thread on `view`'s selection, else `hovered`, else its cursor: at once when the
-    /// worker read the spans of the items it names, else once it has.
+    /// layout read the spans of the items it names, else once it has.
     pub(super) fn compose(&mut self, view: &mut ViewState, hovered: Option<ItemRef>) {
         view.set_hover(hovered);
         let mut items: Vec<ItemRef> = view.selection().items().to_vec();
@@ -206,7 +206,7 @@ impl Commenting {
         core::mem::take(&mut self.compose_asked)
     }
 
-    /// Whether a new thread waits for the worker.
+    /// Whether a new thread waits for the layout.
     pub(super) fn is_waiting(&self) -> bool {
         self.waiting.is_some()
     }
@@ -263,7 +263,7 @@ pub(super) fn chord_keys(chord: &KeyChord) -> Option<(Modifiers, Key)> {
     Some((m, Key::from_name(&chord.key)?))
 }
 
-/// What the comment view needs of the timeline's data: track clocks from the catalogue, item spans the worker read.
+/// What the comment view needs of the timeline's data: track clocks from the catalogue, item spans the layout read.
 struct Env<'a> {
     tracks: &'a Tracks,
     /// Sorted by item.

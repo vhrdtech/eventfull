@@ -17,7 +17,7 @@ use eventfull_view::Orientation;
 use eventfull_view::colour::Axis;
 use eventfull_view::series::{CursorSample, CursorValue, EdgeMark, Off, RangeMark, SeriesLane, ValueAxisState, ValueScale};
 
-use crate::frame::{AlongMap, Frame};
+use crate::frame::{Frame, PixelGrid};
 use crate::surface::Layer;
 use crate::theme::{CATEGORIES, Theme};
 
@@ -69,23 +69,23 @@ pub fn layer_colour(theme: &Theme, layer: Layer, channel: usize, axes: &[Option<
 /// The count of a dropped stretch, the edge marks' counts, "no data" in a restart's gap, the lane names, the range
 /// marks' pills and the cursor's values, over the envelopes and traces the surface provider drew.
 pub fn paint_over(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, drawn: &SeriesLane) {
-    paint_layer_over(painter, &Frame::body(body, o, AlongMap::SAME), theme, drawn, Layer::default());
+    paint_layer_over(painter, (body, o), theme, drawn, Layer::default());
 }
 
-/// [paint_over] for one layer of an overlay lane, in the body of `f`: its cursor values in its own colours, under
-/// those of the layers below.
-pub fn paint_layer_over(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane, layer: Layer) {
-    let painter = painter.with_clip_rect(f.rect.intersect(painter.clip_rect()));
+/// [paint_over] for one layer of an overlay lane: its cursor values in its own colours, under those of the layers below.
+pub fn paint_layer_over(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, drawn: &SeriesLane, layer: Layer) {
+    let painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
+    let f = Frame { rect: body, o, k: 1.0, pixels: PixelGrid::POINTS };
     if let Some(d) = &drawn.dropped {
-        crate::events::dropped_text(&painter, f, theme, d, (0.0, f.thick()));
+        crate::events::dropped_text(&painter, &f, theme, d, (0.0, f.thick()));
     }
-    edge_marks(&painter, f, theme, drawn);
+    edge_marks(&painter, &f, theme, drawn);
     for c in &drawn.cuts {
-        no_data(&painter, f, theme, (c.along0, c.along1));
+        no_data(&painter, &f, theme, (c.along0, c.along1));
     }
-    paint_texts(&painter, f, theme, drawn);
+    paint_texts(&painter, &f, theme, drawn);
     if let Some(c) = &drawn.cursor {
-        cursor_value(&painter, f, theme, (drawn, c), layer);
+        cursor_value(&painter, &f, theme, (drawn, c), layer);
     }
 }
 
@@ -550,7 +550,7 @@ mod tests {
     use eventfull_view::Orientation;
 
     use super::{CURSOR_AFTER_ROOM_EM, CURSOR_SIDE_HYSTERESIS_EM, cursor_after};
-    use crate::frame::{AlongMap, Frame};
+    use crate::frame::{Frame, PixelGrid};
     use crate::theme::{Mode, Theme};
 
     /// The cursor's values stay after it until the lane's far end is near, then before it until the cursor has moved
@@ -560,7 +560,12 @@ mod tests {
         let ctx = Context::default();
         let theme = Theme::of(Mode::Light);
         let em = f64::from(theme.tick_font().size);
-        let f = Frame::body(Rect::from_min_max(pos2(0.0, 0.0), pos2(1000.0, 40.0)), Orientation::Horizontal, AlongMap::SAME);
+        let f = Frame {
+            rect: Rect::from_min_max(pos2(0.0, 0.0), pos2(1000.0, 40.0)),
+            o: Orientation::Horizontal,
+            k: 1.0,
+            pixels: PixelGrid::POINTS,
+        };
         let flip = 1000.0 - f64::from(CURSOR_AFTER_ROOM_EM) * em;
         let back = 1000.0 - f64::from(CURSOR_AFTER_ROOM_EM + CURSOR_SIDE_HYSTERESIS_EM) * em;
         let sides: Vec<bool> = [

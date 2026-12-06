@@ -1,4 +1,4 @@
-//! A selection turned from items into a range and back on the worker, which reads the items' times (IX-2).
+//! A selection turned from items into a range and back on the layout, which reads the items' times (IX-2).
 //! The spans of the items a comment is anchored to are read here too (MRK-5).
 
 use std::sync::Arc;
@@ -29,7 +29,7 @@ pub(crate) struct ConvertAsk {
     pub to: ConvertTo,
 }
 
-/// A conversion the worker did.
+/// A conversion the layout did.
 #[derive(Debug, Clone)]
 pub(crate) struct Converted {
     /// What was asked.

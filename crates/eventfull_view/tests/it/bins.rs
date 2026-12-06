@@ -324,3 +324,50 @@ fn a_budget_spreads_the_first_build_over_layouts() {
     assert!(layouts > 2, "the build spread over {layouts} layouts");
     assert_eq!(lane.marks, whole.marks, "built: the lane of an unbounded cache");
 }
+
+/// A lane's bins built ahead on another thread ([events::build_bins]) leave its layout nothing to build: with no
+/// budget left it draws from them, the lane an unbounded cache lays out (TL-181).
+#[test]
+fn bins_built_ahead_on_a_thread_leave_the_layout_nothing_to_build() {
+    let items = mixed(23, 500_000);
+    let r = run(&items);
+    let end_s = items.last().expect("items").0 as f64 / 1e9;
+    let flags = plain();
+    let look = |_: u64, _: u32, _: &mut Texts| {};
+    let a = axis(r.clock(), 0.0, end_s, 1000.0);
+    let inp = input(&a, &r, &flags, &look);
+    let layers = [events::EventLayer::new(r.reads().expect("reads"), i64::MIN, None).expect("a layer")];
+    let mut whole = EventLane::default();
+    events::layout_layers_into(&layers, &inp, &mut [BinCache::default()], &mut whole).expect("a lane");
+    let mut caches = [BinCache::default()];
+    let pending = std::thread::scope(|s| {
+        let (layers, caches, a, clock) = (&layers[..], &mut caches[..], &a, r.clock());
+        let built = s.spawn(move || {
+            let (flags, look) = (plain(), |_: u64, _: u32, _: &mut Texts| {});
+            let width = |_: &str| 0.0;
+            let inp = events::EventLaneInput {
+                axis: a,
+                clock,
+                orientation: eventfull_view::Orientation::Horizontal,
+                across_px: 24.0,
+                flags: &flags,
+                glyph: events::GroupGlyph::default(),
+                scale: events::CountScale::default(),
+                labels: false,
+                width: &width,
+                line_px: 0.0,
+                look: &look,
+                shown_at: None,
+                explain: false,
+            };
+            events::build_bins(layers, &inp, caches)
+        });
+        built.join().expect("no panic").expect("bins")
+    });
+    assert!(!pending, "no budget, every bin built");
+    caches[0].set_budget(Some(0));
+    let mut lane = EventLane::default();
+    events::layout_layers_into(&layers, &inp, &mut caches, &mut lane).expect("a lane");
+    assert!(!lane.bins_pending, "nothing left to build");
+    assert_eq!(lane.marks, whole.marks, "the lane of bins built in its layout");
+}
