@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.75.0] - 2026-12-06
+
 ### Added
 
 - Lanes draw as icons and data: an icon row over the series or states, one axis, cursor and hover (TL-186).
