@@ -1,5 +1,5 @@
 //! The i button on a lane's name and the info window it opens (TL-143): the track's full definition as a sheet the
-//! worker writes (`eventfull_view::sheet`), with the host's note and what wrote the run shown.
+//! layout writes (`eventfull_view::sheet`), with the host's note and what wrote the run shown.
 
 use egui::{Align2, Color32, CursorIcon, Id, Painter, Pos2, Rect, RichText, Sense, Stroke, Ui, WidgetInfo, WidgetType, vec2};
 use eventfull_core::TrackId;
@@ -10,7 +10,7 @@ use super::heads::{LaneNote, LaneNotes};
 use crate::card::Card;
 use crate::theme::Theme;
 
-/// A track's sheet as the worker wrote it, or why it was not written.
+/// A track's sheet as the layout wrote it, or why it was not written.
 pub(super) type TrackSheet = (TrackId, Result<Sheet, String>);
 
 /// The i button's size, in points: a ring this wide.
@@ -117,7 +117,7 @@ impl InfoWindows {
     }
 }
 
-/// An info window's body: the worker's sheet, `None` while it is read, with the host's `note`: its rows under "Written
+/// An info window's body: the layout's sheet, `None` while it is read, with the host's `note`: its rows under "Written
 /// by", its text after the sheet.
 fn body(ui: &mut Ui, theme: &Theme, sheet: Option<&Result<Sheet, String>>, note: Option<&LaneNote>) {
     match sheet {

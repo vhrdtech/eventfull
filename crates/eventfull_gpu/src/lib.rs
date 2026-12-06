@@ -25,7 +25,7 @@ use std::fmt;
 
 use egui::{Rect, Shape};
 use egui_wgpu::RenderState;
-use eventfull_timeline::frame::Frame;
+use eventfull_timeline::frame::{Frame, PixelGrid};
 use eventfull_timeline::surface::{Body, Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
 use ve_gpu::Batch;
@@ -103,12 +103,17 @@ impl GpuLanes {
 
 /// Draws `surface` into `batch` at `ppp` pixels a point, clipped to the surface's clip.
 fn draw(batch: &mut Batch, theme: &Theme, surface: &Surface<'_>, ppp: f32) {
-    let f = Frame::body(surface.rect, surface.orientation, surface.along);
+    let f = Frame {
+        rect: surface.rect,
+        o: surface.orientation,
+        k: 1.0,
+        pixels: PixelGrid::POINTS,
+    };
     batch.set_clip(surface.clip);
     match surface.body {
         Body::Events(lane) if surface.layer.bands => events::bands(batch, &f, theme, lane, surface.layer),
         Body::Events(lane) => events::draw(batch, &f, theme, (lane, surface.focus, surface.layer.colour.map(|h| h.colour)), ppp),
-        Body::Series(lane) => series::draw(batch, (&f, surface.clip), theme, (lane, surface.layer), ppp),
+        Body::Series(lane) => series::draw(batch, (&f, surface.clip), theme, (lane, surface.layer, surface.fresh), ppp),
         Body::Packets(lane) => packets::draw(batch, &f, theme, (lane, surface.layer.colour.map(|h| h.colour)), ppp),
         // icons are drawn by their renderers through egui's painter (TL-162); pictures are textures of their own, drawn
         // by GpuPictures (TL-38)
@@ -156,7 +161,12 @@ impl SurfaceProvider for GpuLanes {
                 self.pictures.begin();
                 self.pictured = true;
             }
-            let f = Frame::body(surface.rect, surface.orientation, surface.along);
+            let f = Frame {
+                rect: surface.rect,
+                o: surface.orientation,
+                k: 1.0,
+                pixels: PixelGrid::POINTS,
+            };
             pictures::draw_tiles(&mut self.pictures, &f, surface.clip, lane);
             return;
         }
@@ -221,7 +231,7 @@ mod tests {
             body,
             layer,
             focus: None,
-            along: eventfull_timeline::frame::AlongMap::SAME,
+            fresh: &[],
         }
     }
 

@@ -1,6 +1,5 @@
-//! The worker's glyph widths: printable ASCII measured at once per font, any other character on first use, each
-//! through egui's fonts. Then read without the context's lock: a warm frame never waits for the UI thread, and never
-//! parks there, which allocates the first time.
+//! The layout's glyph widths: printable ASCII measured at once per font, any other character on first use, each
+//! through egui's fonts. Then read without the context's lock: a warm frame takes it for no label.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

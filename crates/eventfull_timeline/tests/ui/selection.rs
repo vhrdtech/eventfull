@@ -94,7 +94,7 @@ fn evenly(seed: u64) -> (Harness<'static, State>, TrackId) {
     let mut st = state_of(sample);
     let w = Window::new(st.view.window().anchor(), 0.0, CHUNK_NS as f64 * 1e-9).expect("a window");
     st.view.set_window(w).expect("the window");
-    let mut h = harness_of(st, crate::alloc::count_this_thread);
+    let mut h = harness_of(st);
     settle(&mut h, 8);
     (h, track)
 }

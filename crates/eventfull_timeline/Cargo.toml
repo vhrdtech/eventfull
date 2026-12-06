@@ -20,6 +20,9 @@ eventfull_store = { workspace = true }
 eventfull_view = { workspace = true }
 # Ticks and tick spans of the window's markers, cursor and run (window)
 eventfull_time = { workspace = true }
+# The runs opened and the reads kept over them, owned together across frames (widget/list.rs)
+self_cell = { workspace = true }
+rayon = { workspace = true }
 
 [dev-dependencies]
 # the test binary's allocator, counting allocations per thread

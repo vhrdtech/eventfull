@@ -1,8 +1,8 @@
 //! The timeline's view settings (TL-156): the gear beside the orientation switch opens a popover of settings the layout
 //! saves, so they stay out of the main view. Its first: where the pointer puts the cursor ([CursorSnap]).
 //!
-//! A snap to a period is worked out at once. A snap to a track's samples needs the track's reads, which the worker
-//! holds: the cursor stays where it was until the worker answers with the nearest sample, then goes there. While a
+//! A snap to a period is worked out at once. A snap to a track's samples needs the track's reads, which the layout
+//! holds: the cursor stays where it was until the layout answers with the nearest sample, then goes there. While a
 //! drag goes on, each answer moves the cursor to the sample nearest where the pointer was a frame before.
 
 use egui::{RectAlign, Ui};
@@ -22,10 +22,10 @@ const POPOVER_GAP_PX: f32 = 2.0;
 /// The popover's width.
 const POPOVER_PX: f32 = 260.0;
 
-/// A snap to a track's samples, asked of the worker: the track, the pointer's tick and the ask's number.
+/// A snap to a track's samples, asked of the layout: the track, the pointer's tick and the ask's number.
 pub(crate) type SnapAsk = (TrackId, Tick, u64);
 
-/// Snaps to a track's samples on their way through the worker.
+/// Snaps to a track's samples on their way through the layout.
 #[derive(Debug, Default)]
 pub(super) struct Snapping {
     /// The number of the last ask.
@@ -39,9 +39,9 @@ pub(super) struct Snapping {
 pub(super) enum Snapped {
     /// Nothing: the cursor is where the pointer, a key or the playhead put it.
     Not,
-    /// The pointer's tick waits for the worker: the cursor stayed where it was.
+    /// The pointer's tick waits for the layout: the cursor stayed where it was.
     Waiting,
-    /// The cursor went to a snapped tick: a period's at once, or a sample the worker answered with.
+    /// The cursor went to a snapped tick: a period's at once, or a sample the layout answered with.
     Moved,
 }
 

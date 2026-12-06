@@ -4,9 +4,10 @@
 //! themselves are drawn by the [surface](crate::surface) provider over the cells [cells] gives.
 
 use egui::{Painter, Rect, Stroke, StrokeKind};
+use eventfull_view::Orientation;
 use eventfull_view::frames::{PictureLane, PictureTile};
 
-use crate::frame::Frame;
+use crate::frame::{Frame, PixelGrid};
 use crate::theme::Theme;
 
 /// The cursor tile's outline across a picture lane, points.
@@ -21,9 +22,10 @@ pub fn cells(f: &Frame, lane: &PictureLane, tile: &PictureTile) -> (Rect, Rect) 
     (full, cell)
 }
 
-/// Draws the marks of `lane` in `f` with `painter`, inside its clip: a stripe over each cell whose picture is still
-/// decoding, then an outline round the cursor's tile.
-pub fn paint_marks(painter: &Painter, f: &Frame, theme: &Theme, lane: &PictureLane) {
+/// Draws the marks of `lane` over `body`, time along `o`, with `painter`, inside its clip: a stripe over each cell
+/// whose picture is still decoding, then an outline round the cursor's tile.
+pub fn paint_marks(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, lane: &PictureLane) {
+    let f = &Frame { rect: body, o, k: 1.0, pixels: PixelGrid::POINTS };
     let c = &theme.colors;
     let shown = painter.clip_rect();
     for t in lane.tiles.iter().filter(|t| t.picture.is_none()) {

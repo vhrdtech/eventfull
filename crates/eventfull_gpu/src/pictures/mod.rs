@@ -17,7 +17,7 @@ use std::sync::Arc;
 use egui::{Align2, Color32, Painter, Rect, Shape, pos2, vec2};
 use egui_wgpu::RenderState;
 use eventfull_picture::Picture;
-use eventfull_timeline::frame::{AlongMap, Frame};
+use eventfull_timeline::frame::{Frame, PixelGrid};
 use eventfull_timeline::theme::Theme;
 use eventfull_view::Orientation;
 use eventfull_view::frames::{FrameView, PictureLane};
@@ -207,7 +207,7 @@ pub(crate) fn draw_tiles(pictures: &mut GpuPictures, f: &Frame, shown: Rect, lan
 /// Tiles whose frames are still read are not in the lane: their room is left bare. A lane in the
 /// [widget](eventfull_timeline::widget) is drawn by [GpuLanes](crate::GpuLanes) instead.
 pub fn paint_picture_lane(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, pictures: &mut GpuPictures, lane: &PictureLane) {
-    let f = Frame::body(body, o, AlongMap::SAME);
+    let f = Frame { rect: body, o, k: 1.0, pixels: PixelGrid::POINTS };
     let shown = painter.clip_rect().intersect(body);
     painter.rect_filled(body, 0.0, theme.colors.surface);
     pictures.begin();
@@ -215,7 +215,7 @@ pub fn paint_picture_lane(painter: &Painter, body: Rect, o: Orientation, theme: 
     if let Some(shape) = pictures.finish() {
         painter.add(shape);
     }
-    eventfull_timeline::pictures::paint_marks(&painter.with_clip_rect(shown), &f, theme, lane);
+    eventfull_timeline::pictures::paint_marks(&painter.with_clip_rect(shown), (body, o), theme, lane);
 }
 
 #[cfg(test)]

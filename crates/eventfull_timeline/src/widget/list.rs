@@ -1,17 +1,17 @@
-//! The worker thread of a timeline: it follows the store, keeps the track catalogue and lays out the lanes a frame
-//! asks for into a draw list, while the UI thread draws the last list it finished.
+//! A frame's draw list: the lanes a frame asks for, laid out in that frame on the UI thread (TL-181).
 //!
-//! The worker lays a request out as of its frame: the store may have gained items and samples since, past the
-//! cursor the frame drew. The request carries the live edges its frame read, and every read of a run being written
-//! stops at its edge ([Readers::pin]).
+//! [ListLayout] follows the store and keeps the track catalogue. Each frame takes in what the store changed, lays its
+//! request out and draws the list: a lane holds what the store held as the frame began, on the window the frame draws.
+//! The request carries the live edges the frame read, and every read of a run being written stops at its edge
+//! ([Readers::pin]).
 //!
-//! Two draw lists take turns: the UI thread draws one while the worker fills the other, and each returns to the other
-//! side through the exchange, so a warm frame allocates nothing on either thread.
+//! A frame whose request is the one laid out last, with no change in the store and no bins to build, keeps its list:
+//! a still frame lays nothing out, and a warm frame allocates nothing.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
-use std::thread::JoinHandle;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use egui::{Context, FontId};
@@ -20,7 +20,7 @@ use eventfull_store::{Catalogue, ItemTimes, Store, Subscription, TrackFacts, Tra
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, Tick, TickSpan};
 use eventfull_view::decode::{DecoderKind, Decoders, ItemLooks, LaneDecoder, TOOLTIP_ITEMS_MAX, Tooltip};
 use eventfull_view::events::{
-    BinCache, CountScale, EventLane, EventLaneInput, EventLayers, FlagTable, GroupGlyph, ItemTime, StateLaneInput,
+    BinCache, CountScale, EventLane, EventLaneInput, EventLayer, EventLayers, FlagTable, GroupGlyph, ItemTime, StateLaneInput,
 };
 use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconStates, IconTrack, LaneForm};
 use eventfull_view::jump::Neighbours;
@@ -38,8 +38,10 @@ use super::pictures::Pictured;
 use super::reads::{Edge, LaneError, Readers, Runs};
 use super::routes::Routes;
 use super::settings::SnapAsk;
+use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
 
-/// What one list may spend building bins from the store over all its lanes, in items walked (TL-94).
+/// What one list may spend building bins from the store over all its lanes, in items walked (TL-94), and what each
+/// lane whose bins are built on the pool before the list may (TL-181).
 ///
 /// A lane whose bins are not built by then draws the store's segments, and the next list builds on.
 pub const BIN_BUILD_COST_PER_LIST: u64 = 200_000;
@@ -80,7 +82,7 @@ pub(crate) struct LaneAsk {
 /// A shared value range of a request: an overlay lane's host and which of its two ranges.
 pub(crate) type RangeKey = (TrackId, u8);
 
-/// What a frame asks the worker to lay out.
+/// What a frame asks the layout to lay out.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Request {
     /// The view's reference clock.
@@ -211,7 +213,7 @@ pub(crate) enum LaneBody {
     Packets(Box<PacketLane>),
     /// An icon lane (TL-162).
     Icons(Box<IconLane>),
-    /// A picture lane, tiled on the UI thread from what the worker found (TL-38).
+    /// A picture lane, tiled each frame it is drawn from what the layout found (TL-38).
     Pictures(Box<Pictured>),
     /// Why it could not be laid out.
     Failed(Arc<LaneError>),
@@ -220,23 +222,20 @@ pub(crate) enum LaneBody {
 /// The lanes of one request, laid out.
 #[derive(Debug)]
 pub(crate) struct DrawList {
-    /// The request it answers, counted from 1; 0 answers none.
-    pub answered: u64,
     /// The tracks it was laid out from.
     pub tracks: Arc<Tracks>,
     /// Each track's body, kept for tracks out of view too until the catalogue drops them.
     pub lanes: BTreeMap<TrackId, LaneBody>,
-    /// The window and the length along, in points, each body was laid out over: a list drawn after the window moved
-    /// is drawn moved with it (TL-175).
-    pub laid_over: BTreeMap<TrackId, (Window, f64)>,
     /// The items under the pointer.
     pub hovered: Hovered,
     /// The window of each lane group on a clock of its own that the request asked for (TL-23).
     pub clocks: Vec<OwnClock>,
-    /// A lane's bins were not all built within the list's budget: the worker lays the request out again (TL-94).
+    /// A lane's bins were not all built within the list's budget: the next frame lays the request out again (TL-94).
     pub pending: bool,
-    /// How long the worker took to lay it out.
+    /// How long it took to lay out.
     pub took: Duration,
+    /// Of it, how long the lanes' bins took to build on the pool's threads.
+    pub bins_took: Duration,
     /// How long each lane it laid out took, its reads included, in the request's order.
     pub lane_times: Vec<(TrackId, Duration)>,
     /// The sheet of each track the request asked for, or why it was not written (TL-143).
@@ -256,7 +255,7 @@ pub(crate) struct DrawList {
     pub snapped: Option<(SnapAsk, Option<Tick>)>,
 }
 
-/// Where the jumps of a lane go from a window (TL-27), as the worker read them.
+/// Where the jumps of a lane go from a window (TL-27), as the layout read them.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Jump {
     /// The lane's track.
@@ -279,14 +278,13 @@ pub(crate) struct OwnClock {
 impl DrawList {
     pub(crate) fn new(tracks: Arc<Tracks>) -> Self {
         Self {
-            answered: 0,
             tracks,
             lanes: BTreeMap::new(),
-            laid_over: BTreeMap::new(),
             hovered: Hovered::default(),
             clocks: Vec::new(),
             pending: false,
             took: Duration::ZERO,
+            bins_took: Duration::ZERO,
             lane_times: Vec::new(),
             info: Vec::new(),
             kinds: BTreeMap::new(),
@@ -299,152 +297,32 @@ impl DrawList {
     }
 }
 
-/// What the UI thread and the worker hand each other, under one lock.
-struct Exchange {
-    /// The latest request and its number.
-    request: Option<(u64, Request)>,
-    /// The store raised a change since the worker last looked.
-    store_changed: bool,
-    /// The timeline is dropped: the worker ends.
-    stop: bool,
-    /// A list the worker finished and the UI thread has not taken.
-    ready: Option<DrawList>,
-    /// A list the UI thread gave back for the worker to fill.
-    spare: Option<DrawList>,
-    /// The worker waits for work, done with everything it was handed: no request repaint or read under way.
-    parked: bool,
+self_cell::self_cell!(
+    /// The runs opened while their files stay as they are, and the reads kept over them.
+    struct Epoch {
+        owner: Runs,
+        #[not_covariant]
+        dependent: Readers,
+    }
+);
+
+/// The runs `tracks` name, opened, with no read yet.
+fn open(store: &Store, tracks: &Tracks) -> Epoch {
+    Epoch::new(Runs::open(store, tracks), |runs| Readers::new(runs))
 }
 
-/// The exchange and its wake.
-struct Shared {
-    exchange: Mutex<Exchange>,
-    /// Wakes the worker.
-    wake: Condvar,
-    /// Wakes a UI thread waiting for a list.
-    ready: Condvar,
-}
-
-impl Shared {
-    fn lock(&self) -> MutexGuard<'_, Exchange> {
-        self.exchange.lock().expect("no panic holds the timeline's exchange")
-    }
-}
-
-/// The UI thread's handle of the worker.
-pub(crate) struct Worker {
-    shared: Arc<Shared>,
-    thread: Option<JoinHandle<()>>,
-    /// The number of the last request sent.
-    asked: u64,
-}
-
-impl Worker {
-    /// Starts the worker over `store`; it asks `ctx` for a repaint whenever a list is ready.
-    pub(crate) fn start(store: Arc<Store>, ctx: Context, options: super::TimelineOptions) -> std::io::Result<Self> {
-        let shared = Arc::new(Shared {
-            exchange: Mutex::new(Exchange {
-                request: None,
-                store_changed: true,
-                stop: false,
-                ready: None,
-                spare: None,
-                parked: false,
-            }),
-            wake: Condvar::new(),
-            ready: Condvar::new(),
-        });
-        let s = Arc::clone(&shared);
-        // spirit-level: allow(ui-raw-spawn) expires=2027-06-30 the widget's one worker: named, asks for a repaint with every list, joined on drop; vhrd_egui has no spawn wrapper yet
-        let thread = std::thread::Builder::new().name("eventfull-timeline".to_owned()).spawn(move || {
-            if let Some(f) = options.worker_start {
-                f();
-            }
-            run(&store, &ctx, &s, (options.bin_build_cost, options.series_budget));
-        })?;
-        Ok(Self { shared, thread: Some(thread), asked: 0 })
-    }
-
-    /// Asks for `request` to be laid out, unless it is the one asked last.
-    pub(crate) fn ask(&mut self, request: &Request) {
-        let mut x = self.shared.lock();
-        if x.request.as_ref().is_some_and(|(_, r)| r == request) {
-            return;
-        }
-        self.asked += 1;
-        match &mut x.request {
-            Some((n, r)) => {
-                *n = self.asked;
-                r.copy_from(request);
-            }
-            None => x.request = Some((self.asked, request.clone())),
-        }
-        drop(x);
-        self.shared.wake.notify_one();
-    }
-
-    /// The number of the last request sent, 0 before the first.
-    pub(crate) fn asked(&self) -> u64 {
-        self.asked
-    }
-
-    /// Waits up to `timeout` for a finished list; true when one is there.
-    pub(crate) fn wait(&self, timeout: std::time::Duration) -> bool {
-        let x = self.shared.lock();
-        let (x, _) = self
-            .shared
-            .ready
-            .wait_timeout_while(x, timeout, |x| x.ready.is_none())
-            .expect("no panic holds the timeline's exchange");
-        x.ready.is_some()
-    }
-
-    /// Waits up to `timeout` for the worker to park with nothing to do and no list waiting; true when it has.
-    pub(crate) fn wait_parked(&self, timeout: std::time::Duration) -> bool {
-        let x = self.shared.lock();
-        let (x, _) = self
-            .shared
-            .ready
-            .wait_timeout_while(x, timeout, |x| !x.parked || x.ready.is_some())
-            .expect("no panic holds the timeline's exchange");
-        x.parked && x.ready.is_none()
-    }
-
-    /// Swaps `shown` for the newest finished list, if there is one, and hands the old one back to be filled.
-    pub(crate) fn take(&self, shown: &mut DrawList) -> bool {
-        let mut x = self.shared.lock();
-        let Some(ready) = x.ready.take() else { return false };
-        let old = core::mem::replace(shown, ready);
-        x.spare = Some(old);
-        drop(x);
-        // a worker that saw a change while it held no list waits for this one
-        self.shared.wake.notify_one();
-        true
-    }
-}
-
-impl Drop for Worker {
-    fn drop(&mut self) {
-        self.shared.lock().stop = true;
-        self.shared.wake.notify_one();
-        if let Some(t) = self.thread.take() {
-            // a worker that panicked has nothing left to stop
-            t.join().ok();
-        }
-    }
-}
-
-/// What the worker keeps across epochs.
-struct State {
+/// The layout of a timeline's draw lists, kept across frames.
+pub(crate) struct ListLayout {
+    ctx: Context,
     sub: Subscription,
+    /// The store raised a change since [Self::follow] last looked.
+    changed: Arc<AtomicBool>,
     catalogue: Catalogue,
-    /// The latest request and its number.
-    request: Option<(u64, Request)>,
-    /// The list being filled, when the worker holds one.
-    next: Option<DrawList>,
-    /// The number of the last request answered.
-    done: u64,
-    /// The last list left bins to build: lay the request out again once a list is at hand.
-    pending: bool,
+    epoch: Epoch,
+    /// The request laid out last.
+    laid: Option<Request>,
+    /// The store changed since the last list was laid out.
+    stale: bool,
     /// The axis of the last request, kept for its room.
     axis: Option<TimeAxis>,
     /// Each events lane's bins, a cache per layer, kept across epochs: a cache sees new and dropped items itself.
@@ -461,125 +339,110 @@ struct State {
     bin_build_cost: u64,
     /// What a series lane may read per point.
     series_budget: SeriesBudget,
+    /// Called before and after each list laid out.
+    around: Option<super::AroundLayout>,
+    /// Lists laid out so far.
+    lists: u64,
     /// The origin of the caches' time.
     started: Instant,
 }
 
-/// Why an epoch ended.
-enum Ended {
-    /// The catalogue moved, or the files of a run opened changed: open the runs again.
-    Structure,
-    /// The timeline is dropped.
-    Stop,
-}
-
-/// The worker's loop: one epoch per structural change.
-fn run(store: &Store, ctx: &Context, shared: &Arc<Shared>, (bin_build_cost, series_budget): (u64, SeriesBudget)) {
-    let sub = store.subscribe();
-    let woken = Arc::clone(shared);
-    sub.on_change(move || {
-        woken.lock().store_changed = true;
-        woken.wake.notify_one();
-    });
-    let catalogue = Catalogue::new();
-    let next = Some(DrawList::new(Arc::clone(catalogue.tracks())));
-    let mut st = State {
-        sub,
-        catalogue,
-        request: None,
-        next,
-        done: 0,
-        pending: false,
-        axis: None,
-        bins: BTreeMap::new(),
-        glyphs: Glyphs::new(),
-        ranges: Vec::new(),
-        own: Vec::new(),
-        routes: Routes::default(),
-        bin_build_cost,
-        series_budget,
-        started: Instant::now(),
-    };
-    loop {
-        let runs = Runs::open(store, st.catalogue.tracks());
-        let mut readers = Readers::new(&runs);
-        match epoch(store, ctx, shared, &mut st, (&runs, &mut readers)) {
-            Ended::Structure => {}
-            Ended::Stop => return,
+impl ListLayout {
+    /// The layout over `store`; a change in the store asks `ctx` for a repaint.
+    pub(crate) fn new(store: &Store, ctx: &Context, options: super::TimelineOptions) -> Self {
+        let sub = store.subscribe();
+        let changed = Arc::new(AtomicBool::new(true));
+        let (raised, woken) = (Arc::clone(&changed), ctx.clone());
+        sub.on_change(move || {
+            raised.store(true, Ordering::Release);
+            woken.request_repaint();
+        });
+        let catalogue = Catalogue::new();
+        let epoch = open(store, catalogue.tracks());
+        Self {
+            ctx: ctx.clone(),
+            sub,
+            changed,
+            catalogue,
+            epoch,
+            laid: None,
+            stale: true,
+            axis: None,
+            bins: BTreeMap::new(),
+            glyphs: Glyphs::new(),
+            ranges: Vec::new(),
+            own: Vec::new(),
+            routes: Routes::default(),
+            bin_build_cost: options.bin_build_cost,
+            series_budget: options.series_budget,
+            around: options.around_layout,
+            lists: 0,
+            started: Instant::now(),
         }
     }
-}
 
-/// Serves requests and store changes while the runs opened stay valid: wait, lay out, hand the list over.
-fn epoch(store: &Store, ctx: &Context, shared: &Shared, st: &mut State, (runs, readers): (&Runs, &mut Readers<'_>)) -> Ended {
-    loop {
-        let changed = {
-            let mut x = shared.lock();
-            loop {
-                if x.stop {
-                    return Ended::Stop;
-                }
-                if st.next.is_none() {
-                    st.next = x.spare.take();
-                }
-                let asked = x.request.as_ref().is_some_and(|(n, _)| *n != st.done);
-                if st.next.is_some() && (asked || x.store_changed || st.pending) {
-                    break;
-                }
-                x.parked = true;
-                shared.ready.notify_all();
-                x = shared.wake.wait(x).expect("no panic holds the timeline's exchange");
-                x.parked = false;
-            }
-            if let Some((n, r)) = &x.request {
-                match &mut st.request {
-                    Some((m, q)) => {
-                        *m = *n;
-                        q.copy_from(r);
-                    }
-                    None => st.request = Some((*n, r.clone())),
-                }
-            }
-            core::mem::take(&mut x.store_changed)
-        };
-        if changed {
-            let changes = st.sub.take();
-            readers.changed(store);
+    /// Takes in what the store changed since the last look: new items and samples of the runs being written, the
+    /// catalogue's tracks, and the runs opened anew when their files or the puts moved. `list` takes the tracks.
+    pub(crate) fn follow(&mut self, store: &Store, list: &mut DrawList) {
+        if self.changed.swap(false, Ordering::AcqRel) {
+            self.stale = true;
+            let changes = self.sub.take();
+            self.epoch.with_dependent_mut(|_, readers| readers.changed(store));
             // a failed snapshot leaves the catalogue as it was; the next change tries again
-            let moved = st.catalogue.refresh(store, &changes).unwrap_or(false);
-            if moved || runs.touched(&changes) {
-                // what this epoch read is let go before the runs are opened again; the request is served then
-                shared.lock().store_changed = true;
-                return Ended::Structure;
+            let moved = self.catalogue.refresh(store, &changes).unwrap_or(false);
+            if moved || self.epoch.borrow_owner().touched(&changes) {
+                // what the epoch read is let go before the runs are opened again
+                self.epoch = Epoch::new(Runs::default(), |runs| Readers::new(runs));
+                self.epoch = open(store, self.catalogue.tracks());
             }
         }
-        let Some(mut list) = st.next.take() else { continue };
-        let tracks = st.catalogue.tracks();
-        if let Some((n, r)) = &st.request {
-            let lanes = Lanes {
-                tracks,
-                axis: &mut st.axis,
-                bins: &mut st.bins,
-                glyphs: &mut st.glyphs,
-                ranges: &mut st.ranges,
-                own: &mut st.own,
-                routes: &mut st.routes,
-                budget: st.bin_build_cost,
-                series: st.series_budget,
-                now: st.started.elapsed(),
-            };
-            let started = Instant::now();
-            lay_out(store, ctx, readers, lanes, r, &mut list);
-            list.took = started.elapsed();
-            list.answered = *n;
-            st.done = *n;
-            st.pending = list.pending;
-        } else if !Arc::ptr_eq(&list.tracks, tracks) {
+        let tracks = self.catalogue.tracks();
+        if !Arc::ptr_eq(&list.tracks, tracks) {
             list.tracks = Arc::clone(tracks);
+            list.lanes.retain(|t, _| tracks.get(*t).is_some());
+            list.kinds.retain(|t, _| tracks.get(*t).is_some());
+            list.iconable.retain(|t, _| tracks.get(*t).is_some());
+            self.bins.retain(|t, _| tracks.get(*t).is_some());
         }
-        shared.lock().ready = Some(list);
-        shared.ready.notify_all();
-        ctx.request_repaint();
+    }
+
+    /// Lays `r` out into `list`, as of the store now; false when `list` already answers it: the request is the one
+    /// laid out last, the store has not changed since and no bins are left to build.
+    pub(crate) fn lay_out(&mut self, store: &Store, r: &Request, list: &mut DrawList) -> bool {
+        // the frame read its edges after the last look: a writer on another thread may have moved the store since
+        self.follow(store, list);
+        if !self.stale && !list.pending && self.laid.as_ref() == Some(r) {
+            return false;
+        }
+        if let Some(around) = self.around {
+            (around.before)();
+        }
+        let started = Instant::now();
+        self.lists += 1;
+        let Self { ctx, epoch, axis, bins, glyphs, ranges, own, routes, .. } = self;
+        let lanes = Lanes {
+            list: self.lists,
+            axis,
+            bins,
+            glyphs,
+            ranges,
+            own,
+            routes,
+            budget: self.bin_build_cost,
+            series: self.series_budget,
+            now: self.started.elapsed(),
+        };
+        epoch.with_dependent_mut(|_, readers| lay_out(store, ctx, readers, lanes, r, list));
+        list.took = started.elapsed();
+        match &mut self.laid {
+            Some(laid) => laid.copy_from(r),
+            None => self.laid = Some(r.clone()),
+        }
+        self.stale = false;
+        if let Some(around) = self.around {
+            (around.after)();
+        }
+        true
     }
 }
 
@@ -597,9 +460,10 @@ struct Common<'a> {
     series: SeriesBudget,
 }
 
-/// What the worker keeps for laying lanes out, across requests.
+/// What is kept for laying lanes out, across requests.
 struct Lanes<'a> {
-    tracks: &'a Arc<Tracks>,
+    /// The list's number among those laid out.
+    list: u64,
     axis: &'a mut Option<TimeAxis>,
     bins: &'a mut BTreeMap<TrackId, LayerBins>,
     glyphs: &'a mut Glyphs,
@@ -610,14 +474,14 @@ struct Lanes<'a> {
     budget: u64,
     /// What a series lane may read per point.
     series: SeriesBudget,
-    /// Time since the worker started.
+    /// Time since the layout began.
     now: Duration,
 }
 
 /// Lays out every lane `r` asks for into `list`.
 fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>, r: &Request, list: &mut DrawList) {
     let Lanes {
-        tracks,
+        list: number,
         axis,
         bins,
         glyphs,
@@ -628,17 +492,10 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         series,
         now,
     } = lanes;
+    let tracks = &Arc::clone(&list.tracks);
     list.pending = false;
     list.jump = None;
     readers.pin(&r.edges, r.end, r.clock.key());
-    if !Arc::ptr_eq(&list.tracks, tracks) {
-        list.tracks = Arc::clone(tracks);
-        list.lanes.retain(|t, _| tracks.get(*t).is_some());
-        list.laid_over.retain(|t, _| tracks.get(*t).is_some());
-        list.kinds.retain(|t, _| tracks.get(*t).is_some());
-        list.iconable.retain(|t, _| tracks.get(*t).is_some());
-        bins.retain(|t, _| tracks.get(*t).is_some());
-    }
     convert::convert(store, (readers, tracks), (r.convert.as_ref(), r.clock.key()), &mut list.converted);
     convert::item_spans(store, (readers, tracks), &r.spans, &mut list.spans);
     for b in bins.values_mut() {
@@ -666,6 +523,10 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         series,
     };
     list.lane_times.clear();
+    let started = Instant::now();
+    // what the lanes' own builds spent is not spent again by the list
+    budget = budget.saturating_sub(build_bins(store, readers, (&common, own), (bins, budget, number)));
+    list.bins_took = started.elapsed();
     for ask in &r.lanes {
         let Some(facts) = tracks.get(ask.track) else { continue };
         if !list.kinds.contains_key(&ask.track)
@@ -689,7 +550,6 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         let map = routes.get(tracks.clock_graph(), facts.clock, to).map_err(LaneError::Route);
         let laid = on.and_then(|on| lay_out_lane(store, readers, (&common, on, map), (lane, ask), (body, &mut *bins, &mut budget)));
         list.lane_times.push((ask.track, started.elapsed()));
-        list.laid_over.insert(ask.track, (r.window, r.along_px));
         match laid {
             Err(e) => *body = LaneBody::Failed(Arc::new(e)),
             Ok(()) => {
@@ -865,7 +725,7 @@ fn lay_out_lane(
     }
 }
 
-/// Finds what a picture lane is tiled from on the UI thread, into `body` (TL-38): its track's `clock`, which its frames
+/// Finds what a picture lane is tiled from each frame, into `body` (TL-38): its track's `clock`, which its frames
 /// count, the route `map` to the view's clock, and its group's `own` clock when it is laid out on that clock's axis.
 fn lay_out_pictures(
     (clock, map): (&Clock, Result<Option<&Arc<ClockMap>>, LaneError>),
@@ -1150,6 +1010,193 @@ fn lay_out_states(
     Ok(())
 }
 
+/// Where an events lane's bins were built whole: a lane laid out in the list before this one at the same scale has
+/// its bins but for the tiles a pan or new items add.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Built {
+    /// The seconds of a point they were built for.
+    s_per_px: f64,
+    /// The last list that laid the lane out.
+    list: u64,
+}
+
+/// A lane whose bins [build_bins] builds.
+struct ColdLane<'a> {
+    track: TrackId,
+    axis: &'a TimeAxis,
+    described: Arc<eventfull_store::Described>,
+    clock: ClockKey,
+    across_px: f64,
+    kind: BinsLane,
+}
+
+/// A lane that reads bins.
+#[derive(Debug, Clone, Copy)]
+enum BinsLane {
+    /// A glyph lane.
+    Glyphs,
+    /// A packet lane, its rows merged by this rule.
+    Rows(RowRule),
+}
+
+/// A cold lane's bins being built on one thread.
+struct BinsJob<'a, 'r> {
+    lane: &'a ColdLane<'a>,
+    layers: &'a [EventLayer<'r>],
+    caches: &'a mut [BinCache],
+    orientation: Orientation,
+    /// Whether the caches' budget ran out; true for bins that failed a read.
+    pending: bool,
+}
+
+impl BinsJob<'_, '_> {
+    /// Builds the lane's bins as its layout would.
+    fn run(&mut self) {
+        let lane = self.lane;
+        let Some(clock) = lane.described.clocks.values().find(|k| k.key() == lane.clock) else {
+            return;
+        };
+        let (flags, width) = (FlagTable::default(), |_: &str| 0.0);
+        let built = match lane.kind {
+            BinsLane::Rows(rows) => {
+                let input = PacketLaneInput {
+                    axis: lane.axis,
+                    clock,
+                    across_px: lane.across_px,
+                    flags: &flags,
+                    scale: CountScale::default(),
+                    rows,
+                    width: &width,
+                    selected: None,
+                };
+                eventfull_view::packets::build_bins(self.layers, &input, self.caches)
+            }
+            BinsLane::Glyphs => {
+                let look = |_: u64, _: u32, _: &mut eventfull_view::Texts| {};
+                let input = EventLaneInput {
+                    axis: lane.axis,
+                    clock,
+                    orientation: self.orientation,
+                    across_px: lane.across_px,
+                    flags: &flags,
+                    glyph: GroupGlyph::default(),
+                    scale: CountScale::default(),
+                    labels: false,
+                    width: &width,
+                    line_px: 0.0,
+                    look: &look,
+                    shown_at: None,
+                    explain: false,
+                };
+                eventfull_view::events::build_bins(self.layers, &input, self.caches)
+            }
+        };
+        self.pending = built.unwrap_or(true);
+    }
+}
+
+/// Builds the bins of the glyph and packet lanes the request asks for that do not hold them: lanes new to the list,
+/// back in it, or at another scale. Each such lane's bins are built on a thread of rayon's pool, the lanes taken by
+/// work stealing, each within `budget`, and the frame goes on when all are done. Answers what they spent.
+///
+/// Nothing a lane draws depends on it or on the threads' order: a job reads the store and writes its own lane's bins,
+/// and the lanes are laid out after it in the request's order, from those bins or building what is missing.
+fn build_bins(
+    store: &Store,
+    readers: &mut Readers,
+    (c, own): (&Common<'_>, &[OwnAxis]),
+    (bins, budget, list): (&mut BTreeMap<TrackId, LayerBins>, u64, u64),
+) -> u64 {
+    let mut cold: Vec<ColdLane<'_>> = Vec::new();
+    for ask in &c.r.lanes {
+        let Some(facts) = c.tracks.get(ask.track) else { continue };
+        let axis = match ask.clock {
+            None => Some(c.main),
+            Some(k) => own.iter().find(|o| o.key == k).and_then(|o| o.axis.as_ref()),
+        };
+        let (Some(axis), Ok(Some(kind))) = (axis, bins_of(store, readers, (c, facts), ask)) else {
+            continue;
+        };
+        let lane = bins.entry(facts.id).or_default();
+        lane.sync(readers.layer_runs(facts), (&c.r.decoders.0, ask.digits));
+        let now = Built { s_per_px: axis.s_per_px(), list };
+        let warm = lane.built.is_some_and(|b| b.s_per_px == now.s_per_px && b.list + 1 >= list);
+        lane.built = Some(now);
+        if warm || readers.reads(store, facts).is_err() {
+            continue;
+        }
+        let Ok(described) = readers.described(store, facts.run) else {
+            continue;
+        };
+        cold.push(ColdLane {
+            track: facts.id,
+            axis,
+            described,
+            clock: facts.clock,
+            across_px: f64::from(ask.across_px),
+            kind,
+        });
+    }
+    if cold.is_empty() {
+        return 0;
+    }
+    cold.sort_by_key(|l| l.track);
+    cold.dedup_by_key(|l| l.track);
+    let readers = &*readers;
+    let mut jobs: Vec<(BinsJob<'_, '_>, &mut Option<Built>)> = Vec::with_capacity(cold.len());
+    for (track, lane) in bins.iter_mut() {
+        let Ok(at) = cold.binary_search_by_key(track, |l| l.track) else {
+            continue;
+        };
+        let (Some(cold), Some(layers)) = (cold.get(at), readers.layers(*track)) else {
+            continue;
+        };
+        let LayerBins { caches, built, .. } = lane;
+        for c in caches.iter_mut() {
+            c.set_budget(Some(budget));
+        }
+        let job = BinsJob {
+            lane: cold,
+            layers,
+            caches,
+            orientation: c.r.orientation,
+            pending: true,
+        };
+        jobs.push((job, built));
+    }
+    jobs.par_iter_mut().for_each(|(job, _)| job.run());
+    let mut spent = 0u64;
+    for (job, built) in jobs {
+        spent = spent.saturating_add(job.caches.iter().map(BinCache::spent).sum());
+        if job.pending {
+            // built on by the lists after this one
+            *built = None;
+        }
+    }
+    spent
+}
+
+/// The lane `ask` asks for of `facts` as one that reads bins; None for a lane of another kind.
+fn bins_of(
+    store: &Store,
+    readers: &mut Readers,
+    (c, facts): (&Common<'_>, &TrackFacts),
+    ask: &LaneAsk,
+) -> Result<Option<BinsLane>, LaneError> {
+    if !matches!(facts.kind, TrackShape::Events { .. }) {
+        return Ok(None);
+    }
+    let described = readers.described(store, facts.run)?;
+    let def = described.track_by_id(facts.id);
+    if ask.form == LaneForm::Icons && def.is_some_and(IconTrack::drawable) {
+        return Ok(None);
+    }
+    if c.r.orientation == Orientation::Vertical && packets(store, readers, (c, facts), ask.look)? {
+        return Ok(Some(BinsLane::Rows(ask.rows)));
+    }
+    Ok(def.is_none_or(|d| d.repeat.state().is_none()).then_some(BinsLane::Glyphs))
+}
+
 /// An events lane's bins: a cache per layer, each with the run it serves; and its items' looks, kept while its
 /// layers keep their runs and the decoders stay the same.
 #[derive(Default)]
@@ -1157,6 +1204,8 @@ pub(crate) struct LayerBins {
     runs: Vec<RunId>,
     caches: Vec<BinCache>,
     looks: RefCell<ItemLooks>,
+    /// Where its bins were last built whole.
+    built: Option<Built>,
     /// The decoders the looks were decoded by.
     decoders: Weak<Decoders>,
     /// The digits the looks' floats were written to.
@@ -1176,6 +1225,7 @@ impl LayerBins {
                 Some(r) => {
                     *r = run;
                     changed = true;
+                    self.built = None;
                     if let Some(c) = self.caches.get_mut(n) {
                         c.clear();
                     }
@@ -1183,6 +1233,7 @@ impl LayerBins {
                 None => {
                     self.runs.push(run);
                     self.caches.push(BinCache::default());
+                    self.built = None;
                 }
             }
             n += 1;
@@ -1214,7 +1265,7 @@ impl LayerBins {
     }
 }
 
-/// A lane group on a clock without a map to the view's, as the worker keeps it (TL-23).
+/// A lane group on a clock without a map to the view's, as the layout keeps it (TL-23).
 struct OwnAxis {
     key: ClockKey,
     /// Its first item, once found: the tick at the run's start on the view's axis.

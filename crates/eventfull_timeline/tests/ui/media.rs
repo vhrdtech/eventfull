@@ -24,7 +24,7 @@ const WINDOW_S: f64 = 0.1;
 
 /// The harness over the camera's store, its window [WINDOW_S] from [WINDOW_AT_NS] on the host clock.
 fn camera() -> egui_kittest::Harness<'static, State> {
-    let mut h = harness_of(state_of(SampleStore::with_media_clock(4).expect("sample store")), crate::alloc::count_this_thread);
+    let mut h = harness_of(state_of(SampleStore::with_media_clock(4).expect("sample store")));
     let host = h.state().view.clock().key();
     let w = Window::new(AxisAnchor::new(host, Tick(WINDOW_AT_NS)), 0.0, WINDOW_S).expect("a window");
     h.state_mut().view.set_window(w).expect("set");
@@ -137,7 +137,7 @@ impl FrameSource for Late {
 }
 
 /// A picture the host decodes after the lane was laid out shows on the next frame, as the host's repaint asks: the
-/// lane is tiled on the UI thread, with no new list from the worker.
+/// lane is tiled each frame, though the draw list is not laid out again.
 #[test]
 fn a_picture_decoded_later_shows_on_the_next_frame() {
     let mut h = camera();

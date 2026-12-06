@@ -12,7 +12,6 @@ use eventfull_gpu::{GpuLanes, GpuPictures};
 use eventfull_picture::{Matrix, Picture, PixelFormat, Plane, Range, YuvColour};
 use eventfull_sample_decoders::video::SampleVideo;
 use eventfull_time::{AxisAnchor, Clock, SampleRate, Tick};
-use eventfull_timeline::frame::AlongMap;
 use eventfull_timeline::surface::{Body, Layer, Surface, paint_lane};
 use eventfull_timeline::theme::Theme;
 use eventfull_view::frames::{FrameView, PictureLane, PictureLaneInput};
@@ -399,7 +398,7 @@ fn lane_in_provider(theme: &Theme, o: Orientation, size: [f32; 2], window: (f64,
             orientation: o,
             body: Body::Pictures(&lane),
             layer: Layer::default(),
-            along: AlongMap::SAME,
+            fresh: &[],
             focus: None,
         };
         paint_lane(&p, provider, &theme, &surface);

@@ -3,9 +3,9 @@
 
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, TextFormat, pos2, vec2};
+use eventfull_view::Orientation;
 use eventfull_view::icons::{IconLane, IconPainter, IconPoint, IconRect, IconStroke, IconStyle, Rgba};
 
-use crate::frame::Frame;
 use crate::series::layer_colour;
 use crate::surface::Layer;
 use crate::theme::Theme;
@@ -121,14 +121,19 @@ fn value_colour(theme: &Theme, layer: Layer, k: u8) -> Color32 {
 ///
 /// `body`'s length along the axis and thickness across are the layout's. Each icon is drawn by the lane's renderer,
 /// the cursor's on a wash in an outline.
-pub fn paint(painter: &Painter, f: &Frame, theme: &Theme, lane: &IconLane, layer: Layer) {
+pub fn paint(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, lane: &IconLane, layer: Layer) {
     let Some(renderer) = lane.renderer.as_deref() else { return };
-    let painter = painter.with_clip_rect(painter.clip_rect().intersect(f.rect));
+    let painter = painter.with_clip_rect(painter.clip_rect().intersect(body));
     let base = style(theme, layer);
     #[expect(clippy::cast_possible_truncation, reason = "a point on screen")]
     let side = lane.side_px as f32;
     for icon in &lane.icons {
-        let centre = f.pt(icon.along, f.thick() / 2.0);
+        #[expect(clippy::cast_possible_truncation, reason = "a point on screen")]
+        let along = icon.along as f32;
+        let centre = match o {
+            Orientation::Horizontal => pos2(body.left() + along, body.center().y),
+            Orientation::Vertical => pos2(body.center().x, body.top() + along),
+        };
         let rect = Rect::from_center_size(centre, vec2(side, side));
         if !painter.clip_rect().intersects(rect) {
             continue;

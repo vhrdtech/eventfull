@@ -1,9 +1,9 @@
 //! Picture lanes in the widget (TL-38): the host hands a frame source per track, and that track's lane shows its
 //! frames as tiles.
 //!
-//! The worker finds the frames' clock and its route to the view's clock ([Pictured]); the UI thread tiles the lane each
-//! frame from them. A frame source answers from memory and the host repaints when a picture is decoded, so the next
-//! frame shows it without the worker laying the lane out again.
+//! The draw list's layout finds the frames' clock and its route to the view's clock ([Pictured]); the lane is tiled
+//! from them each frame it is drawn. A frame source answers from memory and the host repaints when a picture is
+//! decoded, so the next frame shows it, though the list is laid out again only when its request or the store changes.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use eventfull_view::{LaneMap, Orientation, TimeAxis};
 
 use super::reads::LaneError;
 
-/// What the worker found for a picture lane: the frames' clock and its route to the axis' clock.
+/// What the list's layout found for a picture lane: the frames' clock and its route to the axis' clock.
 #[derive(Debug, Clone)]
 pub(crate) struct Pictured {
     /// The clock the track's items count, which the frames must count too.
@@ -77,7 +77,7 @@ impl Pictures {
         Some(failed.as_ref().map_or(Ok(lane), Err))
     }
 
-    /// Tiles `track`'s lane, `thick` points across, along `axis` from what the worker found: the view's axis, or the
+    /// Tiles `track`'s lane, `thick` points across, along `axis` from what the list's layout found: the view's axis, or the
     /// own axis of its group's clock. Nothing without frames.
     pub(crate) fn tile(&mut self, track: TrackId, found: &Pictured, (axis, thick): (&TimeAxis, f32), at: &Tiling<'_>) {
         let Some(source) = self.sources.get(&track) else { return };

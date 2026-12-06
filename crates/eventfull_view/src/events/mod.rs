@@ -745,6 +745,18 @@ pub fn layout_layers_into(
     layout_by(EventLayers::Many(layers), input, (bins, merge::Rule::Glyphs), lane)
 }
 
+/// Builds the bins [layout_layers_into] reads for this lane into `bins` and lays nothing out: whether their budget ran
+/// out first ([BinCache::set_budget]).
+///
+/// It reads the store and writes `bins` alone, so a host may build the bins of many lanes on several threads, a lane
+/// a thread, and then lay the lanes out in order from bins already built. What it builds is what the layout would
+/// have built: the lanes laid out after it come out the same with or without it.
+pub fn build_bins(layers: &[EventLayer<'_>], input: &EventLaneInput<'_>, bins: &mut [BinCache]) -> Result<bool, EventLaneError> {
+    let mut lane = EventLane::default();
+    layout_by(EventLayers::Many(layers), input, (bins, merge::Rule::Glyphs), &mut lane)?;
+    Ok(lane.bins_pending)
+}
+
 /// Lays out the lane as [layout_layers_into] does, neighbours merged by `rule`: the glyph rule, or the row rule of a
 /// packet lane (`crate::packets`).
 pub(crate) fn layout_by(

@@ -56,7 +56,7 @@ const YOU: Actor = Actor { id: ActorId(4), session: 1 };
 
 struct CommentsPage {
     sample: Result<SampleStore, String>,
-    timeline: Option<Result<Timeline, String>>,
+    timeline: Option<Timeline>,
     view: Option<ViewState>,
     layout: LayoutOwned,
     /// The thread focused once the timeline has read it.
@@ -172,8 +172,8 @@ impl CommentsPage {
 }
 
 impl Page for CommentsPage {
-    fn settle(&self, timeout: Duration) -> bool {
-        super::store::settled(self.timeline.as_ref(), timeout)
+    fn settle(&self, _timeout: Duration) -> bool {
+        super::store::settled(self.timeline.as_ref())
     }
 
     fn ui(&mut self, ui: &mut Ui, g: &Globals) {
@@ -188,15 +188,14 @@ impl Page for CommentsPage {
             return;
         };
         let timeline = self.timeline.get_or_insert_with(|| {
-            let mut t = Timeline::new(Arc::clone(&sample.store), ui.ctx(), view).map_err(|e| e.to_string())?;
+            let mut t = Timeline::new(Arc::clone(&sample.store), ui.ctx(), view);
             t.set_editor(Some(Editor::new(YOU, view.clock().key())));
             for (who, name) in [(ANA, "ana"), (BEN, "ben"), (AGENT, "agent"), (YOU, "you")] {
                 t.set_actor_name(who.id, name);
             }
             t.set_comments(Some(CommentView::new(view.clock().key())));
-            Ok(t)
+            t
         });
-        let Ok(timeline) = timeline else { return };
         // the timeline reads the threads in its first frame; the focus waits for it
         if let Some(root) = self.focus
             && let Some(c) = timeline.comments_mut()

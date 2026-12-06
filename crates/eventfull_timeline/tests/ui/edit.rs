@@ -2,7 +2,6 @@
 //! item edge, a conflict picked in its card, a delete reverted, and an agent's op shown in the running view.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use egui::{Key, Modifiers, PointerButton, Pos2, Rect, Vec2, vec2};
 use egui_kittest::Harness;
@@ -21,7 +20,6 @@ use eventfull_view::{LayoutOwned, ViewState, Window};
 
 use crate::cpu_harness;
 
-const SETTLE: Duration = Duration::from_secs(30);
 const SIZE: [f32; 2] = [1200.0, 700.0];
 const RUN_NS: i64 = 2_000_000_000;
 const WIDGET: Actor = Actor { id: ActorId(7), session: 1 };
@@ -64,8 +62,7 @@ fn harness(seed: u64) -> Harness<'static, State> {
                 return;
             }
             let timeline = s.timeline.get_or_insert_with(|| {
-                let mut t =
-                    Timeline::with_options(Arc::clone(&s.sample.store), ui.ctx(), &s.view, TimelineOptions::default()).expect("timeline");
+                let mut t = Timeline::with_options(Arc::clone(&s.sample.store), ui.ctx(), &s.view, TimelineOptions::default());
                 t.set_editor(Some(Editor::new(WIDGET, s.view.clock().key())));
                 t.set_actor_name(AGENT.id, "agent");
                 t
@@ -92,7 +89,7 @@ fn harness(seed: u64) -> Harness<'static, State> {
 fn settle(h: &mut Harness<'_, State>) {
     for _ in 0..8 {
         h.step();
-        if h.state_mut().timeline.as_mut().is_some_and(|t| t.settle(SETTLE)) {
+        if h.state_mut().timeline.as_mut().is_some_and(|t| t.settled()) {
             h.step();
             return;
         }
@@ -266,14 +263,13 @@ fn a_span_resized_a_flag_and_a_grade() {
     assert!(mark.ordinals.contains(&ordinal), "one of the mark's items: {ordinal} in {:?}", mark.ordinals);
 }
 
-/// Steps until `done` holds of the timeline, waiting for the worker between frames.
+/// Steps until `done` holds of the timeline.
 fn until(h: &mut Harness<'_, State>, what: &str, done: impl Fn(&Timeline) -> bool) {
     for _ in 0..100 {
         h.step();
         if done(timeline(h)) {
             return;
         }
-        timeline(h).wait(SETTLE);
     }
     panic!("{what}: not after 100 frames");
 }

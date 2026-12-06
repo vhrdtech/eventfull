@@ -64,7 +64,7 @@ struct Session {
     player: Player,
     frames: PlayerFrames,
     view: ViewState,
-    timeline: Option<Result<Timeline, String>>,
+    timeline: Option<Timeline>,
     store: Arc<Store>,
     extent: TickSpan,
     /// What the open found: the decoder, the sound, a missing device.
@@ -383,13 +383,7 @@ impl Page for MediaPage {
         controls(ui, &g.theme, session);
         let timeline = session
             .timeline
-            .get_or_insert_with(|| Timeline::new(Arc::clone(&session.store), ui.ctx(), &session.view).map_err(|e| e.to_string()));
-        let Ok(timeline) = timeline else {
-            if let Some(Err(e)) = &session.timeline {
-                ui.label(RichText::new(e).color(g.theme.colors.error));
-            }
-            return;
-        };
+            .get_or_insert_with(|| Timeline::new(Arc::clone(&session.store), ui.ctx(), &session.view));
         let area = ui.available_rect_before_wrap();
         let (top, rest) = area.split_top_bottom_at_y(area.top() + (area.height() * FRAME_VIEW_SHARE).round());
         let rest = rest.with_min_y(rest.min.y + 4.0);

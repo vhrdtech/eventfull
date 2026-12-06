@@ -16,23 +16,23 @@ use eventfull_view::{SELECTION_ITEMS_MAX, Selection, SelectionError, ViewState};
 
 use super::Timeline;
 use super::convert::{ConvertAsk, ConvertTo};
-use super::worker::{HoverAsk, LaneBody};
+use super::list::{HoverAsk, LaneBody};
 
 impl Timeline {
-    /// Turns the view's selected items into one range over their tracks, once the worker has read their spans: a later
+    /// Turns the view's selected items into one range over their tracks, once the layout has read their spans: a later
     /// frame's [TimelineResponse::converted](super::TimelineResponse::converted) says how it went.
     pub fn selection_to_range(&mut self, view: &ViewState) {
         self.request.convert = Some(ConvertAsk { from: view.selection().clone(), to: ConvertTo::Range });
     }
 
     /// Turns the view's selected range into the items starting in it on the tracks it covers, at most
-    /// [SELECTION_ITEMS_MAX], once the worker has read them: a later frame's
+    /// [SELECTION_ITEMS_MAX], once the layout has read them: a later frame's
     /// [TimelineResponse::converted](super::TimelineResponse::converted) says how it went.
     pub fn selection_to_items(&mut self, view: &ViewState) {
         self.request.convert = Some(ConvertAsk { from: view.selection().clone(), to: ConvertTo::Items });
     }
 
-    /// The conversion the worker finished, made the view's selection while that is still the one it began from.
+    /// The conversion the layout finished, made the view's selection while that is still the one it began from.
     pub(super) fn take_converted(&mut self, view: &mut ViewState) -> Option<Result<(), SelectionError>> {
         let ask = self.request.convert.as_ref()?;
         let done = self.shown.converted.as_ref().filter(|d| d.ask == *ask)?;

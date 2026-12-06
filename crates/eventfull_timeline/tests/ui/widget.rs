@@ -1,4 +1,4 @@
-//! The timeline over a store (TL-92): lanes from the track catalogue, laid out on the worker, bodies handed to a
+//! The timeline over a store (TL-92): lanes from the track catalogue, laid out in the frame, bodies handed to a
 //! surface provider, lanes kept while only items change.
 
 use std::ops::Range;
@@ -12,21 +12,20 @@ use eventfull_samples::SampleError;
 use eventfull_samples::store::{CHUNK_NS, LiveSeries, SampleStore, StateRun};
 use eventfull_store::SeriesChain;
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
-use eventfull_timeline::frame::AlongMap;
 use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
-use eventfull_timeline::widget::{Click, CursorMove, Frame, LaneAction, LaneActionChosen, LaneNote, LaneResize, Timeline, TimelineOptions};
+use eventfull_timeline::widget::{
+    AroundLayout, Click, CursorMove, Frame, LaneAction, LaneActionChosen, LaneNote, LaneResize, Timeline, TimelineOptions,
+};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::card::Mark;
 use eventfull_view::events::Glyph;
 use eventfull_view::lanes::Entry;
 use eventfull_view::series::CursorSample;
-use eventfull_view::{LayoutOwned, ViewState, Viewport, Window};
+use eventfull_view::{LayoutOwned, ViewState, Window};
 
 use crate::cpu_harness;
 
-/// How long a test waits for the worker before it fails.
-pub(crate) const SETTLE: Duration = Duration::from_secs(30);
 const SIZE: [f32; 2] = [1200.0, 700.0];
 /// The run the overview and a double-click fit to.
 const RUN_NS: i64 = 2_000_000_000;
@@ -38,9 +37,6 @@ struct Recorder {
     last: Vec<TrackId>,
     bodies: Vec<(TrackId, Rect, Layer)>,
     last_bodies: Vec<(TrackId, Rect, Layer)>,
-    /// Each body's map along, this frame and the last finished (TL-175).
-    maps: Vec<(TrackId, AlongMap)>,
-    last_maps: Vec<(TrackId, AlongMap)>,
     /// Each body's focus, this frame and the last finished.
     focus: Vec<(TrackId, Option<(u64, u64)>)>,
     last_focus: Vec<(TrackId, Option<(u64, u64)>)>,
@@ -51,7 +47,6 @@ impl SurfaceProvider for Recorder {
     fn begin(&mut self) {
         self.frame.clear();
         self.bodies.clear();
-        self.maps.clear();
         self.focus.clear();
     }
     fn surface(&mut self, _theme: &Theme, s: &Surface<'_>) {
@@ -59,14 +54,12 @@ impl SurfaceProvider for Recorder {
         self.frame.push(s.track);
         self.bodies.push((s.track, s.rect, s.layer));
         self.focus.push((s.track, s.focus));
-        self.maps.push((s.track, s.along));
     }
     fn finish(&mut self) -> Option<Shape> {
         self.frames += 1;
         self.last.clone_from(&self.frame);
         self.last_bodies.clone_from(&self.bodies);
         self.last_focus.clone_from(&self.focus);
-        self.last_maps.clone_from(&self.maps);
         None
     }
 }
@@ -88,7 +81,7 @@ pub(crate) struct State {
     pub(crate) moves: Vec<CursorMove>,
 }
 
-fn state(seed: u64) -> State {
+pub(crate) fn state(seed: u64) -> State {
     state_of(SampleStore::new(seed).expect("sample store"))
 }
 
@@ -110,18 +103,19 @@ pub(crate) fn state_of(sample: SampleStore) -> State {
     }
 }
 
+/// A layout's allocations alone go to the shared count.
+const COUNTED: Option<AroundLayout> = Some(AroundLayout {
+    before: crate::alloc::count_this_thread,
+    after: crate::alloc::count_no_more,
+});
+
 pub(crate) fn harness(seed: u64) -> Harness<'static, State> {
-    harness_with(seed, crate::alloc::count_this_thread)
+    harness_of(state(seed))
 }
 
-/// The harness of [harness], its worker running `start` first.
-fn harness_with(seed: u64, start: fn()) -> Harness<'static, State> {
-    harness_of(state(seed), start)
-}
-
-/// The harness over `state`, its worker running `start` first.
-pub(crate) fn harness_of(state: State, start: fn()) -> Harness<'static, State> {
-    harness_with_options(state, TimelineOptions { worker_start: Some(start), ..TimelineOptions::default() })
+/// The harness over `state`.
+pub(crate) fn harness_of(state: State) -> Harness<'static, State> {
+    harness_with_options(state, TimelineOptions { around_layout: COUNTED, ..TimelineOptions::default() })
 }
 
 /// The harness over `state`, its timeline run with `options`.
@@ -132,9 +126,9 @@ fn harness_with_options(state: State, options: TimelineOptions) -> Harness<'stat
             if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
                 return;
             }
-            let timeline = s.timeline.get_or_insert_with(|| {
-                Timeline::with_options(std::sync::Arc::clone(&s.sample.store), ui.ctx(), &s.view, options).expect("timeline")
-            });
+            let timeline = s
+                .timeline
+                .get_or_insert_with(|| Timeline::with_options(std::sync::Arc::clone(&s.sample.store), ui.ctx(), &s.view, options));
             let rect = Rect::from_min_size(ui.min_rect().min, vec2(SIZE[0], SIZE[1]));
             let frame = Frame {
                 title: "widget",
@@ -161,7 +155,7 @@ pub(crate) fn settle(h: &mut Harness<'_, State>, max: usize) {
     for _ in 0..max {
         h.step();
         let Some(t) = h.state_mut().timeline.as_mut() else { continue };
-        if t.settle(SETTLE) {
+        if t.settled() {
             h.step();
             return;
         }
@@ -169,17 +163,13 @@ pub(crate) fn settle(h: &mut Harness<'_, State>, max: usize) {
     panic!("the timeline did not settle in {max} frames");
 }
 
-/// Steps until `done` holds, waiting for the worker's next list between frames.
+/// Steps until `done` holds.
 pub(crate) fn until(h: &mut Harness<'_, State>, what: &str, done: impl Fn(&State) -> bool) {
     for _ in 0..100 {
         h.step();
         if done(h.state()) {
             return;
         }
-        assert!(
-            h.state().timeline.as_ref().expect("shown once").wait(SETTLE),
-            "no list came while waiting for {what}"
-        );
     }
     panic!("{what}: not after 100 frames");
 }
@@ -230,7 +220,7 @@ fn a_series_track_gets_a_series_lane() {
 fn a_rerun_layer_draws_over_its_ticks() {
     let sample = SampleStore::new(9).expect("sample store");
     sample.rerun_phase(5_000, 2_000).expect("a rerun");
-    let mut h = harness_of(state_of(sample), crate::alloc::count_this_thread);
+    let mut h = harness_of(state_of(sample));
     settle(&mut h, 8);
     let phase = h.state().sample.tracks[2];
     let t = h.state().timeline.as_ref().expect("timeline");
@@ -252,7 +242,7 @@ fn a_rerun_layer_draws_over_its_ticks() {
 /// axis: its first item at the run's start, panned with the view (TL-23).
 #[test]
 fn a_track_on_a_clock_of_its_own_gets_its_own_axis() {
-    let mut h = harness_of(state_of(SampleStore::with_device_clock(6).expect("sample store")), crate::alloc::count_this_thread);
+    let mut h = harness_of(state_of(SampleStore::with_device_clock(6).expect("sample store")));
     settle(&mut h, 8);
     let dev = h.state().sample.device.expect("device track");
     let t = h.state().timeline.as_ref().expect("timeline");
@@ -314,12 +304,12 @@ fn items_change_bodies_never_lanes() {
 }
 
 /// A list's budget for building bins spreads a dense lane's first build over lists: the lane draws the store's
-/// segments meanwhile, the worker builds on without a new request, and the lane it settles on is the one an unbounded
+/// segments meanwhile, each frame builds on, and the lane it settles on is the one an unbounded
 /// build gives (TL-94).
 #[test]
 fn a_small_bin_budget_builds_over_several_lists() {
     let options = |cost| TimelineOptions {
-        worker_start: Some(crate::alloc::count_this_thread),
+        around_layout: COUNTED,
         bin_build_cost: cost,
         ..TimelineOptions::default()
     };
@@ -353,7 +343,6 @@ fn a_small_bin_budget_builds_over_several_lists() {
         if t.settled() {
             break;
         }
-        assert!(t.wait(SETTLE), "the worker builds on without a new request");
     }
     let t = h.state().timeline.as_ref().expect("timeline");
     assert!(t.settled() && !t.bins_pending(), "built");
@@ -409,10 +398,10 @@ fn grows_open(label: &str, chain: SeriesChain, push: fn(&mut LiveSeries, usize) 
 }
 
 #[test]
-fn a_warm_pan_allocates_nothing_on_the_worker() {
+fn a_warm_pan_s_layout_allocates_nothing() {
     let mut h = harness(4);
     settle(&mut h, 8);
-    assert!(crate::alloc::counted() > 0, "the worker's thread is counted: its first frame allocates");
+    assert!(crate::alloc::counted() > 0, "the layout is counted: its first frame allocates");
     // the first pan sizes what a pan needs, the next ones reuse it
     for _ in 0..2 {
         h.state_mut()
@@ -429,7 +418,7 @@ fn a_warm_pan_allocates_nothing_on_the_worker() {
             .expect("pan");
         settle(&mut h, 8);
     }
-    assert_eq!(crate::alloc::counted() - before, 0, "the worker's warm frames allocate nothing");
+    assert_eq!(crate::alloc::counted() - before, 0, "a warm layout allocates nothing");
 }
 
 #[test]
@@ -499,7 +488,7 @@ fn hovering_past_the_last_sample_holds_it_up_to_the_run_s_end() {
     // the phase's last sample is at 1.9999 s, the run ends at 2 s: a window of 200 µs around both
     let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 1.999_85, 0.000_2).expect("window");
     state.view = ViewState::new(clock, window).expect("view");
-    let mut h = harness_of(state, crate::alloc::count_this_thread);
+    let mut h = harness_of(state);
     settle(&mut h, 8);
     let phase = h.state().sample.tracks[2];
     let rect = h.state().timeline.as_ref().and_then(|t| t.lane_rect(phase)).expect("phase on screen");
@@ -620,7 +609,7 @@ fn cursor_at(t: &Timeline, track: TrackId) -> Option<CursorSample> {
 }
 
 /// A list answers its frame's request as of that frame: what the store gained since, past the live edge the frame
-/// read, draws nowhere, and the value at the cursor reads as it did, however late the worker lays the request out
+/// read, draws nowhere, and the value at the cursor reads as it did, whenever the request is laid out
 /// (TRK-2). The frames go on asking as before, so only the store moves.
 #[test]
 fn a_list_shows_nothing_past_the_edge_its_frame_read() {
@@ -985,15 +974,9 @@ fn decoders_give_categories_and_tooltip_lines() {
     assert_eq!(h.query_all_by_label("crc").count(), 2, "its first value titles the card, and its row");
 }
 
-/// A worker that starts late: the first frames ask before it has read the catalogue.
-fn late_start() {
-    crate::alloc::count_this_thread();
-    std::thread::sleep(Duration::from_millis(300));
-}
-
 #[test]
 fn settled_waits_for_the_lanes_of_new_tracks() {
-    let mut h = harness_with(8, late_start);
+    let mut h = harness(8);
     settle(&mut h, 8);
     let frames = h.state().sample.tracks[0];
     let t = h.state().timeline.as_ref().expect("timeline");
@@ -1017,55 +1000,6 @@ fn the_list_drawn_times_each_lane() {
     assert!(times.iter().map(|(_, took)| *took).sum::<Duration>() <= t.list_time(), "within the list's time");
 }
 
-#[test]
-fn a_store_change_while_a_list_waits_is_served() {
-    let mut h = harness(9);
-    settle(&mut h, 8);
-    let mut live = h.state().sample.live("bus.wait").expect("live run");
-    live.push(4).expect("push");
-    let track = live.track;
-    until(&mut h, "the live track", |s| s.timeline.as_ref().is_some_and(|t| count(t, track) == 4));
-    // a new request finished but not taken: the worker holds no list to fill; earlier time keeps the items in view
-    h.state_mut()
-        .view
-        .pan_px(-40.0, eventfull_view::Viewport::new(1000.0).expect("viewport"))
-        .expect("pan");
-    h.step();
-    assert!(h.state().timeline.as_ref().expect("timeline").wait(SETTLE), "the pan answered");
-    // the change comes while the worker has no list; the next frame hands one back and asks nothing new
-    live.push(3).expect("push");
-    std::thread::sleep(Duration::from_millis(200));
-    until(&mut h, "three more items", |s| s.timeline.as_ref().is_some_and(|t| count(t, track) == 7));
-    live.close().expect("close");
-}
-
-#[test]
-fn a_warm_frame_never_waits_for_the_context() {
-    let mut h = harness(10);
-    settle(&mut h, 8);
-    let mut live = h.state().sample.live("bus.held").expect("live run");
-    live.push(4).expect("push");
-    let track = live.track;
-    until(&mut h, "the live track", |s| s.timeline.as_ref().is_some_and(|t| count(t, track) == 4));
-    settle(&mut h, 8);
-    // another thread holds the context's lock while new items make the worker lay the lanes out again
-    let ctx = h.ctx.clone();
-    let (held, release) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
-    let holder = std::thread::spawn(move || {
-        ctx.fonts_mut(|_| {
-            held.0.send(()).expect("test waits");
-            release.1.recv().ok();
-        });
-    });
-    held.1.recv().expect("lock held");
-    live.push(2).expect("push");
-    let answered = h.state().timeline.as_ref().expect("timeline").wait(Duration::from_secs(5));
-    release.0.send(()).expect("holder waits");
-    holder.join().expect("holder");
-    assert!(answered, "the worker measures warm labels without the context");
-    live.close().expect("close");
-}
-
 /// A harness over the sample store with its extra series, drawing `layers` over `host`'s lane.
 fn overlay_harness(seed: u64, layers: impl Fn(&SampleStore) -> (TrackId, Vec<TrackId>)) -> Harness<'static, State> {
     let mut st = state_of(SampleStore::with_more_series(seed).expect("sample store"));
@@ -1074,7 +1008,7 @@ fn overlay_harness(seed: u64, layers: impl Fn(&SampleStore) -> (TrackId, Vec<Tra
         host,
         layers: over.into_iter().map(eventfull_view::LayerRef::current).collect(),
     });
-    let mut h = harness_of(st, crate::alloc::count_this_thread);
+    let mut h = harness_of(st);
     settle(&mut h, 8);
     h
 }
@@ -1150,7 +1084,7 @@ fn series_of_one_type_share_a_range_and_another_type_gets_its_own() {
         panic!("torque")
     };
     assert_eq!(lane.lanes.len(), 1, "a layer's channels in one lane");
-    // a warm pan over the overlay lane allocates nothing on the worker
+    // a warm pan's layout over the overlay lane allocates nothing
     for _ in 0..2 {
         h.state_mut()
             .view
@@ -1166,7 +1100,7 @@ fn series_of_one_type_share_a_range_and_another_type_gets_its_own() {
             .expect("pan");
         settle(&mut h, 8);
     }
-    assert_eq!(crate::alloc::counted() - before, 0, "the worker's warm frames allocate nothing");
+    assert_eq!(crate::alloc::counted() - before, 0, "a warm layout allocates nothing");
 }
 
 #[test]
@@ -1199,7 +1133,7 @@ fn packet_harness(seed: u64, span_s: f64) -> Harness<'static, State> {
     let clock = s.view.clock().clone();
     s.view = ViewState::new(clock.clone(), Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, span_s).expect("window")).expect("view");
     s.layout.arrangement.orientation = eventfull_view::Orientation::Vertical;
-    let mut h = harness_of(s, crate::alloc::count_this_thread);
+    let mut h = harness_of(s);
     h.step();
     let decoders = std::sync::Arc::new(eventfull_sample_decoders::decoders());
     h.state_mut().timeline.as_mut().expect("timeline").set_decoders(decoders);
@@ -1255,9 +1189,9 @@ fn a_click_on_a_packet_row_selects_it() {
     assert_eq!(h.state().timeline.as_ref().expect("timeline").selected(), None, "a second click lets go");
 }
 
-/// Panning a packet column with a row selected allocates nothing on the worker once warm.
+/// Panning a packet column with a row selected allocates nothing in its layout once warm.
 #[test]
-fn a_warm_pan_over_packet_rows_allocates_nothing_on_the_worker() {
+fn a_warm_pan_over_packet_rows_allocates_nothing() {
     let mut h = packet_harness(23, 0.01);
     let frames = *h.state().sample.more.last().expect("can1.frames");
     let t = h.state().timeline.as_ref().expect("timeline");
@@ -1277,11 +1211,11 @@ fn a_warm_pan_over_packet_rows_allocates_nothing_on_the_worker() {
     for _ in 0..3 {
         pan(&mut h, 3.0);
     }
-    assert_eq!(crate::alloc::counted() - before, 0, "the worker's warm frames allocate nothing");
+    assert_eq!(crate::alloc::counted() - before, 0, "a warm layout allocates nothing");
 }
 
 /// The view of `state` over the first `s` seconds.
-fn over_seconds(mut state: State, s: f64) -> State {
+pub(crate) fn over_seconds(mut state: State, s: f64) -> State {
     let clock = eventfull_samples::ns_clock().expect("clock");
     let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, s).expect("window");
     state.view = ViewState::new(clock, window).expect("view");
@@ -1295,7 +1229,7 @@ fn a_track_of_chunk_runs_draws_every_runs_items() {
     const PER_CHUNK: u32 = 500;
     let sample = SampleStore::new(9).expect("sample store");
     let track = sample.chunk_events("pass.items", CHUNKS, PER_CHUNK).expect("chunk runs");
-    let mut h = harness_of(over_seconds(state_of(sample), f64::from(CHUNKS)), crate::alloc::count_this_thread);
+    let mut h = harness_of(over_seconds(state_of(sample), f64::from(CHUNKS)));
     settle(&mut h, 8);
     let t = h.state().timeline.as_ref().expect("timeline");
     assert!(matches!(t.body(track), Some(Body::Events(_))), "laid out: {:?}", t.lane_error(track));
@@ -1308,7 +1242,7 @@ fn a_series_of_chunk_runs_draws_no_seam() {
     const CHUNKS: u32 = 4;
     let sample = SampleStore::new(9).expect("sample store");
     let track = sample.chunk_series("pass.level", CHUNKS).expect("chunk runs");
-    let mut h = harness_of(over_seconds(state_of(sample), f64::from(CHUNKS)), crate::alloc::count_this_thread);
+    let mut h = harness_of(over_seconds(state_of(sample), f64::from(CHUNKS)));
     settle(&mut h, 8);
     let t = h.state().timeline.as_ref().expect("timeline");
     let Some(Body::Series(lane)) = t.body(track) else {
@@ -1326,7 +1260,7 @@ fn a_state_track_draws_its_states_as_bands() {
     let ms = 1_000_000;
     let items: [(i64, &[u8]); 4] = [(100 * ms, b"idle"), (300 * ms, b"run"), (500 * ms, b"run"), (700 * ms, b"done")];
     let track = sample.state_events("robot.mode", &items).expect("a state track");
-    let mut h = harness_of(state_of(sample), crate::alloc::count_this_thread);
+    let mut h = harness_of(state_of(sample));
     settle(&mut h, 8);
     let t = h.state().timeline.as_ref().expect("timeline");
     let Some(Body::Events(lane)) = t.body(track) else {
@@ -1369,7 +1303,7 @@ fn a_state_track_of_two_runs_draws_nothing_in_the_gap() {
             ],
         )
         .expect("two runs");
-    let mut h = harness_of(over_seconds(state_of(sample), 6.0), crate::alloc::count_this_thread);
+    let mut h = harness_of(over_seconds(state_of(sample), 6.0));
     settle(&mut h, 8);
     let t = h.state().timeline.as_ref().expect("timeline");
     let Some(Body::Events(lane)) = t.body(track) else {
@@ -1406,7 +1340,7 @@ fn mark_of(h: &Harness<'_, State>, track: TrackId, ordinal: u64) -> eventfull_vi
 #[test]
 fn a_packet_sits_on_its_key_and_the_menu_draws_decode_order() {
     use eventfull_samples::media::VIDEO_FRAME_NS;
-    let mut h = harness_of(state_of(SampleStore::with_video(3).expect("sample store")), crate::alloc::count_this_thread);
+    let mut h = harness_of(state_of(SampleStore::with_video(3).expect("sample store")));
     settle(&mut h, 8);
     let [video, keys] = h.state().sample.more[..] else {
         panic!("the video's two tracks")
@@ -1444,7 +1378,7 @@ fn a_packet_sits_on_its_key_and_the_menu_draws_decode_order() {
 /// its unit apart (TL-144), to the lane's readout digits (TL-45).
 #[test]
 fn a_hovered_packet_shows_its_card() {
-    let mut h = harness_of(state_of(SampleStore::with_video(3).expect("sample store")), crate::alloc::count_this_thread);
+    let mut h = harness_of(state_of(SampleStore::with_video(3).expect("sample store")));
     settle(&mut h, 8);
     let video = *h.state().sample.more.first().expect("the video");
     let idr = mark_of(&h, video, 30);
@@ -1497,7 +1431,7 @@ fn video_bytes(sheet: &eventfull_view::sheet::Sheet) {
 /// summary (TL-143).
 #[test]
 fn the_i_button_opens_the_track_s_definition() {
-    let mut h = harness_of(state_of(SampleStore::with_video(5).expect("sample store")), crate::alloc::count_this_thread);
+    let mut h = harness_of(state_of(SampleStore::with_video(5).expect("sample store")));
     settle(&mut h, 8);
     let video = h.state().sample.more[0];
     let t = h.state_mut().timeline.as_mut().expect("timeline");
@@ -1709,7 +1643,7 @@ fn a_hinted_lane_draws_in_its_hue_and_the_menu_overrides_it() {
     use eventfull_samples::store::{FRAMES_COLOUR, PHASE_COLOUR};
     use eventfull_view::colour::{LaneColour, LaneHue};
     let sample = SampleStore::with_colour_hints(23).expect("sample store");
-    let mut h = harness_of(state_of(sample), crate::alloc::count_this_thread);
+    let mut h = harness_of(state_of(sample));
     settle(&mut h, 8);
     let [frames, errors, phase] = h.state().sample.tracks;
     let colour = |h: &Harness<'_, State>, t| layer_of(h, t).colour.map(|c: LaneHue| c.colour);
@@ -1820,7 +1754,7 @@ fn an_icon_lane_binds_its_renderers_inputs() {
     let ms = 1_000_000;
     let items: [(i64, &[u8]); 2] = [(100 * ms, b"idle"), (700 * ms, b"run")];
     sample.state_events("robot.mode", &items).expect("a state track");
-    let mut h = harness_of(state_of(sample), crate::alloc::count_this_thread);
+    let mut h = harness_of(state_of(sample));
     settle(&mut h, 8);
     let phase = h.state().sample.tracks[2];
     let keys = ["pass.level", "robot.mode", "no.such.track"].map(|l| IconKey::Label(l.to_owned()));
@@ -1846,65 +1780,4 @@ fn an_icon_lane_binds_its_renderers_inputs() {
         "the mode at each icon's tick: {modes:?}"
     );
     assert!(values.iter().all(|v| v.inputs.get(2).is_none()), "no track, no value");
-}
-
-/// The screen point along a series lane's sample at `tick` was drawn at last frame: the body's place the provider took
-/// plus the sample's place in the list, by the body's map.
-fn drawn_along(s: &State, track: TrackId, tick: i64) -> Option<f32> {
-    let rect = s.recorder.last_bodies.iter().find(|b| b.0 == track)?.1;
-    let map = s.recorder.last_maps.iter().find(|m| m.0 == track)?.1;
-    let Some(Body::Series(l)) = s.timeline.as_ref()?.body(track) else {
-        return None;
-    };
-    let along = l.points.iter().find(|p| p.tick == tick)?.along;
-    Some(rect.min.x + map.to_screen(along) as f32)
-}
-
-/// Where the current window puts `tick` of the host clock along `track`'s lane, in screen points.
-fn true_along(s: &State, track: TrackId, tick: i64) -> Option<f32> {
-    let lane = s.timeline.as_ref()?.lane_rect(track)?;
-    let w = s.view.window();
-    let at = (tick as f64 * 1e-9 - w.start_s()) / w.span_s() * f64::from(lane.width());
-    Some(lane.min.x + at as f32)
-}
-
-/// Settles the timeline, moves its window by `step`, and draws one frame: the frame takes the list laid out before
-/// the move, then asks for the new window. Asserts the sample at `tick` moved with the window and lies on its tick.
-fn moved_frame(h: &mut Harness<'_, State>, track: TrackId, tick: i64, what: &str, step: impl FnOnce(&mut ViewState, Viewport)) {
-    settle(h, 8);
-    let s = h.state();
-    let (before, want) = (drawn_along(s, track, tick).expect("drawn"), true_along(s, track, tick).expect("on the axis"));
-    assert!(
-        (before - want).abs() < 0.01,
-        "{what}: a settled list draws the sample on its tick: {before} vs {want}"
-    );
-    let answered = s.timeline.as_ref().and_then(|t| t.body(track)).map(|b| format!("{b:?}"));
-    let vp = Viewport::new(f64::from(s.timeline.as_ref().and_then(|t| t.lane_rect(track)).expect("a lane").width())).expect("vp");
-    step(&mut h.state_mut().view, vp);
-    h.step();
-    let s = h.state();
-    let now = s.timeline.as_ref().and_then(|t| t.body(track)).map(|b| format!("{b:?}"));
-    assert_eq!(now, answered, "{what}: the frame drew the list laid out before");
-    let (drawn, want) = (drawn_along(s, track, tick).expect("drawn"), true_along(s, track, tick).expect("on the axis"));
-    assert!((want - before).abs() > 40.0, "{what}: the sample's tick moved: {before} to {want}");
-    assert!((drawn - want).abs() < 0.01, "{what}: the old list draws the sample on its tick: {drawn} vs {want}");
-}
-
-/// A list laid out for an older window is drawn by the map from that window to the window drawn: a sample stays on its
-/// tick of the ruler after a pan or a zoom, in the frames before the worker lays out the new window (TL-175).
-#[test]
-fn a_list_from_before_a_pan_or_a_zoom_draws_each_sample_on_its_tick() {
-    const SAMPLE: i64 = 400_000_000;
-    let mut h = harness(7);
-    settle(&mut h, 8);
-    let mut series = h.state().sample.live_series_every("motor.pan", SeriesChain::Own, 20_000_000).expect("live run");
-    series.push(50).expect("push");
-    series.cover_to(Tick(990_000_000));
-    let track = series.track;
-    h.state_mut().view.set_span_s(2.0).expect("span");
-    until(&mut h, "the sample drawn", |st| drawn_along(st, track, SAMPLE).is_some());
-    moved_frame(&mut h, track, SAMPLE, "a pan", |v, vp| v.pan_px(48.0, vp).expect("pan"));
-    moved_frame(&mut h, track, SAMPLE, "a zoom in", |v, vp| v.zoom_about_px(0.0, 1.6, vp).expect("zoom"));
-    moved_frame(&mut h, track, SAMPLE, "a zoom out", |v, vp| v.zoom_about_px(vp.len_px(), 0.7, vp).expect("zoom"));
-    series.close().expect("close");
 }

@@ -14,7 +14,7 @@ use super::super::edit::span_along;
 use super::super::elide;
 use super::{Commenting, LANE_PAD_PX, author, author_category};
 use crate::card::Card;
-use crate::frame::{AlongMap, Frame};
+use crate::frame::{Frame, PixelGrid};
 use crate::theme::Theme;
 
 /// The length of an edge arrow's button along the lane, in points.
@@ -120,7 +120,7 @@ impl Commenting {
     /// The marks: a click on a thread's focuses it, or drops the focus when it was focused; a click on a count mark
     /// fits the window to its threads so they part.
     fn marks(&mut self, ui: &Ui, painter: &Painter, view: &mut ViewState, s: &LaneScene<'_>) {
-        let frame = Frame::body(s.lane, s.o, AlongMap::SAME);
+        let frame = Frame { rect: s.lane, o: s.o, k: 1.0, pixels: PixelGrid::POINTS };
         let row_px = s.theme.sizes.comment_row_px;
         self.rects.clear();
         let mut clicked = None;
@@ -257,7 +257,7 @@ impl Commenting {
         let lit = self.view.lit();
         let any_hot = lit.iter().any(|l| l.hot);
         for &(track, body) in s.bodies {
-            let frame = Frame::body(body, s.o, AlongMap::SAME);
+            let frame = Frame { rect: body, o: s.o, k: 1.0, pixels: PixelGrid::POINTS };
             for l in lit.iter().filter(|l| l.is_on(track)) {
                 let Some((a, b)) = l.span.and_then(|sp| span_along(s.axis, view.clock(), sp.start(), sp.end())) else {
                     continue;
@@ -276,7 +276,7 @@ impl Commenting {
     fn edges(&mut self, ui: &Ui, painter: &Painter, view: &mut ViewState, s: &LaneScene<'_>) {
         let Ok(visible) = view.visible() else { return };
         let off = self.view.off_screen(visible);
-        let frame = Frame::body(s.lane, s.o, AlongMap::SAME);
+        let frame = Frame { rect: s.lane, o: s.o, k: 1.0, pixels: PixelGrid::POINTS };
         let len = frame.len();
         let ends = [(off.before, 0.0, true), (off.after, len - f64::from(EDGE_PX), false)];
         let mut go = None;

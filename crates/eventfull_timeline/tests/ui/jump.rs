@@ -10,7 +10,7 @@ use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::widget::JUMP_REACH_PX;
 use eventfull_view::{ViewState, Window};
 
-use crate::widget::{SETTLE, State, drag, harness_of, settle, state_of};
+use crate::widget::{State, drag, harness_of, settle, state_of};
 
 /// The state over `sample` with the window `span_s` long from `start_s` on the 1 ns clock.
 fn zoomed(sample: SampleStore, start_s: f64, span_s: f64) -> State {
@@ -36,7 +36,6 @@ fn button(h: &mut Harness<'_, State>, at: Pos2, what: &str, enabled: bool) -> Re
         {
             return n.rect();
         }
-        assert!(h.state().timeline.as_ref().expect("shown").wait(SETTLE), "no list while waiting for {what}");
     }
     panic!("{what} not {} after 100 frames", if enabled { "enabled" } else { "disabled" });
 }
@@ -52,8 +51,6 @@ fn disabled(h: &mut Harness<'_, State>, at: Pos2, what: &str, why: &str) -> Rect
             assert!(h.get_by_label_contains(what).accesskit_node().is_disabled(), "{what} disabled");
             return r;
         }
-        // nothing new to lay out: the list may not change
-        h.state().timeline.as_ref().expect("shown").wait(std::time::Duration::from_millis(20));
     }
     let said: Vec<String> = h.query_all_by_label_contains(" the view").filter_map(|n| n.accesskit_node().label()).collect();
     panic!("{what} never said {why:?}: {said:?}");
@@ -78,7 +75,7 @@ fn an_event_lane_jumps_by_its_end_buttons_and_keys() {
     let sample = SampleStore::new(41).expect("sample store");
     let frames = sample.tracks[0];
     let starts = starts(&sample, frames);
-    let mut h = harness_of(zoomed(sample, -0.01, 0.01), crate::alloc::count_this_thread);
+    let mut h = harness_of(zoomed(sample, -0.01, 0.01));
     h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
     settle(&mut h, 8);
     let body = lane(&h, frames);
@@ -126,7 +123,7 @@ fn a_series_lane_jumps_between_stretches_across_gaps() {
     let gaps = sample
         .gapped_series("gaps", MS.unsigned_abs(), &[(0, 100), (500 * MS, 100), (1500 * MS, 100)])
         .expect("a gapped series");
-    let mut h = harness_of(zoomed(sample, 0.0, 0.2), crate::alloc::count_this_thread);
+    let mut h = harness_of(zoomed(sample, 0.0, 0.2));
     h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
     settle(&mut h, 8);
     let body = lane(&h, gaps);
