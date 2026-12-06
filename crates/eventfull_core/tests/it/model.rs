@@ -68,7 +68,7 @@ fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOwned {
     let file = FileId([b % 2; 32]);
     let item_id = EntryRef::Project(ProjectRef { project: PROJECT, ordinal: u64::from(b % 2) });
     let stretch = Stretch { track, reach: reach(x, y), frontier: frontier(y) };
-    match kind % 22 {
+    match kind % 23 {
         0 => CallOwned::Began(TracksOwned { run: r, tracks }),
         1 => CallOwned::TracksAdded(TracksOwned { run: r, tracks }),
         2 | 3 => CallOwned::Put(PutOwned {
@@ -114,6 +114,16 @@ fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOwned {
             path: format!("m{}", b % 2),
             tracks: (c % 2 == 0).then_some(tracks),
         }),
+        // a put, then a delete that may meet nothing: an edit of several items taken back whole when refused
+        21 => {
+            let other = EntryRef::Project(ProjectRef { project: PROJECT, ordinal: (u64::from(b) + 1) % 2 });
+            CallOwned::EditItems(EditItemsOwned {
+                edits: vec![
+                    ItemEditOwned::Put(UserItemOwned { id: other, ..item_at(Place::At(Tick(y.into()))) }),
+                    ItemEditOwned::Delete(DeleteItem { id: item_id }),
+                ],
+            })
+        }
         _ => match y % 6 {
             0 => CallOwned::Undo(Undo { of: entry }),
             1 => CallOwned::Redo(Redo { of: entry }),
