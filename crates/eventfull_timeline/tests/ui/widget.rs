@@ -881,6 +881,56 @@ fn a_lane_follows_its_edge_while_dragged() {
     );
 }
 
+/// Frames as an egui app runs them after an input: one, then more while the last asked for the next, at most `max`.
+/// What the last one drew is what the screen shows until the next input.
+fn frames_after_input(h: &mut Harness<'_, State>, max: usize) {
+    h.step();
+    for _ in 1..max {
+        if !h.ctx.has_requested_repaint() {
+            return;
+        }
+        h.step();
+    }
+}
+
+/// While a lane's edge is dragged, what the screen shows once the frames of each move have run is the lane drawn at
+/// the move's size, its body handed to the surface at that size too, before the release keeps it; a move back
+/// shrinks it as live (TL-135).
+#[test]
+fn a_dragged_lane_s_body_is_drawn_at_each_move_s_size_before_the_release() {
+    let mut h = harness(8);
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let (track, body0) = h.state().recorder.last_bodies.first().map(|(t, r, _)| (*t, r.height())).expect("a surface body");
+    let (head, lane0) = (t.head_rect(track).expect("the lane's head"), t.lane_rect(track).expect("the lane").height());
+    let edge = egui::pos2(head.center().x, head.bottom());
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(edge));
+    frames_after_input(&mut h, 10);
+    h.event(press(edge, true));
+    frames_after_input(&mut h, 10);
+    for by in [12.0, 30.0, 18.0, 60.0] {
+        h.event(egui::Event::PointerMoved(edge + egui::vec2(0.0, by)));
+        frames_after_input(&mut h, 10);
+        let t = h.state().timeline.as_ref().expect("timeline");
+        assert_eq!(t.lane_rect(track).expect("the lane").height(), lane0 + by, "the lane after a move by {by}");
+        let body = h.state().recorder.last_bodies.iter().find(|(t, ..)| *t == track).map(|(_, r, _)| r.height());
+        assert_eq!(body, Some(body0 + by), "its body handed to the surface after a move by {by}");
+        assert!(h.state().resized.iter().all(|r| !r.done), "not kept before the release: {:?}", h.state().resized);
+    }
+    h.event(press(edge + egui::vec2(0.0, 60.0), false));
+    frames_after_input(&mut h, 10);
+    let kept = h.state().resized.iter().rev().find(|r| r.done).and_then(|r| r.across_px);
+    assert_eq!(kept, Some((lane0 + 60.0).round() as u16), "kept on release: {:?}", h.state().resized);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    assert_eq!(t.lane_rect(track).expect("the lane").height(), lane0 + 60.0, "drawn at the size kept");
+}
+
 /// A lane keeps a size for each way time runs: a drag with time across leaves its column with time down, and the
 /// other way round (TL-147).
 #[test]
