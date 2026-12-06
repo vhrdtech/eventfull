@@ -121,10 +121,32 @@ enum TimeBase {
     /// Stopped at a tick: paused.
     Still(Tick),
     /// The sound heard since `from`, of the feed's generation `generation`, played `times` real time: `heard`
-    /// samples at the furthest, each standing for `times` samples of the source.
-    Sound { from: Tick, generation: u64, heard: u64, times: u8 },
+    /// samples at the furthest, each standing for `times` samples of the source. `join` carries the playhead over
+    /// from the wall to the sound.
+    Sound {
+        from: Tick,
+        generation: u64,
+        heard: u64,
+        times: u8,
+        join: Join,
+    },
     /// The wall clock times `times` since `from_s`.
     Wall { from: Tick, from_s: f64, times: i8 },
+}
+
+/// How the playhead goes over from the wall clock to the sound heard once play starts on the sound.
+///
+/// The sound starts the device's latency ahead of the playhead, so its first sample is heard when the wall clock
+/// reaches it. Until then the wall moves the playhead. The device's estimate is off by up to a period: the gap left
+/// when the sound is first heard closes at [JOIN_SLEW] of the time played, so the playhead never steps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Join {
+    /// None of the sound is heard yet: the wall moves the playhead from `from` at `from_s`.
+    Wall { from: Tick, from_s: f64 },
+    /// The playhead `at` is the sound heard less `ticks`, closed by the wall's time `at_s`.
+    Closing { at: Tick, ticks: i64, at_s: f64 },
+    /// The playhead is the sound heard.
+    Joined,
 }
 
 /// A scrub's exact frame, waiting for the playhead to stand still.
@@ -523,13 +545,30 @@ impl Player {
         }
     }
 
+    /// How long the sound device takes to play a sample given to it now; zero without sound.
+    ///
+    /// Play on the sound starts the sound this far ahead of the playhead, within what the extent holds, so the first
+    /// sound heard is the playhead's; no further than the extent's end. A host that wants a given sample given to the
+    /// device first, such as one keeping live sound a lag behind a run's edge, seeks this far before it.
+    pub fn latency(&self) -> Duration {
+        self.out.as_ref().map_or(Duration::ZERO, |o| o.latency())
+    }
+
     /// Starts the clock at `t` at the current speed: the sound device's where sound plays, else the wall's.
+    ///
+    /// The sound starts the device's latency ahead of `t`, no further than the extent's end, and the wall moves the
+    /// playhead on from `t` until the sound is heard ([Join]).
     fn start_clock(&mut self, t: Tick) {
         let Some(speed) = self.speed else { return };
         if self.sound_plays(speed) {
             let times = speed.magnitude();
-            let generation = self.shared.order_sound(Some(t), times);
-            self.base = TimeBase::Sound { from: t, generation, heard: 0, times };
+            let extent = self.reach.extent();
+            let ahead_s = self.latency().as_secs_f64() * f64::from(times);
+            let ahead = (ahead_s * TICKS_PER_SECOND as f64).round() as i64;
+            let from = Tick(t.0.saturating_add(ahead)).min(last_tick(extent.span)).max(t);
+            let generation = self.shared.order_sound(Some(from), times);
+            let join = Join::Wall { from: t, from_s: self.wall.now_s() };
+            self.base = TimeBase::Sound { from, generation, heard: 0, times, join };
         } else {
             self.quiet();
             self.base = TimeBase::Wall { from: t, from_s: self.wall.now_s(), times: speed.times() };
@@ -550,11 +589,11 @@ impl Player {
         self.shared.set_edge(extent.live.then_some(extent.span.end()));
         let t = match self.base {
             TimeBase::Still(t) => t,
-            TimeBase::Sound { from, generation, heard, times } => self.sound_position(from, generation, heard, times),
-            TimeBase::Wall { from, from_s, times } => {
-                let ds = (self.wall.now_s() - from_s).max(0.0) * f64::from(times);
-                Tick(from.0.saturating_add((ds * TICKS_PER_SECOND as f64).round() as i64))
+            TimeBase::Sound { from, generation, heard, times, join } => {
+                let last = last_tick(extent.span);
+                self.sound_position(SoundBase { from, generation, held: heard, times, join }, last)
             }
+            TimeBase::Wall { from, from_s, times } => wall_tick(from, from_s, self.wall.now_s(), f64::from(times)),
         };
         let (start, last) = (extent.span.start(), last_tick(extent.span));
         let reverse = self.speed.is_some_and(|s| s.is_reverse());
@@ -566,13 +605,14 @@ impl Player {
         t.clamp(start, last)
     }
 
-    /// The tick heard by now, each sample heard `times` of the source; a failed device or the sound's end hands the
-    /// clock to the wall.
+    /// The tick heard by now, each sample heard `times` of the source, carried over from the wall by `join` within the
+    /// extent's `last` tick; a failed device or the sound's end hands the clock to the wall.
     ///
-    /// The playhead is the furthest sample of this generation the device has said it heard, `held` until now: it
+    /// The sound heard is the furthest sample of this generation the device has said it heard, `held` until now: it
     /// never goes back by design. A device whose clock steps back holds the playhead until its clock passes it
     /// again, a stalled one holds it until it plays on or reports a fault, one that jumps ahead moves it ahead.
-    fn sound_position(&mut self, from: Tick, generation: u64, held: u64, times: u8) -> Tick {
+    fn sound_position(&mut self, base: SoundBase, last: Tick) -> Tick {
+        let SoundBase { from, generation, held, times, join } = base;
         let (Some(out), Some(feed)) = (&self.out, &self.shared.feed) else {
             return from;
         };
@@ -580,9 +620,11 @@ impl Player {
         let h = out.heard();
         // a device still playing an older generation's sound has heard none of this one
         let heard = if h.generation == generation { h.samples.max(held) } else { held };
-        self.base = TimeBase::Sound { from, generation, heard, times };
+        let now_s = self.wall.now_s();
+        let sound = tick_of(shape, from, heard.saturating_mul(u64::from(times)));
+        let (t, join) = joined(join, Hearing { heard: heard > 0, sound, last }, now_s, times);
+        self.base = TimeBase::Sound { from, generation, heard, times, join };
         let p = feed.position();
-        let t = tick_of(shape, from, heard.saturating_mul(u64::from(times)));
         let fault = out.fault();
         // all the sound taken: the wall plays the device's latency out, so the clock runs on without a stall
         let over = p.generation == generation && p.ended && p.taken >= p.added;
@@ -593,7 +635,7 @@ impl Player {
             }
             let times = self.speed.map_or(1, |s| s.times());
             self.quiet();
-            self.base = TimeBase::Wall { from: t, from_s: self.wall.now_s(), times };
+            self.base = TimeBase::Wall { from: t, from_s: now_s, times };
         }
         t
     }
@@ -750,6 +792,79 @@ impl Reach {
             Self::Index { index, opened } => Extent { span: extent_held(&**index, *opened), live: false },
         }
     }
+}
+
+/// What the sound clock keeps between two reads: the tick its sound starts at, the feed's generation, the samples
+/// heard so far, the speed and how far the playhead has joined the sound.
+#[derive(Debug, Clone, Copy)]
+struct SoundBase {
+    from: Tick,
+    generation: u64,
+    held: u64,
+    times: u8,
+    join: Join,
+}
+
+/// Share of the time played by which the playhead runs faster or slower while it closes the gap to the sound heard:
+/// a gap of a 10 ms period closes in 100 ms.
+const JOIN_SLEW: f64 = 0.1;
+
+/// What the device has played of the sound ordered: whether any of it is heard yet, the tick heard, and the extent's
+/// last tick, which the wall does not move the playhead past.
+#[derive(Debug, Clone, Copy)]
+struct Hearing {
+    heard: bool,
+    sound: Tick,
+    last: Tick,
+}
+
+/// The playhead at `now_s` and the join after it, `join` before, at `times` real time.
+///
+/// The wall stands at the extent's last tick, as the sound does at a live edge, and moves on from there once the edge
+/// moves.
+fn joined(join: Join, hearing: Hearing, now_s: f64, times: u8) -> (Tick, Join) {
+    let Hearing { heard, sound, last } = hearing;
+    match join {
+        Join::Wall { from, from_s } => {
+            let wall = wall_tick(from, from_s, now_s, f64::from(times));
+            let (wall, join) = if wall >= last {
+                let held = last.max(from);
+                (held, Join::Wall { from: held, from_s: now_s })
+            } else {
+                (wall, join)
+            };
+            if heard {
+                (wall, Join::Closing { at: wall, ticks: sound.0.saturating_sub(wall.0), at_s: now_s })
+            } else {
+                (wall, join)
+            }
+        }
+        Join::Closing { at, ticks, at_s } => {
+            let closed_s = (now_s - at_s).max(0.0) * f64::from(times) * JOIN_SLEW;
+            let closed = (closed_s * TICKS_PER_SECOND as f64).round() as i64;
+            let ticks = if ticks > 0 {
+                (ticks - closed).max(0)
+            } else {
+                (ticks + closed).min(0)
+            };
+            // a stalled device holds the playhead behind the sound; it never goes back
+            let t = Tick(sound.0.saturating_sub(ticks)).max(at);
+            let ticks = sound.0.saturating_sub(t.0);
+            let join = if ticks == 0 {
+                Join::Joined
+            } else {
+                Join::Closing { at: t, ticks, at_s: now_s }
+            };
+            (t, join)
+        }
+        Join::Joined => (sound, Join::Joined),
+    }
+}
+
+/// The tick `times` real time on from `from` by the wall's `now_s`, `from_s` the wall's time at `from`.
+fn wall_tick(from: Tick, from_s: f64, now_s: f64, times: f64) -> Tick {
+    let ds = (now_s - from_s).max(0.0) * times;
+    Tick(from.0.saturating_add((ds * TICKS_PER_SECOND as f64).round() as i64))
 }
 
 /// The last tick inside `span`.

@@ -150,6 +150,14 @@ impl Position {
         }
     }
 
+    /// Seconds from `now_s` until the next frame written is heard, on the line; zero before the first callback and
+    /// once the device played all it was given.
+    pub(crate) fn latency_s(&self, now_s: f64) -> f64 {
+        let Some(line) = self.line else { return 0.0 };
+        let heard_s = line.at_s + (self.written as f64 - line.frame) / self.rate;
+        (heard_s - now_s).max(0.0)
+    }
+
     /// Whether a started stream went [STALL_MAX_S] without a callback by `now_s`.
     pub(crate) fn stalled(&self, now_s: f64) -> bool {
         self.active_s.is_some_and(|t| now_s - t > STALL_MAX_S)
@@ -210,6 +218,17 @@ mod tests {
         // the last callback at 0.99 s: its buffer heard from 1.02 s, 3 periods and itself ahead of 0.99 s
         assert_eq!(latency(&mut p, 0.99), 4 * PERIOD);
         assert_eq!(latency(&mut p, 1.0), 4 * PERIOD - 480);
+    }
+
+    #[test]
+    fn the_latency_is_the_time_until_the_next_frame_written_is_heard() {
+        let mut p = Position::new(RATE);
+        assert_eq!(p.latency_s(0.0), 0.0, "nothing written");
+        run(&mut p, 0, 100, 3.0, |_| 0.0);
+        // the last callback at 0.99 s wrote frames heard from 1.02 s to 1.03 s: the next frame is heard at 1.03 s
+        assert!((p.latency_s(0.99) - 0.04).abs() < 1e-9, "four periods ahead");
+        assert!((p.latency_s(0.995) - 0.035).abs() < 1e-9);
+        assert_eq!(p.latency_s(2.0), 0.0, "all heard");
     }
 
     #[test]

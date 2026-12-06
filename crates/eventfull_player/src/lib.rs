@@ -49,7 +49,7 @@ mod stretch;
 pub use audio::{AudioFault, AudioOut, Heard, SoundFeed, Taken};
 pub use extent::{Extent, ExtentSource};
 #[cfg(feature = "fakes")]
-pub use fake::{FAKE_KEPT_VALUES_MAX, FakeAudioOut};
+pub use fake::{DevicePace, FAKE_KEPT_VALUES_MAX, FakeAudioOut, PacedAudioOut};
 pub use frames::PlayerFrames;
 pub use index::fixed_rate_of;
 pub use no_video::NoVideo;

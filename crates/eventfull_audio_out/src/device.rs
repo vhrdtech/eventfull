@@ -215,6 +215,11 @@ impl AudioOut for CpalOut {
         self.shared.position().heard(now)
     }
 
+    fn latency(&self) -> Duration {
+        let now = self.shared.now_s();
+        Duration::from_secs_f64(self.shared.position().latency_s(now))
+    }
+
     fn fault(&self) -> Option<AudioFault> {
         let now = self.shared.now_s();
         if self.shared.position().stalled(now) {

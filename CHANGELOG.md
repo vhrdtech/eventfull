@@ -12,6 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `AudioOut` has `latency`; play starts the sound that far ahead of the playhead (TL-190).
+
+### Fixed
+
+- Play after a pause moves the playhead from the press and joins the sound without standing or stepping (TL-190).
+
 ## [0.75.0] - 2026-12-06
 
 ### Added

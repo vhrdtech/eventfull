@@ -1,5 +1,6 @@
-//! The synthetic recording's tone played into the default output device through the player: the device's position
-//! is the player's clock and runs at the wall's pace. Skipped with a note on a PC without a sound output device.
+//! The synthetic recording's tone played into the default output device through the player: play after a pause runs
+//! the clock at the wall's pace from the press, and the device's position is the clock once the sound is heard.
+//! Skipped with a note on a PC without a sound output device.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,8 +16,11 @@ use exact_units::Millis;
 
 const WAIT: Duration = Duration::from_secs(30);
 const S: f64 = 1e9;
-/// Seconds after play from which the position follows the wall.
+/// Seconds after play from which the clock is the device's position: the gap between the device's latency estimate and
+/// the sound heard is closed.
 const SETTLE_S: f64 = 0.5;
+/// Seconds played before the pause: the device has called back long enough to know its latency.
+const WARM_S: f64 = 0.6;
 /// How far the smoothed position may wander from the wall's pace, in seconds: a period's jitter is less.
 const WANDER_MAX_S: f64 = 0.03;
 
@@ -66,12 +70,17 @@ fn the_synth_tone_plays_on_the_default_device_as_the_clock() {
     })
     .expect("a player");
     assert!(player.wait_ready(WAIT), "the readers caught up");
+    player.play(Speed::FORWARD);
+    std::thread::sleep(Duration::from_secs_f64(WARM_S));
+    player.pause();
+    std::thread::sleep(Duration::from_millis(300));
     let from = player.position();
 
     player.play(Speed::FORWARD);
     let started = Instant::now();
     let mut heard = Tick(0);
     let mut last = from;
+    let mut first_look = true;
     // the wall's lead over the sound heard, once the device settled
     let (mut lead_min, mut lead_max) = (f64::MAX, f64::MIN);
     while started.elapsed() < Duration::from_millis(1_500) {
@@ -86,6 +95,11 @@ fn the_synth_tone_plays_on_the_default_device_as_the_clock() {
         }
         assert!(player.on_sound_clock(), "the device is the clock");
         heard = Tick(t.0 - from.0);
+        if first_look {
+            let lead = started.elapsed().as_secs_f64() - heard.0 as f64 / S;
+            eprintln!("the wall's lead over the clock on the first look after play: {lead:.4} s");
+            first_look = false;
+        }
         let wall_s = started.elapsed().as_secs_f64();
         if wall_s > SETTLE_S {
             let lead = wall_s - heard.0 as f64 / S;

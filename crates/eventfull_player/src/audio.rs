@@ -53,6 +53,12 @@ pub trait AudioOut: Send + Sync {
 
     /// Why the device stopped, once it has.
     fn fault(&self) -> Option<AudioFault>;
+
+    /// How long from now until the next sample the device takes from the feed is heard: the sound it took and has
+    /// not played yet, as its clock says now. Zero before it played anything.
+    ///
+    /// Play starts the sound this far ahead of the playhead, so the sound heard first is the playhead's.
+    fn latency(&self) -> Duration;
 }
 
 /// A buffer a device took by [SoundFeed::fill]: the feed's generation and the samples of sound in it.
