@@ -20,7 +20,9 @@ use eventfull_timeline::surface::SurfaceProvider;
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::frames::{FrameView, PictureLane, PictureLaneInput};
-use eventfull_view::{Follow, IdleMode, LayoutOwned, NO_SPANS, Orientation, SystemPlayClock, TimeAxis, ViewState, Viewport, Window};
+use eventfull_view::{
+    Follow, IdleMode, LayoutOwned, NO_SPANS, Orientation, PlayClock, SystemPlayClock, TimeAxis, ViewState, Viewport, Window,
+};
 
 use super::ruler::view_orientation;
 use super::viewer;
@@ -77,6 +79,8 @@ pub struct MediaPage {
     path: String,
     /// A sound device given by a test; none opens the system's default for each file.
     out: Option<Arc<dyn AudioOut>>,
+    /// The wall clock the player runs on until it hears the sound: the system's, or a test's.
+    wall: Arc<dyn PlayClock>,
     session: Option<Session>,
     layout: LayoutOwned,
     frame_view: FrameView,
@@ -94,6 +98,7 @@ impl MediaPage {
         Self {
             path,
             out: None,
+            wall: Arc::new(SystemPlayClock::default()),
             session: None,
             layout: LayoutOwned::new("media"),
             frame_view: FrameView::new(),
@@ -112,6 +117,12 @@ impl MediaPage {
             pending: Some(path.to_owned()),
             ..Self::new_empty()
         }
+    }
+
+    /// The page with its player on `wall`, not the system's clock: a test moves the wall itself.
+    #[must_use]
+    pub fn with_wall(self, wall: Arc<dyn PlayClock>) -> Self {
+        Self { wall, ..self }
     }
 
     fn new_empty() -> Self {
@@ -135,7 +146,7 @@ impl MediaPage {
 
     fn open(&mut self, ctx: &egui::Context, path: &Path) {
         self.session = None;
-        match Session::open(path, self.out.clone(), ctx) {
+        match Session::open(path, self.out.clone(), Arc::clone(&self.wall), ctx) {
             Ok(s) => {
                 self.error = None;
                 self.session = Some(s);
@@ -223,7 +234,7 @@ impl MediaPage {
 }
 
 impl Session {
-    fn open(path: &Path, out: Option<Arc<dyn AudioOut>>, ctx: &egui::Context) -> Result<Self, String> {
+    fn open(path: &Path, out: Option<Arc<dyn AudioOut>>, wall: Arc<dyn PlayClock>, ctx: &egui::Context) -> Result<Self, String> {
         let mut notes = Vec::new();
         let info = probe(path).map_err(|e| e.to_string())?;
         let options = VideoOptions {
@@ -258,7 +269,7 @@ impl Session {
             video: Some(VideoInput { video, thumbs: Some(thumbs), index: None, fast: None }),
             sound,
             out,
-            wall: Arc::new(SystemPlayClock::default()),
+            wall,
             clock: clock.key(),
             extent: None,
             settings: PlayerSettings::default(),

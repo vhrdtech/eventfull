@@ -13,6 +13,7 @@ use eventfull_gallery::Settings;
 use eventfull_gallery::pages::media::{LANE_LABEL, MediaPage};
 use eventfull_player::{AudioOut, FakeAudioOut};
 use eventfull_sound::SoundShape;
+use eventfull_view::ManualPlayClock;
 use exact_units::Millis;
 
 use crate::gallery;
@@ -23,6 +24,16 @@ const LATENCY: u64 = 480;
 const FPS: u64 = 30;
 /// A tenth of a second of sound.
 const STEP_SAMPLES: usize = 4_800;
+/// The wall time of a step of sound.
+const STEP_S: f64 = 0.1;
+/// Wall time after the press before the device plays a sample.
+const BEFORE_SOUND_S: f64 = 0.05;
+/// The share of the time played the playhead may run off the wall's pace while it joins the sound.
+const SLEW: f64 = 0.1;
+/// The step by which the gap left at the join, [BEFORE_SOUND_S], has closed at [SLEW] of each step.
+const JOINED_STEP: u64 = 7;
+/// How near the status's playhead is to what is wanted, in seconds: its millisecond rounding and a sample.
+const NEAR_S: f64 = 0.002;
 /// Against a hang only.
 const WAIT: Duration = Duration::from_secs(60);
 
@@ -75,7 +86,7 @@ fn settle(h: &mut H, want: u64) -> (f64, Option<u64>) {
 }
 
 #[test]
-fn the_playhead_follows_the_sound_the_player_hears() {
+fn the_playhead_moves_from_the_press_and_joins_the_sound_the_player_hears() {
     let dir = tempfile::tempdir().expect("a scratch folder");
     let path = dir.path().join("recording.mp4");
     recording(&path, 12);
@@ -84,11 +95,10 @@ fn the_playhead_follows_the_sound_the_player_hears() {
         channels: NonZeroU16::new(2).expect("not 0"),
     };
     let out = Arc::new(FakeAudioOut::new(shape, LATENCY, WAIT));
+    let wall = ManualPlayClock::new();
+    let page = MediaPage::opening(&path, Some(Arc::clone(&out) as Arc<dyn AudioOut>)).with_wall(Arc::new(wall.clone()));
     let mut h = gallery(Settings { page: "Media".to_owned(), ..Settings::default() });
-    assert!(
-        h.state_mut()
-            .set_page("Media", Box::new(MediaPage::opening(&path, Some(Arc::clone(&out) as Arc<dyn AudioOut>))))
-    );
+    assert!(h.state_mut().set_page("Media", Box::new(page)));
     h.run_steps(6);
     let first = status(&h);
     assert!(first.starts_with("paused"), "{first}");
@@ -97,19 +107,41 @@ fn the_playhead_follows_the_sound_the_player_hears() {
     h.key_press(Key::Space);
     h.run_steps(3);
     assert!(status(&h).starts_with("playing 1×"), "{}", status(&h));
-    assert_eq!(read(&h).0, 0.0, "no sound taken yet: the playhead has not moved");
+    assert_eq!(read(&h).0, 0.0, "the press moves nothing: no wall time has passed");
 
-    // each tenth of a second of sound taken (the feed holds half a second ahead at most) moves the playhead by it, the
-    // device's latency behind, and the picture follows
+    // before the device has played a sample, the wall clock moves the playhead from the press
+    wall.step(BEFORE_SOUND_S);
+    h.run_steps(3);
+    let at = read(&h).0;
+    assert!((at - BEFORE_SOUND_S).abs() < NEAR_S, "the wall moves the playhead before any sound: {at}");
+
+    // each tenth of a second of wall time with a tenth of sound taken moves the playhead by a tenth, within the share
+    // the join closes the gap at; the sound started the device's latency ahead, so what is heard is what was taken
     let mut taken = 0u64;
+    let mut last = at;
     for step in 1..=110u64 {
+        wall.step(STEP_S);
         out.play(STEP_SAMPLES);
         taken += STEP_SAMPLES as u64;
-        let heard = (taken - LATENCY) as f64 / f64::from(RATE);
-        let want = (heard * FPS as f64) as u64;
-        let (at, frame) = settle(&mut h, want);
-        assert!((at - heard).abs() < 0.002, "after {step} steps of sound: playhead {at}, heard {heard}");
-        assert_eq!(frame, Some(want), "the frame on screen is the heard one at {heard}");
+        let heard = taken as f64 / f64::from(RATE);
+        // the frame shown, counted in whole samples: a float product falls just short at a frame's edge
+        let want = taken * FPS / u64::from(RATE);
+        let (at, frame) = if step >= JOINED_STEP {
+            settle(&mut h, want)
+        } else {
+            h.run_steps(2);
+            read(&h)
+        };
+        let moved = at - last;
+        assert!(
+            (moved - STEP_S).abs() <= STEP_S * SLEW + NEAR_S,
+            "step {step}: the playhead moves {moved} s in {STEP_S} s"
+        );
+        if step >= JOINED_STEP {
+            assert!((at - heard).abs() < NEAR_S, "after {step} steps of sound: playhead {at}, heard {heard}");
+            assert_eq!(frame, Some(want), "the frame on screen is the heard one at {heard}");
+        }
+        last = at;
     }
     assert!(status(&h).contains("sound clock"), "{}", status(&h));
 
