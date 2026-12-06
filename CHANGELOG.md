@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.68.0] - 2026-12-06
+
 ### Added
 
 - `Motion::hover_grace_s`: how long the card under the pointer stays up over nothing, 150 ms by default (TL-182).
