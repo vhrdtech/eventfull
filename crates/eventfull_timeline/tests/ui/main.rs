@@ -11,6 +11,7 @@ mod comments;
 mod edge_pan;
 mod edit;
 mod expected;
+mod head_tools;
 mod held_ring;
 mod hover;
 mod info;

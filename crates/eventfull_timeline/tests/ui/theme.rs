@@ -147,7 +147,7 @@ fn axes_are_red_green_blue() {
 fn every_token_differs_between_light_and_dark() {
     let light = Colors::LIGHT.named();
     let dark = Colors::DARK.named();
-    assert_eq!(light.len(), 30, "18 tokens and 2 x 6 categories");
+    assert_eq!(light.len(), 31, "19 tokens and 2 x 6 categories");
     for ((name, l), (_, d)) in light.iter().zip(&dark) {
         assert_ne!(l, d, "{name} is the same in both themes");
     }

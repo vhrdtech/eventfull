@@ -71,6 +71,8 @@ pub struct Colors {
     /// The time selection's fill and a hovered menu row. Translucent: egui keeps colours premultiplied, so its
     /// colour channels read back rounded.
     pub accent_wash: Color32,
+    /// The hover line (TL-188): the line at the pointer's time across the lanes, fainter than the cursor's accent.
+    pub hover_line: Color32,
     /// Text on accent fills.
     pub on_accent: Color32,
     /// Error items and damaged chunks.
@@ -150,6 +152,7 @@ impl Colors {
         ink4: rgb(0xb4b4b8),
         accent: rgb(0xc8141c),
         accent_wash: rgba(0xc8141c14),
+        hover_line: rgba(0xc8141c66),
         on_accent: rgb(0xffffff),
         error: rgb(0xc8141c),
         error_bg: rgb(0xfbe3e4),
@@ -208,6 +211,7 @@ impl Colors {
         ink4: rgb(0x505054),
         accent: rgb(0xf24c44),
         accent_wash: rgba(0xf24c4412),
+        hover_line: rgba(0xf24c4466),
         on_accent: rgb(0x0f0f10),
         error: rgb(0xf24c44),
         error_bg: rgb(0x3a1614),
@@ -288,6 +292,7 @@ impl Colors {
             ("ink4", self.ink4),
             ("accent", self.accent),
             ("accent_wash", self.accent_wash),
+            ("hover_line", self.hover_line),
             ("on_accent", self.on_accent),
             ("error", self.error),
             ("error_bg", self.error_bg),
@@ -365,6 +370,8 @@ pub struct Sizes {
     pub emphasis_px: f32,
     /// The selection outline and the focus ring.
     pub selection_px: f32,
+    /// The hover line's width (TL-188).
+    pub hover_line_px: f32,
     /// An item's corner radius.
     pub corner_px: f32,
     /// A group's corner radius, smaller than an item's.
@@ -418,6 +425,7 @@ impl Sizes {
         hairline_px: 1.0,
         emphasis_px: 1.5,
         selection_px: 2.0,
+        hover_line_px: 1.0,
         corner_px: 2.0,
         corner_small_px: 1.0,
         text_label_px: 11.0,

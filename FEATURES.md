@@ -1363,6 +1363,19 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/media.rs` `packets_draw_at_their_presentation_ticks`;
     `eventfull_timeline/tests/ui/widget.rs`.
   - Open: packet rows with time down still draw at the decode tick.
+- ✅ **TL-187 lane-head-gear**
+  - A gear on each lane head, left of the i button, opens the lane's menu on a click, as the secondary click does.
+    Always drawn, faint, dark under the pointer: a control shown on hover only is as hard to find as the right click.
+  - Where: `eventfull_timeline/src/widget/heads.rs` (`gear_rect`), `src/icons.rs` (`paint_gear`); `Timeline::gear`.
+  - Tested: `eventfull_timeline/tests/ui/head_tools.rs` `a_click_on_the_gear_opens_the_lane_menu`.
+  - Open: a head too narrow for the name and both buttons draws no gear; the secondary click is the way in.
+- ✅ **TL-188 hover-cursor-line**
+  - A thin line at the pointer's time across the lanes and the marker column while the pointer is over the lanes, the
+    marker column or the ruler. Fainter than the cursor's line; it moves no cursor or selection.
+  - Where: `eventfull_timeline/src/window/chrome.rs` (`hover_line`), `theme` (`Colors::hover_line`,
+    `Sizes::hover_line_px`); `Timeline::hover_line`.
+  - Tested: `eventfull_timeline/tests/ui/head_tools.rs` `the_hover_line_follows_the_pointer_and_moves_no_cursor`.
+  - Open: the ruler's hover readout of the exact time (TL-47) does not show it yet.
 - ✅ **TL-143 lane-info**
   - An i button on a lane's name opens its track's full definition, a `Sheet` from `track_sheet`
     (`Timeline::toggle_info`).

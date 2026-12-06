@@ -92,6 +92,25 @@ impl IconPainter for EguiIcons<'_> {
     }
 }
 
+/// The teeth of the lane head's gear.
+const GEAR_TEETH: u8 = 8;
+
+/// Draws a gear in `rect`, a ring with teeth, in `colour` through [EguiIcons] (TL-187).
+pub fn paint_gear(painter: &Painter, rect: Rect, theme: &Theme, colour: Color32) {
+    let stroke = IconStroke::new(ICON_LINE_PX, rgba(colour));
+    let centre = rect.center();
+    let radius = rect.width().min(rect.height()) * 0.22;
+    let mut icons = EguiIcons::new(painter);
+    icons.circle([centre.x, centre.y], radius, None, Some(stroke));
+    let tooth = IconStroke::new(theme.sizes.emphasis_px, rgba(colour));
+    for k in 0..GEAR_TEETH {
+        let angle = f32::from(k) * std::f32::consts::TAU / f32::from(GEAR_TEETH);
+        let dir = vec2(angle.cos(), angle.sin());
+        let (from, to) = (centre + dir * radius, centre + dir * radius * 1.7);
+        icons.line([from.x, from.y], [to.x, to.y], tooth);
+    }
+}
+
 /// The style of `lane`'s icons as `layer` colours it: its lane colour, else the category palette's.
 fn style(theme: &Theme, layer: Layer) -> IconStyle {
     let c = theme.colors;

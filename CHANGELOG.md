@@ -24,6 +24,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - **Breaking:** the new-segment fade: `Surface::fresh`, `Fresh`, `fresh_alpha`, `Timeline::fresh` (TL-179).
 - **Breaking:** `Motion::new_segment_fade_s` and `new_segment_from`; a live step's segment draws whole at once (TL-179).
+### Added
+
+- A gear on each lane head opens the lane's menu on a click, beside the right click (TL-187).
+- A faint hover line at the pointer's time across the lanes; `Colors::hover_line`, `Sizes::hover_line_px` (TL-188).
 
 ## [0.74.0] - 2026-12-06
 
