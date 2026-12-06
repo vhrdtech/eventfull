@@ -104,6 +104,9 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
         CallOwned::PutItems(PutItemsOwned {
             items: vec![NewItemOwned { item: item(), credit: Some("Dana".into()) }],
         }),
+        CallOwned::EditItems(EditItemsOwned {
+            edits: vec![ItemEditOwned::Put(item()), ItemEditOwned::Delete(DeleteItem { id: project_entry })],
+        }),
     ]
 }
 
@@ -149,6 +152,7 @@ fn method_of(call: &CallOwned) -> &'static str {
         CallOwned::Gap(_) => "gap",
         CallOwned::DefineActor(_) => "define_actor",
         CallOwned::PutItems(_) => "put_items",
+        CallOwned::EditItems(_) => "edit_items",
         CallOwned::Unknown(_) => "",
     }
 }

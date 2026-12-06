@@ -12,6 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Call::EditItems`: user items put and deleted in one entry, all or none, one undo; core wire w4.2 (TL-164, TL-165).
+
+### Changed
+
+- **Breaking:** `Call::EditItems`, `UserRefusal::UnknownEdit`, `Limit::EditItems`: new variants to match (TL-164, TL-165).
+
 ## [0.72.0] - 2026-12-06
 
 ### Added

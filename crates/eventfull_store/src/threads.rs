@@ -10,8 +10,8 @@
 //! gone. Mapping the place to a view's clock is the view's; [ViewClock] only tells whether a map exists.
 
 use eventfull_core::{
-    ActorId, AnchorOwned, CallOwned, CommentOwned, EntryRef, ItemRef, OnOwned, Place, ProjectModel, RunId, ThreadState, Tick, TickSpan,
-    TrackId, UserItemOwned,
+    ActorId, AnchorOwned, CallOwned, CommentOwned, EntryRef, ItemEditOwned, ItemRef, OnOwned, Place, ProjectModel, RunId, ThreadState,
+    Tick, TickSpan, TrackId, UserItemOwned,
 };
 use eventfull_time::ClockKey;
 
@@ -201,6 +201,10 @@ fn put_by(call: &CallOwned, id: EntryRef) -> Option<&UserItemOwned> {
     match call {
         CallOwned::PutItem(item) => (item.id == id).then_some(item),
         CallOwned::PutItems(batch) => batch.items.iter().map(|n| &n.item).find(|item| item.id == id),
+        CallOwned::EditItems(edit) => edit.edits.iter().rev().find_map(|e| match e {
+            ItemEditOwned::Put(item) if item.id == id => Some(item),
+            _ => None,
+        }),
         _ => None,
     }
 }

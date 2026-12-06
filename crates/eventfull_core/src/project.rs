@@ -55,13 +55,17 @@ pub enum UserRefusal {
     OverLimit(Limit),
     /// The payload names eventfull's [Comment](crate::Comment) but does not decode as one.
     Malformed,
-    /// An item of a [PutItems](crate::PutItems) has not the id its place in the entry gives it.
+    /// An item of a [PutItems](crate::PutItems), or a new item of an [EditItems](crate::EditItems), has not the id its
+    /// place in the entry gives it.
     #[since = "w2.1"]
     ForeignId { id: EntryRef },
     /// A [Clip](crate::Clip) that does not decode, plays no source, names an anchor its item lacks, a range that is an
     /// instant, or sits on an anchor that is not a span of a track.
     #[since = "w4.1"]
     BadClip,
+    /// An edit of an [EditItems](crate::EditItems) of a kind a newer revision writes.
+    #[since = "w4.2"]
+    UnknownEdit,
 }
 
 /// A limit of user items and actors.
@@ -89,6 +93,9 @@ pub enum Limit {
     /// [CLIP_NAME_BYTES_MAX](crate::CLIP_NAME_BYTES_MAX) bytes of a clip's name.
     #[since = "w4.1"]
     ClipNameBytes,
+    /// [EDIT_ITEMS_MAX](crate::EDIT_ITEMS_MAX) edits of one [EditItems](crate::EditItems).
+    #[since = "w4.2"]
+    EditItems,
 }
 
 /// What a refused call names that the project doesn't hold.
