@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.66.0] - 2026-12-06
+
 ### Removed
 
 - **Breaking:** the newest segment no longer fades in: paused, a step never showed it (TL-179).
