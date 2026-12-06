@@ -128,6 +128,25 @@ pub(super) fn skim(painter: &Painter, origin: Pos2, theme: &Theme, input: &Windo
     }
 }
 
+/// The hover line (TL-188): a line across the lanes and the marker column at the time of the pointer `at`, while it is
+/// over the lanes, the marker column or the ruler. Fainter than the cursor's line; it moves nothing. Gives where it
+/// is, in points along time.
+pub(super) fn hover_line(painter: &Painter, origin: Pos2, theme: &Theme, a: &Arrangement, at: Pos2) -> Option<f32> {
+    let over = [a.body, a.markers, a.ruler].into_iter().any(|part| rect(origin, part).contains(at));
+    if !over {
+        return None;
+    }
+    let along = a.along_at(at.x - origin.x, at.y - origin.y);
+    let stroke = Stroke::new(theme.sizes.hover_line_px, theme.colors.hover_line);
+    for part in [a.body, a.markers] {
+        let body = rect(origin, part);
+        painter
+            .with_clip_rect(body)
+            .line_segment(across_line(a.orientation, body, along.round() + 0.5), stroke);
+    }
+    Some(along)
+}
+
 /// The marker column (or lane): a numbered box per marker, its name beside it when the column shows names; nothing
 /// while no marker exists, the arrangement giving it no room.
 pub(super) fn markers(painter: &Painter, origin: Pos2, theme: &Theme, input: &WindowInput, view: &ViewState) {

@@ -12,6 +12,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- A gear on each lane head opens the lane's menu on a click, beside the right click (TL-187).
+- A faint hover line at the pointer's time across the lanes; `Colors::hover_line`, `Sizes::hover_line_px` (TL-188).
+
 ## [0.74.0] - 2026-12-06
 
 ### Fixed

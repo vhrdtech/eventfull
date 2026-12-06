@@ -140,6 +140,9 @@ pub struct WindowResponse {
     /// The settings gear, where [WindowInput::settings] asked for it and the brand cell had room: a host opens its
     /// popover under it (TL-156).
     pub settings: Option<egui::Response>,
+    /// Where the hover line was drawn this frame, in points along time from the lanes' start (TL-188); none while the
+    /// pointer is not over the lanes, the marker column or the ruler.
+    pub hover_line: Option<f32>,
 }
 
 /// An [Area] of the arrangement as a screen rect from `origin`.
@@ -200,6 +203,7 @@ pub fn show(
     chrome::markers(&painter, origin, theme, input, view);
     chrome::marks(&painter, origin, theme, (a, view.selection()), &ruler_layout);
     chrome::skim(&painter, origin, theme, input, view);
+    let hover_line = hover_pos(ui).and_then(|p| chrome::hover_line(&painter, origin, theme, a, p));
     let toggled = chrome::heads(ui, &painter, origin, theme, a, content);
     ruler::paint(&painter, r(a.ruler), theme, &ruler_layout);
     let mut style = ruler_layout.style;
@@ -234,6 +238,7 @@ pub fn show(
         scrubbed: nav.scrubbed,
         selected: nav.selected,
         settings,
+        hover_line,
     })
 }
 

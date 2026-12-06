@@ -1,6 +1,6 @@
 //! The lane heads' own input: a host's note on a track's lane, shown while the pointer rests on its name (TL-134), the
-//! lane's menu on a secondary click there (TL-142) with the host's entries for its track (TL-176), and a drag on a
-//! lane's lower edge, which sets its size in the layout (TL-135). A drag past either end of the lanes' area scrolls the lanes, faster the further past it goes.
+//! lane's menu on a secondary click there (TL-142) or a click on its gear (TL-187) with the host's entries for its
+//! track (TL-176), and a drag on a lane's lower edge, which sets its size in the layout (TL-135). A drag past either end of the lanes' area scrolls the lanes, faster the further past it goes.
 
 use std::collections::BTreeMap;
 
@@ -14,6 +14,24 @@ use super::expected::{Expected, ExpectedLane, NO_DATA};
 use super::lane_menu;
 use crate::theme::Theme;
 use crate::window;
+
+/// The gear's box, in points: the i button's size.
+const GEAR_PX: f32 = super::info::BUTTON_PX;
+/// Between the gear and the i button, in points.
+const GEAR_GAP_PX: f32 = 2.0;
+
+/// The box of a lane's gear: just left of its i button `button`. None where it would leave the head.
+pub(super) fn gear_rect(button: Rect) -> Option<Rect> {
+    let left = button.left() - GEAR_GAP_PX - GEAR_PX;
+    Some(Rect::from_min_size(Pos2::new(left, button.top()), egui::vec2(GEAR_PX, GEAR_PX))).filter(|g| g.left() > 0.0)
+}
+
+/// Paints a lane's gear in `r`, dark while the pointer is over it, else as faint as the i button (TL-187).
+pub(super) fn paint_gear(painter: &egui::Painter, theme: &Theme, r: Rect) {
+    let hover = painter.ctx().pointer_hover_pos().is_some_and(|p| r.contains(p));
+    let ink = if hover { theme.colors.ink } else { theme.colors.ink3 };
+    crate::icons::paint_gear(painter, r, theme, ink);
+}
 
 /// What a host says of a track's lane (TL-134); none: no note. Called while the pointer rests on the lane's name and
 /// while its info window is open.
@@ -122,6 +140,7 @@ impl Heads {
         ui: &Ui,
         (origin, a, scroll): (Pos2, &Arrangement, &mut f32),
         (theme, tracks, host, moves): (&Theme, &Tracks, Host<'_>, &dyn Fn(TrackId) -> lane_menu::Laid),
+        gears: &[(TrackId, Rect)],
         (kinds, expected): (&BTreeMap<TrackId, String>, &Expected),
         layout: &mut LayoutOwned,
     ) -> (Option<LaneResize>, Option<LaneActionChosen>) {
@@ -141,7 +160,8 @@ impl Heads {
                 let resp = note(ui, (theme, shown), (track, name.unwrap_or_default(), facts, kind), notes);
                 // a secondary click opens the menu; the head takes no clicks, so chips and buttons over it keep theirs.
                 // A click inside leaves it open, so the digits step more than once; a choice of time closes it.
-                let open = resp.hovered() && ui.input(|i| i.pointer.secondary_clicked());
+                let gear = gears.iter().find(|(t, _)| *t == track).map(|(_, r)| gear_click(ui, track, *r));
+                let open = (resp.hovered() && ui.input(|i| i.pointer.secondary_clicked())) || gear.is_some_and(|g| g.clicked());
                 let picked = Popup::menu(&resp)
                     .open_memory(open.then_some(SetOpenCommand::Bool(true)))
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -224,6 +244,16 @@ impl Heads {
         def.set_size_px(o, Some(px));
         Some(LaneResize { track, orientation: o, across_px: Some(px), done })
     }
+}
+
+/// The gear of `track`'s lane in `r`: a click opens the lane's menu, as a secondary click on the head does (TL-187).
+fn gear_click(ui: &Ui, track: TrackId, r: Rect) -> Response {
+    let resp = ui.interact(r, ui.id().with(("eventfull-lane-gear", track.0)), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Lane settings"));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp.on_hover_text("Lane settings: the lane's menu, also on a right click on its head")
 }
 
 /// The head of `track`, `name`, named for assistive tools; while the pointer rests there, a compact tooltip: its name,

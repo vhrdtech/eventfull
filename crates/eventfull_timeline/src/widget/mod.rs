@@ -174,6 +174,8 @@ pub struct Timeline {
     fresh: fresh::FreshSamples,
     /// The card under the pointer (TL-182).
     popup: hover::HoverPopup,
+    /// Where the hover line was drawn last frame, in points along time from the lanes' start (TL-188).
+    hover_line: Option<f32>,
     /// The layers each overlay lane draws, by its host, as last built.
     layers: BTreeMap<TrackId, Vec<Drawn>>,
     /// Each track's lane colour (TL-161), as last built: the layout's choice, else its producer's hint.
@@ -186,6 +188,8 @@ pub struct Timeline {
     chips: Vec<(TrackId, TrackId, Rect)>,
     /// The i buttons on the lanes' names on screen, by track (TL-143).
     info_buttons: Vec<(TrackId, Rect)>,
+    /// The gears on the lanes' names on screen, by track (TL-187).
+    gears: Vec<(TrackId, Rect)>,
     /// The info windows open.
     info: info::InfoWindows,
     /// A chip's value, kept for its room.
@@ -275,6 +279,8 @@ impl Timeline {
             parts: Vec::new(),
             chips: Vec::new(),
             info_buttons: Vec::new(),
+            gears: Vec::new(),
+            hover_line: None,
             info: info::InfoWindows::default(),
             readout: String::new(),
             selected: None,
@@ -439,6 +445,18 @@ impl Timeline {
     /// room for it.
     pub fn info_button(&self, track: TrackId) -> Option<Rect> {
         self.info_buttons.iter().find(|(t, _)| *t == track).map(|(_, r)| *r)
+    }
+
+    /// Where the gear on `track`'s lane name was drawn last frame; None when its head was not drawn or had no room
+    /// for it (TL-187). A click on it opens the lane's menu.
+    pub fn gear(&self, track: TrackId) -> Option<Rect> {
+        self.gears.iter().find(|(t, _)| *t == track).map(|(_, r)| *r)
+    }
+
+    /// Where the hover line was drawn last frame, in points along time from the lanes' start; None while the pointer
+    /// was not over the lanes, the marker column or the ruler (TL-188).
+    pub fn hover_line(&self) -> Option<f32> {
+        self.hover_line
     }
 
     /// Where `track`'s info window was shown last frame; None when it is closed or waits for its button.
@@ -740,6 +758,7 @@ impl Timeline {
         let cursor = view.cursor().and_then(|t| axis.seconds_of(view.clock(), t)).and_then(|s| axis.along_at(s));
         self.chips.clear();
         self.info_buttons.clear();
+        self.gears.clear();
         let mut content = Content {
             theme,
             list: &self.shown,
@@ -751,6 +770,7 @@ impl Timeline {
             parts: &mut self.parts,
             chips: &mut self.chips,
             info_buttons: &mut self.info_buttons,
+            gears: &mut self.gears,
             info_open: self.info.open(),
             readout: &mut self.readout,
             cursor,
@@ -767,6 +787,7 @@ impl Timeline {
         };
         let before = view.cursor();
         let w = window::show(ui, rect.min, theme, view, &input, &mut content, &mut self.scroll)?;
+        self.hover_line = w.hover_line;
         // egui counts a widget hovered only above the topmost one that takes clicks or drags: the window's lanes
         let area = ui.allocate_rect(rect, Sense::hover());
         content.finish(ui.painter());
@@ -793,6 +814,7 @@ impl Timeline {
             ui,
             (rect.min, &a, &mut self.scroll),
             (theme, &self.shown.tracks, host, &moves),
+            &self.gears,
             (&self.shown.kinds, &self.expected),
             layout,
         );
@@ -1325,6 +1347,8 @@ struct Content<'a, 'p> {
     chips: &'a mut Vec<(TrackId, TrackId, Rect)>,
     /// The i buttons painted, by track.
     info_buttons: &'a mut Vec<(TrackId, Rect)>,
+    /// The gears painted, by track (TL-187).
+    gears: &'a mut Vec<(TrackId, Rect)>,
     /// The tracks whose info windows are open: their buttons are drawn lit.
     info_open: &'a [TrackId],
     /// A chip's value.
@@ -1497,7 +1521,12 @@ impl LaneContent for Content<'_, '_> {
         if drawn {
             info::paint_button(painter, self.theme, button, self.info_open.contains(&t));
         }
-        let room = (button.left() - 4.0 - at.x).max(0.0);
+        // the gear before the i button: a click opens the lane's menu, as a secondary click on the head does (TL-187)
+        let gear = heads::gear_rect(button).filter(|g| drawn && g.left() > at.x);
+        if let Some(g) = gear {
+            heads::paint_gear(painter, self.theme, g);
+        }
+        let room = (gear.map_or(button.left(), |g| g.left()) - 4.0 - at.x).max(0.0);
         let text = elide(painter, &format!("{glyph} {name}"), &self.theme.label_font(), room);
         let named = painter.text(at, Align2::LEFT_TOP, text, self.theme.label_font(), self.theme.colors.ink);
         if let Some(lane) = lane {
@@ -1508,6 +1537,9 @@ impl LaneContent for Content<'_, '_> {
         }
         if drawn {
             self.info_buttons.push((t, button));
+        }
+        if let Some(g) = gear {
+            self.gears.push((t, g));
         }
     }
 
