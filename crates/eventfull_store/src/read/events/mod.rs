@@ -191,7 +191,7 @@ pub const LOST_SPANS_MAX: usize = 64;
 /// What [EventReads::verify] found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Verified {
-    /// Chunks it read again: those of the range whose verdict did not answer damage already.
+    /// Chunks it read again: those of the range whose verdict did not answer damage when the verify began.
     pub checked: usize,
     /// The chunks of the range that don't read, checked now or before, in order.
     pub damaged: Vec<Damage>,

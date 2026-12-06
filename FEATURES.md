@@ -315,6 +315,7 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/read/chunk.rs`, `read/directory.rs`, `read/check.rs`, `verdicts.rs`.
   - Tested: `tests/it/damage.rs`, `tests/it/verdicts.rs`, `tests/it/series_verdicts.rs`; benches `read-path`,
     `series-read`.
+  - `SeriesReads::verify` counts as checked a chunk of its range that its own timeline fails (TL-98 builds it first).
   - Open: no parsed cache on `ChainReader` for a closed run; mid-chunk payloads looked up item by item.
 - ✅ **CORE-80 residency-read**
   - `EventReads::residency` and `SeriesReads::residency` give per column the chunks in RAM, on disk, unread or bad.

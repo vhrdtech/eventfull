@@ -28,6 +28,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A diagonal touchpad scroll pans time and scrolls the lanes together, not only the larger way (IX-25).
+- A series verify counts a chunk its own timeline finds bad as checked, as before TL-98 (CORE-79).
 
 ### Removed
 

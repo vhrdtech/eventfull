@@ -8,3 +8,4 @@ cc 0e033af8ea5e5493aeb96530ef56c7ae180c05a3cd0058b785922134c8ec5332 # shrinks to
 cc c14841aec353736a002e12cc7f3c41b12486d4b65ac1a98cdd9fd4b5c29887ae # shrinks to ops = [(0, Summaries { level: 1, range: 164..2049, strict: false })]
 cc 64f5f597da7de1ed744e60c3479101bd474fe78c77d20432671066c6d83d6d41 # shrinks to ops = [(0, Samples(12..2561)), (0, Rot(3)), (0, Summaries { level: 0, range: 0..1537, strict: true })]
 cc a6caa8f829bd73fbfde86a2d8580507e63c909dd5bf389950bc295aa3acd7420 # shrinks to ops = [(0, Samples(396..4609)), (0, Rot(6)), (0, Summaries { level: 0, range: 689..6000, strict: true }), (0, Samples(689..3073))], refused = None
+cc 7053a474d4ff536793ecbdcdc1a0d5d70a3164dd21e5333590be14a1babae5f2 # shrinks to ops = [(0, Verify(0..1))], refused = Some(12)
