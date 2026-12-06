@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.76.0] - 2026-12-06
+
 ### Added
 
 - The widget folds stretches where no track has data, such as the gaps between runs; never a live edge (TL-50).
