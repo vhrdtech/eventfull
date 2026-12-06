@@ -22,6 +22,48 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A damaged head inside a grid shows at samples, strict summaries or verify, not in timeline damage (TL-98).
 - ww_tape gains `GridFollow`, the rule series timelines follow grids by (TL-98).
 
+## [0.70.0] - 2026-12-06
+
+### Added
+
+- The timeline draws a series on a mapped clock through the store's route, in the view's group (TL-23).
+- `SampleStore::with_media_clock`: a camera's frames and sound level on a media clock mapped to the host's (TL-23).
+- `Timeline::set_frames` shows a track's lane as a host's frames, through the route to the view's clock (TL-38).
+- `GpuLanes` draws picture lanes' pictures; `eventfull_timeline::pictures` paints their marks (TL-38).
+
+### Changed
+
+- **Breaking:** `LaneError::Route` says why a lane has no map to the view's clock (TL-23).
+- **Breaking:** `Body::Pictures` is a new lane body for surface providers; `LaneError::Frames` a picture lane's failure (TL-38).
+
+## [0.69.0] - 2026-12-06
+
+### Added
+
+- The wheel's keys bound by hand: `WheelKeys::new`, `with`, `swapped`, `WheelGesture` (IX-11).
+- `WIDGET_KEYS` and `InputMap::keys`: the widgets' own keys rebound by the host, conflicts refused per context (IX-11).
+
+### Changed
+
+- **Breaking:** `InputMap { wheel: WheelKeys, keys }` replaces `InputMap { wheel: WheelPreset }`; `InputMap::preset` builds one (IX-11).
+- **Breaking:** `WheelKeys`' fields are private, `input_map` returns an `Arc`, `VALUE_SCALE_KEY` is a widget key id (IX-11).
+
+## [0.68.0] - 2026-12-06
+
+### Added
+
+- `Motion::hover_grace_s`: how long the card under the pointer stays up over nothing, 150 ms by default (TL-182).
+- `Timeline::hover_popup` gives where the card under the pointer is on screen (TL-182).
+
+### Changed
+
+- The card under the pointer stays up across neighbouring lanes and items, its content changing in place (TL-182).
+- **Breaking:** `Motion` gains `hover_grace_s`; a `Motion` built field by field adds it (TL-182).
+
+### Fixed
+
+- The held sample's ring draws only where the series lane draws sample dots, not over dense lines or envelopes (TRK-2).
+
 ## [0.67.0] - 2026-12-06
 
 ### Added

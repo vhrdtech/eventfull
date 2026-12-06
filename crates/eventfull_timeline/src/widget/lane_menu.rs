@@ -330,8 +330,8 @@ fn readout(ui: &mut Ui, (track, facts): (TrackId, Option<&TrackFacts>), layout: 
     ui.label("Cursor between samples");
     ui.add_enabled_ui(why.is_none(), |ui| {
         ui.radio_value(&mut chosen, CursorReadout::Held, CursorReadout::Held.name()).on_hover_text(
-            "The last sample at or before the cursor, its dot ringed and its age beside it: one value, steady as the \
-             cursor crosses samples. The default.",
+            "The last sample at or before the cursor, its dot ringed where dots show and its age beside it: one value, \
+             steady as the cursor crosses samples. The default.",
         );
         ui.radio_value(&mut chosen, CursorReadout::Interpolated, CursorReadout::Interpolated.name())
             .on_hover_text("The line between the two samples at the cursor; bits hold.");

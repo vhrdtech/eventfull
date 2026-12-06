@@ -31,8 +31,8 @@
 //!   put by the host's player (IX-21).
 //! - [frames]: video frames from the host (TL-38): the [FrameSource](frames::FrameSource) seam, YUV pictures, the
 //!   picture lane of frames at zoom and the frame view at the cursor, with its zoom and pan (TL-168).
-//! - [InputMap]: the host's one input mapping for all its views (IX-23): which keys zoom, scroll or hurry the wheel,
-//!   by [WheelPreset].
+//! - [InputMap]: the host's one input mapping for all its views (IX-11, IX-23): which keys zoom, scroll or hurry the
+//!   wheel, by [WheelPreset] or by hand, and the chords of the keys the widgets take themselves ([WIDGET_KEYS]).
 //! - [jump]: where a lane's previous and next data lie outside the window (TL-27), for its jump buttons.
 //! - [comments]: comment threads (MRK-5) read from the store, filtered, placed in rows on the commentary lane, one
 //!   focused with its anchors lit on their lanes, jumps between threads and anchors, and the composer's draft posted
@@ -104,7 +104,10 @@ pub use command::{
 pub use context::{Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
 pub use dropped::DroppedMark;
 pub use exact::civil_from_days;
-pub use input::{InputMap, WheelKey, WheelKeys, WheelPreset};
+pub use input::{
+    CHORDS_PER_KEY_MAX, COMMENT_KEYS, InputMap, KeyBindError, KeyBindings, KeyContext, LANE_KEYS, TRANSPORT_KEYS, VALUE_AXIS_KEYS,
+    WIDGET_KEYS, WheelGesture, WheelKey, WheelKeys, WheelKeysError, WheelPreset, WidgetKey, widget_key,
+};
 pub use intent::{EditIntent, EntryStamp, IntentError, ItemVersion, typed};
 pub use lane_map::LaneMap;
 pub use layout::{

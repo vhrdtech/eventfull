@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use egui::{Context, FontId};
 use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_store::{Catalogue, ItemTimes, Store, Subscription, TrackFacts, TrackShape, Tracks};
-use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, Tick, TickSpan};
 use eventfull_view::decode::{DecoderKind, Decoders, ItemLooks, LaneDecoder, TOOLTIP_ITEMS_MAX, Tooltip};
 use eventfull_view::events::{
     BinCache, CountScale, EventLane, EventLaneInput, EventLayer, EventLayers, FlagTable, GroupGlyph, ItemTime, StateLaneInput,
@@ -30,11 +30,13 @@ use eventfull_view::series::{
     ValueAxisState,
 };
 use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
-use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
+use eventfull_view::{IdleMode, LaneMap, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 use super::convert::{self, ConvertAsk, Converted};
 use super::glyphs::Glyphs;
+use super::pictures::Pictured;
 use super::reads::{Edge, LaneError, Readers, Runs};
+use super::routes::Routes;
 use super::settings::SnapAsk;
 use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
 
@@ -73,6 +75,8 @@ pub(crate) struct LaneAsk {
     pub width: NumberWidth,
     /// How the lane draws its track: as its kind draws it, or as icons (TL-162).
     pub form: LaneForm,
+    /// The host handed frames for its track: the lane shows them as tiles (TL-38).
+    pub pictures: bool,
 }
 
 /// A shared value range of a request: an overlay lane's host and which of its two ranges.
@@ -209,6 +213,8 @@ pub(crate) enum LaneBody {
     Packets(Box<PacketLane>),
     /// An icon lane (TL-162).
     Icons(Box<IconLane>),
+    /// A picture lane, tiled each frame it is drawn from what the layout found (TL-38).
+    Pictures(Box<Pictured>),
     /// Why it could not be laid out.
     Failed(Arc<LaneError>),
 }
@@ -327,6 +333,8 @@ pub(crate) struct ListLayout {
     ranges: Vec<(RangeKey, ValueAxisState)>,
     /// The lane groups on clocks of their own, kept across epochs: each keeps its origin once found.
     own: Vec<OwnAxis>,
+    /// The maps from the lanes' clocks to the view's (TL-23).
+    routes: Routes,
     /// What a list may spend building bins.
     bin_build_cost: u64,
     /// What a series lane may read per point.
@@ -364,6 +372,7 @@ impl ListLayout {
             glyphs: Glyphs::new(),
             ranges: Vec::new(),
             own: Vec::new(),
+            routes: Routes::default(),
             bin_build_cost: options.bin_build_cost,
             series_budget: options.series_budget,
             around: options.around_layout,
@@ -410,7 +419,7 @@ impl ListLayout {
         }
         let started = Instant::now();
         self.lists += 1;
-        let Self { ctx, epoch, axis, bins, glyphs, ranges, own, .. } = self;
+        let Self { ctx, epoch, axis, bins, glyphs, ranges, own, routes, .. } = self;
         let lanes = Lanes {
             list: self.lists,
             axis,
@@ -418,6 +427,7 @@ impl ListLayout {
             glyphs,
             ranges,
             own,
+            routes,
             budget: self.bin_build_cost,
             series: self.series_budget,
             now: self.started.elapsed(),
@@ -459,6 +469,7 @@ struct Lanes<'a> {
     glyphs: &'a mut Glyphs,
     ranges: &'a mut Vec<(RangeKey, ValueAxisState)>,
     own: &'a mut Vec<OwnAxis>,
+    routes: &'a mut Routes,
     /// What the list may spend building bins.
     budget: u64,
     /// What a series lane may read per point.
@@ -476,6 +487,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         glyphs,
         ranges,
         own,
+        routes,
         budget,
         series,
         now,
@@ -533,7 +545,10 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
             None => Ok(axis),
             Some(k) => own.iter().find(|o| o.key == k).and_then(|o| o.axis.as_ref()).ok_or(LaneError::NoClock),
         };
-        let laid = on.and_then(|on| lay_out_lane(store, readers, (&common, on), (lane, ask), (body, &mut *bins, &mut budget)));
+        // a lane of the view's group on another clock is drawn through its route to the view's clock
+        let to = if ask.clock.is_none() { r.clock.key() } else { facts.clock };
+        let map = routes.get(tracks.clock_graph(), facts.clock, to).map_err(LaneError::Route);
+        let laid = on.and_then(|on| lay_out_lane(store, readers, (&common, on, map), (lane, ask), (body, &mut *bins, &mut budget)));
         list.lane_times.push((ask.track, started.elapsed()));
         match laid {
             Err(e) => *body = LaneBody::Failed(Arc::new(e)),
@@ -541,7 +556,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
                 list.pending |= match body {
                     LaneBody::Events(l) => l.bins_pending,
                     LaneBody::Packets(l) => l.events().bins_pending,
-                    LaneBody::Series(_) | LaneBody::Icons(_) | LaneBody::Empty | LaneBody::Failed(_) => false,
+                    LaneBody::Series(_) | LaneBody::Icons(_) | LaneBody::Pictures(_) | LaneBody::Empty | LaneBody::Failed(_) => false,
                 }
             }
         }
@@ -637,20 +652,24 @@ fn jump(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Request) 
 /// writer said ([Request::edges]), else the run's end the frame gives, which counts the view's clock and serves only
 /// a lane on it (`main`).
 fn run_end(readers: &Readers<'_>, c: &Common<'_>, (facts, main): (&TrackFacts, bool)) -> Option<Tick> {
-    readers.edge(facts.run, facts.clock).or(c.r.end.filter(|_| main))
+    readers.edge(facts.run, facts.clock).or(c.r.end.filter(|_| main && facts.clock == c.r.clock.key()))
 }
 
 /// Lays out the lane of `facts`, `across_px` thick, into `body`; a series on the shared range `value` draws its
-/// channels in one lane; an events track with time down draws packet rows where `ask` or its decoder says so.
+/// channels in one lane; an events track with time down draws packet rows where `ask` or its decoder says so. A series
+/// on another clock than its axis' is drawn through `map`, its route to the axis' clock.
 fn lay_out_lane(
     store: &Store,
     readers: &mut Readers,
-    (c, axis): (&Common<'_>, &TimeAxis),
+    (c, axis, map): (&Common<'_>, &TimeAxis, Result<Option<&Arc<ClockMap>>, LaneError>),
     ((facts, across_px, value), ask): ((&TrackFacts, f64, Option<&ValueAxisState>), &LaneAsk),
     (body, bins, budget): (&mut LaneBody, &mut BTreeMap<TrackId, LayerBins>, &mut u64),
 ) -> Result<(), LaneError> {
     let described = readers.described(store, facts.run)?;
     let clock = described.clocks.values().find(|k| k.key() == facts.clock).ok_or(LaneError::NoClock)?;
+    if ask.pictures {
+        return lay_out_pictures((clock, map), ask.clock, body);
+    }
     let def = described.track_by_id(facts.id);
     let states = def.is_some_and(|d| d.repeat.state().is_some());
     if ask.form == LaneForm::Icons && def.is_some_and(IconTrack::drawable) {
@@ -686,7 +705,7 @@ fn lay_out_lane(
                 end: run_end(readers, c, (facts, main)),
                 axis,
                 clock,
-                map: None,
+                map: map?.map(|m| LaneMap { map: m, axis_clock: &c.r.clock }),
                 orientation: c.r.orientation,
                 across_px,
                 channels: match (value, look.as_ref()) {
@@ -704,6 +723,27 @@ fn lay_out_lane(
             readers.series(store, facts, &input, lane)
         }
     }
+}
+
+/// Finds what a picture lane is tiled from each frame, into `body` (TL-38): its track's `clock`, which its frames
+/// count, the route `map` to the view's clock, and its group's `own` clock when it is laid out on that clock's axis.
+fn lay_out_pictures(
+    (clock, map): (&Clock, Result<Option<&Arc<ClockMap>>, LaneError>),
+    own: Option<ClockKey>,
+    body: &mut LaneBody,
+) -> Result<(), LaneError> {
+    let map = map?.cloned();
+    match body {
+        LaneBody::Pictures(p) => {
+            if p.clock != *clock {
+                p.clock.clone_from(clock);
+            }
+            p.map = map;
+            p.own = own;
+        }
+        _ => *body = LaneBody::Pictures(Box::new(Pictured { clock: clock.clone(), map, own })),
+    }
+    Ok(())
 }
 
 /// Lays out the icon lane of `facts`, a series or a state track, `across_px` thick, into `body` (TL-162): its renderer

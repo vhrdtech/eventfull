@@ -113,7 +113,7 @@ impl Editing {
             .bindings()
             .iter()
             .filter_map(|(c, cmd)| {
-                let (m, k) = super::comments::chord_keys(c)?;
+                let (m, k) = crate::input::chord_keys(c)?;
                 Some((m, k, *cmd))
             })
             .collect();

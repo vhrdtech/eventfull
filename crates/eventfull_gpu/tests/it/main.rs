@@ -146,6 +146,10 @@ pub(crate) fn paint_with(
             eventfull_timeline::icons::paint(p, (body, o), theme, lane, Layer { colour, ..Layer::default() });
             Vec::new()
         }
+        Body::Pictures(lane) => {
+            eventfull_timeline::pictures::paint_marks(p, (body, o), theme, lane);
+            Vec::new()
+        }
     }
 }
 

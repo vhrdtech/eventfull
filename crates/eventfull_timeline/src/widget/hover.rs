@@ -1,0 +1,255 @@
+//! The card under the pointer (TL-182): one popup that stays up while the pointer moves from one lane or item to the
+//! next.
+//!
+//! Its content changes in place and it follows the pointer; it never hides and shows again between neighbours. It
+//! opens once the pointer rests over something for the context's tooltip delay (the timeline's is
+//! [TOOLTIP_DELAY_S](crate::theme::TOOLTIP_DELAY_S)), and goes when the pointer leaves the timeline, presses, or rests
+//! over nothing for [Motion::hover_grace_s](crate::theme::Motion::hover_grace_s) of wall time: the time of egui's
+//! input. While the grace time runs, the card keeps what it showed last; one repaint is asked for its end.
+//!
+//! An [egui::Area] on the tooltip layer in the theme's raised colour, never interactable, so it takes no hover from
+//! the lanes under it. Its size only grows while it is up, so a shorter value does not make it jump.
+
+use eventfull_store::ItemTimes;
+use eventfull_time::{Clock, Tick};
+use eventfull_view::decode::Tooltip;
+use eventfull_view::events::Checked;
+
+use egui::{Align2, Id, Order, Pos2, Rect, Stroke, Vec2, vec2};
+
+use crate::card::{self, ItemsCard};
+use crate::theme::Theme;
+
+/// From the pointer to the card's near corner, in points: egui's own gap for a tooltip at the pointer.
+const GAP_PX: f32 = 12.0;
+
+/// What is under the pointer this frame.
+pub(crate) enum Under<'a, 'v> {
+    /// Nothing: a gap, an empty stretch of a lane, a lane without a card.
+    Nothing,
+    /// Something whose card the layout has not read yet: the card shows what it showed while it is up.
+    Pending,
+    /// The items of an event lane, read.
+    Items(ItemsCard<'a>),
+    /// A series lane's values at the pointer: the time there, then each channel's value.
+    Values(&'a str, &'a mut dyn Iterator<Item = &'v str>),
+}
+
+/// The items of [ItemsCard], kept while the card is up.
+#[derive(Debug)]
+struct Items {
+    count: u64,
+    items: Vec<ItemTimes>,
+    shown: Vec<Option<Tick>>,
+    tooltip: Tooltip,
+    checked: Checked,
+    unread: u32,
+}
+
+/// What the card shows: the last card something under the pointer gave.
+#[derive(Debug, Default)]
+enum Content {
+    #[default]
+    Empty,
+    Items(Items),
+    Values {
+        time: String,
+        values: Vec<String>,
+    },
+}
+
+/// The card under the pointer, kept between frames.
+#[derive(Debug, Default)]
+pub(crate) struct HoverPopup {
+    content: Content,
+    /// Whether the card is up.
+    open: bool,
+    /// The wall time something was last under the pointer while the card was up, in seconds.
+    over_s: f64,
+    /// The largest the card's content has been while up, and the card's own size on screen.
+    size: Vec2,
+    outer: Vec2,
+    /// Where the card was last drawn; None while it is down.
+    rect: Option<Rect>,
+}
+
+impl HoverPopup {
+    /// Where the card is on screen as last drawn; None while it is down.
+    pub(crate) fn rect(&self) -> Option<Rect> {
+        self.rect
+    }
+
+    /// Shows the card over `area`, the timeline's response, for what is `under` the pointer, its times on `clock`.
+    pub(crate) fn frame(&mut self, area: &egui::Response, (theme, clock): (&Theme, &Clock), under: Under<'_, '_>) {
+        let ctx = &area.ctx;
+        let (now_s, pointer, rested_s, pressed) = ctx.input(|i| {
+            let p = &i.pointer;
+            let clicked_last = p.time_since_last_click() < p.time_since_last_movement() + CLICK_SLACK_S;
+            (i.time, p.hover_pos(), f64::from(p.time_since_last_movement()), p.any_down() || clicked_last)
+        });
+        let over = area.hovered() && !pressed && !egui::Popup::is_any_open(ctx);
+        let Some(pointer) = pointer.filter(|_| over) else {
+            self.close();
+            return;
+        };
+        let read = matches!(under, Under::Items(_) | Under::Values(..));
+        let something = match under {
+            Under::Nothing => false,
+            Under::Pending => true,
+            Under::Items(card) => {
+                self.take_items(&card);
+                true
+            }
+            Under::Values(time, values) => {
+                self.take_values(time, values);
+                true
+            }
+        };
+        if something {
+            self.over_s = now_s;
+        }
+        if !self.open {
+            // opens over a card read, once the pointer has rested
+            if !read {
+                return;
+            }
+            let wait_s = f64::from(ctx.global_style().interaction.tooltip_delay) - rested_s;
+            if wait_s > 0.0 {
+                ctx.request_repaint_after_secs(secs(wait_s));
+                return;
+            }
+            self.open = true;
+        } else if !something {
+            let left_s = theme.motion.hover_grace_s - (now_s - self.over_s);
+            if left_s <= 0.0 {
+                self.close();
+                return;
+            }
+            ctx.request_repaint_after_secs(secs(left_s));
+        }
+        self.show(ctx, (theme, clock), pointer);
+    }
+
+    /// Takes `card` as the content, copying only what changed.
+    fn take_items(&mut self, card: &ItemsCard<'_>) {
+        if !matches!(self.content, Content::Items(_)) {
+            self.content = Content::Items(Items {
+                count: 0,
+                items: Vec::new(),
+                shown: Vec::new(),
+                tooltip: Tooltip::default(),
+                checked: card.checked,
+                unread: 0,
+            });
+        }
+        let Content::Items(it) = &mut self.content else { return };
+        it.count = card.count;
+        it.items.clear();
+        it.items.extend_from_slice(card.items);
+        it.shown.clear();
+        it.shown.extend_from_slice(card.shown);
+        if it.tooltip != *card.tooltip {
+            it.tooltip.clone_from(card.tooltip);
+        }
+        (it.checked, it.unread) = (card.checked, card.unread);
+    }
+
+    /// Takes the series values as the content, in the room the last ones left.
+    fn take_values(&mut self, at: &str, from: &mut dyn Iterator<Item = &str>) {
+        if !matches!(self.content, Content::Values { .. }) {
+            self.content = Content::Values { time: String::new(), values: Vec::new() };
+        }
+        let Content::Values { time, values } = &mut self.content else {
+            return;
+        };
+        time.clear();
+        time.push_str(at);
+        let mut n = 0;
+        for v in from {
+            match values.get_mut(n) {
+                Some(s) => {
+                    s.clear();
+                    s.push_str(v);
+                }
+                None => values.push(v.to_owned()),
+            }
+            n += 1;
+        }
+        values.truncate(n);
+    }
+
+    /// Takes the card down: the next one opens after the rest delay, at its own size.
+    fn close(&mut self) {
+        self.open = false;
+        self.rect = None;
+        self.size = Vec2::ZERO;
+        self.outer = Vec2::ZERO;
+    }
+
+    /// Draws the card beside `pointer`: below and after it, before or above it where the screen has no room.
+    fn show(&mut self, ctx: &egui::Context, (theme, clock): (&Theme, &Clock), pointer: Pos2) {
+        let screen = ctx.content_rect();
+        let right = pointer.x + GAP_PX + self.outer.x <= screen.max.x;
+        let down = pointer.y + GAP_PX + self.outer.y <= screen.max.y;
+        let (pivot, at) = match (right, down) {
+            (true, true) => (Align2::LEFT_TOP, pointer + vec2(GAP_PX, GAP_PX)),
+            (false, true) => (Align2::RIGHT_TOP, pointer + vec2(-GAP_PX, GAP_PX)),
+            (true, false) => (Align2::LEFT_BOTTOM, pointer + vec2(GAP_PX, -GAP_PX)),
+            (false, false) => (Align2::RIGHT_BOTTOM, pointer + vec2(-GAP_PX, -GAP_PX)),
+        };
+        let size = self.size;
+        let content = &self.content;
+        let r = egui::Area::new(Id::new("eventfull.hover_popup"))
+            .order(Order::Tooltip)
+            .interactable(false)
+            .pivot(pivot)
+            .fixed_pos(at)
+            .constrain_to(screen)
+            .show(ctx, |ui| {
+                // egui's popup margins and shadow, in the theme's colours: the card's text is in the theme's ink
+                egui::Frame::popup(ui.style())
+                    .fill(theme.colors.raised)
+                    .stroke(Stroke::new(theme.sizes.hairline_px, theme.colors.line))
+                    .corner_radius(theme.sizes.corner_px)
+                    .show(ui, |ui| {
+                        ui.set_min_size(size);
+                        draw(ui, (theme, clock), content);
+                        ui.min_rect().size()
+                    })
+                    .inner
+            });
+        self.size = self.size.max(r.inner);
+        self.outer = self.outer.max(r.response.rect.size());
+        self.rect = Some(r.response.rect);
+    }
+}
+
+/// How soon after a click the pointer may still move a little without the click hiding the card, in seconds: egui's
+/// own slack for a tooltip.
+const CLICK_SLACK_S: f32 = 0.1;
+
+/// A wait of under a second as egui takes it.
+#[expect(clippy::cast_possible_truncation, reason = "a wait of under a second")]
+fn secs(s: f64) -> f32 {
+    s as f32
+}
+
+/// Draws `content` in the card.
+fn draw(ui: &mut egui::Ui, (theme, clock): (&Theme, &Clock), content: &Content) {
+    match content {
+        Content::Empty => {}
+        Content::Items(it) => {
+            let card = ItemsCard {
+                clock,
+                count: it.count,
+                items: &it.items,
+                shown: &it.shown,
+                tooltip: &it.tooltip,
+                checked: it.checked,
+                unread: it.unread,
+            };
+            card::items(ui, theme, &card);
+        }
+        Content::Values { time, values } => card::values(ui, theme, time, values.iter().map(String::as_str)),
+    }
+}

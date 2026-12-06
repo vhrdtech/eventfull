@@ -735,8 +735,12 @@ checked against the code on 3 Dec 2026.
 - 🚧 **TL-23 clock-domain-ui**
   - A clock with no map to the view's reference clock gets its own lane group, axis, comb and named head (TL-92,
     CORE-28).
+  - A series on a clock with a map to the view's draws in the view's group through the store's route
+    (`eventfull_timeline/src/widget/routes.rs`).
   - Where: `eventfull_view::lanes`.
-  - Open: a separator with drag handles between domains; tracks kept in their domain; a clock's tracks highlighted.
+  - Tested: `eventfull_timeline/tests/ui/media.rs`.
+  - Open: event, packet, state and icon lanes through a route (they refuse another clock); a separator with drag
+    handles between domains; tracks kept in their domain; a clock's tracks highlighted.
 - 🚧 **TL-24 comments-annotations**
   - User items at an instant or range (notes, flags, labels, grades) and drawings (strokes, shapes, arrows) (API-5,
     MRK-1).
@@ -793,13 +797,17 @@ checked against the code on 3 Dec 2026.
   - Frames on their media clock line up with the host's tracks through a map from the media clock to the view's
     (`PictureLaneInput::map`, a route of the clock graph), each piece of the map tiled on its own; the frame view takes
     the cursor through the route back. A capture fits the map to its packets' arrival (`MapFit`, CORE-28).
-  - Where: `eventfull_view/src/frames/`, `eventfull_gpu/src/pictures/` (TL-108).
+  - In the widget: the host hands a frame source per track (`Timeline::set_frames`); the list's layout finds the
+    frames' clock and route (TL-23), the lane is tiled each frame it is drawn, so a picture decoded later shows on the
+    next repaint; `GpuLanes` draws the pictures (`Body::Pictures`), the widget the stripes and the cursor's outline.
+  - Where: `eventfull_view/src/frames/`, `eventfull_gpu/src/pictures/` (TL-108), `eventfull_timeline/src/widget/pictures.rs`.
   - Tested: `eventfull_view/tests/it/frames.rs`, `eventfull_gpu/tests/it/pictures.rs`; gallery pages Video and Media.
     Through a map: `eventfull_view/tests/it/frames_through.rs` (a 60000/1001 fps proxy beside a 1 kHz sensor, 80 ppm
     drift); `eventfull_packets/tests/it/host_map.rs` (a stored proxy, its map track fitted to arrivals, the store's
-    route, a seek to frames by id).
-  - Open: the picture lane in the widget over a packet track (TL-124, TL-125) with the widget's route (TL-23),
-    thumbnails as results, jump to the source file, 3D orientation, stack traces.
+    route, a seek to frames by id). In the widget: `eventfull_timeline/tests/ui/media.rs`; drawn by `GpuLanes`:
+    `eventfull_gpu/tests/it/pictures.rs`.
+  - Open: thumbnails as results, jump to the source file, a gallery page of a mapped camera in the widget, 3D
+    orientation, stack traces.
 - 🚧 **TL-39 builtin-track-renderers**
   - Items without a decoder show fields by name, else text, else hex (`eventfull_view::decode`, TL-90); media packet and
     key items decode by default.
@@ -1102,8 +1110,9 @@ checked against the code on 3 Dec 2026.
   - The one chunk check holds a series chunk's head to the grid the timeline took it on.
   - Where: `eventfull_store/src/write.rs`, `parts.rs`, `read/mod.rs` (`series_read_to`), `read/check.rs`.
   - Tested: `tests/it/series_verdicts.rs` (`a_timeline_reads_a_head_per_grid_not_per_chunk`), `tests/it/grid_marks.rs`.
-  - Open: the open cost at 1 TB (about 1 M index entries) is not measured yet.
-    Since TL-181 that read is in the frame that first shows the lane: 2 ms at 1 h, 0.2 to 3.4 s at 3 h and 10 h.
+  - Since TL-181 the timeline is built in the frame that first shows the lane. With every head read, that took 2 ms at
+    1 h and 0.2 to 3.4 s at 3 h and 10 h.
+  - Open: that frame's time with heads per grid, and the open cost at 1 TB (about 1 M index entries), not measured yet.
 - ✅ **TL-99 packet-rows**
   - With time down, events draw as packet rows (`packets::layout_into`, `Decoder::packet`); a selected row opens an
     inspector card.
@@ -1395,6 +1404,14 @@ checked against the code on 3 Dec 2026.
   - Tested: `stretch.rs` unit tests (period, level, channels, chunking); `tests/it/play.rs`
     `sound_faster_than_real_time_is_heard_at_the_clock`,
     `each_speed_keeps_the_picture_on_the_clock_and_forward_the_sound`.
+- ✅ **TL-182 steady-hover-card**
+  - One card at the pointer over the lanes: it stays up from one lane or item to the next, its content changed in
+    place, and follows the pointer. It goes when the pointer leaves the timeline or presses, or after
+    `Motion::hover_grace_s` (150 ms of wall time) over nothing, with one repaint for its end.
+  - An `egui::Area` on the tooltip layer in the theme's raised colour; its size only grows while it is up.
+  - Where: `eventfull_timeline/src/widget/hover.rs` (`HoverPopup`), `widget/mod.rs` (`hover_card`,
+    `Timeline::hover_popup`), `theme/mod.rs` (`Motion::hover_grace_s`).
+  - Tested: `eventfull_timeline/tests/ui/hover.rs`.
 - ✅ **TL-181 frame-layout**
   - The widget lays its draw list out in the frame that draws it, on the UI thread: each lane holds the store's
     newest sample at its place in the window drawn, playing, stepping, paused, panning and zooming. No worker.
@@ -1700,10 +1717,19 @@ that model; the new viewer starts here.
   - A full keyboard map (W/S zoom, A/D pan, F, 0, Ctrl+F find); `?` lists the keys.
   - Open: the widget binds only transport, edit and lane jump (`[` / `]`, TL-27) keys, not the `CommandSpec::key`
     defaults.
-- 📋 **IX-11 input-mapping**
+- 🚧 **IX-11 input-mapping**
   - A host-replaceable table maps context, button, modifiers and gesture to commands, with presets per tool family.
-  - The wheel's mapping has presets (IX-23).
-  - Open: the pointer table (fixed, TL-119); keys only today (`Timeline::set_edit_keys`, `set_transport_keys`).
+  - The wheel's mapping has presets (IX-23) and is bound by hand: `WheelKeys::new`, `WheelKeys::with` per
+    `WheelGesture` (zoom, scroll time, five times as far), refusing a key another gesture holds and naming it;
+    `WheelKeys::swapped` gives that gesture the old key instead, so a settings page changes one of three.
+  - `WIDGET_KEYS` lists every key the widgets take themselves (transport, lane jumps, comment commands and the
+    composer, a value axis's linear or log), each with its id, title, `KeyContext` and default chord. `InputMap::keys`
+    (`KeyBindings`) binds them by hand, refusing a chord another key of the same context holds and naming it; the
+    widgets read their chords from the map each frame, and a jump button's tooltip names the bound key.
+  - Where: `eventfull_view/src/input.rs`; `eventfull_timeline/src/input.rs` (`pressed`, `key_label`).
+  - Tested: `eventfull_view/tests/it/input.rs`; `eventfull_timeline/tests/ui/jump.rs`
+    (`a_jump_key_the_host_rebinds_*`), `tests/ui/window.rs` (`wheel_keys_bound_by_hand_*`).
+  - Open: the pointer table (fixed, TL-119); the edit keys stay per widget (`Timeline::set_edit_keys`).
 - 🚧 **IX-12 command-registry**
   - View commands by stable id and typed arguments (`Command`, `CommandArg`) in `COMMANDS`, run by `apply` on a
     `CommandEnv`; layout undo through `CommandHistory`; edit commands in `EDIT_COMMANDS`.
@@ -1761,7 +1787,7 @@ that model; the new viewer starts here.
   - Where: `eventfull_view/src/input.rs`; `eventfull_timeline/src/input.rs`; gallery switch "Wheel".
   - Tested: `eventfull_timeline/tests/ui/window.rs` (`under_resolve_s_preset_*`, `a_host_that_goes_back_*`);
     `eventfull_gpu/tests/it/viewer.rs`; `eventfull_view/tests/it/arrange.rs`; `eventfull_gallery/tests/it/viewer.rs`.
-  - Open: keys and gestures bound by hand (IX-11).
+  - Bound by hand: IX-11.
 - ✅ **IX-24 viewer-fullscreen**
   - `view.viewer_fullscreen` shows the viewer (`FrameView`) fullscreen and back (`ViewState::viewer_fullscreen`); the
     host binds its key. The widget also asks the window to go fullscreen, and has an "Exit fullscreen" button.
@@ -1778,8 +1804,9 @@ that model; the new viewer starts here.
 - 🚧 **TRK-2 value-at-cursor**
   - Series lanes draw each channel's value at the cursor (`series::CursorValue`); overlay chips give each layer's value.
   - Between two samples each lane writes as `LaneDef::cursor_readout` (`CursorReadout`) says: held by default, the
-    last sample, its dot ringed; interpolated; or neighbours, "a … b". Bits hold. Set from the lane menu and
-    `lanes.cursor_readout`. The held sample's age ("12 ms ago") shows only from the tick its next sample is due.
+    last sample, its dot ringed where the lane draws dots; interpolated; or neighbours, "a … b". Bits hold. Set from
+    the lane menu and `lanes.cursor_readout`. The held sample's age ("12 ms ago") shows only from the tick its next
+    sample is due.
   - A line lane ends at its last sample, also while the run's live edge lies past it (TL-174).
   - On a sample's tick the cursor takes that sample. Past the track's last sample the cursor and the pointer's
     tooltip hold it whatever the readout (`CursorSample::Past`): up to the run's live edge (`Store::covered`,
@@ -1799,7 +1826,7 @@ that model; the new viewer starts here.
     `a_covered_lane_holds_each_channel_s_last_value_to_the_edge`, `the_age_shows_only_once_the_next_sample_is_due`),
     `eventfull_timeline/tests/ui/widget.rs` (`hovering_past_the_last_sample_holds_it_up_to_the_run_s_end`,
     `a_live_series_holds_its_newest_sample_up_to_the_written_edge`, `a_list_shows_nothing_past_the_edge_its_frame_read`,
-    `a_covered_series_ends_at_the_live_line_every_frame`),
+    `a_covered_series_ends_at_the_live_line_every_frame`), `tests/ui/held_ring.rs`,
     `src/series.rs`
     (`the_cursor_s_values_keep_one_side_and_flip_only_near_the_end`), `tests/it/series_bits.rs`
     (`bits_between_samples_read_one_value_held`, `the_last_bits_draw_as_far_as_the_cursor_holds_them`), `tests/it/layout.rs`, `tests/it/commands.rs`

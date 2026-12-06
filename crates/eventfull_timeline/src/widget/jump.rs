@@ -1,8 +1,8 @@
 //! A lane's jump buttons and keys (TL-27): while the pointer is near a lane's start or end along the axis, a button
-//! there moves the view to the track's previous or next data outside the window, the zoom kept; `[` and `]` do the
-//! same for the lane under the pointer. A button with nowhere to go shows disabled and its tooltip says why.
+//! there moves the view to the track's previous or next data outside the window, the zoom kept; `[` and `]` (the
+//! host's input map rebinds them, IX-11) do the same for the lane under the pointer. A button with nowhere to go shows disabled and its tooltip says why.
 
-use egui::{CursorIcon, Key, Pos2, Rect, Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{CursorIcon, Pos2, Rect, Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2};
 use eventfull_core::TrackId;
 use eventfull_time::{Rounding, Tick};
 use eventfull_view::{Orientation, ViewState, WindowError};
@@ -79,8 +79,10 @@ pub(super) fn frame(
         let tip = match &target {
             Ok(t) => {
                 let at = view.clock().display(*t, Rounding::NearestEven).map_or_else(|| t.0.to_string(), |s| s.to_string());
-                let key = if end == End::Before { "[" } else { "]" };
-                format!("{what} at {at} ({key})")
+                match crate::input::key_label(ui.ctx(), key_id(end)) {
+                    Some(key) => format!("{what} at {at} ({key})"),
+                    None => format!("{what} at {at}"),
+                }
             }
             Err(why) => why.clone(),
         };
@@ -96,13 +98,17 @@ pub(super) fn frame(
     }
 }
 
-/// Whether the jump key of `end` was pressed this frame.
+/// The widget key of the jump of `end` in the host's input map (IX-11).
+fn key_id(end: End) -> &'static str {
+    match end {
+        End::Before => "lanes.jump_before",
+        End::After => "lanes.jump_after",
+    }
+}
+
+/// Whether the jump key of `end` was pressed this frame; takes the press.
 fn keyed(ui: &Ui, end: End) -> bool {
-    let key = match end {
-        End::Before => Key::OpenBracket,
-        End::After => Key::CloseBracket,
-    };
-    ui.input(|i| i.key_pressed(key))
+    crate::input::pressed(ui, key_id(end))
 }
 
 /// What the jump of `end` goes to on a lane: an item, or a stretch after a gap.
