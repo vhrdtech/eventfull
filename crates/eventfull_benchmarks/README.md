@@ -201,6 +201,17 @@ Measured on m1-omarchy (Apple M1, 10 cores), 4 Dec 2026, median ms over 200 fram
 A path draws at most 16 384 points a frame however long it is: fitted, the hour's laps draw at a coarser step. Reading
 a 10 min run takes 25 ms.
 
+## Series open
+
+`series-open SCRATCH` writes one i16 series of 1 Mi chunks of 4 KiB (about 8 GiB with summaries) and times a fresh reader's first look: the open, the series timeline and a zoomed-out lane's summaries. A chain's cost at open grows with its index entries, not its bytes, so this stands in for 1 TB of 1 MiB chunks. `CHUNKS=` sets the chunks, `GAPS=` the gaps. Medians of 5 fresh readers, page cache warm, on build-1 (6 Dec 2026):
+
+| Grids | Open | Series timeline | Summaries, 8225 nodes | First look |
+|---|---|---|---|---|
+| 1 | 195 ms | 45 ms | 172 ms | 412 ms |
+| 993 | 197 ms | 65 ms | 183 ms | 444 ms |
+
+All three grow with the entries: the open parses each (186 ns), the timeline walks each chunk, the summaries build the chunk directory. TL-98's lazy index targets them.
+
 ## Series lane
 
 `series-lane SCRATCH [HOURS]` times the series lane's layout (eventfull_view, frame 4) on a 2000 point lane over frame 4's

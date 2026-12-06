@@ -1112,7 +1112,9 @@ checked against the code on 3 Dec 2026.
   - Tested: `tests/it/series_verdicts.rs` (`a_timeline_reads_a_head_per_grid_not_per_chunk`), `tests/it/grid_marks.rs`.
   - Since TL-181 the timeline is built in the frame that first shows the lane. With every head read, that took 2 ms at
     1 h and 0.2 to 3.4 s at 3 h and 10 h.
-  - Open: that frame's time with heads per grid, and the open cost at 1 TB (about 1 M index entries), not measured yet.
+  - At 1 Mi index entries (bench `series-open`) a fresh reader's first look takes 0.41 s: open 195 ms, timeline 45 ms,
+    summaries 172 ms, each growing with the entries.
+  - Open: a lazy index (entries fetched by range, a stretch list per piece) and a paged chunk directory.
 - ✅ **TL-99 packet-rows**
   - With time down, events draw as packet rows (`packets::layout_into`, `Decoder::packet`); a selected row opens an
     inspector card.
