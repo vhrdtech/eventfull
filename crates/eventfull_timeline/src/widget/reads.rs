@@ -53,6 +53,8 @@ pub enum LaneError {
     Route(RouteRefused),
     /// The picture lane's frames could not be tiled (TL-38).
     Frames(FramesError),
+    /// A clip's source has no map onto its span (TL-163).
+    Clip(eventfull_view::clips::SourceMapError),
 }
 
 impl core::fmt::Display for LaneError {
@@ -66,6 +68,7 @@ impl core::fmt::Display for LaneError {
             Self::RunFailed => f.write_str("the track's run could not be opened"),
             Self::Route(e) => write!(f, "no map to the view's clock: {e}"),
             Self::Frames(e) => write!(f, "picture lane: {e}"),
+            Self::Clip(e) => write!(f, "clip: {e}"),
         }
     }
 }
@@ -78,6 +81,7 @@ impl std::error::Error for LaneError {
             Self::Series(e) => Some(e),
             Self::Route(e) => Some(e),
             Self::Frames(e) => Some(e),
+            Self::Clip(e) => Some(e),
             Self::NoClock | Self::NotReadable | Self::RunFailed => None,
         }
     }

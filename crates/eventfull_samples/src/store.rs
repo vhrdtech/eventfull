@@ -56,6 +56,8 @@ pub struct SampleStore {
     pub device: Option<TrackId>,
     /// The tracks [Self::with_media_clock] adds, on [MEDIA_CLOCK]: the frames, then the sound's level.
     pub media: Option<[TrackId; 2]>,
+    /// The edit tracks [Self::with_clips] adds, on the host clock, empty: a picture track, then a sound track.
+    pub edit: Option<[TrackId; 2]>,
     _dir: tempfile::TempDir,
 }
 
@@ -135,6 +137,8 @@ struct Extras {
     colour_hints: bool,
     /// A camera's frames and sound level on a media clock, mapped to the host's.
     media_clock: bool,
+    /// Two empty edit tracks of clips on the host clock.
+    edit: bool,
 }
 
 /// The colour hint of the phase in [SampleStore::with_colour_hints].
@@ -269,6 +273,16 @@ impl SampleStore {
         Self::build(seed, Extras { media_clock: true, ..Extras::default() }, None)
     }
 
+    /// [Self::with_media_clock] with two edit tracks on the host clock (TL-163): `edit.picture` and `edit.sound`, whose
+    /// items are clips, none written; a host places its clips on them as user items.
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn with_clips(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, Extras { media_clock: true, edit: true, ..Extras::default() }, None)
+    }
+
     /// [Self::new] with colour hints (TL-161): the phase [PHASE_COLOUR], the CAN frames [FRAMES_COLOUR]; the errors
     /// track has none.
     ///
@@ -379,6 +393,7 @@ impl SampleStore {
             more_tracks.extend([track_def_id(&packets), track_def_id(&keys)]);
         }
         let media = extras.media_clock.then(|| media_tracks(&mut w, &clock)).transpose()?;
+        let edit = extras.edit.then(|| edit_tracks(&mut w, number)).transpose()?;
         let run = w.id();
         w.close(CloseAs::Closed)?;
         store.set_current(run)?;
@@ -390,6 +405,7 @@ impl SampleStore {
             more: more_tracks,
             device,
             media,
+            edit,
             _dir: dir,
         })
     }
@@ -747,6 +763,20 @@ fn media_tracks(w: &mut StoreWriter, host: &Clock) -> Result<[TrackId; 2], Sampl
     l.push_samples(&samples)?;
     drop((map, f, l));
     Ok([track_def_id(&frames), track_def_id(&level)])
+}
+
+/// Writes [SampleStore::with_clips]' edit tracks into `w`, on clock `number`: events tracks of clips, empty.
+fn edit_tracks(w: &mut StoreWriter, number: u32) -> Result<[TrackId; 2], SampleError> {
+    let clips = |label, n| {
+        let mut d = numbered(def(label, number), n);
+        if let ww_tape::ItemsOwned::WireWeaver { item, .. } = &mut d.items {
+            *item = Some(eventfull_core::type_ref_owned(eventfull_core::CLIP_PATH));
+        }
+        d
+    };
+    let (video, sound) = (clips("edit.picture", 12), clips("edit.sound", 13));
+    drop((w.add_events_track(&video)?, w.add_events_track(&sound)?));
+    Ok([track_def_id(&video), track_def_id(&sound)])
 }
 
 /// A 50 Hz triangle of amplitude 1000 at sample `i` of 10 kHz.

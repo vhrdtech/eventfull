@@ -32,6 +32,8 @@ pub(crate) struct Pictures {
     sources: BTreeMap<TrackId, Arc<dyn FrameSource>>,
     /// Each lane as last tiled, and why it could not be when it could not.
     lanes: BTreeMap<TrackId, (PictureLane, Option<LaneError>)>,
+    /// Each clip's pictures as last tiled (TL-163).
+    pub(crate) clips: super::clips::ClipPictures,
 }
 
 impl core::fmt::Debug for Pictures {
@@ -39,6 +41,7 @@ impl core::fmt::Debug for Pictures {
         f.debug_struct("Pictures")
             .field("sources", &self.sources.keys().collect::<Vec<_>>())
             .field("lanes", &self.lanes.len())
+            .field("clips", &self.clips)
             .finish()
     }
 }
@@ -64,6 +67,16 @@ impl Pictures {
             self.sources.remove(&track);
             self.lanes.remove(&track);
         }
+    }
+
+    /// The frames the host handed for `track`.
+    pub(crate) fn source(&self, track: TrackId) -> Option<&Arc<dyn FrameSource>> {
+        self.sources.get(&track)
+    }
+
+    /// The tracks the host handed frames for, sorted.
+    pub(crate) fn framed(&self) -> impl Iterator<Item = TrackId> + '_ {
+        self.sources.keys().copied()
     }
 
     /// Whether the host handed frames for `track`.

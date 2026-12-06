@@ -13,7 +13,8 @@
 //!   keeps its [TrackHead], a [Gap] says a track recorded nothing over a stretch.
 //! - User items: [UserItem]s placed by [Anchor]s on the clock of what they point at, each [On] a time, a track, a
 //!   range of items or another user item (R3), with an optional parent; [Marker], [Label], [Grade], [Drawing] and
-//!   [Comment] payloads. [ActorDef]s name the actors.
+//!   [Comment] payloads; a [Clip] plays ranges of source tracks over its anchors on edit tracks (TL-163). [ActorDef]s
+//!   name the actors.
 //! - Hints: [TrackHints] a producer gives one of its tracks (place, shown, size class, colour family), a [HintedTrack] in
 //!   its run.
 //! - Time: `eventfull_time`'s own types, which carry their wire form (re-exported here).
@@ -76,8 +77,9 @@ pub use run::{
     OriginStretch, Producer, RangeHashed, RepeatedSequence, RunDescribe, RunRecord, StoreNote, TrackRead, Unfolded,
 };
 pub use user::{
-    ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDef, ActorId, ActorKind, Anchor, Colour, Comment, DrawOn, Drawing, Grade, Label, Marker,
-    MarkerKind, On, PUT_ITEMS_MAX, Place, Point, Shape, TAG_BYTES_MAX, TAGS_MAX, TEXT_BYTES_MAX, ThreadState, UserItem,
+    ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDef, ActorId, ActorKind, Anchor, CLIP_EFFECTS_MAX, CLIP_NAME_BYTES_MAX, CLIP_PATH,
+    CLIP_SOURCES_MAX, Clip, ClipSource, Colour, Comment, DrawOn, Drawing, Grade, Label, Marker, MarkerKind, On, PUT_ITEMS_MAX, Place,
+    Point, Shape, TAG_BYTES_MAX, TAGS_MAX, TEXT_BYTES_MAX, ThreadState, UserItem,
 };
 
 #[cfg(feature = "std")]
@@ -107,8 +109,8 @@ pub use run::{
 };
 #[cfg(feature = "std")]
 pub use user::{
-    ActorDefOwned, AnchorOwned, CommentOwned, DrawingOwned, GradeOwned, LabelOwned, MarkerOwned, OnOwned, ShapeOwned, UserItemOwned,
-    is_comment,
+    ActorDefOwned, AnchorOwned, ClipOwned, CommentOwned, DrawingOwned, GradeOwned, LabelOwned, MarkerOwned, OnOwned, ShapeOwned,
+    UserItemOwned, is_clip, is_comment,
 };
 
 /// Track kinds as ww_tape defines them: events with ends and flags, or a fixed-rate series.

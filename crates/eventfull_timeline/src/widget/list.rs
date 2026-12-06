@@ -32,6 +32,7 @@ use eventfull_view::series::{
 use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
 use eventfull_view::{IdleMode, LaneMap, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
+use super::clips::{ClipAsk, ClipInput, ClipLane};
 use super::convert::{self, ConvertAsk, Converted};
 use super::glyphs::Glyphs;
 use super::pictures::Pictured;
@@ -129,6 +130,12 @@ pub(crate) struct Request {
     pub spans: Vec<ItemRef>,
     /// A tick the pointer gave the cursor and the track whose nearest sample or item it snaps to (TL-156).
     pub snap: Option<SnapAsk>,
+    /// The clips of each visible lane on the view's clock, by track (TL-163).
+    pub clips: Vec<ClipAsk>,
+    /// The tracks the host handed frames for, sorted: a clip of one shows its pictures.
+    pub framed: Vec<TrackId>,
+    /// The series drawn for a sound source's clips, by source.
+    pub waveforms: BTreeMap<TrackId, TrackId>,
 }
 
 /// Decoders compared by identity: a request changes when they are replaced.
@@ -196,6 +203,15 @@ impl Request {
             self.spans.clone_from(&other.spans);
         }
         self.snap = other.snap;
+        if self.clips != other.clips {
+            self.clips.clone_from(&other.clips);
+        }
+        if self.framed != other.framed {
+            self.framed.clone_from(&other.framed);
+        }
+        if self.waveforms != other.waveforms {
+            self.waveforms.clone_from(&other.waveforms);
+        }
     }
 }
 
@@ -215,6 +231,8 @@ pub(crate) enum LaneBody {
     Icons(Box<IconLane>),
     /// A picture lane, tiled each frame it is drawn from what the layout found (TL-38).
     Pictures(Box<Pictured>),
+    /// An edit track's lane: what each clip shows (TL-163).
+    Clips(Box<ClipLane>),
     /// Why it could not be laid out.
     Failed(Arc<LaneError>),
 }
@@ -556,7 +574,12 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
                 list.pending |= match body {
                     LaneBody::Events(l) => l.bins_pending,
                     LaneBody::Packets(l) => l.events().bins_pending,
-                    LaneBody::Series(_) | LaneBody::Icons(_) | LaneBody::Pictures(_) | LaneBody::Empty | LaneBody::Failed(_) => false,
+                    LaneBody::Series(_)
+                    | LaneBody::Icons(_)
+                    | LaneBody::Pictures(_)
+                    | LaneBody::Clips(_)
+                    | LaneBody::Empty
+                    | LaneBody::Failed(_) => false,
                 }
             }
         }
@@ -671,6 +694,10 @@ fn lay_out_lane(
         return lay_out_pictures((clock, map), ask.clock, body);
     }
     let def = described.track_by_id(facts.id);
+    if def.is_some_and(eventfull_view::clips::is_clip_track) {
+        lay_out_clips(store, readers, (c, axis), (facts, across_px), body);
+        return Ok(());
+    }
     let states = def.is_some_and(|d| d.repeat.state().is_some());
     if ask.form == LaneForm::Icons && def.is_some_and(IconTrack::drawable) {
         return lay_out_icons(store, readers, (c, axis, clock), (facts, across_px, value), body);
@@ -723,6 +750,36 @@ fn lay_out_lane(
             readers.series(store, facts, &input, lane)
         }
     }
+}
+
+/// Lays out the lane of `facts`, an edit track, `across_px` thick, into `body` (TL-163): what each of its clips on the
+/// request's list shows. Its clips are on the view's clock, so a lane on another axis shows none.
+fn lay_out_clips(
+    store: &Store,
+    readers: &mut Readers,
+    (c, axis): (&Common<'_>, &TimeAxis),
+    (facts, across_px): (&TrackFacts, f64),
+    body: &mut LaneBody,
+) {
+    if !matches!(body, LaneBody::Clips(_)) {
+        *body = LaneBody::Clips(Box::default());
+    }
+    let LaneBody::Clips(lane) = body else {
+        unreachable!("set to a clip lane above")
+    };
+    let main = core::ptr::eq(axis, c.main);
+    let clips = c.r.clips.iter().find(|(t, _)| *t == facts.id && main).map_or(&[][..], |(_, l)| l.as_slice());
+    let input = ClipInput {
+        axis,
+        view: &c.r.clock,
+        tracks: c.tracks,
+        framed: &c.r.framed,
+        waveforms: &c.r.waveforms,
+        across_px,
+        orientation: c.r.orientation,
+        budget: c.series,
+    };
+    super::clips::lay_out(store, readers, &input, clips, lane);
 }
 
 /// Finds what a picture lane is tiled from each frame, into `body` (TL-38): its track's `clock`, which its frames

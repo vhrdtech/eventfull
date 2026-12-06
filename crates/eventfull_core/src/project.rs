@@ -58,6 +58,10 @@ pub enum UserRefusal {
     /// An item of a [PutItems](crate::PutItems) has not the id its place in the entry gives it.
     #[since = "w2.1"]
     ForeignId { id: EntryRef },
+    /// A [Clip](crate::Clip) that does not decode, plays no source, names an anchor its item lacks, a range that is an
+    /// instant, or sits on an anchor that is not a span of a track.
+    #[since = "w4.1"]
+    BadClip,
 }
 
 /// A limit of user items and actors.
@@ -76,6 +80,15 @@ pub enum Limit {
     /// [PUT_ITEMS_MAX](crate::PUT_ITEMS_MAX) items of one [PutItems](crate::PutItems).
     #[since = "w2.1"]
     Items,
+    /// [CLIP_SOURCES_MAX](crate::CLIP_SOURCES_MAX) sources of one clip.
+    #[since = "w4.1"]
+    ClipSources,
+    /// [CLIP_EFFECTS_MAX](crate::CLIP_EFFECTS_MAX) effects of one clip.
+    #[since = "w4.1"]
+    ClipEffects,
+    /// [CLIP_NAME_BYTES_MAX](crate::CLIP_NAME_BYTES_MAX) bytes of a clip's name.
+    #[since = "w4.1"]
+    ClipNameBytes,
 }
 
 /// What a refused call names that the project doesn't hold.

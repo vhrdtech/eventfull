@@ -1587,11 +1587,18 @@ checked against the code on 3 Dec 2026.
     a range the host declares, or `PointIcon::with_bounds`, wins.
   - Tested also: view `a_renderer_reads_its_other_tracks_at_each_icons_tick`, `a_poses_box_spans_its_x_and_y_only`;
     timeline kittest `an_icon_lane_binds_its_renderers_inputs`.
-- 📋 **TL-163 clip-tracks**
-  - An edit track holds clips: each clip a range of a source placed at a time on the track. Video and audio clips of one
-    source link in pairs; a video clip draws its pictures (TL-38), an audio clip its waveform.
-  - Clips are user items of the store, edited through `Editor` with undo per actor (API-5), on the w3 format.
-  - Open: the saved shape checked for growth before it lands (several sources per clip, speed, effects, a parent).
+- ✅ **TL-163 clip-tracks**
+  - An edit track (an events track of `Clip` items) holds clips as user items: a `Clip` plays ranges of source tracks
+    over its anchors' spans, one anchor per track, so linked picture and sound are one item. The store refuses a
+    malformed clip (`UserRefusal::BadClip`); the shape takes several sources, speed, effects, a parent and an author.
+  - `Editor::place_clip`, `move_clip`, `delete`: one entry each, undone per actor (API-5); a clip never lies over
+    another of its track (`IntentError::Overlap`); a drag moves every half alike. A picture source draws its frames
+    (TL-38), a series its waveform (`Timeline::set_waveform` names one for a sound source), each through the map of its
+    range onto the clip's span.
+  - Where: `eventfull_core/src/user.rs` (`Clip`), `eventfull_view/src/clips.rs`, `intent.rs`;
+    `eventfull_timeline/src/widget/clips.rs`, `widget/edit.rs`; gallery page Clips; `SampleStore::with_clips`.
+  - Tested: core `tests/it/clip.rs`; view `tests/it/clips.rs` (place, move, remove, undo, redo, reopen); timeline
+    kittest `tests/ui/clips.rs`. Open: clips on another clock than the view's (TL-112); a derived clip's drawing; unlink.
 - 📋 **TL-164 blade**
   - Blade splits every linked clip under the pointer at the click; a split at the playhead needs no tool.
   - Open: a blade tool that stays picked breaks "No modes for navigation" (survey); the host chooses whether a blade key

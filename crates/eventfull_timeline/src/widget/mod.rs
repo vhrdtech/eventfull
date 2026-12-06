@@ -11,6 +11,7 @@
 //! A lane's head shows the host's note on its track while the pointer rests on the name (TL-134); a drag on its lower
 //! edge sets its size in the layout, and a double-click there resets it (TL-135).
 
+mod clips;
 mod comments;
 mod convert;
 mod edit;
@@ -35,7 +36,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use egui::{Align2, Painter, Pos2, Rect, Sense, Shape, Ui, layers::ShapeIdx, vec2};
-use eventfull_core::{ItemRef, TrackId};
+use eventfull_core::{EntryRef, ItemRef, TrackId};
 use eventfull_store::{ItemTimes, Store, TrackShape, Tracks};
 use eventfull_time::{ClockKey, Rounding, Tick, TickSpan};
 use eventfull_view::arrange::{self, Arrangement, Hit, Input, LaneSize, NarrowRuler, Slot, SlotKind};
@@ -219,6 +220,8 @@ pub struct Timeline {
     comment_writer: Option<Box<dyn eventfull_view::comments::CommentWriter>>,
     /// The frame sources the host handed and the picture lanes tiled from them (TL-38).
     pictures: pictures::Pictures,
+    /// The series drawn for a sound source's clips, by source (TL-163).
+    waveforms: BTreeMap<TrackId, TrackId>,
 }
 
 impl Timeline {
@@ -257,6 +260,9 @@ impl Timeline {
                 convert: None,
                 spans: Vec::new(),
                 snap: None,
+                clips: Vec::new(),
+                framed: Vec::new(),
+                waveforms: BTreeMap::new(),
             },
             scroll: 0.0,
             anchor: None,
@@ -286,6 +292,7 @@ impl Timeline {
             comments: None,
             comment_writer: None,
             pictures: pictures::Pictures::default(),
+            waveforms: BTreeMap::new(),
         }
     }
 
@@ -591,8 +598,37 @@ impl Timeline {
             LaneBody::Packets(lane) => Some(Body::Packets(lane)),
             LaneBody::Icons(lane) => Some(Body::Icons(lane)),
             LaneBody::Pictures(_) => self.pictures.lane(track)?.ok().map(Body::Pictures),
-            LaneBody::Empty | LaneBody::Failed(_) => None,
+            LaneBody::Clips(_) | LaneBody::Empty | LaneBody::Failed(_) => None,
         }
+    }
+
+    /// What each clip of the edit track `track` showed under its frame as last drawn, in time order (TL-163): its
+    /// pictures or its waveform, or why not; None for a clip that shows nothing.
+    pub fn clip_bodies(&self, track: TrackId) -> Vec<(EntryRef, Option<Result<Body<'_>, &LaneError>>)> {
+        let Some(LaneBody::Clips(lane)) = self.shown.lanes.get(&track) else {
+            return Vec::new();
+        };
+        lane.clips
+            .iter()
+            .map(|(on, shows)| {
+                let body = match shows {
+                    clips::Shows::Nothing => None,
+                    clips::Shows::Pictures { .. } => self.pictures.clips.lane(on).map(|r| r.map(Body::Pictures)),
+                    clips::Shows::Wave(lane) => Some(Ok(Body::Series(lane))),
+                    clips::Shows::Failed(e) => Some(Err(&**e)),
+                };
+                (on.item, body)
+            })
+            .collect()
+    }
+
+    /// Draws the clips of a sound source `source` as the envelope of the series track `waveform` from the next frame on
+    /// (TL-163), or as `source` itself draws when None: a source that is no series, a packet track, needs one.
+    pub fn set_waveform(&mut self, source: TrackId, waveform: Option<TrackId>) {
+        match waveform {
+            Some(w) => self.waveforms.insert(source, w),
+            None => self.waveforms.remove(&source),
+        };
     }
 
     /// Why the lane of `track` was not laid out, if it was not.
@@ -641,6 +677,8 @@ impl Timeline {
         let pictures = &self.pictures;
         let laid = |t: TrackId| match shown.get(&t) {
             _ if pictures.has(t) => Laid::Pictures,
+            // an edit track's clips draw pictures and waveforms: a picture lane's size (TL-163)
+            Some(LaneBody::Clips(_)) => Laid::Pictures,
             Some(LaneBody::Packets(_)) => Laid::Packets,
             _ => Laid::Other,
         };
@@ -844,6 +882,7 @@ impl Timeline {
                 axis,
                 o,
                 bodies: &self.bodies,
+                area: window::rect(origin, a.body),
                 lanes: &self.shown.lanes,
                 focused: self.comments.as_ref().and_then(|c| c.view.focused()),
             };
@@ -1093,6 +1132,12 @@ impl Timeline {
                     pictures: self.pictures.has(p.track),
                 }
             }));
+        }
+        clip_asks(self.editing.as_mut().map(|e| &mut e.editor), &self.store, view.clock().key(), r);
+        r.framed.clear();
+        r.framed.extend(self.pictures.framed());
+        if r.waveforms != self.waveforms {
+            r.waveforms.clone_from(&self.waveforms);
         }
         edges(&self.store, &self.shown.tracks, r);
         self.still = !self.list_layout.lay_out(&self.store, &self.request, &mut self.shown);
@@ -1542,6 +1587,7 @@ impl Content<'_, '_> {
                     None => return,
                 }
             }
+            Some(LaneBody::Clips(lane)) => return self.clips(painter, part, lane, rect, (o, axis)),
             Some(LaneBody::Failed(e)) => return failed(painter, self.theme, rect, e),
             Some(LaneBody::Empty) | None => return,
         };
@@ -1561,6 +1607,80 @@ impl Content<'_, '_> {
             p.surface(self.theme, &surface);
         }
         crate::surface::paint_texts(painter, self.theme, &surface);
+    }
+}
+
+impl Content<'_, '_> {
+    /// Draws an edit track's lane in `rect` (TL-163): under each clip, its pictures or its waveform, cut to the clip's
+    /// span; the edit layer draws the clips' frames and names over them.
+    fn clips(&mut self, painter: &Painter, part: &Part, lane: &clips::ClipLane, rect: Rect, (o, axis): (Orientation, &TimeAxis)) {
+        let thick = match o {
+            Orientation::Horizontal => rect.height(),
+            Orientation::Vertical => rect.width(),
+        };
+        let frame = crate::frame::Frame { rect, o, k: 1.0, pixels: crate::frame::PixelGrid::POINTS };
+        // every clip lane of the list keeps its pictures, not only this one's
+        let list = self.list;
+        let drawn = |item, anchor| {
+            let on_lane = |l: &clips::ClipLane| l.clips.iter().any(|(on, _)| on.item == item && on.anchor == anchor);
+            list.lanes.values().any(|b| matches!(b, LaneBody::Clips(l) if on_lane(l)))
+        };
+        self.pictures.clips.retain(drawn);
+        for (on, shows) in &lane.clips {
+            let Some((a, b)) = edit::span_along(axis, self.tiling.view, on.span.start(), on.span.end()) else {
+                continue;
+            };
+            let cut = frame.rect(a, b, 0.0, thick).intersect(painter.clip_rect());
+            let body = match shows {
+                clips::Shows::Nothing => continue,
+                clips::Shows::Failed(e) => {
+                    failed(&painter.with_clip_rect(cut), self.theme, cut, e);
+                    continue;
+                }
+                clips::Shows::Wave(wave) => Body::Series(wave),
+                clips::Shows::Pictures { source, clock, map } => {
+                    let Some(frames) = self.pictures.source(*source).cloned() else {
+                        continue;
+                    };
+                    if let Err(e) = self.pictures.clips.tile(on, (frames.as_ref(), clock, map), (axis, thick), &self.tiling) {
+                        failed(&painter.with_clip_rect(cut), self.theme, cut, e);
+                        continue;
+                    }
+                    match self.pictures.clips.lane(on) {
+                        Some(Ok(l)) => Body::Pictures(l),
+                        _ => continue,
+                    }
+                }
+            };
+            let surface = Surface {
+                track: part.track,
+                rect,
+                clip: cut,
+                orientation: o,
+                body,
+                layer: part.layer,
+                fresh: &[],
+                focus: None,
+            };
+            if let Some(p) = self.provider.as_deref_mut() {
+                p.surface(self.theme, &surface);
+            }
+            crate::surface::paint_texts(&painter.with_clip_rect(cut), self.theme, &surface);
+        }
+    }
+}
+
+/// Fills `r`'s clips with each visible lane's clips on `clock`, the view's, as `editor` reads them now (TL-163); none
+/// without an editor.
+fn clip_asks(editor: Option<&mut eventfull_view::edit::Editor>, store: &Store, clock: ClockKey, r: &mut Request) {
+    r.clips.clear();
+    let Some(editor) = editor else { return };
+    editor.refresh(store);
+    for ask in &r.lanes {
+        let on = eventfull_view::clips::clips_on(editor.items(), ask.track, clock);
+        if !on.is_empty() {
+            r.clips.push((ask.track, on));
+        }
     }
 }
 
