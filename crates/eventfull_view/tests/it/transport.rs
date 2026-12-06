@@ -373,11 +373,12 @@ fn transport_commands_run_on_the_view() {
     );
 }
 
-/// TL-141: while playing, the view keeps where play began: the cursor when play started or the person last put it;
-/// none while paused. A speed change keeps it.
+/// TL-141: while playing with the playhead crossing the page, the view keeps where play began: the cursor when play
+/// started or the person last put it; none while paused. A speed change keeps it.
 #[test]
 fn the_view_keeps_where_play_began() {
     let mut v = view(0.0, 10.0);
+    v.transport_mut().set_follow(Follow::Page);
     let clock = ManualPlayClock::new();
     v.set_cursor(Some(Tick(S)));
     assert_eq!(v.played_from(), None, "paused");
@@ -399,10 +400,41 @@ fn the_view_keeps_where_play_began() {
     assert_eq!(v.played_from(), None, "paused");
 
     let mut v = view(0.0, 10.0);
+    v.transport_mut().set_follow(Follow::Page);
     v.transport_mut().set_source(PlaySource::Host);
     v.set_cursor(Some(Tick(2 * S)));
     v.transport_mut().play(Speed::FORWARD);
     v.drive(Tick(2 * S + S / 30)).expect("drive");
     v.drive(Tick(2 * S + S / 15)).expect("drive");
     assert_eq!(v.played_from(), Some(Tick(2 * S)), "the host's playhead: from where the cursor stood");
+}
+
+/// TL-185: while follow holds the playhead at its place ([Follow::Place], the default) the page scrolls under it and
+/// the offsets count from the playhead: no play start. Let go by a pan, or turning pages, the playhead crosses the
+/// page and the view keeps where play began again.
+#[test]
+fn the_playhead_held_at_follows_place_is_no_play_start() {
+    let mut v = view(0.0, 0.2);
+    assert_eq!(v.transport().follow(), Follow::Place, "the default follow");
+    v.transport_mut().set_source(PlaySource::Host);
+    v.set_cursor(Some(Tick(S)));
+    v.transport_mut().play(Speed::FORWARD);
+    v.drive(Tick(S + S / 30)).expect("drive");
+    v.drive(Tick(S + S / 15)).expect("drive");
+    let w = v.window();
+    assert!(close(w.center_s(), 1.0 + 1.0 / 15.0), "the playhead at the middle: {w:?}");
+    assert_eq!(v.played_from(), None, "held at its place: offsets from the playhead");
+    v.pan_px(-50.0, Viewport::new(1000.0).expect("a viewport")).expect("pan");
+    v.drive(Tick(S + S / 10)).expect("drive");
+    assert_eq!(v.played_from(), Some(Tick(S)), "let go: from where play began");
+
+    let mut v = view(0.0, 0.2);
+    v.transport_mut().set_source(PlaySource::Host);
+    v.set_cursor(Some(Tick(S)));
+    v.transport_mut().play(Speed::FORWARD);
+    v.drive(Tick(S + S / 30)).expect("drive");
+    assert_eq!(v.played_from(), None, "held at its place");
+    v.transport_mut().set_follow(Follow::Page);
+    v.drive(Tick(S + S / 15)).expect("drive");
+    assert_eq!(v.played_from(), Some(Tick(S)), "turning pages: from where play began");
 }
