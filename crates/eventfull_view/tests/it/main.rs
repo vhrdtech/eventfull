@@ -2,6 +2,7 @@
 
 mod arrange;
 mod bins;
+mod clips;
 mod colour;
 mod commands;
 mod comments;

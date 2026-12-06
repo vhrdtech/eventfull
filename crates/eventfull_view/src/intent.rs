@@ -6,8 +6,8 @@
 use core::fmt;
 
 use eventfull_core::{
-    Actor, AnchorOwned, CallOwned, CommentOwned, DeleteItem, DrawOn, DrawingOwned, EntryOwned, EntryRef, GradeOwned, ItemRef, LabelOwned,
-    MarkerOwned, OnOwned, OpenId, Place, Tick, TickSpan, TypedItemOwned, UserItemOwned,
+    Actor, AnchorOwned, CLIP_PATH, CallOwned, ClipOwned, CommentOwned, DeleteItem, DrawOn, DrawingOwned, EntryOwned, EntryRef, GradeOwned,
+    ItemRef, LabelOwned, MarkerOwned, OnOwned, OpenId, Place, Tick, TickSpan, Ticks, TrackId, TypedItemOwned, UserItemOwned,
 };
 use shrink_wrap::prelude::{SerializeShrinkWrapOwned, ShrinkWrapError};
 
@@ -105,6 +105,25 @@ pub enum EditIntent {
         /// Its new span.
         span: TickSpan,
     },
+    /// A new clip (TL-163): one anchor per edit track it lies on, each a span of that track on the edit's clock.
+    PlaceClip {
+        /// Where it lies: a span of each track, linked picture and sound one item.
+        anchors: Vec<AnchorOwned>,
+        /// What it plays.
+        clip: ClipOwned,
+    },
+    /// A clip moved along by `by` ticks of its anchors' clock, every anchor alike so linked tracks stay in sync; and
+    /// one anchor onto another track.
+    MoveClip {
+        /// The version the clip was read at.
+        read_at: ItemVersion,
+        /// The clip as it is now.
+        item: UserItemOwned,
+        /// How far along: later for a positive count.
+        by: Ticks,
+        /// An anchor, by its index, put on another track.
+        onto: Option<(usize, TrackId)>,
+    },
     /// A user item deleted.
     Delete {
         /// The version the item was read at.
@@ -160,6 +179,15 @@ pub enum IntentError {
     NoAnchor,
     /// The payload did not encode.
     Encode(ShrinkWrapError),
+    /// A clip edit of an item that holds no clip.
+    NotAClip,
+    /// A clip that would lie over another clip of one of its tracks.
+    Overlap {
+        /// The clip it would lie over.
+        with: EntryRef,
+    },
+    /// A move past the clock's first or last tick, or onto an anchor the clip lacks.
+    OutOfRange,
 }
 
 impl fmt::Display for IntentError {
@@ -175,6 +203,9 @@ impl fmt::Display for IntentError {
             Self::RowNeedsSpan => write!(f, "a drawing on a row is anchored to a span"),
             Self::NoAnchor => write!(f, "the item has no anchor to move"),
             Self::Encode(e) => write!(f, "encoding the payload: {e}"),
+            Self::NotAClip => write!(f, "the item is not a clip"),
+            Self::Overlap { .. } => write!(f, "a clip may not lie over another clip of its track"),
+            Self::OutOfRange => write!(f, "the move goes past the clock's range or names an anchor the clip lacks"),
         }
     }
 }
@@ -193,6 +224,7 @@ impl EditIntent {
     /// an item has in the project now, none when it is gone; an edit of an item at another version is refused.
     pub fn call(&self, id: EntryRef, now: &dyn Fn(EntryRef) -> Option<ItemVersion>) -> Result<(CallOwned, Vec<CallOwned>), IntentError> {
         if let Self::Move { item, read_at, .. }
+        | Self::MoveClip { item, read_at, .. }
         | Self::Resize { item, read_at, .. }
         | Self::Delete { item, read_at }
         | Self::Replace { item, read_at, .. } = self
@@ -279,6 +311,17 @@ impl EditIntent {
                 resized.anchors.first_mut().ok_or(IntentError::NoAnchor)?.place = Place::Span(*span);
                 replaced(item, resized)
             }
+            Self::PlaceClip { anchors, clip } => {
+                let item = UserItemOwned {
+                    id,
+                    anchors: anchors.clone(),
+                    parent: None,
+                    payload: typed(CLIP_PATH, clip)?,
+                    based_on: None,
+                };
+                (CallOwned::PutItem(item), vec![CallOwned::DeleteItem(DeleteItem { id })])
+            }
+            Self::MoveClip { item, by, onto, .. } => replaced(item, moved_clip(item, *by, *onto)?),
             Self::Delete { item, .. } => (CallOwned::DeleteItem(DeleteItem { id: item.id }), vec![CallOwned::PutItem(item.clone())]),
         })
     }
@@ -294,6 +337,26 @@ impl EditIntent {
             inverse,
         })
     }
+}
+
+/// Clip `item` with every anchor `by` later, and anchor `onto`'s index on its track.
+pub(crate) fn moved_clip(item: &UserItemOwned, by: Ticks, onto: Option<(usize, TrackId)>) -> Result<UserItemOwned, IntentError> {
+    if item.clip().is_none() {
+        return Err(IntentError::NotAClip);
+    }
+    let mut moved = item.clone();
+    for a in &mut moved.anchors {
+        let Place::Span(s) = a.place else {
+            return Err(IntentError::NotAClip);
+        };
+        let start = s.start().checked_add(by).ok_or(IntentError::OutOfRange)?;
+        let end = s.end().checked_add(by).ok_or(IntentError::OutOfRange)?;
+        a.place = Place::Span(TickSpan::new(start, end).ok_or(IntentError::OutOfRange)?);
+    }
+    if let Some((index, track)) = onto {
+        moved.anchors.get_mut(index).ok_or(IntentError::OutOfRange)?.on = OnOwned::Track(track);
+    }
+    Ok(moved)
 }
 
 fn replaced(old: &UserItemOwned, new: UserItemOwned) -> (CallOwned, Vec<CallOwned>) {
