@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.72.0] - 2026-12-06
+
 ### Added
 
 - `SeriesChain::Memory`: a series track kept in memory only, read as any track, under one bound (CORE-157).
