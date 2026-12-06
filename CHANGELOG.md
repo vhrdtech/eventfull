@@ -14,7 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
-- **Breaking:** takes ww_tape 0.22.0: paged final indexes; files of 0.21.0 read from checkpoints or a scan (TL-98).
+- **Breaking:** takes ww_tape 0.22.1: paged final indexes; files of 0.21.0 read from checkpoints or a scan (TL-98).
 
 ## [0.79.0] - 2026-12-06
 
