@@ -16,7 +16,6 @@ mod comments;
 mod convert;
 mod edit;
 mod expected;
-mod fresh;
 mod glyphs;
 mod heads;
 mod hover;
@@ -170,8 +169,6 @@ pub struct Timeline {
     anchor: Option<(TrackId, f32)>,
     /// The body of each lane on screen last frame.
     bodies: Vec<(TrackId, Rect)>,
-    /// Each series lane's newest sample, and those fading in (TL-179).
-    fresh: fresh::FreshSamples,
     /// The card under the pointer (TL-182).
     popup: hover::HoverPopup,
     /// The layers each overlay lane draws, by its host, as last built.
@@ -267,7 +264,6 @@ impl Timeline {
             scroll: 0.0,
             anchor: None,
             bodies: Vec::new(),
-            fresh: fresh::FreshSamples::default(),
             popup: hover::HoverPopup::default(),
             layers: BTreeMap::new(),
             colours: BTreeMap::new(),
@@ -466,11 +462,6 @@ impl Timeline {
     /// every lane's bins were built. The next frame lays nothing out unless the store, the view or the layout moves.
     pub fn settled(&self) -> bool {
         self.still
-    }
-
-    /// The samples of `track`'s series lane fading in this frame, by their first (TL-179).
-    pub fn fresh(&self, track: TrackId) -> &[crate::surface::Fresh] {
-        self.fresh.of(track)
     }
 
     /// How long the list drawn took to lay out, in its frame: its lanes, their reads and the hover's.
@@ -720,10 +711,6 @@ impl Timeline {
             // what a new list holds may move the next frame: a lane's size by its kind, the mark under the pointer
             ui.ctx().request_repaint();
         }
-        let now_s = ui.input(|i| i.time);
-        if self.fresh.note(&self.shown, self.request.along_px, now_s, &theme.motion) {
-            ui.ctx().request_repaint();
-        }
         let input = WindowInput {
             arrangement: &a,
             axis: &axis,
@@ -756,7 +743,6 @@ impl Timeline {
             cursor,
             focus: self.request.hover.as_ref().map(|h| (h.track, h.ordinals.start, h.ordinals.end)),
             expected: &self.expected,
-            fresh: &self.fresh,
             pictures: &mut self.pictures,
             tiling: pictures::Tiling {
                 view: &self.request.clock,
@@ -1335,8 +1321,6 @@ struct Content<'a, 'p> {
     focus: Option<(TrackId, u64, u64)>,
     /// The lanes the host expects before their tracks are in the store (TL-171).
     expected: &'a expected::Expected,
-    /// The series lanes' new samples fading in (TL-179).
-    fresh: &'a fresh::FreshSamples,
     /// The picture lanes, tiled as they are drawn (TL-38).
     pictures: &'a mut pictures::Pictures,
     /// What they are tiled with.
@@ -1605,7 +1589,6 @@ impl Content<'_, '_> {
             orientation: o,
             body,
             layer: part.layer,
-            fresh: self.fresh.of(track),
             focus,
         };
         if let Some(p) = self.provider.as_deref_mut() {
@@ -1664,7 +1647,6 @@ impl Content<'_, '_> {
                 orientation: o,
                 body,
                 layer: part.layer,
-                fresh: &[],
                 focus: None,
             };
             if let Some(p) = self.provider.as_deref_mut() {

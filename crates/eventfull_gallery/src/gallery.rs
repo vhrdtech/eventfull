@@ -308,7 +308,6 @@ impl Globals {
             body,
             layer: Layer::default(),
             focus: None,
-            fresh: &[],
         };
         let mut none = NoBodies;
         match &self.lanes {

@@ -1,16 +1,16 @@
 //! A live run drawn exact on every frame (TL-181): each frame writes, moves the view and draws once, and each lane
-//! holds the store's newest sample at its true place in that same frame. The segments to new samples fade in on wall
-//! time (TL-179). A window that follows the live edge moves the columns drawn and changes none (TL-184).
+//! holds the store's newest sample at its true place in that same frame. A window that follows the live edge moves the
+//! columns drawn and changes none (TL-184).
 
 use egui_kittest::Harness;
 use eventfull_core::TrackId;
 use eventfull_samples::store::{LiveSample, LiveSeries};
 use eventfull_store::SeriesChain;
 use eventfull_time::Tick;
-use eventfull_timeline::surface::{Body, Fresh};
+use eventfull_timeline::surface::Body;
 use eventfull_view::Viewport;
 
-use crate::widget::{State, harness, harness_of, over_seconds, settle, state};
+use crate::widget::{State, harness, settle};
 
 /// A 60 Hz frame, in ticks of the host clock.
 const FRAME_NS: i64 = 16_666_667;
@@ -214,56 +214,6 @@ fn every_frame_of_a_live_run_draws_the_store_s_newest_sample() {
         let factor = if k < 4 { 1.1 } else { 0.9 };
         run.frame(&mut h, "zooming", FRAME_NS, |s| s.view.zoom_about_px(vp.len_px() / 2.0, factor, vp).expect("zoom"));
     }
-    run.check();
-    let Run { coarse, fine, events, .. } = run;
-    coarse.live.close().expect("close");
-    fine.live.close().expect("close");
-    events.close().expect("close");
-}
-
-/// The samples of `track` fading in, as the last frame drew them.
-fn fresh(h: &Harness<'_, State>, track: TrackId) -> Vec<Fresh> {
-    h.state().timeline.as_ref().expect("shown").fresh(track).to_vec()
-}
-
-/// The segments to the samples of a solver step fade in over the theme's 30 ms of wall time while the run stands
-/// paused, from an opacity above 0 in the frame they arrive in; whole after, and the widget then asks for no frame.
-/// A lane's first samples draw whole (TL-179).
-#[test]
-fn a_step_s_samples_fade_in_on_wall_time_while_paused() {
-    // close enough for the 1 kHz lane to draw its samples
-    let mut h = harness_of(over_seconds(state(7), 0.2));
-    settle(&mut h, 8);
-    let mut run = Run::new(&h);
-    run.frame(&mut h, "start", 0, |_| {});
-    settle(&mut h, 8);
-    run.late.clear();
-    let (coarse, fine) = (run.coarse.live.track, run.fine.live.track);
-    assert_eq!((fresh(&h, coarse), fresh(&h, fine)), (vec![], vec![]), "a lane's first samples draw whole");
-    let (had_coarse, had_fine) = (run.coarse.written as u64, run.fine.written as u64);
-    // one solver step arrives; the run then stands, and only wall time goes on: a 60 Hz frame at a time
-    run.frame(&mut h, "stepping", STEP_NS, |_| {});
-    let from = 0.3;
-    assert_eq!(
-        fresh(&h, coarse),
-        vec![Fresh { from: had_coarse, alpha: from }],
-        "on screen in the frame it arrives in"
-    );
-    assert_eq!(fresh(&h, fine), vec![Fresh { from: had_fine, alpha: from }], "the whole step's samples as one");
-    assert!(h.ctx.has_requested_repaint(), "a fade asks for its next frame");
-    run.frame(&mut h, "paused", 0, |_| {});
-    let part = from + (1.0 - from) * (1.0 / 60.0) / 0.030;
-    for track in [coarse, fine] {
-        let [f] = fresh(&h, track)[..] else {
-            panic!("still fading at 16.7 ms")
-        };
-        assert!((f.alpha - part).abs() < 1e-3, "{} at 16.7 ms of 30 ms, for {part}", f.alpha);
-    }
-    run.frame(&mut h, "paused", 0, |_| {});
-    assert_eq!((fresh(&h, coarse), fresh(&h, fine)), (vec![], vec![]), "whole past 30 ms, paused or not");
-    run.frame(&mut h, "paused", 0, |_| {});
-    assert!(h.state().timeline.as_ref().expect("shown").settled(), "nothing left to lay out");
-    assert!(!h.ctx.has_requested_repaint(), "no frame asked for once the fade is over");
     run.check();
     let Run { coarse, fine, events, .. } = run;
     coarse.live.close().expect("close");

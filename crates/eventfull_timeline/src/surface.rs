@@ -57,20 +57,6 @@ pub struct Layer {
     pub bands: bool,
 }
 
-/// The samples of a series lane from one on, while the segments to them fade in (TL-179).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Fresh {
-    /// The first of them, by its index in its track.
-    pub from: u64,
-    /// The opacity the segments to them draw at, and their rings: above 0, up to 1.
-    pub alpha: f32,
-}
-
-/// The opacity of the segment to the sample `index` among `fresh`, in their order: 1 unless it fades in.
-pub fn fresh_alpha(fresh: &[Fresh], index: u64) -> f32 {
-    fresh.iter().rev().find(|f| f.from <= index).map_or(1.0, |f| f.alpha)
-}
-
 /// One lane body of a frame.
 #[derive(Debug, Clone, Copy)]
 pub struct Surface<'a> {
@@ -86,8 +72,6 @@ pub struct Surface<'a> {
     pub body: Body<'a>,
     /// How it draws among an overlay lane's layers.
     pub layer: Layer,
-    /// A series lane's new samples fading in, by their first, in their order; none draws every segment whole (TL-179).
-    pub fresh: &'a [Fresh],
     /// The items under the pointer, by ordinal from and to (exclusive): an event lane draws every other mark and label
     /// dimmed. None draws them all alike.
     pub focus: Option<(u64, u64)>,

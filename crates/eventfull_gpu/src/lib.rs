@@ -113,7 +113,7 @@ fn draw(batch: &mut Batch, theme: &Theme, surface: &Surface<'_>, ppp: f32) {
     match surface.body {
         Body::Events(lane) if surface.layer.bands => events::bands(batch, &f, theme, lane, surface.layer),
         Body::Events(lane) => events::draw(batch, &f, theme, (lane, surface.focus, surface.layer.colour.map(|h| h.colour)), ppp),
-        Body::Series(lane) => series::draw(batch, (&f, surface.clip), theme, (lane, surface.layer, surface.fresh), ppp),
+        Body::Series(lane) => series::draw(batch, (&f, surface.clip), theme, (lane, surface.layer), ppp),
         Body::Packets(lane) => packets::draw(batch, &f, theme, (lane, surface.layer.colour.map(|h| h.colour)), ppp),
         // icons are drawn by their renderers through egui's painter (TL-162); pictures are textures of their own, drawn
         // by GpuPictures (TL-38)
@@ -231,7 +231,6 @@ mod tests {
             body,
             layer,
             focus: None,
-            fresh: &[],
         }
     }
 

@@ -398,7 +398,6 @@ fn lane_in_provider(theme: &Theme, o: Orientation, size: [f32; 2], window: (f64,
             orientation: o,
             body: Body::Pictures(&lane),
             layer: Layer::default(),
-            fresh: &[],
             focus: None,
         };
         paint_lane(&p, provider, &theme, &surface);

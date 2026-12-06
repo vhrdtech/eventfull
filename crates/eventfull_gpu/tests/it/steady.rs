@@ -63,7 +63,7 @@ fn show(ui: &mut egui::Ui, s: &mut State) {
     };
     let lane = eventfull_view::series::layout(run.chain(), track, &input).expect("a lane");
     (s.anchor, s.drawn) = (lane.pan_anchor, (lane.columns.len(), lane.points.len()));
-    if let Some(shape) = body_shape(&p, &theme, (BODY, Orientation::Horizontal), (Body::Series(&lane), None, &[])) {
+    if let Some(shape) = body_shape(&p, &theme, (BODY, Orientation::Horizontal), (Body::Series(&lane), None)) {
         p.add(shape);
     }
 }
