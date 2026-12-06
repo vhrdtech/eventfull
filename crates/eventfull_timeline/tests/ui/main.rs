@@ -11,6 +11,7 @@ mod edge_pan;
 mod edit;
 mod expected;
 mod held_ring;
+mod hover;
 mod info;
 mod jump;
 mod live;

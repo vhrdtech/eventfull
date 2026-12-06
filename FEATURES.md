@@ -1391,6 +1391,14 @@ checked against the code on 3 Dec 2026.
   - Tested: `stretch.rs` unit tests (period, level, channels, chunking); `tests/it/play.rs`
     `sound_faster_than_real_time_is_heard_at_the_clock`,
     `each_speed_keeps_the_picture_on_the_clock_and_forward_the_sound`.
+- ✅ **TL-182 steady-hover-card**
+  - One card at the pointer over the lanes: it stays up from one lane or item to the next, its content changed in
+    place, and follows the pointer. It goes when the pointer leaves the timeline or presses, or after
+    `Motion::hover_grace_s` (150 ms of wall time) over nothing, with one repaint for its end.
+  - An `egui::Area` on the tooltip layer in the theme's raised colour; its size only grows while it is up.
+  - Where: `eventfull_timeline/src/widget/hover.rs` (`HoverPopup`), `widget/mod.rs` (`hover_card`,
+    `Timeline::hover_popup`), `theme/mod.rs` (`Motion::hover_grace_s`).
+  - Tested: `eventfull_timeline/tests/ui/hover.rs`.
 - ✅ **TL-181 frame-layout**
   - The widget lays its draw list out in the frame that draws it, on the UI thread: each lane holds the store's
     newest sample at its place in the window drawn, playing, stepping, paused, panning and zooming. No worker.

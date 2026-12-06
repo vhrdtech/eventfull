@@ -12,6 +12,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Motion::hover_grace_s`: how long the card under the pointer stays up over nothing, 150 ms by default (TL-182).
+- `Timeline::hover_popup` gives where the card under the pointer is on screen (TL-182).
+
+### Changed
+
+- The card under the pointer stays up across neighbouring lanes and items, its content changing in place (TL-182).
+- **Breaking:** `Motion` gains `hover_grace_s`; a `Motion` built field by field adds it (TL-182).
+
 ### Fixed
 
 - The held sample's ring draws only where the series lane draws sample dots, not over dense lines or envelopes (TRK-2).

@@ -18,6 +18,7 @@ mod expected;
 mod fresh;
 mod glyphs;
 mod heads;
+mod hover;
 mod info;
 mod jump;
 mod lane_menu;
@@ -167,6 +168,8 @@ pub struct Timeline {
     bodies: Vec<(TrackId, Rect)>,
     /// Each series lane's newest sample, and those fading in (TL-179).
     fresh: fresh::FreshSamples,
+    /// The card under the pointer (TL-182).
+    popup: hover::HoverPopup,
     /// The layers each overlay lane draws, by its host, as last built.
     layers: BTreeMap<TrackId, Vec<Drawn>>,
     /// Each track's lane colour (TL-161), as last built: the layout's choice, else its producer's hint.
@@ -254,6 +257,7 @@ impl Timeline {
             anchor: None,
             bodies: Vec::new(),
             fresh: fresh::FreshSamples::default(),
+            popup: hover::HoverPopup::default(),
             layers: BTreeMap::new(),
             colours: BTreeMap::new(),
             active: BTreeMap::new(),
@@ -506,12 +510,12 @@ impl Timeline {
     /// The series lane under the pointer, as last read: its track, the tick its values are at and each channel's
     /// value there with its unit, after the channel's name where it has one (TL-131).
     pub fn pointed_values(&self) -> Option<(TrackId, Tick, impl ExactSizeIterator<Item = &str> + '_)> {
-        let (track, _) = self.request.pointed?;
-        let Some(LaneBody::Series(lane)) = self.shown.lanes.get(&track) else {
-            return None;
-        };
-        let v = lane.hover.as_ref()?;
-        Some((track, v.tick, lane.list(v.texts)))
+        pointed_values(&self.shown, &self.request)
+    }
+
+    /// Where the card under the pointer is on screen as last drawn (TL-182); None while it is down.
+    pub fn hover_popup(&self) -> Option<Rect> {
+        self.popup.rect()
     }
 
     /// Decodes the items of event lanes by `decoders` from the next frame on: their labels, colour categories and
@@ -823,32 +827,39 @@ impl Timeline {
         self.comment_frame(ui, (theme, o), view, (origin, a, axis)).or(edit)
     }
 
-    /// The card under the pointer: the hovered items once the layout read them, else the series values pointed at.
-    fn hover_card(&self, area: &egui::Response, theme: &Theme, view: &ViewState) {
-        let h = &self.shown.hovered;
-        if h.ask.is_some() && h.ask == self.request.hover && !h.items.is_empty() {
+    /// The card under the pointer (TL-182): the hovered items once the layout read them, else the series values
+    /// pointed at.
+    fn hover_card(&mut self, area: &egui::Response, theme: &Theme, view: &ViewState) {
+        let Self { shown, request, popup, .. } = self;
+        let h = &shown.hovered;
+        let clock = view.clock();
+        let time: String;
+        let mut values;
+        let under = if h.ask.is_some() && h.ask == request.hover && !h.items.is_empty() {
             let count = h.ask.as_ref().map_or(0, |a| a.ordinals.end - a.ordinals.start);
-            let mark = h.ask.as_ref().and_then(|a| match self.shown.lanes.get(&a.track) {
+            let mark = h.ask.as_ref().and_then(|a| match shown.lanes.get(&a.track) {
                 Some(LaneBody::Events(lane)) => lane.marks.iter().find(|m| m.ordinals == a.ordinals),
                 _ => None,
             });
-            let card = ItemsCard {
-                clock: view.clock(),
+            hover::Under::Items(ItemsCard {
+                clock,
                 count,
                 items: &h.items,
                 shown: &h.shown,
                 tooltip: &h.tooltip,
                 checked: mark.map_or(Checked::Read, Mark::checked),
                 unread: mark.map_or(0, |m| m.unread),
-            };
-            area.clone().on_hover_ui_at_pointer(|ui| crate::card::items(ui, theme, &card));
-        } else if let Some((_, tick, values)) = self.pointed_values() {
-            let time = view
-                .clock()
-                .display(tick, Rounding::NearestEven)
-                .map_or_else(|| tick.0.to_string(), |s| s.to_string());
-            area.clone().on_hover_ui_at_pointer(|ui| crate::card::values(ui, theme, &time, values));
-        }
+            })
+        } else if let Some((_, tick, v)) = pointed_values(shown, request) {
+            time = clock.display(tick, Rounding::NearestEven).map_or_else(|| tick.0.to_string(), |s| s.to_string());
+            values = v;
+            hover::Under::Values(&time, &mut values)
+        } else if request.hover.is_some() || request.pointed.is_some() {
+            hover::Under::Pending
+        } else {
+            hover::Under::Nothing
+        };
+        popup.frame(area, (theme, clock), under);
     }
 
     fn edit_keys(&mut self, ui: &Ui, view: &ViewState) -> Option<EditEvent> {
@@ -1305,6 +1316,17 @@ fn switches(w: &window::WindowResponse, layout: &mut LayoutOwned) {
         let folded = layout.is_collapsed(key);
         layout.set_collapsed(key, !folded);
     }
+}
+
+/// The series lane under the pointer in `shown`, as `request` pointed at it: its track, the tick its values are at and
+/// each channel's value there ([Timeline::pointed_values]).
+fn pointed_values<'a>(shown: &'a DrawList, request: &Request) -> Option<(TrackId, Tick, impl ExactSizeIterator<Item = &'a str> + 'a)> {
+    let (track, _) = request.pointed?;
+    let Some(LaneBody::Series(lane)) = shown.lanes.get(&track) else {
+        return None;
+    };
+    let v = lane.hover.as_ref()?;
+    Some((track, v.tick, lane.list(v.texts)))
 }
 
 /// The item under the pointer as the layout read it: its track, its run and its times; none while the read answers
