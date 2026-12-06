@@ -21,6 +21,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `WindowResponse::picks` and `ruler::picks`: where a ruler click opens a fold or skips (TL-50).
 - `Spans::between`, `TimeAxis::seconds_through`, `fold_at`; `FoldMark::span` (TL-50).
 - `SampleStore::live_put`: a live run put from a tick on, as a recorder does (TL-50).
+- `VideoReader::set_frames` and `FrameSet::Grid`: only the frames on a rate's grid, reference frames alone decoded (TL-189).
 
 ### Changed
 

@@ -2,6 +2,7 @@
 
 mod contracts;
 mod from;
+mod grid;
 mod held;
 mod index;
 mod memory;
