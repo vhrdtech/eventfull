@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `VideoReader::set_frames` and `FrameSet::Grid`: only the frames on a rate's grid, reference frames alone decoded (TL-189).
+
 ### Changed
 
 - **Breaking:** `CpalOut::open` and `open_default` take `OutputSettings`: a 256-frame period by default, not the device's (TL-191).
