@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.69.0] - 2026-12-06
+
 ### Added
 
 - The wheel's keys bound by hand: `WheelKeys::new`, `with`, `swapped`, `WheelGesture` (IX-11).
