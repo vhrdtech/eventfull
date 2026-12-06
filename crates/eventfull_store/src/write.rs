@@ -246,6 +246,13 @@ pub enum SeriesChain {
     Own,
     /// The shared chain, with the events tracks and the other slow series.
     Shared,
+    /// A chain of its own kept in memory only, beside the project file (CORE-157): never written to the file, no
+    /// entry or manifest of it naming the track. Readers in this process read it as any track of the run, while the run
+    /// is written and after; the pieces of every such track are bounded together by
+    /// [ProjectFile::set_memory_tracks_bound](crate::ProjectFile::set_memory_tracks_bound), the oldest dropped past it.
+    /// What a run's files hold makes it again, if anything: a process that opens the file later finds no trace of it.
+    /// A memory project keeps every track in memory: the track goes to its pieces.
+    Memory,
 }
 
 /// 64 bits no other writer is likely to pick: std's per-process random hash keys over the time and process id.
@@ -842,6 +849,55 @@ impl Shared {
         Ok((chain, path))
     }
 
+    /// Add series track `def`, with the store's `note`, to the run in a memory chain of its own (CORE-157): the
+    /// chain's pieces held by the project beside its file, under its bound for memory-only tracks; the track added,
+    /// its definition put in the chain at once (a reader knows the track before its first chunk). Nothing of it goes to
+    /// the project file. Refused before the track is added, the chain is let go; refused after, the run keeps the track
+    /// as dead.
+    pub(crate) fn add_memory_track(&self, def: &TrackDefOwned, note: Option<StoreNote>) -> Result<Chain, StoreError> {
+        let number = def.number.get();
+        let id = self.check_track(def)?;
+        let project = Arc::clone(self.core().project.project());
+        let (tapes, piece_bytes) = {
+            let mut tracks = project.memory_tracks();
+            let piece_bytes = tracks.bound().piece_bytes_max();
+            (tracks.add((self.id, TrackId(id)))?, piece_bytes)
+        };
+        let scope = Scope::Memory(number);
+        let made = Chain::create_memory(tapes, (scope, self.producer()), (self.id, id), &self.options, piece_bytes);
+        let added = made.and_then(|chain| {
+            let mut core = self.core();
+            self.add_track(&mut core, def, scope, note).map(|_| (chain, core))
+        });
+        let (mut chain, core) = match added {
+            Ok(a) => a,
+            Err(e) => {
+                project.memory_tracks().closed((self.id, TrackId(id))).ok();
+                return Err(e);
+            }
+        };
+        let synced = chain.sync(&core.describe).and_then(|()| chain.put_definitions(&[ww_tape::TrackNum::new(number)]));
+        drop(core);
+        let written = synced.and_then(|()| project.memory_tracks().wrote((self.id, TrackId(id))));
+        if let Err(e) = written {
+            self.park(number, Parked::Dead);
+            return Err(e);
+        }
+        Ok(chain)
+    }
+
+    /// The memory chain of track `id` was written to (`closed`: and closed): the oldest pieces of the project's
+    /// memory-only tracks past their bound are dropped.
+    pub(crate) fn memory_wrote(&self, id: u64, closed: bool) -> Result<(), StoreError> {
+        let project = Arc::clone(self.core().project.project());
+        let mut tracks = project.memory_tracks();
+        if closed {
+            tracks.closed((self.id, TrackId(id)))
+        } else {
+            tracks.wrote((self.id, TrackId(id)))
+        }
+    }
+
     /// Refused when track `def` can't be added: its number or identity taken, its definition refused.
     pub fn check_track(&self, def: &TrackDefOwned) -> Result<u64, StoreError> {
         let id = crate::describe::track_def_id(def).0;
@@ -1010,12 +1066,18 @@ impl Shared {
         {
             let core = self.core();
             for t in own {
-                let (id, finished) = match t {
-                    Parked::Events(t) => (TrackId(t.id), t.finish_own(&core.describe, close)?),
-                    Parked::Series(t) => (TrackId(t.id), t.finish_own(&core.describe, close)?),
+                let (id, finished, memory) = match t {
+                    Parked::Events(t) => (TrackId(t.id), t.finish_own(&core.describe, close)?, false),
+                    Parked::Series(t) => {
+                        let memory = t.is_memory();
+                        (TrackId(t.id), t.finish_own(&core.describe, close)?, memory)
+                    }
                     Parked::Dead => continue,
                 };
-                if let Some(finished) = finished {
+                // a memory chain is no stream file: its pieces stay with the project's memory-only tracks
+                if memory {
+                    core.project.project().memory_tracks().closed((self.id, id))?;
+                } else if let Some(finished) = finished {
                     streams.insert(id, finished);
                 }
             }

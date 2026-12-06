@@ -61,7 +61,7 @@ pub(crate) fn chain_options(scope: Scope, options: &RunOptions, producer: &str) 
         writer: WriterOptions {
             sync: options.sync,
             index: options.index,
-            layout: if let Scope::Stream(_) = scope {
+            layout: if let Scope::Stream(_) | Scope::Memory(_) = scope {
                 Layout::ALIGNED
             } else {
                 Layout::UNALIGNED
@@ -107,6 +107,24 @@ impl Chain {
         }
         let tapes = RunTapes::Files(ww_tape_fs::FilePieces::file(path));
         let pieces = PieceChain::create_on(tapes, id.to_tape(), number, &[], chain_options(scope, options, producer))?;
+        Ok(Self::with(scope, Some(pieces), options))
+    }
+
+    /// Start the memory chain of series track `number` of run `id` in `tapes`, a memory tape per piece, its pieces
+    /// named for `producer` and cut at `piece_bytes` at most: the track id is the chain's number, as a stream file's.
+    pub(crate) fn create_memory(
+        tapes: ww_tape::sink::MemPieces,
+        (scope, producer): (Scope, &str),
+        (id, number): (RunId, u64),
+        options: &RunOptions,
+        piece_bytes: u64,
+    ) -> Result<Self, StoreError> {
+        let mut chain = chain_options(scope, options, producer);
+        chain.tapes = ww_tape::PieceTapes::Each;
+        // 0 asks for no cut by size; a memory chain still cuts where the bound's piece ends
+        let bytes = chain.cut.bytes.get();
+        chain.cut.bytes = exact_units::Bytes::new(if bytes == 0 { piece_bytes } else { bytes.min(piece_bytes) });
+        let pieces = PieceChain::create_on(RunTapes::Memory(tapes), id.to_tape(), number, &[], chain)?;
         Ok(Self::with(scope, Some(pieces), options))
     }
 

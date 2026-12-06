@@ -17,6 +17,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - **Breaking:** `ChunkRef` gains `grid_start`, the grid start mark of its index entry (TL-98).
+- `SeriesChain::Memory`: a series track kept in memory only, read as any track, under one bound (CORE-157).
+- **Breaking:** `RunReader` gains `memory`, the run's memory-only tracks (CORE-157).
+- A memory-only track seals a chunk every 64 KiB of values: the bound counts it as it grows (CORE-157).
 
 ### Changed
 

@@ -198,11 +198,13 @@ impl Numbers {
 }
 
 /// Which chain a definition is for: the shared chain (the project file) holds every track without a chain of its own;
-/// a stream file holds its one track, by number, and has the aligned layout. Each puts the run's manifest.
+/// a stream file holds its one track, by number, and has the aligned layout. Each puts the run's manifest. A memory
+/// chain holds its one track as a stream file does, in memory only: no manifest of the files names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Scope {
     Shared,
     Stream(u32),
+    Memory(u32),
 }
 
 /// One addition to a run's describe records, in the order made: what a chain takes since it last looked.
@@ -497,6 +499,8 @@ impl DescribeState {
                 self.manifest.entry(ChainRef::Stream(id)).or_default();
                 self.added.push(Added::Chain(ChainRef::Stream(id)));
             }
+            // its chain is the store's in memory: the files' manifest never names it
+            Scope::Memory(_) => {}
             Scope::Shared => {
                 self.manifest.entry(ChainRef::Shared).or_default().push(id);
                 self.added.push(Added::InShared(id));

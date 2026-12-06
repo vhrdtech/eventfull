@@ -2196,6 +2196,9 @@ pub struct RunReader {
     pub failed: Vec<(ChainRef, StoreError)>,
     /// Tracks pruned ([Store::prune_track](crate::Store::prune_track)): their chain in [Self::streams] is their head.
     pub pruned: BTreeSet<TrackId>,
+    /// Memory-only tracks ([SeriesChain::Memory](crate::SeriesChain::Memory)): their chain in [Self::streams] is the
+    /// one the project holds in memory, which no file has.
+    pub memory: BTreeSet<TrackId>,
 }
 
 impl RunReader {
@@ -2271,6 +2274,7 @@ impl RunReader {
             missing,
             failed,
             pruned: BTreeSet::new(),
+            memory: BTreeSet::new(),
         })
     }
 
@@ -2302,6 +2306,7 @@ impl RunReader {
             missing,
             failed: Vec::new(),
             pruned: BTreeSet::new(),
+            memory: BTreeSet::new(),
         })
     }
 
@@ -2325,6 +2330,32 @@ impl RunReader {
                     self.streams
                         .insert(track, r.with_verdicts(Arc::clone(&self.events.verdicts), run, generation).into_pruned());
                     self.pruned.insert(track);
+                }
+                Err(e) => self.failed.push((chain, e)),
+            }
+        }
+        self
+    }
+
+    /// Read each memory-only track of `chains` from the pieces the project holds of it, as a stream file
+    /// ([SeriesChain::Memory](crate::SeriesChain::Memory)): pieces its bound dropped read as a head cut of the chain,
+    /// its chunks kept in `cache`. One that doesn't read is a [failed](Self::failed) chain.
+    pub(crate) fn with_memory(mut self, chains: Vec<(TrackId, ww_tape::sink::MemPieces)>, cache: &Arc<ChunkCache>) -> Self {
+        let run = self.events.run;
+        for (track, tapes) in chains {
+            let chain = ChainRef::Stream(track);
+            let name = std::ffi::OsString::from(format!("memory {:016x}", track.0));
+            let generation = self.events.verdicts.generation(run, &name, Vec::new());
+            let place = crate::sources::ChainPlace { run, chain: track.0, files: self.events.verdicts.id() };
+            let pieces = ProjectPieces::Memory(crate::sources::MemoryChain::new(tapes, place));
+            match ChainReader::open_as(pieces, ReadMode::Prefix, TrackOwner::Of(run.to_tape())) {
+                Ok(r) => {
+                    let r = r
+                        .with_verdicts(Arc::clone(&self.events.verdicts), run, generation)
+                        .with_cache(cache, (run, track.0));
+                    self.streams.insert(track, r);
+                    self.manifest.entry(chain).or_default().insert(track);
+                    self.memory.insert(track);
                 }
                 Err(e) => self.failed.push((chain, e)),
             }

@@ -77,13 +77,24 @@ impl ProjectModel {
         layers.iter().filter(|l| l.concurrent || l.put() == last).filter_map(Layer::put).collect()
     }
 
+    /// The layers of a track no put names, shown wherever one of `runs` is put, over any of its tracks, oldest
+    /// first: a run's memory-only track (CORE-157), which no entry of the project names.
+    pub fn run_layers(&self, runs: &BTreeSet<RunId>) -> Vec<Layer> {
+        self.layers_of(|at, _| runs.contains(&at.run))
+    }
+
     /// The layers of `track` made by puts, oldest first.
     fn put_layers(&self, track: TrackId) -> Vec<Layer> {
+        self.layers_of(|_, p| p.tracks.contains(&track))
+    }
+
+    /// The layers the puts `shows` takes make, oldest first.
+    fn layers_of(&self, shows: impl Fn(&FactRef, &crate::model::PutState) -> bool) -> Vec<Layer> {
         let puts: BTreeMap<FactRef, (Option<ClockSpan>, BTreeSet<FactRef>)> = self
             .state
             .puts
             .iter()
-            .filter(|(_, p)| p.tracks.contains(&track))
+            .filter(|(at, p)| shows(at, p))
             .map(|(at, p)| (*at, (p.range, reached(&self.made, *at))))
             .collect();
         let hidden: BTreeSet<FactRef> = puts

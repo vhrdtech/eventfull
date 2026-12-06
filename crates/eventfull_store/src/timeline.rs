@@ -993,7 +993,10 @@ impl Inner {
         // a run's bytes change only while this process writes it: its closes count each session that did, its prunes
         // each stream file replaced by its head, the compacts each project file written anew
         let compacts = self.project.inner().compacts();
-        let stamp = self.run_state(id).map_or(Stamp(0, 0, compacts), |r| Stamp(r.closes, r.pruned.len(), compacts));
+        let dropped = self.project.inner().memory_tracks().dropped_of(id);
+        let stamp = self
+            .run_state(id)
+            .map_or(Stamp(0, 0, compacts, dropped), |r| Stamp(r.closes, r.pruned.len(), compacts, dropped));
         let kept = self.lock_readers().get(id);
         let changing = self.writes(id) || self.followed_of(id).is_some();
         if let Some((index, was)) = kept
