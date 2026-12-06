@@ -12,6 +12,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `CpalOut::open` and `open_default` take `OutputSettings`: a 256-frame period by default, not the device's (TL-191).
+- **Breaking:** `AudioOut` has `latency`; play starts the sound that far ahead of the playhead (TL-190).
+
+### Fixed
+
+- Play after a pause moves the playhead from the press and joins the sound without standing or stepping (TL-190).
+
 ## [0.76.0] - 2026-12-06
 
 ### Added
@@ -28,14 +37,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Pan, zoom, cursor and scrub over folds move at the scale of the time drawn (TL-50).
 - **Breaking:** `TimeAxis` compares without its scratch room; `FoldMark` has a `span` field (TL-50).
-### Changed
-
-- **Breaking:** `CpalOut::open` and `open_default` take `OutputSettings`: a 256-frame period by default, not the device's (TL-191).
-- **Breaking:** `AudioOut` has `latency`; play starts the sound that far ahead of the playhead (TL-190).
-
-### Fixed
-
-- Play after a pause moves the playhead from the press and joins the sound without standing or stepping (TL-190).
 
 ## [0.75.0] - 2026-12-06
 
