@@ -13,8 +13,9 @@ use crate::video::frames::convert_to;
 ///
 /// At a rate the slots are a grid from tick 0 of the media clock: slot `i` shows the frame on screen at
 /// [`FrameRate::slot`](eventfull_picture::FrameRate::slot)`(0, i)`, and slots before the first frame show the first
-/// frame. A frame no slot falls in is not converted; over a jump in the timestamps the slots show the last frame
-/// converted.
+/// frame. A frame is on screen from its start to the next frame's start, also where its own length ends before
+/// that, as the range reader takes it: timestamps rounded to a coarse time base leave such gaps. A frame no slot
+/// falls in is not converted; over a jump in the timestamps the slots show the last frame converted.
 ///
 /// In a span only the frames and slots from its start to its end are given out; slots keep their numbers from
 /// tick 0, frames are counted from the first given.
@@ -26,6 +27,9 @@ pub(crate) struct Cadence {
     next: u64,
     /// The conversion holds the frame on screen.
     have: bool,
+    /// The last frame taken, not converted: a reference to its buffers, kept until the next frame's start shows
+    /// whether a slot falls past its own length and before that start.
+    held: Option<frame::Video>,
     /// The span given out, ns of the media clock: from its start to before its end.
     window: (i64, i64),
 }
@@ -39,6 +43,7 @@ impl Cadence {
             format,
             next: 0,
             have: false,
+            held: None,
             window: (i64::MIN, i64::MAX),
         }
     }
@@ -77,11 +82,15 @@ impl Cadence {
                 self.next += 1;
             }
             Step::Rate(_) => {
-                self.fill(frame.start().0.min(end), &mut emit)?;
+                let start = frame.start().0;
+                self.take_held(start.min(end))?;
+                self.fill(start.min(end), &mut emit)?;
                 let due = self.slot(self.next).is_some_and(|s| s < frame.end().0 && s < end);
-                if (!self.have && frame.start().0 < end) || due {
+                if (!self.have && start < end) || due {
                     self.convert.run(frame.frame)?;
                     self.have = true;
+                } else if start < end {
+                    self.held = Some(reference(frame.frame)?);
                 }
             }
         }
@@ -95,7 +104,10 @@ impl Cadence {
         mut emit: impl FnMut(&mut frame::Video, u64, Tick) -> Result<(), FfmpegError>,
     ) -> Result<(), FfmpegError> {
         match (self.step, end) {
-            (Step::Rate(_), Some(end)) => self.fill(end.0.min(self.window.1), &mut emit),
+            (Step::Rate(_), Some(end)) => {
+                self.take_held(end.0.min(self.window.1))?;
+                self.fill(end.0.min(self.window.1), &mut emit)
+            }
             _ => Ok(()),
         }
     }
@@ -113,6 +125,18 @@ impl Cadence {
         }
     }
 
+    /// Convert the held frame where the next slot falls before `before`, the next frame's start: it is still on screen
+    /// there, past its own length.
+    fn take_held(&mut self, before: i64) -> Result<(), FfmpegError> {
+        if let Some(held) = self.held.take()
+            && self.slot(self.next).is_some_and(|s| s < before)
+        {
+            self.convert.run(&held)?;
+            self.have = true;
+        }
+        Ok(())
+    }
+
     /// Give out the frame on screen for every slot before `before`.
     fn fill(
         &mut self,
@@ -128,4 +152,23 @@ impl Cadence {
         }
         Ok(())
     }
+}
+
+/// A second reference to `frame`'s buffers, its pixels not copied.
+#[expect(
+    unsafe_code,
+    reason = "FFmpeg's frame reference: the same buffers, counted once more, without a copy"
+)]
+fn reference(frame: &frame::Video) -> Result<frame::Video, FfmpegError> {
+    let mut held = frame::Video::empty();
+    // SAFETY: both frames are valid; `held` is empty, as av_frame_ref asks, and owns the new reference, which its drop
+    // releases. A frame whose buffers are not counted is copied by the call.
+    let ret = unsafe { ffmpeg_next::ffi::av_frame_ref(held.as_mut_ptr(), frame.as_ptr()) };
+    if ret < 0 {
+        return Err(FfmpegError::Ffmpeg {
+            step: "keep a reference to a frame",
+            source: crate::error::FfmpegCause(ffmpeg_next::Error::from(ret)),
+        });
+    }
+    Ok(held)
 }
