@@ -117,6 +117,7 @@ impl VideoPage {
         };
         let input = PictureLaneInput {
             clock: view.clock(),
+            map: None,
             axis: &axis,
             orientation: o,
             thickness: LANE_PX,

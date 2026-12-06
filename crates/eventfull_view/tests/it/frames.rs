@@ -80,6 +80,7 @@ fn lane(video: &dyn FrameSource, (start_s, span_s): (f64, f64), len_px: f64, o: 
     let mut lane = PictureLane::default();
     let input = PictureLaneInput {
         clock: v.clock(),
+        map: None,
         axis: &axis,
         orientation: o,
         thickness: 45.0,
@@ -199,6 +200,7 @@ fn a_source_on_another_clock_is_refused() {
     let axis = TimeAxis::new(v.clock(), v.window(), Viewport::new(100.0).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
     let input = PictureLaneInput {
         clock: &ns(),
+        map: None,
         axis: &axis,
         orientation: Orientation::Horizontal,
         thickness: 45.0,

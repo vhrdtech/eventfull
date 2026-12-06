@@ -89,7 +89,7 @@ fn gcd(a: u64, b: u64) -> u64 {
 }
 
 fn stream(seed: u64, b_frames: u64, gop: u64, faults: Faults) -> Stream {
-    Stream { frames: 600, fps: 60, gop, b_frames, faults, seed }
+    Stream { b_frames, faults, seed, ..Stream::at_fps(600, 60, gop) }
 }
 
 #[test]
@@ -152,7 +152,7 @@ fn a_followed_run_grows_its_index_to_the_scans() {
     let (video, _) = common::defs();
     let s = stream(7, 2, 30, Faults { leading: 300, crossing: 300, ..Faults::default() });
     let packets = s.packets();
-    let params = synth::video_params(s.fps);
+    let params = s.params();
     let data = [0_u8; PAYLOAD_BYTES];
     let mut w = common::begin(&store, common::options(8, 4));
     let run = w.id();
@@ -204,7 +204,7 @@ fn a_resumed_writer_gives_the_scans_index() {
     let (video, _) = common::defs();
     let s = stream(11, 2, 30, Faults { leading: 200, crossing: 200, late: 20, ..Faults::default() });
     let packets = s.packets();
-    let params = synth::video_params(s.fps);
+    let params = s.params();
     let data = [0_u8; PAYLOAD_BYTES];
     let run = {
         let store = common::store(&root);

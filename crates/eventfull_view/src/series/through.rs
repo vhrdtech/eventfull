@@ -5,19 +5,11 @@
 //! What a window shows are the map's pieces over it ([ClockMap::pieces]): a one-way map may show one range of the
 //! axis twice, a replay, and each piece is read and drawn by its own segment's line.
 
-use eventfull_time::{Affine, Clock, ClockMap, Rounding, Tick, TickSpan};
+use eventfull_time::{Affine, Rounding, Tick, TickSpan};
 
 use super::{SeriesLaneError, SeriesLaneInput};
+use crate::LaneMap;
 use crate::axis::TimeAxis;
-
-/// The map a lane is drawn through: from the track's clock to the axis' clock.
-#[derive(Debug, Clone, Copy)]
-pub struct LaneMap<'a> {
-    /// The map from the track's clock to the axis' clock.
-    pub map: &'a ClockMap,
-    /// The axis' clock, the map's target.
-    pub axis_clock: &'a Clock,
-}
 
 /// One range of the track's ticks the window shows, drawn by one line.
 #[derive(Debug, Clone, Copy)]

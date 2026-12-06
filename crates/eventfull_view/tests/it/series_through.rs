@@ -6,7 +6,8 @@ use eventfull_datagen::series::Stretch;
 use eventfull_samples::ns_clock;
 use eventfull_samples::series::{SeriesRun, stretches_run};
 use eventfull_time::{ClockKey, ClockMap, MapSegment, Ratio64, Tick};
-use eventfull_view::series::{self, Channels, LaneMap, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
+use eventfull_view::LaneMap;
+use eventfull_view::series::{self, Channels, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
 use eventfull_view::{Orientation, TimeAxis};
 use exact_units::Magnitude;
 

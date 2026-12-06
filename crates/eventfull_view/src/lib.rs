@@ -69,6 +69,7 @@ pub mod icons;
 mod input;
 mod intent;
 pub mod jump;
+mod lane_map;
 pub mod lanes;
 mod layout;
 pub mod overlay;
@@ -105,6 +106,7 @@ pub use dropped::DroppedMark;
 pub use exact::civil_from_days;
 pub use input::{InputMap, WheelKey, WheelKeys, WheelPreset};
 pub use intent::{EditIntent, EntryStamp, IntentError, ItemVersion, typed};
+pub use lane_map::LaneMap;
 pub use layout::{
     ClockMatch, ClockRef, ClockRefOwned, DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, LaneDef, LayerRef, Layout,
     LayoutOwned, Layouts, LayoutsOwned, NEST_DEFAULT, OverlayDef, OverlayDefOwned, SavedWindow,

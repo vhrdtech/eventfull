@@ -52,7 +52,7 @@ use ww_tape::{Element, TrackKindOwned};
 use crate::axis::{Orientation, TimeAxis};
 use crate::digits::Grouped;
 use crate::dropped::DroppedMark;
-use crate::{Text, TextList, Texts};
+use crate::{LaneMap, Text, TextList, Texts};
 
 pub use bits::{BIT_ROW_GAP_PX, BIT_ROW_MAX_PX, BitRun};
 pub(crate) use cursor::held_values;
@@ -62,7 +62,6 @@ pub use scale::{
     Digits, DigitsFrom, Extents, FIGURE_SPACE, LOG_DECADES_MAX, LaneDigits, NumberWidth, Padding, ROUND_SLACK, ROUND_TENTHS, Round,
     ValueAxis, ValueMap, ValueRange, ValueScale, decade_text, round_up, worth_text,
 };
-pub use through::LaneMap;
 pub use units::{DisplayUnit, UNPREFIXED, radians_per, takes_prefix};
 pub use wrap::Wrap;
 

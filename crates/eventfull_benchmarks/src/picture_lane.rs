@@ -10,7 +10,7 @@
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use eventfull_packets::synth::{Faults, Stream};
+use eventfull_packets::synth::Stream;
 use eventfull_packets::{TapeFrames, TrackIds};
 use eventfull_picture::{FrameIndex, Picture};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick};
@@ -92,6 +92,7 @@ fn layout(lane: &mut PictureLane, source: &Tape, clock: &Clock, (mid_s, span_s):
     let axis = TimeAxis::new(clock, window, Viewport::new(LANE_PX).ok_or("a lane length")?, NO_SPANS, IdleMode::Folded)?;
     let input = PictureLaneInput {
         clock,
+        map: None,
         axis: &axis,
         orientation: Orientation::Horizontal,
         thickness: THICK_PX,
@@ -106,14 +107,7 @@ fn layout(lane: &mut PictureLane, source: &Tape, clock: &Clock, (mid_s, span_s):
 pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     let payload = std::env::var("PAYLOAD").ok().map(|p| p.parse()).transpose()?.unwrap_or(1024);
     let dir = tempfile::tempdir_in(scratch)?;
-    let stream = Stream {
-        frames: FRAMES,
-        fps: 60,
-        gop: 120,
-        b_frames: 2,
-        faults: Faults::default(),
-        seed: 1,
-    };
+    let stream = Stream { b_frames: 2, seed: 1, ..Stream::at_fps(FRAMES, 60, 120) };
     let t = Instant::now();
     let (store, run) = written(dir.path(), &stream, payload)?;
     let defs = defs();

@@ -775,5 +775,8 @@ fn outside((a0, a1): (Tick, Option<Tick>), (m0, m1): (Tick, Option<Tick>)) -> Ve
     out
 }
 
+mod fit;
+pub use fit::{FitError, MapFit};
+
 #[cfg(test)]
 mod tests;

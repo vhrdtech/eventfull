@@ -15,17 +15,17 @@ use crate::error::PacketTrackError;
 use crate::read::TrackFile;
 use crate::write::{PacketIn, PacketWriter};
 
-/// The time base of the synthetic stream: 90 kHz.
+/// The time base of a synthetic stream at a whole number of frames a second: 90 kHz.
 pub const TIME_BASE: ff::Ratio = ff::Ratio { num: 1, den: 90_000 };
 
-/// A video stream's parameters: H.264 at `fps` frames a second.
-pub fn video_params(fps: i32) -> ff::StreamParams {
+/// A video stream's parameters: H.264 at `rate` frames a second, its timestamps in `time_base`.
+pub fn video_params(rate: ff::Ratio, time_base: ff::Ratio) -> ff::StreamParams {
     ff::StreamParams {
         index: 0,
         kind: ff::PacketKind::Video,
         codec: "h264".to_owned(),
         codec_tag: 0,
-        time_base: TIME_BASE,
+        time_base,
         extradata: Vec::new(),
         bit_rate: 0,
         bits_per_coded_sample: 0,
@@ -38,7 +38,7 @@ pub fn video_params(fps: i32) -> ff::StreamParams {
             height: 180,
             format: Some("yuv420p".to_owned()),
             sample_aspect: ff::Ratio { num: 1, den: 1 },
-            frame_rate: Some(ff::Ratio { num: fps, den: 1 }),
+            frame_rate: Some(rate),
             field_order: 1,
             color_range: 1,
             color_primaries: 2,
@@ -69,12 +69,15 @@ pub struct Faults {
     pub no_duration: u32,
 }
 
-/// A synthetic video stream: `frames` frames at `fps`, an IDR picture every `gop`, `b_frames` B-frames between
-/// references, `faults` from the seed `seed`.
+/// A synthetic video stream: `frames` frames at `rate` frames a second, timestamps in `time_base`, an IDR picture
+/// every `gop`, `b_frames` B-frames between references, `faults` from the seed `seed`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stream {
     pub frames: u64,
-    pub fps: i32,
+    pub rate: ff::Ratio,
+    /// The time base, in which a frame lasts a whole number of units: [TIME_BASE] for a whole number of frames a
+    /// second, `1/60000` for 60000/1001.
+    pub time_base: ff::Ratio,
     pub gop: u64,
     pub b_frames: u64,
     pub faults: Faults,
@@ -109,9 +112,26 @@ impl Rng {
 }
 
 impl Stream {
-    /// One frame's length in time base units.
+    /// A stream of `frames` frames at `fps` frames a second on [TIME_BASE], an IDR picture every `gop`, no B-frames,
+    /// no faults.
+    pub fn at_fps(frames: u64, fps: i32, gop: u64) -> Self {
+        Self {
+            frames,
+            rate: ff::Ratio { num: fps, den: 1 },
+            time_base: TIME_BASE,
+            gop,
+            b_frames: 0,
+            faults: Faults::default(),
+            seed: 0,
+        }
+    }
+
+    /// One frame's length in time base units, rounded down; at least 1.
     pub fn period(&self) -> i64 {
-        i64::from(TIME_BASE.den) / i64::from(self.fps.max(1))
+        let (r, tb) = (self.rate, self.time_base);
+        let units = i128::from(tb.den) * i128::from(r.den);
+        let per = i128::from(tb.num) * i128::from(r.num);
+        i64::try_from(units / per.max(1)).unwrap_or(i64::MAX).max(1)
     }
 
     /// The packets in decode order.
@@ -165,20 +185,27 @@ impl Stream {
         out
     }
 
-    /// Write the stream's packets to `writer`, each `payload` bytes, its ticks those of 90 kHz timestamps from tick 0.
+    /// Write the stream's packets to `writer`, each `payload` bytes, its ticks the nanoseconds of its timestamps from
+    /// tick 0.
     pub fn write(&self, writer: &mut PacketWriter, payload: usize) -> Result<(), PacketTrackError> {
-        let params = video_params(self.fps);
+        let params = self.params();
         let data = vec![0x5a_u8; payload];
         for p in self.packets() {
             writer.push(&packet_in(&params, &p, &data))?;
         }
         Ok(())
     }
+
+    /// The stream's parameters.
+    pub fn params(&self) -> ff::StreamParams {
+        video_params(self.rate, self.time_base)
+    }
 }
 
-/// The nanoseconds of `ts` units of the 90 kHz time base.
-fn tick(ts: i64) -> Tick {
-    Tick(i64::try_from(i128::from(ts) * 1_000_000_000 / i128::from(TIME_BASE.den)).unwrap_or(i64::MAX))
+/// The nanoseconds of `ts` units of time base `tb`, rounded down.
+fn tick(ts: i64, tb: ff::Ratio) -> Tick {
+    let ns = (i128::from(ts) * i128::from(tb.num) * 1_000_000_000).div_euclid(i128::from(tb.den).max(1));
+    Tick(i64::try_from(ns).unwrap_or(i64::MAX))
 }
 
 /// `p` as a writer takes it, its bytes `data`.
@@ -189,8 +216,8 @@ pub fn packet_in<'a>(params: &'a ff::StreamParams, p: &SynthPacket, data: &'a [u
         pts: p.pts,
         dts: Some(p.dts),
         duration: p.duration,
-        decode_at: Some(tick(p.dts)),
-        frame: p.pts.map(tick),
+        decode_at: Some(tick(p.dts, params.time_base)),
+        frame: p.pts.map(|ts| tick(ts, params.time_base)),
         keyframe: p.keyframe,
         frame_type: if p.keyframe { ff::FrameType::Idr } else { ff::FrameType::Unknown },
         side_data: Vec::new(),

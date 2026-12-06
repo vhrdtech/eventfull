@@ -13,7 +13,7 @@ use std::io::BufRead;
 use std::path::Path;
 use std::time::Instant;
 
-use eventfull_packets::synth::{Faults, Stream};
+use eventfull_packets::synth::Stream;
 use eventfull_packets::{KEYS, PACKETS, PacketWriter};
 use eventfull_store::{CloseAs, Follow, ProjectFile, RunOptions, Store, StoreOptions, StoreWriter};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate};
@@ -54,12 +54,9 @@ fn bytes_on_disk(path: &std::path::Path) -> Result<u64, Box<dyn std::error::Erro
 /// The synthetic stream of `hours` at 60 fps.
 fn stream(hours: u64) -> Stream {
     Stream {
-        frames: hours * 3600 * 60,
-        fps: 60,
-        gop: 120,
         b_frames: 2,
-        faults: Faults::default(),
         seed: 1,
+        ..Stream::at_fps(hours * 3600 * 60, 60, 120)
     }
 }
 
