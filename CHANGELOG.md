@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.71.0] - 2026-12-06
+
 ### Added
 
 - **Breaking:** `ChunkRef` gains `grid_start`, the grid start mark of its index entry (TL-98).
