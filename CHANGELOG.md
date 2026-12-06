@@ -12,19 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
-## [0.75.0] - 2026-12-06
-
 ### Added
 
-- Lanes draw as icons and data: an icon row over the series or states, one axis, cursor and hover (TL-186).
-- The lane menu sets a paired lane's icon row and data row sizes (TL-186).
-- `Timeline::icon_row`: a paired lane's icon row as last laid out (TL-186).
-- A gear on each lane head opens the lane's menu on a click, beside the right click (TL-187).
-- A faint hover line at the pointer's time across the lanes; `Colors::hover_line`, `Sizes::hover_line_px` (TL-188).
-### Added
-
-- A gear on each lane head opens the lane's menu on a click, beside the right click (TL-187).
-- A faint hover line at the pointer's time across the lanes; `Colors::hover_line`, `Sizes::hover_line_px` (TL-188).
 - The widget folds stretches where no track has data, such as the gaps between runs; never a live edge (TL-50).
 - A click on a fold opens it; a skip pill in true time moves the view past its stretch (TL-50).
 - The settings popover switches folded and true time, sets the shortest stretch that folds, folds again (TL-50).
@@ -35,10 +24,23 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
-- **Breaking:** `LaneForm::IconsAndData` and `LaneDef::icons_px` are new; view wire w5.3 (TL-186).
-- **Breaking:** `arrange::WheelAction` is a struct of `time` and `across`; `arrange::wheel` returns it, not an `Option` (IX-25).
 - Pan, zoom, cursor and scrub over folds move at the scale of the time drawn (TL-50).
 - **Breaking:** `TimeAxis` compares without its scratch room; `FoldMark` has a `span` field (TL-50).
+
+## [0.75.0] - 2026-12-06
+
+### Added
+
+- Lanes draw as icons and data: an icon row over the series or states, one axis, cursor and hover (TL-186).
+- The lane menu sets a paired lane's icon row and data row sizes (TL-186).
+- `Timeline::icon_row`: a paired lane's icon row as last laid out (TL-186).
+- A gear on each lane head opens the lane's menu on a click, beside the right click (TL-187).
+- A faint hover line at the pointer's time across the lanes; `Colors::hover_line`, `Sizes::hover_line_px` (TL-188).
+
+### Changed
+
+- **Breaking:** `LaneForm::IconsAndData` and `LaneDef::icons_px` are new; view wire w5.3 (TL-186).
+- **Breaking:** `arrange::WheelAction` is a struct of `time` and `across`; `arrange::wheel` returns it, not an `Option` (IX-25).
 
 ### Fixed
 
