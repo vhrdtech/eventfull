@@ -15,6 +15,7 @@ mod hover;
 mod info;
 mod jump;
 mod live;
+mod media;
 mod resize;
 mod ruler;
 mod selection;

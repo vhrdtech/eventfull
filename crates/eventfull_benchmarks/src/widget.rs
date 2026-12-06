@@ -222,6 +222,7 @@ fn lane_text(host: &Host, track: eventfull_core::TrackId) -> String {
         (Some(Body::Series(l)), _) => format!("{} columns, {} points", l.columns.len(), l.points.len()),
         (Some(Body::Packets(l)), _) => format!("{} rows, {} groups", l.rows.len(), l.groups.len()),
         (Some(Body::Icons(l)), _) => format!("{} icons", l.icons.len()),
+        (Some(Body::Pictures(l)), _) => format!("{} tiles", l.tiles.len()),
         (None, Some(e)) => format!("not laid out: {e}"),
         (None, None) => "not on screen".to_owned(),
     }

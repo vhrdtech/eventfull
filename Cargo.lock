@@ -1602,6 +1602,7 @@ dependencies = [
  "eventfull_core",
  "eventfull_datagen",
  "eventfull_headless",
+ "eventfull_picture",
  "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_store",

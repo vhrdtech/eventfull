@@ -14,7 +14,7 @@ mod viewer;
 use std::fmt;
 use std::sync::Arc;
 
-use egui::{Align2, Color32, Painter, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
+use egui::{Align2, Color32, Painter, Rect, Shape, pos2, vec2};
 use egui_wgpu::RenderState;
 use eventfull_picture::Picture;
 use eventfull_timeline::frame::{Frame, PixelGrid};
@@ -26,9 +26,6 @@ use ve_gpu::RetainedCallback;
 use crate::NoWgpu;
 use gpu::{Draw, PicturesRenderer, Slot, SlotCallback};
 pub use viewer::{EXIT_FULLSCREEN_LABEL, VIEWER_LABEL, show_frame_view};
-
-/// The cursor tile's outline across a picture lane, points.
-const CURSOR_STROKE_PX: f32 = 2.0;
 
 /// Draws pictures on the GPU from their planes: one paint callback for each [GpuPictures::begin] to
 /// [GpuPictures::finish].
@@ -195,39 +192,30 @@ pub fn paint_frame_view(painter: &Painter, rect: Rect, theme: &Theme, pictures: 
     }
 }
 
+/// Draws the pictures of `lane`'s tiles laid out in `f` into `pictures`, each cut to `shown`.
+pub(crate) fn draw_tiles(pictures: &mut GpuPictures, f: &Frame, shown: Rect, lane: &PictureLane) {
+    for t in &lane.tiles {
+        let Some(p) = &t.picture else { continue };
+        let (full, cell) = eventfull_timeline::pictures::cells(f, lane, t);
+        cut(pictures, full, cell.intersect(shown), p);
+    }
+}
+
 /// Draws a picture lane over `body` with time along `o`: each tile's picture from its cell's start, a stripe where a
 /// picture is still decoding, and an outline round the cursor's tile.
 ///
-/// Tiles whose frames are still read are not in the lane: their room is left bare.
+/// Tiles whose frames are still read are not in the lane: their room is left bare. A lane in the
+/// [widget](eventfull_timeline::widget) is drawn by [GpuLanes](crate::GpuLanes) instead.
 pub fn paint_picture_lane(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, pictures: &mut GpuPictures, lane: &PictureLane) {
-    let c = &theme.colors;
     let f = Frame { rect: body, o, k: 1.0, pixels: PixelGrid::POINTS };
-    let thick = f.thick();
     let shown = painter.clip_rect().intersect(body);
-    painter.rect_filled(body, 0.0, c.surface);
+    painter.rect_filled(body, 0.0, theme.colors.surface);
     pictures.begin();
-    for t in &lane.tiles {
-        let cell = f.rect(t.along0, t.picture_end(lane.tile_along), 0.0, thick).intersect(shown);
-        match &t.picture {
-            Some(p) => cut(pictures, f.rect(t.along0, t.along0 + lane.tile_along, 0.0, thick), cell, p),
-            None if cell.is_positive() => {
-                painter.rect_filled(cell, 0.0, c.stripe);
-            }
-            None => {}
-        }
-    }
+    draw_tiles(pictures, &f, shown, lane);
     if let Some(shape) = pictures.finish() {
         painter.add(shape);
     }
-    for t in lane.tiles.iter().filter(|t| t.at_cursor) {
-        let cell = f.rect(t.along0, t.picture_end(lane.tile_along), 0.0, thick);
-        painter.with_clip_rect(shown).rect_stroke(
-            cell.shrink(CURSOR_STROKE_PX / 2.0),
-            0.0,
-            Stroke::new(CURSOR_STROKE_PX, c.accent),
-            StrokeKind::Middle,
-        );
-    }
+    eventfull_timeline::pictures::paint_marks(&painter.with_clip_rect(shown), (body, o), theme, lane);
 }
 
 #[cfg(test)]

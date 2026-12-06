@@ -10,7 +10,7 @@ use std::sync::Arc;
 use eventfull_core::{ColourFamily, ColourHint, RunId, TrackHints, TrackId};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{Aborted, CloseAs, EventsWriter, SeriesChain, Store, StoreOptions, StoreWriter};
-use eventfull_time::{Clock, Tick};
+use eventfull_time::{Clock, ClockOrigin, MapSegment, Rate, Tick};
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::Element;
 
@@ -54,6 +54,8 @@ pub struct SampleStore {
     pub more: Vec<TrackId>,
     /// The track [Self::with_device_clock] adds, on [DEVICE_CLOCK].
     pub device: Option<TrackId>,
+    /// The tracks [Self::with_media_clock] adds, on [MEDIA_CLOCK]: the frames, then the sound's level.
+    pub media: Option<[TrackId; 2]>,
     _dir: tempfile::TempDir,
 }
 
@@ -131,6 +133,8 @@ struct Extras {
     video: bool,
     /// Colour hints on the CAN frames and the phase.
     colour_hints: bool,
+    /// A camera's frames and sound level on a media clock, mapped to the host's.
+    media_clock: bool,
 }
 
 /// The colour hint of the phase in [SampleStore::with_colour_hints].
@@ -152,6 +156,19 @@ pub const DEVICE_FIRST_TICK: i64 = 7_000_000;
 pub const DEVICE_ITEMS: i64 = 200;
 /// Ticks between two items: 10 ms.
 pub const DEVICE_STEP_TICKS: i64 = 10_000;
+
+/// The camera's media clock of [SampleStore::with_media_clock]: 1 GHz from the media's start, mapped to the host's.
+pub const MEDIA_CLOCK: eventfull_time::ClockKey = eventfull_time::ClockKey(0x3ED1A);
+/// The host tick of the media's start.
+pub const MEDIA_AT_NS: i64 = 250_000_000;
+/// Host ticks a media tick, as a ratio: the media clock runs 0.1 % slow against the host's.
+pub const MEDIA_SLOPE: (u64, u64) = (1_001, 1_000);
+/// A frame's span on the media clock: 25 frames a second.
+pub const MEDIA_FRAME_NS: i64 = 40_000_000;
+/// Frames on it: 1.6 s.
+pub const MEDIA_FRAMES: i64 = 40;
+/// Samples of the sound's level on it, one a millisecond: 1.6 s.
+pub const MEDIA_LEVEL_SAMPLES: usize = 1_600;
 
 /// A run being written, its one events track growing.
 pub struct LiveSample {
@@ -239,6 +256,17 @@ impl SampleStore {
     /// The scratch folder or the store refused.
     pub fn with_device_clock(seed: u64) -> Result<Self, SampleError> {
         Self::build(seed, Extras { device_clock: true, ..Extras::default() }, None)
+    }
+
+    /// [Self::new] with a camera on [MEDIA_CLOCK], mapped to the host's by a map track (TL-23, TL-38): `cam0.frames`,
+    /// [MEDIA_FRAMES] items a frame long from the media's start, and `cam0.level`, a 1 kHz series of its sound's level.
+    /// Media tick `t` lands on host tick [MEDIA_AT_NS] plus `t` times [MEDIA_SLOPE].
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn with_media_clock(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, Extras { media_clock: true, ..Extras::default() }, None)
     }
 
     /// [Self::new] with colour hints (TL-161): the phase [PHASE_COLOUR], the CAN frames [FRAMES_COLOUR]; the errors
@@ -350,6 +378,7 @@ impl SampleStore {
             drop((p, k));
             more_tracks.extend([track_def_id(&packets), track_def_id(&keys)]);
         }
+        let media = extras.media_clock.then(|| media_tracks(&mut w, &clock)).transpose()?;
         let run = w.id();
         w.close(CloseAs::Closed)?;
         store.set_current(run)?;
@@ -360,6 +389,7 @@ impl SampleStore {
             tracks,
             more: more_tracks,
             device,
+            media,
             _dir: dir,
         })
     }
@@ -674,6 +704,49 @@ fn numbered(mut def: ww_tape::TrackDefOwned, n: u32) -> ww_tape::TrackDefOwned {
         *path = vec![shrink_wrap::prelude::UNib32(n)];
     }
     def
+}
+
+/// The media clock of [SampleStore::with_media_clock].
+///
+/// # Errors
+///
+/// Never for these constants: a clock of 1 GHz.
+pub fn media_clock() -> Result<Clock, SampleError> {
+    Ok(Clock::with_tick_resolution(
+        MEDIA_CLOCK,
+        ClockOrigin::MediaStart,
+        Rate::new(Magnitude::pow10(9)),
+        "cam0".into(),
+    )?)
+}
+
+/// Writes [SampleStore::with_media_clock]'s camera into `w`: its clock, the map to `host`, the frames and the level.
+fn media_tracks(w: &mut StoreWriter, host: &Clock) -> Result<[TrackId; 2], SampleError> {
+    let media = media_clock()?;
+    let number = w.add_clock(&media)?;
+    let mut map = w.add_map_track(&media, host.key(), false)?;
+    let slope = Ratio64::new(MEDIA_SLOPE.0, MEDIA_SLOPE.1).ok_or(SampleError::Empty)?;
+    map.push(&MapSegment::new(Tick(0), None, Tick(MEDIA_AT_NS), slope, 0).ok_or(SampleError::Empty)?)?;
+    let frames = numbered(def("cam0.frames", number), 10);
+    let mut f = w.add_events_track(&frames)?;
+    for k in 0..MEDIA_FRAMES {
+        f.push(Tick(k * MEDIA_FRAME_NS), Tick((k + 1) * MEDIA_FRAME_NS), 0, b"frame")?;
+    }
+    let level = numbered(
+        crate::series::def(
+            "cam0.level",
+            number,
+            (1, Element::I16),
+            Ratio64::new(1_000_000, 1).ok_or(SampleError::Empty)?,
+            Magnitude::pow10(-3),
+        )?,
+        11,
+    );
+    let mut l = w.add_series_track(&level, Tick(0), None, SeriesChain::Own)?;
+    let samples: Vec<i16> = (0..MEDIA_LEVEL_SAMPLES).map(|i| triangle(i * 10)).collect();
+    l.push_samples(&samples)?;
+    drop((map, f, l));
+    Ok([track_def_id(&frames), track_def_id(&level)])
 }
 
 /// A 50 Hz triangle of amplitude 1000 at sample `i` of 10 kHz.

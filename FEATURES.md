@@ -735,8 +735,12 @@ checked against the code on 3 Dec 2026.
 - 🚧 **TL-23 clock-domain-ui**
   - A clock with no map to the view's reference clock gets its own lane group, axis, comb and named head (TL-92,
     CORE-28).
+  - A series on a clock with a map to the view's draws in the view's group through the store's route
+    (`eventfull_timeline/src/widget/routes.rs`).
   - Where: `eventfull_view::lanes`.
-  - Open: a separator with drag handles between domains; tracks kept in their domain; a clock's tracks highlighted.
+  - Tested: `eventfull_timeline/tests/ui/media.rs`.
+  - Open: event, packet, state and icon lanes through a route (they refuse another clock); a separator with drag
+    handles between domains; tracks kept in their domain; a clock's tracks highlighted.
 - 🚧 **TL-24 comments-annotations**
   - User items at an instant or range (notes, flags, labels, grades) and drawings (strokes, shapes, arrows) (API-5,
     MRK-1).
@@ -793,13 +797,17 @@ checked against the code on 3 Dec 2026.
   - Frames on their media clock line up with the host's tracks through a map from the media clock to the view's
     (`PictureLaneInput::map`, a route of the clock graph), each piece of the map tiled on its own; the frame view takes
     the cursor through the route back. A capture fits the map to its packets' arrival (`MapFit`, CORE-28).
-  - Where: `eventfull_view/src/frames/`, `eventfull_gpu/src/pictures/` (TL-108).
+  - In the widget: the host hands a frame source per track (`Timeline::set_frames`); the list's layout finds the
+    frames' clock and route (TL-23), the lane is tiled each frame it is drawn, so a picture decoded later shows on the
+    next repaint; `GpuLanes` draws the pictures (`Body::Pictures`), the widget the stripes and the cursor's outline.
+  - Where: `eventfull_view/src/frames/`, `eventfull_gpu/src/pictures/` (TL-108), `eventfull_timeline/src/widget/pictures.rs`.
   - Tested: `eventfull_view/tests/it/frames.rs`, `eventfull_gpu/tests/it/pictures.rs`; gallery pages Video and Media.
     Through a map: `eventfull_view/tests/it/frames_through.rs` (a 60000/1001 fps proxy beside a 1 kHz sensor, 80 ppm
     drift); `eventfull_packets/tests/it/host_map.rs` (a stored proxy, its map track fitted to arrivals, the store's
-    route, a seek to frames by id).
-  - Open: the picture lane in the widget over a packet track (TL-124, TL-125) with the widget's route (TL-23),
-    thumbnails as results, jump to the source file, 3D orientation, stack traces.
+    route, a seek to frames by id). In the widget: `eventfull_timeline/tests/ui/media.rs`; drawn by `GpuLanes`:
+    `eventfull_gpu/tests/it/pictures.rs`.
+  - Open: thumbnails as results, jump to the source file, a gallery page of a mapped camera in the widget, 3D
+    orientation, stack traces.
 - 🚧 **TL-39 builtin-track-renderers**
   - Items without a decoder show fields by name, else text, else hex (`eventfull_view::decode`, TL-90); media packet and
     key items decode by default.
