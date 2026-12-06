@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eventfull_audio_out::{CpalOut, OpenError};
+use eventfull_audio_out::{CpalOut, OpenError, OutputPeriod, OutputSettings, PERIOD_FRAMES_DEFAULT};
 use eventfull_ffmpeg::synth::{self, Recording};
 use eventfull_ffmpeg::{SoundReader, VideoOptions, VideoReader};
 use eventfull_picture::HwDecode;
@@ -26,7 +26,7 @@ const WANDER_MAX_S: f64 = 0.03;
 
 #[test]
 fn the_synth_tone_plays_on_the_default_device_as_the_clock() {
-    let out = match CpalOut::open_default() {
+    let out = match CpalOut::open_default(OutputSettings::default()) {
         Ok(out) => Arc::new(out),
         Err(e @ (OpenError::NoDevice | OpenError::Device(_))) => {
             eprintln!("skipped: no sound output device on this PC ({e})");
@@ -75,6 +75,7 @@ fn the_synth_tone_plays_on_the_default_device_as_the_clock() {
     player.pause();
     std::thread::sleep(Duration::from_millis(300));
     let from = player.position();
+    eprintln!("the device's latency after a pause: {:.4} s", player.latency().as_secs_f64());
 
     player.play(Speed::FORWARD);
     let started = Instant::now();
@@ -119,6 +120,20 @@ fn the_synth_tone_plays_on_the_default_device_as_the_clock() {
         lead_max - lead_min < WANDER_MAX_S,
         "the position follows the wall: lead from {lead_min:.4} s to {lead_max:.4} s"
     );
+    let period = check_period(&out);
+    eprintln!("output period: {period:?} frames at {} Hz", shape.rate);
     player.pause();
     assert!(out.fault().is_none(), "no fault after play");
+}
+
+/// The default period, asked within the device's range, and the frames the callbacks took: the period.
+fn check_period(out: &CpalOut) -> OutputPeriod {
+    let period = out.period();
+    assert_eq!(period.asked, PERIOD_FRAMES_DEFAULT);
+    if let Some(range) = period.range {
+        let within = PERIOD_FRAMES_DEFAULT.clamp(range.min, range.max);
+        assert_eq!(period.set, Some(within), "the stream asks the default period within the device's range");
+    }
+    assert!(period.callback.is_some_and(|f| f > 0), "the callbacks took frames");
+    period
 }

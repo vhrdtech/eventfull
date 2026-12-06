@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** `CpalOut::open` and `open_default` take `OutputSettings`: a 256-frame period by default, not the device's (TL-191).
 - **Breaking:** `AudioOut` has `latency`; play starts the sound that far ahead of the playhead (TL-190).
 
 ### Fixed

@@ -60,6 +60,8 @@ pub(crate) struct Position {
     heard_max: f64,
     /// The last callback, or the start: the stall watch counts from it. `None` while stopped.
     active_s: Option<f64>,
+    /// Frames the latest callback wrote.
+    frames_last: Option<u64>,
 }
 
 impl Position {
@@ -74,7 +76,13 @@ impl Position {
             line: None,
             heard_max: 0.0,
             active_s: None,
+            frames_last: None,
         }
+    }
+
+    /// Frames the latest callback wrote; none before the first.
+    pub(crate) fn frames_last(&self) -> Option<u64> {
+        self.frames_last
     }
 
     /// The stream started at `now_s`: the stall watch runs from here.
@@ -122,6 +130,7 @@ impl Position {
         });
         self.written += frames;
         self.sound += sound;
+        self.frames_last = Some(frames);
         if self.active_s.is_some() {
             self.active_s = Some(now_s);
         }

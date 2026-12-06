@@ -7,7 +7,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{Device, ErrorKind, FromSample, OutputCallbackInfo, SampleFormat, SizedSample, Stream, StreamConfig};
+use cpal::{
+    BufferSize, Device, ErrorKind, FromSample, OutputCallbackInfo, SampleFormat, SizedSample, Stream, StreamConfig, SupportedBufferSize,
+};
 use eventfull_player::{AudioFault, AudioOut, Heard, SoundFeed};
 use eventfull_sound::SoundShape;
 
@@ -18,6 +20,48 @@ pub const START_WAIT_MAX: Duration = Duration::from_secs(5);
 
 /// Commands waiting for the device's thread.
 const COMMANDS_MAX: usize = 4;
+
+/// The output period asked by default, in frames: 5.3 ms at 48 kHz, short enough that sound follows play at once.
+pub const PERIOD_FRAMES_DEFAULT: u32 = 256;
+
+/// How a [CpalOut] asks its device to play.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputSettings {
+    /// Frames each callback takes, asked of the device and clamped to the range it supports. A sound server's own
+    /// period (a PipeWire quantum of 1024 frames, 21 ms at 48 kHz) is audible after play; a short one is not.
+    pub period_frames: u32,
+}
+
+impl Default for OutputSettings {
+    fn default() -> Self {
+        Self { period_frames: PERIOD_FRAMES_DEFAULT }
+    }
+}
+
+/// The periods a device takes, in frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeriodRange {
+    /// The shortest.
+    pub min: u32,
+    /// The longest.
+    pub max: u32,
+}
+
+/// The output period, in frames: what was asked, what the device's range let the stream ask, and what it runs at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputPeriod {
+    /// The period [OutputSettings] asked.
+    pub asked: u32,
+    /// The periods the device takes; none where it names no range.
+    pub range: Option<PeriodRange>,
+    /// The period the stream asked, clamped to the device's range; none where the device names no range or refused
+    /// it: its own default.
+    pub set: Option<u32>,
+    /// The period the stream says it runs at, once started.
+    pub stream: Option<u32>,
+    /// The frames the latest callback took, once one ran.
+    pub callback: Option<u32>,
+}
 
 /// Which output device to open.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +134,8 @@ struct Shared {
     opened: Instant,
     position: Mutex<Position>,
     fault: Mutex<Option<AudioFault>>,
+    /// The period asked, set and run at by the stream; the callbacks' own is in `position`.
+    period: Mutex<OutputPeriod>,
 }
 
 impl Shared {
@@ -103,6 +149,10 @@ impl Shared {
 
     fn fault(&self) -> MutexGuard<'_, Option<AudioFault>> {
         self.fault.lock().expect("the device fault's lock is not poisoned")
+    }
+
+    fn period(&self) -> MutexGuard<'_, OutputPeriod> {
+        self.period.lock().expect("the output period's lock is not poisoned")
     }
 
     /// Keeps the first fault: later ones follow from it.
@@ -138,17 +188,17 @@ impl core::fmt::Debug for CpalOut {
 }
 
 impl CpalOut {
-    /// Opens the device `choice` names in its own rate and channels.
+    /// Opens the device `choice` names in its own rate and channels, played as `settings` ask.
     ///
     /// # Errors
     ///
     /// No such device, a device that refuses or does not answer, or a sample format this crate does not convert to.
-    pub fn open(choice: DeviceChoice) -> Result<Self, OpenError> {
+    pub fn open(choice: DeviceChoice, settings: OutputSettings) -> Result<Self, OpenError> {
         let (reply, opened) = mpsc::sync_channel(1);
         let (commands, receive) = mpsc::sync_channel(COMMANDS_MAX);
         let thread = std::thread::Builder::new()
             .name("eventfull-audio-out".to_owned())
-            .spawn(move || device_thread(&choice, &reply, &receive))
+            .spawn(move || device_thread(&choice, settings, &reply, &receive))
             .map_err(OpenError::Spawn)?;
         let (shape, shared) = match opened.recv_timeout(START_WAIT_MAX) {
             Ok(Ok(opened)) => opened,
@@ -161,13 +211,19 @@ impl CpalOut {
         Ok(Self { shape, shared, commands, thread: Mutex::new(Some(thread)) })
     }
 
-    /// Opens the system's default output device.
+    /// Opens the system's default output device, played as `settings` ask.
     ///
     /// # Errors
     ///
     /// As [CpalOut::open].
-    pub fn open_default() -> Result<Self, OpenError> {
-        Self::open(DeviceChoice::Default)
+    pub fn open_default(settings: OutputSettings) -> Result<Self, OpenError> {
+        Self::open(DeviceChoice::Default, settings)
+    }
+
+    /// The output period: asked, set within the device's range, and run at by the stream and its callbacks.
+    pub fn period(&self) -> OutputPeriod {
+        let callback = self.shared.position().frames_last().and_then(|f| u32::try_from(f).ok());
+        OutputPeriod { callback, ..*self.shared.period() }
     }
 }
 
@@ -242,8 +298,13 @@ impl Drop for CpalOut {
 
 /// The device's thread: opens the device, answers with its shape, then builds and drops streams on command. cpal's
 /// streams stay on the thread that built them, which some platforms require.
-fn device_thread(choice: &DeviceChoice, reply: &SyncSender<Result<(SoundShape, Arc<Shared>), OpenError>>, commands: &Receiver<Command>) {
-    let opened = match open_device(choice) {
+fn device_thread(
+    choice: &DeviceChoice,
+    settings: OutputSettings,
+    reply: &SyncSender<Result<(SoundShape, Arc<Shared>), OpenError>>,
+    commands: &Receiver<Command>,
+) {
+    let mut opened = match open_device(choice, settings) {
         Ok(o) => o,
         Err(e) => {
             // an error: the opener gave up waiting
@@ -255,6 +316,13 @@ fn device_thread(choice: &DeviceChoice, reply: &SyncSender<Result<(SoundShape, A
         opened: Instant::now(),
         position: Mutex::new(Position::new(opened.shape.rate.get())),
         fault: Mutex::new(None),
+        period: Mutex::new(OutputPeriod {
+            asked: settings.period_frames,
+            range: opened.range,
+            set: opened.set,
+            stream: None,
+            callback: None,
+        }),
     });
     if reply.send(Ok((opened.shape, Arc::clone(&shared)))).is_err() {
         return;
@@ -264,7 +332,7 @@ fn device_thread(choice: &DeviceChoice, reply: &SyncSender<Result<(SoundShape, A
         match command {
             Command::Start(feed, started) => {
                 stream = None;
-                let r = build(&opened, feed, &shared).and_then(|s| {
+                let r = build_in_range(&mut opened, feed, &shared).and_then(|s| {
                     s.play().map_err(|e| fault_of(&e))?;
                     shared.position().started(shared.now_s());
                     Ok(s)
@@ -298,9 +366,13 @@ struct Opened {
     config: StreamConfig,
     format: SampleFormat,
     shape: SoundShape,
+    /// The periods the device takes; none where it names no range.
+    range: Option<PeriodRange>,
+    /// The period the configuration asks; none for the device's default.
+    set: Option<u32>,
 }
 
-fn open_device(choice: &DeviceChoice) -> Result<Opened, OpenError> {
+fn open_device(choice: &DeviceChoice, settings: OutputSettings) -> Result<Opened, OpenError> {
     let host = cpal::default_host();
     let device = match choice {
         DeviceChoice::Default => host.default_output_device(),
@@ -334,7 +406,35 @@ fn open_device(choice: &DeviceChoice) -> Result<Opened, OpenError> {
         rate: NonZeroU32::new(rate).ok_or(OpenError::Shape)?,
         channels: NonZeroU16::new(channels).ok_or(OpenError::Shape)?,
     };
-    Ok(Opened { device, config: default.config(), format, shape })
+    let range = range_of(*default.buffer_size());
+    let set = range.map(|r| settings.period_frames.clamp(r.min, r.max));
+    let mut config = default.config();
+    config.buffer_size = set.map_or(BufferSize::Default, BufferSize::Fixed);
+    Ok(Opened { device, config, format, shape, range, set })
+}
+
+/// The periods a device names; none where it names none, or a range that holds none.
+fn range_of(supported: SupportedBufferSize) -> Option<PeriodRange> {
+    match supported {
+        SupportedBufferSize::Range { min, max } if min <= max => Some(PeriodRange { min, max }),
+        SupportedBufferSize::Range { .. } | SupportedBufferSize::Unknown => None,
+    }
+}
+
+/// Builds the stream at the period set, or at the device's default where the device refuses that period; notes the
+/// period the stream runs at.
+fn build_in_range(opened: &mut Opened, feed: SoundFeed, shared: &Arc<Shared>) -> Result<Stream, AudioFault> {
+    let stream = match build(opened, feed.clone(), shared) {
+        Err(_) if opened.set.is_some() => {
+            opened.set = None;
+            opened.config.buffer_size = BufferSize::Default;
+            shared.period().set = None;
+            build(opened, feed, shared)?
+        }
+        r => r?,
+    };
+    shared.period().stream = stream.buffer_size().ok();
+    Ok(stream)
 }
 
 /// Sample formats the stream converts the feed's f32 to.
@@ -418,5 +518,14 @@ mod tests {
         assert!(ends_stream(ErrorKind::BackendError));
         assert!(!ends_stream(ErrorKind::Xrun));
         assert!(!ends_stream(ErrorKind::RealtimeDenied));
+    }
+
+    #[test]
+    fn a_device_range_holds_its_periods_or_is_none() {
+        let range = range_of(SupportedBufferSize::Range { min: 64, max: 8192 });
+        assert_eq!(range, Some(PeriodRange { min: 64, max: 8192 }));
+        assert_eq!(range_of(SupportedBufferSize::Unknown), None, "no range: the device's default");
+        let backwards = SupportedBufferSize::Range { min: 512, max: 64 };
+        assert_eq!(range_of(backwards), None, "a range that holds none: the device's default");
     }
 }

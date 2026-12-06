@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use egui::{RichText, Sense, Ui, UiBuilder, vec2};
-use eventfull_audio_out::CpalOut;
+use eventfull_audio_out::{CpalOut, OutputSettings};
 use eventfull_ffmpeg::{DecodeThreads, SoundReader, VideoOptions, VideoReader, probe};
 use eventfull_gpu::pictures::paint_picture_lane;
 use eventfull_picture::HwDecode;
@@ -243,7 +243,7 @@ impl Session {
         };
         let out: Option<Arc<dyn AudioOut>> = match (out, sound.is_some()) {
             (given @ Some(_), _) => given,
-            (None, true) => match CpalOut::open_default() {
+            (None, true) => match CpalOut::open_default(OutputSettings::default()) {
                 Ok(o) => Some(Arc::new(o)),
                 Err(e) => {
                     notes.push(format!("no sound device: {e}"));
