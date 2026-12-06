@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.73.0] - 2026-12-06
+
 ### Added
 
 - `Call::EditItems`: user items put and deleted in one entry, all or none; core wire w4.2 (TL-164, TL-165).

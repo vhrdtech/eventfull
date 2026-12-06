@@ -217,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_core"
-version = "0.72.0"
+version = "0.73.0"
 dependencies = [
  "eventfull_time",
  "exact_units",
@@ -237,7 +237,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_store"
-version = "0.72.0"
+version = "0.73.0"
 dependencies = [
  "blake3",
  "eventfull_core",
@@ -255,7 +255,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_store_ops"
-version = "0.72.0"
+version = "0.73.0"
 dependencies = [
  "eventfull_core",
  "eventfull_store",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_time"
-version = "0.72.0"
+version = "0.73.0"
 dependencies = [
  "exact_units",
  "shrink_wrap",
