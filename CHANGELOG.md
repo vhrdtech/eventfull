@@ -38,6 +38,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `state_at` returns `Result`; `records` holds no state puts, read them with `state_records` (TL-194).
 - A bad block of puts shows in `damage` when a read meets it, not at open (TL-194).
 - A state lane's reads and `items` of a range read only the blocks of the puts they show (TL-194).
+- ww_tape 0.25.0: each state track's puts in lists of their own, page rows with tick ranges (TL-194).
 
 ## [0.79.1] - 2026-12-07
 
