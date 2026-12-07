@@ -5,7 +5,8 @@
 //! with `GAPS=` gaps spread evenly (default 0), each a new grid. The chain's cost at open grows with its entries, not
 //! its bytes, so small chunks stand in for large ones. Then, the page cache warm from the write, the medians of
 //! [REPS] fresh readers: the open (every piece's index read), the series timeline on it (a chunk head per grid and per
-//! piece), and the summaries of a zoomed-out lane (about 1600 nodes over the track).
+//! piece), and the summaries of a zoomed-out lane (about 1600 nodes over the track); and what such a first look
+//! allocates.
 
 use std::time::Instant;
 
@@ -118,8 +119,15 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         since_ms(t)
     });
     println!("open {opened:9.1} ms   series timeline {timed:9.1} ms   summaries level {level} ({nodes} nodes) {zoomed:9.1} ms");
+    // what a first look asks the allocator for, freed or kept: an upper bound of what the reader holds after it
+    let looked = crate::allocs::count(|| {
+        let r = open();
+        r.chain_of(id).series_timeline(id).expect("timeline");
+        r.chain_of(id).series_summaries(id, level, all.clone()).expect("summaries");
+        std::hint::black_box(&r);
+    });
     println!(
-        "first list: {:.1} ms; open per entry {:.0} ns",
+        "first list: {:.1} ms; open per entry {:.0} ns; first look allocates {looked}",
         opened + timed + zoomed,
         opened * 1e6 / found as f64
     );
