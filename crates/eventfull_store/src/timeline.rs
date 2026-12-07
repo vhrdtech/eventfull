@@ -846,7 +846,6 @@ impl Timeline {
             }
             return;
         }
-        // a state track's items are puts, in no chunk: they read as an open part
         // a state track's items are puts, in no chunk: they read as an open part, each payload when a read reaches it
         let (unsealed, suspect, state) = match chain.state_part(track) {
             Ok(Some(part)) => (
