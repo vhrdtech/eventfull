@@ -1149,7 +1149,7 @@ checked against the code on 3 Dec 2026.
     items, bytes and gaps kept, a group opened through the page cache when a lookup needs its chunks. Verdict cells
     are given by first item when a read checks a chunk; counts of a range come from the cells' segments.
   - Verify, strict and prefix summaries, salvage, residency, explain, byte counts and checkpoints' span checks read
-    by range; the first build reads every page once and lists the summary blocks.
+    by range; the first build reads every chunk page once.
   - Where: `eventfull_store/src/read/series_dir.rs`, `verdicts.rs` (`counts_in`). Tested: `tests/it/chunk_list.rs`
     (`a_paged_directory_reads_as_the_whole_list`).
   - Samples of a range read the pages holding its chunks (`chunks_in`), a chunk the timeline refused among them.
@@ -1158,7 +1158,9 @@ checked against the code on 3 Dec 2026.
     dropped pieces' pages go. The directory is made again from the groups of pages kept, unread.
   - Where: `eventfull_store/src/read/refresh.rs`, `chunk_list.rs`, `series_dir.rs` (`DirKept`). Tested:
     `tests/it/chunk_list.rs` (`a_refreshed_reader_keeps_its_list_paged`), `tests/it/memory.rs`.
-  - Open: summary listing from the level's own entry list (ww_tape W3).
+  - Summary blocks are listed per level on first ask from that level's own pages (ww_tape 0.23 lists, FMT-22), each
+    piece's kept across a refresh: no chunk page is read for them, no summary page for chunks.
+  - Where: `eventfull_store/src/read/chunk_list.rs` (`LevelPages`, `paged_summaries`). Tested: `tests/it/chunk_list.rs`.
 - ✅ **TL-99 packet-rows**
   - With time down, events draw as packet rows (`packets::layout_into`, `Decoder::packet`); a selected row opens an
     inspector card.

@@ -194,6 +194,7 @@ impl<P: PieceSources> ChainReader<P> {
             if numbers.is_empty() && !lineage {
                 continue;
             }
+            let (pages, summaries) = super::chunk_list::LevelPages::split(pages);
             let piece = super::chunk_list::PagedPiece {
                 piece: i,
                 source: at.source,
@@ -202,7 +203,7 @@ impl<P: PieceSources> ChainReader<P> {
                 lineage,
                 pages,
                 stretches: found.pages.stretches.get(&id).cloned().flatten(),
-                summaries: std::sync::OnceLock::new(),
+                summaries,
             };
             added.pages.entry(id).or_default().push(piece);
         }

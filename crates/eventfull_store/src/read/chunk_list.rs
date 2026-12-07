@@ -4,8 +4,8 @@
 //! a series track's list stay on disk ([PagedPiece]). A read of a range of items takes the pages whose rows hold it
 //! ([ChainReader::chunks_in]), kept in a page cache of its reader that a budget bounds
 //! ([ChainReader::set_index_pages_bytes_max]). A read of the whole list ([ChainReader::chunks]) reads every page once
-//! and keeps the list, as an open kept it before. The track's summary blocks are listed by the first build of its
-//! directory, which reads every page once (`read/series_dir.rs`), and kept per piece.
+//! and keeps the list, as an open kept it before. The track's summary blocks are listed per level on first ask from that
+//! level's own pages ([PagedPiece::summaries]), each piece's kept: no chunk page is read for them.
 //!
 //! A refresh keeps the pages: the pieces it finds closed are paged as an open pages them and appended, the pieces it
 //! drops let go with their pages; a page is kept in the cache by its piece's number in the reader, which a drop keeps.
@@ -22,6 +22,7 @@ use eventfull_core::TrackId;
 use ww_tape::index::IndexEntry;
 use ww_tape::reader::DefinitionsAt;
 use ww_tape::{BlockKind, ByteSource, IndexPage, ItemNum, PageRow, PieceInfo, ReadError, StretchRow, TapeReader};
+use ww_tape_summary::LEVEL_MAX;
 
 use super::{ChainReader, ChunkRef, Damage, Held, chunk_ref, series_summaries::keep_fullest, source_err};
 use crate::error::StoreError;
@@ -104,12 +105,32 @@ pub(crate) struct PagedPiece {
     ///
     /// [Described::reads]: crate::describe::Described::reads
     pub lineage: bool,
+    /// The pages of its chunks' lists: events and series chunks of every level
     pub pages: Vec<IndexPage>,
     /// The track's stretches as the piece states them, in sample order: None where it states none or they don't read
     pub stretches: Option<Arc<[StretchRow]>>,
-    /// The track's summary blocks its pages list, by level in page order: set by the first build of the track's
-    /// directory that reads all its pages
-    pub summaries: OnceLock<BTreeMap<u8, Vec<ChunkRef>>>,
+    /// The pages of its summary blocks' lists by level, the blocks they list read on first ask
+    pub summaries: BTreeMap<u8, LevelPages>,
+}
+
+/// The pages of one summary level of a track in a piece, of every tree, and the blocks they list in page order, read
+/// on first ask.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LevelPages {
+    pub pages: Vec<IndexPage>,
+    pub blocks: OnceLock<Vec<ChunkRef>>,
+}
+
+impl LevelPages {
+    /// `pages`, a piece's pages of one track, as its chunks' pages and its summary levels' pages.
+    pub(crate) fn split(pages: Vec<IndexPage>) -> (Vec<IndexPage>, BTreeMap<u8, Self>) {
+        let (summary, chunks): (Vec<IndexPage>, Vec<IndexPage>) = pages.into_iter().partition(|p| p.key.kind == BlockKind::Summary);
+        let mut levels: BTreeMap<u8, Self> = BTreeMap::new();
+        for p in summary {
+            levels.entry(p.key.level).or_default().pages.push(p);
+        }
+        (chunks, levels)
+    }
 }
 
 impl PagedPiece {
@@ -134,34 +155,23 @@ impl PagedPiece {
 pub(crate) struct ChunkList {
     pieces: Vec<PagedPiece>,
     full: OnceLock<Full>,
-    /// The track's summary blocks by level, each by first item, those held with those of the pages
-    summaries: OnceLock<BTreeMap<u8, Held<ChunkRef>>>,
+    /// The track's summary blocks of each level, by first item, those held with those of the pages: listed on first ask
+    summaries: [OnceLock<Held<ChunkRef>>; LEVELS],
 }
+
+/// Summary levels a track may have.
+const LEVELS: usize = LEVEL_MAX as usize + 1;
 
 impl ChunkList {
     /// The list of the pages of `pieces`, in chain order.
     pub(crate) fn new(pieces: Vec<PagedPiece>) -> Self {
-        Self { pieces, full: OnceLock::new(), summaries: OnceLock::new() }
+        Self { pieces, full: OnceLock::new(), summaries: Default::default() }
     }
 
-    /// Whether its summary blocks are listed.
-    pub(super) fn has_summaries(&self) -> bool {
-        self.summaries.get().is_some()
-    }
-
-    /// List `found`, the track's summary blocks by level in chain order, as an open lists them: of one first item and
-    /// count the first in chain order, of one first item the fullest. Two threads may list them at once: the first
-    /// one is kept, the same.
-    pub(super) fn set_summaries(&self, found: BTreeMap<u8, Vec<ChunkRef>>) {
-        let listed = found
-            .into_iter()
-            .map(|(l, mut v)| {
-                v.sort_by_key(|c| (c.piece, c.offset));
-                keep_fullest(&mut v);
-                (l, Held::from(v))
-            })
-            .collect();
-        _ = self.summaries.set(listed);
+    /// Its summary levels listed with blocks, each with them by first item.
+    fn listed_levels(&self) -> impl Iterator<Item = (u8, &Held<ChunkRef>)> {
+        let listed = (0..=LEVEL_MAX).zip(&self.summaries).filter_map(|(l, s)| Some((l, s.get()?)));
+        listed.filter(|(_, refs)| !refs.is_empty())
     }
 
     /// The paged pieces, in chain order.
@@ -212,7 +222,7 @@ impl ChunkList {
     /// changed.
     pub(super) fn changed(&mut self) {
         self.full = OnceLock::new();
-        self.summaries = OnceLock::new();
+        self.summaries = Default::default();
     }
 }
 
@@ -298,15 +308,12 @@ fn page_bytes(entries: &[IndexEntry]) -> usize {
     entries.len().saturating_mul(size_of::<IndexEntry>())
 }
 
-/// The chunks and summary blocks `entries` of a page of `pp` give a reader, as an open takes them.
-pub(super) fn page_refs(pp: &PagedPiece, entries: &[IndexEntry], chunks: &mut Vec<ChunkRef>, summaries: &mut BTreeMap<u8, Vec<ChunkRef>>) {
-    for e in entries.iter().filter(|e| pp.takes(e.number)) {
-        match e.kind {
-            BlockKind::Events | BlockKind::Series => chunks.push(chunk_ref(pp.piece, pp.start, e)),
-            BlockKind::Summary => summaries.entry(e.level).or_default().push(chunk_ref(pp.piece, pp.start, e)),
-            _ => {}
-        }
-    }
+/// The chunks `entries` of a chunk page of `pp` give a reader, as an open takes them.
+pub(super) fn page_refs(pp: &PagedPiece, entries: &[IndexEntry], chunks: &mut Vec<ChunkRef>) {
+    let taken = entries
+        .iter()
+        .filter(|e| pp.takes(e.number) && matches!(e.kind, BlockKind::Events | BlockKind::Series));
+    chunks.extend(taken.map(|e| chunk_ref(pp.piece, pp.start, e)));
 }
 
 /// The damage of page `page` of piece `info` in source `source`, whose entries don't read: its entries' bytes, the
@@ -365,8 +372,12 @@ impl<P: PieceSources> ChainReader<P> {
 
     /// The entries of page `k` of `pp`, read from `src`; the damage it is where its bytes don't read.
     pub(super) fn read_page(&self, src: &P::Source, pp: &PagedPiece, k: usize) -> Result<Result<Vec<IndexEntry>, Damage>, StoreError> {
+        self.read_index_page(src, pp, pp.pages.get(k).expect("k names a page of the piece"))
+    }
+
+    /// The entries of `page` of `pp`, read from `src`; the damage it is where its bytes don't read.
+    fn read_index_page(&self, src: &P::Source, pp: &PagedPiece, page: &IndexPage) -> Result<Result<Vec<IndexEntry>, Damage>, StoreError> {
         let info = self.piece_info(pp.piece).expect("a paged piece is a piece of this reader");
-        let page = pp.pages.get(k).expect("k names a page of the piece");
         match page.read_entries(src, info) {
             Ok(e) => Ok(Ok(e)),
             // the source failing is no fact of the page: the read fails, and the next one reads it again
@@ -394,7 +405,7 @@ impl<P: PieceSources> ChainReader<P> {
             let src = self.sources.open(pp.source)?;
             for k in 0..pp.pages.len() {
                 match self.read_page(&src, pp, k)? {
-                    Ok(e) => page_refs(pp, &e, &mut chunks, &mut BTreeMap::new()),
+                    Ok(e) => page_refs(pp, &e, &mut chunks),
                     Err(d) => self.page_failed(d),
                 }
             }
@@ -414,22 +425,64 @@ impl<P: PieceSources> ChainReader<P> {
         }
     }
 
-    /// The summary blocks of a series track paged in `list` by level: listed by the first build of its directory.
-    fn paged_summaries<'a>(&self, track: TrackId, list: &'a ChunkList) -> Result<&'a BTreeMap<u8, Held<ChunkRef>>, StoreError> {
-        if list.summaries.get().is_none() {
-            self.series_dir(track)?;
+    /// The summary blocks of level `level` of a series track paged in `list`, by first item, listed on first ask as an
+    /// open lists them: those held and those of each piece's pages of the level, of one first item and count the first
+    /// in chain order, of one first item the fullest. No page of another level or of chunks is read.
+    fn paged_summaries<'a>(&self, track: TrackId, list: &'a ChunkList, level: u8) -> Result<&'a Held<ChunkRef>, StoreError> {
+        static NONE: Held<ChunkRef> = Held::new();
+        let Some(slot) = list.summaries.get(usize::from(level)) else {
+            return Ok(&NONE);
+        };
+        if let Some(held) = slot.get() {
+            return Ok(held);
         }
-        Ok(list.summaries.get().expect("the directory's first build lists the summary blocks"))
+        let mut all: Vec<ChunkRef> = self.summaries.get(&(track.0, level)).map(Held::to_vec).unwrap_or_default();
+        for pp in &list.pieces {
+            if let Some(lp) = pp.summaries.get(&level) {
+                all.extend(self.level_blocks(pp, lp)?);
+            }
+        }
+        all.sort_by_key(|c| (c.piece, c.offset));
+        keep_fullest(&mut all);
+        // two threads may list them at once: the first one kept, the same
+        _ = slot.set(Held::from(all));
+        Ok(slot.get().expect("set just now, or by another thread"))
     }
 
-    /// The summary blocks of track `track` by level, each by first item; a series track's paged ones listed by the
-    /// first build of its directory.
+    /// The summary blocks the pages `lp` of `pp` list, in page order, read on first ask and kept: a page that doesn't
+    /// read gives none, which is damage.
+    fn level_blocks<'a>(&self, pp: &PagedPiece, lp: &'a LevelPages) -> Result<&'a [ChunkRef], StoreError> {
+        if let Some(b) = lp.blocks.get() {
+            return Ok(b);
+        }
+        let src = self.sources.open(pp.source)?;
+        let mut blocks = Vec::new();
+        for page in &lp.pages {
+            match self.read_index_page(&src, pp, page)? {
+                Ok(e) => {
+                    let taken = e.iter().filter(|e| pp.takes(e.number) && e.kind == BlockKind::Summary);
+                    blocks.extend(taken.map(|e| chunk_ref(pp.piece, pp.start, e)));
+                }
+                Err(d) => self.page_failed(d),
+            }
+        }
+        _ = lp.blocks.set(blocks);
+        Ok(lp.blocks.get().expect("set just now, or by another thread"))
+    }
+
+    /// The summary blocks of track `track` by level, each by first item, levels without blocks left out; a series
+    /// track's paged ones listed per level on first ask ([Self::summary_refs]), all at once.
     pub(super) fn summary_levels(&self, track: TrackId) -> Result<impl Iterator<Item = (u8, &Held<ChunkRef>)>, StoreError> {
-        let (paged, held) = match self.paged.get(&track.0) {
-            Some(list) => (Some(self.paged_summaries(track, list)?.iter().map(|(l, v)| (*l, v))), None),
-            None => (None, Some(self.summaries.range((track.0, 0)..=(track.0, u8::MAX)).map(|((_, l), v)| (*l, v)))),
-        };
-        Ok(paged.into_iter().flatten().chain(held.into_iter().flatten()))
+        let list = self.paged.get(&track.0);
+        if let Some(list) = list {
+            for l in 0..=LEVEL_MAX {
+                self.paged_summaries(track, list, l)?;
+            }
+        }
+        let held = list
+            .is_none()
+            .then(|| self.summaries.range((track.0, 0)..=(track.0, u8::MAX)).map(|((_, l), v)| (*l, v)));
+        Ok(list.into_iter().flat_map(ChunkList::listed_levels).chain(held.into_iter().flatten()))
     }
 
     /// The chunks of events track `track`, all held: only a series track's list is paged.
@@ -484,12 +537,12 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(listed(found).last().copied())
     }
 
-    /// The summary blocks of track `track` at `level`, by first item; a series track's paged ones listed by the first
-    /// build of its directory.
+    /// The summary blocks of track `track` at `level`, by first item; a series track's paged ones listed on first ask
+    /// from the level's own pages.
     pub(super) fn summary_refs(&self, track: TrackId, level: u8) -> Result<&Held<ChunkRef>, StoreError> {
         static NONE: Held<ChunkRef> = Held::new();
         match self.paged.get(&track.0) {
-            Some(list) => Ok(self.paged_summaries(track, list)?.get(&level).unwrap_or(&NONE)),
+            Some(list) => self.paged_summaries(track, list, level),
             None => Ok(self.summaries.get(&(track.0, level)).unwrap_or(&NONE)),
         }
     }
@@ -562,7 +615,7 @@ impl<P: PieceSources> ChainReader<P> {
             }
         };
         let mut chunks = Vec::new();
-        page_refs(pp, &entries, &mut chunks, &mut BTreeMap::new());
+        page_refs(pp, &entries, &mut chunks);
         Ok(chunks)
     }
 }

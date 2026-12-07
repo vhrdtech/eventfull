@@ -1675,7 +1675,8 @@ mod every_shape {
                             page_entries: u32::try_from(ix.entries_per_page()).expect("a page size the block states"),
                         };
                         let rows: Vec<(ww_tape::TrackId, Vec<ww_tape::StretchRow>)> = ix
-                            .tracks()
+                            .lists()
+                            .filter(|list| list.key == ww_tape::index::ListKey::SERIES)
                             .filter_map(|list| {
                                 let rows = ix.stretches(&list).expect("stretches of a block that reads")?;
                                 Some((list.track_id, rows.collect()))

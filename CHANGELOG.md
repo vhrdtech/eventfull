@@ -19,6 +19,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A series track's chunk directory and verdict counts are built per index page, not from the whole list (TL-98).
 - Series samples of a range read only the index pages of its chunks; `chunks_visited` counts those chunks (TL-98).
 - A refresh keeps series lists paged: new and finished pieces are paged, dropped pieces' pages go (TL-98).
+- **Breaking:** takes ww_tape 0.23.0: final indexes list each track by kind and level; older readers refuse them (TL-98).
+- Series summary blocks are listed per level from that level's own index pages, not by the directory build (TL-98).
 
 ## [0.79.1] - 2026-12-07
 
