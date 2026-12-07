@@ -1178,8 +1178,8 @@ checked against the code on 3 Dec 2026.
     first lookup and claims its chunks' verdict cells (an entry other than the one judged is `EntriesDiffer`); a page
     that doesn't read is damage where a read reaches it. The live writer's whole directory sits behind the same
     `EventDir`. Searches give the chunk found with its group; walks hold it; leaf nodes are kept apart. Cells given
-    out of order fill segments of their own, so counts stay per segment. Relations and `state_at` read whole lists
-    until E6 (`read/relations.rs`, `read/mod.rs` `state_at`).
+    out of order fill segments of their own, so counts stay per segment. Relations and `state_at` go through page rows
+    and the state records (below).
   - Where: `eventfull_store/src/read/events/dir.rs`, `paged_dir.rs`, `event_nodes.rs`, `verdicts.rs`. Tested:
     `read/events/paged_tests.rs`, `tests/it/chunk_list.rs` (`an_events_bad_page_is_damage_where_a_read_reaches_it`,
     `warm_events_reads_allocate_nothing`), `verdicts.rs` (`counts_over_batches_claimed_out_of_order`).
@@ -1189,6 +1189,25 @@ checked against the code on 3 Dec 2026.
     periodic count 1233 to 1268 ns (within noise), scan 0.74 to 0.70 ns/item; `store_open` closed 1 h 5.0 to 1.0 ms.
     Segments of 2000 points, warm, at 1, 100 and 500 items a point: bursty 29, 695, 285 to 41, 952, 498 µs; periodic
     124, 491, 287 to 172, 690, 524 µs. Each directory lookup costs about 5 ns more, about 12 of them a segment.
+  - `state_at` reads no index page: it searches the state track's items by start, kept per reader until its records
+    change (`state_order`), instead of building every item. The state records are still read at open (TL-194).
+  - Where: `eventfull_store/src/read/mod.rs` (`state_at`, `state_order`). Tested: `tests/it/chunk_list.rs`
+    (`a_state_at_reads_no_index_page`), `tests/it/memory.rs` (`the_records_of_dropped_pieces_go_with_them`).
+  - Relation lookups read only the pages that may hold their answer: a value by item, the range relation's values by
+    the page rows' ranges, the enclosing late item by ticks, through an interval index of the rows (`Rows`). A
+    lookup by another relation lists the chunks whole once. Stretches between breaks are counted from the hits.
+  - Where: `eventfull_store/src/read/relations.rs`, `chunk_list.rs` (`PageIndex`, `chunks_where`). Tested:
+    `tests/it/chunk_list.rs` (`a_relation_lookup_reads_only_the_pages_that_can_hold_its_answer`), `relations.rs`.
+  - A value's chunk found through the pages is remembered by the lookups once it is also the one found for its first
+    item, so a warm value is a search of the chunks known (`chain_holding`, at most 64 Ki), allocating nothing.
+  - Bench `relations` (10 M items): a fresh reader's lookups made in 6 µs (566 before, the whole list read); warm
+    value 280 ns (334 before), children 1.9 µs (1.7 before; interleaved under load, 2.1 to 2.6 against 1.4 to 2.4).
+    `store_open` the same: closed open_read 1.0 ms.
+  - Whole lists kept: `sealed.rs` and `resume.rs` (a resume, once: the writer's path), `parts.rs` (a backfill part's
+    walk by tick needs every chunk), `origin.rs` (searched by stretch, a key the page rows don't carry), `items`
+    (its order check needs every chunk), `directory_kept` (each chunk's verdict cell for `items`, chunk reads and the
+    timeline's merge). Event reads list none: `lost_tail` takes the last chunk from the paged directory's last group,
+    leaf nodes come per group from the item tree (`event_nodes.rs`).
   - Benches `event_reads` (10 M items, warm) and `store_open` (1 h, 4 h) show no change past their run-to-run noise:
     bursty get 257 to 435 ns before, 322 to 795 ns after; closed open_read 1.0 ms both.
   - Where: `eventfull_store/src/read/chunk_list.rs` (`paged_entries`, `summary_refs_in`), `project_index.rs`,
@@ -1539,6 +1558,10 @@ checked against the code on 3 Dec 2026.
     `edit/mod.rs` (`Editor::paste_from`); `eventfull_timeline/src/widget/edit.rs`, `widget/mod.rs`.
   - Tested: timeline kittest `a_clip_writer_takes_every_clip_edit_and_the_project_stays`; the TL-164 to TL-167 kittests
     through the editor's own writer.
+- 📋 **TL-194 paged-state-records**
+  - A prefix open reads every state record of a closed piece (Records pages, `STATE_TRACK_ID`). Paging them as the
+    chunk entries are would let `state_at` read only the pages before its tick.
+  - Where: `eventfull_store/src/read/mod.rs` (`records`, `take_state`), `refresh.rs`.
 - ✅ **TL-184 steady-series-pan**
   - A pan moves a series lane's picture and changes none of it, a pan by a part of a point too: a window that follows
     a live run draws each frame the one before, moved by whole pixels.

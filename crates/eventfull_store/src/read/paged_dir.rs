@@ -1196,7 +1196,7 @@ impl<P: PieceSources> ChainReader<P> {
                 debug_assert!(false, "a directory's pages are those of the track's list");
                 continue;
             };
-            let d = self.page_chunks_to(track.0, list, (n, k), &mut chunks)?;
+            let d = self.page_chunks_to(track.0, list, (n, k), &|_| true, &mut chunks)?;
             bad = bad.or(d);
         }
         Ok((chunks, bad))

@@ -141,6 +141,7 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     }
     let done = w.close(CloseAs::Closed)?;
     let bytes = crate::run_file::bytes(dir.path())?;
+    let first = first_lookups(dir.path(), done.id, id, n)?;
     let r = crate::run_file::open(dir.path(), done.id)?;
     let rel = Relations::of_chain(&r.events, None, id)?;
     let key = rel.relation("key").ok_or("key")?;
@@ -151,11 +152,53 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(scanned.items.len() as u64, (0..n as u64).filter(|i| key_of(*i) == 7).count() as u64);
     println!(
         "relations {n} items: write {plain_ns:.1} ns/item plain, {related_ns:.1} with 2 values; {:.2} B/item on disk (both tracks) | \
-         children {children_ns:.0} ns, value {value_ns:.0} ns (warm reader) | key scan {scan_ms:.1} ms ({} chunks){live}",
+         {first} | children {children_ns:.0} ns, value {value_ns:.0} ns (warm reader) | key scan {scan_ms:.1} ms ({} chunks){live}",
         bytes as f64 / n as f64,
         n.div_ceil(4096)
     );
     Ok(())
+}
+
+/// A fresh reader's first lookups on track `id` of run `run` in `dir` of `n` items: the lookups' making, the first
+/// `children` and the first `value`, each timed once, and the bytes of index pages they read. Median of `REPS`.
+fn first_lookups(
+    dir: &std::path::Path,
+    run: eventfull_core::RunId,
+    id: eventfull_core::TrackId,
+    n: usize,
+) -> Result<String, Box<dyn std::error::Error>> {
+    const REPS: usize = 5;
+    let mut times: Vec<(f64, f64, f64, usize)> = Vec::new();
+    for rep in 0..REPS as u64 {
+        let r = crate::run_file::open(dir, run)?;
+        let t0 = Instant::now();
+        let rel = Relations::of_chain(&r.events, None, id)?;
+        let make = t0.elapsed().as_secs_f64() * 1e6;
+        let parent = (rep * 7919) % (n as u64 / CHILDREN);
+        let t0 = Instant::now();
+        let found = rel.children(parent)?;
+        let children = t0.elapsed().as_secs_f64() * 1e6;
+        assert_eq!(found.items.len() as u64, CHILDREN, "children of {parent}");
+        let name = rel.name(Placed::Run(n as u64 / 2 + rep)).ok_or("held")?;
+        let t0 = Instant::now();
+        let v = rel.value(&name, rel.relation("parent").ok_or("parent")?)?;
+        let value = t0.elapsed().as_secs_f64() * 1e6;
+        assert_eq!(v, Some((n as u64 / 2 + rep) / CHILDREN));
+        times.push((make, children, value, r.events.index_pages_bytes()));
+    }
+    let median = |f: fn(&(f64, f64, f64, usize)) -> f64| {
+        let mut v: Vec<f64> = times.iter().map(f).collect();
+        v.sort_by(f64::total_cmp);
+        v[REPS / 2]
+    };
+    let pages = times.iter().map(|t| t.3).max().unwrap_or(0);
+    Ok(format!(
+        "fresh reader: make {:.0} µs, first children {:.0} µs, first value {:.0} µs, {} KiB of index pages",
+        median(|t| t.0),
+        median(|t| t.1),
+        median(|t| t.2),
+        pages >> 10
+    ))
 }
 
 /// `children` of random parents and `value` of random items on `rel` of `n` items, checked first, then timed: ns of

@@ -10,6 +10,10 @@
 //! [RELATION_SCAN_CHUNKS_MAX] chunks per part, refused past it before a chunk is read, never answered in part. The open
 //! items are scanned; they are at most a chunk and the window.
 //!
+//! A chain's lookups read only the index pages that may hold their answer (TL-98): an item's value by its item, the
+//! range relation's values by the page rows' ranges, the enclosing item by the rows' ticks. The rows bound no other
+//! relation: a lookup by one lists the part's chunks whole once.
+//!
 //! A lookup names each item it found as a read does ([ItemName]): an item of a sealed chunk by its
 //! [ItemRef], an open one provisionally, as an item that comes later may still move it.
 //!
@@ -21,13 +25,14 @@
 use core::ops::ControlFlow;
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_time::{Tick, TickSpan};
 use ww_tape::times::{RelationColumn, StoredRelations};
 use ww_tape::{RelationTarget, TrackDefOwned};
 
+use super::chunk_list::Rows;
 use super::{ChainReader, ChunkParsed, ChunkRef, EventItem, EventReads, ParsedChunk, RunReader, StateAt, read_items};
 use crate::error::{CodecError, Refused, StoreError};
 use crate::item_name::{ItemName, ProvisionalItem};
@@ -119,9 +124,19 @@ pub enum Placed {
     Late(u64),
 }
 
+/// Where a lookup reads a sealed chunk of its part.
+#[derive(Debug, Clone, Copy)]
+enum Loc {
+    /// The chunk at this place among a snapshot's sealed chunks
+    Sealed(usize),
+    /// A chunk of a chain
+    Chain(ChunkRef),
+}
+
 /// One sealed chunk of a part, as a lookup takes it.
 #[derive(Debug, Clone)]
 struct Meta {
+    loc: Loc,
     first_item: u64,
     count: u64,
     first_tick: i64,
@@ -132,22 +147,45 @@ struct Meta {
     values: Option<Arc<[(u64, u64)]>>,
 }
 
+impl Meta {
+    fn end_item(&self) -> u64 {
+        self.first_item.saturating_add(self.count)
+    }
+}
+
 /// How a part's chunks are read: through the shared caches, each verdict asked on each read.
-type FetchChunk<'a> = Box<dyn Fn(usize) -> Result<Arc<ParsedChunk>, StoreError> + 'a>;
+type FetchChunk<'a> = Box<dyn Fn(&Meta) -> Result<Arc<ParsedChunk>, StoreError> + 'a>;
 
-/// The bounds of relation `relation` in chunk `i` a reader learnt before; None when not known.
-type KnownBounds<'a> = Box<dyn Fn(usize, u16) -> Option<(u64, u64)> + 'a>;
+/// The bounds of relation `relation` in a chunk a reader learnt before; None when not known.
+type KnownBounds<'a> = Box<dyn Fn(&Meta, u16) -> Option<(u64, u64)> + 'a>;
 
-/// Keep the bounds of relation `relation` in chunk `i` with the reader, for the lookups after this one.
-type LearnBounds<'a> = Box<dyn Fn(usize, u16, (u64, u64)) + 'a>;
+/// Keep the bounds of relation `relation` in a chunk with the reader, for the lookups after this one.
+type LearnBounds<'a> = Box<dyn Fn(&Meta, u16, (u64, u64)) + 'a>;
+
+/// The part's chunks that [Rows] take, by first item: a chain's read through its page rows, only the pages that may
+/// hold one.
+type SelectChunks<'a> = Box<dyn Fn(Rows) -> Result<Vec<Meta>, StoreError> + 'a>;
+
+/// The part's chunk holding an item: the first whose items reach past it, if it starts at or before it.
+type HoldingChunk<'a> = Box<dyn Fn(u64) -> Result<Option<Meta>, StoreError> + 'a>;
+
+/// Every chunk of the part, by first item.
+type ListChunks<'a> = Box<dyn Fn() -> Result<Vec<Meta>, StoreError> + 'a>;
 
 /// One part of a lookup: the track in its run, or its backfill copy.
+///
+/// A lookup by item, by time, or by the range relation's values reads only the chunks the page rows say may hold
+/// the answer ([Rows]); one by another relation's values reads the whole list, which the page rows don't bound.
 struct Part<'a> {
     run: RunId,
     track: TrackId,
     stored: StoredValues,
     tape: StoredRelations,
-    chunks: Vec<Meta>,
+    select: SelectChunks<'a>,
+    holding: HoldingChunk<'a>,
+    list: ListChunks<'a>,
+    /// Every chunk, once a lookup by a relation the pages don't bound asked
+    all: OnceLock<Vec<Meta>>,
     fetch: FetchChunk<'a>,
     known: KnownBounds<'a>,
     learn: LearnBounds<'a>,
@@ -156,11 +194,24 @@ struct Part<'a> {
 }
 
 impl Part<'_> {
-    /// The column of the relation at place `k` of [Self::stored] in chunk `i`, with `f`.
-    fn column<R>(&self, i: usize, k: usize, f: impl FnOnce(&RelationColumn<'_>) -> R) -> Result<R, StoreError> {
+    /// Every chunk of the part, listed on first ask.
+    fn all(&self) -> Result<&[Meta], StoreError> {
+        if let Some(all) = self.all.get() {
+            return Ok(all);
+        }
+        let all = (self.list)()?;
+        Ok(self.all.get_or_init(|| all))
+    }
+
+    /// Whether the relation at place `k` is the track's range relation: its values bound the page rows.
+    fn paged(&self, k: usize) -> bool {
+        self.stored.range() == Some(k)
+    }
+
+    /// The column of the relation at place `k` of [Self::stored] in chunk `meta`, with `f`.
+    fn column<R>(&self, meta: &Meta, k: usize, f: impl FnOnce(&RelationColumn<'_>) -> R) -> Result<R, StoreError> {
         let relation = self.stored.0.get(k).expect("a stored relation's place").index;
-        let meta = self.chunks.get(i).expect("a chunk of this part");
-        let parsed = (self.fetch)(i)?;
+        let parsed = (self.fetch)(meta)?;
         let bad = || StoreError::Codec(CodecError::RelationRead(ww_tape::times::TimesError::Relation { relation }));
         let column = match parsed.relation(self.tape, relation) {
             Some(Ok(Some(c))) => c,
@@ -174,23 +225,22 @@ impl Part<'_> {
         if !parsed.is_intact() && column.suspect_items().next().is_some() {
             return Err(StoreError::Refused(Refused::SuspectValues { relation, first_item: meta.first_item }));
         }
-        if self.known_bounds(i, k).is_none() {
-            (self.learn)(i, relation, column.range());
+        if self.known_bounds(meta, k).is_none() {
+            (self.learn)(meta, relation, column.range());
         }
         Ok(f(column))
     }
 
-    /// The bounds of the relation at place `k` in chunk `i` known without reading it: as sealed, from the range
+    /// The bounds of the relation at place `k` in chunk `meta` known without reading it: as sealed, from the range
     /// index, or learnt by an earlier read.
-    fn known_bounds(&self, i: usize, k: usize) -> Option<(u64, u64)> {
-        let meta = self.chunks.get(i).expect("a chunk of this part");
+    fn known_bounds(&self, meta: &Meta, k: usize) -> Option<(u64, u64)> {
         if let Some(v) = meta.values.as_ref().and_then(|v| v.get(k)) {
             return Some(*v);
         }
-        if let (true, Some(r)) = (self.stored.range() == Some(k), meta.range) {
+        if let (true, Some(r)) = (self.paged(k), meta.range) {
             return Some(r);
         }
-        (self.known)(i, self.stored.0.get(k).expect("a stored relation's place").index)
+        (self.known)(meta, self.stored.0.get(k).expect("a stored relation's place").index)
     }
 
     /// Names of the items `ordinals` (ascending) of this part: sealed ones by reference, open ones provisionally.
@@ -226,21 +276,20 @@ impl Part<'_> {
             let at = usize::try_from(ordinal - self.open_first).unwrap_or(usize::MAX);
             return Ok(self.open.relations.get(k).and_then(|c| c.get(at)).copied());
         }
-        let i = self.chunks.partition_point(|c| c.first_item.saturating_add(c.count) <= ordinal);
-        match self.chunks.get(i) {
-            Some(c) if c.first_item <= ordinal => {
+        match (self.holding)(ordinal)? {
+            Some(c) => {
                 let at = usize::try_from(ordinal - c.first_item).expect("a chunk holds at most CHUNK_ITEMS_MAX items");
-                self.column(i, k, |col| Some(col.get(at)))
+                self.column(&c, k, |col| Some(col.get(at)))
             }
-            _ => Ok(None),
+            None => Ok(None),
         }
     }
 
-    /// The smallest and the largest value of the relation at place `k` in chunk `i`.
-    fn bounds(&self, i: usize, k: usize) -> Result<(u64, u64), StoreError> {
-        match self.known_bounds(i, k) {
+    /// The smallest and the largest value of the relation at place `k` in chunk `meta`.
+    fn bounds(&self, meta: &Meta, k: usize) -> Result<(u64, u64), StoreError> {
+        match self.known_bounds(meta, k) {
             Some(b) => Ok(b),
-            None => self.column(i, k, |c| c.range()),
+            None => self.column(meta, k, |c| c.range()),
         }
     }
 
@@ -259,16 +308,23 @@ impl Part<'_> {
     /// Every item whose value at place `k` lies in `lo..=hi`, chunk by chunk, past the chunks whose known bounds
     /// hold no such value; refused past [RELATION_SCAN_CHUNKS_MAX] chunks to read before any is read.
     fn scan(&self, k: usize, (lo, hi): (u64, u64), out: &mut Vec<u64>) -> Result<Scanned, StoreError> {
-        let read: Vec<usize> = (0..self.chunks.len())
-            .filter(|i| self.known_bounds(*i, k).is_none_or(|(min, max)| min <= hi && lo <= max))
+        let paged;
+        let chunks = if self.paged(k) {
+            paged = (self.select)(Rows::Values { lo, hi })?;
+            &paged[..]
+        } else {
+            self.all()?
+        };
+        let read: Vec<&Meta> = chunks
+            .iter()
+            .filter(|m| self.known_bounds(m, k).is_none_or(|(min, max)| min <= hi && lo <= max))
             .collect();
         if read.len() > RELATION_SCAN_CHUNKS_MAX {
             return Err(StoreError::Refused(Refused::ScanAboveMax { chunks: read.len(), max: RELATION_SCAN_CHUNKS_MAX }));
         }
         let mut scanned = Scanned::default();
-        for i in read {
-            let meta = self.chunks.get(i).expect("a chunk of this part");
-            self.column(i, k, |col| {
+        for meta in read {
+            self.column(meta, k, |col| {
                 out.extend((0..col.len()).filter(|j| (lo..=hi).contains(&col.get(*j))).map(|j| meta.first_item + j as u64));
             })?;
             scanned.chunks += 1;
@@ -280,82 +336,106 @@ impl Part<'_> {
         Ok(scanned)
     }
 
-    /// Every item whose value at place `k`, of a relation that never decreases, lies in `lo..=hi`: per stretch between
-    /// breaks a search of the chunks, then lower bounds; and how many stretches held one.
-    fn search(&self, k: usize, (lo, hi): (u64, u64), out: &mut Vec<u64>) -> Result<usize, StoreError> {
+    /// Every item whose value at place `k`, of a relation that never decreases, lies in `lo..=hi`, and how many
+    /// stretches between breaks held one: the range relation's through the chunks the page rows say may hold one,
+    /// another's per stretch of the whole list.
+    fn search(&self, k: usize, span: (u64, u64), out: &mut Vec<u64>) -> Result<usize, StoreError> {
+        if self.paged(k) {
+            return self.search_paged(k, span, out);
+        }
+        let chunks = self.all()?;
         let mut hits = Vec::new();
         let mut from = 0usize;
-        while from < self.chunks.len() {
-            let to = self
-                .chunks
-                .iter()
-                .skip(from + 1)
-                .position(|c| c.relation_break)
-                .map_or(self.chunks.len(), |p| from + 1 + p);
+        while from < chunks.len() {
+            let to = chunks.iter().skip(from + 1).position(|c| c.relation_break).map_or(chunks.len(), |p| from + 1 + p);
             let before = out.len();
-            self.search_stretch(k, from..to, (lo, hi), out)?;
+            self.search_stretch(k, chunks.get(from..to).expect("a stretch of the list"), span, out)?;
             hits.push(out.len() > before);
             from = to;
         }
         let before = out.len();
-        self.open_matches(k, (lo, hi), out);
+        self.open_matches(k, span, out);
         Ok(stretches_hit(&hits, out.len() > before))
     }
 
-    fn search_stretch(
-        &self,
-        k: usize,
-        stretch: core::ops::Range<usize>,
-        (lo, hi): (u64, u64),
-        out: &mut Vec<u64>,
-    ) -> Result<(), StoreError> {
-        // the first chunk whose largest value reaches lo
-        let (mut a, mut b) = (stretch.start, stretch.end);
+    /// [Self::search] of the range relation: the chunks whose range reaches into the span, lower bounds in each, the
+    /// stretches counted by [stretches_of].
+    fn search_paged(&self, k: usize, span: (u64, u64), out: &mut Vec<u64>) -> Result<usize, StoreError> {
+        let mut hits = Vec::new();
+        for meta in (self.select)(Rows::Values { lo: span.0, hi: span.1 })? {
+            let before = out.len();
+            self.lower_bounds(&meta, k, span, out)?;
+            if out.len() > before {
+                hits.push((meta.first_item, meta.relation_break));
+            }
+        }
+        let before = out.len();
+        self.open_matches(k, span, out);
+        stretches_of(&hits, out.len() > before, |after, before| self.break_between(after, before))
+    }
+
+    /// Whether a chunk starting after item `after` and before item `before` starts a stretch: read through the pages
+    /// that hold those items.
+    fn break_between(&self, after: u64, before: u64) -> Result<bool, StoreError> {
+        let Some(start) = after.checked_add(1).filter(|s| *s < before) else {
+            return Ok(false);
+        };
+        let between = (self.select)(Rows::Items { start, end: before })?;
+        Ok(between.iter().any(|c| c.relation_break && c.first_item > after && c.first_item < before))
+    }
+
+    /// The chunks of `stretch`, one between breaks of a relation that never decreases, holding a value in `lo..=hi`:
+    /// a search of the first whose largest value reaches `lo`, then lower bounds in each up to the first past `hi`.
+    fn search_stretch(&self, k: usize, stretch: &[Meta], (lo, hi): (u64, u64), out: &mut Vec<u64>) -> Result<(), StoreError> {
+        let (mut a, mut b) = (0, stretch.len());
         while a < b {
             let mid = a + (b - a) / 2;
-            if self.bounds(mid, k)?.1 < lo {
+            if self.bounds(stretch.get(mid).expect("mid lies in the stretch"), k)?.1 < lo {
                 a = mid + 1;
             } else {
                 b = mid;
             }
         }
-        for i in a..stretch.end {
-            let meta = self.chunks.get(i).expect("a chunk of this part");
-            let (min, _) = self.bounds(i, k)?;
-            if min > hi {
+        for meta in stretch.get(a..).unwrap_or_default() {
+            if self.bounds(meta, k)?.0 > hi {
                 break;
             }
-            let (from, to) = self.column(i, k, |col| {
-                let from = col.lower_bound(lo).expect("a relation that never decreases is in the starts codec");
-                let to = match hi.checked_add(1) {
-                    Some(h) => col.lower_bound(h).expect("a relation that never decreases is in the starts codec"),
-                    None => col.len(),
-                };
-                (from, to)
-            })?;
-            out.extend((from..to).map(|j| meta.first_item + j as u64));
+            self.lower_bounds(meta, k, (lo, hi), out)?;
         }
         Ok(())
     }
 
+    /// The items of chunk `meta` whose value at place `k`, of a relation that never decreases, lies in `lo..=hi`,
+    /// found by lower bounds, into `out`.
+    fn lower_bounds(&self, meta: &Meta, k: usize, (lo, hi): (u64, u64), out: &mut Vec<u64>) -> Result<(), StoreError> {
+        let (from, to) = self.column(meta, k, |col| {
+            let from = col.lower_bound(lo).expect("a relation that never decreases is in the starts codec");
+            let to = match hi.checked_add(1) {
+                Some(h) => col.lower_bound(h).expect("a relation that never decreases is in the starts codec"),
+                None => col.len(),
+            };
+            (from, to)
+        })?;
+        out.extend((from..to).map(|j| meta.first_item + j as u64));
+        Ok(())
+    }
+
     /// The item of this part enclosing `span` (see [Relations::enclosing]), read chunk by chunk with the open ones,
-    /// past the chunks that start after it or end before its end; refused past [RELATION_SCAN_CHUNKS_MAX] chunks to
-    /// read.
+    /// past the chunks that start after it or end before its end, found through the page rows; refused past
+    /// [RELATION_SCAN_CHUNKS_MAX] chunks to read.
     fn enclosing(&self, (start, end): (i64, i64)) -> Result<(Option<EventItem>, Scanned), StoreError> {
-        let read: Vec<usize> = (0..self.chunks.len())
-            .filter(|i| self.chunks.get(*i).is_some_and(|c| c.first_tick <= start && c.latest_end >= end))
-            .collect();
+        let read = (self.select)(Rows::Encloses { start, end })?;
         if read.len() > RELATION_SCAN_CHUNKS_MAX {
             return Err(StoreError::Refused(Refused::ScanAboveMax { chunks: read.len(), max: RELATION_SCAN_CHUNKS_MAX }));
         }
         let span = TickSpan::new(Tick(start), Tick(end.max(start)));
         let mut items = Vec::new();
         let mut scanned = Scanned::default();
-        for i in read {
-            let parsed = (self.fetch)(i)?;
+        for meta in &read {
+            let parsed = (self.fetch)(meta)?;
             read_items(&parsed, 0, span, &mut items)?;
             scanned.chunks += 1;
-            scanned.items += self.chunks.get(i).expect("a chunk of this part").count;
+            scanned.items += meta.count;
         }
         self.open.items(self.open_first, span, &mut items);
         scanned.items += self.open.len() as u64;
@@ -374,6 +454,32 @@ impl Part<'_> {
 fn stretches_hit(sealed: &[bool], open: bool) -> usize {
     let hit = sealed.iter().filter(|h| **h).count();
     hit + usize::from(open && !sealed.last().copied().unwrap_or(false))
+}
+
+/// How many stretches between breaks hold an item a search found, from the chunks that found one: `hits` the first
+/// item of each and whether it starts a stretch, by first item, `open` whether the open items found one. Two hits lie
+/// in one stretch unless the later starts one or `break_between(a, b)` says a chunk starting after item `a` and before
+/// item `b` does; the open items continue the last stretch unless one starts after the last hit (`b` [u64::MAX]).
+/// The count [stretches_hit] gives over the whole list.
+fn stretches_of<E>(hits: &[(u64, bool)], open: bool, mut break_between: impl FnMut(u64, u64) -> Result<bool, E>) -> Result<usize, E> {
+    let mut stretches = 0usize;
+    let mut last: Option<u64> = None;
+    for (first, starts) in hits {
+        let new = match last {
+            None => true,
+            Some(after) => *starts || break_between(after, *first)?,
+        };
+        stretches += usize::from(new);
+        last = Some(*first);
+    }
+    if open {
+        let new = match last {
+            None => true,
+            Some(after) => break_between(after, u64::MAX)?,
+        };
+        stretches += usize::from(new);
+    }
+    Ok(stretches)
 }
 
 /// Whether an item spanning `ps..pe` encloses one spanning `cs..ce`: `c` starts at or after `p`'s start and ends at or
@@ -398,22 +504,9 @@ impl core::fmt::Debug for Relations<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Relations")
             .field("track", &self.def.number)
-            .field("chunks", &self.run.chunks.len())
-            .field("backfill", &self.backfill.as_ref().map(|b| b.chunks.len()))
+            .field("run", &self.run.run)
+            .field("backfill", &self.backfill.as_ref().map(|b| b.run))
             .finish_non_exhaustive()
-    }
-}
-
-/// The chunk metas of a part.
-fn meta(c: &ChunkLoc) -> Meta {
-    Meta {
-        first_item: c.first_item,
-        count: c.count,
-        first_tick: c.first_tick,
-        latest_end: c.latest_end,
-        range: c.range,
-        relation_break: c.relation_break,
-        values: c.values.clone(),
     }
 }
 
@@ -421,72 +514,149 @@ fn meta(c: &ChunkLoc) -> Meta {
 /// learns.
 fn snapshot_part<'a>(run: RunId, t: &'a TrackSnapshot, stored: StoredValues, cache: &'a ChunkCache) -> Part<'a> {
     let locs: Arc<[&'a ChunkLoc]> = t.sealed.iter().collect();
-    let chunks = locs.iter().map(|c| meta(c)).collect();
-    let id = t.id;
-    let at = |locs: Arc<[&'a ChunkLoc]>| move |i: usize| *locs.get(i).expect("a chunk of this part");
-    let loc = at(Arc::clone(&locs));
-    let fetch: FetchChunk<'a> = Box::new(move |i| {
-        let c = loc(i);
-        cache.checked(id, c, &t.sealed.cell(c))?.map_err(StoreError::Damaged)
-    });
-    let (known, learn) = (at(Arc::clone(&locs)), at(locs));
-    Part {
-        run,
-        track: id,
-        tape: stored.tape(),
-        stored,
-        chunks,
-        fetch,
-        known: Box::new(move |i, relation| cache.relation_bounds(known(i), relation)),
-        learn: Box::new(move |i, relation, b| cache.learn_relation_bounds(learn(i), relation, b)),
-        open_first: t.sealed.items(),
-        open: Arc::clone(&t.open),
-    }
-}
-
-/// A part over the chunks and the live log's unsealed items of track `track` in chain `r`, read through the chunks
-/// and bounds `r` keeps.
-fn chain_part<P: PieceSources>(r: &ChainReader<P>, track: TrackId, stored: StoredValues) -> Result<Part<'_>, StoreError> {
-    let refs: &super::Held<ChunkRef> = r.chunks(track)?;
-    let chunks = refs
+    let metas: Arc<[Meta]> = locs
         .iter()
-        .map(|c| Meta {
+        .enumerate()
+        .map(|(i, c)| Meta {
+            loc: Loc::Sealed(i),
             first_item: c.first_item,
             count: c.count,
             first_tick: c.first_tick,
             latest_end: c.latest_end,
             range: c.range,
             relation_break: c.relation_break,
-            values: None,
+            values: c.values.clone(),
         })
         .collect();
-    let at = move |i: usize| refs.get(i).expect("a chunk of this part");
-    let dir = r.directory_kept(track)?;
-    let fetch: FetchChunk<'_> = Box::new(move |i| {
-        let c = at(i);
-        match r.parsed_chunk_in(track, c, Some(&dir), super::check::Keep::Yes)? {
+    let id = t.id;
+    let at = |locs: Arc<[&'a ChunkLoc]>| {
+        move |m: &Meta| match m.loc {
+            Loc::Sealed(i) => *locs.get(i).expect("a chunk of this part"),
+            Loc::Chain(_) => unreachable!("a snapshot's part holds its sealed chunks only"),
+        }
+    };
+    let loc = at(Arc::clone(&locs));
+    let fetch: FetchChunk<'a> = Box::new(move |m| {
+        let c = loc(m);
+        cache.checked(id, c, &t.sealed.cell(c))?.map_err(StoreError::Damaged)
+    });
+    let (known, learn) = (at(Arc::clone(&locs)), at(locs));
+    let listed = Arc::clone(&metas);
+    let held = Arc::clone(&metas);
+    Part {
+        run,
+        track: id,
+        tape: stored.tape(),
+        stored,
+        select: Box::new(move |rows| {
+            let takes = |m: &&Meta| rows.holds(m.first_item..m.end_item(), m.range, (m.first_tick, m.latest_end));
+            Ok(match rows {
+                Rows::Items { start, end } => {
+                    let from = metas.partition_point(|m| m.end_item() <= start);
+                    let to = metas.partition_point(|m| m.first_item < end);
+                    metas.get(from..to.max(from)).unwrap_or_default().iter().filter(takes).cloned().collect()
+                }
+                _ => metas.iter().filter(takes).cloned().collect(),
+            })
+        }),
+        holding: Box::new(move |ordinal| {
+            let at = held.partition_point(|m| m.end_item() <= ordinal);
+            Ok(held.get(at).filter(|m| m.first_item <= ordinal).cloned())
+        }),
+        list: Box::new(move || Ok(listed.to_vec())),
+        all: OnceLock::new(),
+        fetch,
+        known: Box::new(move |m, relation| cache.relation_bounds(known(m), relation)),
+        learn: Box::new(move |m, relation, b| cache.learn_relation_bounds(learn(m), relation, b)),
+        open_first: t.sealed.items(),
+        open: Arc::clone(&t.open),
+    }
+}
+
+/// The most chunks a chain's lookups remember holding their items ([chain_part]): past it they start again.
+const HOLDING_KNOWN_MAX: usize = 1 << 16;
+
+/// The meta of chain chunk `c`.
+fn chain_meta(c: &ChunkRef) -> Meta {
+    Meta {
+        loc: Loc::Chain(*c),
+        first_item: c.first_item,
+        count: c.count,
+        first_tick: c.first_tick,
+        latest_end: c.latest_end,
+        range: c.range,
+        relation_break: c.relation_break,
+        values: None,
+    }
+}
+
+/// The chain chunk of `m`.
+fn chain_ref(m: &Meta) -> &ChunkRef {
+    match &m.loc {
+        Loc::Chain(c) => c,
+        Loc::Sealed(_) => unreachable!("a chain's part holds its chunks only"),
+    }
+}
+
+/// The chunk of track `track` in chain `r` holding item `ordinal`, through the chunks `known` holds, by first item:
+/// each the chunk holding every item it holds, so a warm lookup is a search of them. A chunk found through the
+/// pages is known so once it is also the one found for its first item: then no chunk before it reaches into it.
+fn chain_holding<P: PieceSources>(
+    r: &ChainReader<P>,
+    track: TrackId,
+    known: &Mutex<BTreeMap<u64, ChunkRef>>,
+    ordinal: u64,
+) -> Result<Option<Meta>, StoreError> {
+    let lock = || known.held("no panic holds the chunks known");
+    if let Some(c) = lock().range(..=ordinal).next_back().map(|(_, c)| *c).filter(|c| ordinal < c.end_item()) {
+        return Ok(Some(chain_meta(&c)));
+    }
+    let Some(c) = r.chunk_holding(track, ordinal)? else {
+        return Ok(None);
+    };
+    if c.first_item == ordinal || r.chunk_holding(track, c.first_item)? == Some(c) {
+        let mut k = lock();
+        if k.len() >= HOLDING_KNOWN_MAX {
+            k.clear();
+        }
+        k.insert(c.first_item, c);
+    }
+    Ok(Some(chain_meta(&c)))
+}
+
+/// A part over the chunks and the live log's unsealed items of track `track` in chain `r`, read through the chunks,
+/// page rows and bounds `r` keeps: only the pages a lookup's answer may lie in are read ([Rows]).
+fn chain_part<P: PieceSources>(r: &ChainReader<P>, track: TrackId, stored: StoredValues) -> Result<Part<'_>, StoreError> {
+    let fetch: FetchChunk<'_> = Box::new(move |m| {
+        let c = chain_ref(m);
+        // the verdict cell of the chunk's first item: the one the track's directory holds for it
+        match r.parsed_chunk_in(track, c, None, super::check::Keep::Yes)? {
             ChunkParsed::Read(p) => Ok(p),
             ChunkParsed::Skip => Err(StoreError::Damaged(r.chunk_damage(c))),
             ChunkParsed::Stop(d) => Err(StoreError::Damaged(d)),
         }
     });
-    let key = move |i: usize, relation: u16| {
-        let c = at(i);
+    let key = move |m: &Meta, relation: u16| {
+        let c = chain_ref(m);
         (track, c.piece, c.offset, relation)
     };
     let (open_first, open) = match r.unsealed(track) {
         Some((first, open)) => (first, open),
-        None => (refs.last().map_or(0, |c| c.first_item.saturating_add(c.count)), OpenChunk::default()),
+        None => (r.last_chunk(track)?.map_or(0, |c| c.end_item()), OpenChunk::default()),
     };
+    let holding = Mutex::new(BTreeMap::new());
     Ok(Part {
         run: r.run,
         track,
         tape: stored.tape(),
         stored,
-        chunks,
+        select: Box::new(move |rows| Ok(r.chunks_where(track, rows)?.iter().map(chain_meta).collect())),
+        holding: Box::new(move |ordinal| chain_holding(r, track, &holding, ordinal)),
+        list: Box::new(move || Ok(r.chunks(track)?.iter().map(chain_meta).collect())),
+        all: OnceLock::new(),
         fetch,
-        known: Box::new(move |i, relation| r.relation_bounds.held("no panic holds the bounds kept").get(&key(i, relation))),
-        learn: Box::new(move |i, relation, b| r.relation_bounds.held("no panic holds the bounds kept").put(key(i, relation), b)),
+        known: Box::new(move |m, relation| r.relation_bounds.held("no panic holds the bounds kept").get(&key(m, relation))),
+        learn: Box::new(move |m, relation, b| r.relation_bounds.held("no panic holds the bounds kept").put(key(m, relation), b)),
         open_first,
         open: Arc::new(open),
     })
@@ -759,7 +929,35 @@ impl EventReads<'_> {
 #[cfg(test)]
 mod tests {
 
-    use super::{BoundsKept, RELATION_BOUNDS_KEPT_MAX, encloses, stretches_hit};
+    use proptest::prelude::*;
+
+    use super::{BoundsKept, RELATION_BOUNDS_KEPT_MAX, encloses, stretches_hit, stretches_of};
+
+    proptest! {
+        /// Stretches counted from the chunks that found items, asking only about the chunks between them, equal the
+        /// count over the whole list: chunks numbered by first item, `starts` marking a break, `found` the hits.
+        #[test]
+        fn stretches_of_hits_equal_stretches_of_the_whole_list(
+            chunks in prop::collection::vec((any::<bool>(), any::<bool>()), 0..40),
+            open in any::<bool>(),
+        ) {
+            let mut sealed = Vec::new();
+            for (i, (starts, found)) in chunks.iter().enumerate() {
+                if i == 0 || *starts {
+                    sealed.push(false);
+                }
+                if *found {
+                    *sealed.last_mut().expect("a stretch") = true;
+                }
+            }
+            let hits: Vec<(u64, bool)> =
+                chunks.iter().enumerate().filter(|(_, c)| c.1).map(|(i, c)| (i as u64 * 3, c.0)).collect();
+            let between = |after: u64, before: u64| {
+                Ok::<_, ()>(chunks.iter().enumerate().any(|(i, c)| c.0 && i as u64 * 3 > after && (i as u64 * 3) < before))
+            };
+            prop_assert_eq!(stretches_of(&hits, open, between), Ok(stretches_hit(&sealed, open)));
+        }
+    }
 
     #[test]
     fn open_items_join_the_last_stretch_only() {
