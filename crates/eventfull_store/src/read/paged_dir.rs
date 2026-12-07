@@ -875,6 +875,26 @@ impl<'a> PagedView<'a> {
                 .expect("an opened group lists the items before its entries"))
     }
 
+    /// Items of the chunks below item `ordinal`, its group looked up once and opened only where its chunks hold
+    /// different counts.
+    #[inline]
+    pub(crate) fn held_below(&self, ordinal: u64) -> Result<u64, StoreError> {
+        let g = self.dir.group_ending_after(ordinal);
+        let Some(group) = self.dir.groups.get(g) else {
+            return Ok(self.dir.total);
+        };
+        let inside = ordinal.saturating_sub(group.f.first);
+        if inside == 0 || group.f.step.is_some() {
+            // chunks of one count each start where the one before ends: no gap among them
+            return Ok(group.items_before + inside);
+        }
+        let o = self.open(g)?;
+        let k = o.entries.partition_point(|e| e.end_item() <= ordinal);
+        let before = o.held.get(k).copied().expect("an opened group lists the items before each entry and past them");
+        let part = o.entries.get(k).map_or(0, |e| ordinal.saturating_sub(e.first_item).min(e.count));
+        Ok(group.items_before + before + part)
+    }
+
     /// Block bytes of the chunks before chunk `ci`; all of them for `ci` past the last.
     pub(crate) fn try_bytes_before(&self, ci: usize) -> Result<u64, StoreError> {
         let Some(g) = self.dir.group_of(ci) else {

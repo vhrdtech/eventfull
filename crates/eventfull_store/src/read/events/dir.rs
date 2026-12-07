@@ -18,8 +18,8 @@ use crate::verdicts::{Answer, TrackVerdicts, Verdict, VerdictCell};
 /// A gap before a chunk: the last start before it, its items' ordinals and the first start after it, where known.
 pub(super) type Gap = (Option<i64>, Range<u64>, Option<i64>);
 
-/// A chunk holding part of a range of items: its index, the ordinals of the part it holds and its entry.
-pub(super) type ChunkSpan = (usize, Range<u64>, Entry);
+/// A chunk holding part of a range of items, found, and the ordinals of the part it holds.
+pub(super) type ChunkSpan<'d> = (Located<'d>, Range<u64>);
 
 /// Fetches a copy of the bytes of the chunk named `K`.
 pub(crate) type Fetch<'a, K> = Box<dyn Fn(K, Copy, Keep) -> Result<Fetched, StoreError> + Send + Sync + 'a>;
@@ -80,12 +80,14 @@ pub(crate) enum EventDir<'a> {
 }
 
 /// A chunk of an [EventDir] found: its entry, and what fetches it and holds its verdict.
+#[derive(Clone)]
 pub(crate) struct Located<'d> {
     pub i: usize,
     pub entry: Entry,
     at: At<'d>,
 }
 
+#[derive(Clone)]
 enum At<'d> {
     Whole {
         dir: &'d Directory,
@@ -364,6 +366,35 @@ impl EventDir<'_> {
         }
     }
 
+    /// Items of the chunks below item `ordinal`. A paged directory looks one group up.
+    #[inline]
+    pub(crate) fn held_below(&self, ordinal: u64) -> Result<u64, StoreError> {
+        match self {
+            Self::Whole { dir, .. } => {
+                let i = dir.ending_after(ordinal);
+                let part = dir.entry(i).map_or(0, |e| ordinal.saturating_sub(e.first_item).min(e.count));
+                Ok(dir.held_before(i) + part)
+            }
+            Self::Paged(p) => Self::view(p).held_below(ordinal),
+        }
+    }
+
+    /// The chunk after `c`, from `c`'s group where that holds it: a walk over chunks in order looks each group up once.
+    /// None past the last.
+    #[inline]
+    pub(crate) fn next_located<'d>(&'d self, c: &Located<'d>) -> Result<Option<Located<'d>>, StoreError> {
+        if let At::Paged { o, k, access } = &c.at
+            && let Some(entry) = o.entries.get(k + 1).copied()
+        {
+            return Ok(Some(Located {
+                i: c.i + 1,
+                entry,
+                at: At::Paged { o: o.clone(), k: k + 1, access },
+            }));
+        }
+        self.locate(c.i + 1)
+    }
+
     /// The chunks of `chunks` with ordinals no chunk holds right before them, in order.
     pub(crate) fn gaps_in(&self, chunks: Range<usize>) -> Result<Vec<usize>, StoreError> {
         match self {
@@ -416,11 +447,6 @@ impl EventDir<'_> {
             Self::Whole { dir, .. } => Ok(dir.first_unchecked_whole(chunks)),
             Self::Paged(p) => Self::view(p).first_unchecked_whole(chunks),
         }
-    }
-
-    /// Whether no leaf node covers an item of chunk `i`.
-    pub(crate) fn nodeless(&self, i: usize) -> Result<bool, StoreError> {
-        Ok(self.entry(i)?.is_some_and(|e| self.nodes().covers_none(e.first_item..e.end_item())))
     }
 
     /// The first chunk of `chunks` no leaf node covers an item of for which `f` holds.
@@ -598,7 +624,7 @@ impl super::EventReads<'_> {
     }
 
     /// The chunk holding item `ordinal`; None when no chunk does.
-    pub(super) fn located_of(&self, ordinal: u64) -> Result<Option<Located<'_>>, StoreError> {
+    pub(crate) fn located_of(&self, ordinal: u64) -> Result<Option<Located<'_>>, StoreError> {
         Ok(self.dir.locate_ending_after(ordinal)?.filter(|c| c.entry.first_item <= ordinal))
     }
 

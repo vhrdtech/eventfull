@@ -1126,7 +1126,10 @@ mod tests {
         assert_eq!(d.leaf_nodes().len(), 5, "every node lies inside held chunks");
         let fetch: crate::read::Fetch<'_, usize> = Box::new(|_, _, _| unreachable!("no chunk is read"));
         let d = crate::read::EventDir::Whole { dir: Arc::new(d), access: crate::read::Access::new(fetch) };
-        let nodeless = |i: usize| d.nodeless(i).expect("a whole directory's lookups don't fail");
+        let nodeless = |i: usize| {
+            let e = d.entry(i).expect("a whole directory's lookups don't fail");
+            e.is_some_and(|e| d.nodes().covers_none(e.first_item..e.end_item()))
+        };
         for start in 0..=d.len() {
             for end in start..=d.len() + 2 {
                 let slow: Vec<usize> = (start..end).filter(|i| nodeless(*i)).collect();

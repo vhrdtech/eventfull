@@ -1082,9 +1082,9 @@ impl<'a> EventReads<'a> {
         Ok(leaf(self.lower_bound(t)?))
     }
 
-    /// Whether no leaf node covers any item of chunk `ci`, as when the item tree does not read.
-    pub(super) fn nodeless(&self, ci: usize) -> Result<bool, StoreError> {
-        self.dir.nodeless(ci)
+    /// Whether no leaf node covers any item of the chunk with entry `e`, as when the item tree does not read.
+    pub(super) fn nodeless(&self, e: &Entry) -> bool {
+        self.dir.nodes().covers_none(e.first_item..e.end_item())
     }
 
     /// The first chunk of `chunks` no leaf node covers an item of for which `f` holds: of those [Self::nodeless]
@@ -1097,23 +1097,24 @@ impl<'a> EventReads<'a> {
         self.dir.find_nodeless(chunks, f)
     }
 
-    /// Whether chunk `ci` (the open items past the last) may hold an item starting at or after `from` and before
-    /// `past`, by the ticks of its directory entry: false only when it holds none.
-    pub(super) fn may_hold_ticks(&self, ci: usize, from: i64, past: Option<i64>) -> Result<bool, StoreError> {
-        let (first, last) = match self.dir.entry(ci)? {
+    /// Whether chunk `ci` with entry `e` (the open items past the last, no entry) may hold an item starting at or
+    /// after `from` and before `past`, by the ticks of its directory entry: false only when it holds none.
+    pub(super) fn may_hold_ticks(&self, ci: usize, e: Option<&Entry>, from: i64, past: Option<i64>) -> bool {
+        let (first, last) = match e {
             Some(e) => (e.first_tick, e.last_tick),
             None => match (self.open.starts.first(), self.open.starts.last()) {
                 (Some(f), Some(l)) if ci == self.dir.len() => (*f, *l),
-                _ => return Ok(false),
+                _ => return false,
             },
         };
-        Ok(last >= from && past.is_none_or(|p| first < p))
+        last >= from && past.is_none_or(|p| first < p)
     }
 
-    /// Whether chunk `ci` (the open items past the last) may hold an item of the range from `from` to `past`, by its
-    /// directory entry: one starting in it, or one starting before it that ends after `from`, reaching in.
-    pub(super) fn may_hold_items(&self, ci: usize, from: i64, past: Option<i64>) -> Result<bool, StoreError> {
-        let reaches = match self.dir.entry(ci)? {
+    /// Whether chunk `ci` with entry `e` (the open items past the last, no entry) may hold an item of the range from
+    /// `from` to `past`, by its directory entry: one starting in it, or one starting before it that ends after `from`,
+    /// reaching in.
+    pub(super) fn may_hold_items(&self, ci: usize, e: Option<&Entry>, from: i64, past: Option<i64>) -> bool {
+        let reaches = match e {
             Some(e) => e.latest_end > from && past.is_none_or(|p| e.first_tick < p),
             None if ci == self.dir.len() => {
                 let open = &self.open;
@@ -1121,7 +1122,7 @@ impl<'a> EventReads<'a> {
             }
             None => false,
         };
-        Ok(reaches || self.may_hold_ticks(ci, from, past)?)
+        reaches || self.may_hold_ticks(ci, e, from, past)
     }
 
     /// Chunk `ci`'s directory entry: ordinals, ticks and latest end, known without reading it.
@@ -1202,9 +1203,9 @@ impl<'a> EventReads<'a> {
                 Piece::Node(summary) | Piece::Items(summary) => fold(summary.latest_end.max(summary.last_tick)),
                 Piece::Unknown(span) if bound => {
                     let mut ends = || -> Result<(), StoreError> {
-                        for part in self.chunk_spans(&span)? {
-                            let (_, _, e) = part?;
-                            fold(e.latest_end.max(e.last_tick));
+                        for part in self.chunk_spans(&span, None)? {
+                            let (c, _) = part?;
+                            fold(c.entry.latest_end.max(c.entry.last_tick));
                         }
                         Ok(())
                     };
@@ -1228,12 +1229,7 @@ impl<'a> EventReads<'a> {
 
     /// Items held with ordinals below `o`.
     fn held_below(&self, o: u64) -> Result<u64, StoreError> {
-        let (ci, inside) = match self.dir.locate_ending_after(o)? {
-            Some(c) => (c.i, o.saturating_sub(c.entry.first_item).min(c.entry.count)),
-            None => (self.dir.len(), 0),
-        };
-        let before = self.dir.held_before(ci)?;
-        Ok(before + inside + self.open_end.min(o).saturating_sub(self.open_first))
+        Ok(self.dir.held_below(o)? + self.open_end.min(o).saturating_sub(self.open_first))
     }
 
     /// The times of items `ordinals`, in order; `.rev()` walks them back. Decoded a group of 128 at a time.
@@ -1621,15 +1617,33 @@ impl<'a> EventReads<'a> {
         (self.dir.len(), self.open_first..self.open_end)
     }
 
-    /// The chunks holding items `ordinals`, in order, each with the part of `ordinals` it holds and its entry.
-    pub(super) fn chunk_spans(
-        &self,
+    /// The chunks holding items `ordinals`, found in order, each with the part of `ordinals` it holds: each group
+    /// looked up once, none where `near` holds the first item.
+    pub(super) fn chunk_spans<'s>(
+        &'s self,
         ordinals: &Range<u64>,
-    ) -> Result<impl Iterator<Item = Result<ChunkSpan, StoreError>> + '_, StoreError> {
+        near: Option<&Located<'s>>,
+    ) -> Result<impl Iterator<Item = Result<ChunkSpan<'s>, StoreError>> + 's, StoreError> {
         let (from, to) = (ordinals.start, ordinals.end);
-        Ok(self.chunks_in(ordinals)?.map(move |ci| {
-            let e = self.dir.entry(ci)?.expect("chunks_in names chunks");
-            Ok((ci, e.first_item.max(from)..e.end_item().min(to), e))
+        let mut first = match near.filter(|c| c.holds(from)) {
+            _ if from >= to => None,
+            Some(c) => Some(c.clone()),
+            None => self.dir.locate_ending_after(from)?,
+        };
+        let mut last: Option<Located<'_>> = None;
+        Ok(std::iter::from_fn(move || {
+            let c = match last.take() {
+                None => first.take()?,
+                Some(p) => match self.dir.next_located(&p) {
+                    Ok(c) => c?,
+                    Err(e) => return Some(Err(e)),
+                },
+            };
+            (c.entry.first_item < to).then(|| {
+                last = Some(c.clone());
+                let span = c.entry.first_item.max(from)..c.entry.end_item().min(to);
+                Ok((c, span))
+            })
         }))
     }
 
@@ -1639,12 +1653,12 @@ impl<'a> EventReads<'a> {
     /// caller reads the items.
     pub(super) fn block_sums(
         &self,
-        ci: usize,
+        c: &Located<'_>,
         shift: u32,
         blocks: Range<u64>,
         mut f: impl FnMut(u64, GroupSum),
     ) -> Result<bool, StoreError> {
-        let e = self.located(ci)?.entry;
+        let e = c.entry;
         let first = e.first_item >> shift;
         let from = (blocks.start >> shift).max(first);
         let to = blocks.end.min(e.end_item()).div_ceil(1 << shift);
@@ -1656,12 +1670,12 @@ impl<'a> EventReads<'a> {
         };
         // blocks of 128 from the sums kept apart: no body read
         if 1 << shift == GROUP
-            && let Some(kept) = self.kept_sums(ci)?
+            && let Some(kept) = self.kept_sums_at(c)?
         {
             give(&kept.groups);
             return Ok(true);
         }
-        let held = self.timed(ci)?;
+        let held = self.timed_at(c)?;
         let Some(sums) = held.block_sums(e.first_item) else {
             return Ok(false);
         };
@@ -1676,7 +1690,12 @@ impl<'a> EventReads<'a> {
         if ci >= self.dir.len() {
             return Ok(None);
         }
-        let c = self.located(ci)?;
+        self.kept_sums_at(&self.located(ci)?)
+    }
+
+    /// [Self::kept_sums] of chunk `c`.
+    fn kept_sums_at(&self, c: &Located<'_>) -> Result<Option<Arc<ChunkSums>>, StoreError> {
+        let ci = c.i;
         if self.checks() == ChunkChecks::Strict && !c.get().checked_whole() {
             return Ok(None);
         }
@@ -1696,7 +1715,7 @@ impl<'a> EventReads<'a> {
             }
             kept
         };
-        self.readable_at(&c)?;
+        self.readable_at(c)?;
         Ok(Some(kept))
     }
 

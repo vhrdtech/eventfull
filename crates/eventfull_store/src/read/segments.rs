@@ -92,10 +92,12 @@ use std::ops::Range;
 
 use eventfull_time::TickSpan;
 
-use super::events::{MayRead, narrow};
+use super::directory::Entry;
+use super::events::{Located, narrow};
 use super::pyramid::level_shift;
 use super::{ChunkChecks, EventReads, EventSummary};
 use crate::error::StoreError;
+use crate::verdicts::{Verdict, VerdictCell};
 
 /// One piece of an events track to draw, see the module docs of `read/segments.rs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +170,13 @@ impl Segment {
         }
     }
 }
+
+/// Whether the part `span` of a chunk (the open items: None) is unknown to a leaf tree, see [fill_sums].
+type Unknown<'u, 'r> = dyn FnMut(Option<&Located<'r>>, &Range<u64>) -> Result<bool, StoreError> + 'u;
+
+/// Whether the cut may take the items of chunk `ci` with entry `e` (the open items: None), see
+/// [Segments::may_items_of].
+type MayItems<'m> = dyn Fn(usize, Option<&Entry>) -> Result<bool, StoreError> + 'm;
 
 /// The shift of a leaf block: the blocks below it are judged from its items.
 const LEAF_SHIFT: u32 = level_shift(0);
@@ -296,24 +305,36 @@ impl LeafTree {
         2 * n - ((2 * n) >> m)
     }
 
-    /// The tree of the leaf block from `base` from its groups, the chunks `may` refuses unknown.
-    fn build(&mut self, reads: &EventReads<'_>, base: u64, may: &MayRead<'_>) -> Result<(), StoreError> {
+    /// The tree of the leaf block from `base` from its groups, the chunks `may` refuses unknown; the chunks looked up
+    /// from `near` where it holds the block's first item.
+    fn build<'r>(
+        &mut self,
+        reads: &'r EventReads<'_>,
+        base: u64,
+        may: &MayItems<'_>,
+        near: Option<&Located<'r>>,
+    ) -> Result<(), StoreError> {
         self.base = base;
         (self.mid.first, self.lower.first) = (u64::MAX, u64::MAX);
         self.refused.clear();
         let block = base..base.saturating_add(LEAF as u64);
-        for part in reads.chunk_spans(&block)? {
-            let (ci, span, _) = part?;
-            if !may(ci)? {
-                self.refused.push(span);
-            }
-        }
-        let (open, held) = reads.open_part();
+        let (open_ci, held) = reads.open_part();
         self.open = block.start.max(held.start)..block.end.min(held.end);
-        if !self.open.is_empty() && !may(open)? {
-            self.refused.push(self.open.clone());
-        }
-        fill_sums(reads, block, GROUP_SHIFT, (&self.refused, &self.open), self.upper.leaves(), &mut self.decoded)?;
+        let refused = &mut self.refused;
+        let mut judge = |c: Option<&Located<'r>>, span: &Range<u64>| {
+            let may = may(c.map_or(open_ci, |c| c.i), c.map(|c| &c.entry))?;
+            if !may {
+                refused.push(span.clone());
+            }
+            Ok(!may)
+        };
+        fill_sums(
+            reads,
+            (block, GROUP_SHIFT),
+            (&self.open, &mut judge),
+            (self.upper.leaves(), &mut self.decoded),
+            near,
+        )?;
         self.upper.join(base);
         Ok(())
     }
@@ -327,7 +348,10 @@ impl LeafTree {
             let group = first >> GROUP_SHIFT << GROUP_SHIFT;
             if self.mid.first != group {
                 let block = group..group + (1 << GROUP_SHIFT);
-                fill_sums(reads, block, FINE_SHIFT, (&self.refused, &self.open), self.mid.leaves(), &mut self.decoded)?;
+                let refused = &self.refused;
+                let mut judge =
+                    |_: Option<&Located<'_>>, span: &Range<u64>| Ok(refused.iter().any(|r| r.start < span.end && span.start < r.end));
+                fill_sums(reads, (block, FINE_SHIFT), (&self.open, &mut judge), (self.mid.leaves(), &mut self.decoded), None)?;
                 self.mid.join(group);
             }
             return Ok(self.mid.get(m, first));
@@ -342,15 +366,14 @@ impl LeafTree {
 }
 
 /// The leaves of the blocks of `1 << shift` ordinals of `block` ([GROUP_SHIFT] or [FINE_SHIFT]), from the sums the
-/// parsed chunks keep, else from the items, counted in `decoded`; those holding ordinals of `refused` unknown, the open
-/// items `open` from their items.
-fn fill_sums(
-    reads: &EventReads<'_>,
-    block: Range<u64>,
-    shift: u32,
-    (refused, open): (&[Range<u64>], &Range<u64>),
-    leaves: &mut [Small],
-    decoded: &mut usize,
+/// parsed chunks keep, else from the items, counted in `decoded`; those of a chunk's part (the open
+/// items `open`: None) `judge` finds unknown. The chunks are looked up from `near` where it holds the block's first item.
+fn fill_sums<'r>(
+    reads: &'r EventReads<'_>,
+    (block, shift): (Range<u64>, u32),
+    (open, judge): (&Range<u64>, &mut Unknown<'_, 'r>),
+    (leaves, decoded): (&mut [Small], &mut usize),
+    near: Option<&Located<'r>>,
 ) -> Result<(), StoreError> {
     leaves.fill(Small::default());
     let base = block.start;
@@ -365,17 +388,17 @@ fn fill_sums(
         }
         Ok::<(), StoreError>(())
     };
-    let parts = reads.chunk_spans(&block)?.map(|p| p.map(|(ci, span, _)| (Some(ci), span)));
+    let parts = reads.chunk_spans(&block, near)?.map(|p| p.map(|(c, span)| (Some(c), span)));
     let open = block.start.max(open.start)..block.end.min(open.end);
     let open = (!open.is_empty()).then_some(Ok((None, open)));
     for part in parts.chain(open) {
         let (ci, span) = part?;
-        if refused.iter().any(|r| r.start < span.end && span.start < r.end) {
+        if judge(ci.as_ref(), &span)? {
             each(&span, leaves, &mut |_| Ok(unknown))?;
             continue;
         }
-        let kept = match ci {
-            Some(ci) => reads.block_sums(ci, shift, span.clone(), |b, g| {
+        let kept = match &ci {
+            Some(c) => reads.block_sums(c, shift, span.clone(), |b, g| {
                 let leaf = leaves.get_mut(((b - base) >> shift) as usize).expect("a leaf per block");
                 let part = Small {
                     first: g.first,
@@ -499,16 +522,22 @@ struct Units {
 }
 
 impl Units {
+    /// Whether chunk `ci` is a unit, its entry looked up once.
     fn is(&self, reads: &EventReads<'_>, ci: usize) -> Result<bool, StoreError> {
-        let Some(e) = reads.chunk_entry(ci)? else { return Ok(false) };
-        let narrow = i128::from(e.latest_end.max(e.last_tick)) - i128::from(e.first_tick) < i128::from(self.window);
-        // a pruned chunk is given whole, however wide: its items are not there to cut it finer
-        Ok(reads.nodeless(ci)? && (narrow || reads.is_pruned() || !self.holds(reads, ci)?))
+        Ok(reads.chunk_entry(ci)?.is_some_and(|e| self.is_entry(reads, ci, &e)))
     }
 
-    /// Whether chunk `ci` may hold an item of the range: one starting in it or reaching into it.
-    fn holds(&self, reads: &EventReads<'_>, ci: usize) -> Result<bool, StoreError> {
-        reads.may_hold_items(ci, self.from, self.past)
+    /// Whether chunk `ci`, with entry `e`, is a unit.
+    fn is_entry(&self, reads: &EventReads<'_>, ci: usize, e: &Entry) -> bool {
+        let narrow = i128::from(e.latest_end.max(e.last_tick)) - i128::from(e.first_tick) < i128::from(self.window);
+        // a pruned chunk is given whole, however wide: its items are not there to cut it finer
+        reads.nodeless(e) && (narrow || reads.is_pruned() || !self.holds(reads, ci, Some(e)))
+    }
+
+    /// Whether chunk `ci` with entry `e` (the open items past the last, no entry) may hold an item of the range: one
+    /// starting in it or reaching into it.
+    fn holds(&self, reads: &EventReads<'_>, ci: usize, e: Option<&Entry>) -> bool {
+        reads.may_hold_items(ci, e, self.from, self.past)
     }
 }
 
@@ -578,6 +607,8 @@ pub struct Segments<'r, 'a> {
     /// The shift of the block holding every ordinal
     top: u32,
     leaf: Option<LeafTree>,
+    /// The chunk the walk is in: what lies inside it is not looked up
+    held: Option<Located<'r>>,
     /// Blocks looked at
     visits: usize,
     failed: bool,
@@ -641,6 +672,7 @@ impl<'a> EventReads<'a> {
             first: true,
             top,
             leaf: None,
+            held: None,
             visits: 0,
             failed: false,
         };
@@ -660,7 +692,7 @@ impl<'a> EventReads<'a> {
     }
 }
 
-impl Segments<'_, '_> {
+impl<'w> Segments<'w, '_> {
     /// Blocks and chunk entries looked at so far: what the module docs of `read/segments.rs` bound.
     pub fn visits(&self) -> usize {
         self.visits
@@ -670,6 +702,29 @@ impl Segments<'_, '_> {
     /// the open items, whose sums are not kept. The cut takes coarser blocks from the sums the parsed chunks keep.
     pub fn items_decoded(&self) -> usize {
         self.leaf.as_ref().map_or(0, |t| t.decoded)
+    }
+
+    /// The chunk holding ordinal `o`: the one held where it holds it, else looked up and held, so the segments of one
+    /// chunk look it up once. None when no chunk holds it.
+    fn chunk_holding(&mut self, o: u64) -> Result<Option<&Located<'w>>, StoreError> {
+        if !self.held.as_ref().is_some_and(|c| c.holds(o)) {
+            let Some(c) = self.reads.located_of(o)? else { return Ok(None) };
+            self.held = Some(c);
+        }
+        Ok(self.held.as_ref())
+    }
+
+    /// The chunk held, where it holds each ordinal of `first..end`.
+    fn held_over(&self, first: u64, end: u64) -> Option<&Located<'w>> {
+        self.held.as_ref().filter(|c| c.holds(first) && end <= c.entry.end_item())
+    }
+
+    /// Items held with ordinals `first..end`: inside the chunk held, each of them, looked up only outside it.
+    fn held_between(&self, first: u64, end: u64) -> Result<u64, StoreError> {
+        match self.held_over(first, end) {
+            Some(_) => Ok(end - first),
+            None => self.reads.held_between(first, end),
+        }
     }
 
     /// The chunk units of an overview; None for strict checks.
@@ -683,8 +738,10 @@ impl Segments<'_, '_> {
         if self.not_unit.contains(&at) {
             return Ok(None);
         }
-        let Some((ci, e)) = self.reads.entry_of(at)? else { return Ok(None) };
-        if units.is(self.reads, ci)? {
+        let Some((ci, e)) = self.chunk_holding(at)?.map(|c| (c.i, c.entry)) else {
+            return Ok(None);
+        };
+        if units.is_entry(self.reads, ci, &e) {
             return Ok(Some(ci));
         }
         self.not_unit = e.first_item..e.end_item();
@@ -707,16 +764,17 @@ impl Segments<'_, '_> {
     /// and an overview's `units`: those of the range's chunks, read as any query reads them, but a chunk unit; another's
     /// read through the one check, false when it does not read: with strict checks any, in an overview one holding an
     /// item reaching into the range.
+    /// It takes the chunk's entry, None for the open items: an overview's units judge by it.
     fn may_items_of<'r>(
         reads: &'r EventReads<'_>,
         inside: Range<usize>,
         units: Option<Units>,
-    ) -> impl Fn(usize) -> Result<bool, StoreError> + use<'r> {
-        move |ci| match (units, inside.contains(&ci)) {
-            (Some(u), true) => Ok(!u.is(reads, ci)?),
+    ) -> impl Fn(usize, Option<&Entry>) -> Result<bool, StoreError> + use<'r> {
+        move |ci, e| match (units, inside.contains(&ci)) {
+            (Some(u), true) => Ok(!e.is_some_and(|e| u.is_entry(reads, ci, e))),
             (_, true) => Ok(true),
             (Some(u), false) => {
-                if u.holds(reads, ci)? && !u.is(reads, ci)? {
+                if u.holds(reads, ci, e) && !e.is_some_and(|e| u.is_entry(reads, ci, e)) {
                     reads.try_read(ci)
                 } else {
                     Ok(false)
@@ -730,7 +788,8 @@ impl Segments<'_, '_> {
     fn may_cut(&self) -> impl Fn(usize) -> Result<bool, StoreError> + use<'_> {
         let strict = Self::may_items_of(self.reads, self.inside.clone(), None);
         let overview = self.overview;
-        move |ci| if overview { Ok(false) } else { strict(ci) }
+        // strict checks have no units, which alone take the entry
+        move |ci| if overview { Ok(false) } else { strict(ci, None) }
     }
 
     /// What block `first..` of `1 << s` ordinals holds.
@@ -738,7 +797,7 @@ impl Segments<'_, '_> {
         let reads = self.reads;
         let end = first.saturating_add(1 << s).min(reads.end_ordinal());
         if s >= LEAF_SHIFT {
-            return Ok(match reads.held_between(first, end)? {
+            return Ok(match self.held_between(first, end)? {
                 0 => Reach::Empty,
                 1 => Reach::Segment,
                 // a pruned track's leaf block is given whole from its summary, however wide
@@ -778,10 +837,11 @@ impl Segments<'_, '_> {
         let base = first >> LEAF_SHIFT << LEAF_SHIFT;
         let reads = self.reads;
         let may = Self::may_items_of(reads, self.inside.clone(), self.units());
-        let tree = self.leaf.get_or_insert_with(LeafTree::new);
-        if tree.base != base {
-            tree.build(reads, base, &may)?;
+        if self.leaf.as_ref().is_none_or(|t| t.base != base) {
+            let tree = self.leaf.get_or_insert_with(LeafTree::new);
+            tree.build(reads, base, &may, self.held.as_ref())?;
         }
+        let tree = self.leaf.get_or_insert_with(LeafTree::new);
         tree.get(reads, s, first)
     }
 
@@ -951,7 +1011,7 @@ impl Segments<'_, '_> {
         let reads = self.reads;
         let e = reads.chunk_entry(ci)?.expect("a unit is a chunk");
         if reads.known_damaged(ci)? {
-            return if reads.may_hold_ticks(ci, self.from, self.past)? {
+            return if reads.may_hold_ticks(ci, Some(&e), self.from, self.past) {
                 Err(StoreError::Damaged(e.damage()))
             } else {
                 Ok(None)
@@ -988,10 +1048,10 @@ impl Segments<'_, '_> {
             && !reads.over_known_damaged(&(a..past))?
             && let Some(n) = reads.taken(a..past)?
         {
-            return Ok(Some(make(a, past, reads.held_between(a, past)?, n)));
+            return Ok(Some(make(a, past, self.held_between(a, past)?, n)));
         }
         match reads.node(a..past)? {
-            Some(n) => Ok(Some(make(a, past, reads.held_between(a, past)?, n))),
+            Some(n) => Ok(Some(make(a, past, self.held_between(a, past)?, n))),
             None => Ok(None),
         }
     }
@@ -1012,7 +1072,7 @@ impl Segments<'_, '_> {
             return Ok(None);
         };
         let past = reads.prev_held(to)?.map_or(to, |o| o + 1);
-        let count = reads.held_between(a, past)?;
+        let count = self.held_between(a, past)?;
         let inside = from == first && to == end;
         let n = if s < LEAF_SHIFT && inside {
             let n = self.small(s, first)?;
@@ -1025,8 +1085,12 @@ impl Segments<'_, '_> {
 
     /// The summary of block `first..end` from its small summary `n`, the chunks under it no read checked counted
     /// unread as [EventReads::node] counts them: sums kept apart answer it without reading those chunks.
-    fn unread_under(&self, n: Small, first: u64, end: u64) -> Result<EventSummary, StoreError> {
-        let unread = self.reads.unverified_over(&(first..end))?;
+    fn unread_under(&mut self, n: Small, first: u64, end: u64) -> Result<EventSummary, StoreError> {
+        self.chunk_holding(first)?;
+        let unread = match self.held_over(first, end) {
+            Some(c) => usize::from(c.get() == Verdict::Unverified),
+            None => self.reads.unverified_over(&(first..end))?,
+        };
         Ok(EventSummary { unread: u32::try_from(unread).unwrap_or(u32::MAX), ..n.summary() })
     }
 }
