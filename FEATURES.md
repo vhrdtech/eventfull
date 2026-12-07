@@ -1541,17 +1541,23 @@ checked against the code on 3 Dec 2026.
   - `state_at` orders a track's puts by tick from the entries and reads the block of the put in force. Blocks read are
     kept decoded, up to 4 MiB (`STATE_BLOCKS_BYTES_MAX`), the least recently used let go.
   - A block that doesn't read, or lacks the record its entry names, is damage from then on: its puts are lost, `whole`
-    and `suspect` as an open that read every block. `state_records` and `items` read every block of the track's puts.
+    and `suspect` as an open that read every block. `state_records` and `items` without a range read every block of
+    the track's puts.
+  - A lane reads by range: `event_reads` and the store timeline take a state track as a `StatePart`, item times from
+    the entries, each payload read when a read reaches its item. `items` of a range reads the blocks of its puts
+    alone. A block found bad by a lane's read is `Damaged` for the items in it, as a chunk.
   - Puts found by a walk (salvage, the piece a refresh walks) hold their items. A refresh drops the puts of dropped
     pieces; a drop in place is refused while a put is known lost.
   - Bench `state-at` (1 M puts): open 172 ms (934 before), a fresh reader's first `state_at` 9.9 ms (13.5), warm
     3.9 µs (1135 µs: the order was checked whole per ask), whole item list 768 ms (132, the open read it before).
-    `store_open` the same.
+    `store_open` the same. A lane's first look (`event_reads`, 200 items) 13 ms, the items of 200 puts 16 ms: both
+    mostly the order of 1 M puts built from the entries.
   - The open still reads every piece's state index entries and holds an entry per put. A ww_tape change listing puts
     per state track with tick-range rows would let it read none and `state_at` read one page.
   - Where: `eventfull_store/src/read/state_puts.rs`, `mod.rs` (`index_piece`), `refresh.rs`, `project_index.rs`
     (`state_owners`). Tested: `tests/it/chunk_list.rs` (`an_open_reads_no_block_of_puts`,
-    `a_state_at_reads_only_the_block_of_the_put_in_force`), `tests/it/chains.rs`
+    `a_state_at_reads_only_the_block_of_the_put_in_force`, `a_lane_reads_the_blocks_of_the_items_it_shows`),
+    `tests/it/chains.rs`
     (`a_state_read_across_a_lost_block_of_puts_is_not_whole`), `state_puts.rs` (`the_blocks_kept_are_bounded`).
 - ✅ **TL-184 steady-series-pan**
   - A pan moves a series lane's picture and changes none of it, a pan by a part of a point too: a window that follows

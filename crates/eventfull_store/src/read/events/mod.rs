@@ -21,6 +21,7 @@
 //! it. In [ReadMode::Salvage](crate::ReadMode::Salvage) a chunk whose block fails its check is salvaged and its
 //! items may be [suspect](EventItem::suspect).
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ops::ControlFlow;
 use std::ops::Range;
@@ -200,6 +201,10 @@ pub struct Verified {
 /// Fetches a copy of the bytes of chunk `i` of the directory as given to [EventReads::new].
 pub(crate) type Fetch<'a> = Box<dyn Fn(usize, Copy, Keep) -> Result<Fetched, StoreError> + Send + Sync + 'a>;
 
+/// Reads the payload of open item `at` when the open items hold none (a state track's puts, TL-194); None for no
+/// such item.
+pub(crate) type OpenFetch<'a> = Box<dyn Fn(usize) -> Result<Option<Arc<[u8]>>, StoreError> + Send + Sync + 'a>;
+
 /// A chunk whose head says what its directory entry says and whose columns read: what queries take.
 struct Parsed(Arc<ParsedChunk>);
 
@@ -363,6 +368,8 @@ pub struct EventReads<'a> {
     open_end: u64,
     /// Where each open item's payload ends in the open chunk's payload bytes
     open_payload_ends: Vec<usize>,
+    /// Reads an open item's payload where the open items hold none
+    open_fetch: Option<OpenFetch<'a>>,
     /// Ordinals of the open items that may be wrong, sorted
     open_suspect: Vec<u64>,
     /// Whether a block that fails its check is salvaged instead of refused
@@ -458,6 +465,7 @@ impl<'a> EventReads<'a> {
             open_first,
             open_end,
             open_payload_ends,
+            open_fetch: None,
             open_suspect,
             salvage,
             lost_tail: None,
@@ -779,7 +787,7 @@ impl<'a> EventReads<'a> {
     /// Item `ordinal` with its payload; None when no chunk or open item has it.
     pub fn get(&self, ordinal: u64) -> Result<Option<EventItem>, StoreError> {
         if let Some(at) = self.open_index(ordinal) {
-            return Ok(Some(self.open_item(at, ordinal)));
+            return self.open_item(at, ordinal).map(Some);
         }
         self.in_chunk(ordinal, |c, i| {
             let t = c.item_times(i, ordinal);
@@ -813,7 +821,7 @@ impl<'a> EventReads<'a> {
     /// it.
     pub fn with_payload<R>(&self, ordinal: u64, f: impl FnOnce(&[u8]) -> R) -> Result<Option<R>, StoreError> {
         if let Some(at) = self.open_index(ordinal) {
-            return Ok(Some(f(self.open_payload(at))));
+            return Ok(Some(f(&self.open_payload(at)?)));
         }
         self.in_chunk(ordinal, |c, i| f(c.payload(i).0))
     }
@@ -825,17 +833,27 @@ impl<'a> EventReads<'a> {
     }
 
     #[inline]
-    fn open_payload(&self, at: usize) -> &[u8] {
+    fn open_payload(&self, at: usize) -> Result<Cow<'_, [u8]>, StoreError> {
+        if let Some(fetch) = &self.open_fetch {
+            // None never: at names an open item
+            return Ok(fetch(at)?.map_or(Cow::Borrowed(&[][..]), |p| Cow::Owned(p.to_vec())));
+        }
         let from = at.checked_sub(1).map_or(0, |p| *self.open_payload_ends.get(p).expect("at is an open item"));
         let to = *self.open_payload_ends.get(at).expect("at is an open item");
-        self.open.payload.get(from..to).expect("lengths add up to the payload bytes")
+        Ok(Cow::Borrowed(self.open.payload.get(from..to).expect("lengths add up to the payload bytes")))
     }
 
     /// Open item `at`, numbered `ordinal`.
     #[inline]
-    fn open_item(&self, at: usize, ordinal: u64) -> EventItem {
+    fn open_item(&self, at: usize, ordinal: u64) -> Result<EventItem, StoreError> {
         let t = open_times(&self.open, at, ordinal).expect("at is an open item");
-        item(t, self.open_payload(at), self.open_suspect.binary_search(&ordinal).is_ok())
+        Ok(item(t, &self.open_payload(at)?, self.open_suspect.binary_search(&ordinal).is_ok()))
+    }
+
+    /// These reads with the open items' payloads read by `fetch`: open items that hold none (a state track's).
+    pub(crate) fn with_open_fetch(mut self, fetch: OpenFetch<'a>) -> Self {
+        self.open_fetch = Some(fetch);
+        self
     }
 
     /// Whether a chunk or open item holds `ordinal`.
@@ -1933,7 +1951,10 @@ impl Iterator for ItemsIter<'_, '_> {
         };
         if let Some(at) = r.open_index(o) {
             self.front = o + 1;
-            return Some(Ok(r.open_item(at, o)));
+            return match r.open_item(at, o) {
+                Ok(i) => Some(Ok(i)),
+                Err(e) => self.fail(e),
+            };
         }
         let ci = r.chunk_of(o).expect("a held ordinal outside the open items is in a chunk");
         let end = r.dir.entry(ci).expect("chunk_of names a chunk").end_item();
@@ -1976,7 +1997,10 @@ impl DoubleEndedIterator for ItemsIter<'_, '_> {
         };
         if let Some(at) = r.open_index(o) {
             self.back = o;
-            return Some(Ok(r.open_item(at, o)));
+            return match r.open_item(at, o) {
+                Ok(i) => Some(Ok(i)),
+                Err(e) => self.fail(e),
+            };
         }
         let ci = r.chunk_of(o).expect("a held ordinal outside the open items is in a chunk");
         let first = r.dir.entry(ci).expect("chunk_of names a chunk").first_item;

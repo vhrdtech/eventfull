@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use eventfull_store::{
     ChainReader, ChunkRef, CloseAs, EventsChain, EventsOptions, ProjectPieces, ReadMode, RunClosed, RunOptions, RunReader, TrackOwner,
 };
-use eventfull_time::Tick;
+use eventfull_time::{Tick, TickSpan};
 use exact_units::{Count, Magnitude, Ratio64};
 use ww_tape::{Element, SampleShape};
 
@@ -546,7 +546,7 @@ fn a_state_at_reads_no_index_page() {
 
 /// The pieces of the project file under `root` as sources counting the reads of their blocks of puts alone (every
 /// record of the block a put of a state track), and the number of such blocks.
-fn counted_puts(root: &Path) -> (crate::series_verdicts::Counted, usize) {
+fn counted_puts(root: &Path, watch: impl Fn(i64) -> bool) -> (crate::series_verdicts::Counted, usize) {
     let pieces: Vec<Arc<[u8]>> = common::project_pieces(root).into_iter().map(Arc::from).collect();
     let mut watched = Vec::new();
     for (source, bytes) in pieces.iter().enumerate() {
@@ -556,7 +556,7 @@ fn counted_puts(root: &Path) -> (crate::series_verdicts::Counted, usize) {
         for (e, state) in t.state_entries(0).expect("state entries") {
             let put = matches!(state.slot, ww_tape::Slot::State { .. } | ww_tape::Slot::Keyed { .. });
             let b = blocks.entry(e.offset).or_insert((e.len, true));
-            b.1 &= put;
+            b.1 &= put && watch(state.ticks);
         }
         let puts = blocks.into_iter().filter(|(_, (_, put))| *put);
         watched.extend(puts.map(|(offset, (len, _))| (source, start + offset..start + offset + u64::from(len))));
@@ -576,7 +576,7 @@ fn counted_puts(root: &Path) -> (crate::series_verdicts::Counted, usize) {
 fn an_open_reads_no_block_of_puts() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write_states(root.path());
-    let (counted, blocks) = counted_puts(root.path());
+    let (counted, blocks) = counted_puts(root.path(), |_| true);
     assert!(blocks >= 10, "{blocks} blocks of puts");
     let reads = Arc::clone(&counted.reads);
     let r = ChainReader::open_as(counted, ReadMode::Prefix, TrackOwner::Of(done.id.to_tape())).expect("open");
@@ -598,7 +598,7 @@ fn an_open_reads_no_block_of_puts() {
 fn a_state_at_reads_only_the_block_of_the_put_in_force() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write_states(root.path());
-    let (counted, _) = counted_puts(root.path());
+    let (counted, _) = counted_puts(root.path(), |_| true);
     let reads = Arc::clone(&counted.reads);
     let r = ChainReader::open_as(counted, ReadMode::Prefix, TrackOwner::Of(done.id.to_tape())).expect("open");
     let id = common::state_id();
@@ -613,4 +613,41 @@ fn a_state_at_reads_only_the_block_of_the_put_in_force() {
     let again = at(PUTS / 2 * 60 + 31);
     assert_eq!(again.item.map(|i| i.start), Some(PUTS / 2 * 60));
     assert_eq!(reads.load(Ordering::Relaxed), 1, "the block kept");
+}
+
+/// A lane's reads of a state track read no block of puts until an item is asked for, then the block of that item
+/// alone; the items of a range read no block of puts outside it. Each answer is the one a walk that read every block
+/// gives. Fails with a lane or a range read that reads every put (TL-194).
+#[test]
+fn a_lane_reads_the_blocks_of_the_items_it_shows() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write_states(root.path());
+    let id = common::state_id();
+    let walked = open(root.path(), &done, ReadMode::Salvage).events.items(id, None).expect("items").items;
+    let (counted, _) = counted_puts(root.path(), |_| true);
+    let reads = Arc::clone(&counted.reads);
+    let r = ChainReader::open_as(counted, ReadMode::Prefix, TrackOwner::Of(done.id.to_tape())).expect("open");
+    let lane = r.event_reads(id).expect("reads");
+    assert_eq!(lane.len(), walked.len() as u64, "every item, by the entries");
+    assert_eq!(reads.load(Ordering::Relaxed), 0, "no block of puts read for the lane's reads");
+    let mid = walked.len() as u64 / 2;
+    let item = lane.get(mid).expect("reads").expect("an item");
+    assert_eq!(Some(&item), walked.get(mid as usize));
+    assert_eq!(reads.load(Ordering::Relaxed), 1, "the block of the item asked for");
+    assert_eq!(lane.get(mid).expect("reads"), Some(item), "kept");
+    assert_eq!(reads.load(Ordering::Relaxed), 1, "the block kept");
+
+    // blocks of puts outside the range alone watched
+    let range = (PUTS / 2 * 60, PUTS / 2 * 60 + 20 * 60);
+    let outside = move |t: i64| t < range.0 || t >= range.1;
+    let (counted, blocks) = counted_puts(root.path(), outside);
+    assert!(blocks >= 10, "{blocks} blocks of puts outside the range");
+    let reads = Arc::clone(&counted.reads);
+    let r = ChainReader::open_as(counted, ReadMode::Prefix, TrackOwner::Of(done.id.to_tape())).expect("open");
+    let span = TickSpan::new(Tick(range.0), Tick(range.1)).expect("span");
+    let items = r.items(id, Some(span)).expect("items").items;
+    let expected: Vec<_> = walked.iter().filter(|i| i.start >= range.0 && i.start < range.1).cloned().collect();
+    assert_eq!(items.len(), 20 + 20usize.div_ceil(7));
+    assert_eq!(items, expected, "the items a walk lists in the range");
+    assert_eq!(reads.load(Ordering::Relaxed), 0, "no block of puts outside the range read");
 }

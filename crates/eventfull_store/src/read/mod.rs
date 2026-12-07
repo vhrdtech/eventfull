@@ -99,6 +99,7 @@ pub use series_columns::{ColumnStats, SeriesColumns};
 pub use series_reads::SeriesReads;
 pub use series_summaries::{GROUP_SHIFT_MAX, NodeView, SERIES_BLOCKS_KEPT, SummaryNode, SummaryRead};
 use series_timeline::SeriesRead;
+pub(crate) use state_puts::StatePart;
 
 /// How a reader takes damage.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -969,11 +970,17 @@ impl<P: PieceSources> ChainReader<P> {
         } else if !self.knows(track) {
             return Err(StoreError::Refused(Refused::UnknownTrackId { id: track }));
         }
-        if let Some((open, suspect)) = self.state_part(track)? {
+        if let Some(part) = self.state_part(track)? {
+            // a state track's items are its puts: times from their entries, each payload read when asked (TL-194)
             let fetch: events::Fetch<'_> = Box::new(|_, _, _| unreachable!("a state track has no chunks"));
-            let open = OpenItems { chunk: Arc::new(open), first: 0, suspect };
+            let open = OpenItems {
+                chunk: Arc::clone(&part.times),
+                first: 0,
+                suspect: part.suspect.clone(),
+            };
             let dir = Directory::new(self.verdicts.track_in(self.run, self.generation, track));
-            return EventReads::new(track, Arc::new(dir), fetch, open, false);
+            let payload: events::OpenFetch<'_> = Box::new(move |at| self.state_payload(&part, at));
+            return Ok(EventReads::new(track, Arc::new(dir), fetch, open, false)?.with_open_fetch(payload));
         }
         let chunks = self.chunks(track)?;
         let dir = self.directory(track)?;
@@ -1131,9 +1138,8 @@ impl<P: PieceSources> ChainReader<P> {
         if !self.knows(track) {
             return Err(StoreError::Refused(Refused::UnknownTrackId { id: track }));
         }
-        if let Some(items) = self.state_items(track)? {
-            let shown = |i: &EventItem| range.is_none_or(|r| i.start >= r.start().0 && i.start < r.end().0);
-            return Ok(ItemsRead { items: items.into_iter().filter(shown).collect(), stopped: None });
+        if let Some(items) = self.state_items(track, range)? {
+            return Ok(ItemsRead { items, stopped: None });
         }
         let chunks = self.chunks(track)?;
         let ordered = chunks.iter().zip(chunks.iter().skip(1)).all(|(a, b)| a.last_tick <= b.first_tick);

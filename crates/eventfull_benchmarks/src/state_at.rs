@@ -1,6 +1,7 @@
 //! `state-at [SCRATCH]`: a state track's puts on a closed run, 1 M puts (`N=` sets the count), one in seven with a
 //! second item at its tick: the open, a fresh reader's first `state_at`, `state_at` on a warm reader, and the whole item
-//! list. Each answer is checked against the puts written.
+//! list; a lane's first look (a fresh reader's `event_reads` and [SHOWN] items in a row), and the items of a range of
+//! [SHOWN] puts. Each answer is checked against the puts written.
 
 use std::hint::black_box;
 use std::time::Instant;
@@ -19,6 +20,8 @@ const N: usize = 1_000_000;
 const STEP: i64 = 1000;
 /// Fresh readers timed, the median printed.
 const REPS: usize = 5;
+/// Items a lane shows, and puts in the range read.
+const SHOWN: i64 = 200;
 /// Asks on a warm reader.
 const QUERIES: usize = 1 << 16;
 
@@ -107,9 +110,28 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     let items = r.events.items(id, None)?.items;
     let items_ms = t0.elapsed().as_secs_f64() * 1e3;
     assert_eq!(items.len(), n + n.div_ceil(7), "every put");
+    drop(items);
+    let from = puts / 2;
+    let fresh = crate::run_file::open(dir.path(), done.id)?;
+    let t0 = Instant::now();
+    let lane = fresh.events.event_reads(id)?;
+    let at = lane.lower_bound(from * STEP)?;
+    for o in at..at + SHOWN as u64 {
+        black_box(lane.get(o)?.ok_or("an item")?);
+    }
+    let lane_ms = t0.elapsed().as_secs_f64() * 1e3;
+    drop(lane);
+    let span = eventfull_time::TickSpan::new(Tick(from * STEP), Tick((from + SHOWN) * STEP)).ok_or("a span")?;
+    let fresh = crate::run_file::open(dir.path(), done.id)?;
+    let t0 = Instant::now();
+    let shown = fresh.events.items(id, Some(span))?.items;
+    let range_ms = t0.elapsed().as_secs_f64() * 1e3;
+    let seconds = (from..from + SHOWN).filter(|k| k % 7 == 0).count();
+    assert_eq!(shown.len(), usize::try_from(SHOWN)? + seconds, "every put of the range");
     println!(
         "state-at {n} puts: write {write_ns:.0} ns/put, {:.1} B/put, {pieces} pieces | open {:.1} ms | fresh reader's first \
-         state_at {:.0} µs | warm state_at {warm_ns:.0} ns | items {items_ms:.1} ms",
+         state_at {:.0} µs | warm state_at {warm_ns:.0} ns | items {items_ms:.1} ms | lane first look {lane_ms:.1} ms | \
+         items of {SHOWN} puts {range_ms:.1} ms",
         bytes as f64 / n as f64,
         median(open),
         median(first),

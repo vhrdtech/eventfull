@@ -16,7 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `Held::stamp` and `Held::dropped`: whether a reader's list only grew and dropped since (TL-98).
 - `ChainReader::state_records`: a state track's puts, read on demand, in chain order (TL-194).
-- `state-at` benchmark: open, first and warm `state_at`, and the item list over 1 M puts (TL-194).
+- `state-at` benchmark: open, `state_at`, the item list, a lane's first look and a range, over 1 M puts (TL-194).
 
 ### Changed
 
@@ -37,6 +37,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `state_at` reads only the block of the put in force, decoded blocks kept up to 4 MiB (TL-194).
 - **Breaking:** `state_at` returns `Result`; `records` holds no state puts, read them with `state_records` (TL-194).
 - A bad block of puts shows in `damage` when a read meets it, not at open (TL-194).
+- A state lane's reads and `items` of a range read only the blocks of the puts they show (TL-194).
 
 ## [0.79.1] - 2026-12-07
 

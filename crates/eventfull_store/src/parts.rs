@@ -22,7 +22,7 @@ use crate::describe::Described;
 use crate::error::StoreError;
 use crate::live::{ChunkCache, ChunkLoc, OpenChunk, OpenPart, TrackSnapshot};
 use crate::merge::{Loaded, Owned, PartStream, Sealed, keep_owned, owned_parts, owner_at, owns_all, touches};
-use crate::read::{ChunkRef, Damage, ItemColumns, RunReader, decode_items};
+use crate::read::{ChunkRef, Damage, EventItem, ItemColumns, RunReader, StatePart, decode_items};
 use crate::sync::Guarded;
 use crate::verdicts::{Answer, Cell, VerdictCell};
 
@@ -305,6 +305,8 @@ pub(crate) enum Source {
         /// Ordinals of the unsealed items that may be wrong, sorted: a state track's items whose state a lost block
         /// of puts may have ended early
         suspect: Arc<[u64]>,
+        /// A state track's items, `unsealed` their times: payloads read by range when a read reaches them (TL-194)
+        state: Option<Arc<StatePart>>,
     },
 }
 
@@ -380,7 +382,7 @@ impl Source {
                     open: true,
                 })
             }
-            Self::Chain { index, track, order, unsealed, suspect, .. } => {
+            Self::Chain { index, track, order, unsealed, suspect, state, .. } => {
                 let at = range.map_or(0, |r| order.reaching(r.start().0));
                 Box::new(ChainStream {
                     index: Arc::clone(index),
@@ -390,6 +392,7 @@ impl Source {
                     filter,
                     unsealed: unsealed.clone(),
                     suspect: Arc::clone(suspect),
+                    state: state.clone(),
                 })
             }
         }
@@ -448,9 +451,20 @@ impl Filter {
 
     /// The open items `open`, numbered from `first_ordinal`, as a part.
     fn open(&self, open: &Arc<OpenChunk>, first_ordinal: u64) -> Loaded {
-        let (f, l, _) = open_bounds(open).expect("an open part holds items");
         let mut items = Vec::new();
         open.items(first_ordinal, self.range, &mut items);
+        self.open_items(items, open, first_ordinal)
+    }
+
+    /// Items `items` of the open part `open`, its first numbered `first_ordinal`: those of the range read.
+    fn open_items(&self, mut items: Vec<EventItem>, open: &Arc<OpenChunk>, first_ordinal: u64) -> Loaded {
+        let Some((f, l, _)) = open_bounds(open) else {
+            return Loaded::Items {
+                items: ItemColumns::from_items(items, 0),
+                open: None,
+                again: None,
+            };
+        };
         if !owns_all(&self.owned, self.slot, f, l) {
             keep_owned(&mut items, &self.owned, self.slot);
         }
@@ -613,6 +627,7 @@ struct ChainStream {
     filter: Arc<Filter>,
     unsealed: Option<(u64, Arc<OpenChunk>)>,
     suspect: Arc<[u64]>,
+    state: Option<Arc<StatePart>>,
 }
 
 impl ChainStream {
@@ -648,6 +663,13 @@ impl PartStream for ChainStream {
     fn load(&mut self) -> Result<Option<Loaded>, StoreError> {
         let (sealed, open) = (self.next_sealed(), self.next_open());
         if open_first(sealed, open) {
+            if let Some(part) = self.state.clone() {
+                // taken once read: a read that fails is tried again
+                let chain = self.index.reader.chain_of(self.track);
+                let (part, items) = chain.state_part_items(self.track, part, self.filter.range, true)?;
+                (self.unsealed, self.state) = (None, None);
+                return Ok(Some(self.filter.open_items(items, &part.times, 0)));
+            }
             let (first, open) = self.unsealed.take().expect("next_open found the unsealed items");
             let mut loaded = self.filter.open(&open, first);
             if let Loaded::Items { items, .. } = &mut loaded
