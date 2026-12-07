@@ -25,6 +25,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A refresh keeps series lists paged: new and finished pieces are paged, dropped pieces' pages go (TL-98).
 - A refresh's series directory build reads only new pages; full pages of held chunks are kept too (TL-98).
 - **Breaking:** takes ww_tape 0.23.0: final indexes list each track by kind and level; older readers refuse them (TL-98).
+- Takes ww_tape 0.24.0: index page rows state their chunks' facts; 0.23.0 final indexes are scanned (TL-98).
 - Series summary blocks are listed per level from that level's own index pages, not by the directory build (TL-98).
 - An events track's chunks are paged: a prefix open reads index page rows, not its entries (TL-98).
 - Item tree reads take summary blocks by item range; `event_tree_levels` reads no index page (TL-98).
