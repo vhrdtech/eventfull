@@ -17,9 +17,11 @@
 //! passed a chunk over (whose cell lies among theirs), are opened and judged chunk by chunk.
 //!
 //! A refresh that changes the track's chunks leaves the directory stale ([DirKept]): the next build takes the facts of
-//! each group of pages alone it kept, unread, and reads only the new pages and the chunks held.
+//! each group of pages it kept, unread, and reads only the new pages: chunks held whole are paged by place counted with
+//! those dropped at the list's start, a page the same while the list keeps its stamp ([Held::stamp]), so a list that
+//! only grows and drops has its full pages taken again too.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
@@ -42,8 +44,9 @@ const OPENED_MAX: usize = 64;
 pub(crate) enum PageAt {
     /// Page `k` of the paged piece numbered `piece` in the reader ([ChunkRef::piece]): a refresh keeps the number
     Paged { piece: usize, k: usize },
-    /// The chunks held whole whose first item is from `first` to before `next`
-    Held { first: u64, next: u64 },
+    /// The chunks held whole at places `from` to before `to` counted with those the list dropped at its start
+    /// ([Held::dropped]): the same chunks while the list keeps its [stamp](Held::stamp)
+    Held { from: u64, to: u64 },
 }
 
 /// A series directory a reader keeps: current, or made before a refresh changed the track's chunks, its groups of
@@ -100,8 +103,9 @@ pub(crate) struct Facts {
     /// Items of each chunk, when every chunk holds as many and starts where the one before ends
     step: Option<u64>,
     copies: bool,
-    /// The chunks after the first that start past the end of the one before, by place in the group
-    gaps: Vec<usize>,
+    /// The chunks after the first that start past the end of the one before, by place in the group: shared, so a
+    /// build that takes a group again allocates nothing for it
+    gaps: Arc<[usize]>,
     damaged: Option<Damage>,
 }
 
@@ -119,12 +123,16 @@ impl Facts {
         };
         (f.first, f.end) = (a.first_item, b.end_item());
         let mut even = true;
+        let mut gaps = Vec::new();
         for (i, w) in o.entries.windows(2).enumerate() {
             let [p, e] = w else { continue };
             if e.first_item > p.end_item() {
-                f.gaps.push(i + 1);
+                gaps.push(i + 1);
             }
             even &= e.count == a.count && e.first_item == p.end_item();
+        }
+        if !gaps.is_empty() {
+            f.gaps = gaps.into();
         }
         f.step = even.then_some(a.count);
         f.items = o.entries.iter().map(|e| e.count).sum();
@@ -137,7 +145,8 @@ impl Facts {
 /// A group of a series directory.
 #[derive(Debug, Clone)]
 struct Group {
-    pages: Vec<PageAt>,
+    /// Shared, so a build that takes the group again allocates nothing for it
+    pages: Arc<[PageAt]>,
     /// Its first chunk's place in the directory
     start: usize,
     items_before: u64,
@@ -165,16 +174,18 @@ pub(crate) struct SeriesDir {
     /// Every chunk's payload is gone ([ChainReader::is_pruned]): each verdict is pruned
     pruned: bool,
     dropped: u64,
+    /// The [stamp](Held::stamp) of the chunks held whole the directory was made of
+    held_stamp: u64,
     opened: Mutex<VecDeque<(usize, Arc<Opened>)>>,
 }
 
 impl SeriesDir {
     /// The directory of `groups`, by first item, each with its pages; the list ends at the first group with an entry
     /// that can't be.
-    pub(crate) fn new(verdicts: Arc<TrackVerdicts>, groups: Vec<(Vec<PageAt>, Facts)>, pruned: bool, dropped: u64) -> Self {
+    pub(crate) fn new(verdicts: Arc<TrackVerdicts>, groups: Vec<(Arc<[PageAt]>, Facts)>, pruned: bool, dropped: u64) -> Self {
         let mut d = Self {
             verdicts,
-            groups: Vec::new(),
+            groups: Vec::with_capacity(groups.len()),
             len: 0,
             total: 0,
             bytes_end: 0,
@@ -182,6 +193,7 @@ impl SeriesDir {
             gaps: Vec::new(),
             pruned,
             dropped,
+            held_stamp: 0,
             opened: Mutex::default(),
         };
         let mut end = 0;
@@ -582,28 +594,37 @@ struct PageSpan {
     at: PageAt,
 }
 
-/// `spans` joined into groups where their items overlap, each group's pages in order of first item.
-fn join_spans(mut spans: Vec<PageSpan>) -> Vec<Vec<PageAt>> {
+/// `spans` joined into groups where their items overlap: their pages, each group's in order of first item, and where
+/// each group's pages end among them. Two lists however many groups.
+fn join_spans(mut spans: Vec<PageSpan>) -> (Vec<PageAt>, Vec<usize>) {
     spans.sort_by_key(|s| s.first);
-    let mut groups: Vec<(u64, Vec<PageAt>)> = Vec::new();
+    let mut pages = Vec::with_capacity(spans.len());
+    let mut ends: Vec<usize> = Vec::new();
+    let mut g_end = 0;
     for s in spans {
         // a page of no item still joins one holding its first item
         let end = s.end.max(s.first.saturating_add(1));
-        match groups.last_mut() {
-            Some((g_end, pages)) if s.first < *g_end => {
-                *g_end = (*g_end).max(end);
-                pages.push(s.at);
+        if pages.is_empty() || s.first >= g_end {
+            if !pages.is_empty() {
+                ends.push(pages.len());
             }
-            _ => groups.push((end, vec![s.at])),
+            g_end = end;
+        } else {
+            g_end = g_end.max(end);
         }
+        pages.push(s.at);
     }
-    groups.into_iter().map(|(_, p)| p).collect()
+    if !pages.is_empty() {
+        ends.push(pages.len());
+    }
+    (pages, ends)
 }
 
 impl<P: PieceSources> ChainReader<P> {
     /// The chunk directory of series track `track` (`read/series_dir.rs`), made at its first ask and kept: every page
     /// of its chunk lists read once, each group's facts kept. After a refresh changed the track's chunks, the groups of the pages it kept are taken again
-    /// unread: the new pages and the chunks held are read, never the whole list again.
+    /// unread, those of chunks held whole while their list keeps its stamp: only the new pages are read, never the whole
+    /// list again.
     pub(crate) fn series_dir(&self, track: TrackId) -> Result<Arc<SeriesDir>, StoreError> {
         let lock = || self.series_dirs.held("no panic holds the series directories");
         let list = self.paged.get(&track.0);
@@ -612,8 +633,10 @@ impl<P: PieceSources> ChainReader<P> {
             Some(DirKept::Stale(d)) => Some(Arc::clone(d)),
             None => None,
         };
-        let mut spans = Vec::new();
-        for pp in list.map(|l| l.pieces()).unwrap_or_default() {
+        let pieces = list.map(|l| l.pieces()).unwrap_or_default();
+        let held_pages = self.chunks.get(&track.0).map_or(0, |h| h.len() / HELD_PAGE + 2);
+        let mut spans = Vec::with_capacity(pieces.iter().map(|pp| pp.pages.len()).sum::<usize>() + held_pages);
+        for pp in pieces {
             for (k, page) in pp.pages.iter().enumerate() {
                 let at = PageAt::Paged { piece: pp.piece, k };
                 spans.push(PageSpan {
@@ -623,29 +646,38 @@ impl<P: PieceSources> ChainReader<P> {
                 });
             }
         }
-        if let Some(held) = self.chunks.get(&track.0) {
-            spans.extend(held_spans(held));
+        let held = self.chunks.get(&track.0);
+        let held_stamp = held.map_or(0, Held::stamp);
+        if let Some(held) = held {
+            held_spans(held, &mut spans);
         }
-        // the facts of the groups of pages alone the build before found: the same pages hold the same chunks
-        let reused: BTreeMap<&[PageAt], &Facts> = prior
-            .iter()
-            .flat_map(|d| d.groups.iter())
-            .filter(|g| g.pages.iter().all(|p| matches!(p, PageAt::Paged { .. })))
-            .map(|g| (g.pages.as_slice(), &g.f))
-            .collect();
-        let mut groups = Vec::new();
-        for pages in join_spans(spans) {
-            if let Some(f) = reused.get(pages.as_slice()) {
-                groups.push((pages, (*f).clone()));
+        // the groups the build before found, by pages: the same pages hold the same chunks, those held whole while the
+        // list keeps its stamp; taken again shared, so a build allocates for the new groups alone
+        let before: &[Group] = prior.as_ref().map_or(&[], |d| &d.groups);
+        let held_same = prior.as_ref().is_some_and(|d| d.held_stamp == held_stamp);
+        let same = |p: &PageAt| held_same || matches!(p, PageAt::Paged { .. });
+        let mut reused: Vec<&Group> = before.iter().filter(|g| g.pages.iter().all(same)).collect();
+        reused.sort_unstable_by(|a, b| a.pages.cmp(&b.pages));
+        let (pages, ends) = join_spans(spans);
+        let mut groups = Vec::with_capacity(ends.len());
+        let mut from = 0;
+        for end in ends {
+            let pages = pages.get(from..end).expect("join_spans ends groups within its pages");
+            from = end;
+            if let Ok(i) = reused.binary_search_by(|g| (*g.pages).cmp(pages)) {
+                let g = reused.get(i).expect("binary_search finds a group of the list");
+                groups.push((Arc::clone(&g.pages), g.f.clone()));
                 continue;
             }
-            let chunks = self.pass_chunks(track, &pages)?;
+            let chunks = self.pass_chunks(track, pages)?;
             let o = open_group(chunks, |c| self.entry(c));
-            groups.push((pages, Facts::of(&o)));
+            groups.push((Arc::from(pages), Facts::of(&o)));
         }
         let verdicts = self.verdicts.track_in(self.run, self.generation, track);
         let dropped = self.dropped_end(track).map_or(0, |(end, _)| end);
-        let d = Arc::new(SeriesDir::new(verdicts, groups, self.pruned, dropped));
+        let mut d = SeriesDir::new(verdicts, groups, self.pruned, dropped);
+        d.held_stamp = held_stamp;
+        let d = Arc::new(d);
         let mut kept = lock();
         // two threads may build at once: the first one kept stays
         if let Some(DirKept::Current(first)) = kept.get(&track)
@@ -699,13 +731,14 @@ impl<P: PieceSources> ChainReader<P> {
 
     /// The chunks of track `track` held whole that page `at` stands for.
     fn held_in(&self, track: TrackId, at: &PageAt) -> impl Iterator<Item = ChunkRef> + '_ {
-        let firsts = match *at {
-            PageAt::Held { first, next } => first..next,
+        let places = match *at {
+            PageAt::Held { from, to } => from..to,
             PageAt::Paged { .. } => 0..0,
         };
         let held = self.chunks.get(&track.0);
         let range = held.map_or(0..0, |h| {
-            h.partition_point(|c| c.first_item < firsts.start)..h.partition_point(|c| c.first_item < firsts.end)
+            let at = |p: u64| usize::try_from(p.saturating_sub(h.dropped())).unwrap_or(usize::MAX);
+            at(places.start)..at(places.end)
         });
         held.map(move |h| h.iter_in(range)).into_iter().flatten().copied()
     }
@@ -725,23 +758,23 @@ impl<P: PieceSources> ChainReader<P> {
     }
 }
 
-/// The pages of chunks `held`, by first item: [HELD_PAGE] chunks each, from its first chunk's first item to the next
-/// page's.
-fn held_spans(held: &Held<ChunkRef>) -> Vec<PageSpan> {
-    let starts: Vec<usize> = (0..held.len()).step_by(HELD_PAGE).collect();
-    let first_at = |i: usize| held.get(i).map_or(u64::MAX, |c| c.first_item);
-    starts
-        .iter()
-        .map(|&i| {
-            let next = first_at(i + HELD_PAGE);
-            let end = held.iter_in(i..(i + HELD_PAGE).min(held.len())).map(ChunkRef::end_item).max().unwrap_or(0);
-            PageSpan {
-                first: first_at(i),
-                end,
-                at: PageAt::Held { first: first_at(i), next },
-            }
-        })
-        .collect()
+/// The pages of chunks `held`, added to `spans`: [HELD_PAGE] chunks each by place counted with those the list dropped
+/// at its start, so a page stays the same while the list keeps its stamp and the chunks before it go.
+fn held_spans(held: &Held<ChunkRef>, spans: &mut Vec<PageSpan>) {
+    let page = HELD_PAGE as u64;
+    let (base, end) = (held.dropped(), held.dropped() + held.len() as u64);
+    let mut from = base;
+    while from < end {
+        let to = (from / page + 1).saturating_mul(page).min(end);
+        let at = |p: u64| usize::try_from(p - base).expect("a place of the list");
+        let chunks = held.iter_in(at(from)..at(to));
+        spans.push(PageSpan {
+            first: held.get(at(from)).map_or(u64::MAX, |c| c.first_item),
+            end: chunks.map(ChunkRef::end_item).max().unwrap_or(0),
+            at: PageAt::Held { from, to },
+        });
+        from = to;
+    }
 }
 
 #[cfg(test)]
@@ -800,7 +833,7 @@ mod tests {
         assert_eq!(o.damaged.and_then(|d| d.ordinals).map(|r| r.first), Some(40));
         let f = Facts::of(&o);
         assert_eq!((f.count, f.first, f.end, f.items, f.bytes, f.step), (3, 0, 24, 18, 30, None));
-        assert_eq!(f.gaps, vec![2]);
+        assert_eq!(*f.gaps, [2]);
     }
 
     /// Groups join pages that overlap; the directory counts and finds chunks across groups, by division where they are
@@ -808,12 +841,9 @@ mod tests {
     #[test]
     fn groups_join_overlapping_pages() {
         let span = |first, end, k| PageSpan { first, end, at: PageAt::Paged { piece: 0, k } };
-        let groups = join_spans(vec![span(20, 30, 2), span(0, 10, 0), span(5, 12, 1), span(30, 40, 3)]);
-        let ks: Vec<Vec<usize>> = groups
-            .iter()
-            .map(|g| g.iter().map(|p| if let PageAt::Paged { k, .. } = p { *k } else { 99 }).collect())
-            .collect();
-        assert_eq!(ks, vec![vec![0, 1], vec![2], vec![3]]);
+        let (pages, ends) = join_spans(vec![span(20, 30, 2), span(0, 10, 0), span(5, 12, 1), span(30, 40, 3)]);
+        let ks: Vec<usize> = pages.iter().map(|p| if let PageAt::Paged { k, .. } = p { *k } else { 99 }).collect();
+        assert_eq!((ks, ends), (vec![0, 1, 2, 3], vec![2, 3, 4]));
         let even = Facts::of(&open_group((0..4).map(|i| chunk(0, i * 5, 5)).collect(), entry));
         assert_eq!(even.step, Some(5));
         let later = Facts::of(&open_group(vec![chunk(0, 30, 5)], entry));
@@ -823,7 +853,7 @@ mod tests {
         let after = Facts::of(&open_group(vec![chunk(0, 60, 2)], entry));
         let table = crate::verdicts::VerdictTable::new();
         let v = table.track(eventfull_core::RunId { record: [1; 16], nonce: 0 }, TrackId(1));
-        let d = SeriesDir::new(v, vec![(vec![], even), (vec![], later), (vec![], ended), (vec![], after)], false, 0);
+        let d = SeriesDir::new(v, [even, later, ended, after].map(|f| (Arc::from([]), f)).into(), false, 0);
         assert_eq!((d.len, d.total, d.bytes()), (6, 27, 60), "the list ends at the entry that can't be");
         assert_eq!(d.gaps_in(0..6).collect::<Vec<_>>(), vec![4, 5]);
         assert_eq!(d.group_of(4), Some(1));

@@ -1155,9 +1155,11 @@ checked against the code on 3 Dec 2026.
   - Samples of a range read the pages holding its chunks (`chunks_in`), a chunk the timeline refused among them.
     Tested: `tests/it/chunk_list.rs` (`samples_of_a_range_read_their_pages_alone`).
   - A refresh keeps the lists paged: closed pieces found and a walked piece once finished are paged and appended,
-    dropped pieces' pages go. The directory is made again from the groups of pages kept, unread.
-  - Where: `eventfull_store/src/read/refresh.rs`, `chunk_list.rs`, `series_dir.rs` (`DirKept`). Tested:
-    `tests/it/chunk_list.rs` (`a_refreshed_reader_keeps_its_list_paged`), `tests/it/memory.rs`.
+    dropped pieces' pages go. The directory is made again from the groups of pages kept, unread, held chunks' full
+    pages too while their list keeps its stamp (`Held::stamp`); a warm samples read reuses its lists.
+  - Where: `eventfull_store/src/read/refresh.rs`, `chunk_list.rs`, `series_dir.rs` (`DirKept`), `held.rs`. Tested:
+    `tests/it/chunk_list.rs` (`a_refreshed_reader_keeps_its_list_paged`), `tests/it/memory.rs`, eventfull_view
+    `tests/it/follow.rs`, eventfull_timeline `widget::a_warm_pan_s_layout_allocates_nothing`.
   - Summary blocks are listed per level on first ask from that level's own pages (ww_tape 0.23 lists, FMT-22), each
     piece's kept across a refresh: no chunk page is read for them, no summary page for chunks.
   - Where: `eventfull_store/src/read/chunk_list.rs` (`LevelPages`, `paged_summaries`). Tested: `tests/it/chunk_list.rs`.

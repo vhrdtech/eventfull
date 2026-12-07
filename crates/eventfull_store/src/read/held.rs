@@ -5,8 +5,20 @@
 //! a list of a few items holds a few; dropping the first `n` lets go of the segments they fill whole and reads the
 //! first one from an offset. So a drop costs the segments dropped,
 //! never the items held, and an item keeps its place among those after it.
+//!
+//! A list's stamp ([Held::stamp]) stays while items are only added at the end or dropped at the start, and changes with
+//! any other change; with [Held::dropped], what holds a place of a list's items can tell they are the same.
 
 use std::ops::Index;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The last stamp given to a list ([Held::stamp]).
+static STAMPS: AtomicU64 = AtomicU64::new(0);
+
+/// A stamp no list had.
+fn fresh_stamp() -> u64 {
+    STAMPS.fetch_add(1, Ordering::Relaxed) + 1
+}
 
 /// Items a segment holds.
 const SEGMENT: usize = 1024;
@@ -18,6 +30,10 @@ pub struct Held<T> {
     /// Items dropped at the start of the first segment
     skip: usize,
     len: usize,
+    /// Items dropped at the start since the list got its stamp
+    dropped: u64,
+    /// Changes when the list changes but by an item added at the end or items dropped at the start
+    stamp: u64,
 }
 
 impl<T> Default for Held<T> {
@@ -55,7 +71,13 @@ impl<T> From<Vec<T>> for Held<T> {
         if len <= SEGMENT {
             // the list is the one segment, its spare room let go
             items.shrink_to_fit();
-            return Self { segments: vec![items], skip: 0, len };
+            return Self {
+                segments: vec![items],
+                skip: 0,
+                len,
+                dropped: 0,
+                stamp: fresh_stamp(),
+            };
         }
         let mut h = Self::default();
         h.extend(items);
@@ -124,7 +146,18 @@ impl<T> ExactSizeIterator for Iter<'_, T> {}
 impl<T> Held<T> {
     /// An empty list.
     pub const fn new() -> Self {
-        Self { segments: Vec::new(), skip: 0, len: 0 }
+        Self { segments: Vec::new(), skip: 0, len: 0, dropped: 0, stamp: 0 }
+    }
+
+    /// The list's stamp: the same while its items were only added at the end or dropped at the start, the item at
+    /// place `i` then the one that was at `i + dropped` before, counting [Self::dropped] then and now.
+    pub fn stamp(&self) -> u64 {
+        self.stamp
+    }
+
+    /// The items dropped at the start since the list got its [stamp](Self::stamp).
+    pub fn dropped(&self) -> u64 {
+        self.dropped
     }
 
     /// How many items are held.
@@ -176,6 +209,11 @@ impl<T> Held<T> {
     }
 
     pub(crate) fn push(&mut self, t: T) {
+        if self.len == 0 {
+            // a list started again is another list
+            self.stamp = fresh_stamp();
+            self.dropped = 0;
+        }
         match self.segments.last_mut() {
             // a segment grows as a list does, to SEGMENT at most: a track of a few chunks holds a few
             Some(last) if last.len() < SEGMENT => last.push(t),
@@ -186,6 +224,7 @@ impl<T> Held<T> {
 
     pub(crate) fn get_mut(&mut self, i: usize) -> Option<&mut T> {
         let i = i.checked_add(self.skip).filter(|_| i < self.len)?;
+        self.stamp = fresh_stamp();
         self.segments.get_mut(i / SEGMENT)?.get_mut(i % SEGMENT)
     }
 
@@ -223,6 +262,7 @@ impl<T> Held<T> {
             self.segments.pop();
         }
         self.len -= 1;
+        self.stamp = fresh_stamp();
         if self.len == 0 {
             *self = Self::default();
         }
@@ -239,6 +279,7 @@ impl<T> Held<T> {
         self.segments.drain(..skip / SEGMENT);
         self.skip = skip % SEGMENT;
         self.len -= n;
+        self.dropped += n as u64;
     }
 
     /// The items as one list, for what changes them in the middle: O(items).
@@ -410,6 +451,35 @@ mod tests {
         }
         assert_eq!(h.pop(), v.pop());
         assert_eq!(h.clone().into_vec(), v);
+    }
+
+    /// A list keeps its stamp while items are added at the end or dropped at the start, counting those dropped; any
+    /// other change, or a list started again, gives a stamp no list had.
+    #[test]
+    fn a_list_keeps_its_stamp_while_it_only_grows_and_drops() {
+        let mut h = Held::from((0..10).collect::<Vec<u32>>());
+        let first = h.stamp();
+        h.push(10);
+        h.drop_front(3);
+        assert_eq!((h.stamp(), h.dropped(), h.first()), (first, 3, Some(&3)));
+        let mut seen = vec![first];
+        let mut changed = |h: &Held<u32>| {
+            assert!(!seen.contains(&h.stamp()), "a stamp no list had");
+            seen.push(h.stamp());
+        };
+        h.insert(2, 99);
+        changed(&h);
+        assert_eq!(h.dropped(), 0, "counted from the new stamp");
+        h.pop();
+        changed(&h);
+        *h.get_mut(0).expect("an item") = 7;
+        changed(&h);
+        h.retain(|t| *t != 7);
+        changed(&h);
+        h.drop_front(h.len());
+        h.push(1);
+        changed(&h);
+        assert_eq!(h.clone().stamp(), h.stamp(), "a copy holds the same items");
     }
 
     /// Items keep their numbers when those before them are dropped.
