@@ -469,6 +469,12 @@ fn a_relation_lookup_reads_only_the_pages_that_can_hold_its_answer() {
         // six asks and the last chunk: about 7 of some 40 pages
         let read = c.index_pages_bytes();
         assert!(read > 0 && read * 4 < every_page, "{chain:?}: {read} of {every_page} bytes of pages");
+        // a value asked again reads its kept page and chunk: nothing allocated
+        let name = rel.name(Placed::Run(12_345)).expect("held");
+        let before = crate::alloc::counts().0;
+        let again = rel.value(&name, PARENT).expect("value");
+        assert_eq!(crate::alloc::counts().0 - before, 0, "{chain:?}: a warm value allocates nothing");
+        assert_eq!(again, Some(12_345 / CHILDREN), "{chain:?}: the value asked again");
         assert_eq!(rel.find(KEY, 3, 3).expect("scan"), want.find(KEY, 3, 3).expect("scan"), "{chain:?}: a scan of key");
         assert!(c.damage().is_empty(), "{chain:?}: a clean run: {:?}", c.damage());
     }

@@ -221,6 +221,15 @@ impl Rows {
         }
     }
 
+    /// Whether chunk `c` of a page read may share its first item with a chunk it takes: kept from that read, so the
+    /// page need not be read again for them. A chunk it takes starts before the end of its items.
+    fn may_share_first(self, c: &ChunkRef) -> bool {
+        match self {
+            Self::Items { end, .. } => c.first_item < end,
+            Self::Values { .. } | Self::Encloses { .. } => true,
+        }
+    }
+
     /// Whether it takes chunk `c`.
     pub(crate) fn chunk(self, c: &ChunkRef) -> bool {
         self.holds(c.first_item..c.end_item(), c.range, (c.first_tick, c.latest_end))
@@ -445,6 +454,8 @@ pub(crate) struct RangeScratch {
     pub chunks: Vec<ChunkRef>,
     /// The first items of the chunks found in the range's pages
     firsts: Vec<u64>,
+    /// The pages read for the chunks of the range, as (paged piece, page), sorted
+    pages: Vec<(usize, usize)>,
 }
 
 impl Default for PageCache {
@@ -511,10 +522,15 @@ fn page_bytes(entries: &[IndexEntry]) -> usize {
 
 /// The chunks `entries` of a chunk page of `pp` give a reader, as an open takes them.
 pub(super) fn page_refs(pp: &PagedPiece, entries: &[IndexEntry], chunks: &mut Vec<ChunkRef>) {
+    page_refs_kept(pp, entries, |_| true, chunks);
+}
+
+/// [page_refs] of those `keep` takes.
+fn page_refs_kept(pp: &PagedPiece, entries: &[IndexEntry], keep: impl Fn(&ChunkRef) -> bool, chunks: &mut Vec<ChunkRef>) {
     let taken = entries
         .iter()
         .filter(|e| pp.takes(e.number) && matches!(e.kind, BlockKind::Events | BlockKind::Series));
-    chunks.extend(taken.map(|e| chunk_ref(pp.piece, pp.start, e)));
+    chunks.extend(taken.map(|e| chunk_ref(pp.piece, pp.start, e)).filter(keep));
 }
 
 /// The damage of page `page` of piece `info` in source `source`, whose entries don't read: its entries' bytes, the
@@ -815,6 +831,20 @@ impl<P: PieceSources> ChainReader<P> {
         self.chunks_where_to(track, Rows::Items { start: items.start, end: items.end }, scratch)
     }
 
+    /// The chunk of track `track` holding item `ordinal`, of those [Self::chunks] lists: the first whose items reach
+    /// past it, as [Self::chunks_where] finds them for that item. A warm read allocates nothing: a listed track's list
+    /// is searched, a paged one's pages read into the lists the reader keeps.
+    pub(super) fn chunk_holding(&self, track: TrackId, ordinal: u64) -> Result<Option<ChunkRef>, StoreError> {
+        let holds = |c: &&ChunkRef| c.first_item <= ordinal && ordinal < c.end_item();
+        if !self.paged.get(&track.0).is_some_and(|l| !l.is_listed()) {
+            let all = self.chunks(track)?;
+            return Ok(all.get(all.partition_point(|c| c.end_item() <= ordinal)).filter(holds).copied());
+        }
+        let mut scratch = Scratch::take(&self.range_scratch);
+        self.chunks_where_to(track, Rows::Items { start: ordinal, end: ordinal.saturating_add(1) }, &mut scratch)?;
+        Ok(scratch.chunks.first().filter(holds).copied())
+    }
+
     /// The chunks of track `track` that `rows` takes, by first item, of those [Self::chunks] lists. A paged track's
     /// whole list not read yet, only the pages whose rows say they may hold one are read, found by an index of the
     /// rows' bounds, through the reader's page cache.
@@ -827,8 +857,9 @@ impl<P: PieceSources> ChainReader<P> {
     /// [Self::chunks_where] into `scratch.chunks`, `scratch`'s lists cleared and reused: a read of pages kept allocates
     /// nothing once they have grown to it.
     fn chunks_where_to(&self, track: TrackId, rows: Rows, scratch: &mut RangeScratch) -> Result<(), StoreError> {
-        let RangeScratch { chunks, firsts } = scratch;
+        let RangeScratch { chunks, firsts, pages } = scratch;
         chunks.clear();
+        pages.clear();
         let list = match self.paged.get(&track.0) {
             Some(list) if !list.is_listed() => list,
             _ => {
@@ -842,20 +873,29 @@ impl<P: PieceSources> ChainReader<P> {
             }
         };
         let Some(query) = rows.query() else { return Ok(()) };
-        self.paged_refs_to(track.0, list, (rows.kind(), query), |row| rows.page(row), chunks)?;
+        let read = |at, row: &PageRow| {
+            let takes = rows.page(row);
+            if takes {
+                pages.push(at);
+            }
+            takes
+        };
+        self.paged_refs_to(track.0, list, (rows.kind(), query), (read, |c: &ChunkRef| rows.may_share_first(c)), chunks)?;
+        pages.sort_unstable();
         // a chunk is listed only when no chunk before it in chain order has its first item: read the pages that may
-        // hold one
+        // hold one, of those not read yet
         firsts.clear();
         firsts.extend(chunks.iter().filter(|c| rows.chunk(c)).map(|c| c.first_item));
         firsts.sort_unstable();
         firsts.dedup();
         if let (Some(lo), Some(hi)) = (firsts.first().copied(), firsts.last().copied()) {
-            let holds_first = |row: &PageRow| {
+            let holds_first = |page, row: &PageRow| {
                 let at = firsts.partition_point(|f| *f < row.first_item.get());
-                firsts.get(at).is_some_and(|f| *f < row.end_item.get())
+                firsts.get(at).is_some_and(|f| *f < row.end_item.get()) && pages.binary_search(&page).is_err()
             };
             let hull = Rows::Items { start: lo, end: hi.saturating_add(1) }.query().expect("a range of one item at least");
-            self.paged_refs_to(track.0, list, (0, hull), holds_first, chunks)?;
+            let first = |c: &ChunkRef| firsts.binary_search(&c.first_item).is_ok();
+            self.paged_refs_to(track.0, list, (0, hull), (holds_first, first), chunks)?;
         }
         chunks.retain(|c| firsts.binary_search(&c.first_item).is_ok());
         // unstable: chunks of one key are one chunk, listed twice
@@ -865,21 +905,22 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(())
     }
 
-    /// The chunks of `list` held for track `track` and in the pages whose rows `holds` takes among those its index of
-    /// kind `kind` finds for `query` ([PageIndex::each]), in any order, added to `chunks`.
+    /// The chunks `keep` takes of `list` held for track `track` and in the pages `holds` takes, by (paged piece, page)
+    /// and row, among those its index of kind `kind` finds for `query` ([PageIndex::each]), in any order, added to
+    /// `chunks`.
     fn paged_refs_to(
         &self,
         track: u64,
         list: &ChunkList,
         (kind, query): (usize, (u64, u64)),
-        holds: impl Fn(&PageRow) -> bool,
+        (mut holds, keep): (impl FnMut((usize, usize), &PageRow) -> bool, impl Fn(&ChunkRef) -> bool),
         chunks: &mut Vec<ChunkRef>,
     ) -> Result<(), StoreError> {
-        chunks.extend(self.chunks.get(&track).into_iter().flat_map(|held| held.iter_in(0..held.len())));
+        chunks.extend(self.chunks.get(&track).into_iter().flat_map(|held| held.iter_in(0..held.len())).filter(|c| keep(c)));
         list.index(kind).each(query, |n, k| {
             let row = &list.pieces.get(n).and_then(|p| p.pages.get(k)).expect("the index names pages of the list").row;
-            if holds(row) {
-                self.page_chunks_to(track, list, (n, k), chunks)?;
+            if holds((n, k), row) {
+                self.page_chunks_to(track, list, (n, k), &keep, chunks)?;
             }
             Ok(())
         })
@@ -900,12 +941,19 @@ impl<P: PieceSources> ChainReader<P> {
     /// none when the page doesn't read, which is damage.
     pub(super) fn page_chunks(&self, track: u64, list: &ChunkList, n: usize, k: usize) -> Result<Vec<ChunkRef>, StoreError> {
         let mut chunks = Vec::new();
-        self.page_chunks_to(track, list, (n, k), &mut chunks)?;
+        self.page_chunks_to(track, list, (n, k), &|_| true, &mut chunks)?;
         Ok(chunks)
     }
 
-    /// [Self::page_chunks] of page `k` of piece `n`, added to `chunks`.
-    fn page_chunks_to(&self, track: u64, list: &ChunkList, (n, k): (usize, usize), chunks: &mut Vec<ChunkRef>) -> Result<(), StoreError> {
+    /// [Self::page_chunks] of page `k` of piece `n` that `keep` takes, added to `chunks`.
+    fn page_chunks_to(
+        &self,
+        track: u64,
+        list: &ChunkList,
+        (n, k): (usize, usize),
+        keep: &dyn Fn(&ChunkRef) -> bool,
+        chunks: &mut Vec<ChunkRef>,
+    ) -> Result<(), StoreError> {
         let pp = list.pieces.get(n).expect("n names a paged piece of the list");
         let key = (track, pp.piece, k);
         let kept = self.page_cache.held("no panic holds the page cache").get(key);
@@ -925,7 +973,7 @@ impl<P: PieceSources> ChainReader<P> {
                 }
             }
         };
-        page_refs(pp, &entries, chunks);
+        page_refs_kept(pp, &entries, keep, chunks);
         Ok(())
     }
 }

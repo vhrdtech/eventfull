@@ -166,6 +166,9 @@ type LearnBounds<'a> = Box<dyn Fn(&Meta, u16, (u64, u64)) + 'a>;
 /// hold one.
 type SelectChunks<'a> = Box<dyn Fn(Rows) -> Result<Vec<Meta>, StoreError> + 'a>;
 
+/// The part's chunk holding an item: the first whose items reach past it, if it starts at or before it.
+type HoldingChunk<'a> = Box<dyn Fn(u64) -> Result<Option<Meta>, StoreError> + 'a>;
+
 /// Every chunk of the part, by first item.
 type ListChunks<'a> = Box<dyn Fn() -> Result<Vec<Meta>, StoreError> + 'a>;
 
@@ -179,6 +182,7 @@ struct Part<'a> {
     stored: StoredValues,
     tape: StoredRelations,
     select: SelectChunks<'a>,
+    holding: HoldingChunk<'a>,
     list: ListChunks<'a>,
     /// Every chunk, once a lookup by a relation the pages don't bound asked
     all: OnceLock<Vec<Meta>>,
@@ -272,13 +276,12 @@ impl Part<'_> {
             let at = usize::try_from(ordinal - self.open_first).unwrap_or(usize::MAX);
             return Ok(self.open.relations.get(k).and_then(|c| c.get(at)).copied());
         }
-        let found = (self.select)(Rows::Items { start: ordinal, end: ordinal.saturating_add(1) })?;
-        match found.first() {
-            Some(c) if c.first_item <= ordinal && ordinal < c.end_item() => {
+        match (self.holding)(ordinal)? {
+            Some(c) => {
                 let at = usize::try_from(ordinal - c.first_item).expect("a chunk holds at most CHUNK_ITEMS_MAX items");
-                self.column(c, k, |col| Some(col.get(at)))
+                self.column(&c, k, |col| Some(col.get(at)))
             }
-            _ => Ok(None),
+            None => Ok(None),
         }
     }
 
@@ -539,6 +542,7 @@ fn snapshot_part<'a>(run: RunId, t: &'a TrackSnapshot, stored: StoredValues, cac
     });
     let (known, learn) = (at(Arc::clone(&locs)), at(locs));
     let listed = Arc::clone(&metas);
+    let held = Arc::clone(&metas);
     Part {
         run,
         track: id,
@@ -554,6 +558,10 @@ fn snapshot_part<'a>(run: RunId, t: &'a TrackSnapshot, stored: StoredValues, cac
                 }
                 _ => metas.iter().filter(takes).cloned().collect(),
             })
+        }),
+        holding: Box::new(move |ordinal| {
+            let at = held.partition_point(|m| m.end_item() <= ordinal);
+            Ok(held.get(at).filter(|m| m.first_item <= ordinal).cloned())
         }),
         list: Box::new(move || Ok(listed.to_vec())),
         all: OnceLock::new(),
@@ -613,6 +621,7 @@ fn chain_part<P: PieceSources>(r: &ChainReader<P>, track: TrackId, stored: Store
         tape: stored.tape(),
         stored,
         select: Box::new(move |rows| Ok(r.chunks_where(track, rows)?.iter().map(chain_meta).collect())),
+        holding: Box::new(move |ordinal| Ok(r.chunk_holding(track, ordinal)?.as_ref().map(chain_meta))),
         list: Box::new(move || Ok(r.chunks(track)?.iter().map(chain_meta).collect())),
         all: OnceLock::new(),
         fetch,
