@@ -12,6 +12,7 @@ use crate::read::bytes::TrackBytes;
 use crate::read::explain::{
     self, BlockFacts, ChunkCodec, ChunkGroup, ChunksExplain, Columns, EXPLAIN_COLUMNS_MAX, Holding, LevelBlocks, Rung,
 };
+use crate::read::paged_dir::ChunkDir;
 use crate::read::pyramid::{Block, level_shift};
 use crate::read::residency::column_spans;
 
@@ -48,12 +49,12 @@ impl EventReads<'_> {
             codec: &codec,
             sums: &sums,
         };
-        let mut out = explain::chunks(&*self.dir, &cols, &holding);
+        let mut out = explain::chunks(&self.dir, &cols, &holding);
         out.span = (i128::from(range.start().0), i128::from(range.end().0));
         out.levels = self.explain_levels(&cols, &out.groups);
         explain::count_memory(&mut out);
         let c = self.counters();
-        let tree = (self.dir.leaf_nodes().pyramid().blocks_total() * size_of::<Block>()) as u64;
+        let tree = (self.dir.nodes().pyramid().blocks_total() * size_of::<Block>()) as u64;
         out.track_held_bytes = c.sums_bytes as u64 + tree + self.cached_bytes();
         let o = &self.open;
         if let (Some(a), Some(b)) = (o.starts.first(), o.starts.last())
@@ -76,14 +77,16 @@ impl EventReads<'_> {
             Ram::Own => false,
             Ram::Cache { memory, .. } => *memory,
         };
+        // a group of the directory that doesn't open counts as holding nothing
+        let first_key = || self.dir.locate(0).ok().flatten().and_then(|c| c.key());
         let cache = match (&self.kept, &self.ram) {
-            (Some(k), _) => Some((&k.cache, (k.key)(0))),
+            (Some(k), _) => Some((k, first_key())),
             (None, Ram::Cache { cache, .. }) => Some((cache, None)),
             (None, Ram::Own | Ram::All) => None,
         };
         // the cache counts a track's chunks per run: these reads' run is that of their first chunk, none without one
         let cached = cache.and_then(|(c, key)| key.map(|k| c.track_bytes(k.0, self.track))).unwrap_or(0);
-        let tree = (self.dir.leaf_nodes().pyramid().blocks_total() * size_of::<Block>()) as u64;
+        let tree = (self.dir.nodes().pyramid().blocks_total() * size_of::<Block>()) as u64;
         TrackBytes {
             data_ram: if memory { blocks } else { 0 } + cached + self.open.held_bytes(),
             summaries_ram: tree + self.sums_bytes.load(Ordering::Relaxed) as u64,
@@ -97,7 +100,7 @@ impl EventReads<'_> {
         let all = 0..self.dir.len();
         let bytes = |i: usize| match self.peek_parsed(i) {
             Some(p) => p.held_bytes() as u64,
-            None => self.dir.entry(i).map_or(0, |e| e.at.len),
+            None => ChunkDir::entry(&self.dir, i).map_or(0, |e| e.at.len),
         };
         match &self.ram {
             Ram::Own => self.held_in(all).into_iter().map(bytes).sum(),
@@ -113,20 +116,25 @@ impl EventReads<'_> {
     /// Where `columns` columns of equal ticks over `range` start: in chunks, by their first starts, and in ordinals.
     fn columns(&self, range: TickSpan, columns: usize) -> Columns {
         let n = columns.clamp(1, EXPLAIN_COLUMNS_MAX);
-        let a = self.dir.reaching_start(range.start().0);
-        let b = self.dir.starting_from(range.end().0).max(a);
+        // a group of the directory that doesn't open counts as holding nothing
+        let a = self.dir.reaching_start(range.start().0).unwrap_or(0);
+        let b = self.dir.starting_from(range.end().0).unwrap_or(0).max(a);
         let tick = |t: i128| i64::try_from(t).unwrap_or(if t < 0 { i64::MIN } else { i64::MAX });
         let span = i128::from(range.start().0)..i128::from(range.end().0);
         let mut chunks = Vec::with_capacity(n + 1);
         chunks.push(a);
-        chunks.extend(column_spans(span, n).skip(1).map(|s| self.dir.starting_from(tick(s.start)).clamp(a, b)));
+        chunks.extend(
+            column_spans(span, n)
+                .skip(1)
+                .map(|s| self.dir.starting_from(tick(s.start)).unwrap_or(a).clamp(a, b)),
+        );
         chunks.push(b);
-        let end = b.checked_sub(1).and_then(|i| self.dir.entry(i)).map_or(0, |e| e.end_item());
+        let end = b.checked_sub(1).and_then(|i| ChunkDir::entry(&self.dir, i)).map_or(0, |e| e.end_item());
         let ordinals = chunks
             .iter()
             .map(|i| {
                 if *i < b {
-                    self.dir.entry(*i).map_or(end, |e| e.first_item)
+                    ChunkDir::entry(&self.dir, *i).map_or(end, |e| e.first_item)
                 } else {
                     end
                 }
@@ -146,7 +154,7 @@ impl EventReads<'_> {
             out.extend(LevelBlocks::of(rung, blocks));
         }
         let all = cols.ordinals(0).start..cols.ordinals(cols.len().saturating_sub(1)).end;
-        let tree = self.dir.leaf_nodes().pyramid();
+        let tree = self.dir.nodes().pyramid();
         for j in 0..tree.levels() {
             let rung = Rung::Tree(u8::try_from(j).expect("at most 64 levels: a level's shift is below 64"));
             let shift = level_shift(j);

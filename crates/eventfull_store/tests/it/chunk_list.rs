@@ -6,9 +6,9 @@ use std::ops::Range;
 use std::path::Path;
 
 use eventfull_store::{
-    ChainReader, ChunkRef, CloseAs, EventsChain, EventsOptions, ProjectPieces, ReadMode, RunClosed, RunOptions, RunReader,
+    ChainReader, ChunkRef, CloseAs, EventsChain, EventsOptions, ProjectPieces, ReadMode, RunClosed, RunOptions, RunReader, StoreError,
 };
-use eventfull_time::Tick;
+use eventfull_time::{Tick, TickSpan};
 use exact_units::{Count, Magnitude, Ratio64};
 use ww_tape::{Element, SampleShape};
 
@@ -157,8 +157,12 @@ fn the_page_cache_stays_within_its_budget() {
 /// Flip a byte of the index entry of chunk `c` in its piece's index, the first of its offset: the entry found by its
 /// length at byte 8, first item at 32 and count at 40. Gives where the byte is in the stream file.
 fn rot_entry(root: &Path, done: &RunClosed, c: &ChunkRef) -> usize {
-    let path = common::stream_path(root, done.id, id(&volts()));
-    let mut bytes = std::fs::read(&path).expect("the stream file");
+    rot_entry_in(&common::stream_path(root, done.id, id(&volts())), c)
+}
+
+/// The index entry of chunk `c` in the file at `path` rotted: its page's check fails. Where the rotted byte is.
+fn rot_entry_in(path: &Path, c: &ChunkRef) -> usize {
+    let mut bytes = std::fs::read(path).expect("the stream file");
     let is_entry = |i: usize| {
         bytes[i + 8..i + 12] == c.len.to_le_bytes()
             && bytes[i + 32..i + 40] == c.first_item.to_le_bytes()
@@ -166,7 +170,7 @@ fn rot_entry(root: &Path, done: &RunClosed, c: &ChunkRef) -> usize {
     };
     let at = (0..bytes.len() - 48).find(|&i| is_entry(i)).expect("the chunk's entry in its piece's index");
     bytes[at] ^= 0x40;
-    std::fs::write(&path, bytes).expect("rot");
+    std::fs::write(path, bytes).expect("rot");
     at
 }
 
@@ -428,5 +432,57 @@ fn an_events_open_reads_no_chunk_entries() {
         let items = |c: &ChainReader<ProjectPieces>| c.items(id(&ticks()), None).expect("items").items;
         assert_eq!(items(c), items(events_chain(&walked, chain)), "{chain:?}");
         assert!(c.damage().is_empty(), "{chain:?}: a clean run: {:?}", c.damage());
+    }
+}
+
+/// A page of an events track's entries that doesn't read is damage of a read that reaches its chunks, found then; the
+/// other pages' chunks read on, and a salvage, which walks the blocks, reads the items. Fails with an events page read
+/// without its check, or an open or a read that reads every page.
+#[test]
+fn an_events_bad_page_is_damage_where_a_read_reaches_it() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write_events(root.path(), EventsChain::Own);
+    let all = events_chain(&open(root.path(), &done, ReadMode::Prefix), EventsChain::Own)
+        .chunks(id(&ticks()))
+        .expect("chunks")
+        .to_vec();
+    let hit = all[all.len() / 2];
+    rot_entry_in(&common::stream_path(root.path(), done.id, id(&ticks())), &hit);
+
+    let r = open(root.path(), &done, ReadMode::Prefix);
+    let c = events_chain(&r, EventsChain::Own);
+    let reads = c.event_reads(id(&ticks())).expect("the last page reads");
+    assert!(c.damage().is_empty(), "an open reads no page's entries: {:?}", c.damage());
+    assert!(reads.get(0).expect("a page away from the damage").is_some(), "the first item");
+    assert!(matches!(reads.get(hit.first_item), Err(StoreError::Damaged(_))), "the bad page's chunk");
+    assert_eq!(c.damage().len(), 1, "found: {:?}", c.damage());
+    assert!(reads.get(EVENTS - 1).expect("the last page").is_some(), "the last item");
+    let walked = open(root.path(), &done, ReadMode::Salvage);
+    let salvage = events_chain(&walked, EventsChain::Own).event_reads(id(&ticks())).expect("reads");
+    assert!(salvage.get(hit.first_item).expect("salvaged").is_some(), "a salvage reads the items");
+}
+
+/// Reads of an events track kept across frames allocate nothing once warm: lookups by item and by tick, counts and
+/// summaries, over the paged directory and its leaf nodes; an item's payload is the caller's, so no `get`. Fails with a lookup that lists a group of pages anew.
+#[test]
+fn warm_events_reads_allocate_nothing() {
+    for chain in [EventsChain::Shared, EventsChain::Own] {
+        let root = tempfile::tempdir().expect("scratch");
+        let done = write_events(root.path(), chain);
+        let r = open(root.path(), &done, ReadMode::Prefix);
+        let reads = events_chain(&r, chain).event_reads(id(&ticks())).expect("reads");
+        let probe = || {
+            for k in [0, EVENTS / 3, EVENTS - 600] {
+                let t = i64::try_from(k).expect("small") * 10;
+                reads.start(k).expect("start").expect("an item");
+                reads.lower_bound(t).expect("lower bound");
+                reads.count(TickSpan::new(Tick(t), Tick(t + 5000)).expect("span")).expect("count");
+                reads.node(k..k + 600).expect("node");
+            }
+        };
+        probe();
+        let before = crate::alloc::counts().0;
+        probe();
+        assert_eq!(crate::alloc::counts().0 - before, 0, "{chain:?}: warm reads allocate nothing");
     }
 }

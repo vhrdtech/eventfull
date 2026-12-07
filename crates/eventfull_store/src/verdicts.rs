@@ -648,6 +648,8 @@ pub(crate) struct TrackVerdicts {
 struct Arena {
     /// The segments from segment `seg_front` on
     segments: VecDeque<Arc<Cells>>,
+    /// Of each segment, the first items of the chunks its cells were given to
+    spans: VecDeque<Span>,
     seg_front: usize,
     /// Cells given
     len: usize,
@@ -661,6 +663,7 @@ impl Default for Arena {
     fn default() -> Self {
         Self {
             segments: VecDeque::new(),
+            spans: VecDeque::new(),
             seg_front: 0,
             len: 0,
             by_first: VecDeque::new(),
@@ -669,19 +672,45 @@ impl Default for Arena {
     }
 }
 
+/// The first items of the chunks a segment's cells were given to: the least, the greatest and how many.
+#[derive(Debug, Clone, Copy)]
+struct Span {
+    least: u64,
+    most: u64,
+    given: usize,
+}
+
+impl Default for Span {
+    fn default() -> Self {
+        Self { least: u64::MAX, most: 0, given: 0 }
+    }
+}
+
 impl Arena {
-    /// The cell of the chunk starting at `first_item`, given now when it has none.
-    fn cell_of(&mut self, first_item: u64) -> u32 {
+    /// The cell of the chunk starting at `first_item`, given now when it has none. With `apart`, a cell given before
+    /// the chunks with cells starts a segment of its own, cells left unused before it, and `apart` is cleared once a
+    /// cell is given: the cells of a batch given out of order then fill whole segments ([TrackVerdicts::counts_in]).
+    fn cell_of(&mut self, first_item: u64, apart: &mut bool) -> u32 {
         let at = self.by_first.partition_point(|(f, _)| *f < first_item);
         if let Some((f, c)) = self.by_first.get(at)
             && *f == first_item
         {
             return *c;
         }
+        if std::mem::take(apart) && at < self.by_first.len() {
+            self.len = self.len.next_multiple_of(CELLS);
+        }
         let c = u32::try_from(self.len).expect("a track has fewer than u32::MAX chunks");
         if self.len == (self.seg_front + self.segments.len()) * CELLS {
             self.segments.push_back(Arc::default());
+            self.spans.push_back(Span::default());
         }
+        let span = self.spans.back_mut().expect("the segment of the cell given is the last");
+        *span = Span {
+            least: span.least.min(first_item),
+            most: span.most.max(first_item),
+            given: span.given + 1,
+        };
         self.len += 1;
         self.ordered &= at == self.by_first.len();
         self.by_first.insert(at, (first_item, c));
@@ -691,6 +720,18 @@ impl Arena {
     fn segment(&self, c: u32) -> &Arc<Cells> {
         let s = (c as usize / CELLS).checked_sub(self.seg_front).expect("c is a cell not dropped");
         self.segments.get(s).expect("c is a cell given")
+    }
+
+    /// The segment whose cells are those of the chunks at places `j` to `j + CELLS` of [Self::by_first], all below
+    /// `hi`: its cells all given, the first items it was given to from the one at `j` to the one at `j + CELLS - 1`.
+    /// First items are distinct and in order, so those places hold every first item in that span, and so its cells.
+    fn whole_at(&self, j: usize, hi: usize) -> Option<&Arc<Cells>> {
+        let (f, c) = *self.by_first.get(j)?;
+        let s = (c as usize / CELLS).checked_sub(self.seg_front)?;
+        let span = self.spans.get(s)?;
+        let last = j + CELLS - 1;
+        let whole = span.given == CELLS && span.least == f && last < hi && self.by_first.get(last).is_some_and(|l| l.0 == span.most);
+        whole.then(|| self.segment(c))
     }
 
     /// Drop the chunks starting before `first_item`, and each segment no cell left is in; the cells dropped.
@@ -707,6 +748,7 @@ impl Arena {
         let keep = least as usize / CELLS;
         let drop = keep.saturating_sub(self.seg_front).min(self.segments.len().saturating_sub(1));
         self.segments.drain(..drop);
+        self.spans.drain(..drop);
         self.seg_front += drop;
         if self.by_first.is_empty() {
             self.ordered = true;
@@ -737,7 +779,7 @@ impl TrackVerdicts {
     /// The cells of the chunks starting at `first_items`, in order, given now to those without one.
     pub(crate) fn cells_of(&self, first_items: impl IntoIterator<Item = u64>) -> Vec<u32> {
         let mut a = self.write();
-        first_items.into_iter().map(|f| a.cell_of(f)).collect()
+        first_items.into_iter().map(|f| a.cell_of(f, &mut false)).collect()
     }
 
     /// The segments from segment `from` on; a segment dropped is an empty one, which holds no cell of a chunk held.
@@ -775,10 +817,28 @@ impl TrackVerdicts {
         };
         let (cells, c) = found.unwrap_or_else(|| {
             let mut a = self.write();
-            let c = a.cell_of(first_item);
+            let c = a.cell_of(first_item, &mut false);
             (Arc::clone(a.segment(c)), c)
         });
-        Cell { track: Arc::clone(self), cells, off: c as usize % CELLS }
+        Cell { track: Arc::clone(self), cells, c }
+    }
+
+    /// The verdict cells of the chunks starting at `entries`' first items, each taking its entry's mark
+    /// ([Cells::claim]), given now to those without one, those given before chunks with cells from a segment of their
+    /// own on; the first item of the first chunk whose cell was judged by an entry with another mark.
+    pub(crate) fn claim(self: &Arc<Self>, entries: impl IntoIterator<Item = (u64, NonZeroU32)>) -> Result<Vec<Cell>, u64> {
+        let mut a = self.write();
+        let mut out = Vec::new();
+        let mut apart = true;
+        for (first_item, mark) in entries {
+            let c = a.cell_of(first_item, &mut apart);
+            let cells = Arc::clone(a.segment(c));
+            if !cells.claim(c as usize % CELLS, mark) {
+                return Err(first_item);
+            }
+            out.push(Cell { track: Arc::clone(self), cells, c });
+        }
+        Ok(out)
     }
 
     /// Move the verdict in cell `off` of `cells` forward to `v`.
@@ -811,16 +871,25 @@ impl TrackVerdicts {
     }
 
     /// The cells of the chunks starting in `items`, counted by what reads found: from the segments' counts where the
-    /// cells were given in order of first item, a range of first items then being a range of cells, else cell by
-    /// cell. Gives no cell.
+    /// cells were given in order of first item, a range of first items then being a range of cells, else from the
+    /// counts of each segment whose cells lie together among them ([Arena::whole_at]), cell by cell around. Gives no
+    /// cell.
     pub(crate) fn counts_in(&self, items: Range<u64>) -> CellCounts {
         let a = self.read();
         let lo = a.by_first.partition_point(|(f, _)| *f < items.start);
         let hi = a.by_first.partition_point(|(f, _)| *f < items.end).max(lo);
         let mut n = CellCounts::default();
         if !a.ordered {
-            for (_, c) in a.by_first.range(lo..hi) {
-                n.add(a.segment(*c).get(*c as usize));
+            let mut j = lo;
+            while j < hi {
+                if let Some(seg) = a.whole_at(j, hi) {
+                    n.add_segment(seg);
+                    j += CELLS;
+                } else {
+                    let (_, c) = *a.by_first.get(j).expect("j is below hi");
+                    n.add(a.segment(c).get(c as usize));
+                    j += 1;
+                }
             }
             return n;
         }
@@ -910,16 +979,29 @@ pub(crate) trait VerdictCell {
 pub(crate) struct Cell {
     track: Arc<TrackVerdicts>,
     cells: Arc<Cells>,
-    off: usize,
+    /// Its number among the track's cells
+    c: u32,
+}
+
+impl Cell {
+    /// Its number among the track's cells.
+    pub(crate) fn number(&self) -> u32 {
+        self.c
+    }
+
+    /// The track's verdicts it is one of.
+    pub(crate) fn track(&self) -> &Arc<TrackVerdicts> {
+        &self.track
+    }
 }
 
 impl VerdictCell for Cell {
     fn get(&self) -> Verdict {
-        self.cells.get(self.off)
+        self.cells.get(self.c as usize % CELLS)
     }
 
     fn advance(&self, v: Verdict) {
-        self.track.advance(&self.cells, self.off, v);
+        self.track.advance(&self.cells, self.c as usize % CELLS, v);
     }
 }
 
@@ -1076,6 +1158,55 @@ mod tests {
         let mut want = by_cells(0..20);
         want.add(Verdict::Failed);
         assert_eq!(t.counts_in(0..20), want, "cells out of order counted one by one");
+    }
+
+    /// Batches claimed out of order start segments of their own, and counts by a range of first items are those cell
+    /// by cell over them: whole segments where a batch filled one, cell by cell around and over a lone cell given
+    /// between. Fails with a segment counted whole that holds a cell of a chunk outside the range.
+    #[test]
+    fn counts_over_batches_claimed_out_of_order() {
+        let table = VerdictTable::new();
+        let t = table.track(run(1), TrackId(1));
+        let mark = NonZeroU32::MIN;
+        let batch = |b: u64, len: u64| (b * 64..b * 64 + len).map(move |i| (i * 10, mark));
+        let mut kept = Vec::new();
+        for (b, len) in [(3, 64), (0, 64), (5, 20), (1, 64), (4, 64)] {
+            let cells = t.claim(batch(b, len)).expect("one entry per chunk");
+            let first = cells.first().expect("a batch").number() as usize;
+            assert!(b == 3 || first.is_multiple_of(CELLS), "batch {b} starts at cell {first}");
+            kept.extend(cells);
+        }
+        // a lone chunk between two batches, then a chunk given a cell after the last
+        t.cells_of([64 * 10 + 5, 2000 * 10]);
+        for (i, v) in [
+            (3, Verdict::Intact),
+            (70, Verdict::Damaged),
+            (200, Verdict::Pruned),
+            (330, Verdict::TimesIntact),
+        ] {
+            t.cell(i * 10).advance(v);
+        }
+        t.cell(64 * 10 + 5).advance(Verdict::Failed);
+        let firsts: Vec<u64> = t.read().by_first.iter().map(|(f, _)| *f).collect();
+        let by_cells = |items: &Range<u64>| {
+            let mut c = CellCounts::default();
+            firsts.iter().filter(|f| items.contains(f)).for_each(|f| c.add(t.verdict_at(*f)));
+            c
+        };
+        for items in [
+            0..u64::MAX,
+            0..640,
+            0..641,
+            640..1280,
+            645..646,
+            630..3000,
+            1910..3210,
+            2560..2561,
+            10..20_001,
+        ] {
+            assert_eq!(t.counts_in(items.clone()), by_cells(&items), "{items:?}");
+        }
+        drop(kept);
     }
 
     /// Chunks dropped with their piece take their verdicts, sums and whole segments with them; the cells left keep

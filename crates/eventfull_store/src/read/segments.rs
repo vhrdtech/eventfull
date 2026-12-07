@@ -302,7 +302,8 @@ impl LeafTree {
         (self.mid.first, self.lower.first) = (u64::MAX, u64::MAX);
         self.refused.clear();
         let block = base..base.saturating_add(LEAF as u64);
-        for (ci, span) in reads.chunk_spans(&block) {
+        for part in reads.chunk_spans(&block)? {
+            let (ci, span, _) = part?;
             if !may(ci)? {
                 self.refused.push(span);
             }
@@ -364,10 +365,11 @@ fn fill_sums(
         }
         Ok::<(), StoreError>(())
     };
-    let parts = reads.chunk_spans(&block).map(|(ci, span)| (Some(ci), span));
+    let parts = reads.chunk_spans(&block)?.map(|p| p.map(|(ci, span, _)| (Some(ci), span)));
     let open = block.start.max(open.start)..block.end.min(open.end);
-    let open = (!open.is_empty()).then_some((None, open));
-    for (ci, span) in parts.chain(open) {
+    let open = (!open.is_empty()).then_some(Ok((None, open)));
+    for part in parts.chain(open) {
+        let (ci, span) = part?;
         if refused.iter().any(|r| r.start < span.end && span.start < r.end) {
             each(&span, leaves, &mut |_| Ok(unknown))?;
             continue;
@@ -497,15 +499,15 @@ struct Units {
 }
 
 impl Units {
-    fn is(&self, reads: &EventReads<'_>, ci: usize) -> bool {
-        let Some(e) = reads.chunk_entry(ci) else { return false };
+    fn is(&self, reads: &EventReads<'_>, ci: usize) -> Result<bool, StoreError> {
+        let Some(e) = reads.chunk_entry(ci)? else { return Ok(false) };
         let narrow = i128::from(e.latest_end.max(e.last_tick)) - i128::from(e.first_tick) < i128::from(self.window);
         // a pruned chunk is given whole, however wide: its items are not there to cut it finer
-        reads.nodeless(ci) && (narrow || reads.is_pruned() || !self.holds(reads, ci))
+        Ok(reads.nodeless(ci)? && (narrow || reads.is_pruned() || !self.holds(reads, ci)?))
     }
 
     /// Whether chunk `ci` may hold an item of the range: one starting in it or reaching into it.
-    fn holds(&self, reads: &EventReads<'_>, ci: usize) -> bool {
+    fn holds(&self, reads: &EventReads<'_>, ci: usize) -> Result<bool, StoreError> {
         reads.may_hold_items(ci, self.from, self.past)
     }
 }
@@ -583,14 +585,14 @@ pub struct Segments<'r, 'a> {
 
 impl<'a> EventReads<'a> {
     /// The chunks holding items `ordinals`, the open items counted as the chunk past the last ([Self::open_part]).
-    fn cut_chunks(&self, ordinals: &Range<u64>) -> Range<usize> {
-        let chunks = self.chunks_in(ordinals);
+    fn cut_chunks(&self, ordinals: &Range<u64>) -> Result<Range<usize>, StoreError> {
+        let chunks = self.chunks_in(ordinals)?;
         let (open, held) = self.open_part();
-        if ordinals.start.max(held.start) < ordinals.end.min(held.end) {
+        Ok(if ordinals.start.max(held.start) < ordinals.end.min(held.end) {
             chunks.start.min(open)..open + 1
         } else {
             chunks
-        }
+        })
     }
 
     /// The segments to draw `range` with, where items closer than `window` ticks can't be told apart: those holding
@@ -628,7 +630,10 @@ impl<'a> EventReads<'a> {
             limit: ordinals.start,
             straddle: None,
             at: ordinals.start,
-            inside: exact.as_ref().map_or(0..0, |e| self.cut_chunks(e)),
+            inside: match &exact {
+                Some(e) => self.cut_chunks(e)?,
+                None => 0..0,
+            },
             exact,
             range: ordinals,
             units_done: 0,
@@ -639,7 +644,7 @@ impl<'a> EventReads<'a> {
             visits: 0,
             failed: false,
         };
-        if overview && s.at < self.end_ordinal() && s.unit_at(s.at).is_none() {
+        if overview && s.at < self.end_ordinal() && s.unit_at(s.at)?.is_none() {
             match s.locate(s.at, top)? {
                 (sh, first, _) if sh >= LEAF_SHIFT => {
                     s.limit = first;
@@ -673,17 +678,17 @@ impl Segments<'_, '_> {
     }
 
     /// The chunk unit holding ordinal `at`.
-    fn unit_at(&mut self, at: u64) -> Option<usize> {
-        let units = self.units()?;
+    fn unit_at(&mut self, at: u64) -> Result<Option<usize>, StoreError> {
+        let Some(units) = self.units() else { return Ok(None) };
         if self.not_unit.contains(&at) {
-            return None;
+            return Ok(None);
         }
-        let ci = self.reads.chunk_index(at)?;
-        if units.is(self.reads, ci) {
-            return Some(ci);
+        let Some((ci, e)) = self.reads.entry_of(at)? else { return Ok(None) };
+        if units.is(self.reads, ci)? {
+            return Ok(Some(ci));
         }
-        self.not_unit = self.reads.chunk_entry(ci).map_or(0..0, |e| e.first_item..e.end_item());
-        None
+        self.not_unit = e.first_item..e.end_item();
+        Ok(None)
     }
 
     /// The ordinals of the items starting in the range: an overview finds them the first time it cuts finer than a
@@ -693,7 +698,7 @@ impl Segments<'_, '_> {
             return Ok(e.clone());
         }
         let e = self.reads.span_ordinals(self.span)?;
-        self.inside = self.reads.cut_chunks(&e);
+        self.inside = self.reads.cut_chunks(&e)?;
         self.exact = Some(e.clone());
         Ok(e)
     }
@@ -708,10 +713,15 @@ impl Segments<'_, '_> {
         units: Option<Units>,
     ) -> impl Fn(usize) -> Result<bool, StoreError> + use<'r> {
         move |ci| match (units, inside.contains(&ci)) {
-            (Some(u), true) => Ok(!u.is(reads, ci)),
+            (Some(u), true) => Ok(!u.is(reads, ci)?),
             (_, true) => Ok(true),
-            (Some(u), false) if u.holds(reads, ci) && !u.is(reads, ci) => reads.try_read(ci),
-            (Some(_), false) => Ok(false),
+            (Some(u), false) => {
+                if u.holds(reads, ci)? && !u.is(reads, ci)? {
+                    reads.try_read(ci)
+                } else {
+                    Ok(false)
+                }
+            }
             (None, false) => reads.try_read(ci),
         }
     }
@@ -728,7 +738,7 @@ impl Segments<'_, '_> {
         let reads = self.reads;
         let end = first.saturating_add(1 << s).min(reads.end_ordinal());
         if s >= LEAF_SHIFT {
-            return Ok(match reads.held_between(first, end) {
+            return Ok(match reads.held_between(first, end)? {
                 0 => Reach::Empty,
                 1 => Reach::Segment,
                 // a pruned track's leaf block is given whole from its summary, however wide
@@ -737,8 +747,8 @@ impl Segments<'_, '_> {
                 // range's chunks, a leaf block over one found damaged or spanning a window or more; a leaf block over
                 // salvaged chunks narrower than a window is given whole from its summary
                 _ if self.overview
-                    && reads.over_found_bad(&(first..end))
-                    && (s > LEAF_SHIFT || reads.over_known_damaged(&(first..end))) =>
+                    && reads.over_found_bad(&(first..end))?
+                    && (s > LEAF_SHIFT || reads.over_known_damaged(&(first..end))?) =>
                 {
                     Reach::Wide
                 }
@@ -815,15 +825,16 @@ impl Segments<'_, '_> {
             }
             if self.overview {
                 // a block inside a chunk unit gives the chunk once; one over such a chunk and others is cut
-                let (reads, chunks) = (self.reads, self.reads.chunks_in(&(first..end)));
+                let (reads, chunks) = (self.reads, self.reads.chunks_in(&(first..end))?);
                 let units = self.units().expect("an overview has units");
                 // each chunk entry looked at is a visit: those without leaf nodes, not every chunk of the block
                 let mut looked = 0;
-                let unit = reads.nodeless_in(chunks.clone()).find(|ci| {
+                let unit = reads.find_nodeless(chunks.clone(), |ci| {
                     looked += 1;
-                    units.is(reads, *ci)
+                    units.is(reads, ci)
                 });
                 self.visits += looked;
+                let unit = unit?;
                 if let Some(ci) = unit {
                     if chunks.len() > 1 {
                         // passed over when the chunks' entries say nothing reaches in
@@ -833,7 +844,7 @@ impl Segments<'_, '_> {
                         continue;
                     }
                     let unit = self.unit(ci, first)?;
-                    self.units_done = self.reads.chunk_entry(ci).map_or(end, |e| e.end_item());
+                    self.units_done = self.reads.chunk_entry(ci)?.map_or(end, |e| e.end_item());
                     match unit.filter(|g| g.end() > self.from) {
                         Some(g) => return Ok(Some(g)),
                         None => continue,
@@ -895,10 +906,10 @@ impl Segments<'_, '_> {
             if self.at >= self.range.end || self.exact.as_ref().is_some_and(|e| self.at >= e.end) {
                 return Ok(None);
             }
-            if let Some(ci) = self.unit_at(self.at) {
+            if let Some(ci) = self.unit_at(self.at)? {
                 let seg = self.unit(ci, self.at)?;
                 self.first = false;
-                self.at = self.reads.chunk_entry(ci).map_or(self.range.end, |e| e.end_item());
+                self.at = self.reads.chunk_entry(ci)?.map_or(self.range.end, |e| e.end_item());
                 match seg {
                     Some(seg) => return Ok(Some(seg)),
                     None => continue,
@@ -938,9 +949,9 @@ impl Segments<'_, '_> {
     /// of it; a part's are unknown on a track that carries flags.
     fn unit(&self, ci: usize, from: u64) -> Result<Option<Segment>, StoreError> {
         let reads = self.reads;
-        let e = reads.chunk_entry(ci).expect("a unit is a chunk");
-        if reads.known_damaged(ci) {
-            return if reads.may_hold_ticks(ci, self.from, self.past) {
+        let e = reads.chunk_entry(ci)?.expect("a unit is a chunk");
+        if reads.known_damaged(ci)? {
+            return if reads.may_hold_ticks(ci, self.from, self.past)? {
                 Err(StoreError::Damaged(e.damage()))
             } else {
                 Ok(None)
@@ -949,7 +960,7 @@ impl Segments<'_, '_> {
         let first = from.max(e.first_item);
         let flags = match (reads.flagged(), first == e.first_item) {
             (false, _) => Some(0),
-            (true, true) => reads.kept_flags(ci),
+            (true, true) => reads.kept_flags(ci)?,
             (true, false) => None,
         };
         Ok(Some(Segment::Entries {
@@ -959,7 +970,7 @@ impl Segments<'_, '_> {
             start: e.first_tick,
             end: e.latest_end.max(e.last_tick),
             flags,
-            unread: u32::try_from(reads.unverified_in(ci..ci + 1)).expect("one chunk"),
+            unread: u32::try_from(reads.unverified_in(ci..ci + 1)?).expect("one chunk"),
         }))
     }
 
@@ -967,19 +978,22 @@ impl Segments<'_, '_> {
     fn whole(&self, first: u64, end: u64) -> Result<Option<Segment>, StoreError> {
         let reads = self.reads;
         let end = end.min(reads.end_ordinal());
-        let Some(a) = reads.next_held(first).filter(|a| *a < end) else {
+        let Some(a) = reads.next_held(first)?.filter(|a| *a < end) else {
             return Ok(None);
         };
-        let past = reads.prev_held(end).map_or(end, |o| o + 1);
+        let past = reads.prev_held(end)?.map_or(end, |o| o + 1);
         // a leaf block over salvaged chunks, from its summary as over unread chunks: no chunk read
         if self.overview
-            && reads.over_found_bad(&(a..past))
-            && !reads.over_known_damaged(&(a..past))
+            && reads.over_found_bad(&(a..past))?
+            && !reads.over_known_damaged(&(a..past))?
             && let Some(n) = reads.taken(a..past)?
         {
-            return Ok(Some(make(a, past, reads.held_between(a, past), n)));
+            return Ok(Some(make(a, past, reads.held_between(a, past)?, n)));
         }
-        Ok(reads.node(a..past)?.map(|n| make(a, past, reads.held_between(a, past), n)))
+        match reads.node(a..past)? {
+            Some(n) => Ok(Some(make(a, past, reads.held_between(a, past)?, n))),
+            None => Ok(None),
+        }
     }
 
     /// The segment of block `first..end` of `1 << s` ordinals: its items starting in the range.
@@ -991,18 +1005,18 @@ impl Segments<'_, '_> {
             // a block holding an item at each of its ordinals, as most do: its ends known without the directory
             let n = self.small(s, first)?;
             if u64::from(n.count) == end - first {
-                return Ok(Some(make(first, end, end - first, self.unread_under(n, first, end))));
+                return Ok(Some(make(first, end, end - first, self.unread_under(n, first, end)?)));
             }
         }
-        let Some(a) = reads.next_held(from).filter(|a| *a < to) else {
+        let Some(a) = reads.next_held(from)?.filter(|a| *a < to) else {
             return Ok(None);
         };
-        let past = reads.prev_held(to).map_or(to, |o| o + 1);
-        let count = reads.held_between(a, past);
+        let past = reads.prev_held(to)?.map_or(to, |o| o + 1);
+        let count = reads.held_between(a, past)?;
         let inside = from == first && to == end;
         let n = if s < LEAF_SHIFT && inside {
             let n = self.small(s, first)?;
-            Some(self.unread_under(n, first, end))
+            Some(self.unread_under(n, first, end)?)
         } else {
             reads.node(a..past)?
         };
@@ -1011,9 +1025,9 @@ impl Segments<'_, '_> {
 
     /// The summary of block `first..end` from its small summary `n`, the chunks under it no read checked counted
     /// unread as [EventReads::node] counts them: sums kept apart answer it without reading those chunks.
-    fn unread_under(&self, n: Small, first: u64, end: u64) -> EventSummary {
-        let unread = self.reads.unverified_in(self.reads.chunks_in(&(first..end)));
-        EventSummary { unread: u32::try_from(unread).unwrap_or(u32::MAX), ..n.summary() }
+    fn unread_under(&self, n: Small, first: u64, end: u64) -> Result<EventSummary, StoreError> {
+        let unread = self.reads.unverified_in(self.reads.chunks_in(&(first..end))?)?;
+        Ok(EventSummary { unread: u32::try_from(unread).unwrap_or(u32::MAX), ..n.summary() })
     }
 }
 

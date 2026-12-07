@@ -20,7 +20,7 @@ use ww_tape_summary::LEVEL_MAX;
 
 use super::explain::{self, BlockFacts, ChunksExplain, Columns, EXPLAIN_COLUMNS_MAX, Holding, LevelBlocks, Rung};
 use super::held::Held;
-use super::paged_dir::{PagedDir, PagedView};
+use super::paged_dir::{PagedDir, PagedView, TrackPages};
 use super::residency::{ResidencyRead, ResidencyVersion, column, column_all, column_spans};
 use super::series_summaries::{KeptBlock, NodeView, SummaryRead};
 use super::{ChainReader, ChunkChecks, ChunkRef, Damage, ReadMode, SamplesRead, Verified};
@@ -34,6 +34,8 @@ pub struct SeriesReads<'a, P: PieceSources> {
     chain: &'a ChainReader<P>,
     track: TrackId,
     dir: Arc<PagedDir>,
+    /// What opens the directory's groups
+    pages: TrackPages<'a, P>,
     /// The track's summary blocks by level, from 0 to [LEVEL_MAX]
     summaries: [&'a Held<ChunkRef>; LEVELS],
     salvage: bool,
@@ -58,7 +60,8 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
         Ok(SeriesReads {
             chain,
             track,
-            dir: chain.series_dir(track)?,
+            dir: chain.paged_dir(track)?,
+            pages: TrackPages { chain, track },
             summaries: summaries_of(chain, track)?,
             salvage: chain.mode == ReadMode::Salvage,
             checks: ChunkChecks::default(),
@@ -66,8 +69,8 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
     }
 
     /// The track's directory with the reader that opens it.
-    fn view(&self) -> PagedView<'_, P> {
-        PagedView { dir: &self.dir, chain: self.chain, track: self.track }
+    fn view(&self) -> PagedView<'_> {
+        PagedView { dir: &self.dir, open: &self.pages }
     }
 
     /// The first chunk of `chunks` whose verdict answers damage to a read of these reads' mode.

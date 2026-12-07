@@ -6,8 +6,9 @@
 //! the file waits for the next refresh. Its [sources](PieceSources::rescan) are looked at again first: a piece
 //! renamed once finished keeps its source, a new piece is read by its own index, as an open reads it; so is a piece
 //! after the tail of the last one in the same file, as a project file's chain cuts its pieces. The kept
-//! per-track caches (chunk directories with their leaf nodes, series timelines) are extended with the new chunks,
-//! never built again from the whole run, so a refresh costs what was added, not what the run holds.
+//! per-track caches are extended with the new chunks (whole chunk directories, series timelines) or made again from
+//! what they kept (a paged directory its groups of pages kept, an item tree's leaf nodes those kept), never built
+//! again from the whole run, so a refresh costs what was added, not what the run holds.
 //!
 //! What a refresh can't extend in place, it reads again whole, as [ChainReader::open] would, and says so
 //! ([Refreshed::reopened]): a [ReadMode::Salvage] reader always; a source gone; a chain whose pieces no longer link
@@ -27,7 +28,7 @@ use ww_tape::index::IndexEntry;
 use ww_tape::{Block, BlockKind, ByteSource, Cut, FLAG_WITH_NEXT, FileBlocks, FileError, TapeReader};
 
 use super::held::Held;
-use super::{ChainReader, ChunkRef, LeafNode, PieceAt, PieceFound, ReadMode, SourceRead, chunk_ref, read_err, source_err};
+use super::{ChainReader, ChunkRef, PieceAt, PieceFound, ReadMode, SourceRead, chunk_ref, read_err, source_err};
 use crate::describe::track_def_id;
 use crate::error::StoreError;
 use crate::read::{is_state_block, take_records, take_state};
@@ -897,7 +898,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                 dirs.remove(track);
                 continue;
             }
-            let Some((d, nodes)) = dirs.remove(track) else { continue };
+            let Some(d) = dirs.remove(track) else { continue };
             if d.is_failed() {
                 continue;
             }
@@ -907,7 +908,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             if let Some((end, last_tick)) = ends.get(track) {
                 d.set_dropped(*end, *last_tick);
             }
-            dirs.insert(*track, (Arc::new(d), nodes));
+            dirs.insert(*track, Arc::new(d));
         }
         let first_piece = self.pieces.first();
         let firsts: BTreeMap<TrackId, u64> = lost.keys().filter_map(|t| Some((*t, self.first_held(*t)?))).collect();
@@ -965,9 +966,13 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             .map(|(_, d)| track_def_id(d))
             .collect();
         let dirs = self.directories.get_mut().expect("no panic holds the directories");
+        let paged = self.paged_dirs.get_mut().expect("no panic holds the paged directories");
+        let nodes = self.event_nodes.get_mut().expect("no panic holds the leaf nodes kept");
         let timelines = self.timelines.get_mut().expect("no panic holds the timelines");
         for id in redefined {
             dirs.remove(&id);
+            paged.remove(&id);
+            nodes.remove(&id);
             timelines.remove(&id);
         }
     }
@@ -1003,7 +1008,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             }
         }
         self.merge_pages(added.pages, added.walked, tracks);
-        // the item trees that grew: their directories take the new leaf nodes
+        // the item trees that grew: their leaf nodes are read past those kept
         let mut trees = BTreeSet::new();
         for ((id, level), new) in added.summaries {
             let list = self.summaries.entry((id, level)).or_default();
@@ -1097,51 +1102,20 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         }
     }
 
-    /// Extend the kept directory of `track` with its chunks from `from` on (None: no new chunk), and its leaf nodes
-    /// with those of the item tree past the last one kept when it holds nodes; when those don't read, the directory
-    /// goes and the next read makes it again. A series timeline is extended by the
-    /// next read that reaches past it.
+    /// Extend the kept whole directory of `track` with its chunks from `from` on (None: no new chunk). A series
+    /// timeline is extended by the next read that reaches past it; a paged directory is made again by the next read.
     fn extend_directory(&mut self, track: TrackId, from: Option<usize>) {
-        let Some((start, nodes)) = self
-            .directories
-            .get_mut()
-            .expect("no panic holds the directories")
-            .get(&track)
-            .map(|(d, nodes)| (d.leaf_nodes().end(), *nodes))
-        else {
-            return;
-        };
+        let Some(from) = from else { return };
         // what the directory takes is read before it leaves the map, so no read in between makes another one
-        let entries: Vec<_> = self
-            .held_chunks(track)
-            .iter_in(from.unwrap_or(usize::MAX)..usize::MAX)
-            .map(|c| self.entry(c))
-            .collect();
-        let end = self.held_chunks(track).last().map_or(0, ChunkRef::end_item);
-        let leaves = if nodes && end > start {
-            self.leaf_nodes_in(track, start..end)
-        } else {
-            Some(Vec::new())
-        };
+        let entries: Vec<_> = self.held_chunks(track).iter_in(from..usize::MAX).map(|c| self.entry(c)).collect();
         let dirs = self.directories.get_mut().expect("no panic holds the directories");
-        let Some((d, _)) = dirs.remove(&track) else { return };
-        // new nodes that did not read leave the directory to the next read, which makes it as a fresh open does: kept,
-        // it would stay without them
-        let Some(leaves) = leaves else { return };
+        let Some(d) = dirs.remove(&track) else { return };
         // extended in place unless a read still holds it: a copy shares all but its last segments
         let mut d = Arc::try_unwrap(d).unwrap_or_else(|held| (*held).clone());
         for e in entries {
             d.push(e, None);
         }
-        d.add_nodes(leaves);
-        dirs.insert(track, (Arc::new(d), nodes));
-    }
-
-    /// The level-0 nodes of events track `track`'s item tree starting in `items`, see [Self::leaf_nodes]; None when
-    /// the tree doesn't read.
-    fn leaf_nodes_in(&self, track: TrackId, items: std::ops::Range<u64>) -> Option<Vec<LeafNode>> {
-        let start = items.start;
-        Some(self.leaf_nodes_of(track, items)?.into_iter().filter(|n| n.first_item >= start).collect())
+        dirs.insert(track, Arc::new(d));
     }
 }
 
@@ -1315,7 +1289,7 @@ mod tests {
             second(&mut ev, s);
         }
         let fresh = ChainReader::open_as(w.memory_chain().expect("in memory"), ReadMode::Prefix, w.owner()).expect("open");
-        let want = fresh.event_reads(id).expect("reads").directory().leaf_nodes().to_vec();
+        let want = fresh.event_reads(id).expect("reads").directory().nodes().to_vec();
         let mut returned = 0;
         for (i, (r, reads, fail_at)) in readers.iter_mut().enumerate() {
             reads.store(0, Ordering::Relaxed);
@@ -1325,11 +1299,7 @@ mod tests {
             let read = reads.load(Ordering::Relaxed);
             if got.is_ok() {
                 returned += 1;
-                assert_eq!(
-                    r.event_reads(id).expect("reads").directory().leaf_nodes().to_vec(),
-                    want,
-                    "read {i} of {read} failed"
-                );
+                assert_eq!(r.event_reads(id).expect("reads").directory().nodes().to_vec(), want, "read {i} of {read} failed");
             }
             assert!(read < 100, "a refresh of {read} reads: more readers needed");
         }
@@ -1346,7 +1316,7 @@ mod tests {
             second(&mut ev, s);
         }
         let fresh = ChainReader::open_as(w.memory_chain().expect("in memory"), ReadMode::Prefix, w.owner()).expect("open");
-        let want = fresh.event_reads(id).expect("reads").directory().leaf_nodes().to_vec();
+        let want = fresh.event_reads(id).expect("reads").directory().nodes().to_vec();
         assert!(want.len() > 1, "{} leaf nodes", want.len());
         let mut i = 0;
         loop {
@@ -1356,11 +1326,11 @@ mod tests {
             let r = ChainReader::open_as(sources, ReadMode::Prefix, w.owner()).expect("open");
             reads.store(0, Ordering::Relaxed);
             fail_at.store(i, Ordering::Relaxed);
-            let first = r.event_reads(id).map(|e| e.directory().leaf_nodes().to_vec().len());
+            let first = r.event_reads(id).map(|e| e.directory().nodes().to_vec().len());
             fail_at.store(u64::MAX, Ordering::Relaxed);
             let read = reads.load(Ordering::Relaxed);
             assert_eq!(
-                r.event_reads(id).expect("reads").directory().leaf_nodes().to_vec(),
+                r.event_reads(id).expect("reads").directory().nodes().to_vec(),
                 want,
                 "read {i} of {read} failed: {first:?}"
             );

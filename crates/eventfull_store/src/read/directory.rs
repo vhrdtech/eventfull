@@ -1,7 +1,7 @@
-//! A track's chunk directory as [EventReads](super::EventReads) search it: the chunks' entries, the leaf nodes known
-//! without reading a chunk, the summaries of aligned blocks over them ([Pyramid]), and the cell of each
-//! chunk's verdict. The block summaries cost at most two 48-byte entries per leaf node over all
-//! levels, added as the nodes are.
+//! An events track's chunk directory held whole, a writer's as [EventReads](super::EventReads) search it (a chain's is
+//! paged, `read/paged_dir.rs`): the chunks' entries, the leaf nodes known without reading a chunk, the summaries of
+//! aligned blocks over them ([Pyramid]), and the cell of each chunk's verdict. The block summaries cost at most two
+//! 48-byte entries per leaf node over all levels, added as the nodes are.
 //!
 //! The directory grows by appending: a writer's chunk list pushes each chunk as it is sealed, and a copy of the
 //! directory shares every segment of [SEGMENT] entries, so appending to a copy copies only its last segment and a
@@ -76,7 +76,7 @@ impl Entry {
 
     /// A mark of what a check holds the chunk's head against, its first item aside (the cell's key): two entries of
     /// one chunk with different marks say different things of it.
-    fn mark(&self) -> NonZeroU32 {
+    pub(crate) fn mark(&self) -> NonZeroU32 {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for v in [self.count, self.first_tick as u64, self.last_tick as u64, self.latest_end as u64] {
             h = (h ^ v).wrapping_mul(0x0100_0000_01b3);
@@ -208,7 +208,7 @@ impl LeafNodes {
     }
 
     /// Drop the nodes starting before `first`, and their blocks' summaries ([Pyramid::drop_before]).
-    fn drop_before(&mut self, first: u64) {
+    pub(crate) fn drop_before(&mut self, first: u64) {
         let gone = self.nodes.partition_point(|n| n.first_item < first);
         if gone == 0 {
             return;
@@ -281,6 +281,7 @@ impl LeafNodes {
     }
 
     /// Nodes kept.
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.nodes.len
     }
@@ -309,13 +310,24 @@ impl VerdictCell for ChunkCell<'_> {
 
 /// Why a directory failed: the first chunk that couldn't join.
 #[derive(Debug, Clone, Copy)]
-enum Failed {
+pub(crate) enum Failed {
     /// Ordinals past u64 or a last tick before the first.
     Damaged(Damage),
     /// A chunk starting before the last start of the chunk before it.
     Unordered,
     /// A chunk whose entry says other things of it than the entry its shared verdict was first judged by.
     EntryDiffers { first_item: u64 },
+}
+
+impl Failed {
+    /// What reads of track `track` failed so give.
+    pub(crate) fn refusal(self, track: TrackId) -> StoreError {
+        match self {
+            Self::Damaged(d) => StoreError::Damaged(d),
+            Self::Unordered => StoreError::Refused(Refused::UnorderedTrack { id: track }),
+            Self::EntryDiffers { first_item } => StoreError::Refused(Refused::EntriesDiffer { id: track, first_item }),
+        }
+    }
 }
 
 /// A track's chunk directory, see the [module docs](self).
@@ -398,8 +410,7 @@ impl Directory {
         }
     }
 
-    /// The directory of chunks `entries` (by first item), see [Self::push], without leaf nodes: what reads of items
-    /// take, the nodes added by [Self::with_nodes] for summaries.
+    /// The directory of chunks `entries` (by first item), see [Self::push], without leaf nodes.
     pub(crate) fn build(verdicts: Arc<TrackVerdicts>, entries: Vec<Entry>) -> Self {
         let cells = verdicts.cells_of(entries.iter().map(|e| e.first_item));
         let mut d = Self::new(verdicts);
@@ -410,7 +421,9 @@ impl Directory {
     }
 
     /// A copy of this directory, which holds no node, with `nodes` (by first item); a directory a chunk failed asks
-    /// for no node. A node is kept only where the chunks hold all its items, apart from the nodes before it.
+    /// for no node. A node is kept only where the chunks hold all its items, apart from the nodes before it: what a
+    /// writer's directory keeps of the nodes it wrote, over chunks it was given whole.
+    #[cfg(test)]
     pub(crate) fn with_nodes(&self, nodes: impl FnOnce() -> Vec<LeafNode>) -> Self {
         debug_assert!(self.nodes.len() == 0, "nodes are added once, to a directory built without them");
         let mut d = self.clone();
@@ -427,37 +440,6 @@ impl Directory {
         }
         d.nodes.keep_within(nodes(), held_runs);
         d
-    }
-
-    /// Add leaf nodes `nodes` (by first item) to a directory that took its nodes ([Self::with_nodes]) and chunks
-    /// since, as [Self::with_nodes] would have kept them: a node after the last one kept whose items the chunks hold
-    /// all. Only the chunks from the first node added on are looked at again, so the cost is that of the nodes added.
-    pub(crate) fn add_nodes(&mut self, nodes: impl IntoIterator<Item = LeafNode>) {
-        if self.failed.is_some() {
-            return;
-        }
-        for n in nodes {
-            let Some(n_end) = self.nodes.may_follow(&n) else { continue };
-            if self.holds_all(n.first_item..n_end) {
-                self.nodes.keep(n);
-            }
-        }
-    }
-
-    /// Whether the chunks hold every item of `items`, adjacent chunks joined.
-    fn holds_all(&self, items: Range<u64>) -> bool {
-        let i = self.ending_after(items.start);
-        let mut end = match self.entry(i) {
-            Some(e) if e.first_item <= items.start => e.end_item(),
-            _ => return false,
-        };
-        for e in self.entries.iter_from(i + 1) {
-            if end >= items.end || e.first_item != end {
-                break;
-            }
-            end = e.end_item();
-        }
-        end >= items.end
     }
 
     /// Append chunk `e`, sealed after every chunk pushed so far, with `written` the leaf nodes of a chunk this process
@@ -604,32 +586,9 @@ impl Directory {
         self.failed.is_some()
     }
 
-    /// Whether no leaf node covers an item of chunk `i`, as when the item tree does not read.
-    pub(crate) fn nodeless(&self, i: usize) -> bool {
-        self.entry(i).is_some_and(|e| self.nodes.covers_none(e.first_item..e.end_item()))
-    }
-
-    /// The chunks of `chunks` no leaf node covers an item of, in order: those inside a stretch no node covers.
-    pub(crate) fn nodeless_in(&self, chunks: Range<usize>) -> impl Iterator<Item = usize> {
-        let end = chunks.end.min(self.len());
-        let items = match (self.entry(chunks.start), end.checked_sub(1).and_then(|l| self.entry(l))) {
-            (Some(a), Some(b)) if chunks.start < end => a.first_item..b.end_item(),
-            _ => 0..0,
-        };
-        self.nodes.uncovered(items).flat_map(move |u| {
-            let from = self.entries.partition_point(|e| e.first_item < u.start).max(chunks.start);
-            (from..end).take_while(move |i| self.entry(*i).is_some_and(|e| e.end_item() <= u.end))
-        })
-    }
-
     /// The directory as reads take it: refused when a chunk failed it.
     pub(crate) fn checked(&self, track: TrackId) -> Result<(), StoreError> {
-        match self.failed {
-            None => Ok(()),
-            Some(Failed::Damaged(d)) => Err(StoreError::Damaged(d)),
-            Some(Failed::Unordered) => Err(StoreError::Refused(Refused::UnorderedTrack { id: track })),
-            Some(Failed::EntryDiffers { first_item }) => Err(StoreError::Refused(Refused::EntriesDiffer { id: track, first_item })),
-        }
+        self.failed.map_or(Ok(()), |f| Err(f.refusal(track)))
     }
 
     /// Chunks kept.
@@ -777,11 +736,6 @@ impl Directory {
     pub(crate) fn record(&self, i: usize, v: Verdict) {
         let (cells, off) = self.cell_at(i);
         self.verdicts.advance(cells, off, v);
-    }
-
-    /// What a read in mode `salvage` answers of chunk `i` ([Verdict::answer]).
-    pub(crate) fn answer(&self, i: usize, salvage: bool) -> Answer {
-        self.verdict(i).answer(salvage)
     }
 
     /// Chunk `i`'s verdict cell, for a read that records through it.
@@ -1102,10 +1056,11 @@ mod tests {
         }
     }
 
-    /// Leaf nodes added as chunks come, a few at a time, keep what nodes added at once to all the chunks keep: the
-    /// same nodes, the same chunks no node covers, a gap's node left out.
+    /// Leaf nodes kept as chunks come, a few at a time, within the stretches the chunks held so far, as a refresh
+    /// keeps them ([ChainReader::event_nodes](super::ChainReader::event_nodes)), are those kept at once within all
+    /// the chunks: the same nodes, the same stretches no node covers, a gap's node left out.
     #[test]
-    fn nodes_added_in_steps_are_those_added_at_once() {
+    fn nodes_kept_in_steps_are_those_kept_at_once() {
         let summary = crate::EventSummary {
             first_start: 0,
             last_start: 0,
@@ -1117,23 +1072,32 @@ mod tests {
         // chunks of 20 items, the 500th lost
         let chunks: Vec<Entry> = (0..2000u64).filter(|i| *i != 500).map(|i| entry(i * 20, 20)).collect();
         let nodes: Vec<LeafNode> = (0..2000 * 20 / 2048).map(node).collect();
-        let at_once = Directory::build(dir().verdicts, chunks.clone()).with_nodes(|| nodes.clone());
-        let mut steps = dir().with_nodes(Vec::new);
-        for (i, c) in chunks.iter().enumerate() {
-            steps.push(*c, None);
-            if i % 37 == 0 {
-                let end = c.end_item();
-                let from = steps.leaf_nodes().end();
-                steps.add_nodes(nodes.iter().copied().filter(|n| n.first_item >= from && n.first_item < end));
+        let runs = |held: &[Entry]| {
+            let mut runs: Vec<Range<u64>> = Vec::new();
+            for e in held {
+                match runs.last_mut() {
+                    Some(r) if r.end == e.first_item => r.end = e.end_item(),
+                    _ => runs.push(e.first_item..e.end_item()),
+                }
             }
+            runs
+        };
+        let mut at_once = LeafNodes::default();
+        at_once.keep_within(nodes.iter().copied(), runs(&chunks));
+        let mut steps = LeafNodes::default();
+        for i in (0..chunks.len()).step_by(37).chain([chunks.len()]) {
+            let from = steps.end();
+            steps.keep_within(nodes.iter().copied().filter(|n| n.first_item >= from), runs(chunks.get(..i).expect("i <= len")));
         }
-        let from = steps.leaf_nodes().end();
-        steps.add_nodes(nodes.iter().copied().filter(|n| n.first_item >= from));
-        assert_eq!(steps.leaf_nodes().to_vec(), at_once.leaf_nodes().to_vec());
-        assert!(at_once.leaf_nodes().len() < nodes.len(), "the node over the gap is left out");
-        let nodeless = |d: &Directory| d.nodeless_in(0..d.len()).collect::<Vec<_>>();
-        assert_eq!(nodeless(&steps), nodeless(&at_once));
-        assert_ne!(nodeless(&at_once), [] as [usize; 0]);
+        assert_eq!(steps.to_vec(), at_once.to_vec(), "the same nodes kept");
+        assert!(at_once.len() < nodes.len(), "the node over the gap is left out");
+        let all = 0..40_000;
+        assert_eq!(
+            steps.uncovered(all.clone()).collect::<Vec<_>>(),
+            at_once.uncovered(all.clone()).collect::<Vec<_>>(),
+            "the same stretches"
+        );
+        assert_ne!(at_once.uncovered(all).count(), 0, "the gap's stretch has no node");
     }
 
     /// The chunks no node covers, found by the stretches between the nodes, are those whose items no node holds,
@@ -1153,20 +1117,26 @@ mod tests {
         let nodes = vec![node(30, 25), node(55, 5), node(100, 40), node(250, 20), node(400, 30)];
         let d = Directory::build(dir().verdicts, chunks).with_nodes(|| nodes);
         assert_eq!(d.leaf_nodes().len(), 5, "every node lies inside held chunks");
+        let fetch: crate::read::Fetch<'_, usize> = Box::new(|_, _, _| unreachable!("no chunk is read"));
+        let d = crate::read::EventDir::Whole { dir: Arc::new(d), access: crate::read::Access::new(fetch) };
+        let nodeless = |i: usize| d.nodeless(i).expect("a whole directory's lookups don't fail");
         for start in 0..=d.len() {
             for end in start..=d.len() + 2 {
-                let slow: Vec<usize> = (start..end).filter(|i| d.nodeless(*i)).collect();
-                assert_eq!(d.nodeless_in(start..end).collect::<Vec<_>>(), slow, "{start}..{end}");
+                let slow: Vec<usize> = (start..end).filter(|i| nodeless(*i)).collect();
+                let mut found = Vec::new();
+                let none = d.find_nodeless(start..end, |i| {
+                    found.push(i);
+                    Ok(false)
+                });
+                assert_eq!(none.expect("a whole directory's lookups don't fail"), None, "{start}..{end}: none taken");
+                assert_eq!(found, slow, "{start}..{end}");
             }
         }
-        assert_eq!(
-            (0..8).map(|i| d.nodeless(i)).collect::<Vec<_>>(),
-            [true, true, true, false, false, false, true, true]
-        );
+        assert_eq!((0..8).map(nodeless).collect::<Vec<_>>(), [true, true, true, false, false, false, true, true]);
     }
 
     /// A directory whose first chunks were dropped answers as one of the chunks after them: entries, places among
-    /// those pushed, items before each chunk, gaps, nodes, chunks without a node and the block summaries.
+    /// those pushed, items before each chunk, gaps, nodes and the block summaries.
     /// `dropped` reads as `fresh`, built from the chunks held only, in every list it keeps.
     fn assert_alike(dropped: &Directory, fresh: &Directory, first: u64, p: usize) {
         assert_eq!(dropped.entries(), fresh.entries(), "{p}");
@@ -1178,11 +1148,9 @@ mod tests {
         for i in 0..n {
             assert_eq!(dropped.given(i), fresh.given(i), "{p}: {i}");
             assert_eq!(dropped.index_of(i), fresh.index_of(i), "{p}: {i}");
-            assert_eq!(dropped.nodeless(i), fresh.nodeless(i), "{p}: {i}");
         }
         assert_eq!(dropped.gaps_in(0..n).collect::<Vec<_>>(), fresh.gaps_in(0..n).collect::<Vec<_>>(), "{p}");
         assert_eq!(dropped.leaf_nodes().to_vec(), fresh.leaf_nodes().to_vec(), "{p}");
-        assert_eq!(dropped.nodeless_in(0..n).collect::<Vec<_>>(), fresh.nodeless_in(0..n).collect::<Vec<_>>(), "{p}");
         for j in 0..fresh.leaf_nodes().pyramid().levels().max(dropped.leaf_nodes().pyramid().levels()) {
             assert_eq!(dropped.leaf_nodes().pyramid().blocks(j), fresh.leaf_nodes().pyramid().blocks(j), "{p}: level {j}");
         }

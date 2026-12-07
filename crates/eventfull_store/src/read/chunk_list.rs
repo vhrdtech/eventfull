@@ -744,8 +744,14 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(chunks)
     }
 
-    /// [Self::page_chunks] of page `k` of piece `n`, added to `chunks`.
-    fn page_chunks_to(&self, track: u64, list: &ChunkList, (n, k): (usize, usize), chunks: &mut Vec<ChunkRef>) -> Result<(), StoreError> {
+    /// [Self::page_chunks] of page `k` of piece `n`, added to `chunks`: the page's damage when it doesn't read.
+    pub(super) fn page_chunks_to(
+        &self,
+        track: u64,
+        list: &ChunkList,
+        (n, k): (usize, usize),
+        chunks: &mut Vec<ChunkRef>,
+    ) -> Result<Option<Damage>, StoreError> {
         let pp = list.pieces.get(n).expect("n names a paged piece of the list");
         let key = (track, pp.piece, k);
         let kept = self.page_cache.held("no panic holds the page cache").get(key);
@@ -761,12 +767,18 @@ impl<P: PieceSources> ChainReader<P> {
                 }
                 Err(d) => {
                     self.chunk_page_failed(key, d);
-                    return Ok(());
+                    return Ok(Some(d));
                 }
             }
         };
         page_refs(pp, &entries, chunks);
-        Ok(())
+        Ok(None)
+    }
+
+    /// The damage page `k` of paged piece numbered `piece` of track `track`'s list gives when it doesn't read.
+    pub(super) fn page_damage(&self, track: u64, piece: usize, k: usize) -> Option<Damage> {
+        let pp = self.paged.get(&track)?.piece(piece)?;
+        Some(page_damage(pp.source, self.piece_info(pp.piece)?, pp.pages.get(k)?))
     }
 }
 

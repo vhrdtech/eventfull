@@ -1319,13 +1319,13 @@ impl TrackSnapshot {
         let dir = self.sealed.directory(self.id)?;
         let (sealed, id) = (self.sealed.clone(), self.id);
         let (cache_for_held, cache_for_kept) = (Arc::clone(&cache), Arc::clone(&cache));
-        let fetch: crate::read::Fetch<'static> = Box::new(move |i, copy, keep| {
+        let fetch: crate::read::Fetch<'static, usize> = Box::new(move |i, copy, keep| {
             let c = sealed.get(i).expect("the directory is made of these chunks");
             // the reads keep what they check in the cache themselves
             cache.copy((id, c), copy, if keep == Keep::Yes { Keep::No } else { keep })
         });
         let (list, prefix_cache) = (self.sealed.clone(), Arc::clone(&cache_for_kept));
-        let prefix: crate::read::FetchPrefix<'static> = Box::new(move |i, n, buf| {
+        let prefix: crate::read::FetchPrefix<'static, usize> = Box::new(move |i, n, buf| {
             let c = list.get(i).expect("the directory is made of these chunks");
             prefix_cache.read_prefix(c, n, buf)
         });
@@ -1352,15 +1352,14 @@ impl TrackSnapshot {
         });
         let ram = crate::read::Ram::Cache { cache: cache_for_held, held, memory: self.memory };
         let tail = (self.tail_damage.clone(), self.tail_damage_places);
-        let (list, kept_cache) = (self.sealed.clone(), Arc::clone(&cache_for_kept));
-        let kept = crate::read::KeptIn {
-            cache: kept_cache,
-            key: Box::new(move |i| list.get(i).map(ChunkCache::key)),
-        };
-        Ok(EventReads::new(self.id, dir, fetch, open, false)?
+        let list = self.sealed.clone();
+        let access = crate::read::Access::new(fetch)
             .with_prefix(prefix)
+            .with_key(Box::new(move |i| list.get(i).map(ChunkCache::key)));
+        let dir = crate::read::EventDir::Whole { dir, access };
+        Ok(EventReads::new(self.id, dir, open, false)?
             .with_ram(ram)
-            .with_kept(kept)
+            .with_kept(cache_for_kept)
             .with_lost_tail(None, tail.0, tail.1))
     }
 

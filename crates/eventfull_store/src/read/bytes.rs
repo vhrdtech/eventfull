@@ -105,13 +105,10 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(self.chunk_bytes_of(track)?.0 + self.summary_block_bytes(track)?)
     }
 
-    /// Block bytes of track `track`'s chunks, from its directory, and the blocks of an events track's item tree.
+    /// Block bytes of track `track`'s chunks, from its directory, and the blocks over the leaf nodes kept of an events
+    /// track's item tree.
     fn chunk_bytes_of(&self, track: TrackId) -> Result<(u64, usize), StoreError> {
-        if self.is_series(track) {
-            return Ok((self.series_dir(track)?.bytes(), 0));
-        }
-        let d = self.directory_kept(track)?;
-        Ok((d.bytes_before(d.len()), d.leaf_nodes().pyramid().blocks_total()))
+        Ok((self.paged_dir(track)?.bytes(), self.node_blocks_kept(track)))
     }
 
     /// The tracks of this chain with chunks, by id.

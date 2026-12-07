@@ -1174,8 +1174,17 @@ checked against the code on 3 Dec 2026.
     The project index files each owner's pages; a page several owners share goes to each, its entries taken by track
     number. The live log reads only the pages that may change it. Item tree reads take summary blocks by item range,
     a level unlisted; `event_tree_levels` reads no page.
-  - Event reads still list the whole chunk list on first use. Relations and `state_at` read whole lists until E6
-    (`read/relations.rs`, `read/mod.rs` `state_at`).
+  - Event reads search the chunk directory per group of index pages, one `PagedDir` with series: a group opens on
+    first lookup and claims its chunks' verdict cells (an entry other than the one judged is `EntriesDiffer`); a page
+    that doesn't read is damage where a read reaches it. The live writer's whole directory sits behind the same
+    `EventDir`. Searches give the chunk found with its group; walks hold it; leaf nodes are kept apart. Cells given
+    out of order fill segments of their own, so counts stay per segment. Relations and `state_at` read whole lists
+    until E6 (`read/relations.rs`, `read/mod.rs` `state_at`).
+  - Where: `eventfull_store/src/read/events/dir.rs`, `paged_dir.rs`, `event_nodes.rs`, `verdicts.rs`. Tested:
+    `read/events/paged_tests.rs`, `tests/it/chunk_list.rs` (`an_events_bad_page_is_damage_where_a_read_reaches_it`,
+    `warm_events_reads_allocate_nothing`), `verdicts.rs` (`counts_over_batches_claimed_out_of_order`).
+  - Benches, before to after: `event_reads` (10 M items, warm) bursty get 395 to 456 ns, count 1311 to 2093 ns (each
+    lookup opens its group: 11 a count), scan 0.74 to 0.70 ns/item; `store_open` closed 1 h 5.0 to 1.0 ms.
   - Benches `event_reads` (10 M items, warm) and `store_open` (1 h, 4 h) show no change past their run-to-run noise:
     bursty get 257 to 435 ns before, 322 to 795 ns after; closed open_read 1.0 ms both.
   - Where: `eventfull_store/src/read/chunk_list.rs` (`paged_entries`, `summary_refs_in`), `project_index.rs`,

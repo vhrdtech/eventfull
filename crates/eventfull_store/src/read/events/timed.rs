@@ -19,16 +19,13 @@ use std::sync::atomic::Ordering;
 use ww_tape::times::EventTimes;
 use ww_tape::{CHUNK_HEAD_PREFIX, ChunkHead};
 
+use super::Located;
 use super::{ChunkChecks, EventReads, ItemTimes};
 use crate::error::StoreError;
 use crate::read::ParsedChunk;
 use crate::read::check::head_matches;
 use crate::read::chunk::{BlockSums, ChunkTimes, TIMES_PREFIX_FROM_BYTES, is_time_column};
-use crate::verdicts::{Answer, Verdict};
-
-/// Reads the first `n` bytes of the block of chunk `i` of the directory as given to [EventReads::new] into a
-/// buffer, the bytes it holds kept: what a read of the chunk's times fetches.
-pub(crate) type FetchPrefix<'a> = Box<dyn Fn(usize, usize, &mut Vec<u8>) -> Result<(), StoreError> + Send + Sync + 'a>;
+use crate::verdicts::{Answer, Verdict, VerdictCell};
 
 /// A chunk's times as a read of them takes them: from its body checked, or kept apart from it.
 pub(super) enum Timed {
@@ -61,34 +58,29 @@ impl Timed {
     }
 }
 
-impl<'a> EventReads<'a> {
-    /// These reads, the times of a large chunk read from a prefix of its block fetched by `prefix`, see the module
-    /// docs of `read/events/timed.rs`.
-    pub(crate) fn with_prefix(mut self, prefix: FetchPrefix<'a>) -> Self {
-        self.prefix = Some(prefix);
-        self
-    }
-}
-
 impl EventReads<'_> {
     /// Chunk `i`'s times, see the module docs of `read/events/timed.rs`: its damage when it doesn't read.
     pub(super) fn timed(&self, i: usize) -> Result<Timed, StoreError> {
-        let e = self.dir.entry(i).expect("i names a chunk of the directory");
-        if e.at.len < TIMES_PREFIX_FROM_BYTES as u64 {
-            return self.chunk(i).map(|p| Timed::Body(p.0));
+        self.timed_at(&self.located(i)?)
+    }
+
+    /// [Self::timed] of chunk `c`.
+    pub(super) fn timed_at(&self, c: &Located<'_>) -> Result<Timed, StoreError> {
+        if c.entry.at.len < TIMES_PREFIX_FROM_BYTES as u64 {
+            return self.chunk_at(c).map(|p| Timed::Body(p.0));
         }
-        let kept = self.kept.as_ref().and_then(|k| Some((&k.cache, (k.key)(self.dir.given(i))?)));
-        let unchecked = self.checks() == ChunkChecks::Strict && !self.dir.verdict(i).checked_whole();
+        let kept = self.kept.as_ref().and_then(|cache| Some((cache, c.key()?)));
+        let unchecked = self.checks() == ChunkChecks::Strict && !c.get().checked_whole();
         if !unchecked {
             if let Some((cache, key)) = &kept
                 && let Some(t) = cache.times(key)
             {
-                self.readable(i)?;
-                self.dir.record(i, Verdict::TimesIntact);
+                self.readable_at(c)?;
+                c.advance(Verdict::TimesIntact);
                 return Ok(Timed::Apart(t));
             }
             let held = kept.as_ref().is_some_and(|(cache, key)| cache.peek(key).is_some());
-            if !held && let Some(t) = self.prefix_times(i)? {
+            if !held && let Some(t) = self.prefix_times(c)? {
                 let t = Arc::new(t);
                 if let Some((cache, key)) = kept {
                     cache.keep_times((self.track, key), Arc::clone(&t));
@@ -96,7 +88,7 @@ impl EventReads<'_> {
                 return Ok(Timed::Apart(t));
             }
         }
-        let body = self.chunk(i)?.0;
+        let body = self.chunk_at(c)?.0;
         if let Some((cache, key)) = kept
             && let Some(t) = ChunkTimes::of_body(&body)
         {
@@ -105,33 +97,34 @@ impl EventReads<'_> {
         Ok(Timed::Body(body))
     }
 
-    /// Chunk `i`'s times read from a prefix of its block, counted as a parse with the bytes fetched; None where the
+    /// Chunk `c`'s times read from a prefix of its block, counted as a parse with the bytes fetched; None where the
     /// prefix doesn't read, holds most of the block or says other than the chunk's entry, or there is no prefix to
     /// fetch: the body is read then.
-    fn prefix_times(&self, i: usize) -> Result<Option<ChunkTimes>, StoreError> {
-        let Some(fetch) = &self.prefix else { return Ok(None) };
-        if self.dir.answer(i, self.salvage) == Answer::Damage {
+    fn prefix_times(&self, c: &Located<'_>) -> Result<Option<ChunkTimes>, StoreError> {
+        let Some(prefix) = c.prefix() else { return Ok(None) };
+        if c.get().answer(self.salvage) == Answer::Damage {
             return Ok(None);
         }
-        let e = self.dir.entry(i).expect("i names a chunk of the directory");
-        let (given, len) = (self.dir.given(i), usize::try_from(e.at.len).unwrap_or(usize::MAX));
+        let e = &c.entry;
+        let len = usize::try_from(e.at.len).unwrap_or(usize::MAX);
         let mut buf = Vec::new();
-        fetch(given, CHUNK_HEAD_PREFIX.min(len), &mut buf)?;
+        let fetch = |n: usize, buf: &mut Vec<u8>| prefix.fetch(n, buf);
+        fetch(CHUNK_HEAD_PREFIX.min(len), &mut buf)?;
         let Some(head) = ChunkHead::head_len(&buf).ok().filter(|h| *h <= len) else {
             return Ok(None);
         };
-        fetch(given, head, &mut buf)?;
+        fetch(head, &mut buf)?;
         let Some(n) = ww_tape::chunk::prefix_len(&buf, is_time_column).ok().filter(|n| n.saturating_mul(2) < len) else {
             return Ok(None);
         };
-        fetch(given, n, &mut buf)?;
+        fetch(n, &mut buf)?;
         self.parses.fetch_add(1, Ordering::Relaxed);
         self.bytes_read.fetch_add(n as u64, Ordering::Relaxed);
         let times = ChunkTimes::from_prefix(&buf).filter(|t| head_matches(&t.head(), self.track, e) && t.times().len() as u64 == e.count);
         if let Some(t) = &times {
-            self.dir.record(i, Verdict::TimesIntact);
+            c.advance(Verdict::TimesIntact);
             // the first read of a chunk keeps its sums of 128 items apart, as a body's first parse does
-            self.dir.keep_group_sums(i, || t.block_sums(e.first_item).map(BlockSums::chunk_sums));
+            c.keep_group_sums(|| t.block_sums(e.first_item).map(BlockSums::chunk_sums));
         }
         Ok(times)
     }
