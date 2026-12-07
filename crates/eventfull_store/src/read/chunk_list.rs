@@ -247,7 +247,7 @@ pub(crate) struct PageCache {
 
 /// A page of a [ChunkList]: its track id, its piece's number in the reader ([PagedPiece::piece]), the page's position
 /// in it.
-type PageKey = (u64, usize, usize);
+pub(crate) type PageKey = (u64, usize, usize);
 
 /// A reader's [RangeScratch] taken for one read and given back when dropped: a read within a read finds it empty and
 /// allocates its own.
@@ -434,6 +434,19 @@ impl<P: PieceSources> ChainReader<P> {
             Err(ReadError::Source(e)) => Err(source_err(e)),
             Err(_) => Ok(Err(page_damage(pp.source, info, page))),
         }
+    }
+
+    /// Note `d`, page `key` of a track's chunks whose entries don't read, among the damage the reader reports, and the
+    /// page as bad: a series directory counted its chunks by its row reads it again ([Self::bad_pages]).
+    pub(super) fn chunk_page_failed(&self, key: PageKey, d: Damage) {
+        self.bad_pages.held("no panic holds the bad pages").insert(key);
+        self.page_failed(d);
+    }
+
+    /// Pages of track `track`'s chunks found bad so far.
+    pub(super) fn bad_pages(&self, track: TrackId) -> usize {
+        let bad = self.bad_pages.held("no panic holds the bad pages");
+        bad.range((track.0, 0, 0)..=(track.0, usize::MAX, usize::MAX)).count()
     }
 
     /// Note `d`, a page whose entries don't read, among the damage the reader reports.
@@ -747,7 +760,7 @@ impl<P: PieceSources> ChainReader<P> {
                     e
                 }
                 Err(d) => {
-                    self.page_failed(d);
+                    self.chunk_page_failed(key, d);
                     return Ok(());
                 }
             }

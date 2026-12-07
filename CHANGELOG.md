@@ -28,6 +28,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Takes ww_tape 0.24.0: index page rows state their chunks' facts; 0.23.0 final indexes are scanned (TL-98).
 - Series summary blocks are listed per level from that level's own index pages, not by the directory build (TL-98).
 - An events track's chunks are paged: a prefix open reads index page rows, not its entries (TL-98).
+- A series chunk directory takes its counts from index page rows: a fresh reader's summaries read no chunk page (TL-98).
 - Item tree reads take summary blocks by item range; `event_tree_levels` reads no index page (TL-98).
 - `alloc-survey` and `dhat-top` benchmarks: allocations per store, view and ww_tape path, sites ranked with callers (BUILD-9).
 

@@ -154,27 +154,60 @@ fn the_page_cache_stays_within_its_budget() {
     assert!(c.index_pages_bytes() > 0, "pages kept");
 }
 
+/// Flip a byte of the index entry of chunk `c` in its piece's index, the first of its offset: the entry found by its
+/// length at byte 8, first item at 32 and count at 40. Gives where the byte is in the stream file.
+fn rot_entry(root: &Path, done: &RunClosed, c: &ChunkRef) -> usize {
+    let path = common::stream_path(root, done.id, id(&volts()));
+    let mut bytes = std::fs::read(&path).expect("the stream file");
+    let is_entry = |i: usize| {
+        bytes[i + 8..i + 12] == c.len.to_le_bytes()
+            && bytes[i + 32..i + 40] == c.first_item.to_le_bytes()
+            && bytes[i + 40..i + 48] == c.count.to_le_bytes()
+    };
+    let at = (0..bytes.len() - 48).find(|&i| is_entry(i)).expect("the chunk's entry in its piece's index");
+    bytes[at] ^= 0x40;
+    std::fs::write(&path, bytes).expect("rot");
+    at
+}
+
+/// A fresh reader's zoomed-out summaries take the directory's counts from the page rows: a page of bad entries away
+/// from the read's ends is not read. A read that reaches it finds it, and the next reads' directory lists the track
+/// without its chunks, as the whole list does. Fails with a directory that reads every page to count its chunks, or
+/// that keeps counting a bad page's chunks after it was found.
+#[test]
+fn a_summaries_read_reads_no_chunk_page_between_its_ends() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path());
+    let whole = open(root.path(), &done, ReadMode::Prefix);
+    let all = chain(&whole).chunks(id(&volts())).expect("chunks").to_vec();
+    let hit = all[all.len() / 2];
+    rot_entry(root.path(), &done, &hit);
+
+    let r = open(root.path(), &done, ReadMode::Prefix);
+    let c = chain(&r);
+    let reads = c.series_reads(id(&volts())).expect("a series");
+    let summaries = reads.summaries(0, 0..SAMPLES as u64).expect("summaries");
+    assert!(!summaries.nodes.is_empty() && summaries.stopped.is_none(), "{summaries:?}");
+    assert_eq!(summaries.unread as usize, all.len(), "every chunk counted unread, by the rows");
+    assert!(c.damage().is_empty(), "no page between the ends read: {:?}", c.damage());
+    reads.verify(hit.first_item..end(&hit)).expect("verify");
+    assert_eq!(c.damage().len(), 1, "the bad page found where a read reached it: {:?}", c.damage());
+    let listed = c.chunks(id(&volts())).expect("chunks").len();
+    assert!(listed < all.len(), "the whole list lacks the bad page's chunks");
+    let again = c.series_reads(id(&volts())).expect("a series");
+    assert_eq!(again.verify(0..SAMPLES as u64).expect("verify").checked, listed, "the directory as the whole list");
+}
+
 /// A page whose entries are bad is damage of that page, found when a read reaches it, and its chunks are not listed;
 /// the other pages read. Fails with a page read without its check, or its failure lost.
 #[test]
 fn a_bad_page_is_damage_where_a_read_reaches_it() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path());
-    let path = common::stream_path(root.path(), done.id, id(&volts()));
     let whole = open(root.path(), &done, ReadMode::Prefix);
     let all = chain(&whole).chunks(id(&volts())).expect("chunks").to_vec();
-    // a chunk in the middle: its index entry found by its length at byte 8, first item at 32 and count at 40; the
-    // entry's first byte, of its offset, flipped
     let hit = all[all.len() / 2];
-    let mut bytes = std::fs::read(&path).expect("the stream file");
-    let is_entry = |i: usize| {
-        bytes[i + 8..i + 12] == hit.len.to_le_bytes()
-            && bytes[i + 32..i + 40] == hit.first_item.to_le_bytes()
-            && bytes[i + 40..i + 48] == hit.count.to_le_bytes()
-    };
-    let at = (0..bytes.len() - 48).find(|&i| is_entry(i)).expect("the chunk's entry in its piece's index");
-    bytes[at] ^= 0x40;
-    std::fs::write(&path, bytes).expect("rot");
+    let at = rot_entry(root.path(), &done, &hit);
 
     let r = open(root.path(), &done, ReadMode::Prefix);
     let c = chain(&r);

@@ -1149,7 +1149,14 @@ checked against the code on 3 Dec 2026.
     items, bytes and gaps kept, a group opened through the page cache when a lookup needs its chunks. Verdict cells
     are given by first item when a read checks a chunk; counts of a range come from the cells' segments.
   - Verify, strict and prefix summaries, salvage, residency, explain, byte counts and checkpoints' span checks read
-    by range; the first build reads every chunk page once.
+    by range.
+  - A group's counts, items, bytes, step and gaps come from its pages' rows (ww_tape 0.24 `KeptFacts`). Only a group
+    whose rows state no facts, hold copies, end early or overlap, of held chunks or of a page found bad is read. A page
+    found bad makes the next directory read its group; gap positions come from opening a group with gaps (explain).
+  - Bench `series-open` at 1 Mi chunks: summaries 116 / 126 ms before (1 / 993 grids), 3.0 / 2.8 ms after; the first
+    look allocates 426 k times, 1.4 GiB before, 17 k, 79 / 91 MiB after.
+  - Where: `series_dir.rs` (`group_facts`, `Facts::of_kept`). Tested: `tests/it/chunk_list.rs`
+    (`a_summaries_read_reads_no_chunk_page_between_its_ends`), `series_dir.rs` (`row_facts_are_those_of_the_chunks_listed`).
   - Where: `eventfull_store/src/read/series_dir.rs`, `verdicts.rs` (`counts_in`). Tested: `tests/it/chunk_list.rs`
     (`a_paged_directory_reads_as_the_whole_list`).
   - Samples of a range read the pages holding its chunks (`chunks_in`), a chunk the timeline refused among them.

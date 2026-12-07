@@ -268,6 +268,8 @@ pub struct ChainReader<P: PieceSources> {
     range_scratch: Mutex<chunk_list::RangeScratch>,
     /// Pages whose entries didn't read when a read needed them
     late_damage: Mutex<Vec<Damage>>,
+    /// The pages of tracks' chunks among them, by (track id, piece number, page)
+    bad_pages: Mutex<BTreeSet<chunk_list::PageKey>>,
     /// Records of every track by number, as (tick, item), in the order found: record blocks of data, and the puts of
     /// state tracks (an item once per piece and copy)
     records: BTreeMap<u32, Vec<(i64, Vec<u8>)>>,
@@ -455,6 +457,7 @@ impl<P: PieceSources> ChainReader<P> {
             page_cache: Mutex::default(),
             range_scratch: Mutex::default(),
             late_damage: Mutex::default(),
+            bad_pages: Mutex::default(),
             records: BTreeMap::new(),
             entry_order: Vec::new(),
             record_marks: Numbered::starting_at(first),
