@@ -195,11 +195,11 @@ fn a_bad_page_is_damage_where_a_read_reaches_it() {
 }
 
 /// Verify, summaries, residency and explain of a paged series read by its directory over the pages give what they
-/// give over the list held whole (a refresh holds it), a chunk rotted in the middle in each: verify checks the chunks
-/// of its range and finds that one, the summaries stop at it from then on. Fails with a group of
-/// pages counted, joined or opened other than the whole list lists its chunks.
+/// give to a reader that read the whole list first, a chunk rotted in the middle in each: verify checks the chunks of
+/// its range and finds that one, the summaries stop at it from then on. Fails with a group of pages counted, joined or
+/// opened other than the whole list lists its chunks.
 #[test]
-fn a_paged_directory_reads_as_the_list_held_whole() {
+fn a_paged_directory_reads_as_the_whole_list() {
     // a root each: readers of one root share its verdicts
     let roots = [tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch")];
     let mut readers = Vec::new();
@@ -214,7 +214,7 @@ fn a_paged_directory_reads_as_the_list_held_whole() {
         std::fs::write(&path, bytes).expect("write");
         readers.push(open(root.path(), &done, ReadMode::Prefix));
     }
-    readers[0].streams.get_mut(&id(&volts())).expect("the chain").refresh().expect("refresh");
+    chain(&readers[0]).chunks(id(&volts())).expect("chunks");
     let bad = all[45];
     let around = bad.first_item - 3000..end(&bad) + 2000;
     let mut found = Vec::new();
@@ -235,12 +235,12 @@ fn a_paged_directory_reads_as_the_list_held_whole() {
         let explained = reads.explain(0..SAMPLES as u64, 16);
         found.push((verified, nodes, summaries.uncovered, summaries.unread, residency, explained));
     }
-    let [held, paged] = &found[..] else { unreachable!("two readers") };
-    assert_eq!(held.0, paged.0, "verify");
-    assert_eq!(held.1, paged.1, "summary nodes");
-    assert_eq!((&held.2, held.3), (&paged.2, paged.3), "uncovered, unread");
-    assert_eq!(held.4, paged.4, "residency");
-    assert_eq!(held.5, paged.5, "explain");
+    let [whole, paged] = &found[..] else { unreachable!("two readers") };
+    assert_eq!(whole.0, paged.0, "verify");
+    assert_eq!(whole.1, paged.1, "summary nodes");
+    assert_eq!((&whole.2, whole.3), (&paged.2, paged.3), "uncovered, unread");
+    assert_eq!(whole.4, paged.4, "residency");
+    assert_eq!(whole.5, paged.5, "explain");
 }
 
 /// Samples of a range read the pages that hold its chunks, not the whole list, and are those a read of the whole track
@@ -261,4 +261,73 @@ fn samples_of_a_range_read_their_pages_alone() {
     assert_eq!(got, values[range.start as usize..range.end as usize], "the range's samples");
     let read_bytes = chain(&r).index_pages_bytes();
     assert!(read_bytes > 0 && read_bytes * 8 < every_page, "{read_bytes} of {every_page} bytes of pages");
+}
+
+/// A reader refreshed while the writer goes on keeps its series list paged: each piece a walk read to its tail and
+/// each closed piece found is paged as a fresh open pages it, and its reads of a range read only their pages. Its
+/// samples, verify and summaries are those of a fresh open. Fails with a refresh that holds the lists whole.
+#[test]
+fn a_refreshed_reader_keeps_its_list_paged() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = RunOptions::deterministic();
+    o.sync = ww_tape::SyncPolicy::None;
+    o.chunk_bytes = 2048;
+    o.summary_block_bytes = 2048;
+    o.index.page_entries = Count::new(4);
+    o.cut.chunks = Count::new(8);
+    let mut w = common::start(root.path(), 3, o);
+    w.chain = eventfull_store::SeriesChain::Own;
+    w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(Element::I32)))
+        .expect("track");
+    let wave = wave_i32(SAMPLES, 1);
+    let mut parts = wave.chunks(4000);
+    w.push_samples(10, parts.next().expect("a part")).expect("samples");
+    w.seal_all().expect("seal");
+    let run = w.id();
+    let reopen = || RunReader::open(&common::project_path(root.path()), run, ReadMode::Prefix).expect("open");
+    let mut r = reopen();
+    let track = id(&volts());
+    let mut pushed = 4000;
+    for (round, part) in parts.enumerate() {
+        w.push_samples(10, part).expect("samples");
+        w.seal_all().expect("seal");
+        pushed += part.len() as u64;
+        // the timeline and the directory built before the refresh, built on after it
+        chain(&r).series_timeline(track).expect("timeline");
+        chain(&r).series_reads(track).expect("a series").summaries(0, 0..pushed).expect("summaries");
+        let got = r.streams.get_mut(&track).expect("the chain").refresh().expect("refresh");
+        assert!(!got.reopened, "round {round}: read on in place");
+        let fresh = reopen();
+        let range = pushed - 8000..pushed - 7500;
+        let before = chain(&r).index_pages_bytes();
+        let read = chain(&r).samples::<i32>(track, Some(range.clone())).expect("samples");
+        assert!(chain(&r).index_pages_bytes() > before, "round {round}: the range's pages read, not a list held");
+        assert_eq!(read, chain(&fresh).samples::<i32>(track, Some(range.clone())).expect("samples"), "round {round}");
+        let (reads, fresh_reads) = (chain(&r).series_reads(track).expect("reads"), chain(&fresh).series_reads(track).expect("reads"));
+        assert_eq!(
+            reads.verify(0..pushed).expect("verify"),
+            fresh_reads.verify(0..pushed).expect("verify"),
+            "round {round}"
+        );
+        let nodes = |s: eventfull_store::SummaryRead| s.nodes.iter().map(|n| (n.first_item, n.items)).collect::<Vec<_>>();
+        assert_eq!(
+            nodes(reads.summaries(0, 0..pushed).expect("summaries")),
+            nodes(fresh_reads.summaries(0, 0..pushed).expect("summaries")),
+            "round {round}: summary nodes"
+        );
+    }
+    assert!(chain(&r).pieces().len() > 5, "{} pieces: the writer cut pieces", chain(&r).pieces().len());
+    w.close(CloseAs::Closed).expect("close");
+    r.streams.get_mut(&track).expect("the chain").refresh().expect("refresh");
+    let fresh = reopen();
+    assert_eq!(
+        chain(&r).chunks(track).expect("chunks"),
+        chain(&fresh).chunks(track).expect("chunks"),
+        "every chunk"
+    );
+    assert_eq!(
+        chain(&r).samples::<i32>(track, None).expect("samples"),
+        chain(&fresh).samples::<i32>(track, None).expect("samples"),
+        "every sample"
+    );
 }

@@ -32,8 +32,8 @@ pub(super) struct SeriesRead {
     pub refused: BTreeSet<(usize, u64)>,
     /// The chunks held by the open whose first item is below it were taken
     pub held_to: u64,
-    /// The paged pieces taken whole, by their number in the reader ([ChunkRef::piece]): their chunks held later (a
-    /// refresh holds every list) are not taken again
+    /// The paged pieces taken whole, by their number in the reader ([ChunkRef::piece]): no chunk of theirs is taken
+    /// again
     pub pieces: BTreeSet<usize>,
     /// The open frames were taken after every chunk
     pub open: bool,

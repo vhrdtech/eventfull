@@ -296,7 +296,7 @@ pub struct ChainReader<P: PieceSources> {
     /// failed it, and whether its leaf nodes were added
     directories: Mutex<BTreeMap<TrackId, (Arc<Directory>, bool)>>,
     /// Each series track's chunk directory over its pages, made once per reader ([series_dir])
-    series_dirs: Mutex<BTreeMap<TrackId, Arc<series_dir::SeriesDir>>>,
+    series_dirs: Mutex<BTreeMap<TrackId, series_dir::DirKept>>,
     /// The series summary blocks read, decoded, up to a bound ([series_summaries::SERIES_BLOCKS_KEPT])
     series_blocks: Mutex<series_summaries::SeriesBlocks>,
     /// Bytes of each track's summary blocks, every level, summed on first ask after a refresh ([bytes])

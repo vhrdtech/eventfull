@@ -15,8 +15,12 @@
 //! of a range of chunks come from the segments' counts while the cells were given in order of first item, else cell by
 //! cell over the cells given in the range ([TrackVerdicts::counts_in]); the groups at a range's ends, and those that
 //! passed a chunk over (whose cell lies among theirs), are opened and judged chunk by chunk.
+//!
+//! A refresh that changes the track's chunks leaves the directory stale ([DirKept]): the next build takes the facts of
+//! each group of pages alone it kept, unread, and reads only the new pages and the chunks held. The summary blocks of
+//! each piece are listed once.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
@@ -35,12 +39,20 @@ pub(crate) const HELD_PAGE: usize = 64;
 const OPENED_MAX: usize = 64;
 
 /// Where a page of a series directory's chunks is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum PageAt {
-    /// Page `k` of paged piece `n` of the track's chunk list
-    Paged { n: usize, k: usize },
-    /// The chunks held whole whose first item is in `firsts`
-    Held { firsts: Range<u64> },
+    /// Page `k` of the paged piece numbered `piece` in the reader ([ChunkRef::piece]): a refresh keeps the number
+    Paged { piece: usize, k: usize },
+    /// The chunks held whole whose first item is from `first` to before `next`
+    Held { first: u64, next: u64 },
+}
+
+/// A series directory a reader keeps: current, or made before a refresh changed the track's chunks, its groups of
+/// pages the refresh kept taken again by the next build, unread.
+#[derive(Debug)]
+pub(crate) enum DirKept {
+    Current(Arc<SeriesDir>),
+    Stale(Arc<SeriesDir>),
 }
 
 /// A group's chunks as the directory lists them.
@@ -591,72 +603,120 @@ fn join_spans(mut spans: Vec<PageSpan>) -> Vec<Vec<PageAt>> {
 
 impl<P: PieceSources> ChainReader<P> {
     /// The chunk directory of series track `track` (`read/series_dir.rs`), made at its first ask and kept: every page
-    /// of its index entries read once, each group's facts kept, the track's summary blocks listed in the same pass.
+    /// of its index entries read once, each group's facts kept, the track's summary blocks listed in the same pass and
+    /// kept per piece. After a refresh changed the track's chunks, the groups of the pages it kept are taken again
+    /// unread: the new pages and the chunks held are read, never the whole list again.
     pub(crate) fn series_dir(&self, track: TrackId) -> Result<Arc<SeriesDir>, StoreError> {
         let lock = || self.series_dirs.held("no panic holds the series directories");
-        if let Some(d) = lock().get(&track) {
-            return Ok(Arc::clone(d));
-        }
         let list = self.paged.get(&track.0);
+        let listed = list.is_none_or(super::chunk_list::ChunkList::has_summaries);
+        let prior = match lock().get(&track) {
+            Some(DirKept::Current(d)) if listed => return Ok(Arc::clone(d)),
+            Some(DirKept::Current(d) | DirKept::Stale(d)) => Some(Arc::clone(d)),
+            None => None,
+        };
         let mut spans = Vec::new();
-        for (n, pp) in list.map(|l| l.pieces()).unwrap_or_default().iter().enumerate() {
+        for pp in list.map(|l| l.pieces()).unwrap_or_default() {
             for (k, page) in pp.pages.iter().enumerate() {
+                let at = PageAt::Paged { piece: pp.piece, k };
                 spans.push(PageSpan {
                     first: page.row.first_item.get(),
                     end: page.row.end_item.get(),
-                    at: PageAt::Paged { n, k },
+                    at,
                 });
             }
         }
         if let Some(held) = self.chunks.get(&track.0) {
             spans.extend(held_spans(held));
         }
-        // summary blocks of a paged list are listed in the pass, those held with them
-        let mut summaries = list.filter(|l| !l.has_summaries()).map(|_| -> BTreeMap<u8, Vec<ChunkRef>> {
-            self.summaries
-                .range((track.0, 0)..=(track.0, u8::MAX))
-                .map(|((_, l), v)| (*l, v.to_vec()))
-                .collect()
-        });
+        // the facts of the groups of pages alone the build before found: the same pages hold the same chunks
+        let reused: BTreeMap<&[PageAt], &Facts> = prior
+            .iter()
+            .flat_map(|d| d.groups.iter())
+            .filter(|g| g.pages.iter().all(|p| matches!(p, PageAt::Paged { .. })))
+            .map(|g| (g.pages.as_slice(), &g.f))
+            .collect();
+        let mut pass = Pass::default();
         let mut groups = Vec::new();
         for pages in join_spans(spans) {
-            let chunks = self.pass_chunks(track, &pages, summaries.as_mut())?;
+            if let Some(f) = reused.get(pages.as_slice()) {
+                groups.push((pages, (*f).clone()));
+                continue;
+            }
+            let chunks = self.pass_chunks(track, &pages, &mut pass)?;
             let o = open_group(chunks, |c| self.entry(c));
             groups.push((pages, Facts::of(&o)));
         }
-        if let (Some(list), Some(s)) = (list, summaries) {
-            list.set_summaries(s);
+        if let Some(list) = list {
+            self.list_summaries(track, list, pass)?;
         }
         let verdicts = self.verdicts.track_in(self.run, self.generation, track);
         let dropped = self.dropped_end(track).map_or(0, |(end, _)| end);
         let d = Arc::new(SeriesDir::new(verdicts, groups, self.pruned, dropped));
-        Ok(Arc::clone(lock().entry(track).or_insert(d)))
+        let mut kept = lock();
+        // two threads may build at once: the first one kept stays
+        if let Some(DirKept::Current(first)) = kept.get(&track)
+            && prior.as_ref().is_none_or(|p| !Arc::ptr_eq(p, first))
+        {
+            return Ok(Arc::clone(first));
+        }
+        kept.insert(track, DirKept::Current(Arc::clone(&d)));
+        Ok(d)
     }
 
-    /// The chunks of `pages` of series track `track`, read for a directory's first build, in any order: each page read
-    /// once, past the page cache, its summary blocks added to `summaries` when given.
-    fn pass_chunks(
-        &self,
-        track: TrackId,
-        pages: &[PageAt],
-        mut summaries: Option<&mut BTreeMap<u8, Vec<ChunkRef>>>,
-    ) -> Result<Vec<ChunkRef>, StoreError> {
+    /// List the summary blocks of series track `track` paged in `list`: each piece's from the pages `pass` read, its
+    /// pages the pass didn't read read now when its blocks are not listed yet; then the track's, those held with them.
+    fn list_summaries(&self, track: TrackId, list: &super::chunk_list::ChunkList, mut pass: Pass) -> Result<(), StoreError> {
+        for pp in list.pieces().iter().filter(|p| p.summaries.get().is_none()) {
+            for k in 0..pp.pages.len() {
+                if !pass.read.contains(&(pp.piece, k)) {
+                    self.pass_chunks(track, &[PageAt::Paged { piece: pp.piece, k }], &mut pass)?;
+                }
+            }
+            _ = pp.summaries.set(pass.summaries.remove(&pp.piece).unwrap_or_default());
+        }
+        if !list.has_summaries() {
+            let mut all: BTreeMap<u8, Vec<ChunkRef>> = self
+                .summaries
+                .range((track.0, 0)..=(track.0, u8::MAX))
+                .map(|((_, l), v)| (*l, v.to_vec()))
+                .collect();
+            for pp in list.pieces() {
+                for (l, v) in pp.summaries.get().expect("each piece's blocks are listed above") {
+                    all.entry(*l).or_default().extend(v);
+                }
+            }
+            list.set_summaries(all);
+        }
+        Ok(())
+    }
+
+    /// The chunks of `pages` of series track `track`, read for a directory's build, in any order: each page read once,
+    /// past the page cache, the summary blocks of a piece not listed yet added to `pass`.
+    fn pass_chunks(&self, track: TrackId, pages: &[PageAt], pass: &mut Pass) -> Result<Vec<ChunkRef>, StoreError> {
         let mut chunks = Vec::new();
         for at in pages {
-            match at {
-                PageAt::Held { firsts } => chunks.extend(self.held_in(track, firsts)),
-                PageAt::Paged { n, k } => {
-                    let list = self.paged.get(&track.0).expect("a paged page is of the track's list");
-                    let pp = list.pieces().get(*n).expect("n names a paged piece of the list");
-                    let src = self.sources.open(pp.source)?;
-                    match self.read_page(&src, pp, *k)? {
-                        Ok(e) => {
-                            let mut none = BTreeMap::new();
-                            super::chunk_list::page_refs(pp, &e, &mut chunks, summaries.as_deref_mut().unwrap_or(&mut none));
-                        }
-                        Err(d) => self.page_failed(d),
-                    }
+            let PageAt::Paged { piece, k } = *at else {
+                chunks.extend(self.held_in(track, at));
+                continue;
+            };
+            let Some(pp) = self.paged.get(&track.0).and_then(|l| l.piece(piece)) else {
+                debug_assert!(false, "a directory's pages are those of the track's list");
+                continue;
+            };
+            pass.read.insert((piece, k));
+            let src = self.sources.open(pp.source)?;
+            match self.read_page(&src, pp, k)? {
+                Ok(e) => {
+                    let mut none = BTreeMap::new();
+                    let found = if pp.summaries.get().is_none() {
+                        pass.summaries.entry(piece).or_default()
+                    } else {
+                        &mut none
+                    };
+                    super::chunk_list::page_refs(pp, &e, &mut chunks, found);
                 }
+                Err(d) => self.page_failed(d),
             }
         }
         Ok(chunks)
@@ -666,25 +726,54 @@ impl<P: PieceSources> ChainReader<P> {
     pub(super) fn group_chunks(&self, track: TrackId, pages: &[PageAt]) -> Result<Vec<ChunkRef>, StoreError> {
         let mut chunks = Vec::new();
         for at in pages {
-            match at {
-                PageAt::Held { firsts } => chunks.extend(self.held_in(track, firsts)),
-                PageAt::Paged { n, k } => {
-                    let list = self.paged.get(&track.0).expect("a paged page is of the track's list");
-                    chunks.extend(self.page_chunks(track.0, list, *n, *k)?);
-                }
-            }
+            let PageAt::Paged { piece, k } = *at else {
+                chunks.extend(self.held_in(track, at));
+                continue;
+            };
+            let list = self.paged.get(&track.0);
+            let Some((list, n)) = list.and_then(|l| Some((l, l.position(piece)?))) else {
+                debug_assert!(false, "a directory's pages are those of the track's list");
+                continue;
+            };
+            chunks.extend(self.page_chunks(track.0, list, n, k)?);
         }
         Ok(chunks)
     }
 
-    /// The chunks of track `track` held whole whose first item is in `firsts`.
-    fn held_in(&self, track: TrackId, firsts: &Range<u64>) -> impl Iterator<Item = ChunkRef> + '_ {
+    /// The chunks of track `track` held whole that page `at` stands for.
+    fn held_in(&self, track: TrackId, at: &PageAt) -> impl Iterator<Item = ChunkRef> + '_ {
+        let firsts = match *at {
+            PageAt::Held { first, next } => first..next,
+            PageAt::Paged { .. } => 0..0,
+        };
         let held = self.chunks.get(&track.0);
         let range = held.map_or(0..0, |h| {
             h.partition_point(|c| c.first_item < firsts.start)..h.partition_point(|c| c.first_item < firsts.end)
         });
         held.map(move |h| h.iter_in(range)).into_iter().flatten().copied()
     }
+
+    /// Track `track`'s chunks or summary blocks changed (a refresh): its whole list and summary blocks are listed
+    /// again on their next ask, its directory made again, taking the groups of the pages kept unread.
+    pub(super) fn chunks_changed(&mut self, track: TrackId) {
+        if let Some(list) = self.paged.get_mut(&track.0) {
+            list.changed();
+        }
+        let dirs = self.series_dirs.get_mut().expect("no panic holds the series directories");
+        if let Some(kept) = dirs.get_mut(&track)
+            && let DirKept::Current(d) = kept
+        {
+            *kept = DirKept::Stale(Arc::clone(d));
+        }
+    }
+}
+
+/// What a directory's build read: the pages, by piece number and place, and the summary blocks of each piece whose
+/// blocks are not listed yet, by level.
+#[derive(Default)]
+struct Pass {
+    read: BTreeSet<(usize, usize)>,
+    summaries: BTreeMap<usize, BTreeMap<u8, Vec<ChunkRef>>>,
 }
 
 /// The pages of chunks `held`, by first item: [HELD_PAGE] chunks each, from its first chunk's first item to the next
@@ -700,7 +789,7 @@ fn held_spans(held: &Held<ChunkRef>) -> Vec<PageSpan> {
             PageSpan {
                 first: first_at(i),
                 end,
-                at: PageAt::Held { firsts: first_at(i)..next },
+                at: PageAt::Held { first: first_at(i), next },
             }
         })
         .collect()
@@ -769,7 +858,7 @@ mod tests {
     /// even, and ends at the first group with an entry that can't be.
     #[test]
     fn groups_join_overlapping_pages() {
-        let span = |first, end, k| PageSpan { first, end, at: PageAt::Paged { n: 0, k } };
+        let span = |first, end, k| PageSpan { first, end, at: PageAt::Paged { piece: 0, k } };
         let groups = join_spans(vec![span(20, 30, 2), span(0, 10, 0), span(5, 12, 1), span(30, 40, 3)]);
         let ks: Vec<Vec<usize>> = groups
             .iter()
