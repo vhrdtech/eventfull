@@ -20,7 +20,7 @@ use ww_tape_summary::LEVEL_MAX;
 
 use super::explain::{self, BlockFacts, ChunksExplain, Columns, EXPLAIN_COLUMNS_MAX, Holding, LevelBlocks, Rung};
 use super::held::Held;
-use super::paged_dir::{SeriesDir, SeriesView};
+use super::paged_dir::{PagedDir, PagedView};
 use super::residency::{ResidencyRead, ResidencyVersion, column, column_all, column_spans};
 use super::series_summaries::{KeptBlock, NodeView, SummaryRead};
 use super::{ChainReader, ChunkChecks, ChunkRef, Damage, ReadMode, SamplesRead, Verified};
@@ -33,7 +33,7 @@ use crate::verdicts::{Answer, Verdict};
 pub struct SeriesReads<'a, P: PieceSources> {
     chain: &'a ChainReader<P>,
     track: TrackId,
-    dir: Arc<SeriesDir>,
+    dir: Arc<PagedDir>,
     /// The track's summary blocks by level, from 0 to [LEVEL_MAX]
     summaries: [&'a Held<ChunkRef>; LEVELS],
     salvage: bool,
@@ -66,8 +66,8 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
     }
 
     /// The track's directory with the reader that opens it.
-    fn view(&self) -> SeriesView<'_, P> {
-        SeriesView { dir: &self.dir, chain: self.chain, track: self.track }
+    fn view(&self) -> PagedView<'_, P> {
+        PagedView { dir: &self.dir, chain: self.chain, track: self.track }
     }
 
     /// The first chunk of `chunks` whose verdict answers damage to a read of these reads' mode.

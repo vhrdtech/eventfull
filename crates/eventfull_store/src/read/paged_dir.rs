@@ -54,8 +54,8 @@ pub(crate) enum PageAt {
 /// pages the refresh kept taken again by the next build, unread.
 #[derive(Debug)]
 pub(crate) enum DirKept {
-    Current(Arc<SeriesDir>),
-    Stale(Arc<SeriesDir>),
+    Current(Arc<PagedDir>),
+    Stale(Arc<PagedDir>),
 }
 
 /// A group's chunks as the directory lists them.
@@ -178,7 +178,7 @@ impl Group {
 
 /// A series track's chunk directory, see the [module docs](self).
 #[derive(Debug)]
-pub(crate) struct SeriesDir {
+pub(crate) struct PagedDir {
     verdicts: Arc<TrackVerdicts>,
     /// The pages of every group, each group's in order of first item
     pages: Vec<PageAt>,
@@ -198,7 +198,7 @@ pub(crate) struct SeriesDir {
     opened: Mutex<VecDeque<(usize, Arc<Opened>)>>,
 }
 
-impl SeriesDir {
+impl PagedDir {
     /// The directory of `groups`, by first item, each with its pages among `pages`; the list ends at the first group
     /// with an entry that can't be.
     pub(crate) fn new(
@@ -301,13 +301,13 @@ impl SeriesDir {
 }
 
 /// A series directory with the reader that opens its groups.
-pub(crate) struct SeriesView<'a, P: PieceSources> {
-    pub dir: &'a SeriesDir,
+pub(crate) struct PagedView<'a, P: PieceSources> {
+    pub dir: &'a PagedDir,
     pub chain: &'a ChainReader<P>,
     pub track: TrackId,
 }
 
-impl<P: PieceSources> SeriesView<'_, P> {
+impl<P: PieceSources> PagedView<'_, P> {
     /// Group `g` opened.
     fn open(&self, g: usize) -> Result<Arc<Opened>, StoreError> {
         self.dir.opened(g, |pages, f| {
@@ -538,7 +538,7 @@ impl<P: PieceSources> SeriesView<'_, P> {
 }
 
 /// A chunk directory as an explain and a residency read it: an events track's [Directory](super::directory::Directory)
-/// or a series track's [SeriesView]. Reads of a series view that fail to open a group take it as holding nothing.
+/// or a series track's [PagedView]. Reads of a series view that fail to open a group take it as holding nothing.
 pub(crate) trait ChunkDir {
     fn len(&self) -> usize;
     /// Past the last item a run kept in memory dropped with its oldest pieces; 0 when none was
@@ -595,7 +595,7 @@ impl ChunkDir for super::directory::Directory {
     }
 }
 
-impl<P: PieceSources> ChunkDir for SeriesView<'_, P> {
+impl<P: PieceSources> ChunkDir for PagedView<'_, P> {
     fn len(&self) -> usize {
         self.dir.len
     }
@@ -672,7 +672,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// facts come from its page rows where they say them ([group_facts]); the pages of other groups are read once.
     /// After a refresh changed the track's chunks, or a page was found bad, the groups of the pages it kept are taken
     /// again, those of chunks held whole while their list keeps its stamp, those of a page found bad read again.
-    pub(crate) fn series_dir(&self, track: TrackId) -> Result<Arc<SeriesDir>, StoreError> {
+    pub(crate) fn series_dir(&self, track: TrackId) -> Result<Arc<PagedDir>, StoreError> {
         let lock = || self.series_dirs.held("no panic holds the series directories");
         let list = self.paged.get(&track.0);
         let bad_pages = self.bad_pages(track);
@@ -737,7 +737,7 @@ impl<P: PieceSources> ChainReader<P> {
         }
         let verdicts = self.verdicts.track_in(self.run, self.generation, track);
         let dropped = self.dropped_end(track).map_or(0, |(end, _)| end);
-        let mut d = SeriesDir::new(verdicts, pages, groups.into_iter(), self.pruned, dropped);
+        let mut d = PagedDir::new(verdicts, pages, groups.into_iter(), self.pruned, dropped);
         d.held_stamp = held_stamp;
         d.bad_pages = bad_pages;
         let d = Arc::new(d);
@@ -1002,7 +1002,7 @@ mod tests {
         let after = Facts::of(&open_group(vec![chunk(0, 60, 2)], entry));
         let table = crate::verdicts::VerdictTable::new();
         let v = table.track(eventfull_core::RunId { record: [1; 16], nonce: 0 }, TrackId(1));
-        let d = SeriesDir::new(v, Vec::new(), [even, later, ended, after].map(|f| (0..0, f)).into_iter(), false, 0);
+        let d = PagedDir::new(v, Vec::new(), [even, later, ended, after].map(|f| (0..0, f)).into_iter(), false, 0);
         assert_eq!((d.len, d.total, d.bytes()), (6, 27, 60), "the list ends at the entry that can't be");
         let leads: Vec<usize> = d.groups.iter().filter(|g| g.lead_gap).map(|g| g.start).collect();
         assert_eq!(leads, vec![4, 5]);
