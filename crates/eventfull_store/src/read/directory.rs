@@ -10,8 +10,8 @@
 //!
 //! A directory of a chain whose oldest pieces are dropped drops its first chunks too ([Directory::drop_pushed]): whole
 //! segments are let go and the first one is read from an offset, so a drop costs the segments dropped, not the chunks
-//! held. Positions it keeps (a chunk's place among those pushed, the items before it, the chunks after a gap or
-//! without a node) are kept as counted from its first push and read from the first chunk held.
+//! held. Positions it keeps (a chunk's place among those pushed, the items before it, the chunks after a gap) are kept
+//! as counted from its first push and read from the first chunk held.
 //!
 //! Each chunk's [Verdict] is a cell of the track's [TrackVerdicts], shared by every copy of the directory, every reads
 //! over it and every other reader of the store's [VerdictTable](crate::verdicts::VerdictTable). A summary that takes a
@@ -170,6 +170,127 @@ impl<T: Clone> Segmented<T> {
     }
 }
 
+/// A track's leaf nodes known without reading their chunks, by first item and disjoint, and the summaries of aligned
+/// blocks over them ([Pyramid]). The items no node covers fall in stretches between the nodes ([Self::uncovered]): a
+/// chunk inside one is read whole by a summary.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LeafNodes {
+    nodes: Segmented<LeafNode>,
+    pyramid: Pyramid,
+}
+
+impl LeafNodes {
+    /// Past the last item of `n` when it may follow the nodes kept: it holds an item, its ordinals can be, and it
+    /// starts at or after the last one's end.
+    fn may_follow(&self, n: &LeafNode) -> Option<u64> {
+        let end = n.first_item.checked_add(n.items).filter(|_| n.items > 0)?;
+        let after = self.nodes.last().is_none_or(|l| l.first_item + l.items <= n.first_item);
+        after.then_some(end)
+    }
+
+    /// Keep leaf node `n`, after every node kept so far, and merge it into the block summaries.
+    fn keep(&mut self, n: LeafNode) {
+        self.nodes.push(n);
+        self.pyramid.add(&n);
+    }
+
+    /// Keep each node of `nodes` (by first item) that may follow those kept and lies inside one stretch of `runs`, the
+    /// stretches of ordinals the chunks hold, in order.
+    pub(crate) fn keep_within(&mut self, nodes: impl IntoIterator<Item = LeafNode>, runs: impl IntoIterator<Item = Range<u64>>) {
+        let mut runs = runs.into_iter().peekable();
+        for n in nodes {
+            let Some(n_end) = self.may_follow(&n) else { continue };
+            while runs.next_if(|r| r.end <= n.first_item).is_some() {}
+            if runs.peek().is_some_and(|r| r.start <= n.first_item && n_end <= r.end) {
+                self.keep(n);
+            }
+        }
+    }
+
+    /// Drop the nodes starting before `first`, and their blocks' summaries ([Pyramid::drop_before]).
+    fn drop_before(&mut self, first: u64) {
+        let gone = self.nodes.partition_point(|n| n.first_item < first);
+        if gone == 0 {
+            return;
+        }
+        self.nodes.drop_front(gone);
+        match self.nodes.get(0).map(|n| n.first_item) {
+            Some(f) => {
+                let edge = 1u64 << level_shift(0);
+                let end = (f / edge).checked_add(1).and_then(|k| k.checked_mul(edge)).unwrap_or(u64::MAX);
+                self.pyramid.drop_before(f, self.nodes.iter_from(0).take_while(|n| n.first_item < end));
+            }
+            None => self.pyramid = Pyramid::default(),
+        }
+    }
+
+    /// The end of the last node kept, 0 for none.
+    pub(crate) fn end(&self) -> u64 {
+        self.nodes.last().map_or(0, |n| n.first_item.saturating_add(n.items))
+    }
+
+    /// The nodes from the first starting at or after `ordinal`, in order.
+    pub(crate) fn from(&self, ordinal: u64) -> impl Iterator<Item = &LeafNode> {
+        self.nodes.iter_from(self.nodes.partition_point(|n| n.first_item < ordinal))
+    }
+
+    /// The first node holding an item that starts at or after `tick`, with the node before it; nodes come in order of
+    /// start as their chunks do.
+    pub(crate) fn reaching(&self, tick: i64) -> (Option<&LeafNode>, Option<&LeafNode>) {
+        let i = self.nodes.partition_point(|n| n.summary.last_start < tick);
+        (i.checked_sub(1).and_then(|p| self.nodes.get(p)), self.nodes.get(i))
+    }
+
+    /// The node holding `ordinal`; None when no node does.
+    pub(crate) fn holding(&self, ordinal: u64) -> Option<&LeafNode> {
+        let i = self.nodes.partition_point(|n| n.first_item <= ordinal).checked_sub(1)?;
+        self.nodes.get(i).filter(|n| ordinal - n.first_item < n.items)
+    }
+
+    /// The summaries of aligned blocks over the nodes.
+    pub(crate) fn pyramid(&self) -> &Pyramid {
+        &self.pyramid
+    }
+
+    /// Whether no node covers an item of `items`.
+    pub(crate) fn covers_none(&self, items: Range<u64>) -> bool {
+        let i = self.nodes.partition_point(|n| n.first_item.saturating_add(n.items) <= items.start);
+        self.nodes.get(i).is_none_or(|n| n.first_item >= items.end)
+    }
+
+    /// The stretches of `items` no node covers an item of, in order.
+    pub(crate) fn uncovered(&self, items: Range<u64>) -> impl Iterator<Item = Range<u64>> {
+        let mut k = self.nodes.partition_point(|n| n.first_item.saturating_add(n.items) <= items.start);
+        let mut at = items.start;
+        std::iter::from_fn(move || {
+            while at < items.end {
+                let Some(n) = self.nodes.get(k) else {
+                    let u = at..items.end;
+                    at = items.end;
+                    return Some(u);
+                };
+                k += 1;
+                let (from, end) = (at, n.first_item.saturating_add(n.items));
+                at = at.max(end);
+                if from < n.first_item {
+                    return Some(from..n.first_item.min(items.end));
+                }
+            }
+            None
+        })
+    }
+
+    /// Nodes kept.
+    pub(crate) fn len(&self) -> usize {
+        self.nodes.len
+    }
+
+    #[cfg(test)]
+    pub(crate) fn to_vec(&self) -> Vec<LeafNode> {
+        self.nodes.iter_from(0).copied().collect()
+    }
+}
+
 /// A chunk's verdict cell, reached through its directory.
 pub(crate) struct ChunkCell<'d> {
     dir: &'d Directory,
@@ -226,12 +347,8 @@ pub(crate) struct Directory {
     /// The chunks with ordinals no chunk holds right before them, past the chunk before or past 0, in order, counted
     /// from the first push
     gaps: Vec<usize>,
-    /// Nodes of sealed items known without reading their chunks, by first item, disjoint, each inside the chunks
-    nodes: Segmented<LeafNode>,
-    /// The summaries of aligned blocks over `nodes`
-    pyramid: Pyramid,
-    /// The chunks no node covers an item of, in order, counted from the first push
-    nodeless: Segmented<usize>,
+    /// Nodes of sealed items known without reading their chunks, each inside the chunks
+    nodes: LeafNodes,
     verdicts: Arc<TrackVerdicts>,
     /// Each chunk's verdict cell in `verdicts`
     cells: Segmented<u32>,
@@ -267,9 +384,7 @@ impl Directory {
             bytes_end: 0,
             largest: Segmented::default(),
             gaps: Vec::new(),
-            nodes: Segmented::default(),
-            pyramid: Pyramid::default(),
-            nodeless: Segmented::default(),
+            nodes: LeafNodes::default(),
             verdicts,
             cells: Segmented::default(),
             view: Vec::new(),
@@ -297,7 +412,7 @@ impl Directory {
     /// A copy of this directory, which holds no node, with `nodes` (by first item); a directory a chunk failed asks
     /// for no node. A node is kept only where the chunks hold all its items, apart from the nodes before it.
     pub(crate) fn with_nodes(&self, nodes: impl FnOnce() -> Vec<LeafNode>) -> Self {
-        debug_assert!(self.nodes.len == 0, "nodes are added once, to a directory built without them");
+        debug_assert!(self.nodes.len() == 0, "nodes are added once, to a directory built without them");
         let mut d = self.clone();
         if d.failed.is_some() {
             return d;
@@ -310,20 +425,7 @@ impl Directory {
                 _ => held_runs.push(e.first_item..e.end_item()),
             }
         }
-        let mut runs = held_runs.iter().peekable();
-        for n in nodes() {
-            let Some(n_end) = d.node_end(&n) else { continue };
-            while runs.next_if(|r| r.end <= n.first_item).is_some() {}
-            if runs.peek().is_some_and(|r| r.start <= n.first_item && n_end <= r.end) {
-                d.keep_node(n);
-            }
-        }
-        d.nodeless = Segmented::default();
-        for i in 0..d.len() {
-            if d.covers_none(i) {
-                d.nodeless.push(d.front + i);
-            }
-        }
+        d.nodes.keep_within(nodes(), held_runs);
         d
     }
 
@@ -334,28 +436,12 @@ impl Directory {
         if self.failed.is_some() {
             return;
         }
-        let mut first = None;
         for n in nodes {
-            let Some(n_end) = self.node_end(&n) else { continue };
+            let Some(n_end) = self.nodes.may_follow(&n) else { continue };
             if self.holds_all(n.first_item..n_end) {
-                first.get_or_insert(n.first_item);
-                self.keep_node(n);
+                self.nodes.keep(n);
             }
         }
-        let Some(first) = first else { return };
-        // a chunk ending at or before the first node added is covered as it was
-        let from = self.ending_after(first);
-        self.nodeless.truncate(self.nodeless.partition_point(|c| *c < self.front + from));
-        for i in from..self.len() {
-            if self.covers_none(i) {
-                self.nodeless.push(self.front + i);
-            }
-        }
-    }
-
-    /// The end of the last leaf node kept, 0 for none.
-    pub(crate) fn nodes_end(&self) -> u64 {
-        self.nodes.last().map_or(0, |n| n.first_item.saturating_add(n.items))
     }
 
     /// Whether the chunks hold every item of `items`, adjacent chunks joined.
@@ -372,14 +458,6 @@ impl Directory {
             end = e.end_item();
         }
         end >= items.end
-    }
-
-    /// Past the last item of `n` when it may follow the nodes kept: it holds an item, its ordinals can be, and it
-    /// starts at or after the last one's end.
-    fn node_end(&self, n: &LeafNode) -> Option<u64> {
-        let end = n.first_item.checked_add(n.items).filter(|_| n.items > 0)?;
-        let after = self.nodes.last().is_none_or(|l| l.first_item + l.items <= n.first_item);
-        after.then_some(end)
     }
 
     /// Append chunk `e`, sealed after every chunk pushed so far, with `written` the leaf nodes of a chunk this process
@@ -438,16 +516,12 @@ impl Directory {
         self.largest.truncate(self.largest.partition_point(|(_, len)| *len > e.at.len));
         self.largest.push((self.front + i, e.at.len));
         for n in written.unwrap_or_default() {
-            if let Some(n_end) = self.node_end(n)
+            if let Some(n_end) = self.nodes.may_follow(n)
                 && n.first_item >= e.first_item
                 && n_end <= e.end_item()
             {
-                self.keep_node(*n);
+                self.nodes.keep(*n);
             }
-        }
-        // a later chunk's nodes are inside it: whether a node covers this one is known now
-        if self.covers_none(i) {
-            self.nodeless.push(self.front + i);
         }
     }
 
@@ -520,37 +594,9 @@ impl Directory {
         if self.entries.get(0).is_some_and(|e| e.first_item > 0) && self.gaps.first() != Some(&front) {
             self.gaps.insert(0, front);
         }
-        self.nodeless.drop_front(self.nodeless.partition_point(|c| *c < front));
         self.largest.drop_front(self.largest.partition_point(|(c, _)| *c < front));
         // the nodes of the chunks dropped: those starting before the first chunk held
-        let first = self.entries.get(0).map_or(u64::MAX, |e| e.first_item);
-        let gone = self.nodes.partition_point(|n| n.first_item < first);
-        if gone > 0 {
-            let reach = self.nodes.get(gone - 1).map_or(0, |n| n.first_item.saturating_add(n.items));
-            self.nodes.drop_front(gone);
-            match self.nodes.get(0).map(|n| n.first_item) {
-                Some(f) => {
-                    let edge = 1u64 << level_shift(0);
-                    let end = (f / edge).checked_add(1).and_then(|k| k.checked_mul(edge)).unwrap_or(u64::MAX);
-                    self.pyramid.drop_before(f, self.nodes.iter_from(0).take_while(|n| n.first_item < end));
-                }
-                None => self.pyramid = Pyramid::default(),
-            }
-            // chunks a dropped node reached into: none when nodes lie inside pieces, as an item tree's do
-            let reached = self.entries.partition_point(|e| e.first_item < reach);
-            if reached > 0 {
-                let mut nodeless = Segmented::default();
-                for i in 0..reached {
-                    if self.covers_none(i) {
-                        nodeless.push(front + i);
-                    }
-                }
-                for c in self.nodeless.iter_from(self.nodeless.partition_point(|c| *c < front + reached)) {
-                    nodeless.push(*c);
-                }
-                self.nodeless = nodeless;
-            }
-        }
+        self.nodes.drop_before(self.entries.get(0).map_or(u64::MAX, |e| e.first_item));
     }
 
     /// Whether a chunk failed the directory.
@@ -558,27 +604,22 @@ impl Directory {
         self.failed.is_some()
     }
 
-    /// Whether no node covers an item of chunk `i`.
-    fn covers_none(&self, i: usize) -> bool {
-        let Some(e) = self.entry(i) else { return false };
-        self.node_holding(e.first_item).is_none() && self.nodes_from(e.first_item).next().is_none_or(|n| n.first_item >= e.end_item())
-    }
-
     /// Whether no leaf node covers an item of chunk `i`, as when the item tree does not read.
     pub(crate) fn nodeless(&self, i: usize) -> bool {
-        let i = self.front + i;
-        let at = self.nodeless.partition_point(|c| *c < i);
-        self.nodeless.get(at) == Some(&i)
+        self.entry(i).is_some_and(|e| self.nodes.covers_none(e.first_item..e.end_item()))
     }
 
-    /// The chunks of `chunks` no leaf node covers an item of, in order.
+    /// The chunks of `chunks` no leaf node covers an item of, in order: those inside a stretch no node covers.
     pub(crate) fn nodeless_in(&self, chunks: Range<usize>) -> impl Iterator<Item = usize> {
-        let (front, chunks) = (self.front, self.front + chunks.start..self.front + chunks.end);
-        self.nodeless
-            .iter_from(self.nodeless.partition_point(|c| *c < chunks.start))
-            .copied()
-            .take_while(move |c| *c < chunks.end)
-            .map(move |c| c - front)
+        let end = chunks.end.min(self.len());
+        let items = match (self.entry(chunks.start), end.checked_sub(1).and_then(|l| self.entry(l))) {
+            (Some(a), Some(b)) if chunks.start < end => a.first_item..b.end_item(),
+            _ => 0..0,
+        };
+        self.nodes.uncovered(items).flat_map(move |u| {
+            let from = self.entries.partition_point(|e| e.first_item < u.start).max(chunks.start);
+            (from..end).take_while(move |i| self.entry(*i).is_some_and(|e| e.end_item() <= u.end))
+        })
     }
 
     /// The directory as reads take it: refused when a chunk failed it.
@@ -677,48 +718,14 @@ impl Directory {
         (self.given.get(i) == Some(&given)).then_some(i)
     }
 
-    /// The nodes from the first starting at or after `ordinal`, in order.
-    pub(crate) fn nodes_from(&self, ordinal: u64) -> impl Iterator<Item = &LeafNode> {
-        self.nodes.iter_from(self.nodes.partition_point(|n| n.first_item < ordinal))
-    }
-
-    /// The first node holding an item that starts at or after `tick`, with the node before it; nodes come in order of
-    /// start as their chunks do.
-    pub(crate) fn node_reaching(&self, tick: i64) -> (Option<&LeafNode>, Option<&LeafNode>) {
-        let i = self.nodes.partition_point(|n| n.summary.last_start < tick);
-        (i.checked_sub(1).and_then(|p| self.nodes.get(p)), self.nodes.get(i))
-    }
-
-    /// Keep leaf node `n`, after every node kept so far, and merge it into the block summaries.
-    fn keep_node(&mut self, n: LeafNode) {
-        self.nodes.push(n);
-        self.pyramid.add(&n);
-    }
-
-    /// The summaries of aligned blocks over the leaf nodes.
-    pub(crate) fn pyramid(&self) -> &Pyramid {
-        &self.pyramid
-    }
-
-    /// The node holding `ordinal`; None when no node does.
-    pub(crate) fn node_holding(&self, ordinal: u64) -> Option<&LeafNode> {
-        let i = self.nodes.partition_point(|n| n.first_item <= ordinal).checked_sub(1)?;
-        self.nodes.get(i).filter(|n| ordinal - n.first_item < n.items)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn node_count(&self) -> usize {
-        self.nodes.len
+    /// The leaf nodes kept.
+    pub(crate) fn leaf_nodes(&self) -> &LeafNodes {
+        &self.nodes
     }
 
     #[cfg(test)]
     pub(crate) fn entries(&self) -> Vec<Entry> {
         self.entries.iter_from(0).copied().collect()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn nodes(&self) -> Vec<LeafNode> {
-        self.nodes.iter_from(0).copied().collect()
     }
 
     /// Chunk `i`'s verdict cell: its segment and place in it.
@@ -1116,17 +1123,46 @@ mod tests {
             steps.push(*c, None);
             if i % 37 == 0 {
                 let end = c.end_item();
-                let from = steps.nodes_end();
+                let from = steps.leaf_nodes().end();
                 steps.add_nodes(nodes.iter().copied().filter(|n| n.first_item >= from && n.first_item < end));
             }
         }
-        let from = steps.nodes_end();
+        let from = steps.leaf_nodes().end();
         steps.add_nodes(nodes.iter().copied().filter(|n| n.first_item >= from));
-        assert_eq!(steps.nodes(), at_once.nodes());
-        assert!(at_once.node_count() < nodes.len(), "the node over the gap is left out");
+        assert_eq!(steps.leaf_nodes().to_vec(), at_once.leaf_nodes().to_vec());
+        assert!(at_once.leaf_nodes().len() < nodes.len(), "the node over the gap is left out");
         let nodeless = |d: &Directory| d.nodeless_in(0..d.len()).collect::<Vec<_>>();
         assert_eq!(nodeless(&steps), nodeless(&at_once));
         assert_ne!(nodeless(&at_once), [] as [usize; 0]);
+    }
+
+    /// The chunks no node covers, found by the stretches between the nodes, are those whose items no node holds,
+    /// over every range of chunks: nodes crossing chunk edges, a gap between nodes, chunks before and after them all.
+    #[test]
+    fn nodeless_chunks_are_those_inside_uncovered_stretches() {
+        let summary = crate::EventSummary {
+            first_start: 0,
+            last_start: 0,
+            flags: 0,
+            latest_end: 0,
+            unread: 0,
+        };
+        let node = |first_item: u64, items: u64| LeafNode { first_item, items, summary };
+        // chunks of 10 items, the one at 200 lost
+        let chunks: Vec<Entry> = (0..60u64).filter(|i| *i != 20).map(|i| entry(i * 10, 10)).collect();
+        let nodes = vec![node(30, 25), node(55, 5), node(100, 40), node(250, 20), node(400, 30)];
+        let d = Directory::build(dir().verdicts, chunks).with_nodes(|| nodes);
+        assert_eq!(d.leaf_nodes().len(), 5, "every node lies inside held chunks");
+        for start in 0..=d.len() {
+            for end in start..=d.len() + 2 {
+                let slow: Vec<usize> = (start..end).filter(|i| d.nodeless(*i)).collect();
+                assert_eq!(d.nodeless_in(start..end).collect::<Vec<_>>(), slow, "{start}..{end}");
+            }
+        }
+        assert_eq!(
+            (0..8).map(|i| d.nodeless(i)).collect::<Vec<_>>(),
+            [true, true, true, false, false, false, true, true]
+        );
     }
 
     /// A directory whose first chunks were dropped answers as one of the chunks after them: entries, places among
@@ -1145,10 +1181,10 @@ mod tests {
             assert_eq!(dropped.nodeless(i), fresh.nodeless(i), "{p}: {i}");
         }
         assert_eq!(dropped.gaps_in(0..n).collect::<Vec<_>>(), fresh.gaps_in(0..n).collect::<Vec<_>>(), "{p}");
-        assert_eq!(dropped.nodes(), fresh.nodes(), "{p}");
+        assert_eq!(dropped.leaf_nodes().to_vec(), fresh.leaf_nodes().to_vec(), "{p}");
         assert_eq!(dropped.nodeless_in(0..n).collect::<Vec<_>>(), fresh.nodeless_in(0..n).collect::<Vec<_>>(), "{p}");
-        for j in 0..fresh.pyramid().levels().max(dropped.pyramid().levels()) {
-            assert_eq!(dropped.pyramid().blocks(j), fresh.pyramid().blocks(j), "{p}: level {j}");
+        for j in 0..fresh.leaf_nodes().pyramid().levels().max(dropped.leaf_nodes().pyramid().levels()) {
+            assert_eq!(dropped.leaf_nodes().pyramid().blocks(j), fresh.leaf_nodes().pyramid().blocks(j), "{p}: level {j}");
         }
         assert_eq!(dropped.ending_after(first.saturating_add(30)), fresh.ending_after(first.saturating_add(30)), "{p}");
     }

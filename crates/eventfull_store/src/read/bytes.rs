@@ -111,7 +111,7 @@ impl<P: PieceSources> ChainReader<P> {
             return Ok((self.series_dir(track)?.bytes(), 0));
         }
         let d = self.directory_kept(track)?;
-        Ok((d.bytes_before(d.len()), d.pyramid().blocks_total()))
+        Ok((d.bytes_before(d.len()), d.leaf_nodes().pyramid().blocks_total()))
     }
 
     /// The tracks of this chain with chunks, by id.

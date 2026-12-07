@@ -1107,7 +1107,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             .get_mut()
             .expect("no panic holds the directories")
             .get(&track)
-            .map(|(d, nodes)| (d.nodes_end(), *nodes))
+            .map(|(d, nodes)| (d.leaf_nodes().end(), *nodes))
         else {
             return;
         };
@@ -1315,7 +1315,7 @@ mod tests {
             second(&mut ev, s);
         }
         let fresh = ChainReader::open_as(w.memory_chain().expect("in memory"), ReadMode::Prefix, w.owner()).expect("open");
-        let want = fresh.event_reads(id).expect("reads").directory().nodes();
+        let want = fresh.event_reads(id).expect("reads").directory().leaf_nodes().to_vec();
         let mut returned = 0;
         for (i, (r, reads, fail_at)) in readers.iter_mut().enumerate() {
             reads.store(0, Ordering::Relaxed);
@@ -1325,7 +1325,11 @@ mod tests {
             let read = reads.load(Ordering::Relaxed);
             if got.is_ok() {
                 returned += 1;
-                assert_eq!(r.event_reads(id).expect("reads").directory().nodes(), want, "read {i} of {read} failed");
+                assert_eq!(
+                    r.event_reads(id).expect("reads").directory().leaf_nodes().to_vec(),
+                    want,
+                    "read {i} of {read} failed"
+                );
             }
             assert!(read < 100, "a refresh of {read} reads: more readers needed");
         }
@@ -1342,7 +1346,7 @@ mod tests {
             second(&mut ev, s);
         }
         let fresh = ChainReader::open_as(w.memory_chain().expect("in memory"), ReadMode::Prefix, w.owner()).expect("open");
-        let want = fresh.event_reads(id).expect("reads").directory().nodes();
+        let want = fresh.event_reads(id).expect("reads").directory().leaf_nodes().to_vec();
         assert!(want.len() > 1, "{} leaf nodes", want.len());
         let mut i = 0;
         loop {
@@ -1352,10 +1356,14 @@ mod tests {
             let r = ChainReader::open_as(sources, ReadMode::Prefix, w.owner()).expect("open");
             reads.store(0, Ordering::Relaxed);
             fail_at.store(i, Ordering::Relaxed);
-            let first = r.event_reads(id).map(|e| e.directory().nodes().len());
+            let first = r.event_reads(id).map(|e| e.directory().leaf_nodes().to_vec().len());
             fail_at.store(u64::MAX, Ordering::Relaxed);
             let read = reads.load(Ordering::Relaxed);
-            assert_eq!(r.event_reads(id).expect("reads").directory().nodes(), want, "read {i} of {read} failed: {first:?}");
+            assert_eq!(
+                r.event_reads(id).expect("reads").directory().leaf_nodes().to_vec(),
+                want,
+                "read {i} of {read} failed: {first:?}"
+            );
             if i >= read {
                 break;
             }

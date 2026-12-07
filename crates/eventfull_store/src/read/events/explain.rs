@@ -53,7 +53,7 @@ impl EventReads<'_> {
         out.levels = self.explain_levels(&cols, &out.groups);
         explain::count_memory(&mut out);
         let c = self.counters();
-        let tree = (self.dir.pyramid().blocks_total() * size_of::<Block>()) as u64;
+        let tree = (self.dir.leaf_nodes().pyramid().blocks_total() * size_of::<Block>()) as u64;
         out.track_held_bytes = c.sums_bytes as u64 + tree + self.cached_bytes();
         let o = &self.open;
         if let (Some(a), Some(b)) = (o.starts.first(), o.starts.last())
@@ -83,7 +83,7 @@ impl EventReads<'_> {
         };
         // the cache counts a track's chunks per run: these reads' run is that of their first chunk, none without one
         let cached = cache.and_then(|(c, key)| key.map(|k| c.track_bytes(k.0, self.track))).unwrap_or(0);
-        let tree = (self.dir.pyramid().blocks_total() * size_of::<Block>()) as u64;
+        let tree = (self.dir.leaf_nodes().pyramid().blocks_total() * size_of::<Block>()) as u64;
         TrackBytes {
             data_ram: if memory { blocks } else { 0 } + cached + self.open.held_bytes(),
             summaries_ram: tree + self.sums_bytes.load(Ordering::Relaxed) as u64,
@@ -146,7 +146,7 @@ impl EventReads<'_> {
             out.extend(LevelBlocks::of(rung, blocks));
         }
         let all = cols.ordinals(0).start..cols.ordinals(cols.len().saturating_sub(1)).end;
-        let tree = self.dir.pyramid();
+        let tree = self.dir.leaf_nodes().pyramid();
         for j in 0..tree.levels() {
             let rung = Rung::Tree(u8::try_from(j).expect("at most 64 levels: a level's shift is below 64"));
             let shift = level_shift(j);

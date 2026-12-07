@@ -351,7 +351,7 @@ fn a_lone_item_of_a_chunk_known_damaged_fails_the_overview() {
     // the last chunk, items 3500 to 4096: its entry says another latest end than its head
     let mut entries = dir.entries();
     entries.last_mut().expect("chunks").latest_end += 1;
-    let dir = Arc::new(Directory::build(own_verdicts(track), entries).with_nodes(|| dir.nodes()));
+    let dir = Arc::new(Directory::build(own_verdicts(track), entries).with_nodes(|| dir.leaf_nodes().to_vec()));
     let open = OpenItems { chunk: open, first: open_first, suspect: open_suspect };
     let reads = EventReads::new(track, dir, fetch, open, salvage).expect("reads").with_checks(ChunkChecks::Overview);
     assert!(reads.taken(4096..4097).expect("summary").is_some(), "a leaf node covers item 4096 alone");
@@ -378,7 +378,7 @@ fn fetched_by<'r>(
         track, dir, fetch: own, open, open_first, open_suspect, salvage, ..
     } = r.event_reads(crate::describe::track_def_id(&def())).expect("reads");
     let fetch: Fetch<'_> = Box::new(move |i, copy, keep| fetch(i, copy, &|i, c| own(i, c, keep)));
-    let dir = Arc::new(Directory::build(own_verdicts(track), dir.entries()).with_nodes(|| dir.nodes()));
+    let dir = Arc::new(Directory::build(own_verdicts(track), dir.entries()).with_nodes(|| dir.leaf_nodes().to_vec()));
     EventReads::new(track, dir, fetch, OpenItems { chunk: open, first: open_first, suspect: open_suspect }, salvage).expect("reads")
 }
 
@@ -510,7 +510,8 @@ fn a_whole_block_over_a_salvaged_chunk_takes_its_items() {
     // the nodes over chunk 3 lie: every flag set
     let bad = c.first_item..c.first_item + c.count;
     let nodes: Vec<LeafNode> = dir
-        .nodes()
+        .leaf_nodes()
+        .to_vec()
         .into_iter()
         .map(|n| {
             if n.first_item < bad.end && bad.start < n.first_item + n.items {
@@ -560,7 +561,7 @@ fn a_copy_of_a_chunk_is_passed_over_and_the_next_chunk_reads() {
     let root = tempfile::tempdir().expect("scratch");
     let r = run(root.path());
     let EventReads { track, dir, fetch, .. } = r.event_reads(crate::describe::track_def_id(&def())).expect("reads");
-    let nodes = dir.nodes();
+    let nodes = dir.leaf_nodes().to_vec();
     let mut dir = dir.entries();
     let copy = *dir.first().expect("chunk 0");
     dir.insert(1, copy);
@@ -587,7 +588,7 @@ fn an_empty_open_part_starts_where_the_chunks_end() {
     for first in [0, 50, 300] {
         let EventReads { track, dir, fetch, .. } = r.event_reads(crate::describe::track_def_id(&def())).expect("reads");
         // chunk 0 lost: ordinals 0 to 99 are a gap
-        let nodes = dir.nodes();
+        let nodes = dir.leaf_nodes().to_vec();
         let mut dir = dir.entries();
         dir.remove(0);
         let dir = Arc::new(Directory::build(own_verdicts(track), dir).with_nodes(|| nodes));
@@ -612,7 +613,7 @@ fn an_empty_open_part_starts_where_the_chunks_end() {
             })
             .expect("scan");
         assert_eq!(n, 100, "open part at {first}");
-        assert!(reads.dir.node_count() == 0, "the tree's node over 0..200 holds a lost chunk's items");
+        assert!(reads.dir.leaf_nodes().len() == 0, "the tree's node over 0..200 holds a lost chunk's items");
         assert_eq!(reads.node(0..200).expect("node"), Some(naive_node(100..200)), "open part at {first}");
     }
 }
@@ -735,7 +736,7 @@ fn a_node_reads_chunks_only_outside_whole_leaf_nodes() {
     let r = run_with(root.path(), 3000, 4 * 2048);
     let id = crate::describe::track_def_id(&def());
     let reads = r.event_reads(id).expect("reads");
-    assert_eq!(reads.dir.node_count(), 4, "a level-0 node per 2048 items");
+    assert_eq!(reads.dir.leaf_nodes().len(), 4, "a level-0 node per 2048 items");
     let n = reads.node(2048..6144).expect("node").expect("items");
     assert_eq!(n, EventSummary { unread: 3, ..naive_node(2048..6144) }, "3 chunks not read, none checked");
     assert_eq!(reads.parses(), 0, "whole nodes only, across a chunk's edge");
@@ -890,7 +891,7 @@ fn a_damaged_end_chunk_fails_count_and_node() {
         s.event_reads(crate::describe::track_def_id(&def())).expect("reads");
     let mut entries = dir.entries();
     entries[4].latest_end += 1;
-    let dir = Arc::new(Directory::build(own_verdicts(track), entries).with_nodes(|| dir.nodes()));
+    let dir = Arc::new(Directory::build(own_verdicts(track), entries).with_nodes(|| dir.leaf_nodes().to_vec()));
     let open = OpenItems { chunk: open, first: open_first, suspect: open_suspect };
     let reads = EventReads::new(track, dir, fetch, open, salvage).expect("reads");
     assert!(damaged(reads.count(span).map(|_| ()), &reads, 4), "salvage count");
@@ -1181,7 +1182,7 @@ mod damage_rule {
                 entries[*ci].latest_end += 1;
             }
         }
-        let dir = Arc::new(Directory::build(super::own_verdicts(track), entries).with_nodes(|| dir.nodes()));
+        let dir = Arc::new(Directory::build(super::own_verdicts(track), entries).with_nodes(|| dir.leaf_nodes().to_vec()));
         let open = OpenItems { chunk: open, first: open_first, suspect: open_suspect };
         EventReads::new(track, dir, fetch, open, salvage).expect("reads").with_checks(checks)
     }

@@ -1059,7 +1059,7 @@ impl<'a> EventReads<'a> {
         }
         // the item is in this chunk, past the last node whose items all start before `t`: in the first node holding one
         // that does, or in the chunk's ordinals no node covers before it; known when those lie in one leaf block
-        let (prev, n) = self.dir.node_reaching(t);
+        let (prev, n) = self.dir.leaf_nodes().reaching(t);
         let gap = prev.map_or(e.first_item, |p| (p.first_item + p.items).max(e.first_item));
         let (lo, hi) = match n.filter(|n| n.first_item < e.end_item()) {
             Some(n) => (gap.min(n.first_item), n.first_item),
@@ -1156,7 +1156,7 @@ impl<'a> EventReads<'a> {
         {
             return Ok(Some(e.first_tick));
         }
-        match self.dir.node_holding(o) {
+        match self.dir.leaf_nodes().holding(o) {
             Some(n) if n.first_item == o => Ok(Some(n.summary.first_start)),
             _ => self.start(o),
         }
@@ -1496,7 +1496,7 @@ impl<'a> EventReads<'a> {
         while p < end {
             let found = match self.whole_block(p, end, cut.is_some()) {
                 Some((len, summary)) => Some((p, p + len, summary)),
-                None => match self.dir.nodes_from(p).next() {
+                None => match self.dir.leaf_nodes().from(p).next() {
                     // nodes that the directory kept end below u64::MAX
                     Some(n) if n.first_item + n.items <= end => {
                         let span = n.first_item..n.first_item + n.items;
@@ -1530,7 +1530,7 @@ impl<'a> EventReads<'a> {
     /// The largest block of the directory's pyramid starting at `p` and ending at or before `end` that is whole and
     /// over no chunk a read found bad: its length, summary and chunks.
     fn whole_block(&self, p: u64, end: u64, cut: bool) -> Option<(u64, EventNode)> {
-        let pyramid = self.dir.pyramid();
+        let pyramid = self.dir.leaf_nodes().pyramid();
         let fits = u64::BITS - 1 - (end - p).leading_zeros();
         let top = p.trailing_zeros().min(fits);
         (0..pyramid.levels()).rev().filter(|j| level_shift(*j) <= top).find_map(|j| {
@@ -1710,7 +1710,7 @@ impl<'a> EventReads<'a> {
     /// itself where no node holds it. Ranges between such edges are read by [Self::node] without touching a chunk:
     /// what a zoomed-out view takes for its slices' edges.
     pub fn leaf_edge(&self, ordinal: u64) -> u64 {
-        let Some(n) = self.dir.node_holding(ordinal) else {
+        let Some(n) = self.dir.leaf_nodes().holding(ordinal) else {
             return ordinal;
         };
         // nodes that the directory kept end below u64::MAX
