@@ -5,6 +5,7 @@ mod bytes;
 mod catalogue;
 mod chains;
 mod checkpoints;
+mod chunk_list;
 mod claims;
 mod clock_maps;
 mod common;

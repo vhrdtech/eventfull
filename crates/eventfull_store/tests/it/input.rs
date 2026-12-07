@@ -409,7 +409,7 @@ fn a_source_damaged_after_its_read_keeps_the_hash_its_writer_stated() {
     let stated = source_hash(&src_dir, track_id(), 0, 40);
     // the second half of each of the source's chunks damaged in place: its bytes no longer give the hash stated
     let r = src_dir.open(ReadMode::Prefix).expect("open");
-    let spans: Vec<(u64, usize)> = r.events.chunks(track_id()).iter().map(|c| (c.offset, c.len as usize)).collect();
+    let spans: Vec<(u64, usize)> = r.events.chunks(track_id()).unwrap().iter().map(|c| (c.offset, c.len as usize)).collect();
     drop(r);
     let file = std::fs::File::options().read(true).write(true).open(src_dir.project()).expect("open");
     for (at, len) in spans {

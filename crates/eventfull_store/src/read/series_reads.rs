@@ -34,19 +34,35 @@ pub struct SeriesReads<'a, P: PieceSources> {
     chain: &'a ChainReader<P>,
     track: TrackId,
     dir: Arc<Directory>,
+    /// The track's summary blocks by level, from 0 to [LEVEL_MAX]
+    summaries: [&'a Held<ChunkRef>; LEVELS],
     salvage: bool,
     checks: ChunkChecks,
 }
 
+/// Summary levels a series track may have.
+const LEVELS: usize = LEVEL_MAX as usize + 1;
+
+/// The summary blocks of track `track` in `chain`, by level.
+fn summaries_of<P: PieceSources>(chain: &ChainReader<P>, track: TrackId) -> Result<[&Held<ChunkRef>; LEVELS], StoreError> {
+    static NONE: Held<ChunkRef> = Held::new();
+    let mut out = [&NONE; LEVELS];
+    for (l, slot) in (0..=LEVEL_MAX).zip(&mut out) {
+        *slot = chain.summary_refs(track, l)?;
+    }
+    Ok(out)
+}
+
 impl<'a, P: PieceSources> SeriesReads<'a, P> {
-    pub(super) fn new(chain: &'a ChainReader<P>, track: TrackId) -> Self {
-        SeriesReads {
+    pub(super) fn new(chain: &'a ChainReader<P>, track: TrackId) -> Result<Self, StoreError> {
+        Ok(SeriesReads {
             chain,
             track,
-            dir: chain.directory_kept(track),
+            dir: chain.directory_kept(track)?,
+            summaries: summaries_of(chain, track)?,
             salvage: chain.mode == ReadMode::Salvage,
             checks: ChunkChecks::default(),
-        }
+        })
     }
 
     /// The chain read.
@@ -215,7 +231,7 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
             .map(|ci| self.dir.entry(ci).expect("ci names a chunk").damage())
             .collect();
         // the summary blocks over the range are data too: read again and checked now, what was found shared
-        for (level, r) in self.chain.series_blocks_in(self.track, &range) {
+        for (level, r) in self.chain.series_blocks_in(self.track, &range)? {
             damaged.extend(self.chain.check_series_block(self.track, &r, level)?);
         }
         Ok(Verified { checked, damaged })
@@ -287,8 +303,7 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
         // what the reader keeps, copied out under its lock: one look per block kept
         let kept: Vec<KeptBlock> = self.chain.series_blocks.held("no panic holds the series blocks").each().collect();
         out.span = (i128::from(range.start), i128::from(range.end));
-        for l in 0..=LEVEL_MAX {
-            let refs = self.chain.summary_refs(self.track, l);
+        for (l, refs) in (0..=LEVEL_MAX).zip(&self.summaries) {
             out.levels.extend(series_level(refs, l, &cols, &range, kept.iter().filter(|k| k.level == l)));
         }
         explain::count_memory(&mut out);
@@ -296,7 +311,9 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
         out.track_held_bytes = kept
             .iter()
             .filter(|k| {
-                let refs = self.chain.summary_refs(self.track, k.level);
+                let Some(refs) = self.summaries.get(usize::from(k.level)) else {
+                    return false;
+                };
                 refs.get(refs.partition_point(|r| r.first_item < k.first))
                     .is_some_and(|r| (r.piece, r.offset) == k.key)
             })
@@ -347,7 +364,7 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
     fn check_only(&self, ci: usize) -> Result<(), StoreError> {
         let c = self
             .chain
-            .chunks(self.track)
+            .chunks(self.track)?
             .get(self.dir.given(ci))
             .expect("the directory was made of the chain's chunks");
         self.chain.check_chunk(self.track, c)

@@ -456,8 +456,9 @@ fn lookups_in_a_map_of_one_stretch_per_item_hold_a_bounded_number_of_bytes() {
     let largest = r
         .events
         .chunks(s.origins[0])
+        .unwrap()
         .iter()
-        .chain(r.events.chunks(s.origins_by_source[0]))
+        .chain(r.events.chunks(s.origins_by_source[0]).unwrap())
         .map(|c| c.count)
         .max();
     let one_chunk = largest.expect("chunks") as usize * std::mem::size_of::<eventfull_core::OriginStretch>() + 256;
@@ -494,7 +495,7 @@ fn a_lookup_in_a_straightened_run_with_lost_chunks_names_the_run() {
     // the second half of the straightened run's origin map is lost: its chunks don't read
     let path = common::project_path(root.path());
     let r = at(root.path(), s.run).open(ReadMode::Prefix).expect("open");
-    let chunks = r.events.chunks(s.origins[0]);
+    let chunks = r.events.chunks(s.origins[0]).unwrap();
     let lost: Vec<std::ops::Range<usize>> = chunks
         .iter()
         .skip(chunks.len() / 2)
@@ -557,7 +558,7 @@ fn a_straightened_run_keeps_a_state_track_as_puts() {
     assert!(def.repeat.state().is_some(), "a state track in the new run");
     let want = [(12, b"a".to_vec()), (35, b"b".to_vec())];
     assert_eq!(common::starts_payloads(&r.events.items(common::state_id(), None).expect("items").items), want);
-    assert!(r.events.chunks(common::state_id()).is_empty(), "puts, no chunk");
+    assert!(r.events.chunks(common::state_id()).unwrap().is_empty(), "puts, no chunk");
     assert_eq!(
         r.events.state_at(common::state_id(), Tick(40)).and_then(common::whole).map(|i| i.payload),
         Some(b"b".to_vec())

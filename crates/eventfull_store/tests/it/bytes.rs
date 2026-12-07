@@ -72,20 +72,20 @@ fn a_closed_run_counts_its_tracks_in_memory_and_on_disk(b) {
     let memory = b == Backing::Memory;
     assert_eq!(rx.disk, (!memory).then_some(on_disk), "{rx:?}");
     assert_eq!(rx.data_ram >= on_disk, memory, "a memory run's chunks are in memory, a file run's not read yet: {rx:?}");
-    assert_eq!(r.chain_of(track_id()).track_bytes(track_id()).disk, rx.disk, "the chain counts the same blocks");
+    assert_eq!(r.chain_of(track_id()).track_bytes(track_id()).expect("the chain reads").disk, rx.disk, "the chain counts the same blocks");
 
-    let adc = r.chain_of(series).track_bytes(series);
+    let adc = r.chain_of(series).track_bytes(series).expect("the chain reads");
     assert!(adc.disk.is_none_or(|d| d > 0), "{adc:?}");
     assert_eq!(adc.disk.is_none(), memory, "{adc:?}");
 
     // the run's reader counts every block a track owns: its summary blocks too; a stream file of its own whole
-    let summaries = r.chain_of(track_id()).summary_block_bytes(track_id());
-    let rx_all = r.track_bytes(track_id());
+    let summaries = r.chain_of(track_id()).summary_block_bytes(track_id()).expect("the chain reads");
+    let rx_all = r.track_bytes(track_id()).expect("the chain reads");
     assert_eq!(rx_all.disk, (!memory).then_some(on_disk + summaries), "{rx_all:?}");
-    let adc_summaries = r.chain_of(series).summary_block_bytes(series);
+    let adc_summaries = r.chain_of(series).summary_block_bytes(series).expect("the chain reads");
     assert!(adc_summaries > 512, "the series' summary blocks: {adc_summaries}");
     assert_eq!(adc.disk.map(|d| d >= adc_summaries), (!memory).then_some(true), "its chain counts them: {adc:?}");
-    let adc_all = r.track_bytes(series);
+    let adc_all = r.track_bytes(series).expect("the chain reads");
     assert!(adc_all.disk >= adc.disk && adc_all.ram() >= adc.ram(), "the file's index and definitions: {adc_all:?}");
     if !memory {
         let file = eventfull_store::layout::stream_file(&eventfull_store::layout::files_dir(&common::project_path(root.path())), run, series);
@@ -93,7 +93,7 @@ fn a_closed_run_counts_its_tracks_in_memory_and_on_disk(b) {
         assert_eq!(adc_all.disk, Some(len), "the stream file, whole");
     }
 
-    let total = r.bytes();
+    let total = r.bytes().expect("the chain reads");
     assert_eq!(total.disk.is_none(), memory, "{total:?}");
     let tracks = rx_all.plus(adc_all);
     assert!(total.ram() > tracks.ram() || !memory, "a run in memory holds its index and definitions: {total:?}");
@@ -148,9 +148,9 @@ fn a_live_run_s_bytes_grow_as_it_is_written() {
 
         // a reader following the run counts what each refresh finds
         let mut run = store.read_run(w.id()).expect("follow");
-        let held = |r: &eventfull_store::RunReader| disk(r.track_bytes(track_id()));
-        let (before, run_before) = (held(&run), disk(run.bytes()));
-        let summaries = |r: &eventfull_store::RunReader| r.chain_of(adc).summary_block_bytes(adc);
+        let held = |r: &eventfull_store::RunReader| disk(r.track_bytes(track_id()).unwrap());
+        let (before, run_before) = (held(&run), disk(run.bytes().unwrap()));
+        let summaries = |r: &eventfull_store::RunReader| r.chain_of(adc).summary_block_bytes(adc).unwrap();
         let summaries_before = summaries(&run);
         push(&mut w, 300..600);
         // a chunk each seal: past a cut, the old piece holds the series' summaries
@@ -166,7 +166,7 @@ fn a_live_run_s_bytes_grow_as_it_is_written() {
         assert!(summaries(&run) > summaries_before, "summed again after a refresh: {summaries_before}");
         assert_eq!(summaries(&run), summaries(&again), "followed or opened again, the same summary blocks");
         assert!(held(&run) > before, "the chunks sealed since: {before} then {}", held(&run));
-        assert!(disk(run.bytes()) > run_before, "the run grew");
+        assert!(disk(run.bytes().unwrap()) > run_before, "the run grew");
         let fresh = store.read_run(w.id()).expect("open again");
         assert_eq!(held(&run), held(&fresh), "followed or opened again, the same blocks");
         w.close(CloseAs::Closed).expect("close");

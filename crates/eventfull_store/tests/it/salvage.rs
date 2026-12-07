@@ -20,7 +20,7 @@ fn a_flipped_bit_in_a_payload_costs_only_its_chunk() {
     let full = common::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
     let w = &written[2];
     let id = eventfull_store::describe::track_def_id(&w.def);
-    let hit = full.chunks(id)[3];
+    let hit = full.chunks(id).unwrap()[3];
     let at = (hit.offset + u64::from(hit.len) - 40) as usize;
     bytes[at] ^= 0x10;
 
@@ -61,7 +61,7 @@ fn a_chunk_with_a_bad_head_is_skipped_and_the_rest_reads() {
     let full = common::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
     let w = &written[0];
     let id = eventfull_store::describe::track_def_id(&w.def);
-    let hit = full.chunks(id)[2];
+    let hit = full.chunks(id).unwrap()[2];
     bytes[hit.offset as usize + 60] ^= 0x01;
     let r = common::from_bytes(vec![bytes], ReadMode::Salvage).expect("open");
     let items = r.items(id, None).expect("items").items;
@@ -156,8 +156,8 @@ fn a_salvage_takes_neither_of_two_chunks_of_one_seq() {
     let w = &written[2];
     let id = eventfull_store::describe::track_def_id(&w.def);
     let full = common::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
-    let hit = full.chunks(id)[3];
-    let copy = common::from_bytes(vec![theirs.clone()], ReadMode::Prefix).expect("open").chunks(id)[3];
+    let hit = full.chunks(id).unwrap()[3];
+    let copy = common::from_bytes(vec![theirs.clone()], ReadMode::Prefix).expect("open").chunks(id).unwrap()[3];
     let ours = ww_tape::Block::read(&bytes[hit.offset as usize..]).expect("a block");
     let mut block = theirs[copy.offset as usize..(copy.offset + u64::from(copy.len)) as usize].to_vec();
     block[24..28].copy_from_slice(&ours.session.get().to_le_bytes());
@@ -174,6 +174,7 @@ fn a_salvage_takes_neither_of_two_chunks_of_one_seq() {
     let victim_track = eventfull_store::describe::track_def_id(&written[0].def);
     let victim = *full
         .chunks(victim_track)
+        .unwrap()
         .iter()
         .find(|c| c.offset > hit.offset && c.len >= copy.len)
         .expect("a later chunk as long");
@@ -184,7 +185,10 @@ fn a_salvage_takes_neither_of_two_chunks_of_one_seq() {
     let items = |d: Damage| d.with_ordinals(hit.first_item, hit.first_item + hit.count);
     assert!(r.damage().contains(&items(Damage::new(0, hit.offset, u64::from(hit.len)))), "{:?}", r.damage());
     assert!(r.damage().contains(&items(Damage::new(0, at, u64::from(copy.len)))), "{:?}", r.damage());
-    assert!(r.chunks(id).iter().all(|c| c.offset != hit.offset && c.offset != at), "neither chunk is taken");
+    assert!(
+        r.chunks(id).unwrap().iter().all(|c| c.offset != hit.offset && c.offset != at),
+        "neither chunk is taken"
+    );
     let outside = |c: eventfull_store::ChunkRef| {
         move |it: &&eventfull_store::EventItem| it.ordinal < c.first_item || it.ordinal >= c.first_item + c.count
     };
@@ -228,13 +232,13 @@ fn another_tracks_lost_chunk_is_never_a_tracks_lost_items() {
     // the track whose last chunk comes first, and a chunk of another track after it
     let (w, last) = written
         .iter()
-        .map(|w| (w, *full.chunks(id(w)).last().expect("chunks")))
+        .map(|w| (w, *full.chunks(id(w)).unwrap().last().expect("chunks")))
         .min_by_key(|(_, c)| c.offset)
         .expect("tracks");
     let other = written
         .iter()
         .filter(|o| id(o) != id(w))
-        .flat_map(|o| full.chunks(id(o)).iter().copied())
+        .flat_map(|o| full.chunks(id(o)).unwrap().iter().copied())
         .find(|c| c.offset > last.offset)
         .expect("a chunk of another track after it");
     let head = |bytes: &mut Vec<u8>, offset: u64| bytes[(offset + 12) as usize] ^= 0x5a;
@@ -287,9 +291,10 @@ fn a_salvaged_chunk_of_another_track_is_never_damage_after_a_tracks_end() {
     let full = common::from_bytes(clean.clone(), ReadMode::Prefix).expect("open");
     let (a, b) = (eventfull_store::describe::track_def_id(&short), eventfull_store::describe::track_def_id(&long));
     let source = |c: &eventfull_store::ChunkRef| full.pieces()[c.piece].source;
-    let last = *full.chunks(a).last().expect("chunks");
+    let last = *full.chunks(a).unwrap().last().expect("chunks");
     let other = full
         .chunks(b)
+        .unwrap()
         .iter()
         .copied()
         .find(|c| source(c) > source(&last))

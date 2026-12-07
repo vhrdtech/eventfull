@@ -133,7 +133,7 @@ fn an_explain_is_true_to_the_chunk_list_with_lost_and_damaged_chunks() {
     let done = w.close(CloseAs::Closed).expect("close");
     crate::residency::rot(root.path(), &done, 12);
     let r0 = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
-    let c5 = r0.events.chunks(track_id())[5];
+    let c5 = r0.events.chunks(track_id()).unwrap()[5];
     let path = common::project_path(root.path());
     let at = c5.offset as usize;
     let mut bytes = std::fs::read(&path).expect("piece");
@@ -141,7 +141,7 @@ fn an_explain_is_true_to_the_chunk_list_with_lost_and_damaged_chunks() {
     std::fs::write(&path, &bytes).expect("zero chunk 5");
     drop(r0);
     let r = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Salvage).expect("open salvage");
-    let refs: Vec<_> = r.events.chunks(track_id()).to_vec();
+    let refs: Vec<_> = r.events.chunks(track_id()).unwrap().to_vec();
     let reads = r.events.event_reads(track_id()).expect("reads");
     let all = span(0, t + 1);
     let e = reads.explain(all, FINE);

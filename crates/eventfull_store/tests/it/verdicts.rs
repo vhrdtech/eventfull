@@ -60,7 +60,7 @@ fn chunk_end(_r: &RunReader, c: &eventfull_store::ChunkRef) -> usize {
 /// A byte of chunk `k` of the run's events file flipped: the piece, its good bytes, the chunk's first item.
 fn flip(store: &Store, id: RunId, k: usize) -> (std::path::PathBuf, Vec<u8>, u64) {
     let r = store.read_run(id).expect("read");
-    let c = r.events.chunks(track_id())[k];
+    let c = r.events.chunks(track_id()).expect("the chain reads")[k];
     let piece = store.path().expect("a project file").to_path_buf();
     let whole = std::fs::read(&piece).expect("piece");
     let mut bad = whole.clone();
@@ -247,7 +247,7 @@ fn a_verify_finds_bytes_gone_bad_after_a_good_read() {
     let root = tempfile::tempdir().expect("scratch");
     let (s, id) = written(root.path(), 8);
     let r = s.read_run(id).expect("read");
-    let first = r.events.chunks(track_id())[3].first_item;
+    let first = r.events.chunks(track_id()).unwrap()[3].first_item;
     assert_eq!(get(&r, first + 5), Ok(true), "a good read: chunk 3 intact");
     flip(&s, id, 3);
     assert_eq!(node(&r, ChunkChecks::Strict).map(|_| ()), Ok(()), "strict reads only unverified chunks");
@@ -371,7 +371,7 @@ fn a_piece_put_back_in_place_after_a_cut_is_read_anew() {
     let root = tempfile::tempdir().expect("scratch");
     let (s, id) = written(root.path(), 12);
     let r = s.read_run(id).expect("read");
-    let c = r.events.chunks(track_id())[3];
+    let c = r.events.chunks(track_id()).unwrap()[3];
     let end = chunk_end(&r, &c);
     drop(r);
     let dir = at(&s, id);
@@ -415,7 +415,7 @@ fn segments_from_kept_sums_count_unchecked_chunks_unread() {
     let reads = || r.events.event_reads(track_id()).expect("reads");
     // 400 items a window: blocks of 256 items, from the sums of 128
     let range = TickSpan::new(Tick(400_000), Tick(600_000)).expect("span");
-    let chunks = r.events.chunks(track_id());
+    let chunks = r.events.chunks(track_id()).unwrap();
     let mut over_bad = 0;
     for seg in reads().segments(range, 4_000).expect("segments") {
         let seg = seg.expect("overview");

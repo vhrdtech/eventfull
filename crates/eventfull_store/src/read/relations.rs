@@ -446,8 +446,8 @@ fn snapshot_part<'a>(run: RunId, t: &'a TrackSnapshot, stored: StoredValues, cac
 
 /// A part over the chunks and the live log's unsealed items of track `track` in chain `r`, read through the chunks
 /// and bounds `r` keeps.
-fn chain_part<P: PieceSources>(r: &ChainReader<P>, track: TrackId, stored: StoredValues) -> Part<'_> {
-    let refs: &super::Held<ChunkRef> = r.chunks(track);
+fn chain_part<P: PieceSources>(r: &ChainReader<P>, track: TrackId, stored: StoredValues) -> Result<Part<'_>, StoreError> {
+    let refs: &super::Held<ChunkRef> = r.chunks(track)?;
     let chunks = refs
         .iter()
         .map(|c| Meta {
@@ -461,7 +461,7 @@ fn chain_part<P: PieceSources>(r: &ChainReader<P>, track: TrackId, stored: Store
         })
         .collect();
     let at = move |i: usize| refs.get(i).expect("a chunk of this part");
-    let dir = r.directory_kept(track);
+    let dir = r.directory_kept(track)?;
     let fetch: FetchChunk<'_> = Box::new(move |i| {
         let c = at(i);
         match r.parsed_chunk_in(track, c, &dir, super::check::Keep::Yes)? {
@@ -478,7 +478,7 @@ fn chain_part<P: PieceSources>(r: &ChainReader<P>, track: TrackId, stored: Store
         Some((first, open)) => (first, open),
         None => (refs.last().map_or(0, |c| c.first_item.saturating_add(c.count)), OpenChunk::default()),
     };
-    Part {
+    Ok(Part {
         run: r.run,
         track,
         tape: stored.tape(),
@@ -489,7 +489,7 @@ fn chain_part<P: PieceSources>(r: &ChainReader<P>, track: TrackId, stored: Store
         learn: Box::new(move |i, relation, b| r.relation_bounds.held("no panic holds the bounds kept").put(key(i, relation), b)),
         open_first,
         open: Arc::new(open),
-    }
+    })
 }
 
 impl<'a> Relations<'a> {
@@ -532,8 +532,9 @@ impl<'a> Relations<'a> {
         let stored = StoredValues::of(&def);
         let backfill = backfill
             .filter(|b| b.described.track_by_id(track).is_some())
-            .map(|b| chain_part(b, track, StoredValues::of(&backfill_def(&def))));
-        Ok(Relations { run: chain_part(run, track, stored), def, backfill })
+            .map(|b| chain_part(b, track, StoredValues::of(&backfill_def(&def))))
+            .transpose()?;
+        Ok(Relations { run: chain_part(run, track, stored)?, def, backfill })
     }
 
     /// The place of relation `name` among the track's relations; None when it has none of that name.

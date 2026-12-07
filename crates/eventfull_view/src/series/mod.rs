@@ -1287,7 +1287,8 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     lay_lanes(out, track, input, digital);
     let seconds = through::seconds_of(input);
     let newest = track.levels.len().saturating_sub(1);
-    out.dropped = chains.chain(newest).and_then(|c| crate::dropped::mark_by(c.dropped(track.track), axis, &seconds));
+    let dropped = chains.chain(newest).map(|c| c.dropped(track.track)).transpose()?.flatten();
+    out.dropped = crate::dropped::mark_by(dropped, axis, &seconds);
     let Some(&first_drawn) = out.scratch.drawn.first() else {
         return Ok(());
     };

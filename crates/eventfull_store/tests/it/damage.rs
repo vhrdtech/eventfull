@@ -19,7 +19,10 @@ pub(crate) fn hurt_chain() -> (Vec<u8>, eventfull_core::TrackId, u64) {
     let (_done, written) = common::write(root.path(), 5000, 41, o);
     let mut bytes = std::fs::read(common::project_path(root.path())).expect("read");
     let id = eventfull_store::describe::track_def_id(&written[2].def);
-    let hit = common::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id)[3];
+    let hit = common::from_bytes(vec![bytes.clone()], ReadMode::Prefix)
+        .expect("open")
+        .chunks(id)
+        .expect("the chain reads")[3];
     bytes[(hit.offset + u64::from(hit.len) - 40) as usize] ^= 0x10;
     (bytes, id, hit.first_item)
 }
@@ -321,7 +324,7 @@ pub(crate) mod agreement {
         let done = w.close(CloseAs::Closed).expect("close");
         let (r1, r2) = (store.read_run(done.id).expect("read"), store.read_run(done.id).expect("read"));
         let piece = common::project_path(root.path());
-        let c = r1.events.chunks(track_id())[0];
+        let c = r1.events.chunks(track_id()).unwrap()[0];
         let mut bytes = std::fs::read(&piece).expect("piece");
         bytes[(c.offset + u64::from(c.len) - 8) as usize] ^= 0x20;
         std::fs::write(&piece, &bytes).expect("write");

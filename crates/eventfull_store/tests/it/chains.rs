@@ -44,7 +44,7 @@ fn a_chain_whose_first_pieces_are_gone_is_head_cut() {
     assert!(r.report().links.iter().all(|l| *l == ChainLink::Linked));
     for w in &written {
         let id = eventfull_store::describe::track_def_id(&w.def);
-        let from = r.chunks(id).first().expect("chunks left").first_item;
+        let from = r.chunks(id).unwrap().first().expect("chunks left").first_item;
         assert!(from > 0, "the first chunks went with the first pieces");
         let want: Vec<_> = w.items.iter().filter(|it| it.ordinal >= from).cloned().collect();
         assert_eq!(r.items(id, None).expect("items").items, want, "track {}", w.def.label);

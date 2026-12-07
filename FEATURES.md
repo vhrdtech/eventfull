@@ -1134,7 +1134,13 @@ checked against the code on 3 Dec 2026.
     1 h and 0.2 to 3.4 s at 3 h and 10 h.
   - At 1 Mi index entries (bench `series-open`) a fresh reader's first look takes 0.41 s: open 195 ms, timeline 45 ms,
     summaries 172 ms, each growing with the entries.
-  - Open: a lazy index (entries fetched by range, a stretch list per piece) and a paged chunk directory.
+  - The prefix open reads each closed piece's index page rows, not its series tracks' entries. A series track's
+    `ChunkList` reads pages by item range (`first_chunk`, `last_chunk`, `chunks_in`) into a page cache per reader of
+    at most `StoreOptions::index_pages_bytes_max` (4 MiB by default). Reads still build the whole list on first use.
+  - Bench `series-open` at 64 Ki chunks: open 17.9 / 18.8 ms before, 1.6 to 2.1 ms after. The timeline builds the
+    whole list, 3 ms before, 10 to 11 ms after; first look 32 ms before, 21 to 24 ms after.
+  - Where: `eventfull_store/src/read/chunk_list.rs`. Tested: `tests/it/chunk_list.rs`.
+  - Open: reads by item range instead of the whole list (E3), a stretch list per piece and a paged chunk directory.
 - ✅ **TL-99 packet-rows**
   - With time down, events draw as packet rows (`packets::layout_into`, `Decoder::packet`); a selected row opens an
     inspector card.

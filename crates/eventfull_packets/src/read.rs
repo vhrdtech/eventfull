@@ -146,7 +146,7 @@ impl TrackFile {
             return Ok((Vec::new(), false));
         };
         let chunks = chain
-            .chunks(track)
+            .chunks(track)?
             .iter()
             .map(|c| ChunkAt {
                 offset: c.offset,

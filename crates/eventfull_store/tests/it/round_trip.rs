@@ -65,7 +65,7 @@ fn summaries_and_chunk_directory() {
     let r = common::read_run(root.path(), done.id);
     for w in &written {
         let id = eventfull_store::describe::track_def_id(&w.def);
-        let chunks = r.chunks(id);
+        let chunks = r.chunks(id).unwrap();
         assert_eq!(chunks.len(), 5000usize.div_ceil(512));
         assert!(chunks.iter().zip(chunks.iter().skip(1)).all(|(a, b)| a.first_item + a.count == b.first_item));
     }
@@ -178,7 +178,7 @@ fn an_item_too_large_for_a_block_is_refused_and_the_run_still_finishes() {
     let payloads: Vec<&[u8]> = items.iter().map(|i| i.payload.as_slice()).collect();
     assert_eq!(payloads, [b"before".as_slice(), &large, b"after"]);
     assert!(
-        r.events.chunks(id).iter().all(|c| c.len as usize <= ww_tape::MAX_BLOCK_LEN),
+        r.events.chunks(id).unwrap().iter().all(|c| c.len as usize <= ww_tape::MAX_BLOCK_LEN),
         "every chunk fits a block"
     );
 }
@@ -200,7 +200,7 @@ fn an_open_chunk_over_a_block_is_written_as_several() {
     let done = w.close(CloseAs::Closed).expect("close");
     let r = common::run_reader(root.path(), done.id);
     let id = eventfull_store::describe::track_def_id(&def);
-    assert!(r.events.chunks(id).len() >= 2, "split into chunks that fit");
+    assert!(r.events.chunks(id).unwrap().len() >= 2, "split into chunks that fit");
     let back = r.events.items(id, None).expect("items").items;
     assert_eq!(back.len(), items.len());
     assert!(back.iter().zip(&items).all(|(b, w)| &b.payload == w));

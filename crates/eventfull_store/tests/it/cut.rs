@@ -56,6 +56,7 @@ fn expected(
             let id = eventfull_store::describe::track_def_id(&w.def);
             let whole = full
                 .chunks(id)
+                .expect("the chain reads")
                 .iter()
                 .take_while(|c| c.offset + u64::from(c.len) <= base + len)
                 .map(|c| c.count)
@@ -129,7 +130,7 @@ fn a_series_piece_cut_at_every_byte_reads_its_longest_good_prefix() {
     assert_eq!(pieces.len(), 1);
     let bytes = std::fs::read(pieces[0].path.as_ref().expect("a file")).expect("read");
     let full = common::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
-    let chunks = full.chunks(id(&def)).to_vec();
+    let chunks = full.chunks(id(&def)).unwrap().to_vec();
     assert!(chunks.len() > 5, "{} chunks", chunks.len());
     for len in 0..bytes.len() {
         let whole = chunks
@@ -175,7 +176,7 @@ fn the_last_piece_of_a_series_chain_cut_at_every_byte() {
     let last = pieces.pop().expect("a last piece");
     let source = pieces.len();
     let full = common::from_bytes([pieces.clone(), vec![last.clone()]].concat(), ReadMode::Prefix).expect("open");
-    let chunks = full.chunks(id(&def)).to_vec();
+    let chunks = full.chunks(id(&def)).unwrap().to_vec();
     for len in 0..last.len() {
         // every chunk of the earlier pieces, and those of the last piece wholly before the cut
         let whole = chunks

@@ -359,7 +359,7 @@ fn flags_changing_at_every_frame_seal_the_chunk_early() {
     let done = w.close(CloseAs::Closed).expect("close");
     let r = common::open_stream(root.path(), done.id, id(&def), ReadMode::Prefix).expect("open");
     // 4096 runs of flags at most in an open chunk: 10 000 frames are three chunks, not one
-    assert_eq!(r.chunks(id(&def)).len(), 3);
+    assert_eq!(r.chunks(id(&def)).unwrap().len(), 3);
     let nodes = r.series_summaries(id(&def), 0, 0..10_000).expect("level 0").nodes;
     assert_eq!(nodes.len(), 625);
     assert!(nodes.iter().all(|n| n.node.channels[0].flags == 1), "every node of 16 has odd frames");

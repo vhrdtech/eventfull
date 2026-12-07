@@ -87,7 +87,7 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     let open = || crate::run_file::open(dir.path(), done.id).expect("the run opens");
     let r = open();
     let chain = r.chain_of(id);
-    let found = chain.chunks(id).len();
+    let found = chain.chunks(id)?.len();
     let pieces = chain.pieces().len();
     let (timeline, damage) = chain.series_timeline(id)?;
     assert!(damage.is_empty(), "a clean write: {damage:?}");

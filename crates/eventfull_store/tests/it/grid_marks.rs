@@ -89,7 +89,7 @@ proptest! {
         let r = common::open_stream(root.path(), done.id, id(&def), ReadMode::Prefix).expect("open");
         let bytes = std::fs::read(common::stream_path(root.path(), done.id, id(&def))).expect("stream file");
         let mut heads = Vec::new();
-        for c in r.chunks(id(&def)) {
+        for c in r.chunks(id(&def)).unwrap() {
             prop_assert_eq!(r.pieces()[c.piece].source, 0, "one stream file");
             let at = usize::try_from(c.offset).expect("small");
             let block = ww_tape::Block::read(&bytes[at..at + c.len as usize]).expect("a good block");

@@ -879,7 +879,7 @@ mod tests {
         let path = w.path.clone();
         let id = w.close(CloseAs::Closed);
         let r = crate::RunReader::open(&path, id, ReadMode::Prefix).expect("open").events;
-        let c = *r.chunks(crate::describe::track_def_id(&def)).first().expect("a chunk");
+        let c = *r.chunks(crate::describe::track_def_id(&def)).unwrap().first().expect("a chunk");
         let mut buf = Vec::new();
         r.chunk_bytes(&c, &mut buf).expect("bytes");
         ParsedChunk::parse(Arc::from(buf), false).expect("a good chunk")

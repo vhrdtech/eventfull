@@ -1514,9 +1514,17 @@ mod tests {
             let e = r.events.event_reads(id).expect_err("chunks overlap");
             assert!(matches!(e, StoreError::Refused(Refused::UnorderedTrack { .. })), "{e:?}");
         }
-        assert!(Arc::ptr_eq(&r.events.directory_kept(id), &r.events.directory_kept(id)), "made once");
+        assert!(
+            Arc::ptr_eq(&r.events.directory_kept(id).unwrap(), &r.events.directory_kept(id).unwrap()),
+            "made once"
+        );
         assert_eq!(r.events.items(id, None).expect("items").items.len(), 4);
-        let cells = r.events.directory_kept(id).verdicts().cells_of(r.events.chunks(id).iter().map(|c| c.first_item));
+        let cells = r
+            .events
+            .directory_kept(id)
+            .unwrap()
+            .verdicts()
+            .cells_of(r.events.chunks(id).unwrap().iter().map(|c| c.first_item));
         assert_eq!(cells, (0..4).collect::<Vec<u32>>(), "every chunk has its cell, in order of first item");
     }
 }

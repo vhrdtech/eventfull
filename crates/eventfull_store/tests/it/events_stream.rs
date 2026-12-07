@@ -132,7 +132,7 @@ fn an_events_track_of_its_own_writes_an_aligned_stream_file_with_its_item_tree()
     assert!(!done.streams.contains_key(&id(&notes())), "a shared track has no stream file");
     assert_aligned_with_tree(pieces);
     let r = common::run_reader(root.path(), run);
-    assert!(r.events.chunks(id(&packets())).is_empty(), "no chunk of it in the project file");
+    assert!(r.events.chunks(id(&packets())).unwrap().is_empty(), "no chunk of it in the project file");
     assert_eq!(items(&r, id(&packets())), written);
     assert_eq!(items(&r, id(&notes())).len(), 20);
     let reads = r.chain_of(id(&packets())).event_reads(id(&packets())).expect("event reads");
@@ -325,7 +325,7 @@ fn a_reopened_run_writes_its_own_track_on_in_its_stream_file() {
     w.close(CloseAs::Closed).expect("close");
     written.extend(write_on(root.path(), run, 100, 230));
     let r = common::run_reader(root.path(), run);
-    assert!(r.events.chunks(id(&packets())).is_empty());
+    assert!(r.events.chunks(id(&packets())).unwrap().is_empty());
     assert_eq!(items(&r, id(&packets())), written);
     assert_eq!(r.chain_of(id(&packets())).event_reads(id(&packets())).expect("reads").len(), 230);
 }

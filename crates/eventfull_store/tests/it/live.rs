@@ -294,7 +294,7 @@ fn items_late_by_any_amount_go_to_one_backfill_run() {
     let b = done.backfill.as_deref().expect("a backfill run");
     assert!(b.backfill.is_none(), "one backfill run, no nesting");
     let r = RunReader::open(&common::project_path(root.path()), b.id, ReadMode::Prefix).expect("open");
-    let sealed: Vec<i64> = r.events.chunks(track_id()).iter().map(|c| c.first_tick).collect();
+    let sealed: Vec<i64> = r.events.chunks(track_id()).unwrap().iter().map(|c| c.first_tick).collect();
     assert_eq!(sealed, (801..1000).rev().collect::<Vec<_>>(), "each chunk of one, written as it came");
     let starts: Vec<i64> = r.events.items(track_id(), None).expect("items").items.iter().map(|i| i.start).collect();
     assert_eq!(starts, (801..1000).collect::<Vec<_>>(), "read in order of start");
@@ -550,7 +550,7 @@ fn the_byte_cap_keeps_the_window_and_fills_chunks() {
     let done = w.close(CloseAs::Closed).expect("close");
     assert!(done.backfill.is_none(), "the window held every item");
     let r = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
-    let chunks = r.events.chunks(track_id());
+    let chunks = r.events.chunks(track_id()).unwrap();
     // a 1 MiB cap and 32 KiB items: 32 to a chunk, the last one less
     let counts: Vec<u64> = chunks.iter().map(|c| c.count).collect();
     assert!(counts[..counts.len() - 1].iter().all(|c| *c == 32), "{counts:?}");
@@ -570,7 +570,7 @@ fn a_backfill_run_with_a_bad_chunk_reads_the_items_starting_before_it_in_order()
     store.close().expect("close the store");
     let dir = common::RunAt::new(root.path(), done.backfill.as_ref().expect("a backfill run").id);
     let clean = dir.open(ReadMode::Prefix).expect("open");
-    let chunks = clean.events.chunks(track_id()).to_vec();
+    let chunks = clean.events.chunks(track_id()).unwrap().to_vec();
     assert!(chunks.windows(2).any(|w| w[0].last_tick > w[1].first_tick), "the chunks overlap");
     let want = clean.events.items(track_id(), None).expect("items");
     assert_eq!(want.stopped, None);

@@ -34,7 +34,7 @@ fn finished(root: &std::path::Path, seed: u64) -> RunClosed {
 pub(crate) fn rot(root: &std::path::Path, done: &RunClosed, k: usize) {
     let path = &common::project_path(root);
     let r = RunReader::open(path, done.id, ReadMode::Prefix).expect("open");
-    let c = r.events.chunks(track_id())[k];
+    let c = r.events.chunks(track_id()).expect("the chain reads")[k];
     let was = std::fs::metadata(path).expect("piece").modified().expect("mtime");
     let mut bytes = std::fs::read(path).expect("piece");
     bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
@@ -211,7 +211,7 @@ mod model {
             let root = tempfile::tempdir().expect("scratch");
             let done = finished(root.path(), 9);
             let r = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
-            let chunks: Vec<(u64, u64, i64, i64)> = r.events.chunks(track_id()).iter().map(|c| (c.first_item, c.first_item + c.count, c.first_tick, c.last_tick)).collect();
+            let chunks: Vec<(u64, u64, i64, i64)> = r.events.chunks(track_id()).unwrap().iter().map(|c| (c.first_item, c.first_item + c.count, c.first_tick, c.last_tick)).collect();
             let mut reads = r.events.event_reads(track_id()).expect("reads");
             let (mut rotten, mut found, mut good, mut held) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
             let range = span(-margin, ITEMS * 10 + margin);

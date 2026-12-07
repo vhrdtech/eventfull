@@ -91,7 +91,7 @@ impl ProjectIndex {
         let t = TapeReader::open(src).map_err(read_err)?;
         let mut pieces = Vec::with_capacity(t.pieces().len());
         for (piece, info) in t.pieces().iter().enumerate() {
-            pieces.push(match piece_found(&t, piece, 0, &mut damage)? {
+            pieces.push(match piece_found(&t, (piece, 0), false, &mut damage)? {
                 Some(f) => Some(file(src, info, f)?),
                 None => None,
             });
@@ -196,6 +196,7 @@ impl ProjectIndex {
                     let entries = merged(own, &f.every).filter_map(|n| f.found.entries.get(n as usize).copied()).collect();
                     PieceFound {
                         entries,
+                        pages: Vec::new(),
                         definitions: Arc::clone(&f.found.definitions),
                         hashes: Arc::clone(&f.found.hashes),
                         passed: Arc::clone(&f.found.passed),

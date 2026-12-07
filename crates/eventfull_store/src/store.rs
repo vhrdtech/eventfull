@@ -69,6 +69,9 @@ pub struct StoreOptions {
     /// Most bytes of the sums of 128-item blocks kept apart from the chunk bodies (`read/group_sums.rs`), at
     /// most [GROUP_SUMS_BYTES_MAX](crate::GROUP_SUMS_BYTES_MAX).
     pub group_sums_bytes_max: usize,
+    /// Most bytes of index entries each chain of a run reader keeps of the index pages it read for ranges of a series
+    /// track's chunks ([ChainReader::set_index_pages_bytes_max](crate::ChainReader::set_index_pages_bytes_max)).
+    pub index_pages_bytes_max: usize,
 }
 
 impl StoreOptions {
@@ -82,6 +85,7 @@ impl StoreOptions {
             read_alloc_bytes_max: crate::merge::READ_ALLOC_BYTES_MAX_DEFAULT,
             origin_cache_bytes_max: crate::origin::ORIGIN_CACHE_BYTES_DEFAULT,
             group_sums_bytes_max: crate::GROUP_SUMS_BYTES_MAX,
+            index_pages_bytes_max: crate::INDEX_PAGES_BYTES_DEFAULT,
         }
     }
 
@@ -354,6 +358,13 @@ impl Inner {
 impl Inner {
     /// Run `id` read from the project: its file, or the pieces of a memory project.
     pub(crate) fn open_run(&self, id: RunId) -> Result<RunReader, StoreError> {
+        let mut r = self.open_run_as_found(id)?;
+        r.set_index_pages_bytes_max(self.options.index_pages_bytes_max);
+        Ok(r)
+    }
+
+    /// Run `id` read from the project, its readers as they open.
+    fn open_run_as_found(&self, id: RunId) -> Result<RunReader, StoreError> {
         let project = self.project.inner();
         if let Some(path) = project.path() {
             let heads = project.run(id).map(|r| r.pruned).unwrap_or_default();
@@ -793,7 +804,7 @@ impl Store {
         let open = self.open_series(id);
         let mut reader = self.inner.open_run(id)?;
         if let Some(open) = open {
-            reader.set_open_series(open);
+            reader.set_open_series(open)?;
         }
         Ok(HeldRun { reader, run: id, _hold: self.inner.hold(id) })
     }

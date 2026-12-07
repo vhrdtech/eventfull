@@ -461,16 +461,16 @@ impl<'r> Readers<'r> {
         let mut out = self.run_figures(store, facts)?;
         let series = matches!(facts.kind, TrackShape::Series { .. });
         for f in &mut out {
-            f.run_bytes = self.run_bytes(store, f.run);
+            f.run_bytes = self.run_bytes(store, f.run)?;
             let Some(r) = self.run_reader(f.run) else { continue };
-            let t = r.track_bytes(facts.id);
+            let t = r.track_bytes(facts.id)?;
             if series {
                 f.bytes = t;
                 continue;
             }
             // the reads count what they hold; the run's reader every block the track owns in the file
             if t.disk.is_none() {
-                f.bytes.summaries_ram += r.chain_of(facts.id).summary_block_bytes(facts.id);
+                f.bytes.summaries_ram += r.chain_of(facts.id).summary_block_bytes(facts.id)?;
             }
             f.bytes.disk = t.disk;
         }
@@ -562,13 +562,15 @@ impl<'r> Readers<'r> {
     }
 
     /// What run `run` takes, every track of it ([RunReader::bytes]): a run being written is followed from its files
-    /// from now on, its items not sealed yet taken from the writer; None when it does not read.
-    fn run_bytes(&mut self, store: &Store, run: RunId) -> Option<TrackBytes> {
+    /// from now on, its items not sealed yet taken from the writer; None when it does not open, an error when a read of
+    /// it fails.
+    fn run_bytes(&mut self, store: &Store, run: RunId) -> Result<Option<TrackBytes>, StoreError> {
         if !self.runs.live.contains(&run) {
-            return self.run_reader(run).map(|r| r.bytes());
+            return self.run_reader(run).map(RunReader::bytes).transpose();
         }
         if let Entry::Vacant(v) = self.followed.entry(run) {
-            v.insert(store.read_run(run).ok()?);
+            let Ok(held) = store.read_run(run) else { return Ok(None) };
+            v.insert(held);
             self.sized.insert(run, true);
         }
         if let Some(asked) = self.sized.get_mut(&run) {
@@ -576,12 +578,16 @@ impl<'r> Readers<'r> {
         }
         let snap = match &mut self.snapshot {
             Some(s) => s,
-            None => self.snapshot.insert(store.snapshot().ok()?),
+            None => match store.snapshot() {
+                Ok(s) => self.snapshot.insert(s),
+                Err(_) => return Ok(None),
+            },
         };
         let open = snap.runs.get(&run).map_or(0, |r| r.tracks.values().map(|t| t.open.held_bytes()).sum());
-        let mut bytes = self.followed.get(&run)?.bytes();
+        let Some(held) = self.followed.get(&run) else { return Ok(None) };
+        let mut bytes = held.bytes()?;
         bytes.data_ram = bytes.data_ram.saturating_add(open);
-        Some(bytes)
+        Ok(Some(bytes))
     }
 
     /// The decoder of `facts`' items from `decoders`, chosen on first use and kept while `decoders` stay.
@@ -829,8 +835,10 @@ fn refresh_run(held: &mut HeldRun, open: Option<BTreeMap<TrackId, OpenSeries>>) 
             }
         }
     }
-    if let Some(open) = open {
-        held.set_open_series(open);
+    if let Some(open) = open
+        && held.set_open_series(open).is_err()
+    {
+        r.gone = true;
     }
     r
 }

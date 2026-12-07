@@ -30,7 +30,11 @@ pub(crate) fn assert_same<P: PieceSources + Sync, Q: PieceSources + Sync>(r: &Ch
         assert_eq!(r.records(n), fresh.records(n), "{at}: records of {n}");
     }
     for id in tracks {
-        assert_eq!(r.chunks(id), fresh.chunks(id), "{at}: chunks of {id:?}");
+        assert_eq!(
+            r.chunks(id).expect("the chain reads"),
+            fresh.chunks(id).expect("the chain reads"),
+            "{at}: chunks of {id:?}"
+        );
         match fresh.described().track_by_id(id).map(|d| &d.kind) {
             Some(TrackKindOwned::Events(_)) => {
                 assert_events_same(r, fresh, id, at);

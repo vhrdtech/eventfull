@@ -744,7 +744,17 @@ impl Passed {
 /// The tracks definition `record` defines, itself or in a [Declared](eventfull_core::Declared) item: each one's
 /// number, owner (zeros for the piece's) and whether its key is an entry track's.
 pub(crate) fn tracks_defined(record: &[u8]) -> Vec<(u32, [u8; 32], bool)> {
-    let track = |t: &TrackDefOwned| (t.number.get(), t.owner, is_entry_key(&t.key));
+    defs_of(record, |t| (t.number.get(), t.owner, is_entry_key(&t.key)))
+}
+
+/// The tracks definition `record` defines, as [tracks_defined] finds them: each one's identity id and whether it is a
+/// series.
+pub(crate) fn kinds_defined(record: &[u8]) -> Vec<(TrackId, bool)> {
+    defs_of(record, |t| (track_def_id(t), matches!(t.kind, ww_tape::TrackKindOwned::Series(_))))
+}
+
+/// `track` of each track definition `record` defines, itself or in a [Declared](eventfull_core::Declared) item.
+fn defs_of<T>(record: &[u8], track: impl Fn(&TrackDefOwned) -> T) -> Vec<T> {
     match DescribeOwned::from_ww_bytes_owned(record) {
         Ok(DescribeOwned::Track(t)) => vec![track(&t)],
         Ok(DescribeOwned::Item(item)) => declared_of(&item)
@@ -1157,6 +1167,13 @@ impl Described {
             }
         }
         changed
+    }
+
+    /// The numbers whose chunks it reads that its tracks of identity id `id` have, and whether it reads the store's
+    /// own numbers too, which no definition of it names ([Self::reads]).
+    pub(crate) fn numbers_of(&self, id: eventfull_core::TrackId) -> (Vec<u32>, bool) {
+        let numbers = self.tracks.iter().filter(|(_, d)| track_def_id(d) == id).map(|(n, _)| *n).collect();
+        (numbers, self.owner == TrackOwner::Piece)
     }
 
     /// The track with identity id `id`.

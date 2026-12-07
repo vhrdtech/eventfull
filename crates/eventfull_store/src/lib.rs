@@ -96,7 +96,7 @@ pub use read::{
     RunReader, SERIES_BLOCKS_KEPT, SampleRun, SamplesRead, SamplesVisited, Scanned, SealedEnd, Segment, Segments, SeriesColumns,
     SeriesReads, StateAt, SummaryNode, SummaryRead, TimesBatch, TimesIter, TrackBytes, TreeNode, TreeRead, Verified, tree_node_items,
 };
-pub use read::{GROUP_SUMS_BYTES_MAX, GroupSumsStats};
+pub use read::{GROUP_SUMS_BYTES_MAX, GroupSumsStats, INDEX_PAGES_BYTES_DEFAULT};
 pub use read_times::{Counting, OtherClock, ReadTimes, count_read_times, counts_read_times};
 pub use repeating::{
     REPEAT_DEPTH_MAX, REPEAT_HISTORY_BYTES_MAX_DEFAULT, Repeat, RepeatEnd, RepeatFinder, RepeatOptions, find_repeats, write_repeats,

@@ -18,6 +18,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - A sink at a rate shows a frame at slots past its end until the next frame starts (TL-105).
 - The frame view shows the latest-starting of two stand-ins for one frame, in either direction of play (TL-104).
+### Changed
+
+- **Breaking:** takes ww_tape 0.22.1: paged final indexes; 0.21.0 files read from checkpoints or a scan (TL-98).
+- A series track's chunks are paged: an open reads index page rows, not entries; a bounded cache holds pages (TL-98).
+- **Breaking:** `chunks`, `dropped`, `track_bytes`, `bytes`, `summary_block_bytes` and `directory_kept` return `Result` (TL-98).
+- **Breaking:** `set_open_series` and `series_blocks_in` return `Result`; `damage` returns a `Vec` (TL-98).
+
+### Added
+
+- `StoreOptions::index_pages_bytes_max`, `set_index_pages_bytes_max`, `index_pages_bytes`, `INDEX_PAGES_BYTES_DEFAULT`: the page cache's budget (TL-98).
+- `first_chunk`, `last_chunk` and `chunks_in` read a series track's chunks by item range (TL-98).
 
 ## [0.79.0] - 2026-12-06
 

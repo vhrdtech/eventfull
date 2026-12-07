@@ -522,7 +522,7 @@ impl Store {
         }) else {
             return Ok(None);
         };
-        let chunks = events.chunks(map);
+        let chunks = events.chunks(map)?;
         // the last chunk whose first stretch comes before, found probing the chunks' first stretches
         let (mut lo, mut hi) = (0usize, chunks.len());
         while lo < hi {
@@ -563,7 +563,7 @@ impl Store {
         let index = self.inner.run_index(run)?;
         let events = &index.reader.events;
         let unreadable = StoreError::Runs(RunRefused::Unreadable { run });
-        let Some(c) = events.chunks(map).get(at) else {
+        let Some(c) = events.chunks(map)?.get(at) else {
             return Err(unreadable);
         };
         let Ok(items) = events.chunk_columns(map, c, 0, None, &|_| true)? else {

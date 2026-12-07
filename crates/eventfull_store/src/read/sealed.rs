@@ -43,7 +43,7 @@ impl<P: PieceSources> ChainReader<P> {
             let tick = items.checked_sub(1).and_then(|i| last.grid.tick(series.period, ItemNum::new(i)));
             return Ok(SealedEnd { items, last_tick: tick, latest_end: tick });
         }
-        let chunks = self.chunks(track);
+        let chunks = self.chunks(track)?;
         if def.is_none() && chunks.is_empty() {
             return Err(StoreError::Refused(Refused::UnknownTrackId { id: track }));
         }
