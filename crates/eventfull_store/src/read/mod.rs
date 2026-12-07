@@ -252,7 +252,7 @@ pub struct ChainReader<P: PieceSources> {
     sources: P,
     mode: ReadMode,
     /// What ww_tape found in each source held, by source number; empty for one that didn't open
-    infos: Numbered<Arc<Vec<PieceInfo>>>,
+    infos: Numbered<Arc<Vec<KeptPiece>>>,
     /// Length of each source held when it was opened
     lens: Numbered<u64>,
     /// The pieces holding data, in chain order, numbered from the first source held: a [ChunkRef] names its piece by
@@ -442,7 +442,36 @@ pub(crate) struct PieceFound {
 
 /// What pass one found of a source: its pieces, its length, and in [ReadMode::Prefix] what each piece holds (None
 /// where its index doesn't read).
-pub(crate) type SourceFound = (Arc<Vec<PieceInfo>>, u64, Vec<Option<PieceFound>>);
+pub(crate) type SourceFound = (Arc<Vec<KeptPiece>>, u64, Vec<Option<PieceFound>>);
+
+/// A piece as a reader keeps it: as ww_tape found it, without its entries, its head read
+/// ([PieceInfo::head_read]), and what linking the chain needs of it.
+#[derive(Debug, Clone)]
+pub(crate) struct KeptPiece {
+    pub info: PieceInfo,
+    pub summary: Option<ww_tape::piece::PieceSummary>,
+}
+
+impl std::ops::Deref for KeptPiece {
+    type Target = PieceInfo;
+
+    fn deref(&self) -> &PieceInfo {
+        &self.info
+    }
+}
+
+/// The pieces of `t` as a reader keeps them. Reads each head the open left for later: linking the chain needs it.
+pub(crate) fn kept_pieces<S: ByteSource + ?Sized>(t: &TapeReader<&S>) -> Result<Arc<Vec<KeptPiece>>, StoreError>
+where
+    S::Error: core::fmt::Debug + Send + Sync + 'static,
+{
+    let kept = t.pieces().iter().enumerate().map(|(i, p)| {
+        // the head first: the copy keeps it
+        let summary = t.summary(i).map_err(read_err)?;
+        Ok(KeptPiece { info: p.without_entries(), summary })
+    });
+    kept.collect::<Result<Vec<_>, StoreError>>().map(Arc::new)
+}
 
 impl<P: PieceSources> ChainReader<P> {
     /// Read the pieces of `sources`, the files of one chain in any order, taking the pieces' own tracks
@@ -541,7 +570,12 @@ impl<P: PieceSources> ChainReader<P> {
             return Err(StoreError::Refused(Refused::OtherFormat { version }));
         }
         // nor a piece whose good head or close record doesn't read: ww_tape's layout before its format change
-        if let Some(error) = r.infos.iter().flat_map(|p| p.iter()).find_map(|p| p.head_error.or(p.close_error)) {
+        if let Some(error) = r
+            .infos
+            .iter()
+            .flat_map(|p| p.iter())
+            .find_map(|p| p.head_read().and_then(|h| h.error).or(p.close_error))
+        {
             return Err(StoreError::Refused(Refused::OtherLayout { error }));
         }
         let mut all: Vec<PieceAt> = Vec::new();
@@ -549,7 +583,7 @@ impl<P: PieceSources> ChainReader<P> {
         let mut headless = Vec::new();
         for (source, infos) in r.infos.numbered() {
             for (piece, p) in infos.iter().enumerate() {
-                match p.summary() {
+                match p.summary.clone() {
                     Some(s) => {
                         summaries.push(s);
                         all.push(PieceAt { source, piece });
@@ -565,7 +599,7 @@ impl<P: PieceSources> ChainReader<P> {
             order.extend(headless);
         } else if let [lone] = headless[..]
             && all.is_empty()
-            && r.infos.get(lone.source).and_then(|i| i.get(lone.piece)).is_some_and(is_lone)
+            && r.infos.get(lone.source).and_then(|i| i.get(lone.piece)).is_some_and(|p| is_lone(p))
         {
             // a lone tape is a whole recording: a chain of one piece, read by its index
             order.push(lone);
@@ -857,7 +891,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// What ww_tape found of piece number `i` of [Self::pieces].
     pub fn piece_info(&self, i: usize) -> Option<&PieceInfo> {
         let at = self.pieces.get(i)?;
-        self.infos.get(at.source)?.get(at.piece)
+        self.infos.get(at.source)?.get(at.piece).map(|p| &p.info)
     }
 
     /// How the chain ends: its last piece closed for a reason, continued in a piece not there, or unclosed (live or
@@ -881,7 +915,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// The tracks' rows in the head of the first piece held: where each one's items go on from.
     fn first_starts(&self) -> &[ww_tape::TrackStart] {
         self.piece_info(self.pieces.first())
-            .and_then(|p| p.head.as_ref())
+            .and_then(|p| p.head_read()?.head.as_ref())
             .map_or(&[], |(_, starts)| starts.as_slice())
     }
 
@@ -1822,7 +1856,7 @@ where
         }
     }
     // the entries go with each piece found: a reader keeps the pieces without them
-    Ok((Arc::new(t.pieces().iter().map(PieceInfo::without_entries).collect()), t.len(), entries))
+    Ok((kept_pieces(&t)?, t.len(), entries))
 }
 
 /// What pass one finds of piece `piece` of `t`, source `source`: None where its index doesn't read, which is damage.
@@ -1875,14 +1909,14 @@ where
 
 /// The owner a piece names in its head or its close; none when neither reads.
 pub(crate) fn piece_owner(p: &PieceInfo) -> Option<ww_tape::OwnerId> {
-    let head = p.head.as_ref().map(|(h, _)| h.ident.owner);
+    let head = p.head_read().and_then(|h| h.head.as_ref()).map(|(h, _)| h.ident.owner);
     head.or_else(|| p.close.as_ref().and_then(|(c, _)| c.ident).map(|i| i.owner))
 }
 
 /// Whether a piece is a lone tape, one a writer started without a piece head and closed: its close names no ident.
 /// A piece whose head is lost to damage has a close that names its ident.
 fn is_lone(p: &PieceInfo) -> bool {
-    p.head.is_none() && p.head_error.is_none() && p.close.as_ref().is_some_and(|(c, _)| c.ident.is_none())
+    p.head_read().is_some_and(|h| h.head.is_none() && h.error.is_none()) && p.close.as_ref().is_some_and(|(c, _)| c.ident.is_none())
 }
 
 /// Where [index_piece] puts what it takes.

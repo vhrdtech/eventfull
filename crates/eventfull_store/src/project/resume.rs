@@ -355,7 +355,10 @@ fn sealed_list<P: crate::PieceSources>(
         let loc = match &piece {
             Some((i, loc)) if *i == c.piece => Arc::clone(loc),
             _ => {
-                let seq = reader.piece_info(c.piece).and_then(|p| p.head.as_ref()).map_or(0, |(h, _)| h.ident.seq);
+                let seq = reader
+                    .piece_info(c.piece)
+                    .and_then(|p| p.head_read()?.head.as_ref())
+                    .map_or(0, |(h, _)| h.ident.seq);
                 let loc = Arc::new(PieceLoc { run: shared.id, chain: number, home: home.clone(), seq });
                 piece = Some((c.piece, Arc::clone(&loc)));
                 loc

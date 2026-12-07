@@ -792,7 +792,7 @@ impl ProjectFollower {
         let mut buf = Vec::new();
         for (piece, e) in entries {
             let Some(info) = index.infos().get(*piece) else { continue };
-            if let Some((h, _)) = &info.head {
+            if let Some((h, _)) = info.head_read().and_then(|h| h.head.as_ref()) {
                 self.piece = h.ident.seq;
             }
             let offset = info.start + e.offset;
@@ -1077,7 +1077,7 @@ fn stream_seed(path: &Path) -> Option<(ww_tape_fs::follow::FollowFrom, Vec<Seede
         if !damage.is_empty() {
             return None;
         }
-        let head = info.head.as_ref().map(|(h, _)| h.ident);
+        let head = t.head(piece).ok()?.head.as_ref().map(|(h, _)| h.ident);
         seed.push(Seeded::Piece(head.map_or(0, |i| i.seq), head.map(|i| i.owner)));
         for e in &found.entries {
             let offset = info.start.saturating_add(e.offset);

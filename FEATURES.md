@@ -1235,9 +1235,15 @@ checked against the code on 3 Dec 2026.
     in the open's damage. Series, 1 Mi chunks: a cold open makes 510 reads, not 1455; open 3.6 to 6.5 ms warm, not
     14.5 to 16.0; cold 20 to 84 ms, not 93 to 100 (build-1's disk varies run to run). Tested:
     `tests/it/chunk_list.rs` (`an_open_reads_each_definition_once`), `tests/it/salvage.rs`.
-  - A cold open still reads per piece: ww_tape's `TapeReader::open` (7 reads: the tail, the close, the piece's first
-    block twice), the final index's head and page rows, the records page and the series stretches. Rows read on first
-    use would save little: the definitions' entries need the head and a row in the same stretch of the file.
+  - ww_tape 0.27.0 (READ-12) opens a closed piece by its tail in 3 reads, not 7, and reads its head on first need.
+    eventfull still reads every piece's head at open, 1 read a piece: linking the chain needs it (`kept_pieces` in
+    `read/mod.rs`, for an open, the project index and a refresh).
+  - Benches at 1 Mi chunks, ww_tape 0.26.1 to 0.27.0 (alma-1b, a VM, 7 Dec 2026), medians of 3 interleaved runs:
+    - Series (34 pieces): cold open 510 to 338 reads; open 7.0 to 7.4 ms warm, 63 to 67 ms cold; first look 95 to
+      96 ms cold. The times do not change beyond run to run noise.
+    - Events: open 3.0 to 3.2 ms warm, 3.1 to 3.0 ms cold; first look 11.1 to 11.6 ms warm, 20.3 to 20.2 ms cold.
+  - A cold open still reads per piece: the tail, the close, the first block's header, the head, the final index's
+    head and page rows, the records page and the series stretches.
   - Lookups by ordinal in a paged directory answer from a group's facts where those say enough: a group without gaps
     holds every ordinal from its first to its end, a group of equal chunks gives a chunk's items by division. Zoomed
     out, the held ordinals and chunk counts at a segment block's ends so read no page; a leaf node over an ordinal

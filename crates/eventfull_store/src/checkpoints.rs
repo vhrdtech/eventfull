@@ -428,7 +428,8 @@ fn stated_units<S: ww_tape::ByteSource<Error: core::fmt::Debug + Send + Sync + '
 ) -> Result<Option<Vec<Stated>>, StoreError> {
     let mut out = Vec::new();
     for (i, p) in tape.pieces().iter().enumerate() {
-        let owned = p
+        let head = tape.head(i).map_err(read_err)?;
+        let owned = head
             .head
             .as_ref()
             .is_some_and(|(_, starts)| starts.iter().any(|t| t.track_id.get() == track.0 && t.owner.0 != [0; 32]));

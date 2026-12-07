@@ -31,7 +31,7 @@ use ww_tape::index::{IndexEntry, STATE_TRACK_ID};
 use ww_tape::{Block, BlockKind, ByteSource, OwnerId, PieceInfo, ReadError, RecordTrack, Slot, TapeReader};
 use ww_tape_fs::follow::FollowFrom;
 
-use super::{Damage, PieceFound, SourceFound, piece_found, piece_owner, read_err, source_err};
+use super::{Damage, KeptPiece, PieceFound, SourceFound, kept_pieces, piece_found, piece_owner, read_err, source_err};
 use crate::describe::{Described, Passed, tracks_defined};
 use crate::error::StoreError;
 use crate::sync::Guarded;
@@ -43,7 +43,7 @@ pub const PROJECT_INDEXES_MAX: usize = 4;
 /// A project file's pieces as [find_pieces] finds them, each piece's entries filed by owner.
 #[derive(Debug)]
 pub(crate) struct ProjectIndex {
-    infos: Arc<Vec<PieceInfo>>,
+    infos: Arc<Vec<KeptPiece>>,
     len: u64,
     /// What finding the pieces passed over: every reader reports it
     damage: Vec<Damage>,
@@ -56,9 +56,9 @@ pub(crate) struct ProjectIndex {
 /// Whether the scans that found `infos` passed over nothing before byte `at` of the file: no gap, no run dropped, no
 /// block taken in place of another, no piece of a format this build doesn't read. A follower starting at `at` takes
 /// what lies before from the pieces' indexes only then.
-pub(crate) fn scanned_clean(infos: &[PieceInfo], at: u64) -> bool {
+pub(crate) fn scanned_clean<'a>(infos: impl IntoIterator<Item = &'a PieceInfo>, at: u64) -> bool {
     infos
-        .iter()
+        .into_iter()
         .all(|i| i.version.is_none() && !i.gaps.iter().chain(&i.dropped_runs).any(|(o, _)| *o < at) && !i.replaced.iter().any(|o| *o < at))
 }
 
@@ -99,7 +99,9 @@ impl ProjectIndex {
         let t = TapeReader::open(src).map_err(read_err)?;
         let mut pieces = Vec::with_capacity(t.pieces().len());
         let mut known = super::known::KnownDefinitions::default();
-        for (piece, info) in t.pieces().iter().enumerate() {
+        // the entries are filed in `pieces`: a reader keeps the pieces without them
+        let infos = kept_pieces(&t)?;
+        for (piece, info) in infos.iter().enumerate() {
             pieces.push(match piece_found(&t, (piece, 0), true, (&mut known, &mut damage))? {
                 Some(f) => Some(file(src, info, f)?),
                 None => None,
@@ -110,18 +112,11 @@ impl ProjectIndex {
             Some(last) => FollowFrom::checkpoint(&t, last, 0).map_err(read_err)?,
             None => None,
         };
-        Ok(Self {
-            // the entries are filed in `pieces`: a reader keeps the pieces without them
-            infos: Arc::new(t.pieces().iter().map(PieceInfo::without_entries).collect()),
-            len: t.len(),
-            damage,
-            pieces,
-            from,
-        })
+        Ok(Self { infos, len: t.len(), damage, pieces, from })
     }
 
     /// The pieces as found.
-    pub(crate) fn infos(&self) -> &[PieceInfo] {
+    pub(crate) fn infos(&self) -> &[KeptPiece] {
         &self.infos
     }
 
@@ -137,7 +132,7 @@ impl ProjectIndex {
             p.as_ref()
                 .is_some_and(|f| !f.every.iter().any(|n| f.found.entries.get(*n as usize).is_none_or(|e| before(i.start, e.offset))))
         });
-        (self.damage.is_empty() && pieces && scanned_clean(&self.infos, at)).then_some(from)
+        (self.damage.is_empty() && pieces && scanned_clean(self.infos.iter().map(|p| &p.info), at)).then_some(from)
     }
 
     /// The blocks of definitions and entries that start before byte `at` of the file, in file order: each once, as

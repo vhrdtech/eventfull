@@ -21,6 +21,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** takes ww_tape 0.27.0: `piece_info` gives a `PieceInfo` without `head` fields; use `head_read` (TL-98).
+- A cold chain open makes 5 fewer reads a piece with ww_tape 0.27.0 (TL-98).
 - An open reads each definition once per chain; later pieces' copies of known definitions are not read (TL-98).
 - Damage in a piece's copy of definitions read before shows in `verify_pieces`, not in the open's damage (TL-98).
 - A series timeline takes each closed piece's stretches whole, reading no index entry or chunk head (TL-98).

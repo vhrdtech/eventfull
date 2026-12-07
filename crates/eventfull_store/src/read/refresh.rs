@@ -28,7 +28,7 @@ use ww_tape::index::IndexEntry;
 use ww_tape::{Block, BlockKind, ByteSource, Cut, FLAG_WITH_NEXT, FileBlocks, FileError, TapeReader};
 
 use super::held::Held;
-use super::{ChainReader, ChunkRef, PieceAt, PieceFound, ReadMode, SourceRead, chunk_ref, read_err, source_err};
+use super::{ChainReader, ChunkRef, KeptPiece, PieceAt, PieceFound, ReadMode, SourceRead, chunk_ref, read_err, source_err};
 use crate::describe::track_def_id;
 use crate::error::StoreError;
 use crate::read::{is_state_block, take_records, take_state};
@@ -102,7 +102,7 @@ pub(super) struct Saved {
     walked: Option<WalkedPiece>,
     /// The pieces of a source and its length as they were, when the refresh found them again
     /// ([ChainReader::find_again])
-    found_again: Option<(usize, Arc<Vec<ww_tape::PieceInfo>>, Option<u64>)>,
+    found_again: Option<(usize, Arc<Vec<KeptPiece>>, Option<u64>)>,
     infos_end: usize,
     lens_end: usize,
     pieces_end: usize,
@@ -131,6 +131,7 @@ struct WalkedPiece {
     cut: Option<u64>,
     close: Option<(ww_tape::piece::Close, Vec<ww_tape::piece::TrackRange>)>,
     close_error: Option<ww_tape::index::IndexError>,
+    summary: Option<ww_tape::piece::PieceSummary>,
     close_offset: Option<u64>,
 }
 
@@ -327,6 +328,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                 close: p.close.clone(),
                 close_error: p.close_error,
                 close_offset: p.close_offset,
+                summary: p.summary.clone(),
             })
         });
         Saved {
@@ -362,6 +364,8 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         }
         if let Some(w) = saved.walked {
             if let Some(p) = self.infos.get_mut(w.source).and_then(|p| Arc::make_mut(p).get_mut(w.piece)) {
+                p.summary = w.summary;
+                let p = &mut p.info;
                 p.end = w.end;
                 p.cut = w.cut;
                 p.close = w.close;
@@ -594,6 +598,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             walked => walked,
         };
         if let Some(p) = self.infos.get_mut(at.source).and_then(|p| Arc::make_mut(p).get_mut(at.piece)) {
+            let KeptPiece { info: p, summary } = p;
             p.end = end;
             p.cut = (end < len).then_some(end);
             match close {
@@ -601,6 +606,11 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                     p.close = Some(f);
                     p.close_error = None;
                     p.close_offset = Some(offset);
+                    // the chain links by the close read, the piece unclosed until its tail is
+                    if let (Some(s), Some((c, _))) = (summary, &p.close) {
+                        s.end = Some((c.reason, c.hash, c.next));
+                        s.unclosed = !p.is_closed();
+                    }
                 }
                 Some((Err(e), _)) => p.close_error = Some(e),
                 None => {}
@@ -648,7 +658,8 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             }
         }
         let len = self.lens.get(source).copied();
-        let old = std::mem::replace(self.infos.get_mut(source).expect("looked at above"), Arc::new(t.pieces().to_vec()));
+        let kept = super::kept_pieces(&t)?;
+        let old = std::mem::replace(self.infos.get_mut(source).expect("looked at above"), kept);
         if saved.found_again.is_none() {
             saved.found_again = Some((source, old, len));
         }
@@ -671,7 +682,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
     /// whole yet when it was looked at.
     fn unsettle_last(&mut self) {
         let Some((last, infos)) = self.infos.last() else { return };
-        if infos.iter().all(|p| p.summary().is_none()) && self.pieces.iter().all(|p| p.source != last) {
+        if infos.iter().all(|p| p.summary.is_none()) && self.pieces.iter().all(|p| p.source != last) {
             self.infos.truncate(last);
             self.lens.truncate(last);
         }
@@ -692,14 +703,14 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             found.push(f);
         }
         let last = self.infos.end().checked_sub(1);
-        if last.is_some_and(|l| l >= from && self.infos.get(l).is_none_or(|p| p.iter().all(|p| p.summary().is_none()))) {
+        if last.is_some_and(|l| l >= from && self.infos.get(l).is_none_or(|p| p.iter().all(|p| p.summary.is_none()))) {
             let l = last.expect("checked above");
             self.infos.truncate(l);
             self.lens.truncate(l);
             found.pop();
         }
         // another format or layout: an open refuses it
-        let refused = |p: &ww_tape::PieceInfo| p.version.is_some() || p.head_error.is_some() || p.close_error.is_some();
+        let refused = |p: &KeptPiece| p.version.is_some() || p.head_read().is_some_and(|h| h.error.is_some()) || p.close_error.is_some();
         if self.infos.numbered().filter(|(s, _)| *s >= from).flat_map(|(_, p)| p.iter()).any(refused) {
             return Ok(false);
         }
@@ -749,7 +760,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         let mut summaries = Vec::new();
         for (source, infos) in self.infos.numbered() {
             for (piece, p) in infos.iter().enumerate() {
-                if let Some(s) = p.summary() {
+                if let Some(s) = p.summary.clone() {
                     summaries.push(s);
                     all.push(PieceAt { source, piece });
                 }
