@@ -121,6 +121,9 @@ yoke = { version = "0.8", default-features = false, features = ["alloc", "derive
 libm = { version = "0.2", default-features = false }
 # Counts allocations in eventfull_selfperf's tests and eventfull_benchmarks: a global allocator over the system's,
 # no unsafe in either crate
+# eventfull_benchmarks' alloc-survey: the heap profiler behind its `dhat` feature, pure Rust; dhat-top reads its profiles
+dhat = { version = "0.3", default-features = false }
+serde_json = { version = "1", default-features = false, features = ["std"] }
 ve_alloc_count = { git = "https://github.com/vhrdtech/vhrd_egui", default-features = false }
 # The lane bodies' wgpu batch (eventfull_gpu): instanced shapes and range columns in one egui paint callback
 ve_gpu = { git = "https://github.com/vhrdtech/vhrd_egui", default-features = false }

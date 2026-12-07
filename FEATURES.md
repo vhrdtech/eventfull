@@ -2293,6 +2293,12 @@ steps; the same steps run in a window or headless with a report.
     the cache keeps `GENERATIONS_KEPT` generations, others go after a day unused.
   - Where: `eventfull_samples/src/cache.rs` (`copy_folder`, `prune`).
   - Tested: `eventfull_samples/tests/it/cache.rs` `copied_leaves_nothing_in_the_temp_dir`.
+- ✅ **BUILD-9 allocation-survey**
+  - `eventfull_benchmarks alloc-survey` counts allocations and bytes per unit of each store, view and ww_tape path:
+    ingest per push and chunk, open, close, reads, segments, lane layout and paint, tape writes and reads.
+  - With feature `dhat` it writes a dhat profile per path; `dhat-top FILE` ranks its sites with their callers.
+  - Where: `crates/eventfull_benchmarks/src/` (`alloc_survey.rs`, `dhat_top.rs`, `tape_defs.rs`, `allocs.rs`).
+  - Tested: run on build-1 (7 Dec 2026), counts matching between the counting allocator and dhat.
 
 ## Event table (`TBL`)
 

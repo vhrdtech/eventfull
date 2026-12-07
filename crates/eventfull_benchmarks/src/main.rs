@@ -56,11 +56,13 @@
 #![expect(clippy::indexing_slicing, reason = "bench loops index buffers whose bounds the code itself sets")]
 #![expect(clippy::print_stdout, reason = "a bench binary: each bench prints its own report as it runs")]
 
+mod alloc_survey;
 mod allocs;
 mod bits;
 mod blocking;
 mod codec;
 mod data;
+mod dhat_top;
 mod event_lane;
 mod event_reads;
 mod frame_index;
@@ -95,6 +97,7 @@ mod store_live;
 mod store_open;
 mod store_overlap;
 mod summary_kernel;
+mod tape_defs;
 mod timing;
 mod track;
 mod view_bins;
@@ -397,6 +400,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let v = data::parse_journal(&args[2])?;
             data::save_i64(&args[3], &v)?;
         }
+        Some("alloc-survey") => alloc_survey::run(args.get(2).map_or(".", String::as_str))?,
+        Some("dhat-top") => dhat_top::run(args.get(2).ok_or("dhat-top FILE [N]")?, args.get(3).map(|s| s.parse()).transpose()?)?,
         Some("simd") => simd::run(),
         Some("widths") => {
             let dir = &args[2];
