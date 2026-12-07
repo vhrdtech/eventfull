@@ -6,6 +6,9 @@
 //! starts first, as are forward and backward iteration of every item and every node of every tree level; then the
 //! same operations are timed, and a lane's warm frame: segments of 2000 points, the same reader and window. Compare with time-storage.md (*Results per workload*): get 2 to 25 ns, lower bound 15
 //! to 220 ns, iteration 0.73 ns per event forward and 1.07 backward.
+//!
+//! `WARM=k` times warm count and segments alone, `k` rounds, nothing checked: what a profile or a comparison of two
+//! builds on one pinned core runs. `WORKLOAD=` picks one workload, `N=` sets the items.
 
 use std::hint::black_box;
 use std::time::Instant;
@@ -81,6 +84,7 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         ("spans-gaps", eventfull_datagen::spans_gaps(n, 3), EventsDef { ends: Ends::Spans, flags: true }),
     ];
     let only = std::env::var("WORKLOAD").ok();
+    let warm_rounds = std::env::var("WARM").ok().and_then(|v| v.parse::<usize>().ok());
     for (label, load, kind) in loads {
         if only.as_deref().is_some_and(|o| o != label) {
             continue;
@@ -133,6 +137,10 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
             .collect();
         let idx: Vec<u64> = (0..QUERIES).map(|_| rng.next_u64() % n as u64).collect();
         let case = Case { label, starts, ends: &ends, ts: &ts, idx: &idx };
+        if let Some(rounds) = warm_rounds {
+            time_warm(&case, &reads, rounds);
+            continue;
+        }
         check_queries(&case, &reads)?;
         check_walks(&case, &reads)?;
         check_tree(&case, &r, id)?;
@@ -249,10 +257,7 @@ fn time(
     let last = ns_per(QUERIES, |i| reads.last_at_or_before(c.ts[i]).ok().flatten().unwrap_or(0));
     let get = ns_per(QUERIES, |i| reads.start(c.idx[i]).ok().flatten().map_or(0, |t| t as u64));
     let get_times = ns_per(QUERIES, |i| reads.times(c.idx[i]).ok().flatten().map_or(0, |t| t.start as u64));
-    let count = ns_per(QUERIES / 2, |i| {
-        let (a, b) = (c.ts[2 * i].min(c.ts[2 * i + 1]), c.ts[2 * i].max(c.ts[2 * i + 1]) + 1);
-        TickSpan::new(Tick(a), Tick(b)).and_then(|s| reads.count(s).ok().map(|c| c.items)).unwrap_or(0)
-    });
+    let count = warm_count(c, reads);
     // the same queries on the plain sorted starts, in the same conditions: what the ratios are against
     let raw_lower = ns_per(QUERIES, |i| starts.partition_point(|s| *s < c.ts[i]) as u64);
     let raw_get = ns_per(QUERIES, |i| starts[c.idx[i] as usize] as u64);
@@ -316,17 +321,7 @@ fn time(
             .map(|(l, _)| r.event_tree(id, *l, 0..n as u64).map_or(0, |t| t.nodes.len() as u64))
             .sum()
     });
-    // a lane's warm frame: segments of 2000 points at 1, 100 and 500 items a point, the same window each frame
-    let frame = |per_px: usize| -> f64 {
-        let a = n / 3;
-        let b = (a + per_px * 2000).min(n - 1);
-        let Some(range) = TickSpan::new(Tick(starts[a]), Tick(starts[b])) else {
-            return 0.0;
-        };
-        let window = ((starts[b] - starts[a]).cast_unsigned() / 2000).max(1);
-        ns_per(20, |_| reads.segments(range, window).map_or(0, |s| s.filter_map(Result::ok).count() as u64)) / 1000.0
-    };
-    let segs = [1, 100, 500].map(frame);
+    let segs = warm_segments(starts, reads);
     println!(
         "{label:16} {n} items, {:.2} B/item on disk, write {write_ns:.1} ns/item | get {get:.1} ns (start, end, flags {get_times:.1} ns), lower bound {lower:.1} ns, \
          last at or before {last:.1} ns, count {count:.1} ns, forward {fwd:.2} ns/item, backward {back:.2} ns/item, \
@@ -340,4 +335,38 @@ fn time(
         segs[2]
     );
     Ok(())
+}
+
+/// Count of `QUERIES / 2` random spans, ns per call.
+fn warm_count(c: &Case<'_>, reads: &EventReads<'_>) -> f64 {
+    ns_per(QUERIES / 2, |i| {
+        let (a, b) = (c.ts[2 * i].min(c.ts[2 * i + 1]), c.ts[2 * i].max(c.ts[2 * i + 1]) + 1);
+        TickSpan::new(Tick(a), Tick(b)).and_then(|s| reads.count(s).ok().map(|c| c.items)).unwrap_or(0)
+    })
+}
+
+/// A lane's warm frame: segments of 2000 points at 1, 100 and 500 items a point, the same window each frame, µs each.
+fn warm_segments(starts: &[i64], reads: &EventReads<'_>) -> [f64; 3] {
+    let n = starts.len();
+    [1, 100, 500].map(|per_px: usize| {
+        let a = n / 3;
+        let b = (a + per_px * 2000).min(n - 1);
+        let Some(range) = TickSpan::new(Tick(starts[a]), Tick(starts[b])) else {
+            return 0.0;
+        };
+        let window = ((starts[b] - starts[a]).cast_unsigned() / 2000).max(1);
+        ns_per(20, |_| reads.segments(range, window).map_or(0, |s| s.filter_map(Result::ok).count() as u64)) / 1000.0
+    })
+}
+
+/// Warm count and segments alone, `rounds` times, nothing checked: what a profile or a comparison of two builds runs.
+fn time_warm(c: &Case<'_>, reads: &EventReads<'_>, rounds: usize) {
+    for round in 0..rounds {
+        let count = warm_count(c, reads);
+        let [s1, s100, s500] = warm_segments(c.starts, reads);
+        println!(
+            "{:16} round {round}: count {count:.1} ns | segments warm, 2000 points at 1, 100, 500 items a point: {s1:.1}, {s100:.1}, {s500:.1} µs",
+            c.label
+        );
+    }
 }
