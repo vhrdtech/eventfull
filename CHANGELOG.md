@@ -34,6 +34,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Item tree reads take summary blocks by item range; `event_tree_levels` reads no index page (TL-98).
 - An events track's reads search its chunk directory per index page group, not the whole list (TL-98).
 - Warm event reads keep each opened index page group and look chunks up without a lock (TL-98).
+- Warm event counts and segments are back to their speed before paged chunk directories (TL-98).
 - Relation lookups by item, range relation value or time read only the index pages that may hold the answer (TL-98).
 - `state_at` searches a state track's items by start, kept per reader, instead of building every item (TL-98).
 - `alloc-survey` and `dhat-top` benchmarks: allocations per store, view and ww_tape path, sites ranked with callers (BUILD-9).

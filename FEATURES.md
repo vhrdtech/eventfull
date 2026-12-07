@@ -1189,6 +1189,14 @@ checked against the code on 3 Dec 2026.
     periodic count 1233 to 1268 ns (within noise), scan 0.74 to 0.70 ns/item; `store_open` closed 1 h 5.0 to 1.0 ms.
     Segments of 2000 points, warm, at 1, 100 and 500 items a point: bursty 29, 695, 285 to 41, 952, 498 µs; periodic
     124, 491, 287 to 172, 690, 524 µs. Each directory lookup costs about 5 ns more, about 12 of them a segment.
+  - Warm count and segments are back to their speed before paging. A walk lends each chunk it finds instead of
+    copying it. Count joins whole groups at once and sums verdict counts packed in one word per cell segment.
+  - Bench `event_reads`, before paging to after, interleaved on one pinned core, best: bursty count 1256 to 1304 ns
+    (median 1500 to 1340), periodic 1057 to 991 ns; segments at 1, 100 and 500 items a point bursty 33, 742, 339 to
+    31, 669, 289 µs, periodic 128, 480, 331 to 108, 471, 278 µs.
+  - Where: `read/events/mod.rs` (`each_chunk_span`, `count`), `paged_dir.rs` (`try_tally`), `verdicts.rs`
+    (`Cells::counts`). Tested: `read/events/paged_tests.rs` (`a_tally_over_groups_adds_up_its_chunks_verdicts`),
+    `verdicts.rs` (`counts_past_a_lane_hold_every_verdict`).
   - `state_at` reads no page of a chunk list: it reads the pages of the state track's puts that reach its tick
     (TL-194).
   - Where: `eventfull_store/src/read/mod.rs` (`state_at`, `state_order`). Tested: `tests/it/chunk_list.rs`

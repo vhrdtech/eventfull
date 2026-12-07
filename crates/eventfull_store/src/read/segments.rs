@@ -388,16 +388,11 @@ fn fill_sums<'r>(
         }
         Ok::<(), StoreError>(())
     };
-    let parts = reads.chunk_spans(&block, near)?.map(|p| p.map(|(c, span)| (Some(c), span)));
-    let open = block.start.max(open.start)..block.end.min(open.end);
-    let open = (!open.is_empty()).then_some(Ok((None, open)));
-    for part in parts.chain(open) {
-        let (ci, span) = part?;
-        if judge(ci.as_ref(), &span)? {
-            each(&span, leaves, &mut |_| Ok(unknown))?;
-            continue;
+    let mut fill = |c: Option<&Located<'r>>, span: Range<u64>| {
+        if judge(c, &span)? {
+            return each(&span, leaves, &mut |_| Ok(unknown));
         }
-        let kept = match &ci {
+        let kept = match c {
             Some(c) => reads.block_sums(c, shift, span.clone(), |b, g| {
                 let leaf = leaves.get_mut(((b - base) >> shift) as usize).expect("a leaf per block");
                 let part = Small {
@@ -412,9 +407,16 @@ fn fill_sums<'r>(
             })?,
             None => false,
         };
-        if !kept {
-            each(&span, leaves, &mut |part| items_sum(reads, part, decoded))?;
+        if kept {
+            Ok(())
+        } else {
+            each(&span, leaves, &mut |part| items_sum(reads, part, decoded))
         }
+    };
+    reads.each_chunk_span(&block, near, |c, span| fill(Some(c), span))?;
+    let open = block.start.max(open.start)..block.end.min(open.end);
+    if !open.is_empty() {
+        fill(None, open)?;
     }
     Ok(())
 }

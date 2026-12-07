@@ -36,3 +36,37 @@ fn a_paged_entry_differing_from_the_first_is_refused() {
     );
     assert_eq!(reads.start(last + 10).expect("the first reader reads on"), Some(10 * (last + 10).cast_signed()));
 }
+
+/// A paged directory's tally of any chunks over many groups, some of their chunks checked, adds up their verdicts; its
+/// ticks are those of its entries. Fails with groups joined past the range's last chunk or a group's cells counted twice.
+#[test]
+fn a_tally_over_groups_adds_up_its_chunks_verdicts() {
+    use crate::read::directory::Tally;
+    use crate::read::paged_dir::{PagedView, Ticks, TrackPages};
+    const ITEMS: i64 = 400 * 50;
+    let id = crate::describe::track_def_id(&def());
+    let root = tempfile::tempdir().expect("scratch");
+    let reader = run_with(root.path(), 50, ITEMS);
+    let reads = reader.event_reads(id).expect("reads");
+    for r in [0..120, 3000..9000, 15_000..15_100, 19_990..20_000] {
+        reads.verify(r).expect("verify");
+    }
+    let dir = reader.paged_dir(id).expect("the directory");
+    let pages = TrackPages { chain: &reader, track: id };
+    let view = PagedView { dir: &dir, open: &pages };
+    let n = dir.len();
+    assert_eq!(n, 400, "a chunk per 50 items");
+    assert!(dir.group_count() > 3, "groups: {}", dir.group_count());
+    let verdicts: Vec<_> = (0..n).map(|i| view.try_verdict(i).expect("a verdict")).collect();
+    for a in (0..n).step_by(7) {
+        for b in (a..=n + 3).step_by(13) {
+            let mut want = Tally::default();
+            verdicts.get(a..b.min(n)).expect("within").iter().for_each(|v| want.add(*v));
+            assert_eq!(view.try_tally(a..b).expect("a tally"), want, "chunks {a}..{b}");
+        }
+    }
+    let entries = (0..n).map(|i| view.try_entry(i).expect("an entry").expect("listed"));
+    let want = entries.fold(Ticks::default(), |t, e| t.with(e.first_tick, e.last_tick, e.latest_end));
+    assert_eq!(dir.ticks(), Some(want));
+    assert_eq!(view.try_gaps_in(0..n).expect("gaps"), Vec::<usize>::new());
+}

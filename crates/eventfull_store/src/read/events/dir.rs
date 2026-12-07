@@ -18,9 +18,6 @@ use crate::verdicts::{Answer, TrackVerdicts, Verdict, VerdictCell};
 /// A gap before a chunk: the last start before it, its items' ordinals and the first start after it, where known.
 pub(super) type Gap = (Option<i64>, Range<u64>, Option<i64>);
 
-/// A chunk holding part of a range of items, found, and the ordinals of the part it holds.
-pub(super) type ChunkSpan<'d> = (Located<'d>, Range<u64>);
-
 /// Fetches a copy of the bytes of the chunk named `K`.
 pub(crate) type Fetch<'a, K> = Box<dyn Fn(K, Copy, Keep) -> Result<Fetched, StoreError> + Send + Sync + 'a>;
 
