@@ -36,8 +36,17 @@ cargo run --release -p eventfull_benchmarks -- store-open-runs SCRATCH [RUNS]
 cargo run --release -p eventfull_benchmarks -- store-open-file PROJECT
 cargo run --release -p eventfull_benchmarks -- store-open-write COPY-OF-PROJECT
 cargo run --release -p eventfull_benchmarks -- simd
+cargo run --release -p eventfull_benchmarks -- alloc-survey SCRATCH
+DHAT_DIR=OUT CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo run --release -p eventfull_benchmarks --features dhat -- alloc-survey SCRATCH
+cargo run --release -p eventfull_benchmarks -- dhat-top OUT/dhat-series-ingest.json [N]
 RUSTFLAGS="-C target-cpu=x86-64-v3" cargo run --release -p eventfull_benchmarks -- simd
 ```
+
+## Allocation survey
+
+`alloc-survey SCRATCH` prints a table of allocations and bytes per unit for each path (BUILD-9): series and events ingest per push and chunk into a project file and into a memory run, close, open, series timeline, summaries, columns and samples, event reads and segments, event and series lane layout alone and with paint, ww_tape chunk and records writes, open, entries and block reads. The counting allocator counts every thread.
+
+Built with `--features dhat`, the same run writes `dhat-PATH.json` per path into `DHAT_DIR`; `line-tables-only` debug info gives the stacks their lines. `dhat-top FILE [N]` ranks a profile's sites by allocations and by bytes: a site is the innermost frame outside the standard library with its caller, printed with the heaviest stack's callers. The files also open in dhat's own viewer (`dh_view.html`).
 
 ## SIMD decoding
 

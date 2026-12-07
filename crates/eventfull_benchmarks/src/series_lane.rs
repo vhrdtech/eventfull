@@ -48,7 +48,7 @@ const ACROSS_H_PX: f64 = 72.0;
 const ACROSS_V_PX: f64 = 150.0;
 
 /// The input of a lane of `clock`'s phase currents over `axis`, `across` points thick.
-fn lane_input<'a>(
+pub(crate) fn lane_input<'a>(
     (axis, clock): (&'a TimeAxis, &'a Clock),
     (orientation, across_px): (Orientation, f64),
     channels: Channels,

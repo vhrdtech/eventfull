@@ -27,7 +27,7 @@ use crate::data::Rng;
 const N: usize = 10_000_000;
 const QUERIES: usize = 1 << 20;
 
-fn def(number: u32, label: &str, kind: EventsDef) -> TrackDefOwned {
+pub(crate) fn def(number: u32, label: &str, kind: EventsDef) -> TrackDefOwned {
     TrackDefOwned {
         number: ww_tape::TrackNum::new(number),
         key: ww_tape::track_key(0xbe7c, &[ww_tape::Segment::Name(label)]),

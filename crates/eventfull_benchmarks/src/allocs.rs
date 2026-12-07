@@ -1,12 +1,40 @@
 //! Allocations counted per call, for the lane and store read benches: what a per-frame bump allocator would save.
 //!
 //! The global allocator is a counting one over the system's (`ve_alloc_count`), installed in this binary only. It
-//! counts every thread of the process, so a bench that runs worker threads (the GPU driver's) includes them.
+//! counts every thread of the process, so a bench that runs worker threads (the GPU driver's) includes them. With the
+//! `dhat` feature the global allocator is dhat's instead, and [count] reads its totals: only while a profiler runs, as
+//! `alloc-survey` starts one around each measured part.
 
 use std::fmt;
 
+#[cfg(not(feature = "dhat"))]
 #[global_allocator]
 static GLOBAL: ve_alloc_count::CountingAlloc = ve_alloc_count::CountingAlloc;
+
+// the counting allocator stays a dependency for the build without the feature
+#[cfg(feature = "dhat")]
+use ve_alloc_count as _;
+
+#[cfg(feature = "dhat")]
+#[global_allocator]
+static GLOBAL: dhat::Alloc = dhat::Alloc;
+
+/// Allocations and bytes asked for since the process started.
+#[cfg(not(feature = "dhat"))]
+fn totals() -> (u64, u64) {
+    ve_alloc_count::totals().expect("CountingAlloc is the global allocator")
+}
+
+/// Allocations and bytes asked for since the running profiler started.
+///
+/// # Panics
+///
+/// When no dhat profiler runs.
+#[cfg(feature = "dhat")]
+fn totals() -> (u64, u64) {
+    let s = dhat::HeapStats::get();
+    (s.total_blocks, s.total_bytes)
+}
 
 /// What one call allocated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -26,9 +54,9 @@ impl fmt::Display for Allocs {
 
 /// Runs `f` once and returns what it allocated, on any thread.
 pub(crate) fn count(f: impl FnOnce()) -> Allocs {
-    let before = ve_alloc_count::totals().expect("CountingAlloc is the global allocator");
+    let before = totals();
     f();
-    let after = ve_alloc_count::totals().expect("CountingAlloc is the global allocator");
+    let after = totals();
     Allocs { count: after.0 - before.0, bytes: after.1 - before.1 }
 }
 
@@ -38,7 +66,7 @@ pub(crate) fn median(mut all: Vec<Allocs>) -> Allocs {
     all.get(all.len() / 2).copied().unwrap_or_default()
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "dhat")))]
 mod tests {
     use super::*;
 
