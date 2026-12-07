@@ -4,7 +4,7 @@
 //!
 //! Every lower bound, last at or before, count and get of 1 M random queries is checked against the plain sorted
 //! starts first, as are forward and backward iteration of every item and every node of every tree level; then the
-//! same operations are timed. Compare with time-storage.md (*Results per workload*): get 2 to 25 ns, lower bound 15
+//! same operations are timed, and a lane's warm frame: segments of 2000 points, the same reader and window. Compare with time-storage.md (*Results per workload*): get 2 to 25 ns, lower bound 15
 //! to 220 ns, iteration 0.73 ns per event forward and 1.07 backward.
 
 use std::hint::black_box;
@@ -316,14 +316,28 @@ fn time(
             .map(|(l, _)| r.event_tree(id, *l, 0..n as u64).map_or(0, |t| t.nodes.len() as u64))
             .sum()
     });
+    // a lane's warm frame: segments of 2000 points at 1, 100 and 500 items a point, the same window each frame
+    let frame = |per_px: usize| -> f64 {
+        let a = n / 3;
+        let b = (a + per_px * 2000).min(n - 1);
+        let Some(range) = TickSpan::new(Tick(starts[a]), Tick(starts[b])) else {
+            return 0.0;
+        };
+        let window = ((starts[b] - starts[a]).cast_unsigned() / 2000).max(1);
+        ns_per(20, |_| reads.segments(range, window).map_or(0, |s| s.filter_map(Result::ok).count() as u64)) / 1000.0
+    };
+    let segs = [1, 100, 500].map(frame);
     println!(
         "{label:16} {n} items, {:.2} B/item on disk, write {write_ns:.1} ns/item | get {get:.1} ns (start, end, flags {get_times:.1} ns), lower bound {lower:.1} ns, \
          last at or before {last:.1} ns, count {count:.1} ns, forward {fwd:.2} ns/item, backward {back:.2} ns/item, \
          scan {scan_fwd:.2} ns/item, back {scan_back:.2} ns/item, \
-         every tree level {:.0} µs ({} levels) | codec get {direct_get:.1} ns, raw get {raw_get:.1} ns, raw lower bound {raw_lower:.1} ns",
+         every tree level {:.0} µs ({} levels) | codec get {direct_get:.1} ns, raw get {raw_get:.1} ns, raw lower bound {raw_lower:.1} ns | segments warm, 2000 points at 1, 100, 500 items a point: {:.1}, {:.1}, {:.1} µs",
         bytes as f64 / n as f64,
         tree_ns / 1000.0,
-        levels.len()
+        levels.len(),
+        segs[0],
+        segs[1],
+        segs[2]
     );
     Ok(())
 }
