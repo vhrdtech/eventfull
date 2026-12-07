@@ -513,11 +513,11 @@ fn write_states(root: &Path) -> RunClosed {
     w.close(CloseAs::Closed).expect("close")
 }
 
-/// A fresh reader's `state_at` reads no index page: the puts are listed at open by their entries, the item in force
-/// found by a search of the track's puts by tick. Each answer is that of the items listed, the newest start at or before
-/// the tick and the last written of one start, as a salvage that walked every block answers too.
+/// A fresh reader's `state_at` reads no page of a chunk list: the item in force is found by the pages of the track's
+/// puts. Each answer is that of the items listed, the newest start at or before the tick and the last written of one
+/// start, as a salvage that walked every block answers too.
 #[test]
-fn a_state_at_reads_no_index_page() {
+fn a_state_at_reads_no_chunk_list_page() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write_states(root.path());
     let walked = open(root.path(), &done, ReadMode::Salvage);
@@ -535,7 +535,8 @@ fn a_state_at_reads_no_index_page() {
     assert_eq!(items, walked.events.items(id, None).expect("items").items, "the items a walk lists");
     for (t, got) in asks.iter().zip(&answers) {
         let want = items.iter().filter(|i| i.start <= *t).max_by_key(|i| (i.start, i.ordinal));
-        assert_eq!(common::whole(got.clone()).as_ref(), want, "at {t}");
+        let got_item = common::whole(got.clone()).map(|v| (v.start, v.payload));
+        assert_eq!(got_item, want.map(|i| (i.start, i.payload.clone())), "at {t}");
         assert_eq!(
             *got,
             walked.events.state_at(id, Tick(*t)).expect("the state reads").expect("a state track"),
@@ -589,6 +590,91 @@ fn an_open_reads_no_block_of_puts() {
     assert!(
         (1..=blocks).contains(&n),
         "the whole list reads each block of puts once at most: {n} reads of {blocks}"
+    );
+}
+
+/// The pieces of the project file under `root` as sources counting the reads of their pages of puts' index entries,
+/// and the number of such pages.
+fn counted_put_pages(root: &Path) -> (crate::series_verdicts::Counted, usize) {
+    let pieces: Vec<Arc<[u8]>> = common::project_pieces(root).into_iter().map(Arc::from).collect();
+    let mut watched = Vec::new();
+    for (source, bytes) in pieces.iter().enumerate() {
+        let t = ww_tape::TapeReader::open(&bytes[..]).expect("a piece");
+        let start = t.pieces()[0].start;
+        let pages = t.piece_pages(0).expect("pages");
+        let puts = pages.iter().filter(|p| p.track_id == ww_tape::index::STATE_TRACK_ID && p.key.state_track != 0);
+        let spans = puts.map(|p| p.span().expect("a closed piece's page"));
+        watched.extend(spans.map(|(at, len)| (source, start + at..start + at + len)));
+    }
+    let pages = watched.len();
+    let counted = crate::series_verdicts::Counted {
+        pieces,
+        chunks: Arc::new(Mutex::new(watched)),
+        reads: Arc::new(AtomicUsize::new(0)),
+    };
+    (counted, pages)
+}
+
+/// An open reads no page of puts' index entries; a `state_at` reads the few pages whose rows reach its tick and keeps
+/// them, and answers as a walk does. Fails with an open that lists every put (TL-194).
+#[test]
+fn a_state_at_reads_only_the_pages_reaching_its_tick() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write_states(root.path());
+    let (counted, pages) = counted_put_pages(root.path());
+    assert!(pages >= 100, "{pages} pages of puts");
+    let reads = Arc::clone(&counted.reads);
+    let r = ChainReader::open_as(counted, ReadMode::Prefix, TrackOwner::Of(done.id.to_tape())).expect("open");
+    assert_eq!(reads.load(Ordering::Relaxed), 0, "pages of puts read by an open");
+    let walked = open(root.path(), &done, ReadMode::Salvage);
+    let id = common::state_id();
+    for t in [PUTS / 2 * 60 + 30, PUTS / 3 * 60, 59, PUTS * 60] {
+        let before = reads.load(Ordering::Relaxed);
+        let got = r.state_at(id, Tick(t)).expect("the state reads").expect("a state track");
+        let n = reads.load(Ordering::Relaxed) - before;
+        assert!((1..=4).contains(&n), "at {t}: {n} pages read of {pages}");
+        assert_eq!(got, walked.events.state_at(id, Tick(t)).expect("the state reads").expect("a state track"), "at {t}");
+        let again = reads.load(Ordering::Relaxed);
+        r.state_at(id, Tick(t)).expect("the state reads");
+        assert_eq!(reads.load(Ordering::Relaxed), again, "at {t}: the pages kept");
+    }
+    let before = reads.load(Ordering::Relaxed);
+    let none = r.state_at(id, Tick(-1)).expect("the state reads").expect("a state track");
+    assert_eq!((none.item, none.whole), (None, true));
+    assert_eq!(reads.load(Ordering::Relaxed), before, "no page reaches a tick before every put");
+}
+
+/// A page of puts that doesn't read when a read needs it is damage, and no state of the chain is whole from then on:
+/// its puts are not known. The items of the other pages stay.
+#[test]
+fn a_page_of_puts_that_does_not_read_is_damage() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write_states(root.path());
+    let (counted, pages) = counted_put_pages(root.path());
+    let (source, bad) = counted.chunks.lock().expect("no panic holds it")[pages / 2].clone();
+    let mut pieces: Vec<Vec<u8>> = counted.pieces.iter().map(|p| p.to_vec()).collect();
+    let at = usize::try_from(bad.start).expect("an offset in memory");
+    pieces[source][at] ^= 0xff;
+    let counted = crate::series_verdicts::Counted { pieces: pieces.into_iter().map(Arc::from).collect(), ..counted };
+    let r = ChainReader::open_as(counted, ReadMode::Prefix, TrackOwner::Of(done.id.to_tape())).expect("open");
+    let id = common::state_id();
+    assert!(
+        r.state_at(id, Tick(59)).expect("the state reads").expect("a state track").whole,
+        "the bad page not read yet"
+    );
+    let items = r.items(id, None).expect("items").items;
+    let walked = open(root.path(), &done, ReadMode::Salvage);
+    let all = walked.events.items(id, None).expect("items").items;
+    assert!(items.len() < all.len() && items.len() + 4 >= all.len(), "{} items of {}", items.len(), all.len());
+    let len = bad.end - bad.start;
+    assert!(
+        r.damage().iter().any(|d| d.source == source && d.offset == bad.start && d.len == len),
+        "the page is damage: {:?}",
+        r.damage()
+    );
+    assert!(
+        !r.state_at(id, Tick(59)).expect("the state reads").expect("a state track").whole,
+        "a put may be missing"
     );
 }
 

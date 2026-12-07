@@ -237,7 +237,8 @@ impl ProjectIndex {
                     let stretches = stretches.map(|(id, s)| (*id, s.clone())).collect();
                     PieceFound {
                         entries,
-                        pages: super::chunk_list::PagesFound { pages, stretches },
+                        // every reader takes the puts of the state tracks it reads, by number
+                        pages: super::chunk_list::PagesFound { pages, stretches, puts: f.found.pages.puts.clone() },
                         definitions: Arc::clone(&f.found.definitions),
                         hashes: Arc::clone(&f.found.hashes),
                         passed: Arc::clone(&f.found.passed),

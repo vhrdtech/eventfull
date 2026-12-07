@@ -1168,10 +1168,10 @@ checked against the code on 3 Dec 2026.
     number. The live log reads only the pages that may change it. Item tree reads take summary blocks by item range,
     a level unlisted; `event_tree_levels` reads no page.
   - Event reads still list the whole chunk list on first use.
-  - `state_at` reads no index page: it searches the state track's items by start, kept per reader until its records
-    change (`state_order`), instead of building every item. An open reads no block of puts (TL-194).
+  - `state_at` reads no page of a chunk list: it reads the pages of the state track's puts that reach its tick
+    (TL-194).
   - Where: `eventfull_store/src/read/mod.rs` (`state_at`, `state_order`). Tested: `tests/it/chunk_list.rs`
-    (`a_state_at_reads_no_index_page`), `tests/it/memory.rs` (`the_records_of_dropped_pieces_go_with_them`).
+    (`a_state_at_reads_no_chunk_list_page`), `tests/it/memory.rs` (`the_records_of_dropped_pieces_go_with_them`).
   - Relation lookups read only the pages that may hold their answer: a value by item, the range relation's values by
     the page rows' ranges, the enclosing late item by ticks, through an interval index of the rows (`Rows`). A
     lookup by another relation lists the chunks whole once. Stretches between breaks are counted from the hits.
@@ -1536,10 +1536,14 @@ checked against the code on 3 Dec 2026.
   - Tested: timeline kittest `a_clip_writer_takes_every_clip_edit_and_the_project_stays`; the TL-164 to TL-167 kittests
     through the editor's own writer.
 - ✅ **TL-194 paged-state-records**
-  - A prefix open reads no block of puts: each put of a state track is listed by its index entry (tick, item hash,
-    block). Blocks holding a definition are still read at open, so their damage shows there.
-  - `state_at` orders a track's puts by tick from the entries and reads the block of the put in force. Blocks read are
-    kept decoded, up to 4 MiB (`STATE_BLOCKS_BYTES_MAX`), the least recently used let go.
+  - A prefix open reads no block of puts and no page of puts' index entries: ww_tape lists each state track's puts
+    apart, in pages whose rows state their ticks. A whole closed piece's pages are kept unread. A piece with a lost
+    block, a partial index or a bad block of definitions has its puts listed at open, each lost one known. Blocks
+    holding a definition are still read at open, so their damage shows there.
+  - `state_at` reads the pages whose rows reach its tick, newest first, then the block of the put in force. Pages are
+    kept up to 1 MiB (`STATE_PAGES_BYTES_MAX`), blocks decoded up to 4 MiB (`STATE_BLOCKS_BYTES_MAX`), the least
+    recently used let go. Where a put is lost or not known, or the track's order is built, it searches the order.
+  - A page of puts that doesn't read is damage; no state of the chain is whole from then on.
   - A block that doesn't read, or lacks the record its entry names, is damage from then on: its puts are lost, `whole`
     and `suspect` as an open that read every block. `state_records` and `items` without a range read every block of
     the track's puts.
@@ -1548,15 +1552,16 @@ checked against the code on 3 Dec 2026.
     alone. A block found bad by a lane's read is `Damaged` for the items in it, as a chunk.
   - Puts found by a walk (salvage, the piece a refresh walks) hold their items. A refresh drops the puts of dropped
     pieces; a drop in place is refused while a put is known lost.
-  - Bench `state-at` (1 M puts): open 172 ms (934 before), a fresh reader's first `state_at` 9.9 ms (13.5), warm
-    3.9 µs (1135 µs: the order was checked whole per ask), whole item list 768 ms (132, the open read it before).
-    `store_open` the same. A lane's first look (`event_reads`, 200 items) 13 ms, the items of 200 puts 16 ms: both
-    mostly the order of 1 M puts built from the entries.
-  - The open still reads every piece's state index entries and holds an entry per put. A ww_tape change listing puts
-    per state track with tick-range rows would let it read none and `state_at` read one page.
+  - Bench `state-at` (1 M puts, measured beside the listing at open on a loaded PC): open 2.5 ms (320 ms), a fresh
+    reader's first `state_at` 0.3 ms (19 ms), warm `state_at` over random ticks 23 µs (7 µs: a page read per ask past
+    the bound). A lane's first look and the items of 200 puts 310-340 ms (20-40 ms after the 320 ms open): the
+    order needs every page of the track, read on first need.
+  - Dense ordinals need the whole order: a lane's first look reads every page of its track's puts. A lane by tick
+    with ordinals from page rows would read only the pages it shows.
   - Where: `eventfull_store/src/read/state_puts.rs`, `mod.rs` (`index_piece`), `refresh.rs`, `project_index.rs`
     (`state_owners`). Tested: `tests/it/chunk_list.rs` (`an_open_reads_no_block_of_puts`,
-    `a_state_at_reads_only_the_block_of_the_put_in_force`, `a_lane_reads_the_blocks_of_the_items_it_shows`),
+    `a_state_at_reads_only_the_block_of_the_put_in_force`, `a_lane_reads_the_blocks_of_the_items_it_shows`,
+    `a_state_at_reads_only_the_pages_reaching_its_tick`, `a_page_of_puts_that_does_not_read_is_damage`),
     `tests/it/chains.rs`
     (`a_state_read_across_a_lost_block_of_puts_is_not_whole`), `state_puts.rs` (`the_blocks_kept_are_bounded`).
 - ✅ **TL-184 steady-series-pan**

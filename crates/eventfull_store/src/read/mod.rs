@@ -340,10 +340,21 @@ pub(crate) struct LostStates {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateAt {
     /// The item in force; None when no item starts at or before the tick.
-    pub item: Option<EventItem>,
+    pub item: Option<StateValue>,
     /// Whether no lost record can be the one in force: false when a block of puts that didn't read held a record of
     /// the track between the item's start and the tick, or the chain has state records not known at all.
     pub whole: bool,
+}
+
+/// The item of a state events track in force, see [StateAt]. Its ordinal is the lane's: the last item starting at
+/// `start` in [ChainReader::event_reads], `lower_bound(start + 1) - 1`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateValue {
+    pub start: i64,
+    pub payload: Vec<u8>,
+    /// A block of puts that didn't read held a record of the track between its start and the next item's: it may
+    /// have ended early.
+    pub suspect: bool,
 }
 
 /// A failure of the byte source, for an [std::io::Read] over it.
@@ -1910,7 +1921,7 @@ pub(crate) fn index_piece<S: ByteSource + ?Sized>(
     source: usize,
     info: &PieceInfo,
     found: &PieceFound,
-    #[expect(clippy::needless_pass_by_value, reason = "a bundle of borrows, reborrowed whole by each caller")] into: Taken<'_>,
+    into: Taken<'_>,
     mut chunk: impl FnMut(&IndexEntry),
 ) -> Result<Arc<[ItemHash]>, StoreError>
 where
@@ -1939,6 +1950,7 @@ where
     // blocks of state records holding a definition are checked as before, blocks of puts alone are not read
     let defining = defining_blocks(&found.entries);
     let mut bad = None;
+    let mut bad_blocks = Vec::new();
     for e in &found.entries {
         if matches!(e.kind, BlockKind::Events | BlockKind::Series) {
             if !into.described.reads(e.number) {
@@ -1960,6 +1972,7 @@ where
                 bad = lost.then_some(e.offset);
                 if lost {
                     into.damage.push(Damage::new(source, offset, u64::from(e.len)));
+                    bad_blocks.push(e.offset);
                 }
             }
             let lost = bad == Some(e.offset);
@@ -1982,7 +1995,49 @@ where
         };
         take_records(into.described, (into.records, into.entries), into.log, &block)?;
     }
+    take_paged_puts(src, (source, info), found, &bad_blocks, into)?;
     Ok(taken.into())
+}
+
+/// Take the pages of the state tracks' puts `found` gives of piece `info` of source `source`: unread for a whole piece;
+/// read now for one whose index lists a lost block, covers only part of it or has a bad block of definitions at the
+/// offsets `bad`, each lost put listed and its block damage. A page that doesn't read is damage, and its puts not known.
+fn take_paged_puts<S: ByteSource + ?Sized>(
+    src: &S,
+    (source, info): (usize, &PieceInfo),
+    found: &PieceFound,
+    bad: &[u64],
+    #[expect(clippy::needless_pass_by_value, reason = "a bundle of borrows, reborrowed whole by each caller")] into: Taken<'_>,
+) -> Result<(), StoreError>
+where
+    S::Error: core::fmt::Debug + Send + Sync + 'static,
+{
+    let described = &*into.described;
+    let at = (into.puts.1, source, info.start);
+    if !found.partial && found.lost.is_empty() && bad.is_empty() {
+        into.puts.0.paged(at, &found.pages.puts, |t| described.reads(t));
+        return Ok(());
+    }
+    let mut damaged: BTreeSet<u64> = bad.iter().copied().collect();
+    for page in found.pages.puts.iter().filter(|p| described.reads(p.key.state_track)) {
+        let entries = match page.read_entries(src, info) {
+            Ok(entries) => entries,
+            Err(ww_tape::ReadError::Source(e)) => return Err(source_err(e)),
+            Err(_) => {
+                into.damage.push(chunk_list::page_bytes_damage(source, info, page));
+                into.puts.0.unknown = true;
+                continue;
+            }
+        };
+        for e in &entries {
+            let lost = found.lost.contains(&e.offset) || damaged.contains(&e.offset);
+            if found.lost.contains(&e.offset) && damaged.insert(e.offset) {
+                into.damage.push(Damage::new(source, info.start + e.offset, u64::from(e.len)));
+            }
+            into.puts.0.listed(at, e, lost, |t| described.reads(t));
+        }
+    }
+    Ok(())
 }
 
 /// The offsets of the blocks of state records among `entries` that hold a definition, sorted.

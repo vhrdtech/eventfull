@@ -119,7 +119,7 @@ pub(super) struct Saved {
 }
 
 /// Records found of each track, live log changes, and puts of each state track, by track number.
-type Counts = (BTreeMap<u32, usize>, BTreeMap<u32, u64>, BTreeMap<u32, usize>);
+type Counts = (BTreeMap<u32, usize>, BTreeMap<u32, u64>, BTreeMap<u32, (usize, usize)>);
 
 /// The fields of the piece being written that a walk changes, as they were.
 struct WalkedPiece {
@@ -946,8 +946,9 @@ impl<P: PieceSources + Clone> ChainReader<P> {
     /// Add to `tracks` those whose records or live log items changed since `before` ([Self::record_counts]).
     fn changed_records(&self, before: &Counts, tracks: &mut BTreeSet<TrackId>) {
         let (records, log, puts) = self.record_counts();
-        let changed = records.iter().filter(|(n, r)| before.0.get(n) != Some(r));
-        for (n, _) in changed.chain(puts.iter().filter(|(n, p)| before.2.get(n) != Some(p))) {
+        let changed = records.iter().filter(|(n, r)| before.0.get(n) != Some(r)).map(|(n, _)| n);
+        let puts = puts.iter().filter(|(n, p)| before.2.get(n) != Some(p)).map(|(n, _)| n);
+        for n in changed.chain(puts) {
             if let Some(def) = self.described.tracks.get(n) {
                 tracks.insert(track_def_id(def));
             }

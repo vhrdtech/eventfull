@@ -449,7 +449,7 @@ impl W<InProject> {
 }
 
 /// The item of a state read that no lost record can hide.
-pub fn whole(s: eventfull_store::StateAt) -> Option<eventfull_store::EventItem> {
+pub fn whole(s: eventfull_store::StateAt) -> Option<eventfull_store::StateValue> {
     assert!(s.whole, "a state read with nothing lost: {s:?}");
     s.item
 }

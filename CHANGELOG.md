@@ -39,6 +39,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A bad block of puts shows in `damage` when a read meets it, not at open (TL-194).
 - A state lane's reads and `items` of a range read only the blocks of the puts they show (TL-194).
 - ww_tape 0.25.0: each state track's puts in lists of their own, page rows with tick ranges (TL-194).
+- An open reads no page of state puts; a state lane reads its track's pages on first look (TL-194).
+- `state_at` reads only the pages of puts whose ticks reach it, kept up to 1 MiB (TL-194).
+- **Breaking:** `StateAt.item` is a `StateValue` without ordinal; a lane's is `event_reads` `lower_bound(start + 1) - 1` (TL-194).
 
 ## [0.79.1] - 2026-12-07
 
