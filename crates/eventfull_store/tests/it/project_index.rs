@@ -71,8 +71,8 @@ fn each_run_of_many_reads_through_the_shared_index_as_it_reads_alone() {
             .expect("the state track")
             .number
             .get();
-        assert_eq!(shared.records(state), alone.records(state));
-        let read: Vec<(i64, Vec<u8>)> = shared.records(state).to_vec();
+        let read = shared.state_records(state).expect("the puts read");
+        assert_eq!(read, alone.state_records(state).expect("the puts read"));
         assert_eq!(&read, puts, "the run's own puts, no other run's");
     }
 }
@@ -96,7 +96,7 @@ fn a_run_written_after_the_index_was_read_reads_from_the_file_written_on() {
         .expect("the state track")
         .number
         .get();
-    assert_eq!(shared.records(state), &puts[..]);
+    assert_eq!(shared.state_records(state).expect("the puts read"), *puts);
     assert_eq!(
         indexed(root.path(), *one).events.described(),
         common::read_run(root.path(), *one).described(),

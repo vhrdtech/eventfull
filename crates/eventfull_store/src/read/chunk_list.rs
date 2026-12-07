@@ -45,17 +45,20 @@ pub(crate) enum Found<E> {
 /// the definitions in force when looked up.
 pub(crate) type FoundEntries = (Vec<IndexEntry>, PagesFound, Option<DefinitionsAt>);
 
-/// The pages of a closed piece's series tracks, their entries unread, and each such track's stretches by id: None
-/// where the piece states none ([TapeReader::series_stretches]) or they don't read.
+/// The pages of a closed piece's events and series tracks, their entries unread, and each such track's stretches by
+/// id: None where the piece states none ([TapeReader::series_stretches]) or they don't read; and the pages of its
+/// state tracks' puts, unread ([TapeReader::state_pages]).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PagesFound {
     pub pages: Vec<IndexPage>,
     pub stretches: BTreeMap<u64, Option<Arc<[StretchRow]>>>,
+    pub puts: Vec<IndexPage>,
 }
 
 /// The entries of closed piece `piece` of `t` except the chunk and summary lists of its events and series tracks,
-/// whose pages are given unread: the tracks a definition in force at the piece's end names. Records and the lists of
-/// tracks no definition names are read, each page checked against its row as [TapeReader::entries] checks a piece's.
+/// whose pages are given unread: the tracks a definition in force at the piece's end names; and the lists of its state
+/// tracks' puts, given unread too. Other records and the lists of tracks no definition names are read, each page
+/// checked against its row as [TapeReader::entries] checks a piece's.
 pub(crate) fn paged_entries<S: ByteSource + ?Sized>(t: &TapeReader<&S>, piece: usize) -> Result<FoundEntries, Found<S::Error>> {
     // a lookup never fails on damage: what didn't read is listed, an older record taken
     let at = t.definitions_at(piece, u64::MAX).map_err(Found::Definitions)?;
@@ -72,6 +75,8 @@ pub(crate) fn paged_entries<S: ByteSource + ?Sized>(t: &TapeReader<&S>, piece: u
         let listed = matches!(page.key.kind, BlockKind::Events | BlockKind::Series | BlockKind::Summary);
         if listed && kinds.contains_key(&page.track_id.get()) {
             found.pages.push(page);
+        } else if page.track_id == ww_tape::index::STATE_TRACK_ID && page.key.state_track != 0 {
+            found.puts.push(page);
         } else {
             entries.extend(t.page_entries(piece, &page).map_err(Found::Read)?);
         }
@@ -536,11 +541,16 @@ fn page_refs_kept(pp: &PagedPiece, entries: &[IndexEntry], keep: impl Fn(&ChunkR
 /// The damage of page `page` of piece `info` in source `source`, whose entries don't read: its entries' bytes, the
 /// items its row says they hold.
 fn page_damage(source: usize, info: &PieceInfo, page: &IndexPage) -> Damage {
-    let d = match page.span() {
+    page_bytes_damage(source, info, page).with_ordinals(page.row.first_item.get(), page.row.end_item.get())
+}
+
+/// The bytes of page `page` of piece `info` of source `source` as damage: its entries, or the whole piece for a page
+/// of entries a scan gave.
+pub(super) fn page_bytes_damage(source: usize, info: &PieceInfo, page: &IndexPage) -> Damage {
+    match page.span() {
         Some((at, len)) => Damage::new(source, info.start.saturating_add(at), len),
         None => Damage::new(source, info.start, info.end.saturating_sub(info.start)),
-    };
-    d.with_ordinals(page.row.first_item.get(), page.row.end_item.get())
+    }
 }
 
 /// The pages of `list` as (the key `key` gives its row, paged piece, page), in no order.

@@ -119,7 +119,12 @@ fn three_puts(root: &std::path::Path, seed: u64) -> (common::W, Arc<eventfull_st
 /// The state in force at 70 and at 200 in the run's files.
 fn states(root: &std::path::Path, run: eventfull_core::RunId) -> [Option<Vec<u8>>; 2] {
     let r = common::read_run(root, run);
-    [70, 200].map(|t| r.state_at(common::state_id(), Tick(t)).and_then(common::whole).map(|i| i.payload))
+    [70, 200].map(|t| {
+        r.state_at(common::state_id(), Tick(t))
+            .expect("the state reads")
+            .and_then(common::whole)
+            .map(|i| i.payload)
+    })
 }
 
 #[test]

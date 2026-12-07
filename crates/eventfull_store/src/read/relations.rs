@@ -890,7 +890,7 @@ impl RunReader {
             .ok_or(StoreError::Refused(Refused::UnknownTrackId { id: track }))?
             .number
             .get();
-        self.events.state_at(track, at).ok_or(StoreError::Refused(Refused::WrongKind { number }))
+        self.events.state_at(track, at)?.ok_or(StoreError::Refused(Refused::WrongKind { number }))
     }
 }
 

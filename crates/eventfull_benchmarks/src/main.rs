@@ -36,6 +36,8 @@
 //!   items and timed, 10 M events per workload (`N=` sets the count).
 //! - `relations [SCRATCH]`: relation values per push and lookups by value on a finished run, checked and timed,
 //!   10 M items (`N=` sets the count).
+//! - `state-at [SCRATCH]`: a state track of 1 M puts on a closed run: the open, a fresh reader's first `state_at`, warm
+//!   `state_at` and the whole item list (`N=` sets the count).
 //! - `inputs [SCRATCH]`: items read through a run's writer from a source in the same process, its lineage kept and
 //!   not, over chunk sizes and up to 512 Ki items (`N=` sets the largest count).
 //! - `lineage [SCRATCH]`: `context_at` and `read_by` per call against the runs in the root, and `verify_lineage` per
@@ -93,6 +95,7 @@ mod simd_avx2;
 mod simd_avx512;
 #[cfg(target_arch = "aarch64")]
 mod simd_neon;
+mod state_at;
 mod store_live;
 mod store_open;
 mod store_overlap;
@@ -506,6 +509,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("inputs") => inputs::run(args.get(2).map_or(".", String::as_str))?,
         Some("lineage") => lineage::run(args.get(2).map_or(".", String::as_str))?,
         Some("relations") => relations::run(args.get(2).map_or(".", String::as_str))?,
+        Some("state-at") => state_at::run(args.get(2).map_or(".", String::as_str))?,
         Some("store-overlap") => store_overlap::run(args.get(2).map_or(".", String::as_str))?,
         Some("live") => live::run(args.get(2).map(|s| s.parse()).transpose()?.unwrap_or(64)),
         Some("run") => {

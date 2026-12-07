@@ -778,11 +778,11 @@ fn the_records_of_dropped_pieces_go_with_them() {
         assert!(!got.reopened, "second {s}");
         let fresh = ChainReader::open_as(chain(&w), ReadMode::Prefix, w.owner()).expect("open");
         assert_same(&r, &fresh, &format!("second {s}"));
-        assert_eq!(r.records(2), fresh.records(2), "second {s}");
+        assert_eq!(r.state_records(2).expect("puts"), fresh.state_records(2).expect("puts"), "second {s}");
         let t = Tick(i64::try_from(s).expect("small") * 1_000_000_000);
         assert_eq!(
-            r.state_at(common::state_id(), t).expect("state"),
-            fresh.state_at(common::state_id(), t).expect("state")
+            r.state_at(common::state_id(), t).expect("the state reads").expect("state"),
+            fresh.state_at(common::state_id(), t).expect("the state reads").expect("state")
         );
         drops += usize::from(w.memory_held().expect("in memory").expect("held").dropped_pieces != before);
     }

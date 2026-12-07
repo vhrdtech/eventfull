@@ -509,13 +509,27 @@ fn a_recovered_run_puts_its_state_tracks_item_in_its_new_piece() {
     reopen(root.path());
     let id = eventfull_store::describe::track_def_id(&state);
     let r = at.open(ReadMode::Prefix).expect("open");
-    assert_eq!(r.events.state_at(id, Tick(i64::MAX)).and_then(common::whole).map(|i| (i.start, i.payload)), newest);
+    assert_eq!(
+        r.events
+            .state_at(id, Tick(i64::MAX))
+            .expect("the state reads")
+            .and_then(common::whole)
+            .map(|i| (i.start, i.payload)),
+        newest
+    );
     // the piece the recovery wrote the open items to reads the state alone
     let all = common::project_pieces(root.path());
     assert!(all.len() >= pieces, "{} pieces, {pieces} before", all.len());
     let last = all.last().expect("a piece").clone();
     let alone = common::from_bytes(vec![last], ReadMode::Prefix).expect("a piece");
-    assert_eq!(alone.state_at(id, Tick(i64::MAX)).and_then(common::whole).map(|i| (i.start, i.payload)), newest);
+    assert_eq!(
+        alone
+            .state_at(id, Tick(i64::MAX))
+            .expect("the state reads")
+            .and_then(common::whole)
+            .map(|i| (i.start, i.payload)),
+        newest
+    );
 }
 
 #[test]

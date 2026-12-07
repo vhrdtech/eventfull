@@ -111,12 +111,16 @@ pub(super) struct Saved {
     report: Option<ww_tape::piece::ChainReport>,
     described: Arc<super::Described>,
     definitions: Option<Arc<[ww_tape::ItemHash]>>,
-    /// Records found of each track, and live log changes ([ChainReader::record_counts])
-    counts: (BTreeMap<u32, usize>, BTreeMap<u32, u64>),
+    /// Records found of each track, live log changes and puts of each state track ([ChainReader::record_counts])
+    counts: Counts,
     log: crate::livelog::LogReader,
     damage_len: usize,
-    lost_states: super::LostStates,
+    /// Whether the chain had state records not known at all
+    unknown: bool,
 }
+
+/// Records found of each track, live log changes, and puts of each state track, by track number.
+type Counts = (BTreeMap<u32, usize>, BTreeMap<u32, u64>, BTreeMap<u32, (usize, usize)>);
 
 /// The fields of the piece being written that a walk changes, as they were.
 struct WalkedPiece {
@@ -166,7 +170,7 @@ impl<P: PieceSources> ChainReader<P> {
             entries: &mut self.entry_order,
             log: &mut self.log,
             damage: &mut self.damage,
-            lost_states: &mut self.lost_states,
+            puts: (&mut self.puts, i),
             known: &self.definitions,
         };
         let chunks = &mut added.chunks;
@@ -339,7 +343,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             counts: self.record_counts(),
             log: self.log.clone(),
             damage_len: self.damage.len(),
-            lost_states: self.lost_states.clone(),
+            unknown: self.puts.unknown,
         }
     }
 
@@ -377,7 +381,9 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         if let Some(definitions) = saved.definitions {
             self.definitions = definitions;
         }
-        let lens = saved.counts.0;
+        let (lens, _, puts) = saved.counts;
+        self.puts.truncate(&puts);
+        self.puts.unknown = saved.unknown;
         self.records.retain(|n, r| match lens.get(n) {
             Some(len) => {
                 r.truncate(*len);
@@ -388,7 +394,6 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         self.records_changed();
         self.log = saved.log;
         self.damage.truncate(saved.damage_len);
-        self.lost_states = saved.lost_states;
     }
 
     /// Read what was added since the last refresh into `added` and the reader's records, definitions and pieces;
@@ -501,7 +506,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                 *close = Some((read, piece_offset));
             }
             BlockKind::Records if is_state_block(&block) => {
-                take_state(Arc::make_mut(&mut self.described), &mut self.records, &block, true)?;
+                take_state(Arc::make_mut(&mut self.described), (&mut self.puts, pos), &block, true)?;
             }
             BlockKind::Records => take_records(&self.described, (&mut self.records, &mut self.entry_order), &mut self.log, &block)?,
             BlockKind::Events | BlockKind::Series => {
@@ -726,7 +731,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                 self.index_found(i, &f, added)?;
                 indexed = true;
             } else {
-                self.lost_states.unknown = true;
+                self.puts.unknown = true;
                 indexed = false;
             }
         }
@@ -768,11 +773,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         // every piece read dropped: the pieces held are numbered from the first source held, as an open numbers them
         let all = dropped == self.pieces.len();
         let piece = if all { first } else { self.pieces.first() + dropped };
-        if piece != first
-            || self.pieces.iter().skip(dropped).any(|p| p.source < first)
-            || !self.log.is_empty()
-            || !self.lost_states.is_empty()
-        {
+        if piece != first || self.pieces.iter().skip(dropped).any(|p| p.source < first) || !self.log.is_empty() || self.states_lost() {
             return false;
         }
         self.infos.drop_before(first);
@@ -812,6 +813,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             !list.is_empty()
         });
         self.page_cache.get_mut().expect("no panic holds the page cache").drop_before(piece);
+        self.state_reads.get_mut().expect("no panic holds the state reads").drop_before(first);
         // the first item held, else past the last dropped: the verdicts of the chunks before it go
         for (id, end) in lost_end {
             let below = self.first_held(TrackId(id)).unwrap_or(end);
@@ -869,6 +871,11 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         };
         self.record_marks.drop_before(piece);
         self.records_changed();
+        for n in self.puts.drop_before(piece) {
+            if let Some(def) = self.described.tracks.get(&n) {
+                tracks.insert(track_def_id(def));
+            }
+        }
         for (n, before) in &marks {
             let Some(list) = self.records.get_mut(n) else { continue };
             list.drain(..(*before).min(list.len()));
@@ -931,19 +938,19 @@ impl<P: PieceSources + Clone> ChainReader<P> {
     }
 
     /// Records found of each track by number.
-    fn record_counts(&self) -> (BTreeMap<u32, usize>, BTreeMap<u32, u64>) {
+    fn record_counts(&self) -> Counts {
         let records = self.records.iter().map(|(n, r)| (*n, r.len())).collect();
         let log = self.described.tracks.keys().map(|n| (*n, self.log.changes(*n))).collect();
-        (records, log)
+        (records, log, self.puts.counts())
     }
 
     /// Add to `tracks` those whose records or live log items changed since `before` ([Self::record_counts]).
-    fn changed_records(&self, before: &(BTreeMap<u32, usize>, BTreeMap<u32, u64>), tracks: &mut BTreeSet<TrackId>) {
-        let (records, log) = self.record_counts();
-        for (n, r) in &records {
-            if before.0.get(n) != Some(r)
-                && let Some(def) = self.described.tracks.get(n)
-            {
+    fn changed_records(&self, before: &Counts, tracks: &mut BTreeSet<TrackId>) {
+        let (records, log, puts) = self.record_counts();
+        let changed = records.iter().filter(|(n, r)| before.0.get(n) != Some(r)).map(|(n, _)| n);
+        let puts = puts.iter().filter(|(n, p)| before.2.get(n) != Some(p)).map(|(n, _)| n);
+        for n in changed.chain(puts) {
+            if let Some(def) = self.described.tracks.get(n) {
                 tracks.insert(track_def_id(def));
             }
         }

@@ -28,6 +28,11 @@ pub(crate) fn assert_same<P: PieceSources + Sync, Q: PieceSources + Sync>(r: &Ch
     for def in fresh.described().tracks.values() {
         let n = def.number.get();
         assert_eq!(r.records(n), fresh.records(n), "{at}: records of {n}");
+        assert_eq!(
+            r.state_records(n).expect("the puts read"),
+            fresh.state_records(n).expect("the puts read"),
+            "{at}: puts of {n}"
+        );
     }
     for id in tracks {
         assert_eq!(

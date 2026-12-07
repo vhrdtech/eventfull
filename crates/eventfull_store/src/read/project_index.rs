@@ -27,8 +27,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use ww_tape::index::IndexEntry;
-use ww_tape::{Block, BlockKind, ByteSource, OwnerId, PieceInfo, ReadError, RecordTrack, TapeReader};
+use ww_tape::index::{IndexEntry, STATE_TRACK_ID};
+use ww_tape::{Block, BlockKind, ByteSource, OwnerId, PieceInfo, ReadError, RecordTrack, Slot, TapeReader};
 use ww_tape_fs::follow::FollowFrom;
 
 use super::{Damage, PieceFound, SourceFound, piece_found, piece_owner, read_err, source_err};
@@ -237,7 +237,8 @@ impl ProjectIndex {
                     let stretches = stretches.map(|(id, s)| (*id, s.clone())).collect();
                     PieceFound {
                         entries,
-                        pages: super::chunk_list::PagesFound { pages, stretches },
+                        // every reader takes the puts of the state tracks it reads, by number
+                        pages: super::chunk_list::PagesFound { pages, stretches, puts: f.found.pages.puts.clone() },
                         definitions: Arc::clone(&f.found.definitions),
                         hashes: Arc::clone(&f.found.hashes),
                         passed: Arc::clone(&f.found.passed),
@@ -353,7 +354,10 @@ where
                     .iter()
                     .take_while(|x| x.offset == e.offset && x.kind == e.kind)
                     .count();
-                let (whose, is_shared) = block_owners(src, info, e, &found.lost, &of_track, &mut buf)?;
+                let (whose, is_shared) = match entries.get(n..end) {
+                    Some(listed) if e.track_id == STATE_TRACK_ID && !found.lost.contains(&e.offset) => state_owners(listed, &of_track),
+                    _ => block_owners(src, info, e, &found.lost, &of_track, &mut buf)?,
+                };
                 for m in n..end {
                     put(m, &whose);
                     if is_shared {
@@ -412,6 +416,29 @@ where
         }
     }
     Ok((whose, shared))
+}
+
+/// Whose the records of a block of state records are, by its index entries `listed`, one per record, as
+/// [block_owners] tells them: a block of puts is never read to file it.
+fn state_owners(listed: &[IndexEntry], of_track: &impl Fn(u32) -> Whose) -> (Vec<Whose>, bool) {
+    let mut whose = Vec::new();
+    let mut shared = false;
+    for e in listed {
+        let Some(s) = e.state() else {
+            return (vec![Whose::Every], true);
+        };
+        match s.slot {
+            Slot::State { track } | Slot::Keyed { track, .. } => {
+                let w = of_track(track.get());
+                shared |= w == Whose::Nobody;
+                if !whose.contains(&w) {
+                    whose.push(w);
+                }
+            }
+            _ => shared = true,
+        }
+    }
+    (whose, shared)
 }
 
 /// Project indexes by the piece file each was read of, the most recently used last.

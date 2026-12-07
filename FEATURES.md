@@ -1178,8 +1178,8 @@ checked against the code on 3 Dec 2026.
     first lookup and claims its chunks' verdict cells (an entry other than the one judged is `EntriesDiffer`); a page
     that doesn't read is damage where a read reaches it. The live writer's whole directory sits behind the same
     `EventDir`. Searches give the chunk found with its group; walks hold it; leaf nodes are kept apart. Cells given
-    out of order fill segments of their own, so counts stay per segment. Relations and `state_at` go through page rows
-    and the state records (below).
+    out of order fill segments of their own, so counts stay per segment. Relations go through page rows, `state_at`
+    through the pages of the state track's puts (below).
   - Where: `eventfull_store/src/read/events/dir.rs`, `paged_dir.rs`, `event_nodes.rs`, `verdicts.rs`. Tested:
     `read/events/paged_tests.rs`, `tests/it/chunk_list.rs` (`an_events_bad_page_is_damage_where_a_read_reaches_it`,
     `warm_events_reads_allocate_nothing`), `verdicts.rs` (`counts_over_batches_claimed_out_of_order`).
@@ -1189,10 +1189,10 @@ checked against the code on 3 Dec 2026.
     periodic count 1233 to 1268 ns (within noise), scan 0.74 to 0.70 ns/item; `store_open` closed 1 h 5.0 to 1.0 ms.
     Segments of 2000 points, warm, at 1, 100 and 500 items a point: bursty 29, 695, 285 to 41, 952, 498 µs; periodic
     124, 491, 287 to 172, 690, 524 µs. Each directory lookup costs about 5 ns more, about 12 of them a segment.
-  - `state_at` reads no index page: it searches the state track's items by start, kept per reader until its records
-    change (`state_order`), instead of building every item. The state records are still read at open (TL-194).
+  - `state_at` reads no page of a chunk list: it reads the pages of the state track's puts that reach its tick
+    (TL-194).
   - Where: `eventfull_store/src/read/mod.rs` (`state_at`, `state_order`). Tested: `tests/it/chunk_list.rs`
-    (`a_state_at_reads_no_index_page`), `tests/it/memory.rs` (`the_records_of_dropped_pieces_go_with_them`).
+    (`a_state_at_reads_no_chunk_list_page`), `tests/it/memory.rs` (`the_records_of_dropped_pieces_go_with_them`).
   - Relation lookups read only the pages that may hold their answer: a value by item, the range relation's values by
     the page rows' ranges, the enclosing late item by ticks, through an interval index of the rows (`Rows`). A
     lookup by another relation lists the chunks whole once. Stretches between breaks are counted from the hits.
@@ -1558,10 +1558,35 @@ checked against the code on 3 Dec 2026.
     `edit/mod.rs` (`Editor::paste_from`); `eventfull_timeline/src/widget/edit.rs`, `widget/mod.rs`.
   - Tested: timeline kittest `a_clip_writer_takes_every_clip_edit_and_the_project_stays`; the TL-164 to TL-167 kittests
     through the editor's own writer.
-- 📋 **TL-194 paged-state-records**
-  - A prefix open reads every state record of a closed piece (Records pages, `STATE_TRACK_ID`). Paging them as the
-    chunk entries are would let `state_at` read only the pages before its tick.
-  - Where: `eventfull_store/src/read/mod.rs` (`records`, `take_state`), `refresh.rs`.
+- ✅ **TL-194 paged-state-records**
+  - A prefix open reads no block of puts and no page of puts' index entries: ww_tape lists each state track's puts
+    apart, in pages whose rows state their ticks. A whole closed piece's pages are kept unread. A piece with a lost
+    block, a partial index or a bad block of definitions has its puts listed at open, each lost one known. Blocks
+    holding a definition are still read at open, so their damage shows there.
+  - `state_at` reads the pages whose rows reach its tick, newest first, then the block of the put in force. Pages are
+    kept up to 1 MiB (`STATE_PAGES_BYTES_MAX`), blocks decoded up to 4 MiB (`STATE_BLOCKS_BYTES_MAX`), the least
+    recently used let go. Where a put is lost or not known, or the track's order is built, it searches the order.
+  - A page of puts that doesn't read is damage; no state of the chain is whole from then on.
+  - A block that doesn't read, or lacks the record its entry names, is damage from then on: its puts are lost, `whole`
+    and `suspect` as an open that read every block. `state_records` and `items` without a range read every block of
+    the track's puts.
+  - A lane reads by range: `event_reads` and the store timeline take a state track as a `StatePart`, item times from
+    the entries, each payload read when a read reaches its item. `items` of a range reads the blocks of its puts
+    alone. A block found bad by a lane's read is `Damaged` for the items in it, as a chunk.
+  - Puts found by a walk (salvage, the piece a refresh walks) hold their items. A refresh drops the puts of dropped
+    pieces; a drop in place is refused while a put is known lost.
+  - Bench `state-at` (1 M puts, measured beside the listing at open on a loaded PC): open 2.5 ms (320 ms), a fresh
+    reader's first `state_at` 0.3 ms (19 ms), warm `state_at` over random ticks 23 µs (7 µs: a page read per ask past
+    the bound). A lane's first look and the items of 200 puts 310-340 ms (20-40 ms after the 320 ms open): the
+    order needs every page of the track, read on first need.
+  - Dense ordinals need the whole order: a lane's first look reads every page of its track's puts. A lane by tick
+    with ordinals from page rows would read only the pages it shows.
+  - Where: `eventfull_store/src/read/state_puts.rs`, `mod.rs` (`index_piece`), `refresh.rs`, `project_index.rs`
+    (`state_owners`). Tested: `tests/it/chunk_list.rs` (`an_open_reads_no_block_of_puts`,
+    `a_state_at_reads_only_the_block_of_the_put_in_force`, `a_lane_reads_the_blocks_of_the_items_it_shows`,
+    `a_state_at_reads_only_the_pages_reaching_its_tick`, `a_page_of_puts_that_does_not_read_is_damage`),
+    `tests/it/chains.rs`
+    (`a_state_read_across_a_lost_block_of_puts_is_not_whole`), `state_puts.rs` (`the_blocks_kept_are_bounded`).
 - ✅ **TL-184 steady-series-pan**
   - A pan moves a series lane's picture and changes none of it, a pan by a part of a point too: a window that follows
     a live run draws each frame the one before, moved by whole pixels.
