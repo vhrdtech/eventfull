@@ -1177,6 +1177,9 @@ checked against the code on 3 Dec 2026.
     lookup by another relation lists the chunks whole once. Stretches between breaks are counted from the hits.
   - Where: `eventfull_store/src/read/relations.rs`, `chunk_list.rs` (`PageIndex`, `chunks_where`). Tested:
     `tests/it/chunk_list.rs` (`a_relation_lookup_reads_only_the_pages_that_can_hold_its_answer`), `relations.rs`.
+  - Whole lists kept: `sealed.rs` and `resume.rs` (a resume, once: the writer's path), `parts.rs` (a backfill part's
+    walk by tick needs every chunk), `origin.rs` (searched by stretch, a key the page rows don't carry), `items`
+    (its order check needs every chunk), `lost_tail` and `leaf_nodes` (the list the event reads' directory holds: E5b).
   - Benches `event_reads` (10 M items, warm) and `store_open` (1 h, 4 h) show no change past their run-to-run noise:
     bursty get 257 to 435 ns before, 322 to 795 ns after; closed open_read 1.0 ms both.
   - Where: `eventfull_store/src/read/chunk_list.rs` (`paged_entries`, `summary_refs_in`), `project_index.rs`,
