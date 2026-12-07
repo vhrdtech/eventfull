@@ -1695,7 +1695,7 @@ mod every_shape {
                             .collect();
                         let mut buf = vec![0u8; len];
                         let id = ww_tape::BlockId::new(b.session, b.seq);
-                        let n = ww_tape::index::write_index(&mut buf, id, &head, &entries, &stretches).expect("an index");
+                        let n = ww_tape::index::write_index(&mut buf, id, &head, &entries, &stretches, &[]).expect("an index");
                         assert_eq!(n, len, "the same entries, the same length");
                         Some(buf)
                     }
