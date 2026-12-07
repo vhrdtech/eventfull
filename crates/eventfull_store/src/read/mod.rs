@@ -299,7 +299,7 @@ pub struct ChainReader<P: PieceSources> {
     directories: Mutex<BTreeMap<TrackId, (Arc<Directory>, bool)>>,
     /// Each state track's items as places in its [Self::records] ([state_order]), by number: made on first ask,
     /// dropped when the records change ([Self::records_changed])
-    state_orders: Mutex<BTreeMap<u32, Arc<[(i64, usize)]>>>,
+    state_orders: Mutex<BTreeMap<u32, StateOrder>>,
     /// Each series track's chunk directory over its pages, made once per reader ([series_dir])
     series_dirs: Mutex<BTreeMap<TrackId, series_dir::DirKept>>,
     /// The series summary blocks read, decoded, up to a bound ([series_summaries::SERIES_BLOCKS_KEPT])
@@ -1240,7 +1240,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// the newest start, the last written of those with the same start. Not [whole](StateAt::whole) when a block of
     /// puts that didn't read may have held a newer one. None when the track is not a state events track.
     ///
-    /// A search of the track's items by start ([state_order]), kept until the records change: no item list is made.
+    /// A search of the track's items by start, kept until the records change: no item list is made.
     pub fn state_at(&self, track: TrackId, at: Tick) -> Option<StateAt> {
         let number = state_number(&self.described, track)?;
         let records = self.records(number);
@@ -1252,14 +1252,14 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// The items of the state track numbered `number` as places in its records ([state_order]), kept.
-    fn state_order(&self, number: u32) -> Arc<[(i64, usize)]> {
+    fn state_order(&self, number: u32) -> StateOrder {
         let records = self.records(number);
         let mut kept = self.state_orders.held("no panic holds the state orders");
         // every change of the records drops the orders; one naming a place past them is not this list's
         if let Some(order) = kept.get(&number).filter(|o| o.iter().all(|(_, p)| *p < records.len())) {
             return Arc::clone(order);
         }
-        let order: Arc<[(i64, usize)]> = state_order(records).into();
+        let order: StateOrder = state_order(records).into();
         kept.insert(number, Arc::clone(&order));
         order
     }
@@ -2049,6 +2049,9 @@ pub(crate) fn state_items(described: &Described, records: &TrackRecords, lost: &
     let order = state_order(records);
     Some((0..order.len()).map(|n| state_item(records, lost, number, &order, n)).collect())
 }
+
+/// A state track's items as (start, place in its records), in order ([state_order]).
+type StateOrder = Arc<[(i64, usize)]>;
 
 /// The number of state events track `track`; None for a track that is not one.
 fn state_number(described: &Described, track: TrackId) -> Option<u32> {

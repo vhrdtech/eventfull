@@ -206,8 +206,8 @@ impl Rows {
     /// None where no page can hold a chunk.
     fn query(self) -> Option<(u64, u64)> {
         match self {
-            Self::Items { start, end } => Some((end.checked_sub(1)?, start.checked_add(1)?)).filter(|_| start < end),
-            Self::Values { lo, hi } => Some((hi, lo)).filter(|_| lo <= hi),
+            Self::Items { start, end } => (start < end).then_some((end.checked_sub(1)?, start.checked_add(1)?)),
+            Self::Values { lo, hi } => (lo <= hi).then_some((hi, lo)),
             Self::Encloses { start, end } => Some((tick_key(start), tick_key(end))),
         }
     }
@@ -836,7 +836,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// is searched, a paged one's pages read into the lists the reader keeps.
     pub(super) fn chunk_holding(&self, track: TrackId, ordinal: u64) -> Result<Option<ChunkRef>, StoreError> {
         let holds = |c: &&ChunkRef| c.first_item <= ordinal && ordinal < c.end_item();
-        if !self.paged.get(&track.0).is_some_and(|l| !l.is_listed()) {
+        if self.paged.get(&track.0).is_none_or(ChunkList::is_listed) {
             let all = self.chunks(track)?;
             return Ok(all.get(all.partition_point(|c| c.end_item() <= ordinal)).filter(holds).copied());
         }

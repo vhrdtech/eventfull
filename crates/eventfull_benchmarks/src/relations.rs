@@ -160,7 +160,7 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// A fresh reader's first lookups on track `id` of run `run` in `dir` of `n` items: the lookups' making, the first
-/// `children` and the first `value`, each timed once, and the bytes of index pages they read. Median of [REPS].
+/// `children` and the first `value`, each timed once, and the bytes of index pages they read. Median of `REPS`.
 fn first_lookups(
     dir: &std::path::Path,
     run: eventfull_core::RunId,
