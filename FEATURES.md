@@ -1155,16 +1155,16 @@ checked against the code on 3 Dec 2026.
     found bad makes the next directory read its group; gap positions come from opening a group with gaps (explain).
   - Bench `series-open` at 1 Mi chunks: summaries 116 / 126 ms before (1 / 993 grids), 3.0 / 2.8 ms after; the first
     look allocates 426 k times, 1.4 GiB before, 17 k, 79 / 91 MiB after.
-  - Where: `series_dir.rs` (`group_facts`, `Facts::of_kept`). Tested: `tests/it/chunk_list.rs`
-    (`a_summaries_read_reads_no_chunk_page_between_its_ends`), `series_dir.rs` (`row_facts_are_those_of_the_chunks_listed`).
-  - Where: `eventfull_store/src/read/series_dir.rs`, `verdicts.rs` (`counts_in`). Tested: `tests/it/chunk_list.rs`
+  - Where: `paged_dir.rs` (`group_facts`, `Facts::of_kept`). Tested: `tests/it/chunk_list.rs`
+    (`a_summaries_read_reads_no_chunk_page_between_its_ends`), `paged_dir.rs` (`row_facts_are_those_of_the_chunks_listed`).
+  - Where: `eventfull_store/src/read/paged_dir.rs`, `verdicts.rs` (`counts_in`). Tested: `tests/it/chunk_list.rs`
     (`a_paged_directory_reads_as_the_whole_list`).
   - Samples of a range read the pages holding its chunks (`chunks_in`), a chunk the timeline refused among them.
     Tested: `tests/it/chunk_list.rs` (`samples_of_a_range_read_their_pages_alone`).
   - A refresh keeps the lists paged: closed pieces found and a walked piece once finished are paged and appended,
     dropped pieces' pages go. The directory is made again from the groups of pages kept, unread, held chunks' full
     pages too while their list keeps its stamp (`Held::stamp`); a warm samples read reuses its lists.
-  - Where: `eventfull_store/src/read/refresh.rs`, `chunk_list.rs`, `series_dir.rs` (`DirKept`), `held.rs`. Tested:
+  - Where: `eventfull_store/src/read/refresh.rs`, `chunk_list.rs`, `paged_dir.rs` (`DirKept`), `held.rs`. Tested:
     `tests/it/chunk_list.rs` (`a_refreshed_reader_keeps_its_list_paged`), `tests/it/memory.rs`, eventfull_view
     `tests/it/follow.rs`, eventfull_timeline `widget::a_warm_pan_s_layout_allocates_nothing`.
   - Summary blocks are listed per level on first ask from that level's own pages (ww_tape 0.23 lists, FMT-22), each

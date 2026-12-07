@@ -55,6 +55,7 @@ mod explain;
 pub(crate) mod group_sums;
 pub mod held;
 pub(crate) mod kept;
+mod paged_dir;
 pub(crate) mod project_index;
 mod pyramid;
 mod refresh;
@@ -63,7 +64,6 @@ mod residency;
 mod sealed;
 mod segments;
 mod series_columns;
-mod series_dir;
 mod series_reads;
 mod series_summaries;
 mod series_timeline;
@@ -299,8 +299,8 @@ pub struct ChainReader<P: PieceSources> {
     /// Each events track's chunk directory as [EventReads] search it, made once per reader, kept also when a chunk
     /// failed it, and whether its leaf nodes were added
     directories: Mutex<BTreeMap<TrackId, (Arc<Directory>, bool)>>,
-    /// Each series track's chunk directory over its pages, made once per reader ([series_dir])
-    series_dirs: Mutex<BTreeMap<TrackId, series_dir::DirKept>>,
+    /// Each series track's chunk directory over its pages, made once per reader ([paged_dir])
+    series_dirs: Mutex<BTreeMap<TrackId, paged_dir::DirKept>>,
     /// The series summary blocks read, decoded, up to a bound ([series_summaries::SERIES_BLOCKS_KEPT])
     series_blocks: Mutex<series_summaries::SeriesBlocks>,
     /// Bytes of each track's summary blocks, every level, summed on first ask after a refresh ([bytes])

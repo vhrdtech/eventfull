@@ -9,7 +9,7 @@
 use std::ops::Range;
 
 use super::directory::Tally;
-use super::series_dir::ChunkDir;
+use super::paged_dir::ChunkDir;
 use crate::verdicts::Verdict;
 
 /// Where a column's data is, from the best to the worst: a column shows the worst of its chunks.

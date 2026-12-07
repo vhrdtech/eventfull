@@ -20,8 +20,8 @@ use ww_tape_summary::LEVEL_MAX;
 
 use super::explain::{self, BlockFacts, ChunksExplain, Columns, EXPLAIN_COLUMNS_MAX, Holding, LevelBlocks, Rung};
 use super::held::Held;
+use super::paged_dir::{SeriesDir, SeriesView};
 use super::residency::{ResidencyRead, ResidencyVersion, column, column_all, column_spans};
-use super::series_dir::{SeriesDir, SeriesView};
 use super::series_summaries::{KeptBlock, NodeView, SummaryRead};
 use super::{ChainReader, ChunkChecks, ChunkRef, Damage, ReadMode, SamplesRead, Verified};
 use crate::error::StoreError;

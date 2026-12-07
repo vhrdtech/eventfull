@@ -25,9 +25,9 @@ use std::ops::Range;
 
 use super::Damage;
 use super::directory::{Entry, Verdict};
+use super::paged_dir::ChunkDir;
 use super::residency::{Residency, ResidencyColumn, column};
 use super::segments::Segment;
-use super::series_dir::ChunkDir;
 
 /// The most columns an explain answers for; more are taken as this many.
 pub const EXPLAIN_COLUMNS_MAX: usize = 4096;
