@@ -545,14 +545,14 @@ impl<'a> EventReads<'a> {
                 let a = self.dir.reaching_start(tick(span.start));
                 let b = self.dir.starting_from(tick(span.end)).max(a);
                 let mut col = match &self.ram {
-                    Ram::All => column_all(&self.dir, a..b),
-                    Ram::Own => column(&self.dir, a..b, self.held_in(a..b).into_iter()),
+                    Ram::All => column_all(&*self.dir, a..b),
+                    Ram::Own => column(&*self.dir, a..b, self.held_in(a..b).into_iter()),
                     Ram::Cache { held, .. } => {
                         let mut all = self.held_in(a..b);
                         held(a..b, &mut |i| all.push(i));
                         all.sort_unstable();
                         all.dedup();
-                        column(&self.dir, a..b, all.into_iter())
+                        column(&*self.dir, a..b, all.into_iter())
                     }
                 };
                 if open.as_ref().is_some_and(|o| o.start < span.end && span.start < o.end) {

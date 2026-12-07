@@ -63,6 +63,7 @@ mod residency;
 mod sealed;
 mod segments;
 mod series_columns;
+mod series_dir;
 mod series_reads;
 mod series_summaries;
 mod series_timeline;
@@ -295,6 +296,8 @@ pub struct ChainReader<P: PieceSources> {
     /// Each events track's chunk directory as [EventReads] search it, made once per reader, kept also when a chunk
     /// failed it, and whether its leaf nodes were added
     directories: Mutex<BTreeMap<TrackId, (Arc<Directory>, bool)>>,
+    /// Each series track's chunk directory over its pages, made once per reader ([series_dir])
+    series_dirs: Mutex<BTreeMap<TrackId, Arc<series_dir::SeriesDir>>>,
     /// The series summary blocks read, decoded, up to a bound ([series_summaries::SERIES_BLOCKS_KEPT])
     series_blocks: Mutex<series_summaries::SeriesBlocks>,
     /// Bytes of each track's summary blocks, every level, summed on first ask after a refresh ([bytes])
@@ -462,6 +465,7 @@ impl<P: PieceSources> ChainReader<P> {
             unread: Vec::new(),
             timelines: Mutex::default(),
             directories: Mutex::default(),
+            series_dirs: Mutex::default(),
             series_blocks: Mutex::default(),
             summary_bytes: Mutex::default(),
             verdicts: VerdictTable::new(),
@@ -778,6 +782,7 @@ impl<P: PieceSources> ChainReader<P> {
     pub(crate) fn into_pruned(mut self) -> Self {
         self.pruned = true;
         self.directories = Mutex::default();
+        self.series_dirs = Mutex::default();
         self
     }
 
@@ -795,6 +800,7 @@ impl<P: PieceSources> ChainReader<P> {
         self.run = run;
         self.generation = generation;
         self.directories = Mutex::default();
+        self.series_dirs = Mutex::default();
         self
     }
 
@@ -1045,20 +1051,16 @@ impl<P: PieceSources> ChainReader<P> {
 
     /// The chunk directory of events track `track`, made at its first reads and kept, also when a chunk failed it:
     /// it gives each chunk of the track its verdict cell, in order of first item. Reads of items take it as it is,
-    /// with leaf nodes only when a summary added them.
+    /// with leaf nodes only when a summary added them. A series track's is [Self::series_dir].
     pub(crate) fn directory_kept(&self, track: TrackId) -> Result<Arc<Directory>, StoreError> {
+        debug_assert!(!self.is_series(track), "a series track's directory is its series directory");
         let lock = || self.directories.held("no panic holds the directories");
         if let Some((d, _)) = lock().get(&track) {
             return Ok(Arc::clone(d));
         }
         let entries = self.chunks(track)?.iter().map(|c| self.entry(c)).collect::<Vec<_>>();
         let verdicts = self.verdicts.track_in(self.run, self.generation, track);
-        let series = self.described.track_by_id(track).is_some_and(|d| matches!(d.kind, TrackKindOwned::Series(_)));
-        let mut d = if series {
-            Directory::build_series(verdicts, entries)
-        } else {
-            Directory::build(verdicts, entries)
-        };
+        let mut d = Directory::build(verdicts, entries);
         if let Some((end, last_tick)) = self.dropped_end(track) {
             d.set_dropped(end, last_tick);
         }
@@ -1544,6 +1546,10 @@ impl<P: PieceSources> ChainReader<P> {
     /// its head. The cell is the one [Self::parsed_chunk] records in.
     fn chunk_failed(&self, track: TrackId, c: &ChunkRef) -> Result<(), StoreError> {
         use crate::verdicts::{Verdict, VerdictCell};
+        if self.is_series(track) {
+            self.series_cell(track, c).advance(Verdict::Failed);
+            return Ok(());
+        }
         let d = self.directory_kept(track)?;
         let i = d.ending_after(c.first_item);
         if d.entry(i).is_some_and(|e| e.first_item == c.first_item) {
@@ -1558,13 +1564,34 @@ impl<P: PieceSources> ChainReader<P> {
     /// a lane reading the same window each frame parses and copies nothing, and readers of one run share one copy. A
     /// kept chunk's verdict is asked on each read.
     fn parsed_chunk(&self, track: TrackId, c: &ChunkRef) -> Result<ChunkParsed, StoreError> {
-        self.parsed_chunk_in(track, c, &*self.directory_kept(track)?, Keep::Yes)
+        if self.is_series(track) {
+            return self.parsed_chunk_in(track, c, None, Keep::Yes);
+        }
+        self.parsed_chunk_in(track, c, Some(&*self.directory_kept(track)?), Keep::Yes)
     }
 
     /// Chunk `c` of track `track` checked from its backing, an intact one too, keeping nothing and leaving a kept copy
     /// as it is: what a verify and a strict check read. What was found moves its verdict for every reader.
     pub(crate) fn check_chunk(&self, track: TrackId, c: &ChunkRef) -> Result<(), StoreError> {
-        self.parsed_chunk_in(track, c, &*self.directory_kept(track)?, Keep::No).map(drop)
+        if self.is_series(track) {
+            return self.parsed_chunk_in(track, c, None, Keep::No).map(drop);
+        }
+        self.parsed_chunk_in(track, c, Some(&*self.directory_kept(track)?), Keep::No).map(drop)
+    }
+
+    /// Whether track `track` is a series by its definition.
+    fn is_series(&self, track: TrackId) -> bool {
+        self.described.track_by_id(track).is_some_and(|d| matches!(d.kind, TrackKindOwned::Series(_)))
+    }
+
+    /// The verdict cell of series chunk `c`, given now when it has none: by its first item, so a copy of one first
+    /// item shares it. A pruned track's chunk is pruned, its payload gone, never read.
+    fn series_cell(&self, track: TrackId, c: &ChunkRef) -> crate::verdicts::Cell {
+        let cell = self.verdicts.track_in(self.run, self.generation, track).cell(c.first_item);
+        if self.pruned {
+            crate::verdicts::VerdictCell::advance(&cell, crate::verdicts::Verdict::Pruned);
+        }
+        cell
     }
 
     /// Chunk `c`'s key in the reader's cache, and the cache; None for a reader that keeps nothing.
@@ -1574,9 +1601,9 @@ impl<P: PieceSources> ChainReader<P> {
         Some((cache, (p.run, p.chain, p.files, self.sources.seq(at.source), c.offset)))
     }
 
-    /// [Self::parsed_chunk] with the track's directory `d`; `keep` says whether it goes through the chunks kept.
-    fn parsed_chunk_in(&self, track: TrackId, c: &ChunkRef, d: &Directory, keep: Keep) -> Result<ChunkParsed, StoreError> {
-        let i = d.ending_after(c.first_item);
+    /// [Self::parsed_chunk] with the events track's directory `d`, None for a series track's chunk, judged by its
+    /// cell ([Self::series_cell]); `keep` says whether it goes through the chunks kept.
+    fn parsed_chunk_in(&self, track: TrackId, c: &ChunkRef, d: Option<&Directory>, keep: Keep) -> Result<ChunkParsed, StoreError> {
         let salvage = self.mode == ReadMode::Salvage;
         let cached = self.cached(c).filter(|_| keep == Keep::Yes);
         let hit = std::cell::Cell::new(false);
@@ -1599,10 +1626,16 @@ impl<P: PieceSources> ChainReader<P> {
         let grid = self.taken_grid(track, c);
         let check = |cell: &dyn crate::verdicts::VerdictCell| check::read_checked(track, (&entry, grid), salvage, cell, &fetch);
         // a chunk the directory passed over (a copy) shares the verdict of the chunk it copies
-        let read = if d.entry(i).is_some_and(|e| e.first_item == c.first_item) {
-            check(&d.cell(i))
-        } else {
-            check(&d.verdicts().cell(c.first_item))
+        let read = match d {
+            None => check(&self.series_cell(track, c)),
+            Some(d) => {
+                let i = d.ending_after(c.first_item);
+                if d.entry(i).is_some_and(|e| e.first_item == c.first_item) {
+                    check(&d.cell(i))
+                } else {
+                    check(&d.verdicts().cell(c.first_item))
+                }
+            }
         };
         let read = read?;
         // a kept copy that read again is kept already, its use counted by the fetch

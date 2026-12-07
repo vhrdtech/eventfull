@@ -193,3 +193,52 @@ fn a_bad_page_is_damage_where_a_read_reaches_it() {
     );
     assert_eq!(c.damage().len(), 1, "found once: {:?}", c.damage());
 }
+
+/// Verify, summaries, residency and explain of a paged series read by its directory over the pages give what they
+/// give over the list held whole (a refresh holds it), a chunk rotted in the middle in each: verify checks the chunks
+/// of its range and finds that one, the summaries stop at it from then on. Fails with a group of
+/// pages counted, joined or opened other than the whole list lists its chunks.
+#[test]
+fn a_paged_directory_reads_as_the_list_held_whole() {
+    // a root each: readers of one root share its verdicts
+    let roots = [tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch")];
+    let mut readers = Vec::new();
+    let mut all = Vec::new();
+    for root in &roots {
+        let done = write(root.path());
+        all = chain(&open(root.path(), &done, ReadMode::Prefix)).chunks(id(&volts())).expect("chunks").to_vec();
+        let rot = all[45];
+        let path = common::stream_path(root.path(), done.id, id(&volts()));
+        let mut bytes = std::fs::read(&path).expect("piece");
+        bytes[(rot.offset + u64::from(rot.len) - 8) as usize] ^= 0x20;
+        std::fs::write(&path, bytes).expect("write");
+        readers.push(open(root.path(), &done, ReadMode::Prefix));
+    }
+    readers[0].streams.get_mut(&id(&volts())).expect("the chain").refresh().expect("refresh");
+    let bad = all[45];
+    let around = bad.first_item - 3000..end(&bad) + 2000;
+    let mut found = Vec::new();
+    for (k, r) in readers.iter().enumerate() {
+        let reads = chain(r).series_reads(id(&volts())).expect("a series");
+        let verified = reads.verify(around.clone()).expect("verify");
+        assert_eq!(verified.checked, within(&all, &around).len(), "reader {k}: each chunk of the range read");
+        let ordinals: Vec<_> = verified.damaged.iter().map(|d| d.ordinals.map(|o| (o.first, o.past))).collect();
+        assert_eq!(ordinals, vec![Some((bad.first_item, end(&bad)))], "the rotted chunk found");
+        let summaries = reads.summaries(0, 0..SAMPLES as u64).expect("summaries");
+        let stop = summaries.stopped.and_then(|d| d.ordinals).map(|o| (o.first, o.past));
+        assert_eq!(stop, Some((bad.first_item, end(&bad))), "the summaries stop at it");
+        let residency = reads.residency(0..SAMPLES as u64, 16);
+        let counted: u32 = residency.columns.iter().map(|c| c.damaged).sum();
+        assert!(counted >= 1, "the damage counted: {residency:?}");
+        // nodes by their samples: a node's stats may be NaN, unequal to themselves
+        let nodes: Vec<(u64, u64)> = summaries.nodes.iter().map(|n| (n.first_item, n.items)).collect();
+        let explained = reads.explain(0..SAMPLES as u64, 16);
+        found.push((verified, nodes, summaries.uncovered, summaries.unread, residency, explained));
+    }
+    let [held, paged] = &found[..] else { unreachable!("two readers") };
+    assert_eq!(held.0, paged.0, "verify");
+    assert_eq!(held.1, paged.1, "summary nodes");
+    assert_eq!((&held.2, held.3), (&paged.2, paged.3), "uncovered, unread");
+    assert_eq!(held.4, paged.4, "residency");
+    assert_eq!(held.5, paged.5, "explain");
+}

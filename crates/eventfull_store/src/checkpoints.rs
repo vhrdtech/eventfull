@@ -305,17 +305,16 @@ pub fn check_span<P: PieceSources + Sync>(
     if let Some(owner) = chain.described().others.get(&track).copied() {
         return Ok(SpanCheck::Absent(Absent::ForeignOwner { owner }));
     }
-    let all = chain.chunks(track)?;
-    let lo = all.partition_point(|k| k.first_item.saturating_add(k.count) <= items.start);
-    let hi = all.partition_point(|k| k.first_item < items.end);
-    let chunks: Vec<crate::ChunkRef> = all.iter_in(lo..hi).copied().collect();
+    // the chunks of the span alone: a series track's paged list is read by the pages that hold them
+    let chunks = chain.chunks_in(track, items.clone())?;
     let covers = chunks.first().is_some_and(|k| k.first_item <= items.start)
         && chunks.last().is_some_and(|k| k.first_item.saturating_add(k.count) >= items.end);
     let whole = chunks
         .windows(2)
         .all(|w| matches!(w, [a, b] if a.first_item.saturating_add(a.count) >= b.first_item));
     if !covers || !whole {
-        let before_all = lo == 0 && chunks.first().is_none_or(|k| k.first_item > items.start);
+        let before_all = chain.first_chunk(track)?.is_none_or(|k| k.first_item.saturating_add(k.count) > items.start)
+            && chunks.first().is_none_or(|k| k.first_item > items.start);
         let report = chain.report();
         let broken = !chain.damage().is_empty()
             || !chain.unread().is_empty()

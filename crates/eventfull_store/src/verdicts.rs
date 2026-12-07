@@ -800,6 +800,48 @@ impl TrackVerdicts {
         self.bad.load(Ordering::Acquire) > 0
     }
 
+    /// The verdict of the chunk starting at `first_item`, unverified when it has no cell: no cell is given.
+    pub(crate) fn verdict_at(&self, first_item: u64) -> Verdict {
+        let a = self.read();
+        let at = a.by_first.partition_point(|(f, _)| *f < first_item);
+        a.by_first
+            .get(at)
+            .filter(|(f, _)| *f == first_item)
+            .map_or(Verdict::Unverified, |(_, c)| a.segment(*c).get(*c as usize))
+    }
+
+    /// The cells of the chunks starting in `items`, counted by what reads found: from the segments' counts where the
+    /// cells were given in order of first item, a range of first items then being a range of cells, else cell by
+    /// cell. Gives no cell.
+    pub(crate) fn counts_in(&self, items: Range<u64>) -> CellCounts {
+        let a = self.read();
+        let lo = a.by_first.partition_point(|(f, _)| *f < items.start);
+        let hi = a.by_first.partition_point(|(f, _)| *f < items.end).max(lo);
+        let mut n = CellCounts::default();
+        if !a.ordered {
+            for (_, c) in a.by_first.range(lo..hi) {
+                n.add(a.segment(*c).get(*c as usize));
+            }
+            return n;
+        }
+        let (Some((_, first)), Some((_, last))) = (a.by_first.get(lo), hi.checked_sub(1).and_then(|l| a.by_first.get(l))) else {
+            return n;
+        };
+        let (mut at, end) = (*first as usize, *last as usize + 1);
+        while at < end {
+            let s = at / CELLS;
+            let to = ((s + 1) * CELLS).min(end);
+            let seg = a.segment(u32::try_from(at).expect("cells are numbered below u32::MAX"));
+            if at.is_multiple_of(CELLS) && to - at == CELLS {
+                n.add_segment(seg);
+            } else {
+                (at..to).for_each(|c| n.add(seg.get(c)));
+            }
+            at = to;
+        }
+        n
+    }
+
     /// The verdicts past unverified.
     fn known(&self) -> Vec<ChunkVerdict> {
         let a = self.read();
@@ -816,6 +858,43 @@ impl TrackVerdicts {
             }
         }
         out
+    }
+}
+
+/// Verdict cells counted by what reads found ([TrackVerdicts::counts_in]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct CellCounts {
+    /// Cells counted
+    pub cells: usize,
+    /// Past unverified
+    pub known: usize,
+    /// Checked whole ([Verdict::checked_whole])
+    pub whole: usize,
+    /// Failed, salvaged or damaged
+    pub bad: usize,
+    /// Damaged
+    pub damaged: usize,
+    /// Pruned
+    pub pruned: usize,
+}
+
+impl CellCounts {
+    fn add(&mut self, v: Verdict) {
+        self.cells += 1;
+        self.known += usize::from(v != Verdict::Unverified);
+        self.whole += usize::from(v.checked_whole());
+        self.bad += usize::from(v.is_bad());
+        self.damaged += usize::from(v.is_final());
+        self.pruned += usize::from(v == Verdict::Pruned);
+    }
+
+    fn add_segment(&mut self, seg: &Cells) {
+        self.cells += CELLS;
+        self.known += seg.known() as usize;
+        self.whole += seg.whole() as usize;
+        self.bad += seg.bad() as usize;
+        self.damaged += seg.damaged() as usize;
+        self.pruned += seg.pruned() as usize;
     }
 }
 
@@ -961,6 +1040,42 @@ mod tests {
         t.cell(10).advance(Verdict::Damaged);
         assert_eq!(t.cells_of([10]), vec![2]);
         assert_eq!(t.cell(10).get(), Verdict::Damaged);
+    }
+
+    /// Counts by a range of first items are those cell by cell, from segments' counts while cells follow first items
+    /// and cell by cell once they don't; a lookup gives no cell.
+    #[test]
+    fn counts_by_first_items() {
+        let table = VerdictTable::new();
+        let t = table.track(run(1), TrackId(1));
+        let n = 2 * CELLS as u64 + 7;
+        t.cells_of((0..n).map(|i| i * 10));
+        let moved = [
+            (3, Verdict::Intact),
+            (70, Verdict::TimesIntact),
+            (100, Verdict::Damaged),
+            (129, Verdict::Pruned),
+        ];
+        for (i, v) in moved {
+            t.cell(i * 10).advance(v);
+        }
+        let by_cells = |items: Range<u64>| {
+            let mut c = CellCounts::default();
+            (0..n).filter(|i| items.contains(&(i * 10))).for_each(|i| c.add(t.verdict_at(i * 10)));
+            c
+        };
+        for items in [0..n * 10, 25..1291, 640..1280, 5..6, 1000..1000] {
+            assert_eq!(t.counts_in(items.clone()), by_cells(items.clone()), "{items:?}");
+        }
+        let all = t.counts_in(0..u64::MAX);
+        assert_eq!((all.cells, all.known, all.whole, all.bad, all.damaged, all.pruned), (n as usize, 4, 3, 1, 1, 1));
+        assert_eq!(t.verdict_at(5), Verdict::Unverified);
+        assert_eq!(t.counts_in(0..u64::MAX).cells, n as usize, "a lookup gives no cell");
+        t.cells_of([5]);
+        t.cell(5).advance(Verdict::Failed);
+        let mut want = by_cells(0..20);
+        want.add(Verdict::Failed);
+        assert_eq!(t.counts_in(0..20), want, "cells out of order counted one by one");
     }
 
     /// Chunks dropped with their piece take their verdicts, sums and whole segments with them; the cells left keep

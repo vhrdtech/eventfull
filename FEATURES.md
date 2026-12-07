@@ -1145,7 +1145,14 @@ checked against the code on 3 Dec 2026.
   - Bench `series-open` at 64 Ki chunks: timeline 9.1 / 14.8 ms before, 0.0 / 0.1 ms after.
   - Where: `eventfull_store/src/read/series_timeline.rs`. Tested: `tests/it/series_verdicts.rs`
     (`a_timeline_reads_a_head_per_grid_not_per_chunk`), `tests/it/series.rs`.
-  - Open: reads by item range instead of the whole list (E3) and a paged chunk directory.
+  - A series track's chunk directory is built over its pages: groups of pages whose items overlap, their counts,
+    items, bytes and gaps kept, a group opened through the page cache when a lookup needs its chunks. Verdict cells
+    are given by first item when a read checks a chunk; counts of a range come from the cells' segments.
+  - Verify, strict and prefix summaries, salvage, residency, explain, byte counts and checkpoints' span checks read
+    by range; the first build reads every page once and lists the summary blocks.
+  - Where: `eventfull_store/src/read/series_dir.rs`, `verdicts.rs` (`counts_in`). Tested: `tests/it/chunk_list.rs`
+    (`a_paged_directory_reads_as_the_list_held_whole`).
+  - Open: samples and refresh by range; summary listing from the level's own entry list (ww_tape W3).
 - ✅ **TL-99 packet-rows**
   - With time down, events draw as packet rows (`packets::layout_into`, `Decoder::packet`); a selected row opens an
     inspector card.

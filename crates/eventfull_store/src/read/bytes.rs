@@ -68,13 +68,12 @@ impl<P: PieceSources> ChainReader<P> {
     /// summed; its first ask after a refresh sums them, O(summary blocks of the track), and makes the directory once,
     /// O(chunks of the track).
     pub fn track_bytes(&self, track: TrackId) -> Result<TrackBytes, StoreError> {
-        let d = self.directory_kept(track)?;
-        let chunks = d.bytes_before(d.len());
+        let (chunks, tree_blocks) = self.chunk_bytes_of(track)?;
         let summary_blocks = self.summary_block_bytes(track)?;
         let memory = self.sources.in_memory();
         let cached = self.cache.as_ref().map_or(0, |(c, p)| c.track_bytes(p.run, track));
         let open = self.open.get(&track).map_or(0, crate::OpenSeries::held_bytes);
-        let tree = (d.pyramid().blocks_total() * size_of::<Block>()) as u64;
+        let tree = (tree_blocks * size_of::<Block>()) as u64;
         let series = self.series_blocks.held("no panic holds the series blocks").track_bytes(track);
         let in_memory = |n: u64| if memory { n } else { 0 };
         Ok(TrackBytes {
@@ -103,8 +102,16 @@ impl<P: PieceSources> ChainReader<P> {
 
     /// Bytes of track `track`'s blocks in the chain, chunks and summaries.
     fn track_bytes_stored(&self, track: TrackId) -> Result<u64, StoreError> {
+        Ok(self.chunk_bytes_of(track)?.0 + self.summary_block_bytes(track)?)
+    }
+
+    /// Block bytes of track `track`'s chunks, from its directory, and the blocks of an events track's item tree.
+    fn chunk_bytes_of(&self, track: TrackId) -> Result<(u64, usize), StoreError> {
+        if self.is_series(track) {
+            return Ok((self.series_dir(track)?.bytes(), 0));
+        }
         let d = self.directory_kept(track)?;
-        Ok(d.bytes_before(d.len()) + self.summary_block_bytes(track)?)
+        Ok((d.bytes_before(d.len()), d.pyramid().blocks_total()))
     }
 
     /// The tracks of this chain with chunks, by id.

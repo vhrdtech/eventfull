@@ -48,7 +48,7 @@ impl EventReads<'_> {
             codec: &codec,
             sums: &sums,
         };
-        let mut out = explain::chunks(&self.dir, &cols, &holding);
+        let mut out = explain::chunks(&*self.dir, &cols, &holding);
         out.span = (i128::from(range.start().0), i128::from(range.end().0));
         out.levels = self.explain_levels(&cols, &out.groups);
         explain::count_memory(&mut out);

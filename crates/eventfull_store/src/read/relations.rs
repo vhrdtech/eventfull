@@ -464,7 +464,7 @@ fn chain_part<P: PieceSources>(r: &ChainReader<P>, track: TrackId, stored: Store
     let dir = r.directory_kept(track)?;
     let fetch: FetchChunk<'_> = Box::new(move |i| {
         let c = at(i);
-        match r.parsed_chunk_in(track, c, &dir, super::check::Keep::Yes)? {
+        match r.parsed_chunk_in(track, c, Some(&dir), super::check::Keep::Yes)? {
             ChunkParsed::Read(p) => Ok(p),
             ChunkParsed::Skip => Err(StoreError::Damaged(r.chunk_damage(c))),
             ChunkParsed::Stop(d) => Err(StoreError::Damaged(d)),

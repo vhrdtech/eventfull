@@ -24,9 +24,10 @@
 use std::ops::Range;
 
 use super::Damage;
-use super::directory::{Directory, Entry, Verdict};
+use super::directory::{Entry, Verdict};
 use super::residency::{Residency, ResidencyColumn, column};
 use super::segments::Segment;
+use super::series_dir::ChunkDir;
 
 /// The most columns an explain answers for; more are taken as this many.
 pub const EXPLAIN_COLUMNS_MAX: usize = 4096;
@@ -436,7 +437,7 @@ pub(crate) struct Holding<'h> {
 
 /// The explain of the chunks of `cols` in `dir`, grouped by column. Its work: per column two lookups in the
 /// directory's prefix sums and its verdict counts per 64 chunks; per chunk held, one look; per stretch a search.
-pub(crate) fn chunks(dir: &Directory, cols: &Columns, holding: &Holding<'_>) -> ChunksExplain {
+pub(crate) fn chunks<D: ChunkDir + ?Sized>(dir: &D, cols: &Columns, holding: &Holding<'_>) -> ChunksExplain {
     let all = cols.all();
     let chunks = all.start..all.end.min(dir.len());
     let dropped = if chunks.start == 0 { dir.dropped() } else { 0 };
@@ -453,7 +454,7 @@ pub(crate) fn chunks(dir: &Directory, cols: &Columns, holding: &Holding<'_>) -> 
     out.items = dir.held_before(chunks.end) - dir.held_before(chunks.start);
     out.bytes = dir.bytes_before(chunks.end) - dir.bytes_before(chunks.start);
     out.lost = (last.end_item() - first.first_item).saturating_sub(out.items);
-    let gaps: Vec<usize> = dir.gaps_in(chunks.start + 1..chunks.end).collect();
+    let gaps: Vec<usize> = dir.gaps_in(chunks.start + 1..chunks.end);
     out.lost_stretches = gaps.len();
     let held = (holding.held)(chunks.clone());
     let sums = (holding.sums)(chunks.clone());
@@ -487,7 +488,14 @@ fn take_below<'l, T>(list: &'l [T], at: &mut usize, end: usize, key: impl Fn(&T)
 }
 
 /// The group of chunks `g` starting in column `c`, `held` those of them held, `sums` those with sums kept apart.
-fn group(dir: &Directory, c: usize, g: Range<usize>, held: &[usize], sums: &[(usize, u64)], holding: &Holding<'_>) -> Option<ChunkGroup> {
+fn group<D: ChunkDir + ?Sized>(
+    dir: &D,
+    c: usize,
+    g: Range<usize>,
+    held: &[usize],
+    sums: &[(usize, u64)],
+    holding: &Holding<'_>,
+) -> Option<ChunkGroup> {
     if g.is_empty() {
         return None;
     }
@@ -506,7 +514,7 @@ fn group(dir: &Directory, c: usize, g: Range<usize>, held: &[usize], sums: &[(us
     let one = (g.len() == 1).then(|| {
         let i = g.start;
         let ram = holding.all || held.contains(&i);
-        let mut f = facts(a, state(dir.verdict(i), ram), (holding.codec)(i));
+        let mut f = facts(&a, state(dir.verdict(i), ram), (holding.codec)(i));
         f.held_bytes = if ram { held_of(i) } else { 0 };
         f.sums_bytes = sums_bytes;
         f
@@ -580,15 +588,18 @@ fn facts(e: &Entry, state: Residency, codec: Option<ChunkCodec>) -> ChunkFacts {
 /// (a lost stretch cuts a run), each damaged chunk alone; of each kind the first [EXPLAIN_STRETCHES_MAX], then the
 /// rest joined in one. Returns the unread stretches counted. A run's end is found by skipping the directory's
 /// segments and by binary search in `gaps`: O(stretches) searches, not O(chunks).
-fn stretches(dir: &Directory, chunks: Range<usize>, gaps: &[usize], out: &mut Vec<Stretch>) -> usize {
-    let entry = |i: usize| dir.entry(i).expect("a chunk of the range");
+fn stretches<D: ChunkDir + ?Sized>(dir: &D, chunks: Range<usize>, gaps: &[usize], out: &mut Vec<Stretch>) -> usize {
     let mut list = Listed::default();
     let mut at = chunks.start;
     while let Some(i) = dir.first_unverified(at..chunks.end) {
         let checked = dir.first_verified(i + 1..chunks.end).unwrap_or(chunks.end);
         let gap = gaps.get(gaps.partition_point(|g| *g <= i)).copied().unwrap_or(chunks.end);
         let j = checked.min(gap);
-        let (a, b) = (entry(i), entry(j - 1));
+        at = j;
+        // a series directory's group that doesn't open again lists no entry
+        let (Some(a), Some(b)) = (dir.entry(i), dir.entry(j - 1)) else {
+            continue;
+        };
         list.add(
             out,
             Stretch {
@@ -599,7 +610,6 @@ fn stretches(dir: &Directory, chunks: Range<usize>, gaps: &[usize], out: &mut Ve
                 stretches: 1,
             },
         );
-        at = j;
     }
     let unread = list.finish(out);
     for &g in gaps {
@@ -620,7 +630,8 @@ fn stretches(dir: &Directory, chunks: Range<usize>, gaps: &[usize], out: &mut Ve
     list.finish(out);
     let mut at = chunks.start;
     while let Some(i) = dir.first_bad(at..chunks.end) {
-        let e = entry(i);
+        at = i + 1;
+        let Some(e) = dir.entry(i) else { continue };
         list.add(
             out,
             Stretch {
@@ -631,7 +642,6 @@ fn stretches(dir: &Directory, chunks: Range<usize>, gaps: &[usize], out: &mut Ve
                 stretches: 1,
             },
         );
-        at = i + 1;
     }
     list.finish(out);
     out.sort_by_key(|s| (s.ordinals.start, s.kind as u8));

@@ -1,0 +1,794 @@
+//! A series track's chunk directory over the pages of its index entries (TL-98): what summaries, verify, residency,
+//! explain and byte counts take of its chunks, without holding them.
+//!
+//! The pages of the track's closed pieces, and its chunks held whole (a scan's, a piece being written, a salvage's) in
+//! pages of [HELD_PAGE], are joined into groups where their item ranges overlap: chunks of two groups never share an
+//! item, so each group is listed alone as the whole list would list it. The first build reads every page once and
+//! keeps, per group, the chunks it keeps, their items, bytes and gaps ([Facts]); the track's summary blocks are listed
+//! in the same pass ([ChainReader::series_dir]). A lookup of a chunk then finds its group by these counts and opens it,
+//! its pages read again through the reader's page cache, the last [OPENED_MAX] groups opened kept. A group of equal
+//! chunks one after another finds a chunk by division, unopened. RAM: a few words per group, and the groups kept open.
+//!
+//! The list follows an open's rules: by first item, the first in chain order of one first item kept, a chunk whose
+//! items a chunk before it holds passed over, and the first whose ordinals or ticks can't be ends it. Verdicts are the
+//! track's cells by first item ([TrackVerdicts]), given when a read checks a chunk: the directory gives no cell. Counts
+//! of a range of chunks come from the segments' counts while the cells were given in order of first item, else cell by
+//! cell over the cells given in the range ([TrackVerdicts::counts_in]); the groups at a range's ends, and those that
+//! passed a chunk over (whose cell lies among theirs), are opened and judged chunk by chunk.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::ops::Range;
+use std::sync::{Arc, Mutex};
+
+use eventfull_core::TrackId;
+
+use super::directory::{Entry, Tally};
+use super::{ChainReader, ChunkRef, Damage, Held};
+use crate::error::StoreError;
+use crate::sources::PieceSources;
+use crate::sync::Guarded;
+use crate::verdicts::{Answer, CellCounts, TrackVerdicts, Verdict};
+
+/// Chunks held whole that one page of a series directory stands for.
+pub(crate) const HELD_PAGE: usize = 64;
+/// Groups a series directory keeps opened.
+const OPENED_MAX: usize = 64;
+
+/// Where a page of a series directory's chunks is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PageAt {
+    /// Page `k` of paged piece `n` of the track's chunk list
+    Paged { n: usize, k: usize },
+    /// The chunks held whole whose first item is in `firsts`
+    Held { firsts: Range<u64> },
+}
+
+/// A group's chunks as the directory lists them.
+#[derive(Debug, Default)]
+pub(crate) struct Opened {
+    pub refs: Vec<ChunkRef>,
+    pub entries: Vec<Entry>,
+    /// An entry whose ordinals or ticks can't be: the list ends before it
+    pub damaged: Option<Damage>,
+    /// A chunk was passed over whose first item no chunk kept has: its cell lies among those of the chunks kept
+    pub copies: bool,
+}
+
+/// `chunks` listed as an open lists them, `entry` giving each one's entry: see the [module docs](self).
+pub(crate) fn open_group(mut chunks: Vec<ChunkRef>, entry: impl Fn(&ChunkRef) -> Entry) -> Opened {
+    chunks.sort_by_key(|c| (c.first_item, c.piece, c.offset));
+    chunks.dedup_by_key(|c| c.first_item);
+    let mut out = Opened::default();
+    let mut end = 0;
+    for c in chunks {
+        let e = entry(&c);
+        if e.first_item.checked_add(e.count).is_none() || e.last_tick < e.first_tick {
+            out.damaged = Some(e.damage());
+            break;
+        }
+        if e.count == 0 || e.first_item < end {
+            out.copies = true;
+            continue;
+        }
+        end = e.end_item();
+        out.refs.push(c);
+        out.entries.push(e);
+    }
+    out
+}
+
+/// What a series directory keeps of a group: its pages and what its chunks add up to.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Facts {
+    count: usize,
+    first: u64,
+    end: u64,
+    items: u64,
+    bytes: u64,
+    largest: u64,
+    /// Items of each chunk, when every chunk holds as many and starts where the one before ends
+    step: Option<u64>,
+    copies: bool,
+    /// The chunks after the first that start past the end of the one before, by place in the group
+    gaps: Vec<usize>,
+    damaged: Option<Damage>,
+}
+
+impl Facts {
+    /// The facts of group `o`.
+    pub(crate) fn of(o: &Opened) -> Self {
+        let mut f = Self {
+            count: o.entries.len(),
+            copies: o.copies,
+            damaged: o.damaged,
+            ..Self::default()
+        };
+        let (Some(a), Some(b)) = (o.entries.first(), o.entries.last()) else {
+            return f;
+        };
+        (f.first, f.end) = (a.first_item, b.end_item());
+        let mut even = true;
+        for (i, w) in o.entries.windows(2).enumerate() {
+            let [p, e] = w else { continue };
+            if e.first_item > p.end_item() {
+                f.gaps.push(i + 1);
+            }
+            even &= e.count == a.count && e.first_item == p.end_item();
+        }
+        f.step = even.then_some(a.count);
+        f.items = o.entries.iter().map(|e| e.count).sum();
+        f.bytes = o.entries.iter().fold(0u64, |s, e| s.saturating_add(e.at.len));
+        f.largest = o.entries.iter().map(|e| e.at.len).max().unwrap_or(0);
+        f
+    }
+}
+
+/// A group of a series directory.
+#[derive(Debug, Clone)]
+struct Group {
+    pages: Vec<PageAt>,
+    /// Its first chunk's place in the directory
+    start: usize,
+    items_before: u64,
+    bytes_before: u64,
+    f: Facts,
+}
+
+impl Group {
+    fn chunks(&self) -> Range<usize> {
+        self.start..self.start + self.f.count
+    }
+}
+
+/// A series track's chunk directory, see the [module docs](self).
+#[derive(Debug)]
+pub(crate) struct SeriesDir {
+    verdicts: Arc<TrackVerdicts>,
+    groups: Vec<Group>,
+    len: usize,
+    total: u64,
+    bytes_end: u64,
+    largest: u64,
+    /// The chunks with ordinals no chunk holds right before them, past the chunk before or past 0, in order
+    gaps: Vec<usize>,
+    /// Every chunk's payload is gone ([ChainReader::is_pruned]): each verdict is pruned
+    pruned: bool,
+    dropped: u64,
+    opened: Mutex<VecDeque<(usize, Arc<Opened>)>>,
+}
+
+impl SeriesDir {
+    /// The directory of `groups`, by first item, each with its pages; the list ends at the first group with an entry
+    /// that can't be.
+    pub(crate) fn new(verdicts: Arc<TrackVerdicts>, groups: Vec<(Vec<PageAt>, Facts)>, pruned: bool, dropped: u64) -> Self {
+        let mut d = Self {
+            verdicts,
+            groups: Vec::new(),
+            len: 0,
+            total: 0,
+            bytes_end: 0,
+            largest: 0,
+            gaps: Vec::new(),
+            pruned,
+            dropped,
+            opened: Mutex::default(),
+        };
+        let mut end = 0;
+        for (pages, f) in groups {
+            let damaged = f.damaged.is_some();
+            if f.count > 0 {
+                if f.first > end {
+                    d.gaps.push(d.len);
+                }
+                d.gaps.extend(f.gaps.iter().map(|g| d.len + g));
+                end = f.end;
+                let g = Group {
+                    pages,
+                    start: d.len,
+                    items_before: d.total,
+                    bytes_before: d.bytes_end,
+                    f,
+                };
+                d.len += g.f.count;
+                // counts of chunks with disjoint ordinals below u64::MAX: no sum overflows
+                d.total += g.f.items;
+                d.bytes_end = d.bytes_end.saturating_add(g.f.bytes);
+                d.largest = d.largest.max(g.f.largest);
+                d.groups.push(g);
+            }
+            if damaged {
+                break;
+            }
+        }
+        d
+    }
+
+    /// Block bytes of every chunk listed.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes_end
+    }
+
+    /// The track's verdicts.
+    pub(crate) fn verdicts(&self) -> &Arc<TrackVerdicts> {
+        &self.verdicts
+    }
+
+    /// Whether some chunk of the track was found failed, salvaged or damaged; never for a pruned one's.
+    pub(crate) fn any_bad(&self) -> bool {
+        !self.pruned && self.verdicts.any_bad()
+    }
+
+    /// The group holding chunk `ci`.
+    fn group_of(&self, ci: usize) -> Option<usize> {
+        let g = self.groups.partition_point(|g| g.chunks().end <= ci);
+        (ci < self.len).then_some(g)
+    }
+
+    /// The groups holding a chunk of `chunks`.
+    fn groups_in(&self, chunks: &Range<usize>) -> Range<usize> {
+        let lo = self.groups.partition_point(|g| g.chunks().end <= chunks.start);
+        let hi = self.groups.partition_point(|g| g.start < chunks.end).max(lo);
+        lo..hi
+    }
+
+    /// The chunks of `chunks` with ordinals no chunk holds right before them, in order.
+    pub(crate) fn gaps_in(&self, chunks: Range<usize>) -> impl ExactSizeIterator<Item = usize> + '_ {
+        let from = self.gaps.partition_point(|g| *g < chunks.start);
+        let to = self.gaps.partition_point(|g| *g < chunks.end).max(from);
+        self.gaps.get(from..to).unwrap_or_default().iter().copied()
+    }
+
+    /// Group `g` opened by `open`, which lists its pages' chunks: kept for the next lookups.
+    fn opened(&self, g: usize, open: impl FnOnce(&[PageAt]) -> Result<Opened, StoreError>) -> Result<Arc<Opened>, StoreError> {
+        let lock = || self.opened.held("no panic holds the groups opened");
+        if let Some(o) = lock().iter().find(|(k, _)| *k == g).map(|(_, o)| Arc::clone(o)) {
+            return Ok(o);
+        }
+        let group = self.groups.get(g).expect("g names a group of the directory");
+        let o = Arc::new(open(&group.pages)?);
+        debug_assert_eq!(o.entries.len(), group.f.count, "a group opened again lists what its first opening did");
+        let mut kept = lock();
+        if kept.len() >= OPENED_MAX {
+            kept.pop_front();
+        }
+        kept.push_back((g, Arc::clone(&o)));
+        Ok(o)
+    }
+}
+
+/// A series directory with the reader that opens its groups.
+pub(crate) struct SeriesView<'a, P: PieceSources> {
+    pub dir: &'a SeriesDir,
+    pub chain: &'a ChainReader<P>,
+    pub track: TrackId,
+}
+
+impl<P: PieceSources> SeriesView<'_, P> {
+    /// Group `g` opened.
+    fn open(&self, g: usize) -> Result<Arc<Opened>, StoreError> {
+        self.dir.opened(g, |pages| {
+            let chunks = self.chain.group_chunks(self.track, pages)?;
+            Ok(open_group(chunks, |c| self.chain.entry(c)))
+        })
+    }
+
+    /// Chunk `ci`'s group opened, and its place there.
+    fn open_at(&self, ci: usize) -> Result<Option<(Arc<Opened>, usize)>, StoreError> {
+        let Some(g) = self.dir.group_of(ci) else { return Ok(None) };
+        let start = self.dir.groups.get(g).expect("a group of the directory").start;
+        Ok(Some((self.open(g)?, ci - start)))
+    }
+
+    /// Chunk `ci` as the chain lists it.
+    pub(crate) fn chunk(&self, ci: usize) -> Result<Option<ChunkRef>, StoreError> {
+        Ok(self.open_at(ci)?.and_then(|(o, i)| o.refs.get(i).copied()))
+    }
+
+    /// Chunk `ci`'s entry.
+    pub(crate) fn try_entry(&self, ci: usize) -> Result<Option<Entry>, StoreError> {
+        Ok(self.open_at(ci)?.and_then(|(o, i)| o.entries.get(i).copied()))
+    }
+
+    /// The entries of `chunks`, in order.
+    pub(crate) fn entries(&self, chunks: Range<usize>) -> Result<Vec<Entry>, StoreError> {
+        let mut out = Vec::with_capacity(chunks.len());
+        for g in self.dir.groups_in(&chunks) {
+            let start = self.dir.groups.get(g).expect("a group of the directory").start;
+            let o = self.open(g)?;
+            let local = chunks.start.saturating_sub(start)..(chunks.end - start).min(o.entries.len());
+            out.extend(o.entries.get(local).unwrap_or_default());
+        }
+        Ok(out)
+    }
+
+    /// The index of the first chunk ending after `ordinal`.
+    pub(crate) fn ending_after(&self, ordinal: u64) -> Result<usize, StoreError> {
+        let g = self.dir.groups.partition_point(|g| g.f.end <= ordinal);
+        let Some(group) = self.dir.groups.get(g) else {
+            return Ok(self.dir.len);
+        };
+        if ordinal < group.f.first {
+            return Ok(group.start);
+        }
+        if let Some(step) = group.f.step.filter(|s| *s > 0) {
+            let i = usize::try_from((ordinal - group.f.first) / step).expect("a place in a group of chunks in memory");
+            return Ok(group.start + i);
+        }
+        let o = self.open(g)?;
+        Ok(group.start + o.entries.partition_point(|e| e.end_item() <= ordinal))
+    }
+
+    /// The chunks holding items `range`.
+    pub(crate) fn chunks_holding(&self, range: &Range<u64>) -> Result<Range<usize>, StoreError> {
+        if range.is_empty() || self.dir.len == 0 {
+            return Ok(0..0);
+        }
+        let first = self.ending_after(range.start)?;
+        let last = self.ending_after(range.end - 1)?;
+        let past = last + usize::from(self.try_entry(last)?.is_some_and(|e| e.first_item < range.end));
+        Ok(first..past.max(first))
+    }
+
+    /// Chunk `ci`'s verdict.
+    pub(crate) fn try_verdict(&self, ci: usize) -> Result<Verdict, StoreError> {
+        if self.dir.pruned {
+            return Ok(Verdict::Pruned);
+        }
+        Ok(self.try_entry(ci)?.map_or(Verdict::Unverified, |e| self.dir.verdicts.verdict_at(e.first_item)))
+    }
+
+    /// What a read in mode `salvage` answers of chunk `ci` ([Verdict::answer]).
+    pub(crate) fn answer(&self, ci: usize, salvage: bool) -> Result<Answer, StoreError> {
+        Ok(self.try_verdict(ci)?.answer(salvage))
+    }
+
+    /// The first chunk of `chunks` whose verdict `wanted`, groups whose counts `skip` passed over whole.
+    pub(crate) fn find(
+        &self,
+        chunks: Range<usize>,
+        skip: impl Fn(&CellCounts, usize) -> bool,
+        wanted: impl Fn(Verdict) -> bool,
+    ) -> Result<Option<usize>, StoreError> {
+        let chunks = chunks.start..chunks.end.min(self.dir.len);
+        if chunks.is_empty() {
+            return Ok(None);
+        }
+        if self.dir.pruned {
+            return Ok(wanted(Verdict::Pruned).then_some(chunks.start));
+        }
+        for g in self.dir.groups_in(&chunks) {
+            let group = self.dir.groups.get(g).expect("a group of the directory");
+            let whole = chunks.start <= group.start && group.chunks().end <= chunks.end && !group.f.copies;
+            if whole && skip(&self.dir.verdicts.counts_in(group.f.first..group.f.end), group.f.count) {
+                continue;
+            }
+            let o = self.open(g)?;
+            let local = chunks.start.saturating_sub(group.start)..(chunks.end - group.start).min(o.entries.len());
+            let at = o
+                .entries
+                .get(local.clone())
+                .unwrap_or_default()
+                .iter()
+                .position(|e| wanted(self.dir.verdicts.verdict_at(e.first_item)));
+            if let Some(i) = at {
+                return Ok(Some(group.start + local.start + i));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The first chunk of `chunks` that a read found failed, salvaged or damaged.
+    pub(crate) fn try_first_bad(&self, chunks: Range<usize>) -> Result<Option<usize>, StoreError> {
+        if !self.dir.any_bad() {
+            return Ok(None);
+        }
+        self.find(chunks, |c, _| c.bad == 0, Verdict::is_bad)
+    }
+
+    /// The first chunk of `chunks` no read checked whole yet ([Verdict::checked_whole]): what a strict check reads.
+    pub(crate) fn first_unchecked_whole(&self, chunks: Range<usize>) -> Result<Option<usize>, StoreError> {
+        self.find(chunks, |c, n| c.whole == n, |v| !v.checked_whole())
+    }
+
+    /// The chunks of `chunks` by verdict: whole groups by their cells' counts, joined while they follow each other,
+    /// the groups at the ends and those that passed a chunk over chunk by chunk.
+    pub(crate) fn try_tally(&self, chunks: Range<usize>) -> Result<Tally, StoreError> {
+        let chunks = chunks.start..chunks.end.min(self.dir.len);
+        let mut t = Tally::default();
+        if self.dir.pruned {
+            t.pruned = chunks.len();
+            return Ok(t);
+        }
+        // whole groups joined: their items, and their chunks
+        let mut run: Option<(Range<u64>, usize)> = None;
+        let add_run = |t: &mut Tally, run: &mut Option<(Range<u64>, usize)>| {
+            if let Some((items, n)) = run.take() {
+                let c = self.dir.verdicts.counts_in(items);
+                t.unverified += n.saturating_sub(c.known);
+                t.bad += c.bad;
+                t.pruned += c.pruned;
+                t.intact += c.known.saturating_sub(c.bad + c.pruned);
+            }
+        };
+        for g in self.dir.groups_in(&chunks) {
+            let group = self.dir.groups.get(g).expect("a group of the directory");
+            if chunks.start <= group.start && group.chunks().end <= chunks.end && !group.f.copies {
+                match &mut run {
+                    Some((items, n)) => {
+                        items.end = group.f.end;
+                        *n += group.f.count;
+                    }
+                    None => run = Some((group.f.first..group.f.end, group.f.count)),
+                }
+                continue;
+            }
+            add_run(&mut t, &mut run);
+            let o = self.open(g)?;
+            let local = chunks.start.saturating_sub(group.start)..(chunks.end - group.start).min(o.entries.len());
+            for e in o.entries.get(local).unwrap_or_default() {
+                match self.dir.verdicts.verdict_at(e.first_item) {
+                    Verdict::Unverified => t.unverified += 1,
+                    Verdict::TimesIntact | Verdict::Intact => t.intact += 1,
+                    Verdict::Pruned => t.pruned += 1,
+                    _ => t.bad += 1,
+                }
+            }
+        }
+        add_run(&mut t, &mut run);
+        Ok(t)
+    }
+
+    /// Items of the chunks before chunk `ci`; all of them for `ci` past the last.
+    pub(crate) fn try_held_before(&self, ci: usize) -> Result<u64, StoreError> {
+        let Some(g) = self.dir.group_of(ci) else {
+            return Ok(self.dir.total);
+        };
+        let group = self.dir.groups.get(g).expect("a group of the directory");
+        let i = ci - group.start;
+        if let Some(step) = group.f.step {
+            return Ok(group.items_before + i as u64 * step);
+        }
+        let o = self.open(g)?;
+        Ok(group.items_before + o.entries.iter().take(i).map(|e| e.count).sum::<u64>())
+    }
+
+    /// Block bytes of the chunks before chunk `ci`; all of them for `ci` past the last.
+    pub(crate) fn try_bytes_before(&self, ci: usize) -> Result<u64, StoreError> {
+        let Some(g) = self.dir.group_of(ci) else {
+            return Ok(self.dir.bytes_end);
+        };
+        let group = self.dir.groups.get(g).expect("a group of the directory");
+        let i = ci - group.start;
+        if i == 0 {
+            return Ok(group.bytes_before);
+        }
+        let o = self.open(g)?;
+        Ok(o.entries.iter().take(i).fold(group.bytes_before, |s, e| s.saturating_add(e.at.len)))
+    }
+}
+
+/// A chunk directory as an explain and a residency read it: an events track's [Directory](super::directory::Directory)
+/// or a series track's [SeriesView]. Reads of a series view that fail to open a group take it as holding nothing.
+pub(crate) trait ChunkDir {
+    fn len(&self) -> usize;
+    /// Past the last item a run kept in memory dropped with its oldest pieces; 0 when none was
+    fn dropped(&self) -> u64;
+    /// The largest chunk's block bytes; 0 for none
+    fn largest(&self) -> u64;
+    fn entry(&self, i: usize) -> Option<Entry>;
+    fn held_before(&self, i: usize) -> u64;
+    fn bytes_before(&self, i: usize) -> u64;
+    fn gaps_in(&self, chunks: Range<usize>) -> Vec<usize>;
+    fn tally(&self, chunks: Range<usize>) -> Tally;
+    fn verdict(&self, i: usize) -> Verdict;
+    fn first_unverified(&self, chunks: Range<usize>) -> Option<usize>;
+    fn first_verified(&self, chunks: Range<usize>) -> Option<usize>;
+    fn first_bad(&self, chunks: Range<usize>) -> Option<usize>;
+}
+
+impl ChunkDir for super::directory::Directory {
+    fn len(&self) -> usize {
+        Self::len(self)
+    }
+    fn dropped(&self) -> u64 {
+        Self::dropped(self)
+    }
+    fn largest(&self) -> u64 {
+        Self::largest(self)
+    }
+    fn entry(&self, i: usize) -> Option<Entry> {
+        Self::entry(self, i).copied()
+    }
+    fn held_before(&self, i: usize) -> u64 {
+        Self::held_before(self, i)
+    }
+    fn bytes_before(&self, i: usize) -> u64 {
+        Self::bytes_before(self, i)
+    }
+    fn gaps_in(&self, chunks: Range<usize>) -> Vec<usize> {
+        Self::gaps_in(self, chunks).collect()
+    }
+    fn tally(&self, chunks: Range<usize>) -> Tally {
+        Self::tally(self, chunks)
+    }
+    fn verdict(&self, i: usize) -> Verdict {
+        Self::verdict(self, i)
+    }
+    fn first_unverified(&self, chunks: Range<usize>) -> Option<usize> {
+        Self::first_unverified(self, chunks)
+    }
+    fn first_verified(&self, chunks: Range<usize>) -> Option<usize> {
+        Self::first_verified(self, chunks)
+    }
+    fn first_bad(&self, chunks: Range<usize>) -> Option<usize> {
+        Self::first_bad(self, chunks)
+    }
+}
+
+impl<P: PieceSources> ChunkDir for SeriesView<'_, P> {
+    fn len(&self) -> usize {
+        self.dir.len
+    }
+    fn dropped(&self) -> u64 {
+        self.dir.dropped
+    }
+    fn largest(&self) -> u64 {
+        self.dir.largest
+    }
+    fn entry(&self, i: usize) -> Option<Entry> {
+        self.try_entry(i).ok().flatten()
+    }
+    fn held_before(&self, i: usize) -> u64 {
+        self.try_held_before(i).unwrap_or(0)
+    }
+    fn bytes_before(&self, i: usize) -> u64 {
+        self.try_bytes_before(i).unwrap_or(0)
+    }
+    fn gaps_in(&self, chunks: Range<usize>) -> Vec<usize> {
+        self.dir.gaps_in(chunks).collect()
+    }
+    fn tally(&self, chunks: Range<usize>) -> Tally {
+        self.try_tally(chunks).unwrap_or_default()
+    }
+    fn verdict(&self, i: usize) -> Verdict {
+        self.try_verdict(i).unwrap_or(Verdict::Unverified)
+    }
+    fn first_unverified(&self, chunks: Range<usize>) -> Option<usize> {
+        self.find(chunks, |c, n| c.known == n, |v| v == Verdict::Unverified).ok().flatten()
+    }
+    fn first_verified(&self, chunks: Range<usize>) -> Option<usize> {
+        self.find(chunks, |c, _| c.known == 0, |v| v != Verdict::Unverified).ok().flatten()
+    }
+    fn first_bad(&self, chunks: Range<usize>) -> Option<usize> {
+        self.try_first_bad(chunks).ok().flatten()
+    }
+}
+
+/// A page of chunks found by a series directory's first build, with the items its chunks may hold.
+struct PageSpan {
+    first: u64,
+    end: u64,
+    at: PageAt,
+}
+
+/// `spans` joined into groups where their items overlap, each group's pages in order of first item.
+fn join_spans(mut spans: Vec<PageSpan>) -> Vec<Vec<PageAt>> {
+    spans.sort_by_key(|s| s.first);
+    let mut groups: Vec<(u64, Vec<PageAt>)> = Vec::new();
+    for s in spans {
+        // a page of no item still joins one holding its first item
+        let end = s.end.max(s.first.saturating_add(1));
+        match groups.last_mut() {
+            Some((g_end, pages)) if s.first < *g_end => {
+                *g_end = (*g_end).max(end);
+                pages.push(s.at);
+            }
+            _ => groups.push((end, vec![s.at])),
+        }
+    }
+    groups.into_iter().map(|(_, p)| p).collect()
+}
+
+impl<P: PieceSources> ChainReader<P> {
+    /// The chunk directory of series track `track` (`read/series_dir.rs`), made at its first ask and kept: every page
+    /// of its index entries read once, each group's facts kept, the track's summary blocks listed in the same pass.
+    pub(crate) fn series_dir(&self, track: TrackId) -> Result<Arc<SeriesDir>, StoreError> {
+        let lock = || self.series_dirs.held("no panic holds the series directories");
+        if let Some(d) = lock().get(&track) {
+            return Ok(Arc::clone(d));
+        }
+        let list = self.paged.get(&track.0);
+        let mut spans = Vec::new();
+        for (n, pp) in list.map(|l| l.pieces()).unwrap_or_default().iter().enumerate() {
+            for (k, page) in pp.pages.iter().enumerate() {
+                spans.push(PageSpan {
+                    first: page.row.first_item.get(),
+                    end: page.row.end_item.get(),
+                    at: PageAt::Paged { n, k },
+                });
+            }
+        }
+        if let Some(held) = self.chunks.get(&track.0) {
+            spans.extend(held_spans(held));
+        }
+        // summary blocks of a paged list are listed in the pass, those held with them
+        let mut summaries = list.filter(|l| !l.has_summaries()).map(|_| -> BTreeMap<u8, Vec<ChunkRef>> {
+            self.summaries
+                .range((track.0, 0)..=(track.0, u8::MAX))
+                .map(|((_, l), v)| (*l, v.to_vec()))
+                .collect()
+        });
+        let mut groups = Vec::new();
+        for pages in join_spans(spans) {
+            let chunks = self.pass_chunks(track, &pages, summaries.as_mut())?;
+            let o = open_group(chunks, |c| self.entry(c));
+            groups.push((pages, Facts::of(&o)));
+        }
+        if let (Some(list), Some(s)) = (list, summaries) {
+            list.set_summaries(s);
+        }
+        let verdicts = self.verdicts.track_in(self.run, self.generation, track);
+        let dropped = self.dropped_end(track).map_or(0, |(end, _)| end);
+        let d = Arc::new(SeriesDir::new(verdicts, groups, self.pruned, dropped));
+        Ok(Arc::clone(lock().entry(track).or_insert(d)))
+    }
+
+    /// The chunks of `pages` of series track `track`, read for a directory's first build, in any order: each page read
+    /// once, past the page cache, its summary blocks added to `summaries` when given.
+    fn pass_chunks(
+        &self,
+        track: TrackId,
+        pages: &[PageAt],
+        mut summaries: Option<&mut BTreeMap<u8, Vec<ChunkRef>>>,
+    ) -> Result<Vec<ChunkRef>, StoreError> {
+        let mut chunks = Vec::new();
+        for at in pages {
+            match at {
+                PageAt::Held { firsts } => chunks.extend(self.held_in(track, firsts)),
+                PageAt::Paged { n, k } => {
+                    let list = self.paged.get(&track.0).expect("a paged page is of the track's list");
+                    let pp = list.pieces().get(*n).expect("n names a paged piece of the list");
+                    let src = self.sources.open(pp.source)?;
+                    match self.read_page(&src, pp, *k)? {
+                        Ok(e) => {
+                            let mut none = BTreeMap::new();
+                            super::chunk_list::page_refs(pp, &e, &mut chunks, summaries.as_deref_mut().unwrap_or(&mut none));
+                        }
+                        Err(d) => self.page_failed(d),
+                    }
+                }
+            }
+        }
+        Ok(chunks)
+    }
+
+    /// The chunks of `pages` of series track `track`, in any order: paged ones through the reader's page cache.
+    pub(super) fn group_chunks(&self, track: TrackId, pages: &[PageAt]) -> Result<Vec<ChunkRef>, StoreError> {
+        let mut chunks = Vec::new();
+        for at in pages {
+            match at {
+                PageAt::Held { firsts } => chunks.extend(self.held_in(track, firsts)),
+                PageAt::Paged { n, k } => {
+                    let list = self.paged.get(&track.0).expect("a paged page is of the track's list");
+                    chunks.extend(self.page_chunks(track.0, list, *n, *k)?);
+                }
+            }
+        }
+        Ok(chunks)
+    }
+
+    /// The chunks of track `track` held whole whose first item is in `firsts`.
+    fn held_in(&self, track: TrackId, firsts: &Range<u64>) -> impl Iterator<Item = ChunkRef> + '_ {
+        let held = self.chunks.get(&track.0);
+        let range = held.map_or(0..0, |h| {
+            h.partition_point(|c| c.first_item < firsts.start)..h.partition_point(|c| c.first_item < firsts.end)
+        });
+        held.map(move |h| h.iter_in(range)).into_iter().flatten().copied()
+    }
+}
+
+/// The pages of chunks `held`, by first item: [HELD_PAGE] chunks each, from its first chunk's first item to the next
+/// page's.
+fn held_spans(held: &Held<ChunkRef>) -> Vec<PageSpan> {
+    let starts: Vec<usize> = (0..held.len()).step_by(HELD_PAGE).collect();
+    let first_at = |i: usize| held.get(i).map_or(u64::MAX, |c| c.first_item);
+    starts
+        .iter()
+        .map(|&i| {
+            let next = first_at(i + HELD_PAGE);
+            let end = held.iter_in(i..(i + HELD_PAGE).min(held.len())).map(ChunkRef::end_item).max().unwrap_or(0);
+            PageSpan {
+                first: first_at(i),
+                end,
+                at: PageAt::Held { firsts: first_at(i)..next },
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::read::directory::Place;
+
+    fn chunk(piece: usize, first_item: u64, count: u64) -> ChunkRef {
+        ChunkRef {
+            piece,
+            offset: first_item,
+            len: 10,
+            first_item,
+            count,
+            first_tick: first_item.cast_signed(),
+            last_tick: (first_item + count).cast_signed(),
+            latest_end: (first_item + count).cast_signed(),
+            range: None,
+            relation_break: false,
+            grid_start: false,
+        }
+    }
+
+    fn entry(c: &ChunkRef) -> Entry {
+        Entry {
+            at: Place { source: 0, offset: c.offset, len: u64::from(c.len) },
+            first_item: c.first_item,
+            count: c.count,
+            first_tick: c.first_tick,
+            last_tick: c.last_tick,
+            latest_end: c.latest_end,
+        }
+    }
+
+    /// A group lists as an open does: one chunk per first item, the first in chain order; a copy inside a chunk kept
+    /// passed over; an entry that can't be ends it.
+    #[test]
+    fn a_group_lists_as_an_open() {
+        let mut bad = chunk(0, 40, 4);
+        bad.last_tick = bad.first_tick - 1;
+        let o = open_group(
+            vec![
+                chunk(1, 10, 5),
+                chunk(0, 10, 4),
+                chunk(0, 0, 10),
+                chunk(0, 12, 2),
+                chunk(0, 20, 4),
+                bad,
+                chunk(0, 50, 1),
+            ],
+            entry,
+        );
+        let kept: Vec<(usize, u64, u64)> = o.refs.iter().map(|c| (c.piece, c.first_item, c.count)).collect();
+        assert_eq!(kept, vec![(0, 0, 10), (0, 10, 4), (0, 20, 4)]);
+        assert!(o.copies, "the chunk at 12 was passed over");
+        assert_eq!(o.damaged.and_then(|d| d.ordinals).map(|r| r.first), Some(40));
+        let f = Facts::of(&o);
+        assert_eq!((f.count, f.first, f.end, f.items, f.bytes, f.step), (3, 0, 24, 18, 30, None));
+        assert_eq!(f.gaps, vec![2]);
+    }
+
+    /// Groups join pages that overlap; the directory counts and finds chunks across groups, by division where they are
+    /// even, and ends at the first group with an entry that can't be.
+    #[test]
+    fn groups_join_overlapping_pages() {
+        let span = |first, end, k| PageSpan { first, end, at: PageAt::Paged { n: 0, k } };
+        let groups = join_spans(vec![span(20, 30, 2), span(0, 10, 0), span(5, 12, 1), span(30, 40, 3)]);
+        let ks: Vec<Vec<usize>> = groups
+            .iter()
+            .map(|g| g.iter().map(|p| if let PageAt::Paged { k, .. } = p { *k } else { 99 }).collect())
+            .collect();
+        assert_eq!(ks, vec![vec![0, 1], vec![2], vec![3]]);
+        let even = Facts::of(&open_group((0..4).map(|i| chunk(0, i * 5, 5)).collect(), entry));
+        assert_eq!(even.step, Some(5));
+        let later = Facts::of(&open_group(vec![chunk(0, 30, 5)], entry));
+        let mut bad = chunk(0, 50, 1);
+        bad.last_tick = -1;
+        let ended = Facts::of(&open_group(vec![chunk(0, 40, 2), bad], entry));
+        let after = Facts::of(&open_group(vec![chunk(0, 60, 2)], entry));
+        let table = crate::verdicts::VerdictTable::new();
+        let v = table.track(eventfull_core::RunId { record: [1; 16], nonce: 0 }, TrackId(1));
+        let d = SeriesDir::new(v, vec![(vec![], even), (vec![], later), (vec![], ended), (vec![], after)], false, 0);
+        assert_eq!((d.len, d.total, d.bytes()), (6, 27, 60), "the list ends at the entry that can't be");
+        assert_eq!(d.gaps_in(0..6).collect::<Vec<_>>(), vec![4, 5]);
+        assert_eq!(d.group_of(4), Some(1));
+        assert_eq!(d.groups_in(&(3..5)), 0..2);
+    }
+}

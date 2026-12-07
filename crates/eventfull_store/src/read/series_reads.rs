@@ -18,10 +18,10 @@ use eventfull_core::TrackId;
 use ww_tape::Sample;
 use ww_tape_summary::LEVEL_MAX;
 
-use super::directory::Directory;
 use super::explain::{self, BlockFacts, ChunksExplain, Columns, EXPLAIN_COLUMNS_MAX, Holding, LevelBlocks, Rung};
 use super::held::Held;
 use super::residency::{ResidencyRead, ResidencyVersion, column, column_all, column_spans};
+use super::series_dir::{SeriesDir, SeriesView};
 use super::series_summaries::{KeptBlock, NodeView, SummaryRead};
 use super::{ChainReader, ChunkChecks, ChunkRef, Damage, ReadMode, SamplesRead, Verified};
 use crate::error::StoreError;
@@ -33,7 +33,7 @@ use crate::verdicts::{Answer, Verdict};
 pub struct SeriesReads<'a, P: PieceSources> {
     chain: &'a ChainReader<P>,
     track: TrackId,
-    dir: Arc<Directory>,
+    dir: Arc<SeriesDir>,
     /// The track's summary blocks by level, from 0 to [LEVEL_MAX]
     summaries: [&'a Held<ChunkRef>; LEVELS],
     salvage: bool,
@@ -58,11 +58,23 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
         Ok(SeriesReads {
             chain,
             track,
-            dir: chain.directory_kept(track)?,
+            dir: chain.series_dir(track)?,
             summaries: summaries_of(chain, track)?,
             salvage: chain.mode == ReadMode::Salvage,
             checks: ChunkChecks::default(),
         })
+    }
+
+    /// The track's directory with the reader that opens it.
+    fn view(&self) -> SeriesView<'_, P> {
+        SeriesView { dir: &self.dir, chain: self.chain, track: self.track }
+    }
+
+    /// The first chunk of `chunks` whose verdict answers damage to a read of these reads' mode.
+    fn first_damage(&self, chunks: Range<usize>) -> Result<Option<usize>, StoreError> {
+        let salvage = self.salvage;
+        let skip = |c: &crate::verdicts::CellCounts, _: usize| c.pruned == 0 && if salvage { c.damaged == 0 } else { c.bad == 0 };
+        self.view().find(chunks, skip, |v| v.answer(salvage) == Answer::Damage)
     }
 
     /// The chain read.
@@ -137,64 +149,71 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
         nodes.clear();
         uncovered.clear();
         skipped.clear();
-        let chunks = self.chunks_in(&range);
+        let chunks = self.chunks_in(&range)?;
         if self.checks == ChunkChecks::Strict {
             // a chunk's grid is judged against the chunks before it, from their entries and the heads they don't
             // tell, none of their bodies; the check then holds each chunk's head to the grid the timeline took
             self.chain.series_read_to(self.track, range.end)?;
             self.check_unverified(chunks.clone())?;
         }
-        let answer = |ci: usize| self.dir.answer(ci, self.salvage);
+        let view = self.view();
         // a pruned track's nodes are all there is of its samples: they hold, their chunks are gone, not bad
         let pruned = self.chain.is_pruned();
         let mut end = range.end;
         let mut damage_stop = None;
         if !self.salvage
             && !pruned
-            && let Some(ci) = chunks.clone().find(|ci| answer(*ci) == Answer::Damage)
+            && let Some(ci) = self.first_damage(chunks.clone())?
+            && let Some(e) = view.try_entry(ci)?
         {
-            let e = self.dir.entry(ci).expect("ci names a chunk");
             end = e.first_item.max(range.start);
             damage_stop = Some(e.damage());
         }
-        let any_bad = !pruned && self.dir.verdicts().any_bad();
+        let any_bad = self.dir.any_bad();
         // a node holds when every chunk under it is: none found bad, and a salvaging read, which finds
         // chunks by their blocks, found the chunks of all its samples
-        let holds = |span: &Range<u64>| {
+        let holds = |span: &Range<u64>| -> Result<bool, StoreError> {
             if !any_bad && !self.salvage {
-                return true;
+                return Ok(true);
             }
-            let under = self.chunks_in(span);
-            let good = !any_bad || under.clone().all(|ci| !self.dir.verdict(ci).is_bad());
-            good && (!self.salvage || self.held(under, span))
+            let under = self.chunks_in(span)?;
+            let good = !any_bad || view.try_first_bad(under.clone())?.is_none();
+            Ok(good && (!self.salvage || self.held(under, span)?))
         };
         // the parts of the range lost are gathered in `uncovered`, joined at the end
         let lost = uncovered;
         // the parts of the range under the nodes given, joined as they come in sample order, and their unread chunks
         let mut under = Unread::default();
+        // the first failure to open a group of the directory, given after the visit
+        let mut failed = None;
         let group = if any_bad || self.salvage { 0 } else { group };
         let visit = self.chain.visit_series_nodes(self.track, (level, range.clone(), group), (scratch, skipped), |n| {
             let span = n.first_item..n.first_item.saturating_add(n.items);
             let part = span.start.max(range.start)..span.end.min(end);
-            if part.is_empty() {
+            if part.is_empty() || failed.is_some() {
                 return;
             }
-            if !holds(&span) {
-                lost.push(part);
-                return;
+            match holds(&span).and_then(|h| h.then(|| under.add(self, part.clone())).transpose()) {
+                Ok(Some(())) => f(n),
+                Ok(None) => lost.push(part),
+                Err(e) => failed = Some(e),
             }
-            under.add(self, part);
-            f(n);
         })?;
+        if let Some(e) = failed {
+            return Err(e);
+        }
         cut(scratch.uncovered(), end..u64::MAX, lost);
         join(lost);
         if self.salvage {
-            let bad = chunks.filter(|ci| answer(*ci) == Answer::Damage);
-            skipped.extend(bad.map(|ci| self.dir.entry(ci).expect("ci names a chunk").damage()));
+            let mut at = chunks.start;
+            while let Some(ci) = self.first_damage(at..chunks.end)? {
+                skipped.extend(view.try_entry(ci)?.map(|e| e.damage()));
+                at = ci + 1;
+            }
         }
         *blocks = visit.blocks;
         *stopped = visit.stopped.or(damage_stop);
-        *unread = under.done(self);
+        *unread = under.done(self)?;
         Ok(())
     }
 
@@ -208,10 +227,14 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
     ///
     /// # Panics
     ///
-    /// Only on a broken invariant of this crate: each chunk index names a chunk of the directory.
+    /// Never: the chunks it names are its own directory's.
     pub fn verify(&self, range: Range<u64>) -> Result<Verified, StoreError> {
-        let chunks = self.chunks_in(&range);
-        let unanswered: Vec<bool> = chunks.clone().map(|ci| self.dir.answer(ci, self.salvage) == Answer::Read).collect();
+        let view = self.view();
+        let chunks = self.chunks_in(&range)?;
+        let unanswered = chunks
+            .clone()
+            .map(|ci| Ok(view.answer(ci, self.salvage)? == Answer::Read))
+            .collect::<Result<Vec<bool>, StoreError>>()?;
         // the timeline first: the check holds each chunk's head to the grid it took
         self.chain.series_read_to(self.track, range.end)?;
         let mut checked = 0;
@@ -220,16 +243,20 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
                 continue;
             }
             // a chunk the timeline failed just now was read by the one check: nothing is left to read of it
-            if self.dir.answer(ci, self.salvage) == Answer::Read {
+            if view.answer(ci, self.salvage)? == Answer::Read {
                 self.check_only(ci)?;
             }
             checked += 1;
         }
         // a pruned chunk is not damage: its payload is gone on purpose, its summaries hold
-        let mut damaged: Vec<Damage> = chunks
-            .filter(|ci| self.dir.answer(*ci, self.salvage) == Answer::Damage && self.dir.verdict(*ci) != Verdict::Pruned)
-            .map(|ci| self.dir.entry(ci).expect("ci names a chunk").damage())
-            .collect();
+        let mut damaged: Vec<Damage> = Vec::new();
+        let salvage = self.salvage;
+        let skip = |c: &crate::verdicts::CellCounts, _: usize| if salvage { c.damaged == 0 } else { c.bad == 0 };
+        let mut at = chunks.start;
+        while let Some(ci) = view.find(at..chunks.end, skip, |v| v.answer(salvage) == Answer::Damage && v != Verdict::Pruned)? {
+            damaged.extend(view.try_entry(ci)?.map(|e| e.damage()));
+            at = ci + 1;
+        }
         // the summary blocks over the range are data too: read again and checked now, what was found shared
         for (level, r) in self.chain.series_blocks_in(self.track, &range)? {
             damaged.extend(self.chain.check_series_block(self.track, &r, level)?);
@@ -245,20 +272,22 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
 
     /// Where the samples `range` are, in `columns` columns of equal samples (`read/residency.rs`): a chunk
     /// counts in the columns its samples reach. The series chunks a reader keeps parsed are not counted as held: on
-    /// disk checked, unread or damaged, all in RAM when the pieces are in memory. Reads nothing: O(log chunks) a column
-    /// and a sixty-fourth of the chunks of the range.
+    /// disk checked, unread or damaged, all in RAM when the pieces are in memory. Reads no chunk: O(log chunks) a column,
+    /// the cells' counts of whole groups of the directory, its groups at the columns' ends opened.
     pub fn residency(&self, range: Range<u64>, columns: usize) -> ResidencyRead {
         let version = self.residency_version();
         let all = self.chain.sources.in_memory();
+        let view = self.view();
         let span = i128::from(range.start)..i128::from(range.end);
         let columns = column_spans(span, columns)
             .map(|s| {
                 let at = |x: i128| u64::try_from(x.max(0)).unwrap_or(u64::MAX);
-                let chunks = self.chunks_in(&(at(s.start)..at(s.end)));
+                // a group of the directory that doesn't open counts as holding nothing
+                let chunks = self.chunks_in(&(at(s.start)..at(s.end))).unwrap_or(0..0);
                 if all {
-                    column_all(&self.dir, chunks)
+                    column_all(&view, chunks)
                 } else {
-                    column(&self.dir, chunks, std::iter::empty())
+                    column(&view, chunks, std::iter::empty())
                 }
             })
             .collect();
@@ -276,12 +305,14 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
     /// When a panic poisoned the chain's lock on the series blocks.
     pub fn explain(&self, range: Range<u64>, columns: usize) -> ChunksExplain {
         let n = columns.clamp(1, EXPLAIN_COLUMNS_MAX);
-        let chunks = self.chunks_in(&range);
+        let view = self.view();
+        // a group of the directory that doesn't open counts as holding nothing
+        let chunks = self.chunks_in(&range).unwrap_or(0..0);
         let span = i128::from(range.start)..i128::from(range.end);
         let starts: Vec<u64> = column_spans(span, n).map(|s| u64::try_from(s.start.max(0)).unwrap_or(u64::MAX)).collect();
         let starting = |s: u64| {
-            let i = self.dir.ending_after(s);
-            (i + usize::from(self.dir.entry(i).is_some_and(|e| e.first_item < s))).clamp(chunks.start, chunks.end)
+            let i = view.ending_after(s).unwrap_or(chunks.end);
+            (i + usize::from(view.try_entry(i).ok().flatten().is_some_and(|e| e.first_item < s))).clamp(chunks.start, chunks.end)
         };
         let mut cols = Columns { chunks: vec![chunks.start], ordinals: vec![range.start] };
         for s in starts.iter().skip(1) {
@@ -299,7 +330,7 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
             codec: &codec,
             sums: &no_sums,
         };
-        let mut out = explain::chunks(&self.dir, &cols, &holding);
+        let mut out = explain::chunks(&view, &cols, &holding);
         // what the reader keeps, copied out under its lock: one look per block kept
         let kept: Vec<KeptBlock> = self.chain.series_blocks.held("no panic holds the series blocks").each().collect();
         out.span = (i128::from(range.start), i128::from(range.end));
@@ -333,28 +364,31 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
     }
 
     /// Whether chunks `under` of the directory hold every sample of `span`, end to end.
-    fn held(&self, under: Range<usize>, span: &Range<u64>) -> bool {
+    fn held(&self, under: Range<usize>, span: &Range<u64>) -> Result<bool, StoreError> {
         let mut next = span.start;
-        for (_, e) in self.dir.entries_from(under.start).take(under.len()) {
+        for e in self.view().entries(under)? {
             if e.first_item > next {
-                return false;
+                return Ok(false);
             }
             next = next.max(e.end_item());
         }
-        next >= span.end
+        Ok(next >= span.end)
     }
 
     /// Check each chunk of `chunks` no read checked whole yet, and in a salvaging read each one failed that no salvage
     /// tried.
     fn check_unverified(&self, chunks: Range<usize>) -> Result<(), StoreError> {
+        let view = self.view();
         let mut at = chunks.start;
-        while let Some(ci) = self.dir.first_unchecked_whole(at..chunks.end) {
+        while let Some(ci) = view.first_unchecked_whole(at..chunks.end)? {
             self.check_only(ci)?;
             at = ci + 1;
         }
-        if self.salvage && self.dir.verdicts().any_bad() {
-            for ci in chunks.filter(|ci| self.dir.verdict(*ci) == Verdict::Failed) {
+        if self.salvage && self.dir.any_bad() {
+            let mut at = chunks.start;
+            while let Some(ci) = view.find(at..chunks.end, |c, _| c.bad == 0, |v| v == Verdict::Failed)? {
                 self.check_only(ci)?;
+                at = ci + 1;
             }
         }
         Ok(())
@@ -362,23 +396,15 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
 
     /// Check chunk `ci` of the directory from its backing, keeping nothing: what was found moves its verdict.
     fn check_only(&self, ci: usize) -> Result<(), StoreError> {
-        let c = self
-            .chain
-            .chunks(self.track)?
-            .get(self.dir.given(ci))
-            .expect("the directory was made of the chain's chunks");
-        self.chain.check_chunk(self.track, c)
+        match self.view().chunk(ci)? {
+            Some(c) => self.chain.check_chunk(self.track, &c),
+            None => Ok(()),
+        }
     }
 
     /// The chunks holding samples `range`.
-    fn chunks_in(&self, range: &Range<u64>) -> Range<usize> {
-        if range.is_empty() || self.dir.len() == 0 {
-            return 0..0;
-        }
-        let first = self.dir.ending_after(range.start);
-        let last = self.dir.ending_after(range.end - 1);
-        let past = last + usize::from(self.dir.entry(last).is_some_and(|e| e.first_item < range.end));
-        first..past.max(first)
+    fn chunks_in(&self, range: &Range<u64>) -> Result<Range<usize>, StoreError> {
+        self.view().chunks_holding(range)
     }
 }
 
@@ -395,32 +421,34 @@ struct Unread {
 
 impl Unread {
     /// Add `part`, which starts at or after the parts added before.
-    fn add<P: PieceSources>(&mut self, reads: &SeriesReads<'_, P>, part: Range<u64>) {
+    fn add<P: PieceSources>(&mut self, reads: &SeriesReads<'_, P>, part: Range<u64>) -> Result<(), StoreError> {
         match &mut self.run {
             Some(run) if part.start <= run.end => run.end = run.end.max(part.end),
             _ => {
-                self.count(reads);
+                self.count(reads)?;
                 self.run = Some(part);
             }
         }
+        Ok(())
     }
 
     /// Count the chunks of the run held.
-    fn count<P: PieceSources>(&mut self, reads: &SeriesReads<'_, P>) {
+    fn count<P: PieceSources>(&mut self, reads: &SeriesReads<'_, P>) -> Result<(), StoreError> {
         if let Some(run) = self.run.take() {
-            let chunks = reads.chunks_in(&run);
+            let chunks = reads.chunks_in(&run)?;
             let from = chunks.start.max(self.past);
             if from < chunks.end {
-                self.unread += reads.dir.unverified(from..chunks.end);
+                self.unread += reads.view().try_tally(from..chunks.end)?.unverified;
             }
             self.past = self.past.max(chunks.end);
         }
+        Ok(())
     }
 
     /// The chunks counted, all parts added.
-    fn done<P: PieceSources>(mut self, reads: &SeriesReads<'_, P>) -> u32 {
-        self.count(reads);
-        u32::try_from(self.unread).unwrap_or(u32::MAX)
+    fn done<P: PieceSources>(mut self, reads: &SeriesReads<'_, P>) -> Result<u32, StoreError> {
+        self.count(reads)?;
+        Ok(u32::try_from(self.unread).unwrap_or(u32::MAX))
     }
 }
 

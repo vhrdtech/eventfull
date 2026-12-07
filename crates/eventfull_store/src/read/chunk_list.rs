@@ -4,7 +4,8 @@
 //! a series track's list stay on disk ([PagedPiece]). A read of a range of items takes the pages whose rows hold it
 //! ([ChainReader::chunks_in]), kept in a page cache of its reader that a budget bounds
 //! ([ChainReader::set_index_pages_bytes_max]). A read of the whole list ([ChainReader::chunks]) reads every page once
-//! and keeps the list, as an open kept it before.
+//! and keeps the list, as an open kept it before. The track's summary blocks are listed by the first build of its
+//! directory, which reads every page once (`read/series_dir.rs`).
 //!
 //! A page whose bytes don't read is damage ([ChainReader::damage]): its chunks are not listed, those of the other pages
 //! of its piece are. The entries of pieces a scan read, a piece being written and those a salvage walks are held as
@@ -122,12 +123,34 @@ impl PagedPiece {
 pub(crate) struct ChunkList {
     pieces: Vec<PagedPiece>,
     full: OnceLock<Full>,
+    /// The track's summary blocks by level, each by first item, those held with those of the pages
+    summaries: OnceLock<BTreeMap<u8, Held<ChunkRef>>>,
 }
 
 impl ChunkList {
     /// The list of the pages of `pieces`, in chain order.
     pub(crate) fn new(pieces: Vec<PagedPiece>) -> Self {
-        Self { pieces, full: OnceLock::new() }
+        Self { pieces, full: OnceLock::new(), summaries: OnceLock::new() }
+    }
+
+    /// Whether its summary blocks are listed.
+    pub(super) fn has_summaries(&self) -> bool {
+        self.summaries.get().is_some()
+    }
+
+    /// List `found`, the track's summary blocks by level in chain order, as an open lists them: of one first item and
+    /// count the first in chain order, of one first item the fullest. Two threads may list them at once: the first
+    /// one is kept, the same.
+    pub(super) fn set_summaries(&self, found: BTreeMap<u8, Vec<ChunkRef>>) {
+        let listed = found
+            .into_iter()
+            .map(|(l, mut v)| {
+                v.sort_by_key(|c| (c.piece, c.offset));
+                keep_fullest(&mut v);
+                (l, Held::from(v))
+            })
+            .collect();
+        _ = self.summaries.set(listed);
     }
 
     /// The paged pieces, in chain order.
@@ -136,11 +159,10 @@ impl ChunkList {
     }
 }
 
-/// A series track's whole list: its chunks by first item and its summary blocks by level, as an open lists them.
+/// A series track's whole list: its chunks by first item, as an open lists them.
 #[derive(Debug)]
 pub(crate) struct Full {
     pub chunks: Held<ChunkRef>,
-    pub summaries: BTreeMap<u8, Held<ChunkRef>>,
 }
 
 /// The pages a reader read for ranges, by (track id, paged piece, page), the least recently used let go past its budget.
@@ -219,7 +241,7 @@ fn page_bytes(entries: &[IndexEntry]) -> usize {
 }
 
 /// The chunks and summary blocks `entries` of a page of `pp` give a reader, as an open takes them.
-fn page_refs(pp: &PagedPiece, entries: &[IndexEntry], chunks: &mut Vec<ChunkRef>, summaries: &mut BTreeMap<u8, Vec<ChunkRef>>) {
+pub(super) fn page_refs(pp: &PagedPiece, entries: &[IndexEntry], chunks: &mut Vec<ChunkRef>, summaries: &mut BTreeMap<u8, Vec<ChunkRef>>) {
     for e in entries.iter().filter(|e| pp.takes(e.number)) {
         match e.kind {
             BlockKind::Events | BlockKind::Series => chunks.push(chunk_ref(pp.piece, pp.start, e)),
@@ -284,7 +306,7 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// The entries of page `k` of `pp`, read from `src`; the damage it is where its bytes don't read.
-    fn read_page(&self, src: &P::Source, pp: &PagedPiece, k: usize) -> Result<Result<Vec<IndexEntry>, Damage>, StoreError> {
+    pub(super) fn read_page(&self, src: &P::Source, pp: &PagedPiece, k: usize) -> Result<Result<Vec<IndexEntry>, Damage>, StoreError> {
         let info = self.piece_info(pp.piece).expect("a paged piece is a piece of this reader");
         let page = pp.pages.get(k).expect("k names a page of the piece");
         match page.read_entries(src, info) {
@@ -296,41 +318,30 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// Note `d`, a page whose entries don't read, among the damage the reader reports.
-    fn page_failed(&self, d: Damage) {
+    pub(super) fn page_failed(&self, d: Damage) {
         let mut late = self.late_damage.held("no panic holds the pages' damage");
         if !late.contains(&d) {
             late.push(d);
         }
     }
 
-    /// The whole list of series track `track` paged in `list`, read on first ask: the chunks and summaries held for
-    /// it and those of every page.
+    /// The whole list of series track `track` paged in `list`, read on first ask: the chunks held for it and those of
+    /// every page.
     fn full_list<'a>(&self, track: u64, list: &'a ChunkList) -> Result<&'a Full, StoreError> {
         if let Some(f) = list.full.get() {
             return Ok(f);
         }
         let mut chunks: Vec<ChunkRef> = self.chunks.get(&track).map(Held::to_vec).unwrap_or_default();
-        let mut summaries: BTreeMap<u8, Vec<ChunkRef>> =
-            self.summaries.range((track, 0)..=(track, u8::MAX)).map(|((_, l), v)| (*l, v.to_vec())).collect();
         for pp in &list.pieces {
             let src = self.sources.open(pp.source)?;
             for k in 0..pp.pages.len() {
                 match self.read_page(&src, pp, k)? {
-                    Ok(e) => page_refs(pp, &e, &mut chunks, &mut summaries),
+                    Ok(e) => page_refs(pp, &e, &mut chunks, &mut BTreeMap::new()),
                     Err(d) => self.page_failed(d),
                 }
             }
         }
-        let summaries = summaries
-            .into_iter()
-            .map(|(l, mut v)| {
-                // of one first item and count, the first in chain order stays
-                v.sort_by_key(|c| (c.piece, c.offset));
-                keep_fullest(&mut v);
-                (l, Held::from(v))
-            })
-            .collect();
-        let full = Full { chunks: Held::from(listed(chunks)), summaries };
+        let full = Full { chunks: Held::from(listed(chunks)) };
         // two threads may read it at once: the first one kept, the same
         _ = list.full.set(full);
         Ok(list.full.get().expect("set just now, or by another thread"))
@@ -345,11 +356,19 @@ impl<P: PieceSources> ChainReader<P> {
         }
     }
 
-    /// The summary blocks of track `track` by level, each by first item; a series track's paged ones read on first
-    /// ask, with its chunks.
+    /// The summary blocks of a series track paged in `list` by level: listed by the first build of its directory.
+    fn paged_summaries<'a>(&self, track: TrackId, list: &'a ChunkList) -> Result<&'a BTreeMap<u8, Held<ChunkRef>>, StoreError> {
+        if list.summaries.get().is_none() {
+            self.series_dir(track)?;
+        }
+        Ok(list.summaries.get().expect("the directory's first build lists the summary blocks"))
+    }
+
+    /// The summary blocks of track `track` by level, each by first item; a series track's paged ones listed by the
+    /// first build of its directory.
     pub(super) fn summary_levels(&self, track: TrackId) -> Result<impl Iterator<Item = (u8, &Held<ChunkRef>)>, StoreError> {
         let (paged, held) = match self.paged.get(&track.0) {
-            Some(list) => (Some(self.full_list(track.0, list)?.summaries.iter().map(|(l, v)| (*l, v))), None),
+            Some(list) => (Some(self.paged_summaries(track, list)?.iter().map(|(l, v)| (*l, v))), None),
             None => (None, Some(self.summaries.range((track.0, 0)..=(track.0, u8::MAX)).map(|((_, l), v)| (*l, v)))),
         };
         Ok(paged.into_iter().flatten().chain(held.into_iter().flatten()))
@@ -407,12 +426,12 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(listed(found).last().copied())
     }
 
-    /// The summary blocks of track `track` at `level`, by first item; a series track's paged ones read on first ask,
-    /// with its chunks.
+    /// The summary blocks of track `track` at `level`, by first item; a series track's paged ones listed by the first
+    /// build of its directory.
     pub(super) fn summary_refs(&self, track: TrackId, level: u8) -> Result<&Held<ChunkRef>, StoreError> {
         static NONE: Held<ChunkRef> = Held::new();
         match self.paged.get(&track.0) {
-            Some(list) => Ok(self.full_list(track.0, list)?.summaries.get(&level).unwrap_or(&NONE)),
+            Some(list) => Ok(self.paged_summaries(track, list)?.get(&level).unwrap_or(&NONE)),
             None => Ok(self.summaries.get(&(track.0, level)).unwrap_or(&NONE)),
         }
     }
@@ -464,7 +483,7 @@ impl<P: PieceSources> ChainReader<P> {
 
     /// The chunks page `k` of paged piece `n` of `list`, of track `track`, gives the reader, through its page cache:
     /// none when the page doesn't read, which is damage.
-    fn page_chunks(&self, track: u64, list: &ChunkList, n: usize, k: usize) -> Result<Vec<ChunkRef>, StoreError> {
+    pub(super) fn page_chunks(&self, track: u64, list: &ChunkList, n: usize, k: usize) -> Result<Vec<ChunkRef>, StoreError> {
         let pp = list.pieces.get(n).expect("n names a paged piece of the list");
         let key = (track, n, k);
         let kept = self.page_cache.held("no panic holds the page cache").get(key);
@@ -491,28 +510,27 @@ impl<P: PieceSources> ChainReader<P> {
 
     /// Hold every paged track's whole list as an open without pages holds it, for a refresh that changes the lists.
     pub(super) fn hold_paged(&mut self) -> Result<(), StoreError> {
-        let paged = std::mem::take(&mut self.paged);
-        for (track, list) in &paged {
-            let full = self.full_list(*track, list);
-            let full = match full {
-                Ok(f) => f,
-                Err(e) => {
-                    self.paged = paged;
-                    return Err(e);
-                }
-            };
-            let (chunks, summaries) = (full.chunks.clone(), full.summaries.clone());
+        let mut whole = Vec::new();
+        for (track, list) in &self.paged {
+            let chunks = self.full_list(*track, list)?.chunks.clone();
+            let summaries = self.paged_summaries(TrackId(*track), list)?.clone();
+            whole.push((*track, chunks, summaries));
+        }
+        self.paged.clear();
+        for (track, chunks, summaries) in whole {
             if chunks.is_empty() {
-                self.chunks.remove(track);
+                self.chunks.remove(&track);
             } else {
-                self.chunks.insert(*track, chunks);
+                self.chunks.insert(track, chunks);
             }
-            self.summaries.retain(|(t, _), _| t != track);
+            self.summaries.retain(|(t, _), _| *t != track);
             for (l, v) in summaries {
-                self.summaries.insert((*track, l), v);
+                self.summaries.insert((track, l), v);
             }
         }
         self.page_cache.get_mut().expect("no panic holds the page cache").reset_keep_budget();
+        // the directories' groups name pages no more
+        self.series_dirs.get_mut().expect("no panic holds the series directories").clear();
         Ok(())
     }
 }

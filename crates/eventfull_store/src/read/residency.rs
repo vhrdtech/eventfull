@@ -8,7 +8,8 @@
 
 use std::ops::Range;
 
-use super::directory::{Directory, Tally};
+use super::directory::Tally;
+use super::series_dir::ChunkDir;
 use crate::verdicts::Verdict;
 
 /// Where a column's data is, from the best to the worst: a column shows the worst of its chunks.
@@ -91,7 +92,7 @@ pub(crate) fn column_spans(range: Range<i128>, columns: usize) -> impl Iterator<
 }
 
 /// Column counts of chunks `chunks` of `dir`, all of them held in memory: from the verdicts' counts alone.
-pub(crate) fn column_all(dir: &Directory, chunks: Range<usize>) -> ResidencyColumn {
+pub(crate) fn column_all<D: ChunkDir + ?Sized>(dir: &D, chunks: Range<usize>) -> ResidencyColumn {
     let t = dir.tally(chunks);
     let n = |x: usize| u32::try_from(x).unwrap_or(u32::MAX);
     ResidencyColumn {
@@ -103,7 +104,7 @@ pub(crate) fn column_all(dir: &Directory, chunks: Range<usize>) -> ResidencyColu
 }
 
 /// Column counts of chunks `chunks` of `dir`, `held` the indexes of those held in memory, ascending, once each.
-pub(crate) fn column(dir: &Directory, chunks: Range<usize>, held: impl Iterator<Item = usize>) -> ResidencyColumn {
+pub(crate) fn column<D: ChunkDir + ?Sized>(dir: &D, chunks: Range<usize>, held: impl Iterator<Item = usize>) -> ResidencyColumn {
     if chunks.is_empty() {
         return ResidencyColumn::default();
     }

@@ -248,9 +248,6 @@ pub(crate) struct Directory {
     dropped: u64,
     /// The start of the last item dropped, when one was
     dropped_last_tick: i64,
-    /// Whether a chunk starting before the last tick of the one before fails the directory: an events track's rule;
-    /// a series' chunks are judged by its timeline's grid instead
-    ticks_ordered: bool,
     failed: Option<Failed>,
 }
 
@@ -282,7 +279,6 @@ impl Directory {
             pushed: 0,
             dropped: 0,
             dropped_last_tick: i64::MIN,
-            ticks_ordered: true,
             failed: None,
         }
     }
@@ -292,18 +288,6 @@ impl Directory {
     pub(crate) fn build(verdicts: Arc<TrackVerdicts>, entries: Vec<Entry>) -> Self {
         let cells = verdicts.cells_of(entries.iter().map(|e| e.first_item));
         let mut d = Self::new(verdicts);
-        for (e, c) in entries.into_iter().zip(cells) {
-            d.push_at(e, c, None);
-        }
-        d
-    }
-
-    /// The directory of series chunks `entries` (by first item), see [Self::push]: chunks overlapping in time don't
-    /// fail it, the series timeline refuses them.
-    pub(crate) fn build_series(verdicts: Arc<TrackVerdicts>, entries: Vec<Entry>) -> Self {
-        let cells = verdicts.cells_of(entries.iter().map(|e| e.first_item));
-        let mut d = Self::new(verdicts);
-        d.ticks_ordered = false;
         for (e, c) in entries.into_iter().zip(cells) {
             d.push_at(e, c, None);
         }
@@ -426,7 +410,7 @@ impl Directory {
         if e.count == 0 || e.first_item < end {
             return;
         }
-        if self.ticks_ordered && self.entries.last().is_some_and(|l| l.last_tick > e.first_tick) {
+        if self.entries.last().is_some_and(|l| l.last_tick > e.first_tick) {
             self.failed = Some(Failed::Unordered);
             return;
         }
